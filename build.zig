@@ -149,7 +149,6 @@ pub fn build(b: *std.Build) void {
     // One shared module: every consumer imports the same instance, so no compilation sees two roots for one file.
     const build_options_module = build_options.createModule();
     const optimize = selected_optimize orelse .fast;
-    @import("zig/build/engram_io_host.zig").steps(b, b.graph.host, selected_optimize orelse .debug);
     @import("zig/build/csa2_prune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/gumbel_verify_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/refined_host.zig").steps(b, selected_optimize orelse .debug);
@@ -432,7 +431,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tp_check.zig").add(b, target, test_step);
     @import("zig/build/gradient_host.zig").add(b);
     @import("zig/build/glm_pdl_scan.zig").add(b);
-    @import("zig/build/graph_host.zig").add(b);
     @import("zig/build/graph_tp_host.zig").steps(b, optimize);
     @import("zig/build/nemochonk_cuda.zig").steps(b, target, optimize, build_options_module);
     @import("zig/build/living_tools_host.zig").steps(b);
@@ -556,7 +554,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_config.zig").wire(b);
     @import("zig/build/save_guard.zig").wire(b);
     @import("zig/build/cpu_contract.zig").steps(b, test_step);
-    @import("zig/build/seal_kv_tcq_host.zig").wire(b, test_step);
     @import("zig/build/tier_residency_host.zig").wire(b, optimize, test_step);
     @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/bf16_round.zig").wire(b, test_step);
@@ -567,8 +564,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
-    @import("zig/build/model_helpers_host.zig").steps(b);
-    @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
     @import("zig/build/host_ci.zig").steps(b);
