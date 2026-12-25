@@ -230,6 +230,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_WO_MLX8_TILED` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
+| `TF_XPU_B70_FLASH_ATTN` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_LFM3_KV_GROW` | tool, test | other |
