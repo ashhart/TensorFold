@@ -97,6 +97,7 @@ pub const Drafter = struct {
             .depth = @intCast(out.x.rows), // the block's drafts: a verify window of the pending token and them
             .step_ms = out.step_ms,
             .fixed_block = true, // every depth runs the same block
+            .copy_first = true,
             .stream_bytes = out.streamBytes(),
             .prefill_warm_last_row = true, // the context reads the prompt's last row's taps alone, not its follow
             .chances = out.chances,

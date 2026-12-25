@@ -275,7 +275,8 @@ pub const Config = struct {
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,
                 .grant_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).grant_slack,
                 .short_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).short_slack,
-                .copy_first = m.copy_first and !m.context_copies,
+                // A zero cap drops the copy at planning, so keep the drafter's fallback.
+                .copy_first = m.copy_first and !m.context_copies and copy_cap != 0,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
                 .absorb_ms = m.absorb_ms,
