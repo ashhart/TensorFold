@@ -574,23 +574,7 @@ fn seconds(args: []const []const u8, name: []const u8) ?u64 {
 }
 
 /// Runs commands with std.process (ssh for remote hosts, /bin/sh for this one).
-pub const System = struct {
-    io: std.Io,
-
-    pub fn runner(s: *System) launch.Runner {
-        return .{ .ptr = s, .run = runFn };
-    }
-
-    fn runFn(ptr: *anyopaque, a: Allocator, _: []const u8, argv: []const []const u8) anyerror!launch.Output {
-        const s: *System = @ptrCast(@alignCast(ptr));
-        const res = try std.process.run(a, s.io, .{ .argv = argv, .stdout_limit = .limited(64 << 20), .stderr_limit = .limited(1 << 20) });
-        const code: u8 = switch (res.term) {
-            .exited => |c| c,
-            else => 255,
-        };
-        return .{ .code = code, .stdout = res.stdout };
-    }
-};
+pub const System = @import("system.zig").System;
 
 test {
     _ = @import("cli_test.zig");

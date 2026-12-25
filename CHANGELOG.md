@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- platform(cuda): discover visible NVIDIA GPUs through the CUDA Driver API without requiring `nvidia-smi` (#11780).
+
 ## 1.4.10
 
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).

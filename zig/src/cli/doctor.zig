@@ -298,6 +298,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, e
 
 test {
     _ = @import("doctor_test.zig");
+    _ = @import("doctor_nvidia_test.zig");
     _ = @import("doctor_apple_pmp.zig");
     _ = @import("doctor_url_test.zig");
 }

@@ -95,6 +95,18 @@ pub fn detect(a: Allocator, io: std.Io) Machine {
         m.bandwidth = bandwidthFor(m.chip(), m.gpu_cores);
         return m;
     }
+    if (@import("nvidia.zig").discover(a)) |inv| {
+        defer a.free(inv.devices);
+        if (inv.devices.len == 0) return m;
+        const gpu = &inv.devices[0];
+        m.backend = .cuda;
+        m.gpus = @intCast(inv.devices.len);
+        m.setChip(gpu.name());
+        m.unified = gpu.unified;
+        m.gpu_limit = if (gpu.unified) defaultGpuLimit(m.memory) else gpu.total orelse 0;
+        m.bandwidth = bandwidthOf(m.chip());
+        return m;
+    }
     applyNvidia(&m, run(a, io, &.{ "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits" }) orelse "");
     return m;
 }

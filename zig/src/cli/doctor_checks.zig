@@ -95,6 +95,8 @@ pub const GpuInfo = struct {
     macos_minor: u16 = 0,
     metal4_available: ?bool = null,
     apple_chip: []const u8 = "",
+    cuda_init_error: ?c_int = null,
+    cuda_driver_api: ?c_int = null,
     nvidia_smi_found: bool = false,
     nvidia_gpu_name: []const u8 = "",
     nvidia_gpu_count: u32 = 0,
@@ -186,6 +188,12 @@ fn ownedResult(a: Allocator, id: CheckId, status: Status, summary: []const u8, d
     return .{ .id = id, .status = status, .summary = s, .detail = d, .fix = f };
 }
 
+fn fmtResult(a: Allocator, id: CheckId, status: Status, comptime fmt: []const u8, args: anytype, detail: ?[]const u8, fix: ?[]const u8) Allocator.Error!CheckResult {
+    const msg = try std.fmt.allocPrint(a, fmt, args);
+    defer a.free(msg);
+    return ownedResult(a, id, status, msg, detail, fix);
+}
+
 /// Platform filename for the optional grammar runtime library.
 pub fn grammarLibName(os: OsKind) []const u8 {
     return switch (os) {
@@ -226,43 +234,39 @@ pub fn evaluateGpu(a: Allocator, g: GpuInfo) Allocator.Error!CheckResult {
         }
         const chip = if (g.apple_chip.len > 0) g.apple_chip else "Apple Silicon";
         if (g.metal4_available == true and g.macos_major >= 26) {
-            const msg = try std.fmt.allocPrint(a, "Metal 4 ready on {s} ({d} GPU cores, macOS {d}.{d})", .{ chip, g.metal_gpu_cores, g.macos_major, g.macos_minor });
-            defer a.free(msg);
-            return ownedResult(a, .gpu_driver, .ok, msg, null, null);
+            return fmtResult(a, .gpu_driver, .ok, "Metal 4 ready on {s} ({d} GPU cores, macOS {d}.{d})", .{ chip, g.metal_gpu_cores, g.macos_major, g.macos_minor }, null, null);
         }
         if (g.macos_major > 0 and g.macos_major < 14) {
-            const msg = try std.fmt.allocPrint(a, "Metal detected on {s} (macOS {d}.{d}); older macOS release", .{ chip, g.macos_major, g.macos_minor });
-            defer a.free(msg);
-            return ownedResult(a, .gpu_driver, .warn, msg, null, "Upgrade macOS (macOS 26+ enables Metal 4 acceleration on supported Apple Silicon)");
+            return fmtResult(a, .gpu_driver, .warn, "Metal detected on {s} (macOS {d}.{d}); older macOS release", .{ chip, g.macos_major, g.macos_minor }, null, "Upgrade macOS (macOS 26+ enables Metal 4 acceleration on supported Apple Silicon)");
         }
-        const msg = try std.fmt.allocPrint(a, "Metal ready on {s} ({d} GPU cores)", .{ chip, g.metal_gpu_cores });
-        defer a.free(msg);
         const det = if (g.macos_major > 0) try std.fmt.allocPrint(a, "macOS {d}.{d} detected; macOS 26+ unlocks Metal 4 kernels", .{ g.macos_major, g.macos_minor }) else null;
         defer if (det) |d| a.free(d);
-        return ownedResult(a, .gpu_driver, .ok, msg, det, null);
+        return fmtResult(a, .gpu_driver, .ok, "Metal ready on {s} ({d} GPU cores)", .{ chip, g.metal_gpu_cores }, det, null);
     }
 
-    if (g.nvidia_smi_found and g.nvidia_gpu_count > 0) {
+    if (g.cuda_init_error) |code| if (!g.rocm_hip_found) {
+        return fmtResult(a, .gpu_driver, .fail, "CUDA initialization failed (cuInit error {d})", .{code}, null, "Check GPU access and that the NVIDIA kernel module and driver libraries match");
+    };
+    if ((g.nvidia_smi_found or g.cuda_driver_api != null) and g.nvidia_gpu_count > 0) {
         const name = if (g.nvidia_gpu_name.len > 0) g.nvidia_gpu_name else "NVIDIA GPU";
         if (g.nvidia_selection_error == .out_of_range) {
             const req = g.nvidia_requested_device orelse g.nvidia_gpu_count;
-            const msg = try std.fmt.allocPrint(a, "TF_CUDA_DEVICE={d} is out of range for {d} visible NVIDIA GPU(s)", .{ req, g.nvidia_gpu_count });
-            defer a.free(msg);
             const fix = if (g.nvidia_gpu_count > 1)
                 try std.fmt.allocPrint(a, "Unset `TF_CUDA_DEVICE` or choose a visible ordinal in 0..{d}", .{g.nvidia_gpu_count - 1})
             else
                 try a.dupe(u8, "Unset `TF_CUDA_DEVICE` or set `TF_CUDA_DEVICE=0`");
             defer a.free(fix);
-            return ownedResult(a, .gpu_driver, .fail, msg, null, fix);
+            return fmtResult(a, .gpu_driver, .fail, "TF_CUDA_DEVICE={d} is out of range for {d} visible NVIDIA GPU(s)", .{ req, g.nvidia_gpu_count }, null, fix);
         }
         if (g.nvidia_selection_error == .invalid_value) {
             return ownedResult(a, .gpu_driver, .fail, "TF_CUDA_DEVICE is invalid; CUDA device selection failed", null, "Unset `TF_CUDA_DEVICE` or set it to a valid GPU ordinal (for example, `TF_CUDA_DEVICE=0`)");
         }
+        if (g.cuda_driver_api) |api| if (api < 13000 or parseDriverMajor(g.nvidia_driver_version) == null) {
+            return fmtResult(a, .gpu_driver, if (api < 13000) .fail else .warn, "{s} reports CUDA driver API {d}.{d}, {s}", .{ name, @divTrunc(api, 1000), @divTrunc(@mod(api, 1000), 10), if (api < 13000) "below required CUDA 13.0" else "NVIDIA driver release unknown" }, null, "Verify NVIDIA driver R580 or newer is installed");
+        };
         if (parseDriverMajor(g.nvidia_driver_version)) |major| {
             if (major < min_nvidia_driver_major) {
-                const msg = try std.fmt.allocPrint(a, "NVIDIA driver {s} on {s} is below required R580 (CUDA 13.0)", .{ g.nvidia_driver_version, name });
-                defer a.free(msg);
-                return ownedResult(a, .gpu_driver, .fail, msg, null, cudaDriverUpgradeFix(g.os));
+                return fmtResult(a, .gpu_driver, .fail, "NVIDIA driver {s} on {s} is below required R580 (CUDA 13.0)", .{ g.nvidia_driver_version, name }, null, cudaDriverUpgradeFix(g.os));
             }
             const mem_lbl = if (g.nvidia_vram_mib > 0)
                 try std.fmt.allocPrint(a, "{d:.1} GiB VRAM", .{@as(f64, @floatFromInt(g.nvidia_vram_mib)) / 1024.0})
@@ -271,37 +275,25 @@ pub fn evaluateGpu(a: Allocator, g: GpuInfo) Allocator.Error!CheckResult {
             else
                 try a.dupe(u8, "VRAM unmeasured");
             defer a.free(mem_lbl);
-            const msg = try std.fmt.allocPrint(a, "CUDA ready: {d}x {s} ({s}), driver {s} (>= R580)", .{ g.nvidia_gpu_count, name, mem_lbl, g.nvidia_driver_version });
-            defer a.free(msg);
-            return ownedResult(a, .gpu_driver, .ok, msg, null, null);
+            return fmtResult(a, .gpu_driver, .ok, "CUDA ready: {d}x {s} ({s}), driver {s} (>= R580)", .{ g.nvidia_gpu_count, name, mem_lbl, g.nvidia_driver_version }, null, null);
         }
-        const msg = try std.fmt.allocPrint(a, "NVIDIA {s} found, but driver version could not be read", .{name});
-        defer a.free(msg);
-        return ownedResult(a, .gpu_driver, .warn, msg, null, "Run `nvidia-smi` and verify NVIDIA driver R580 or newer is installed");
+        return fmtResult(a, .gpu_driver, .warn, "NVIDIA {s} found, but driver version could not be read", .{name}, null, "Run `nvidia-smi` and verify NVIDIA driver R580 or newer is installed");
     }
 
     if (g.rocm_hip_found or g.rocm_kfd_exists) {
         const gpu = if (g.rocm_gpu_name.len > 0) g.rocm_gpu_name else "AMD ROCm GPU";
         if (!g.rocm_hip_found) {
-            const msg = try std.fmt.allocPrint(a, "AMD /dev/kfd found for {s}, but libamdhip64 is missing", .{gpu});
-            defer a.free(msg);
-            return ownedResult(a, .gpu_driver, .fail, msg, null, "Install the ROCm HIP runtime (rocm-hip-runtime) so libamdhip64.so is on the loader path");
+            return fmtResult(a, .gpu_driver, .fail, "AMD /dev/kfd found for {s}, but libamdhip64 is missing", .{gpu}, null, "Install the ROCm HIP runtime (rocm-hip-runtime) so libamdhip64.so is on the loader path");
         }
         if (g.os == .linux and (!g.rocm_kfd_accessible or !g.rocm_in_render_group or !g.rocm_in_video_group)) {
-            const msg = try std.fmt.allocPrint(a, "ROCm libamdhip64 found for {s}, but /dev/kfd or render/video group access is missing", .{gpu});
-            defer a.free(msg);
-            return ownedResult(a, .gpu_driver, .fail, msg, null, "Run `sudo usermod -aG render,video $USER` and log out/in to enable /dev/kfd access");
+            return fmtResult(a, .gpu_driver, .fail, "ROCm libamdhip64 found for {s}, but /dev/kfd or render/video group access is missing", .{gpu}, null, "Run `sudo usermod -aG render,video $USER` and log out/in to enable /dev/kfd access");
         }
-        const msg = try std.fmt.allocPrint(a, "ROCm HIP ready on {s} (libamdhip64 + /dev/kfd)", .{gpu});
-        defer a.free(msg);
-        return ownedResult(a, .gpu_driver, .ok, msg, null, null);
+        return fmtResult(a, .gpu_driver, .ok, "ROCm HIP ready on {s} (libamdhip64 + /dev/kfd)", .{gpu}, null, null);
     }
 
     if (g.vulkan_available) {
         const dev = if (g.vulkan_device_name.len > 0) g.vulkan_device_name else "Vulkan device";
-        const msg = try std.fmt.allocPrint(a, "Vulkan fallback active ({s}); no native Metal/CUDA/ROCm driver found", .{dev});
-        defer a.free(msg);
-        return ownedResult(a, .gpu_driver, .warn, msg, null, "Pass `--backend vulkan`, or install NVIDIA R580+ / AMD ROCm drivers for native kernels");
+        return fmtResult(a, .gpu_driver, .warn, "Vulkan fallback active ({s}); no native Metal/CUDA/ROCm driver found", .{dev}, null, "Pass `--backend vulkan`, or install NVIDIA R580+ / AMD ROCm drivers for native kernels");
     }
 
     return ownedResult(a, .gpu_driver, .fail, "No supported GPU runtime detected (Metal, NVIDIA CUDA R580+, AMD ROCm, or Vulkan)", null, "Install GPU drivers (NVIDIA R580+, AMD ROCm with render/video groups, or Vulkan ICD) and re-run `tensorfold doctor`");
