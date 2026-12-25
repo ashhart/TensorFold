@@ -10,7 +10,7 @@ const reply_text = @import("reply_text.zig");
 const tool_parse = @import("tool_parse.zig");
 const Conn = @import("http_conn.zig").Conn;
 
-const muse_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|eom|>", "<|eot|>" };
+pub const muse_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|eom|>", "<|eot|>" };
 const harmony_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|channel|>", "<|end|>", "<|return|>", "<|call|>" };
 const muse_eos = [_]u32{303}; // <|eot|>
 const harmony_eos = [_]u32{304}; // <|return|>
@@ -26,6 +26,7 @@ const all_bytes = blk: {
 pub const Text = struct {
     harmony: bool = false,
     eom_ends: bool = false, // `<|eom|>` is one of the model's end tokens too
+    named: []const []const u8 = &muse_markers, // the tokens from 300 on
     prompt: []const u8 = "prompt<|start|>assistant", // rendered after `effort=E;`, the effort the template heard
 
     pub fn text(t: *@This()) model_text.Text {
@@ -33,7 +34,7 @@ pub const Text = struct {
     }
 
     fn markers(t: *const Text) []const []const u8 {
-        return if (t.harmony) &harmony_markers else &muse_markers;
+        return if (t.harmony) &harmony_markers else t.named;
     }
 
     fn piece(t: *const Text, id: u32) []const u8 {

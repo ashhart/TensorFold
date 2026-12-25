@@ -68,12 +68,13 @@ test "recipient grammar: every kind after a thought and the answer's header, a s
     }
 }
 
-/// An engine that answers `reply`, `stride` tokens at a time, and keeps the structure its request came with.
+/// An engine that answers `reply`, `stride` tokens at a time, and keeps its request's structure and budget.
 const Stub = struct {
     a: Allocator,
     reply: []const u32,
     stride: usize,
     structure: ?api.Structure = null,
+    think_budget: u32 = 0,
 
     fn engine(s: *Stub) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
@@ -84,6 +85,7 @@ const Stub = struct {
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const s: *Stub = @ptrCast(@alignCast(ctx));
         s.structure = request.structure;
+        s.think_budget = request.think_budget;
         if (s.structure) |*st| st.text = s.a.dupe(u8, st.text) catch return error.Busy;
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
         var at: usize = 0;
@@ -102,7 +104,7 @@ const Stub = struct {
     }
 };
 
-const Sent = struct { shown: harness.Shown, structure: ?api.Structure };
+const Sent = struct { shown: harness.Shown, structure: ?api.Structure, think_budget: u32 };
 
 /// `body` answered with `reply` by a server whose grammar library is the stand-in; every compile is freed.
 fn send(a: Allocator, settings: Text, chat: bool, reply: []const u8, stride: usize, body: []const u8) !Sent {
@@ -126,7 +128,7 @@ fn send(a: Allocator, settings: Text, chat: bool, reply: []const u8, stride: usi
     errdefer shown.deinit();
     openai.run(srv, a, shown.out(), .{ .conn = &conn }, chat, (try json.parse(a, body)).ok);
     try expectEqual(fake.compiles, fake.frees);
-    return .{ .shown = shown, .structure = stub.structure };
+    return .{ .shown = shown, .structure = stub.structure, .think_budget = stub.think_budget };
 }
 
 const ask = "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":1024";
@@ -211,6 +213,22 @@ test "recipient grammar: a raw prompt, an open answer, a budget and other famili
         try expectEqual(@as(@FieldType(api.Structure, "holds"), .reply), st.holds);
         try std.testing.expect(std.mem.indexOf(u8, st.text, " to=get_weather<|message|>") != null);
         try expectEqual(ends, std.mem.indexOf(u8, st.text, " to=self<|message|>") == null);
+    }
+}
+
+test "recipient grammar: a thinking budget forces no `</think>` into a reply written as messages" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const tokenizers = [_]struct { []const []const u8, u32 }{
+        .{ &(harness.muse_markers ++ [_][]const u8{"</think>"}), 0 },
+        // no `<|eom|>`, so no messages to recipients: its thought does end with one
+        .{ &.{ "<|start|>", "<|message|>", "<|end|>", "<|eot|>", "</think>" }, 5 },
+    };
+    for (tokenizers) |t| {
+        var got = try send(arena.allocator(), .{ .named = t[0] }, true, " to=user<|message|>{}<|eot|>", 4096, ask ++ object ++ ",\"thinking_budget\":5}");
+        defer got.shown.deinit();
+        try expectEqual(@as(u16, 200), got.shown.status);
+        try expectEqual(t[1], got.think_budget);
     }
 }
 
