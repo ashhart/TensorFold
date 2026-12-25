@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';
+      connect-src 'self' ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'">
+  <title>TensorFold Pocket</title>
+  <link rel="stylesheet" href="pocket.css">
+  <script type="module" src="pocket.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>TensorFold <span>Pocket</span></h1>
+    <p>One small model, run in this tab on WebAssembly and WebGPU, and on the native server over a WebSocket.
+      The badge turns green only when the tokens are the same, bit for bit.</p>
+  </header>
+
+  <section id="badge" class="badge" role="status" aria-live="polite" data-level="none">
+    <strong id="badge-title">NO PARITY CLAIM</strong>
+    <span id="badge-detail">Nothing has been compared yet.</span>
+    <code id="badge-hash"></code>
+  </section>
+
+  <form id="controls" class="card">
+    <label class="wide">Prompt
+      <textarea id="prompt" rows="2" spellcheck="false">Once upon a time</textarea>
+    </label>
+    <label>Tokens <input id="count" type="number" min="2" max="4095" value="96" required></label>
+    <label>Hand over after <input id="handoff" type="number" min="1" max="4095" value="24" required></label>
+    <label class="grow">Native server
+      <input id="server" type="text" value="ws://127.0.0.1:8080/v1/responses" spellcheck="false" required>
+    </label>
+    <div class="buttons">
+      <button id="run" type="submit" disabled>Run</button>
+      <button id="stop" type="button" disabled>Stop</button>
+    </div>
+    <p id="message" class="wide" role="alert"></p>
+  </form>
+
+  <section class="lanes" aria-label="Replies">
+    <article id="lane-wasm" class="card" data-state="idle">
+      <h2>WebAssembly</h2>
+      <p class="about">This tab, in f64</p>
+      <p id="wasm-text" class="text"></p>
+      <p id="wasm-note" class="note"></p>
+      <code id="wasm-hash"></code>
+    </article>
+    <article id="lane-webgpu" class="card" data-state="idle">
+      <h2>WebGPU</h2>
+      <p class="about">This tab, doubles built from 32-bit integers</p>
+      <p id="webgpu-text" class="text"></p>
+      <p id="webgpu-note" class="note"></p>
+      <code id="webgpu-hash"></code>
+    </article>
+    <article id="lane-native" class="card" data-state="idle">
+      <h2>Native server</h2>
+      <p class="about">Streamed over the WebSocket</p>
+      <p id="native-text" class="text"></p>
+      <p id="native-note" class="note"></p>
+      <code id="native-hash"></code>
+    </article>
+    <article id="lane-relay" class="card" data-state="idle">
+      <h2>Relay</h2>
+      <p class="about">Starts in this tab, then hands over to native</p>
+      <p class="text"><mark id="relay-head"></mark><span id="relay-text"></span></p>
+      <p id="relay-note" class="note"></p>
+      <code id="relay-hash"></code>
+    </article>
+  </section>
+
+  <section class="card">
+    <h2>What this run proved</h2>
+    <ul class="checks">
+      <li id="check-arithmetic" data-state="idle">
+        <b>GPU arithmetic</b> <span id="check-arithmetic-text">not run</span>
+      </li>
+      <li id="check-state" data-state="idle">
+        <b>GPU state = WebAssembly</b> <span id="check-state-text">not run</span>
+      </li>
+      <li id="check-wasm" data-state="idle">
+        <b>WebAssembly = native</b> <span id="check-wasm-text">not run</span>
+      </li>
+      <li id="check-webgpu" data-state="idle">
+        <b>WebGPU = native</b> <span id="check-webgpu-text">not run</span>
+      </li>
+      <li id="check-relay" data-state="idle">
+        <b>Relay = native</b> <span id="check-relay-text">not run</span>
+      </li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Model</h2>
+    <p id="model">Loading. If this text stays, serve this folder over http://127.0.0.1, as README.md shows.</p>
+    <code id="model-hash"></code>
+    <label class="file">Open another prepared GGUF <input id="file" type="file" accept=".gguf"></label>
+    <details>
+      <summary>Start the native server</summary>
+      <pre id="command"></pre>
+      <p>It must be the CPU build, serve this same file, and allow this page's origin.</p>
+    </details>
+  </section>
+</main>
+</body>
+</html>
