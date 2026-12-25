@@ -17,6 +17,7 @@ const x3_oz_lane = @import("exl3_ozaki_lane.zig");
 pub const ozaki_moe_lane = @import("exl3_ozaki_moe_lane.zig");
 pub const x3_oz = @import("exl3_proj").exl3_ozaki;
 pub const x3_oz_moe = @import("exl3_proj").exl3_ozaki_moe;
+pub const round_dense = @import("exl3_round_dense.zig");
 
 pub const Mode = x3_to.Mode;
 
@@ -50,6 +51,8 @@ pub const LoadOptions = struct {
     fast_decode: bool = true,
     /// TF_DSV41_EXL3_EXACT: decode's dense mcg sums on the tensor units in the default walk's bits (default off).
     exact: bool = false,
+    /// TF_DSV41_EXL3_ROUND: dense mcg sums on the tensor units, the exact sum rounded once (default off).
+    round: bool = false,
 };
 
 pub const Pipes = struct {
@@ -66,6 +69,8 @@ pub const Pipes = struct {
     fast_decode: ?x3_fd.Pipelines = null,
     /// the opt-in bit-exact tensor-unit lane with its copies and column norms; null leaves every launch as it was
     exact: ?exact_dense.Lane = null,
+    /// the opt-in exactly rounded lane with its copies; null leaves every launch as it was
+    round: ?round_dense.Lane = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -106,7 +111,7 @@ pub const Pipes = struct {
         else
             null;
         errdefer if (tom) |*tp| tp.deinit();
-        var ozl = try x3_oz_lane.load(device, opts.prefill_ozaki, opts.prefill_tensorops == .off);
+        var ozl = try x3_oz_lane.load(device, opts.prefill_ozaki and !opts.round, opts.prefill_tensorops == .off);
         errdefer ozl.deinit();
         if (fail_after_fast) return error.InjectedLoadFailure;
         var fd: ?x3_fd.Pipelines = null;
@@ -120,8 +125,11 @@ pub const Pipes = struct {
             };
         }
         errdefer if (fd) |*q| q.deinit();
+        // one sum cannot be both the default's bits and the exact sum rounded once: with both set, neither loads
+        if (opts.exact and opts.round) return error.Exl3ExactWithRound;
         const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .ozaki = ozl.oz, .ozaki_moe = ozl.ozm, .ozaki_small = ozl.ozs, .ozaki_moe_small = ozl.ozms, .fast_decode = fd, .exact = xl };
+        const rl: ?round_dense.Lane = if (opts.round) try round_dense.Lane.load(device) else null;
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .ozaki = ozl.oz, .ozaki_moe = ozl.ozm, .ozaki_small = ozl.ozs, .ozaki_moe_small = ozl.ozms, .fast_decode = fd, .exact = xl, .round = rl };
     }
 
     pub fn ozakiSmall(p: *const Pipes) ?*const x3_oz.small.Pipelines {
@@ -135,6 +143,7 @@ pub const Pipes = struct {
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.round) |*l| l.deinit();
         if (p.exact) |*l| l.deinit();
         if (p.ozaki_moe_small) |*q| q.deinit();
         if (p.ozaki_small) |*q| q.deinit();
@@ -241,6 +250,7 @@ pub fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
 /// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         if (try x3_to.encodeDense(to, e, m, view(in), view(out), .{ .count = rows, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 })) return;
     }
@@ -270,6 +280,7 @@ fn projExact(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Re
 /// `proj` for a wave the caller closes: the fused launch writes `out` with no scratch and no trailing barrier.
 pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
     if (rows == 0) return;
+    if (round_dense.entry(p, m)) |ent| return round_dense.proj(p, e, m, ent, in, out, rows, f32_out, scratch);
     if (p.tensorops) |*to| {
         const rs: x3.Rows = .{
             .count = rows,
@@ -301,6 +312,7 @@ pub const Wave = struct { m: Matrix, in: Ref, out: Ref, f32_out: bool = false };
 /// A wave of one to eight projections: every sums launch back to back, one barrier, every rotate_out.
 pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !void {
     if (rows == 0 or items.len == 0) return;
+    if (try round_dense.waveBatch(p, e, items, rows, scratch, trail_barrier)) return;
     if (p.ozakiSmall()) |ozs| if (try x3_oz_lane.projWaveBatch(ozs, &p.proj, e, items, rows, scratch, trail_barrier)) return;
     if (p.fast_decode) |fd| {
         var fast = items.len <= 8;
@@ -336,6 +348,7 @@ pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, row
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
 pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !void {
+    if (try round_dense.gateUp(p, e, w1, w3, in, y, yq, rows, limit, scratch)) return;
     if (p.tensorops) |*to| {
         if (p.tensorops_moe) |*moe| {
             const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
@@ -419,24 +432,7 @@ pub fn expertsFast(fp: *const x3_fast.Pipelines, e: mtl.ComputeEncoder, in: Ref,
 }
 
 /// expertsFast whose combine, given `hc`, also writes the hyper-connection post of its output in the same launch.
-pub fn expertsFastPost(
-    fp: *const x3_fast.Pipelines,
-    e: mtl.ComputeEncoder,
-    in: Ref,
-    t: xe.Tables,
-    picks: Ref,
-    wts: Ref,
-    shared_down: Ref,
-    out: Ref,
-    scratch: Ref,
-    rows: u32,
-    hidden: u32,
-    expert_width: u32,
-    topk: u32,
-    limit: f32,
-    has_shared: bool,
-    hc: ?x3_fast.encode.HcPost,
-) !void {
+pub fn expertsFastPost(fp: *const x3_fast.Pipelines, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, picks: Ref, wts: Ref, shared_down: Ref, out: Ref, scratch: Ref, rows: u32, hidden: u32, expert_width: u32, topk: u32, limit: f32, has_shared: bool, hc: ?x3_fast.encode.HcPost) !void {
     const slots: usize = @as(usize, rows) * topk;
     const gu_slots: usize = slots * 2;
     const gu_part = try x3_fast.partialsOffset(hidden, expert_width, gu_slots);
