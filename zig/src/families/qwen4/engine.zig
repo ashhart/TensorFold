@@ -437,15 +437,7 @@ pub fn Engine(comptime G: type) type {
             if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) try e.gpu.shareDrain();
-            try @import("ple_logit_receipts.zig").reportWindow(G, B, e, logits, head_rows, items);
-            off = 0;
-            for (items) |item| {
-                const row = off + item.tokens.len - 1;
-                const slot = try e.own(item.state);
-                slot.has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
-                if (slot.has_logits) try e.reportLogits(slot, "forward", item.state.base_pos + item.tokens.len);
-                off += item.tokens.len;
-            }
+            try @import("ple_logit_receipts.zig").finishForward(G, B, e, logits, head_rows, items);
         }
         /// TF_QWEN4_PROFILE times one-row decode forwards on backends that can split command buffers.
         fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {

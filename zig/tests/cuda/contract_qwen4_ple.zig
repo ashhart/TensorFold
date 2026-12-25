@@ -7,7 +7,7 @@ const common = family.ple_contract;
 const Api = family.cuda_ple.Kernels(cuda);
 const check = @import("check.zig");
 
-const Path = enum { original, fused };
+const Path = enum { original, prompt, fused };
 const Backend = struct {
     pub const name = "cuda";
     pub const Rig = @import("contract_rig.zig").Rig;
@@ -73,7 +73,9 @@ const Backend = struct {
         // the fused launch must not inherit correct bytes from the original.
         for ([_]usize{ 5, 6, 7, 10, 11 }) |i| try b.buffers[i].fill8(0xff, b.storage.stream.handle);
         try b.storage.copy(b.buffers[1], 0, b.original, 0, b.original.len);
-        if (path == .original) {
+        if (path == .prompt) {
+            try b.kernels.?.encodePrompt(&b.storage, rows, b.views, tail_stride);
+        } else if (path == .original) {
             if (last_only) {
                 try b.kernels.?.encodeLastOnly(&b.storage, rows, b.views, 0, true);
             } else try b.kernels.?.testEncode(&b.storage, rows, b.views, tail_stride, control, repeat);
@@ -106,14 +108,16 @@ const Backend = struct {
             const n = if (slot == 11) tail else twin.buffers[slot].len;
             expected.* = try a.dupe(u8, try rig.bytes(twin.buffers[slot].ptr, n));
         }
-        try twin.launchPath(.fused, f.p.rows, tail, .production, 0, true);
-        try twin.storage.drain();
-        for (slots, oracle) |slot, expected| {
-            if (!std.mem.eql(u8, expected, try rig.bytes(twin.buffers[slot].ptr, expected.len))) return error.Qwen4PleWideLastOnlyMismatch;
+        for ([_]Path{ .prompt, .fused }) |path| {
+            try twin.launchPath(path, f.p.rows, tail, .production, 0, true);
+            try twin.storage.drain();
+            for (slots, oracle) |slot, expected| {
+                if (!std.mem.eql(u8, expected, try rig.bytes(twin.buffers[slot].ptr, expected.len))) return error.Qwen4PleWideLastOnlyMismatch;
+            }
+            if (!try rig.intact()) return error.Qwen4PleWideGuard;
+            const rest = try rig.bytes(twin.buffers[11].ptr + tail, twin.buffers[11].len - tail);
+            for (rest) |byte| if (byte != 0xff) return error.Qwen4PleLastOnlyOverwritten;
         }
-        if (!try rig.intact()) return error.Qwen4PleWideGuard;
-        const rest = try rig.bytes(twin.buffers[11].ptr + tail, twin.buffers[11].len - tail);
-        for (rest) |byte| if (byte != 0xff) return error.Qwen4PleLastOnlyOverwritten;
     }
 
     pub fn launch(b: *Backend, r: *Rig, f: common.Fixture, repeat: u32) !void {
@@ -134,7 +138,7 @@ const Backend = struct {
 
             // Last-only writes offset zero, and must equal the original full window's final frame.
             const final = if (f.part == .tail) baseline[baseline.len - tail ..] else baseline;
-            for ([_]Path{ .original, .fused }) |path| {
+            for ([_]Path{ .original, .prompt, .fused }) |path| {
                 try b.launchPath(path, f.p.rows, tail, .production, repeat, true);
                 try b.storage.drain();
                 if (!std.mem.eql(u8, final, try r.bytes(selected.ptr, final.len))) return error.Qwen4PleLastOnlyByteMismatch;

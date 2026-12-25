@@ -419,7 +419,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return &e.batch_s.?;
             }
 
-            /// Profiling runs can compare the exact CUDA PLE tail, rolling history and output logits across serving arms.
+            /// Compare CUDA PLE tails, history and logits across profiled runs.
             pub fn reportPleLogits(e: *Engine, kind: []const u8, seq: *const Seq, position: usize, logits: []const u8) void {
                 if (comptime @import("builtin").is_test) return;
                 if (e.ngram.profile_io == null) return;
