@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const engine = @import("engine.zig");
+const dc = @import("native_dspark_config.zig");
 
 const be = lanes.backend;
 const Engine = engine.Engine;
@@ -12,16 +13,21 @@ const ring = 1024;
 /// The widest verify window: the pending token and 15 drafts (copies from the prompt's own text).
 pub const max_rows = engine.window_rows;
 
-/// A stream's place: its sequence's slot, the rows its last verify left uncommitted, where its prompt pass stands.
+/// A stream's place: its sequence's slot, the rows its last verify left uncommitted, held drafts, fill pos.
 const Lane = struct {
     slot: u32,
     pending_rows: ?usize = null,
+    held: [dc.max_block]u32 = undefined,
+    chances: [dc.max_block]f64 = undefined,
+    held_n: usize = 0,
+    first: ?u64 = null,
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
 };
 
 pub const Lanes = struct {
     e: *Engine,
     whole: bool = false, // prompt passes run whole: no other stream's round between chunks (checks compare)
+    mtp_confidence: ?f64 = null,
     shared: u64 = 0, // forwards that held several streams' windows (checks read it)
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
@@ -43,6 +49,8 @@ pub const Lanes = struct {
         .verify = verifyFn,
         .keep = keepFn,
         .draft = draftFn,
+        .held = heldFn,
+        .probabilities = chancesFn,
         .release = releaseFn,
     };
     const steps_vt: be.Backend.VTable = vt: {
@@ -51,13 +59,22 @@ pub const Lanes = struct {
         break :vt v;
     };
 
-    /// Round loop: exact windows of max_rows (copies), multi-stream windows in one forward; no draft head.
+    /// Round loop facts: exact windows of max_rows, optional DSpark drafter, multi-stream shared verify.
     pub fn facts(self: *const Lanes) lanes.Model {
-        _ = self;
+        const ds = self.e.dspark;
+        const head = ds != null;
+        const depth: u32 = if (ds) |d| d.c.depth() else 0;
+        const has_conf = if (ds) |d| d.w.has_conf else false;
         return .{
             .exact_width = max_rows,
             .gpu_tokens = false,
+            .mtp = head,
+            .speculate = head,
             .speculate_early = false,
+            .drafts = depth,
+            .draft_streams = head,
+            .mtp_step_ms = if (head) 1.5 else 0,
+            .draft_confidence = if (head and has_conf) self.mtp_confidence else null,
             .hidden_rows = true,
             .batch_rows = engine.shared_rows,
             .max_streams = engine.max_shared,
@@ -126,7 +143,8 @@ pub const Lanes = struct {
     fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
         const self = of(ptr);
         const from = try self.opening(s);
-        _ = self.take(try self.e.prefill(s.prompt(), from, cancelOf(s), marksOf(s)));
+        const first = try self.e.prefill(s.prompt(), from, cancelOf(s), marksOf(s));
+        self.lanes.getPtr(s).?.first = self.take(first);
     }
 
     /// One prompt chunk (fillOne runs other rounds between); returns true once the first token is drawn.
@@ -140,7 +158,7 @@ pub const Lanes = struct {
         errdefer l.fill = null;
         const step = try self.e.prefillChunk(s.prompt(), at, cancelOf(s), marksOf(s));
         if (step.first) |first| {
-            _ = self.take(first);
+            l.first = self.take(first);
             l.fill = null;
             return true;
         }
@@ -148,16 +166,21 @@ pub const Lanes = struct {
         return false;
     }
 
-    /// Start prompt pass: bind slot with fresh sequence and optional kept-state resume point.
+    /// Start prompt pass: bind slot with fresh sequence, encode any images, and optional kept-state resume.
     fn opening(self: *Lanes, s: *lanes.Stream) !?engine.Resume {
         const ids = s.prompt();
         if (ids.len + s.max_new + max_rows >= self.e.capacity) return error.PromptTooLong;
+        if (s.images.len > 0 and self.e.images == null) return error.NoVision;
         const l = try self.seat(s);
         l.pending_rows = null;
+        l.held_n = 0;
+        l.first = null;
         l.fill = null;
         try self.e.begin(s.sampling);
         s.cached = 0;
-        return self.resumeFrom(s, ids.len);
+        const from = self.resumeFrom(s, ids.len);
+        if (s.images.len > 0) try self.e.encodeImages(s.images, ids.len, if (from) |r| r.at else 0);
+        return from;
     }
 
     fn marksOf(s: *lanes.Stream) ?engine.Marks {
@@ -185,7 +208,8 @@ pub const Lanes = struct {
     fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
         const self = of(ptr);
         if (position != s.prompt_len) return error.PositionMismatch;
-        return self.next - 1;
+        const l = self.lanes.getPtr(s) orelse return error.UnknownStream;
+        return l.first orelse error.NoFirstToken;
     }
 
     fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
@@ -202,15 +226,15 @@ pub const Lanes = struct {
         return self.drawn[handle % ring];
     }
 
-    /// A window's ids (pending token, then its drafts) checked against the bound sequence's position.
-    fn windowIds(self: *Lanes, w: be.Window, ids: *[max_rows]u32) ![]const u32 {
+    /// A window's ids (pending token, then held or copied drafts) checked against the bound sequence's position.
+    fn windowIds(self: *Lanes, l: *const Lane, w: be.Window, ids: *[max_rows]u32) ![]const u32 {
         if (w.parents != null) return error.TreesNotBuilt;
         const rows = w.rows();
         if (rows > max_rows) return error.WindowTooWide;
-        if (w.held > 0) return error.NoHeldDrafts;
+        if (w.held > l.held_n) return error.NoHeldDrafts;
         const pos = self.e.pos();
         for (w.positions, 0..) |p, r| if (p != pos + 1 + r) return error.PositionMismatch;
-        const drafts = w.tokens;
+        const drafts = if (w.held > 0) l.held[0..w.held] else w.tokens;
         ids[0] = w.pending;
         @memcpy(ids[1..][0..drafts.len], drafts);
         return ids[0..rows];
@@ -223,7 +247,7 @@ pub const Lanes = struct {
         for (windows, out) |w, *o| {
             const l = try self.bind(w.stream, null);
             var ids: [max_rows]u32 = undefined;
-            const got = try self.windowIds(w, &ids);
+            const got = try self.windowIds(l, w, &ids);
             try self.e.verify(got, o.sampled[0..got.len]);
             @memcpy(o.drafts[0 .. got.len - 1], got[1..]);
             l.pending_rows = got.len;
@@ -238,7 +262,7 @@ pub const Lanes = struct {
         var lane: [engine.max_shared]*Lane = undefined;
         for (windows, out[0..windows.len], 0..) |w, o, k| {
             lane[k] = try self.bind(w.stream, null);
-            const got = try self.windowIds(w, &ids[k]);
+            const got = try self.windowIds(lane[k], w, &ids[k]);
             parts[k] = .{ .slot = lane[k].slot, .ids = got, .out = o.sampled[0..got.len] };
         }
         try self.e.verifyShared(parts[0..windows.len]);
@@ -258,11 +282,59 @@ pub const Lanes = struct {
         }
     }
 
-    /// No draft head is loaded (facts' mtp is false): the round loop never asks; refused by name if it does.
+    fn value(self: *const Lanes, feed: be.Feed) u32 {
+        return switch (feed) {
+            .handle => |h| self.drawn[h % ring],
+            .value => |v| v,
+        };
+    }
+
+    /// DSpark drafting: commit kept rows on each stream, then propose up to block drafts per stream.
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
-        _ = ptr;
-        _ = requests;
-        return error.NoDraftHead;
+        const self = of(ptr);
+        const ds = self.e.dspark orelse return error.NoDraftHead;
+        const max_depth: usize = ds.c.depth();
+        for (requests) |r| {
+            const l = try self.bind(r.stream, if (r.rows) |rows| rows.len else null);
+            const anchor = self.e.pos();
+            if (r.position != anchor + 1) return error.PositionMismatch;
+            if (r.lanes != null) return error.TreesNotBuilt;
+            const pending = if (r.rows) |rows| blk: {
+                for (rows, 0..) |row, j| if (row != j) return error.TreesNotBuilt;
+                break :blk r.follow[rows.len - 1];
+            } else self.value(r.first orelse return error.NoFirstToken);
+            const depth = @min(r.depth, max_depth);
+            if (depth == 0) {
+                l.held_n = 0;
+                continue;
+            }
+            var confs: [dc.max_block]f32 = undefined;
+            try self.e.draft(pending, anchor, depth, l.held[0..depth], confs[0..depth], null);
+            for (0..depth) |i| l.chances[i] = confs[i];
+            l.held_n = depth;
+        }
+    }
+
+    fn heldFn(ptr: *anyopaque, s: *lanes.Stream, out: []u32) anyerror!void {
+        const l = of(ptr).lanes.getPtr(s) orelse return error.UnknownStream;
+        if (out.len > l.held_n) return error.NoHeldDrafts;
+        @memcpy(out, l.held[0..out.len]);
+    }
+
+    fn chancesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) anyerror!bool {
+        const self = of(ptr);
+        const ds = self.e.dspark orelse return false;
+        if (!ds.w.has_conf) return false;
+        const l = self.lanes.getPtr(s) orelse return false;
+        if (l.held_n == 0) return false;
+        const n = @min(out.len, l.held_n);
+        var reach: f64 = 1.0;
+        for (out[0..n], l.chances[0..n]) |*o, p| {
+            reach *= p;
+            o.* = reach;
+        }
+        for (out[n..]) |*o| o.* = 0;
+        return true;
     }
 
     /// The stream left the rounds: its sequence freed (slot 0 stays for the next stream).
