@@ -45,7 +45,8 @@ fn hasWork(h: anytype) bool {
     return h.closing.load(.acquire) or h.queued.items.len != 0 or h.admitted.items.len != 0 or
         h.filling.items.len != 0 or hasPendingCancels(h) or h.core.activeCount() != 0 or
         h.lone_job != null or h.scores.asks.items.len != 0 or h.mem_ops.asks.items.len != 0 or
-        h.lesson_open or h.lessons.items.len != 0;
+        h.lesson_open or h.lessons.items.len != 0 or
+        @import("lane_activity.zig").hasPendingDiskWrites(h);
 }
 
 /// Observe active work under the host lock, without a clock read or backend operation on an active request.
@@ -222,4 +223,79 @@ test "Metal idle release: a refused restoration rearms idle cleanup for partiall
     try std.testing.expectError(error.Busy, activity.restoreWork(&h));
     try std.testing.expect(h.idle_reclaim.?.since == null);
     try std.testing.expect(!h.idle_reclaim.?.transient_done and !h.idle_reclaim.?.slots_done);
+}
+
+test "Metal idle release: pending SSD disk or imprint writes hold reclamation until drained" {
+    const activity = @import("lane_activity.zig");
+    const Items = struct { items: []const u8 = &.{} };
+    const Asks = struct { asks: Items = .{} };
+    const Core = struct {
+        fn activeCount(_: *const @This()) usize {
+            return 0;
+        }
+    };
+    const Disk = struct {
+        pending: bool = false,
+        pub fn hasPendingDiskWrites(d: *const @This()) bool {
+            return d.pending;
+        }
+    };
+    const Imprint = struct {
+        key: ?u64 = null,
+        fail: bool = false,
+        pub fn pendingWrite(im: *const @This()) !?u64 {
+            if (im.fail) return error.ImprintRead;
+            return im.key;
+        }
+    };
+    const Store = struct { disk: ?*Disk = null, imprint: ?*Imprint = null };
+    const H = struct {
+        io: std.Io = std.testing.io,
+        idle_reclaim: ?Owner,
+        closing: std.atomic.Value(bool) = .init(false),
+        queued: Items = .{},
+        admitted: Items = .{},
+        filling: Items = .{},
+        cancels: Items = .{},
+        lessons: Items = .{},
+        scores: Asks = .{},
+        mem_ops: Asks = .{},
+        lesson_open: bool = false,
+        lone_job: ?u8 = null,
+        core: *Core,
+        cache: ?*Store = null,
+    };
+    const Calls = struct {
+        count: usize = 0,
+        fn reclaim(ctx: *anyopaque, _: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.count += 1;
+        }
+    };
+    var core: Core = .{};
+    var disk: Disk = .{};
+    var imprint: Imprint = .{};
+    var store: Store = .{ .disk = &disk, .imprint = &imprint };
+    var calls: Calls = .{};
+    var h: H = .{ .core = &core, .cache = &store, .idle_reclaim = .{ .ctx = &calls, .reclaim = Calls.reclaim, .since = 0 } };
+    for (0..3) |case| {
+        disk.pending = case == 0;
+        imprint.key = if (case == 1) 42 else null;
+        imprint.fail = case == 2;
+        h.idle_reclaim.?.since = 0;
+        try std.testing.expect(activity.hasPendingDiskWrites(&h));
+        observeBusy(&h);
+        step(&h);
+        try std.testing.expect(h.idle_reclaim.?.since == null);
+        try std.testing.expectEqual(@as(usize, 0), calls.count);
+    }
+    disk.pending = false;
+    imprint.key = null;
+    imprint.fail = false;
+    try std.testing.expect(!activity.hasPendingDiskWrites(&h));
+    step(&h);
+    try std.testing.expect(h.idle_reclaim.?.since != null);
+    const start = h.idle_reclaim.?.since.?;
+    h.idle_reclaim.?.poll(start + grace_ns, false);
+    try std.testing.expectEqual(@as(usize, 2), calls.count);
 }
