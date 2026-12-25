@@ -1,4 +1,4 @@
-//! Live Metal check: fused UTQ dispatches write the bits of Qwen4's separate hyper-connection and projection kernels.
+//! Live Metal check: fused UTQ dispatches match Qwen4's separate hyper-connection and projection kernels.
 
 const std = @import("std");
 const core = @import("core");

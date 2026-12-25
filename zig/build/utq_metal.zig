@@ -1,4 +1,4 @@
-//! Build targets for clean-room native Metal `utq.v1` projection shaders, host ABI/store tests, and GPU store tests.
+//! Build targets for clean-room Metal `utq.v1` shaders, host ABI/store tests, and GPU store tests.
 
 const std = @import("std");
 

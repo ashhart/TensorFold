@@ -80,6 +80,7 @@ fn enabled(g: anytype) bool {
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
     if (!enabled(g)) return false;
     if (w0.exl3_halves != 0 or w1.exl3_halves != 0) return false;
+    if (comptime @hasDecl(@TypeOf(w0), "isUtq")) if (w0.isUtq() or w1.isUtq()) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(@TypeOf(g.*).Metal);
     var p0 = w0.params;

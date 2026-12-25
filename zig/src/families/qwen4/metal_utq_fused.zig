@@ -35,7 +35,7 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
     const all = slots[0..matrices.len];
     if (col != out.width or !W.Fused.fits(all)) return false;
     const shape = W.launch.dense.Shape.pick(x.rows, W.Fused.groups(all));
-    if (shape == .wide) return false;
+    if (shape == .wide or (rotated != null and x.width > W.launch.dense.narrow_k_max)) return false;
     const from: W.Ref = .{ .buf = x.buffer, .off = x.offset };
     const enc = try g.encoder();
     var rot: ?W.Ref = null;
@@ -116,9 +116,11 @@ pub fn routed(g: anytype, layer: usize, router: anytype, shared_router: anytype,
     slots[0] = (try slot(g, router, ref(logits), logits.width, .none)) orelse return false;
     slots[1] = (try slot(g, shared_router, ref(shared_gate), 1, .none)) orelse return false;
     if (slots[0].kind == .trellis or slots[1].kind == .trellis) return false;
+    const shape = W.launch.dense.Shape.pick(x.rows, W.Fused.groups(&slots));
+    if (shape == .wide) return false;
     const c = g.c;
     const enc = try g.encoder();
-    try u.fused.encodeMulti(enc, &slots, ref(x), u.lut(), x.width, x.rows, 1, W.launch.dense.Shape.pick(x.rows, W.Fused.groups(&slots)), null);
+    try u.fused.encodeMulti(enc, &slots, ref(x), u.lut(), x.width, x.rows, 1, shape, null);
     // One expert per row: any pick clamps to it.
     const one: W.launch.moe.Shape = .{ .experts = 1, .top_k = 1, .hidden = c.hidden, .inter = c.intermediate };
     try u.moe.gateUpRows(enc, own, one, .{ .x = ref(x), .picks = ref(picks), .acts = ref(shared_act), .out = ref(shared), .lut = u.lut() }, x.rows);

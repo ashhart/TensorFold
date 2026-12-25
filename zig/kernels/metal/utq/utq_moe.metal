@@ -25,7 +25,7 @@ struct UtqRotArgs {
     uint pad0;
 };
 
-// The dense MLP's own SwiGLU arithmetic: a shared expert gives the same bits here and through separate projections.
+// Dense MLP SwiGLU arithmetic: shared experts produce identical bits here and via separate projections.
 static inline bfloat utq_swiglu(float gate, float up) {
     const float gv = float(bfloat(gate));
     const float uv = float(bfloat(up));
