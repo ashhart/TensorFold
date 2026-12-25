@@ -20,15 +20,6 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_cuda_prefill_host.zig").steps(b, parent);
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // checks device EXL3 support
     @import("qwen4_projection_order.zig").steps(b);
-    const split_step = b.step("test-weight-only-split-host", "Small-row split planner dimensions and bounds in Debug and ReleaseSafe");
-    const qualification_step = b.step("test-qwen4-small-row-host", "Production NAX loader and block byte qualification in Debug and ReleaseSafe");
-    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
-        const split = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_split.zig"), .target = b.graph.host, .optimize = opt });
-        split_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = split })).step);
-        const qualification_core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = opt });
-        const qualification = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_host.zig"), .target = b.graph.host, .optimize = opt, .link_libc = true, .imports = &.{.{ .name = "core", .module = qualification_core }} });
-        qualification_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qualification })).step);
-    }
     // The Vulkan QSA PARTS loop's barrier-batching contract, pinned to the shader source.
     const qsa_parts_files = b.addWriteFiles();
     _ = qsa_parts_files.addCopyFile(b.path("zig/kernels/vulkan/qwen4_qsa.comp"), "qwen4_qsa.comp");
@@ -43,12 +34,21 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const qsa_parts_step = b.step("test-qwen4-qsa-parts-contract-host", "The Vulkan Qwen4 QSA PARTS barrier batching and arithmetic order, pinned to the shader source");
     qsa_parts_step.dependOn(&b.addRunArtifact(qsa_parts_contract).step);
     parent.dependOn(qsa_parts_step);
+    const split = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_split.zig"), .target = b.graph.host }) });
+    b.step("test-weight-only-split-host", "Small-row split planner dimensions, partial bounds and ragged widths").dependOn(&b.addRunArtifact(split).step);
+    const qualification = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_host.zig"), .target = b.graph.host, .link_libc = true });
+    b.step("test-qwen4-small-row-host", "Production NAX loader and strict block byte qualification without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qualification })).step);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    qualification.addImport("core", core);
+    const off = b.createModule(.{ .root_source_file = b.path("zig/weight_only_metal_off_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+    b.step("test-weight-only-metal-off-host", "Production default constructors and dispatch traces against frozen main without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = off })).step);
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    // Admission tests read routed fixtures through the family's n-gram and graph modules.
+    for ([_]*std.Build.Module{ qualification, off }) |root| for ([_][]const u8{ "hybrid_graph", "hybrid_ngram" }) |name| root.addImport(name, family.import_table.get(name).?);
     b.step("test-qwen4-stream-capacity-host", "Qwen4 64-stream bounds, packing and host parity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 64 streams:"} })).step);
     b.step("test-qwen4-scratch-host", "CUDA scratch lifetimes, alias controls and TFQ reservation savings")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 scratch lifetime:"} })).step);
