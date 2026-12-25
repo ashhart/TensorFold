@@ -51,7 +51,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Prompt rows one fused attention launch takes (their selections staged att_rows at a time).
         pub const fused_rows: usize = 1024;
         /// Lanes one attention launch takes at once (fn_lanes MAX); the table of addresses.
-        pub const attn_lanes: usize = 32;
+        pub const attn_lanes: usize = 64;
         pub const lanes_ptrs: usize = (wt.layers_n / 4) * attn_lanes * 4 * 8;
         pub const lanes_bytes: usize = lanes_ptrs + (4 * attn_lanes + att_rows) * 4;
         /// Rows a pass holds at most unless asked for more.

@@ -151,8 +151,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expect(!try ple_lanes.copyTaps(&no_taps, 0, 10240));
             try t.expectEqual(@as(usize, 0), Mock.calls);
 
+            try t.expectEqual(@as(usize, 64), ple_lanes.max_lanes);
             var too_many: [ple_lanes.max_lanes + 1]parts.Lane = undefined;
             for (&too_many, 0..) |*l, i| l.* = mkLane(&d, 0x10000 + i * 0x100, 2, 0x80000 + i * 0x100);
+            for ([_]usize{ 33, ple_lanes.max_lanes }) |n| {
+                var wide = p;
+                wide.lanes = too_many[0..n];
+                wide.uploads = 0;
+                wide.ple_lanes_staged = try ple_lanes.stage(&wide);
+                try t.expect(wide.ple_lanes_staged);
+                wide.tap_lanes_staged = try ple_lanes.stageTaps(&wide);
+                try t.expect(wide.tap_lanes_staged);
+                const wide_ple: []const ple_lanes.Lane = @alignCast(std.mem.bytesAsSlice(ple_lanes.Lane, sc.hostPleLanes()));
+                const wide_tap: []const ple_lanes.Lane = @alignCast(std.mem.bytesAsSlice(ple_lanes.Lane, sc.hostTapLanes()));
+                for (32..n) |i| {
+                    try t.expectEqual(@as(u64, 0x10000 + i * 0x100), wide_ple[i].tail);
+                    try t.expectEqual(@as(c_int, @intCast(i * 2)), wide_ple[i].row0);
+                    try t.expectEqual(@as(c_int, 2), wide_ple[i].rows);
+                    try t.expectEqual(@as(u64, 0x80000 + i * 0x100), wide_tap[i].tail);
+                }
+                Mock.calls = 0;
+                try t.expect(try ple_lanes.copyTaps(&wide, 2, 10240));
+                try t.expectEqual(@as(c_uint, @intCast(n)), Mock.last_gz);
+            }
             var over = p;
             over.lanes = &too_many;
             try t.expect(!try ple_lanes.stage(&over));
