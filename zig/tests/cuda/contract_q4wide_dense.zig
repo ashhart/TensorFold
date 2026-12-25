@@ -31,11 +31,95 @@ const controls = [_]struct { variant: fx.Variant, fault: Fault }{
     .{ .variant = .{ .format = .mlx4, .group = 128 }, .fault = .split_group },
 };
 
+const Tile = enum {
+    wide,
+    narrow,
+    tiny,
+
+    fn symbol(tile: Tile) [:0]const u8 {
+        return switch (tile) {
+            .wide => "tf_q4wide_bf16_64",
+            .narrow => "tf_q4wide_bf16_32",
+            .tiny => "tf_q4wide_bf16_tiny",
+        };
+    }
+
+    fn served(tile: Tile) []const c.Shape {
+        return switch (tile) {
+            .wide => &.{
+                .{ .rows = 128, .n = 64, .k = 384 },
+                .{ .rows = 256, .n = 128, .k = 64 },
+                .{ .rows = 512, .n = 192, .k = 128 },
+                .{ .rows = 1024, .n = 128, .k = 192 },
+                .{ .rows = 128, .n = 64, .k = 8192 },
+                .{ .rows = 8192, .n = 64, .k = 64 },
+                .{ .rows = 128, .n = 8192, .k = 64 },
+            },
+            .narrow => &.{
+                .{ .rows = 64, .n = 32, .k = 384 },
+                .{ .rows = 128, .n = 32, .k = 64 },
+                .{ .rows = 512, .n = 32, .k = 2048 },
+                .{ .rows = 64, .n = 32, .k = 8192 },
+                .{ .rows = 8192, .n = 32, .k = 64 },
+            },
+            .tiny => &.{
+                .{ .rows = 5, .n = 4, .k = 384 },
+                .{ .rows = 2, .n = 1, .k = 64 },
+                .{ .rows = 3, .n = 4, .k = 128 },
+                .{ .rows = 4, .n = 1, .k = 192 },
+                .{ .rows = 129, .n = 1, .k = 384 },
+                .{ .rows = 512, .n = 4, .k = 8192 },
+                .{ .rows = 8192, .n = 1, .k = 64 },
+            },
+        };
+    }
+
+    fn edges(tile: Tile) [3]c.Tile {
+        const k: c.Tile = .{ .size = 64, .step = 64, .min = 64 };
+        return switch (tile) {
+            .wide => .{ .{ .size = 512, .step = 128, .min = 128 }, k, k },
+            .narrow => .{ .{ .size = 512, .step = 64, .min = 64 }, .{}, k },
+            .tiny => .{ .{ .size = 4, .min = 2 }, .{}, k },
+        };
+    }
+
+    fn threads(tile: Tile) u32 {
+        return if (tile == .wide) 256 else 128;
+    }
+
+    fn launch(tile: Tile, s: c.Shape) !cuda.launch.Config {
+        if (s.k == 0 or s.k % 64 != 0 or s.rows < 2 or s.rows > 8192 or s.n == 0)
+            return error.DenseTileShape;
+        const height: usize = switch (tile) {
+            .wide => if (s.n % 64 == 0 and s.rows % 128 == 0) 128 else return error.DenseTileShape,
+            .narrow => if (s.n == 32 and s.rows % 64 == 0) 64 else return error.DenseTileShape,
+            .tiny => if (s.n == 1 or s.n == 4) 4 else return error.DenseTileShape,
+        };
+        return .{
+            .grid = .{ .x = @intCast(@max(1, s.n / 64)), .y = @intCast((s.rows + height - 1) / height) },
+            .block = .{ .x = tile.threads() },
+        };
+    }
+
+    // Gates 1, 2 and 4 cap rows at 8, 64 and 4. Provide a complete physical tile for unmasked loads.
+    fn physical(tile: Tile, s: c.Shape, fill: g.Fill) c.Shape {
+        var shape = s;
+        const cap: usize = switch (fill) {
+            .nonfinite => 8,
+            .random => 64,
+            .stress => 4,
+        };
+        if (tile != .tiny and s.rows == cap) shape.rows = @max(cap, tile.served()[0].rows);
+        return shape;
+    }
+};
+
+const generic_count = fx.variants.len + controls.len;
 pub const Suite = struct {
     mod: cuda.Module,
-    dense: cuda.Function,
     baseline: *const api.Kernels,
-    cases: [fx.variants.len + controls.len]Case,
+    cases: [generic_count + 2 * std.enums.values(Tile).len]Case,
+    used: usize,
 
     pub fn create(gpu: Gpu, stream: cuda.Stream, image: []const u8, baseline: *const api.Kernels, kernels: *std.ArrayList(g.Kernel)) !*Suite {
         const a = gpu.gpa;
@@ -43,18 +127,41 @@ pub const Suite = struct {
         errdefer a.destroy(self);
         self.mod = try cuda.Module.load(gpu.d, image);
         errdefer self.mod.unload();
-        self.dense = try self.mod.function("tf_q4wide_dense");
+        const dense = try self.mod.function("tf_q4wide_dense");
         self.baseline = baseline;
         try kernels.ensureUnusedCapacity(a, self.cases.len);
-        for (&self.cases, 0..) |*case, i| {
+        const start = kernels.items.len;
+        errdefer kernels.shrinkRetainingCapacity(start);
+        for (self.cases[0..generic_count], 0..) |*case, i| {
             const clean = i < fx.variants.len;
             case.* = .{
                 .rig = .{ .gpu = gpu, .s = stream },
                 .suite = self,
+                .function = dense,
                 .variant = if (clean) fx.variants[i] else controls[i - fx.variants.len].variant,
                 .fault = if (clean) .clean else controls[i - fx.variants.len].fault,
             };
             kernels.appendAssumeCapacity(case.kernel());
+        }
+        self.used = generic_count;
+        if (try gpu.ctx.capability() == 121) {
+            for (std.enums.values(Tile)) |tile| {
+                const function = try self.mod.function(tile.symbol());
+                if (try function.occupancy(tile.threads(), 0) == 0) return error.Q4wideLaunchResources;
+                for ([_]Fault{ .clean, .lane_order }) |fault| {
+                    const case = &self.cases[self.used];
+                    case.* = .{
+                        .rig = .{ .gpu = gpu, .s = stream },
+                        .suite = self,
+                        .function = function,
+                        .tile = tile,
+                        .variant = .{ .format = .bf16 },
+                        .fault = fault,
+                    };
+                    kernels.appendAssumeCapacity(case.kernel());
+                    self.used += 1;
+                }
+            }
         }
         return self;
     }
@@ -62,7 +169,7 @@ pub const Suite = struct {
     pub fn destroy(self: *Suite) void {
         const a = self.cases[0].rig.gpu.gpa;
         self.cases[0].rig.s.synchronize() catch return;
-        for (&self.cases) |*case| Case.release(case);
+        for (self.cases[0..self.used]) |*case| Case.release(case);
         self.mod.unload();
         a.destroy(self);
     }
@@ -135,6 +242,8 @@ fn fixture(a: std.mem.Allocator, v: fx.Variant, s: c.Shape, fill: g.Fill, seed: 
 const Case = struct {
     rig: Rig,
     suite: *Suite,
+    function: cuda.Function = undefined,
+    tile: ?Tile = null,
     variant: fx.Variant,
     fault: Fault,
     label: [96]u8 = undefined,
@@ -158,6 +267,7 @@ const Case = struct {
     }
 
     fn served(self: *const Case) []const c.Shape {
+        if (self.tile) |tile| return if (self.fault == .clean) tile.served() else tile.served()[0..1];
         return switch (self.fault) {
             .clean => &shapes,
             .omit_row => &.{double_tail},
@@ -167,7 +277,7 @@ const Case = struct {
 
     fn kernel(self: *Case) g.Kernel {
         const v = self.variant;
-        const name = std.fmt.bufPrint(&self.label, "tf_q4wide_dense {t} g{d} {t} {t}", .{ v.format, v.group, v.scale_kind, self.fault }) catch unreachable;
+        const name = std.fmt.bufPrint(&self.label, "{s} {t} g{d} {t} {t}", .{ if (self.tile) |tile| tile.symbol() else "tf_q4wide_dense", v.format, v.group, v.scale_kind, self.fault }) catch unreachable;
         const k = step(v);
         const clean = self.fault == .clean;
         return .{
@@ -180,7 +290,7 @@ const Case = struct {
                 .accum = .f32,
                 .out = .bf16,
                 .depth = depth,
-                .tiles = if (!clean) @splat(.{}) else .{ .{ .size = 128 }, .{ .size = 32 }, .{ .size = @max(64, k), .step = k, .min = k } },
+                .tiles = if (!clean) @splat(.{}) else if (self.tile) |tile| tile.edges() else .{ .{ .size = 128 }, .{ .size = 32 }, .{ .size = @max(64, k), .step = k, .min = k } },
                 .served = self.served(),
             },
         };
@@ -197,17 +307,19 @@ const Case = struct {
         if (self.fault != .clean and !std.meta.eql(s, self.served()[0])) return false;
         const k = step(self.variant);
         if (s.rows == 0 or s.rows > 8192 or s.n == 0 or s.n > 8192 or s.k == 0 or s.k > 8192 or s.k % k != 0) return false;
+        const shape = if (self.tile) |tile| tile.physical(s, fill) else s;
+        if (self.tile) |tile| _ = try tile.launch(shape);
         const r = &self.rig;
         r.reset();
         if (self.arena) |*arena| arena.deinit();
         self.arena = .init(r.gpu.gpa);
-        self.f = try fixture(self.arena.?.allocator(), self.variant, s, fill, seed);
+        self.f = try fixture(self.arena.?.allocator(), self.variant, shape, fill, seed);
         self.shape = s;
         self.stride = s.n + @as(usize, if (s.rows == 512) 0 else 7);
         const f = self.f;
         for (&self.inputs, [_][]const u8{ std.mem.sliceAsBytes(f.x), f.weight, f.scales, f.biases }) |*buf, bytes|
             buf.* = .{ .d = r.gpu.d, .ptr = try r.input(bytes), .len = bytes.len };
-        self.out = try r.output(2 * s.rows * self.stride);
+        self.out = try r.output(2 * shape.rows * self.stride);
         self.base = .{ .d = r.gpu.d, .ptr = try r.scratch(2 * self.count()), .len = 2 * self.count() };
         return true;
     }
@@ -242,17 +354,23 @@ const Case = struct {
         args.add(self.out);
         args.add(p);
         args.add(@as(c_int, @intCast(self.stride)));
-        try cuda.launch.launch(self.suite.dense, .{
+        const config: cuda.launch.Config = if (self.tile) |tile| blk: {
+            if (tile != .tiny and (ptrs[0] | ptrs[1]) & 15 != 0) return error.DenseTileAlignment;
+            break :blk try tile.launch(.{ .rows = @intCast(p.rows), .n = self.shape.n, .k = self.shape.k });
+        } else .{
             .grid = .{ .x = @intCast((self.shape.n + 31) / 32), .y = @intCast((self.shape.rows + 127) / 128) },
             .block = .{ .x = 256 },
-        }, r.s, &args);
+        };
+        try cuda.launch.launch(self.function, config, r.s, &args);
         try r.s.synchronize();
     }
 
     fn output(ctx: *anyopaque) anyerror![]const u8 {
         const self: *Case = @ptrCast(@alignCast(ctx));
         _ = try self.rig.outputBytes();
-        const bytes = try compact(self.rig.outs.items, self.shape, self.stride);
+        var physical = self.shape;
+        physical.rows = @intCast(self.f.p.rows);
+        const bytes = try compact(self.rig.outs.items, physical, self.stride);
         switch (self.fault) {
             .clean => {},
             .omit_row => if (!std.mem.allEqual(u8, bytes[bytes.len - 2 * self.shape.n ..], 0xff)) return error.DenseTailControl,
@@ -393,5 +511,66 @@ test "q4wide dense stress separates both low precision sums in each order" {
                 try std.testing.expect(!std.math.isFinite(got[0]) or @abs(want[0] - got[0]) >= 100 * c.boundExact(case.kernel().spec, want[0]));
             }
         }
+    }
+}
+
+test "q4wide BF16 gates launch only complete unmasked grids and bounded tiny tails" {
+    const t = std.testing;
+    for (std.enums.values(Tile)) |tile| {
+        var case: Case = .{ .rig = undefined, .suite = undefined, .variant = .{ .format = .bf16 }, .fault = .clean, .tile = tile };
+        const spec = case.kernel().spec;
+        try t.expect(std.mem.startsWith(u8, spec.name, tile.symbol()));
+        try t.expectEqualStrings("tf_qwen4_projection", spec.replaces.?);
+        const list = try c.shapes(t.allocator, spec);
+        defer t.allocator.free(list);
+        for (list) |s| {
+            const cfg = try tile.launch(s);
+            try t.expectEqualDeep(s, tile.physical(s, .random));
+            try t.expectEqual(if (tile == .wide) @as(u32, 256) else 128, cfg.block.x);
+            try t.expectEqual(0, cfg.shared);
+            switch (tile) {
+                .wide => {
+                    try t.expectEqual(s.n, 64 * cfg.grid.x);
+                    try t.expectEqual(s.rows, 128 * cfg.grid.y);
+                },
+                .narrow => {
+                    try t.expectEqual(1, cfg.grid.x);
+                    try t.expectEqual(32, s.n);
+                    try t.expectEqual(s.rows, 64 * cfg.grid.y);
+                },
+                .tiny => {
+                    try t.expectEqual(1, cfg.grid.x);
+                    try t.expectEqual((s.rows + 3) / 4, cfg.grid.y);
+                    try t.expect(s.n == 1 or s.n == 4);
+                },
+            }
+        }
+        for ([_]g.Fill{ .nonfinite, .random, .stress }, [_]usize{ 8, 64, 4 }) |fill, cap| {
+            var s = spec.served[0];
+            s.rows = @min(s.rows, cap);
+            if (fill == .stress) s.k = 8192;
+            const physical = tile.physical(s, fill);
+            _ = try tile.launch(physical);
+            var arena = std.heap.ArenaAllocator.init(t.allocator);
+            defer arena.deinit();
+            const f = try fixture(arena.allocator(), case.variant, physical, fill, 11);
+            try t.expectEqual(physical.rows * s.k, f.x.len);
+            try t.expect(physical.rows >= s.rows);
+            try t.expectEqual(64, f.p.group);
+        }
+        case.fault = .lane_order;
+        const control = case.kernel();
+        try t.expectEqual(g.Gate.shapes, control.control.?);
+        try t.expectEqual(384, control.spec.served[0].k);
+        _ = try tile.launch(control.spec.served[0]);
+        var bad = spec.served[0];
+        bad.k -= 1;
+        try t.expectError(error.DenseTileShape, tile.launch(bad));
+        bad = spec.served[0];
+        bad.n -= 1;
+        try t.expectError(error.DenseTileShape, tile.launch(bad));
+        bad = spec.served[0];
+        bad.rows = if (tile == .tiny) 1 else bad.rows - 1;
+        try t.expectError(error.DenseTileShape, tile.launch(bad));
     }
 }

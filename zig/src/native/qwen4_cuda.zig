@@ -294,6 +294,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (F.ple_populate.refusal()) |why| {
+        problem.* = why;
+        return null;
+    }
     if (try pleBoundRefusal(a, io, o)) |why| {
         problem.* = why;
         return null;
@@ -326,6 +330,10 @@ fn pleBoundRefusal(a: std.mem.Allocator, io: std.Io, o: Api.Open) !?[]const u8 {
     const room = P.hostRoom(a, io) catch return "TF_QWEN4_PLE_HOST_MIB: available host memory cannot be measured";
     if (cap > room) return try std.fmt.allocPrint(a, "TF_QWEN4_PLE_HOST_MIB: {d} MiB is more than the host's {d} MiB available", .{ cap >> 20, room >> 20 });
     return null;
+}
+
+test "Qwen4 PLE populate reaches the CUDA engine's GPU type" {
+    try std.testing.expect(F.ple_populate.applies(G));
 }
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
