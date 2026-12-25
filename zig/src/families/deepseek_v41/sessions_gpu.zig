@@ -19,6 +19,7 @@ const dspark_emit = @import("dspark_emit.zig");
 const sessions = kv.sessions;
 const Store = sessions.Store;
 const Blob = sessions.disk.Blob;
+const Spill = sessions.restore.Spill;
 
 pub const Error = error{ NoPool, BadBlob, SlotNotActive };
 
@@ -233,16 +234,16 @@ pub const Sessions = struct {
         _ = try s.restoreAs(id, want, if (ids.len > 0) p else null);
     }
 
-    /// A follower: the leader's admission (forward.zig op_sess_admit: [op, need, n, spilled ids...]).
+    /// A follower: the leader's admission (forward.zig op_sess_admit: [op, need, n, spilled entries...]).
     fn admitFn(ptr: *anyopaque, msg: []const i64) anyerror!void {
         const s: *Sessions = @ptrCast(@alignCast(ptr));
-        if (msg.len < 3) return error.BadPlan;
+        if (msg.len < 3 or msg[1] < 0 or msg[1] > std.math.maxInt(u32) or msg[2] < 0) return error.BadPlan;
         const n: usize = @intCast(msg[2]);
-        if (msg.len != 3 + n) return error.BadPlan;
-        var ids: std.ArrayList(u32) = .empty;
-        defer ids.deinit(s.gpa);
-        for (msg[3..]) |x| try ids.append(s.gpa, @intCast(x));
-        try s.applyAdmit(@intCast(msg[1]), ids.items);
+        if (n > msg.len or msg.len != 3 + n * Spill.words) return error.BadPlan;
+        const spills = try s.gpa.alloc(Spill, n);
+        defer s.gpa.free(spills);
+        for (spills, 0..) |*x, i| x.* = try Spill.decode(msg[3 + i * Spill.words ..][0..Spill.words]);
+        try s.applyAdmit(@intCast(msg[1]), spills);
     }
 
     pub fn drain(s: *Sessions) !void {
@@ -444,8 +445,13 @@ pub const Sessions = struct {
     pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !Resumed {
         if (s.f.slot.pos != 0 or s.kx.slot.len != 0) return error.SlotNotEmpty;
         s.stats.admits += 1;
-        try s.f.sendSessAdmit(need, spills);
-        try s.applyAdmit(need, spills);
+        const named = try s.gpa.alloc(Spill, spills.len);
+        defer s.gpa.free(named);
+        for (spills, named) |id, *x| {
+            x.* = .{ .id = id, .want = .{ .pos = s.store.entry(id).pos, .key = s.store.entry(id).key } };
+        }
+        try s.f.sendSessAdmit(need, named);
+        try s.applyAdmit(need, named);
         s.ds_valid[s.cur()] = 0;
         var r = try s.resumeHit(prompt, hit);
         r.miss = miss;
@@ -464,8 +470,8 @@ pub const Sessions = struct {
         return .{ .at = h.pos };
     }
 
-    fn applyAdmit(s: *Sessions, need: u32, spills: []const u32) !void {
-        for (spills) |id| _ = try s.store.evict(id);
+    fn applyAdmit(s: *Sessions, need: u32, spills: []const Spill) !void {
+        for (spills) |x| try s.store.evictNamed(x.id, x.want);
         try s.store.settleAll();
         s.stats.spills += spills.len;
         s.kx.slot.reserve(need);
@@ -500,8 +506,9 @@ pub const Sessions = struct {
     }
 
     /// This rank's restore of `id`: pages and bounded state (RAM or NVMe), the position, the slot's history.
-    fn restoreOn(s: *Sessions, id: u32, want: ?fwd.Forward.Want, ids: ?[]const u32) !void {
-        if (want) |w| try w.check(&s.store.index, id);
+    fn restoreOn(s: *Sessions, named: u32, want: ?fwd.Forward.Want, ids: ?[]const u32) !void {
+        // the leader's id is its own: find the entry by identity; missing here is a miss every rank agrees on
+        const id = if (want) |w| w.resolve(&s.store.index, named) orelse return error.NotTheEntry else named;
         const e = s.store.entry(id);
         const pos = e.pos;
         if (e.ram) {

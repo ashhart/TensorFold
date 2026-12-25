@@ -110,6 +110,8 @@ pub const Store = struct {
     pending: std.ArrayList(*Job) = .empty,
     scratch: std.ArrayList(Digest) = .empty,
     stats: Stats = .{},
+    /// parks whose file this rank's disk refused: the entry left the cache
+    refused_parks: u64 = 0,
     /// Entries removed lately, oldest overwritten: a later `find` names them instead of `prompt_changed`.
     removed: [64]Gone = @splat(.{}),
     removed_next: u8 = 0,
@@ -333,7 +335,12 @@ pub const Store = struct {
                 if (j.src.base) |b| d.get(b).?.refs -= 1;
                 const e = s.index.get(j.entry);
                 e.extra.job = null;
-                if (j.err) |err| return err; // the entry stays in RAM; the .tmp is gone
+                if (j.err) |err| {
+                    // a file the disk refused: the entry leaves the cache, the request goes on (the .tmp is gone)
+                    if (!@import("store_spill.zig").isWriteFault(err)) return err;
+                    try @import("store_spill.zig").dropRefused(s, j.entry, err);
+                    return null;
+                }
                 _ = try d.register(&j.src, j.size);
                 e.extra.file = true;
                 s.stats.parks += 1;
@@ -538,26 +545,8 @@ pub const Store = struct {
         return gone;
     }
 
-    /// RAM entries to let go of (coldest first, never keep) so need pages are free: [] if they are, null if impossible.
-    pub fn planSpill(s: *Store, need: u32, keep: []const u32, out: *std.ArrayList(u32)) !bool {
-        out.clearRetainingCapacity();
-        var avail = s.pool.available();
-        if (avail >= need) return true;
-        var left: std.AutoHashMapUnmanaged(u32, u16) = .empty;
-        defer left.deinit(s.gpa);
-        var id = s.oldest;
-        while (id != none and avail < need) : (id = s.index.get(id).extra.newer) {
-            if (std.mem.indexOfScalar(u32, keep, id) != null or s.index.get(id).extra.job != null) continue;
-            try out.append(s.gpa, id);
-            for (s.index.get(id).extra.pages) |pg| {
-                const g = try left.getOrPut(s.gpa, pg);
-                if (!g.found_existing) g.value_ptr.* = s.pool.refs[pg];
-                g.value_ptr.* -= 1;
-                if (g.value_ptr.* == 0) avail += 1; // split: a page of the scarcer residue may count for less; the check below decides
-            }
-        }
-        return avail >= need;
-    }
+    pub const planSpill = @import("store_spill.zig").planSpill;
+    pub const evictNamed = @import("store_spill.zig").evictNamed;
 
     /// Rebuilds NVMe entries on restart (single rank); split tiers use reconcileSplit with rank agreement.
     pub fn reconcile(s: *Store) !u32 {
