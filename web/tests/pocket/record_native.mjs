@@ -1,6 +1,7 @@
-/** Records native_replies.json from a native-cpu build. Usage: node record_native.mjs PATH/TO/tensorfold-native */
+/** Records native's replies for the tests, and for the page if pocket.gguf is there. Takes the server's path. */
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,8 @@ import { GOLDEN_MODELS, pairedCharacter, tinyModel } from './tiny_model.mjs'
 const ORIGIN = 'http://127.0.0.1:8099'
 const COUNT = 64
 const HANDOFF = 20
+const PAGE_PROMPT = 'Once upon a time'
+const PAGE_COUNT = 256
 const TEXTS = [
   '', ' ', '  ', 'the', ' the', 'the one', 'then she', 'abc  bc', 'tthhee', 'a\nb\tc', 'on\u2581the', '<s>', '</s> the',
   '<unk>', '<0x41>', 'caf\u00e9 \u00e9t\u00e9', 'A \u{1f600} the', '\u4e2d\u6587', '\u0000then', 'an a an',
@@ -103,7 +106,14 @@ const replay = (ids) => ({
   },
 })
 
+const oneLine = (_, ids) => `[${ids.replace(/\s+/g, ' ')}]`
+
+function save(url, value) {
+  writeFileSync(url, `${JSON.stringify(value, null, 1).replace(/\[\s+(\d[\d,\s]*?)\s+\]/g, oneLine)}\n`)
+}
+
 const native = process.argv[2]
+const prepared = new URL('../../pocket/pocket.gguf', import.meta.url)
 const home = mkdtempSync(join(tmpdir(), 'pocket-record-'))
 const recorded = { native: execFileSync(native, ['--version'], { encoding: 'utf8' }).trim(), models: {} }
 try {
@@ -128,9 +138,14 @@ try {
       recorded.models[name] = replies
     })
   }
+  save(new URL('native_replies.json', import.meta.url), recorded)
+  if (existsSync(prepared)) {
+    const file = readFileSync(prepared)
+    const model_sha256 = createHash('sha256').update(file).digest('hex')
+    const { text, ...reply } = await serving(native, home, file, (bridge) => ask(bridge, PAGE_PROMPT, PAGE_COUNT))
+    const source = `${recorded.native} on ${process.platform} ${process.arch}`
+    save(new URL('../../pocket/recorded.json', import.meta.url), { native: source, model_sha256, ...reply })
+  }
 } finally {
   rmSync(home, { recursive: true })
 }
-const oneLine = (_, ids) => `[${ids.replace(/\s+/g, ' ')}]`
-const json = JSON.stringify(recorded, null, 1).replace(/\[\s+(\d[\d,\s]*?)\s+\]/g, oneLine)
-writeFileSync(new URL('native_replies.json', import.meta.url), `${json}\n`)

@@ -95,6 +95,14 @@ export class NativeBridge {
   }
 }
 
+/** The first `count` tokens recorded from native for this model file and prompt, or null if there are none. */
+export async function recordedReply(recording, modelSha256, input, count) {
+  if (recording?.model_sha256 !== modelSha256 || recording.input !== input) return null
+  if (count > recording.token_ids.length) return null
+  const ids = recording.token_ids.slice(0, count)
+  return { ids, sha256: await tokenSha256(ids), promptTokens: recording.prompt_tokens, recordedFrom: recording.native }
+}
+
 /** Compares a reply made here with the native one for the same prompt. `state` is exact, different or unknown. */
 export async function compareReplies(promptTokens, ids, native) {
   if (native.promptTokens !== promptTokens) {
@@ -103,7 +111,8 @@ export async function compareReplies(promptTokens, ids, native) {
   }
   const at = firstDifference(ids, native.ids)
   if (at < 0 && await tokenSha256(ids) === native.sha256) return { state: 'exact', tokens: ids.length }
-  const reason = `token ${at + 1} differs: the server runs another model file or backend, or a result is wrong`
+  const other = native.recordedFrom ? '' : 'the server runs another model file or backend, or '
+  const reason = `token ${at + 1} differs: ${other}a result is wrong`
   return { state: 'different', at, reason }
 }
 
@@ -123,7 +132,7 @@ export async function relay({ engine, bridge, tokenizer, prompt, count, wanted, 
 }
 
 /** The badge for a finished run: green only when a reply made here equals the native one and nothing disagrees. */
-export function badgeFor({ wasm, webgpu, relayed, gpu }) {
+export function badgeFor({ wasm, webgpu, relayed, gpu, native }) {
   const checks = [['WebAssembly', wasm], ['WebGPU', webgpu], ['Relay', relayed]].filter(([, check]) => check)
   const wrong = checks.find(([, check]) => check.state === 'different')
   if (gpu?.state === 'different') return { level: 'different', title: 'NOT EXACT', detail: gpu.reason }
@@ -131,8 +140,10 @@ export function badgeFor({ wasm, webgpu, relayed, gpu }) {
   const exact = checks.filter(([, check]) => check.state === 'exact')
   if (exact.length > 0) {
     const names = exact.map(([name]) => name).join(', ')
-    const detail = `${names} = native, ${exact[0][1].tokens} tokens, same SHA-256`
-    return { level: 'exact', title: 'BIT-EXACT', detail }
+    const same = `${exact[0][1].tokens} tokens, same SHA-256`
+    if (!native?.recordedFrom) return { level: 'exact', title: 'BIT-EXACT', detail: `${names} = native, ${same}` }
+    const detail = `${names} = the reply recorded from ${native.recordedFrom}, ${same}. No server replied.`
+    return { level: 'recorded', title: 'MATCHES A RECORDING', detail }
   }
   const reason = checks[0]?.[1].reason ?? 'no native reply to compare with'
   if (gpu?.state === 'exact') return { level: 'local', title: 'LOCAL ONLY', detail: `WebGPU = WebAssembly; ${reason}` }

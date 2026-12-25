@@ -1,8 +1,10 @@
 /** The whole page: pocket.js on the elements of index.html, with the fake GPU and a recorded native server. */
 import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Pocket } from '../../pocket/pocket.js'
+import { tokenSha256 } from '../../pocket/verify_bridge.js'
 import { fakeGpu } from './fake_gpu.mjs'
 import { NoServer, fakeDocument, fakeFetch, pageFile, recordedServer } from './fake_page.mjs'
 import { tinyModel } from './tiny_model.mjs'
@@ -42,7 +44,6 @@ test('all four lanes give the native tokens and the badge says so', async () => 
 })
 
 test('one different native token turns the badge red', async () => {
-  const { createHash } = await import('node:crypto')
   const change = (reply) => {
     const token_ids = reply.token_ids.with(-1, 300)
     return { ...reply, token_ids, token_sha256: createHash('sha256').update(token_ids.join()).digest('hex') }
@@ -66,6 +67,44 @@ test('without a server the page still compares its two engines, and claims no mo
   await page.run()
   assert.deepEqual([at('badge').dataset.level, at('badge-title').textContent], ['local', 'LOCAL ONLY'])
   assert.equal(at('lane-relay').dataset.state, 'skipped')
+})
+
+/** The page's files with a recording of native's reply to the test model, which `change` can falsify. */
+function withRecording(change = (recording) => recording) {
+  const model = tinyModel()
+  const model_sha256 = createHash('sha256').update(model).digest('hex')
+  const recording = JSON.stringify(change({ ...whole, native: 'a test server', model_sha256 }))
+  const files = fakeFetch(model)
+  return async (name) => (name === 'recorded.json' ? { ok: true, text: async () => recording } : files(name))
+}
+
+test('without a server a recorded native reply counts, and the badge says it is a recording', async () => {
+  const { page, at } = await open({ WebSocket: NoServer, fetch: withRecording() })
+  await page.run()
+  assert.deepEqual([at('badge').dataset.level, at('badge-title').textContent], ['recorded', 'MATCHES A RECORDING'])
+  const same = 'WebAssembly, WebGPU = the reply recorded from a test server, 64 tokens, same SHA-256'
+  assert.equal(at('badge-detail').textContent, `${same}. No server replied.`)
+  assert.match(at('native-note').textContent, /^no native server answered .*, so this is the reply recorded from a /)
+  assert.deepEqual([at('native-text').textContent, at('native-hash').textContent], [whole.text, whole.token_sha256])
+  assert.deepEqual([at('lane-native'), at('lane-relay')].map((lane) => lane.dataset.state), ['recorded', 'skipped'])
+})
+
+test('a reply that differs from the recording is not exact, and a live reply is used before a recording', async () => {
+  const change = (recording) => ({ ...recording, token_ids: recording.token_ids.with(9, 300) })
+  const alone = await open({ WebSocket: NoServer, fetch: withRecording(change), gpu: null })
+  await alone.page.run()
+  assert.equal(alone.at('badge-detail').textContent, 'WebAssembly: token 10 differs: a result is wrong')
+  const live = await open({ fetch: withRecording(change), gpu: null })
+  await live.page.run()
+  assert.equal(live.at('badge').dataset.level, 'exact')
+})
+
+test('the recording that ships has the hash native gave and fits the page as it opens', async () => {
+  const recording = JSON.parse(pageFile('recorded.json'))
+  assert.equal(await tokenSha256(recording.token_ids), recording.token_sha256)
+  const at = (id) => fakeDocument().getElementById(id).value
+  assert.equal(at('prompt'), recording.input)
+  assert.ok(Number(at('count')) <= recording.token_ids.length)
 })
 
 test('without WebGPU the WebAssembly reply still counts', async () => {

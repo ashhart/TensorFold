@@ -6,7 +6,7 @@ import test from 'node:test'
 import { admitModel, parseGguf } from '../../pocket/gguf.js'
 import { Tokenizer } from '../../pocket/tokenizer.js'
 import {
-  NativeBridge, badgeFor, compareReplies, firstDifference, relay, tokenSha256,
+  NativeBridge, badgeFor, compareReplies, firstDifference, recordedReply, relay, tokenSha256,
 } from '../../pocket/verify_bridge.js'
 import { NoServer, recordedServer } from './fake_page.mjs'
 import { tinyModel } from './tiny_model.mjs'
@@ -88,6 +88,21 @@ test('a reply is exact only for the same prompt, ids and hash', async () => {
   }
 })
 
+test('a recorded reply stands in only for its own model file, prompt and length', async () => {
+  const recording = { ...whole, native: 'native 1 on linux', model_sha256: 'aa' }
+  const reply = await recordedReply(recording, 'aa', whole.input, 3)
+  const ids = whole.token_ids.slice(0, 3)
+  assert.deepEqual(reply, { ids, sha256: await tokenSha256(ids), promptTokens: 4, recordedFrom: 'native 1 on linux' })
+  assert.equal((await recordedReply(recording, 'aa', whole.input, 64)).sha256, whole.token_sha256)
+  for (const [known, hash, input, count] of [
+    [recording, 'bb', whole.input, 3], [recording, 'aa', 'the on', 3], [recording, 'aa', whole.input, 65],
+    [null, 'aa', whole.input, 3],
+  ]) {
+    assert.equal(await recordedReply(known, hash, input, count), null)
+  }
+  assert.equal((await compareReplies(4, [ids[0], 1], reply)).reason, 'token 2 differs: a result is wrong')
+})
+
 test('a relayed reply has the tokens of the whole native reply', async () => {
   const tokenizer = new Tokenizer(admitModel(parseGguf(tinyModel())).vocabulary)
   const prompt = tokenizer.encode(whole.input)
@@ -114,6 +129,8 @@ test('the badge is green only for a native match with nothing against it', () =>
   for (const [level, results] of [
     ['exact', { wasm: exact, webgpu: exact, relayed: exact, gpu: exact }],
     ['exact', { wasm: exact }],
+    ['recorded', { wasm: exact, webgpu: exact, gpu: exact, native: { recordedFrom: 'native 1' } }],
+    ['different', { wasm: different, native: { recordedFrom: 'native 1' } }],
     ['different', { wasm: exact, webgpu: different, gpu: exact }],
     ['different', { wasm: exact, relayed: different }],
     ['different', { wasm: exact, webgpu: exact, gpu: { state: 'different', reason: 'GPU state' } }],
