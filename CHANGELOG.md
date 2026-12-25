@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
+
 - docs: repair 41 broken local links and add CI Markdown link checker (#11717).
 
 - perf(glm54,cuda): add 0-ULP exact looped MLA kernel and contract (#11715).
