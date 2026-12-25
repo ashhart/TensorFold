@@ -103,6 +103,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/decode_os_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/scope_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/env_seam_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/lane_halt_host.zig").steps(b);
