@@ -24,6 +24,7 @@ const Host = struct {
     fn keepReply(ctx: *anyopaque, s: *lanes.Stream, stands: u32) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         const store = if (h.cache) |*c| c else return;
+        if (s.images.len > 0) return; // these ids do not name the pictures; the parked cache keeps the reply
         const prompt: u32 = @intCast(s.prompt_len);
         const tokens = s.context.items;
         if (stands < prompt or tokens.len <= prompt or stands + 1 < tokens.len or stands > tokens.len) return;
@@ -70,10 +71,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "--loops: Hy4-flash has no recurrent loop; serve without --loops";
         return null;
     }
-    if (o.vision != null) {
-        problem.* = "--vision: the native Hy4-flash engine reads text only; serve without --vision";
-        return null;
-    }
     if (@import("metal_spill.zig").refusal(o)) |why| {
         problem.* = why;
         return null;
@@ -91,7 +88,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const capacity = hy4.cache_slots.of(asked);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity }) catch |err| {
+    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity, .vision = pictureLimits(o.vision) }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Hy4-flash engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };
@@ -110,6 +107,15 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = metal.chunk, .decode_share = o.decode_share, .structures = true, .logprobs = true });
+    if (metal.vision) |v| h.host.info_.vision = .{
+        .ctx = v,
+        .prepare = prepareImage,
+        .image_token = v.c.image_token,
+        .markers = &v.markers,
+        .image_tokens = v.limits.image_tokens,
+        .max_images = v.limits.max_images,
+        .image_share = o.vision.?.image_share,
+    };
     var why: []const u8 = "";
     const plan = cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, metal.device.maxWorkingSet() -| metal.device.allocated() -| cache_fit.MARGIN, 0, a, &why, "") catch |err| {
         if (err == error.CacheOverCap) problem.* = why;
@@ -144,6 +150,18 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
+/// The flags' limits; a request's budget holds one full 2048 x 2048 picture unless a flag says otherwise.
+fn pictureLimits(asked: ?api.VisionOpen) ?hy4.vision_config.Limits {
+    const v = asked orelse return null;
+    return .{ .image_tokens = if (v.image_tokens_set) v.image_tokens else (hy4.vision_config.Limits{}).image_tokens, .max_images = v.max_images };
+}
+
+fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+    const v: *hy4.vision.Vision = @ptrCast(@alignCast(ctx));
+    const p = try v.prepare(a, bytes, max_tokens);
+    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+}
+
 const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
     const Self = @This();
 
@@ -174,6 +192,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.release_hook = null;
         self.metal.releasing = null;
         self.metal.follow = null;
+        self.metal.vision = null;
         self.cache = try self.metal.newCache();
     }
 

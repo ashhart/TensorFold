@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const vcfg = @import("../vision_config.zig");
+const placing = @import("../vision_prompt.zig");
 const cvis = @import("vision.zig");
 const cuda_rows = @import("../rows_cuda.zig");
 const cuda_index = @import("index.zig");
@@ -101,54 +102,8 @@ pub fn shiftSkippedSrc(src: []i32, skip_feat_rows: usize) void {
     }
 }
 
-pub const PlaceholderPlan = struct {
-    runs: [64]vcfg.Run = undefined,
-    count: usize = 0,
-    total_patches: usize = 0,
-    skip_imgs: usize = 0,
-    skip_feat_rows: usize = 0,
-    enc_feat_rows: usize = 0,
-};
-
-/// Validates image runs, markers, non-overlap, and patch budget against `ids` without needing a GPU.
-pub fn validatePlaceholders(
-    c: vcfg.Config,
-    max_images: u32,
-    ids: []const u32,
-    images: []const lanes.stream.Image,
-    resumed_at: usize,
-) !PlaceholderPlan {
-    if (images.len == 0 or images.len > max_images or images.len > 64) return error.BadImageCount;
-    var plan: PlaceholderPlan = .{ .count = images.len };
-    var prev_end: usize = 0;
-    for (images, 0..) |im, i| {
-        const r: vcfg.Run = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
-        if (r.gh == 0 or r.gw == 0 or r.gh % vcfg.merge != 0 or r.gw % vcfg.merge != 0) return error.BadImageGrid;
-        if (im.tokens != r.tokens() or im.pixels.len != r.patchesCount() * vcfg.patch_width) return error.BadImagePatches;
-        if (r.at == 0 or r.at <= prev_end or r.at + r.tokens() >= ids.len) return error.BadImagePlaceholders;
-        if (ids[r.at - 1] != c.image_start or ids[r.at + r.tokens()] != c.image_end) return error.BadImagePlaceholders;
-        for (ids[r.at..][0..r.tokens()]) |tok| if (tok != c.image_token) return error.BadImagePlaceholders;
-        prev_end = r.at + r.tokens();
-        plan.total_patches += r.patchesCount();
-        plan.runs[i] = r;
-        if (plan.skip_imgs == i and prev_end <= resumed_at) {
-            plan.skip_imgs += 1;
-            plan.skip_feat_rows += r.tokens();
-        } else {
-            plan.enc_feat_rows += r.tokens();
-        }
-    }
-    if (plan.total_patches > vcfg.max_patches) return error.BadImageGrid;
-    return plan;
-}
-
-/// Refuses stray `image_token` outside validated runs and any `video_token` in the prompt.
-pub fn checkLayoutTokens(c: vcfg.Config, ids: []const u32, src: []const i32) !void {
-    for (ids, 0..) |tok, at| {
-        if (tok == c.video_token) return error.Hy4VideoUnsupported;
-        if (tok == c.image_token and src[at] < 0) return error.BadImagePlaceholders;
-    }
-}
+pub const validatePlaceholders = placing.validatePlaceholders;
+pub const checkLayoutTokens = placing.checkLayoutTokens;
 
 /// Validates placeholders on rank 0, runs ViT `encode`, populates `mrope_cs`, and broadcasts to TP followers.
 pub fn prepareRank0(
