@@ -23,6 +23,8 @@ test {
     _ = @import("responses_tool_thinking_test.zig");
     _ = @import("imprint_forget_test.zig");
     _ = @import("draft_hint_test.zig");
+    _ = @import("raidflash_engine_test.zig");
+    _ = @import("raidflash_http_test.zig");
     _ = @import("cache_flush.zig");
     _ = @import("qwen4_release_assets_test.zig");
     _ = @import("qwen4_release_assets.zig");

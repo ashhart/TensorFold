@@ -234,6 +234,7 @@ pub const Engine = struct {
         s.priced = null;
         const a = e.arena.allocator();
         const round_ctx = ctx.ofStream(s);
+        s.drainInject(e.gpa); // P1b v2: familyRound plans from s.force too
         var plans = [_]Plan{try win.plan(e, s, copied)};
         if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
@@ -556,6 +557,7 @@ pub const Engine = struct {
 
     /// The thinking budget's or a forced fix's token at the next position instead of the draw.
     pub fn forcedNext(e: *Engine, s: *Stream) !?u32 {
+        s.drainInject(e.gpa);
         if (s.popForce()) |t| return t;
         if (s.cutsNext()) return try s.startClose(e.gpa);
         return null;
