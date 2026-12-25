@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import importlib.util
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +138,16 @@ def main():
         for error in errors:
             print(error)
         print(f"cuda common: {len(found)} local copies, {len(errors)} violations")
-        return int(bool(errors))
+        safety_errors = []
+        if args.root == ROOT and args.allowlist == ALLOW:
+            spec = importlib.util.spec_from_file_location("tf_cuda_safety_check", Path(__file__).with_name("cuda_safety_check.py"))
+            smod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(smod)
+            sfound, safety_errors = smod.check(args.root, smod.ALLOW)
+            for err in safety_errors:
+                print(err)
+            print(f"cuda safety: {len(sfound)} tracked finding(s), {len(safety_errors)} violation(s)")
+        return int(bool(errors or safety_errors))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"cuda common: invalid input: {exc}")
         return 1

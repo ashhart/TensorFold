@@ -278,7 +278,9 @@ static void weighted(int rounds, Device<unsigned>& scratch, int count) {
 
 int main(int argc, char** argv) {
     cudaDeviceProp prop{};
-    CUDA(cudaGetDeviceProperties(&prop,0));
+    int dev = 0;
+    CUDA(cudaGetDevice(&dev));
+    CUDA(cudaGetDeviceProperties(&prop, dev));
     sm121 = prop.major == 12 && prop.minor == 1;
     if (argc == 2 && std::strcmp(argv[1],"packed") == 0) {
         for (int m : {1,15,16,17,127,128,129,512,1024,2048,4096,8192}) packed(m,4);
