@@ -245,7 +245,8 @@ pub const Server = struct {
                 srv.think_close = try a.dupe(u32, &.{ end.?, message.?, content.? });
                 srv.think_close_end = end;
             } else srv.info.thinking_budget = false;
-        } else if (text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
+            // a thought written as a message has no such close: forced, it is text, or breaks a grammar's value
+        } else if (if (srv.recipients) null else text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
             const lead = try text.encode(a, "\n", false);
             const trail = try text.encode(a, "\n\n", false);
             srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });
