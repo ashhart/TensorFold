@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
+
 - core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
 
 - core(stream_load): add streamed cold-boot weight loader barrier, plan, and pipeline (#11712).
