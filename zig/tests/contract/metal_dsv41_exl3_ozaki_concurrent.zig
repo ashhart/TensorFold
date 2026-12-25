@@ -290,7 +290,7 @@ fn testMixedWidthSharedExpertsAndCleanup(a: std.mem.Allocator, device: mtl.Devic
     const out_rest = try rig.output(max_r * H * 2);
     const sc = try rig.scratch(1 << 20);
     const Pair = struct { w1: x3.Matrix, w3: x3.Matrix };
-    const pairs = [_]Pair{ .{ .w1 = w_h10, .w3 = w_h6 }, .{ .w1 = w_h10, .w3 = w_h8 }, .{ .w1 = w_h6, .w3 = w_h10 } };
+    const pairs = [_]Pair{ .{ .w1 = w_h10, .w3 = w_h6 }, .{ .w1 = w_h8, .w3 = w_h6 }, .{ .w1 = w_h6, .w3 = w_h10 } };
     for (pairs) |pair| {
         for ([_]u32{ 1, 4 }) |rc| {
             const ob = @as(usize, rc) * H * 2;

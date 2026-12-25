@@ -93,10 +93,6 @@ inline int2 tf_ozaki_wint_alu(ushort sa, ushort sb) {
   return int2(float2(w) * 131072.0f);
 }
 
-inline int2 tf_ozaki_wint_hlut(ushort sa, ushort sb, const device half* hl) {
-  return int2(float2(half2(hl[sa], hl[sb])) * 131072.0f);
-}
-
 inline float tf_ozaki_scale(const device ushort* p, uint i, uint signs) {
   if (signs != 0u) return ((p[i >> 4u] >> (i & 15u)) & 1u) ? -1.0f : 1.0f;
   return float(as_type<half>(p[i]));

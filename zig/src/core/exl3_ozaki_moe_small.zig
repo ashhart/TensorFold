@@ -1,4 +1,4 @@
-//! Pure Metal 3.2 exact int64/int96 small-row & decode routed MoE (h5/h6 mul1) with inline zero-sync fixup.
+//! Pure Metal 3.2 exact int64/int96 small-row & decode routed MoE (h5/h6/h8 mul1) with inline fixup.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -6,7 +6,7 @@ const x3 = @import("exl3_projection.zig");
 
 pub const View = x3.View;
 pub const max_slots_per_batch: u32 = 128;
-pub const plan_bytes: usize = 6224;
+pub const plan_bytes: usize = 10368;
 
 pub const HcPost = struct {
     res: View,
@@ -15,7 +15,7 @@ pub const HcPost = struct {
     out: View,
 };
 
-pub const WidthKind = enum { h6, h5, mixed, unsupported };
+pub const WidthKind = enum { h6, h5, h8, mixed, unsupported };
 
 const SmallArgs = extern struct {
     k: u32,
@@ -66,17 +66,20 @@ pub fn descriptorsWidth(desc: View, count: u32) WidthKind {
     const len = desc.buffer.length();
     if (desc.offset % @alignOf(x3.ExpertDescriptor) != 0 or desc.offset > len or bytes > len - desc.offset) return .unsupported;
     const list: [*]const x3.ExpertDescriptor = @ptrCast(@alignCast(desc.buffer.contents() + desc.offset));
-    var has5 = false;
-    var has6 = false;
+    var mask: u8 = 0;
     for (list[0..count]) |d| {
-        if (d.halves == 5) has5 = true else if (d.halves == 6) has6 = true else return .unsupported;
+        if (d.halves == 5) mask |= 1 else if (d.halves == 6) mask |= 2 else if (d.halves == 8) mask |= 4 else return .unsupported;
         if (d.codebook != 2 or d.suh_signs > 1 or d.svh_signs > 1) return .unsupported;
         if (d.tile_k_stride % 2 != 0 or d.tile_n_stride % 2 != 0) return .unsupported;
         if ((d.trellis & 1) != 0 or (d.suh & 1) != 0 or (d.svh & 1) != 0) return .unsupported;
         if (d.has_bias != 0 and (d.bias & 1) != 0) return .unsupported;
     }
-    if (has5 and has6) return .mixed;
-    return if (has6) .h6 else .h5;
+    return switch (mask) {
+        1 => .h5,
+        2 => .h6,
+        4 => .h8,
+        else => .mixed,
+    };
 }
 
 pub fn eligible(gate: View, up: View, down: View, experts: u32, hidden: u32, expert_width: u32, topk: u32) bool {
@@ -138,13 +141,14 @@ pub const Pipelines = struct {
     rot_enc: mtl.Pipeline,
     r1_h6: mtl.Pipeline,
     r1_h5: mtl.Pipeline,
+    r1_h8: mtl.Pipeline,
     multi_h6: mtl.Pipeline,
     multi_h5: mtl.Pipeline,
+    multi_h8: mtl.Pipeline,
     swiglu_enc: mtl.Pipeline,
     combine: mtl.Pipeline,
     combpost: mtl.Pipeline,
     mul1_w_int: mtl.Buffer,
-    mul1_f16: mtl.Buffer,
     cum_fixup: mtl.Buffer,
 
     pub fn load(device: mtl.Device) !Pipelines {
@@ -163,8 +167,10 @@ pub const Pipelines = struct {
             .{ .dst = &p.rot_enc, .name = "tf_oz_moe_s_rot_enc", .need = 640 },
             .{ .dst = &p.r1_h6, .name = "tf_oz_moe_s_r1_h6", .need = 256 },
             .{ .dst = &p.r1_h5, .name = "tf_oz_moe_s_r1_h5", .need = 256 },
+            .{ .dst = &p.r1_h8, .name = "tf_oz_moe_s_r1_h8", .need = 256 },
             .{ .dst = &p.multi_h6, .name = "tf_oz_moe_s_multi_h6", .need = 256 },
             .{ .dst = &p.multi_h5, .name = "tf_oz_moe_s_multi_h5", .need = 256 },
+            .{ .dst = &p.multi_h8, .name = "tf_oz_moe_s_multi_h8", .need = 256 },
             .{ .dst = &p.swiglu_enc, .name = "tf_oz_moe_s_swiglu_enc", .need = 576 },
             .{ .dst = &p.combine, .name = "tf_oz_moe_s_combine", .need = 256 },
             .{ .dst = &p.combpost, .name = "tf_oz_moe_s_combpost", .need = 256 },
@@ -181,10 +187,6 @@ pub const Pipelines = struct {
         p.mul1_w_int = try device.buffer(1024 * 4, mtl.ResourceOptions.shared);
         errdefer p.mul1_w_int.deinit();
         @memcpy(p.mul1_w_int.contents()[0 .. 1024 * 4], std.mem.sliceAsBytes(w_int[0..]));
-        p.mul1_f16 = try device.buffer(65536 * 2, mtl.ResourceOptions.shared);
-        errdefer p.mul1_f16.deinit();
-        const f16_dst = std.mem.bytesAsSlice(f16, @as([]align(2) u8, @alignCast(p.mul1_f16.contents()[0 .. 65536 * 2])));
-        for (0..65536) |st| f16_dst[st] = x3.format.mul1WeightF16(x3.format.mul1Sum(@intCast(st)));
         p.cum_fixup = try device.buffer(4, mtl.ResourceOptions.shared);
         errdefer p.cum_fixup.deinit();
         @memset(p.cum_fixup.contents()[0..4], 0);
@@ -198,11 +200,10 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         p.cum_fixup.deinit();
-        p.mul1_f16.deinit();
         p.mul1_w_int.deinit();
         for ([_]*mtl.Pipeline{
-            &p.combpost, &p.combine, &p.swiglu_enc, &p.multi_h5, &p.multi_h6,
-            &p.r1_h5,    &p.r1_h6,   &p.rot_enc,    &p.plan,
+            &p.combpost, &p.combine, &p.swiglu_enc, &p.multi_h8, &p.multi_h5, &p.multi_h6,
+            &p.r1_h8,    &p.r1_h5,   &p.r1_h6,      &p.rot_enc,  &p.plan,
         }) |q| q.deinit();
         p.lib.deinit();
         p.* = undefined;
@@ -232,7 +233,11 @@ fn encodePass(
     total_slots: u32,
 ) void {
     if (args.direct != 0) {
-        e.setPipeline(if (wk == .h6) p.r1_h6 else p.r1_h5);
+        e.setPipeline(switch (wk) {
+            .h6 => p.r1_h6,
+            .h5 => p.r1_h5,
+            else => p.r1_h8,
+        });
         bind(e, slot_buf, 0);
         bind(e, ex_buf, 1);
         bind(e, picks, 2);
@@ -244,8 +249,15 @@ fn encodePass(
         e.dispatchGroups(.{ .width = args.n / 32, .height = total_slots }, .{ .width = 256 });
         return;
     }
-    if (wk == .h6 or wk == .mixed) {
-        e.setPipeline(p.r1_h6);
+    const Bkt = struct { want: WidthKind, r1: mtl.Pipeline, multi: mtl.Pipeline, r1_off: usize, m_off: usize };
+    const bkts = [_]Bkt{
+        .{ .want = .h6, .r1 = p.r1_h6, .multi = p.multi_h6, .r1_off = 0, .m_off = 48 },
+        .{ .want = .h5, .r1 = p.r1_h5, .multi = p.multi_h5, .r1_off = 16, .m_off = 64 },
+        .{ .want = .h8, .r1 = p.r1_h8, .multi = p.multi_h8, .r1_off = 32, .m_off = 80 },
+    };
+    for (bkts) |bk| {
+        if (wk != bk.want and wk != .mixed) continue;
+        e.setPipeline(bk.r1);
         bind(e, slot_buf, 0);
         bind(e, ex_buf, 1);
         bind(e, picks, 2);
@@ -254,39 +266,16 @@ fn encodePass(
         bind(e, plan_v, 5);
         bind(e, sums, 6);
         e.setValue(args, 7);
-        e.dispatchIndirect(plan_v.buffer, plan_v.offset + 0, .{ .width = 256 });
-        e.setPipeline(p.multi_h6);
+        e.dispatchIndirect(plan_v.buffer, plan_v.offset + bk.r1_off, .{ .width = 256 });
+        e.setPipeline(bk.multi);
         bind(e, slot_buf, 0);
         bind(e, ex_buf, 1);
         bind(e, desc0, 2);
         bind(e, desc1, 3);
         bind(e, plan_v, 4);
-        e.setBuffer(p.mul1_f16, 0, 5);
-        bind(e, sums, 6);
-        e.setValue(args, 7);
-        e.dispatchIndirect(plan_v.buffer, plan_v.offset + 32, .{ .width = 256 });
-    }
-    if (wk == .h5 or wk == .mixed) {
-        e.setPipeline(p.r1_h5);
-        bind(e, slot_buf, 0);
-        bind(e, ex_buf, 1);
-        bind(e, picks, 2);
-        bind(e, desc0, 3);
-        bind(e, desc1, 4);
-        bind(e, plan_v, 5);
-        bind(e, sums, 6);
-        e.setValue(args, 7);
-        e.dispatchIndirect(plan_v.buffer, plan_v.offset + 16, .{ .width = 256 });
-        e.setPipeline(p.multi_h5);
-        bind(e, slot_buf, 0);
-        bind(e, ex_buf, 1);
-        bind(e, desc0, 2);
-        bind(e, desc1, 3);
-        bind(e, plan_v, 4);
-        e.setBuffer(p.mul1_f16, 0, 5);
-        bind(e, sums, 6);
-        e.setValue(args, 7);
-        e.dispatchIndirect(plan_v.buffer, plan_v.offset + 48, .{ .width = 256 });
+        bind(e, sums, 5);
+        e.setValue(args, 6);
+        e.dispatchIndirect(plan_v.buffer, plan_v.offset + bk.m_off, .{ .width = 256 });
     }
 }
 

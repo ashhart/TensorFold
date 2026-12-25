@@ -12,7 +12,9 @@ var reported: tensorops.Stats = .{};
 
 pub const OzRef = struct {
     dense: ?*const ozaki.Pipelines = null,
+    dense_small: ?*const ozaki.small.Pipelines = null,
     moe: ?*const ozaki_moe.Pipelines = null,
+    moe_small: ?*const ozaki_moe.small.Pipelines = null,
 };
 var moe_reported: tensorops_moe.Stats = .{};
 
@@ -44,7 +46,9 @@ pub const Prof = struct {
     pub fn ozOf(x3: anytype) OzRef {
         if (x3) |*q| return .{
             .dense = if (q.ozaki) |*o| o else null,
+            .dense_small = q.ozakiSmall(),
             .moe = if (q.ozaki_moe) |*m| m else null,
+            .moe_small = q.ozakiMoeSmall(),
         };
         return .{};
     }
@@ -55,9 +59,9 @@ pub const Prof = struct {
             .oz_start = ozaki.stats(),
             .oz_moe_start = ozaki_moe.stats(),
             .oz_lossy_start = if (oz_p.dense) |o| o.lossyRows() else 0,
-            .oz_fixup_start = if (oz_p.dense) |o| o.small_pipes.fixupRows() else 0,
+            .oz_fixup_start = if (oz_p.dense_small) |o| o.fixupRows() else 0,
             .oz_moe_lossy_start = if (oz_p.moe) |m| m.lossyRows() else 0,
-            .oz_moe_fixup_start = if (oz_p.moe) |m| m.small_pipes.fixupSlots() else 0,
+            .oz_moe_fixup_start = if (oz_p.moe_small) |m| m.fixupSlots() else 0,
         };
     }
 
@@ -142,13 +146,13 @@ fn logLines(f: *const Prof, c: *const Config, oz_p: OzRef, rows: usize, total_ns
     const dtc = oz.tail_calls -| f.oz_start.tail_calls;
     const dtr = oz.tail_row_ops -| f.oz_start.tail_row_ops;
     const dl = (if (oz_p.dense) |o| o.lossyRows() else 0) -| f.oz_lossy_start;
-    const dfx = (if (oz_p.dense) |o| o.small_pipes.fixupRows() else 0) -| f.oz_fixup_start;
+    const dfx = (if (oz_p.dense_small) |o| o.fixupRows() else 0) -| f.oz_fixup_start;
     const ozm = ozaki_moe.stats();
     const mh = ozm.hits -| f.oz_moe_start.hits;
     const ms_h = ozm.small_hits -| f.oz_moe_start.small_hits;
     const mf = ozm.fallbacks -| f.oz_moe_start.fallbacks;
     const ml = (if (oz_p.moe) |m| m.lossyRows() else 0) -| f.oz_moe_lossy_start;
-    const mfx = (if (oz_p.moe) |m| m.small_pipes.fixupSlots() else 0) -| f.oz_moe_fixup_start;
+    const mfx = (if (oz_p.moe_small) |m| m.fixupSlots() else 0) -| f.oz_moe_fixup_start;
     if (dh != 0 or ds != 0 or df != 0 or dtc != 0 or dl != 0 or dfx != 0 or mh != 0 or ms_h != 0 or mf != 0 or ml != 0 or mfx != 0) {
         log.info("prompt {d} rows: ozaki dense {d}, tail_calls {d} ({d} row-ops), small {d}, fallbacks {d}, lossy {d}, small_fixup {d}; moe b2 {d}, small {d}, fallbacks {d}, lossy {d}, small_fixup {d}", .{ rows, dh, dtc, dtr, ds, df, dl, dfx, mh, ms_h, mf, ml, mfx });
     }

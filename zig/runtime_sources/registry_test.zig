@@ -141,15 +141,24 @@ test "Metal runtime source registry: Ozaki dense, MoE, and small-row libraries i
         "tf_ozaki_tile_need",               "tf_ozaki_tile_need_b",               "tf_on_col_norm_h10",             "tf_on_col_norm_h12",
     }) |name| try t.expect(std.mem.indexOf(u8, dense, name) != null);
     for ([_][]const u8{
-        "tf_ozaki_small_r1_h10",       "tf_ozaki_small_r2_h10",        "tf_ozaki_small_r4_h10",
-        "tf_ozaki_small_r1_h12",       "tf_ozaki_small_r2_h12",        "tf_ozaki_small_r4_h12",
-        "tf_ozaki_small_out_r1_h10",   "tf_ozaki_small_out_r2_h10",    "tf_ozaki_small_out_r4_h10",
-        "tf_ozaki_small_out_r1_h12",   "tf_ozaki_small_out_r2_h12",    "tf_ozaki_small_out_r4_h12",
-        "tf_ozaki_small_fixup",        "tf_ozaki_small_out_fixup",     "tf_ozaki_small_rot_out",
-        "tf_ozaki_small_swiglu",       "tf_ozaki_small_batch_r1_h10",  "tf_ozaki_small_batch_r2_h10",
-        "tf_ozaki_small_batch_r4_h10", "tf_ozaki_small_batch_r1_h12",  "tf_ozaki_small_batch_r2_h12",
-        "tf_ozaki_small_batch_r4_h12", "tf_ozaki_small_batch_rot_out", "tf_ozaki_small_rot_enc_r1",
-        "tf_ozaki_small_pre32_h10",    "tf_ozaki_small_pre32_h12",
+        "tf_ozaki_small_r1_h8",            "tf_ozaki_small_r2_h8",           "tf_ozaki_small_r4_h8",
+        "tf_ozaki_small_r1_h10",           "tf_ozaki_small_r2_h10",          "tf_ozaki_small_r4_h10",
+        "tf_ozaki_small_r1_h12",           "tf_ozaki_small_r2_h12",          "tf_ozaki_small_r4_h12",
+        "tf_ozaki_small_out_r1_h8",        "tf_ozaki_small_out_r2_h8",       "tf_ozaki_small_out_r4_h8",
+        "tf_ozaki_small_out_r1_h10",       "tf_ozaki_small_out_r2_h10",      "tf_ozaki_small_out_r4_h10",
+        "tf_ozaki_small_out_r1_h12",       "tf_ozaki_small_out_r2_h12",      "tf_ozaki_small_out_r4_h12",
+        "tf_ozaki_small_fixup",            "tf_ozaki_small_out_fixup",       "tf_ozaki_small_rot_out",
+        "tf_ozaki_small_swiglu",           "tf_ozaki_small_batch_r1_h8",     "tf_ozaki_small_batch_r2_h8",
+        "tf_ozaki_small_batch_r4_h8",      "tf_ozaki_small_batch_r1_h10",    "tf_ozaki_small_batch_r2_h10",
+        "tf_ozaki_small_batch_r4_h10",     "tf_ozaki_small_batch_r1_h12",    "tf_ozaki_small_batch_r2_h12",
+        "tf_ozaki_small_batch_r4_h12",     "tf_ozaki_small_batch_rot_out",   "tf_ozaki_small_rot_enc",
+        "tf_ozaki_small_batch_rot_enc",    "tf_ozaki_small_pre16_h8",        "tf_ozaki_small_pre16_h10",
+        "tf_ozaki_small_pre16_h12",        "tf_ozaki_small_pre_r4_h8",       "tf_ozaki_small_pre_r4_h10",
+        "tf_ozaki_small_pre_r4_h12",       "tf_ozaki_small_pre_r8_h8",       "tf_ozaki_small_pre_r8_h10",
+        "tf_ozaki_small_pre_r8_h12",       "tf_ozaki_small_batch_pre16_h8",  "tf_ozaki_small_batch_pre16_h10",
+        "tf_ozaki_small_batch_pre16_h12",  "tf_ozaki_small_batch_pre_r4_h8", "tf_ozaki_small_batch_pre_r4_h10",
+        "tf_ozaki_small_batch_pre_r4_h12", "tf_ozaki_small_batch_pre_r8_h8", "tf_ozaki_small_batch_pre_r8_h10",
+        "tf_ozaki_small_batch_pre_r8_h12",
     }) |name| try t.expect(std.mem.indexOf(u8, small_src, name) != null);
     for ([_][]const u8{
         "tf_ozaki_moe_plan",                 "tf_ozaki_moe_rot_enc_x_5120",       "tf_ozaki_moe_tile_need",
@@ -159,8 +168,9 @@ test "Metal runtime source registry: Ozaki dense, MoE, and small-row libraries i
         "tf_ozaki_moe_gemm_h6_bm32_b2_high", "tf_ozaki_moe_gemm_h6_bm16_b2_high",
     }) |name| try t.expect(std.mem.indexOf(u8, moe_src, name) != null);
     for ([_][]const u8{
-        "tf_oz_moe_s_plan",       "tf_oz_moe_s_rot_enc",  "tf_oz_moe_s_r1_h6",
-        "tf_oz_moe_s_r1_h5",      "tf_oz_moe_s_multi_h6", "tf_oz_moe_s_multi_h5",
-        "tf_oz_moe_s_swiglu_enc", "tf_oz_moe_s_combine",  "tf_oz_moe_s_combpost",
+        "tf_oz_moe_s_plan",     "tf_oz_moe_s_rot_enc",  "tf_oz_moe_s_r1_h6",
+        "tf_oz_moe_s_r1_h5",    "tf_oz_moe_s_r1_h8",    "tf_oz_moe_s_multi_h6",
+        "tf_oz_moe_s_multi_h5", "tf_oz_moe_s_multi_h8", "tf_oz_moe_s_swiglu_enc",
+        "tf_oz_moe_s_combine",  "tf_oz_moe_s_combpost",
     }) |name| try t.expect(std.mem.indexOf(u8, moe_small_src, name) != null);
 }
