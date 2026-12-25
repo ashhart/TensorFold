@@ -16,7 +16,7 @@ pub const Plan = struct {
     local: bool,
     first: usize,
     count: usize,
-    /// The rows of a rank's slot, alike on both: an odd call leaves the second's last one as padding past the call.
+    /// The rows of a rank's slot, alike on both: the second's last one in an odd call is padding.
     slot: usize,
     qrn: usize,
     pos: usize,

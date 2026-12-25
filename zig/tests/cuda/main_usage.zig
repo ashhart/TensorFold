@@ -126,6 +126,7 @@ pub const usage =
     \\  ernie5_5-vha              ERNIE 5.5's VHA, including gathered rank sums and inverse RoPE: contract gates 1-4, controls red
     \\  ernie5_5-hca-rows        HCA prompt on one GPU: virtual head and row splits, exact stages and timings
     \\  ernie5_5-moe-rows        MoE and dense prompt rows on one GPU: all rows a rank against its own rows, stages, controls, timings
+    \\  ernie5_5-mhc-rows        mHC's post and next pre side on one GPU: all rows against each of 2, 3 and 4 ranks' own rows, control, timings
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
     \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
