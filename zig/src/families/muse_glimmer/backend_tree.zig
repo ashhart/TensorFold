@@ -2,11 +2,14 @@
 const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
+pub const lanes_mod = lanes;
 const be = lanes.backend;
 const dflash2 = @import("dflash2.zig");
 const tree = @import("dflash2_tree.zig");
 const forward = @import("forward.zig");
 const kernels = @import("kernels.zig");
+const tree_k = @import("tree_kernels.zig");
+const round = @import("round.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
 
@@ -177,6 +180,49 @@ pub fn probabilitiesFn(ptr: *anyopaque, s: *lanes.Stream, out: []f64) !bool {
     return true;
 }
 
+const draw_plan = @import("tree_draw_plan.zig");
+pub const DrawMode = draw_plan.DrawMode;
+pub const RowDrawSpec = draw_plan.RowDrawSpec;
+pub const DrawPlan = draw_plan.DrawPlan;
+pub const maskWords = draw_plan.maskWords;
+pub const isGreedySampling = draw_plan.isGreedySampling;
+pub const stageMaskRow = draw_plan.stageMaskRow;
+pub const selectMode = draw_plan.selectMode;
+pub const canSingleGpuDraw = draw_plan.canSingleGpuDraw;
+pub const encodeGpuDrawBufs = draw_plan.encodeGpuDrawBufs;
+pub const encodeRowDraw = draw_plan.encodeRowDraw;
+pub const drawSingleGpu = draw_plan.drawSingleGpu;
+pub const queueOneGpu = draw_plan.queueOneGpu;
+
+fn needsGpuDraw(windows: []const be.Window) bool {
+    for (windows) |w| {
+        if (!isGreedySampling(w.stream.sampling) or w.masks.len > 0) return true;
+    }
+    return false;
+}
+
+fn canGpuDraw(vocab: u32, windows: []const be.Window, out: []const be.Verified) bool {
+    if (vocab == 0 or vocab > tree_k.sample_topk_max_vocab) return false;
+    if (windows.len != out.len or windows.len > 8) return false;
+    var total: usize = 0;
+    for (windows, out) |w, o| {
+        if (o.rows.len > 0) return false;
+        const n = w.rows();
+        if (w.positions.len < n) return false;
+        total += n;
+        if (total > round.logits_rows_max) return false;
+        if (!isGreedySampling(w.stream.sampling)) {
+            for (w.positions[0..n]) |pos| if (pos > std.math.maxInt(u32)) return false;
+        }
+    }
+    return total > 0;
+}
+
+/// Applies optional GPU grammar mask and dispatches GPU argmax / top-k / full sampling into `m.scratch.tokens`.
+pub fn encodeGpuDraw(m: *const Metal, e: mtl.ComputeEncoder, plan: *const DrawPlan) void {
+    draw_plan.encodeGpuDrawBufs(&m.k.tree, &m.scratch, e, m.model.c.vocab, plan);
+}
+
 /// 0-ULP bit-exact single-slot branching tree verify (rows <= 16, arbitrary topological parent[r] < r).
 pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     const slot = try m.find(w.stream);
@@ -199,6 +245,13 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     if (w.tokens.len > 0) @memcpy(toks[1 + w.held ..][0..w.tokens.len], w.tokens);
     for (toks[0..rows]) |id| if (id >= m.model.c.vocab) return error.MuseGlimmerTokenOutOfRange;
 
+    const vocab = m.model.c.vocab;
+    const words = maskWords(vocab);
+    const one_w = [_]be.Window{w};
+    const one_o = [_]be.Verified{o};
+    const gpu_draw = canGpuDraw(vocab, &one_w, &one_o);
+    const plan = if (gpu_draw) DrawPlan.initWindows(&one_w, vocab, m.scratch.grammar_bits.slice(u32, rows * words)) else DrawPlan{};
+
     try m.scratch.loadTree(&m.state, slot, toks[0..rows], &tm);
     {
         const pool = mtl.objc.Pool.push();
@@ -214,6 +267,10 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
             .vis = null,
             .exl3_gpu = if (m.exl3_gpu) |*ex| ex else null,
         });
+        if (gpu_draw and plan.any_work) {
+            sync(enc);
+            encodeGpuDraw(m, enc, &plan);
+        }
         enc.end();
         cb.commit();
         cb.wait();
@@ -223,20 +280,17 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
         }
     }
 
-    const vocab = m.model.c.vocab;
     const stride = m.scratch.logits_stride;
     const all_logits = m.scratch.logits.slice(f32, rows * stride);
     const all_toks = m.scratch.tokens.slice(u32, rows);
-    const words = (vocab + 31) / 32;
 
     if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
     if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
 
-    const is_greedy = (w.stream.sampling == null or w.stream.sampling.?.temperature <= 0);
-    if (is_greedy and w.masks.len == 0) {
+    if (gpu_draw) {
         @memcpy(o.sampled[0..rows], all_toks[0..rows]);
     } else {
-        // Lazy path-only sampling: lanes.acceptPath only inspects o.sampled along the winning root-to-leaf path.
+        // Fallback when GPU draw is ineligible (e.g., logprobs rows requested or position > u32).
         @memset(o.sampled, 0);
         var cur: usize = 0;
         while (true) {
@@ -260,6 +314,80 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     rec.verified = rows;
     rec.tree_verified = true;
     m.state.streams[slot].pos = base_pos + @as(u32, @intCast(rows));
+}
+
+/// Linear-chain single/multi-stream verify with fused in-CB GPU grammar mask & full/top-k sampling.
+pub fn verifyLinearGpuSampled(m: *Metal, windows: []const be.Window, out: []be.Verified) !void {
+    var segments: [8]round.Segment = undefined;
+    var ids: [round.logits_rows_max]u32 = undefined;
+    var total: usize = 0;
+
+    for (windows, out, 0..) |w, o, i| {
+        const n = w.rows();
+        if (n > tree.max_width or total + n > round.logits_rows_max or o.sampled.len != n or o.drafts.len != n - 1 or w.positions.len != n)
+            return error.MuseGlimmerWindow;
+        const slot = try m.find(w.stream);
+        if (w.held > m.slots[slot].held_count) return error.MuseGlimmerWindow;
+        if (w.parents) |parents| {
+            if (parents.len != n) return error.MuseGlimmerWindow;
+            for (parents, 0..) |p, row_i| if (p != @as(i32, @intCast(row_i)) - 1) return error.MuseGlimmerWindow;
+        }
+        for (segments[0..i]) |s| if (s.slot == slot) return error.MuseGlimmerWindow;
+        for (w.positions, 0..) |p, row| if (p != @as(u64, m.state.streams[slot].pos) + row + 1) return error.MuseGlimmerPosition;
+        segments[i] = .{ .slot = slot, .rows = @intCast(n) };
+        ids[total] = w.pending;
+        if (w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
+        if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
+        m.slots[slot].start = m.state.streams[slot].pos;
+        m.slots[slot].first = total;
+        m.slots[slot].verified = n;
+        m.slots[slot].tree_verified = false;
+        total += n;
+    }
+
+    const vocab = m.model.c.vocab;
+    for (ids[0..total]) |id| if (id >= vocab) return error.MuseGlimmerTokenOutOfRange;
+    const words = maskWords(vocab);
+    const plan = DrawPlan.initWindows(windows, vocab, m.scratch.grammar_bits.slice(u32, total * words));
+
+    try m.scratch.load(&m.state, segments[0..windows.len], ids[0..total]);
+    {
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const rname: []const u8 = if (m.scratch.rows == 1) "decode1" else if (m.scratch.rows <= 16) "verify16" else "prefill";
+        m.queue.roundBegin(rname);
+        defer m.queue.roundEnd();
+        const cb = m.queue.commandBufferUnretained();
+        const enc = cb.compute(.concurrent);
+        encodePendingCommit(m, enc);
+        forward.encode(m.model, m.k, &m.state, &m.scratch, enc, .{
+            .logits_rows = @intCast(total),
+            .drafter = m.drafter,
+            .vis = null,
+            .exl3_gpu = if (m.exl3_gpu) |*ex| ex else null,
+        });
+        if (plan.any_work) {
+            sync(enc);
+            encodeGpuDraw(m, enc, &plan);
+        }
+        enc.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure() != null) {
+            m.healthy.store(false, .release);
+            return error.MuseGlimmerGpuFailed;
+        }
+    }
+
+    const all_toks = m.scratch.tokens.slice(u32, total);
+    for (windows, out, segments[0..windows.len]) |w, o, segment| {
+        const sl = segment.slot;
+        const rec = &m.slots[sl];
+        if (w.held > 0) @memcpy(o.drafts[0..w.held], rec.held[0..w.held]);
+        if (w.tokens.len > 0) @memcpy(o.drafts[w.held..][0..w.tokens.len], w.tokens);
+        @memcpy(o.sampled, all_toks[rec.first..][0..o.sampled.len]);
+        m.state.streams[sl].pos = rec.start + @as(u32, @intCast(o.sampled.len));
+    }
 }
 
 /// Deferred O(0) winning-path KV commit (skips compaction completely when path is a linear prefix).
@@ -295,19 +423,29 @@ fn activeSlotCount(m: *const Metal) usize {
     return n;
 }
 
-/// Handles any batch containing a branching tree window; returns false if every window is a linear chain.
+/// Handles branching tree windows and any linear sampled/grammar-masked batch via in-CB GPU sampling.
 pub fn tryVerifyBranching(m: *Metal, ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) !bool {
     var any_branch = false;
     for (windows) |w| if (w.parents) |p| if (!tree.isChainParents(p)) {
         any_branch = true;
         break;
     };
-    if (!any_branch) return false;
+    if (!any_branch) {
+        if (needsGpuDraw(windows) and canGpuDraw(m.model.c.vocab, windows, out)) {
+            try verifyLinearGpuSampled(m, windows, out);
+            return true;
+        }
+        return false;
+    }
     for (windows, out, 0..) |w, o, i| {
         if (w.parents) |p| if (!tree.isChainParents(p)) {
             try verifyTree(m, w, o);
             continue;
         };
+        if (needsGpuDraw(windows[i .. i + 1]) and canGpuDraw(m.model.c.vocab, windows[i .. i + 1], out[i .. i + 1])) {
+            try verifyLinearGpuSampled(m, windows[i .. i + 1], out[i .. i + 1]);
+            continue;
+        }
         try Metal.verify(ptr, windows[i .. i + 1], out[i .. i + 1]);
     }
     return true;
