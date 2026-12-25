@@ -13,9 +13,10 @@ import { GOLDEN_MODELS, tinyModel } from './tiny_model.mjs'
 
 const source = (name) => readFileSync(new URL(`../../pocket/${name}`, import.meta.url), 'utf8')
 const native = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
+const shader = ['forward.wgsl', 'wgsl/quant.wgsl'].map(source).join('\n')
 const load = (recipe) => admitModel(parseGguf(tinyModel(recipe)))
 const onWasm = (model) => WasmEngine.create(model, source('kernels.wat'))
-const onGpu = (model, order, shader = source('forward.wgsl')) => WebGpuEngine.create(model, shader, fakeGpu({ order }))
+const onGpu = (model, order, code = shader) => WebGpuEngine.create(model, code, fakeGpu({ order }))
 
 for (const [name, recipe] of Object.entries(GOLDEN_MODELS)) {
   test(`${name}: both engines give native's tokens and equal state`, async () => {
@@ -98,8 +99,8 @@ test('the arithmetic check passes, and catches a wrong rounding, order or consta
   const model = load()
   const { kernels } = await onWasm(model)
   const cases = arithmeticCases(kernels)
-  const wrong = async (shader) => {
-    const gpu = await onGpu(model, 'forward', shader)
+  const wrong = async (code) => {
+    const gpu = await onGpu(model, 'forward', code)
     return countDifferent(cases.expected, await gpu.compute(cases.inputs))
   }
   assert.equal(cases.expected.length, 16384)
@@ -110,16 +111,15 @@ test('the arithmetic check passes, and catches a wrong rounding, order or consta
     ['i < 55u; i++) {\n    rest = shift_left(rest, 2u);', 'i < 54u; i++) {\n    rest = shift_left(rest, 2u);'],
     ['0x3fe62e42u', '0x3fe62e43u'],
   ]) {
-    const text = source('forward.wgsl')
-    assert.ok(text.includes(from), from)
-    assert.ok(await wrong(text.replace(from, to)) > 0, from)
+    assert.ok(shader.includes(from), from)
+    assert.ok(await wrong(shader.replace(from, to)) > 0, from)
   }
 })
 
 test('says why there is no GPU engine', async () => {
   const model = load()
-  await assert.rejects(WebGpuEngine.create(model, source('forward.wgsl'), undefined), /no WebGPU adapter/)
+  await assert.rejects(WebGpuEngine.create(model, shader, undefined), /no WebGPU adapter/)
   await assert.rejects(onGpu(model, 'forward', 'fn broken( {'), /does not compile/)
   const small = fakeGpu({ limits: { maxStorageBufferBindingSize: 4096 } })
-  await assert.rejects(WebGpuEngine.create(model, source('forward.wgsl'), small), /more than this GPU binds/)
+  await assert.rejects(WebGpuEngine.create(model, shader, small), /more than this GPU binds/)
 })

@@ -6,7 +6,8 @@ struct Op {
   heads: u32, group: u32, width: u32, capacity: u32,
   scores: u32, spare: u32, trig: u32, eps_low: u32,
   eps_high: u32, by_low: u32, by_high: u32, size_low: u32,
-  size_high: u32,
+  size_high: u32, bits: u32, span: u32, scales: u32,
+  biases: u32,
 }
 
 struct Now { position: u32 }
@@ -357,6 +358,16 @@ fn row_sum(first: u32) -> u32 {
   return f32_from_f64(sum);
 }
 
+// Writes a row's product, or adds it to what is there when op.residual is set.
+fn put_row(row: u32, value: u32) {
+  let at = op.dst + now.position * op.stride + row;
+  if (op.residual == 0u) {
+    state[at] = value;
+  } else {
+    state[at] = f32_from_f64(f64_add(f64_from_f32(state[at]), f64_from_f32(value)));
+  }
+}
+
 @compute @workgroup_size(64)
 fn embed(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
@@ -366,13 +377,7 @@ fn embed(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn project(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
-  let value = row_sum(op.weight + id.x * op.cols);
-  let at = op.dst + now.position * op.stride + id.x;
-  if (op.residual == 0u) {
-    state[at] = value;
-  } else {
-    state[at] = f32_from_f64(f64_add(f64_from_f32(state[at]), f64_from_f32(value)));
-  }
+  put_row(id.x, row_sum(op.weight + id.x * op.cols));
 }
 
 @compute @workgroup_size(64)

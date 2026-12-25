@@ -5,12 +5,14 @@ import { floatBits } from './gguf.js'
 /** The members of `struct Op` in forward.wgsl, in order. */
 export const OP_FIELDS = [
   'count', 'cols', 'weight', 'weight2', 'src', 'dst', 'stride', 'residual', 'heads', 'group', 'width', 'capacity',
-  'scores', 'spare', 'trig', 'eps_low', 'eps_high', 'by_low', 'by_high', 'size_low', 'size_high',
+  'scores', 'spare', 'trig', 'eps_low', 'eps_high', 'by_low', 'by_high', 'size_low', 'size_high', 'bits', 'span',
+  'scales', 'biases',
 ]
 
 const ENTRY_POINTS = [
   'embed', 'project', 'gate', 'norm_inverse', 'norm_apply', 'rope', 'attention_score', 'attention_top', 'attention_exp',
-  'attention_total', 'attention_share', 'attention_blend', 'choose', 'self_test',
+  'attention_total', 'attention_share', 'attention_blend', 'choose', 'self_test', 'affine_embed', 'affine_project',
+  'fp8_values', 'fp8_project',
 ]
 
 const wide = (count) => Math.ceil(count / 64)
@@ -18,7 +20,7 @@ const wide = (count) => Math.ceil(count / 64)
 const doubleWords = (value) => [...new Uint32Array(new Float64Array([value]).buffer)]
 
 export class WebGpuEngine {
-  /** `source` is the text of forward.wgsl. */
+  /** `source` is the text of forward.wgsl followed by that of wgsl/quant.wgsl. */
   static async create(model, source, gpu = globalThis.navigator?.gpu) {
     const adapter = await gpu?.requestAdapter({ powerPreference: 'high-performance' })
     if (!adapter) throw new Error('this browser offers no WebGPU adapter')
@@ -121,7 +123,7 @@ export class WebGpuEngine {
     this.device.queue.writeBuffer(this.state, 4 * this.on.trig, turns)
   }
 
-  #bind(words, ops, positions) {
+  #bind(words, ops, positions, weights = this.weights) {
     const { device, slot } = this
     for (const buffer of this.owned ?? []) buffer.destroy()
     this.state = this.#buffer(words, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, 'the context')
@@ -140,7 +142,7 @@ export class WebGpuEngine {
     this.ops = ops
     this.groups = [
       bind(this.layouts[0], [
-        { buffer: this.weights }, { buffer: this.state }, { buffer: slots, size: 4 * OP_FIELDS.length },
+        { buffer: weights }, { buffer: this.state }, { buffer: slots, size: 4 * OP_FIELDS.length },
       ]),
       bind(this.layouts[1], [{ buffer: steps, size: 4 }]),
     ]
@@ -291,5 +293,16 @@ export class WebGpuEngine {
     this.#bind(6 * count, [{ entry: 'self_test', groups: wide(count), fields: { count, dst: 4 * count } }], 1)
     this.device.queue.writeBuffer(this.state, 0, inputs)
     return this.#finish(this.#record(0, 1, 0), [[4 * count, 2 * count]])
+  }
+
+  /** Runs the kernel `entry` on a matrix of its own and the input `vector`, and returns `words` result words. */
+  async rows(entry, matrix, vector, fields, words) {
+    const weights = this.#buffer(matrix.length, GPUBufferUsage.STORAGE, 'the matrix')
+    this.device.queue.writeBuffer(weights, 0, matrix)
+    const dst = vector.length
+    this.#bind(dst + words, [{ entry, groups: wide(fields.count), fields: { ...fields, dst } }], 1, weights)
+    this.owned.push(weights)
+    this.device.queue.writeBuffer(this.state, 0, vector)
+    return this.#finish(this.#record(0, 1, 0), [[dst, words]])
   }
 }

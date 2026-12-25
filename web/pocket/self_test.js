@@ -6,7 +6,7 @@ const EDGES = [
   1.0000000596046448, 709.782712893384, -745.1332191019411, 0.34657359027997264,
 ]
 
-function randomWords(seed) {
+export function randomWords(seed) {
   let state = seed
   return () => {
     state ^= state << 13
