@@ -1,6 +1,7 @@
 /** The native side of the demo: the token hash, the WebSocket offload and the verdicts behind the parity badge. */
 
 const FINAL = new Set(['response.completed', 'response.incomplete', 'response.failed'])
+const OPEN = 1
 
 /** SHA-256 of the ids in decimal joined by commas: the server's `token_sha256` (zig/src/server/tokens.zig). */
 export async function tokenSha256(ids) {
@@ -80,6 +81,10 @@ export class NativeBridge {
       }
       if (signal?.aborted) {
         settle(reject, signal.reason)
+        return
+      }
+      if (socket.readyState > OPEN) {
+        settle(reject, new Error('the server closed the connection'))
         return
       }
       signal?.addEventListener('abort', stop, { once: true })
