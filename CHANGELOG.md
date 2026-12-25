@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
+
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
 
 - core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
