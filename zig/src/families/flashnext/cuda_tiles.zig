@@ -69,6 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for ([_]usize{ m, w.n, w.k, sk, (w.n + 127) / 128 * 128, w.k, sweepOf(m, bm, w.k) }) |v| a.add(cint(v));
             const fold = big and sk > 1;
             const f = if (fold) k.tiles.fact_fold else if (big) k.tiles.fact else k.lane;
+            if (f.handle == null) return error.UnsupportedQuantization;
             const shared: u32 = if (big) tk.fact_smem else qmm_smem;
             const z: usize = if (fold) 1 else sk;
             try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(m, bm) * cdiv(w.n, bn)), .z = @intCast(z) }, .block = .{ .x = if (big) 256 else 128 }, .shared = shared }, stream, &a);
@@ -77,6 +78,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Rows [r0, r0 + n)'s read-out on flashnext_hcf.cu.
         pub fn readout(tri: anytype, k: *const Kernels, stream: cuda.Stream, s: *Scratch, hc_w: HcW, r0: usize, n: usize) !void {
+            if (k.tiles.hcf_down.handle == null) return error.UnsupportedQuantization;
             const h = s.h + r0 * wide * 2;
             const pss = s.pss + r0 * pss_n * 4;
             const rinv = s.rinv + r0 * streams * 4;
