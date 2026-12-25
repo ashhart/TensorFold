@@ -53,6 +53,21 @@ After it, the page compares every K/V value, the last logits and the last attent
 - WebGPU is the slow lane: integer doubles take many steps per operation.
 - The name has nothing to do with the pockets of Living Weights.
 
+## Check a browser
+
+This checks the page in a real browser. It needs Node 22, but no server build and no model download:
+
+```bash
+node web/tests/pocket/browser_check.mjs
+```
+
+It prints an address to open. The page then repeats 8 replies that native gave to four small test models.
+Their best logits lie one ULP apart, so a small rounding error changes tokens.
+The command ends with 0 only if every reply is exact, on WebGPU too.
+
+To start a browser as well, add its command, which gets the address last: on macOS, `browser_check.mjs open`.
+Chrome on Linux may need `google-chrome --enable-unsafe-webgpu --enable-features=Vulkan` before it offers WebGPU.
+
 ## Tests
 
 `node --test web/tests/pocket/*.test.mjs` needs Node 22 and no browser. It runs the shader on a WebGPU stand-in.

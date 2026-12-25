@@ -314,7 +314,7 @@ fn f64_exp(input: vec2u) -> vec2u {
   var lower = ZERO;
   var k = 0;
   if (high > 0x3fd62e42u) {
-    k = select(1, -1, input.y >= SIGN);
+    k = select(1i, -1i, input.y >= SIGN);
     if (high > 0x3ff0a2b2u) {
       let near = f64_add(f64_mul(vec2u(0x652b82feu, 0x3ff71547u), input), vec2u(0u, HALF.y | (input.y & SIGN)));
       k *= i32(((near.y & 0xfffffu) | 0x100000u) >> (1043u - field_of(near)));

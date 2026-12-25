@@ -12,6 +12,10 @@ export function fakeDocument(html = pageFile('index.html')) {
       textContent: text, value: tag === 'textarea' ? text : get('value'), disabled: /\sdisabled/.test(attributes),
       dataset: {}, files: [], handlers: {},
       addEventListener: (type, run) => { element.handlers[type] = run },
+      click: () => {
+        const run = element.handlers.click ?? elements.get('controls').handlers.submit
+        if (!element.disabled) run({ preventDefault() {} })
+      },
     }
     elements.set(get('id'), element)
   }
@@ -29,8 +33,26 @@ export const fakeFetch = (model) => async (name) => {
   return { ok: model !== undefined, status: model ? 200 : 404, arrayBuffer: async () => model.slice().buffer }
 }
 
-/** A WebSocket class for a server that knows only the recorded `replies`; `change` can falsify one. */
-export function recordedServer(replies, change = (reply) => reply) {
+/** What a server that knows only the recorded `replies` sends for one request; `change` can falsify a reply. */
+export function recordedEvents(replies, { input, max_output_tokens: count }, change = (reply) => reply) {
+  const reply = replies.find((one) => one.input === input && one.count === count)
+  if (!reply) {
+    const message = `nothing recorded for ${count} tokens after ${JSON.stringify(input)}`
+    return [{ type: 'error', error: { message } }]
+  }
+  const { token_ids, token_sha256, prompt_tokens, text } = change(reply)
+  const tensorfold = { token_ids, token_sha256, tokens_per_second: 1000 }
+  return [
+    ...[text.slice(0, 5), text.slice(5)].map((delta) => ({ type: 'response.output_text.delta', delta })),
+    {
+      type: 'response.incomplete',
+      response: { error: null, model: 'recorded', usage: { input_tokens: prompt_tokens }, tensorfold },
+    },
+  ]
+}
+
+/** A WebSocket class for such a server. */
+export function recordedServer(replies, change) {
   return class {
     constructor(url) {
       this.url = url
@@ -38,21 +60,9 @@ export function recordedServer(replies, change = (reply) => reply) {
     }
 
     send(data) {
-      const { input, max_output_tokens: count } = JSON.parse(data)
-      const reply = replies.find((one) => one.input === input && one.count === count)
-      const emit = (event) => setTimeout(() => this.onmessage?.({ data: JSON.stringify(event) }))
-      if (!reply) {
-        const message = `nothing recorded for ${count} tokens after ${JSON.stringify(input)}`
-        emit({ type: 'error', error: { message } })
-        return
+      for (const event of recordedEvents(replies, JSON.parse(data), change)) {
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify(event) }))
       }
-      const { token_ids, token_sha256, prompt_tokens, text } = change(reply)
-      for (const delta of [text.slice(0, 5), text.slice(5)]) emit({ type: 'response.output_text.delta', delta })
-      const tensorfold = { token_ids, token_sha256, tokens_per_second: 1000 }
-      emit({
-        type: 'response.incomplete',
-        response: { error: null, model: 'recorded', usage: { input_tokens: prompt_tokens }, tensorfold },
-      })
     }
 
     close() {
