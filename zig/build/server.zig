@@ -206,6 +206,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     @import("host_ci.zig").toolGuards(b, server, all);
     b.step("test-chat-render-host", "POST /v1/chat/completions/render: the chat route's prompt ids, refusals and key gate, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "chat render:", "auth scopes:" } })).step);
     b.step("test-muse-glimmer-schema-host", "Muse Glimmer chat templates get a json response_format; HfText and the chat route, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"muse_schema_test."} })).step);
+    b.step("test-recipient-grammar-host", "Muse replies under response_format: the grammar the engine gets and the reply read back, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "recipient grammar:", "recipient replies:", "recipient cut:", "structure field:" } })).step);
     b.step("test-handoff-transport-host", "HTTP handoff transport admission through the real lane host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"completion_prompt_test."} })).step);
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);

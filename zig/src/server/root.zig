@@ -110,6 +110,7 @@ test {
     _ = @import("fast_sse/stream_test.zig");
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");
+    _ = @import("recipient_grammar_test.zig");
     _ = @import("muse_schema_test.zig");
     _ = @import("tool_parse.zig");
     _ = @import("tool_protocol_security_test.zig");
