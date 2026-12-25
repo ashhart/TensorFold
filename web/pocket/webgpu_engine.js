@@ -1,6 +1,7 @@
 /** Runs an admitted llama model on WebGPU, several tokens per submit, with doubles built from 32-bit integers. */
 import { cosSin, ropeFrequencies } from './exact_math.js'
 import { floatBits } from './gguf.js'
+import { BLOCKS, repack, shaderWords } from './wgsl/quant.js'
 
 /** The members of `struct Op` in forward.wgsl, in order. */
 export const OP_FIELDS = [
@@ -12,7 +13,7 @@ export const OP_FIELDS = [
 const ENTRY_POINTS = [
   'embed', 'project', 'gate', 'norm_inverse', 'norm_apply', 'rope', 'attention_score', 'attention_top', 'attention_exp',
   'attention_total', 'attention_share', 'attention_blend', 'choose', 'self_test', 'affine_embed', 'affine_project',
-  'fp8_values', 'fp8_project',
+  'activate', 'fp8_values', 'fp8_project',
 ]
 
 const wide = (count) => Math.ceil(count / 64)
@@ -63,8 +64,17 @@ export class WebGpuEngine {
     let words = 0
     const place = (tensor) => {
       if (!tensors.has(tensor)) {
-        tensors.set(tensor, words)
-        words += tensor.shape.reduce((a, b) => a * b, 1)
+        const count = tensor.shape.reduce((a, b) => a * b, 1)
+        const { bits, span } = BLOCKS[tensor.kind] ?? {}
+        const matrix = { weight: words }
+        if (span === undefined) {
+          words += count
+        } else {
+          matrix.scales = words + (count / 32) * bits
+          matrix.biases = matrix.scales + count / span
+          words = matrix.biases + count / span
+        }
+        tensors.set(tensor, { ...matrix, bits, span })
       }
       return tensors.get(tensor)
     }
@@ -73,7 +83,10 @@ export class WebGpuEngine {
       layers: model.layers.map((layer) => Object.fromEntries(Object.entries(layer).map(([k, t]) => [k, place(t)]))),
     }
     this.weights = this.#buffer(words, GPUBufferUsage.STORAGE, 'the model')
-    for (const [tensor, at] of tensors) this.device.queue.writeBuffer(this.weights, 4 * at, floatBits(tensor))
+    for (const [tensor, { weight }] of tensors) {
+      const data = BLOCKS[tensor.kind] ? shaderWords(repack(tensor.kind, tensor.bytes)) : floatBits(tensor)
+      this.device.queue.writeBuffer(this.weights, 4 * weight, data)
+    }
   }
 
   async #compile(source) {
@@ -111,7 +124,8 @@ export class WebGpuEngine {
     this.kvDim = kvDim
     this.on = {
       tokens: place(capacity + 1), faults: place(1), x: place(hidden), xn: place(hidden), q: place(heads * headDim),
-      mixed: place(heads * headDim), gate: place(intermediate), logits: place(rows), spare: place(2 * heads),
+      mixed: place(heads * headDim), gate: place(intermediate), up: place(intermediate), logits: place(rows),
+      spare: place(2 * heads),
       scores: place(2 * heads * capacity), trig: place(2 * ropeDims * capacity),
       keys: place(layers.length * capacity * kvDim), values: place(layers.length * capacity * kvDim),
     }
@@ -158,16 +172,18 @@ export class WebGpuEngine {
     const ops = []
     let last = false
     const add = (entry, groups, fields) => ops.push({ entry, groups, fields, last })
-    const project = (weight, src, cols, dst, count, more) => (
-      add('project', wide(count), { weight, src, cols, dst, count, ...more }))
-    const norm = (weight) => {
+    const project = (matrix, src, cols, dst, count, more) => (
+      add(matrix.span ? 'affine_project' : 'project', wide(count), { ...matrix, src, cols, dst, count, ...more }))
+    const norm = ({ weight }) => {
       const fields = {
         count: hidden, src: on.x, dst: on.xn, spare: on.spare, weight, eps_low, eps_high, size_low, size_high,
       }
       add('norm_inverse', 1, fields)
       add('norm_apply', wide(hidden), fields)
     }
-    add('embed', wide(hidden), { count: hidden, weight: at.embedding, src: on.tokens, dst: on.x })
+    add(at.embedding.span ? 'affine_embed' : 'embed', wide(hidden), {
+      ...at.embedding, count: hidden, src: on.tokens, dst: on.x,
+    })
     at.layers.forEach((w, l) => {
       const keys = on.keys + l * capacity * kvDim
       const values = on.values + l * capacity * kvDim
@@ -192,9 +208,15 @@ export class WebGpuEngine {
       add('attention_blend', wide(heads * headDim), { ...head, src: values, dst: on.mixed })
       project(w.o, on.mixed, heads * headDim, on.x, hidden, { residual: 1 })
       norm(w.ffnNorm)
-      add('gate', wide(intermediate), {
-        count: intermediate, cols: hidden, weight: w.gate, weight2: w.up, src: on.xn, dst: on.gate,
-      })
+      if (w.gate.span || w.up.span) {
+        project(w.gate, on.xn, hidden, on.gate, intermediate)
+        project(w.up, on.xn, hidden, on.up, intermediate)
+        add('activate', wide(intermediate), { count: intermediate, src: on.up, dst: on.gate })
+      } else {
+        add('gate', wide(intermediate), {
+          count: intermediate, cols: hidden, weight: w.gate.weight, weight2: w.up.weight, src: on.xn, dst: on.gate,
+        })
+      }
       project(w.down, on.gate, intermediate, on.x, hidden, { residual: 1 })
     })
     last = true

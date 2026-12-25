@@ -6,7 +6,7 @@ import test from 'node:test'
 import { Pocket } from '../../pocket/pocket.js'
 import { tokenSha256 } from '../../pocket/verify_bridge.js'
 import { fakeGpu } from './fake_gpu.mjs'
-import { NoServer, fakeDocument, fakeFetch, pageFile, recordedServer } from './fake_page.mjs'
+import { NoServer, fakeDocument, fakeFetch, pageFile, recordedServer, tokenDigest } from './fake_page.mjs'
 import { tinyModel } from './tiny_model.mjs'
 
 const native = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
@@ -46,7 +46,7 @@ test('all four lanes give the native tokens and the badge says so', async () => 
 test('one different native token turns the badge red', async () => {
   const change = (reply) => {
     const token_ids = reply.token_ids.with(-1, 300)
-    return { ...reply, token_ids, token_sha256: createHash('sha256').update(token_ids.join()).digest('hex') }
+    return { ...reply, token_ids, token_sha256: tokenDigest(token_ids) }
   }
   const { page, at } = await open({ WebSocket: recordedServer(native.models.f32, change) })
   await page.run()

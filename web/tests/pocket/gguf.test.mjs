@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { admitModel, floatBits, parseGguf } from '../../pocket/gguf.js'
 import { Tokenizer } from '../../pocket/tokenizer.js'
-import { pairedCharacter, pairedToken, tinyModel } from './tiny_model.mjs'
+import { QUANT_MODELS, pairedCharacter, pairedToken, tinyModel } from './tiny_model.mjs'
 
 const native = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
 const admit = (recipe) => admitModel(parseGguf(tinyModel(recipe)))
@@ -59,7 +59,10 @@ for (const [what, recipe, reason] of [
   ['a missing tensor', { alter: without('blk.1.ffn_up.weight') }, /'blk\.1\.ffn_up\.weight' is missing/],
   ['an extra tensor', { alter: (tensors) => [...tensors, bias] }, /does not run: 'blk\.0\.attn_q\.bias'/],
   ['a wrong shape', { alter: changed('output_norm.weight', { shape: [8, 2] }) }, /is \[8,2\], not \[16\]/],
-  ['a quantized tensor', { alter: changed('blk.0.attn_q.weight', { kind: 'Q8_0' }) }, /GGML type 8/],
+  ['another quantization', { alter: changed('blk.0.attn_q.weight', { kind: 'Q5_0' }) }, /GGML type 6; .* Q4_K, Q6_K/],
+  ['rows that end inside a block', { alter: changed('blk.0.attn_q.weight', { kind: 'Q4_0' }) }, /16 values .* of 32$/],
+  ['a quantized norm', { ...QUANT_MODELS.q4_0, alter: changed('output_norm.weight', { kind: 'Q4_0' }) },
+    /'output_norm\.weight' is quantized/],
 ]) {
   test(`refuses ${what}`, () => assert.throws(() => admit(recipe), reason))
 }
