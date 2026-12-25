@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **qwen4(utq) (#11596):** Add shared CheckpointPlan, CPU admission, and serving loader wiring. Thanks to @swbiggart.
+
 - feat(muse_glimmer): add 0-ULP speculative Tree-DFlash2 with keyed Gumbel coupling (#10833). Thanks to @mrv777.
 
 - hip(exl3): gfx1201 exl3_mul24 INT8 decode and fused HC/MLP kernels (#7898). Thanks to @jayleaton.
