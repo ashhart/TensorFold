@@ -52,7 +52,7 @@ const State = struct {
     }
 };
 
-const IdlePlan = struct {
+pub const IdlePlan = struct {
     fn none(_: *anyopaque) void {}
     fn admit(_: *anyopaque, _: api.Rounds.Ask, _: *[]const u8) api.Rounds.Verdict {
         return .{ .wait = .engine_busy };
@@ -62,7 +62,7 @@ const IdlePlan = struct {
     fn began(_: *anyopaque, _: usize, _: bool) void {}
     fn plan(_: *anyopaque, _: *std.ArrayList(api.Rounds.Piece), _: *std.ArrayList(usize)) !void {}
     fn after(_: *anyopaque, _: f64, _: f64) void {}
-    const vt: api.Rounds.VTable = .{ .begin_admit = none, .admit = admit, .admitted = admitted, .arm = key, .began = began, .plan = plan, .left = key, .after = after };
+    pub const vt: api.Rounds.VTable = .{ .begin_admit = none, .admit = admit, .admitted = admitted, .arm = key, .began = began, .plan = plan, .left = key, .after = after };
 };
 
 test "weight release: both loops restore scores and memory work, preserve CPU ops, refuse failed restores" {

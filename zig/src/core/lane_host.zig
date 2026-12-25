@@ -11,7 +11,6 @@ const admit = @import("lane_host_admit.zig");
 const recalls = @import("lane_host_recall.zig");
 const ends = @import("lane_host_end.zig");
 const rows_host = @import("lane_host_rows.zig");
-const pressure = @import("lane_host_pressure.zig");
 const load = @import("lane_host_load.zig");
 const ledger = @import("lane_host_ledger.zig");
 const Allocator = std.mem.Allocator;
@@ -103,6 +102,7 @@ pub const LaneHost = struct {
     stall: @import("lane_stall.zig").Watch = .{}, // --stall-seconds' sentinel over the work scopes below; off: no thread
     activity: ?@import("lane_activity.zig").Activity = null, // owned work scopes for a backend's watchdog; null: off
     weight_release: ?@import("lane_activity.zig").WeightRelease = null, // restore before admission, release at idle
+    restoration: @import("lane_activity.zig").Restoration = .{},
     idle_reclaim: ?IdleReclaim.Owner = null,
     failure: ?@import("lane_activity.zig").Failure = null, // hears a round's or request's error; null: off
     load: load.State = .{}, // this host's part of the server's load ledger (lane_host_load.zig)
@@ -249,20 +249,9 @@ pub const LaneHost = struct {
         // written before the lock: a trace line never holds the host's mutex (a refused request's line stays alone)
         if (h.trace) |t| t.line(.{ .t0_ns = job.submitted, .t1_ns = job.submitted, .kind = .submit, .id = id, .rows_to = request.prompt.len });
         h.mutex.lockUncancelable(h.io);
-        defer @import("lane_host_status.zig").publish(h); // a reader sees the queue at once, after the unlock below
         defer h.unlock();
-        const unavailable = h.closing.load(.acquire) or h.stall.unhealthy.load(.acquire) or (if (h.health) |source| !source.read(source.ctx) else false);
-        if (admit.queueFull(h.queued.items.len) or unavailable or h.stale.load(.acquire) or pressure.refuses(h)) {
-            h.gpa.destroy(job);
-            return if (admit.queueFull(h.queued.items.len)) error.Busy else if (unavailable) error.Closed else if (h.stale.load(.acquire)) error.Stale else error.MemoryPressure;
-        }
-        try @import("lane_activity.zig").restore(h, job);
-        var at = h.queued.items.len; // foreground before background, each in arrival order (the Python job queue's priority)
-        while (!request.background and at > 0 and h.queued.items[at - 1].request.background) at -= 1;
-        h.queued.insert(h.gpa, at, job) catch {
-            h.gpa.destroy(job);
-            return error.Busy;
-        };
+        defer if (!h.closing.load(.acquire)) @import("lane_host_status.zig").publishLocked(h);
+        try @import("lane_host_submit.zig").enqueue(h, job);
         @import("lane_host_warm.zig").supersede(h, job);
         h.load.started += 1;
         h.wake.signal(h.io);

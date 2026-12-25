@@ -22,6 +22,8 @@ pub const Imprint = struct {
     keys: std.AutoHashMapUnmanaged(u64, usize) = .empty, // each meta's key to its place in `metas`, kept in step
     clock: u64 = 0, // a meta's `used`: the clock at its last write or read
     index_end: u64 = 0,
+    // In-process learners only; the recovery journal may outlive them.
+    live_writers: std.atomic.Value(usize) = .init(0),
     lease: ?platform.folder_lock.Lease = null, // this identity's lock while this server learns, indexes or sweeps it
 
     /// The states learned under `identity` in `root` (made when missing).
@@ -163,6 +165,11 @@ pub const Imprint = struct {
         m.metas.items[i].used = m.clock;
     }
 
+    pub fn hasLiveWriter(m: *const Imprint) bool {
+        return m.live_writers.load(.acquire) != 0;
+    }
+
+    /// Recovery journal, not a liveness check. Performs synchronous disk I/O.
     pub fn pendingWrite(m: *const Imprint) !?u64 {
         var buf: [1100]u8 = undefined;
         const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}/pending", .{m.dir}, 0), .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));

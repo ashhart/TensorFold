@@ -34,6 +34,7 @@ const Record = struct {
     used_s: i64,
     generation: u64,
     order: u64,
+    unreadable: bool = false,
     fn deinit(r: *Record) void {
         r.arena.deinit();
     }
@@ -53,6 +54,7 @@ pub const Store = struct {
     wanted: ?data.Name = null,
     flight: ?data.Name = null,
     ready: ?*data.Blob = null,
+    reading: bool = false, // worker owns a read and its error cleanup, independent of the waiter
     staged: std.atomic.Value(u64) = .init(0),
     held: std.atomic.Value(u64) = .init(0),
     written: std.atomic.Value(u64) = .init(0),
@@ -128,7 +130,7 @@ pub const Store = struct {
         var best: ?data.Name = null;
         var at = longer;
         for (s.records) |record| if (record) |r| {
-            if (r.generation != generation or s.dead(r.used_s, now_s) or r.meta.at <= at or !matches(ctx, r.meta)) continue;
+            if (r.unreadable or r.generation != generation or s.dead(r.used_s, now_s) or r.meta.at <= at or !matches(ctx, r.meta)) continue;
             best = r.meta.name;
             at = r.meta.at;
         };
@@ -153,6 +155,17 @@ pub const Store = struct {
         defer s.mutex.unlock();
         const flight = s.flight orelse return false;
         return std.mem.eql(u8, &flight, &name) and s.ready == null;
+    }
+    /// Whether any staged blob, queued write, or in-flight spill I/O is still pending.
+    pub fn hasPending(s: *Store) bool {
+        if (s.staged.load(.acquire) > 0) return true;
+        if (!s.mutex.tryLock()) return true;
+        defer s.mutex.unlock();
+        if (s.reading) return true;
+        if (s.disabled.load(.acquire)) return false;
+        if (s.flight != null or s.wanted != null or s.ready != null) return true;
+        for (s.queue) |slot| if (slot != null) return true;
+        return false;
     }
     /// Cancelled or admitted waiters release their ready buffer without any filesystem operation.
     pub fn sweep(s: *Store, ctx: anytype, comptime named: fn (@TypeOf(ctx), data.Name) bool) void {
@@ -327,6 +340,7 @@ pub const Store = struct {
     fn readOne(s: *Store, name: data.Name) !void {
         const i = s.index(name) orelse return;
         const record = s.records[i].?;
+        if (record.unreadable) return;
         const now_s = s.now() orelse return error.SpillClock;
         if (s.dead(record.used_s, now_s)) return;
         s.lock();
@@ -433,7 +447,10 @@ pub const Store = struct {
                 break;
             };
             const wanted = if (job == null) s.wanted else null;
-            if (wanted != null) s.wanted = null;
+            if (wanted != null) {
+                s.wanted = null;
+                s.reading = true;
+            }
             s.mutex.unlock();
             if (job) |b| {
                 s.save(b) catch {
@@ -445,10 +462,14 @@ pub const Store = struct {
                 s.readOne(name) catch {
                     _ = s.failed.fetchAdd(1, .release);
                     if (s.index(name)) |i| {
+                        s.lock();
+                        s.records[i].?.unreadable = true;
+                        s.mutex.unlock();
                         _ = s.remove(i);
                     }
                 };
                 s.lock();
+                s.reading = false;
                 if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
                 s.mutex.unlock();
                 continue;
