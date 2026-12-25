@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
+
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
 
 - core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
