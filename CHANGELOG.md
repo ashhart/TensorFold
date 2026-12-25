@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Signed `.tfimage` compiled model image format** (#11745) — adds the content-addressed `.tfimage` container format (`zig/src/formats/tfimage/`) bundling checkpoint weights, tokenizer, per-chip kernels, schedules, and golden suites with page-aligned Merkle verification and Ed25519 manifest signatures.
+
 - core: pin cached prompts as copy-on-write forks for agent swarms (#11733).
 
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
