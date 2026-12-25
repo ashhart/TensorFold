@@ -1,4 +1,4 @@
-//! tf-inkling2-logprobs-xpu: logprob rows and decision scores served through the lanes against the forward's logits.
+//! tf-inkling2-logprobs-xpu: logprob rows and decision scores served through the lanes against forward logits.
 const std = @import("std");
 const lanes = @import("lanes");
 const r = @import("inkling2_run");
@@ -426,7 +426,7 @@ fn grammarRun(rg: *const Rig, prompt: []const u32, phase: u32) !void {
     pass(name);
 }
 
-/// Four streams (three constrained, two of them seeded, one plain with logprobs) in one engine equal their solo runs.
+/// Four streams (three constrained, two seeded, one plain with logprobs) in one engine equal their solo runs.
 fn masksConcurrent(rg: *const Rig, ids: []const u32) !void {
     const name = "concurrent = solo with masks";
     const cuts = [lane_slots][2]usize{ .{ 0, 257 }, .{ 17, @min(ids.len, 1042) }, .{ 300, @min(ids.len, 900) }, .{ 5, 70 } };

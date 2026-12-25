@@ -1,4 +1,4 @@
-//! The Dev of Inkling 2's XPU forward: the kernel plans' calls over the xpu package, the weights' card and the state's.
+//! The Dev of Inkling 2's XPU forward: the kernel plans' calls over the xpu package, the weights' card, the state.
 const std = @import("std");
 const xpu = @import("xpu");
 
@@ -23,7 +23,7 @@ pub fn deinit(k: *Kernel) void {
     k.deinit();
 }
 
-/// The convs reach the value buffers from the key pointers: the driver must be told the kernel reads memory by address.
+/// The convs reach the value buffers from the key pointers: the driver is told the kernel reads by address.
 pub fn indirect(ctx: *const Context, k: Kernel) !void {
     try @constCast(&ctx.gpu).indirect(k.handle);
 }
@@ -36,7 +36,7 @@ pub fn copy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
     try s.copy(dst, src, bytes);
 }
 
-/// The host's bytes are on the card when this returns, from a copy that is kept if a failed wait leaves it running.
+/// The host's bytes are on the card when this returns, from a copy kept if a failed wait leaves it running.
 pub fn put(s: Stream, dst: ?*anyopaque, bytes: []const u8) !void {
     const staged = try std.heap.c_allocator.dupe(u8, bytes);
     errdefer if (s.drained()) std.heap.c_allocator.free(staged);
