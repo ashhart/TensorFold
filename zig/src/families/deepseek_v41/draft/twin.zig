@@ -410,7 +410,7 @@ pub const Drafter = struct {
     fn begin(ptr: *anyopaque, asks: []const iface.Ask) anyerror!void {
         const x = self(ptr);
         if (x.begun) return error.PassBegun;
-        var props: [16]iface.Proposal = undefined;
+        var props: [iface.max_slots]iface.Proposal = undefined;
         if (asks.len > props.len or asks.len * x.shape.block > x.stash_drafts.len) return error.TooManySlots;
         for (props[0..asks.len], 0..) |*p, i| p.* = x.stashed(i);
         try propose(ptr, asks, props[0..asks.len]);

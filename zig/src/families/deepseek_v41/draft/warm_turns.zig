@@ -68,7 +68,7 @@ pub const Accounting = struct {
     piece_ops: u64 = 0,
     save_ops: u64 = 0,
     retire_ops: u64 = 0,
-    warm_slots: [16]bool = @splat(false),
+    warm_slots: [@import("iface.zig").max_slots]bool = @splat(false),
     last: Receipt = .{},
 
     pub fn record(a: *Accounting, r: Receipt) void {

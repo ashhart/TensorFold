@@ -24,12 +24,12 @@ const dense_keys = (top + 1) * ratio - 1;
 const nch = 5;
 const eps: f32 = 1e-6;
 const row_kv = kv_heads * head_dim;
-const max_lanes = 32;
+const max_lanes = flash.batch_state.attn_lanes;
 
 /// Each lane's cached positions and the rows the round adds to it.
 pub const Lane = struct { len: usize, rows: usize };
 const sixteen: [16]Lane = @splat(.{ .len = 3000, .rows = 16 });
-const widest: [max_lanes]Lane = @splat(.{ .len = 700, .rows = 8 });
+const widest: [max_lanes]Lane = @splat(.{ .len = 700, .rows = 4 });
 const cases = [_][]const Lane{
     &.{ .{ .len = 0, .rows = 1 }, .{ .len = 3, .rows = 1 } }, // first keys
     &.{ .{ .len = 127, .rows = 16 }, .{ .len = 128, .rows = 16 }, .{ .len = 2040, .rows = 7 } }, // pooled blocks at edges
@@ -361,4 +361,36 @@ test "the lane table holds each row's lane and each lane's caches at their kerne
     try std.testing.expectEqual(@as(i32, 3), ints[2 * max_lanes + 2]);
     try std.testing.expectEqual(@as(i32, 5), ints[3 * max_lanes + 2]);
     for (5..8) |r| try std.testing.expectEqual(@as(i32, 2), ints[4 * max_lanes + r]);
+}
+
+test "the lane table stages 33 to 64 lanes at exact kernel offsets, identical to solo" {
+    try std.testing.expectEqual(@as(usize, 64), max_lanes);
+    const tab = try std.testing.allocator.alignedAlloc(u8, .@"16", flash.batch_state.lanes_bytes);
+    defer std.testing.allocator.free(tab);
+    const solo = try std.testing.allocator.alignedAlloc(u8, .@"16", flash.batch_state.lanes_bytes);
+    defer std.testing.allocator.free(solo);
+    @memset(tab, 0);
+    var row0: usize = 0;
+    for (0..max_lanes) |i| {
+        const base: u64 = 0x10000 + @as(u64, i) * 0x100;
+        table.putCaches(tab, 1, i, base, base + 1, base + 2, base + 3);
+        table.putLane(tab, i, row0, 1000 + i * 7, 4);
+        row0 += 4;
+    }
+    const ptrs: []const u64 = @alignCast(std.mem.bytesAsSlice(u64, tab[0..flash.batch_state.lanes_ptrs]));
+    const ints: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, tab[flash.batch_state.lanes_ptrs..]));
+    for (32..max_lanes) |i| {
+        @memset(solo, 0);
+        const base: u64 = 0x10000 + @as(u64, i) * 0x100;
+        table.putCaches(solo, 1, 0, base, base + 1, base + 2, base + 3);
+        table.putLane(solo, 0, 0, 1000 + i * 7, 4);
+        const sptrs: []const u64 = @alignCast(std.mem.bytesAsSlice(u64, solo[0..flash.batch_state.lanes_ptrs]));
+        const sints: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, solo[flash.batch_state.lanes_ptrs..]));
+        try std.testing.expectEqualSlices(u64, sptrs[max_lanes * 4 ..][0..4], ptrs[(max_lanes + i) * 4 ..][0..4]);
+        try std.testing.expectEqual(sints[max_lanes], ints[max_lanes + i]);
+        try std.testing.expectEqual(sints[2 * max_lanes], ints[2 * max_lanes + i]);
+        try std.testing.expectEqual(@as(i32, @intCast(i * 4)), ints[3 * max_lanes + i]);
+        try std.testing.expectEqual(sints[max_lanes] - @as(i32, @intCast(i * 4)), ints[i]);
+        for (0..4) |r| try std.testing.expectEqual(@as(i32, @intCast(i)), ints[4 * max_lanes + i * 4 + r]);
+    }
 }
