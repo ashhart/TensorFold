@@ -35,19 +35,6 @@ __device__ __forceinline__ float row_gsum(const uint4 (&v)[4]) {
   return (s[0] + s[1]) + (s[2] + s[3]);
 }
 
-__device__ __forceinline__ float gsum(const uint4& v) {
-  float s = 0.f;
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    const uint32_t u = comp(v, i);
-    s += lo_f(u);
-    s += hi_f(u);
-  }
-  s += __shfl_xor_sync(0xffffffffu, s, 1);
-  s += __shfl_xor_sync(0xffffffffu, s, 2);
-  return s;
-}
-
 template <int M, int EPI, int RT, int WM, int WN, int ST>
 __global__ void __launch_bounds__(WM * WN * 32)
     fact_kernel(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint4* __restrict__ W, int KG,
