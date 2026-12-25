@@ -88,9 +88,4 @@ __device__ __forceinline__ uint32_t nc_pack_bf2(float a, float b) {
   return *reinterpret_cast<const uint32_t*>(&v);
 }
 
-__device__ __forceinline__ uint32_t nc_pack_bf2_raw(__nv_bfloat16 a, __nv_bfloat16 b) {
-  const __nv_bfloat162 v = __halves2bfloat162(a, b);
-  return *reinterpret_cast<const uint32_t*>(&v);
-}
-
 // Kernel 4B: Parallel WY prep per (head, chunk) using Blackwell Tensor Core MMA m16n8k16! Grid: (24, nc, 1), Block
