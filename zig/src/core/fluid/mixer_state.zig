@@ -209,7 +209,7 @@ pub const StateMap = struct {
             if (h.growth != .slide) continue; // a fold is as the window found it: its mixer replays `path` over it
             const tail = s.fixed[h.off..][0..h.bytes];
             const row = h.bytes / h.rows;
-            for (path[path.len -| h.rows ..]) |r| {
+            for (path[path.len -| h.rows..]) |r| {
                 std.mem.copyForwards(u8, tail[0 .. tail.len - row], tail[row..]);
                 @memcpy(tail[tail.len - row ..], w.log[r * m.inputs + in ..][0..row]);
             }
