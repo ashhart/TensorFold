@@ -148,12 +148,13 @@ pub fn main(init: std.process.Init) !u8 {
     const rows = try std.fmt.parseInt(u32, args[3], 10);
     const iters = try std.fmt.parseInt(u32, args[4], 10);
     const dist = if (args.len > 5) std.meta.stringToEnum(Dist, args[5]) orelse return 2 else .shared;
+    const device_index: ?u32 = if (args.len > 6) try std.fmt.parseInt(u32, args[6], 10) else null;
     if (rows == 0 or rows > 128) return error.Qwen4RouterShape;
 
     try ensurePack(a, init.io, pack_dir);
     var rt = try vk.Runtime.open();
     defer rt.close();
-    var dev = try vk.Device.open(&rt, .{ .features = .{ .storage16 = true, .int16 = true } });
+    var dev = try vk.Device.open(&rt, .{ .index = device_index, .features = .{ .storage16 = true, .int16 = true } });
     defer dev.close();
     var cmd = try vk.Commands.init(&dev);
     defer cmd.deinit();
@@ -245,9 +246,10 @@ pub fn main(init: std.process.Init) !u8 {
     const y_h = try readback(a, &storage, y.buffer, y.offset, r * hidden * 2);
     const shared_h = try readback(a, &storage, shared.buffer, shared.offset, r * hidden * 2);
 
+    const name = std.mem.sliceTo(&dev.properties.deviceName, 0);
     std.debug.print(
-        "probe rows={d} dist={s} iters={d} ms_per_iter={d:.3} groups={d} multi={d} picks={d}\n",
-        .{ rows, @tagName(dist), iters, ms / @as(f64, @floatFromInt(iters)), stats.groups, stats.multi, r * top },
+        "probe device={s} rows={d} dist={s} iters={d} ms_per_iter={d:.3} groups={d} multi={d} picks={d}\n",
+        .{ name, rows, @tagName(dist), iters, ms / @as(f64, @floatFromInt(iters)), stats.groups, stats.multi, r * top },
     );
     std.debug.print(
         "hashes picks={x} weights={x} acts={x} down={x} y={x} shared={x}\n",
