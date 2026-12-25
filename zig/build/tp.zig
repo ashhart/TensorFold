@@ -69,11 +69,17 @@ fn kernelModule(b: *std.Build, image: ?std.Build.LazyPath) *std.Build.Module {
 var mailbox_image: ?std.Build.LazyPath = null;
 var mailbox_module: ?*std.Build.Module = null;
 
-/// The mailbox fatbin (-Dtp-fatbin / -Dtp-nvcc / -Dnvcc), built once for every runner that embeds it; null without any.
+/// Mailbox fatbin (-Dtp-fatbin / -Dtp-nvcc / -Dnvcc), built once; null without nvcc or when sms includes sm_70.
 fn mailboxImage(b: *std.Build, opts: @import("options.zig").Tp) ?std.Build.LazyPath {
     if (mailbox_image == null) {
-        const nvcc = opts.nvcc orelse @import("options.zig").cuda(b).nvcc;
-        mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (nvcc) |tool| mailboxFatbin(b, tool, null) else null;
+        const cuda_opts = @import("options.zig").cuda(b);
+        const nvcc = opts.nvcc orelse cuda_opts.nvcc;
+        var has_sm70 = false;
+        var it = std.mem.tokenizeScalar(u8, cuda_opts.sms, ',');
+        while (it.next()) |tok| {
+            if (std.mem.eql(u8, std.mem.trim(u8, tok, " "), "70")) has_sm70 = true;
+        }
+        mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (nvcc != null and !has_sm70) mailboxFatbin(b, nvcc.?, null) else null;
     }
     return mailbox_image;
 }
