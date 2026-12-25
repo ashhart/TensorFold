@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(muse_glimmer): add 0-ULP speculative Tree-DFlash2 with keyed Gumbel coupling (#10833). Thanks to @mrv777.
+
 - hip(exl3): gfx1201 exl3_mul24 INT8 decode and fused HC/MLP kernels (#7898). Thanks to @jayleaton.
 
 - tools: add transitive Zig host-test graph and content-hash reuse planner (#11713).
