@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
+
 - docs: repair 41 broken local links and add CI Markdown link checker (#11717).
 
 - perf(glm54,cuda): add 0-ULP exact looped MLA kernel and contract (#11715).
