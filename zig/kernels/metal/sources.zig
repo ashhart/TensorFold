@@ -102,13 +102,13 @@ pub const ozaki_int8_s8 = @embedFile("core/exl3_ozaki_int8_s8.metal");
 /// Ozaki-II dense int8 GEMM and constant-grid LUT unpack/encode.
 pub const ozaki_dense = @embedFile("core/exl3_ozaki_dense.metal");
 /// Exact int64/int96 small-row EXL3 mul1 kernels (pure Metal 3.2, rows = 1..N).
-pub const ozaki_small = @embedFile("core/exl3_ozaki_small.metal") ++ @embedFile("core/exl3_ozaki_small_fixup.metal") ++ @embedFile("core/exl3_ozaki_small_batch.metal");
+pub const ozaki_small = @embedFile("core/exl3_ozaki_small.metal") ++ @embedFile("core/exl3_ozaki_small_fixup.metal") ++ @embedFile("core/exl3_ozaki_small_batch.metal") ++ @embedFile("core/exl3_ozaki_small_pre.metal");
 /// Ozaki-II MoE radix-2048 B2 planner, rotate/encode, zero-sync fixup, and fused epilogues.
 pub const ozaki_moe = @embedFile("core/exl3_ozaki_moe.metal") ++ @embedFile("core/exl3_ozaki_moe_fuse.metal");
 /// Ozaki-II MoE radix-2048 B2 NAX GEMM kernels (h5/h6, BM=32/16, standard + high-exponent).
 pub const ozaki_moe_b2 = @embedFile("core/exl3_ozaki_moe_b2.metal");
 /// Pure Metal 3.2 exact int64/int96 small-row and decode routed MoE (h5/h6 mul1).
-pub const ozaki_moe_small = @embedFile("core/exl3_ozaki_moe_small.metal") ++ @embedFile("core/exl3_ozaki_moe_epilogue.metal");
+pub const ozaki_moe_small = @embedFile("core/exl3_ozaki_moe_small.metal") ++ @embedFile("core/exl3_ozaki_moe_small_multi.metal") ++ @embedFile("core/exl3_ozaki_moe_epilogue.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") ++ @embedFile("core/exl3_tensorops_moe_mhalf.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).

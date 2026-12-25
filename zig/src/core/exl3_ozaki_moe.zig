@@ -72,7 +72,12 @@ comptime {
 
 /// All descriptors are mul1 h5/h6 aligned2; descriptors are immutable and passed directly per layer.
 pub fn descriptorsOk(desc: x3.View, count: u32) bool {
-    return small.descriptorsWidth(desc, count) != .unsupported;
+    const w = small.descriptorsWidth(desc, count);
+    if (w == .h5 or w == .h6) return true;
+    if (w != .mixed) return false;
+    const list: [*]const x3.ExpertDescriptor = @ptrCast(@alignCast(desc.buffer.contents() + desc.offset));
+    for (list[0..count]) |d| if (d.halves != 5 and d.halves != 6) return false;
+    return true;
 }
 
 /// The routed call the B2 radix-2048 path carries: at most 4096 rows, 24,576 slots and 1536 tiles.

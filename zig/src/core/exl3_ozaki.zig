@@ -131,8 +131,9 @@ pub fn supports(m: x3.Matrix, rows: usize, r: x3.Rows) bool {
 
 /// True when the exact int64/int96 small-row path can take `rows` rows of `m` (any rows >= 1).
 pub fn supportsSmall(m: x3.Matrix, rows: usize, r: x3.Rows) bool {
-    if (rows == 0) return false;
-    return supportsShape(m, r);
+    if (rows == 0 or r.grouped or r.routes != null or r.input_ids != null or r.output_ids != null) return false;
+    if (r.x_stride < m.k or r.y_stride < m.n) return false;
+    return small.eligible(m, @intCast(@min(rows, std.math.maxInt(u32))));
 }
 
 pub const State = struct {
