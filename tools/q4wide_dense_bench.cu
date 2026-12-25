@@ -210,7 +210,9 @@ int main(int argc, char** argv) {
     cudaDeviceProp prop{};
     cudaFuncAttributes attr{};
     int active;
-    CUDA(cudaGetDeviceProperties(&prop,0));
+    int dev = 0;
+    CUDA(cudaGetDevice(&dev));
+    CUDA(cudaGetDeviceProperties(&prop, dev));
     CUDA(cudaFuncGetAttributes(&attr,tf_q4wide_dense));
     CUDA(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,tf_q4wide_dense,256,0));
     std::printf("%s L2=%d regs=%d shared=%zu local=%zu blocks/SM=%d\n",

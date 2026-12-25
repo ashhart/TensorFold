@@ -231,8 +231,9 @@ int main(int argc, char** argv) {
     }
     printf("routes=%s, timings exclude plan generation\n", argc == 2 ? "provided" : "synthetic");
 #ifndef Q4WIDE_HOST
-    int sms = 0;
-    cu(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
+    int dev = 0, sms = 0;
+    cu(cudaGetDevice(&dev));
+    cu(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     Matrix gate(2), down(1);
     std::vector<unsigned short> inputs(8192 * D);
     for (auto& x : inputs) x = 0x3c00u + rng() % 1024u + (rng() & 0x8000u);

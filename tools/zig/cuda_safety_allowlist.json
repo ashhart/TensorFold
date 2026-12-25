@@ -1,0 +1,208 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "path": "tools/clef2_cuda/attention.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "0c05770fd3525e5e33e2d0ca8ebb78247b58a1fccc88a1432eb36b9b167cfc36",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int pos*640 global pointer indexing; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/attention.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "473260aec1ade53eb26e77c960f69e7ee748f043f138299313166fe27a1ef3c4",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int pos*640 global pointer indexing; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/delta.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "c836d5d9b85064cd1e3f1aa3b38049d2517f6d4d1bb6230402c4de4860866166",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int pos*8192 wraps at 262144 rows (256K ctx); widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/delta_fused.cuh",
+      "kind": "static_single_device_cache",
+      "fingerprint": "e91f9747273387ebdd9944ae9ed3ca275630319e3d9c5a03cbd9bea4074bc9f7",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "29741921840c552f3ab211e47473be14eef625b9cb39e96a2c42d805a6976be9",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "2a6d6b152f06d51dee40cb437e9df276d85eecadd751a94f9a3820174c5a1af0",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "2b9b6f4d9fb73736cf383f24990b73864d12eb3a63a2864b4af6a1582930ad3d",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "31de0eb5179533bbbb793a88eddbb87b6700ed46eb1951ade2b7c3496d868e05",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "41111f89dfff4be16d0c1a0f5c84f729233cae16fb69d58efac4e92633419d06",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/experts.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "a90a8d7a3f64fe74b2d9514657d49679312d5586bd5870bc38889b398e2582f7",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int item/row/blockIdx*stride wraps at 256K-1M ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/flash.cuh",
+      "kind": "static_single_device_cache",
+      "fingerprint": "df08f0eb201f3f342df983c9a78967811060f201373915ecafd41b6e66ed08ee",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/moe_mx8.cuh",
+      "kind": "static_single_device_cache",
+      "fingerprint": "aa0f2ca55a84539a0598da94d9335050559a3a52b16661ff76fe45781499fbf4",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/ple.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "371816ba4e498c95d8e521aed030b17c2e0910435760b8d14c17fe315cfa9372",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int token/row/blockIdx*8192/2048 wraps at 256K ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/ple.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "4bd1fe198bef7e13d7b715f88f1c148d00dc21c79b458b5339594873c4e8fa21",
+      "count": 2,
+      "reason": "Fatbin-pinned clef_cuda unit: int token/row/blockIdx*8192/2048 wraps at 256K ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "tools/clef2_cuda/ple.cuh",
+      "kind": "int32_index_overflow",
+      "fingerprint": "740532e7c77e3c1c33d12f65cf84cf6a4dcba4017ef90b61ede81ce28a47c304",
+      "count": 1,
+      "reason": "Fatbin-pinned clef_cuda unit: int token/row/blockIdx*8192/2048 wraps at 256K ctx; widen to size_t and re-seal on Spark GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/contract_volta_controls.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "ee0d41d21137018fe9710c3ac1ffa2831d0fa6a4d7a6de37c27ea4e98237ca66",
+      "count": 1,
+      "reason": "Fatbin-pinned contract_volta_controls Gate 1 test kernel: int (row*QH+qh)*D indexing; widen when re-sealing Volta controls."
+    },
+    {
+      "path": "zig/kernels/cuda/deepseek_v41/attn_cuda.cu",
+      "kind": "static_single_device_cache",
+      "fingerprint": "55ca7782ec19c6228fa60cd5a999ce8c05d5935e82fa391585dc1df56362d036",
+      "count": 2,
+      "reason": "Fatbin-pinned dsv41_attn unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/deepseek_v41/mhc_pf.cu",
+      "kind": "static_single_device_cache",
+      "fingerprint": "36da338b7e8204594df1326c224b3fef64fcec158c3e870e5fcc0105539fec45",
+      "count": 1,
+      "reason": "Fatbin-pinned dsv41_mhc_pf unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/deepseek_v41/router_gemv.cu",
+      "kind": "static_single_device_cache",
+      "fingerprint": "fd2d25274e9714e9c8451427647d95a767d37a9ba4e943d3a4f804560d21f8c8",
+      "count": 1,
+      "reason": "Fatbin-pinned dsv41_router_gemv unit: process-wide static bool skips carveout preference on GPU 1..N; re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/deepseek_v41/topk_cuda.cu",
+      "kind": "static_single_device_cache",
+      "fingerprint": "55ca7782ec19c6228fa60cd5a999ce8c05d5935e82fa391585dc1df56362d036",
+      "count": 1,
+      "reason": "Fatbin-pinned dsv41_topk unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/exl3_block/pfdense.cuh",
+      "kind": "static_single_device_cache",
+      "fingerprint": "aa0f2ca55a84539a0598da94d9335050559a3a52b16661ff76fe45781499fbf4",
+      "count": 1,
+      "reason": "Fatbin-pinned dsv41_pfdense unit: process-wide static bool skips cudaFuncSetAttribute on GPU 1..N; re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/qwen4_hc.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "3793f9301fd7b410cac9c568e19943f04052bc2d3cd8dae14b4a48553c7a213c",
+      "count": 1,
+      "reason": "Fatbin-pinned qwen4_hc unit: int row*8192 wraps at 262144 rows (256K ctx); widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/qwen4_projection.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "30b4ceefb5e48b87375b04532ceac01bcaa32a4e5815f0c9dc9fed35da125bcb",
+      "count": 1,
+      "reason": "Fatbin-pinned qwen4_projection unit: int row*8192/2048 wraps at 256K-1M rows; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/qwen4_projection.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "9a4088444b1825c6ea8966044d463ed5f0e6aae318d64a39a2ffaf8f30618f18",
+      "count": 1,
+      "reason": "Fatbin-pinned qwen4_projection unit: int row*8192/2048 wraps at 256K-1M rows; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/train.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "08590db4fe363e94fee50f9104824b1e5c7ce4ba9b11e947aaa05823a92b75c7",
+      "count": 1,
+      "reason": "Fatbin-pinned train unit: int slot*stride global pointer indexing; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/train.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "20d79d7700e4008ca35093ec21d79054bd884cd2fa57b4dc04452716cd64a14c",
+      "count": 1,
+      "reason": "Fatbin-pinned train unit: int slot*stride global pointer indexing; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/train.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "427338a4dac8c9875ec444d93a0e881953ed3cd92e6970027f28d270e58ad831",
+      "count": 1,
+      "reason": "Fatbin-pinned train unit: int slot*stride global pointer indexing; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/train.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "c1f7630411b98b654e73e914cfcc7328f24f1d1fc951887f5d38b2d83880239f",
+      "count": 1,
+      "reason": "Fatbin-pinned train unit: int slot*stride global pointer indexing; widen to size_t and re-seal on GPU host."
+    },
+    {
+      "path": "zig/kernels/cuda/train.cu",
+      "kind": "int32_index_overflow",
+      "fingerprint": "e4101faf5204105da117627f3d559dc1b40f5f12d10f21f9ac1b21c0ee649dae",
+      "count": 1,
+      "reason": "Fatbin-pinned train unit: int slot*stride global pointer indexing; widen to size_t and re-seal on GPU host."
+    }
+  ]
+}
