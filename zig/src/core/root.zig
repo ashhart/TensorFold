@@ -110,6 +110,8 @@ pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
 pub const act_ref = @import("act_ref.zig");
+/// GEGLU through the exact erf GELU in fp32 steps, with an fp32 erf rounded once.
+pub const geglu_erf = @import("geglu_erf.zig");
 /// Byte-split-proof streaming parser for thinking, prose and tool calls: see stream_tool/root.zig.
 pub const stream_tool = @import("stream_tool/root.zig");
 pub const bf16_round = @import("bf16_round");
@@ -226,6 +228,7 @@ test {
     _ = norms_ref;
     _ = l2_ref;
     _ = act_ref;
+    _ = geglu_erf;
     _ = bf16_round;
     _ = joint_schema;
     _ = embed_ref;

@@ -174,6 +174,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemotron_decode_host.zig").steps(b);
     @import("zig/build/draft_parity.zig").steps(b);
     @import("zig/build/gguf_host.zig").steps(b, test_step);
+    @import("zig/build/geglu_erf_host.zig").steps(b, test_step);
     @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);

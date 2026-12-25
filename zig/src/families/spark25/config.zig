@@ -2,6 +2,7 @@
 const std = @import("std");
 const fields = @import("config_fields");
 const rope_freq = @import("core").rope_freq;
+const Activation = @import("core").geglu_erf.Activation;
 const eos_ids = @import("checkpoint_eos");
 
 pub const vocab = 131072;
@@ -124,6 +125,13 @@ fn expectText(r: fields.Reader, key: []const u8, want: []const u8, e: Error) Err
         return refuse(r.problem, e, "{s}: {s} must be \"{s}\"", .{ r.source, key, want });
 }
 
+/// The MLP is GEGLU through the exact erf GELU: hidden_act must map to it; tanh, other names, non-strings refuse.
+fn expectGegluErf(r: fields.Reader) Error!void {
+    const v = r.value("hidden_act") catch return error.UnsupportedSparkGeometry;
+    if (v == .string and Activation.fromHiddenAct(v.string) == .gelu_erf) return;
+    return refuse(r.problem, error.UnsupportedSparkGeometry, "{s}: hidden_act must be \"gelu\"", .{r.source});
+}
+
 /// Spark 2.5 keeps its original flag reading: only a JSON true is true; any other kind or absence reads false.
 fn isTrue(r: fields.Reader, key: []const u8) bool {
     const v = r.object.get(key) orelse return false;
@@ -186,7 +194,7 @@ pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *Problem) Error!Co
     if (isTrue(r, "mlp_bias")) return refuse(p, error.UnsupportedSparkGeometry, "config.json: mlp_bias must be false", .{});
     if (!isTrue(r, "headwise_attn_output_gate")) return refuse(p, error.UnsupportedSparkGeometry, "config.json: headwise_attn_output_gate must be true", .{});
     try expectText(r, "gate_attn_act_mode", "sigmoid", error.UnsupportedSparkGeometry);
-    try expectText(r, "hidden_act", "gelu", error.UnsupportedSparkGeometry);
+    try expectGegluErf(r);
     if (!isTrue(r, "tie_word_embeddings")) return refuse(p, error.UnsupportedSparkGeometry, "config.json: tie_word_embeddings must be true", .{});
     const dims = .{
         .{ "hidden_size", geo.hidden },             .{ "vocab_size", vocab },                    .{ "num_hidden_layers", geo.layers },
