@@ -87,6 +87,17 @@ class WorkflowConditionTests(unittest.TestCase):
         self.assertIn("test-host-a", main)
         self.assertEqual(sorted(pr - pinned - main), [])
 
+    def test_host_jobs_build_native_cpu_with_their_suite(self):
+        # Built alone after the suite, this one large optimized executable leaves the runner's other cores idle.
+        jobs = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())["jobs"]
+        for job_name, suites in (("zig", 2), ("zig-windows", 1)):
+            builds = [zig_targets(s["run"]) for s in jobs[job_name]["steps"] if s.get("run", "").startswith("zig build")]
+            with self.subTest(job=job_name):
+                self.assertEqual(len(builds), suites)
+                for targets in builds:
+                    self.assertIn("native-cpu", targets)
+                    self.assertIn("fuzz-cortheon", targets)
+
     def test_pr_fast_checks_documentation_links_on_every_pr(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/pr-fast.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))
