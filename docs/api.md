@@ -1096,6 +1096,13 @@ back to the host before each verify, the grammar cuts the ones it rejects and dr
 closing markup), and each row's logits are masked before its draw, so drafted, `"draft": false` and concurrent replies
 are the same.
 
+Muse models write a reply as messages to recipients, so the native server's grammar covers those messages too. With
+thinking on, a structured chat reply may open with one thought (`to=self`), returned as `reasoning_content`; the
+answer's header must follow, then only the value, returned whole as `content` even when a string in it spells one of the
+model's markers. With `grammar_budget: true` the value starts at the reply's first token, with no thought. A raw
+`/v1/completions` prompt gets the grammar alone, as its client writes the header. A `structural_tag` reply (below) is
+free text, so it keeps every message the model writes, tool calls included.
+
 The native server also takes `response_format: {"type": "structural_tag", "structures": [...], "triggers": [...]}` on
 `/v1/chat/completions` and `/v1/completions`. The reply is free text, and each structure's `begin` string opens a region
 that must be JSON matching its `schema` and close with its `end` string. Each structure is

@@ -447,7 +447,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     if (request.handoff != null and input.max_tokens != null and input.max_tokens.? > 1)
         return cx.refuse("kv_transfer_params.mcdma_handoff: max_tokens/max_completion_tokens must be at most 1; this request exports a prompt state");
     if (request.handoff != null) request.max_tokens = @min(request.max_tokens, 1);
-    try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, rendered.ids, input.tools, &request);
+    try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, if (input.prompt == null) rendered.ids else &.{}, input.tools, &request);
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
     if (reasoning) {
@@ -528,6 +528,9 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     defer if (gen.incremental) |*s| s.deinit();
     gen.call_end = @import("chat_inkling2.zig").callEnd(srv, gen.required, request.structure);
     if (srv.recipients and input.prompt == null) gen.recipient = try recipient_reply.Reading.of(a, srv.text, request.prompt, input.tools, prepared.reasoning);
+    if (gen.recipient) |*r| if (request.structure) |st| {
+        r.holds = st.holds;
+    };
     if (@import("stream_tool_bridge.zig").eligible(&gen)) gen.incremental = try @import("stream_tool_bridge.zig").Stream.init(&gen);
     gen.visible.source = srv.text.raw;
     var stop_hook: StopHook = .{ .srv = srv, .stops = .{ .strings = stops_opt.strings } };

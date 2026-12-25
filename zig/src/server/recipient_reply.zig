@@ -1,5 +1,6 @@
 //! Replies written as messages to recipients: `<|start|>assistant to=R<|message|>body<|eom|>`, the last one `<|eot|>`.
 const std = @import("std");
+const api = @import("engine_api");
 const json = @import("json");
 const reply_code = @import("reply_code.zig");
 const reply_text = @import("reply_text.zig");
@@ -44,6 +45,15 @@ fn kindOf(header: []const u8) Kind {
     if (std.mem.eql(u8, r, "self")) return .reasoning;
     if (r.len == 0 or std.mem.eql(u8, r, "user") or std.mem.eql(u8, r, "commentary")) return .answer;
     return .call;
+}
+
+/// What a prompt leaves its reply to write next: a header, the rest of a thought, or an open message's text.
+pub const Place = enum { header, thought, text };
+
+/// The place after `lead`, the prompt from its last `<|start|>` (`Reading.of`).
+pub fn placeAfter(lead: []const u8) Place {
+    const m = findTag(lead, 0, message) orelse return if (std.mem.eql(u8, lead, "assistant")) .header else .text;
+    return if (kindOf(lead[0..m]) == .reasoning) .thought else .text;
 }
 
 /// The template's attribute escapes (`esc_attr`) undone.
@@ -226,6 +236,8 @@ pub const Reading = struct {
     tools: []const Value = &.{},
     /// Thinking on: `self` messages are the reasoning; off, they stay out of the reply.
     reasoning: bool = true,
+    /// What the request's grammar holds: under one, an answer's text may spell any marker and never holds a call.
+    holds: @FieldType(api.Structure, "holds") = .reply,
     /// What a streamed reply's text gave so far: each call reads only the bytes after the last (the reply grows).
     st: State = .{},
 
@@ -313,6 +325,7 @@ pub const Reading = struct {
 
     /// (reasoning, answer) so far; a stream holds back open headers, calls and partial markers, so each split grows.
     pub fn split(r: *Reading, a: Allocator, reply: []const u8, end: End) Allocator.Error!Split {
+        if (r.holds == .answer) return .{ .reasoning = "", .answer = reply_text.pyStrip(reply) };
         if (!r.grew(reply)) try r.restart(a);
         defer r.mark(reply);
         if (r.plain(reply, end)) |p| {
@@ -342,6 +355,10 @@ pub const Reading = struct {
                 st.at = m + message.len;
             }
             const o = &st.open.?;
+            if (r.holds == .messages and o.kind == .answer) { // its grammar ends the reply, no marker does
+                try grow(a, &st.answer, o, reply[o.b0..]);
+                break;
+            }
             var b1 = reply.len;
             var next = reply.len;
             var closed = false;
