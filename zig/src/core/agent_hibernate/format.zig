@@ -302,6 +302,36 @@ pub fn inspect(bytes: []const u8) Error!struct { header: Header, file_sha256: [3
     return .{ .header = hdr, .file_sha256 = computed_file_sha };
 }
 
+pub const Prefix = struct {
+    gpa: Allocator,
+    header: Header,
+    file_sha256: [32]u8,
+    tokens: []u32,
+    tool_state_json: []u8,
+
+    pub fn deinit(self: *Prefix) void {
+        self.gpa.free(self.tool_state_json);
+        self.gpa.free(self.tokens);
+        self.* = undefined;
+    }
+};
+
+/// Reads the header, token ids and tool state without decoding KV pages; recompute uses it when thaw is refused.
+pub fn readPrefix(gpa: Allocator, bytes: []const u8) Error!Prefix {
+    const info = try inspect(bytes);
+    const hdr = info.header;
+    const payload = bytes[0 .. bytes.len - 32];
+    const tok_bytes = @as(usize, hdr.token_count) * 4;
+    if (header_bytes + tok_bytes > payload.len) return error.TruncatedSnapshot;
+    const tokens = try gpa.alloc(u32, hdr.token_count);
+    errdefer gpa.free(tokens);
+    for (tokens, 0..) |*tag, i| tag.* = std.mem.readInt(u32, payload[header_bytes + i * 4 ..][0..4], .little);
+    const tool_at = header_bytes + tok_bytes;
+    if (tool_at + hdr.tool_json_len > payload.len) return error.TruncatedSnapshot;
+    const tool = try gpa.dupe(u8, payload[tool_at .. tool_at + hdr.tool_json_len]);
+    return .{ .gpa = gpa, .header = hdr, .file_sha256 = info.file_sha256, .tokens = tokens, .tool_state_json = tool };
+}
+
 /// Freezes a complete session state into a lossless, SHA-256-sealed `.tfsnap` v1 byte stream.
 pub fn freeze(gpa: Allocator, s: SessionState) Error!FreezeResult {
     if (s.tokens.len > max_tokens) return error.InvalidTokenCount;
