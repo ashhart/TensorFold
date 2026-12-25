@@ -12,14 +12,7 @@ export fn qwen4SmallRowContractBodies(raw: *anyopaque) usize {
     defer out.deinit(a);
     const suite = blocks.Suite.create(a, device, queue, &out, null) catch return 0;
     defer suite.destroy();
-    const text = split.text(a) catch return 0;
-    defer a.free(text);
-    var kernels = split.Kernels.loadWithOptions(device, text, true, .{ .wo = .{ .split = true } }) catch return 0;
-    defer kernels.deinit();
-    var cases: [split.count]split.Case = undefined;
-    const count = split.collect(a, device, queue, &kernels, &cases, &out, null) catch return 0;
-    defer for (cases[0..count]) |*case| case.deinit();
-    const off = @import("tests/contract/metal_weight_only_off.zig").Suite.create(a, device, queue, &out, null) catch return 0;
-    defer off.destroy();
+    const weight_only = split.Suite.create(a, device, queue, &out, null) catch return 0;
+    defer weight_only.destroy();
     return out.items.len;
 }
