@@ -30,9 +30,10 @@ pub const Ctx = struct {
     /// first row of this context inside the launch's buffers (nonzero only in a segment's context of `parts`)
     r0: u32 = 0,
 
-    /// Whether TF_DSV41_EXL3_EXACT's lane takes the wave `items` whole at this launch's rows (never with it off).
+    /// Whether TF_DSV41_EXL3_EXACT's or _ROUND's lane takes the wave `items` whole at this launch's rows.
     pub fn x3Takes(x: *const Ctx, items: []const Wave) bool {
-        return if (x.p.x3) |*q| x3_dense.takes(q, items, x.rows, x.s.x3) else false;
+        const q = if (x.p.x3) |*v| v else return false;
+        return pipelines.exl3.round_dense.takes(q, items) or x3_dense.takes(q, items, x.rows, x.s.x3);
     }
 
     /// Total rows of the launch.
