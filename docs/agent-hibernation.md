@@ -15,6 +15,9 @@ verbatim fallback and per-page SHA-256 verification). No approximate quantizatio
 
 ## 5-Minute Reproducible Demo
 
+For a turnkey shell walkthrough (including a zero-download synthetic GGUF mode for CI), see
+[5-Minute Exact Agent Hibernation Demo](agent-hibernation-demo.md).
+
 Build the CPU server/CLI binary and run the end-to-end proof against any dense GQA GGUF checkpoint
 (`llama`, `mistral`, `qwen2`, or `qwen3`):
 
