@@ -98,6 +98,7 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             if (videos.path(conn.path)) |node| return videos.delete(srv, conn, a, node);
             return videos.reject(conn, a);
         }
+        // delete routes for slide, recall, imprint, voices, handover, videos, media jobs, and responses
         if (media_jobs.itemPath(route)) |id| return media_jobs.remove(srv, conn, a, id);
         return responses.delete(srv, conn, a, responses.route(route));
     }
@@ -182,6 +183,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (media_jobs.itemPath(route)) |id| return media_jobs.get(srv, conn, a, null, id);
     if (std.mem.eql(u8, route, "/metrics") or std.mem.eql(u8, route, "/v1/metrics")) return status.metrics(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/load")) return @import("load_metrics.zig").get(srv, conn, a);
+    if (std.mem.eql(u8, route, @import("sioq_switch_types.zig").stats_path)) return @import("sioq_switch_http.zig").getStats(srv, conn, a);
+    if (std.mem.eql(u8, route, @import("sioq_switch_types.zig").cost_path)) return @import("sioq_switch_http.zig").getCost(srv, conn, a);
     if (std.mem.eql(u8, route, "/dashboard")) return status.dashboard(srv, conn, a);
     if (std.mem.eql(u8, route, "/stats")) return status.stats(srv, conn, a);
     if (std.mem.eql(u8, route, "/myelin")) return myelin_routes.view(srv, conn, a);
@@ -264,11 +267,24 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (session_routes.match(route)) |op| return session_routes.post(srv, conn, a, op);
     // --allow-switch: an admin action outside admission, refused nowhere else when the flag is off (404)
     if (hasSwitchRoute(srv) and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
-        const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
-            .ok => |b| b,
-            .refused => "",
-        } else |_| "";
-        return @import("model_switch.zig").post(srv, conn, a, raw);
+        return @import("model_switch.zig").post(srv, conn, a, readBodyOrEmpty(conn, a));
+    }
+    if (srv.switch_sched != null and std.mem.eql(u8, route, @import("model_switch_prefetch.zig").path)) {
+        const local = @import("keyless_local.zig");
+        if (!local.allows(srv, conn)) return local.refuse(conn, a, "prefetch a switch model", true);
+        return @import("model_switch_prefetch.zig").post(srv, conn, a, readBodyOrEmpty(conn, a));
+    }
+    if (srv.switch_sched != null and std.mem.eql(u8, route, @import("sioq_switch_types.zig").config_path)) {
+        const local = @import("keyless_local.zig");
+        if (!local.allows(srv, conn)) return local.refuse(conn, a, "reconfigure the SiOQ switch scheduler", true);
+        return @import("sioq_switch_http.zig").postConfig(srv, conn, a, readBodyOrEmpty(conn, a));
+    }
+    if (srv.switch_sched != null) {
+        if (std.mem.endsWith(u8, route, "/chat/completions") or std.mem.endsWith(u8, route, "/completions")) {
+            return @import("sioq_switch_http.zig").handleOpenAi(srv, conn, a, std.mem.endsWith(u8, route, "/chat/completions"));
+        }
+        if (anthropic.route(conn.path) and !std.mem.endsWith(u8, route, "/count_tokens")) return @import("sioq_switch_http.zig").handleAnthropic(srv, conn, a);
+        if (responses.route(route)) |rid| if (rid.len == 0) return @import("sioq_switch_http.zig").handleResponses(srv, conn, a);
     }
     // token and apply-template routes borrow the text and media expanders: counted, and refused like inference
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) {
@@ -327,7 +343,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
-    if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
+    if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal, false);
     if (is_edit) return speech_edit.post(srv, conn, a, std.mem.eql(u8, route, speech_edit.align_route)) catch {};
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
@@ -356,9 +372,16 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     openai.post(srv, conn, a, is_chat);
 }
 
-/// A gate refusal's reply, as each check sent it inline: only admission's 429 leaves the body unread.
-fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gate.Refusal) void {
-    if (refusal != .overloaded) discardBody(conn, a);
+fn readBodyOrEmpty(conn: *Conn, a: Allocator) []const u8 {
+    return if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
+        .ok => |b| b,
+        .refused => "",
+    } else |_| "";
+}
+
+/// A gate refusal's reply; `body_read` skips discarding when the handler already consumed the body.
+pub fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gate.Refusal, body_read: bool) void {
+    if (!body_read and refusal != .overloaded) discardBody(conn, a);
     switch (refusal) {
         .draining => draining(conn, anthropic_shape),
         .switching => waiting(conn, anthropic_shape, wait.engine_switching),
