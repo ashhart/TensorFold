@@ -95,6 +95,7 @@ pub fn proj(
             }
             return true;
         }
+        return false;
     }
     try x3_oz.small.encodeHybrid(
         oz_s,
@@ -180,6 +181,7 @@ pub fn gateUp(
     scratch: Ref,
 ) !bool {
     if (rows == 0) return true;
+    if (rows >= 64) return false;
     if (!x3_oz.small.eligible(w1, rows) or !x3_oz.small.eligible(w3, rows)) return false;
     if (w1.k != w3.k or w1.n != w3.n) return false;
     const avail = scratch.buf.length() -| scratch.off;

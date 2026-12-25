@@ -208,7 +208,7 @@ pub fn wideR1Eligible(m: x3.Matrix, rows: u32, avail: usize) bool {
     return avail >= need;
 }
 
-/// Single-row pre-rotated exact path: forwards to unified rot_enc -> pre32 -> rot_out.
+/// Single-row pre-rotated exact path: forwards to unified rot_enc -> pre16 -> rot_out.
 pub fn encodeWideR1(
     p: *const small.Pipelines,
     e: anytype,
