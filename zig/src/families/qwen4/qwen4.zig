@@ -73,6 +73,7 @@ pub const ple_rows = @import("ple_rows.zig");
 pub const ple_bound = @import("ple_bound.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
+pub const wide_prompt_gate = @import("wide_prompt_gate.zig");
 pub const device_fixture = @import("device_fixture.zig");
 pub const device_weights = @import("device_weights.zig");
 pub const cuda_storage = @import("cuda_storage.zig");
@@ -212,6 +213,7 @@ test {
     _ = @import("aggregate_prefill_wide_test.zig");
     _ = @import("metal_attention_batch_bounds_test.zig");
     _ = @import("device_gate_test.zig");
+    _ = @import("tfp6_fixture.zig");
     _ = @import("lanes_adapter_test.zig");
     _ = @import("lane_snapshots_test.zig");
     _ = @import("native_host_test.zig");
