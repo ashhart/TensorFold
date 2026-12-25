@@ -87,7 +87,7 @@ const stock_rules = @import("environment_wo_fast_rules.zig").rules ++ [_]Rule{
     .{ .name = "TF_FLASHNEXT_BATCH_DRAWS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 restores per-stream Flash Next row draws; default 1)" },
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs exact all-length BF16 rows for multi-row Qwen decode windows)" },
     .{ .name = "TF_QWEN35_GPU_ACCEPT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 accepts Qwen drafted verify windows on the GPU tree round)" },
-    .{ .name = "TF_CUDA_VOLTA_FP16", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 refuses Qwen on sm_70; 1 accepts its FP16 target math)" },
+    .{ .name = "TF_CUDA_VOLTA_FP16", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 refuses Qwen on sm_70 and keeps FlashNext bit-exact; 1 enables Volta FP16 Tensor Core math)" },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (unset: on for GB10, off elsewhere; exact two-stage Qwen affine-4 prompt tiles at N5120 K17408 or K6144)" },
     .{ .name = "TF_QWEN3_CUDA_ONE_ROW", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 lets a Qwen3 CUDA 1-row projection take a probed second cuBLASLt algorithm)" },
     .{ .name = "TF_CACHE_WHY", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 adds tensorfold.prompt_cache to each reply: why its prompt resumed no further)" },

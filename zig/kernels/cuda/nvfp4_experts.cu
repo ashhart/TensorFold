@@ -360,6 +360,11 @@ using tf_common::mul2;
 
 // mma from zero (C = 0): the same sums as the decode form's zeroed p[4], no register moves.
 __device__ __forceinline__ void mma_z(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) { qmm_frag::mma0(d, a0, a1, a2, a3, b0, b1); }
+}  // namespace tf_nvfp4_experts
+#ifdef TF_VOLTA_FP16_MMA
+#include "nvfp4_experts_sm70_tc.cuh"
+#endif
+namespace tf_nvfp4_experts {
 
 // Prompt rows, 64 inputs a stage, NT row tiles a warp. FACT: the decode form's sums (per-16 mma from zero, then fma).
 template <int M, int EPI, int RT, int WM, int WN, int NT, bool FACT = false, bool PAIR = false>
@@ -368,7 +373,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
                                              int NB, const int* __restrict__ members, void* __restrict__ out, int N,
                                              float limit, int cbt, int e, int first, int cnt,
                                              const __nv_bfloat16* __restrict__ X_b, void* __restrict__ out_b, int split,
-                                             bool single) {
+                                             bool single, float* __restrict__ vtc_rsc = nullptr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA)
+  prompt_tiles_vtc<M, EPI, RT, WM, WN, NT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split, vtc_rsc);
+  return;
+#else
+  (void)vtc_rsc;
   using P = Prompt4<M, RT, WM, WN>;
   constexpr int STAGES = P::STAGES;
   extern __shared__ uint4 sm[];
@@ -516,6 +526,7 @@ constexpr int H_UNROLL = 2;
       }
     }
   }
+#endif
 }
 
 template <int M, int EPI, int RT, int WM, int WN, bool FACT = false, bool PAIR = false>
@@ -529,12 +540,18 @@ __device__ __forceinline__ void prompt_body(const __nv_bfloat16* __restrict__ X,
   tf_common::pdl_wait();
   const int nbt = (NB + WN - 1) / WN, it = blockIdx.x / nbt, cbt = blockIdx.x - it * nbt, n_it = __ldg(counts);
   if (it >= n_it) { tf_common::pdl_launch(); return; }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA)
+  using PV = Prompt4<M, RT, WM, WN>;
+  __shared__ float vtc_rsc[PV::STAGES * PV::BM * 2];
+#else
+  float* vtc_rsc = nullptr;
+#endif
   const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
   if (e == skip) { tf_common::pdl_launch(); return; }  // skipped expert left alone as the decode form does
   const bool single = (it == 0 || __ldg(items + 3 * (it - 1)) != e) && (it + 1 >= n_it || __ldg(items + 3 * (it + 1)) != e);
   const int nt = max(0, min(RT, (cnt - 16 * RT * ((threadIdx.x >> 5) / WN) + 15) >> 4));
 #define TF_TILES(NT) \
-  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split, single)
+  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split, single, vtc_rsc)
   switch (nt) { case 4: TF_TILES(4); break; case 3: TF_TILES(3); break; case 2: TF_TILES(2); break; case 1: TF_TILES(1); break; default: TF_TILES(0); }
 #undef TF_TILES
 }

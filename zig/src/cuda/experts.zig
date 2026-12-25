@@ -391,11 +391,19 @@ pub const Nvfp4Experts = struct {
         return loadWarps(d, sms, try decodeWarps(value));
     }
 
-    /// Every warp owns independent tiles; changing CTA grouping preserves each tile's arithmetic.
+    pub fn selectImage(use_vtc: bool, base: []const u8, vtc: []const u8) []const u8 {
+        return @import("volta_fp16.zig").pick(base, vtc, use_vtc);
+    }
+
     pub fn loadWarps(d: *const Driver, sms: usize, warps: usize) !Nvfp4Experts {
-        if (warps != 1 and warps != 4) return error.BadExpertWarps;
         if (!kernels.available) return error.BuiltWithoutKernels;
-        var mod = try Module.load(d, kernels.nvfp4_experts);
+        return loadWarpsImage(d, sms, warps, selectImage(try @import("volta_fp16.zig").active(d), kernels.nvfp4_experts, kernels.nvfp4_experts_vtc));
+    }
+
+    pub fn loadWarpsImage(d: *const Driver, sms: usize, warps: usize, image: []const u8) !Nvfp4Experts {
+        if (warps != 1 and warps != 4) return error.BadExpertWarps;
+        if (!kernels.available or image.len == 0) return error.BuiltWithoutKernels;
+        var mod = try Module.load(d, image);
         errdefer mod.unload();
         var e: Nvfp4Experts = .{ .mod = mod, .fns = undefined, .resident = undefined, .prompt_fns = undefined, .pair_fns = undefined, .fact_fns = undefined, .fact128_fns = undefined, .warps = warps };
         for ([_][:0]const u8{ symbols.gate_up, symbols.down_f32, symbols.down_bf16, symbols.up_relu2 } ++ @import("experts_waves.zig").symbols, 0..) |name, i| {
@@ -579,22 +587,6 @@ test "nvfp4 rows of either kind are refused when the format is not loaded" {
     try std.testing.expectEqual(@as(usize, 2 * 2 * 3 * 144 * 4), Nvfp4Experts.bytes(2, 64, 96, 1));
 }
 
-test "a packed fp8 expert puts each word where fp8/experts.py's pack does" {
-    const gpa = std.testing.allocator;
-    const n = 128;
-    const k = 128;
-    const w = try gpa.alloc(u8, n * k);
-    defer gpa.free(w);
-    for (w, 0..) |*b, i| b.* = @truncate(i * 31 + 7);
-    const out = try gpa.alloc(u32, n * k / 4);
-    defer gpa.free(out);
-    Fp8Experts.packOne(out, w, n, k);
-    // (cb 1, g 2, gq 5, t 3, h 1, j 2): row 32 + 16 + 5 = 53, word 2 * 8 + 4 + 3 = 23
-    const idx = (((((1 * 4 + 2) * 8 + 5) * 4 + 3) * 2 + 1) * 4) + 2;
-    const words = std.mem.bytesAsSlice(u32, @as([]align(1) const u8, w));
-    try std.testing.expectEqual(words[53 * (k / 4) + 23], out[idx]);
-}
-
 test {
-    _ = @import("experts_host_test.zig"); // Grouped's refusals before any launch
+    _ = @import("experts_host_test.zig"); // Grouped's refusals, FP8 packing and Volta VTC image selection
 }

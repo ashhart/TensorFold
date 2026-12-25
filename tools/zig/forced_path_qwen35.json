@@ -1614,7 +1614,7 @@
         "cuda"
       ],
       "default": "0",
-      "host": "device-only: Volta sm_70 FP16 target math opt-in (refused on sm_70 when 0, ignored on newer SMs)",
+      "host": "device-only: Volta sm_70 FP16 opt-in (dense Qwen3.5 refuses at 0; FlashNext/Qwen4 retain exact parent at 0; ignored on newer SMs)",
       "selector": "zig/src/families/qwen3_5/cuda_sm70_modes.zig:24",
       "alternatives": [
         {

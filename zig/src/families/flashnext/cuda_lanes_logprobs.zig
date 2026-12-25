@@ -139,10 +139,11 @@ pub fn NS(comptime S: flashnext_geom.Shape, comptime Cuda: type) type {
             return row;
         }
 
-        /// The same table with `first_row` dropped: the capability a DFlash2 load does not offer, so admission refuses.
+        /// The same table with `first_row` and `prompt_rows` dropped: DFlash2 does not offer logprobs.
         pub fn withoutFirstRow(t: be.Backend.VTable) be.Backend.VTable {
             var out = t;
             out.first_row = null;
+            out.prompt_rows = false;
             return out;
         }
 

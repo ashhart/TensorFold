@@ -31,12 +31,30 @@ struct DnShape {
     static constexpr int SMEM = STAGES * STAGE + BM * DN_SS * 4;
 };
 
+#ifdef TF_VOLTA_FP16_MMA
+template <int MT, int STAGES, bool RZ>
+__device__ __forceinline__ void down_body_vtc(const __nv_bfloat16* __restrict__, const float* __restrict__,
+                                              const float* __restrict__, const uint2* __restrict__, float* __restrict__,
+                                              int, int, int, int, int, int, int, float);
+template <int MT, int KG, bool RAW>
+__device__ __forceinline__ void upmix_body_vtc(const __nv_bfloat16* __restrict__, const uint2* __restrict__,
+                                               const __nv_bfloat16* __restrict__, const float* __restrict__,
+                                               const float* __restrict__, __nv_bfloat16* __restrict__,
+                                               float* __restrict__, int, int, int, float);
+#endif
+
 // RZ rounds the normed rows toward zero: the kernel contract's planted control, never an engine kernel
 template <int MT, int STAGES, bool RZ = false>
 __device__ __forceinline__ void down_body(const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
                                           const float* __restrict__ SCALE, const uint2* __restrict__ W,
                                           float* __restrict__ PART, int M, int N, int K, int SK, int D, int NC, int SS,
                                           float eps) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA)
+    if constexpr (!RZ) {
+        down_body_vtc<MT, STAGES, RZ>(H, PSS, SCALE, W, PART, M, N, K, SK, D, NC, SS, eps);
+        return;
+    }
+#else
     using S = DnShape<MT, STAGES>;
     constexpr int BM = S::BM;
     extern __shared__ __align__(128) unsigned char buf[];
@@ -172,6 +190,7 @@ __device__ __forceinline__ void down_body(const __nv_bfloat16* __restrict__ H, c
                 } else if (col < N) dst[0] = tot[i][j][2 * h];
             }
         }
+#endif
 }
 
 // up + mix: act times [4 D, K] bf16 weights, gated onto the normed streams, mixed; a CTA 16 MT rows by 32 columns.
@@ -192,6 +211,12 @@ __device__ __forceinline__ void upmix_body(const __nv_bfloat16* __restrict__ ACT
                                            const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
                                            const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ MIXED,
                                            float* __restrict__ XSM, int M, int D, int NC, float eps) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA)
+    if constexpr (!RAW) {
+        upmix_body_vtc<MT, KG, RAW>(ACT, W, H, PSS, SCALE, MIXED, XSM, M, D, NC, eps);
+        return;
+    }
+#else
     using S = UpShape<MT, KG>;
     constexpr int BM = S::BM, K = S::K, SS = 4;
     extern __shared__ __align__(128) unsigned char buf[];
@@ -286,6 +311,11 @@ __device__ __forceinline__ void upmix_body(const __nv_bfloat16* __restrict__ ACT
         for (int k = 0; k < 32; ++k) sum = __fadd_rn(sum, mixed_s[tid * 32 + k]);
         XSM[static_cast<size_t>(m0 + tid) * dt + d0 / 32] = sum;
     }
+#endif
 }
 
 }  // namespace hcn
+
+#ifdef TF_VOLTA_FP16_MMA
+#include "flashnext_hcn_sm70_tc.cuh"
+#endif

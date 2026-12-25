@@ -60,6 +60,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 test "decision capability: the ranked table outlives backend(), as the scoring table does" {
                     var self: Cuda = undefined;
                     self.head = null;
+                    self.dflash = null;
                     for ([_]usize{ 0, 16 }) |r| {
                         self.ranks = if (r == 0) null else @ptrFromInt(r);
                         // a real call: inlined, a table built in backend() would survive clobber()
@@ -73,8 +74,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const step = vt.prefill_step;
                         const scores = vt.score != null;
                         try std.testing.expect(step != null and step == self.backend().vtable.prefill_step);
+                        try std.testing.expect(vt.first_row != null and vt.prompt_rows);
                         try std.testing.expectEqual(r == 0, scores);
                     }
+                    self.dflash = @ptrFromInt(8);
+                    self.ranks = null;
+                    const bare = self.backend().vtable;
+                    try std.testing.expect(bare.first_row == null and !bare.prompt_rows);
                 }
 
                 /// Writes over the stack below the caller, where a table built inside backend() would have lived.

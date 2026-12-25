@@ -139,6 +139,11 @@
         }
     };
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA) && !defined(TF_QMMF_REVERSE_K16)
+    if constexpr ((MODE == FP4 || MODE == BF16) && !CLUSTER) {
+#include "qmmf_sm70_tc.cuh"
+    } else {
+#endif
     float acc[T::MT][T::NT][4];
 #pragma unroll
     for (int i = 0; i < T::MT; ++i)
@@ -413,3 +418,6 @@
                 }
             }
         }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && defined(TF_VOLTA_FP16_MMA) && !defined(TF_QMMF_REVERSE_K16)
+    }
+#endif
