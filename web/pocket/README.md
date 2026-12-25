@@ -1,0 +1,59 @@
+# TensorFold Pocket
+
+A page that runs one small llama model in the browser and on the native server, and shows whether the tokens match.
+It has no build step, no dependencies and no bundled binary.
+
+| Lane | Where it runs | How it stays exact |
+| --- | --- | --- |
+| WebAssembly | this tab | 64-bit floats, in the operation order of the `native-cpu` engine |
+| WebGPU | this tab | doubles built from 32-bit integers, because WGSL has no 64-bit floats |
+| Native | your machine | the server's own reply, streamed over a WebSocket to `/v1/responses` |
+| Relay | both | the tab starts the reply, then the server continues it from the text |
+
+## Run it
+
+From the repository root, build the CPU server, prepare the model and serve it:
+
+```bash
+zig build native-cpu -Doptimize=ReleaseFast
+python3 web/pocket/prepare_model.py
+zig-out/native-cpu/bin/tensorfold-native serve web/pocket/pocket.gguf --allowed-origin http://127.0.0.1:8099
+```
+
+In a second terminal, serve the page, then open <http://127.0.0.1:8099>:
+
+```bash
+python3 -m http.server 8099 --bind 127.0.0.1 --directory web/pocket
+```
+
+`prepare_model.py` downloads stories260K, a 1.2 MB story model, and checks its SHA-256.
+`--source FILE` prepares a GGUF of your own instead.
+It copies the tensors unchanged and replaces the chat template, so that the page and the server read the same prompt.
+
+## What the badge means
+
+| Badge | Meaning |
+| --- | --- |
+| BIT-EXACT | A reply made in the tab has the server's token ids and its `token_sha256`, and no other check disagrees |
+| NOT EXACT | A reply differs, or the GPU got a result wrong; the badge names the first difference |
+| LOCAL ONLY | WebGPU and WebAssembly agree, but there was no native reply to the same prompt |
+| NO PARITY CLAIM | Nothing was compared |
+
+Before a WebGPU reply counts, the page compares 8,192 single operations with WebAssembly.
+After it, the page compares every K/V value, the last logits and the last attention shares.
+
+## Limits
+
+- The model must be a dense llama GGUF (F32, F16 or BF16) with a SentencePiece vocabulary that has scores.
+  Its rope base must be 10000, 100000, 500000 or 1000000. The page runs up to 4,096 tokens of context.
+- The recorded replies in the tests come from a Linux x86-64 `native-cpu` build.
+  Other systems and backends may round `exp`, `sin` and `cos` differently, and the badge then turns red.
+- Open the page from `http://127.0.0.1`. Browsers switch off hashing and WebGPU on plain HTTP pages from elsewhere.
+- The server must run without an API key, because a page cannot send one when it opens a WebSocket.
+- WebGPU is the slow lane: integer doubles take many steps per operation.
+- The name has nothing to do with the pockets of Living Weights.
+
+## Tests
+
+`node --test web/tests/pocket/*.test.mjs` needs Node 22 and no browser. It runs the shader on a WebGPU stand-in.
+`node web/tests/pocket/record_native.mjs zig-out/native-cpu/bin/tensorfold-native` records the native replies again.
