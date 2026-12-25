@@ -6,6 +6,7 @@ const forward = @import("forward.zig");
 const Config = host.config.Config;
 const tensorops = @import("exl3_proj").exl3_tensorops;
 const tensorops_moe = @import("exl3_proj").exl3_tensorops_moe;
+const ozaki = @import("exl3_proj").exl3_ozaki;
 var reported: tensorops.Stats = .{};
 var moe_reported: tensorops_moe.Stats = .{};
 
@@ -27,9 +28,25 @@ pub const Prof = struct {
     /// the decoder's commits to their GPU starts; the encoder's buffers' waits past their commits and predecessors
     dec_late_s: f64 = 0,
     enc_late_s: f64 = 0,
+    oz_start: ozaki.Stats = .{},
+    oz_lossy_start: u32 = 0,
+    oz_fixup_start: u32 = 0,
 
-    pub fn report(f: *const Prof, c: *const Config, rows: usize, total_ns: u64) void {
-        logLines(f, c, rows, total_ns);
+    pub fn ozOf(x3: anytype) ?*const ozaki.Pipelines {
+        return if (x3) |*q| if (q.ozaki) |*o| o else null else null;
+    }
+
+    pub fn begin(oz_p: ?*const ozaki.Pipelines) Prof {
+        return .{
+            .t0 = now(),
+            .oz_start = ozaki.stats(),
+            .oz_lossy_start = if (oz_p) |o| o.lossyRows() else 0,
+            .oz_fixup_start = if (oz_p) |o| o.small_pipes.fixupRows() else 0,
+        };
+    }
+
+    pub fn report(f: *const Prof, c: *const Config, oz_p: ?*const ozaki.Pipelines, rows: usize, total_ns: u64) void {
+        logLines(f, c, oz_p, rows, total_ns);
     }
 
     pub fn mergePrep(f: *Prof, o: *const Prof) void {
@@ -91,7 +108,7 @@ fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e6;
 }
 
-fn logLines(f: *const Prof, c: *const Config, rows: usize, total_ns: u64) void {
+fn logLines(f: *const Prof, c: *const Config, oz_p: ?*const ozaki.Pipelines, rows: usize, total_ns: u64) void {
     const log = std.log.scoped(.dsv41);
     log.info("prompt {d} rows: {d:.0} ms, encoder {d} chunks: gpu {d:.0} ms, host fill {d:.0} ms, host encode {d:.0} ms, host wait {d:.0} ms, buffers started {d:.1} ms late", .{ rows, ms(total_ns), f.chunks, f.gpu_s * 1e3, ms(f.prep_ns), ms(f.enc_ns), ms(f.stall_ns), f.enc_late_s * 1e3 });
     log.info("prompt {d} rows: first commit at {d:.1} ms, Engram reads queued in {d:.1} ms; decoder {d:.0} ms, gpu {d:.0} ms, started {d:.1} ms after its commit", .{ rows, ms(f.first_ns), ms(f.issue_ns), ms(f.dec_ns), f.dec_gpu_s * 1e3, f.dec_late_s * 1e3 });
@@ -101,6 +118,17 @@ fn logLines(f: *const Prof, c: *const Config, rows: usize, total_ns: u64) void {
         log.info("prompt {d} rows: exl3 tensorops launches {d}, exact fallbacks {d}; moe launches {d}, fallbacks {d} since the last report", .{ rows, got.tensorops -| reported.tensorops, got.fallback -| reported.fallback, moe.tensorops -| moe_reported.tensorops, moe.fallback -| moe_reported.fallback });
         reported = got;
         moe_reported = moe;
+    }
+    const oz = ozaki.stats();
+    const dh = oz.hits -| f.oz_start.hits;
+    const ds = oz.small_hits -| f.oz_start.small_hits;
+    const df = oz.fallbacks -| f.oz_start.fallbacks;
+    const dtc = oz.tail_calls -| f.oz_start.tail_calls;
+    const dtr = oz.tail_row_ops -| f.oz_start.tail_row_ops;
+    const dl = (if (oz_p) |o| o.lossyRows() else 0) -| f.oz_lossy_start;
+    const dfx = (if (oz_p) |o| o.small_pipes.fixupRows() else 0) -| f.oz_fixup_start;
+    if (dh != 0 or ds != 0 or df != 0 or dtc != 0 or dl != 0 or dfx != 0) {
+        log.info("prompt {d} rows: ozaki dense {d}, tail_calls {d} ({d} row-ops), small {d}, fallbacks {d}, lossy {d}, small_fixup {d}", .{ rows, dh, dtc, dtr, ds, df, dl, dfx });
     }
     for (c.engram_layers.items(), 0..) |layer, li| {
         const e = f.eng[li];

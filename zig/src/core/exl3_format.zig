@@ -53,6 +53,58 @@ pub fn codebookValue(codebook: Codebook, state: u16) f16 {
     return @floatCast(lo + hi); // the float64 sum is exact: one fp16 rounding
 }
 
+pub const mul1_lut_moduli = [8]u32{ 256, 255, 253, 251, 247, 241, 239, 233 };
+
+/// The mul1 byte-sum grid index in [0, 1020] for a 16-bit trellis state.
+pub fn mul1Sum(state: u16) u16 {
+    const x: u32 = @truncate(@as(u64, state) * Mul1Mul);
+    const bs = (x & 0x00FF00FF) + ((x >> 8) & 0x00FF00FF);
+    return @intCast((bs *% 0x00010001) >> 16);
+}
+
+/// Exact mul1 fp16 weight from the grid sum: one f64 fused multiply-add, one f16 rounding.
+pub fn mul1WeightF16(sum: u16) f16 {
+    const hs: f16 = @bitCast(@as(u16, 0x6400 + sum));
+    return @floatCast(@mulAdd(f64, @floatCast(hs), fp16(Mul1ScaleBits), fp16(Mul1BiasBits)));
+}
+
+/// Every mul1 fp16 weight is an exact multiple of 2^-17; this is its exact integer grid coordinate.
+pub fn mul1WeightInt(sum: u16) i32 {
+    const w = mul1WeightF16(sum);
+    return @intFromFloat(@round(@as(f64, @floatCast(w)) * 131072.0));
+}
+
+/// Centered Ozaki residue in [-m/2, (m-1)/2] for even m and [-m/2+1, m/2-1] for odd m.
+pub fn centeredResidue(x: i32, m: i32) i8 {
+    var r: i32 = @mod(x, m);
+    if (r >= @divTrunc(m + 1, 2)) r -= m;
+    return @intCast(r);
+}
+
+/// Build the constant 8 KiB mul1 S-plane LUT (int8 [s][sum]) and 8 KiB packed u64 LUT.
+pub fn buildMul1Luts(out_s: *[8 * 1024]i8, out_packed: *[1024]u64) void {
+    @memset(out_s, 0);
+    @memset(out_packed, 0);
+    var sum: u16 = 0;
+    while (sum <= 1020) : (sum += 1) {
+        const wi = mul1WeightInt(sum);
+        var pack: u64 = 0;
+        for (0..8) |s| {
+            const r = centeredResidue(wi, @intCast(mul1_lut_moduli[s]));
+            out_s[s * 1024 + sum] = r;
+            pack |= @as(u64, @as(u8, @bitCast(r))) << @as(u6, @intCast(8 * s));
+        }
+        out_packed[sum] = pack;
+    }
+}
+
+/// Build the exact 4 KiB mul1 integer weight LUT (w = w_int * 2^-17 for s in [0, 1020]).
+pub fn buildMul1WeightInt(out_w: *[1024]i32) void {
+    @memset(out_w, 0);
+    var sum: u16 = 0;
+    while (sum <= 1020) : (sum += 1) out_w[sum] = mul1WeightInt(sum);
+}
+
 /// E(p) for p = 0..255: where value p's 16-bit window ends in the tile's bitstream (exclusive).
 pub fn streamEnds(w: Width, ends: *[256]u32) void {
     if (!w.isHalf()) {
@@ -446,4 +498,20 @@ test "unpackMul24 decodes rectangular K=4 and K=6 trellises bit-for-bit" {
             }
         }
     }
+}
+
+test "mul1WeightInt matches mul1WeightF16 * 2^17 exactly for all 1021 grid sums" {
+    var w_int: [1024]i32 = undefined;
+    buildMul1WeightInt(&w_int);
+    var max_abs: i32 = 0;
+    for (0..1021) |s| {
+        const wi = mul1WeightInt(@intCast(s));
+        try std.testing.expectEqual(wi, w_int[s]);
+        max_abs = @max(max_abs, @as(i32, @intCast(@abs(wi))));
+        const lhs = @as(f64, @floatFromInt(wi)) * std.math.ldexp(@as(f64, 1.0), -17);
+        const rhs: f64 = @floatCast(mul1WeightF16(@intCast(s)));
+        try std.testing.expectEqual(rhs, lhs);
+    }
+    try std.testing.expect(max_abs <= 452_608);
+    for (1021..1024) |s| try std.testing.expectEqual(@as(i32, 0), w_int[s]);
 }
