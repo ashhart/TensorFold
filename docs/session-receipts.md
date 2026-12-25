@@ -41,8 +41,8 @@ The chain document has strict keys; an unknown or missing key is refused.
 ```
 
 - `turn_index` is the turn's zero-based position in `turns`.
-- `request` holds `prompt_sha256` (64-char lowercase hex), `tokens_in` (non-negative integer), `seed` (null or integer) and `temperature` (null or number at least 0).
-- `response` holds `tokens_sha256` (64-char lowercase hex), `tokens` (null or a list of integers), `finish_reason` (1 to 32 characters) and `tool_calls` (a list). Each tool call has a non-empty `name`, a 64-char lowercase `args_sha256` and `args` (null, an object or a list).
+- `request` holds `prompt_sha256` (64-char lowercase hex), `tokens_in` (non-negative integer), `seed` (null or integer) and `temperature` (null or a finite number at least 0).
+- `response` holds `tokens_sha256` (64-char lowercase hex), `tokens` (null or a list of integers), `finish_reason` (1 to 32 printable ASCII token characters, code points 0x21-0x7E, with no whitespace or control characters) and `tool_calls` (a list). Each tool call has a non-empty `name`, a 64-char lowercase `args_sha256` and `args` (null, an object or a list).
 - `state` holds `state_sha256` (64-char lowercase hex), `parent_state_sha256` and `tfsnap_sha256` (null or 64-char lowercase hex), `kv_fork_id` (null or `kvf_` plus 32 lowercase hex digits, as in the [kv_fork README](../zig/src/core/kv_fork/README.md)) and `descriptor` (null or an object).
 - `engine` holds non-empty `version`, `backend` and `model` strings, `tp_ranks` (integer at least 1) and `adapter_sha256` (null or 64-char lowercase hex).
 - `signature` is null or an object with strict keys `alg`, `domain`, `public_key` (64-char lowercase hex) and `signature` (128-char lowercase hex).
@@ -58,8 +58,8 @@ The checker enforces each rule and names the failed check.
 | R2 | 64-char lowercase SHA-256 hex fields are `[0-9a-f]{64}`, and `signature.signature` is `[0-9a-f]{128}`. Uppercase, short, long or non-hex values fail `hex` with the field in `where`, except signature fields, which fail `signature.format`. |
 | R3 | `receipt_sha256(turn) = sha256(canonical_json(turn minus "notes" and "signature"))`. `canonical_json` sorts keys, uses compact separators `(",", ":")`, escapes non-ASCII and refuses non-finite numbers; `tokens_sha256` is `token_sha256(tokens)` as `sha256(json.dumps(tokens, separators=(",",":")))`. |
 | R4 | `turns[i].turn_index == i` fails `turn_index`; `turns[i].session_id == chain.session_id` fails `session_id`. |
-| R5 | `turns[0].parent_receipt_sha256` is null; for `i > 0` it is required and equals `receipt_sha256(turns[i-1])`. Missing and mismatched values fail `parent_receipt_sha256`. |
-| R6 | `turns[0].state.parent_state_sha256` is null; for `i > 0` it is required and equals `turns[i-1].state.state_sha256`. Failures are `parent_state_sha256`. |
+| R5 | `turns[0].parent_receipt_sha256` is null; for `i > 0` it is required and equals `receipt_sha256(turns[i-1])`. Missing and mismatched values fail `parent_receipt_sha256`; a mismatch names both `turn[i]` and `turn[i-1] receipt`. |
+| R6 | `turns[0].state.parent_state_sha256` is null; for `i > 0` it is required and equals `turns[i-1].state.state_sha256`. Failures are `parent_state_sha256`; a mismatch names both `turn[i]` and `turn[i-1] state`. |
 | R7 | `chain.head == receipt_sha256(last turn)`; a mismatch fails `head`. |
 | R8 | Recomputation runs when the preimage is present: a `response.tokens` list must satisfy `token_sha256(tokens) == tokens_sha256`, a non-null `tool_calls[j].args` must satisfy `sha256(canonical_json(args)) == args_sha256`, and a non-null `state.descriptor` must satisfy `sha256(canonical_json(descriptor)) == state_sha256`. Failures are named `tokens_sha256`, `args_sha256` and `state_sha256`. A null preimage is not recomputed and is not a pass claim for that digest. |
 | R9 | A non-null `signature` must have `alg == "ed25519"`, `domain == "tensorfold-session-receipt-v0"` and the field shapes above; failures are `signature.format` (or `keys` for wrong keys). The signature value itself is not verified. |
@@ -67,7 +67,7 @@ The checker enforces each rule and names the failed check.
 
 The documented signing rule matches the [performance receipt](../tools/perf_receipt.py) prefix convention: Ed25519 over `b"tensorfold-session-receipt-v0\n"` followed by the ASCII `receipt_sha256`. The checker records whether signatures are present and does not verify them.
 
-Malformed JSON and the non-standard `NaN`, `Infinity` and `-Infinity` constants are refused at parse time as `FAIL document json`, with exit code 1 and no traceback.
+Malformed JSON, duplicate object keys at any level, and non-finite numbers (the non-standard `NaN`, `Infinity` and `-Infinity` constants and overflowing floats such as `1e309`) are refused at parse time as `FAIL document json`, with exit code 1 and no traceback.
 
 ## What a check establishes and cannot
 
@@ -88,12 +88,12 @@ python3 tools/session_receipt_chain.py --head FILE
 file: chain.json
 session: sess-0000-0000-0001
 turn 0: parent=- receipt=<hex64> state=<12-hex> finish_reason=stop
-FAIL turn[1].parent_receipt_sha256 parent_receipt_sha256 declared ... does not match previous receipt ...
+FAIL turn[1].parent_receipt_sha256 parent_receipt_sha256 declared ... does not match turn[0] receipt ...
 checks: N run, M failed; turns: K; signatures_present: S (Ed25519 not verified)
 RESULT: PASS  head=<hex64>
 ```
 
-The turn line shows the first 12 characters of `parent_receipt_sha256` (or `-` when null), the full `receipt_sha256`, the first 12 characters of `state_sha256` (or `-`), and `finish_reason`. Each failed check prints as `FAIL <where> <name> <detail>`; a passing run prints `RESULT: PASS  head=<hex>`, and a failing run prints `RESULT: FAIL (M failed checks)`. Exit code is 0 for a pass and 1 for a failure.
+The turn line shows the first 12 characters of `parent_receipt_sha256` (or `-` when null), the full `receipt_sha256`, the first 12 characters of `state_sha256` (or `-`), and `finish_reason`; a value that fails validation is shown as `-` instead of echo. Each failed check prints as `FAIL <where> <name> <detail>`; a passing run prints `RESULT: PASS  head=<hex>`, and a failing run prints `RESULT: FAIL (M failed checks)`. Exit code is 0 for a pass and 1 for a failure.
 
 `--head` runs the same checks. On a pass it prints only the computed head hex on stdout and exits 0; the declared head is accepted only through R7. On a failure it prints the `FAIL` lines and exits 1. A missing or unreadable file prints an `ERROR:` line on stderr and exits 2. Output contains no timestamps and is deterministic.
 

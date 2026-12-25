@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -19,6 +20,7 @@ HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 HEX128 = re.compile(r"\A[0-9a-f]{128}\Z")
 SESSION_ID = re.compile(r"\A[A-Za-z0-9._:-]{8,128}\Z")
 KV_FORK_ID = re.compile(r"\Akvf_[0-9a-f]{32}\Z")
+FINISH_REASON = re.compile(r"\A[\x21-\x7e]{1,32}\Z")
 
 CHAIN_KEYS = frozenset({"chain_version", "session_id", "head", "turns"})
 TURN_KEYS = frozenset({
@@ -42,7 +44,16 @@ def is_int(value):
 
 def is_number(value):
     """Return True for a finite JSON number, excluding booleans."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def display_hex(value):
+    """Return value when it is a 64-char lowercase hex digest, else a neutral placeholder."""
+    return value if isinstance(value, str) and HEX64.fullmatch(value) else "<invalid>"
 
 
 class Report:
@@ -121,8 +132,9 @@ def check_response(rep, response, where):
             rep.check(computed == declared_tokens, where, "tokens_sha256",
                       f"recomputed {computed} does not match declared {declared_tokens}")
     finish = response.get("finish_reason")
-    rep.check(isinstance(finish, str) and 1 <= len(finish) <= 32,
-              f"{where}.finish_reason", "finish_reason", "expected 1-32 characters")
+    ok_finish = isinstance(finish, str) and bool(FINISH_REASON.fullmatch(finish))
+    rep.check(ok_finish, f"{where}.finish_reason", "finish_reason",
+              "expected 1-32 printable ASCII characters without whitespace")
     tool_calls = response.get("tool_calls")
     if not rep.check(isinstance(tool_calls, list), f"{where}.tool_calls", "schema", "expected a list"):
         return
@@ -140,9 +152,13 @@ def check_response(rep, response, where):
             ok_args = isinstance(args, (dict, list))
             rep.check(ok_args, f"{call_where}.args", "field", "expected null, an object or a list")
             if ok_args:
-                computed = sha256_canonical(args)
-                rep.check(computed == declared_args, call_where, "args_sha256",
-                          f"recomputed {computed} does not match declared {declared_args}")
+                try:
+                    computed = sha256_canonical(args)
+                except (TypeError, ValueError) as error:
+                    rep.check(False, call_where, "args_sha256", f"cannot canonicalize args: {error}")
+                else:
+                    rep.check(computed == declared_args, call_where, "args_sha256",
+                              f"recomputed {computed} does not match declared {declared_args}")
 
 
 def check_state(rep, state, where):
@@ -161,9 +177,13 @@ def check_state(rep, state, where):
         ok_descriptor = isinstance(descriptor, dict)
         rep.check(ok_descriptor, f"{where}.descriptor", "field", "expected null or an object")
         if ok_descriptor:
-            computed = sha256_canonical(descriptor)
-            rep.check(computed == declared_state, where, "state_sha256",
-                      f"recomputed {computed} does not match declared {declared_state}")
+            try:
+                computed = sha256_canonical(descriptor)
+            except (TypeError, ValueError) as error:
+                rep.check(False, where, "state_sha256", f"cannot canonicalize descriptor: {error}")
+            else:
+                rep.check(computed == declared_state, where, "state_sha256",
+                          f"recomputed {computed} does not match declared {declared_state}")
     return state
 
 
@@ -220,8 +240,8 @@ def check_turn(rep, turn, index, chain_session, previous_receipt, previous_state
     rep.check(is_int(turn_index) and turn_index == index, f"{where}.turn_index", "turn_index",
               f"expected {index}")
     parent = turn.get("parent_receipt_sha256")
-    check_hex(rep, parent, f"{where}.parent_receipt_sha256", optional=True)
-    if isinstance(parent, str):
+    parent_ok = check_hex(rep, parent, f"{where}.parent_receipt_sha256", optional=True)
+    if parent_ok and isinstance(parent, str):
         row["parent"] = parent[:12]
     if index == 0:
         rep.check(parent is None, f"{where}.parent_receipt_sha256", "parent_receipt_sha256",
@@ -232,12 +252,13 @@ def check_turn(rep, turn, index, chain_session, previous_receipt, previous_state
     else:
         rep.check(previous_receipt is not None and parent == previous_receipt,
                   f"{where}.parent_receipt_sha256", "parent_receipt_sha256",
-                  f"declared {parent} does not match previous receipt {previous_receipt}")
+                  f"declared {display_hex(parent)} does not match turn[{index - 1}] receipt "
+                  f"{previous_receipt}")
     check_request(rep, turn.get("request"), f"{where}.request")
     check_response(rep, turn.get("response"), f"{where}.response")
     state = check_state(rep, turn.get("state"), f"{where}.state")
     state_sha = state.get("state_sha256") if isinstance(state, dict) else None
-    if isinstance(state_sha, str):
+    if isinstance(state_sha, str) and HEX64.fullmatch(state_sha):
         row["state"] = state_sha[:12]
     if isinstance(state, dict):
         parent_state = state.get("parent_state_sha256")
@@ -250,14 +271,15 @@ def check_turn(rep, turn, index, chain_session, previous_receipt, previous_state
         else:
             rep.check(previous_state is not None and parent_state == previous_state,
                       f"{where}.state.parent_state_sha256", "parent_state_sha256",
-                      f"declared {parent_state} does not match previous state {previous_state}")
+                      f"declared {display_hex(parent_state)} does not match turn[{index - 1}] state "
+                      f"{previous_state}")
     check_engine(rep, turn.get("engine"), f"{where}.engine")
     check_signature(rep, turn.get("signature"), f"{where}.signature")
     notes = turn.get("notes")
     rep.check(notes is None or isinstance(notes, dict), f"{where}.notes", "field",
               "expected null or an object")
     finish = turn.get("response", {}).get("finish_reason") if isinstance(turn.get("response"), dict) else None
-    if isinstance(finish, str):
+    if isinstance(finish, str) and FINISH_REASON.fullmatch(finish):
         row["finish"] = finish
     return receipt, state_sha
 
@@ -301,11 +323,27 @@ def check_chain(rep, data):
 
 
 def load_document(path):
-    """Read and parse a chain JSON file, refusing non-finite constants."""
+    """Read and parse a chain JSON file, refusing non-finite numbers and duplicate keys."""
     def refuse(name):
         raise ValueError(f"non-finite JSON constant {name}")
 
-    return json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=refuse)
+    def parse_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite JSON number {text}")
+        return value
+
+    def no_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate JSON key")
+            obj[key] = value
+        return obj
+
+    text = Path(path).read_text(encoding="utf-8")
+    return json.loads(text, parse_constant=refuse, parse_float=parse_float,
+                      object_pairs_hook=no_duplicates)
 
 
 def evaluate(path):
