@@ -27,7 +27,7 @@ pub const Text = struct {
     harmony: bool = false,
     prompt: []const u8 = "prompt<|start|>assistant", // rendered after `effort=E;`, the effort the template heard
 
-    fn text(t: *@This()) model_text.Text {
+    pub fn text(t: *@This()) model_text.Text {
         return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
     }
 
@@ -150,7 +150,7 @@ pub const Shown = struct {
     effort: [8]u8 = undefined,
     effort_len: usize = 0,
 
-    fn out(s: *Shown) openai.Out {
+    pub fn out(s: *Shown) openai.Out {
         return .{ .ctx = s, .vt = &.{ .open = open, .event = event, .reply = reply } };
     }
 
