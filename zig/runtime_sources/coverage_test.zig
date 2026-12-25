@@ -46,6 +46,7 @@ const Checker = struct {
         "kernel_sources.inkling2.affine4",
         "kernel_sources.inkling2.inkling2_dflash2",
         "kernel_sources.core_affine_embed",
+        "kernel_sources.core_page_skip",
         "kernel_sources.core_shared_attention",
         "kernel_sources.dory_glue",
         "kernel_sources.flint_glue",

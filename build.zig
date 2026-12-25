@@ -114,6 +114,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
     @import("zig/build/cache_replay.zig").steps(b);
+    @import("zig/build/page_skip_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/dsv41_shared.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/dsv41_cuda.zig").steps(b);
     @import("zig/build/dsv41_state.zig").steps(b);

@@ -370,6 +370,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer core_fp4.destroy();
     var core_sel = try @import("metal_core_sel.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_sel.destroy();
+    var core_skip = try @import("metal_page_skip.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_skip.destroy();
     const core_exl3 = try @import("metal_core_exl3_nax.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_exl3.destroy();
     var glm_dflash_opt = try @import("metal_glm_dflash_opt.zig").Suite.create(a, device, queue, &kernels, o.only);

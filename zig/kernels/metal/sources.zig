@@ -315,6 +315,8 @@ pub const core_lane_order = @embedFile("core/lane_order.metal");
 pub const core_qk = @embedFile("core/qk.metal");
 /// Lane rows attending a shared context through an explicit mask (core/shared_attention.zig).
 pub const core_shared_attention = @embedFile("core/shared_attention.metal");
+/// The same split leaving pages unread where no output bit can change (core/page_skip_metal.zig).
+pub const core_page_skip = @import("core/page_skip.zig").source;
 /// Products over 128-column blocks, block-FP8 or bf16 weights: dense rows and expert pairs (core/block_rows.zig).
 pub const core_block_rows = @embedFile("core/block_rows.metal");
 /// A sigmoid + bias MoE route at any expert count: picks, groups and the ordered combine (core/moe_sigmoid.zig).
