@@ -39,7 +39,7 @@ pub const fill_u8: u32 = 2;
 pub const fill_e8: u32 = 3;
 
 /// Rows a pass of the scalar row kernels; from `mma_rows` rows the MMA kernels give the same bits faster.
-const row_blocks = [_]u32{ 1, 2, 4, 8 };
+pub const row_blocks = @import("row_blocks.zig");
 pub const mma_rows: u32 = 16;
 
 /// Floats in the MMA path's slice scratch for `rows` rows.
@@ -47,15 +47,10 @@ pub fn partFloats(rows: u32) usize {
     return 8 * @as(usize, (rows + 31) / 32 * 32) * 16384;
 }
 
-fn rowBlock(rows: u32) usize {
-    for (row_blocks, 0..) |rb, i| if (rows <= rb) return i;
-    return row_blocks.len - 1;
-}
-
 pub const Kernels = struct {
-    rows_bf16: [4]mtl.Pipeline,
-    rows_f32: [4]mtl.Pipeline,
-    glus: [4]mtl.Pipeline,
+    rows_bf16: [row_blocks.sizes.len]mtl.Pipeline,
+    rows_f32: [row_blocks.sizes.len]mtl.Pipeline,
+    glus: [row_blocks.sizes.len]mtl.Pipeline,
     slice_mma: mtl.Pipeline,
     slice_out_bf16: mtl.Pipeline,
     slice_out_f32: mtl.Pipeline,
@@ -89,7 +84,7 @@ pub const Kernels = struct {
         inline for (info.field_names, info.field_types) |name, T| {
             if (T == mtl.Pipeline) @field(k, name) = try mtl.Pipeline.init(device, lib, "k3_" ++ name, false);
         }
-        for (row_blocks, 0..) |rb, i| {
+        for (row_blocks.sizes, 0..) |rb, i| {
             var buf: [32]u8 = undefined;
             k.rows_bf16[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&buf, "k3_rows_bf16_r{d}", .{rb}), false);
             k.rows_f32[i] = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&buf, "k3_rows_f32_r{d}", .{rb}), false);
@@ -121,7 +116,7 @@ pub const Kernels = struct {
         if (a.w_stride == 0) a.w_stride = a.K;
         if (mma and a.K % 256 == 0 and a.N % 64 == 0) return k.sliced(e, x, w, null, y, part, f32_out, a);
         bind(e, .{ x, w, y });
-        e.setPipeline(if (f32_out) k.rows_f32[rowBlock(a.rows)] else k.rows_bf16[rowBlock(a.rows)]);
+        e.setPipeline(if (f32_out) k.rows_f32[row_blocks.index(a.rows)] else k.rows_bf16[row_blocks.index(a.rows)]);
         e.setValue(a, 3);
         e.dispatchGroups(mtl.Size.of((a.N + 15) / 16, 1, 1), mtl.Size.of(128, 1, 1));
     }
@@ -138,7 +133,7 @@ pub const Kernels = struct {
         if (mma and a.K % 256 == 0 and a.N % 32 == 0) return k.sliced(e, x, g, u, y, part, false, a);
         bind(e, .{ x, g, u, y });
         e.setValue(a, 4);
-        e.setPipeline(k.glus[rowBlock(a.rows)]);
+        e.setPipeline(k.glus[row_blocks.index(a.rows)]);
         e.dispatchGroups(mtl.Size.of((a.N + 15) / 16, 1, 1), mtl.Size.of(128, 1, 1));
     }
 

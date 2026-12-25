@@ -220,6 +220,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_security.zig").tests(b, test_step);
     @import("zig/build/kimi_dflash_host.zig").tests(b, test_step);
     @import("zig/build/kimi_xp_tiles_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/kimi_splitk_host.zig").steps(b, optimize, test_step);
     @import("zig/build/muse_vit_graph_host.zig").tests(b, test_step);
     @import("zig/build/stream_tool_host.zig").steps(b, optimize, test_step);
     const pipeline_registry_host = b.step("test-pipeline-registry-host", "Diffusers model_index.json admission, subcomponent trees and registry refusals on the host");
