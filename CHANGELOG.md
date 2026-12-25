@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Skip per-row masks on whole routed-expert tiles in Kimi K3 Metal MoE (`k3_xp_up_r{1,4}` / `k3_xp_down_r{1,4}`) with exact 0-ULP reduction order and masked tail handling (#11867)
+
 - Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
 
 - Align MiniMax-M3 streaming tool-call parsing with whole-reply block refusal semantics so refused or truncated blocks emit no partial calls (#11861)
