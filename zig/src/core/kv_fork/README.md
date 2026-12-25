@@ -91,6 +91,9 @@ checkpoint parts answer `kv_fork_unsupported`. So do states that lend pool pages
 (`Snapshots.reclaimable` without `pool_pages`). A family whose states hold pages of their own should list them in
 `pool_pages`, and an empty list when they hold none. Until it does, their whole size counts against the forks' room.
 
+GLM lists its states' pages, so its prompts can be forked. Its states end every 2,048 tokens, and they too read the
+token after them. With `TF_GLM_REQUEST_STARTS=1`, GLM-5.3-Flash keeps tails and so answers `kv_fork_unsupported`.
+
 ## Cost
 
 Opening a fork and starting a branch each take one reference a page, about 400 for 200,000 tokens at 512 tokens a page.
