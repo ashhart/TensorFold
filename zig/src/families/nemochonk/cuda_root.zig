@@ -37,6 +37,7 @@ test {
     _ = taps;
     _ = dflash2_config;
     _ = dflash2;
+    _ = @import("cuda/target_round.zig");
     _ = @import("cuda/tp.zig");
     _ = @import("cuda/tp_identity.zig");
     _ = @import("cuda/tp_startup.zig");

@@ -7,6 +7,7 @@ const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
 const exl3_load = @import("weights_exl3.zig");
+const target_round = @import("target_round.zig");
 const tp_mod = @import("tp.zig");
 const vision_mod = @import("vision.zig");
 
@@ -307,6 +308,7 @@ pub const Model = struct {
     vision: ?vision_mod.VisionWeights = null,
     owned: Owned,
     total_vram_bytes: u64 = 0,
+    rounds: ?target_round.Rounds = null,
 
     pub fn localGdpHeads(m: *const Model) u32 {
         return m.c.gdp_heads / m.world;
@@ -534,10 +536,12 @@ pub const Model = struct {
             @as(f64, @floatFromInt(vram)) / @as(f64, 1024 * 1024 * 1024),
             m.owned.bufs.items.len,
         });
+        m.rounds = try target_round.Rounds.init(gpa, c.blocks());
         return m;
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.rounds) |*r| r.deinit(m.gpa);
         if (m.vision) |*v| v.deinit(m.gpa);
         if (m.mtp) |*mtp| mtp.moe.freeExperts();
         for (m.blocks[0..m.ready]) |*blk| if (blk.ffn == .moe) blk.ffn.moe.freeExperts();
