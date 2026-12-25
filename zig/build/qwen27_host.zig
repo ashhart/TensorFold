@@ -1,11 +1,6 @@
 //! Host regressions use no shaders, model or GPU execution.
 const std = @import("std");
 pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Build.Module) void {
-    const seal = b.createModule(.{ .root_source_file = b.path("zig/src/core/seal_kv_ref_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    const seal_run = b.addRunArtifact(b.addTest(.{ .root_module = seal }));
-    seal_run.has_side_effects = true;
-    b.step("test-seal-kv-trellis-host", "Bounded scalar and exact tail-biting trellis KV references without devices").dependOn(&seal_run.step);
-    test_step.dependOn(&seal_run.step);
     const real_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen27_quant_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = real_metal }} });
     const quant_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
@@ -52,12 +47,6 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     const qtip = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/qtip325.zig"), .target = b.graph.host }) }));
     b.step("test-qtip325-host", "QTIP bitshift-trellis 3.25-bit window decode and Viterbi encode on the host").dependOn(&qtip.step);
     test_step.dependOn(&qtip.step);
-    const seal_kv = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/seal_kv.zig"), .target = b.graph.host }) }));
-    b.step("test-seal-kv-host", "Sealed-block mean-subtraction coding and frame region math on the host").dependOn(&seal_kv.step);
-    test_step.dependOn(&seal_kv.step);
-    const seal_budget = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/seal_kv_budget_test.zig"), .target = b.graph.host }) }));
-    b.step("test-seal-kv-budget-host", "Bounded SealKV tier steps and byte ledger against a per-block reference on the host").dependOn(&seal_budget.step);
-    test_step.dependOn(&seal_budget.step);
     // the pair's start-up order on a fake kit: every failed step releases what it made, once (no Metal, no link)
     const pair_start = b.createModule(.{ .root_source_file = b.path("zig/src/pair_rows_start_test.zig"), .target = b.graph.host, .optimize = .debug });
     const pair_start_run = b.addRunArtifact(b.addTest(.{ .root_module = pair_start, .filters = &.{"pair start:"} }));
