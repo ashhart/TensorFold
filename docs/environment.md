@@ -97,8 +97,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_QWEN4_CUDA_EXL3` | Qwen4 on CUDA: exactly `0` or `1`; default `0` (off). `1` admits Qwen4 EXL3 checkpoints on native CUDA using BF16 activations and KV, whose logits may differ from FP16 ExLlamaV3; unset, blank or `0` refuses EXL3 checkpoints and leaves non-EXL3 Qwen4 paths untouched |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | Qwen4 CUDA EXL3 expert dispatch. Set to `16` to group already-selected token/expert pairs for passes of at least 16 rows. Default `0` uses per-expert dispatch. Shorter passes retain the default path. |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | Qwen4 CUDA EXL3: exactly `0` or `1`; default `1` (on). Blank is refused. Overlaps routed and shared experts for compatible gate and up pairs at 1–16 rows; set `0` to keep serial execution. Tracing, profiling and grouped prompt dispatch stay serial. |
-| `TF_WO_SPLIT` | Metal weight-only projection: exactly `0` or `1`; unset or `0` is off; blank, whitespace and invalid text are refused by name. `1` selects the exact split kernel for aligned bf16/mlx4/mlx8 group-64 projections with 1–8 rows and supported positive dimensions. It preserves the production lane FMA, XOR reduction and group order. Unsupported shapes keep the existing production/fast fallback. The switch is shared by Metal families; checkpoint performance requires separate device qualification |
-| `TF_QWEN4_EXPERT_BLOCKS` | Qwen4 TFQ packs on Metal: exactly `0` or `1`; unset or `0` is off; blank, whitespace and invalid text are refused by name. `1` runs routed and shared expert passes of up to 32 rows by column block on every chip, with accounted block scratch. Both modes retain one 32-lane SIMD group per row for routing. Wider passes keep the existing batched path (NAX on M5). On M5 the block path preserves the signed-byte dot and scale order of the default NAX kernels; the kernel contract includes an actual production NAX byte gate on tensor-capable devices. Before M5, blocks quantize each 128-column activation block to int8 (max/127, round to nearest), while the default path keeps fp32 activations; this disclosed precision change can alter bits and tokens. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` is diagnostic and only logs differences. Unset or `0` preserves the default kernels, tokens and load budget |
+| `TF_QWEN4_EXPERT_BLOCKS` | Qwen4 TFP6 packs on Metal: exactly `0` or `1`; unset, blank or `0` is off. Off keeps each chip's default: the batched expert kernels before M5, and on M5's Metal 4 queue the blocks for passes of up to 16 rows. `1` runs passes of up to 32 rows by column block and reserves their work buffers in the load budget; wider passes keep the NAX kernels. The blocks keep the NAX kernels' signed-byte dot and scale order, and the kernel contract compares the two word for word. `1` is refused by name when the checkpoint opens on a GPU without tensor units (before M5), or when the NAX kernels do not load: the default kernels there keep fp32 activations, whose bits the blocks do not match |
 | `TF_QWEN4_TFP6_PREFILL_ROWS` | Qwen4 TFQ Metal: exactly `0`, `32`, `64`, `128` or `256`, default `0`; blank and other text are refused when the checkpoint opens. Unset or `0` keeps every prompt pass at the 16-row serving window, as before. `32` to `256` let a prompt pass take that many rows on Metal 4 devices whose kernels keep only a pass's last state, within the TFQ expert kernels' 256-row limit; if the wider plan does not fit in memory the open falls back to 16 rows. Before M5, and wherever a pass keeps every row's state, prompt passes stay at 16 rows. Expert routing, A8 inputs and mixing are per row, but on Metal 4 devices with tensor units the BF16 projection, attention and GDN kernels switch to their wide-tile forms from 32 rows, so output is not bit-exact with the 16-row default there. EXL3 checkpoints keep their own Metal 4 ladder. |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | Qwen4 TFP6 Metal: exactly `0` or `1`, default `0`. `1` caps routed expert grids at rows times top-k for 1–16 rows, removing only guaranteed-empty padded tiles. Kernels, valid group IDs, arithmetic and buffers stay unchanged. Inactive when `TF_QWEN4_EXPERT_BLOCKS=1`; wider batches retain the original grid. Device byte comparisons remain required before qualification |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | Qwen4 TFP6 packs on Metal: exactly `0` or `1`; default `0`. With `TF_QWEN4_EXPERT_BLOCKS=1`, `1` runs both expert paths on every pass and logs `QWEN4_EXPERT_BLOCKS_CHECK` lines with the 16-bit words that differ; a non-zero count means the two paths' bits differ on that pass, and the block path's result is still the one served. On devices that support the 1024-thread router, the check also compares its picks and weights with those from the 32-lane router. The 32-lane result feeds the experts. Diagnostic: every expert pass runs twice, and its 24 MiB comparison snapshot is reserved in the load budget |
@@ -456,8 +455,7 @@ Existing numeric spellings accepted by each reader, such as leading zeroes, rema
 Pressure, prefix-wait and restore-prefetch values retain trimming of spaces and tabs.
 Prefix-wait and restore-prefetch still require the first remaining character to be a digit.
 CUDA device/segments and the slide test hook retain their space trimming.
-Other numeric readers do not gain whitespace aliases. Empty or whitespace-only text keeps its documented default unless a variable explicitly refuses blank text.
-`TF_WO_SPLIT` and `TF_QWEN4_EXPERT_BLOCKS` refuse blank text.
+Other numeric readers do not gain whitespace aliases. Empty or whitespace-only text means unset for every variable, as it did before.
 `TF_GEMMA4_CHUNK_SOLO` is the exception to "as before": its old reader refused blank text, and now reads it as off.
 The table checks only that it is a whole number; the lane core's `solo_chunk.parse` judges it against the family's grid.
 `TENSORFOLD_CUDA_KERNELS` is an exception to the blank rule: the main CUDA open takes a blank value as a folder name and refuses it (it holds no `aot.json`), and the Qwen4 and Drama 3 opens refuse a value of only whitespace; Qwen3 reads a blank value as unset.
@@ -905,8 +903,8 @@ Vision, drafter and assistant restrictions of the text restart adapter remain. T
 
 ## Metal weight-only opt-in kernels (`TF_WO_*`)
 
-Seven settings choose extra Metal kernels for weight-only projections. Each is exactly `0` or `1`. A blank value or any
-other text is refused by name when the projection kernels load. All seven are read once, before the projection library
+Eight settings choose extra Metal kernels for weight-only projections. Each is exactly `0` or `1`. A blank value or any
+other text is refused by name when the projection kernels load. All eight are read once, before the projection library
 is compiled, and stay fixed for the life of the loaded kernels.
 
 | Setting | Default | Acts when |
@@ -918,14 +916,19 @@ is compiled, and stay fixed for the life of the loaded kernels.
 | `TF_WO_MLX8_TILED` | `1` | Only with `TF_WO_MLX8_FAST=1`. `0` keeps one row a threadgroup. |
 | `TF_WO_MLX8_SG` | `0` | Only with `TF_WO_MLX8_FAST=1`. Can change tokens. |
 | `TF_WO_MLX8_SG64` | `0` | Only with `TF_WO_MLX8_FAST=1` and `TF_WO_MLX8_SG=1`. Can change tokens. |
+| `TF_WO_SPLIT` | `0` | On its own, for 1–8 row passes. Same bits as the default. Refused by name beside an active SG setting. |
 
 The MLX8-named settings also select the mlx4 kernels.
 
-**Default path.** With both FAST parents unset or `0`, the projection library is compiled from main's four sources and
+**Default path.** With both FAST parents and `TF_WO_SPLIT` unset or `0`, the projection library is compiled from main's four sources and
 no `TF_WO_*` pipeline is created. A child setting without its parent changes nothing. A set parent appends
 `weight_only_gemv.metal`, `weight_only_sg.metal`, `weight_only_gemv4.metal` and `weight_only_sg4.metal`, and creates
 only the pipelines its settings can select: `TILED=0` skips the 4-row kernels, SG off skips the SG kernels and
 `SG64` off skips the 64-row kernels. A missing pipeline, or one that allows too few threads, is not an error.
+
+**Split.** `TF_WO_SPLIT=1` appends `weight_only_split.metal` and takes its shapes before every other `TF_WO_*` kernel
+and before `TF_QWEN4_FAST_PROJ`: BF16, mlx4 and mlx8 projections with group 64, K a multiple of 64 and inputs on 16-byte
+boundaries. It keeps the default kernel's lane FMA, XOR reduction and group order. Other shapes go on as if it were off.
 
 **Which projections.** A production projection with group 64 and K a multiple of 64; BF16 needs 2-byte-aligned weights,
 affine needs BF16 scales and biases at 2-byte-aligned offsets. Other routes come first. Qwen4 selects EXL3, then

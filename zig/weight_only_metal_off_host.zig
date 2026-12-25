@@ -7,7 +7,10 @@ const Main = @import("tests/fixtures/weight_only_metal_main.zig").Adapter(wo, M)
 const plan = @import("src/families/qwen4/metal_tfq6_plan.zig");
 const frozen = @import("src/families/qwen4/metal_tfq6_plan_main.zig");
 const expert = @import("src/families/qwen4/metal_tfq6.zig");
-const C = @import("sys").env;
+const C = struct {
+    extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+    extern "c" fn unsetenv([*:0]const u8) c_int;
+};
 const variables = [_][:0]const u8{ "TF_WO_SPLIT", "TF_QWEN4_EXPERT_BLOCKS", "TF_QWEN4_FAST_PROJ", "TF_QWEN4_FUSED_ARGMAX" };
 const Saved = struct {
     values: [variables.len]?[:0]u8,
@@ -155,7 +158,7 @@ fn compare(p: wo.Params) !void {
     try t.expectEqual(@as(usize, 0), M.live);
     M.used = 0;
     var current = try Current.Kernels.load(.{}, "current production source", false);
-    try t.expect(current.split == null and current.split_bad_groups == null);
+    try t.expect(current.woPipe(.split) == null and current.split_bad_groups == null);
     try t.expectEqual(@as(usize, 1), current.count);
     try current.encode(.{}, p, current_views[0], current_views[1], current_views[2], current_views[3], current_views[4]);
     current.deinit();
@@ -173,9 +176,16 @@ test "small-row frozen main: actual unset/0 constructors, allocations and dispat
     for ([_]?[:0]const u8{ null, "0" }) |split| for ([_]?[:0]const u8{ null, "0", "1" }) |blocks| {
         try setting("TF_WO_SPLIT", split);
         try setting("TF_QWEN4_EXPERT_BLOCKS", blocks);
-        const on = try expert.blocksEnabled();
         for ([_]bool{ false, true }) |tensor| {
             M.tensor = tensor;
+            const wants = if (blocks) |raw| raw[0] == '1' else false;
+            if (wants and !tensor) {
+                try t.expectError(error.InvalidEnvironment, expert.blocksEnabled(tensor));
+                try t.expectError(error.InvalidEnvironment, expert.blockScratch(256, 512, 8, tensor, false));
+                continue;
+            }
+            const on = try expert.blocksEnabled(tensor);
+            try t.expectEqual(wants, on);
             for ([_]usize{ 1, 2, 8, 9, 32, 33 }) |rows| {
                 const bytes = plan.switchScratch(256, 512, rows, on, false);
                 if (!on) try t.expectEqual(frozen.switchScratch(256, 512, rows, false, false, tensor), bytes) else try t.expect(bytes > 0);
@@ -198,7 +208,8 @@ test "small-row production readers: malformed and blank flags refuse before any 
         try t.expectError(error.InvalidEnvironment, Current.Kernels.load(.{}, "current source", false));
         try t.expectEqual(@as(usize, 0), M.used);
         try setting("TF_QWEN4_EXPERT_BLOCKS", raw);
-        try t.expectError(error.InvalidEnvironment, expert.blocksEnabled());
+        const blank = std.mem.trim(u8, raw, " \t\n").len == 0;
+        if (blank) try t.expect(!try expert.blocksEnabled(true)) else try t.expectError(error.InvalidEnvironment, expert.blocksEnabled(true));
     }
 }
 
@@ -211,7 +222,7 @@ test "small-row split: production constructor launches split and loads its own f
     try setting("TF_WO_SPLIT", "1");
     M.used = 0;
     var current = try Current.Kernels.load(.{}, "current source", false);
-    try t.expect(current.split != null and current.split_bad_groups == null);
+    try t.expect(current.woPipe(.split) != null and current.split_bad_groups == null);
     const p: wo.Params = .{ .rows = 2, .n = 7, .k = 192, .format = .bf16, .group = 64, .scale_kind = .bf16 };
     const sizes = try wo.validate(p);
     var views: [5]Current.View = undefined;
@@ -228,8 +239,8 @@ test "small-row split: production constructor launches split and loads its own f
     try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_projection"), M.selected);
     current.deinit();
     M.used = 0;
-    var controls = try Current.Kernels.loadWithOptions(.{}, "contract source", true, .{ .split = true });
-    try t.expect(controls.split != null and controls.split_bad_groups != null);
+    var controls = try Current.Kernels.loadWithOptions(.{}, "contract source", true, .{ .wo = .{ .split = true } });
+    try t.expect(controls.woPipe(.split) != null and controls.split_bad_groups != null);
     try t.expect(try controls.encodeSplit(controls.split_bad_groups.?, .{}, p, views[0], views[1], views[2], views[3], views[4]));
     try t.expectEqual(std.hash.Wyhash.hash(0, "tf_weight_only_split_bad_groups"), M.selected);
     controls.deinit();

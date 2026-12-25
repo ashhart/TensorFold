@@ -28,7 +28,7 @@ const Backend = struct {
         b.baseline = .{ .buffer = baseline.buf, .offset = baseline.off, .len = size };
     }
     pub fn launch(b: *Backend, r: *Rig, p: tf.weight_only.Params, _: common.Control, _: c_int) !void {
-        if (b.current.split != null or b.current.split_bad_groups != null or b.current.count != 1)
+        if (b.current.woPipe(.split) != null or b.current.split_bad_groups != null or b.current.count != 1)
             return error.WeightOnlyOffConstructorChanged;
         const pass = r.begin();
         b.current.encode(pass.e, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4]) catch |err| {

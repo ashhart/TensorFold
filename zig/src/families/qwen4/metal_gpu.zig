@@ -123,12 +123,12 @@ pub fn Gpu(comptime M: type) type {
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
             const wo_policy = try Projection.readPolicy();
-            const split_on = try core.weight_only.split.enabled();
             const projection_main = (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal"));
             const projection_wo = @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal");
-            const projection_split = @embedFile("../../../kernels/metal/core/weight_only_split.metal");
-            const projection_raw = if (wo_policy.any() and split_on) projection_main ++ projection_wo ++ projection_split else if (wo_policy.any()) projection_main ++ projection_wo else if (split_on) projection_main ++ projection_split else projection_main;
-            const projection_text = try Projection.scalarSource(a, body, projection_raw, false);
+            const split = @embedFile("../../../kernels/metal/core/weight_only_split.metal");
+            const with_wo = projection_main ++ projection_wo;
+            const chosen = if (wo_policy.any()) (if (wo_policy.split) with_wo ++ split else with_wo) else if (wo_policy.split) projection_main ++ split else projection_main;
+            const projection_text = try Projection.scalarSource(a, body, chosen, false);
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);

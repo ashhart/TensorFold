@@ -1,4 +1,4 @@
-//! Split 1-8 row projection launch: each thread computes a (col, 64-group) partial, summed in group order.
+//! The split one-to-eight-row projection's launch: each thread one (column, 64-group) partial, a group sum in order.
 const std = @import("std");
 const wo = @import("weight_only.zig");
 
@@ -13,11 +13,6 @@ const target_groups = 320;
 pub const Meta = extern struct { cpt: c_int, groups: c_int, reserved0: c_int = 0, reserved1: c_int = 0 };
 
 pub const Plan = struct { threads: usize, meta: Meta, grid: usize };
-
-/// TF_WO_SPLIT: 1 routes one-to-eight-row bf16/mlx4/mlx8 group-64 projections through the split kernel.
-pub fn enabled() !bool {
-    return @import("sys").environment.read(bool, "TF_WO_SPLIT", false);
-}
 
 /// Column sets in a threadgroup: one per `groups` threads, or one striding every group past the threads.
 fn sets(threads: usize, groups: usize) usize {

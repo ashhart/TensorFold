@@ -11,7 +11,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             return mtl.Pipeline.initWithLog(device, lib, name, false, &buf, &len);
         }
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
-        pub const Options = struct { fast: bool = false, fused_argmax: bool = false, split: bool = false, wo: Policy = .{} };
+        pub const Options = struct { fast: bool = false, fused_argmax: bool = false, wo: Policy = .{} };
         pub const Policy = route.Policy;
         pub const Kind = route.Kind;
         pub const Pick = route.Pick;
@@ -80,8 +80,6 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             have: route.Have = .{},
             argmax_override: ?*const fn (*const Kernels, mtl.ComputeEncoder, wo.Params, View, View, View, View) anyerror!void = null,
             argmax_extra: ?[2]mtl.Pipeline = null,
-            /// TF_WO_SPLIT: the one-to-eight-row split kernel (byte-identical to production); null when off.
-            split: ?mtl.Pipeline = null,
             split_bad_groups: ?mtl.Pipeline = null,
             pub fn load(device: mtl.Device, text: []const u8, controls: bool) !Kernels {
                 return loadPolicy(device, text, controls, try readPolicy());
@@ -92,7 +90,6 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                     .fast = try wo.fastProjEnabled(),
                     .fused_argmax = try wo.fusedArgmaxEnabled(),
                     .wo = policy,
-                    .split = try wo.split.enabled(),
                 });
             }
             pub fn loadWithOptions(device: mtl.Device, text: []const u8, controls: bool, opts: Options) !Kernels {
@@ -130,28 +127,26 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                         out.have.insert(kind);
                     } else p.deinit();
                 };
-                if (opts.split) {
-                    const pipe = try mtl.Pipeline.init(device, lib, "tf_weight_only_split", false);
-                    out.split = pipe;
-                    if (pipe.maxThreads() < 256 or pipe.simdWidth() != 32) return error.WeightOnlyThreads;
-                    if (controls) {
-                        const bad = try mtl.Pipeline.init(device, lib, "tf_weight_only_split_bad_groups", false);
-                        out.split_bad_groups = bad;
-                        if (bad.maxThreads() < 256 or bad.simdWidth() != 32) return error.WeightOnlyThreads;
-                    }
+                if (opts.wo.split and controls) {
+                    const bad = try mtl.Pipeline.init(device, lib, "tf_weight_only_split_bad_groups", false);
+                    out.split_bad_groups = bad;
+                    if (bad.maxThreads() < 256 or bad.simdWidth() != 32) return error.WeightOnlyThreads;
                 }
                 return out;
             }
             /// The owner must drain its command buffers before releasing these pipelines.
             pub fn deinit(k: *Kernels) void {
-                if (k.argmax_extra) |pipes| for (pipes) |pipe| pipe.deinit();
                 if (k.split_bad_groups) |pipe| pipe.deinit();
-                if (k.split) |pipe| pipe.deinit();
+                if (k.argmax_extra) |pipes| for (pipes) |pipe| pipe.deinit();
                 for (k.argmax_pipes[0..k.argmax_count]) |pipe| pipe.deinit();
                 for (k.fast_pipes[0..k.fast_count]) |pipe| pipe.deinit();
                 for (k.wo_pipes) |slot| if (slot) |p| p.deinit();
                 for (k.pipes[0..k.count]) |pipe| pipe.deinit();
                 k.* = undefined;
+            }
+            /// The TF_WO_* pipeline for `kind`, or null when its setting is off or the device could not make it.
+            pub fn woPipe(k: *const Kernels, kind: Kind) ?mtl.Pipeline {
+                return k.wo_pipes[@backingInt(kind)];
             }
             /// The opt-in kernel and grid `encode` would launch, or null for the maintained one; checks run first.
             pub fn selection(k: *const Kernels, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !?Pick {
@@ -164,7 +159,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return k.argmax_count == argmax_names.len and p.format == .bf16;
             }
             pub fn encode(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
-                if (k.split) |pipe| if (try k.encodeSplit(pipe, enc, p, x, w, s, b, out)) return;
+                if (k.woPipe(.split)) |made| if (try k.encodeSplit(made, enc, p, x, w, s, b, out)) return;
                 if (k.fast_enabled and p.format != .f16) return k.testEncodeFast(enc, p, x, w, s, b, out, .production, 0);
                 return k.testEncode(enc, p, x, w, s, b, out, .production, 0);
             }

@@ -19,9 +19,16 @@ const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, h
 const plan = @import("metal_tfq6_plan.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
-/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset or 0 keeps the batched kernels and q4_route; blank is invalid.
-pub fn blocksEnabled() !bool {
-    return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
+/// TF_QWEN4_EXPERT_BLOCKS: 1 runs the block plan, bit-equal to the NAX kernels; unset or 0 keeps the default.
+/// Refused without tensor units: the default kernels there keep fp32 activations, which the int8 blocks do not match.
+pub fn blocksEnabled(tensor_units: bool) !bool {
+    const on = try @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
+    if (on and !tensor_units) return refuseBlocks("this GPU has no tensor units (M5 or later)");
+    return on;
+}
+fn refuseBlocks(why: []const u8) error{InvalidEnvironment} {
+    if (!@import("builtin").is_test) std.log.err("TF_QWEN4_EXPERT_BLOCKS=1: {s}, so the blocks would change output bits", .{why});
+    return error.InvalidEnvironment;
 }
 
 const tile_rows = 16;
@@ -58,9 +65,9 @@ pub fn launchable(rows: usize, hidden: usize, inter: usize) bool {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers (on any chip with switch on, or Metal 4 decode/verify) and the check's snapshot.
+/// The block plan's work buffers, with its switch on or for Metal 4 decode/verify, and the check's snapshot.
 pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool, metal4: bool) !usize {
-    const on = try blocksEnabled();
+    const on = try blocksEnabled(tensor_units);
     const base = plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled());
     const m4_extra = if (metal4 and tensor_units and !on) plan.scratch(hidden, inter, @min(rows, 16), true) else 0;
     return base + m4_extra;
@@ -116,9 +123,9 @@ pub fn Experts(comptime M: type) type {
             if (!launchable(rows, g.c.hidden, g.c.intermediate))
                 return problem.reject("TFP6 expert launch geometry");
             const device = g.backend.device;
-            const on = try blocksEnabled();
+            const on = try blocksEnabled(device.tensorUnits());
             const tight_tiles = try schedule.enabled();
-            // One policy with tfp6Bytes: the block plan with switch on (any chip) or Metal 4, plus check with both on.
+            // One policy with tfp6Bytes: the block plan with its switch on or on Metal 4, plus its check with both on.
             const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
             const m4_blocks = if (has_m4) g.backend.queue.isMetal4() and device.tensorUnits() else false;
             const use_blocks = on or m4_blocks;
@@ -133,6 +140,7 @@ pub fn Experts(comptime M: type) type {
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
             if (!device.tensorUnits() or !pipelines.nax(M, device, pipes[0..4])) {
+                if (on) return refuseBlocks("the Metal 4 NAX kernels did not load");
                 const lib = try M.Library.fromSource(device, if (use_blocks) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
                 try pipelines.build(M, device, lib, 0, pipes[0..4], false);

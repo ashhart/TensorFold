@@ -49,7 +49,7 @@ const Backend = struct {
     fn launchSplit(b: *Backend, enc: metal.ComputeEncoder, p: tf.weight_only.Params, control: common.Control, repetition: c_int) !void {
         const k = b.kernels;
         const pipe = switch (control) {
-            .production => k.split,
+            .production => k.woPipe(.split),
             .sums => k.split_bad_groups,
             else => return error.WeightOnlyControl,
         } orelse return error.SplitNotLoaded;
