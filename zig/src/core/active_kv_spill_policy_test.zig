@@ -309,6 +309,9 @@ test "active KV spill: a corrupted payload is refused before allocating a family
     x.s.remove(0);
     const tier = x.r.eviction.?;
     try support.wait(tier, written1);
+    const held = tier.held.load(.acquire);
+    try t.expect(held > 0);
+    x.probe.fail_unlink.store(true, .release);
     while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
     const name = tier.records[0].?.meta.name;
     tier.mutex.unlock();
@@ -324,9 +327,26 @@ test "active KV spill: a corrupted payload is refused before allocating a family
     try t.expect(@import("prompt_cache_lifetime.zig").borrow(&x.s, &p, p.len, &.{}, &.{}) == null);
     try support.wait(tier, struct {
         fn ready(s: *Store) bool {
+            return s.failed.load(.acquire) > 0 and !s.hasPending();
+        }
+    }.ready);
+    try t.expectEqual(@as(u64, 0), tier.staged.load(.acquire));
+    try t.expectEqual(held, tier.held.load(.acquire));
+    try t.expectEqual(@as(usize, 1), support.fx.files(tier.dir, ".ev"));
+    try t.expect(tier.plan({}, all, 0) == null);
+
+    x.probe.fail_unlink.store(false, .release);
+    _ = tier.forget();
+    try support.wait(tier, struct {
+        fn ready(s: *Store) bool {
             return s.failed.load(.acquire) > 0 and s.held.load(.acquire) == 0 and s.staged.load(.acquire) == 0;
         }
     }.ready);
+    while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
+    const cleared = tier.records[0] == null;
+    tier.mutex.unlock();
+    try t.expect(cleared);
+    try t.expectEqual(@as(usize, 0), support.fx.files(tier.dir, ".ev"));
     try t.expectEqual(@as(usize, 0), x.f.blanks);
     try t.expectEqual(@as(usize, 0), x.s.entries.items.len);
 }

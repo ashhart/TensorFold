@@ -500,6 +500,7 @@ pub const prefill_env = @import("lane_host_env.zig");
 pub const stream_capacity = @import("stream_capacity.zig");
 /// An opt-in family round planner for the lane host, in place of its `prefill_step` chunks (lane_rounds.zig).
 pub const Rounds = @import("lane_host.zig").Rounds;
+pub const IdleTestPlan = if (@import("builtin").is_test) @import("lane_idle_work_test.zig").IdlePlan else void;
 /// Packed multi-request bit-exact prefill cohorts, flat descriptors, and MoE cost gating.
 pub const packed_prefill = @import("packed_prefill/root.zig");
 /// Exact prompt reuse between requests, for any family (prompt_cache.zig).

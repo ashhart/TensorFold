@@ -46,6 +46,10 @@ pub fn queueCancelLocked(h: *LaneHost, id: api.Id) void {
 pub fn queueCancel(h: *LaneHost, id: api.Id) void {
     h.mutex.lockUncancelable(h.io);
     defer h.mutex.unlock(h.io);
+    if (h.restoration.id == id) {
+        h.restoration.cancelled = true;
+        return;
+    }
     queueCancelLocked(h, id);
 }
 

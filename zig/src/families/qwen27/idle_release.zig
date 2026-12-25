@@ -45,6 +45,8 @@ pub fn Owner(comptime Metal: type) type {
         weights_path: []u8,
         snapshot_ready: bool = false,
         released: bool = false,
+        reloading: bool = false,
+        reloaded: std.Io.Condition = .init,
         events: Events = .{},
         mutex: std.Io.Mutex = .init,
 
@@ -117,6 +119,26 @@ pub fn Owner(comptime Metal: type) type {
             self.events = events;
         }
 
+        fn quiet(self: *Self, now_ns: i96) bool {
+            return !self.released and self.idle_started and now_ns >= self.last_work_ns and
+                now_ns - self.last_work_ns >= self.quiet_ns;
+        }
+
+        pub fn snapshotDue(self: *Self, now_ns: i96) bool {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            return !self.snapshot_ready and self.quiet(now_ns);
+        }
+
+        /// Only the engine snapshots; admission can reset quiet time but cannot restore still-resident extents.
+        pub fn writeSnapshot(self: *Self, now_ns: i96) void {
+            const ready = if (self.serialize()) |_| true else |_| false;
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.snapshot_ready = ready;
+            if (!ready) self.last_work_ns = @max(now_ns, self.last_work_ns);
+        }
+
         pub fn idle(self: *Self, now_ns: i96) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
@@ -126,9 +148,8 @@ pub fn Owner(comptime Metal: type) type {
                 self.idle_started = true;
                 return;
             }
-            if (now_ns - self.last_work_ns < self.quiet_ns) return;
+            if (!self.snapshot_ready or !self.quiet(now_ns)) return;
             self.last_work_ns = now_ns;
-            if (!self.snapshot_ready) self.serialize() catch return;
             if (self.events.beforeRelease) |before| {
                 before(self.events.ctx, self.buffers) catch return;
             }
@@ -139,8 +160,9 @@ pub fn Owner(comptime Metal: type) type {
         pub fn restore(self: *Self, now_ns: i96) !void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
+            while (self.reloading) self.reloaded.waitUncancelable(self.io, &self.mutex);
             defer {
-                self.last_work_ns = now_ns;
+                self.last_work_ns = @max(now_ns, self.last_work_ns);
                 self.idle_started = false;
             }
             if (!self.released) return;
@@ -148,6 +170,19 @@ pub fn Owner(comptime Metal: type) type {
             for (self.buffers, self.extents) |buffer, *extent| {
                 if (buffer.makeNonVolatile()) extent.stale = true;
             }
+            self.reloading = true;
+            self.mutex.unlock(self.io);
+            const loaded = self.reload();
+            self.mutex.lockUncancelable(self.io);
+            self.reloading = false;
+            self.reloaded.broadcast(self.io);
+            try loaded;
+            if (self.events.afterRestore) |after| try after(self.events.ctx, self.buffers);
+            self.released = false;
+        }
+
+        // Released remains true: no snapshot, release, or other restore can touch these extents.
+        fn reload(self: *Self) !void {
             var opened: ?std.Io.File = null;
             defer if (opened) |f| f.close(self.io);
             for (self.buffers, self.extents) |buffer, *extent| {
@@ -170,8 +205,6 @@ pub fn Owner(comptime Metal: type) type {
                 if (!std.mem.eql(u8, &digest, &extent.digest)) return error.SnapshotDigestMismatch;
                 extent.stale = false;
             }
-            if (self.events.afterRestore) |after| try after(self.events.ctx, self.buffers);
-            self.released = false;
         }
 
         pub fn releasedBytes(self: *Self) usize {
@@ -215,7 +248,6 @@ pub fn Owner(comptime Metal: type) type {
             }
             try file.sync(self.io);
             complete = true;
-            self.snapshot_ready = true;
         }
     };
 }
