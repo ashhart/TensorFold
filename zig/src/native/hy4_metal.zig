@@ -165,6 +165,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.capacity = 8;
         self.metal.vocab = 8;
         self.metal.draft.width = 2;
+        self.metal.draft.first = 1;
         self.metal.sliding = try a.dupe(bool, &.{ true, false });
         errdefer a.free(self.metal.sliding);
         self.metal.caches = .empty;

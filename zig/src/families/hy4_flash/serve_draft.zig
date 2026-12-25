@@ -1,4 +1,4 @@
-//! DFly2 drafts for a served Hy4-flash stream, from the anchor row's final hidden.
+//! DFly2 and DFly2.1 drafts for a served Hy4-flash stream, from the anchor row's final hidden.
 const std = @import("std");
 const mtl = @import("metal");
 const target = @import("metal_model.zig");
@@ -11,7 +11,7 @@ const draft_stride = serve.draft_stride;
 
 pub fn run(self: *Metal, c: *Cache, anchor_row: u32, bonus: u32, depth: u32) !void {
     const w = self.draft.width;
-    const count = @min(depth, w - 1);
+    const count = @min(depth, self.draft.drafts());
     c.nheld = 0;
     if (count == 0) return;
     const p = c.len;
@@ -73,7 +73,7 @@ pub fn run(self: *Metal, c: *Cache, anchor_row: u32, bonus: u32, depth: u32) !vo
         e.barrier();
         for (0..count) |col| {
             const previous: target.Ref = if (col == 0) .{ .buffer = self.d_ids } else .{ .buffer = self.d_tokens, .offset = (col - 1) * 4 };
-            const logits = self.draft.next(&self.model, e, &self.dframe, previous, @intCast(col + 1)) catch |err| {
+            const logits = self.draft.next(&self.model, e, &self.dframe, previous, @intCast(col)) catch |err| {
                 e.end();
                 return err;
             };
