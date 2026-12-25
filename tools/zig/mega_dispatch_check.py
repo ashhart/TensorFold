@@ -34,6 +34,7 @@ def part(family, name, where, calls):
     return walk(family, where, name, "-", calls)
 
 
+# Muse's dense pass and NemoChonk's target pass run from their rounds, so only calls inside a stop need a walk.
 WALKS = (
     walk("muse_glimmer", MUSE + "cuda_q4_forward.zig:run emitLogitsTiled", "attention dense", "head greedy", """
         embed        q4_ops.launchEmbed(
@@ -78,14 +79,6 @@ WALKS = (
         write+read   e.ops.launchPostNormResidual(
         head         project(e, de, emit_u32, head_in
         greedy       e.ops.launchArgmaxF32("""),
-    walk("nemochonk", NEMO + "forward.zig:encodeTarget", "delta dense", "head greedy", """
-        embed                  k.embedWide(
-        read                   k.wideReadNormFast(
-        qkv+delta+project_out  layer.runGdp(
-        write+read             k.wideWriteReadFast(s, sc.ref("streams"), sc.ref("m_out"), null, fn_w
-        gate_up+act+down       layer.runDenseFfn(
-        write+read             k.wideWriteReadFast(s, sc.ref("streams"), last_upd, last_extra, m.head.norm
-        head+greedy            k.lmheadArgmaxR1("""),
     part("nemochonk", "delta", NEMO + "layer.zig:runGdp", """
         qkv          k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused
         delta        k.gdpDec(
