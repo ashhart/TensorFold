@@ -26,7 +26,7 @@ const Dev = struct {
     var launches: std.ArrayList(Launch) = .empty;
     var copies: usize = 0;
     var puts: std.ArrayList(usize) = .empty;
-    const Move = struct { dst: usize, src: usize, n: usize, after: usize }; // `after`: launches made before the copy
+    const Move = struct { dst: usize, src: usize, n: usize, after: usize }; // `after`: launches before the copy
     var moves: [4096]Move = undefined;
     var n_moves: usize = 0;
 
@@ -329,7 +329,7 @@ test "inkling2 xpu forward: the taps are each wanted chain's rows before visits 
         try t.expectEqual(@as(usize, 3 * h * 2), m[2 * tap].n);
         try t.expectEqual(window_base + (0 * 4 + tap) * plane, m[2 * tap + 1].dst);
         try t.expectEqual(@as(usize, h * 2), m[2 * tap + 1].n);
-        try t.expectEqual(m[2 * tap].src + 3 * h * 2, m[2 * tap + 1].src); // the second chain's row follows the first's
+        try t.expectEqual(m[2 * tap].src + 3 * h * 2, m[2 * tap + 1].src); // chain 2's row follows chain 1's
     }
     // the visits are in order, the last tap after every visit's work and the first three at their visits
     try t.expect(m[0].after < m[2].after and m[2].after < m[4].after and m[4].after < m[6].after);

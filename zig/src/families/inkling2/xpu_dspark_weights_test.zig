@@ -1,4 +1,4 @@
-//! The DSpark head's XPU weights without a device: a small mtp.safetensors over a host arena that keeps its uploads.
+//! The DSpark head's XPU weights without a device: a small mtp.safetensors over a host arena keeping uploads.
 const std = @import("std");
 const core = @import("core");
 const bf = @import("bf16_round");
@@ -82,7 +82,7 @@ fn count(dims: []const usize) usize {
     return n;
 }
 
-/// A safetensors image of `entries` (all bf16), the tensor at index i holding the value `i + 1`; `skip` leaves one out.
+/// A safetensors image of `entries` (all bf16), tensor i holding the value `i + 1`; `skip` leaves one out.
 fn image(a: std.mem.Allocator, entries: []const Entry, skip: ?usize) ![]u8 {
     var header: std.ArrayList(u8) = .empty;
     var data: std.ArrayList(u8) = .empty;

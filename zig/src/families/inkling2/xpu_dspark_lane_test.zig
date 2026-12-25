@@ -1,4 +1,4 @@
-//! The DSpark lane drafter over a fake backend and engine: absorbs skip held rows, holds need rows, fillers, chances.
+//! DSpark's lane drafter on a fake backend and engine: absorbs skip held rows, holds need rows, fillers, chances.
 const std = @import("std");
 const lanes = @import("lanes");
 const dsr = @import("xpu_dspark_run.zig");
@@ -127,7 +127,7 @@ test "dspark lane: a hold needs the rows up to its anchor, gives its depth, fill
     try t.expectEqualSlices(u32, &.{ 5, 23, 41, 48 }, d.taps());
 }
 
-// A target whose stepped prefill is cancelled on its second chunk, the backend freeing the stream's slot as it fails.
+// A target whose stepped prefill is cancelled on its second chunk, the backend freeing the slot as it fails.
 var step_calls: usize = 0;
 var step_bk: *Bk = undefined;
 var step_inner: *const fn (*anyopaque, *lanes.Stream, u32) anyerror!bool = undefined;

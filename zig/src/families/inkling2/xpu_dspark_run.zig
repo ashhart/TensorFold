@@ -26,7 +26,7 @@ fn cdiv(a: u32, b: u32) u32 {
 /// The target's tensors the drafter shares: its embedding table and norm, unembedding and the unembedding's tiles.
 pub const Target = struct { embed: u64, embed_norm: u64, unembed: u64, head_tiles: u64 };
 
-/// What a draft leaves: the tokens and the chance each lands (the running product of the steps' best probabilities).
+/// What a draft leaves: the tokens and the chance each lands (the running product of the best probabilities).
 pub const Drafts = struct { tokens: [gamma]u32 = @splat(0), chances: [gamma]f64 = @splat(0), n: u32 = 0 };
 
 /// Dev: the forward's (xpu_dev), with Pool; `Scratch` comes from `a.alloc(bytes) !Ptr`.
@@ -82,7 +82,7 @@ pub fn Drafter(comptime Dev: type) type {
         /// Host staging the card reads from and writes to: the anchor, then the block's tokens and chances.
         pin: [24]u32 = @splat(0),
 
-        /// The drafter over `head` (its weights are the caller's) for `nslots` slots of `cap` tokens; scratch from `a`.
+        /// The drafter over `head` (weights the caller's) for `nslots` slots of `cap` tokens; scratch from `a`.
         pub fn init(gpa: std.mem.Allocator, ctx: *const Dev.Context, stream: Dev.Stream, fk: *const F.Kernels, image: []const u8, g: dsp.Geometry, target: Target, head: dw.Head, cap: u32, nslots: u32, a: anytype) !Self {
             var k = try D.Kernels.load(ctx, image, g);
             errdefer k.unload();
@@ -184,7 +184,7 @@ pub fn Drafter(comptime Dev: type) type {
             d.st.end[slot] = @max(d.st.end[slot], end);
         }
 
-        /// Up to `depth` (at most 7) tokens after `anchor` at `pos` (the rings cover below it); none past the context.
+        /// Up to `depth` (at most 7) tokens after `anchor` at `pos` (rings cover below it); none past the context.
         pub fn draft(d: *Self, slot: u32, pos: u32, anchor: u32, depth: u32, out: *Drafts) !void {
             out.n = 0;
             const steps: u32 = @min(depth, gamma);
@@ -256,7 +256,7 @@ pub fn Drafter(comptime Dev: type) type {
             out.n = steps;
         }
 
-        /// A kept prompt state: `from` at `at` onto `to`; a slot not holding `at` rows hands over an empty context.
+        /// A kept prompt state: `from` at `at` onto `to`; a slot without `at` rows hands over an empty context.
         pub fn copy(d: *Self, from: u32, to: u32, at_: u32) !void {
             if (d.st.end[from] == at_) {
                 _ = try d.st.copy(from, to, at_);

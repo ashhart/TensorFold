@@ -1,4 +1,4 @@
-//! Inkling 2 on the Intel GPU: logprob rows and decision scores from the card's capped f32 logits rows (XPU-LOGROW).
+//! Inkling 2 on the Intel GPU: logprob rows and decision scores from the capped f32 logits rows (XPU-LOGROW).
 const std = @import("std");
 const lanes = @import("lanes");
 
@@ -79,7 +79,7 @@ test "xpu logrow: a row is the f64 normalizer rounded once, the pick and the bes
     }
     const want_pick: f32 = @floatCast(@as(f64, raw[123]) - lse);
     try std.testing.expectEqual(@as(u32, @bitCast(want_pick)), @as(u32, @bitCast(got.logprob)));
-    // the rule is pinned: on this row, lse rounded to f32 first (the bf16 row's way) gives other bits for some value
+    // the rule is pinned: on this row, lse rounded to f32 first (the bf16 row's way) changes some value's bits
     const lse32: f32 = @floatCast(lse);
     var apart: u32 = 0;
     for (0..20) |i| apart += @intFromBool(@as(u32, @bitCast(raw[ids[i]] - lse32)) != @as(u32, @bitCast(got.logprobs[i])));
@@ -112,7 +112,7 @@ pub fn problemOf(err: Refusal) []const u8 {
     };
 }
 
-/// A decision's checks before any work: a count a branch, no empty branch, ids and labels in range, sizes agreeing.
+/// A decision's checks before any work: a count a branch, none empty, ids and labels in range, sizes agreeing.
 pub fn checkDecision(trunk: []const u32, branches: []const []const u32, counts: []const usize, ids_wanted: []const u32, logits: []const f64, context: usize, vocab: usize) Refusal!void {
     if (branches.len == 0 or counts.len != branches.len) return error.BadLabels;
     for (trunk) |id| if (id >= vocab) return error.BadPrompt;

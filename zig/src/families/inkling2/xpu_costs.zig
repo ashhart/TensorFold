@@ -1,4 +1,4 @@
-//! Timed verify costs for the depth rule: one window's width, and shared rounds of 8-row windows, best of a few runs.
+//! Timed verify costs for the depth rule: one window's width and shared 8-row window rounds, best of a few runs.
 const std = @import("std");
 const lanes = @import("lanes");
 

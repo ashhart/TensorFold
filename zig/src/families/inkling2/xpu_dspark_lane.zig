@@ -1,4 +1,4 @@
-//! The DSpark drafter as the lane core's external drafter on the Intel GPU: it reads the target backend's tap windows.
+//! The DSpark drafter as the lane core's external drafter on the Intel GPU, over the target backend's tap windows.
 const std = @import("std");
 const lanes = @import("lanes");
 const dsp = @import("xpu_dspark.zig");
@@ -116,7 +116,7 @@ pub fn Lane(comptime Bk: type, comptime Engine: type) type {
                 const h = &l.held_[i];
                 try l.engine.draft(i, anchor, item.pending, item.depth, &h.out);
                 h.depth = @min(item.depth, dsp.gamma);
-                // past the context the block cannot run: the pending token stands in, a draft the verify will refuse
+                // past the context the block cannot run: the pending token stands in, a draft the verify refuses
                 for (h.out.n..h.depth) |k| {
                     h.out.tokens[k] = item.pending;
                     h.out.chances[k] = 0;
