@@ -124,6 +124,6 @@ Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts
 
 See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.
 
-The library also exports the `tensorfold_*` functions of [`include/tensorfold.h`](../../include/tensorfold.h), shared with `mlx_tf`; the [Python, JavaScript, Rust and C bindings](../../bindings/README.md) use them.
+The library also exports the `tensorfold_*` functions of [`include/tensorfold.h`](../../include/tensorfold.h), shared with `mlx_tf`; the [Python, JavaScript, Rust, Swift and C bindings](../../bindings/README.md) use them.
 
 Non-editable Python SDK installs do not search the current working directory for the shared library or CLI binary; set `VULKAN_TF_LIB` and `VULKAN_TF_BIN` when loading binaries outside the package tree.

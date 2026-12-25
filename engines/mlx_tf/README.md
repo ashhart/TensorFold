@@ -121,7 +121,7 @@ Link against `zig-out/lib/libmlxtf.dylib` and include [`include/mlx_tf.h`](inclu
 - Core: `mlxtf_version`, `mlxtf_load`, `mlxtf_load_ex`, `mlxtf_free`, `mlxtf_device_name`, `mlxtf_arch_name`, `mlxtf_uses_m5_tensor_ops`
 - Generation, Server & Quantization: `mlxtf_generate`, `mlxtf_stream_parallel`, `mlxtf_serve`, `mlxtf_serve_host`, `mlxtf_convert`, `mlxtf_convert_tfq3`
 - Vision / VLM: `mlxtf_has_vision`, `mlxtf_encode_image`, `mlxtf_encode_patches`, `mlxtf_generate_with_images`
-- Shared with `vulkan_tf`: the `tensorfold_*` functions of [`include/tensorfold.h`](../../include/tensorfold.h), which the [Python, JavaScript, Rust and C bindings](../../bindings/README.md) use
+- Shared with `vulkan_tf`: the `tensorfold_*` functions of [`include/tensorfold.h`](../../include/tensorfold.h), which the [Python, JavaScript, Rust, Swift and C bindings](../../bindings/README.md) use
 
 ---
 
