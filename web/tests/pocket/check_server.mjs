@@ -2,27 +2,27 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { CHECKS, LANES } from './browser_driver.js'
-import { pageFile, recordedEvents } from './fake_page.mjs'
-import { GOLDEN_MODELS, tinyModel } from './tiny_model.mjs'
+import { pageFile, recordedEvents, tokenDigest } from './fake_page.mjs'
+import { GOLDEN_MODELS, QUANT_MODELS, tinyModel } from './tiny_model.mjs'
 import { acceptSocket } from './ws_server.mjs'
 
 const TYPES = {
   js: 'text/javascript', css: 'text/css', json: 'application/json', wat: 'text/plain', wgsl: 'text/plain',
 }
-const COUNT = 64
 const HANDOFF = 20
-const { models: recorded } = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
+const MODELS = { ...GOLDEN_MODELS, ...QUANT_MODELS }
+const recorded = Object.assign({}, ...['native_replies.json', 'native_quant.json'].map((name) => (
+  JSON.parse(readFileSync(new URL(name, import.meta.url), 'utf8')).models)))
 const driver = '  <script type="module" src="browser_driver.js"></script>\n'
 const page = pageFile('index.html').replace('</head>', `${driver}</head>`)
 
 /** One model's part of the check: its file, native's replies to it, and the requests the page has to repeat. */
 function plan(name) {
-  const replies = recorded[name]
-  const requests = replies.filter((reply) => reply.count === COUNT).map((reply) => {
-    const relayed = replies.some((one) => one.count === COUNT - HANDOFF && one.input.startsWith(reply.input))
-    return { ...reply, relayed }
-  })
-  return { file: tinyModel(GOLDEN_MODELS[name]), replies, requests, at: 0 }
+  const replies = recorded[name].map((reply) => ({ token_sha256: tokenDigest(reply.token_ids), ...reply }))
+  const continues = (one, reply) => one.count === reply.count - HANDOFF && one.input.startsWith(reply.input)
+  const requests = replies.filter((one) => !replies.some((reply) => continues(one, reply)))
+    .map((reply) => ({ ...reply, relayed: replies.some((one) => continues(one, reply)) }))
+  return { file: tinyModel(MODELS[name]), replies, requests, at: 0 }
 }
 
 /** What the page showed that differs from native's recorded reply, one line each. */
@@ -47,7 +47,7 @@ function pageAsset(name) {
 }
 
 /** Starts the check on loopback; `finished` resolves to whether every reply was exact. `say` gets the results. */
-export async function serveCheck({ names = Object.keys(GOLDEN_MODELS), say = () => {}, patience = 120000 } = {}) {
+export async function serveCheck({ names = Object.keys(MODELS), say = () => {}, patience = 120000 } = {}) {
   const models = new Map(names.map((name) => [name, plan(name)]))
   const total = [...models.values()].reduce((sum, { requests }) => sum + requests.length, 0)
   const passed = new Set()
@@ -79,7 +79,8 @@ export async function serveCheck({ names = Object.keys(GOLDEN_MODELS), say = () 
     }
     if (model.at < model.requests.length) {
       const server = `ws://127.0.0.1:${port}/${name}/v1/responses`
-      return { request: { prompt: model.requests[model.at].input, count: COUNT, handoff: HANDOFF, server } }
+      const { input: prompt, count } = model.requests[model.at]
+      return { request: { prompt, count, handoff: HANDOFF, server } }
     }
     const after = names[names.indexOf(name) + 1]
     if (after) return { page: `/${after}/` }

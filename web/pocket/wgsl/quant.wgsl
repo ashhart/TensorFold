@@ -159,3 +159,10 @@ fn fp8_project(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
   put_row(id.x, fp8_row_sum(id.x));
 }
+
+// The gate's activation when gate and up were projected one after the other.
+@compute @workgroup_size(64)
+fn activate(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= op.count) { return; }
+  state[op.dst + id.x] = gated(state[op.dst + id.x], state[op.src + id.x]);
+}
