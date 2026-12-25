@@ -1,0 +1,40 @@
+//! Lossless Exact Agent Hibernation (`.tfsnap`), O(1) COW fork, Ed25519 receipts, and CPU GGUF runner.
+pub const format = @import("format.zig");
+pub const cow_fork = @import("cow_fork.zig");
+pub const receipt = @import("receipt.zig");
+pub const sampler = @import("sampler.zig");
+pub const gguf_runner = @import("gguf_runner.zig");
+
+pub const KvLayout = format.KvLayout;
+pub const BackendKind = format.BackendKind;
+pub const SamplingState = format.SamplingState;
+pub const SessionState = format.SessionState;
+pub const Header = format.Header;
+pub const FreezeResult = format.FreezeResult;
+pub const ThawedSession = format.ThawedSession;
+pub const freeze = format.freeze;
+pub const thaw = format.thaw;
+pub const inspect = format.inspect;
+pub const computeStateSha256 = format.computeStateSha256;
+
+pub const CowPagePool = cow_fork.CowPagePool;
+pub const CowSession = cow_fork.CowSession;
+pub const LaneHibernateVTable = cow_fork.LaneHibernateVTable;
+
+pub const ReceiptFields = receipt.ReceiptFields;
+pub const VerifiedReceipt = receipt.VerifiedReceipt;
+pub const signReceipt = receipt.signToJson;
+pub const verifyReceipt = receipt.verifyJson;
+pub const loadOrCreateKeyPair = receipt.loadOrCreateKeyPair;
+
+pub const LoadedRuntime = gguf_runner.LoadedRuntime;
+pub const hashTokenIds = gguf_runner.hashTokenIds;
+pub const runFreeze = gguf_runner.runFreeze;
+pub const runThaw = gguf_runner.runThaw;
+pub const runForkBatch = gguf_runner.runForkBatch;
+pub const runControl = gguf_runner.runControl;
+pub const resolveServedModelPath = gguf_runner.resolveServedModelPath;
+
+test {
+    _ = @import("agent_hibernate_test.zig");
+}
