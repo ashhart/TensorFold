@@ -19,7 +19,6 @@ pub const Policy = struct {
 };
 
 /// All eight from `environment.get`; a blank or malformed value is refused. MLX8-named settings also select MLX4.
-/// TF_WO_SPLIT keeps the default's bits, so it is refused beside an active SG setting, whose kernels do not.
 pub fn read(environment: anytype) !Policy {
     const env = @import("sys").environment;
     const p: Policy = .{
@@ -32,6 +31,7 @@ pub fn read(environment: anytype) !Policy {
         .affine_sg64 = try env.value(bool, "TF_WO_MLX8_SG64", environment.get("TF_WO_MLX8_SG64"), false),
         .split = try env.value(bool, "TF_WO_SPLIT", environment.get("TF_WO_SPLIT"), false),
     };
+    // The split kernels keep the default's bits; an active SG setting's kernels do not.
     if (p.split and ((p.bf16_fast and p.bf16_sg) or (p.affine_fast and p.affine_sg))) {
         if (!@import("builtin").is_test) std.log.err("TF_WO_SPLIT=1: refused with TF_WO_BF16_SG=1 or TF_WO_MLX8_SG=1, whose kernels can change tokens", .{});
         return error.InvalidEnvironment;

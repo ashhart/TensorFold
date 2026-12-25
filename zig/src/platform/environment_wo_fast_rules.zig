@@ -1,4 +1,4 @@
-//! The Metal weight-only projection's opt-in kernels (weight_only_gemv/sg/split.metal): exactly 0 or 1, blank refused.
+//! The Metal weight-only projection's opt-in kernels (weight_only_gemv/sg/split.metal): 0 or 1, blank refused.
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
