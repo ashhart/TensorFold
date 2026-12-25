@@ -284,7 +284,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.progress.enter(.weights);
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, &own.group.lib, own.group.comm, p.rank, p.world, .{ .capacity = cap, .mtp = o.drafts, .settings = set, .vision = o.vision, .drafter = o.drafter != null, .owner = &own.group });
     errdefer own.e.deinit();
-    if (a.share != 0 and own.e.settings.pages and std.mem.eql(u8, @import("core").profile.value(.stable, .TF_KV_PAGE_DISK) orelse "", "1"))
+    if (a.share != 0 and own.e.settings.pages and @import("core").profile.pageTier())
         try @import("cuda_page_disk.zig").capture(own.e, a.kernels);
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's
         var problem: []const u8 = "";

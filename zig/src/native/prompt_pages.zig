@@ -96,16 +96,18 @@ pub const Adapter = struct {
     }
 
     pub fn prepare(x: *Adapter, s: *@import("lanes").Stream) void {
-        const d = x.store.disk orelse return;
+        if (x.store.disk == null and x.store.shm == null) return;
         if (s.fill_at.load(.acquire) != 0 or s.images.len != 0 or s.audios.len != 0 or s.untaught or s.promptOnly() or s.prompt_logprobs != null) return;
         var q: radix.Query = .of(if (s.key.len > 0) s.key else s.context.items[0..s.prompt_len]);
         q.salt = s.cache_salt;
         q.starts = s.chunks;
-        d.restore(q);
+        if (x.store.shm) |m| m.restore(q); // what another process shows needs no disk read
+        if (x.store.disk) |d| d.restore(q);
     }
 
     pub fn flush(x: *Adapter) void {
         if (x.store.disk) |d| d.flush();
+        if (x.store.shm) |m| m.flush();
     }
 
     fn of(ctx: *anyopaque) *Adapter {
