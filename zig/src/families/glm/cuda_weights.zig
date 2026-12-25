@@ -18,6 +18,7 @@ pub const formats = @import("cuda_formats.zig");
 const projection = @import("cuda_proj.zig");
 const mul1 = @import("cuda_mul1_load.zig");
 const glue = @import("cuda_glue.zig");
+const tfq6 = @import("cuda_tfq6.zig");
 const Tensor = core.checkpoint.Tensor;
 /// Tensor names' prefix: GLM-5.3-Flash's text model in its multimodal checkpoint, or full GLM-5.3's.
 pub fn prefixOf(c: *const cfg.Config) []const u8 {
@@ -106,6 +107,7 @@ const Loader = struct {
     staging: @import("cuda_load_pack.zig").Staging = .{}, // the packed experts' mapped pinned memory, piece to piece
     recipes: ?*const core.modelopt.Recipes = null, // MIXED_PRECISION's table; null: the tensors decide (NVFP4)
     prefix: []const u8 = "model.language_model.", // prefixOf the config
+    tfq6: ?tfq6.Source = null, // routed experts in TFQ v6 shards beside the safetensors
 
     pub fn get(L: *Loader, comptime fmt: []const u8, args: anytype) !Tensor {
         L.last = try std.fmt.bufPrint(&L.name_buf, "{s}" ++ fmt, .{L.prefix} ++ args);
@@ -386,7 +388,9 @@ const Loader = struct {
         var x3: ?exl3.Experts = null;
         if (c.exl3) { // the MTP layer's experts too
             x3 = if (c.exl3_mul1) try exl3.loadAs(L, i, count, d, c.moe_inter, cut, c.dsa, .mul1) else try exl3.load(L, i, count, d, c.moe_inter, cut, c.dsa);
-        } else routed = try L.nvfp4Experts(i);
+        }
+        const x6 = try tfq6.load(L, i, cut);
+        if (x3 == null and x6 == null) routed = try L.nvfp4Experts(i);
         const sh = L.w.share.shared;
         const sw: []const formats.Format = &.{ .bf16, .fp8_pb, .mxfp8 };
         const gu_parts = [_]formats.Part{ .{ .rel = "mlp.shared_experts.gate_proj", .rows = .{ sh.lo, sh.hi } }, .{ .rel = "mlp.shared_experts.up_proj", .rows = .{ sh.lo, sh.hi } } };
@@ -397,6 +401,7 @@ const Loader = struct {
             .bias = bias,
             .routed = routed,
             .exl3 = x3,
+            .tfq6 = x6,
             .count = count,
             .shared_gu = gu,
             .shared_down = sd,
@@ -497,6 +502,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     defer if (recipes) |*r| r.deinit();
     if (recipes) |*r| L.recipes = recipeTable(r);
     try @import("cuda_dsa_load.zig").preflightColumns(&L, layers);
+    if (tfq6.has(gpa, io, dir, &c)) L.tfq6 = .{ .io = io, .dir = dir };
     w.layers = try gpa.alloc(Layer, layers.len);
     try @import("cuda_load_ahead.zig").layers(&L, prefix, layers, w.layers);
     const embedding = try L.get("embed_tokens.weight", .{});
@@ -568,6 +574,7 @@ test {
     _ = @import("cuda_fp8pb.zig");
     _ = @import("cuda_mxfp8.zig");
     _ = @import("cuda_dsa_mxfp8_test.zig");
+    _ = @import("cuda_tfq6.zig");
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");
