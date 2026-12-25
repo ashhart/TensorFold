@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
+
 - **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
 
 - perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).
