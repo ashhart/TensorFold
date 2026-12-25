@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
+
 - perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).
 
 - perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
