@@ -934,8 +934,7 @@ log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose sec
 after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
 epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
 rows on the decode kernel (a prompt runs `ink2_proj_p`), a head of more than 64 rows or whose tiles are
-not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
-still refuses Inkling 2.
+not the vocabulary's. The embed does not bound its ids: the engine's open does.
 
 HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
 the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
@@ -1035,7 +1034,7 @@ than its rows), a call with no streams, a prompt over more than one stream, a pr
 partial buffers too small for the call or that cannot hold one prompt tile, and a tile table that is not the rows'. A
 prompt window is at most 24 tiles of 21 rows (504 rows). `Geometry.fromText` and `Kernels.load` refuse any geometry but
 the compiled one (24 query heads, 8 key heads, 1,024 positions): there is no per-geometry build yet. INT8 caches are
-outside it. The engine is not wired: the XPU open still refuses Inkling 2.
+outside it.
 
 On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32 BF16 decode kernels
 (`dense_decode_wave<DotBF16, 1>` for `m = 1` and `dense_decode_wave<DotBF16, 4>` for `2 <= m <= 4`, fp32 and BF16 out,
@@ -1112,8 +1111,8 @@ highest id, the attention chunks folded last to first, and one build with `exp`,
 off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form
 for this module: it has no integer divide of a stride, and no result here has been seen to depend on the launch before
 it; the work before each launch stays as the guard. The plan refuses a checkpoint without a draft head, or one whose
-width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
-is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
+width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2). At the engine
+level, `tf-inkling2-dspark-xpu` checks that drafted tokens equal the undrafted stream's.
 
 Inkling 2's image tower has XPU kernels, one image `inkling2_vision` (`zig/kernels/xpu/inkling2/vision*.h`, launch plan
 `families/inkling2/xpu_vision.zig`, which reads every width, head count and depth from `vision_config`; registrations
@@ -1133,7 +1132,7 @@ controls, one image each, go red: K blocks chained last to first, bf16 by trunca
 last partial read as the first, a score dot walked down the head dimension, the rotary's partner sign, the merger's
 activation left unrounded and the position taps left unrounded. `tf-xpu-vision-run REFDIR PICTURE...` runs the whole
 tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
-engine and its `--vision` admission are not wired.
+Inkling 2 engine serves the tower behind `--vision`.
 
 XPU serves Inkling 2's logprobs and decision scores from the card's capped f32 logits rows without a new kernel
 (`families/inkling2/xpu_logrow.zig`, baseline XPU-LOGROW; checked by `tf-inkling2-logprobs-xpu`, not by the kernel

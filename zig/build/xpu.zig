@@ -303,7 +303,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     nemotronSteps(b, target, optimize, runners, .{ .ocloc = ocloc, .device = device, .dpas = dpas });
     const with_contract = b.option(bool, "xpu-contract", "Build the XPU kernel contract's limits audit (needs ocloc for the objects)") orelse false;
     const images = b.option([]const u8, "xpu-images", "A directory of zebins made with xpu-kernel-contract-objects: glue, tp, decode, contract_attn_upstream, contract_merge_upstream, contract_controls, contract_gate_controls (.bin)");
-    if (with_contract) _ = xpu_contract.steps(b, target, optimize, ocloc, device, images, ngen_include);
+    if (with_contract) xpu_contract.steps(b, target, optimize, ocloc, device, images, ngen_include);
     if (dpas) inkling2_xpu.engine(ink2, core, nem.xpu, lanes, xpu_contract.serving(b, ocloc, device, ngen_include));
     engine_options.addOption(bool, "inkling2", dpas);
     if (with_contract) inkling2_xpu.smoke(b, target, optimize);
@@ -492,7 +492,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);
     if (host.result.os.tag != .windows) {
         const inkling2_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"inkling2 refusal:"} }));
-        b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name until its engine exists, without devices").dependOn(&inkling2_refusal.step);
+        b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name in a build without its engine, without devices").dependOn(&inkling2_refusal.step);
         step.dependOn(&inkling2_refusal.step);
     }
     // Gemma 4's int4 GEMM launches through Runner.gemm on a recording Level Zero table: main's arguments, a null bias

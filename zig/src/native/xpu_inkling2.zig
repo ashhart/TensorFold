@@ -1,4 +1,4 @@
-//! The Inkling 2 Mini entry of the Intel GPU lane host: opens the engine when the build has it, else refuses by name.
+//! The Inkling 2 Mini entry of the Intel GPU lane host: opens the engine if built in, else refuses by name.
 const std = @import("std");
 const api = @import("engine_api");
 const inkling2 = @import("inkling2_xpu");
@@ -6,7 +6,7 @@ const Allocator = std.mem.Allocator;
 
 pub const model_type = inkling2.model_type;
 
-/// A build without the kernels (no ocloc): `refuse` is the whole open, and the lane host allows that with this flag.
+/// A build without the kernels (no ocloc): `refuse` is the whole open, which the lane host allows by this flag.
 pub const refuse_only = !live;
 
 const live = @import("xpu_engine_options").inkling2;
@@ -36,13 +36,13 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
 
 /// The config.json's refusal when the engine is built: null for a looped Mini.
 fn configOnly(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
-    const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.unavailable;
+    const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.no_memory;
     const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch
-        return std.fmt.allocPrint(a, "{s}: cannot read {s}", .{ model_type, path }) catch inkling2.unavailable;
-    return inkling2.configRefusal(a, json) catch inkling2.unavailable;
+        return std.fmt.allocPrint(a, "{s}: cannot read {s}", .{ model_type, path }) catch inkling2.no_memory;
+    return inkling2.configRefusal(a, json) catch inkling2.no_memory;
 }
 
-/// The refusal from config.json; never null, so an allocation failure still stops the open before the driver.
+/// The refusal by flag, then config.json: null for a looped Mini with the engine built, else never null.
 pub fn refuse(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
     if (flagRefusal(o)) |why| return why;
     if (live) return configOnly(a, io, o);
