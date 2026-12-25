@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).
+
 - perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
 
 - Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
