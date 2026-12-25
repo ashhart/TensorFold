@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(exl3): use distinct per-expert Hessians for stacked gate_up_proj experts (#11726).
+
 - fix(gguf): align capture and resolve tokenizer structure digest for model switches (#11724).
 
 - dsv41(metal): consume GPU-selected draft candidates for single-tree asks (#11723).
