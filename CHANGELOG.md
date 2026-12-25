@@ -2,7 +2,7 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.4.10
 
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
 
@@ -64,7 +64,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: add transitive Zig host-test graph and content-hash reuse planner (#11713).
 
-- fix(glm,cuda): preserve NaN in TFQ3 grouped clamped SwiGLU (#11701).
+- fix(glm,cuda): preserve NaN in TFQ grouped clamped SwiGLU (#11701).
 
 - core: add deterministic rank-ordered TP reduce with chunked staging (Slice 1) (#11699).
 
@@ -76,7 +76,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: opt-in bit-exact dense EXL3 decode on M5 tensor units (TF_DSV41_EXL3_EXACT) (#11672). Thanks to @spavlenko.
 
-- feat(hy4_flash,cuda): load RadixArk Hy4.1-flash-NVFP4 checkpoints with BF16 dense and shared experts (#11622). Thanks to @aakaash9.
+- feat(hunyuan4-flash,cuda): load RadixArk Hunyuan-4.1 Flash NVFP4 checkpoints with BF16 dense and shared experts (#11622). Thanks to @aakaash9.
 
 - tools: add a zero-lossy static CI gate to pr_check (#11693).
 
@@ -86,7 +86,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Kimi-K3.1:** Add DFlash2 tap-plane contract and opt-in Metal tap-buffer plumbing (#11685).
 
-- Metal TFQ5 MoE: share routed-expert weight reads across batched streams with bit-exact per-row accumulation (#11652)
+- Metal TFQ MoE: share routed-expert weight reads across batched streams with bit-exact per-row accumulation (#11652)
 
 - **ERNIE 5.5 CUDA:** Enable 32-row A8 MoE prompt tiles for chunks of 64+ rows on SM121 TP=2 (#11630).
 
@@ -106,7 +106,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(deepseek_v41,cuda): support dense F16 projections and float-linear engram.wkv (#11662, fixes #11574).
 
-- Hy4-flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without `BadHy4Capacity` (#11659, Fixes #11639)
+- Hunyuan-4 Flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without capacity-rounding failure (#11659, Fixes #11639)
 
 - **muse_glimmer (#11411):** Reuse 16-row Q4 logits and keep 0-ULP Split-K across wide verify. Thanks to @tjm8874.
 
@@ -218,7 +218,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - perf(flashnext cuda): lossless GDN prompt, graphed 1-GPU decode, DFlash2 verify opts, and QMMF small-N unfuse (#11489). Thanks to @cantkow.
 
-- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
+- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, P3) (#11518). Thanks to @jschmied.
 
 - qwen27: enable --rope-yarn static YaRN context extension on Metal (#11527). Thanks to @cantkow.
 
@@ -246,9 +246,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - feat(nemochonk/cuda): add multi-node TP=2 over RoCE RDMA + Rank 1 idle sleep (#11354). Thanks to @cantkow.
 
-- cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
+- cuda: one definition of the qwen35 attention loaders' put and tile reads (same SASS) (#11474). Thanks to @jschmied.
 
-- cuda: the EXL3 block linears share their parts, checked against float64 (#6939, same SASS) (#11473). Thanks to @jschmied.
+- cuda: the EXL3 block linears share their parts, checked against float64 (same SASS) (#11473). Thanks to @jschmied.
 
 - dsv41(cuda): a prompt window joins the L2 prefetches it forked (#11472). Thanks to @hackenschere.
 
