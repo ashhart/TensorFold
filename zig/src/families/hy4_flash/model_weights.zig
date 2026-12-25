@@ -282,29 +282,44 @@ pub const DraftHead = struct {
     anchor_norm: Tensor,
     hidden_norm: Tensor,
     fusion: Tensor,
-    fusion_gate: Tensor,
+    /// The block slots the anchor's fusion reaches: slot 0, and in DFly2.1 slots 1 and 2.
+    fusion_gates: [3]?Tensor,
     norm: Tensor,
     correction_hidden_norm: Tensor,
     correction_embedding_norm: Tensor,
     correction: Mlp(Tensor),
+    /// DFly2.1's correction: rank to vocabulary, and a scale a drafted token.
+    logits: ?struct { out: Tensor, scale: Tensor },
 
     pub fn read(model: *checkpoint.Loaded) !DraftHead {
         const h = model.config.value.text_config.hidden_size;
         const r: Reader = .{ .model = model, .prefix = "model.dfly_layers." };
-        const correction: Reader = .{ .model = model, .prefix = "model.dfly_layers.hidden_correction." };
+        const m = model.config.value;
+        const next = try m.drafter() == .dfly21;
+        const correction: Reader = .{ .model = model, .prefix = if (next) "model.dfly_layers.logit_correction." else "model.dfly_layers.hidden_correction." };
+        const wide = if (next) m.dfly_logit_correction_intermediate_size orelse h else h;
+        const rank = if (next) m.dfly_logit_correction_rank.? else h;
         return .{
             .anchor_norm = try r.bf16("mtp_fusion.enorm.weight", &.{h}),
             .hidden_norm = try r.bf16("mtp_fusion.hnorm.weight", &.{h}),
             .fusion = try r.bf16("mtp_fusion.eh_proj.weight", &.{ h, @as(usize, h) * 2 }),
-            .fusion_gate = try r.bf16("mtp_fusion.gate", &.{h}),
+            .fusion_gates = .{
+                try r.bf16("mtp_fusion.gate", &.{h}),
+                if (next) try r.bf16("mtp_fusion.gate1", &.{h}) else null,
+                if (next) try r.bf16("mtp_fusion.gate2", &.{h}) else null,
+            },
             .norm = try r.bf16("final_norm.weight", &.{h}),
             .correction_hidden_norm = try correction.bf16("hidden_norm.weight", &.{h}),
             .correction_embedding_norm = try correction.bf16("embed_norm.weight", &.{h}),
             .correction = .{
-                .gate = try correction.bf16("gate_proj.weight", &.{ h, @as(usize, h) * 2 }),
-                .up = try correction.bf16("up_proj.weight", &.{ h, @as(usize, h) * 2 }),
-                .down = try correction.bf16("down_proj.weight", &.{ h, h }),
+                .gate = try correction.bf16("gate_proj.weight", &.{ wide, @as(usize, h) * 2 }),
+                .up = try correction.bf16("up_proj.weight", &.{ wide, @as(usize, h) * 2 }),
+                .down = try correction.bf16("down_proj.weight", &.{ rank, wide }),
             },
+            .logits = if (next) .{
+                .out = try correction.bf16("out_proj.weight", &.{ m.text_config.vocab_size, rank }),
+                .scale = try correction.bf16("slot_scale", &.{m.dfly_logit_correction_num_slots.?}),
+            } else null,
         };
     }
 };
