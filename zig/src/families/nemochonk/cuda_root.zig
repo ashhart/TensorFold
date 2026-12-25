@@ -49,6 +49,7 @@ test {
     _ = @import("cuda/vision_refusal_test.zig");
     _ = @import("cuda/backend_helpers.zig");
     _ = @import("cuda/kernels_dense.zig");
+    _ = @import("cuda/dsa_war_test.zig");
     std.testing.refAllDecls(layer);
     std.testing.refAllDecls(forward);
     std.testing.refAllDecls(backend);
