@@ -1,0 +1,10 @@
+[package]
+name = "tensorfold-abi"
+version = "0.1.0"
+edition = "2021"
+description = "Safe Rust over include/tensorfold.h"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
