@@ -2,6 +2,7 @@
 pub const format = @import("format.zig");
 pub const cow_fork = @import("cow_fork.zig");
 pub const receipt = @import("receipt.zig");
+pub const session_chain = @import("session_chain.zig");
 pub const sampler = @import("sampler.zig");
 pub const gguf_runner = @import("gguf_runner.zig");
 pub const lane_snapshot = @import("lane_snapshot.zig");
@@ -48,4 +49,5 @@ test {
     _ = @import("gate.zig");
     _ = @import("gate_test.zig");
     _ = @import("bench_test.zig");
+    _ = @import("session_chain_test.zig");
 }
