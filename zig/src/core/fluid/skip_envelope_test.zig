@@ -18,13 +18,14 @@ test "fluid mixers: an index score is the device kernels' own, bit for bit" {
     var prng = std.Random.DefaultPrng.init(6);
     const rnd = prng.random();
     const dim = index_rows.dim;
+    const rows = 64; // some have three positive heads, so the order the heads join in shows in the bits
     var q: [3 * dim]u16 = undefined;
-    var k: [5 * dim]u16 = undefined;
+    var k: [rows * dim]u16 = undefined;
     for (&q) |*v| v.* = rig.bf16(rnd.floatNorm(f32));
     for (&k) |*v| v.* = rig.bf16(rnd.floatNorm(f32));
-    var want: [5]f32 = undefined;
+    var want: [rows]f32 = undefined;
     index_rows.scores(&q, 3, &k, dim, 0, 0.3, .q_unrounded, &want);
-    var wide: [8 * dim]f32 = undefined;
+    var wide: [(3 + rows) * dim]f32 = undefined;
     for (wide[0 .. 3 * dim], q) |*w, v| w.* = @bitCast(@as(u32, v) << 16);
     for (wide[3 * dim ..], k) |*w, v| w.* = @bitCast(@as(u32, v) << 16);
     for (want, 0..) |w, i| {
@@ -84,6 +85,7 @@ test "fluid mixers: the skip picks what an exhaustive scan picks, through ties, 
         var row: [index.dim]f32 = undefined;
         for (z.sealed.items, 0..) |block, b| {
             const most = skip.upper(x, block);
+            try expect(skip.upper(.{ .q = &q, .heads = 3, .scale = -1 }, block) == std.math.inf(f32)); // no bound
             for (0..index.block) |i| {
                 keys.read(b * index.block + i, &row);
                 const got = skip.score(x, &row);
