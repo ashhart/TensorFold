@@ -32,8 +32,12 @@ const Lane = struct {
     first: ?LogRow = null, // the first token's logprob row, with `logprobs`
     encoded: ?cuda_vision.Encoded = null,
 
-    fn clearImages(l: *Lane) void {
-        if (l.encoded) |*e| e.deinit();
+    /// Frees the encoded rows once `s` has drained: a queued splice may still be reading them.
+    fn clearImages(l: *Lane, s: cuda.Stream) void {
+        if (l.encoded) |*e| {
+            if (e.buf != null) s.synchronize() catch {};
+            e.deinit();
+        }
         l.encoded = null;
     }
 };
@@ -110,7 +114,7 @@ pub const Backend = struct {
     pub fn deinit(b: *Backend) void {
         for (&b.lanes_) |*x| {
             if (x.*) |*l| {
-                l.clearImages();
+                l.clearImages(b.s);
                 l.rows.deinit(b.gpa);
             }
         }
@@ -227,11 +231,14 @@ pub const Backend = struct {
         const prompt = s.prompt();
         if (prompt.len == 0) return error.EmptyPrompt;
         if (prompt.len > b.m.context or s.max_new > b.m.context - prompt.len) return error.PastContext;
-        if (b.slotOf(s) == null) {
+        const claimed = b.slotOf(s) == null;
+        if (claimed) {
             const i = b.freeSlot() orelse return error.NoFreeSlot;
             b.lanes_[i] = .{ .last = b.slot[i][0].ptr, .rule = b.slot[i][1].ptr };
             b.streams[i] = s;
         }
+        // Callers attach their errdefer release only after opening() returns: undo a new claim here.
+        errdefer if (claimed) release(b, s);
         const l = try b.laneOf(s);
         l.sampled = false;
         l.first = null;
@@ -242,7 +249,7 @@ pub const Backend = struct {
         l.len = 0;
         try b.m.reset(b.s);
         const at = b.resumeSaved(s);
-        l.clearImages();
+        l.clearImages(b.s);
         if (s.images.len > 0) {
             const vis = b.vision orelse return error.Inkling2LoopTextOnly;
             l.encoded = try vis.encodeStream(b.s, s.images, prompt.len, at);
@@ -270,7 +277,10 @@ pub const Backend = struct {
                 const chain = [_]round.Chain{.{ .slot = b.m.slot, .p0 = at, .tokens = prompt[at..end] }};
                 try round.forwardWithImages(b.m, b.k, b.s, &chain, end - at - 1, @intFromBool(done), false, im);
             } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
-            if (done) l.clearImages();
+            if (done) {
+                try b.s.synchronize(); // the last chunk read them
+                l.clearImages(b.s);
+            }
         } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
         l.base = at;
         l.tap_rows = end - at;
@@ -524,7 +534,7 @@ pub const Backend = struct {
         const b = self(ptr);
         const i = b.slotOf(s) orelse return;
         if (b.lanes_[i]) |*l| {
-            l.clearImages();
+            l.clearImages(b.s);
             l.rows.deinit(b.gpa);
         }
         b.lanes_[i] = null;

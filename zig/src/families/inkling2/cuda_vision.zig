@@ -21,11 +21,6 @@ pub const ImageRows = struct {
     spans: []const vision.Span,
 };
 
-pub const PlanResult = struct {
-    count: usize,
-    total_tokens: u32,
-};
-
 /// Encoded BF16 image rows for one request's prompt fill, freed once prefill completes or releases.
 pub const Encoded = struct {
     gpa: std.mem.Allocator,
@@ -125,7 +120,10 @@ pub const Vision = struct {
             .gh = p.rows,
             .gw = p.cols,
             .tokens = p.tokens(),
-            .hash = core.picture.identity.ofBytes(0x1c2d, bytes),
+            .hash = core.picture.identity.withGrid(
+                core.picture.identity.ofBytes(0x1c2d, bytes),
+                .{ p.rows, p.cols },
+            ),
         };
     }
 
@@ -146,7 +144,10 @@ pub const Vision = struct {
         if (planned.total_tokens == 0) return .{ .gpa = v.gpa };
         const row_bytes: usize = @as(usize, v.tower.hidden) * 2;
         var buf = try cuda.DeviceBuffer.alloc(v.d, @as(usize, planned.total_tokens) * row_bytes);
-        errdefer buf.free();
+        errdefer {
+            s.synchronize() catch {}; // an earlier image's encode may still be writing `buf`
+            buf.free();
+        }
         var row: usize = 0;
         for (images) |im| {
             if (@as(usize, im.at) + im.tokens <= first) continue;

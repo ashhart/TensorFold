@@ -95,3 +95,7 @@ test "CUDA vision load admission accepts Mini tower and refuses text-only checkp
     c.has_vision = false;
     try t.expectError(error.Inkling2VisionTextOnly, loop.validateLoad(&c, 1, true));
 }
+
+test {
+    _ = @import("cuda_vision_lifecycle_test.zig");
+}
