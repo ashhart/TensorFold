@@ -399,17 +399,15 @@ pub const Metal = struct {
     }
 
     pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
-        if (is_greedy and mask.len == 0) {
-            if (gpu_argmax) |tok| return tok;
-            return greedy(logits_f32);
+        if (backend_tree.isGreedySampling(s.sampling)) {
+            if (mask.len == 0) return gpu_argmax orelse greedy(logits_f32);
+            if (backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
+                return backend_tree.drawSingleGpu(m, logits_f32, mask);
         }
         @memcpy(m.values, logits_f32);
-        if (mask.len > 0) {
-            for (m.values, 0..) |*out, i| {
-                if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
-            }
-        }
+        if (mask.len > 0) for (m.values, 0..) |*out, i| {
+            if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
+        };
         if (s.sampling) |sample| if (sample.temperature > 0)
             return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
         return greedy(m.values);

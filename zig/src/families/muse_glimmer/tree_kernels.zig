@@ -30,6 +30,13 @@ pub const TreeCompactArgs = extern struct {
     path: [16]u32,
 };
 
+pub const TreeGrammarMaskArgs = extern struct {
+    vocab: u32,
+    stride: u32,
+    words: u32,
+    rows: u32,
+};
+
 fn ceilDiv(a: u32, b: u32) u32 {
     return (a + b - 1) / b;
 }
@@ -39,6 +46,8 @@ pub const Pipelines = struct {
     exl3_qkvg_rot_out_rope_kv: mtl.Pipeline,
     attn_split: mtl.Pipeline,
     compact_kv: mtl.Pipeline,
+    grammar_mask_f32: mtl.Pipeline,
+    argmax_f32: mtl.Pipeline,
 
     pub fn init(dev: mtl.Device, lib: mtl.Library) !Pipelines {
         const qk = try mtl.Pipeline.init(dev, lib, "mg_tree_qk_norm_rope_kv", false);
@@ -48,7 +57,18 @@ pub const Pipelines = struct {
         const at = try mtl.Pipeline.init(dev, lib, "mg_tree_attn_split", false);
         errdefer at.deinit();
         const cp = try mtl.Pipeline.init(dev, lib, "mg_tree_compact_kv", false);
-        return .{ .qk_norm_rope_kv = qk, .exl3_qkvg_rot_out_rope_kv = ex, .attn_split = at, .compact_kv = cp };
+        errdefer cp.deinit();
+        const gm = try mtl.Pipeline.init(dev, lib, "mg_tree_grammar_mask_f32", false);
+        errdefer gm.deinit();
+        const am = try mtl.Pipeline.init(dev, lib, "mg_tree_argmax_f32", false);
+        return .{
+            .qk_norm_rope_kv = qk,
+            .exl3_qkvg_rot_out_rope_kv = ex,
+            .attn_split = at,
+            .compact_kv = cp,
+            .grammar_mask_f32 = gm,
+            .argmax_f32 = am,
+        };
     }
 
     pub fn deinit(p: *const Pipelines) void {
@@ -56,6 +76,8 @@ pub const Pipelines = struct {
         p.exl3_qkvg_rot_out_rope_kv.deinit();
         p.attn_split.deinit();
         p.compact_kv.deinit();
+        p.grammar_mask_f32.deinit();
+        p.argmax_f32.deinit();
     }
 
     pub fn qkNormRopeKv(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, k_in: Ref, v_in: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, a: kernels.QkRopeArgs) void {
@@ -116,5 +138,22 @@ pub const Pipelines = struct {
         e.setBuffer(v_cache.buf, v_cache.off, 1);
         e.setValue(a, 2);
         e.dispatchGroups(mtl.Size.of(a.n_kv, 1, 1), mtl.Size.of(128, 1, 1));
+    }
+
+    pub fn grammarMaskF32(p: *const Pipelines, e: mtl.ComputeEncoder, logits: Ref, bits: Ref, a: TreeGrammarMaskArgs) void {
+        e.setPipeline(p.grammar_mask_f32);
+        e.setBuffer(logits.buf, logits.off, 0);
+        e.setBuffer(bits.buf, bits.off, 1);
+        e.setValue(a, 2);
+        e.dispatchGroups(mtl.Size.of(ceilDiv(a.words, 256), a.rows, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn argmaxF32(p: *const Pipelines, e: mtl.ComputeEncoder, logits: Ref, tokens: Ref, rows: u32, vocab: u32, stride: u32) void {
+        e.setPipeline(p.argmax_f32);
+        e.setBuffer(logits.buf, logits.off, 0);
+        e.setBuffer(tokens.buf, tokens.off, 1);
+        const dims = [2]u32{ vocab, stride };
+        e.setValue(dims, 2);
+        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(1024, 1, 1));
     }
 };
