@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- kimi_k3 metal: add exact FP32-accumulated 16-row split-K dense and GLU block dispatch (#11890).
+
 - docs, tools: harden doc_links anchor and pinned-ref gate and repair 2 dead LFM3 receipt links (#11911)
 
 - **Bindings / C ABI**: export stable `libtensorfold` C ABI v1 (`include/tensorfold.h`) from `libmlxtf` and `libvulkantf` with C, Python, JS (Bun/Deno/Node), Rust, and Swift bindings (#11855)
