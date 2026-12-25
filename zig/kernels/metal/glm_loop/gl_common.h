@@ -34,11 +34,6 @@ inline uint4 gl_load_u32x4(device const uchar* p) {
   return uint4(lo.x, lo.y, hi.x, hi.y);
 }
 
-inline uint2 gl_pack_bf4(float4 v) {
-  return uint2(as_type<uint>(bfloat2(bfloat(v.x), bfloat(v.y))),
-               as_type<uint>(bfloat2(bfloat(v.z), bfloat(v.w))));
-}
-
 inline void gl_store_bf4(device bfloat* p, float4 v) {
   *reinterpret_cast<device packed_ushort4*>(p) =
       packed_ushort4(as_type<ushort>(bfloat(v.x)), as_type<ushort>(bfloat(v.y)),
