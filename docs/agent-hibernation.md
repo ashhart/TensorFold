@@ -8,6 +8,7 @@ prefix page sharing, and emits an Ed25519-signed JSON execution receipt.
 execution currently supports dense-GQA GGUF checkpoints on the host CPU runner (`llama`, `mistral`,
 `qwen2`, `qwen3`; `srv.config.model_dir`). Live Metal/CUDA `srv.engine` lane hibernation is planned for
 `v1.5.0` (see [Metal / CUDA Swap Contract & Honest Limitations](#metal--cuda-swap-contract--honest-limitations)).
+NemoChonk CUDA lanes already freeze and thaw through `.tfsnap`, live through its `--learn` prompt states.
 
 Every layer of the format is strictly lossless (0 ULP, 0.0000 KL): KV tensors and last-step logits pass
 through TensorFold's `kv_compress_lossless` (`TFKV` frames with exponent-plane packing, byte-plane RLE, or
@@ -90,12 +91,18 @@ via `srv.config.model_dir` in `v1.4.10` — live Metal/CUDA `srv.engine` integra
 - **Measured today:** End-to-end live execution is proven on the host CPU GGUF dense GQA engine (`llama`,
   `mistral`, `qwen2`, `qwen3` in FP32 KV with `f32_split16`). Unit tests also verify BF16/FP16 container
   compression, recurrent/SSM blob round-trip, tamper rejection, and 4-way COW page-table isolation.
-- **Metal & CUDA swap contract (not yet wired to GPU device buffers):** `LaneHibernateVTable`
-  (`zig/src/core/agent_hibernate/cow_fork.zig`) defines `evict_lane`, `restore_lane`, `fork_lane`, and
-  `contract_digest` for `BackendKind.metal_bf16` and `BackendKind.cuda_bf16`. Wiring Metal/CUDA backends
-  requires staging GPU KV/SSM buffers to host pinned memory into the exact same `.tfsnap` v1 wire layout and
-  pinning each backend's kernel contract digest; cross-backend thaw refuses mismatched `contract_digest`
-  fail-closed unless both machines prove an identical arithmetic contract.
+- **GPU lanes (NemoChonk CUDA):** `exportLaneSnapshot` and `importLaneSnapshot`
+  (`zig/src/core/agent_hibernate/lane_snapshot.zig`) freeze and thaw a lane through `LaneHibernateVTable`
+  (`cow_fork.zig`). The lane's KV rows go in the KV section. Its recurrent, conv, index, MTP, `h_last`,
+  logits and cursor bytes go in the recurrent section as a named part table. Export thaws its own output and
+  returns it only when the state SHA-256 and every byte match. Import checks the backend, KV layout and lane
+  shape in the header, then the model digest, the lane contract and every hash, before the lane changes.
+  `zig/src/families/nemochonk/cuda/tfsnap_lane.zig` implements the vtable over the live CUDA slots (BF16 DSA
+  KV and IX rows, GDP S and conv state, MTP rows), with a contract digest over every dimension, the FP8 flags
+  and the world size. Tensor-parallel lanes, lanes in a verify window and lanes with drafter state are refused.
+- **Live CUDA path:** `--learn` on the NemoChonk CUDA server writes kept prompt states as `.tfsnap` files
+  (`tfsnap_learn.zig`) and reads them back through the same checks. Its directory is keyed by the checkpoint
+  and build digest and by the lane contract. It serves one rank, without `--drafter`, with a prompt cache.
 - **Current scope limits:** Live `/v1/sessions/*` routes currently support dense GQA GGUF checkpoints on CPU
-  and serialize file paths only for loopback/admin callers; multi-rank TP/EP distributed lane eviction and
-  hybrid SSM GPU eviction remain follow-up slices built on the same `.tfsnap` v1 container.
+  and serialize file paths only for loopback/admin callers. Metal lanes, other CUDA families and multi-rank
+  TP/EP lane eviction remain follow-up slices on the same `.tfsnap` v1 container and lane part table.

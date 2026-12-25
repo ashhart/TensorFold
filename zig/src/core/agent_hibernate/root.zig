@@ -4,6 +4,7 @@ pub const cow_fork = @import("cow_fork.zig");
 pub const receipt = @import("receipt.zig");
 pub const sampler = @import("sampler.zig");
 pub const gguf_runner = @import("gguf_runner.zig");
+pub const lane_snapshot = @import("lane_snapshot.zig");
 
 pub const KvLayout = format.KvLayout;
 pub const BackendKind = format.BackendKind;
@@ -20,6 +21,8 @@ pub const computeStateSha256 = format.computeStateSha256;
 pub const CowPagePool = cow_fork.CowPagePool;
 pub const CowSession = cow_fork.CowSession;
 pub const LaneHibernateVTable = cow_fork.LaneHibernateVTable;
+pub const exportLaneSnapshot = lane_snapshot.exportLaneSnapshot;
+pub const importLaneSnapshot = lane_snapshot.importLaneSnapshot;
 
 pub const ReceiptFields = receipt.ReceiptFields;
 pub const VerifiedReceipt = receipt.VerifiedReceipt;
@@ -37,4 +40,5 @@ pub const resolveServedModelPath = gguf_runner.resolveServedModelPath;
 
 test {
     _ = @import("agent_hibernate_test.zig");
+    _ = @import("lane_snapshot_test.zig");
 }
