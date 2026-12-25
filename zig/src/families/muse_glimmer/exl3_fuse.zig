@@ -313,9 +313,10 @@ pub fn encodeFused(
     ex: *const exl3.Gpu,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: forward.Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const lay_mem = Layout.init(c, rows);
@@ -475,6 +476,7 @@ pub fn encodeFused(
             fp.normRotInBlk(e, sc.ref("h"), m.final_norm, rstd_ref, &lmh_m, rot_qkvg[0..1], rows, H, false);
             sync(e);
         }
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     // DFlash-2 context KV update from captured taps.
