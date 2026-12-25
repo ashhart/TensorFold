@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const model = @import("model.zig");
 const halves = @import("halves.zig");
+const sampled = @import("sampled.zig");
 const snap = @import("snap.zig");
 const prompt_rows = @import("prompt_rows.zig");
 const tp = @import("tp.zig");
@@ -34,7 +35,7 @@ pub const Ernie = struct {
     max_streams: u32,
     parallel: usize = 1,
     lanes: std.AutoHashMapUnmanaged(*Stream, Lane) = .empty,
-    host: []f32, // fp32 [vocab]: a sampled draw's row on the host
+    host: []f32, // fp32 [sampled.limit, vocab], reused between groups
     picks: DeviceBuffer, // i32 [2][window_rows]: a greedy draw's picks, their faults
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
@@ -53,7 +54,8 @@ pub const Ernie = struct {
         const on = m.halves != null and try @import("sys").environment.read(bool, "TF_ERNIE55_HEAD_HALVES", true);
         var picks = try DeviceBuffer.alloc(m.d, 2 * model.window_rows * 4);
         errdefer picks.free();
-        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab), .picks = picks, .halves = on };
+        const host = try gpa.alloc(f32, sampled.limit * m.w.config.vocab);
+        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = host, .picks = picks, .halves = on };
     }
 
     pub fn deinit(x: *Ernie) void {
@@ -178,14 +180,10 @@ pub const Ernie = struct {
         if (l.sampling == null) try x.m.k.head.draw(x.m.s, .{ .logits = logits, .vocab = v, .rows = n, .out = x.picks.ptr, .fault = x.picks.ptr + w * 4 });
         try x.m.s.synchronize();
         try x.m.checkPeer();
-        if (l.sampling != null) {
-            // cc-defer: a sampled row reads back (800 KB) to draw on the host; on the device when sampled windows cost
-            for (out, 0..) |*t, r| {
-                const row: DeviceBuffer = .{ .d = x.m.d, .ptr = logits + r * v * 4, .len = v * 4, .borrowed = true };
-                try row.download(0, std.mem.sliceAsBytes(x.host));
-                t.* = try draw(x.gpa, x.host, l.sampling, position + r);
-            }
-            return;
+        if (l.sampling) |sampling| {
+            // cc-defer: draw ERNIE's FP32 logits on the host until sample.cu's BF16-only GPU sampler supports them.
+            const src: DeviceBuffer = .{ .d = x.m.d, .ptr = logits, .len = n * v * 4, .borrowed = true };
+            return sampled.read(x.gpa, src, x.host, sampling, position, out);
         }
         var got: [2][w]i32 = undefined;
         try x.picks.download(0, std.mem.asBytes(&got));
