@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: split prompt chunks of an odd number of rows between two ranks too (#11695). Thanks to @Bizuayeu.
+
 - muse_glimmer: plan ViT full CUDA graph capture and replay on host (Slice 1) (#11700).
 
 - exl3(metal): decode a halves-5 mcg routed expert once for the rows that picked it (#11679). Thanks to @spavlenko.
