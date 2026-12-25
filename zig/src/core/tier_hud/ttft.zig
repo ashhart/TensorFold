@@ -126,8 +126,11 @@ pub const TtftAccumulator = struct {
 
     pub fn meanTotalTtftMs(self: *const TtftAccumulator) f64 {
         if (self.sample_count == 0) return 0.0;
-        const mean_ns = @as(f64, @floatFromInt(self.cum_total_ttft_ns)) /
-            @as(f64, @floatFromInt(self.sample_count));
+        // Split the u192 sum into quotient and remainder so no conversion widens past u128.
+        const q: u128 = @intCast(self.cum_total_ttft_ns / self.sample_count);
+        const r: u64 = @intCast(self.cum_total_ttft_ns % self.sample_count);
+        const mean_ns = @as(f64, @floatFromInt(q)) +
+            @as(f64, @floatFromInt(r)) / @as(f64, @floatFromInt(self.sample_count));
         const mean_ms = sanitizeFiniteNonNeg(mean_ns / ns_per_ms);
         return std.math.clamp(mean_ms, nsToMs(self.min_total_ttft_ns), nsToMs(self.max_total_ttft_ns));
     }
