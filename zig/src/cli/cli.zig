@@ -5,6 +5,7 @@ const models = @import("models.zig");
 pub const info = @import("info.zig");
 pub const pull = @import("pull.zig");
 pub const hub = @import("hub.zig");
+const delta = @import("delta.zig");
 const plan = @import("plan.zig");
 const pull_exlr8 = @import("pull_exlr8.zig");
 const pull_tfq5 = @import("pull_tfq5.zig");
@@ -62,6 +63,8 @@ const usage =
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
+    \\       tensorfold delta diff OLD NEW -o PACK.tfdelta [--json]
+    \\       tensorfold delta apply OLD PACK.tfdelta -o NEW [--expect SHA256] [--json]
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
     \\       tensorfold exl3 quant MODEL --out DIR [--bits 4|3.5|...] [--codebook mul1|mcg|inst3] [--hessians DIR]
     \\       tensorfold exl3 inspect DIR
@@ -91,6 +94,7 @@ pub const memory = info.memory;
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
+    if (std.mem.eql(u8, cmd, "delta")) return true;
     if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     if (std.mem.eql(u8, cmd, "cluster")) return cluster_cmd.wantsWizard(args);
     return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "prove") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session");
@@ -215,6 +219,9 @@ pub fn dispatch(
         };
         return lora_merge.run(gpa, io, out, err, m.dense, m.adapter, m.dest, m.shipped);
     }
+    if (std.mem.eql(u8, args[0], "delta")) {
+        return delta.run(gpa, io, out, err, env, args[1..]);
+    }
     if (std.mem.eql(u8, args[0], "tfq3")) {
         return tfq3.run(a, io, out, err, env, args[1..]);
     }
@@ -255,6 +262,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "info", "Org/Flash" }));
     try std.testing.expect(wants(&.{ "merge", "model", "adapter", "out" }));
     try std.testing.expect(wants(&.{ "merge", "dense", "adapter", "out", "--quantize", "shipped" }));
+    try std.testing.expect(wants(&.{"delta"}) and wants(&.{ "delta", "diff", "old", "new", "-o", "pack" }));
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
     try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
     try std.testing.expect(wants(&.{ "exl3", "inspect", "dir" }));
