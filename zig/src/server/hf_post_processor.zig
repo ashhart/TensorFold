@@ -114,6 +114,11 @@ test "tokenizer.json: the tokens are the whole parse's, wherever the processor s
         .{ .json = "{" ++ model ++ ",\"post_processor\":" ++ byte_level ++ "}", .prefix = none, .suffix = none },
         .{ .json = "{\"post_processor\":null," ++ model ++ "}", .prefix = none, .suffix = none },
         .{ .json = "{" ++ model ++ "}", .prefix = none, .suffix = none },
+        // one side alone still counts: a processor that only opens a text, or only closes it, adds a token
+        .{ .json = "{\"post_processor\":{\"type\":\"BertProcessing\",\"cls\":[\"<s>\",1]}," ++ model ++ "}", .prefix = &.{1}, .suffix = none },
+        .{ .json = "{\"post_processor\":{\"type\":\"BertProcessing\",\"sep\":[\"</s>\",2]}," ++ model ++ "}", .prefix = none, .suffix = &.{2} },
+        // the same key inside another section is not the file's own
+        .{ .json = "{\"decoder\":{\"post_processor\":null},\"post_processor\":" ++ bert ++ "," ++ model ++ "}", .prefix = &.{1}, .suffix = &.{2} },
         // std.json refuses each of these whole, and a refused file adds nothing
         .{ .json = "{\"post_processor\":" ++ bert ++ ",\"model\":{\"vocab\":{\"x\":0,\"x\":0}}}", .prefix = none, .suffix = none },
         .{ .json = "{\"post_processor\":" ++ byte_level ++ ",\"post_processor\":" ++ bert ++ "}", .prefix = none, .suffix = none },
