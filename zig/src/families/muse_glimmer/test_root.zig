@@ -22,4 +22,6 @@ test {
     _ = @import("exl3_rows_metal_test.zig");
     _ = mg.exl3_rows;
     _ = mg.exl3_nax_launch;
+    _ = @import("tree_sample_test.zig");
+    _ = @import("tree_sample_e2e_test.zig");
 }

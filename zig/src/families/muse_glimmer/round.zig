@@ -8,6 +8,9 @@ const State = @import("state.zig").State;
 
 pub const max_splits: u32 = 16;
 pub const logits_rows_max: u32 = 128; // up to 8 concurrent lanes * 16-row DFlash-2 verify window
+/// Disjoint 1-row staging slot at index `logits_rows_max` for single-row GPU draw (`firstMasked` / `draw`).
+pub const draw_staging_row: u32 = logits_rows_max;
+pub const logits_rows_alloc: u32 = logits_rows_max + 1;
 
 pub const Segment = struct {
     slot: u32,
@@ -43,6 +46,7 @@ pub const Scratch = struct {
     part_l: mtl.Buffer,
     logits: mtl.Buffer,
     tokens: mtl.Buffer,
+    grammar_bits: mtl.Buffer,
 
     pub fn ref(sc: *const Scratch, comptime field: []const u8) kernels.Ref {
         return .{ .buf = @field(sc, field) };
@@ -99,10 +103,13 @@ pub const Scratch = struct {
         const part_l = try device.buffer(part_slots * 4, opts);
         errdefer part_l.deinit();
 
-        const logits = try device.buffer(@as(usize, logits_rows_max) * V * 4, opts);
+        const logits = try device.buffer(@as(usize, logits_rows_alloc) * V * 4, opts);
         errdefer logits.deinit();
-        const tokens = try device.buffer(@as(usize, logits_rows_max) * 4, opts);
+        const tokens = try device.buffer(@as(usize, logits_rows_alloc) * 4, opts);
         errdefer tokens.deinit();
+        const mask_words: usize = (@as(usize, c.vocab) + 31) / 32;
+        const grammar_bits = try device.buffer(@as(usize, logits_rows_alloc) * mask_words * 4, opts);
+        errdefer grammar_bits.deinit();
 
         return .{
             .max_rows = max_rows,
@@ -126,6 +133,7 @@ pub const Scratch = struct {
             .part_l = part_l,
             .logits = logits,
             .tokens = tokens,
+            .grammar_bits = grammar_bits,
         };
     }
 
@@ -186,7 +194,7 @@ pub const Scratch = struct {
             sc.ids,    sc.mrows,    sc.tree_meta, sc.h,       sc.x,
             sc.q,      sc.k,        sc.v,         sc.g,       sc.attn_out,
             sc.o,      sc.mlp_gate, sc.mlp_up,    sc.mlp_act, sc.part_o,
-            sc.part_m, sc.part_l,   sc.logits,    sc.tokens,
+            sc.part_m, sc.part_l,   sc.logits,    sc.tokens,  sc.grammar_bits,
         });
     }
 
@@ -210,6 +218,7 @@ pub const Scratch = struct {
         sc.part_l.deinit();
         sc.logits.deinit();
         sc.tokens.deinit();
+        sc.grammar_bits.deinit();
     }
 };
 
@@ -231,6 +240,8 @@ test "Scratch sizes part_o to logits_rows_max and rejects multi-slot batches ove
     defer sc.deinit();
     const want_part_o: usize = @as(usize, logits_rows_max) * c.n_heads * max_splits * c.head_dim * 4;
     try std.testing.expectEqual(want_part_o, sc.part_o.length());
+    try std.testing.expectEqual(@as(usize, logits_rows_alloc) * c.vocab * 4, sc.logits.length());
+    try std.testing.expectEqual(@as(usize, logits_rows_alloc) * 4, sc.tokens.length());
 
     var st = try State.init(std.testing.allocator, dev, c, .{ .slots = 2, .max_ctx = 256, .ring_size = 256 });
     defer st.deinit();
