@@ -257,6 +257,7 @@ pub fn runControl(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.
 
 pub fn runVerify(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, args: []const []const u8) !u8 {
     var receipt_path: ?[]const u8 = null;
+    var chain_path: ?[]const u8 = null;
     var tfsnap_path: ?[]const u8 = null;
     var pubkey_hex: ?[]const u8 = null;
 
@@ -265,6 +266,8 @@ pub fn runVerify(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.W
         const arg = args[i];
         if (std.mem.eql(u8, arg, "--receipt")) {
             receipt_path = nextArg(args, &i) orelse return 2;
+        } else if (std.mem.eql(u8, arg, "--chain")) {
+            chain_path = nextArg(args, &i) orelse return 2;
         } else if (std.mem.eql(u8, arg, "--tfsnap")) {
             tfsnap_path = nextArg(args, &i) orelse return 2;
         } else if (std.mem.eql(u8, arg, "--pubkey")) {
@@ -274,8 +277,12 @@ pub fn runVerify(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.W
             return 2;
         }
     }
-    if (receipt_path == null) {
-        try err.writeAll("tensorfold session verify: requires --receipt FILE.json\n");
+    if (receipt_path != null and chain_path != null) {
+        try err.writeAll("tensorfold session verify: --receipt and --chain are mutually exclusive\n");
+        return 2;
+    }
+    if (receipt_path == null and chain_path == null) {
+        try err.writeAll("tensorfold session verify: requires --receipt FILE.json or --chain FILE.json\n");
         return 2;
     }
 
@@ -283,6 +290,14 @@ pub fn runVerify(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.W
         try err.writeAll("tensorfold session verify: --pubkey must be 64 hex chars\n");
         return 2;
     } else null;
+
+    if (chain_path) |cp| {
+        if (tfsnap_path != null) {
+            try err.writeAll("tensorfold session verify: --tfsnap is only valid with --receipt\n");
+            return 2;
+        }
+        return runVerifyChain(gpa, io, out, err, cp, expected_pk);
+    }
 
     const rbytes = std.Io.Dir.cwd().readFileAlloc(io, receipt_path.?, gpa, .limited(1 << 20)) catch |e| {
         try err.print("tensorfold session verify: cannot read receipt ({s})\n", .{@errorName(e)});
@@ -322,4 +337,39 @@ pub fn runVerify(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.W
         .{ if (verified.fields.exact_match) "true" else "false", verified.fields.branch_id, &cont_hex, &pk_hex },
     );
     return if (verified.fields.exact_match) 0 else 1;
+}
+
+fn runVerifyChain(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, chain_path: []const u8, expected_pk: ?[32]u8) !u8 {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, chain_path, gpa, .limited(64 << 20)) catch |e| {
+        try err.print("ERROR: cannot read {s}: {s}\n", .{ chain_path, @errorName(e) });
+        return 2;
+    };
+    defer gpa.free(bytes);
+    var res = hib.session_chain.verifyChain(gpa, bytes, .{ .expected_pubkey = expected_pk }) catch |e| {
+        try err.print("ERROR: cannot verify {s}: {s}\n", .{ chain_path, @errorName(e) });
+        return 2;
+    };
+    defer res.deinit();
+
+    try out.print("file: {s}\n", .{chain_path});
+    try out.print("session: {s}\n", .{res.session});
+    for (res.rows) |row| {
+        try out.print(
+            "turn {d}: parent={s} receipt={s} state={s} finish_reason={s}\n",
+            .{ row.index, row.parent, row.receipt, row.state, row.finish },
+        );
+    }
+    for (res.failures) |f| {
+        try out.print("FAIL {s} {s} {s}\n", .{ f.where, f.name, f.detail });
+    }
+    try out.print(
+        "checks: {d} run, {d} failed; turns: {d}; signatures_present: {d} ({s})\n",
+        .{ res.checks, res.failures.len, res.turns, res.signatures_present, if (expected_pk != null) "Ed25519 verified" else "Ed25519 not verified" },
+    );
+    if (res.failures.len > 0) {
+        try out.print("RESULT: FAIL ({d} failed checks)\n", .{res.failures.len});
+        return 1;
+    }
+    try out.print("RESULT: PASS  head={s}\n", .{res.head orelse "-"});
+    return 0;
 }
