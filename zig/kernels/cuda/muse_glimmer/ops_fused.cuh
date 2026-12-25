@@ -64,14 +64,16 @@ tf_mg_rope_neox_kv_write_fast(uint16_t* __restrict__ q_io, const uint16_t* __res
     }
 }
 
-// 512-thread register-cached fused Split-K reduce + post-norm + residual + opt-in cvec + tap + next norm (0-spill).
-extern "C" __global__ void __launch_bounds__(512)
-tf_mg_post_norm_residual_fused(float* __restrict__ residual, const uint16_t* __restrict__ sublayer,
-                               const uint16_t* __restrict__ post_w, const float* __restrict__ cvec_dir,
-                               float cvec_scale, uint16_t* __restrict__ tap_out, int ntaps, int tap_idx,
-                               const uint16_t* __restrict__ next_w, uint16_t* __restrict__ next_out,
-                               int hidden, float post_eps, float next_eps, int next_centered, int is_fp16,
-                               const float* __restrict__ sk_part, int sk_splits, int sk_rows) {
+namespace mg_cuda {
+
+// Shared 512-thread post-norm + residual (+ opt-in Split-K/cvec/tap/next-norm) body; tap writes never alter bits.
+__device__ __forceinline__ void post_norm_residual_body(
+    float* __restrict__ residual, const uint16_t* __restrict__ sublayer,
+    const uint16_t* __restrict__ post_w, const float* __restrict__ cvec_dir,
+    float cvec_scale, uint16_t* __restrict__ tap_out, int ntaps, int tap_idx,
+    const uint16_t* __restrict__ next_w, uint16_t* __restrict__ next_out,
+    int hidden, float post_eps, float next_eps, int next_centered, int is_fp16,
+    const float* __restrict__ sk_part, int sk_splits, int sk_rows) {
     __shared__ float scratch[16];
     const int64_t row = blockIdx.x;
     const int64_t base = row * static_cast<int64_t>(hidden);
@@ -279,6 +281,21 @@ tf_mg_post_norm_residual_fused(float* __restrict__ residual, const uint16_t* __r
             next_out[base + d] = mg_cuda::store_f16_or_bf16(__fmul_rn(__fmul_rn(residual[base + d], inv_next), w), is_fp16);
         }
     }
+}
+
+}  // namespace mg_cuda
+
+// 512-thread fused Split-K reduce + post-norm + residual + opt-in cvec + tap + next norm (0-spill).
+extern "C" __global__ void __launch_bounds__(512)
+tf_mg_post_norm_residual_fused(float* __restrict__ residual, const uint16_t* __restrict__ sublayer,
+                               const uint16_t* __restrict__ post_w, const float* __restrict__ cvec_dir,
+                               float cvec_scale, uint16_t* __restrict__ tap_out, int ntaps, int tap_idx,
+                               const uint16_t* __restrict__ next_w, uint16_t* __restrict__ next_out,
+                               int hidden, float post_eps, float next_eps, int next_centered, int is_fp16,
+                               const float* __restrict__ sk_part, int sk_splits, int sk_rows) {
+    mg_cuda::post_norm_residual_body(residual, sublayer, post_w, cvec_dir, cvec_scale, tap_out, ntaps, tap_idx,
+                                     next_w, next_out, hidden, post_eps, next_eps, next_centered, is_fp16,
+                                     sk_part, sk_splits, sk_rows);
 }
 
 // Tree-mode NeoX RoPE + KV write: RoPE uses rope_pos[row] while K/V writes to contiguous slot (kv_base + row).
