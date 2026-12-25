@@ -198,6 +198,9 @@ class Writing(unittest.TestCase):
                 "_TokenCallback = ctypes.CFUNCTYPE(_U8, _POINTER, _U32, _POINTER, _SIZE)",
                 '    "tensorfold_open": (_POINTER, _TEXT, _TEXT, _U32, ctypes.POINTER(_TEXT)),',
             ],
+            "bindings/swift/Sources/Tensorfold/Tensorfold.swift": [
+                "        out.max_tokens = maxTokens", "        out.stop_on_eos = stopOnEos ? 1 : 0",
+            ],
         }
         for name, wanted in lines.items():
             found = self.read()[name].splitlines()
@@ -211,6 +214,10 @@ class Writing(unittest.TestCase):
         self.assertIn("offset_of!(Options, draft_limit) == 48", files["bindings/rust/lib.rs"])
         self.assertIn("            draft_limit: 3,\n", files["bindings/rust/lib.rs"])
         self.assertIn("FIELD(TensorfoldOptions, uint32_t, draft_limit, 48);", files[generator.RECORD])
+        swift = files["bindings/swift/Sources/Tensorfold/Tensorfold.swift"]
+        self.assertIn("        presencePenalty: Float = 0,\n        draftLimit: UInt32 = 3\n    ) {", swift)
+        self.assertIn("        out.draft_limit = draftLimit\n", swift)
+
         module = self.root / "bindings/python/tensorfold_abi.py"
         spec = importlib.util.spec_from_file_location("tensorfold_abi_newer", module)
         python = importlib.util.module_from_spec(spec)
