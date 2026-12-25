@@ -77,6 +77,13 @@ pub fn pending(r: *const Rows) bool {
     return r.sliced.active != null or (if (r.worker) |w| w.pending() > 0 else false) or (!r.stopped and (r.spill != .evicted or r.flush_clock != null) and r.queue.items.len > 0);
 }
 
+/// Whether async or sync disk writes, or eviction-spill work, are still pending or in flight.
+pub fn anyPending(r: *const Rows) bool {
+    if (pending(r)) return true;
+    if (r.eviction) |ev| return ev.hasPending();
+    return false;
+}
+
 pub fn ready(r: *const Rows) bool {
     if (r.eviction != null) return false;
     if (r.sync_writes) return sync.pending(r);
