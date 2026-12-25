@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- refactor(kernels): prune 17 unreachable inline kernel helpers (byte-identical device code) (#11764).
+
 - fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
 
 - perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
