@@ -359,9 +359,9 @@ test "Metal launch map: Ozaki-II dense and B2 MoE launches are M5-only and small
         }
     }
     try std.testing.expectEqual(@as(usize, 24), dense_count);
-    try std.testing.expectEqual(@as(usize, 26), small_count);
+    try std.testing.expectEqual(@as(usize, 52), small_count);
     try std.testing.expectEqual(@as(usize, 14), moe_count);
-    try std.testing.expectEqual(@as(usize, 9), moe_small_count);
+    try std.testing.expectEqual(@as(usize, 11), moe_small_count);
 }
 
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {

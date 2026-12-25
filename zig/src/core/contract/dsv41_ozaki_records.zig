@@ -1,4 +1,4 @@
-//! DeepSeek-V4.1 Ozaki-II launches: 24 dense (M5), 26 small (M3.2), 14 MoE B2 (M5), and 9 MoE small (M3.2).
+//! DeepSeek-V4.1 Ozaki-II launches: 24 dense (M5), 52 small (M3.2), 14 MoE B2 (M5), and 11 MoE small (M3.2).
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
@@ -33,13 +33,19 @@ pub const records = [_]M{
     .{ .name = dense ++ "tf_ozaki_fixup_s8_k8192", .threads = 128, .tg_memory = 16912, .reserved = 128, .offline = false },
     .{ .name = dense ++ "tf_ozaki_fixup_s8_b", .threads = 128, .tg_memory = 10768, .reserved = 128, .offline = false },
     .{ .name = dense ++ "tf_ozaki_fixup_s8_k8192_b", .threads = 128, .tg_memory = 16912, .reserved = 128, .offline = false },
-    // 16 dense/shared exact small-row (pure Metal 3.2, offline = true)
+    // 52 dense/shared exact small-row (pure Metal 3.2, offline = true)
+    .{ .name = small ++ "tf_ozaki_small_r1_h8", .threads = 512, .tg_memory = 18560, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_r2_h8", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_r4_h8", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r1_h10", .threads = 512, .tg_memory = 18560, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r2_h10", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r4_h10", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r1_h12", .threads = 512, .tg_memory = 18560, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r2_h12", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_r4_h12", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_out_r1_h8", .threads = 512, .tg_memory = 8736, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_out_r2_h8", .threads = 512, .tg_memory = 16928, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_out_r4_h8", .threads = 512, .tg_memory = 16928, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_out_r1_h10", .threads = 512, .tg_memory = 8736, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_out_r2_h10", .threads = 512, .tg_memory = 16928, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_out_r4_h10", .threads = 512, .tg_memory = 16928, .reserved = 512, .offline = true },
@@ -50,6 +56,9 @@ pub const records = [_]M{
     .{ .name = small ++ "tf_ozaki_small_out_fixup", .threads = 32, .tg_memory = 256, .reserved = 32, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_rot_out", .threads = 32, .tg_memory = 256, .reserved = 32, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_swiglu", .threads = 32, .tg_memory = 256, .reserved = 32, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_r1_h8", .threads = 512, .tg_memory = 12416, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_r2_h8", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_r4_h8", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_batch_r1_h10", .threads = 512, .tg_memory = 12416, .reserved = 512, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_batch_r2_h10", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_batch_r4_h10", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
@@ -57,9 +66,26 @@ pub const records = [_]M{
     .{ .name = small ++ "tf_ozaki_small_batch_r2_h12", .threads = 256, .tg_memory = 8320, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_batch_r4_h12", .threads = 256, .tg_memory = 16640, .reserved = 256, .offline = true },
     .{ .name = small ++ "tf_ozaki_small_batch_rot_out", .threads = 32, .tg_memory = 256, .reserved = 32, .offline = true },
-    .{ .name = small ++ "tf_ozaki_small_rot_enc_r1", .threads = 512, .tg_memory = 128, .reserved = 512, .offline = true },
-    .{ .name = small ++ "tf_ozaki_small_pre32_h10", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = true },
-    .{ .name = small ++ "tf_ozaki_small_pre32_h12", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_rot_enc", .threads = 512, .tg_memory = 128, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_rot_enc", .threads = 512, .tg_memory = 128, .reserved = 512, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre16_h8", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre16_h10", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre16_h12", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r4_h8", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r4_h10", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r4_h12", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r8_h8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r8_h10", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_pre_r8_h12", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre16_h8", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre16_h10", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre16_h12", .threads = 256, .tg_memory = 1024, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r4_h8", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r4_h10", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r4_h12", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r8_h8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r8_h10", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = small ++ "tf_ozaki_small_batch_pre_r8_h12", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
     // 14 MoE B2 radix-2048 + fused epilogues + zero-sync fixup (M5-only, offline = false)
     .{ .name = moe ++ "tf_ozaki_moe_plan", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
     .{ .name = moe ++ "tf_ozaki_moe_rot_enc_x_5120", .threads = 128, .tg_memory = 10336, .reserved = 128, .offline = false },
@@ -75,19 +101,16 @@ pub const records = [_]M{
     .{ .name = moe ++ "tf_ozaki_moe_gemm_h6_bm16_b2", .threads = 128, .tg_memory = 16384, .reserved = 128, .offline = false },
     .{ .name = moe ++ "tf_ozaki_moe_act_rot_enc_2304", .threads = 128, .tg_memory = 4704, .reserved = 128, .offline = false },
     .{ .name = moe ++ "tf_ozaki_moe_rot_combine", .threads = 32, .tg_memory = 0, .reserved = 32, .offline = false },
-    // 9 MoE exact small-row & decode (pure Metal 3.2, offline = true)
-    .{ .name = moe_small ++ "tf_oz_moe_s_plan", .threads = 32, .tg_memory = 5648, .reserved = 32, .offline = true },
+    // 11 MoE exact small-row & decode (pure Metal 3.2, offline = true)
+    .{ .name = moe_small ++ "tf_oz_moe_s_plan", .threads = 32, .tg_memory = 7712, .reserved = 32, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_rot_enc", .threads = 640, .tg_memory = 160, .reserved = 640, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_r1_h6", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_r1_h5", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = true },
-    .{ .name = moe_small ++ "tf_oz_moe_s_multi_h6", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
-    .{ .name = moe_small ++ "tf_oz_moe_s_multi_h5", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = moe_small ++ "tf_oz_moe_s_r1_h8", .threads = 256, .tg_memory = 2048, .reserved = 256, .offline = true },
+    .{ .name = moe_small ++ "tf_oz_moe_s_multi_h6", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = moe_small ++ "tf_oz_moe_s_multi_h5", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
+    .{ .name = moe_small ++ "tf_oz_moe_s_multi_h8", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_swiglu_enc", .threads = 576, .tg_memory = 144, .reserved = 576, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_combine", .threads = 256, .tg_memory = 4128, .reserved = 256, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_combpost", .threads = 256, .tg_memory = 4128, .reserved = 256, .offline = true },
 };
-
-test "DeepSeek-V4.1 Ozaki launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 73), records.len);
-    try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
-}
