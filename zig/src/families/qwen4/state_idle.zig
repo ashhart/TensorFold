@@ -1,4 +1,5 @@
 //! Frame allocation, release and recovery of idle streams.
+const cfg = @import("config.zig");
 const std = @import("std");
 const metrics = @import("frame_rotation_metrics.zig");
 
@@ -50,7 +51,7 @@ pub fn restore(comptime B: type, s: anytype) !void {
     metrics.noteStorage(B, s);
 }
 
-pub fn openRotated(comptime S: type, comptime B: type, a: std.mem.Allocator, backend: *B, c: *const @import("config.zig").Config, layout: @import("state_layout.zig").Layout, window: usize, rollback_window: usize, budget: u64, metrics_enabled: bool) !S {
+pub fn openRotated(comptime S: type, comptime B: type, a: std.mem.Allocator, backend: *B, c: *const cfg.Config, layout: @import("state_layout.zig").Layout, window: usize, rollback_window: usize, budget: u64, metrics_enabled: bool) !S {
     if (layout.capacity == 0 or layout.capacity > c.context or layout.count == 0 or layout.count > cfg.max_layers) return error.Qwen4StateCapacity;
     if (rollback_window > window) return error.Qwen4Window;
     _ = try layout.rotatedDeviceBytes(c, window, rollback_window);
@@ -88,7 +89,7 @@ pub fn openRotated(comptime S: type, comptime B: type, a: std.mem.Allocator, bac
         .allocated_device_bytes = allocated_n,
         .reserved_device_bytes = reserved_n,
     }, metrics_enabled);
-    @import("frame_rotation_metrics.zig").noteStorage(B, &state);
+    metrics.noteStorage(B, &state);
     return state;
 }
 

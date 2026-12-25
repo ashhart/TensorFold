@@ -1,6 +1,5 @@
 //! CUDA GDN forward and accepted-prefix replay share the same launch and FP32 recurrence.
-const std = @import("std");
-pub fn Frames(comptime C: type, comptime Self: type, comptime B: type, comptime Model: type, comptime Tensor: type, comptime Scratch: type) type {
+pub fn Frames(comptime Self: type, comptime Model: type, comptime Tensor: type, comptime Scratch: type) type {
     return struct {
         fn encodeGdn(g: *Self, w: Model.Linear, p: @import("cuda_gdn.zig").Params, projection: anytype, conv: anytype, input: anytype, output: anytype, y: Tensor, sums: Tensor) !void {
             try g.gdn.?.encode(g.backend.stream, p, .{

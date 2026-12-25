@@ -546,10 +546,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         pub fn delta(g: *Self, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, sums: Tensor) !void {
             return StateOps.delta(g, w, state, layer, x, y, sums);
         }
-        fn stateView(v: anytype) Tensor {
-            return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
-        }
-        const GdnFrames = @import("cuda_gdn_frames.zig").Frames(C, Self, B, Model, Tensor, Scratch);
+        const GdnFrames = @import("cuda_gdn_frames.zig").Frames(Self, Model, Tensor, Scratch);
         pub const prepareRecurrent = GdnFrames.prepareRecurrent;
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             return g.indexedImpl(scratch, w, state, layer, x, y);
