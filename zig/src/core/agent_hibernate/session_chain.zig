@@ -7,6 +7,8 @@ pub const Ed25519 = std.crypto.sign.Ed25519;
 pub const domain = canon.domain;
 pub const sign_prefix = canon.sign_prefix;
 pub const ParseError = canon.ParseError;
+pub const max_nesting_depth = canon.max_nesting_depth;
+pub const CanonError = canon.CanonError;
 pub const canonicalJson = canon.canonicalJson;
 pub const receiptSha256 = canon.receiptSha256;
 pub const parseDocument = canon.parseDocument;
@@ -169,7 +171,7 @@ fn displayHex(v: std.json.Value) []const u8 {
     return "<invalid>";
 }
 
-fn valueDetail(gpa: Allocator, v: std.json.Value) Allocator.Error![]const u8 {
+fn valueDetail(gpa: Allocator, v: std.json.Value) CanonError![]const u8 {
     return switch (v) {
         .null => "None",
         .bool => |b| if (b) "True" else "False",
@@ -418,6 +420,7 @@ fn checkTurn(
     previous_state: std.json.Value,
     row: *TurnRow,
     opts: VerifyOptions,
+    is_head: bool,
 ) !TurnOut {
     const where = try std.fmt.allocPrint(a, "turn[{d}]", .{index});
     if (turn != .object) {
@@ -474,7 +477,12 @@ fn checkTurn(
     const signature = obj.get("signature") orelse .null;
     const sig_where = try cat(a, where, ".signature");
     _ = try checkSignature(rep, a, signature, sig_where);
-    if (opts.expected_pubkey) |expected| try verifyEd25519(rep, a, signature, receipt, sig_where, expected);
+    if (opts.expected_pubkey) |expected| {
+        if (signature == .null) {
+            // Fail closed: with --pubkey the head turn must carry a signature.
+            if (is_head) _ = rep.check(false, sig_where, "signature.value", "signed head turn is required when a public key is given");
+        } else try verifyEd25519(rep, a, signature, receipt, sig_where, expected);
+    }
     const notes = obj.get("notes") orelse .null;
     _ = rep.check(notes == .null or notes == .object, try cat(a, where, ".notes"), "field", "expected null or an object");
     const response = obj.get("response") orelse .null;
@@ -516,7 +524,7 @@ fn checkChain(rep: *Report, a: Allocator, data: std.json.Value, info: *Info, opt
         });
         const row = &info.rows.items[info.rows.items.len - 1];
         if (turn == .object and (turn.object.get("signature") orelse .null) != .null) info.signatures_present += 1;
-        const out = try checkTurn(rep, a, turn, index, session_val, previous_receipt, previous_state, row, opts);
+        const out = try checkTurn(rep, a, turn, index, session_val, previous_receipt, previous_state, row, opts, index == turns.len - 1);
         previous_receipt = out.receipt;
         previous_state = out.state_sha;
         last_receipt = out.receipt;

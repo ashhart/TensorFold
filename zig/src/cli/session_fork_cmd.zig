@@ -362,9 +362,10 @@ fn runVerifyChain(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.
     for (res.failures) |f| {
         try out.print("FAIL {s} {s} {s}\n", .{ f.where, f.name, f.detail });
     }
+    const verified_note: []const u8 = if (expected_pk != null and res.failures.len == 0 and res.signatures_present > 0) "Ed25519 verified" else "Ed25519 not verified";
     try out.print(
         "checks: {d} run, {d} failed; turns: {d}; signatures_present: {d} ({s})\n",
-        .{ res.checks, res.failures.len, res.turns, res.signatures_present, if (expected_pk != null) "Ed25519 verified" else "Ed25519 not verified" },
+        .{ res.checks, res.failures.len, res.turns, res.signatures_present, verified_note },
     );
     if (res.failures.len > 0) {
         try out.print("RESULT: FAIL ({d} failed checks)\n", .{res.failures.len});
