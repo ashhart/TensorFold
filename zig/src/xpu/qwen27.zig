@@ -187,6 +187,7 @@ fn initDevKernels(d: *Dev, tp: u32) !void {
         .repack = try d.kernel(mg, "repack", 16),
         .gdn_step = try d.kernel(md, "gdn_step", 16),
         .attn_decode = try d.kernel(md, "attn_decode", 16),
+        .attn_decode1 = try d.kernelArgs(md, "attn_decode1", 16, 13),
         .attn_merge = try d.kernel(md, "attn_merge", 16),
         .attn_pref = try d.kernel(md, "attn_pref", 16),
         .attn_pref8 = try d.kernel(md, "attn_pref8", 16),
@@ -224,7 +225,7 @@ fn initDevKernels(d: *Dev, tp: u32) !void {
         .ngen_wide = try d.kernelArgs(mw, "w4g_dpb", 256, 13),
         .ngen_narrow = try d.kernelArgs(mn, "w4g_s4dpb", 256, 14),
     };
-    for ([_]ze.H{ d.k.attn_prep, d.k.attn_decode, d.k.attn_pref, d.k.attn_pref8, d.k.attn_tail, d.k.gdn_pre, d.k.gdn_step }) |k| try d.g.indirect(k);
+    for ([_]ze.H{ d.k.attn_prep, d.k.attn_decode, d.k.attn_decode1, d.k.attn_pref, d.k.attn_pref8, d.k.attn_tail, d.k.gdn_pre, d.k.gdn_step }) |k| try d.g.indirect(k);
 }
 
 pub const Runner = struct {

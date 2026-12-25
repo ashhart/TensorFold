@@ -1,0 +1,87 @@
+test-shared-lane-regressions-host
++- run test w
+gpu draw timing: top_k 20 13261690 -> 383521 ns a row; top_k 0 34634307 -> 22656533 ns a row
+drafter depth sweep: HeldMore at depth 1 round 0 prompt 6: 2 drafts held
+drafter depth sweep: HeldMore at depth 1 round 0 prompt 6: 2 drafts held
+drafter depth sweep: HeldMore at depth 1 round 1 prompt 6: 2 drafts held
+drafter depth sweep: DraftsDiffer at depth 1 round 0 prompt 6: want { 51 } got { 58 }
+drafter depth sweep: HeldFewer at depth 1 round 0 prompt 6: TooFewDrafts
+drafter depth sweep: DepthOverBlock at depth 1 round 1 prompt 6: facts().depth 7 over block
+drafter depth sweep: ReferencesDisagree at depth 1 round 0 prompt 6: want { 52 } got { 51 }
+drafter depth sweep: DepthOverBlock at depth 6 round 0 prompt 6: facts().depth over block 3
+lane invariance token mismatch at 0: solo=54 batch=55 (absent=4294967295)
+smallest confirmed failing schedule follows; join 4294967295 means after the reference finishes
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance RNG-position mismatch at 15: solo=26 batch=27 (absent=18446744073709551615)
+smallest confirmed failing schedule follows; join 4294967295 means after the reference finishes
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance RNG-position mismatch at 15: solo=26 batch=27 (absent=18446744073709551615)
+smallest confirmed failing schedule follows; join 4294967295 means after the reference finishes
+lane invariance replay: cohort=2 phase=mid joins={ 0, 1 } peer_max_new={ 16, 7 } reference_max_new=16 restore_at=0 drafts=true keyed=true stop=length seed=118100551348531
+lane invariance stop-reason mismatch: solo=stop batch=length
+smallest confirmed failing schedule follows; join 4294967295 means after the reference finishes
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=natural seed=118100551348531
+lane invariance missing or invalid evidence: MissingDraftAcceptance
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=true keyed=true stop=length seed=118100551348531
+lane invariance missing or invalid evidence: MissingPrefixRestoration
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=2 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance missing or invalid evidence: MissingObservedOverlap
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance missing or invalid evidence: MissingJoinLeaveEvidence
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance missing or invalid evidence: BeforeJoinWasNotObserved
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance missing or invalid evidence: LeavePhaseMismatch
+lane invariance replay: cohort=2 phase=mid joins={ 0, 1 } peer_max_new={ 16, 7 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+lane invariance token mismatch at 0: solo=54 batch=55 (absent=4294967295)
+smallest confirmed failing schedule follows; join 4294967295 means after the reference finishes
+lane invariance replay: cohort=2 phase=before joins={ 1, 0 } peer_max_new={ 16, 8 } reference_max_new=16 restore_at=0 drafts=false keyed=true stop=length seed=118100551348531
+[default] (warn): lanes: shared stream reprobe took no draft feedback for 385 rounds
+[round-profile] n=1 rows=1 offers=0 kept=0 held=0.00 fwd=0.16 keep=0.37 absorb=0.33 hold=0.22
+[round-profile] n=2 rows=3 offers=2 kept=0 held=0.33 fwd=0.42 keep=0.00 absorb=0.42 hold=0.00
+Metal timing fake: baseline_ms=15488.000 measured_ms=15593.900 calls=515 increase_pct=0.684
+Metal healing fake: loads=64 max_forward_ms=133.000 max_reads=3 remaining_error_pct=0
+Metal cold context width=16 capacity=17 prompt=1/1 refills=32/28 work_rows=1200/1196
+Metal cold context width=16 capacity=128 prompt=112/91 refills=32/4 work_rows=4752/1532
+Metal cold context width=16 capacity=256 prompt=192/192 refills=3/3 work_rows=1744/1744
+Metal cold context width=16 capacity=16384 prompt=192/192 refills=1/1 work_rows=1360/1360
+Metal cold context width=32 capacity=33 prompt=1/1 refills=38/32 work_rows=4422/4416
+Metal cold context width=32 capacity=128 prompt=96/59 refills=38/4 work_rows=8032/4620
+Metal cold context width=32 capacity=256 prompt=192/187 refills=6/4 work_rows=5536/5132
+Metal cold context width=32 capacity=16384 prompt=192/192 refills=1/1 work_rows=4576/4576
+Metal cold context width=64 capacity=65 prompt=1/1 refills=44/36 work_rows=17004/16996
+Metal cold context width=64 capacity=128 prompt=64/1 refills=44/5 work_rows=19776/16965
+Metal cold context width=64 capacity=256 prompt=192/123 refills=44/4 work_rows=25408/17452
+Metal cold context width=64 capacity=16384 prompt=192/192 refills=1/1 work_rows=17152/17152
+failed command: ./.zig-cache/o/47765ebd0a93721e2df40096d9fb9503/test --cache-dir=./.zig-cache --seed=0xf9cbccfb --listen=-
+
+Build Summary: 21/21 steps succeeded; 850/851 tests passed (1 skipped)
+test-draft-xpu-host success
++- run test 40 pass (40 total) 5s MaxRSS:18M
+|  +- compile test debug native success 866ms MaxRSS:443M
+|     +- run exe test-runner-source-filter (test_runner_filter.zig) success 52ms
+|     |  +- compile exe test-runner-source-filter debug native success 172ms MaxRSS:137M
+|     +- options success
+|     +- options success
+|     +- WriteFile draft_xpu_images.zig success
+|     +- WriteFile rope_freq.zig success
+|     +- options success
++- run test 3 pass (3 total) 9ms MaxRSS:10M
+   +- compile test debug native success 272ms MaxRSS:250M
+      +- options (reused)
+test-shared-lane-regressions-host success
++- run test 798 pass, 1 skip (799 total) 10s MaxRSS:49M
+   +- compile test safe native success 40s MaxRSS:1G
+      +- run exe test-runner-source-filter (test_runner_filter.zig) (+1 more reused dependencies)
+      +- options (reused)
+test-drafter-attention-xpu-host success
++- run test 3 pass (3 total) 7ms MaxRSS:10M
+   +- compile test debug native success 200ms MaxRSS:154M
+      +- options (reused)
+test-qwen27-default-xpu-host success
++- run test 6 pass (6 total) 12ms MaxRSS:10M
+   +- compile test debug native success 296ms MaxRSS:215M
+      +- run exe test-runner-source-filter (test_runner_filter.zig) (+1 more reused dependencies)
+      +- WriteFile draft_xpu_images.zig (reused)
+      +- options (reused)
+
