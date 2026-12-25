@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: add Ozaki-II V2 dynamic S=6/7/8 dense CRT and universal exact-rounded MoE across rows=1..N (#11880, carried from #11834, thanks @EugeneClaw).
+
 - Add 0-ULP FP32 `erf`-based GEGLU (`core/geglu_erf.zig`) and wire strict `.gelu_erf` admission into Spark 2.5 config (#11875)
 
 - Skip per-row masks on whole routed-expert tiles in Kimi K3 Metal MoE (`k3_xp_up_r{1,4}` / `k3_xp_down_r{1,4}`) with exact 0-ULP reduction order and masked tail handling (#11867)
