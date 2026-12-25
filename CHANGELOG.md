@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(muse_glimmer,cuda): widen greedy pattern verify window to 64 rows (#11706).
+
 - fix(glm,cuda): preserve NaN in dense and shared SwiGLU (#11696).
 
 - fix(exl3): use distinct per-expert Hessians for stacked gate_up_proj experts (#11726).
