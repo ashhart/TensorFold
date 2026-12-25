@@ -28,10 +28,7 @@ fn roundF32(x: f64) f64 {
 
 /// The value of an e4m3 code (no NaN in a checkpoint's weights).
 fn e4m3(code: u8) f64 {
-    const e: i32 = (code >> 3) & 15;
-    const m: f64 = @floatFromInt(code & 7);
-    const v = if (e == 0) m * 0x1p-9 else (8 + m) * std.math.ldexp(@as(f64, 1), e - 10);
-    return if (code & 0x80 != 0) -v else v;
+    return core.contract.quant.doubles.e4m3[code];
 }
 
 /// out[j] = sum over k of x[k] * dequantized w[j, k] (block-FP8: code times its 128 x 128 block's scale).

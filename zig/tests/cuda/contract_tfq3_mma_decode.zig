@@ -1,11 +1,11 @@
 //! The TFQ3 MMA MoE contract's weights: the mixed 3/4/5-bit fixture decoded to FP16 exactly as the kernels decode it.
 const std = @import("std");
 const cuda = @import("cuda");
+const tfq3 = @import("core").contract.quant.tfq3;
 pub const data = @import("tfq3_test_data.zig");
 
 const fmt = cuda.tfq3_format;
 const unique = data.mixed_unique;
-const mix: u32 = 0x9E3779B1;
 
 const lut_at = [3]usize{ 64, 1088, 5184 };
 const lut_len = [3]u32{ 256, 1024, 1024 };
@@ -15,11 +15,11 @@ fn word(b: []const u8, at: usize) u32 {
     return std.mem.readInt(u32, b[at..][0..4], .little);
 }
 
-fn pair(w: u32) [2]f16 {
-    return .{ @bitCast(@as(u16, @truncate(w))), @bitCast(@as(u16, @truncate(w >> 16))) };
+fn pair(w: u32) [2]u16 {
+    return .{ @truncate(w), @intCast(w >> 16) };
 }
 
-/// Every (c64 entry, LUT entry) value the 3/4/5-bit decoders form: __hfma2's one fp16 rounding of lut * s + t.
+/// Every (c64 entry, LUT entry) value the 3/4/5-bit decoders form: the contract's one rounding of lut * s + t.
 pub const Decoder = struct {
     q: [3][]f16 = .{ &.{}, &.{}, &.{} },
 
@@ -34,7 +34,7 @@ pub const Decoder = struct {
                 const t = pair(word(tables, c64_at[b] + ci * 8 + 4));
                 for (0..n) |li| {
                     const l = pair(word(tables, lut_at[b] + li * 4));
-                    for (0..2) |h| d.q[b][(ci * n + li) * 2 + h] = @floatCast(@as(f128, l[h]) * s[h] + t[h]);
+                    for (0..2) |h| d.q[b][(ci * n + li) * 2 + h] = @bitCast(tfq3.weight(l[h], s[h], t[h]));
                 }
             }
         }
@@ -47,22 +47,14 @@ pub const Decoder = struct {
     }
 
     /// One 16-column step of a lane (rows home.y and home.y + 8, four columns each), as tfq3_q8_{3,4,5}b decode it.
-    fn group(d: *const Decoder, bits: u32, st: *u32, sym: [4]u32, q: *[8]f16) void {
-        const t = d.q[bits - 3];
-        const n = lut_len[bits - 3];
-        var ci: u32 = 0;
+    fn group(d: *const Decoder, walk: *tfq3.Walk, sym: [4]u32, q: *[8]f16) void {
+        const t = d.q[walk.bits - 3];
+        const n = lut_len[walk.bits - 3];
         for (sym, 0..) |s, p| {
-            const h = st.* *% mix;
-            if (p % 2 == 0) ci = (h >> 16) & 63;
-            const li: u32 = switch (bits) {
-                3 => ((s ^ ((h >> 26) & 63)) << 2) | ((h >> 24) & 3),
-                4 => ((s ^ ((h >> 24) & 255)) << 2) | ((h >> 22) & 3),
-                else => (s ^ (h >> 22)) & 1023,
-            };
-            const at = (ci * n + li) * 2;
+            const pick = walk.next(s);
+            const at = (pick.coset * n + pick.level) * 2;
             q[2 * p] = t[at];
             q[2 * p + 1] = t[at + 1];
-            st.* = (st.* << @intCast(bits * 2)) | s;
         }
     }
 
@@ -73,7 +65,7 @@ pub const Decoder = struct {
         for (0..r / 16) |strip| for (0..32) |li| {
             const lane: u32 = @intCast(li);
             const base: usize = @as(usize, @intCast(off)) + strip * n_bc * wpb * 32;
-            var st: u32 = 0x13579BDF ^ (lane *% mix);
+            var walk: tfq3.Walk = .init(bits, lane);
             const hx: usize = ((lane & 1) + ((lane >> 3) & 1) * 2) * 4;
             const hy: usize = ((lane >> 1) & 3) + ((lane >> 4) & 1) * 4;
             for (0..n_bc) |bc| for (0..2) |h| {
@@ -102,7 +94,7 @@ pub const Decoder = struct {
                 }
                 for (syms, 0..) |s, j| {
                     var q: [8]f16 = undefined;
-                    d.group(bits, &st, s, &q);
+                    d.group(&walk, s, &q);
                     const col = bc * 128 + h * 64 + j * 16 + hx;
                     const row = strip * 16 + hy;
                     @memcpy(out[row * k + col ..][0..4], q[0..4]);
