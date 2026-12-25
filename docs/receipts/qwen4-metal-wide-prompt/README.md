@@ -10,7 +10,7 @@ Three opt-in switches on Metal, all set on the head arm: `TF_WO_SPLIT=1`, `TF_QW
 - Checkpoint: `TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@ecc9af014a43f7fe9d2774f008dae816544dfce4`.
 - Server: `tensorfold-native serve MODEL --prompt-cache-gib 0 --parallel 4`, one server at a time, no `TF_METAL4`.
 - Base: main `98efb52c7c79d0ec48a1597db464c7610a8f9372`. Head: `c497426edefaab29498d83d54786892b0be3e69c`, stacked on
-  #7617; the receiving carry retains the later ledger note in this README.
+  #7617.
 
 ## Performance receipts
 
@@ -21,7 +21,9 @@ prompt's tokens are equal on both arms.
 
 ## Benches in `raw/`
 
-Per-chunk timings are trimmed; every rate and token hash is kept.
+Per-chunk timings are trimmed; every rate and token hash is kept. `long4-prompts.json` is in
+[the small-row receipts](../qwen4-metal-small-row-decode/raw/long4-prompts.json), whose README lists the words changed
+in it since these runs.
 
 - `prefill-*.json`: `tools/bench_xpu_context.py` cold 2,048, 8,192, 32,768 and 65,504-token prompts with
   `--context 65536`, one run an arm. The first token's hash is equal on both arms at every length.
@@ -85,22 +87,6 @@ off (this head, no switches) and on (this head with the three switches). Files a
 | Drafts off / on, code greedy (tok/s) | | | 58.7, 58.8 / 73.4, 73.5 |
 | Drafts off / on, chat sampled 0.7 (tok/s) | | | 56.8, 57.0 / 68.8, 69.1 |
 
-## Additional contributor measurement note
-
-| 45. Wide Metal prompt passes | ? | ? | ? | ? | ? |
-| 45. Wide Metal prompt passes | ? | ? | ? | ? | ? |
-| 45. Wide Metal prompt passes | ? | ? | open M (opt-in) | no (no engine) |
-| 45. Wide Metal prompt passes | ? | ? | ? | ? |
-| 45. Wide Metal prompt passes | ? | ? | ? | ? |
-| 45. Wide Metal prompt passes | big | none | none | Metal Qwen4 TFP6 (M5 Max): cold 2k-64k prompts 3.8-4.7x faster, tokens equal; opt-in |
-45. **Wide Metal prompt passes.** Qwen4 TFP6 packs read prompts 16 tokens a pass, and the weight-only projections of
-    9-128 rows fell back to a kernel that gave each output one thread. `TF_QWEN4_WIDE_PROMPT=1` reads 128 tokens a pass,
-    GDN keeping only its last state with the step kernels Metal 4 already loads; `TF_WO_SPLIT=1` now runs 9-128 rows in
-    8-row split slices, 64x32 tiles, or tiles whose groups split across threadgroups, all summed in production's order.
-    Both are opt-in.
-
-    | Family | Gain (measured) | Where |
-    | --- | --- | --- |
-    | qwen4 (TFP6 Ultra) | against main 98efb52: cold TTFT 16.6 → 3.5 s at 2k, 69.3 → 17.7 s at 8k, 282.7 → 73.4 s at 32k, 568.3 → 148.4 s at 64k; tokens equal | M5 Max |
+## File names
 
 The `author-` filenames retain historical payloads outside the canonical current-PR receipt names. The unchanged gate rejects their old base for the receiving tree; fresh owner measurements must supply new canonical receipts before a speed claim for that tree. No measured commit ID, token hash or payload is rewritten.

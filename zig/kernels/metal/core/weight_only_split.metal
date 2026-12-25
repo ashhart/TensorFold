@@ -71,7 +71,7 @@ TF_INLINE void tf_wo_split_rows(device const uchar* wg, int format, float scale,
     }
 }
 
-// 8-row slices (grid y): thread (set, gt) takes groups gt, gt + Tg, ...; each column then adds its partials in order.
+// 8-row slices (grid y): thread (set, gt) takes groups gt, gt + Tg, ...; a column then adds its partials in order.
 template <bool BadGroups>
 TF_INLINE void tf_wo_split_body(
     device const ushort* x, device const uchar* w, device const uchar* s, device const uchar* b,
