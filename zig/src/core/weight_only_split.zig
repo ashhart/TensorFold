@@ -1,4 +1,4 @@
-//! The split one-to-eight-row projection's launch: each thread one (column, 64-group) partial, a group sum in order.
+//! The split 1-8 row projection's launch: each thread one (column, 64-group) partial, then a sum in group order.
 const std = @import("std");
 const wo = @import("weight_only.zig");
 
