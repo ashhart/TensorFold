@@ -6,7 +6,7 @@
 using namespace metal;
 
 template <uint CAP, uint MUL, uint SHIFT, typename T>
-inline void tf_ozaki_moe_b2_acc(thread long (&acc)[CAP], T& cT) {
+inline void tf_ozaki_moe_b2_acc(thread long (&acc)[CAP], thread T& cT) {
 #pragma clang loop unroll(full)
   for (ushort e = 0u; e < CAP; ++e) {
     acc[e] += (long(MUL) * long(int(cT[e]))) << SHIFT;
