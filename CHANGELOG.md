@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Win Propagation Audit:** Added `tools/win_propagation_audit.py` to report code-grounded All-Models x All-Backends lossless optimization coverage with strict ref validation and coverage gates.
+
 - docs, tools: harden doc_links anchor and pinned-ref gate and repair 2 dead LFM3 receipt links (#11911)
 
 - **FlashNext**: Split Linux pack peak test ceilings by CPU architecture (`x86_64` vs `aarch64`) (#11870).
