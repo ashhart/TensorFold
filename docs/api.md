@@ -690,9 +690,10 @@ UTF-8 sequences.
 the requested `top_logprobs`), and the entries' `bytes` joined spell `content`. With thinking on, the reasoning's
 tokens are in `logprobs.reasoning_content`; with tools, each call has an `{index, content}` group in
 `logprobs.tool_calls` with the entries of the markup the model wrote for it (not the arguments JSON the reply returns;
-a closer the server adds to a cut call has none). Thinking markers, the whitespace the text drops, a stop string and
-the text after it have no entries. A token the text shows only part of, such as one a stop string ends inside, shows
-the kept bytes in `token` and `bytes` and its id in `token_id`, with its own `logprob` and alternatives.
+a closer the server adds to a cut call has none). Thinking markers, the headers of Muse's messages and the blank lines
+that join them, the whitespace the text drops, a stop string and the text after it have no entries. A token the text
+shows only part of, such as one a stop string ends inside, shows the kept bytes in `token` and `bytes` and its id in
+`token_id`, with its own `logprob` and alternatives.
 
 A stream sends each entry with the chunk whose text completes that token, reasoning entries before the answer's first
 text; with tools offered, the entries come in one chunk before the finishing one, once the calls are parsed. The

@@ -285,6 +285,11 @@ test "recipient grammar: a streamed value only grows, and a read that goes on eq
             const got = try going.split(a, r.text[0..n], .streaming);
             try expectEqualStrings(want.answer, got.answer);
             try expectEqualStrings(want.reasoning, got.reasoning);
+            try std.testing.expectEqualDeep(fresh.st.parts.items, going.st.parts.items);
+            for (going.st.parts.items) |p| { // each message shown is these bytes of the reply
+                const shown = if (p.thought) got.reasoning else got.answer;
+                try expectEqualStrings(r.text[p.start..p.end], shown[p.at..][0 .. p.end - p.start]);
+            }
             try std.testing.expect(std.mem.startsWith(u8, got.answer, last));
             last = try a.dupe(u8, got.answer);
         }

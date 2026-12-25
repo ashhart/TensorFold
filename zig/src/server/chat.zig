@@ -531,6 +531,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (gen.recipient) |*r| if (request.structure) |st| {
         r.holds = st.holds;
     };
+    if (gen.lp) |*l| l.recipient = gen.recipient;
     if (@import("stream_tool_bridge.zig").eligible(&gen)) gen.incremental = try @import("stream_tool_bridge.zig").Stream.init(&gen);
     gen.visible.source = srv.text.raw;
     var stop_hook: StopHook = .{ .srv = srv, .stops = .{ .strings = stops_opt.strings } };
