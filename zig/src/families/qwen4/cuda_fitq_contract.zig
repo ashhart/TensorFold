@@ -90,12 +90,19 @@ pub fn fuse(index: fq.Index, gate: *const Record, up: *const Record, width: usiz
 }
 
 fn expertRecord(index: fq.Index, buf: []u8, pre: []const u8, layer: usize, id: usize, part: []const u8, alias: []const u8) !?*const Record {
-    const full = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}.weight", .{ pre, layer, id, part });
-    const a = try lookup(index, full);
-    const short = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}.weight", .{ pre, layer, id, alias });
-    const b = try lookup(index, short);
-    if (a != null and b != null) return error.FitqAmbiguousExpert;
-    return a orelse b;
+    // Writers use both `experts.<id>.<stem>.weight` (HF spelling) and `experts.<id>.<stem>`
+    // (the fused FITQ spelling); accept either but refuse two different matching records.
+    var found: ?*const Record = null;
+    for ([_][]const u8{ part, alias }) |stem| {
+        for ([_][]const u8{ ".weight", "" }) |suffix| {
+            const full = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}{s}", .{ pre, layer, id, stem, suffix });
+            if (try lookup(index, full)) |r| {
+                if (found) |f| if (f != r) return error.FitqAmbiguousExpert;
+                found = r;
+            }
+        }
+    }
+    return found;
 }
 
 pub fn expert(index: fq.Index, pre: []const u8, layer: usize, id: usize, width: usize, dims: usize) !Expert {
