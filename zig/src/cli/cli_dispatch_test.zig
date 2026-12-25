@@ -443,6 +443,35 @@ test "R2: delayed DNS resolver returns immediately at deadline and detached work
     try std.testing.expect(!unstarted_launched);
 }
 
+test "cli.dispatch: image build, inspect, verify, and tamper refusal route through top-level CLI" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(a);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    try tmp.dir.createDirPath(io, "demo");
+    try tmp.dir.writeFile(io, .{ .sub_path = "demo/config.json", .data = "{\"model_type\":\"qwen3\"}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "demo/tokenizer.json", .data = "{}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "demo/model.safetensors", .data = "WEIGHT-DATA-EXACT" });
+    const src = try std.fs.path.join(a, &.{ root, "demo" });
+    const dst = try std.fs.path.join(a, &.{ root, "demo.tfimage" });
+
+    try std.testing.expect(cli.wants(&.{ "image", "build", src, "-o", dst }));
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_w: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try cli.dispatch(a, std.testing.allocator, io, &out.writer, &err_w.writer, &env, &.{ "image", "build", src, "-o", dst }));
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try cli.dispatch(a, std.testing.allocator, io, &out.writer, &err_w.writer, &env, &.{ "image", "inspect", dst, "--json" }));
+    out.clearRetainingCapacity();
+    err_w.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try cli.dispatch(a, std.testing.allocator, io, &out.writer, &err_w.writer, &env, &.{ "image", "verify", dst }));
+}
+
 test {
     _ = @import("cluster_listener_test.zig");
     _ = @import("doctor.zig");

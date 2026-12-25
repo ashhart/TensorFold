@@ -14,6 +14,7 @@ pub const serve = @import("serve.zig");
 pub const ServerGpa = @import("server_gpa.zig").ServerGpa;
 pub const idle_unload = @import("idle_unload.zig");
 pub const hub = @import("hub.zig");
+pub const tfimage_loader = @import("tfimage_loader.zig");
 pub const oecp = @import("oecp.zig");
 pub const tool_specs = @import("tool_specs.zig");
 pub const Server = server.Server;
@@ -97,6 +98,7 @@ test {
     _ = @import("responses_ws_turn.zig");
     _ = @import("responses_ws_test.zig");
     _ = @import("realtime_voice_test.zig");
+    _ = @import("tfimage_loader.zig");
     @import("std").testing.refAllDecls(@This());
     _ = @import("json");
     _ = @import("std_options.zig");
