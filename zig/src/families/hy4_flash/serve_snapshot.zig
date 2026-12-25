@@ -118,7 +118,7 @@ pub fn decodeHeaderBytes(self: *const serve.Metal, header_bytes: []const u8, st:
 
 /// Save exactly the committed prefix. KV beyond `at` and a rollback's partial group never enter the image.
 pub fn save(self: *serve.Metal, c: *serve.Cache, at: u32) !*State {
-    if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= serve.prompt_rows or c.nheld >= self.draft.width) return error.SnapshotOutOfStep;
+    if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= serve.prompt_rows or c.nheld > self.draft.drafts()) return error.SnapshotOutOfStep;
     const st = try blank(self, at);
     errdefer drop(self, st);
     _ = try metadata(self, c, st);
