@@ -59,6 +59,8 @@ pub const Metal = struct {
     answers: [4096]struct { handle: u64 = 0, token: u32 = 0 } = @splat(.{}),
     next: u64 = 0,
     healthy: std.atomic.Value(bool) = .init(true),
+    /// IORegistry GPU core count (0 when unknown) that sizes each target pass's command buffers.
+    gpu_cores: u32 = 0,
 
     pub fn init(
         a: std.mem.Allocator,
@@ -152,6 +154,7 @@ pub const Metal = struct {
             .last = last,
             .resident = resident,
             .values = values,
+            .gpu_cores = device.gpuCores(),
         };
         return m;
     }
@@ -269,19 +272,16 @@ pub const Metal = struct {
         const rname: []const u8 = if (m.scratch.rows == 1) "decode1" else if (m.scratch.rows <= 16) "verify16" else "prefill";
         m.queue.roundBegin(rname);
         defer m.queue.roundEnd();
-        const cb = m.queue.commandBufferUnretained();
-        const enc = cb.compute(.concurrent);
-        backend_tree.encodePendingCommit(m, enc);
-        forward.encode(m.model, m.k, &m.state, &m.scratch, enc, .{
+        var seam = forward.Seam.open(m.queue, &m.model.c, m.scratch.rows, m.state.streams, segments, m.gpu_cores);
+        backend_tree.encodePendingCommit(m, seam.enc);
+        forward.encode(m.model, m.k, &m.state, &m.scratch, seam.enc, .{
             .logits_rows = logits_rows,
             .drafter = if (update_drafter) m.drafter else null,
             .vis = vis,
             .exl3_gpu = if (m.exl3_gpu) |*ex| ex else null,
+            .seam = &seam,
         });
-        enc.end();
-        cb.commit();
-        cb.wait();
-        if (cb.failure() != null) {
+        if (!seam.finish()) {
             m.healthy.store(false, .release);
             return error.MuseGlimmerGpuFailed;
         }

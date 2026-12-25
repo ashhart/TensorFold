@@ -238,6 +238,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/exl3_walk_host.zig").add(b);
     @import("zig/build/exl3_small_m_host.zig").add(b);
     @import("zig/build/muse_glimmer_q4k_host.zig").add(b);
+    @import("zig/build/muse_glimmer_plan_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     const fitq_host = @import("zig/build/metal_fitq_host.zig").steps(b, test_step);
