@@ -23,6 +23,7 @@ pub fn metal(b: *std.Build, m: anytype) void {
     native.addImport("muse_glimmer_metallib", bytes);
     native.addImport("glm_loop", @import("metal_glm_loop.zig").module(b, target, .Debug, m.metal, m.engine, m.lanes));
     native.addImport("glm_loop_metallib", bytes);
+    native.addImport("ling", @import("metal_targets.zig").lingModule(b, target, .Debug, m.metal, m.engine, m.lanes));
     const drama = b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/drama3_metal.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = m.metal }, .{ .name = "core", .module = core }, .{ .name = "drama3_metallib", .module = bytes } } });
     native.addImport("drama3", drama);
     native.addImport("core", core);
