@@ -78,8 +78,8 @@ fn stored(a: std.mem.Allocator, m: usize) !MX.Mxfp8 {
     return .{ .n = n, .k = k, .codes = codes, .scales = scales };
 }
 
-/// Rank 1 of 2's uploads of layer 3, its matrices stored MXFP8 or widened to bf16.
-fn uploads(a: std.mem.Allocator, mxfp8: bool) !std.StringHashMapUnmanaged([]const u8) {
+/// Rank 1 of 2's uploads of layer 3, its matrices stored MXFP8 or widened to bf16; `columns`: [q_a | kv_a] split too.
+fn uploads(a: std.mem.Allocator, mxfp8: bool, columns: bool) !std.StringHashMapUnmanaged([]const u8) {
     var list: std.ArrayList(core.checkpoint_fixture.Entry) = .empty;
     for (matrices, 0..) |x, m| {
         const p = try stored(a, m);
@@ -102,11 +102,14 @@ fn uploads(a: std.mem.Allocator, mxfp8: bool) !std.StringHashMapUnmanaged([]cons
     defer ck.close();
     var lane: cuda.qmmf.Lane = undefined;
     lane.clusters = true;
-    const c: cfg.Config = .{ .hidden = 64, .layers = 4, .vocab = 128, .mla_heads = 2, .nope = 32, .v_dim = 64, .q_lora = 64, .kv_lora = 64, .i_heads = 2, .i_dim = 64, .i_topk = 64, .kpool = 1, .moe_inter = 128, .shared_inter = 128, .dense_inter = 128, .kda_heads = 2, .experts = 8, .topk = 2 };
+    const c: cfg.Config = .{ .hidden = 64, .layers = 4, .vocab = 128, .mla_heads = 2, .nope = 32, .v_dim = 64, .q_lora = 64, .kv_lora = 64, .i_heads = 2, .i_dim = 64, .i_topk = 64, .kpool = 1, .moe_inter = 128, .shared_inter = 128, .dense_inter = 128, .kda_heads = 2, .experts = 8, .topk = 2, .dsa = columns };
     var w: Held = .{ .config = c, .share = try shard.Share.of(&c, 1, 2) };
+    w.share.dsa_columns = columns;
     var L: Kept = .{ .a = a, .gpa = a, .ck = &ck, .w = &w, .tools = .{ .pack_dense = undefined, .lane = &lane } };
     const l = try load.dsa(&L, 3);
     try testing.expect((l.q_b == .mxfp8) == mxfp8 and (l.index.kw == .mxfp8) == mxfp8);
+    try testing.expectEqual(@as(?shard.Span, if (columns) .{ .lo = 64, .hi = 128 } else null), l.proj_columns);
+    try testing.expectEqual(@as(?shard.Span, null), l.index.qb_columns);
     return L.out;
 }
 
@@ -114,8 +117,8 @@ test "GLM DSA load: a body layer's MXFP8 attention packs its rank's cuts for the
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const twin = try uploads(a, false);
-    const got = try uploads(a, true);
+    const twin = try uploads(a, false, false);
+    const got = try uploads(a, true, false);
     inline for (.{ "dsa.absorb.wk", "dsa.absorb.wv", "dsa.q_norm", "dsa.kv_norm", "dsa.index.ln_w", "dsa.index.ln_b" }) |n| {
         try testing.expectEqualSlices(u8, twin.get("layers.3." ++ n).?, got.get("layers.3." ++ n).?);
     }
@@ -141,4 +144,25 @@ test "GLM DSA load: a body layer's MXFP8 attention packs its rank's cuts for the
         try testing.expectEqualSlices(u8, codes, got.get(try std.fmt.allocPrint(a, "layers.3.{s}.codes", .{w[0]})).?);
         try testing.expectEqualSlices(u8, scales, got.get(try std.fmt.allocPrint(a, "layers.3.{s}.scales", .{w[0]})).?);
     }
+}
+
+test "GLM DSA load: split [q_a | kv_a] columns pack a rank's own MXFP8 rows, the rest as without the split" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const whole = try uploads(a, true, false);
+    const got = try uploads(a, true, true);
+    const kv = try stored(a, 1); // rank 1's 64 of the 128 outputs: all of kv_a, none of q_a
+    const share = [_]MX.Share{.{ .p = &kv, .lo = 0, .hi = 64, .klo = 0, .khi = 64 }};
+    const z = try MX.sizes(&share);
+    const codes = try a.alloc(u8, z.codes);
+    const scales = try a.alloc(u8, z.scales);
+    try MX.pack(a, &share, codes, scales);
+    try testing.expectEqualSlices(u8, codes, got.get("layers.3.dsa.proj.codes").?);
+    try testing.expectEqualSlices(u8, scales, got.get("layers.3.dsa.proj.scales").?);
+    var it = whole.iterator();
+    while (it.next()) |e| if (std.mem.indexOf(u8, e.key_ptr.*, "dsa.proj") == null) {
+        try testing.expectEqualSlices(u8, e.value_ptr.*, got.get(e.key_ptr.*).?);
+    };
+    try testing.expectEqual(whole.count(), got.count());
 }
