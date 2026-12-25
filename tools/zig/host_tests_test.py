@@ -165,6 +165,27 @@ pub fn build(b: *std.Build) void {
         self.assert_failed_with(result, "shard a reached")
         self.assertIn("shard b reached", result.stdout + result.stderr)
 
+    def test_second_shard_leaves_out_an_action_the_first_runs(self):
+        extra = (
+            '    const shared = &b.addFail("shared action reached").step;\n'
+            '    b.step("test", "pinned to shard a").dependOn(shared);\n'
+            '    const server = b.step("test-server-cpu", "pinned to shard b");\n'
+            '    server.dependOn(shared);\n'
+            '    server.dependOn(&b.addFail("own action reached").step);\n'
+        )
+        expected = {
+            "test-host-a": (True, False),
+            "test-host-b": (False, True),
+            "test-host": (True, True),
+            "test-server-cpu": (True, True),
+        }
+        for step, reached in expected.items():
+            with self.subTest(step=step):
+                result = self.build(extra=extra, args=[step, "--summary", "all"])
+                out = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, out)
+                self.assertEqual(("shared action reached" in out, "own action reached" in out), reached, out)
+
     def runtime_fixture(self, actions, failing=False):
         directory = self.root / "zig/build"
         directory.mkdir(parents=True)
