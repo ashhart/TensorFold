@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const x3 = @import("exl3_projection.zig");
+pub const small_batch = @import("exl3_ozaki_small_batch.zig");
 
 pub const Matrix = x3.Matrix;
 pub const View = x3.View;
@@ -110,7 +111,9 @@ pub const Pipelines = struct {
     out_fixup: mtl.Pipeline,
     rot_out: mtl.Pipeline,
     swiglu: mtl.Pipeline,
+    batch: small_batch.Pipelines,
     mul1_w_int: mtl.Buffer,
+    mul1_f16: mtl.Buffer,
     fix_buf: mtl.Buffer,
     cum_fixup: mtl.Buffer,
     state: *State,
@@ -164,11 +167,17 @@ pub const Pipelines = struct {
         errdefer p.swiglu.deinit();
         for ([_]mtl.Pipeline{ p.sums_fixup, p.out_fixup, p.rot_out, p.swiglu }) |q|
             if (q.simdWidth() != 32 or q.maxThreads() < 32) return error.UnsupportedExl3Simd;
+        p.batch = try small_batch.Pipelines.loadFromLib(device, lib);
+        errdefer p.batch.deinit();
         var w_int: [1024]i32 = undefined;
         x3.format.buildMul1WeightInt(&w_int);
         p.mul1_w_int = try device.buffer(1024 * 4, mtl.ResourceOptions.shared);
         errdefer p.mul1_w_int.deinit();
         @memcpy(p.mul1_w_int.contents()[0 .. 1024 * 4], std.mem.sliceAsBytes(w_int[0..]));
+        p.mul1_f16 = try device.buffer(65536 * 2, mtl.ResourceOptions.shared);
+        errdefer p.mul1_f16.deinit();
+        const f16_dst = std.mem.bytesAsSlice(f16, @as([]align(2) u8, @alignCast(p.mul1_f16.contents()[0 .. 65536 * 2])));
+        for (0..65536) |st| f16_dst[st] = x3.format.mul1WeightF16(x3.format.mul1Sum(@intCast(st)));
         p.fix_buf = try device.buffer(max_wave_slots * slot_bytes, mtl.ResourceOptions.shared);
         errdefer p.fix_buf.deinit();
         @memset(p.fix_buf.contents()[0 .. max_wave_slots * slot_bytes], 0);
@@ -210,7 +219,9 @@ pub const Pipelines = struct {
         std.heap.page_allocator.destroy(p.state);
         p.cum_fixup.deinit();
         p.fix_buf.deinit();
+        p.mul1_f16.deinit();
         p.mul1_w_int.deinit();
+        p.batch.deinit();
         p.swiglu.deinit();
         p.rot_out.deinit();
         p.out_fixup.deinit();
@@ -312,6 +323,7 @@ pub fn encodeSumsRaw(p: *const Pipelines, e: anytype, m: Matrix, in: View, sums:
     bind(e, sums, 3);
     e.setBuffer(p.fix_buf, slot * slot_bytes, 4);
     e.setValue(try sumArgs(m, rows, m.k, epoch), 5);
+    e.setBuffer(p.mul1_f16, 0, 6);
     e.dispatchGroups(.{ .width = m.n / 16, .height = (rows + rg - 1) / rg }, .{ .width = thr });
 }
 
@@ -336,6 +348,7 @@ pub fn encodeRotOut(p: *const Pipelines, e: anytype, m: Matrix, in: View, sums: 
     if (!eligible(m, rows) or rows > max_rows_per_launch or slot >= max_wave_slots) return error.UnsupportedExl3OzakiSmall;
     const ob: usize = if (f32_out) 4 else 2;
     try x3.check(out, @as(usize, rows) * m.n * ob, ob);
+    try x3.disjoint(in, @as(usize, rows) * m.k * 2, out, @as(usize, rows) * m.n * ob);
     const sv_b = m.n * 2 / (if (m.svh_format == .packed_signs) @as(usize, 16) else 1);
     try x3.check(m.svh, sv_b, 2);
     if (m.bias) |b| try x3.check(b, m.n * 2, 2);
@@ -431,9 +444,11 @@ pub fn encodeSums(p: *const Pipelines, e: anytype, m: Matrix, in: View, sums: Vi
 pub fn encodeOut(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: View, rows: u32, f32_out: bool, trail_barrier: bool) !void {
     if (!eligible(m, rows)) return error.UnsupportedExl3OzakiSmall;
     const hi = widthIndex(m.width.halves) orelse return error.UnsupportedExl3OzakiSmall;
+    _ = trail_barrier;
     const ob: usize = if (f32_out) 4 else 2;
     try x3.check(in, @as(usize, rows) * m.k * 2, 2);
     try x3.check(out, @as(usize, rows) * m.n * ob, ob);
+    try x3.disjoint(in, @as(usize, rows) * m.k * 2, out, @as(usize, rows) * m.n * ob);
     try x3.check(m.trellis, try m.storageBytes(), 2);
     const su_b = m.k * 2 / (if (m.suh_format == .packed_signs) @as(usize, 16) else 1);
     const sv_b = m.n * 2 / (if (m.svh_format == .packed_signs) @as(usize, 16) else 1);
@@ -458,6 +473,7 @@ pub fn encodeOut(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: View
         bind(e, yout, 5);
         e.setBuffer(p.fix_buf, 0, 6);
         e.setValue(try outArgs(m, n, f32_out, m.k, m.n, ep), 7);
+        e.setBuffer(p.mul1_f16, 0, 8);
         e.dispatchGroups(.{ .width = m.n / 128, .height = (n + rg - 1) / rg }, .{ .width = 512 });
         e.barrier();
         const gy: u32 = @min(n, 64);
@@ -473,44 +489,11 @@ pub fn encodeOut(p: *const Pipelines, e: anytype, m: Matrix, in: View, out: View
         e.setBuffer(p.cum_fixup, 0, 8);
         e.setValue(try fixArgs(m, n, f32_out, gy, ep), 9);
         e.dispatchGroups(.{ .width = m.n / 128, .height = gy }, .{ .width = 32 });
-        if (trail_barrier or r0 + n < rows) e.barrier();
+        e.barrier();
     }
 }
 
-pub fn rotateOut(proj: *const x3.Pipelines, e: anytype, m: Matrix, sums: View, out: View, rows: u32, f32_out: bool) !void {
-    const a: x3.Args = .{
-        .k = @intCast(m.k),
-        .n = @intCast(m.n),
-        .rows = rows,
-        .halves = m.width.halves,
-        .codebook = @intCast(@backingInt(m.codebook)),
-        .su_signs = @intFromBool(m.suh_format == .packed_signs),
-        .sv_signs = @intFromBool(m.svh_format == .packed_signs),
-        .has_bias = @intFromBool(m.bias != null),
-        .output_f32 = @intFromBool(f32_out),
-        .input_ids = 0,
-        .output_ids = 0,
-        .routed = 0,
-        .expert_id = 0,
-        .repeat = 1,
-        .indexed = 0,
-        .experts = 0,
-        .x_stride = m.k,
-        .y_stride = m.n,
-        .tile_k_stride = try m.kStride(),
-        .tile_n_stride = m.nStride(),
-    };
-    e.setPipeline(proj.rotate_out);
-    bind(e, sums, 0);
-    bind(e, m.svh, 1);
-    bind(e, m.bias orelse m.svh, 2);
-    bind(e, out, 3);
-    e.setValue(a, 4);
-    bind(e, sums, 5);
-    bind(e, sums, 6);
-    bind(e, m.svh, 7);
-    e.dispatchGroups(.{ .width = m.n / 128, .height = rows }, .{ .width = 32 });
-}
+pub const rotateOut = small_batch.rotateOut;
 
 fn waveSumsBytes(m: Matrix, rows: u32) !usize {
     return (@as(usize, rows) * m.n * 4 + 15) & ~@as(usize, 15);
@@ -519,15 +502,19 @@ fn waveSumsBytes(m: Matrix, rows: u32) !usize {
 /// Prefer fused out_r* for wide matrices or small scratch; else sums + fused rot_out (0 extra barriers).
 pub fn encodeHybrid(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, m: Matrix, in: View, out: View, scratch: View, rows: u32, f32_out: bool, trail_barrier: bool) !void {
     _ = proj;
+    _ = trail_barrier;
     if (!eligible(m, rows)) return error.UnsupportedExl3OzakiSmall;
+    const avail = scratch.buffer.length() -| scratch.offset;
+    if (small_batch.wideR1Eligible(m, rows, avail))
+        return small_batch.encodeWideR1(p, e, m, in, out, scratch, f32_out, true);
     const need = try waveSumsBytes(m, rows);
-    if (m.n >= narrow_max_n or rows > max_rows_per_launch or scratch.buffer.length() -| scratch.offset < need)
-        return encodeOut(p, e, m, in, out, rows, f32_out, trail_barrier);
+    if (m.n >= narrow_max_n or rows > max_rows_per_launch or avail < need)
+        return encodeOut(p, e, m, in, out, rows, f32_out, true);
     const ep = p.nextEpoch();
     try encodeSumsRaw(p, e, m, in, scratch, rows, 0, ep);
     e.barrier();
     try encodeRotOut(p, e, m, in, scratch, out, rows, f32_out, 0, ep);
-    if (trail_barrier) e.barrier();
+    e.barrier();
 }
 
 pub const WaveItem = struct { m: Matrix, in: View, out: View, f32_out: bool = false };
@@ -535,6 +522,7 @@ pub const WaveItem = struct { m: Matrix, in: View, out: View, f32_out: bool = fa
 /// One to eight exact small-row projections: raw sums wave, single barrier, fused rot_out/fixup wave.
 pub fn encodeWave(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, items: []const WaveItem, rows: u32, scratch: View, trail_barrier: bool) !void {
     _ = proj;
+    _ = trail_barrier;
     if (items.len == 0 or items.len > max_wave_slots or rows > max_rows_per_launch) return error.UnsupportedExl3OzakiSmall;
     var offs: [max_wave_slots]usize = undefined;
     var need: usize = 0;
@@ -545,6 +533,10 @@ pub fn encodeWave(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, it
     }
     if (scratch.buffer.length() -| scratch.offset < need) return error.ScratchTooSmall;
     const ep = p.nextEpoch();
+    if (small_batch.eligible(items, rows)) {
+        try small_batch.encodeWave(p, e, items, offs[0..items.len], rows, scratch, ep, true);
+        return;
+    }
     for (items, 0..) |it, i| {
         const sums: View = .{ .buffer = scratch.buffer, .offset = scratch.offset + offs[i] };
         try encodeSumsRaw(p, e, it.m, it.in, sums, rows, i, ep);
@@ -554,7 +546,7 @@ pub fn encodeWave(p: *const Pipelines, proj: *const x3.Pipelines, e: anytype, it
         const sums: View = .{ .buffer = scratch.buffer, .offset = scratch.offset + offs[i] };
         try encodeRotOut(p, e, it.m, it.in, sums, it.out, rows, it.f32_out, i, ep);
     }
-    if (trail_barrier) e.barrier();
+    e.barrier();
 }
 
 /// Shared expert w1/w3 exact sums in one wave, single barrier, then fused SwiGLU/fixup (0 extra barriers).

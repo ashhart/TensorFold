@@ -510,14 +510,19 @@ test "ozaki qual: mul1 LUT, production rows 1..128 exact, witness, OOM fallback,
             try rig.finish(pass);
             try expectExactEqual("wave_vs_proj", rig.bytes(yw, @as(usize, rc) * N * 2), rig.bytes(yp, @as(usize, rc) * N * 2), false);
         }
-        const yb = try rig.output(8 * N * 2);
         const yref = try rig.output(8 * N * 2);
-        const items = [_]lane.Wave{.{ .m = m, .in = gRef(x), .out = gRef(yb), .f32_out = false }};
-        const p2 = rig.begin();
-        try lane.projWaveBatch(&pipes, p2.e, &items, 8, gRef(sc), true);
-        try lane.proj(&pipes, p2.e, m, gRef(x), gRef(yref), 8, false, gRef(sc));
-        try rig.finish(p2);
-        try expectExactEqual("wavebatch_vs_proj", rig.bytes(yb, 8 * N * 2), rig.bytes(yref, 8 * N * 2), false);
+        const y8 = try rig.output(8 * 8 * N * 2);
+        for ([_]u32{ 1, 2, 4, 8 }) |rc| {
+            var items8: [8]lane.Wave = undefined;
+            for (0..8) |gi| items8[gi] = .{ .m = m, .in = gRef(x), .out = .{ .buf = y8.buf, .off = y8.off + gi * @as(usize, rc) * N * 2 }, .f32_out = false };
+            const p2 = rig.begin();
+            try lane.projWaveBatch(&pipes, p2.e, &items8, rc, gRef(sc), true);
+            try lane.proj(&pipes, p2.e, m, gRef(x), gRef(yref), rc, false, gRef(sc));
+            try rig.finish(p2);
+            const rbytes = @as(usize, rc) * N * 2;
+            const y8_all = rig.bytes(y8, 8 * rbytes);
+            for (0..8) |gi| try expectExactEqual("wavebatch8_vs_proj", y8_all[gi * rbytes .. (gi + 1) * rbytes], rig.bytes(yref, rbytes), false);
+        }
         const sums_buf = try rig.output(8 * N * 4);
         const y_fd = try rig.output(8 * N * 2);
         const p3 = rig.begin();
@@ -558,4 +563,8 @@ test "ozaki qual: mul1 LUT, production rows 1..128 exact, witness, OOM fallback,
     try std.testing.expect(!oz.supportsShape(.{ .trellis = view(mtr), .suh = view(su_d), .svh = view(sv_d), .k = 128, .n = 128, .width = .{ .halves = 10 }, .codebook = .inst3, .tile_k_stride = 128, .tile_n_stride = 16 }, r1));
     try std.testing.expect(!oz.supportsShape(.{ .trellis = view(mtr), .suh = view(su_d), .svh = view(sv_d), .k = 128, .n = 128, .width = .{ .halves = 5 }, .codebook = .mul1, .tile_k_stride = 128, .tile_n_stride = 16 }, r1));
     try std.testing.expect(!oz.supportsShape(.{ .trellis = view(mtr), .suh = view(su_d), .svh = view(sv_d), .k = 128, .n = 128, .width = .{ .halves = 10 }, .codebook = .mul1, .tile_k_stride = 128, .tile_n_stride = 15 }, r1));
+}
+
+comptime {
+    _ = @import("metal_dsv41_exl3_ozaki_moe_qual.zig");
 }

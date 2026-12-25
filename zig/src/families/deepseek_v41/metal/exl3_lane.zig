@@ -14,7 +14,9 @@ const glue = @import("glue.zig");
 const x3_dec = @import("exl3_decode_lane.zig");
 pub const exact_dense = @import("exl3_exact_dense.zig");
 const x3_oz_lane = @import("exl3_ozaki_lane.zig");
+pub const ozaki_moe_lane = @import("exl3_ozaki_moe_lane.zig");
 pub const x3_oz = @import("exl3_proj").exl3_ozaki;
+pub const x3_oz_moe = @import("exl3_proj").exl3_ozaki_moe;
 
 pub const Mode = x3_to.Mode;
 
@@ -58,6 +60,7 @@ pub const Pipes = struct {
     tensorops: ?x3_to.Pipelines = null,
     tensorops_moe: ?x3_to_moe.Pipelines = null,
     ozaki: ?x3_oz.Pipelines = null,
+    ozaki_moe: ?x3_oz_moe.Pipelines = null,
     fast_decode: ?x3_fd.Pipelines = null,
     /// the opt-in bit-exact tensor-unit lane with its copies and column norms; null leaves every launch as it was
     exact: ?exact_dense.Lane = null,
@@ -101,11 +104,11 @@ pub const Pipes = struct {
         else
             null;
         errdefer if (tom) |*tp| tp.deinit();
-        var oz: ?x3_oz.Pipelines = if (opts.prefill_ozaki and opts.prefill_tensorops == .off and device.tensorUnits())
-            try x3_oz.Pipelines.load(device)
-        else
-            null;
+        const use_oz = opts.prefill_ozaki and opts.prefill_tensorops == .off and device.tensorUnits();
+        var oz: ?x3_oz.Pipelines = if (use_oz) try x3_oz.Pipelines.load(device) else null;
         errdefer if (oz) |*q| q.deinit();
+        var ozm: ?x3_oz_moe.Pipelines = if (use_oz) try x3_oz_moe.Pipelines.load(device) else null;
+        errdefer if (ozm) |*q| q.deinit();
         if (fail_after_fast) return error.InjectedLoadFailure;
         var fd: ?x3_fd.Pipelines = null;
         if (opts.fast_decode) {
@@ -119,11 +122,12 @@ pub const Pipes = struct {
         }
         errdefer if (fd) |*q| q.deinit();
         const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .ozaki = oz, .fast_decode = fd, .exact = xl };
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .ozaki = oz, .ozaki_moe = ozm, .fast_decode = fd, .exact = xl };
     }
 
     pub fn deinit(p: *Pipes) void {
         if (p.exact) |*l| l.deinit();
+        if (p.ozaki_moe) |*q| q.deinit();
         if (p.ozaki) |*q| q.deinit();
         if (p.fast) |*fp| fp.deinit();
         if (p.tensorops_moe) |*tp| tp.deinit();
@@ -274,6 +278,12 @@ pub fn projWave(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out:
     try projExact(p, e, m, in, out, rows, f32_out, scratch);
 }
 
+/// Batched dense projections sharing shape `(K, N)` on Ozaki V2; false lets the caller loop per group.
+pub fn projBatch(p: *const Pipes, e: mtl.ComputeEncoder, mats: []const Matrix, ins: []const Ref, outs: []const Ref, rows: u32, f32_out: bool) !bool {
+    if (p.ozaki) |*oz| return x3_oz_lane.projBatch(oz, e, mats, ins, outs, rows, f32_out);
+    return false;
+}
+
 /// One projection of a wave the caller closes: its matrix, its input and the output it lands in.
 pub const Wave = struct { m: Matrix, in: Ref, out: Ref, f32_out: bool = false };
 
@@ -368,25 +378,7 @@ pub fn noteMoeFallback() void {
 pub const MoeScratch = x3_to_moe.Scratch;
 
 /// Routed MoE through the plan and six TensorOps buckets, then the fused act_quant and combine.
-pub fn expertsTensorOps(
-    p: *const Pipes,
-    e: mtl.ComputeEncoder,
-    in: Ref,
-    t: xe.Tables,
-    picks: Ref,
-    wts: Ref,
-    shared_down: Ref,
-    out: Ref,
-    act: Ref,
-    eout: Ref,
-    scratch: MoeScratch,
-    rows: u32,
-    hidden: u32,
-    expert_width: u32,
-    topk: u32,
-    limit: f32,
-    has_shared: bool,
-) !bool {
+pub fn expertsTensorOps(p: *const Pipes, e: mtl.ComputeEncoder, in: Ref, t: xe.Tables, picks: Ref, wts: Ref, shared_down: Ref, out: Ref, act: Ref, eout: Ref, scratch: MoeScratch, rows: u32, hidden: u32, expert_width: u32, topk: u32, limit: f32, has_shared: bool) !bool {
     const moe = if (p.tensorops_moe) |*m| m else {
         x3_to_moe.noteFallback();
         return false;
