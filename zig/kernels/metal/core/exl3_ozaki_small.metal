@@ -63,6 +63,12 @@ inline ushort tf_oz_wstate(uint c0, uint c1) {
   else return ushort((c1 >> (48u - bit)) & 0xFFFFu);
 }
 
+template <uint R>
+inline int2 tf_oz_small_wint(ushort sa, ushort sb, const device half* mul1_f16) {
+  if constexpr (R == 4u) return tf_ozaki_wint_hlut(sa, sb, mul1_f16);
+  return tf_ozaki_wint_alu(sa, sb);
+}
+
 inline void tf_oz_l2mac(thread long2& acc, int xv, int2 w) {
   const long xl = long(xv);
   acc.x += xl * long(w.x);
@@ -79,7 +85,7 @@ inline long tf_oz_shuf_long(long v, ushort mask) {
 template <uint H>
 inline void tf_oz_small_r1_body(const device ushort* x, const device ushort* su,
                                 const device uchar* trellis, device float* sums,
-                                device atomic_uint* fix_buf, constant TfOzSmallArgs& a,
+                                device atomic_uint* fix_buf, TfOzSmallArgs a,
                                 threadgroup half* xr_buf, threadgroup long* red_buf,
                                 threadgroup int* xi_mini, threadgroup float* rf, threadgroup uint* bad_sg,
                                 uint lane, uint sg, uint3 tg) {
@@ -119,7 +125,7 @@ inline void tf_oz_small_r1_body(const device ushort* x, const device ushort* su,
   }
   const int exr = (row >= a.rows || rnf) ? kTfOzNoEx : tf_ozaki_ceil_log2_pos(amax);
   const float sv = (exr == kTfOzNoEx) ? 0.0f : exp2(float(30 - exr));
-  long2 a0 = 0L, a1 = 0L, a2 = 0L, a3 = 0L;
+  long2 a0 = 0L;
   bool rbad = false;
   const TfOzWalk walk = tf_oz_walk_init<H>(lane);
   threadgroup int* xsg = xi_mini + sg * 32u;
@@ -150,18 +156,18 @@ inline void tf_oz_small_r1_body(const device ushort* x, const device ushort* su,
       const int2 bw67 = tf_ozaki_wint_alu(tf_oz_wstate<S, 3u>(bc0, bc1), tf_oz_wstate<S, 7u>(bc0, bc1));
       const int2 xa = *reinterpret_cast<const threadgroup int2*>(xsg + xoff);
       const int2 xh = *reinterpret_cast<const threadgroup int2*>(xsg + xoff + 8u);
-      tf_oz_l2mac(a0, xa.x, aw01); tf_oz_l2mac(a1, xa.y, aw23);
-      tf_oz_l2mac(a2, xh.x, aw45); tf_oz_l2mac(a3, xh.y, aw67);
+      tf_oz_l2mac(a0, xa.x, aw01); tf_oz_l2mac(a0, xa.y, aw23);
+      tf_oz_l2mac(a0, xh.x, aw45); tf_oz_l2mac(a0, xh.y, aw67);
       const int2 xba = *reinterpret_cast<const threadgroup int2*>(xsg + 16u + xoff);
       const int2 xbh = *reinterpret_cast<const threadgroup int2*>(xsg + 16u + xoff + 8u);
-      tf_oz_l2mac(a0, xba.x, bw01); tf_oz_l2mac(a1, xba.y, bw23);
-      tf_oz_l2mac(a2, xbh.x, bw45); tf_oz_l2mac(a3, xbh.y, bw67);
+      tf_oz_l2mac(a0, xba.x, bw01); tf_oz_l2mac(a0, xba.y, bw23);
+      tf_oz_l2mac(a0, xbh.x, bw45); tf_oz_l2mac(a0, xbh.y, bw67);
     }
   }
   const uint sg_bad = simd_any(rbad) ? 1u : 0u;
   if (lane == 0u) bad_sg[sg] = sg_bad;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  long2 s = (a0 + a1) + (a2 + a3);
+  long2 s = a0;
   s.x += tf_oz_shuf_long(s.x, ushort(1u)); s.y += tf_oz_shuf_long(s.y, ushort(1u));
   s.x += tf_oz_shuf_long(s.x, ushort(2u)); s.y += tf_oz_shuf_long(s.y, ushort(2u));
   if ((lane & 3u) == 0u) {
@@ -187,7 +193,8 @@ inline void tf_oz_small_r1_body(const device ushort* x, const device ushort* su,
 template <uint R, uint H>
 inline void tf_oz_small_body(const device ushort* x, const device ushort* su,
                              const device uchar* trellis, device float* sums,
-                             device atomic_uint* fix_buf, constant TfOzSmallArgs& a,
+                             device atomic_uint* fix_buf, TfOzSmallArgs a,
+                             const device half* mul1_f16,
                              threadgroup int* xi_stage, threadgroup long* red_buf,
                              threadgroup float (&rf)[R][8], threadgroup uint (&bad_sg)[R][8],
                              uint lane, uint sg, uint3 tg) {
@@ -219,11 +226,11 @@ inline void tf_oz_small_body(const device ushort* x, const device ushort* su,
     if (lane == 0u) rf[r][sg] = local;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  long2 a0[R], a1[R], a2[R], a3[R];
+  long2 a0[R];
   int ex_r[R];
   uint bad_mask = 0u;
   for (uint r = 0u; r < R; ++r) {
-    a0[r] = 0L; a1[r] = 0L; a2[r] = 0L; a3[r] = 0L;
+    a0[r] = 0L;
     float amax = 0.0f; bool rnf = false;
     for (uint w = 0u; w < 8u; ++w) {
       const float rv = rf[r][w];
@@ -269,28 +276,28 @@ inline void tf_oz_small_body(const device ushort* x, const device ushort* su,
       uint ac0, ac1, bc0, bc1;
       tf_oz_funnel(aw0, aw1, aw2, walk, ac0, ac1);
       tf_oz_funnel(bw0, bw1, bw2, walk, bc0, bc1);
-      const int2 aw01 = tf_ozaki_wint_alu(tf_oz_wstate<S, 0u>(ac0, ac1), tf_oz_wstate<S, 4u>(ac0, ac1));
-      const int2 aw23 = tf_ozaki_wint_alu(tf_oz_wstate<S, 1u>(ac0, ac1), tf_oz_wstate<S, 5u>(ac0, ac1));
-      const int2 aw45 = tf_ozaki_wint_alu(tf_oz_wstate<S, 2u>(ac0, ac1), tf_oz_wstate<S, 6u>(ac0, ac1));
-      const int2 aw67 = tf_ozaki_wint_alu(tf_oz_wstate<S, 3u>(ac0, ac1), tf_oz_wstate<S, 7u>(ac0, ac1));
-      const int2 bw01 = tf_ozaki_wint_alu(tf_oz_wstate<S, 0u>(bc0, bc1), tf_oz_wstate<S, 4u>(bc0, bc1));
-      const int2 bw23 = tf_ozaki_wint_alu(tf_oz_wstate<S, 1u>(bc0, bc1), tf_oz_wstate<S, 5u>(bc0, bc1));
-      const int2 bw45 = tf_ozaki_wint_alu(tf_oz_wstate<S, 2u>(bc0, bc1), tf_oz_wstate<S, 6u>(bc0, bc1));
-      const int2 bw67 = tf_ozaki_wint_alu(tf_oz_wstate<S, 3u>(bc0, bc1), tf_oz_wstate<S, 7u>(bc0, bc1));
+      const int2 aw01 = tf_oz_small_wint<R>(tf_oz_wstate<S, 0u>(ac0, ac1), tf_oz_wstate<S, 4u>(ac0, ac1), mul1_f16);
+      const int2 aw23 = tf_oz_small_wint<R>(tf_oz_wstate<S, 1u>(ac0, ac1), tf_oz_wstate<S, 5u>(ac0, ac1), mul1_f16);
+      const int2 aw45 = tf_oz_small_wint<R>(tf_oz_wstate<S, 2u>(ac0, ac1), tf_oz_wstate<S, 6u>(ac0, ac1), mul1_f16);
+      const int2 aw67 = tf_oz_small_wint<R>(tf_oz_wstate<S, 3u>(ac0, ac1), tf_oz_wstate<S, 7u>(ac0, ac1), mul1_f16);
+      const int2 bw01 = tf_oz_small_wint<R>(tf_oz_wstate<S, 0u>(bc0, bc1), tf_oz_wstate<S, 4u>(bc0, bc1), mul1_f16);
+      const int2 bw23 = tf_oz_small_wint<R>(tf_oz_wstate<S, 1u>(bc0, bc1), tf_oz_wstate<S, 5u>(bc0, bc1), mul1_f16);
+      const int2 bw45 = tf_oz_small_wint<R>(tf_oz_wstate<S, 2u>(bc0, bc1), tf_oz_wstate<S, 6u>(bc0, bc1), mul1_f16);
+      const int2 bw67 = tf_oz_small_wint<R>(tf_oz_wstate<S, 3u>(bc0, bc1), tf_oz_wstate<S, 7u>(bc0, bc1), mul1_f16);
       const uint axb = (bb & 7u) << 4u, bxb = ((bb + 1u) & 7u) << 4u;
       for (uint r = 0u; r < R; ++r) {
         const threadgroup int* xr = xi_stage + (sg * R + r) * 128u + axb + xoff;
         const int2 xa = *reinterpret_cast<const threadgroup int2*>(xr);
         const int2 xh = *reinterpret_cast<const threadgroup int2*>(xr + 8u);
-        tf_oz_l2mac(a0[r], xa.x, aw01); tf_oz_l2mac(a1[r], xa.y, aw23);
-        tf_oz_l2mac(a2[r], xh.x, aw45); tf_oz_l2mac(a3[r], xh.y, aw67);
+        tf_oz_l2mac(a0[r], xa.x, aw01); tf_oz_l2mac(a0[r], xa.y, aw23);
+        tf_oz_l2mac(a0[r], xh.x, aw45); tf_oz_l2mac(a0[r], xh.y, aw67);
       }
       for (uint r = 0u; r < R; ++r) {
         const threadgroup int* xr = xi_stage + (sg * R + r) * 128u + bxb + xoff;
         const int2 xa = *reinterpret_cast<const threadgroup int2*>(xr);
         const int2 xh = *reinterpret_cast<const threadgroup int2*>(xr + 8u);
-        tf_oz_l2mac(a0[r], xa.x, bw01); tf_oz_l2mac(a1[r], xa.y, bw23);
-        tf_oz_l2mac(a2[r], xh.x, bw45); tf_oz_l2mac(a3[r], xh.y, bw67);
+        tf_oz_l2mac(a0[r], xa.x, bw01); tf_oz_l2mac(a0[r], xa.y, bw23);
+        tf_oz_l2mac(a0[r], xh.x, bw45); tf_oz_l2mac(a0[r], xh.y, bw67);
       }
     }
   }
@@ -298,7 +305,7 @@ inline void tf_oz_small_body(const device ushort* x, const device ushort* su,
   if (lane == 0u) for (uint r = 0u; r < R; ++r) bad_sg[r][sg] = (sg_bad_m >> r) & 1u;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint r = 0u; r < R; ++r) {
-    long2 s = (a0[r] + a1[r]) + (a2[r] + a3[r]);
+    long2 s = a0[r];
     s.x += tf_oz_shuf_long(s.x, ushort(1u)); s.y += tf_oz_shuf_long(s.y, ushort(1u));
     s.x += tf_oz_shuf_long(s.x, ushort(2u)); s.y += tf_oz_shuf_long(s.y, ushort(2u));
     if ((lane & 3u) == 0u) {
@@ -333,8 +340,10 @@ union TfOzSmallStage4 { int xi[8 * 4 * 128]; long red[8 * 4 * 16]; };
     const device ushort* x [[buffer(0)]], const device ushort* su [[buffer(1)]],                                   \
     const device uchar* trellis [[buffer(2)]], device float* sums [[buffer(3)]],                                   \
     device atomic_uint* fix_buf [[buffer(4)]], constant TfOzSmallArgs& a [[buffer(5)]],                            \
+    const device half* mul1_f16 [[buffer(6)]],                                                                     \
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],                           \
     uint3 tg [[threadgroup_position_in_grid]]) {                                                                   \
+  (void)mul1_f16;                                                                                                  \
   threadgroup TfOzSmallStageR1 u;                                                                                  \
   threadgroup int xi_mini[16 * 32];                                                                                \
   threadgroup float rf[16];                                                                                        \
@@ -346,12 +355,13 @@ union TfOzSmallStage4 { int xi[8 * 4 * 128]; long red[8 * 4 * 16]; };
     const device ushort* x [[buffer(0)]], const device ushort* su [[buffer(1)]],                                   \
     const device uchar* trellis [[buffer(2)]], device float* sums [[buffer(3)]],                                   \
     device atomic_uint* fix_buf [[buffer(4)]], constant TfOzSmallArgs& a [[buffer(5)]],                            \
+    const device half* mul1_f16 [[buffer(6)]],                                                                     \
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],                           \
     uint3 tg [[threadgroup_position_in_grid]]) {                                                                   \
   threadgroup STAGE u;                                                                                             \
   threadgroup float rf[R][8];                                                                                      \
   threadgroup uint bad_sg[R][8];                                                                                   \
-  tf_oz_small_body<R, H>(x, su, trellis, sums, fix_buf, a, u.xi, u.red, rf, bad_sg, lane, sg, tg);                 \
+  tf_oz_small_body<R, H>(x, su, trellis, sums, fix_buf, a, mul1_f16, u.xi, u.red, rf, bad_sg, lane, sg, tg);       \
 }
 DEFINE_TF_OZ_SMALL_R1(tf_ozaki_small_r1_h10, 10u)
 DEFINE_TF_OZ_SMALL(tf_ozaki_small_r2_h10, 2u, 10u, TfOzSmallStage2)
@@ -368,6 +378,7 @@ inline void tf_oz_small_out_body(const device ushort* x, const device ushort* su
                                  const device uchar* trellis, const device ushort* sv,
                                  const device half* bias, device uchar* y,
                                  device atomic_uint* fix_buf, constant TfOzSmallOutArgs& a,
+                                 const device half* mul1_f16,
                                  threadgroup int* xi_stage, threadgroup long* red_buf,
                                  threadgroup TfOzSmallMetaOut& meta, uint lane, uint sg, uint3 tg) {
   const uint nb = tg.x * 128u, row0 = tg.y * R, k_sg = sg >> 3u, n_sg = sg & 7u, h_blocks = a.k >> 7u;
@@ -412,9 +423,9 @@ inline void tf_oz_small_out_body(const device ushort* x, const device ushort* su
   threadgroup int* stage = xi_stage + (k_sg * B) * R * 128u;
   const device uchar* base_n = trellis + ulong((nb + n_sg * 16u) >> 4u) * a.tile_n_stride;
   const TfOzWalk walk = tf_oz_walk_init<H>(lane);
-  long2 a0[R], a1[R], a2[R], a3[R];
+  long2 a0[R];
   uint bad_mask = 0u;
-  for (uint r = 0u; r < R; ++r) { a0[r] = 0L; a1[r] = 0L; a2[r] = 0L; a3[r] = 0L; }
+  for (uint r = 0u; r < R; ++r) a0[r] = 0L;
   for (uint base = 0u; base < max_slice; base += B) {
     const uint first = hb0 + base, count = (first < hb1) ? min(B, hb1 - first) : 0u;
     if (n_sg < count) {
@@ -451,16 +462,16 @@ inline void tf_oz_small_out_body(const device ushort* x, const device ushort* su
       if (bb + 1u < bb1) tf_oz_load(base_n + ulong(bb + 1u) * a.tile_k_stride, walk, aligned4, p0, p1, p2);
       uint c0, c1; tf_oz_funnel(w0, w1, w2, walk, c0, c1);
       const uint blk = (bb - bb0) >> 3u, xb = ((bb - bb0) & 7u) << 4u;
-      const int2 w01 = tf_ozaki_wint_alu(tf_oz_wstate<S, 0u>(c0, c1), tf_oz_wstate<S, 4u>(c0, c1));
-      const int2 w23 = tf_ozaki_wint_alu(tf_oz_wstate<S, 1u>(c0, c1), tf_oz_wstate<S, 5u>(c0, c1));
-      const int2 w45 = tf_ozaki_wint_alu(tf_oz_wstate<S, 2u>(c0, c1), tf_oz_wstate<S, 6u>(c0, c1));
-      const int2 w67 = tf_ozaki_wint_alu(tf_oz_wstate<S, 3u>(c0, c1), tf_oz_wstate<S, 7u>(c0, c1));
+      const int2 w01 = tf_oz_small_wint<R>(tf_oz_wstate<S, 0u>(c0, c1), tf_oz_wstate<S, 4u>(c0, c1), mul1_f16);
+      const int2 w23 = tf_oz_small_wint<R>(tf_oz_wstate<S, 1u>(c0, c1), tf_oz_wstate<S, 5u>(c0, c1), mul1_f16);
+      const int2 w45 = tf_oz_small_wint<R>(tf_oz_wstate<S, 2u>(c0, c1), tf_oz_wstate<S, 6u>(c0, c1), mul1_f16);
+      const int2 w67 = tf_oz_small_wint<R>(tf_oz_wstate<S, 3u>(c0, c1), tf_oz_wstate<S, 7u>(c0, c1), mul1_f16);
       for (uint r = 0u; r < R; ++r) {
         const threadgroup int* xr = stage + (blk * R + r) * 128u + xb + xoff;
         const int2 xa = *reinterpret_cast<const threadgroup int2*>(xr);
         const int2 xh = *reinterpret_cast<const threadgroup int2*>(xr + 8u);
-        tf_oz_l2mac(a0[r], xa.x, w01); tf_oz_l2mac(a1[r], xa.y, w23);
-        tf_oz_l2mac(a2[r], xh.x, w45); tf_oz_l2mac(a3[r], xh.y, w67);
+        tf_oz_l2mac(a0[r], xa.x, w01); tf_oz_l2mac(a0[r], xa.y, w23);
+        tf_oz_l2mac(a0[r], xh.x, w45); tf_oz_l2mac(a0[r], xh.y, w67);
       }
     }
     if (base + B < max_slice) threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -469,7 +480,7 @@ inline void tf_oz_small_out_body(const device ushort* x, const device ushort* su
   if (lane == 0u) for (uint r = 0u; r < R; ++r) meta.bad[r][sg] = (sg_bad_m >> r) & 1u;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint r = 0u; r < R; ++r) {
-    long2 s = (a0[r] + a1[r]) + (a2[r] + a3[r]);
+    long2 s = a0[r];
     s.x += tf_oz_shuf_long(s.x, ushort(1u)); s.y += tf_oz_shuf_long(s.y, ushort(1u));
     s.x += tf_oz_shuf_long(s.x, ushort(2u)); s.y += tf_oz_shuf_long(s.y, ushort(2u));
     if ((lane & 3u) == 0u) {
@@ -516,11 +527,12 @@ union TfOzSmallOutStage4 { int xi[2 * 4 * 4 * 128]; long red[2 * 4 * 128]; };
     const device uchar* trellis [[buffer(2)]], const device ushort* sv [[buffer(3)]],                              \
     const device half* bias [[buffer(4)]], device uchar* y [[buffer(5)]],                                          \
     device atomic_uint* fix_buf [[buffer(6)]], constant TfOzSmallOutArgs& a [[buffer(7)]],                         \
+    const device half* mul1_f16 [[buffer(8)]],                                                                     \
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],                           \
     uint3 tg [[threadgroup_position_in_grid]]) {                                                                   \
   threadgroup STAGE u;                                                                                             \
   threadgroup TfOzSmallMetaOut meta;                                                                               \
-  tf_oz_small_out_body<R, B, H>(x, su, trellis, sv, bias, y, fix_buf, a, u.xi, u.red, meta, lane, sg, tg);         \
+  tf_oz_small_out_body<R, B, H>(x, su, trellis, sv, bias, y, fix_buf, a, mul1_f16, u.xi, u.red, meta, lane, sg, tg);\
 }
 DEFINE_TF_OZ_SMALL_OUT(tf_ozaki_small_out_r1_h10, 1u, 8u, 10u, TfOzSmallOutStage1)
 DEFINE_TF_OZ_SMALL_OUT(tf_ozaki_small_out_r2_h10, 2u, 8u, 10u, TfOzSmallOutStage2)

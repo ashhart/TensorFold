@@ -8,6 +8,8 @@ const c = contract.spec;
 
 const x3 = tf.exl3_projection;
 const oz = tf.exl3_ozaki;
+const oz_moe = tf.exl3_ozaki_moe;
+const oz_moe_s = tf.exl3_ozaki_moe_small;
 const lane = tf.dsv41_metal.exl3_lane;
 
 fn view(r: rig_.Ref) x3.View {
@@ -16,6 +18,14 @@ fn view(r: rig_.Ref) x3.View {
 
 fn gRef(r: rig_.Ref) @FieldType(lane.Wave, "in") {
     return .{ .buf = r.buf, .off = r.off };
+}
+
+fn useExperts(e: mtl.ComputeEncoder, g: []const x3.Matrix, u: []const x3.Matrix, d: []const x3.Matrix) void {
+    for (0..g.len) |i| {
+        x3.useMatrix(e, g[i]);
+        x3.useMatrix(e, u[i]);
+        x3.useMatrix(e, d[i]);
+    }
 }
 
 fn beginConcurrent(r: *rig_.Rig) rig_.Rig.Pass {
@@ -40,17 +50,7 @@ fn makeMatrix(a: std.mem.Allocator, rig: *rig_.Rig, k: usize, n: usize, halves: 
     const tr = try rig.input(std.mem.sliceAsBytes(tr_h));
     const su = try rig.input(std.mem.sliceAsBytes(su_h));
     const sv = try rig.input(std.mem.sliceAsBytes(sv_h));
-    return .{
-        .trellis = view(tr),
-        .suh = view(su),
-        .svh = view(sv),
-        .k = k,
-        .n = n,
-        .width = w,
-        .codebook = .mul1,
-        .tile_k_stride = (n / 16) * tb,
-        .tile_n_stride = tb,
-    };
+    return .{ .trellis = view(tr), .suh = view(su), .svh = view(sv), .k = k, .n = n, .width = w, .codebook = .mul1, .tile_k_stride = (n / 16) * tb, .tile_n_stride = tb };
 }
 
 fn fillLossyRows(out: []u16, rows: usize, k: usize, seed: u64) void {
@@ -272,12 +272,7 @@ fn testMixedWidthSharedExpertsAndCleanup(a: std.mem.Allocator, device: mtl.Devic
     defer dn_buf.deinit();
     const dn = dn_buf.slice(x3.ExpertDescriptor, count);
     for (0..count) |i| dn[i] = try x3.descriptor(down[i]);
-    const t: lane.ExpertTables = .{
-        .gate = .{ .buf = gu_buf },
-        .up = .{ .buf = gu_buf, .off = count * one },
-        .down = .{ .buf = dn_buf },
-        .count = count,
-    };
+    const t: lane.ExpertTables = .{ .gate = .{ .buf = gu_buf }, .up = .{ .buf = gu_buf, .off = count * one }, .down = .{ .buf = dn_buf }, .count = count };
     var prng = std.Random.DefaultPrng.init(0xD440);
     const xs = try a.alloc(u16, max_r * H);
     defer a.free(xs);
@@ -295,21 +290,13 @@ fn testMixedWidthSharedExpertsAndCleanup(a: std.mem.Allocator, device: mtl.Devic
     const out_rest = try rig.output(max_r * H * 2);
     const sc = try rig.scratch(1 << 20);
     const Pair = struct { w1: x3.Matrix, w3: x3.Matrix };
-    const pairs = [_]Pair{
-        .{ .w1 = w_h10, .w3 = w_h6 },
-        .{ .w1 = w_h10, .w3 = w_h8 },
-        .{ .w1 = w_h6, .w3 = w_h10 },
-    };
+    const pairs = [_]Pair{ .{ .w1 = w_h10, .w3 = w_h6 }, .{ .w1 = w_h10, .w3 = w_h8 }, .{ .w1 = w_h6, .w3 = w_h10 } };
     for (pairs) |pair| {
         for ([_]u32{ 1, 4 }) |rc| {
             const ob = @as(usize, rc) * H * 2;
             {
                 const p0 = rig.begin();
-                for (0..count) |i| {
-                    x3.useMatrix(p0.e, gate[i]);
-                    x3.useMatrix(p0.e, up[i]);
-                    x3.useMatrix(p0.e, down[i]);
-                }
+                useExperts(p0.e, &gate, &up, &down);
                 try lane.gateUp(pipes, p0.e, pair.w1, pair.w3, gRef(x), gRef(sact), gRef(sactq), rc, 30.0, gRef(sc));
                 try lane.proj(pipes, p0.e, w2, gRef(sactq), gRef(sout), rc, false, gRef(sc));
                 try lane.expertsFast(&pipes.fast.?, p0.e, gRef(x), t, gRef(picks), gRef(wts), gRef(sout), gRef(out_seq), gRef(sc), rc, H, EW, topk, 30.0, true);
@@ -317,22 +304,14 @@ fn testMixedWidthSharedExpertsAndCleanup(a: std.mem.Allocator, device: mtl.Devic
             }
             {
                 const p1 = beginConcurrent(rig);
-                for (0..count) |i| {
-                    x3.useMatrix(p1.e, gate[i]);
-                    x3.useMatrix(p1.e, up[i]);
-                    x3.useMatrix(p1.e, down[i]);
-                }
+                useExperts(p1.e, &gate, &up, &down);
                 try lane.moeFastDecode(pipes, p1.e, pair.w1, pair.w3, w2, t, gRef(x), gRef(picks), gRef(wts), gRef(sact), gRef(sactq), gRef(sout), gRef(out_fast), gRef(sc), rc, H, EW, topk, 30.0);
                 try rig.finish(p1);
             }
             try expectBits("mixed_moe_fast", rig.bytes(out_fast, ob), rig.bytes(out_seq, ob), false);
             {
                 const p2 = beginConcurrent(rig);
-                for (0..count) |i| {
-                    x3.useMatrix(p2.e, gate[i]);
-                    x3.useMatrix(p2.e, up[i]);
-                    x3.useMatrix(p2.e, down[i]);
-                }
+                useExperts(p2.e, &gate, &up, &down);
                 const oz_gu = pipes.ozaki != null and oz.small.eligible(pair.w1, rc) and oz.small.eligible(pair.w3, rc);
                 try std.testing.expect(!oz_gu);
                 const sv = try lane.fastDecodeSharedViews(pair.w1, w2, gRef(sc), rc, H, EW, topk);
@@ -379,10 +358,7 @@ fn testNonOzakiWaveBatchAndDefensiveChecks(a: std.mem.Allocator, pipes: *const l
     const y8 = try rig.output(4 * N * 2);
     const ref6 = try rig.output(4 * N * 2);
     const ref8 = try rig.output(4 * N * 2);
-    const items = [_]lane.Wave{
-        .{ .m = m6, .in = gRef(x), .out = gRef(y6), .f32_out = false },
-        .{ .m = m8, .in = gRef(x), .out = gRef(y8), .f32_out = false },
-    };
+    const items = [_]lane.Wave{ .{ .m = m6, .in = gRef(x), .out = gRef(y6) }, .{ .m = m8, .in = gRef(x), .out = gRef(y8) } };
     {
         const p0 = rig.begin();
         try lane.proj(pipes, p0.e, m6, gRef(x), gRef(ref6), 4, false, gRef(sc));
@@ -419,6 +395,188 @@ fn testNonOzakiWaveBatchAndDefensiveChecks(a: std.mem.Allocator, pipes: *const l
     }
 }
 
+fn testConcurrentPr2BatchAndWide(a: std.mem.Allocator, pipes: *const lane.Pipes, rig: *rig_.Rig, sc: rig_.Ref) !void {
+    const K: usize = 256;
+    const N: usize = 128;
+    const m0 = try makeMatrix(a, rig, K, N, 10, 0xF101);
+    const m1 = try makeMatrix(a, rig, K, N, 10, 0xF102);
+    const m_wide = try makeMatrix(a, rig, 128, 16384, 10, 0xF103);
+    const x_h = try a.alloc(u16, 64 * K);
+    defer a.free(x_h);
+    fillLossyRows(x_h, 64, K, 0xF104);
+    const x = try rig.input(std.mem.sliceAsBytes(x_h));
+    // Back-to-back projBatch (encodeDenseBatch) on one .concurrent encoder with lossy/non-finite rows.
+    const b64 = 64 * N * 2;
+    var bufs: [6]rig_.Ref = undefined;
+    for (&bufs) |*b| b.* = try rig.output(b64);
+    const r0, const r1, const y0, const y1, const y2, const y3 = .{ bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5] };
+    const p_ref = rig.begin();
+    try lane.proj(pipes, p_ref.e, m0, gRef(x), gRef(r0), 64, false, gRef(sc));
+    try lane.proj(pipes, p_ref.e, m1, gRef(x), gRef(r1), 64, false, gRef(sc));
+    try rig.finish(p_ref);
+    const ms = [_]x3.Matrix{ m0, m1 };
+    const ins = [_]@FieldType(lane.Wave, "in"){ gRef(x), gRef(x) };
+    for (0..4) |_| {
+        @memset(rig.bytes(y0, b64), 0xAA);
+        @memset(rig.bytes(y1, b64), 0xAA);
+        const pass = beginConcurrent(rig);
+        try std.testing.expect(try lane.projBatch(pipes, pass.e, &ms, &ins, &.{ gRef(y0), gRef(y1) }, 64, false));
+        try std.testing.expect(try lane.projBatch(pipes, pass.e, &ms, &ins, &.{ gRef(y2), gRef(y3) }, 64, false));
+        try rig.finish(pass);
+        try expectBits("pb0", rig.bytes(y0, b64), rig.bytes(r0, b64), false);
+        try expectBits("pb1", rig.bytes(y1, b64), rig.bytes(r1, b64), false);
+        try expectBits("pb2", rig.bytes(y2, b64), rig.bytes(r0, b64), false);
+        try expectBits("pb3", rig.bytes(y3, b64), rig.bytes(r1, b64), false);
+    }
+    // Back-to-back projWaveBatch(trail_barrier=false) + wideR1(trail_barrier=false) on .concurrent.
+    for ([_]u32{ 1, 4 }) |rc| {
+        const bytes = @as(usize, rc) * N * 2;
+        const p0 = rig.begin();
+        try lane.proj(pipes, p0.e, m0, gRef(x), gRef(r0), rc, false, gRef(sc));
+        try lane.proj(pipes, p0.e, m1, gRef(x), gRef(r1), rc, false, gRef(sc));
+        try rig.finish(p0);
+        const w1 = [_]lane.Wave{ .{ .m = m0, .in = gRef(x), .out = gRef(y0) }, .{ .m = m1, .in = gRef(x), .out = gRef(y1) } };
+        const w2 = [_]lane.Wave{ .{ .m = m0, .in = gRef(x), .out = gRef(y2) }, .{ .m = m1, .in = gRef(x), .out = gRef(y3) } };
+        for (0..8) |_| {
+            const pass = beginConcurrent(rig);
+            try lane.projWaveBatch(pipes, pass.e, &w1, rc, gRef(sc), false);
+            try lane.projWaveBatch(pipes, pass.e, &w2, rc, gRef(sc), false);
+            try rig.finish(pass);
+            try expectBits("wb0", rig.bytes(y0, bytes), rig.bytes(r0, bytes), false);
+            try expectBits("wb3", rig.bytes(y3, bytes), rig.bytes(r1, bytes), false);
+        }
+    }
+    const rw = try rig.output(16384 * 2);
+    const yw1 = try rig.output(16384 * 2);
+    const yw2 = try rig.output(16384 * 2);
+    {
+        const p0 = rig.begin();
+        try lane.proj(pipes, p0.e, m_wide, gRef(x), gRef(rw), 1, false, gRef(sc));
+        try rig.finish(p0);
+    }
+    for (0..6) |_| {
+        const pass = beginConcurrent(rig);
+        try oz.small.small_batch.encodeWideR1(&pipes.ozaki.?.small_pipes, pass.e, m_wide, view(x), view(yw1), view(sc), false, false);
+        try oz.small.small_batch.encodeWideR1(&pipes.ozaki.?.small_pipes, pass.e, m_wide, view(x), view(yw2), view(sc), false, false);
+        try rig.finish(pass);
+        try expectBits("wr1_a", rig.bytes(yw1, 16384 * 2), rig.bytes(rw, 16384 * 2), false);
+        try expectBits("wr1_b", rig.bytes(yw2, 16384 * 2), rig.bytes(rw, 16384 * 2), false);
+    }
+    // Defensive aliasing checks for PR #2 dense batch and wide-r1 entry points.
+    const pass = rig.begin();
+    const rs64: x3.Rows = .{ .count = 64, .x_stride = K, .y_stride = N, .output = .bf16 };
+    try std.testing.expectError(error.AliasedExl3View, oz.encodeDenseBatch(&pipes.ozaki.?, pass.e, &ms, &.{ view(x), view(x) }, &.{ view(x), view(y1) }, 64, rs64));
+    try std.testing.expectError(error.AliasedExl3View, oz.small.small_batch.encodeWideR1(&pipes.ozaki.?.small_pipes, pass.e, m_wide, view(x), view(x), view(sc), false, true));
+    try rig.finish(pass);
+}
+
+fn testConcurrentPr2MoeSmallAndMixed(a: std.mem.Allocator, device: mtl.Device, pipes: *const lane.Pipes, rig: *rig_.Rig, sc: rig_.Ref) !void {
+    const H: u32 = 256;
+    const EW: u32 = 128;
+    const count: u32 = 2;
+    const topk: u32 = 2;
+    const rows: u32 = 4;
+    const om = &pipes.ozaki_moe.?;
+    const w1 = try makeMatrix(a, rig, H, EW, 10, 0xF201);
+    const w3 = try makeMatrix(a, rig, H, EW, 10, 0xF202);
+    const w2 = try makeMatrix(a, rig, EW, H, 10, 0xF203);
+    var gate: [2]x3.Matrix = undefined;
+    var up: [2]x3.Matrix = undefined;
+    var down: [2]x3.Matrix = undefined;
+    const ws = [2]u16{ 5, 6 };
+    for (0..count) |i| {
+        gate[i] = try makeMatrix(a, rig, H, EW, ws[i], 0xF210 + i);
+        up[i] = try makeMatrix(a, rig, H, EW, ws[1 - i], 0xF220 + i);
+        down[i] = try makeMatrix(a, rig, EW, H, ws[i], 0xF230 + i);
+    }
+    const bad_m = try makeMatrix(a, rig, H, EW, 4, 0xF23F);
+    const one = @sizeOf(x3.ExpertDescriptor);
+    const g_b = try device.buffer(count * one, mtl.ResourceOptions.shared);
+    defer g_b.deinit();
+    const u_b = try device.buffer(count * one, mtl.ResourceOptions.shared);
+    defer u_b.deinit();
+    const d_b = try device.buffer(count * one, mtl.ResourceOptions.shared);
+    defer d_b.deinit();
+    const bad_b = try device.buffer(count * one, mtl.ResourceOptions.shared);
+    defer bad_b.deinit();
+    for (0..count) |i| {
+        g_b.slice(x3.ExpertDescriptor, count)[i] = try x3.descriptor(gate[i]);
+        u_b.slice(x3.ExpertDescriptor, count)[i] = try x3.descriptor(up[i]);
+        d_b.slice(x3.ExpertDescriptor, count)[i] = try x3.descriptor(down[i]);
+    }
+    bad_b.slice(x3.ExpertDescriptor, count)[0] = try x3.descriptor(bad_m);
+    bad_b.slice(x3.ExpertDescriptor, count)[1] = try x3.descriptor(gate[1]);
+    const t: lane.ExpertTables = .{ .gate = .{ .buf = g_b }, .up = .{ .buf = u_b }, .down = .{ .buf = d_b }, .count = count };
+    const t_bad: lane.ExpertTables = .{ .gate = .{ .buf = bad_b }, .up = .{ .buf = u_b }, .down = .{ .buf = d_b }, .count = count };
+    // Mixed h4/h6 routed pack cleanly falls back (null / false) without error.
+    try std.testing.expect(lane.ozaki_moe_lane.classify(t_bad, H, EW, topk) == null);
+    const x_h = try a.alloc(u16, rows * H);
+    defer a.free(x_h);
+    fillLossyRows(x_h, rows, H, 0xF240);
+    const x_l = try rig.input(std.mem.sliceAsBytes(x_h));
+    const picks = try rig.input(std.mem.sliceAsBytes(&[_]u32{ 0, 1, 1, 0, 0, 1, 1, 0 }));
+    const wts = try rig.input(std.mem.sliceAsBytes(&[_]f32{ 0.6, 0.4, 0.5, 0.5, 0.7, 0.3, 0.2, 0.8 }));
+    const res = try rig.output(rows * 4 * H * 2);
+    const post = try rig.output(rows * 4 * 4);
+    const comb = try rig.output(rows * 16 * 4);
+    @memset(rig.bytes(res, rows * 4 * H * 2), 0x3C);
+    @memset(rig.bytes(post, rows * 4 * 4), 0);
+    @memset(rig.bytes(comb, rows * 16 * 4), 0);
+    const sact = try rig.output(rows * EW * 2);
+    const sactq = try rig.output(rows * EW * 2);
+    const sout = try rig.output(rows * H * 2);
+    const yr = try rig.output(rows * H * 4);
+    const ry = try rig.output(rows * H * 2);
+    const rh = try rig.output(rows * 4 * H * 2);
+    const y1 = try rig.output(rows * H * 2);
+    const h1 = try rig.output(rows * 4 * H * 2);
+    const y2 = try rig.output(rows * H * 2);
+    const h2 = try rig.output(rows * 4 * H * 2);
+    const hc_ref: lane.HcPost = .{ .res = view(res), .post = view(post), .comb = view(comb), .out = view(rh) };
+    const hc1: lane.HcPost = .{ .res = view(res), .post = view(post), .comb = view(comb), .out = view(h1) };
+    const hc2: lane.HcPost = .{ .res = view(res), .post = view(post), .comb = view(comb), .out = view(h2) };
+    const fix0 = om.small_pipes.fixupSlots();
+    {
+        const p0 = rig.begin();
+        try std.testing.expect(!(try lane.ozaki_moe_lane.promptEncode(om, p0.e, gRef(x_l), t_bad, gRef(picks), gRef(wts), gRef(wts), gRef(yr), gRef(sc), rows, H, EW, topk, 30.0)));
+        for (0..count) |i| {
+            x3.useMatrix(p0.e, gate[i]);
+            x3.useMatrix(p0.e, up[i]);
+            x3.useMatrix(p0.e, down[i]);
+        }
+        try lane.gateUp(pipes, p0.e, w1, w3, gRef(x_l), gRef(sact), gRef(sactq), rows, 30.0, gRef(sc));
+        try lane.ozaki_moe_lane.decodeRestPost(&pipes.ozaki.?.small_pipes, &om.small_pipes, p0.e, w1, w3, w2, t, gRef(x_l), gRef(picks), gRef(wts), gRef(sact), gRef(sactq), gRef(sout), gRef(ry), gRef(sc), rows, H, EW, topk, 30.0, hc_ref);
+        try rig.finish(p0);
+    }
+    try std.testing.expect(om.small_pipes.fixupSlots() > fix0);
+    // Back-to-back decodeRestPost(hc!=null) + encodeRouted(hc!=null) on one .concurrent encoder reusing sc.
+    for (0..6) |_| {
+        @memset(rig.bytes(y1, rows * H * 2), 0xAA);
+        @memset(rig.bytes(h2, rows * 4 * H * 2), 0xAA);
+        const pass = beginConcurrent(rig);
+        for (0..count) |i| {
+            x3.useMatrix(pass.e, gate[i]);
+            x3.useMatrix(pass.e, up[i]);
+            x3.useMatrix(pass.e, down[i]);
+        }
+        try lane.ozaki_moe_lane.decodeRestPost(&pipes.ozaki.?.small_pipes, &om.small_pipes, pass.e, w1, w3, w2, t, gRef(x_l), gRef(picks), gRef(wts), gRef(sact), gRef(sactq), gRef(sout), gRef(y1), gRef(sc), rows, H, EW, topk, 30.0, hc1);
+        try lane.ozaki_moe_lane.decodeRestPost(&pipes.ozaki.?.small_pipes, &om.small_pipes, pass.e, w1, w3, w2, t, gRef(x_l), gRef(picks), gRef(wts), gRef(sact), gRef(sactq), gRef(sout), gRef(y2), gRef(sc), rows, H, EW, topk, 30.0, hc2);
+        try rig.finish(pass);
+        try expectBits("moe_y1", rig.bytes(y1, rows * H * 2), rig.bytes(ry, rows * H * 2), false);
+        try expectBits("moe_h1", rig.bytes(h1, rows * 4 * H * 2), rig.bytes(rh, rows * 4 * H * 2), false);
+        try expectBits("moe_y2", rig.bytes(y2, rows * H * 2), rig.bytes(ry, rows * H * 2), false);
+        try expectBits("moe_h2", rig.bytes(h2, rows * 4 * H * 2), rig.bytes(rh, rows * 4 * H * 2), false);
+    }
+    // Defensive bounds/aliasing checks on encodeRouted and encodeGemms.
+    const tiny = try rig.output(16);
+    const bad_hc: oz_moe_s.HcPost = .{ .res = view(res), .post = view(post), .comb = view(comb), .out = view(tiny) };
+    const p2 = rig.begin();
+    try std.testing.expectError(error.AliasedExl3View, oz_moe_s.encodeRouted(&om.small_pipes, p2.e, view(x_l), view(picks), view(wts), .{ .buffer = g_b }, .{ .buffer = u_b }, .{ .buffer = d_b }, null, view(x_l), view(sc), rows, H, EW, topk, count, 30.0, true, null));
+    try std.testing.expectError(error.InvalidExl3View, oz_moe_s.encodeRouted(&om.small_pipes, p2.e, view(x_l), view(picks), view(wts), .{ .buffer = g_b }, .{ .buffer = u_b }, .{ .buffer = d_b }, null, view(y1), view(sc), rows, H, EW, topk, count, 30.0, true, bad_hc));
+    try std.testing.expectError(error.InvalidExl3View, oz_moe.encodeGemms(om, p2.e, view(x_l), view(tiny), count, rows * topk, H, EW, topk, 0, 0, rows * topk));
+    try rig.finish(p2);
+}
+
 pub fn runRegressionTests(a: std.mem.Allocator, device: mtl.Device, rig: *rig_.Rig) !void {
     var pipes = try lane.Pipes.loadWith(device, .{ .fast_moe = true, .moe128 = false, .prefill_ozaki = true, .fast_decode = true });
     defer pipes.deinit();
@@ -428,4 +586,6 @@ pub fn runRegressionTests(a: std.mem.Allocator, device: mtl.Device, rig: *rig_.R
     try testConcurrentFastDecodeSums(a, &pipes, rig);
     try testMixedWidthSharedExpertsAndCleanup(a, device, &pipes, rig);
     try testNonOzakiWaveBatchAndDefensiveChecks(a, &pipes, rig, sc);
+    try testConcurrentPr2BatchAndWide(a, &pipes, rig, sc);
+    try testConcurrentPr2MoeSmallAndMixed(a, device, &pipes, rig, sc);
 }

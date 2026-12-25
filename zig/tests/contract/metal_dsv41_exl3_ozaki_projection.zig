@@ -1,4 +1,4 @@
-//! DeepSeek-V4.1 Ozaki-II dense/fixup and small-row contract: 17 ops and 12 controls over all 25 launches.
+//! DeepSeek-V4.1 Ozaki-II dense/fixup and small-row contract: 20 ops and 15 controls over 40 launches.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");
@@ -18,7 +18,11 @@ const base_small = "dsv41 exl3 ozaki small ";
 
 const kept_mul1 = "0x83DCD12Du";
 const planted_mul1 = "0x83DCD12Eu";
-const kept_guard = "const bool lossy_coord = trunc(s) != s;";
+const kept_guard = "const bool lossy_coord = (trunc(s) != s) || (raw_min_exact > 30);";
+const kept_hlut = "return int2(float2(half2(hl[sa], hl[sb])) * 131072.0f);";
+const planted_hlut = "return int2(float2(half2(hl[sa], hl[sb])) * 131072.0f) ^ int2(16, 0);";
+const kept_s6 = "if (sum_sq <= lim6) n = 6u;";
+const planted_s6 = "if (true) n = 6u;";
 const planted_guard = "const bool lossy_coord = false;";
 const kept_fixup = "if (ex[row] != 0x7fffffff) continue;";
 const planted_fixup = "continue;";
@@ -38,6 +42,8 @@ const planted_small_out_fix = "const bool skip_out_fix = true;";
 pub const Control = enum {
     none,
     mul1_lut,
+    hlut_corrupt,
+    s6_limit_bypass,
     lossy_guard,
     fixup_skip,
     small_sums_lossy_guard,
@@ -47,7 +53,7 @@ pub const Control = enum {
     small_out_lossy_guard,
     small_out_fixup_skip,
 };
-pub const Kind = enum { dense, small_sums, small_rot, small_out };
+pub const Kind = enum { dense, dense_batch, small_sums, small_rot, small_out };
 pub const RowSet = enum { dense_std, dense_k8192, dense_fix, r1, r2, r4, r124 };
 pub const Variant = struct {
     kind: Kind = .dense,
@@ -106,6 +112,11 @@ fn replaceOne(a: std.mem.Allocator, src: []const u8, kept: []const u8, planted: 
     return try std.mem.replaceOwned(u8, a, src, kept, planted);
 }
 
+fn replaceAny(a: std.mem.Allocator, src: []const u8, kept: []const u8, planted: []const u8) ![]u8 {
+    if (std.mem.count(u8, src, kept) == 0) return error.ControlNotPlanted;
+    return try std.mem.replaceOwned(u8, a, src, kept, planted);
+}
+
 fn buildDenseSrc(a: std.mem.Allocator, v: Variant) !?[]u8 {
     var int8: []const u8 = sources.ozaki_int8;
     var s8: []const u8 = sources.ozaki_int8_s8;
@@ -113,8 +124,12 @@ fn buildDenseSrc(a: std.mem.Allocator, v: Variant) !?[]u8 {
     errdefer if (mutated) |m| a.free(m);
     switch (v.ctl) {
         .mul1_lut => {
-            mutated = try replaceOne(a, sources.ozaki_int8, kept_mul1, planted_mul1);
+            mutated = try replaceAny(a, sources.ozaki_int8, kept_mul1, planted_mul1);
             int8 = mutated.?;
+        },
+        .s6_limit_bypass => {
+            mutated = try replaceOne(a, sources.ozaki_int8_s8, kept_s6, planted_s6);
+            s8 = mutated.?;
         },
         .lossy_guard => {
             mutated = try replaceOne(a, sources.ozaki_int8_s8, kept_guard, planted_guard);
@@ -138,7 +153,11 @@ fn buildSmallSrc(a: std.mem.Allocator, v: Variant) !?[]u8 {
     errdefer if (mutated) |m| a.free(m);
     switch (v.ctl) {
         .mul1_lut => {
-            mutated = try replaceOne(a, sources.ozaki_int8, kept_mul1, planted_mul1);
+            mutated = try replaceAny(a, sources.ozaki_int8, kept_mul1, planted_mul1);
+            int8 = mutated.?;
+        },
+        .hlut_corrupt => {
+            mutated = try replaceOne(a, sources.ozaki_int8, kept_hlut, planted_hlut);
             int8 = mutated.?;
         },
         .small_sums_lossy_guard => {
@@ -226,8 +245,15 @@ pub const Proj = struct {
             if (p.v.rows == .r4 and (shape.rows < 3 or shape.rows >= 64)) return false;
         }
         if (!try p.inner.prepare(shape, fill, seed)) return false;
-        if (p.v.kind == .small_sums or p.v.kind == .small_rot) {
+        if (p.v.kind == .small_sums or p.v.kind == .small_rot or p.v.kind == .dense_batch) {
             p.sums_sc = try p.rig.scratch(shape.rows * shape.n * 4);
+        }
+        if (p.v.ctl == .s6_limit_bypass and fill != .nonfinite) {
+            // High dynamic-range clean row (bx = 22) whose exact dot overflows M_6/2 if forced to S=6.
+            const k = shape.k;
+            const x = p.rig.bytes(p.inner.x, shape.rows * k * 2);
+            const row0 = std.mem.bytesAsSlice(u16, x[0 .. k * 2]);
+            for (0..k) |i| row0[i] = c.toBf16(if (i == 0) 2048.0 else 0.015625);
         }
         if (p.v.lossy_input and fill != .nonfinite) {
             const k = shape.k;
@@ -255,6 +281,15 @@ pub const Proj = struct {
         const rows: u32 = @intCast(s.rows);
         const ob: usize = if (p.v.out == .f32) 4 else 2;
         switch (p.v.kind) {
+            .dense_batch => {
+                const mats = [_]ex.Matrix{ p.inner.m, p.inner.m };
+                const xs = [_]ex.View{ view(p.inner.x), view(p.inner.x) };
+                const ys = [_]ex.View{ view(p.inner.y), view(p.sums_sc) };
+                const rs: ex.Rows = .{ .count = rows, .x_stride = s.k, .y_stride = s.n, .output = p.v.out };
+                if (!try oz.encodeDenseBatch(&p.oz, pass.e, &mats, &xs, &ys, rows, rs)) {
+                    try oz_small.encodeOut(&p.oz.small_pipes, pass.e, p.inner.m, view(p.inner.x), view(p.inner.y), rows, p.v.out == .f32, true);
+                }
+            },
             .dense => {
                 const aligned = rows - (rows % 64);
                 if (aligned > 0) {
@@ -490,7 +525,7 @@ fn wanted(only: ?[]const u8, name: []const u8) bool {
 
 const Op = struct { name: []const u8, v: Variant };
 const ops = [_]Op{
-    // Dense CRT + k8192 + zero-sync fixup (all 9 dense launch records)
+    // Dense V2 S=6/7/8 CRT + batch + k8192 + zero-sync fixup (all 24 dense launch records)
     .{ .name = base_dense ++ "h10 bf16", .v = .{ .kind = .dense, .halves = 10, .out = .bf16, .rows = .dense_std } },
     .{ .name = base_dense ++ "h10 f32", .v = .{ .kind = .dense, .halves = 10, .out = .f32, .rows = .dense_std } },
     .{ .name = base_dense ++ "h12 bf16", .v = .{ .kind = .dense, .halves = 12, .out = .bf16, .rows = .dense_std } },
@@ -501,6 +536,11 @@ const ops = [_]Op{
     .{ .name = base_dense ++ "h10 bf16 control lossy_guard", .v = .{ .kind = .dense, .halves = 10, .out = .bf16, .rows = .dense_fix, .ctl = .lossy_guard, .lossy_input = true } },
     .{ .name = base_dense ++ "h10 bf16 control fixup_skip", .v = .{ .kind = .dense, .halves = 10, .out = .bf16, .rows = .dense_fix, .ctl = .fixup_skip, .lossy_input = true } },
     .{ .name = base_dense ++ "k8192 h10 bf16 control fixup_skip_k8192", .v = .{ .kind = .dense, .halves = 10, .out = .bf16, .rows = .dense_k8192, .ctl = .fixup_skip, .lossy_input = true } },
+    .{ .name = base_dense ++ "batch h10 bf16", .v = .{ .kind = .dense_batch, .halves = 10, .out = .bf16, .rows = .dense_fix } },
+    .{ .name = base_dense ++ "batch h12 f32", .v = .{ .kind = .dense_batch, .halves = 12, .out = .f32, .rows = .dense_fix } },
+    .{ .name = base_dense ++ "batch fixup h10 bf16", .v = .{ .kind = .dense_batch, .halves = 10, .out = .bf16, .rows = .dense_fix, .lossy_input = true } },
+    .{ .name = base_dense ++ "batch h10 bf16 control batch_fixup_skip", .v = .{ .kind = .dense_batch, .halves = 10, .out = .bf16, .rows = .dense_fix, .ctl = .fixup_skip, .lossy_input = true } },
+    .{ .name = base_dense ++ "k8192 h10 bf16 control s6_limit_bypass", .v = .{ .kind = .dense, .halves = 10, .out = .bf16, .rows = .dense_k8192, .ctl = .s6_limit_bypass } },
     // Small sums r1/r2/r4 h10/h12 + tf_ozaki_small_fixup (7 small sums records)
     .{ .name = base_small ++ "sums r1 h10 bf16", .v = .{ .kind = .small_sums, .halves = 10, .out = .bf16, .rows = .r1 } },
     .{ .name = base_small ++ "sums r2 h10 bf16", .v = .{ .kind = .small_sums, .halves = 10, .out = .bf16, .rows = .r2 } },
@@ -522,6 +562,7 @@ const ops = [_]Op{
     .{ .name = base_small ++ "out r1 h10 bf16 control small_out_lossy_guard", .v = .{ .kind = .small_out, .halves = 10, .out = .bf16, .rows = .r1, .ctl = .small_out_lossy_guard, .lossy_input = true } },
     .{ .name = base_small ++ "out r2 h10 bf16 control small_out_mul1", .v = .{ .kind = .small_out, .halves = 10, .out = .bf16, .rows = .r2, .ctl = .mul1_lut } },
     .{ .name = base_small ++ "out r4 h10 bf16 control small_out_fixup_skip", .v = .{ .kind = .small_out, .halves = 10, .out = .bf16, .rows = .r4, .ctl = .small_out_fixup_skip, .lossy_input = true } },
+    .{ .name = base_small ++ "out r4 h10 bf16 control small_r4_hlut", .v = .{ .kind = .small_out, .halves = 10, .out = .bf16, .rows = .r4, .ctl = .hlut_corrupt } },
 };
 
 pub const Suite = struct {
