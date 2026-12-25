@@ -114,3 +114,8 @@ pub const records = [_]M{
     .{ .name = moe_small ++ "tf_oz_moe_s_combine", .threads = 256, .tg_memory = 4128, .reserved = 256, .offline = true },
     .{ .name = moe_small ++ "tf_oz_moe_s_combpost", .threads = 256, .tg_memory = 4128, .reserved = 256, .offline = true },
 };
+
+test "DeepSeek-V4.1 Ozaki launches fit every Apple family" {
+    try std.testing.expectEqual(@as(usize, 101), records.len);
+    try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
+}
