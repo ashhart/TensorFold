@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: pin cached prompts as copy-on-write forks for agent swarms (#11733).
+
 - docs: repair 41 broken local links and add CI Markdown link checker (#11717).
 
 - perf(glm54,cuda): add 0-ULP exact looped MLA kernel and contract (#11715).
