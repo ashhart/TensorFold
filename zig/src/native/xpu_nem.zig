@@ -14,14 +14,14 @@ pub const has_gemma4 = @import("xpu_engine_options").gemma4;
 const specs = if (has_gemma4) .{ @import("xpu_nemotron.zig"), @import("xpu_gemma4.zig"), @import("xpu_lfm3.zig"), @import("xpu_inkling2.zig"), @import("xpu_nanbeige43.zig") } else .{ @import("xpu_nemotron.zig"), @import("xpu_lfm3.zig"), @import("xpu_inkling2.zig"), @import("xpu_nanbeige43.zig") };
 
 /// Prompt plus reply tokens when --context names none (and the model's window is larger).
-pub const default_context: i64 = 32768;
+const default_context: i64 = 32768;
 
 fn getenv(name: [:0]const u8) ?[]const u8 {
     return std.mem.span(std.c.getenv(name) orelse return null);
 }
 
 /// The model's window (config.json's max_position_embeddings, text_config's first), 0 when it names none.
-pub fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
+fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return 0;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return 0;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return 0;

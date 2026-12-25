@@ -1,4 +1,4 @@
-//! Inkling 2 Mini behind the lane host on the Intel GPU: forward setup, lane backend and the prompt cache's states.
+//! Inkling 2 Mini behind the lane host on the Intel GPU: forward setup, lane backend and prompt cache states.
 const std = @import("std");
 const xpu = @import("xpu");
 const api = @import("engine_api");
@@ -13,6 +13,9 @@ const DLane = run.dspark_lane.Lane(B, run.open.Dsr);
 
 /// Rows of one prompt chunk (X3's DPAS prompt path runs from 17 rows up).
 const prompt_rows: u32 = 64;
+comptime { // a wider chunk is not tapped for the drafter, and the prompt absorb fails with DraftFeaturesLost
+    std.debug.assert(prompt_rows <= run.dspark.win_rows);
+}
 
 /// One loaded model: the forward's setup, the lane backend over it, and the host that serves it.
 pub const Host = struct {
@@ -106,13 +109,13 @@ fn readMemory(_: ?*anyopaque, reset_peak: bool) ?api.Memory {
 }
 
 /// What the open's failure says, by name, for the errors a checkpoint or a card can cause.
-fn failure(a: Allocator, dir: []const u8, window: u32, e: anyerror) ![]const u8 {
+fn failure(a: Allocator, dir: []const u8, drafter: ?[]const u8, window: u32, e: anyerror) ![]const u8 {
     const name = "inkling2_loop: ";
     return switch (e) {
         error.NoRoomForASlot => std.fmt.allocPrint(a, name ++ "the card has no room for one state slot of {d} tokens; serve with a smaller --context", .{window}),
         error.Inkling2Geometry, error.Inkling2PartialRoom => std.fmt.allocPrint(a, name ++ "{s} has a geometry the Intel GPU kernels do not cover ({s})", .{ dir, @errorName(e) }),
         error.Inkling2Drafter => std.fmt.allocPrint(a, name ++ "--drafter needs a checkpoint with an mtp_config of Mini's width ({s} has none the DSpark kernels cover)", .{dir}),
-        error.DSparkMissingTensor, error.DSparkTensorShape => std.fmt.allocPrint(a, name ++ "the DSpark head of {s} lacks a tensor or has one of another shape", .{dir}),
+        error.DSparkMissingTensor, error.DSparkTensorShape => std.fmt.allocPrint(a, name ++ "the DSpark head lacks a tensor or has one of another shape (the drafter's {s}/mtp.safetensors, or the unembedding of {s})", .{ drafter orelse "?", dir }),
         else => std.fmt.allocPrint(a, name ++ "the Intel GPU engine cannot load {s} ({s})", .{ dir, @errorName(e) }),
     };
 }
@@ -152,7 +155,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     const streams = @max(1, @min(o.lanes, 16));
     const want: u64 = @intFromFloat((o.prompt_cache_gib orelse 4) * (1 << 30));
     const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want, o.vision != null, o.drafter) catch |e| {
-        problem.* = try failure(a, o.dir, context, e);
+        problem.* = try failure(a, o.dir, o.drafter, context, e);
         return null;
     };
     errdefer opened.deinit();
@@ -267,7 +270,7 @@ fn expectBudget(c: run.config.Config, spare: u32) !void {
     const h: *Host = @ptrCast(@alignCast(made.ctx));
     try std.testing.expectEqual(spare > 0, h.host.info_.prompt_cache);
     if (spare == 0) return try std.testing.expect(h.cache == null);
-    // the scoring slot is not a kept state: the store may hold `spare` states and evicts before it asks for one more
+    // the scoring slot is not a kept state: the store holds up to `spare` states and evicts before asking more
     try std.testing.expectEqual(@as(u64, spare) * model.pool.shape.slotBytes(), h.cache.?.budget);
 }
 

@@ -4,7 +4,7 @@ const core = @import("core");
 const bf = @import("bf16_round");
 const proj = @import("xpu_proj.zig");
 const dsp = @import("xpu_dspark.zig");
-const fold_ = @import("xpu_dspark_fold.zig");
+const fold_ = @import("dspark_fold.zig");
 const xw = @import("xpu_weights.zig");
 
 pub const Joined = xw.Joined;
@@ -32,7 +32,7 @@ pub const Layer = struct {
 /// Where everything is, as device addresses.
 pub const Head = struct {
     layers: [max_layers]Layer = undefined,
-    alpha: u64 = 0, // f32 [4][4]: softmax of a fuse_weight row, rounded to bf16 (rows 0..2 the layers, row 3 f_rnn)
+    alpha: u64 = 0, // f32 [4][4]: a fuse_weight row's softmax, rounded to bf16 (rows 0..2 layers, row 3 f_rnn)
     mask: u64 = 0,
     fnorm: u64 = 0,
     f_dflare: u64 = 0,
@@ -208,13 +208,13 @@ pub fn Weights(comptime Dev: type) type {
             defer gpa.free(fw);
             const fb = try gpa.alloc(u16, v);
             defer gpa.free(fb);
-            try fold_.fold(gpa, unembed, std.mem.bytesAsSlice(u16, hw), std.mem.bytesAsSlice(u16, hb), rank, fw, fb, threads);
+            try fold_.fold(gpa, unembed, std.mem.bytesAsSlice(u16, hw), std.mem.bytesAsSlice(u16, hb), rank, fw, fb, .vocab_major, threads);
             out.fold_w = try c.put(&.{std.mem.sliceAsBytes(fw)});
             out.fold_b = try c.put(&.{std.mem.sliceAsBytes(fb)});
             return out;
         }
 
-        /// The head of `ck` (an mtp.safetensors) on the card; `unembed` is the target's head, bf16 [vocab][hidden].
+        /// The head of `ck` (an mtp.safetensors) on the card; `unembed`: the target's head, bf16 [vocab][hidden].
         pub fn load(gpa: std.mem.Allocator, place: X.Place, ck: *core.Checkpoint, why: *Why, g: dsp.Geometry, unembed: []align(1) const u16, threads: usize) !Loaded {
             var count: Cursor = .{};
             _ = try fill(&count, gpa, ck, why, g, unembed, threads);

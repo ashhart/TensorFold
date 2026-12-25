@@ -111,7 +111,7 @@ pub const Tower = struct {
         t.gpa.destroy(t);
     }
 
-    /// One picture's rows from its tower input (`pixels`: tokens x 4 patches x patch_width f32, as `prepare` made it).
+    /// One picture's rows from its tower input (`pixels`: tokens x 4 patches x patch_width f32, from `prepare`).
     pub fn encode(t: *Tower, pixels: []const f32, gh: u32, gw: u32) !Rows {
         const g = t.g;
         const s = t.stream;
