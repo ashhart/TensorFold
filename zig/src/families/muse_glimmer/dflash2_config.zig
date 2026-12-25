@@ -26,6 +26,8 @@ pub const DConfig = struct {
     sel_top_k: u32 = 16,
     taps: [8]u32 = @splat(0),
     ntaps: u32 = 0,
+    out_mult: f32 = 1.0, // the assistant's own logit scale, not the target's (Meta's export: 1.0, no softcap)
+    softcap: f32 = 0.0,
 
     pub fn qDim(c: DConfig) u32 {
         return c.n_heads * c.head_dim;
@@ -79,6 +81,8 @@ pub const DConfig = struct {
             .conv_g = pickU32(df, top, "conv_group_size") orelse 16,
             .sel_rank = pickU32(df, top, "selector_rank") orelse 256,
             .sel_top_k = pickU32(df, top, "selector_top_k") orelse 16,
+            .out_mult = pickF32(df, top, "output_multiplier") orelse 1.0,
+            .softcap = pickF32(df, top, "final_logit_softcapping") orelse 0.0,
         };
         if (top.get("rope_parameters")) |rp| if (rp == .object) {
             if (optF32(rp.object, "rope_theta")) |th| c.rope_theta = th;
@@ -266,6 +270,11 @@ fn needU32(obj: std.json.ObjectMap, key: []const u8) !u32 {
 fn pickU32(df: ?std.json.ObjectMap, top: std.json.ObjectMap, key: []const u8) ?u32 {
     if (df) |d| if (optU32(d, key)) |v| return v;
     return optU32(top, key);
+}
+
+fn pickF32(df: ?std.json.ObjectMap, top: std.json.ObjectMap, key: []const u8) ?f32 {
+    if (df) |d| if (optF32(d, key)) |v| return v;
+    return optF32(top, key);
 }
 
 fn optF32(obj: std.json.ObjectMap, key: []const u8) ?f32 {

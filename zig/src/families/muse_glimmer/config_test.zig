@@ -135,6 +135,20 @@ test "DConfig.parse validates DFlash-2 geometry and enforces topk vocab ceiling"
     }
 }
 
+test "DConfig.parse: the assistant's logit scale is 1.0 with no softcap unless its config sets one" {
+    const a = std.testing.allocator;
+    const plain = try DConfig.parse(a, valid_dflash);
+    try std.testing.expectEqual(@as(f32, 1.0), plain.out_mult);
+    try std.testing.expectEqual(@as(f32, 0.0), plain.softcap);
+    const own_json = try replaceOnce(a, valid_dflash, "\"rope_theta\": 500000.0,",
+        \\"rope_theta": 500000.0, "output_multiplier": 0.5, "final_logit_softcapping": 30,
+    );
+    defer a.free(own_json);
+    const own = try DConfig.parse(a, own_json);
+    try std.testing.expectEqual(@as(f32, 0.5), own.out_mult);
+    try std.testing.expectEqual(@as(f32, 30.0), own.softcap);
+}
+
 test "streamRepackMatrix validates integer and half-bit EXL3 NAX widths" {
     const dummy: mtl.Buffer = .{ .id = @ptrFromInt(8) };
     for ([_]u16{ 4, 5, 6, 7, 8, 10, 12, 14, 16 }) |halves| {
