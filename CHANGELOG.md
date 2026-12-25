@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
+
 - fix(gguf): enforce CPU sliding window attention and require Qwen3 q_norm/k_norm (#11725).
 
 - perf(metal): lossless entropy-coded MXFP4 and FP8 weight decode kernel (#11735).
