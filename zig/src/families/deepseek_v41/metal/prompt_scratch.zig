@@ -214,7 +214,9 @@ pub const Scratch = struct {
         s.yr = L.take(s, &off, R * H * 4);
         inline for (.{ "sg", "su", "sact", "sactq" }) |f| @field(s, f) = L.take(s, &off, R * W * 2);
         s.meta = L.take(s, &off, s.rec.ints * 4);
-        s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
+        // TF_DSV41_EXL3_ROUND's launches also hold their digits (boot.zig reads the same switch)
+        const x3_round = if (try @import("sys").environment.read(bool, "TF_DSV41_EXL3_ROUND", false)) try pipelines.exl3.round_dense.scratchBytes(c) else 0;
+        s.x3 = L.take(s, &off, @max(try pipelines.exl3.scratchBytes(c), x3_round));
         return off;
     }
 

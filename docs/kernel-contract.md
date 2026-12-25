@@ -443,6 +443,15 @@ accumulator. `tf_dsv41_x3x_colnorm` has two registrations that check each column
 weights in float64. Five controls go red: the certificate off (non-finite: a NaN or Inf row keeps its int8 sums), and
 at shapes the digits of x in base 512, the int8 sums 2^-13 too large, every sum redone by a fold without its low
 part, and norms 0.2% short.
+The opt-in `TF_DSV41_EXL3_ROUND` lane (`deepseek_v41/exl3_round_units.metal` and `exl3_round_wide.metal`, M5 tensor
+units) replaces no kernel's bytes: its registrations carry their own check, each fp32 sum against the host's integer
+sum of the same halves and weights rounded once, then the launch's bytes against the default lane's rotate_out of those sums.
+Two registrations, mcg 6 bits to bf16 and 8 bits to fp32, launch `tf_dsv41_x3r_clear`, `tf_dsv41_x3r_prep`, the
+`tf_dsv41_x3r_{12,16}_{1..4}` kernels of the row count and `tf_dsv41_x3r_wide` on the rows the digits cannot hold; two
+more put `tf_dsv41_x3r_wide` on every row. The shapes are the eight dense decode shapes at 1 to 16 rows and three
+prompt launches of 40, 65 and 256 rows, with the row, N and K edges. Five controls go red: no row flagged (non-finite:
+a NaN or Inf row keeps its int8 sums), the wide kernel giving a NaN row zeros (non-finite), and at shapes a sum rounded
+toward zero, the digits of x in base 512, and the wide kernel without its low limb.
 The decode gate/up and down for an expert's slot of 2 to 16 rows (`tf_dsv41_xp_upc_rows`, `tf_dsv41_xp_down_rows`)
 decode its weights once for every row of a pass, each row in the one-row kernel's order: both run with every row on
 the same six experts as well, and a probe holds a launch's act, out and combine output bit-equal to each row launched
