@@ -99,6 +99,12 @@ The turn line shows the first 12 characters of `parent_receipt_sha256` (or `-` w
 
 Failure names are `json`, `schema`, `keys`, `version`, `session_id`, `turn_index`, `hex`, `parent_receipt_sha256`, `parent_state_sha256`, `head`, `tokens_sha256`, `args_sha256`, `state_sha256`, `signature.format`, `field`, `finish_reason` and `kv_fork_id`. Generic scalar type or range failures use `field`; non-object or wrong-container failures use `schema`; unknown or missing keys use `keys`.
 
+```sh
+tensorfold-native session verify --chain FILE.json [--pubkey HEX]
+```
+
+The Zig verifier (`zig/src/core/agent_hibernate/session_chain.zig`, wired through `zig/src/core/agent_hibernate/root.zig`) runs the same R1–R10 checks and prints the same `file:`, `session:`, turn, `FAIL`, `checks:` and `RESULT:` lines with the same exit codes: 0 pass, 1 fail, 2 for an unreadable file or usage error. With `--pubkey HEX` it also requires every non-null `signature` to verify as Ed25519 over `tensorfold-session-receipt-v0\n` followed by the ASCII `receipt_sha256` under that 32-byte key, reporting failures as `signature.value`; without `--pubkey`, signatures are shape-checked only. The existing `--receipt` and `--tfsnap` verification behaviour is unchanged.
+
 ## What stays out
 
-This v0 slice covers the format, the stdlib checker and host tests only. A Zig emitter, a `session verify` command and Ed25519 verification in the checker are follow-up work. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.
+This slice covers the format, the stdlib checker, the Zig verifier and host tests. The Zig emitter that writes chains from `session freeze/thaw/fork` is follow-up work. Ed25519 verification is performed only by the Zig verifier with `--pubkey`; the stdlib checker checks signature shape only. Other chain or turn versions are refused rather than interpreted; a new version needs its own document and domain.
