@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- refactor(kernels): prune 17 unreachable inline kernel helpers (byte-identical device code) (#11764).
+
 - **Signed `.tfimage` compiled model image format** (#11745) — adds the content-addressed `.tfimage` container format (`zig/src/formats/tfimage/`) bundling checkpoint weights, tokenizer, per-chip kernels, schedules, and golden suites with page-aligned Merkle verification and Ed25519 manifest signatures.
 
 - **Fluid Core universal bit-exact channel MoE mixer** (#11741) — adds the strictly 0-ULP universal channel MoE mixer reference with deterministic fixed-order routing and accumulation across dense, top-k, and shared-expert topologies.
