@@ -431,6 +431,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_WARM` | tool, test | other |
 | `TF_DSV41_EXL3_EXACT` | release, tool, test | other |
 | `TF_DSV41_EXL3_REGLEAN` | tool, test | other |
+| `TF_DSV41_EXL3_ROUND` | release, tool, test | other |
 | `TF_DSV41_EXPERT_TOPP` | tool, test | other |
 | `TF_DSV41_EX_STACKS` | tool, test | other |
 | `TF_DSV41_FLOAT_LINEAR` | tool, test | other |

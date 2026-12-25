@@ -11,13 +11,16 @@ pub const Book = x3.format.Codebook;
 pub const Group = struct { name: []const u8, k: usize, n: usize, halves: u16, book: Book };
 
 /// The widths groups cycle over: mcg 2-bit, mul1 2.5-bit, 3INST 3-bit, mul1 4-bit, mcg 2.5-bit.
-pub const widths = [_]struct { u16, Book }{ .{ 4, .mcg }, .{ 5, .mul1 }, .{ 6, .inst3 }, .{ 8, .mul1 }, .{ 5, .mcg } };
+pub const Width = struct { u16, Book };
+pub const widths = [_]Width{ .{ 4, .mcg }, .{ 5, .mul1 }, .{ 6, .inst3 }, .{ 8, .mul1 }, .{ 5, .mcg } };
+/// The widths the dense groups and the head cycle over: `widths`, unless a test of other widths sets its own.
+pub var dense_widths: []const Width = &widths;
 
 /// How a tensor's bytes are drawn.
 pub const Fill = enum { words, su, sv, mul1, mcg };
 
-fn add(a: std.mem.Allocator, out: *std.ArrayList(Group), turn: *usize, name: []const u8, k: usize, n: usize) !void {
-    const w = widths[turn.* % widths.len];
+fn add(a: std.mem.Allocator, out: *std.ArrayList(Group), turn: *usize, name: []const u8, k: usize, n: usize, dense: bool) !void {
+    const w = if (dense) dense_widths[turn.* % dense_widths.len] else widths[turn.* % widths.len];
     turn.* += 1;
     try out.append(a, .{ .name = try a.dupe(u8, name), .k = k, .n = n, .halves = w[0], .book = w[1] });
 }
@@ -41,17 +44,17 @@ pub fn groups(a: std.mem.Allocator, c: *const Config, block: []const u8, layer: 
         .{ "ffn.shared_experts.w3", c.hidden, W, true },
         .{ "engram.wkv", c.hashCols() * c.engram_head_dim, (c.hc_mult + 1) * c.hidden, c.isEngram(layer) },
     };
-    for (dense) |d| if (d[3]) try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.{s}", .{ block, d[0] }), d[1], d[2]);
-    for (0..c.o_groups) |g| try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.attn.wo_a.slice.{d}", .{ block, g }), kg, c.o_lora);
+    for (dense) |d| if (d[3]) try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.{s}", .{ block, d[0] }), d[1], d[2], true);
+    for (0..c.o_groups) |g| try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.attn.wo_a.slice.{d}", .{ block, g }), kg, c.o_lora, true);
     for (0..c.expertsOf(layer).count) |e| for ([_][]const u8{ "w1", "w2", "w3" }) |w| {
         const two = std.mem.eql(u8, w, "w2");
-        try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.ffn.experts.{d}.{s}", .{ block, e, w }), if (two) W else c.hidden, if (two) c.hidden else W);
+        try add(a, out, turn, try std.fmt.bufPrint(&nb, "{s}.ffn.experts.{d}.{s}", .{ block, e, w }), if (two) W else c.hidden, if (two) c.hidden else W, false);
     };
 }
 
 /// The head's group, [hidden] in, [vocab] out.
 pub fn head(a: std.mem.Allocator, c: *const Config, out: *std.ArrayList(Group), turn: *usize) !void {
-    try add(a, out, turn, "head", c.hidden, c.vocab);
+    try add(a, out, turn, "head", c.hidden, c.vocab, true);
 }
 
 /// One tensor of a group: its spec and how its bytes are drawn (`k` scales the output scales).
