@@ -17,6 +17,7 @@ pub const Layer = struct {
     exl3: ?exl3.Experts = null,
     tfq3: ?cuda.tfq3.MoeLayer = null,
     tfq5: ?cuda.tfq5.MoeLayer = null,
+    tfq6: ?cuda.tfq6.MoeLayer = null, // every expert at the rank's width, beside a ModelOpt checkpoint (cuda_tfq6)
     count: usize,
     shared_gu: projection.Proj, // as the checkpoint stores them: bf16, block FP8 or MXFP8
     shared_down: projection.Proj,
@@ -53,6 +54,7 @@ pub const Kernels = struct {
     tfq3_prompt: ?cuda.tfq3.Prompt.Kernels = null,
     tfq3_grouped: bool = false, // TF_GLM_TFQ3_GROUPED_MOE=1 (opt-in): grouped TFQ3 MoE prefill
     tfq5: ?*const cuda.tfq5.Kernels = null,
+    tfq6: ?*const cuda.tfq6.Kernels = null,
     put_slot: cuda.Function,
     prof: ?*prof_mod.Prof = null,
     direct: bool = false, // TF_GLM_MOE_DIRECT=1 (opt-in): see `direct`
@@ -91,6 +93,10 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
     defer if (k.prof) |p| p.mark(stream, .routed);
     if (flat) return exl3.runDirect(k.exl3, stream, l.exl3.?, s.x3, x, x_stride, rows, l.count, d, l.routed.width, l.routed.limit);
     if (l.exl3) |w| return exl3.run(k.exl3, k.experts, stream, w, s.x3, s.plan, x, x_stride, s.pick, slots, rows, l.count, d, l.routed.width, l.routed.limit, prompt, s.ey, s.eact);
+    if (l.tfq6) |tl| {
+        const tk = k.tfq6 orelse return error.FormatNotLoaded;
+        return tk.moe(stream, tl, x, x_stride, s.pick, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, .swiglu_clamp, false, true);
+    }
     if (l.tfq5) |tl| {
         const tk = k.tfq5 orelse return error.FormatNotLoaded;
         var picks_ptr = s.pick;
@@ -150,7 +156,7 @@ pub fn shared(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_s
     const d = l.routed.dims;
     const slots = l.top_k + 1;
     const n = hi - lo;
-    const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null;
+    const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null and l.tfq6 == null;
     const eb: usize = if (bf16_slots) 2 else 4;
     try project(k, stream, l, s, x, x_stride, lo, hi);
     if (direct(k, l, hi, prompt)) {
@@ -175,7 +181,7 @@ pub fn project(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_
 
 /// The already-filled slot rows, summed in slot order into out fp32 (any range, same bits).
 pub fn combine(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, lo: usize, hi: usize, prompt: bool, out: u64) !void {
-    const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null;
+    const bf16_slots = prompt and l.exl3 == null and l.tfq3 == null and l.tfq5 == null and l.tfq6 == null;
     const eb: usize = if (bf16_slots) 2 else 4;
     try glue.combine(k.set, stream, s.ey + lo * (l.top_k + 1) * l.routed.dims * eb, !bf16_slots, s.wts + lo * (l.top_k + 1) * 4, out, hi - lo, l.routed.dims, l.top_k + 1);
 }

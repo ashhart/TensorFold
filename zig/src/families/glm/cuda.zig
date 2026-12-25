@@ -58,6 +58,7 @@ pub const lanes = @import("cuda_lanes.zig");
 pub const copy_policy = @import("cuda_copy_policy.zig");
 pub const lane_costs = @import("cuda_lane_costs.zig");
 pub const native = @import("cuda_native.zig");
+pub const tfq6 = @import("cuda_tfq6.zig");
 pub const native_dsa = @import("cuda_native_dsa.zig"); // full GLM-5.3 (glm_moe_dsa)
 pub const snapshots = @import("cuda_snapshots.zig");
 pub const kv_host = @import("cuda_kv_host.zig");
