@@ -32,6 +32,7 @@ pub const State = struct {
 pub const Experts = struct {
     ctx: *anyopaque,
     run: *const fn (ctx: *anyopaque, layer: u32, x: Ptr, pick: Ptr, rows: u32, eo: Ptr) anyerror!void,
+    decode_rows: u32, // calls of up to this many rows run with no host round trip, so a graph may capture them
 };
 
 /// A picture's rows (BF16 on the card) that replace the call's embedded rows from `row`.
@@ -145,7 +146,7 @@ pub fn Forward(comptime Dev: type) type {
             if (!head.record) recorded.log = null;
             const st = &recorded;
             const f = try stage(s, loaded.text.c.text, k.attn[1].geometry, st, x, chains);
-            if (comptime @hasDecl(Dev, "replay")) if (replayKey(st, head, f, chains)) |key| {
+            if (comptime @hasDecl(Dev, "replay")) if (replayKey(st, head, f, chains, ex)) |key| {
                 if (try Dev.replay.play(s, key)) return;
                 if (Dev.replay.record(s, key)) {
                     body(k, s, loaded, st, x, ex, chains, head, f) catch |e| {
@@ -158,9 +159,10 @@ pub fn Forward(comptime Dev: type) type {
             return body(k, s, loaded, st, x, ex, chains, head, f);
         }
 
-        /// The call's launches are the same for the same key: decode windows the grouped experts take, no pictures.
-        fn replayKey(st: *const State, head: Head, f: Frame, chains: []const Chain) ?Dev.replay.Key {
-            if (f.prompt or f.rows > experts_max_rows or head.images.len != 0 or head.stop != 0) return null;
+        /// A key fixes the call's launches: decode windows the grouped experts take with no readback, no pictures.
+        fn replayKey(st: *const State, head: Head, f: Frame, chains: []const Chain, ex: Experts) ?Dev.replay.Key {
+            if (f.prompt or f.rows > @min(experts_max_rows, ex.decode_rows)) return null;
+            if (head.images.len != 0 or head.stop != 0) return null;
             var taps: ?Dev.replay.Taps = null;
             if (head.taps) |tp| {
                 if (tp.flat) return null;
@@ -409,7 +411,7 @@ pub fn Forward(comptime Dev: type) type {
             return at(st.log, g.logOffset(visit, kind, st.slots));
         }
 
-        /// The attention, key and value gates in one down and one output launch when their weights lie side by side.
+        /// The attention, key and value gates as one down and one output launch when their weights are adjacent.
         fn gates3(k: *const Kernels, s: Dev.Stream, lw: anytype, x: *const Scratch, rows: u32, msg: Ptr, mrinv: Ptr, stacked: bool) !void {
             const g = k.loop.geometry;
             const ctl = lw.controllers;
