@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA:** Fix shared MTP batch keys-only row offsets on full GLM (#11791, @Bizuayeu).
+
 - CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
 
 - KV Fork & GLM: fix lookahead prefix fork pinning (`400 kv_fork_mismatch`) and report exact GLM held pool pages (#11816).
