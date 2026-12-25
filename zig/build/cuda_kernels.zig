@@ -100,6 +100,9 @@ pub const kernels = [_]Kernel{
     .{ .name = "flashnext_gdn_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_gdn" }, // the same chain at Qwen4-35B-A3B's 32 value heads
     .{ .name = "flashnext_batch", .flags = &.{ "-O3", "--fmad=false" } }, // ours: Flash Next's batched prompt pass glue
     .{ .name = "flashnext_batch_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_batch" }, // the same pass at 32 value heads
+    // Volta sm_70 TP=4 quarter-head DeltaNet batch fatbins (125B: NV=12, 35B: NV=8).
+    .{ .name = "flashnext_batch_h4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NK=4", "-DFLASHNEXT_NV=12" }, .src = "flashnext_batch", .min_sm = 70, .max_sm = 70 },
+    .{ .name = "flashnext_batch_qwen4_h4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NK=4", "-DFLASHNEXT_NV=8" }, .src = "flashnext_batch", .min_sm = 70, .max_sm = 70 },
     .{ .name = "flashnext_mtp", .flags = &.{"-O3"} }, // ours: Flash Next's MTP drafts, a row's best score and log-sum-exp
     .{ .name = "qmm", .flags = &.{"-O3"}, .min_sm = 80 }, // cuda/kernels/qmm.py lane matmul, groups of 32
     .{ .name = "experts_rows", .flags = &.{"-O3"}, .min_sm = 80 }, // experts.cu's decode sums over a window or prompt chunk's rows
@@ -298,6 +301,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "torch_nemotron_constants", .src = "torch_ops/nemotron_constants", .flags = torch_ops },
     .{ .name = "roce_gather", .src = "roce_gather", .flags = glue }, // b12x's one-shot RoCE all-gather, any world on a mesh
     .{ .name = "roce_bulk", .src = "roce_bulk", .flags = glue },
+    // Volta sm_70 direct CUDA IPC P2P gather and rank-order FP32 sum.
+    .{ .name = "p2p_collective", .src = "p2p_collective", .flags = glue, .min_sm = 70, .max_sm = 70 },
     .{ .name = "l2pf", .src = "deepseek_v41/l2pf", .flags = &.{"-O3"} }, // DeepSeek V4.1's L2 prefetch of a weight table, as GLM's too (records: glm_l2pf_pending.zig)
     .{ .name = "l2pace", .src = "deepseek_v41/l2pace", .flags = &.{"-O3"} }, // and its paced form
     .{ .name = "muse_dflash", .src = "muse_spark/dflash", .flags = glue }, // Muse Spark: DFlash2 drafter glue

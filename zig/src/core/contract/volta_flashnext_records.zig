@@ -13,8 +13,8 @@ fn r(name: []const u8, sym: []const u8, img: []const u8, threads: u32, dynamic: 
 /// Active sm_70 kernels for Qwen4-35B NVFP4: qmmf, nvfp4_experts, experts, route_rows, norms, flashnext_*.
 pub const sm70 = [_]CudaRecord{
     // nvfp4_experts: row1 decode/verify, classic/waves/half decode, FACT64 and FACT128 prompt tiles
-    r("nvfp4_experts volta tf_nvfp4_sm70_row1_up", "tf_nvfp4_sm70_row1_up", "nvfp4_experts", 128, 0, false),
-    r("nvfp4_experts volta tf_nvfp4_sm70_row1_down", "tf_nvfp4_sm70_row1_down", "nvfp4_experts", 128, 0, false),
+    r("nvfp4_experts volta tf_nvfp4_sm70_row1_up", "tf_nvfp4_sm70_row1_up", "nvfp4_experts", 32, 0, false),
+    r("nvfp4_experts volta tf_nvfp4_sm70_row1_down", "tf_nvfp4_sm70_row1_down", "nvfp4_experts", 32, 0, false),
     r("nvfp4_experts volta decode gate-up", "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "nvfp4_experts", 128, 0, false),
     r("nvfp4_experts volta decode down f32", "_ZN16tf_nvfp4_experts19nvfp4_expert_kernelILi1ELi0ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "nvfp4_experts", 128, 0, false),
     r("nvfp4_experts volta waves gate-up", "_ZN16tf_nvfp4_experts18nvfp4_expert_wavesILi2ELi2ELi4EEEvPK13__nv_bfloat16iiPK5uint4PKfiiPKiSA_SA_Pvifi", "nvfp4_experts", 128, 0, false),
@@ -221,4 +221,20 @@ pub const sm70 = [_]CudaRecord{
     r("flashnext_mtp volta fn_row_best_max", "fn_row_best_max", "flashnext_mtp", 32, 0, false),
     r("flashnext_mtp volta fn_row_best_sum", "fn_row_best_sum", "flashnext_mtp", 32, 0, false),
     r("flashnext_mtp volta fn_row_topk", "fn_row_topk", "flashnext_mtp", 1024, 0, false),
+    // p2p_collective: Volta sm_70 direct CUDA IPC P2P all-gather and rank-order FP32 all-reduce
+    r("p2p_collective volta tf_p2p_gather", "tf_p2p_gather", "p2p_collective", 256, 0, false),
+    r("p2p_collective volta tf_p2p_sum_f32", "tf_p2p_sum_f32", "p2p_collective", 256, 0, false),
+    // flashnext_batch*_h4: Volta sm_70 TP=4 quarter-head DeltaNet kernels (125B and 35B)
+    r("flashnext_batch_h4 volta fn_gdn_front", "fn_gdn_front", "flashnext_batch_h4", 256, 0, false),
+    r("flashnext_batch_h4 volta fn_gdn_rows", "fn_gdn_rows", "flashnext_batch_h4", 128, 0, false),
+    r("flashnext_batch_h4 volta fn_gdn_rows_to", "fn_gdn_rows_to", "flashnext_batch_h4", 128, 0, false),
+    r("flashnext_batch_h4 volta fn_gdn_norm", "fn_gdn_norm", "flashnext_batch_h4", 128, 0, false),
+    r("flashnext_batch_h4 volta fn_gdn_chain_tpr", "fn_gdn_chain_tpr", "flashnext_batch_h4", 256, 49664, true),
+    r("flashnext_batch_h4 volta fn_gdn_fused", "fn_gdn_fused", "flashnext_batch_h4", 384, 82496, true),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_front", "fn_gdn_front", "flashnext_batch_qwen4_h4", 256, 0, false),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_rows", "fn_gdn_rows", "flashnext_batch_qwen4_h4", 128, 0, false),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_rows_to", "fn_gdn_rows_to", "flashnext_batch_qwen4_h4", 128, 0, false),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_norm", "fn_gdn_norm", "flashnext_batch_qwen4_h4", 128, 0, false),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_chain_tpr", "fn_gdn_chain_tpr", "flashnext_batch_qwen4_h4", 256, 49664, true),
+    r("flashnext_batch_qwen4_h4 volta fn_gdn_fused", "fn_gdn_fused", "flashnext_batch_qwen4_h4", 384, 82496, true),
 };

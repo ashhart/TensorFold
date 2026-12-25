@@ -107,9 +107,10 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "nc_dsa_topk_par")) return &nc_dsa_topk_par_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_vision")) return &mg_vision_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
+    if (std.mem.eql(u8, name, "p2p_collective")) return kk.p2p_collective;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
-    inline for (.{ "flashnext_gdn_qwen4", "flashnext_batch_qwen4", "flashnext_hc_qwen4", "flashnext_hcn_qwen4" }) |n|
+    inline for (.{ "flashnext_gdn_qwen4", "flashnext_batch_qwen4", "flashnext_hc_qwen4", "flashnext_hcn_qwen4", "flashnext_batch_h4", "flashnext_batch_qwen4_h4" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;

@@ -560,6 +560,9 @@ pub fn run(gpu: check.Gpu, opt: shard.Options) !void {
     const qmmf_volta = try @import("contract_volta_qmmf.zig").Group.create(a, gpu, s, &kernels);
     defer qmmf_volta.destroy();
 
+    const p2p_g = try @import("contract_volta_p2p.zig").Group.create(a, gpu, s, &kernels);
+    defer p2p_g.destroy();
+
     const sh = opt.effectiveShard();
     var t_start: i96 = t0;
     var listed: usize = 0;

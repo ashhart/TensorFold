@@ -36,9 +36,14 @@ pub fn load(l: *const q.Lane) !Set {
     return set;
 }
 
-/// With the switch on: the added instances, and the threshold from the current device's SM count.
+/// With the switch on (or by default on Volta sm_70): the added instances and the SM-scaled threshold.
 pub fn apply(l: *q.Lane, d: *const Driver) !void {
-    if (!try on()) return;
+    return applyFor(l, d, 8);
+}
+
+pub fn applyFor(l: *q.Lane, d: *const Driver, capability_major: u32) !void {
+    const enabled = try @import("sys").environment.read(bool, "TF_QMMF_HALF_BN", capability_major < 8);
+    if (!enabled) return;
     const set = try load(l);
     var dev: abi.Device = 0;
     try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
@@ -46,6 +51,7 @@ pub fn apply(l: *q.Lane, d: *const Driver) !void {
     try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
     l.half_n = set;
     l.half_below = try below(@intCast(@max(sms, 1)));
+    if (capability_major < 8 and l.half_below != 0) l.quarter_below = q.quarter_below_default;
 }
 
 test "half tiles for FP4, FP8 and FP8G: qmmf.cu's names and shared bytes, and the 16-row calls that take them" {

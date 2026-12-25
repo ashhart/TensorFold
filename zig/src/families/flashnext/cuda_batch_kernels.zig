@@ -113,6 +113,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             experts: cuda.Module,
             rows: cuda.Module,
             batch: cuda.Module,
+            batch_h4: cuda.Module,
             /// The core's expert plan and its rows kernels.
             router: cuda.grouped.Router,
             moe: cuda.experts.RowsExperts,
@@ -148,9 +149,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             expert_tile: ?cuda.experts_tile.Tile = null,
             /// Opt-in parallel-V bit-exact GDN prefill chain (TF_FLASHNEXT_GDN_VSPLIT=1, Qwen4-35B-A3B).
             gdn_vsplit: ?GdnVsplit = null,
-            /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
+            /// The DeltaNet kernels for full heads, half heads (_h8), and TP=4 quarter heads (batch_h4).
             gdn: Gdn,
             gdn_h8: Gdn,
+            gdn_h4: Gdn,
             gdn_prompt: ?cuda.Function = null,
             /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log and ReplaySSM chains.
             front_log: cuda.Function,
@@ -204,6 +206,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.rows.handle != null) k.rows.unload();
                 k.batch = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_batch_qwen4 else cuda.kernels.flashnext_batch);
                 errdefer k.batch.unload();
+                const h4_img = if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_batch_qwen4_h4 else cuda.kernels.flashnext_batch_h4;
+                k.batch_h4 = if (cap == 70 and h4_img.len > 0) try cuda.Module.load(d, h4_img) else none_mod;
+                errdefer if (k.batch_h4.handle != null) k.batch_h4.unload();
                 if (k.qmm.handle != null) {
                     k.lane = try k.qmm.function(cubin_qmm);
                     try k.lane.allowDynamicShared(qmm_smem);
@@ -281,6 +286,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.select_cl = if (cap >= 90) try k.batch.function("fn_qsa_select_cl") else null;
                 k.gdn = try Gdn.load(k.batch, "");
                 k.gdn_h8 = try Gdn.load(k.batch, "_h8");
+                if (k.batch_h4.handle != null) {
+                    k.gdn_h4 = try Gdn.load(k.batch_h4, "");
+                } else {
+                    inline for (@typeInfo(Gdn).@"struct".field_names) |f| @field(k.gdn_h4, f) = none_fn;
+                }
                 k.gdn_prompt = try k.batch.function("fn_gdn_rows_prompt");
                 k.front_log = try k.batch.function("fn_gdn_front_log");
                 k.chain_late = try k.batch.function("fn_gdn_rows_late");
@@ -321,10 +331,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUND_PROFILE", false) catch false;
             }
 
-            /// The DeltaNet kernels for a layer's heads `h`: full, or the `_h8` twins for half.
+            /// The DeltaNet kernels for a layer's heads `h`: full, `_h8` for half, or `batch_h4` for quarter.
             pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
                 if (h.eql(.full)) return &k.gdn;
                 if (h.eql(.half)) return &k.gdn_h8;
+                if (h.eql(.quarter)) return if (k.gdn_h4.front.handle != null) &k.gdn_h4 else error.RowShape;
                 return error.RowShape;
             }
 
@@ -386,6 +397,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     k.affine8_mod.unload();
                 }
                 k.native_lane.unload();
+                if (k.batch_h4.handle != null) k.batch_h4.unload();
                 k.batch.unload();
                 if (k.rows.handle != null) k.rows.unload();
                 k.experts.unload();
@@ -406,15 +418,22 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             inline for (names, 0..) |field, i| {
                 @field(k.gdn, field) = .{ .d = &driver, .handle = @ptrFromInt(0x100 + i) };
                 @field(k.gdn_h8, field) = .{ .d = &driver, .handle = @ptrFromInt(0x200 + i) };
+                @field(k.gdn_h4, field) = .{ .d = &driver, .handle = @ptrFromInt(0x300 + i) };
             }
             const half = try k.gdnSet(.half);
             const full = try k.gdnSet(.full);
+            const quarter = try k.gdnSet(.quarter);
             try std.testing.expectEqual(k.gdn_h8.front.handle, half.front.handle);
             try std.testing.expectEqual(k.gdn_h8.chain.handle, half.chain.handle);
+            try std.testing.expectEqual(k.gdn_h4.front.handle, quarter.front.handle);
+            try std.testing.expectEqual(k.gdn_h4.chain.handle, quarter.chain.handle);
             try std.testing.expectEqual(k.gdn.front.handle, full.front.handle);
             try std.testing.expectEqual(k.gdn.chain.handle, full.chain.handle);
-            inline for (names) |field| try std.testing.expect(@field(half, field).handle != @field(full, field).handle);
-            try std.testing.expectError(error.RowShape, k.gdnSet(.{ .nk = 4, .nv = 12, .q = 6, .kv = 1 }));
+            inline for (names) |field| {
+                try std.testing.expect(@field(half, field).handle != @field(full, field).handle);
+                try std.testing.expect(@field(quarter, field).handle != @field(half, field).handle);
+            }
+            try std.testing.expectError(error.RowShape, k.gdnSet(.{ .nk = 2, .nv = 6, .q = 3, .kv = 1 }));
         }
 
         var caps_attribute_device: ?cuda.abi.Device = null;
