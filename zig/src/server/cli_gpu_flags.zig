@@ -12,7 +12,7 @@ const int = cli.int;
 const float = cli.float;
 const gib = cli.gib;
 
-pub const flags = [_]cli.Flag{ .{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }, .{ .name = "--auto-serve-tuner", .native = true } };
+pub const flags = [_]cli.Flag{ .{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }, .{ .name = "--auto-serve-tuner", .native = true }, .{ .name = "--autotune-serve", .kind = .store_true, .native = true } };
 
 /// The CUDA build's --device, --segments and --precision; false for any other flag.
 pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Usage) error{ Usage, OutOfMemory }!bool {
@@ -53,6 +53,8 @@ pub fn gpuFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Us
     if (is(name, "--auto-serve-tuner")) {
         out.auto_serve_tuner = std.meta.stringToEnum(api.AutoServeMode, v) orelse
             return fail(u, a, "argument --auto-serve-tuner: expected off, shadow or canary: '{s}'", .{v});
+    } else if (is(name, "--autotune-serve")) {
+        out.auto_serve_tuner = .canary;
     } else if (is(name, "--tp")) {
         const n = try int(u, a, name, v);
         if (n < 1 or n > 64) return fail(u, a, "argument --tp: a world from 1 to 64: '{s}'", .{v});
@@ -207,4 +209,8 @@ test "--auto-serve-tuner defaults to off and accepts only off, shadow or canary"
     try std.testing.expect(try gpuFlag(a, &args, "--auto-serve-tuner", "canary", &u));
     try std.testing.expectEqual(api.AutoServeMode.canary, args.auto_serve_tuner);
     try std.testing.expectError(error.Usage, gpuFlag(a, &args, "--auto-serve-tuner", "auto", &u));
+
+    var shorthand: Args = .{};
+    try std.testing.expect(try gpuFlag(a, &shorthand, "--autotune-serve", "", &u));
+    try std.testing.expectEqual(api.AutoServeMode.canary, shorthand.auto_serve_tuner);
 }
