@@ -220,9 +220,21 @@ pub const Lane = struct {
     clusters: bool, // sm_90 on: slices meet in a cluster's shared memory
     pdl: bool = false, // decode launches dependent (qmmf_kernel waits after its weight loads); weights fixed after load
 
+    pub fn selectImage(capability_major: u32, use_vtc: bool, base: []const u8, vtc: []const u8) []const u8 {
+        return @import("volta_fp16.zig").pick(base, vtc, capability_major == 7 and use_vtc);
+    }
+
     pub fn load(d: *const Driver, capability_major: u32) !Lane {
         if (!kernels.available) return error.BuiltWithoutKernels;
-        var mod = try Module.load(d, kernels.qmmf);
+        const volta_fp16 = @import("volta_fp16.zig");
+        const use_vtc = capability_major == 7 and try volta_fp16.active(d);
+        if (use_vtc and kernels.qmmf_vtc.len > 0) std.log.info("flashnext: Volta sm_70 FP16 Tensor Core (mma.m8n8k4) path active (TF_CUDA_VOLTA_FP16=1)", .{});
+        return loadImage(d, capability_major, selectImage(capability_major, use_vtc, kernels.qmmf, kernels.qmmf_vtc));
+    }
+
+    pub fn loadImage(d: *const Driver, capability_major: u32, image: []const u8) !Lane {
+        if (!kernels.available or image.len == 0) return error.BuiltWithoutKernels;
+        var mod = try Module.load(d, image);
         errdefer mod.unload();
         var l: Lane = .{
             .mod = mod,
@@ -482,6 +494,20 @@ pub fn packBf16(out: []u16, w: []const u16, n: usize, k: usize) void {
         const row = (tg / (k / group)) * 64 + jj * 8 + lane / 4;
         const col = (tg % (k / group)) * group + kt * 16 + 2 * (lane % 4) + (e & 1) + 8 * (e >> 1);
         o.* = if (row < n) w[row * k + col] else 0;
+    }
+}
+
+test "qmmf lane selection owner picks qmmf_vtc only on capability_major 7 with active sm_70 and payload" {
+    const vf = @import("volta_fp16.zig");
+    const base = "qmmf";
+    const vtc = "qmmf_vtc";
+    try std.testing.expectEqualStrings(base, Lane.selectImage(7, vf.enabledFor(7, 0, false), base, vtc));
+    try std.testing.expectEqualStrings(vtc, Lane.selectImage(7, vf.enabledFor(7, 0, true), base, vtc));
+    try std.testing.expectEqualStrings(base, Lane.selectImage(7, vf.enabledFor(7, 0, true), base, &.{}));
+    for ([_]u32{ 8, 9, 12 }) |maj| try std.testing.expectEqualStrings(base, Lane.selectImage(maj, vf.enabledFor(7, 0, true), base, vtc));
+    for ([_][2]u32{ .{ 7, 5 }, .{ 8, 0 }, .{ 8, 6 }, .{ 8, 9 }, .{ 12, 0 }, .{ 12, 1 } }) |cc| {
+        try std.testing.expectEqualStrings(base, Lane.selectImage(cc[0], vf.enabledFor(cc[0], cc[1], true), base, vtc));
+        try std.testing.expect(!try vf.activeFor(cc[0], cc[1]));
     }
 }
 

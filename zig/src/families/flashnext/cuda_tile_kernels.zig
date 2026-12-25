@@ -62,6 +62,12 @@ pub const TileKernels = struct {
     fexp_idx_down: cuda.Function,
 
     /// `qwen4`: the 256-wide low-rank build of the read-out tiles (Qwen4-35B-A3B), else Flash Next's 320.
+    pub fn selectHcnImage(qwen4: bool, use_vtc: bool, base_125b: []const u8, vtc_125b: []const u8, base_qwen4: []const u8, vtc_qwen4: []const u8) []const u8 {
+        const base = if (qwen4) base_qwen4 else base_125b;
+        const vtc = if (qwen4) vtc_qwen4 else vtc_125b;
+        return cuda.volta_fp16.pick(base, vtc, use_vtc);
+    }
+
     pub fn load(d: *const cuda.Driver, qwen4: bool) !TileKernels {
         var k: TileKernels = undefined;
         const none_mod: cuda.Module = .{ .d = d, .handle = null };
@@ -106,7 +112,9 @@ pub const TileKernels = struct {
             k.hcf_down = none_fn;
             k.hcf_up = none_fn;
         }
-        k.hcn_mod = try cuda.Module.load(d, if (qwen4) cuda.kernels.flashnext_hcn_qwen4 else cuda.kernels.flashnext_hcn);
+        const use_vtc = try cuda.volta_fp16.active(d);
+        const hcn_img = selectHcnImage(qwen4, use_vtc, cuda.kernels.flashnext_hcn, cuda.kernels.flashnext_hcn_vtc, cuda.kernels.flashnext_hcn_qwen4, cuda.kernels.flashnext_hcn_qwen4_vtc);
+        k.hcn_mod = try cuda.Module.load(d, hcn_img);
         errdefer k.hcn_mod.unload();
         for (&k.hcn_down, hcn_down_names, hcn_down_mt) |*f, sym, mt| {
             f.* = try k.hcn_mod.function(sym);
@@ -136,3 +144,23 @@ pub const TileKernels = struct {
         if (k.fact_mod.handle != null) k.fact_mod.unload();
     }
 };
+
+test "tile kernels selection owner picks 125B and Qwen4 HCN VTC only on active sm_70" {
+    const std = @import("std");
+    const vf = cuda.volta_fp16;
+    const b125 = "flashnext_hcn";
+    const v125 = "flashnext_hcn_vtc";
+    const bq4 = "flashnext_hcn_qwen4";
+    const vq4 = "flashnext_hcn_qwen4_vtc";
+    try std.testing.expectEqualStrings(b125, TileKernels.selectHcnImage(false, vf.enabledFor(7, 0, false), b125, v125, bq4, vq4));
+    try std.testing.expectEqualStrings(v125, TileKernels.selectHcnImage(false, vf.enabledFor(7, 0, true), b125, v125, bq4, vq4));
+    try std.testing.expectEqualStrings(b125, TileKernels.selectHcnImage(false, vf.enabledFor(7, 0, true), b125, &.{}, bq4, vq4));
+    try std.testing.expectEqualStrings(bq4, TileKernels.selectHcnImage(true, vf.enabledFor(7, 0, false), b125, v125, bq4, vq4));
+    try std.testing.expectEqualStrings(vq4, TileKernels.selectHcnImage(true, vf.enabledFor(7, 0, true), b125, v125, bq4, vq4));
+    try std.testing.expectEqualStrings(bq4, TileKernels.selectHcnImage(true, vf.enabledFor(7, 0, true), b125, v125, bq4, &.{}));
+    for ([_][2]u32{ .{ 7, 5 }, .{ 8, 0 }, .{ 8, 6 }, .{ 8, 9 }, .{ 12, 0 }, .{ 12, 1 } }) |cc| {
+        try std.testing.expectEqualStrings(b125, TileKernels.selectHcnImage(false, vf.enabledFor(cc[0], cc[1], true), b125, v125, bq4, vq4));
+        try std.testing.expectEqualStrings(bq4, TileKernels.selectHcnImage(true, vf.enabledFor(cc[0], cc[1], true), b125, v125, bq4, vq4));
+        try std.testing.expect(!try vf.activeFor(cc[0], cc[1]));
+    }
+}

@@ -82,6 +82,8 @@ test "volta sm_70 Gate 5 records: unique names and symbols, exact sm_70 bounds, 
     var seen_p256_ids = false;
     var seen_row1_up = false;
     var seen_row1_down = false;
+    var vtc_images: std.StringHashMapUnmanaged(void) = .empty;
+    defer vtc_images.deinit(std.testing.allocator);
     for (sm70, 0..) |r, i| {
         try std.testing.expectEqual(@as(u32, 70), r.launch.min_sm);
         try std.testing.expectEqual(@as(u32, 70), r.launch.max_sm);
@@ -99,6 +101,10 @@ test "volta sm_70 Gate 5 records: unique names and symbols, exact sm_70 bounds, 
         }
         if (std.mem.eql(u8, r.launch.symbol, "tf_nvfp4_sm70_row1_up")) seen_row1_up = true;
         if (std.mem.eql(u8, r.launch.symbol, "tf_nvfp4_sm70_row1_down")) seen_row1_down = true;
+        if (std.mem.endsWith(u8, r.launch.image, "_vtc")) try vtc_images.put(std.testing.allocator, r.launch.image, {});
     }
     try std.testing.expect(seen_gdn and seen_norm and seen_sums and seen_p256_ids and seen_row1_up and seen_row1_down);
+    try std.testing.expectEqual(@as(usize, 5), vtc_images.count());
+    for ([_][]const u8{ "qmmf_vtc", "nvfp4_experts_vtc", "flashnext_attn_vtc", "flashnext_hcn_vtc", "flashnext_hcn_qwen4_vtc" }) |img|
+        try std.testing.expect(vtc_images.contains(img));
 }

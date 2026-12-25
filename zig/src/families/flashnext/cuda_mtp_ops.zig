@@ -122,7 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 tri: Tri,
                 h: *Head,
                 main: ?Main = null,
-
+                prompt_rows: ?@import("cuda_logprobs.zig").PromptRows = null,
                 const Self = @This();
 
                 fn forwardMain(o: Self, seq: *prompt.Seq, ids: []const u32, hooks: batch.Hooks) !void {
@@ -140,7 +140,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
                     d.media = if (seq.media) |*m| m.view() else null;
                     const last = stop == ids.len;
-                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .stream_rows = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap) }, .prompt = true, .marks = marks, .next = next });
+                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .stream_rows = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap) }, .prompt = true, .marks = marks, .next = next, .prompt_rows = o.prompt_rows });
                     const head_to = @min(stop, ids.len - 1);
                     if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
                     if (last) d.prompt_last = d.streamAt(stop - 1 - at);

@@ -16,6 +16,13 @@ pub const sites = [_]Site{
         .out = "std.mem.sliceAsBytes(lh)[0..vocab * 2]",
     },
     .{
+        .path = "zig/src/families/flashnext/cuda_logprobs.zig",
+        .ordinal = 1,
+        .setup = "const d = &rig.d; const dst = rig.dest(u8, 64); const ptr = rig.src;",
+        .at = "ptr",
+        .out = "dst",
+    },
+    .{
         .path = "zig/src/families/flashnext/cuda_learn_main.zig",
         .ordinal = 1,
         .setup = "const d = &rig.d; const n: usize = 61; const out = rig.dest(u8, n); const ptr = rig.src;",

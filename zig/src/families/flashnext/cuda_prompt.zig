@@ -421,7 +421,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The batched pass over `ids` from `seq.fed` in chunks.
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
-                if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
+                if ((hooks.keep != null or hooks.logits == .all or hooks.prompt_rows != null) and ids.len > e.chunk) return error.UnexpectedTensor;
                 const s = try e.reserve(@min(ids.len, e.chunk));
                 const scores = try e.reserveScores(seq.cap, s.cap);
                 var p: batch.Pass(Tri) = .{
@@ -437,7 +437,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .ahead = &e.ahead,
                     .prof = if (e.prof) |*p| p else null,
                 };
-                if (e.prof == null and try @import("cuda_prompt_windows.zig").NS(S).forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
+                if (e.prof == null and hooks.prompt_rows == null and try @import("cuda_prompt_windows.zig").NS(S).forwardGraph(e, Tri, &p, seq, ids, hooks)) return;
                 if (hooks.tail) |t| try t.first(e.stream.*);
                 var at: usize = 0;
                 while (at < ids.len) {

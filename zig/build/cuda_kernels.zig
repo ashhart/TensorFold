@@ -303,6 +303,12 @@ pub const kernels = [_]Kernel{
     .{ .name = "roce_bulk", .src = "roce_bulk", .flags = glue },
     // Volta sm_70 direct CUDA IPC P2P gather and rank-order FP32 sum.
     .{ .name = "p2p_collective", .src = "p2p_collective", .flags = glue, .min_sm = 70, .max_sm = 70 },
+    // Volta sm_70 opt-in FP16 Tensor Core (mma.m8n8k4) fatbins behind TF_CUDA_VOLTA_FP16=1 (0 bytes on sm_80+).
+    .{ .name = "qmmf_vtc", .src = "qmmf", .flags = &.{ "-O3", "-DTF_VOLTA_FP16_MMA" }, .min_sm = 70, .max_sm = 70 },
+    .{ .name = "nvfp4_experts_vtc", .src = "nvfp4_experts", .flags = &.{ "-O3", "-DTF_VOLTA_FP16_MMA" }, .min_sm = 70, .max_sm = 70 },
+    .{ .name = "flashnext_attn_vtc", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DTF_VOLTA_FP16_MMA" }, .min_sm = 70, .max_sm = 70 },
+    .{ .name = "flashnext_hcn_vtc", .src = "flashnext_hcn", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DTF_VOLTA_FP16_MMA" }, .min_sm = 70, .max_sm = 70 },
+    .{ .name = "flashnext_hcn_qwen4_vtc", .src = "flashnext_hcn", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_LOWG=4", "-DTF_VOLTA_FP16_MMA" }, .min_sm = 70, .max_sm = 70 },
     .{ .name = "l2pf", .src = "deepseek_v41/l2pf", .flags = &.{"-O3"} }, // DeepSeek V4.1's L2 prefetch of a weight table, as GLM's too (records: glm_l2pf_pending.zig)
     .{ .name = "l2pace", .src = "deepseek_v41/l2pace", .flags = &.{"-O3"} }, // and its paced form
     .{ .name = "muse_dflash", .src = "muse_spark/dflash", .flags = glue }, // Muse Spark: DFlash2 drafter glue

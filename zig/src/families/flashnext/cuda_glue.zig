@@ -120,20 +120,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pdl: bool = false,
             hc: cuda.Module,
             attn: cuda.Module,
+            attn_vtc: ?cuda.Module = null,
             emb: cuda.embed_rows.EmbedRows,
             norms: cuda.norms.Norms,
             route: cuda.route_rows.RouteRows,
             f: Fns,
 
+            pub fn selectAttnVtc(use_vtc: bool, vtc_img: []const u8) ?[]const u8 {
+                return if (use_vtc and vtc_img.len > 0) vtc_img else null;
+            }
             pub fn load(d: *const cuda.Driver) !Glue {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
                 var g: Glue = undefined;
                 g.mixed = mixedFromEnv();
                 g.pdl = try @import("cuda_pdl.zig").read(d);
+                const use_vtc = try cuda.volta_fp16.active(d);
                 g.hc = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_hc_qwen4 else cuda.kernels.flashnext_hc);
                 errdefer g.hc.unload();
                 g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
                 errdefer g.attn.unload();
+                g.attn_vtc = if (selectAttnVtc(use_vtc, cuda.kernels.flashnext_attn_vtc)) |img| try cuda.Module.load(d, img) else null;
+                errdefer if (g.attn_vtc) |*m| m.unload();
+                const ac = g.attn_vtc orelse g.attn;
                 g.emb = try cuda.embed_rows.EmbedRows.load(d);
                 errdefer g.emb.unload();
                 g.norms = try cuda.norms.Norms.load(d);
@@ -171,24 +179,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .pool = try g.attn.function("fn_qsa_pool"),
                     .scores = try g.attn.function("fn_qsa_scores"),
                     .scores_tile = try g.attn.function("_ZN8qsa_tile6scoresILi8ELi4EEEvPK13__nv_bfloat16S3_PKiPfiiii"),
-                    .chunks = try g.attn.function("fn_attn_chunks"),
-                    .chunks_ahead = try g.attn.function("fn_attn_chunks_ahead"),
-                    .chunks_one = try g.attn.function("fn_attn_chunks_one"),
-                    .fused = try g.attn.function("fn_attn_fused"),
+                    .chunks = try ac.function("fn_attn_chunks"),
+                    .chunks_ahead = try ac.function("fn_attn_chunks_ahead"),
+                    .chunks_one = try ac.function("fn_attn_chunks_one"),
+                    .fused = try ac.function("fn_attn_fused"),
                     .merge = try g.attn.function("fn_attn_merge"),
                     .prep_paged = try g.attn.function("fn_attn_prep_paged"),
                     .prep_media_paged = try g.attn.function("fn_attn_prep_media_paged"),
                     .pool_paged = try g.attn.function("fn_qsa_pool_paged"),
                     .pool_media_paged = try g.attn.function("fn_qsa_pool_media_paged"),
                     .scores_paged = try g.attn.function("fn_qsa_scores_paged"),
-                    .chunks_ahead_paged = try g.attn.function("fn_attn_chunks_ahead_paged"),
+                    .chunks_ahead_paged = try ac.function("fn_attn_chunks_ahead_paged"),
                     .prep_lanes = try g.attn.function("fn_attn_prep_lanes"),
                     .pool_lanes = try g.attn.function("fn_qsa_pool_lanes"),
                     .scores_lanes = try g.attn.function("fn_qsa_scores_lanes"),
                     .chunks_lanes = try g.attn.function("fn_attn_chunks_lanes"),
                     .merge_lanes = try g.attn.function("fn_attn_merge_lanes"),
-                    .chunks_one_paged = try g.attn.function("fn_attn_chunks_one_paged"),
-                    .fused_paged = try g.attn.function("fn_attn_fused_paged"),
+                    .chunks_one_paged = try ac.function("fn_attn_chunks_one_paged"),
+                    .fused_paged = try ac.function("fn_attn_fused_paged"),
                 };
                 try g.f.chunks.allowDynamicShared(chunkSmem(1));
                 try g.f.chunks_ahead.allowDynamicShared(chunkSmem(2));
@@ -205,6 +213,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 g.route.unload();
                 g.norms.unload();
                 g.emb.unload();
+                if (g.attn_vtc) |*m| m.unload();
                 g.attn.unload();
                 g.hc.unload();
             }
@@ -570,6 +579,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 24), @sizeOf(Pg));
             try std.testing.expectEqual(@as(usize, 8), @offsetOf(Pg, "ps"));
             try std.testing.expectEqual(@as(usize, 16), @offsetOf(Pg, "ptok"));
+        }
+
+        test "glue selection owner loads flashnext_attn_vtc only on active sm_70 with payload" {
+            const vf = cuda.volta_fp16;
+            const vtc = "flashnext_attn_vtc";
+            try std.testing.expect(Glue.selectAttnVtc(vf.enabledFor(7, 0, false), vtc) == null);
+            try std.testing.expectEqualStrings(vtc, Glue.selectAttnVtc(vf.enabledFor(7, 0, true), vtc).?);
+            try std.testing.expect(Glue.selectAttnVtc(vf.enabledFor(7, 0, true), &.{}) == null);
+            for ([_][2]u32{ .{ 7, 5 }, .{ 8, 0 }, .{ 8, 6 }, .{ 8, 9 }, .{ 12, 0 }, .{ 12, 1 } }) |cc| {
+                try std.testing.expect(Glue.selectAttnVtc(vf.enabledFor(cc[0], cc[1], true), vtc) == null);
+                try std.testing.expect(!try vf.activeFor(cc[0], cc[1]));
+            }
         }
 
         test {
