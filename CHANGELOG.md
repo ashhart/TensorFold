@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
+
 - perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
 
 - Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
