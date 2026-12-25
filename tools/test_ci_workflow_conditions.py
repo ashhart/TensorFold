@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class WorkflowConditionTests(unittest.TestCase):
     def test_only_same_repository_landing_trains_can_skip_jobs(self):
-        expected_skips = {"app.yml": 5, "no-gpu.yml": 1, "pr-fast.yml": 1, "web.yml": 3, "zig-fmt.yml": 1}
+        expected_skips = {"app.yml": 5, "no-gpu.yml": 1, "pr-fast.yml": 1, "web.yml": 4, "zig-fmt.yml": 1}
         train_condition = (
             "${{ !(startsWith(github.head_ref, 'lead/train-') && "
             "github.event.pull_request.head.repo.full_name == github.repository) }}"
@@ -69,6 +69,13 @@ class WorkflowConditionTests(unittest.TestCase):
         zig_steps = {s.get("name"): s for s in workflow["jobs"]["zig"]["steps"] if s.get("name")}
         self.assertEqual(str(zig_steps["zig build PR fast host suite"].get("if", "")), "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(str(zig_steps["zig build test-host-a"].get("if", "")), "${{ github.event_name != 'pull_request' }}")
+
+    def test_pr_fast_checks_documentation_links_on_every_pr(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/pr-fast.yml").read_text())
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers["pull_request"]), {"types"})
+        steps = [s for s in workflow["jobs"]["fast-gate"]["steps"] if "python3 tools/doc_links.py" in str(s.get("run", ""))]
+        self.assertEqual([s.get("if") for s in steps], [None])
 
     def test_no_issue_comment_ci_workflow_exists(self):
         self.assertFalse((ROOT / ".github/workflows/pr-ci-command.yml").exists())

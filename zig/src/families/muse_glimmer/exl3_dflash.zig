@@ -18,24 +18,12 @@ pub const df_window_costs_bf16 = [_]lanes.config.Cost{
     .{ .width = 13, .ms = 65.3 }, .{ .width = 14, .ms = 65.4 }, .{ .width = 15, .ms = 65.4 }, .{ .width = 16, .ms = 65.5 },
 };
 
-/// EXL3 4bpw-calibrated DFlash-2 verify window costs on Apple Silicon (~3x faster than BF16).
+/// EXL3 4bpw-calibrated DFlash-2 verify window costs on Apple Silicon (models M<=8 vs M<=16 NAX tile cliff).
 pub const df_window_costs_exl3 = [_]lanes.config.Cost{
-    .{ .width = 1, .ms = 23.0 },
-    .{ .width = 2, .ms = 23.1 },
-    .{ .width = 3, .ms = 23.3 },
-    .{ .width = 4, .ms = 23.4 },
-    .{ .width = 5, .ms = 23.5 },
-    .{ .width = 6, .ms = 23.7 },
-    .{ .width = 7, .ms = 23.8 },
-    .{ .width = 8, .ms = 23.9 },
-    .{ .width = 9, .ms = 24.1 },
-    .{ .width = 10, .ms = 24.2 },
-    .{ .width = 11, .ms = 24.3 },
-    .{ .width = 12, .ms = 24.5 },
-    .{ .width = 13, .ms = 24.6 },
-    .{ .width = 14, .ms = 24.7 },
-    .{ .width = 15, .ms = 24.9 },
-    .{ .width = 16, .ms = 25.0 },
+    .{ .width = 1, .ms = 22.8 },  .{ .width = 2, .ms = 22.9 },  .{ .width = 3, .ms = 23.0 },  .{ .width = 4, .ms = 23.1 },
+    .{ .width = 5, .ms = 23.2 },  .{ .width = 6, .ms = 23.3 },  .{ .width = 7, .ms = 23.4 },  .{ .width = 8, .ms = 23.5 },
+    .{ .width = 9, .ms = 26.8 },  .{ .width = 10, .ms = 26.9 }, .{ .width = 11, .ms = 27.0 }, .{ .width = 12, .ms = 27.1 },
+    .{ .width = 13, .ms = 27.2 }, .{ .width = 14, .ms = 27.3 }, .{ .width = 15, .ms = 27.4 }, .{ .width = 16, .ms = 27.5 },
 };
 
 pub const df_prior = [_]f64{ 0.85, 0.80, 0.78, 0.75, 0.72, 0.70, 0.68, 0.65, 0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.48 };
@@ -55,8 +43,11 @@ pub fn modelFacts(draft_block: ?u32, has_exl3: bool, max_streams: u32, window: u
             .speculate_early = false,
             .plain_guard = false,
             .draft_streams = true,
+            .fixed_draft_block = has_exl3,
+            .draft_probabilities = true,
+            .head_trees = false,
             .drafts = B - 1,
-            .mtp_step_ms = if (has_exl3) 5.0 else 4.4,
+            .mtp_step_ms = if (has_exl3) 3.5 / @as(f64, @floatFromInt(@max(B -| 1, 1))) else 4.4,
             .window_costs = (if (has_exl3) &df_window_costs_exl3 else &df_window_costs_bf16)[0..B],
             .draft_prior = df_prior[0..@min(B - 1, df_prior.len)],
         };
@@ -257,6 +248,29 @@ pub fn encodeDraftTopkP1(
         e.setValue(cfg.DfTopkP1Args{ .vocab = vocab, .rows = 1, .chunks = cfg.topk_chunks, .out_mult = out_mult, .softcap = softcap }, 3);
         e.dispatchGroups(mtl.Size.of(cfg.topk_chunks, 1, 1), mtl.Size.of(256, 1, 1));
     }
+}
+
+/// Dispatches conditional CandidateSelector softmax lattice `edge_probs[slots][top][top]` alongside `mg_df_walk`.
+pub fn encodeDraftTreeEdges(
+    pipes: *const cfg.DfPipelines,
+    e: mtl.ComputeEncoder,
+    uv: mtl.Buffer,
+    ui: mtl.Buffer,
+    sg_h: mtl.Buffer,
+    pred_cb: store.Ref,
+    succ_cb: store.Ref,
+    edge_probs: mtl.Buffer,
+    a: cfg.DfTreeEdgesArgs,
+) void {
+    e.setPipeline(pipes.tree_edges);
+    e.setBuffer(uv, 0, 0);
+    e.setBuffer(ui, 0, 1);
+    e.setBuffer(sg_h, 0, 2);
+    e.setBuffer(pred_cb.buf, pred_cb.off, 3);
+    e.setBuffer(succ_cb.buf, succ_cb.off, 4);
+    e.setBuffer(edge_probs, 0, 5);
+    e.setValue(a, 6);
+    e.dispatchGroups(mtl.Size.of(a.top, a.slots, 1), mtl.Size.of(256, 1, 1));
 }
 
 test "packWithStaging releases each staging buffer once on partial alloc and post-alloc failure" {

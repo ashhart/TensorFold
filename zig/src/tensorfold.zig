@@ -22,6 +22,8 @@ pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const gguf_forward = @import("core/gguf_forward.zig");
+pub const agent_hibernate = @import("core/agent_hibernate/root.zig");
 pub const fitq = @import("core/fitq.zig");
 pub const utq = @import("core/utq/utq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
@@ -247,6 +249,10 @@ pub const kv_prompts = @import("core/kv_prompts.zig");
 pub const loopback = @import("core/loopback.zig");
 
 pub const rope_freq = @import("rope_freq");
+
+/// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
+pub const entropy_weight = @import("core/entropy_weight.zig");
+pub const entropy_weight_metal = @import("core/entropy_weight_metal.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.

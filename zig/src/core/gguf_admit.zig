@@ -63,6 +63,8 @@ pub const Admitted = struct {
     context_length: u32,
     rope_freq_base: f64,
     rms_norm_eps: f32,
+    /// Newest keys a row attends to, itself included; null attends to every key.
+    sliding_window: ?u32 = null,
     expert_count: u32 = 0,
     expert_used_count: u32 = 0,
     ssm_conv_kernel: u32 = 0,
@@ -204,6 +206,17 @@ fn optionalU32(a: Allocator, doc: *const g.Document, arch: []const u8, suffix: [
     return @intCast(n);
 }
 
+/// The keys a row attends to; null when the file sets no window, sets 0, or sets one as long as the context.
+fn slidingWindow(a: Allocator, doc: *const g.Document, arch: []const u8, context: u32, problem: *[]const u8) Error!?u32 {
+    const val = g.views.scoped(doc, arch, "attention.sliding_window") orelse return null;
+    const n = val.unsigned() catch
+        return refuse(a, problem, "GGUF: metadata '{s}.attention.sliding_window' must be an unsigned integer", .{arch});
+    if (n == 0 or n >= context) return null;
+    if (g.views.scoped(doc, arch, "attention.sliding_window_pattern") != null)
+        return refuse(a, problem, "GGUF: unsupported {s}.attention.sliding_window_pattern (only one window shared by every layer is implemented)", .{arch});
+    return @intCast(n);
+}
+
 fn requirePositiveFloat(a: Allocator, doc: *const g.Document, arch: []const u8, suffix: []const u8, problem: *[]const u8) Error!f64 {
     const val = g.views.scoped(doc, arch, suffix) orelse
         return refuse(a, problem, "GGUF: missing required metadata '{s}.{s}'", .{ arch, suffix });
@@ -303,8 +316,12 @@ fn checkDenseLayer(a: Allocator, doc: *const g.Document, info: Admitted, layer: 
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_k.bias", .{layer}) catch unreachable, kv_dim, problem);
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_v.bias", .{layer}) catch unreachable, kv_dim, problem);
     try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_output.bias", .{layer}) catch unreachable, info.hidden, problem);
-    try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_q_norm.weight", .{layer}) catch unreachable, info.head_dim, problem);
-    try checkOptionalBias(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.attn_k_norm.weight", .{layer}) catch unreachable, info.head_dim, problem);
+    // The forward pass skips an absent q/k norm, so Qwen3 must carry both; other dense families may omit them.
+    for ([_][]const u8{ "attn_q_norm.weight", "attn_k_norm.weight" }) |suffix| {
+        const name = std.fmt.bufPrint(&buf, "blk.{d}.{s}", .{ layer, suffix }) catch unreachable;
+        if (info.architecture == .qwen3 or doc.getTensor(name) != null)
+            _ = try requireTensor1D(a, doc, name, info.head_dim, problem);
+    }
 
     if (info.architecture == .qwen3moe) {
         _ = try requireTensor2D(a, doc, std.fmt.bufPrint(&buf, "blk.{d}.ffn_gate_inp.weight", .{layer}) catch unreachable, info.hidden, info.expert_count, problem);
@@ -424,6 +441,7 @@ pub fn inspectDocument(a: Allocator, doc: *const g.Document, problem: *[]const u
             return refuse(a, problem, "GGUF: {s}.attention.value_length ({d}) differs from key_length ({d})", .{ arch_str, vl, head_dim });
     }
     const context_length = try requireU32(a, doc, arch_str, "context_length", 16_777_216, problem);
+    const sliding_window = try slidingWindow(a, doc, arch_str, context_length, problem);
     const rope_dims = (try optionalU32(a, doc, arch_str, "rope.dimension_count", head_dim, problem)) orelse head_dim;
     if (rope_dims % 2 != 0 or rope_dims > head_dim)
         return refuse(a, problem, "GGUF: {s}.rope.dimension_count ({d}) must be even and <= head_dim ({d})", .{ arch_str, rope_dims, head_dim });
@@ -515,6 +533,7 @@ pub fn inspectDocument(a: Allocator, doc: *const g.Document, problem: *[]const u
         .context_length = context_length,
         .rope_freq_base = rope_base,
         .rms_norm_eps = rms_eps,
+        .sliding_window = sliding_window,
         .expert_count = expert_count,
         .expert_used_count = expert_used,
         .ssm_conv_kernel = ssm_conv,

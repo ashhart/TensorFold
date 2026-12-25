@@ -18,6 +18,10 @@ pub const format = x3.format;
 pub const moe_plan_bytes: usize = 18560;
 /// Maximum slot rows supported by `tf_exl3_fast_moe_plan`.
 pub const moe_plan_max_rows: usize = 768;
+/// Bytes of one `TfMoeRowsPlan` (`exl3_fast_moe_rows.metal`); `encodeRowsPlan` writes the down and gate/up pair.
+pub const moe_rows_plan_bytes: usize = 5248;
+/// Most picks (rows x top-k) `tf_exl3_fast_moe_rows_plan` groups.
+pub const moe_rows_max_slots: usize = 108;
 
 pub const FastArgs = extern struct {
     k: u32,
@@ -50,6 +54,14 @@ pub const GateUpRoutesArgs = extern struct {
     reserved: u32 = 0,
 };
 
+/// `tf_exl3_fast_moe_rows_plan`: `slots` picks below `experts`; the gate/up and down passes' output widths.
+pub const RowsPlanArgs = extern struct {
+    slots: u32,
+    experts: u32,
+    gu_n: u32,
+    dn_n: u32,
+};
+
 pub const RotSwiGLU = extern struct {
     rows: u32,
     k: u32,
@@ -76,6 +88,7 @@ comptime {
     std.debug.assert(@sizeOf(FastArgs) == 104);
     std.debug.assert(@offsetOf(FastArgs, "x_stride") == 72);
     std.debug.assert(@sizeOf(GateUpRoutesArgs) == 16);
+    std.debug.assert(@sizeOf(RowsPlanArgs) == 16);
     std.debug.assert(@sizeOf(RotSwiGLU) == 32);
     std.debug.assert(@sizeOf(RotCombine) == 32);
 }
@@ -96,6 +109,10 @@ pub const Pipelines = struct {
     batched: [4]mtl.Pipeline,
     routed_narrow: mtl.Pipeline,
     routed_narrow32: mtl.Pipeline,
+    /// narrow32 for a halves-5 mcg table, and that table's rows grouped by expert: the plan and its 1..4-row jobs.
+    routed_h5mcg32: mtl.Pipeline,
+    moe_rows_plan: mtl.Pipeline,
+    moe_rows: [4]mtl.Pipeline,
     gateup_routes: mtl.Pipeline,
     moe_plan: mtl.Pipeline,
     moe_buckets: [6]mtl.Pipeline,
@@ -154,12 +171,16 @@ pub const Pipelines = struct {
             "tf_exl3_fast_moe_multi_other",
         };
 
-        var loaded: [80]mtl.Pipeline = undefined;
+        const moe_rows_names = [4][:0]const u8{
+            "tf_exl3_fast_moe_rows_r1", "tf_exl3_fast_moe_rows_r2", "tf_exl3_fast_moe_rows_r3", "tf_exl3_fast_moe_rows_r4",
+        };
+
+        var loaded: [96]mtl.Pipeline = undefined;
         var count: usize = 0;
         errdefer for (loaded[0..count]) |pipe| pipe.deinit();
 
         const one = struct {
-            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[80]mtl.Pipeline, n: *usize) !mtl.Pipeline {
+            fn f(dev: mtl.Device, l: mtl.Library, name: [:0]const u8, arr: *[96]mtl.Pipeline, n: *usize) !mtl.Pipeline {
                 const pipe = try mtl.Pipeline.init(dev, l, name, false);
                 arr[n.*] = pipe;
                 n.* += 1;
@@ -180,6 +201,9 @@ pub const Pipelines = struct {
         for (0..4) |bi| p.batched[bi] = try one(device, lib, batched_names[bi], &loaded, &count);
         p.routed_narrow = try one(device, lib, "tf_exl3_fast_routed_narrow", &loaded, &count);
         p.routed_narrow32 = try one(device, lib, "tf_exl3_fast_routed_narrow32", &loaded, &count);
+        p.routed_h5mcg32 = try one(device, lib, "tf_exl3_fast_routed_h5mcg32", &loaded, &count);
+        p.moe_rows_plan = try one(device, lib, "tf_exl3_fast_moe_rows_plan", &loaded, &count);
+        for (0..4) |bi| p.moe_rows[bi] = try one(device, lib, moe_rows_names[bi], &loaded, &count);
         p.gateup_routes = try one(device, lib, "tf_exl3_fast_gateup_routes", &loaded, &count);
         p.moe_plan = try one(device, lib, "tf_exl3_fast_moe_plan", &loaded, &count);
         for (0..6) |bi| p.moe_buckets[bi] = try one(device, lib, moe_names[bi], &loaded, &count);
@@ -213,6 +237,9 @@ pub const Pipelines = struct {
         for (0..4) |bi| p.batched[bi].deinit();
         p.routed_narrow.deinit();
         p.routed_narrow32.deinit();
+        p.routed_h5mcg32.deinit();
+        p.moe_rows_plan.deinit();
+        for (0..4) |bi| p.moe_rows[bi].deinit();
         p.gateup_routes.deinit();
         p.moe_plan.deinit();
         for (0..6) |bi| p.moe_buckets[bi].deinit();
@@ -286,6 +313,8 @@ pub fn moeScratchBytes(hidden: usize, expert_width: usize, slots: usize) !usize 
 test "exl3_fast dispatch and scratch accounting" {
     _ = dispatch;
     try std.testing.expectEqual(@as(usize, 18560), moe_plan_bytes);
+    try std.testing.expect(2 * moe_rows_plan_bytes <= moe_plan_bytes);
+    try std.testing.expectEqual(moe_rows_plan_bytes, 64 + 2 * moe_rows_max_slots * 24);
     const s = try moeScratchBytes(5120, 2304, 18 * 6);
     try std.testing.expect(s >= 18 * 12 * 5120 * 2 + 18 * 12 * 2304 * 4 + moe_plan_bytes);
     const d = try scratchBytes(5120, 512, 4, 4);

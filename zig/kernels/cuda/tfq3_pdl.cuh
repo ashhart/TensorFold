@@ -87,8 +87,8 @@ __device__ __forceinline__ float tfq3_opt_glu(float g, float u, float lim, uint3
     float uv = __bfloat162float(__float2bfloat16(u));
     if (act_mode != 1u && lim > 0.0f) {
         float fl = (act_mode == 2u) ? lim : __bfloat162float(__float2bfloat16(lim));
-        gv = fminf(gv, fl);
-        uv = fminf(fmaxf(uv, -fl), fl);
+        gv = tf_clamp_hi(gv, fl);
+        uv = tf_clamp_lo_hi(uv, -fl, fl);
     }
     float sg = gv / (1.0f + __expf(-gv));
     sg = __bfloat162float(__float2bfloat16(sg));

@@ -462,10 +462,13 @@ test "CtxGraphCache does not double-destroy when cuGraphLaunch fails after captu
     try t.expectEqual(@as(usize, 1), Recorder.graph_destroys);
 }
 
-test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+const Loaded = struct { q4: bool = false, exl3: bool = false, drafter: bool = true, logit_rows: usize = 128 };
+
+fn factsOf(x: Loaded) lanes.Model {
     var d: cuda.Driver = undefined;
     var w: @import("cuda_weights.zig").Weights = undefined;
-    w.exl3 = null;
+    w.q4 = if (x.q4) @as(@import("cuda_q4.zig").Q4Weights, undefined) else null;
+    w.exl3 = if (x.exl3) @as(@import("cuda_exl3.zig").Exl3Weights, undefined) else null;
     var kv: @import("cuda_kv.zig").KvCache = undefined;
     kv.streams = 8;
     var dr: df2.Drafter = undefined;
@@ -473,8 +476,8 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
     var engine: fwd.Engine = undefined;
     engine.w = &w;
     engine.kv = &kv;
-    engine.max_logit_rows = 128;
-    engine.drafter = &dr;
+    engine.max_logit_rows = x.logit_rows;
+    engine.drafter = if (x.drafter) &dr else null;
     const mg: backend.MuseGlimmer = .{
         .gpa = t.allocator,
         .d = &d,
@@ -485,7 +488,11 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
         .slot_snap_at = &.{},
         .host_logits = &.{},
     };
-    const m = mg.facts();
+    return mg.facts();
+}
+
+test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+    const m = factsOf(.{});
     try t.expect(m.copy_drafts);
     try t.expect(m.root_copies);
     try t.expect(m.copy_first);
@@ -495,4 +502,34 @@ test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy 
     try t.expectEqual(@as(u32, 64), m.first_copy_rows);
     try t.expectEqual(@as(u32, 128), m.exact_width);
     try t.expectEqual(@as(u32, 8), m.max_streams);
+}
+
+test "MuseGlimmer.facts gives long-held patterns 64 rows on Q4 with a drafter and room for them, else none" {
+    var cfg = try lanes.Config.init(t.allocator, factsOf(.{ .q4 = true }), 128, 127);
+    defer cfg.deinit(t.allocator);
+    try t.expectEqual(@as(u32, 64), cfg.pattern_rows);
+    try t.expect(cfg.family_mtp and cfg.root_copies);
+    for ([_]Loaded{ .{}, .{ .exl3 = true }, .{ .q4 = true, .drafter = false }, .{ .q4 = true, .logit_rows = 63 } }) |x| {
+        try t.expectEqual(@as(u32, 0), factsOf(x).pattern_rows);
+    }
+}
+
+/// Expected tokens a ms after `held` landings: k more land with chance (held + 1) / (held + 1 + k).
+fn patternRate(held: usize, rows: usize) f64 {
+    var expected: f64 = 0;
+    const seen: f64 = @floatFromInt(held + 1);
+    for (0..rows) |k| expected += seen / (seen + @as(f64, @floatFromInt(k)));
+    for (@import("cuda_tree.zig").df_window_costs) |c| if (c.width == rows) return expected / c.ms;
+    unreachable;
+}
+
+test "muse_glimmer window costs: 64 pattern rows beat 16 after two windows held, not after one, and 32 never do" {
+    const tail = lanes.tail_pattern;
+    const hold = tail.proven_windows * backend.pattern_rows;
+    for (1..tail.max_period + 1) |stride| {
+        // a pattern's first stride sets it, so only the tokens after it are landings
+        try t.expect(patternRate(hold - stride, 64) > patternRate(hold - stride, 16));
+        try t.expect(patternRate(backend.pattern_rows - stride, 64) < patternRate(backend.pattern_rows - stride, 16));
+    }
+    for ([_]usize{ 16, 128, 1024, 1 << 20 }) |held| try t.expect(patternRate(held, 32) < patternRate(held, 16));
 }

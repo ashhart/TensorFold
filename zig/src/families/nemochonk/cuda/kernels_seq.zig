@@ -44,8 +44,12 @@ pub const IxScores = struct {
     }
 };
 
+pub const dsa_topk_par_chunks: u32 = 64;
+pub const dsa_topk_par_thresh: u32 = 8192;
+pub const dsa_topk_par_row_bytes: usize = 9216;
+
 /// Device buffers of one DSA layer's indexer selection.
-pub const IxRefs = struct { q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, topk_idx: Ref };
+pub const IxRefs = struct { q_ix: Ref, w_ix: Ref, ix_cache: Ref, mrows: Ref, scores: Ref, topk_idx: Ref, topk_scr: Ref };
 
 pub const Ops = struct {
     pub fn wideReadNormFast(k: anytype, s: Stream, streams: Ref, nw1: Ref, o1: Ref, nw2: ?Ref, o2: ?Ref, wa: WideFastArgs) !void {
@@ -277,7 +281,11 @@ pub const Ops = struct {
             } else {
                 try Ops.dsaIxScores(k, s, r.q_ix, r.w_ix, r.ix_cache, r.mrows, r.scores, active_len, sub_a);
             }
-            try Ops.dsaIxTopk(k, s, r.scores, r.mrows, r.topk_idx, sub_a);
+            if (sub_r <= 16 and active_len > dsa_topk_par_thresh) {
+                try Ops.dsaIxTopkPar(k, s, r.scores, r.mrows, r.topk_idx, r.topk_scr, sub_a);
+            } else {
+                try Ops.dsaIxTopk(k, s, r.scores, r.mrows, r.topk_idx, sub_a);
+            }
             rb += sub_r;
         }
     }
@@ -289,6 +297,34 @@ pub const Ops = struct {
         args.add(topk_idx.ptr);
         args.add(da);
         try launch(k.dsa_ix_topk_fast, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &args);
+    }
+
+    /// Chunk-parallel 0-ULP exact Top-K: CUDA-Graph-safe fixed grid, single-CTA fast path on short rows.
+    pub fn dsaIxTopkPar(k: anytype, s: Stream, scores: Ref, mrows: Ref, topk_idx: Ref, topk_scr: Ref, da: DsaArgs) !void {
+        const par_cfg = cuda.Config{ .grid = .{ .x = dsa_topk_par_chunks, .y = da.rows }, .block = .{ .x = 256 } };
+        var init_a = Args{};
+        init_a.add(scores.ptr);
+        init_a.add(mrows.ptr);
+        init_a.add(topk_idx.ptr);
+        init_a.add(topk_scr.ptr);
+        init_a.add(da);
+        try launch(k.dsa_ix_topk_par_init, .{ .grid = .{ .x = da.rows }, .block = .{ .x = 256 } }, s, &init_a);
+        for ([_]u32{ 0, 1, 2 }) |pass| {
+            var ha = Args{};
+            ha.add(scores.ptr);
+            ha.add(mrows.ptr);
+            ha.add(topk_scr.ptr);
+            ha.add(da);
+            ha.add(pass);
+            try launch(k.dsa_ix_topk_par_hist, par_cfg, s, &ha);
+        }
+        var ca = Args{};
+        ca.add(scores.ptr);
+        ca.add(mrows.ptr);
+        ca.add(topk_scr.ptr);
+        ca.add(da);
+        try launch(k.dsa_ix_topk_par_count, par_cfg, s, &ca);
+        try launch(k.dsa_ix_topk_par_scatter, par_cfg, s, &init_a);
     }
 
     pub fn dsaMqaPrefillMma(k: anytype, s: Stream, qkv: Ref, kv_cache: Ref, mrows: Ref, topk_idx: Ref, out: Ref, da: DsaArgs) !void {

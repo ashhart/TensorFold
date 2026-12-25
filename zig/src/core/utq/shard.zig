@@ -327,10 +327,8 @@ pub fn validateHeaderBytes(
 
         const signs_direct = try std.fmt.allocPrint(a, "{s}.signs", .{pfx});
         const has_direct = tensors.contains(signs_direct);
-        if (has_direct) {
-            if (maps.signs_aliases.get(pfx)) |al| {
-                if (!std.mem.eql(u8, al, signs_direct)) return error.ConflictingSignsAlias;
-            }
+        if (maps.signs_aliases.get(pfx)) |al| {
+            if (has_direct or std.mem.eql(u8, al, signs_direct)) return error.ConflictingSignsAlias;
         }
         const signs_name = if (has_direct) signs_direct else (maps.signs_aliases.get(pfx) orelse return error.MissingCompanionTensor);
         if (!std.mem.endsWith(u8, signs_name, ".signs")) return error.InvalidSignsTensor;

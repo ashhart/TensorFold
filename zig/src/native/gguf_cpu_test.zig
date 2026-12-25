@@ -105,6 +105,11 @@ fn fillWeights(kind: gguf.TensorKind, dst: []u8, seed: u64) void {
 }
 
 pub fn writeTestModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8, arch: []const u8, hidden: u32, kind: gguf.TensorKind, tied: bool, qk_norm: bool) !void {
+    try writeWindowedModel(gpa, io, dir, filename, arch, hidden, kind, tied, qk_norm, null);
+}
+
+/// writeTestModel with the file's attention.sliding_window; null leaves the key out.
+pub fn writeWindowedModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8, arch: []const u8, hidden: u32, kind: gguf.TensorKind, tied: bool, qk_norm: bool, window: ?u32) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -152,7 +157,7 @@ pub fn writeTestModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filen
         try push(a, &descs, &cur, try std.fmt.allocPrint(a, "blk.{d}.ffn_down.weight", .{l}), &.{ inter, hidden }, kind);
     }
 
-    var b = try GgufBuilder.init(gpa, descs.items.len, 14);
+    var b = try GgufBuilder.init(gpa, descs.items.len, if (window == null) 14 else 15);
     defer b.deinit();
     try b.kvStr("general.architecture", arch);
     try b.kvU32(try std.fmt.allocPrint(a, "{s}.block_count", .{arch}), layers);
@@ -164,6 +169,7 @@ pub fn writeTestModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filen
     try b.kvU32(try std.fmt.allocPrint(a, "{s}.context_length", .{arch}), 64);
     try b.kvF32(try std.fmt.allocPrint(a, "{s}.rope.freq_base", .{arch}), 10000.0);
     try b.kvF32(try std.fmt.allocPrint(a, "{s}.attention.layer_norm_rms_epsilon", .{arch}), 1e-5);
+    if (window) |keys| try b.kvU32(try std.fmt.allocPrint(a, "{s}.attention.sliding_window", .{arch}), keys);
     try b.kvStr("tokenizer.ggml.model", "gpt2");
     try b.kvU32("tokenizer.ggml.bos_token_id", 0);
     try b.kvU32("tokenizer.ggml.eos_token_id", 1);

@@ -2,6 +2,7 @@
 const std = @import("std");
 const host = @import("dsv41");
 const dspark = @import("dspark.zig");
+const mkv = @import("markov.zig");
 
 const Pass = dspark.Pass;
 const Launch = dspark.Launch;
@@ -48,7 +49,7 @@ fn finishGpu(x: *Pass, l: *const Launch, out: []Proposal, k: usize) !void {
     const m = &x.mk.?;
     const drafts = m.o.drafts(l.rows);
     const conf = m.o.conf(l.rows);
-    const gpu_cands = l.use_topk and m.topk > 0 and k == m.topk;
+    const gpu_cands = (l.use_topk and m.topk > 0 and k == m.topk) or mkv.readsSelect(m.o.topk, l.rows / l.n, l.n, k);
     var cpu_cand: ?[]i32 = null;
     var cpu_base: ?[]f32 = null;
     defer if (cpu_cand) |b| x.a.free(b);

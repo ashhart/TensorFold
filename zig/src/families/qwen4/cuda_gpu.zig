@@ -406,7 +406,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return HcnRows.launchUpMix(C, g.hcn_k256.?, g.backend.stream, w, low, normed, mixed);
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
-            if (w.isFitq()) return false;
+            if (w.isFitq() or w.isUtq()) return false;
             const proj = g.projection orelse return false;
             return proj.supportsFusedArgmax(w.params);
         }

@@ -98,13 +98,6 @@ __device__ __forceinline__ void st_peer(void* p, uint32_t q, uint32_t v) {
     asm volatile("mapa.shared::cluster.u32 %0, %1, %2;" : "=r"(b) : "r"(a), "r"(q));
     asm volatile("st.shared::cluster.u32 [%0], %1;" :: "r"(b), "r"(v) : "memory");
 }
-// word i of shared array `p` in cluster rank q (DSMEM)
-__device__ __forceinline__ uint32_t ld_peer(const void* p, uint32_t q) {
-    uint32_t a = static_cast<uint32_t>(__cvta_generic_to_shared(p)), b, v;
-    asm volatile("mapa.shared::cluster.u32 %0, %1, %2;" : "=r"(b) : "r"(a), "r"(q));
-    asm volatile("ld.shared::cluster.u32 %0, [%1];" : "=r"(v) : "r"(b) : "memory");
-    return v;
-}
 
 // stage row bytes [b0, b0 + 16 n) at key slot `key` (16-byte pieces, or 8-byte halves without v16); masked: zeros
 __device__ __forceinline__ void stage_piece(uint32_t base, int region, int key, int pitch, int pc, const uint8_t* src,

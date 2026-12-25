@@ -7,10 +7,12 @@ pub const x3_fast = @import("exl3_proj").exl3_fast;
 pub const x3_to = @import("exl3_proj").exl3_tensorops;
 pub const x3_to_moe = @import("exl3_proj").exl3_tensorops_moe;
 const x3_fd = @import("exl3_proj").exl3_fast_decode;
+const x3_wave = @import("exl3_proj").exl3_projection_wave;
 const xe = @import("experts_exl3.zig");
 const reglean = @import("exl3_reglean.zig");
 const glue = @import("glue.zig");
 const x3_dec = @import("exl3_decode_lane.zig");
+pub const exact_dense = @import("exl3_exact_dense.zig");
 
 pub const Mode = x3_to.Mode;
 
@@ -41,6 +43,8 @@ pub const LoadOptions = struct {
     reglean: bool = false,
     /// TF_EXL3_FAST_DECODE: compensated-TwoSum mul1 SWAR 1-8-row decode; default on; =0 exact.
     fast_decode: bool = true,
+    /// TF_DSV41_EXL3_EXACT: decode's dense mcg sums on the tensor units in the default walk's bits (default off).
+    exact: bool = false,
 };
 
 pub const Pipes = struct {
@@ -51,6 +55,8 @@ pub const Pipes = struct {
     tensorops: ?x3_to.Pipelines = null,
     tensorops_moe: ?x3_to_moe.Pipelines = null,
     fast_decode: ?x3_fd.Pipelines = null,
+    /// the opt-in bit-exact tensor-unit lane with its copies and column norms; null leaves every launch as it was
+    exact: ?exact_dense.Lane = null,
 
     pub fn load(device: mtl.Device) !Pipes {
         return loadWith(device, .{});
@@ -103,10 +109,12 @@ pub const Pipes = struct {
             };
         }
         errdefer if (fd) |*q| q.deinit();
-        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd };
+        const xl: ?exact_dense.Lane = if (opts.exact) try exact_dense.Lane.load(device, &rows) else null;
+        return .{ .proj = rows, .gate_up = pair, .experts = ex_p, .fast = fp, .tensorops = to, .tensorops_moe = tom, .fast_decode = fd, .exact = xl };
     }
 
     pub fn deinit(p: *Pipes) void {
+        if (p.exact) |*l| l.deinit();
         if (p.fast) |*fp| fp.deinit();
         if (p.tensorops_moe) |*tp| tp.deinit();
         if (p.tensorops) |*tp| tp.deinit();
@@ -137,7 +145,7 @@ pub fn canFastExperts(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32, r
 }
 
 /// Each linear's K x N of an EXL3 pack: the kernels decode whole 128-value Hadamard blocks on both sides.
-fn shapes(c: *const Config, out: *[11][2]usize) []const [2]usize {
+pub fn shapes(c: *const Config, out: *[11][2]usize) []const [2]usize {
     const kg = @as(usize, c.heads) / c.o_groups * c.head_dim;
     out[0..10].* = .{
         .{ c.hidden, c.q_lora },                          .{ c.hidden, c.head_dim },
@@ -275,7 +283,21 @@ pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave
             return;
         }
     }
+    if (try walkWave(p, e, items, rows, scratch, trail_barrier)) return;
     for (items) |it| try proj(p, e, it.m, it.in, it.out, rows, it.f32_out, scratch);
+}
+
+/// Rows of a wave on the exact lane (decode's verify launches); the scratch of 256 rows holds eight such launches.
+pub const wave_max_rows = 16;
+/// A wave no fast kernel takes, its stages side by side on the exact lane in `proj`'s bytes; false: not taken.
+pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !bool {
+    if (p.tensorops != null or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
+    var v: [x3_wave.max_items]x3_wave.Item = undefined;
+    for (items, 0..) |it, i| {
+        if (p.fast_decode != null and x3_fd.eligible(it.m, rows) and it.m.n % 128 == 0) return false;
+        v[i] = .{ .m = it.m, .x = view(it.in), .y = view(it.out), .f32_out = it.f32_out };
+    }
+    return x3_wave.encode(&p.proj, e, v[0..items.len], rows, view(scratch), trail_barrier);
 }
 
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
@@ -406,6 +428,16 @@ pub fn expertsFastPost(
     const routes_bytes = x3_fast.align16(gu_slots * 4);
     const fused_ids = at(scratch, tail_off);
     const fused_sources = at(scratch, tail_off + routes_bytes);
+    // two rows and up of a halves-5 mcg table group by expert; the plans take the bucketed planner's unused bytes
+    const grouped = t.h5_mcg and rows >= 2 and slots <= x3_fast.moe_rows_max_slots and !fp.prefer_moe128;
+    const dn_plan = at(scratch, tail_off - x3_fast.moe_plan_bytes);
+    const gu_plan = at(dn_plan, x3_fast.moe_rows_plan_bytes);
+    if (grouped) try x3_fast.encode.encodeRowsPlan(fp, e, view(picks), view(dn_plan), .{
+        .slots = @intCast(slots),
+        .experts = t.count,
+        .gu_n = expert_width,
+        .dn_n = hidden,
+    });
 
     x3_fast.encode.encodeGateUpRoutes(fp, e, view(picks), view(fused_ids), view(fused_sources), .{
         .rows = rows,
@@ -427,7 +459,7 @@ pub fn expertsFastPost(
         .input_rows = rows,
         .output_rows = gu_slots,
         .routes = .{ .ids = view(fused_ids), .repeat = 1 },
-    }, .{ .no_epilogue = true, .no_mul1 = t.no_mul1 });
+    }, .{ .no_epilogue = true, .no_mul1 = t.no_mul1, .h5_mcg = t.h5_mcg, .rows_plan = if (grouped) view(gu_plan) else null });
 
     const gu_sums_off = try x3_fast.sumsOffset(hidden, gu_slots);
     const gu_sums_gate = at(scratch, gu_sums_off);
@@ -467,7 +499,7 @@ pub fn expertsFastPost(
         .input_rows = slots,
         .output_rows = slots,
         .routes = .{ .ids = view(picks), .repeat = 1 },
-    }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1 });
+    }, .{ .prerotated = true, .no_epilogue = true, .no_mul1 = t.no_mul1, .h5_mcg = t.h5_mcg, .rows_plan = if (grouped) view(dn_plan) else null });
 
     const dn_sums_off = try x3_fast.sumsOffset(expert_width, slots);
     x3_fast.encode.encodeRotCombineTail(

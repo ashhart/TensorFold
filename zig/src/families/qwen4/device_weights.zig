@@ -8,6 +8,7 @@ const st = @import("core").safetensors;
 const quant = @import("core").quant;
 const embed = @import("input_embedding.zig");
 const exl3 = @import("exl3_checkpoint.zig");
+const utq_serve = @import("utq_serve.zig");
 const batch_lookup = @import("batch_lookup.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
@@ -43,6 +44,10 @@ pub fn Placed(comptime B: type) type {
     return struct {
         const Self = @This();
         const FitqName = if (@hasDecl(B, "supports_fitq") and B.supports_fitq) ?[]const u8 else void;
+        const supports_utq = @hasDecl(B, "supports_utq") and B.supports_utq;
+        const UtqName = if (supports_utq) ?[]const u8 else void;
+        const UtqInt8 = if (supports_utq) bool else void;
+        const UtqPleCache = if (supports_utq) std.StringHashMapUnmanaged(utq_serve.CachedUtqPle) else void;
         pub const Matrix = struct {
             weight: B.Buffer,
             scales: B.Buffer,
@@ -50,9 +55,14 @@ pub fn Placed(comptime B: type) type {
             params: wo.Params,
             exl3_halves: u16 = 0,
             exl3_codebook: exl3.Codebook = .mul1,
+            utq_name: UtqName = if (UtqName == void) {} else null,
+            utq_int8_gs64: UtqInt8 = if (UtqInt8 == void) {} else false,
             fitq_name: FitqName = if (FitqName == void) {} else null,
             pub fn isFitq(w: @This()) bool {
                 return if (FitqName == void) false else w.fitq_name != null;
+            }
+            pub fn isUtq(w: @This()) bool {
+                return if (comptime !supports_utq) false else (w.utq_name != null or w.utq_int8_gs64);
             }
         };
         a: std.mem.Allocator,
@@ -63,6 +73,7 @@ pub fn Placed(comptime B: type) type {
         matrices: std.StringHashMapUnmanaged(Matrix) = .empty,
         vectors: std.StringHashMapUnmanaged(B.Buffer) = .empty,
         ple_cache: std.StringHashMapUnmanaged(batch_lookup.CachedPle) = .empty,
+        utq_ple_cache: UtqPleCache = if (UtqPleCache == void) {} else .empty,
         embed_cache: std.StringHashMapUnmanaged(batch_lookup.CachedEmbed) = .empty,
         allocations: std.ArrayList(B.Buffer) = .empty,
         dummy: B.Buffer = undefined,
@@ -108,6 +119,7 @@ pub fn Placed(comptime B: type) type {
         }
         fn openPartFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, part: Part, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
             if (part == .mtp and reader.checkpoint.fitq != null) return problem.reject("FITQ MTP weights");
+            if (part == .mtp and c.quant.mode == .utq) return problem.reject("UTQ MTP weights");
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
             out.mtp_fp8 = part == .mtp_fp8;
@@ -204,7 +216,7 @@ pub fn Placed(comptime B: type) type {
             return self.place(name, want);
         }
         fn place(self: *Self, name: []const u8, want: schema.Want) !void {
-            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .table_scale) return;
+            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .utq_nf4_table or want.role == .utq_nf4_scale or want.role == .table_scale) return;
             if (want.role == .expert_stack) return self.stack(name, want);
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
             const mem = self.storage.allocator();
@@ -243,6 +255,23 @@ pub fn Placed(comptime B: type) type {
                     try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = self.dummy, .scales = self.dummy, .biases = self.dummy, .params = p, .fitq_name = r.name });
                     return;
                 }
+            }
+            if (want.utq_checkpoint and utq_serve.isPacked(self.reader.header, name)) {
+                if (self.dry) return;
+                if (comptime !supports_utq) return error.UnsupportedUtqBackend;
+                const p: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                const dup = try mem.dupe(u8, name);
+                try self.matrices.put(mem, dup, .{ .weight = self.dummy, .scales = self.dummy, .biases = self.dummy, .params = p, .utq_name = dup });
+                return;
+            }
+            if (want.utq_checkpoint and utq_serve.isInt8Gs64(self.reader.header, name)) {
+                if (comptime !supports_utq) return error.UnsupportedUtqBackend;
+                const sw = try self.raw(name, "weight");
+                const ss = try self.raw(name, "weight_scale");
+                if (self.dry) return;
+                const p: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .f16 };
+                try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = sw, .scales = ss, .biases = self.dummy, .params = p, .utq_int8_gs64 = true });
+                return;
             }
             if (want.exl3_checkpoint and exl3.hasMatrix(self.reader.header, name)) {
                 const trellis = try self.raw(name, "trellis");
@@ -339,7 +368,7 @@ pub fn Placed(comptime B: type) type {
             // Lazy maps read a row and map none of its table: there is no page to name.
             if (self.reader.lazy) return null;
             if (self.packedTable(name)) {
-                if (self.reader.stats.packed_ple == .exl3) return null;
+                if (self.reader.stats.packed_ple == .exl3 or self.reader.stats.packed_ple == .utq_nf4_gs64) return null;
                 return (try self.packedRow(name, id, len, &.{})).row;
             }
             const w = try self.tensor(name, "weight");
@@ -363,7 +392,7 @@ pub fn Placed(comptime B: type) type {
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;
-            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and !self.reader.lazy) {
+            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and self.reader.stats.packed_ple != .utq_nf4_gs64 and !self.reader.lazy) {
                 try self.lookup(name, ids_all[0], out[0..width], problem);
                 const cached = self.ple_cache.get(name) orelse return error.Qwen4MoeTableShardShape;
                 return batch_lookup.runPleBatch(cached, ids_all, rows, heads, width, out);
@@ -397,6 +426,26 @@ pub fn Placed(comptime B: type) type {
             const scratch: []u8 = heap orelse &small;
             if (self.packedTable(name)) {
                 if (self.reader.stats.packed_ple == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
+                if (self.reader.stats.packed_ple == .utq_nf4_gs64) {
+                    if (comptime !supports_utq) return error.UnsupportedUtqBackend;
+                    const cached = self.utq_ple_cache.get(name) orelse blk: {
+                        const first = try self.tensor(name, "shard_0.weight");
+                        if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] == 0) return error.Qwen4MoeTableShardShape;
+                        const cols = try std.math.mul(usize, first.shape[1], 2);
+                        const mem = self.storage.allocator();
+                        const cs = try mem.alloc([]const u8, self.c.ngram_parts);
+                        const ss = try mem.alloc([]const u8, self.c.ngram_parts);
+                        var buf: [96]u8 = undefined;
+                        for (0..self.c.ngram_parts) |s| {
+                            cs[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{s}))).bytes;
+                            ss[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight_scale", .{s}))).bytes;
+                        }
+                        const entry: utq_serve.CachedUtqPle = .{ .code_shards = cs, .scale_shards = ss, .rows_per_shard = first.shape[0], .cols = cols };
+                        try self.utq_ple_cache.put(mem, try mem.dupe(u8, name), entry);
+                        break :blk entry;
+                    };
+                    return utq_serve.lookupUtqNf4Row(cached, id, out);
+                }
                 if (self.reader.lazy) {
                     // A lazy checkpoint keeps no shard mapped for the table cache to name: the one row is read.
                     const at = try self.packedRow(name, id, out.len, scratch);

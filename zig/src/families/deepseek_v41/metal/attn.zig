@@ -132,6 +132,8 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
     if (ix_src and x.p.fp8_dec != null and w.x3 == null) {
         try x.projDual(e, s.qrq, ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection, s.q, ctx_.fp8Of(w, .ix_wq_b) orelse return error.MissingProjection, s.ixq);
+    } else if (if (ix_src) qrqWave(x, w) else null) |wave| {
+        try x.x3ProjWaveBatch(e, &wave, false);
     } else {
         try x.linWave(e, s.qrq, w, .wq_b, s.q);
         if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
@@ -207,6 +209,13 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
 /// Whether the opt-in fast decode is loaded: only then may a wave be batched, else every item keeps its barrier.
 fn batchable(x: *const Ctx) bool {
     return if (x.p.x3) |*q| q.fast_decode != null else false;
+}
+
+/// wq_b and ix_wq_b as one staged wave when TF_DSV41_EXL3_EXACT's lane takes both; null keeps their two launches.
+fn qrqWave(x: *const Ctx, w: *const weights.Layer) ?[2]ctx_.Ctx.Wave {
+    const m = if (w.x3) |*v| &v.m else return null;
+    const wave = [2]ctx_.Ctx.Wave{ .{ .m = m.wq_b, .in = x.s.qrq, .out = x.s.q }, .{ .m = m.ix_wq_b orelse return null, .in = x.s.qrq, .out = x.s.ixq } };
+    return if (x.x3Takes(&wave)) wave else null;
 }
 
 /// One optional dense projection: its EXL3 group when present, else its dense bf16/f16 fallback.

@@ -14,6 +14,7 @@ const Stream = lanes.Stream;
 
 pub const max_window: usize = 128;
 pub const max_draft_held: usize = 16;
+pub const pattern_rows: u32 = 64;
 pub const prompt_rows: usize = 1024;
 pub const round_rows: usize = 128;
 pub const max_streams_cap: usize = 64;
@@ -151,6 +152,8 @@ pub const MuseGlimmer = struct {
             m.drafts = B - 1;
             m.mtp_step_ms = 0.02;
             m.window_costs = if (win_cap > B) &tree_mod.df_window_costs else tree_mod.df_window_costs[0..@min(B, win_cap)];
+            // On INT4 a whole 64-row window costs less a token than 16 rows, a 32-row one more (df_window_costs).
+            if (x.engine.w.q4 != null and win_cap >= pattern_rows) m.pattern_rows = pattern_rows;
             m.draft_prior = tree_mod.df_prior[0..@min(B - 1, tree_mod.df_prior.len)];
         }
         return m;

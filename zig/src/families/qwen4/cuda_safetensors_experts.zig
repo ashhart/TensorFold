@@ -228,7 +228,7 @@ pub fn Experts(comptime C: type) type {
         row_major: bool,
 
         pub fn matches(r: *const Reader, c: *const cfg.Config) bool {
-            return c.experts > 0 and c.quant.mode != .exl3 and r.stats.routed != .none;
+            return c.experts > 0 and c.quant.mode != .exl3 and c.quant.mode != .utq and r.stats.routed != .none;
         }
 
         pub fn bytes(r: *const Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {

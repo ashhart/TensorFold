@@ -121,6 +121,8 @@ def fast_steps(root, zig_bin, base=None, pr=None):
     if mb:
         steps.append(Step("git-diff-check", ("git", "diff", "--check", mb)))
     steps.extend([
+        Step("doc-links", (py, "tools/doc_links.py")),
+        Step("doc-links-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_doc_links.py", "-v")),
         Step("cuda-common-check", (py, "tools/zig/cuda_common_check.py")),
         Step("cuda-fragment-check", (py, "tools/zig/cuda_fragment_check.py")),
         Step("cuda-common-tests", (py, "-m", "unittest", "discover", "-s", "tools/zig", "-p", "cuda_common_check_test.py", "-v")),
@@ -128,6 +130,7 @@ def fast_steps(root, zig_bin, base=None, pr=None):
              optional_reason="" if (Path("/bin/true").exists() and Path("/bin/false").exists())
              else "requires Linux /bin/true and /bin/false"),
         Step("pr-check-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_pr_check.py", "-v")),
+        Step("zero-lossy-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_zero_lossy_*.py", "-v")),
         Step("ci-tool-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_ci_*.py", "-v")),
         Step("zig-fmt", (zig_bin or "zig", "fmt", "--check", "build.zig", "zig"), needs_zig=True),
         Step("portable-names", (zig_bin or "zig", "test", "zig/tests/portable_names.zig"), needs_zig=True),

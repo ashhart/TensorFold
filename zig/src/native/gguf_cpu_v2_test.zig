@@ -52,15 +52,21 @@ fn norm(a: std.mem.Allocator, doc: *const gguf.Document, layer: ?usize, suffix: 
     return out;
 }
 
-test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal attention" {
+/// A row sees itself and the window - 1 positions before it, or every earlier position without a window.
+fn sees(window: ?u32, pos: usize, key: usize) bool {
+    return if (window) |keys| pos - key < keys else true;
+}
+
+/// Steps each architecture's model beside an independent FP64 pass that masks out every key a row does not see.
+fn expectReference(archs: []const []const u8, window: ?u32, tokens: []const u32) !void {
     const a = t.allocator;
-    for ([_][]const u8{ "llama", "qwen2" }) |arch| {
+    for (archs) |arch| {
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         const scratch_a = arena.allocator();
         var tmp = t.tmpDir(.{});
         defer tmp.cleanup();
-        try fixture.writeTestModel(a, t.io, tmp.dir, "multi.gguf", arch, 32, .q8_0, false, false);
+        try fixture.writeWindowedModel(a, t.io, tmp.dir, "multi.gguf", arch, 32, .q8_0, false, false, window);
         const path = try tmp.dir.realPathFileAlloc(t.io, "multi.gguf", scratch_a);
         var problem: []const u8 = "";
         const model = try fwd.Model.open(a, t.io, path, scratch_a, &problem);
@@ -75,10 +81,9 @@ test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal
         const embedding = doc.getTensor("token_embd.weight").?;
         const words = try scratch_a.alloc(f32, 12 * 32);
         try gguf.dequant.dequantizeSlice(embedding.kind, embedding.bytes, words);
-        var keys: [2][3][16]f64 = undefined;
-        var values: [2][3][16]f64 = undefined;
+        var keys: [2][8][16]f64 = undefined;
+        var values: [2][8][16]f64 = undefined;
         const split = std.mem.eql(u8, arch, "qwen2");
-        const tokens = [_]u32{ 4, 7, 2 };
         for (tokens, 0..) |token, pos| {
             const x = try scratch_a.alloc(f64, 32);
             for (x, words[token * 32 ..][0..32]) |*v, weight| v.* = weight;
@@ -96,12 +101,12 @@ test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal
                 const attention = try scratch_a.alloc(f64, 32);
                 for (0..4) |head| {
                     const kv_head = head / 2;
-                    var probabilities: [3]f64 = undefined;
+                    var probabilities: [8]f64 = undefined;
                     var maximum = -std.math.inf(f64);
                     for (0..pos + 1) |key| {
                         var score: f64 = 0;
                         for (0..8) |d| score += q[head * 8 + d] * keys[layer][key][kv_head * 8 + d];
-                        probabilities[key] = score / @sqrt(@as(f64, 8));
+                        probabilities[key] = if (sees(window, pos, key)) score / @sqrt(@as(f64, 8)) else -std.math.inf(f64);
                         maximum = @max(maximum, probabilities[key]);
                     }
                     var total: f64 = 0;
@@ -112,7 +117,7 @@ test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal
                     for (0..8) |d| {
                         var sum: f64 = 0;
                         for (0..pos + 1) |key| {
-                            try t.expect(probabilities[key] / total > 0);
+                            try t.expectEqual(sees(window, pos, key), probabilities[key] / total > 0);
                             sum += probabilities[key] / total * values[layer][key][kv_head * 8 + d];
                         }
                         attention[head * 8 + d] = sum;
@@ -145,6 +150,44 @@ test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal
                     try t.expectApproxEqAbs(rv, @as(f64, got_v), 1e-5);
                 }
             }
+        }
+    }
+}
+
+test "GGUF CPU V2: positions zero one two match independent FP64 RoPE and causal attention" {
+    try expectReference(&.{ "llama", "qwen2" }, null, &.{ 4, 7, 2 });
+}
+
+test "GGUF CPU V2: positions past attention.sliding_window match FP64 attention over the window's keys alone" {
+    try expectReference(&.{ "mistral", "qwen2" }, 4, &.{ 4, 7, 2, 9, 5, 3, 8 });
+}
+
+test "GGUF CPU V2: a sliding window changes no logit bit until a row outgrows it" {
+    const a = t.allocator;
+    const tokens = [_]u32{ 4, 7, 2, 9, 5, 3, 8 };
+    var plain: [tokens.len][12]f32 = undefined;
+    for ([_]?u32{ null, 0, 4, 7, 64 }) |window| {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        try fixture.writeWindowedModel(a, t.io, tmp.dir, "window.gguf", "mistral", 32, .q8_0, false, false, window);
+        const path = try tmp.dir.realPathFileAlloc(t.io, "window.gguf", arena.allocator());
+        var problem: []const u8 = "";
+        const model = try fwd.Model.open(a, t.io, path, arena.allocator(), &problem);
+        defer model.deinit();
+        var cache = try fwd.KvCache.init(a, model.info(), tokens.len);
+        defer cache.deinit();
+        var scratch = try fwd.Scratch.init(a, model.info(), tokens.len);
+        defer scratch.deinit();
+        for (tokens, &plain, 0..) |token, *row, pos| {
+            try fwd.stepToken(model, &cache, &scratch, token, true);
+            const keys = window orelse {
+                @memcpy(row, cache.logits);
+                continue;
+            };
+            const same = std.mem.eql(u8, std.mem.sliceAsBytes(row), std.mem.sliceAsBytes(cache.logits));
+            try t.expectEqual(keys == 0 or pos < keys, same);
         }
     }
 }

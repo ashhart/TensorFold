@@ -105,6 +105,7 @@ pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe_multi.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe_rows.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
@@ -324,6 +325,8 @@ pub const core_row_glue = @embedFile("core/row_glue.metal");
 pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
 /// Kolibri 1.1's selection: index scores, an exact row top-k, lists and masks (core/sparse_rows_metal.zig).
 pub const core_sparse_rows = @embedFile("core/sparse_rows.metal");
+/// Row products on entropy-coded MXFP4 and FP8 weights, and the bytes back (core/entropy_weight_metal.zig).
+pub const core_entropy_weight_decode = @embedFile("core/entropy_weight_decode.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.
@@ -512,3 +515,4 @@ const mg_common_hdr = blk: {
 pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);

@@ -34,6 +34,8 @@ pub const Snapshots = struct {
         drop: *const fn (ptr: *anyopaque, saved: Saved) void,
         /// Whether this unborrowed snapshot may release its pool holds during reclaim; other holders retain theirs.
         reclaimable: ?*const fn (ptr: *anyopaque, saved: Saved) bool = null,
+        /// The pool pages this state holds itself, so a fork can hold them too (null: not listed; none: empty).
+        pool_pages: ?*const fn (ptr: *anyopaque, saved: Saved) []const u32 = null,
         /// The storage a kept state holds: new storage up to `bytes`, or the spare storage it took (null: `bytes`).
         charged: ?*const fn (ptr: *anyopaque, saved: Saved) u64 = null,
         /// Free storage the family keeps for later saves, inside the budget (null: none).

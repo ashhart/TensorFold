@@ -290,3 +290,20 @@ test "security: Myelin and Slide mutating handlers enforce admin auth directly" 
         try t.expect((try directCall(srv, a, "POST", "/v1/slide/facts/1/pin", "{}", "127.0.0.1", false, scope.full, h)).status != 403);
     }
 }
+
+test "myelin server: hive sync 404 when zero-Myelin, confidential refused when compiled with -Dmyelin=true" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{ .myelin = true };
+    var srv = try serve(&e);
+    defer srv.deinit();
+    srv.config.confidential = true;
+    const reply = try post(srv, a, "/v1/myelin/hive/sync", "{}", true, scope.full);
+    if (comptime myelin_opts.has_hive_v1) {
+        try t.expectEqual(@as(u16, 403), reply.status);
+        try t.expect(std.mem.indexOf(u8, reply.body, "hive_disabled_confidential") != null);
+    } else {
+        try t.expectEqual(@as(u16, 404), reply.status);
+    }
+}

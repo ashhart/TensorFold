@@ -165,6 +165,10 @@ fn buildServerGguf(gpa: std.mem.Allocator, arch: []const u8, spm_scores: bool, c
     try addT(a, &descs, &cur, "blk.0.attn_k.weight", &.{ hidden, kv_heads * hd }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.attn_v.weight", &.{ hidden, kv_heads * hd }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.attn_output.weight", &.{ heads * hd, hidden }, .q8_0);
+    if (std.mem.eql(u8, arch, "qwen3")) {
+        try addT(a, &descs, &cur, "blk.0.attn_q_norm.weight", &.{hd}, .f32);
+        try addT(a, &descs, &cur, "blk.0.attn_k_norm.weight", &.{hd}, .f32);
+    }
     try addT(a, &descs, &cur, "blk.0.ffn_gate.weight", &.{ hidden, inter }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.ffn_up.weight", &.{ hidden, inter }, .q8_0);
     try addT(a, &descs, &cur, "blk.0.ffn_down.weight", &.{ inter, hidden }, .q8_0);
@@ -221,6 +225,20 @@ fn buildServerGguf(gpa: std.mem.Allocator, arch: []const u8, spm_scores: bool, c
         }
     }
     return b.buf.toOwnedSlice(gpa);
+}
+
+/// Writes `data` as `name` under `dir` and returns its real path, as `hub.resolve` hands it to the server.
+fn placed(a: std.mem.Allocator, dir: std.Io.Dir, name: []const u8, data: []const u8) ![]const u8 {
+    try dir.writeFile(t.io, .{ .sub_path = name, .data = data });
+    return dir.realPathFileAlloc(t.io, name, a);
+}
+
+/// The identity `--allow-switch` pins at startup for a server whose checkpoint is the GGUF at `path`.
+fn liveIdentity(a: std.mem.Allocator, path: []const u8) !switch_text.Identity {
+    var problem: []const u8 = "";
+    const hf = try HfText.load(t.allocator, t.io, path, null, a, &problem);
+    defer hf.deinit();
+    return switch_text.capture(a, t.io, .{ .text = hf.text(), .tokenizer = try hf.identity(a), .dir = path });
 }
 
 test "GGUF serve: hub admits valid GGUF checkpoints, detects model_type and refuses invalid ones" {
@@ -314,6 +332,54 @@ test "GGUF serve: HfText loads BPE and SPM GGUF tokenizers, Jinja templates, ove
     try t.expectEqualStrings("<s>hi</s>", spm_rendered.text);
     const spm_ids = try spm_rendered.encode(spm_hf.text(), a, &problem);
     try t.expectEqualSlices(u32, &.{ 1, 263, 2 }, spm_ids);
+}
+
+test "GGUF serve: a switch to the same GGUF, or to a copy of it, keeps the live text" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmpl = "{{ bos_token }}{{ messages[0].content }}";
+    for ([_]bool{ false, true }) |spm| {
+        const bytes = try buildServerGguf(a, if (spm) "llama" else "qwen2", spm, tmpl);
+        const path = try placed(a, tmp.dir, if (spm) "spm.gguf" else "bpe.gguf", bytes);
+        const copy = try placed(a, tmp.dir, if (spm) "spm-copy.gguf" else "bpe-copy.gguf", bytes);
+        const live = try liveIdentity(a, path);
+        for ([_][]const u8{ path, copy }) |target| {
+            const candidate = (try switch_text.resolve(a, t.allocator, t.io, target, "qwen2", false)).?;
+            try t.expectEqualSlices(u8, &live.tokenizer, &candidate.tokenizer);
+            try t.expectEqualSlices(u8, &live.structure, &candidate.structure);
+            try t.expectEqualStrings(live.extra, candidate.extra);
+            try t.expect(try switch_text.same(a, live, candidate, false));
+        }
+    }
+}
+
+test "GGUF serve: a switch refuses a GGUF that shares the vocabulary but not the pre-tokenizer or the BOS" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try buildServerGguf(a, "qwen2", false, "{{ bos_token }}{{ messages[0].content }}");
+    const live = try liveIdentity(a, try placed(a, tmp.dir, "live.gguf", bytes));
+    // one metadata value each, overwritten in place `skip` bytes past its key: its type, and a string's length
+    const edits = [_]struct { key: []const u8, skip: usize, value: []const u8, same: bool }{
+        .{ .key = "tokenizer.ggml.pre", .skip = 12, .value = "qwen2", .same = true }, // its own value: the control
+        .{ .key = "tokenizer.ggml.pre", .skip = 12, .value = "gpt-2", .same = false }, // another split regex
+        .{ .key = "tokenizer.ggml.add_bos_token", .skip = 4, .value = &.{1}, .same = false }, // a BOS added
+        .{ .key = "tokenizer.ggml.bos_token_id", .skip = 4, .value = &.{5}, .same = false }, // 261 as `bos_token`
+    };
+    for (edits) |e| {
+        const twin = try a.dupe(u8, bytes);
+        const at = std.mem.indexOf(u8, twin, e.key).? + e.key.len + e.skip;
+        @memcpy(twin[at..][0..e.value.len], e.value);
+        const path = try placed(a, tmp.dir, "twin.gguf", twin);
+        const candidate = (try switch_text.resolve(a, t.allocator, t.io, path, "qwen2", false)).?;
+        try t.expectEqualSlices(u8, &live.tokenizer, &candidate.tokenizer); // the parsed digest sees no edit
+        try t.expectEqual(e.same, try switch_text.same(a, live, candidate, false));
+    }
 }
 
 test "GGUF serve: V2 SPM provenance carries prefix across adjacent ordinary bytes and masks specials" {

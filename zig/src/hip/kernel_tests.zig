@@ -67,6 +67,12 @@ test {
     _ = @import("kernel_tests/exl3_routed.zig");
     _ = @import("kernel_tests/exl3_serving.zig");
     _ = @import("kernel_tests/exl3_head_screen.zig");
+    _ = @import("kernel_tests/exl3_hc_test.zig");
+    _ = @import("kernel_tests/exl3_hc_frag_test.zig");
+    _ = @import("kernel_tests/exl3_prologues_test.zig");
+    _ = @import("kernel_tests/exl3_mul24_test.zig");
+    _ = @import("kernel_tests/exl3_mul24_decode_test.zig");
+    _ = @import("kernel_tests/exl3_mul24_moe_test.zig");
     _ = @import("kernel_tests/tfq6_wmma.zig");
     _ = @import("kernel_tests/dsv41.zig");
     _ = @import("kernel_tests/dsv41_route.zig");

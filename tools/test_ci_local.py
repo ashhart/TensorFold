@@ -25,6 +25,10 @@ class CiLocalTests(unittest.TestCase):
         kept = "zig 999.1.1.1 at 127.0.0.1 with CUDA " + ".".join(("13", "3", "1", "008"))
         self.assertEqual(ci_local.redact_text(kept), kept)
 
+    def test_fast_plan_checks_documentation_links(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn("tools/doc_links.py", [step.argv[1] for step in ci_local.fast_steps(root, None)])
+
     def test_os_host_plans_match_expected_platform_steps(self):
         linux_names = [s.name for s in ci_local.host_zig_steps("linux", "zig")]
         macos_names = [s.name for s in ci_local.host_zig_steps("macos", "zig")]

@@ -24,6 +24,8 @@ pub const kv_compress_lossless = @import("kv_compress_lossless");
 pub const prop = @import("prop/root.zig");
 pub const refined = @import("refined/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
+pub const stream_load = @import("stream_load/root.zig");
+pub const stream_load_files = @import("stream_load_files.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -31,6 +33,8 @@ pub const unserved = @import("unserved.zig");
 pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
+pub const gguf_forward = @import("gguf_forward.zig");
+pub const agent_hibernate = @import("agent_hibernate/root.zig");
 pub const fitq = @import("fitq.zig");
 pub const utq = @import("utq/utq.zig");
 pub const npy = @import("npy.zig");
@@ -123,6 +127,8 @@ pub const nvfp4_round = @import("nvfp4_round.zig");
 /// The NVFP4 W4A16 gate/up prefill contract: exact decode, packed tiles and K16 step sums on the host.
 pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
+/// Lossless entropy coding of MXFP4 and FP8 weights: 32 lanes a stream, decoded in the registers that multiply.
+pub const entropy_weight = @import("entropy_weight.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -168,6 +174,7 @@ test {
     _ = zero_trust;
     _ = bos_sink_guard;
     _ = warm_pool;
+    _ = stream_load_files;
     _ = ue8m0_codec;
     _ = espa_expert_stream;
     _ = prefill_sched;
@@ -181,6 +188,7 @@ test {
     _ = nvfp4_round;
     _ = w4a16_gate_up;
     _ = index_rows;
+    _ = entropy_weight;
     _ = torch_pth;
     _ = wav;
     _ = y4m;

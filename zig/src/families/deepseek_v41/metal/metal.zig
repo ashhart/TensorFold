@@ -55,6 +55,7 @@ pub const boot = @import("boot.zig");
 pub const pocket = @import("pocket.zig");
 pub const calib = @import("calib.zig");
 pub const exl3_lane = @import("exl3_lane.zig");
+pub const exl3_exact_dense = @import("exl3_exact_dense.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const moe_exl3 = @import("moe_exl3.zig");

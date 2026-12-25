@@ -9,6 +9,7 @@ pub const paths = @import("paths.zig");
 pub const auxiliary = @import("auxiliary.zig");
 pub const manifest = @import("manifest.zig");
 pub const manifest_info = @import("manifest_info.zig");
+pub const plan = @import("plan.zig");
 
 pub const CodebookId = luts.CodebookId;
 pub const Kind = format.Kind;
@@ -21,4 +22,5 @@ test {
     std.testing.refAllDecls(paths);
     std.testing.refAllDecls(manifest);
     std.testing.refAllDecls(manifest_info);
+    std.testing.refAllDecls(plan);
 }

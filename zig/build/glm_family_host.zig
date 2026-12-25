@@ -8,6 +8,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const loop = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM-5.4 config:"} }));
     b.step("test-glm-loop-config-host", "GLM-5.4's released config, its layer runs and every refusal by field, without devices").dependOn(&loop.step);
     step.dependOn(&loop.step);
+    const loop_cuda = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM-5.4 CUDA loop"} }));
+    b.step("test-glm-loop-cuda-plan-host", "GLM-5.4 CUDA loop plan, MLA launch shapes and lane model, planted routing faults").dependOn(&loop_cuda.step);
+    step.dependOn(&loop_cuda.step);
+    @import("glm_loop_cuda_host.zig").step(b, glm, step);
     const pack_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm/pack_quantized.zig"),
         .target = b.graph.host,
