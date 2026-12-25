@@ -18,6 +18,66 @@ pub const Trust = union(enum) {
     anyone,
 };
 
+/// Parses a 32-byte raw or 64-hex Ed25519 public key, refusing non-canonical encodings.
+pub fn parsePublicKey(bytes: []const u8) error{InvalidKey}!Ed25519.PublicKey {
+    const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
+    if (trimmed.len == 64) {
+        var raw: [32]u8 = undefined;
+        if (decodeHexExact(trimmed, &raw)) {
+            return Ed25519.PublicKey.fromBytes(raw) catch return error.InvalidKey;
+        }
+    }
+    if (bytes.len == 32) {
+        return Ed25519.PublicKey.fromBytes(bytes[0..32].*) catch return error.InvalidKey;
+    }
+    return error.InvalidKey;
+}
+
+/// Parses a 32-byte raw/64-hex seed or 64-byte raw/128-hex secret key, checking seed-to-public-key match.
+pub fn parseKeyPair(bytes: []const u8) error{InvalidKey}!Ed25519.KeyPair {
+    const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
+    if (trimmed.len == 64) {
+        var seed: [32]u8 = undefined;
+        if (decodeHexExact(trimmed, &seed)) {
+            return Ed25519.KeyPair.generateDeterministic(seed) catch return error.InvalidKey;
+        }
+    }
+    if (trimmed.len == 128) {
+        var raw64: [64]u8 = undefined;
+        if (decodeHexExact(trimmed, &raw64)) return keyPairFromRaw64(raw64);
+    }
+    if (bytes.len == 32) {
+        return Ed25519.KeyPair.generateDeterministic(bytes[0..32].*) catch return error.InvalidKey;
+    }
+    if (bytes.len == 64) {
+        return keyPairFromRaw64(bytes[0..64].*);
+    }
+    return error.InvalidKey;
+}
+
+fn keyPairFromRaw64(raw64: [64]u8) error{InvalidKey}!Ed25519.KeyPair {
+    const kp = Ed25519.KeyPair.generateDeterministic(raw64[0..32].*) catch return error.InvalidKey;
+    if (!std.mem.eql(u8, &kp.public_key.toBytes(), raw64[32..64])) return error.InvalidKey;
+    return kp;
+}
+
+fn decodeHexExact(hex: []const u8, out: []u8) bool {
+    if (hex.len != out.len * 2) return false;
+    for (out, 0..) |*byte, i| {
+        const hi = hexNibble(hex[2 * i]) orelse return false;
+        const lo = hexNibble(hex[2 * i + 1]) orelse return false;
+        byte.* = (@as(u8, hi) << 4) | lo;
+    }
+    return true;
+}
+
+fn hexNibble(c: u8) ?u4 {
+    if (c >= '0' and c <= '9') return @intCast(c - '0');
+    if (c >= 'a' and c <= 'f') return @intCast(c - 'a' + 10);
+    if (c >= 'A' and c <= 'F') return @intCast(c - 'A' + 10);
+    return null;
+}
+
 /// The block that ties `id` to `key`. The same two always give the same bytes.
 pub fn sign(id: *const Digest, key: Ed25519.KeyPair) ![size]u8 {
     var message: [domain.len + 32]u8 = undefined;
@@ -82,4 +142,30 @@ test "tfimage signature: an unsigned image is only for a caller who asks for no 
     try std.testing.expectError(error.Unsigned, check(&block, &id, .{ .signers = &.{} }));
     block[127] = 1;
     try std.testing.expectError(error.BadSignature, check(&block, &id, .anyone));
+}
+
+test "tfimage signature: key parsers accept raw and hex forms and fail closed on mismatches" {
+    const seed: [32]u8 = @splat(0x2a);
+    const kp = try Ed25519.KeyPair.generateDeterministic(seed);
+    const seed_hex = std.fmt.bytesToHex(seed, .lower);
+    const sk_raw = kp.secret_key.toBytes();
+    const sk_hex = std.fmt.bytesToHex(sk_raw, .lower);
+    const pk_raw = kp.public_key.toBytes();
+    const pk_hex = std.fmt.bytesToHex(pk_raw, .lower);
+
+    try std.testing.expectEqual(pk_raw, (try parseKeyPair(&seed)).public_key.toBytes());
+    try std.testing.expectEqual(pk_raw, (try parseKeyPair(&seed_hex)).public_key.toBytes());
+    try std.testing.expectEqual(pk_raw, (try parseKeyPair(&sk_raw)).public_key.toBytes());
+    try std.testing.expectEqual(pk_raw, (try parseKeyPair(&sk_hex)).public_key.toBytes());
+    try std.testing.expectEqual(pk_raw, (try parsePublicKey(&pk_raw)).toBytes());
+    try std.testing.expectEqual(pk_raw, (try parsePublicKey(&pk_hex)).toBytes());
+    try std.testing.expectEqual(pk_raw, (try parsePublicKey("  " ++ pk_hex ++ "\n")).toBytes());
+
+    var bad_sk = sk_raw;
+    bad_sk[63] ^= 1;
+    try std.testing.expectError(error.InvalidKey, parseKeyPair(&bad_sk));
+    try std.testing.expectError(error.InvalidKey, parseKeyPair("deadbeef"));
+    try std.testing.expectError(error.InvalidKey, parsePublicKey("not-a-key"));
+    const non_canonical: [32]u8 = @splat(0xff);
+    try std.testing.expectError(error.InvalidKey, parsePublicKey(&non_canonical));
 }
