@@ -513,3 +513,46 @@ test "lone price: a sampled width no retry can make win is not retried, an unsam
     s.depth.?.ms.?.slots[1] = null;
     try std.testing.expectEqual(@as(?u32, 1), own.probe(&e, p, bar));
 }
+
+test "lone price: a group's forward table changes neither a lone round's overhead nor its drafts" {
+    const Cost = @import("config.zig").Cost;
+    var alone: [8]Cost = undefined;
+    var group: [8]Cost = undefined;
+    for (&alone, &group, 1..) |*x, *y, n| {
+        x.* = .{ .width = @intCast(n), .ms = 56 + 4 * @as(f64, @floatFromInt(n)) };
+        y.* = .{ .width = @intCast(4 * n), .ms = 90 + 10 * @as(f64, @floatFromInt(n)) };
+    }
+    var drafts: [2]usize = undefined;
+    for ([_]bool{ false, true }, &drafts) |shared, *count| {
+        var cfg = try Config.init(a, .{ .exact_width = 8, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 7, .draft_probabilities = true, .window_costs = &alone, .hidden_rows = shared, .batch_rows = 32, .window_costs_lone = shared, .lone_verify_costs = shared, .shared_costs = if (shared) &group else &.{} }, 8, 7);
+        defer cfg.deinit(a);
+        var target: fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var clock: fake.FixedClock = .{};
+        var e = Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer e.deinit();
+        e.alone = true;
+        for (alone) |c| try e.rule.observeOverheadAt(1, 0, c.width, c.ms + 14, false, 0);
+        try std.testing.expectApproxEqAbs(@as(f64, 14), e.rule.overheadMsAt(1, 0, false), 1e-9);
+        var s = try Stream.init(a, .{ .id = "alone", .prompt = &.{ 3, 1, 4 }, .max_new = 128 });
+        defer s.deinit(a);
+        _ = try e.rule.rates(win.who(&s));
+        @memset(s.depth.?.p, 0.77);
+        const tokens: [7]u32 = @splat(7);
+        var plans = [_]win.Plan{.{ .stream = &s, .position = 3, .kind = .head, .tokens = &tokens }};
+        try win.allocate(&e, &plans);
+        count.* = plans[0].count();
+        if (shared) {
+            // At 4% the second row loses at 64 vs 60 ms, but wins on the group's flat 100 ms.
+            cfg.measured_shared_verify = true;
+            const verify = @import("shared_verify.zig");
+            try std.testing.expect(!verify.eligible(&e, &plans));
+            const short = try verify.choose(&e, e.arena.allocator(), &plans, &.{1}, &.{&.{0.04}}, false);
+            try std.testing.expectEqual(@as(u32, 0), short[0]);
+            try e.rule.observeOverheadAt(4, 0, 4, group[0].ms + 30, false, 0);
+            try std.testing.expectApproxEqAbs(@as(f64, 30), e.rule.overheadMsAt(4, 0, false), 1e-9);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 7), drafts[0]);
+    try std.testing.expectEqual(drafts[0], drafts[1]);
+}

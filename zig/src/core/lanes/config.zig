@@ -53,6 +53,7 @@ pub const Model = struct {
     window_costs: []const Cost = &.{}, // forward ms by exact window width (timed at load)
     opening_costs: []const Cost = &.{}, // opening prices for streams outside a shared forward
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
+    lone_verify_costs: bool = false, // use the window table for single-stream grants too
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
     pair_drafts: u32 = 0, // most head drafts a reader in a shared round of exactly two drafting readers (0: off)
@@ -156,6 +157,7 @@ pub const Config = struct {
     family_costs: Table,
     opening_costs: Table = .{},
     shared_costs: Table,
+    lone_verify_costs: bool = false,
     lane_costs: Table, // window ms by rows to 64 (lanes/plan_lanes.zig)
     mtp_step_ms: f64,
     draft_step_ms: f64 = 0, // Model.draft_step_ms
@@ -256,6 +258,7 @@ pub const Config = struct {
             .family_costs = family_costs,
             .opening_costs = opening_costs,
             .shared_costs = try alloc.extendCosts(gpa, timed.items, batch_rows),
+            .lone_verify_costs = m.lone_verify_costs,
             .lane_costs = try alloc.extendCosts(gpa, m.lane_costs, 64),
             .mtp_step_ms = m.mtp_step_ms,
             .k = .{
@@ -289,6 +292,10 @@ pub const Config = struct {
         return table;
     }
 
+    pub fn verifyCosts(c: *const Config, live: usize) *const Table {
+        return if (live == 1 and c.lone_verify_costs) &c.family_costs else &c.shared_costs;
+    }
+
     pub fn deinit(c: *Config, gpa: Allocator) void {
         gpa.free(c.depth_prior);
         c.family_costs.deinit(gpa);
@@ -316,6 +323,18 @@ pub const Config = struct {
         return error.UnpricedSharedDrafts;
     }
 };
+
+test "one active stream prices its own window when the family asks" {
+    const a = std.testing.allocator;
+    const own = [_]Cost{ .{ .width = 1, .ms = 2 }, .{ .width = 2, .ms = 5 } };
+    const shared = [_]Cost{ .{ .width = 1, .ms = 8 }, .{ .width = 2, .ms = 9 } };
+    for ([_]bool{ false, true }) |separate| {
+        var cfg = try Config.init(a, .{ .exact_width = 2, .window_costs = &own, .shared_costs = &shared, .lone_verify_costs = separate }, 2, 1);
+        defer cfg.deinit(a);
+        try std.testing.expectEqual(@as(?f64, 9), cfg.verifyCosts(2).get(2));
+        try std.testing.expectEqual(@as(?f64, if (separate) 5 else 9), cfg.verifyCosts(1).get(2));
+    }
+}
 
 test "setup derives widths like Python" {
     const gpa = std.testing.allocator;

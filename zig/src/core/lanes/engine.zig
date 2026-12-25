@@ -79,6 +79,7 @@ pub const Engine = struct {
                 .shared_cap = cfg.shared_mtp_cap,
                 .family_costs = &cfg.family_costs,
                 .shared_costs = &cfg.shared_costs,
+                .lone_verify_costs = cfg.lone_verify_costs,
                 .mtp_step_ms = cfg.mtp_step_ms,
                 .draft_step_ms = cfg.draft_step_ms,
                 .plain_guard = cfg.plain_guard,
