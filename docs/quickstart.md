@@ -195,6 +195,7 @@ See [the chat guide](chat.md) for slash commands and forwarded serve flags.
 
 ## Next steps
 
+- [5-minute agent hibernation demo](agent-hibernation-demo.md): freeze, `SIGKILL`, thaw, 4-way fork, and verify signed receipts ([reference](agent-hibernation.md)).
 - [Run guide](run-guide.md): parallel requests, exact decoding, context compaction, and every `serve` flag.
 - [Supported models](supported-models.md): qualified checkpoints by hardware family and disk discovery.
 - [Installation runbook](../RUNBOOK.md): detailed macOS, CUDA, and AMD ROCm / HIP setup and troubleshooting.
