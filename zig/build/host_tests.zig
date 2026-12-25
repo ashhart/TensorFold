@@ -6,7 +6,9 @@
 
 // Slow names are pinned by group: A gets the CUDA host, the nightly host suite and DeepSeek's long AOT tests.
 
-// B gets the server, goldens and the compile, fast and HIP suites with their check-* gates.
+// A also gets every suite pull requests run: its CI job alone saves the build cache that pull requests restore.
+
+// B gets the server and the compile and HIP suites with their check-* gates.
 
 // The rest go by the low bit of FNV-1a of the name, stable across runs and independent of registration order.
 
@@ -31,6 +33,14 @@ const exclusions = [_]Exclusion{
 const heavy_a = [_][]const u8{
     "test",
     "test-cuda-host",
+    "test-host-ci-linux-fast",
+    "test-kernel-contract",
+    "test-golden",
+    "test-gradient-serving",
+    "test-qwen-serving-host",
+    "test-glm-pdl-scan",
+    "test-server-security",
+    "test-pull-security",
     "test-host-ci-linux-host",
     "test-host-ci-linux-deepseek",
     "test-dsv41-device-host",
@@ -40,8 +50,6 @@ const heavy_a = [_][]const u8{
 
 const heavy_b = [_][]const u8{
     "test-server-cpu",
-    "test-golden",
-    "test-host-ci-linux-fast",
     "test-host-ci-linux-compile",
     "test-host-ci-linux-hip",
     "check-drama-cuda-host",

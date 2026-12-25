@@ -159,7 +159,7 @@ pub fn build(b: *std.Build) void {
     def test_test_host_runs_the_union_of_both_shards(self):
         extra = (
             '    b.step("test-cuda-host", "pinned to shard a").dependOn(&b.addFail("shard a reached").step);\n'
-            '    b.step("test-golden", "pinned to shard b").dependOn(&b.addFail("shard b reached").step);'
+            '    b.step("test-server-cpu", "pinned to shard b").dependOn(&b.addFail("shard b reached").step);'
         )
         result = self.build(extra=extra)
         self.assert_failed_with(result, "shard a reached")
