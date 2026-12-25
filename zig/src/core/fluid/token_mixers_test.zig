@@ -116,6 +116,7 @@ test "fluid mixers: an image is the fixed block and then each strip's rows, and 
         var ranges: std.ArrayList(image.Range) = .empty;
         defer ranges.deinit(gpa);
         for (0..s.length / block) |k| try image.blockRanges(parts.items, block, 0, @intCast(k), &ranges, gpa);
+        try expectEqual(s.length / block * r.m.strips.len, ranges.items.len); // one run a strip in each block
         try image.ownRanges(parts.items, s.length, block, &ranges, gpa);
         const again = try gpa.alloc(u8, got.len);
         defer gpa.free(again);
