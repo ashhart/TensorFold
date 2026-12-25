@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(mega): unify five model family kernel tables and deletable-line inventory (#11722).
+
 - core(suffix_drafter): add O(1) suffix-automaton repository-aware lossless copy drafter (#11721).
 
 - session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
