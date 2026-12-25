@@ -9,6 +9,7 @@ pub const context = @import("context.zig");
 pub const select = @import("select.zig");
 pub const frame = @import("frame.zig");
 pub const shortlist = @import("shortlist.zig");
+pub const absorb = @import("absorb.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -66,7 +67,7 @@ pub const Target = struct {
 };
 
 /// Rows an absorb runs a launch chunk: the most a gather takes by value.
-pub const absorb_rows = hip.draft_ops.most_rows;
+pub const absorb_rows = absorb.page_rows;
 /// Streams one frame runs at most.
 pub const max_streams = 16;
 
@@ -300,22 +301,21 @@ pub const Draft = struct {
         try context.absorbPositions(span.start, @alignCast(pos));
         try hip.raw.upload(d.scalars_dev, l.absorb, d.scalars.bytes[l.absorb..][0 .. 4 * span.n], d.t.stream.handle);
         d.queued = true;
-        var done: usize = 0;
-        while (done < span.n) {
-            const k = @min(span.n - done, absorb_rows);
+        var at: usize = 0;
+        while (absorb.page(span.n, at)) |page| {
             d.arena.reset();
             const chunk: frame.Chunk = .{
                 .taps = taps,
                 .tap_rows = tap_rows,
-                .start = if (rows != null) start else span.start + done,
-                .rows = if (rows) |rs| rs[skip + done ..][0..k] else null,
-                .n = k,
-                .put = span.start + done,
-                .pos = d.scalars_dev.base() + l.absorb + 4 * done,
+                .start = if (rows != null) start else span.start + page.at,
+                .rows = if (rows) |rs| rs[skip + page.at ..][0..page.n] else null,
+                .n = page.n,
+                .put = span.start + page.at,
+                .pos = d.scalars_dev.base() + l.absorb + 4 * page.at,
                 .ring = ctx.ring,
             };
             try frame.absorb(d.t.ops(&d.arena), d.net(), chunk);
-            done += k;
+            at = page.at + page.n;
         }
         context.close(ctx, span, d.c.window);
     }
@@ -579,6 +579,7 @@ test {
     _ = context;
     _ = frame;
     _ = shortlist;
+    _ = @import("absorb_test.zig");
     _ = @import("draft_test.zig");
     _ = @import("tree_test.zig");
 }
