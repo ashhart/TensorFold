@@ -79,6 +79,13 @@ pub fn rope(k: *const Kernels, stream: cuda.Stream, v: RopeRows, rows: usize, he
     try k.mla.rope(stream, v, rows, heads, pos, inv_freq, scale);
 }
 
+/// Sparse MLA attention over listed key indices [rows][tok_w] and counts [rows]: chunk tiles + GLM merge.
+pub fn attentionSparse(k: *const Kernels, set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, pos: u64, tokens: u64, counts: u64, tok_w: usize, p: latent.Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32) !void {
+    if (lw != mla.latent_width) return error.LatentShape;
+    try k.mla.chunksOn(stream, qa, cache, pos, .{ .tokens = tokens, .counts = counts, .w = tok_w, .sparse = true }, parts(p), rows, heads, nch, scale);
+    try latent.merge(set, stream, p, out, dummy, rows, heads, lw, nch, false);
+}
+
 /// latent.attention with roped keys: the shared chunk tiles (16-head blocks), then GLM's merge; out lw wide.
 pub fn attention(k: *const Kernels, set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, pos: u64, p: latent.Partials, out: u64, dummy: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32) !void {
     if (lw != mla.latent_width) return error.LatentShape;

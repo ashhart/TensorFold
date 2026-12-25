@@ -26,6 +26,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
     var seed: u64 = 0;
     var cap: usize = 512;
     var P: usize = 40;
+    var prompt_set = false;
     var resume_at: ?u32 = null;
     var ids_file: ?[]const u8 = null; // --ids FILE: int32 ids, half prompt, rest forced rows
     var win: usize = 1; // --window W: each greedy step verifies W rows (the token, then W - 1 made-up drafts), keeps 1
@@ -46,6 +47,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
         } else if (std.mem.eql(u8, rest[k], "--prompt") and k + 1 < rest.len) {
             k += 1;
             P = try std.fmt.parseInt(usize, rest[k], 10);
+            prompt_set = true;
         } else if (std.mem.eql(u8, rest[k], "--capacity") and k + 1 < rest.len) {
             k += 1;
             cap = try std.fmt.parseInt(usize, rest[k], 10);
@@ -93,8 +95,13 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
         const raw = try std.Io.Dir.cwd().readFileAlloc(gpu.io, f, a, .limited(1 << 24));
         all_ids = try a.alloc(u32, raw.len / 4);
         @memcpy(std.mem.sliceAsBytes(all_ids), raw[0 .. all_ids.len * 4]);
-        P = all_ids.len / 2;
-        steps = all_ids.len - P - 1;
+        if (prompt_set) {
+            if (P == 0 or P > all_ids.len) return error.BadArgument;
+            steps = all_ids.len - P;
+        } else {
+            P = all_ids.len / 2;
+            steps = all_ids.len - P - 1;
+        }
         forced = all_ids[P..];
     }
     const ids = try a.alloc(u32, P);
