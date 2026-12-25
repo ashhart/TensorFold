@@ -130,6 +130,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/copy_source.zig").steps(b);
     @import("zig/build/checkpoint_io_host.zig").steps(b, target);
     @import("zig/build/auto_fit_host.zig").steps(b, target);
+    @import("zig/build/fit_forget_host.zig").steps(b, target);
     @import("zig/build/artifact_identity.zig").steps(b, target);
     @import("zig/build/tfimage_host.zig").steps(b, selected_optimize orelse .debug);
     if (target.result.os.tag == .macos) @import("zig/build/masked_values.zig").steps(b, target, .ReleaseSafe);
