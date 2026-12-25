@@ -504,10 +504,14 @@ class TestGraph:
                 todo += [] if rel in found or not rel.endswith(".zig") else self._source(rel)[0]
                 found.add(rel)
             lits = {lit for bf in self.build.values() if READS.search(bf.text) for lit in LIT.findall(bf.text)}
-            for lit in {lit.rstrip("/") for lit in lits if "/" in lit and PATH.fullmatch(lit) and ".." not in lit}:
+            # Only repo-relative literals can be cwd reads; ignore host toolchain fallbacks like /opt/rocm/bin.
+            for lit in {lit.rstrip("/") for lit in lits if "/" in lit and not lit.startswith("/") and PATH.fullmatch(lit) and ".." not in lit}:
                 files, escaped = files_under(self._real, lit)
                 self._reads |= set(files) | ({lit} if self.isfile(lit) else set())
                 self._outside |= {f"the build reads {lit}, which leaves the repository"} if escaped else set()
+            direct = {t for bf in self.build.values() for m in re.finditer(r'(?:Dir\.cwd\(\)|build_root\.handle)\s*\.\s*\w+\s*\(', bf.flat)
+                      for a in call_args(bf.text, m.end() - 1) for t in LIT.findall(a) if t.startswith("/") or re.match(r'[A-Za-z]:', t) or ".." in t.split("/")}
+            self._outside |= {f"the build reads {lit}, which leaves the repository" for lit in direct}
             self._inputs = frozenset(found)
         return self._inputs
 
