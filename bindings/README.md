@@ -86,11 +86,32 @@ On a Mac, link `-lmlxtf` from `engines/mlx_tf/zig-out/lib` and set `DYLD_LIBRARY
   more, are still computed up to the end token or `max_tokens` before `generate` returns. The extra tokens are dropped.
 - An exception or a panic in a callback stops the reply and comes out of the binding's `generate`.
 - A failed `generate` may already have delivered tokens. Its stats are not written.
+- Each binding names the codes of the header: `Code.TOO_LONG` in Python, `CODES.TOO_LONG` in JavaScript
+  and `code::TOO_LONG` in Rust.
 - An engine takes one call at a time and must not be called from its own callback. The bindings enforce both.
 - `temperature` is 0 or more, `top_p` above 0 and up to 1, `min_p` 0 to 1, `repetition_penalty` above 0, all finite.
   Anything else is refused with -8, where the engines' own `mlxtf_*` and `vktf_*` functions may ignore the value.
 - On Vulkan, a quantized GGUF opens with 16-bit weights. They take more memory than the 4-bit tiles `vktf_load` makes,
   but the model is not rounded to 4 bits a second time. Inkling 2 is the exception: the engine always packs it.
+
+## Changing the ABI
+
+Edit the header, then rewrite what is generated from it: the types, defaults, codes and function tables of each binding,
+between two marks in its file.
+
+```sh
+python3 bindings/generate_bindings.py          # rewrite them
+python3 bindings/generate_bindings.py --check  # only name the files that are out of date
+```
+
+- A new option reaches every binding this way, with its default. A new function still needs a method written by hand.
+- A change to a struct, a function or a code needs a new `TENSORFOLD_ABI_VERSION`. The script writes nothing until it
+  has one, because old bindings would misread a library that claims their version. Comments, defaults and the order of
+  functions are free.
+- [`c/abi_check.c`](c/abi_check.c) records the current version: every size, offset, code and signature. Compile it with
+  your own compiler and flags to confirm that they agree with the bindings.
+- The engines' structs, exports and `abi_version` (`engines/*/src/c_api*.zig`) and `c/fake_engine.c` are edited by hand.
+  The tests compare the engines with the header.
 
 ## Tests
 
