@@ -86,11 +86,21 @@ fn clampMeta(p: anytype) void {
 
 /// Applies the per-stream adaptive draft ceiling across all speculative proposal classes.
 pub fn applyDraftBudget(a: std.mem.Allocator, s: anytype, p: anytype) !void {
-    const hook = s.draft_budget orelse return;
+    return applyDraftBudgetWithEntropy(a, s, p, true);
+}
+
+/// Applies the per-stream draft ceiling, optionally gating entropy governance (off for fixed lane_depth).
+pub fn applyDraftBudgetWithEntropy(a: std.mem.Allocator, s: anytype, p: anytype, allow_entropy: bool) !void {
     if (p.kind == .forced) return;
-    const limit: u32 = hook.max_drafts(hook.ctx);
-    if (p.deferred_copy.len > limit) p.deferred_copy = p.deferred_copy[0..limit];
-    try prefix(a, p, limit);
+    var limit: ?u32 = if (s.draft_budget) |hook| hook.max_drafts(hook.ctx) else null;
+    if (allow_entropy and @hasField(@TypeOf(s.*), "entropy_gov")) {
+        if (s.entropy_gov) |gov| if (gov.isThrottled()) {
+            limit = if (limit) |cur| @min(cur, gov.current_k) else gov.current_k;
+        };
+    }
+    const cap = limit orelse return;
+    if (p.deferred_copy.len > cap) p.deferred_copy = p.deferred_copy[0..cap];
+    try prefix(a, p, cap);
 }
 
 pub fn selected(a: std.mem.Allocator, p: anytype, nodes: []const u32) !void {
