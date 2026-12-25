@@ -46,6 +46,7 @@ fn keepPages(t: *const Tree, n: *const Node, prefix_len: usize) usize {
 }
 
 pub fn forget(s: *radix.Store, prefix: []const u32, salt: ?u64) !radix.Cleared {
+    if (s.shm != null) return error.PageDiskUnsupported; // other processes may hold a copy
     if (prefix.len == 0) return error.EmptyPrefix;
     if (s.disk != null) return error.PageDiskUnsupported;
     for (s.forks.list.items) |x| if (x.node) |n| if (selected(n, prefix, salt)) forks.lose(s, n); // forks let go

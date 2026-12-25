@@ -135,7 +135,7 @@ pub const Rig = struct {
         return p.from;
     }
 };
-fn hash(tokens: []const u32) u64 {
+pub fn hash(tokens: []const u32) u64 {
     var h: u64 = 0;
     for (tokens) |v| h = (h ^ v) *% 0x100000001b3;
     return h;
