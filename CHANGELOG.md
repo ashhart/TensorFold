@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Server & CLI (`sessions`)**: Add signed agent-hibernation session admission gate for exact park and resume (#11970).
+
 - **ERNIE 5.5**: skip launching the DSpark draft block when a copy draft already covers the next window, preserving exact token parity.
 
 - **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
