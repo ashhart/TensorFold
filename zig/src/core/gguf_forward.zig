@@ -3,6 +3,7 @@ const std = @import("std");
 const gguf = @import("gguf.zig");
 const admit = gguf.admit;
 const loader = gguf.loader;
+const attention = @import("gguf_attention.zig");
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -343,32 +344,8 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
         @memcpy(v_dst, s.v);
 
         for (0..heads) |h| {
-            const qh = s.q[h * hd ..][0..hd];
-            const kvh = h / group_size;
-            var max_score: f64 = -std.math.inf(f64);
-            for (first..pos + 1) |t| {
-                const kt = cache.k[cache.slot(l, t) + kvh * hd ..][0..hd];
-                var dot: f64 = 0.0;
-                for (qh, kt) |qv, kv| dot += @as(f64, qv) * @as(f64, kv);
-                const sc = dot * inv_sqrt_hd;
-                s.scores[t] = sc;
-                if (sc > max_score) max_score = sc;
-            }
-            var sum_exp: f64 = 0.0;
-            for (first..pos + 1) |t| {
-                const e = @exp(s.scores[t] - max_score);
-                s.scores[t] = e;
-                sum_exp += e;
-            }
-            const out_h = s.attn[h * hd ..][0..hd];
-            for (0..hd) |d| {
-                var acc: f64 = 0.0;
-                for (first..pos + 1) |t| {
-                    const vt = cache.v[cache.slot(l, t) + kvh * hd + d];
-                    acc += (s.scores[t] / sum_exp) * @as(f64, vt);
-                }
-                out_h[d] = @floatCast(acc);
-            }
+            const row = cache.slot(l, first) + h / group_size * hd;
+            attention.attend(s.q[h * hd ..][0..hd], cache.k[row..], cache.v[row..], cache.kv_dim, inv_sqrt_hd, s.scores[first .. pos + 1], s.attn[h * hd ..][0..hd]);
         }
 
         try layer.wo.project(s.attn, s.o);

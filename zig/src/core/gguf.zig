@@ -201,6 +201,7 @@ test {
     _ = @import("gguf_admit_test.zig");
     _ = @import("gguf_admit_window_test.zig");
     _ = @import("gguf_dequant_test.zig");
+    _ = @import("gguf_attention.zig");
     _ = @import("gguf_tokenizer_test.zig");
     _ = affine;
 }
