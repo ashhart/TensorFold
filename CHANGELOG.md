@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12070` **Tool-call parsing:** Preserve tool calls across prose mentions of openers and embedded closing tags inside string arguments across DSML, ERNIE, Gemma, LFM2, and recipient blocks with byte-identical SSE streaming parity.
+
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
 
 - **Prompt Cache**: Batch up to 16 text-only page prefix comparisons per `std.mem.eql` call in radix lookup (#12030).
