@@ -64,6 +64,8 @@ pub const Model = struct {
     calib_id: u64 = 0,
     /// the calibration knobs (null: TF_DSV41_CALIB / _DIR / _FILE and HOME, as read at open)
     calib: ?calib_env.Knobs = null,
+    /// backend-specific default cost table when calibration mode is `default` (null: FP8 defaults)
+    default_costs: ?*const fn (Allocator, usize) anyerror!costs_mod.Costs = null,
     /// the draft trees' knobs (null: TF_DSV41_TREE / _DUP_MS / _ROWS, as read at open)
     trees: ?tree.Settings = null,
     /// prompts a `prefill_step` of rows at a time between the other streams' rounds (the target's pieces; stepsFromEnv)
@@ -149,6 +151,12 @@ pub const Served = struct {
         const want: calib_env.Shape = .{ .slots = backend.slots, .world = backend.world, .dspark = dspark_on, .context = window, .id = backend.calib_id };
         var cal = try calib_env.load(gpa, io, knobs, want, 64);
         defer if (cal.path) |p| gpa.free(p);
+        if (cal.source == .default) if (backend.default_costs) |def_fn| {
+            errdefer cal.costs.deinit(gpa);
+            const alt = try def_fn(gpa, 64);
+            cal.costs.deinit(gpa);
+            cal.costs = alt;
+        };
         if (cal.source == .measure) {
             errdefer cal.costs.deinit(gpa);
             const got = try backend.calibrate(backend.ptr, gpa, io, dir, knobs, want);
