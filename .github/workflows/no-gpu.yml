@@ -25,10 +25,8 @@ concurrency:
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
 # whose local run is red starts this workflow on its branch by hand (workflow_dispatch) for GitHub's verdict.
 # Forks never skip these jobs.
-# 29 Nov (Ash: "fix 1 2 and 3"): GitHub's free runners ran ~8 h behind (54 runs queued, 5 of these an hour), while every
-# landing train runs Linux, Windows, Mac and pytest in our local CI on the merged tip. Pull requests now run the Linux
-# jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
-# dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
+
+# PRs run scoped Linux jobs, Linux+Windows benchmark-clients, and path-scoped release-paths.
 jobs:
   evidence-index:
     runs-on: ubuntu-24.04
@@ -59,6 +57,8 @@ jobs:
       pytest: ${{ steps.scope.outputs.pytest }}
       bench: ${{ steps.scope.outputs.bench }}
       comfyui: ${{ steps.scope.outputs.comfyui }}
+      metal: ${{ steps.scope.outputs.metal }}
+      release_paths: ${{ steps.scope.outputs.release_paths }}
     steps:
       - if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           fail_open() {
-            printf 'zig=true\npytest=true\nbench=true\ncomfyui=true\n' >> "$GITHUB_OUTPUT"
+            printf 'zig=true\npytest=true\nbench=true\ncomfyui=true\nmetal=true\nrelease_paths=true\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_REF" ]; then
             fail_open
@@ -84,6 +84,8 @@ jobs:
           else
             fail_open
           fi
+          grep -q '^metal=' "$GITHUB_OUTPUT" || printf 'metal=false\n' >> "$GITHUB_OUTPUT"
+          grep -q '^release_paths=' "$GITHUB_OUTPUT" || printf 'release_paths=false\n' >> "$GITHUB_OUTPUT"
   comfyui-moss-installer:
     needs: [changes]
     if: ${{ needs.changes.outputs.comfyui == 'true' }}
@@ -103,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
@@ -367,14 +369,14 @@ jobs:
         with:
           path: .zig-cache
           key: zig-build-v3-Windows-0.17.0-${{ github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  # The release's own path check on each platform's dist server (no fatbins), so a leak fails here, not at release.
-  # Pull requests check Linux x86_64 and macOS; main's pushes and the nightly run also check Linux arm64.
+  # Release path leak check and macOS Metal shader compile gate; PRs run strictly on matching path changes.
   release-paths:
-    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
+    needs: [changes]
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.metal == 'true' || needs.changes.outputs.release_paths == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name != 'pull_request' && fromJSON('["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"]') || fromJSON('["macos-26", "ubuntu-24.04"]') }}
+        os: ${{ github.event_name != 'pull_request' && fromJSON('["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"]') || (needs.changes.outputs.release_paths == 'true' && fromJSON('["macos-26", "ubuntu-24.04"]') || fromJSON('["macos-26"]')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
