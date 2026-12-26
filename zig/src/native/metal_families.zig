@@ -108,8 +108,8 @@ const spark_formats: []const []const u8 = &.{
 pub const entries = [_]Entry{
     .{ .model_type = "kimi_k3", .route = .kimi, .formats = &.{"mxfp4"} },
     .{ .model_type = "kimi_k31", .route = .kimi, .formats = &.{"mxfp4"} },
-    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
-    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "exl3", "fitq" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128", "exl3", "fitq" }, .drafter = true, .vision = true },
     .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
@@ -329,4 +329,15 @@ test "Metal capabilities: family table matches one-Mac, learn, drafter, vision, 
     try std.testing.expectEqual(@as(?Route, .nemotron), routeOf("nemotron_h"));
     try std.testing.expectEqual(@as(?Route, .llama), routeOf("nanbeige"));
     try std.testing.expectEqual(@as(?Route, null), routeOf("unknown"));
+}
+
+test "Metal capabilities: Ling admits BF16, FP8 block-128, EXL3, and FITQ with drafter and vision" {
+    const want: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3", "fitq" };
+    for ([_][]const u8{ "bailing_hybrid", "bailing_moe_v3_vl" }) |mt| {
+        const e = find(mt).?;
+        try std.testing.expectEqual(Route.ling, e.route);
+        try std.testing.expectEqualSlices([]const u8, want, e.formats);
+        try std.testing.expect(supportsDrafter(mt, false) and supportsVision(mt));
+        try std.testing.expect(refusesEarlyHcCascade(mt));
+    }
 }

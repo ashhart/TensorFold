@@ -3,6 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const types = @import("native_kernels_types.zig");
 const init_mod = @import("native_kernels_init.zig");
+const exl3_mod = @import("native_exl3.zig");
+const fitq2_exec = @import("native_fitq2_exec.zig");
 
 pub const Ref = types.Ref;
 pub const addr = types.addr;
@@ -88,6 +90,8 @@ pub const Kernels = struct {
     bf16_nax: ?Bf16NaxPipes = null,
     mla_qlat_nax: ?mtl.Pipeline = null,
     sample_full: ?mtl.Pipeline = null,
+    exl3: exl3_mod.Pipes,
+    fitq2: fitq2_exec.Pipes,
 
     pub const Fp8Scratch = types.Fp8Scratch;
 

@@ -5,6 +5,8 @@ const config = @import("config.zig");
 const kernels = @import("native_kernels.zig");
 const rdma_moe = @import("rdma_moe.zig");
 const io_mod = @import("native_graph_io.zig");
+const exl3_mod = @import("native_exl3.zig");
+const fitq2_mod = @import("native_fitq2.zig");
 
 const Config = config.Config;
 const Reader = io_mod.Reader;
@@ -58,6 +60,8 @@ pub const DenseWeights = struct {
 pub const RoutedExperts = union(enum) {
     bf16: Bf16Experts,
     fp8: Fp8Experts,
+    exl3: exl3_mod.Experts,
+    fitq2: fitq2_mod.LayerExperts,
 };
 
 pub const MoeWeights = struct {
@@ -93,6 +97,7 @@ pub const Graph = struct {
     layers: []Layer,
     mtp: ?Mtp = null,
     remote_moe: ?*rdma_moe.Client = null,
+    fitq2_store: ?*fitq2_mod.Store = null,
     owned: std.ArrayList(mtl.Buffer) = .empty,
 
     fn loadIndexer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, c: *const Config, li: usize) !IndexerWeights {
@@ -123,7 +128,7 @@ pub const Graph = struct {
         return .{ .wq_b = wq_b, .wk = wk, .weights_proj = weights_proj, .k_norm_w = k_norm_w, .k_norm_b = k_norm_b, .wk_gate = wk_gate, .wk_gate_ape = wk_gate_ape };
     }
 
-    fn loadLayer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, c: *const Config, li: usize, expert_lo: u32, expert_hi: u32) !Layer {
+    fn loadLayer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, fq2: ?*fitq2_mod.Store, c: *const Config, li: usize, expert_lo: u32, expert_hi: u32) !Layer {
         const W = c.kda_heads * c.kda_dim;
         var pbuf: [192]u8 = undefined;
         const in_norm = try io_mod.loadRawCopy(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.input_layernorm.weight", .{li}), .bf16, @as(usize, c.hidden) * 2);
@@ -190,11 +195,19 @@ pub const Graph = struct {
                 .up = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.shared_experts.up_proj", .{li}), c.shared_inter, c.hidden),
                 .down = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.shared_experts.down_proj", .{li}), c.hidden, c.shared_inter),
             } else null;
+            var tbuf: [192]u8 = undefined;
+            const trellis_probe = try std.fmt.bufPrint(&tbuf, "model.layers.{d}.mlp.experts.0.gate_proj.trellis", .{li});
             const fp8_probe = try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.experts.0.gate_proj.weight_scale_inv", .{li});
             const partial_range = (expert_lo != 0 or expert_hi != c.experts);
+            const has_fq2 = fq2 != null and fq2.?.hasRoutedLayer(li);
+            const has_exl3 = r.contains(trellis_probe);
             const has_fp8 = c.quant == .fp8_block128 and r.contains(fp8_probe);
-            if (partial_range and !has_fp8) return error.UnsupportedQuant;
-            const routed: RoutedExperts = if (has_fp8)
+            if (partial_range and (!has_fp8 or has_fq2 or has_exl3)) return error.UnsupportedQuant;
+            const routed: RoutedExperts = if (has_fq2)
+                .{ .fitq2 = try fq2.?.loadLayer(owned, gpa, device, c, li) }
+            else if (has_exl3)
+                .{ .exl3 = try exl3_mod.loadLayer(owned, gpa, device, r, c, li) }
+            else if (has_fp8)
                 .{ .fp8 = try io_mod.loadFp8Layer(owned, gpa, device, r, c, li, expert_lo, expert_hi) }
             else
                 .{ .bf16 = try io_mod.loadBf16Layer(owned, gpa, device, queue, k, r, c, li) };
@@ -215,7 +228,7 @@ pub const Graph = struct {
         defer gpa.free(cfg_bytes);
         var why: config.Why = .{};
         var c = try config.parse(gpa, cfg_bytes, &why);
-        if (c.quant != .bf16 and c.quant != .fp8_block128) return error.UnsupportedQuant;
+        if (c.quant != .bf16 and c.quant != .fp8_block128 and c.quant != .exl3 and c.quant != .fitq2) return error.UnsupportedQuant;
         const expert_lo = req_lo;
         const expert_hi = if (req_hi == 0) c.experts else req_hi;
         if (expert_lo != 0 or expert_hi != c.experts) {
@@ -225,6 +238,11 @@ pub const Graph = struct {
 
         var r = try Reader.open(gpa, io, dir);
         defer r.deinit();
+
+        const fq2_store = try fitq2_mod.Store.openIfPresent(gpa, io, dir);
+        errdefer if (fq2_store) |s| s.deinit();
+        if (c.quant == .fitq2 and fq2_store == null) return error.BadFitqManifest;
+        if (fq2_store != null and c.quant == .bf16) c.quant = .fitq2;
 
         var owned: std.ArrayList(mtl.Buffer) = .empty;
         errdefer {
@@ -241,7 +259,8 @@ pub const Graph = struct {
         const layers = try gpa.alloc(Layer, c.layers);
         errdefer gpa.free(layers);
         for (0..c.layers) |li| {
-            layers[li] = try loadLayer(&owned, gpa, device, queue, k, &r, &c, li, expert_lo, expert_hi);
+            layers[li] = try loadLayer(&owned, gpa, device, queue, k, &r, fq2_store, &c, li, expert_lo, expert_hi);
+            if (layers[li].mlp == .moe and layers[li].mlp.moe.routed == .exl3 and c.quant == .bf16) c.quant = .exl3;
             if (c.layers >= 32 and (li == 0 or (li + 1) % 8 == 0 or li + 1 == c.layers)) {
                 std.log.info("ling: loaded layer {d}/{d}", .{ li + 1, c.layers });
             }
@@ -257,7 +276,7 @@ pub const Graph = struct {
             const eh_proj = try io_mod.loadLinear(&owned, gpa, device, queue, k, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.eh_proj", .{mi}), c.hidden, 2 * c.hidden);
             const mtp_final = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.final_layernorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             // MTP executes locally without remote_moe, so always load the full [0, c.experts) range.
-            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, &c, mi, 0, c.experts);
+            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, fq2_store, &c, mi, 0, c.experts);
             mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh_proj = eh_proj, .final_norm = mtp_final, .layer = mtp_layer };
             if (c.mtp == 0) c.mtp = 1;
             std.log.info("ling: loaded native MTP layer {d}", .{mi});
@@ -273,6 +292,7 @@ pub const Graph = struct {
             .zero_bias = zero_bias,
             .layers = layers,
             .mtp = mtp,
+            .fitq2_store = fq2_store,
             .owned = owned,
         };
     }
@@ -328,10 +348,12 @@ pub const Graph = struct {
 
     pub fn buffers(g: *const Graph, out: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator) !void {
         try out.appendSlice(gpa, g.owned.items);
+        if (g.fitq2_store) |s| try s.buffers(out, gpa);
     }
 
     pub fn deinit(g: *Graph) void {
         if (g.remote_moe) |rc| rc.deinit();
+        if (g.fitq2_store) |s| s.deinit();
         for (g.owned.items) |b| b.deinit();
         g.owned.deinit(g.gpa);
         g.gpa.free(g.layers);

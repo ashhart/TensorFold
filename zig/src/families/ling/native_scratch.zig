@@ -4,6 +4,8 @@ const mtl = @import("metal");
 const Config = @import("config.zig").Config;
 const kernels = @import("native_kernels.zig");
 const State = @import("native_state.zig").State;
+const exl3_mod = @import("native_exl3.zig");
+const fitq2_exec = @import("native_fitq2_exec.zig");
 const Ref = kernels.Ref;
 
 pub const Segment = struct { slot: u32, rows: u32, commit: bool };
@@ -159,9 +161,12 @@ pub const Scratch = struct {
 
         const fp8_max_tiles = @min(P, @as(usize, c.experts) + P / 16);
         const fp8_moe_bytes = align16(fp8_max_tiles * @sizeOf(kernels.Fp8Tile)) + align16(P * 4) + 16 + align16(P * H * 2) + 256;
+        const exl3_moe_bytes = if (c.quant == .exl3) exl3_mod.scratchBytes(R, H, c.moe_inter, c.topk) else 0;
+        const fitq2_moe_bytes = if (c.quant == .fitq2) fitq2_exec.scratchBytes(R, H, c.moe_inter, c.experts, c.topk) else 0;
         const kda_pf_bytes = align16(R * W * 4) * 5 + align16(R * c.kda_heads * 4) + 256;
         const kda_dec_bytes = align16(R * W * 4) * 3 + align16(R * 3 * W * 2) + align16(R * 9 * W * 2) + 256;
-        const work_bytes = @max(fp8_moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
+        const moe_bytes = @max(fp8_moe_bytes, @max(exl3_moe_bytes, fitq2_moe_bytes));
+        const work_bytes = @max(moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
 
         const has_csa = c.hasCsaIndexer();
         const idx_h: usize = if (has_csa) c.index_n_heads else 0;
@@ -265,6 +270,14 @@ pub const Scratch = struct {
             .tile_count = .{ .buf = b, .off = tc_off },
             .slot_out = .{ .buf = b, .off = slot_out_off },
         };
+    }
+
+    pub fn exl3ScratchRows(s: *const Scratch, c: *const Config, rows_n: u32) exl3_mod.Scratch {
+        return exl3_mod.scratchSlice(s.work_sc, rows_n, c.hidden, c.moe_inter, c.topk);
+    }
+
+    pub fn fitq2ScratchRows(s: *const Scratch, c: *const Config, rows_n: u32) fitq2_exec.Scratch {
+        return fitq2_exec.scratchSlice(s.work_sc, rows_n, c.hidden, c.moe_inter, c.experts, c.topk);
     }
 
     fn computeInvFreqs(s: *const Scratch, c: *const Config, inv_freqs: *[64]f64) void {

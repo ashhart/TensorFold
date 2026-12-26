@@ -3,6 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("ling_sources");
 const types = @import("native_kernels_types.zig");
+const exl3_mod = @import("native_exl3.zig");
+const fitq2_exec = @import("native_fitq2_exec.zig");
 
 pub const Bf16NaxPipes = struct {
     gemm: mtl.Pipeline,
@@ -100,6 +102,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     k.fp8_dequant = try mtl.Pipeline.init(device, lib_ops, "tf_ling_fp8_dequant", false);
     k.bf16_moe_gu = try mtl.Pipeline.init(device, lib_ops, "tf_ling_bf16_moe_gu", false);
     k.bf16_moe_down_combine = try mtl.Pipeline.init(device, lib_ops, "tf_ling_bf16_moe_down_combine", false);
+    k.exl3 = try exl3_mod.Pipes.init(device, lib_ops, metal4_kernels);
+    k.fitq2 = try fitq2_exec.Pipes.init(device, metal4_kernels);
 
     const lib_csa = try mtl.Library.fromSource(device, sources.csa_indexer, mtl.CompileOptions.mlx());
     defer lib_csa.deinit();
@@ -150,6 +154,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
 }
 
 pub fn deinitKernels(k: anytype) void {
+    k.fitq2.deinit();
+    k.exl3.deinit();
     if (k.fp8_moe_down_nax) |*p| p.deinit();
     if (k.fp8_moe_gu_nax) |*p| p.deinit();
     if (k.sample_full) |*p| p.deinit();

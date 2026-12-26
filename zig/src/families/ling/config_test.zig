@@ -547,3 +547,27 @@ test "Ling-3.3-flash array layer_group_size, CSA indexer, 1M context, and refusa
     const l31 = try load();
     try l31.checkCudaSupported(&cuda_why);
 }
+
+test "Ling-3.3 EXL3 (mul1/mcg) and FITQ 2.0 (fitq2/fitq) quantization_config parsing and refusal" {
+    for ([_][]const u8{ "fitq2", "fitq", "FITQ2" }) |method| {
+        const rep = try std.fmt.allocPrint(t.allocator, "\"quant_method\": \"{s}\"", .{method});
+        defer t.allocator.free(rep);
+        const json = try edit("\"quant_method\": \"fp8\"", rep);
+        defer t.allocator.free(json);
+        var why: config.Why = .{};
+        const c = try config.parse(t.allocator, json, &why);
+        try t.expectEqual(config.Quant.fitq2, c.quant);
+        try t.expectEqual(@as(?config.Codebook, null), c.codebook);
+    }
+    for ([_]struct { []const u8, config.Codebook }{ .{ "mul1", .mul1 }, .{ "mcg", .mcg } }) |pair| {
+        const rep = try std.fmt.allocPrint(t.allocator, "\"quant_method\": \"exl3\", \"codebook\": \"{s}\"", .{pair[0]});
+        defer t.allocator.free(rep);
+        const json = try edit("\"quant_method\": \"fp8\"", rep);
+        defer t.allocator.free(json);
+        var why: config.Why = .{};
+        const c = try config.parse(t.allocator, json, &why);
+        try t.expectEqual(config.Quant.exl3, c.quant);
+        try t.expectEqual(@as(?config.Codebook, pair[1]), c.codebook);
+    }
+    try refused("\"quant_method\": \"fp8\"", "\"quant_method\": \"fitq1\"", error.Quant, "FITQ2");
+}

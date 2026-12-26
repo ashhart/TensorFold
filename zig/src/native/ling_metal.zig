@@ -145,8 +145,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         if (why.text().len > 0) problem.* = try a.dupe(u8, why.text());
         return err;
     };
-    if (c.quant != .bf16 and c.quant != .fp8_block128) {
-        problem.* = "Ling: this lossless Metal adapter supports BF16 and FP8 block-128 checkpoints only";
+    if (c.quant != .bf16 and c.quant != .fp8_block128 and c.quant != .exl3 and c.quant != .fitq2) {
+        problem.* = "Ling: this Metal adapter supports BF16, FP8 block-128, EXL3, and FITQ 2.0 checkpoints only";
         return error.UnsupportedQuant;
     }
     const yarn_factor: f64 = o.rope_yarn orelse 1.0;
@@ -213,7 +213,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                         problem.* = "Ling: --speed-up EP=2 RDMA expert range mismatch";
                         return error.BadRdmaConfig;
                     },
-                    .bf16 => {
+                    .bf16, .exl3, .fitq2 => {
                         problem.* = "Ling: --speed-up EP=2 RDMA requires FP8 routed experts on every MoE layer";
                         return error.UnsupportedQuant;
                     },
@@ -271,7 +271,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .plain_only = !o.drafts,
         .vision = if (h.vision) |v| v.offer() else null,
         .draft_sources = if (use_drafter) .{ .drafter = .{ .kind = "DSpark", .name = h.drafter_name.? } } else .{},
-        .policy = if (h.graph.?.remote_moe != null and use_drafter and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision" else if (h.graph.?.remote_moe != null and use_drafter) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark" else if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (use_drafter and h.vision != null) "Ling Lossless Metal+DSpark+Vision" else if (use_drafter) "Ling Lossless Metal+DSpark" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
+        .policy = lingPolicy(h.graph.?.c.quant, h.graph.?.remote_moe != null, use_drafter, m.hasMtp(), h.vision != null, gpu.k.bf16_nax != null, gpu.k.exl3.nax != null),
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
@@ -287,6 +287,35 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     try h.host.?.start();
     h.started = true;
     return .{ .engine = h.host.?.engine(), .close = Host.close, .ctx = h };
+}
+
+fn lingPolicy(quant: family.config.Quant, has_rdma: bool, use_drafter: bool, has_mtp: bool, has_vision: bool, has_bf16_nax: bool, has_exl3_nax: bool) []const u8 {
+    if (has_rdma) {
+        if (use_drafter and has_vision) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision";
+        if (use_drafter) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark";
+        if (has_vision) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision";
+        return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA";
+    }
+    if (quant == .fitq2) {
+        if (use_drafter and has_vision) return "Ling Metal BF16+FITQ2+DSpark+Vision";
+        if (use_drafter) return "Ling Metal BF16+FITQ2+DSpark";
+        if (has_vision) return "Ling Metal BF16+FITQ2+Vision";
+        return if (has_bf16_nax) "Ling Metal 4 NAX BF16+FITQ2" else "Ling Metal BF16+FITQ2";
+    }
+    if (quant == .exl3) {
+        if (use_drafter and has_vision) return "Ling Metal BF16+EXL3+DSpark+Vision";
+        if (use_drafter) return "Ling Metal BF16+EXL3+DSpark";
+        if (has_mtp and has_vision) return "Ling Metal BF16+EXL3+MTP+Vision";
+        if (has_mtp) return "Ling Metal BF16+EXL3+MTP";
+        if (has_vision) return "Ling Metal BF16+EXL3+Vision";
+        return if (has_bf16_nax and has_exl3_nax) "Ling Metal 4 NAX BF16+EXL3" else if (has_exl3_nax) "Ling Metal 4 NAX EXL3" else "Ling Metal BF16+EXL3";
+    }
+    if (use_drafter and has_vision) return "Ling Lossless Metal+DSpark+Vision";
+    if (use_drafter) return "Ling Lossless Metal+DSpark";
+    if (has_mtp and has_vision) return "Ling Lossless Metal+MTP+Vision";
+    if (has_mtp) return "Ling Lossless Metal+MTP";
+    if (has_vision) return "Ling Lossless Metal+Vision";
+    return if (has_bf16_nax) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal";
 }
 
 fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
