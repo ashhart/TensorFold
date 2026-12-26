@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(tokenizer): add fused class-run VM op, ASCII start-set pruning, and inline stack in regex engine (credit @joshuaswarren)
+
 - `#12029` **Unicode normalization:** Stream normalization by stable runs with stack-backed cluster scratch and exact parity across all four forms (thanks `@joshuaswarren`).
 
 - `#12023` **Checkpoint index planning:** Collect and validate unique shard paths in a single pass with exact error parity (thanks `@joshuaswarren`).
