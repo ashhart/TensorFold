@@ -468,7 +468,7 @@ test "prefix tree: a solitary fill reaches its first chunk booked on the ledger"
     defer on.deinit();
     try fanout(.{ .requests = 1, .tree = true }, &on);
     try std.testing.expectEqual(Reason.length, on.reasons[0]);
-    try std.testing.expectEqual(@as(usize, 1), on.tree_seqs); // the fill's own sequence, admitted without any waiter
+    try std.testing.expectEqual(@as(usize, 1), on.tree_seqs); // the fill's own sequence, with no waiter
     var off: Run = .{};
     defer off.deinit();
     try fanout(.{ .requests = 1 }, &off);
