@@ -32,18 +32,45 @@ pub const Table = struct {
         const bytes = std.mem.sliceAsBytes(out);
         if (overlaps(bytes, t.codes) or overlaps(bytes, t.scales) or overlaps(bytes, std.mem.sliceAsBytes(ids)))
             return error.AliasedNvfp4Rows;
+        const groups = t.width / 16;
         for (ids, 0..) |id, row| {
-            for (0..t.width) |col| {
-                const code = t.codes[id * (t.width / 2) + col / 2];
-                const nib = if (col % 2 == 0) code & 15 else code >> 4;
-                const a: f32 = @floatCast(quant.nvfp4.e2m1(nib));
-                const b: f32 = @floatCast(quant.fp8.e4m3(t.scales[id * (t.width / 16) + col / 16]));
-                const product: f32 = a * b;
-                out[row * t.width + col] = quant.convert.bf16(product * t.global);
+            const codes = t.codes[id * (t.width / 2) ..][0 .. t.width / 2];
+            const scales = t.scales[id * groups ..][0..groups];
+            const dst = out[row * t.width ..][0..t.width];
+            for (scales, 0..) |scale, i| {
+                dst[16 * i ..][0..16].* = decodeGroup(codes[8 * i ..][0..8].*, factors[scale], t.global);
             }
         }
     }
 };
+
+const factors = blk: {
+    @setEvalBranchQuota(50_000);
+    var lut: [256]f32 = undefined;
+    for (&lut, 0..) |*v, i| v.* = @floatCast(quant.fp8.e4m3(@intCast(i)));
+    break :blk lut;
+};
+
+fn decodeGroup(packed_codes: @Vector(8, u8), scale: f32, global: f32) @Vector(16, u16) {
+    const U = @Vector(16, u32);
+    const F = @Vector(16, f32);
+    const codes: U = @intCast(@shuffle(u8, packed_codes & @as(@Vector(8, u8), @splat(15)), packed_codes >> @splat(4), @Vector(16, i32){
+        0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8,
+    }));
+    const m = codes & @as(U, @splat(7));
+    // From code 2 onward, the magnitude's f32 bits advance by one mantissa bit per code.
+    const normal = @as(U, @splat(0x3f00_0000)) + (m << @splat(22));
+    const small = @select(u32, m == @as(U, @splat(0)), @as(U, @splat(0)), @as(U, @splat(0x3f00_0000)));
+    const mag = @select(u32, m < @as(U, @splat(2)), small, normal);
+    const values: F = @bitCast(mag | ((codes & @as(U, @splat(8))) << @splat(28)));
+
+    const product = values * @as(F, @splat(scale));
+    const bits: U = @bitCast(product * @as(F, @splat(global)));
+    // Same ties-to-even and NaN handling as quant.convert.bf16.
+    const high = bits >> @splat(16);
+    const rounded = (bits +% @as(U, @splat(0x7fff)) +% (high & @as(U, @splat(1)))) >> @splat(16);
+    return @truncate(@select(u32, (bits & @as(U, @splat(0x7fff_ffff))) > @as(U, @splat(0x7f80_0000)), high | @as(U, @splat(0x40)), rounded));
+}
 
 fn overlaps(a: []const u8, b: []const u8) bool {
     if (a.len == 0 or b.len == 0) return false;
