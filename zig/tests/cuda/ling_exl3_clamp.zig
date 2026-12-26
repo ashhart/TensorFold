@@ -73,7 +73,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
     const l = switch (w.layers[0].ffn) {
         .moe => |m| switch (m.routed) {
             .grouped => |x| x,
-            .lanes => return error.NotGrouped,
+            .lanes, .fitq2 => return error.NotGrouped,
         },
         .dense => return error.NotMoe,
     };

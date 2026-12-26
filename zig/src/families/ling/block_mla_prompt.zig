@@ -53,9 +53,10 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     while (k0 < end) : (k0 += kb) {
         const n = @min(kb, end - k0);
         const rows_at = cache + k0 * kw * 2;
+        const kv_b = a.kv_b orelse return error.UnexpectedTensor;
         // b.qa holds this block's n keys and values; the kernel zero-fills keys past n and masks rows past sg.rows
         var j: usize = 0; // kv_b on the decode lane, as the absorbed copies were made
-        while (j < n) : (j += b.rows) try o.m.linear().decode(o.s, a.kv_b, .{ .x = rows_at + j * kw * 2, .ldx = kw, .part = o.part }, b.qa + j * H * 256 * 2, @min(b.rows, n - j));
+        while (j < n) : (j += b.rows) try o.m.linear().decode(o.s, kv_b, .{ .x = rows_at + j * kw * 2, .ldx = kw, .part = o.part }, b.qa + j * H * 256 * 2, @min(b.rows, n - j));
         var x: cuda.Args = .{};
         inline for (.{ b.q + sg.row0 * H * 192 * 2, b.qa, rows_at, co, cm, cl, b.vn + sg.row0 * H * 128 * 2 }) |v| x.add(v);
         inline for (.{ sg.rows, H, n, k0, st.pos }) |v| x.add(@as(c_int, @intCast(v)));

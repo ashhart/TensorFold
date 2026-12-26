@@ -18,17 +18,25 @@ pub const State = state.State;
 pub const window_rows = state.window_rows;
 pub const cache_width = state.cache_width;
 
+/// Optional post-layer residual tap destination (DSpark drafter); read-only copy, zero perturbation to b.x.
+pub const TapSink = struct {
+    layers: []const u32,
+    dst: u64, // bf16 [rows][layers.len * hidden]
+};
+
 pub const Forward = struct {
     m: *const graph.Modules,
     g: *const graph.Graph,
     s: cuda.Stream,
     b: *const state.Buffers,
     picks: ?u64 = null, // i32 [MoE layers][rows][top_k + 1]: every MoE layer's picks, for checks
+    taps: ?TapSink = null,
     kda_wide: bool = true, // GLM's TF_GLM_KDA_DECODE_WIDE default: decode windows on the three-kernel chain
     nch_fix: usize = 0, // a graphed window's MLA chunk count (steps.zig); 0: each call's own
+    csa_blks_fix: usize = 0, // a graphed window's CSA score grid blocks (steps.zig); 0: each call's own
 
     pub fn ops(f: *const Forward) graph.Ops {
-        return .{ .m = f.m, .s = f.s, .prompt = f.b.prompt, .part = f.b.part, .kda_wide = f.kda_wide, .nch_fix = f.nch_fix };
+        return .{ .m = f.m, .s = f.s, .prompt = f.b.prompt, .part = f.b.part, .kda_wide = f.kda_wide, .nch_fix = f.nch_fix, .csa_blks_fix = f.csa_blks_fix };
     }
 
     /// Segments in row order from row 0, each on its own committed sequence with room (and scratch) for its rows.
@@ -124,6 +132,12 @@ pub const Forward = struct {
         }
         try f.reduce(rows);
         try o.add(b.x, b.y, b.x, rows * D);
+        if (f.taps) |ts| {
+            for (ts.layers, 0..) |tid, ti| if (tid == l.index) {
+                try o.copy(b.x, D * 2, ts.dst + ti * D * 2, ts.layers.len * D * 2, rows, D * 2);
+                break;
+            };
+        }
     }
 
     /// TP=2: gather partial b.y in rank order and sum once in fp32 to bf16 in b.y; TP=1: no-op.

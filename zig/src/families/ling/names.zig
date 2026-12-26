@@ -30,8 +30,17 @@ pub const Role = enum {
     mla_kv_a,
     mla_kv_a_norm,
     mla_kv_b,
+    mla_w_kc,
+    mla_w_vc,
     mla_gate,
     mla_o,
+    idx_wq_b,
+    idx_wk,
+    idx_weights_proj,
+    idx_k_norm_w,
+    idx_k_norm_b,
+    idx_wk_gate,
+    idx_wk_gate_ape,
     dense_gate,
     dense_up,
     dense_down,
@@ -86,11 +95,28 @@ const mla_q_lora = [_]Part{
 
 const mla_q_whole = [_]Part{.{ .role = .mla_q, .path = "attention.q_proj", .form = .linear }};
 
+const mla_kv_b = [_]Part{.{ .role = .mla_kv_b, .path = "attention.kv_b_proj", .form = .linear }};
+const mla_csa_kv = [_]Part{
+    .{ .role = .mla_w_kc, .path = "attention.w_kc", .form = .bare },
+    .{ .role = .mla_w_vc, .path = "attention.w_vc", .form = .bare },
+};
+
 const mla = [_]Part{
     .{ .role = .mla_kv_a, .path = "attention.kv_a_proj_with_mqa", .form = .linear },
     .{ .role = .mla_kv_a_norm, .path = "attention.kv_a_layernorm", .form = .weight },
-    .{ .role = .mla_kv_b, .path = "attention.kv_b_proj", .form = .linear },
     .{ .role = .mla_o, .path = "attention.dense", .form = .linear },
+};
+
+const mla_idx = [_]Part{
+    .{ .role = .idx_wq_b, .path = "attention.indexer.wq_b", .form = .linear },
+    .{ .role = .idx_wk, .path = "attention.indexer.wk", .form = .linear },
+    .{ .role = .idx_weights_proj, .path = "attention.indexer.weights_proj", .form = .linear },
+    .{ .role = .idx_k_norm_w, .path = "attention.indexer.k_norm", .form = .weight },
+};
+const mla_idx_ln_bias = [_]Part{.{ .role = .idx_k_norm_b, .path = "attention.indexer.k_norm.bias", .form = .bare }};
+const mla_idx_pool = [_]Part{
+    .{ .role = .idx_wk_gate, .path = "attention.indexer.wk_gate", .form = .linear },
+    .{ .role = .idx_wk_gate_ape, .path = "attention.indexer.wk_gate_ape", .form = .bare },
 };
 
 const mla_gate = [_]Part{.{ .role = .mla_gate, .path = "attention.g_proj", .form = .linear }};
@@ -145,7 +171,7 @@ pub fn side(f: config.Quant) []const []const u8 {
         .bf16 => &.{},
         .fp8_block128 => &.{"weight_scale_inv"},
         .nvfp4 => &.{ "weight_scale", "weight_scale_2", "input_scale" },
-        .exl3 => &.{}, // a quantized linear is .trellis, .suh, .svh and its marker, read by the trellis (weights_proj)
+        .exl3, .fitq2 => &.{}, // trellis / FITQ2 side tensors are resolved by their dedicated loaders
     };
 }
 
@@ -174,8 +200,16 @@ pub fn dims(c: *const Config, role: Role) Dims {
         .mla_kv_a => .{ .linear = .{ c.kv_lora + c.rope_dim, d } },
         .mla_kv_a_norm => .{ .values = c.kv_lora },
         .mla_kv_b => .{ .linear = .{ h * (c.nope + c.v_dim), c.kv_lora } },
+        .mla_w_kc => .{ .values = h * c.nope * c.kv_lora },
+        .mla_w_vc => .{ .values = h * c.kv_lora * c.v_dim },
         .mla_gate => .{ .linear = .{ h, d } },
         .mla_o => .{ .linear = .{ d, h * c.v_dim } },
+        .idx_wq_b => .{ .linear = .{ @as(usize, c.index_n_heads) * c.index_head_dim, if (c.q_lora > 0) c.q_lora else d } },
+        .idx_wk => .{ .linear = .{ c.index_head_dim, d } },
+        .idx_weights_proj => .{ .linear = .{ c.index_n_heads, d } },
+        .idx_k_norm_w, .idx_k_norm_b => .{ .values = c.index_head_dim },
+        .idx_wk_gate => .{ .linear = .{ c.index_head_dim, d } },
+        .idx_wk_gate_ape => .{ .values = @as(usize, c.index_compress_ratio) * c.index_head_dim },
         .dense_gate, .dense_up => .{ .linear = .{ c.dense_inter, d } },
         .dense_down => .{ .linear = .{ d, c.dense_inter } },
         .router => .{ .linear = .{ c.experts, d } },
@@ -197,7 +231,7 @@ pub fn numel(c: *const Config, role: Role) usize {
     };
 }
 
-const tables = [_][]const Part{ &norms, &kda, &mla_q_lora, &mla_q_whole, &mla, &mla_gate, &dense, &router, &router_bias, &shared, &expert, &mtp };
+const tables = [_][]const Part{ &norms, &kda, &mla_q_lora, &mla_q_whole, &mla, &mla_kv_b, &mla_csa_kv, &mla_gate, &mla_idx, &mla_idx_ln_bias, &mla_idx_pool, &dense, &router, &router_bias, &shared, &expert, &mtp };
 
 /// Role's module in layer i (`e` for routed experts) as the map names it: the name before `.weight`.
 pub fn moduleName(buf: []u8, i: u32, role: Role, e: ?u32) ![]const u8 {
@@ -230,6 +264,12 @@ pub fn layer(c: *const Config, i: u32, sink: anytype) !void {
         .mla => {
             try emitAll(c, sink, prefix, if (c.q_lora > 0) &mla_q_lora else &mla_q_whole, t);
             try emitAll(c, sink, prefix, &mla, t);
+            if (c.hasCsaIndexer()) {
+                try emitAll(c, sink, prefix, &mla_csa_kv, t);
+                try emitAll(c, sink, prefix, &mla_idx, t);
+                if (c.index_k_norm_layernorm) try emitAll(c, sink, prefix, &mla_idx_ln_bias, t);
+                if (c.index_weighted_pooling) try emitAll(c, sink, prefix, &mla_idx_pool, t);
+            } else try emitAll(c, sink, prefix, &mla_kv_b, t);
             if (c.head_gate) try emitAll(c, sink, prefix, &mla_gate, t);
         },
     }

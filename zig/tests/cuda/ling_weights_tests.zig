@@ -73,6 +73,7 @@ pub const Mat = struct {
                 break :blk .{ .f = f, .n = n, .k = k, .w = l.codes, .s = l.scales, .global = l.global };
             },
             .exl3 => error.Exl3Decode, // EXL3 layers are checked against exllamav3 (ling-exl3-layers), not here
+            .fitq2 => error.Fitq2Decode, // FITQ 2.0 layers are checked by ling-fitq2, not here
         };
     }
 
@@ -84,7 +85,7 @@ pub const Mat = struct {
                 const byte = m.w[row * (m.k / 2) + col / 2];
                 break :blk h.e2m1Of(if (col & 1 == 0) byte & 0xF else byte >> 4) * h.e4m3Of(m.s[row * (m.k / 16) + col / 16]) * m.global;
             },
-            .exl3 => unreachable, // read() refuses EXL3
+            .exl3, .fitq2 => unreachable, // read() refuses EXL3 and FITQ 2.0
         };
     }
 };
@@ -288,6 +289,7 @@ pub fn layers(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, w: *const W.Weight
                 for ([_]Role{ .expert_gate, .expert_up, .expert_down }, [_]W.Proj{ m.gate, m.up, m.down }) |role, p| try linear(r, kit, ck, c, try ling.names.moduleName(&b, l.index, role, @intCast(e)), p, 3);
                 np += 3;
             },
+            .fitq2 => {},
         };
         ns += try smalls(r, ck, c, l);
     }

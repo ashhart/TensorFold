@@ -3,6 +3,10 @@
 #include <stdint.h>
 
 #include "ling_pattn.cuh"
+#include "ling_csa.cuh"
+#include "ling_dspark.cuh"
+#include "ling_vision.cuh"
+#include "ling_fitq2.cuh"
 
 namespace ling_glue {
 __device__ __forceinline__ float bf(__nv_bfloat16 x) { return __bfloat162float(x); }

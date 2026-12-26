@@ -13,6 +13,11 @@ pub const engine = @import("engine.zig");
 pub const lanes = @import("lanes.zig");
 pub const native = @import("native.zig");
 pub const tp = @import("tp.zig");
+pub const dspark = @import("cuda_dspark.zig");
+pub const dspark_config = @import("native_dspark_config.zig");
+pub const dspark_weights = @import("cuda_dspark_weights.zig");
+pub const vision = @import("cuda_vision.zig");
+pub const fitq2 = @import("cuda_fitq2.zig");
 pub const fake_driver = @import("fake_driver.zig");
 
 const Config = config.Config;
@@ -43,6 +48,13 @@ test {
     std.testing.refAllDecls(forward.Forward);
     std.testing.refAllDecls(engine.Engine); // the engine, its lane backend and its server hooks too
     std.testing.refAllDecls(lanes.Lanes);
+    std.testing.refAllDecls(dspark.Drafter);
+    std.testing.refAllDecls(dspark_weights);
+    std.testing.refAllDecls(vision.Images);
+    std.testing.refAllDecls(fitq2);
+    _ = dspark_config;
+    _ = vision;
+    _ = fitq2;
     _ = native;
     _ = @import("fake_driver.zig");
     _ = lanes;

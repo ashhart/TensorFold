@@ -7,8 +7,8 @@ const latent = @import("graph.zig").latent;
 /// A graph's MLA calls run the window's chunk count rounded up to this many (trailing chunks merge as nothing).
 pub const bucket = 8;
 
-/// What a captured window depends on besides the weights: the sequence and scratch, rows, KDA copy, chunk count.
-pub const Key = struct { arena: u64, buffers: u64, rows: u32, parity: u32, nch: u32 };
+/// What a captured window depends on besides the weights: sequence, scratch, rows, KDA copy, chunks, rope shift.
+pub const Key = struct { arena: u64, buffers: u64, rows: u32, parity: u32, nch: u32, rope_shift: i32, tap_dst: u64 };
 
 pub const Graphs = struct {
     gpa: std.mem.Allocator,
@@ -67,15 +67,24 @@ pub fn run(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i
     const rows = try f.rowsOf(segs);
     if (ids.len != rows) return error.TooManyRows;
     const st = segs[0].st;
+    if (st.mrope_pos3 != 0 and st.pos < st.mrope_frame_end) return f.run(segs, ids);
     // wider than any window since the last drop: eager first, so scratch grows outside a capture
     if (rows > g.rows_max) {
         eager(g, rows, false);
         return f.run(segs, ids);
     }
     var gf = f;
-    gf.nch_fix = chunks(f, st, rows);
+    const key_nch: u32 = if (f.g.w.config.hasCsaIndexer()) blk: {
+        const blks = csaBlocks(f, st, rows);
+        gf.csa_blks_fix = blks;
+        break :blk @intCast(blks);
+    } else blk: {
+        gf.nch_fix = chunks(f, st, rows);
+        break :blk @intCast(gf.nch_fix);
+    };
     try gf.upload(ids);
-    const key: Key = .{ .arena = st.arena.buf.ptr, .buffers = f.b.arena.buf.ptr, .rows = @intCast(rows), .parity = if (st.cur.len > 0) st.cur[0] else 0, .nch = @intCast(gf.nch_fix) };
+    const shift: i32 = @as(i32, @intCast(st.rope_base)) + st.mrope_delta;
+    const key: Key = .{ .arena = st.arena.buf.ptr, .buffers = f.b.arena.buf.ptr, .rows = @intCast(rows), .parity = if (st.cur.len > 0) st.cur[0] else 0, .nch = key_nch, .rope_shift = shift, .tap_dst = if (f.taps) |t| t.dst else 0 };
     var body: Body = .{ .f = &gf, .segs = segs, .rows = rows };
     _ = try g.cache.run(key, f.s, g.epoch, .{ .ctx = &body, .run = Body.run });
     st.pending = rows; // what stack() leaves on the host, which a replay does not run
@@ -86,4 +95,11 @@ pub fn run(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i
 fn chunks(f: fw.Forward, st: *const fw.State, rows: usize) usize {
     if (f.g.mla_layers == 0) return 0;
     return @min(f.b.nch, std.mem.alignForward(usize, latent.chunksFor(st.pos + rows), bucket));
+}
+
+/// Bucketed CSA block count for CUDA graph capture (1024 blocks = 4096 tokens per bucket).
+fn csaBlocks(f: fw.Forward, st: *const fw.State, rows: usize) usize {
+    if (f.g.mla_layers == 0 or !st.has_csa) return 0;
+    const need = (st.pos + rows) / st.csa_ratio + 1;
+    return @min(st.csa_max_blocks, std.mem.alignForward(usize, need, 1024));
 }
