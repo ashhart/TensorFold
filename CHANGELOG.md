@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(recipient_reply): recover stuttered, damaged, and bare ATEM invoke openers in recipient replies; openers missing `>` or naming an unoffered last tool stay text (#12036). Thanks to @whes1015.
+
 - perf(server): narrow incremental stop-string scans to newly appended suffix boundaries (#12099). Thanks to @joshuaswarren.
 
 - muse_glimmer (CUDA): make the BF16 assistant's cuBLASLt plans before capturing the DFlash-2 context update, so small-row updates capture and replay instead of failing algorithm selection inside the capture (#12089). Thanks to @vonalbert-b.
