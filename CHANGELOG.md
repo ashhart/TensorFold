@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
+
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
 
 - Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
