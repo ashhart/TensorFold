@@ -15,7 +15,7 @@ const V: u32 = 64;
 const NL: u32 = 4;
 const SWA: u32 = 3;
 
-fn f32ToBf16(x: f32) u16 {
+pub fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
     if ((u & 0x7fffffff) > 0x7f800000) return @truncate((u >> 16) | 0x0040);
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
@@ -437,7 +437,7 @@ test "mg_softcap_argmax clamps extreme tanh inputs without NaN" {
     try std.testing.expectEqual(@as(u32, 5), toks.slice(u32, 1)[0]);
 }
 
-fn fillRandomExl3Mat(dev: mtl.Device, rng: std.Random, k_dim: usize, n_dim: usize, halves: u16, codebook: mg.exl3_weights.format.Codebook) !struct { trellis: mtl.Buffer, suh: mtl.Buffer, svh: mtl.Buffer, em: mg.exl3_weights.Exl3Mat } {
+pub fn fillRandomExl3Mat(dev: mtl.Device, rng: std.Random, k_dim: usize, n_dim: usize, halves: u16, codebook: mg.exl3_weights.format.Codebook) !struct { trellis: mtl.Buffer, suh: mtl.Buffer, svh: mtl.Buffer, em: mg.exl3_weights.Exl3Mat } {
     const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const t_words = (k_dim / 16) * (n_dim / 16) * @as(usize, halves) * 8;
     const trellis = try dev.buffer(t_words * 2, opts);

@@ -216,9 +216,14 @@ pub const Gpu = struct {
         f32_out: bool,
         a: kernels.DenseArgs,
     ) void {
+        g.encodeLinearRows(k, e, x, lin, y, f32_out, a, a.rows);
+    }
+
+    /// `encodeLinear` with EXL3 launches of at most `cap` rows (`exl3_rows.piece`).
+    pub fn encodeLinearRows(g: *const Gpu, k: *const kernels.Kernels, e: mtl.ComputeEncoder, x: Ref, lin: Linear, y: Ref, f32_out: bool, a: kernels.DenseArgs, cap: u32) void {
         switch (lin) {
             .bf16 => |w| k.dense(e, x, w, y, f32_out, a),
-            .exl3 => |em| g.encodeExl3(e, em, x, y, f32_out, a),
+            .exl3 => |em| g.encodeExl3Rows(e, em, x, y, f32_out, a, cap),
         }
     }
 
@@ -231,10 +236,17 @@ pub const Gpu = struct {
         f32_out: bool,
         a: kernels.DenseArgs,
     ) void {
+        g.encodeExl3Rows(e, em, x, y, f32_out, a, a.rows);
+    }
+
+    /// `encodeExl3` launching at most `cap` rows at once; a 64-row cap keeps every NAX row in the SK=8 order.
+    pub fn encodeExl3Rows(g: *const Gpu, e: mtl.ComputeEncoder, em: Exl3Mat, x: Ref, y: Ref, f32_out: bool, a: kernels.DenseArgs, cap: u32) void {
         const m = em.mat;
         const per_row: usize = m.k * 2 + m.n * 4 + 32;
         const raw_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
-        const max_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
+        const base_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
+        // Only NAX launches change K order with width; the non-NAX kernels give a row the same bits at any count.
+        const max_r: u32 = if (g.nax != null and em.nax != null) @min(@max(cap, 1), base_r) else base_r;
         const y_elem: usize = if (f32_out) 4 else 2;
         var done: u32 = 0;
         while (done < a.rows) {
@@ -279,6 +291,11 @@ pub const Gpu = struct {
         x_stride: u32,
         shared_suh: bool,
     ) void {
+        g.encodeGroupRows(k, e, x, items, rows, k_dim, x_stride, shared_suh, rows);
+    }
+
+    /// `encodeGroup` with EXL3 launches of at most `cap` rows (`exl3_rows.piece`).
+    pub fn encodeGroupRows(g: *const Gpu, k: *const kernels.Kernels, e: mtl.ComputeEncoder, x: Ref, items: []const GroupItem, rows: u32, k_dim: u32, x_stride: u32, shared_suh: bool, cap: u32) void {
         if (items.len == 0 or rows == 0) return;
 
         // Batch all NAX-repacked EXL3 sibling projections concurrently to cut barriers (QKVG: 12->3, GU: 6->3).
@@ -295,7 +312,7 @@ pub const Gpu = struct {
                 },
             };
             if (all_nax) {
-                g.encodeGroupNax(np, e, x, items, rows, k_dim, x_stride, shared_suh);
+                g.encodeGroupNax(np, e, x, items, rows, k_dim, x_stride, shared_suh, cap);
                 return;
             }
         }
@@ -313,13 +330,13 @@ pub const Gpu = struct {
                 }),
                 .exl3 => |em| {
                     if (had_exl3) sync(e);
-                    g.encodeExl3(e, em, x, it.y, false, .{
+                    g.encodeExl3Rows(e, em, x, it.y, false, .{
                         .K = k_dim,
                         .N = it.n,
                         .rows = rows,
                         .x_stride = x_stride,
                         .y_stride = it.y_stride,
-                    });
+                    }, cap);
                     had_exl3 = true;
                 },
             }
@@ -336,13 +353,14 @@ pub const Gpu = struct {
         k_dim: u32,
         x_stride: u32,
         shared_suh: bool,
+        cap: u32,
     ) void {
         const rot_count: usize = if (shared_suh) 1 else items.len;
         var sum_n: usize = 0;
         for (items) |it| sum_n += it.lin.exl3.mat.n;
         const per_row: usize = rot_count * (@as(usize, k_dim) * 2 + 16) + sum_n * 4 + items.len * 16;
         const raw_r: u32 = @intCast(@max(@as(usize, 1), g.scratch.length() / per_row));
-        const max_r: u32 = if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r;
+        const max_r: u32 = @min(@max(cap, 1), if (raw_r >= 128) (raw_r & ~@as(u32, 127)) else raw_r);
 
         var done: u32 = 0;
         while (done < rows) {
