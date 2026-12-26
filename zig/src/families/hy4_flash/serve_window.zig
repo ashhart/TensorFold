@@ -5,7 +5,7 @@ const serve = @import("serve_metal.zig");
 
 /// Slots a sliding layer's buffer holds at most.
 pub const slots: u32 = 16384;
-/// Rows moved to the front when it fills: enough to rewind most of a reply, few enough that the copy never overlaps.
+/// Rows moved to the front when it fills: enough to rewind most of a reply, too few for the copy to overlap.
 const kept: u32 = slots / 2 - 1024;
 
 pub fn capacity(stream: u32) u32 {
@@ -17,7 +17,7 @@ pub fn reaches(c: *const serve.Cache, at: u32) bool {
     return layout.tailStart(at) >= c.base;
 }
 
-/// Room for `rows` more: a full buffer's last rows move to its front, a multiple of 512 so attention's tiles stay put.
+/// Room for `rows` more: a full buffer's last rows move to its front, by whole 512s to keep attention's tiles.
 pub fn makeRoom(self: *serve.Metal, c: *serve.Cache, rows: u32) !void {
     if (c.len + rows - c.base <= capacity(self.capacity)) return;
     const from = (c.len - kept) / 512 * 512;
