@@ -256,3 +256,47 @@ test "ERNIE 5.5's 510-digit pattern, whose work grows with the square of a run, 
         try std.testing.expect((allowed - m.left) * 4 < allowed);
     }
 }
+
+test "optimized VM preserves backtracking, deep inline-stack spill, and OOM safety" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const pa = arena.allocator();
+
+    // Non-tail class repeat followed by overlapping char must still backtrack cleanly.
+    const back = try Regex.compile(pa, "[ab]+b|[ab]+");
+    const got = try splitAll(&back, "aaab aaaa");
+    defer a.free(got);
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqualStrings("aaab", got[0]);
+    try std.testing.expectEqualStrings("aaaa", got[1]);
+
+    // Deep backtracking (> 64 frames) spills from inline stack to heap without leaking.
+    const deep = try Regex.compile(pa, "[a]+x");
+    var run: [129]u8 = @splat('a');
+    run[128] = 'x';
+    const d_got = try splitAll(&deep, &run);
+    defer a.free(d_got);
+    try std.testing.expectEqual(@as(usize, 1), d_got.len);
+    try std.testing.expectEqualStrings(&run, d_got[0]);
+
+    // FailingAllocator leak check across findAll on Qwen pattern.
+    const qwen = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    const sample = "It'S x'\u{17F} 12 caf\u{E9}  \n\n  hi!!\r\n  hello world 123 hello world 123 hello world 123 hello world 123";
+    const re = try Regex.compile(pa, qwen);
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = i });
+        const fa = failing.allocator();
+        {
+            var m = Matcher{ .a = fa };
+            defer m.deinit();
+            var spans: std.ArrayList([2]usize) = .empty;
+            defer spans.deinit(fa);
+            if (re.findAll(&m, sample, &spans)) |_| {} else |err| if (!failing.has_induced_failure) return err;
+        }
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(i >= 1);
+}
