@@ -43,7 +43,10 @@ inline uint tf_topk_or_mask(uint mask, uint sglane, uint sg, threadgroup uint* s
     if (sglane == 0) sg_buf[0] = all_m;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  return sg_buf[0];
+  // sg_buf aliases sg_kr at every caller, so this barrier keeps the read ahead of the tournament's writes.
+  const uint all = sg_buf[0];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  return all;
 }
 // Pick the highest key (lowest token id on tie) across all 256 lanes via simdgroup reductions.
 inline void tf_topk_pick_winner(uint kr, uint id, uint sglane, uint sg,
@@ -111,6 +114,7 @@ inline void tf_topk_span(const device ushort* logits, device Row& out, ulong beg
     for (uint i = 0; i < TF_TOPK_MAX_K; i++) out.entries[i] = { 0xffffffffu, 0u };
   }
   uint mask = 0, count = 0, min_key = 0, min_id = 0xffffffffu;
+  // logits may bind at any even byte offset, so vector-load alignment comes from the address itself.
   const ulong addr = ulong(logits + begin);
   const ulong align_rem = ((8u - (addr & 7u)) & 7u) >> 1;
   const ulong vbegin = min(begin + align_rem, end);
@@ -217,6 +221,7 @@ kernel void tf_bf16_topk_max(const device ushort* logits [[buffer(0)]],
     for (uint i = 0; i < TF_TOPK_MAX_K; i++) output[row].entries[i] = { 0xffffffffu, 0u };
   }
   const device ushort* row_ptr = logits + ulong(row) * p.stride;
+  // The row start may be ushort-aligned only, so vector-load alignment comes from the address itself.
   const ulong addr = ulong(row_ptr);
   const ulong align_rem = ((8u - (addr & 7u)) & 7u) >> 1;
   const ulong vbegin = min(align_rem, ulong(p.vocab));
@@ -278,7 +283,8 @@ kernel void tf_bf16_topk_max(const device ushort* logits [[buffer(0)]],
     if (lane == 0) {
       output[row].entries[rank] = { win_id, win_bits };
       output[row].count = rank + 1;
-      previous_key = tf_bf16_key(ushort(win_bits >> 16));
+      // An empty winner carries no bits; keying them would give 0x8000, so previous_key stays at the empty sentinel 0.
+      previous_key = win_id == 0xffffffffu ? 0u : tf_bf16_key(ushort(win_bits >> 16));
       previous_id = win_id;
     }
     if (rank + 1 < p.k) threadgroup_barrier(mem_flags::mem_threadgroup);
