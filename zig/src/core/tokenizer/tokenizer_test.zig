@@ -40,6 +40,36 @@ test "byte-level BPE with merges, added tokens and decode" {
     try std.testing.expectEqualStrings("", unknown);
 }
 
+test "BPE reuses bounded word scratch without retaining symbols or merge candidates" {
+    const a = std.testing.allocator;
+    var t = try parse(a,
+        \\{"model":{"type":"BPE","continuing_subword_prefix":"##",
+        \\"vocab":{"a":0,"##a":1,"##b":2,"ab":3,"##ab":4,"b":5,"abab":6},
+        \\"merges":[["a","##b"],["##a","##b"],["ab","##ab"]]}}
+    );
+    defer t.deinit();
+
+    var storage: [4096]u8 = undefined;
+    var scratch = std.heap.FixedBufferAllocator.init(&storage);
+    const bounded = scratch.allocator();
+    var ctx = steps.Context{ .a = bounded, .matcher = .{ .a = bounded } };
+    var output: [64]u32 = undefined;
+    var ids: std.ArrayList(u32) = .initBuffer(&output);
+    try t.model.tokenize(&ctx, &t.vocab, "b" ** 48, &ids);
+    try std.testing.expectEqualSlices(u32, &([_]u32{5} ++ [_]u32{2} ** 47), ids.items);
+    ids.clearRetainingCapacity();
+
+    for (0..512) |_| {
+        try t.model.tokenize(&ctx, &t.vocab, "ababab", &ids);
+        try std.testing.expectEqualSlices(u32, &.{ 6, 4 }, ids.items);
+        ids.clearRetainingCapacity();
+
+        try t.model.tokenize(&ctx, &t.vocab, "bba", &ids);
+        try std.testing.expectEqualSlices(u32, &.{ 5, 2, 1 }, ids.items);
+        ids.clearRetainingCapacity();
+    }
+}
+
 test "with the memo, long segments encode as without it, and the second encode takes their kept ids" {
     const json =
         \\{"added_tokens":[{"id":7,"content":"<|end|>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true}],
