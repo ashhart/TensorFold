@@ -25,6 +25,7 @@ test {
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;
     _ = @import("memory.zig").DeviceBuffer.alloc;
+    _ = @import("upload.zig");
     _ = @import("mapped_host_test.zig");
     _ = @import("policy.zig");
     _ = @import("module.zig").Module.load;
