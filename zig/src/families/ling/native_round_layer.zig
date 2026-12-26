@@ -1,4 +1,4 @@
-//! Per-layer KDA, MLA (+ Ling-3.3 CSA indexer), Dense, and lossless BF16/FP8 MoE encoders.
+//! Row-invariant per-layer KDA, exact FP32 MLA (+ Ling-3.3 CSA), Dense, and lossless BF16/FP8 MoE encoders.
 const std = @import("std");
 const mtl = @import("metal");
 const kernels = @import("native_kernels.zig");
@@ -10,15 +10,16 @@ const Scratch = @import("native_scratch.zig").Scratch;
 const Ref = kernels.Ref;
 
 pub fn linearProjRows(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, in: Ref, w: Linear, out: Ref, rows_n: u32, K: u32, N: u32, x_stride: u32, y_stride: u32, f32_out: bool) void {
-    if (rows_n <= 16 and (K & 255) == 0 and g.row_major_bf16) {
-        k.bf16RowProj(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .rows = rows_n, .n = N, .k = K, .ldx = x_stride, .ldy = y_stride, .col_off = 0 });
-        return;
-    }
+    _ = sc;
     if (g.row_major_bf16 and k.bf16_nax != null and x_stride == K) {
         k.bf16NaxGemm(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .rows = rows_n, .n = N, .k = K, .ldy = y_stride });
         return;
     }
-    k.rows(e, in, .{ .buf = w.bf16 }, out, sc.ref("part"), f32_out, .{ .K = K, .N = N, .rows = rows_n, .x_stride = x_stride, .y_stride = y_stride });
+    if (g.row_major_bf16 and (K & 255) == 0) {
+        k.bf16RowProj(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .rows = rows_n, .n = N, .k = K, .ldx = x_stride, .ldy = y_stride, .col_off = 0 });
+        return;
+    }
+    k.rows(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .K = K, .N = N, .rows = rows_n, .x_stride = x_stride, .y_stride = y_stride });
 }
 
 fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, a: *const @import("native_graph.zig").MlaWeights, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, angles_ref: Ref) void {
@@ -44,7 +45,6 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
     const has_idx = a.indexer != null and st.csaArena(li) != null;
     const sparse_thresh: u32 = if (has_idx) (c.indexBudget() + 1) * c.index_compress_ratio else 0;
     const need_sparse = has_idx and (sc.max_pos + 1 >= sparse_thresh);
-    const all_sparse = has_idx and (sc.min_pos + 1 >= sparse_thresh);
     const csa_a: kernels.CsaArgs = if (has_idx) blk: {
         const ca = st.csaArena(li).?;
         break :blk .{
@@ -130,9 +130,10 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
     if (need_sparse) k.csaRopeQ(e, sc.ref("csa_q"), angles_ref, csa_a);
     e.barrier();
 
-    if (need_sparse and !all_sparse and rows_n <= 16) {
-        // Split straddling verify batches at the CSA threshold so dense and sparse rows stay bit-invariant.
+    if (need_sparse) {
+        // Partition any batch at sparse_thresh so dense and sparse rows stay 0-ULP invariant across all row counts.
         const max_scored: u32 = ((sc.max_pos + 1) / c.index_compress_ratio + 3) / 4 * 4;
+        const score_chunk: u32 = @max(@as(u32, 1), sc.csa_scores_floats / @max(max_scored, 1));
         var r0: u32 = 0;
         while (r0 < rows_n) {
             const is_sp = (sc.row_pos[r0] + 1 >= sparse_thresh);
@@ -144,70 +145,40 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
             const mr_sub = mrows_ref.at(@as(usize, r0) * @sizeOf(kernels.MlaRow));
             const olat_sub = sc.ref("olat").at(@as(usize, r0) * c.mla_heads * c.kv_lora * 4);
             if (is_sp) {
-                var sub = csa_a;
-                sub.rows = rc;
-                sub.max_scored_blocks = max_scored;
-                k.csaScore(e, sc.ref("csa_q").at(@as(usize, r0) * c.index_n_heads * c.index_head_dim * 2), sc.ref("csa_w").at(@as(usize, r0) * c.index_n_heads * 2), mr_sub, sc.ref("csa_scores"), sub);
-                e.barrier();
-                k.csaTopk(e, sc.ref("csa_scores"), mr_sub, sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), sub);
-                e.barrier();
-                k.mlaSparseAttend(e, q_sub, qlat_sub, mr_sub, sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), olat_sub, sub);
+                var sr: u32 = 0;
+                while (sr < rc) : (sr += score_chunk) {
+                    const take = @min(score_chunk, rc - sr);
+                    const ar = r0 + sr;
+                    var sub = csa_a;
+                    sub.rows = take;
+                    sub.max_scored_blocks = max_scored;
+                    k.csaScore(e, sc.ref("csa_q").at(@as(usize, ar) * c.index_n_heads * c.index_head_dim * 2), sc.ref("csa_w").at(@as(usize, ar) * c.index_n_heads * 2), mrows_ref.at(@as(usize, ar) * @sizeOf(kernels.MlaRow)), sc.ref("csa_scores"), sub);
+                    e.barrier();
+                    k.csaTopk(e, sc.ref("csa_scores"), mrows_ref.at(@as(usize, ar) * @sizeOf(kernels.MlaRow)), sc.ref("csa_top_blocks").at(@as(usize, ar) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, ar) * 4), sub);
+                    e.barrier();
+                }
+                var sp_a = csa_a;
+                sp_a.rows = rc;
+                k.mlaSparseAttend(e, q_sub, qlat_sub, mr_sub, sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), olat_sub, sp_a);
                 e.barrier();
             } else {
                 var sub_ma = ma;
                 sub_ma.rows = rc;
-                if (k.mla_decode_nax_v2 != null and k.mla_qpack_dec != null and k.mla_merge_v2 != null) {
-                    k.mlaDecodeNaxV2(e, q_sub, qlat_sub, sc.ref("work_sc"), mr_sub, sc.ref("partial"), olat_sub, sub_ma, kernels.mla_splits_v2);
-                    e.barrier();
-                } else {
-                    if (k.mla_decode_nax != null) k.mlaDecodeNax(e, q_sub, qlat_sub, mr_sub, sc.ref("partial"), sub_ma) else k.mlaAttend(e, q_sub, qlat_sub, mr_sub, sc.ref("partial"), sub_ma);
-                    e.barrier();
-                    k.mlaMerge(e, sc.ref("partial"), mr_sub, olat_sub, sub_ma);
-                    e.barrier();
-                }
+                k.mlaAttend(e, q_sub, qlat_sub, mr_sub, sc.ref("partial"), sub_ma);
+                e.barrier();
+                k.mlaMerge(e, sc.ref("partial"), mr_sub, olat_sub, sub_ma);
+                e.barrier();
             }
             r0 = r1;
         }
-    } else if (need_sparse) {
-        const max_scored: u32 = ((sc.max_pos + 1) / c.index_compress_ratio + 3) / 4 * 4;
-        const chunk_r: u32 = @max(@as(u32, 1), @min(rows_n, sc.csa_scores_floats / @max(max_scored, 1)));
-        var r0: u32 = 0;
-        while (r0 < rows_n) : (r0 += chunk_r) {
-            const rc = @min(chunk_r, rows_n - r0);
-            var sub = csa_a;
-            sub.rows = rc;
-            sub.max_scored_blocks = max_scored;
-            k.csaScore(e, sc.ref("csa_q").at(@as(usize, r0) * c.index_n_heads * c.index_head_dim * 2), sc.ref("csa_w").at(@as(usize, r0) * c.index_n_heads * 2), mrows_ref.at(@as(usize, r0) * @sizeOf(kernels.MlaRow)), sc.ref("csa_scores"), sub);
-            e.barrier();
-            k.csaTopk(e, sc.ref("csa_scores"), mrows_ref.at(@as(usize, r0) * @sizeOf(kernels.MlaRow)), sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), sub);
-            e.barrier();
-        }
-        k.mlaSparseAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("csa_top_blocks"), sc.ref("csa_top_counts"), sc.ref("olat"), csa_a);
-        e.barrier();
-    } else if (k.mla_nax_v2 != null and k.mla_qpack_nax != null and nseg == 1 and rows_n > 16) {
-        k.mlaAttendNaxV2(e, sc.ref("q"), sc.ref("qlat"), sc.ref("work_sc"), mrows_ref, sc.ref("olat"), ma);
-        e.barrier();
-    } else if (k.mla_nax != null and nseg == 1 and rows_n > 16) {
-        k.mlaAttendNax(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("olat"), ma);
-        e.barrier();
-    } else if (k.mla_decode_nax_v2 != null and k.mla_qpack_dec != null and k.mla_merge_v2 != null) {
-        const n_splits: u32 = if (rows_n <= 64) kernels.mla_splits_v2 else kernels.mla_splits;
-        k.mlaDecodeNaxV2(e, sc.ref("q"), sc.ref("qlat"), sc.ref("work_sc"), mrows_ref, sc.ref("partial"), sc.ref("olat"), ma, n_splits);
-        e.barrier();
     } else {
-        if (k.mla_decode_nax != null) k.mlaDecodeNax(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("partial"), ma) else k.mlaAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("partial"), ma);
+        k.mlaAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("partial"), ma);
         e.barrier();
         k.mlaMerge(e, sc.ref("partial"), mrows_ref, sc.ref("olat"), ma);
         e.barrier();
     }
 
-    if (k.mla_uv_nax != null and rows_n > 16) {
-        k.mlaUvNax(e, sc.ref("olat"), .{ .buf = a.kvb }, sc.ref("g2"), sc.ref("y"), ma);
-    } else if (k.mla_uv_nax_ks4 != null and rows_n <= 16) {
-        k.mlaUvNaxKs4(e, sc.ref("olat"), .{ .buf = a.kvb }, sc.ref("g2"), sc.ref("y"), ma);
-    } else {
-        k.mlaUv(e, sc.ref("olat"), .{ .buf = a.kvb }, sc.ref("g2"), sc.ref("y"), ma);
-    }
+    k.mlaUv(e, sc.ref("olat"), .{ .buf = a.kvb }, sc.ref("g2"), sc.ref("y"), ma);
     e.barrier();
     linearProjRows(k, g, sc, e, sc.ref("y"), a.o, sc.ref("delta"), rows_n, ow, H, ow, H, false);
     e.barrier();
@@ -228,11 +199,7 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
             e.barrier();
             const kda_a = kernels.KdaArgs{ .heads = c.kda_heads, .head0 = 0, .proj_stride = 3 * W, .gate_stride = W, .out_stride = W, .log_rows = st.limits.log_rows, .lower_bound = c.lower_bound, .eps = c.eps };
             if (sc.kda_fast_prefill) {
-                if (rows_n >= 64 and k.kda_chunk_prep != null and k.kda_chunk_wy != null and k.kda_chunk_recur != null) {
-                    k.kdaPrefillChunkNax(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, st.kdaState(li), a.ptrs, kda_a);
-                } else {
-                    k.kdaPrefill(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, st.kdaState(li), a.ptrs, kda_a);
-                }
+                k.kdaPrefill(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, st.kdaState(li), a.ptrs, kda_a);
             } else {
                 k.kdaDecodeVsplit(e, sc.ref("proj"), sc.ref("f"), sc.ref("braw"), sc.ref("g2"), sc.ref("y"), sc.ref("kseg"), sc.work_sc, rows_n, nseg, st.kdaState(li), a.ptrs, kda_a);
             }
@@ -249,7 +216,7 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
     if (w.mlp == .moe) {
         const m = &w.mlp.moe;
         const lim = c.layerLimits(li);
-        const fused_sh = g.row_major_bf16 and k.bf16_nax != null and rows_n > 16 and m.shared != null;
+        const fused_sh = g.row_major_bf16 and k.bf16_nax != null and m.shared != null;
         linearProjRows(k, g, sc, e, xin, m.router, sc.ref("rlogits"), rows_n, H, c.experts, H, c.experts, true);
         if (m.shared) |sh| {
             if (fused_sh) {
@@ -267,12 +234,12 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
     }
 }
 
-pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, li: u32, w: *const Layer, rows_n: u32) void {
+pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, li: u32, w: *const Layer, rows_n: u32, ep_f32_out: bool) void {
     const c = &g.c;
     const H = c.hidden;
     const xin = sc.ref("xin");
     const lim = c.layerLimits(li);
-    const nax_gu_ok = g.row_major_bf16 and k.bf16_nax != null and rows_n > 16;
+    const nax_gu_ok = g.row_major_bf16 and k.bf16_nax != null;
 
     switch (w.mlp) {
         .dense => |*d| {
@@ -308,7 +275,9 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
                     });
                 },
                 .fp8 => |fp8| {
-                    k.fp8Moe(e, xin, fp8.slab, .{ .buf = fp8.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), sc.ref("delta"), sc.fp8ScratchRows(c, rows_n), .{
+                    const out_ref = if (ep_f32_out) sc.ref("rdma_local") else sc.ref("delta");
+                    const ep_mid: u32 = if (g.remote_moe) |rc| rc.expert_split else c.experts / 2;
+                    k.fp8Moe(e, xin, fp8.slab, .{ .buf = fp8.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), out_ref, sc.fp8ScratchRows(c, rows_n), .{
                         .rows = rows_n,
                         .hidden = H,
                         .inter = c.moe_inter,
@@ -316,9 +285,10 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
                         .expert_lo = fp8.expert_lo,
                         .expert_hi = fp8.expert_hi,
                         .top_k = c.topk,
-                        .has_shared = @intFromBool(m.shared != null),
+                        .has_shared = if (ep_f32_out) 0 else @intFromBool(m.shared != null),
                         .limit = lim.routed,
-                    });
+                        .ep_mid = ep_mid,
+                    }, ep_f32_out);
                 },
             }
             e.barrier();
@@ -328,7 +298,7 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
 
 pub fn encodeLayer(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, st: *const State, e: mtl.ComputeEncoder, li: u32, w: *const Layer, next_in_norm: ?mtl.Buffer, mla_cache_addr: u64, rows_n: u32, nseg: u32, mrows_ref: Ref, angles_ref: Ref) void {
     encodeLayerPreMoe(k, g, sc, st, e, li, w, mla_cache_addr, rows_n, nseg, mrows_ref, angles_ref);
-    encodeLayerLocalMoe(k, g, sc, e, li, w, rows_n);
+    encodeLayerLocalMoe(k, g, sc, e, li, w, rows_n, false);
     if (next_in_norm) |next_w| {
         const H = g.c.hidden;
         k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = next_w }, sc.ref("xin"), rows_n, .{ .D = H, .x_stride = H, .y_stride = H, .eps = g.c.eps });

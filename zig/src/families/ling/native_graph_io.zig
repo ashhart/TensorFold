@@ -1,4 +1,4 @@
-//! Lossless safetensors reader and tensor loaders for Ling Metal (BF16 and FP8 block-128 only).
+//! Lossless safetensors reader (LRU shard cache, zero use-after-unmap) and tensor loaders for Ling Metal.
 const std = @import("std");
 const mtl = @import("metal");
 const st = @import("safetensors");
@@ -7,6 +7,7 @@ const kernels = @import("native_kernels.zig");
 
 const Config = config.Config;
 pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+pub const max_open_shards: usize = 8;
 
 pub fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
@@ -28,6 +29,41 @@ pub const Fp8Experts = struct {
     expert_hi: u32,
 };
 
+/// Pure LRU slot selector for bounded shard mmap caching (tested without files or Metal).
+pub const LruCache = struct {
+    slots: [max_open_shards]?u32 = @splat(null),
+    ticks: [max_open_shards]u64 = @splat(0),
+    clock: u64 = 1,
+
+    pub fn touchOrEvict(self: *LruCache, idx: u32) struct { hit: bool, evicted: ?u32 } {
+        const now = self.clock;
+        self.clock += 1;
+        for (&self.slots, &self.ticks) |*s, *tk| {
+            if (s.* == idx) {
+                tk.* = now;
+                return .{ .hit = true, .evicted = null };
+            }
+        }
+        var victim: usize = 0;
+        var oldest: u64 = std.math.maxInt(u64);
+        for (self.slots, self.ticks, 0..) |s, tk, i| {
+            if (s == null) {
+                self.slots[i] = idx;
+                self.ticks[i] = now;
+                return .{ .hit = false, .evicted = null };
+            }
+            if (tk < oldest) {
+                oldest = tk;
+                victim = i;
+            }
+        }
+        const evicted = self.slots[victim];
+        self.slots[victim] = idx;
+        self.ticks[victim] = now;
+        return .{ .hit = false, .evicted = evicted };
+    }
+};
+
 const ShardFile = struct {
     path: [:0]const u8,
     map: ?mtl.MappedFile = null,
@@ -35,14 +71,13 @@ const ShardFile = struct {
     entries: std.StringHashMapUnmanaged(st.Entry) = .empty,
 };
 
-/// On-demand sharded safetensors reader with a 4-shard mmap window so loading never doubles RAM.
+/// On-demand sharded safetensors reader with an 8-shard LRU mmap window.
 pub const Reader = struct {
     a: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     files: std.ArrayList(ShardFile) = .empty,
     where: std.StringHashMapUnmanaged(u32) = .empty,
-    open_ring: [4]?u32 = .{ null, null, null, null },
-    ring_next: usize = 0,
+    lru: LruCache = .{},
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Reader {
         var r = Reader{ .a = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -80,8 +115,9 @@ pub const Reader = struct {
 
     fn ensureOpen(r: *Reader, idx: u32) !*ShardFile {
         const f = &r.files.items[idx];
-        if (f.map != null) return f;
-        if (r.open_ring[r.ring_next]) |old_idx| {
+        const res = r.lru.touchOrEvict(idx);
+        if (res.hit and f.map != null) return f;
+        if (res.evicted) |old_idx| {
             if (old_idx != idx) {
                 var old = &r.files.items[old_idx];
                 if (old.map) |m| {
@@ -90,6 +126,7 @@ pub const Reader = struct {
                 }
             }
         }
+        if (f.map != null) return f;
         const map = try mtl.MappedFile.open(f.path);
         errdefer map.deinit();
         if (f.entries.count() == 0) {
@@ -104,13 +141,12 @@ pub const Reader = struct {
             f.entries = entries;
         }
         f.map = map;
-        r.open_ring[r.ring_next] = idx;
-        r.ring_next = (r.ring_next + 1) % r.open_ring.len;
         return f;
     }
 
     pub const Slice = struct { entry: st.Entry, bytes: []const u8 };
 
+    /// Return a borrowed view valid until the next `get` call (callers must copy before calling `get` again).
     pub fn get(r: *Reader, name: []const u8) !Slice {
         const idx = r.where.get(name) orelse {
             std.log.err("ling: missing tensor {s}", .{name});
@@ -183,17 +219,19 @@ pub fn fillRowMajorBf16(device: mtl.Device, queue: mtl.Queue, k: *const kernels.
     }
     const out_bytes = expected_elems * 2;
     if (sl.entry.dtype == .bf16) {
+        if (sl.bytes.len != out_bytes) return error.BadTensorShape;
         @memcpy(dst.contents()[dst_off..][0..out_bytes], sl.bytes);
         return;
     }
     if (sl.entry.dtype == .f8_e4m3) {
+        if (sl.bytes.len != expected_elems) return error.BadTensorShape;
+        const w_gpu = try device.buffer(expected_elems, opts);
+        defer w_gpu.deinit();
+        @memcpy(w_gpu.contents()[0..expected_elems], sl.bytes);
         var sbuf: [256]u8 = undefined;
         const sname = try std.fmt.bufPrint(&sbuf, "{s}.weight_scale_inv", .{module});
         const ssl = try r.get(sname);
         if (ssl.entry.dtype != .f32) return error.UnsupportedDType;
-        const w_gpu = try device.buffer(expected_elems, opts);
-        defer w_gpu.deinit();
-        @memcpy(w_gpu.contents()[0..expected_elems], sl.bytes);
         const s_gpu = try device.buffer(ssl.bytes.len, opts);
         defer s_gpu.deinit();
         @memcpy(s_gpu.contents()[0..ssl.bytes.len], ssl.bytes);
@@ -261,11 +299,6 @@ pub fn loadStackedQkv(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator,
 
 /// Pack Ling-3.3 absorbed w_kc [H, nope, kv_lora] and w_vc [H, kv_lora, v_dim] into kvb [H*(nope+v_dim), kv_lora].
 pub fn loadKvbFromWkcWvc(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, r: *Reader, c: *const Config, li: usize) !mtl.Buffer {
-    var pbuf: [192]u8 = undefined;
-    const kc_sl = try r.get(try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.w_kc", .{li}));
-    if (kc_sl.entry.dtype != .bf16 or kc_sl.entry.rank != 3 or kc_sl.entry.shape[0] != c.mla_heads or kc_sl.entry.shape[1] != c.nope or kc_sl.entry.shape[2] != c.kv_lora) return error.BadTensorShape;
-    const vc_sl = try r.get(try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.w_vc", .{li}));
-    if (vc_sl.entry.dtype != .bf16 or vc_sl.entry.rank != 3 or vc_sl.entry.shape[0] != c.mla_heads or vc_sl.entry.shape[1] != c.kv_lora or vc_sl.entry.shape[2] != c.v_dim) return error.BadTensorShape;
     const heads: usize = c.mla_heads;
     const nope: usize = c.nope;
     const v_dim: usize = c.v_dim;
@@ -273,16 +306,28 @@ pub fn loadKvbFromWkcWvc(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocat
     const per_head_rows = nope + v_dim;
     const dst = try allocBuf(owned, gpa, device, heads * per_head_rows * kv_lora * 2);
     const dst_u16 = dst.slice(u16, heads * per_head_rows * kv_lora);
-    const kc_u16 = std.mem.bytesAsSlice(u16, kc_sl.bytes);
-    const vc_u16 = std.mem.bytesAsSlice(u16, vc_sl.bytes);
-    for (0..heads) |h| {
-        const dst_h = dst_u16[h * per_head_rows * kv_lora ..];
-        const kc_h = kc_u16[h * nope * kv_lora ..][0 .. nope * kv_lora];
-        @memcpy(dst_h[0 .. nope * kv_lora], kc_h);
-        const vc_h = vc_u16[h * kv_lora * v_dim ..][0 .. kv_lora * v_dim];
-        const v_dst = dst_h[nope * kv_lora ..][0 .. v_dim * kv_lora];
-        for (0..kv_lora) |rr| {
-            for (0..v_dim) |dd| v_dst[dd * kv_lora + rr] = vc_h[rr * v_dim + dd];
+
+    var pbuf: [192]u8 = undefined;
+    {
+        const kc_sl = try r.get(try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.w_kc", .{li}));
+        if (kc_sl.entry.dtype != .bf16 or kc_sl.entry.rank != 3 or kc_sl.entry.shape[0] != heads or kc_sl.entry.shape[1] != nope or kc_sl.entry.shape[2] != kv_lora or kc_sl.bytes.len != heads * nope * kv_lora * 2) return error.BadTensorShape;
+        const kc_u16 = std.mem.bytesAsSlice(u16, kc_sl.bytes);
+        for (0..heads) |h| {
+            const dst_h = dst_u16[h * per_head_rows * kv_lora ..];
+            @memcpy(dst_h[0 .. nope * kv_lora], kc_u16[h * nope * kv_lora ..][0 .. nope * kv_lora]);
+        }
+    }
+    {
+        const vc_sl = try r.get(try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.w_vc", .{li}));
+        if (vc_sl.entry.dtype != .bf16 or vc_sl.entry.rank != 3 or vc_sl.entry.shape[0] != heads or vc_sl.entry.shape[1] != kv_lora or vc_sl.entry.shape[2] != v_dim or vc_sl.bytes.len != heads * kv_lora * v_dim * 2) return error.BadTensorShape;
+        const vc_u16 = std.mem.bytesAsSlice(u16, vc_sl.bytes);
+        for (0..heads) |h| {
+            const dst_h = dst_u16[h * per_head_rows * kv_lora ..];
+            const vc_h = vc_u16[h * kv_lora * v_dim ..][0 .. kv_lora * v_dim];
+            const v_dst = dst_h[nope * kv_lora ..][0 .. v_dim * kv_lora];
+            for (0..kv_lora) |rr| {
+                for (0..v_dim) |dd| v_dst[dd * kv_lora + rr] = vc_h[rr * v_dim + dd];
+            }
         }
     }
     return dst;
@@ -314,12 +359,14 @@ pub fn loadBf16Layer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, 
             const sl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight", .{stem}));
             const bytes = @as(usize, p.N) * p.K * 2;
             if (sl.entry.dtype == .bf16) {
+                if (sl.bytes.len != bytes) return error.BadTensorShape;
                 @memcpy(mem[p.off..][0..bytes], sl.bytes);
             } else if (sl.entry.dtype == .f8_e4m3) {
-                const ssl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight_scale_inv", .{stem}));
                 const w_gpu = try device.buffer(sl.bytes.len, opts);
                 defer w_gpu.deinit();
                 @memcpy(w_gpu.contents()[0..sl.bytes.len], sl.bytes);
+                const ssl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight_scale_inv", .{stem}));
+                if (ssl.entry.dtype != .f32) return error.UnsupportedDType;
                 const s_gpu = try device.buffer(ssl.bytes.len, opts);
                 defer s_gpu.deinit();
                 @memcpy(s_gpu.contents()[0..ssl.bytes.len], ssl.bytes);
@@ -372,14 +419,34 @@ pub fn loadFp8Layer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, d
         };
         for (parts) |p| {
             const stem = try std.fmt.bufPrint(&stem_buf, "model.layers.{d}.mlp.experts.{d}.{s}", .{ layer, e, p.name });
-            const wsl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight", .{stem}));
-            const ssl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight_scale_inv", .{stem}));
             const w_bytes = @as(usize, p.N) * p.K;
-            if (wsl.entry.dtype != .f8_e4m3 or wsl.entry.rank != 2 or wsl.entry.shape[0] != p.N or wsl.entry.shape[1] != p.K or wsl.bytes.len != w_bytes) return error.BadTensorShape;
-            if (ssl.entry.dtype != .f32 or ssl.bytes.len != p.s_bytes) return error.BadTensorShape;
-            @memcpy(mem[p.w_off..][0..w_bytes], wsl.bytes);
-            @memcpy(mem[p.s_off..][0..p.s_bytes], ssl.bytes);
+            {
+                const wsl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight", .{stem}));
+                if (wsl.entry.dtype != .f8_e4m3 or wsl.entry.rank != 2 or wsl.entry.shape[0] != p.N or wsl.entry.shape[1] != p.K or wsl.bytes.len != w_bytes) return error.BadTensorShape;
+                @memcpy(mem[p.w_off..][0..w_bytes], wsl.bytes);
+            }
+            {
+                const ssl = try r.get(try std.fmt.bufPrint(&key_buf, "{s}.weight_scale_inv", .{stem}));
+                if (ssl.entry.dtype != .f32 or ssl.bytes.len != p.s_bytes) return error.BadTensorShape;
+                @memcpy(mem[p.s_off..][0..p.s_bytes], ssl.bytes);
+            }
         }
     }
     return .{ .slab = slab, .desc = desc_buf, .expert_lo = expert_lo, .expert_hi = expert_hi };
+}
+
+test "LruCache promotes hits so recently accessed shards are not evicted" {
+    const t = std.testing;
+    var lru = LruCache{};
+    for (0..max_open_shards) |i| {
+        const r = lru.touchOrEvict(@intCast(i));
+        try t.expect(!r.hit);
+        try t.expectEqual(@as(?u32, null), r.evicted);
+    }
+    const hit0 = lru.touchOrEvict(0);
+    try t.expect(hit0.hit);
+    try t.expectEqual(@as(?u32, null), hit0.evicted);
+    const miss = lru.touchOrEvict(99);
+    try t.expect(!miss.hit);
+    try t.expectEqual(@as(?u32, 1), miss.evicted);
 }

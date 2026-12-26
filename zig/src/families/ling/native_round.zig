@@ -206,7 +206,7 @@ pub fn runWithRemoteMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const S
     const tids_all = sc.tids.slice(u32, @as(usize, rows_n) * topk);
     const tw_all = sc.tw.slice(f32, @as(usize, rows_n) * topk);
     const xin_bytes = sc.xin.contents()[0 .. @as(usize, rows_n) * H * 2];
-    const rem_bytes = sc.rdma_remote.contents()[0 .. @as(usize, rows_n) * H * 2];
+    const rem_bytes = sc.rdma_remote.contents()[0 .. @as(usize, rows_n) * H * 4];
     const chunk_cap = rdma_moe.rdma_chunk_rows;
 
     const cb0 = queue.commandBuffer();
@@ -247,20 +247,21 @@ pub fn runWithRemoteMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const S
         const moe_cb = queue.commandBuffer();
         {
             const e_moe = moe_cb.compute(.concurrent);
-            layer_mod.encodeLayerLocalMoe(k, g, sc, e_moe, li, w, rows_n);
+            layer_mod.encodeLayerLocalMoe(k, g, sc, e_moe, li, w, rows_n, true);
             e_moe.end();
         }
         moe_cb.commit();
         {
             errdefer moe_cb.wait();
-            try rc.recvResp(seq0, li, c0_rows, rem_bytes[0 .. @as(usize, c0_rows) * H * 2]);
+            try rc.recvResp(seq0, li, c0_rows, rem_bytes[0 .. @as(usize, c0_rows) * H * 4]);
             var r0: u32 = c0_rows;
             while (r0 < rows_n) {
                 const cn: u32 = @min(rows_n - r0, chunk_cap);
                 const p0 = @as(usize, r0) * topk;
-                const b0 = @as(usize, r0) * H * 2;
-                const seq = try rc.sendReq(li, cn, rdma_moe.flag_ep, tids_all[p0..][0 .. @as(usize, cn) * topk], tw_all[p0..][0 .. @as(usize, cn) * topk], xin_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
-                try rc.recvResp(seq, li, cn, rem_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
+                const bx0 = @as(usize, r0) * H * 2;
+                const br0 = @as(usize, r0) * H * 4;
+                const seq = try rc.sendReq(li, cn, rdma_moe.flag_ep, tids_all[p0..][0 .. @as(usize, cn) * topk], tw_all[p0..][0 .. @as(usize, cn) * topk], xin_bytes[bx0..][0 .. @as(usize, cn) * H * 2]);
+                try rc.recvResp(seq, li, cn, rem_bytes[br0..][0 .. @as(usize, cn) * H * 4]);
                 r0 += cn;
             }
         }
@@ -269,7 +270,7 @@ pub fn runWithRemoteMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const S
 
         cur_cb = queue.commandBuffer();
         e = cur_cb.compute(.concurrent);
-        k.addBf16(e, sc.ref("delta"), sc.ref("rdma_remote"), rows_n * H);
+        k.fp8EpMerge(e, sc.ref("rdma_local"), sc.ref("rdma_remote"), sc.ref("sh"), sc.ref("delta"), rows_n * H, w.mlp.moe.shared != null);
         e.barrier();
         if (next_w) |nw| {
             k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = nw }, sc.ref("xin"), rows_n, .{ .D = H, .x_stride = H, .y_stride = H, .eps = c.eps });
