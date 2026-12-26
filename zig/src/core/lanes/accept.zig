@@ -170,3 +170,7 @@ test "principal chain extracts first-child trunk and remaps chances" {
     defer gpa.free(empty.indices);
     try std.testing.expectEqual(@as(usize, 0), empty.tokens.len);
 }
+
+test {
+    _ = @import("accept_formal_test.zig");
+}
