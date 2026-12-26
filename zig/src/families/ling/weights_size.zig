@@ -5,6 +5,7 @@ const cuda = @import("cuda");
 const config = @import("config.zig");
 const names = @import("names.zig");
 const cuts = @import("weights_cut.zig");
+const cuda_fitq2 = @import("cuda_fitq2.zig");
 
 const Config = config.Config;
 const Role = names.Role;
@@ -207,11 +208,20 @@ pub fn Walk(comptime Sink: type) type {
             }
         }
 
-        /// Reader.exl3Experts / fp8Experts / bf16 lanes: per projection buffers.
+        /// Reader.exl3Experts / fp8Experts / fitq2 / bf16 lanes: per projection buffers.
         fn experts(w: *W, i: u32) !void {
             const c = w.c;
             const ni: usize = c.moe_inter;
             const d: usize = c.hidden;
+            if (c.quant == .fitq2) {
+                const idx = w.ck.fitq orelse return error.MissingFitq;
+                const sz = try cuda_fitq2.layerBytes(idx, i, c.experts, ni, d, w.rank, w.world);
+                if (sz.gu_sign > 0) try w.put(try std.fmt.bufPrint(&w.nbuf, "ling.{d}.fq2.gu_sign_in", .{i}), sz.gu_sign);
+                if (sz.dn_sign > 0) try w.put(try std.fmt.bufPrint(&w.nbuf, "ling.{d}.fq2.dn_sign_in", .{i}), sz.dn_sign);
+                try w.put(try std.fmt.bufPrint(&w.nbuf, "ling.{d}.fq2.blob", .{i}), sz.blob);
+                try w.put(try std.fmt.bufPrint(&w.nbuf, "ling.{d}.fq2.descs", .{i}), sz.descs);
+                return;
+            }
             const cut = w.share(ni);
             const rw = if (cut) |s| s.len() else ni;
             var eb: [192]u8 = undefined;

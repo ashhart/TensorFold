@@ -206,9 +206,9 @@ fn runOne(gpu: check.Gpu, s: cuda.Stream, m: *const ling.graph.Modules, pack: *c
     }
 
     // 2. Grouped MoE experts (TP=1 and TP=2 width-cut) with Ling clamp order (after=true, limit=10).
-    const r_tp1 = try rd.experts(0, E, I, D, lim, null);
-    const r_r0 = try rd.experts(0, E, I, D, lim, .{ .lo = 0, .hi = I / 2 });
-    const r_r1 = try rd.experts(0, E, I, D, lim, .{ .lo = I / 2, .hi = I });
+    const r_tp1 = try rd.experts(0, E, I, D, lim, null, 0, 1);
+    const r_r0 = try rd.experts(0, E, I, D, lim, .{ .lo = 0, .hi = I / 2 }, 0, 2);
+    const r_r1 = try rd.experts(0, E, I, D, lim, .{ .lo = I / 2, .hi = I }, 1, 2);
     try check.expect(r_tp1 == .grouped and r_r0 == .grouped and r_r1 == .grouped, "2.5bpw experts loaded grouped", .{});
 
     const slots: usize = 3; // 2 routed + 1 shared sentinel (E)

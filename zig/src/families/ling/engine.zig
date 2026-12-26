@@ -97,7 +97,10 @@ pub const Engine = struct {
             return err;
         };
         if (o.context) |req| if (req > parsed.max_position_embeddings) return error.LingContext;
-        var opened = try weights.openModel(gpa, io, dir, parsed);
+        var opened = weights.openModel(gpa, io, dir, parsed, &why) catch |err| {
+            if (why.text().len > 0) std.log.err("{s}: {s}", .{ dir, why.text() });
+            return err;
+        };
         defer opened.ck.close();
         const c = opened.c;
         if (c.mtp > 0 and o.drafter == null) std.log.info("{s}: the MTP layer is not loaded: drafts come from the prompt's own text only", .{dir});
