@@ -198,12 +198,12 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
     };
     // Check an explicit price table against the drafter before mapping either checkpoint.
     const dc = if (options.priced) try readConfig(a, io, dir, shape, true, p) else null;
-    var r = try Reader.openLayout(a, io, target, c, shared, p);
+    var r = try @import("cuda_fitq_reader.zig").openOrLayout(true, a, io, target, c, shared, p);
     defer r.close();
     var buf: [64]u8 = undefined;
     const names = try borrowedNames(r.namespace, c.tie_embeddings, &buf);
     const embed = try borrowed(&r, c, names[0], p);
-    _ = try borrowed(&r, c, names[1], p);
+    if (r.checkpoint.fitq == null) _ = try borrowed(&r, c, names[1], p);
     var b = if (dc) |config|
         try openWeights(a, io, dir, config, embed, p)
     else
