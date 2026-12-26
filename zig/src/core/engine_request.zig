@@ -103,6 +103,8 @@ pub const Request = struct {
     memory_query: []const u32 = &.{},
     /// Leading prompt tokens to strip when memory fires (e.g. an empty template system header).
     memory_strip: u32 = 0,
+    /// Request-local external KV splice and native capture paths (never enters shared prompt cache).
+    external_splice: lanes.stream.ExternalSplice = .{},
 
     /// The cache-tenant identity: null for an unsalted request, the exact numeric salt otherwise.
     pub fn cacheSalt(r: *const Request) ?u64 {

@@ -272,6 +272,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .compact_at = if (args.compact_auto) .{ .auto = {} } else if (args.compact_fraction) |f| .{ .fraction = f } else null,
         .compact_keep = args.compact_keep,
         .compact_memory = args.compact_memory,
+        .precog_dir = args.precog_dir,
         .slide_graph = args.slide_graph,
         .slide_drift_gate = args.slide_drift_gate,
         .slide_forget = args.slide and args.slide_forget,
@@ -307,7 +308,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else null;
     defer if (srv.witness) |w| w.deinit();
     if (!@import("workspace.zig").startFromArgs(srv, gpa, io, args, s.workspace_model, s.text)) return 1;
-    if (!srv.media_jobs.startFromArgs(srv, args.media_jobs_dir)) return 1;
+    if (!srv.media_jobs.startFromArgs(srv, args.media_jobs_dir) or !@import("precog_param.zig").admitStartup(args.precog_dir, srv.info.external_splice == .supported)) return 1;
     srv.load.attach(srv.engine);
     srv.recall = s.recall;
     switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type, s.owned_baseline, s.owned, s.idle_stub_make)) {

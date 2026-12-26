@@ -131,6 +131,8 @@ pub const DraftKv = lanes.config.DraftKv;
 
 /// A family's rewind policy: an internal server setting, never published as a /v1/models capability.
 pub const RewindCuts = enum { enabled, disabled };
+/// Request-local external splice support: an internal server setting, never published as a /v1/models capability.
+pub const ExternalSpliceSupport = enum { unsupported, supported };
 
 /// What the engine serves, fixed once it has loaded.
 pub const Info = struct {
@@ -233,6 +235,8 @@ pub const Info = struct {
     slide_conversations: bool = false,
     /// Folded Memory Weights v3 is active for `--slide` (fast weight compilation & exact deletion).
     folded_memory: bool = false,
+    /// Engine accepts request-local external BF16 state splice and capture under `--precog-dir`.
+    external_splice: ExternalSpliceSupport = .unsupported,
     /// If a request's caches fit beside the running streams' now (null: a free lane does); else it waits in order.
     admit: ?Admit = null,
     /// A byte budget each request promises its caches from as it is admitted (null: none); never beside `admit`.

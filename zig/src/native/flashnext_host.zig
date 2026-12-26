@@ -16,6 +16,7 @@ const disk = @import("flashnext_disk.zig");
 const Snaps = @import("flashnext_snaps.zig").Snaps;
 const Resident = @import("resident.zig").Resident;
 const images = @import("flashnext_images.zig");
+const precog = @import("flashnext_precog.zig");
 const holdResident = @import("flashnext_residency.zig").hold;
 const dropResident = @import("flashnext_residency.zig").drop;
 const Allocator = std.mem.Allocator;
@@ -282,6 +283,7 @@ pub const Host = struct {
     pub const Ctx = struct {
         h: *Host,
         job: *Job,
+        precog_cap: precog.Capture = .{},
 
         fn prefilled(ctx: *anyopaque) void {
             const c: *Ctx = @ptrCast(@alignCast(ctx));
@@ -300,6 +302,7 @@ pub const Host = struct {
 
         fn marked(ctx: *anyopaque, at: usize) void {
             const c: *Ctx = @ptrCast(@alignCast(ctx));
+            if (precog.onMark(&c.precog_cap, c.h, c.job.request, at)) return;
             const t0 = c.h.now();
             if (c.h.cache) |*store| {
                 const r = c.job.request;
@@ -336,6 +339,7 @@ pub const Host = struct {
 
         pub fn cancelled(ctx: *anyopaque) bool {
             const c: *Ctx = @ptrCast(@alignCast(ctx));
+            if (c.precog_cap.err != null) return true;
             const h = c.h;
             h.lock();
             defer h.unlock();
@@ -382,7 +386,15 @@ pub const Host = struct {
         h.prompt = r.prompt; // a learned state read back in `begin` is named by these tokens
         job.key = if (r.images.len > 0) images.key(arena.allocator(), r) catch r.prompt else r.prompt; // a state fits its frame alone
         const frame = tf.flashnext_replay.vis_prompt.frameKey(r.images);
-        if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
+        const precog_mode = precog.modeOf(r);
+        var cap_marks_buf: [1]u32 = .{0};
+        if (precog_mode != .none) {
+            precog.prepare(h, job, arena.allocator(), frame, &cap_marks_buf, &plan) catch |e| {
+                emit(job, .{ .prefilled = 0 });
+                fin.message = @errorName(e);
+                return;
+            };
+        } else if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
             const prev_salt, const prev_q, const prev_f = .{ store.salt, store.image_query, store.image_frame };
             store.salt, store.image_query, store.image_frame = .{ r.cacheSalt(), r.images, frame };
             defer {
@@ -436,8 +448,13 @@ pub const Host = struct {
             fin.message = @errorName(h.eng.pairError(e));
             return;
         };
-        if (res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
-        if ((res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
+        if (precog.finishErr(c.precog_cap, precog_mode, res.reason == .cancelled)) |err| {
+            if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
+            fin.message = @errorName(err);
+            return;
+        }
+        if (precog_mode == .none and res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
+        if (precog_mode == .none and (res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
         if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
         fin.reason = switch (res.reason) {
             .stop => .stop,
@@ -503,7 +520,7 @@ fn openWarmedWithDraft(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Eng
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
     const context_limit: i64 = @as(i64, @intCast(eng.r.window.capacity)) - fx.MARGIN;
-    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = if (eng.m.has_mtp) .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank } else null, .draft_sources = if (eng.m.has_mtp) draft_sources else .{}, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
+    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = if (eng.m.has_mtp) .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank } else null, .draft_sources = if (eng.m.has_mtp) draft_sources else .{}, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .external_splice = if (eng.r.tp == null) .supported else .unsupported, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
     h.shared_gdn_pipe = eng.r.gdn_pipe;
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };

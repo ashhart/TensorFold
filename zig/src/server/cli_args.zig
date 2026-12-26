@@ -97,6 +97,7 @@ pub const Args = struct {
     compact_keep: ?u32 = null,
     compact_memory: ?[]const u8 = null,
     media_jobs_dir: ?[]const u8 = null,
+    precog_dir: ?[]const u8 = null, // --precog-dir: allowed directory for request-local PCKV splice/capture (null: off)
     workspace: ?[]const u8 = null,
     workspace_state: ?[]const u8 = null,
     drafter: ?[]const u8 = null,
