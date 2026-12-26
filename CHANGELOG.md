@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12023` **Checkpoint index planning:** Collect and validate unique shard paths in a single pass with exact error parity (thanks `@joshuaswarren`).
+
 - server: add opt-in default-off SiOQ-Switch multi-model scheduler behind `TF_SIOQ_SWITCH` (credit @gilby)
 
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
