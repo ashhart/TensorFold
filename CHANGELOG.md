@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
+
 - Decode: bit-exact BF16 integer-key argmax across decode backends (Refs #11478) (#12027).
 
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
