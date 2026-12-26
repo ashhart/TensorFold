@@ -1,4 +1,4 @@
-// The build prefixes both weight-only headers; a 4-lane quad owns a group, 8 groups a pass, a column a SIMD group.
+// One SIMD group per column. A lane handles a full BF16 group on selected shapes, otherwise a quad shares one.
 #include <metal_stdlib>
 using namespace metal;
 #define TF_INLINE inline
@@ -27,14 +27,22 @@ using namespace metal;
     if (col >= p.n || row >= p.rows) return; \
     const int quad = lane >> 2, t = lane & 3, groups = (p.k + p.group - 1) / p.group; \
     float total = 0.0f; \
-    for (int base = 0; base < groups; base += 8) { \
-        float q[8]; \
-        tf_wo_wide_sums(x, w, s, b, p, row, col, (base + quad) * p.group, t, CONTROL, q); \
-        for (int j = 0; j < 8; ++j) q[j] = tf_wo_wide_round(q[j] + simd_shuffle_xor(q[j], ushort(2)), CONTROL); \
-        for (int j = 0; j < 8; ++j) q[j] = tf_wo_wide_round(q[j] + simd_shuffle_xor(q[j], ushort(1)), CONTROL); \
-        const float partial = tf_wo_wide_quad(q, CONTROL); \
-        for (int g = 0; g < 8 && base + g < groups; ++g) { \
-            total += simd_shuffle(partial, ushort(4 * g)); if (CONTROL == 4) total = tf_wo_bf(tf_wo_round(total)); \
+    if (tf_wo_wide_single(p)) { \
+        for (int base = 0; base < groups; base += 32) { \
+            const float partial = tf_wo_wide_group(x, w, s, b, p, col, (base + lane) * 64, CONTROL); \
+            for (int g = 0; g < 32; ++g) \
+                total = tf_wo_wide_round(total + simd_shuffle(partial, ushort(g)), CONTROL); \
+        } \
+    } else { \
+        for (int base = 0; base < groups; base += 8) { \
+            float q[8]; \
+            tf_wo_wide_sums(x, w, s, b, p, row, col, (base + quad) * p.group, t, CONTROL, q); \
+            for (int j = 0; j < 8; ++j) q[j] = tf_wo_wide_round(q[j] + simd_shuffle_xor(q[j], ushort(2)), CONTROL); \
+            for (int j = 0; j < 8; ++j) q[j] = tf_wo_wide_round(q[j] + simd_shuffle_xor(q[j], ushort(1)), CONTROL); \
+            const float partial = tf_wo_wide_quad(q, CONTROL); \
+            for (int g = 0; g < 8 && base + g < groups; ++g) { \
+                total += simd_shuffle(partial, ushort(4 * g)); if (CONTROL == 4) total = tf_wo_bf(tf_wo_round(total)); \
+            } \
         } \
     } \
     if (CONTROL == 1 && isnan(total)) total = 0.0f; \
