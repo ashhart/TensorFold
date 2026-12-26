@@ -25,21 +25,22 @@ pub const Stops = struct {
     /// ``visible`` on a buffer that only grows: resumes each search where the last chunk left it.
     pub fn visibleScan(s: Stops, text: []const u8, partial: bool, scan: *Scan) []const u8 {
         if (scan.at) |at| if (at <= text.len) return text[0..at];
-        var longest: usize = 1;
-        for (s.strings) |stop| longest = @max(longest, stop.len);
-        // a stop can start this far inside what was searched — plus inside whatever tailVisible held
-        const from = (@min(scan.scanned, text.len) -| (longest - 1)) -| scan.held;
+        const scanned = @min(scan.scanned, text.len);
         var first: ?usize = null;
-        for (s.strings) |stop| if (std.mem.indexOfPos(u8, text, from, stop)) |at| {
-            if (first == null or at < first.?) first = at;
-        };
+        for (s.strings) |stop| {
+            // Earlier starts would have ended inside the already searched text.
+            const from = scanned -| (stop.len -| 1);
+            if (std.mem.indexOfPos(u8, text, from, stop)) |at| {
+                if (first == null or at < first.?) first = at;
+            }
+        }
         if (first) |at| {
             scan.at = at;
             return text[0..at];
         }
         scan.scanned = text.len;
         scan.held = if (partial) tailHeld(s, text) else 0;
-        return tailVisible(s, text, partial);
+        return text[0 .. text.len - scan.held];
     }
 
     /// Suffix bytes a stream must hold: the longest tail that could still grow into a stop.
@@ -110,6 +111,29 @@ test "split scan: resuming searches return the streamed split a fresh search doe
         const got = try reply_text.splitThinkingAt(a, text, false, reply_text.think_markers, .spelled, &scan);
         try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
         try std.testing.expectEqualStrings(want.answer, got.answer);
+    }
+}
+
+test "resumed stops agree with fresh scans across every chunk boundary" {
+    const cases: []const struct { text: []const u8, stops: []const []const u8 } = &.{
+        .{ .text = "words aba-ababa then a", .stops = &.{ "ababa", "ba", "a much longer stop" } },
+        .{ .text = "first a and then stop", .stops = &.{ "stop", "a", "a and then" } },
+        .{ .text = "words 日本語 tail", .stops = &.{ "日本語", "語", "elsewhere" } },
+        .{ .text = "plain text with a partial endST", .stops = &.{ "STOP", "STILL", "other" } },
+        .{ .text = "before empty stop", .stops = &.{ "", "stop" } },
+        .{ .text = "no stops requested", .stops = &.{} },
+    };
+    for (cases) |c| {
+        const stops: Stops = .{ .strings = c.stops };
+        for (0..c.text.len + 1) |cut| {
+            var scan: Stops.Scan = .{};
+            try std.testing.expectEqualStrings(stops.visible(c.text[0..cut], true), stops.visibleScan(c.text[0..cut], true, &scan));
+            for (cut..c.text.len + 1) |end| {
+                const text = c.text[0..end];
+                try std.testing.expectEqualStrings(stops.visible(text, true), stops.visibleScan(text, true, &scan));
+                try std.testing.expectEqualStrings(stops.visible(text, false), stops.visibleScan(text, false, &scan));
+            }
+        }
     }
 }
 
