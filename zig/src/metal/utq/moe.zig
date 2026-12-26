@@ -275,6 +275,8 @@ test "utq metal moe host: argument guards and disjoint wide scratch" {
     try std.testing.expectEqual(@as(u32, 2048), a.k_pad);
     try std.testing.expectEqual(@as(u32, 25), a.down.shift);
     try std.testing.expectError(error.InvalidUtqDispatch, makeArgs(shape, 0, code, code, code));
+    try std.testing.expectError(error.InvalidUtqDispatch, makeArgs(.{ .experts = 256, .top_k = 8, .hidden = dense.narrow_k_max + 1, .inter = 512 }, 1, code, code, code));
+    try std.testing.expectError(error.InvalidUtqDispatch, makeArgs(.{ .experts = 256, .top_k = 8, .hidden = 2048, .inter = dense.narrow_k_max + 1 }, 1, code, code, code));
     try std.testing.expectError(error.InvalidRateCodebook, makeArgs(shape, 1, code, .{ .bpw_x2 = 5, .cb = .gauss1024_i8 }, code));
     const s = try Scratch.init(shape, 2048);
     try std.testing.expectEqual(@as(usize, 2048 * 2048 * 2), s.a_rot);

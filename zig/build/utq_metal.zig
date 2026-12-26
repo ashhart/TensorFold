@@ -58,9 +58,11 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step, utq_mod: *std.Build.Module) 
 
     if (host.result.os.tag != .macos) return;
 
-    const shader_step = b.step("check-utq-metal-shaders", "Compile clean-room UTQ Metal shaders for Metal 3.2 and 4.0 with -Werror");
-    for ([_][]const u8{ "metal3.2", "metal4.0" }) |std_ver| for ([_][]const u8{ "utq_proj", "utq_moe", "utq_aux", "utq_fused" }) |name| {
+    const shader_step = b.step("check-utq-metal-shaders", "Compile clean-room UTQ Metal shaders for Metal 3.1, 3.2 and 4.0 with -Werror");
+    const metal_std = @import("metal_std.zig");
+    for ([_][]const u8{ "metal3.1", "metal3.2", "metal4.0" }) |std_ver| for ([_][]const u8{ "utq_proj", "utq_moe", "utq_aux", "utq_fused" }) |name| {
         const air_cmd = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", "-c", b.fmt("-std={s}", .{std_ver}), "-Wall", "-Wextra", "-Werror" });
+        if (metal_std.minOsFor(std_ver)) |min_os| air_cmd.addArg(b.fmt("-mmacosx-version-min={s}", .{min_os}));
         // Runtime libraries prepend the shared tile and fold helpers to every kernel file.
         const seams = [_][]const u8{ "utq/utq_tile.h", "utq/utq_seam.h", "core/weight_only.h", "core/hc_activation.h" };
         for (seams[0..if (std.mem.eql(u8, name, "utq_fused")) seams.len else 1]) |header| {
