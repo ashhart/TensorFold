@@ -40,6 +40,13 @@ pub fn Kernels(comptime cuda: type) type {
         f: [2]cuda.Function,
         c: *const cfg.Config,
         controls: ?[8]cuda.Function = null,
+        fused: ?cuda.Function = null,
+        fused_controls: ?[4]cuda.Function = null,
+        pub fn enableFused(k: *Self) !void {
+            const f = try k.module.function("qwen4_ple_conv_fused");
+            if (try f.attribute(.max_threads_per_block) < 512) return error.Qwen4PleThreads;
+            k.fused = f;
+        }
         pub fn load(d: *const cuda.Driver, image: []const u8, c: *const cfg.Config) !Self {
             return loadControls(d, image, c, false);
         }
@@ -59,6 +66,13 @@ pub fn Kernels(comptime cuda: type) type {
                     if (try all[i].attribute(.max_threads_per_block) < 512) return error.Qwen4PleThreads;
                 }
                 out.controls = all;
+                try out.enableFused();
+                var variants: [4]cuda.Function = undefined;
+                for (@import("ple_control_source.zig").fused_names, &variants) |name, *f| {
+                    f.* = try m.function(name);
+                    if (try f.attribute(.max_threads_per_block) < 512) return error.Qwen4PleThreads;
+                }
+                out.fused_controls = variants;
             }
             return out;
         }
@@ -69,23 +83,35 @@ pub fn Kernels(comptime cuda: type) type {
             k.* = undefined;
         }
         pub fn encode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
-            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, false);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, false, false);
         }
         pub fn encodeLastOnly(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, last_only: bool) !void {
-            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, last_only);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, last_only, false);
         }
         pub fn encodePrompt(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize) !void {
-            return k.encodeMode(b, rows, v, tail_stride, .production, 0, true, false);
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, true, false, false);
         }
         pub fn testEncode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32) !void {
-            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false, false);
+            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false, false, false);
         }
-        fn encodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, final_only: bool, last_only: bool) !void {
+        pub fn encodeFused(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, last_only: bool) !void {
+            return k.encodeMode(b, rows, v, tail_stride, .production, 0, false, last_only, true);
+        }
+        pub fn testEncodeFused(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, last_only: bool) !void {
+            return k.encodeMode(b, rows, v, tail_stride, control, repeat, false, last_only, true);
+        }
+        fn encodeMode(k: *const Self, b: anytype, rows: usize, v: [12]View, tail_stride: usize, control: Control, repeat: u32, final_only: bool, last_only: bool, fused: bool) !void {
             const c = k.c;
-            const needs = try sizesMode(c, rows, tail_stride, final_only, last_only);
+            var needs = try sizesMode(c, rows, tail_stride, final_only, last_only);
             const wide = c.wide();
             const functions = if (control == .production) k.f else (k.controls orelse return error.Qwen4PleControls)[(@backingInt(control) - 1) * 2 ..][0..2].*;
             const tail = needs[9];
+            if (fused and ((!last_only and (tail_stride < tail or tail_stride / 2 > std.math.maxInt(c_int))) or (last_only and tail_stride != 0))) return error.Qwen4PleGeometry;
+            const conv = if (!fused) functions[1] else if (control == .production)
+                k.fused orelse return error.Qwen4PleFusedUnavailable
+            else
+                (k.fused_controls orelse return error.Qwen4PleControls)[@backingInt(control) - 1];
+            if (fused) needs[10] = 0;
             if (b.stream.d != k.module.d) return error.Qwen4PleContext;
             var pointers: [12]u64 = undefined;
             var ranges: [12]wo.Range = undefined;
@@ -114,10 +140,13 @@ pub fn Kernels(comptime cuda: type) type {
             try cuda.launch.launch(functions[0], .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 512 } }, b.stream, &a);
             a = .{};
             for ([_]u64{ pointers[5], pointers[7], pointers[4], pointers[9], pointers[8], pointers[1], pointers[1], pointers[6] }) |ptr| a.add(ptr);
+            if (fused) a.add(pointers[11]);
             a.add(c.eps);
             for ([_]usize{ c.hidden, c.streams, c.ple_conv, c.ngram }) |n| a.add(@as(c_int, @intCast(n)));
+            if (fused) a.add(@as(c_int, @intCast(tail_stride / 2)));
             if (control != .production) a.add(repeat);
-            try cuda.launch.launch(functions[1], .{ .grid = .{ .x = @intCast(rows), .y = @intCast((wide + 511) / 512) }, .block = .{ .x = 512 } }, b.stream, &a);
+            try cuda.launch.launch(conv, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((wide + 511) / 512) }, .block = .{ .x = 512 } }, b.stream, &a);
+            if (fused) return;
             if (final_only) return savePrompt(b, v, tail, needs[6]);
             try b.copy(v[10].buffer.*, v[10].offset, v[9].buffer.*, v[9].offset, tail);
             try b.copy(v[10].buffer.*, v[10].offset + tail, v[6].buffer.*, v[6].offset, rows * wide * 2);

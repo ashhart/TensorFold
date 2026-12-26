@@ -15,6 +15,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const ple_nf4 = @import("cuda_ple_nf4.zig").NS(S);
         const ple_split = @import("cuda_ple_split.zig").NS(S);
         const ple_scale = @import("cuda_ple_scale.zig").NS(S);
+        const AheadCompletion = @import("cuda_ple_completion.zig").Completion;
 
         const golden: u64 = 0x9E3779B97F4A7C15;
         const mix1: u64 = 0xBF58476D1CE4E5B9;
@@ -158,6 +159,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
         }
+
+        const history_rows = @import("cuda_ple_history.zig").Module(Hash, max_n, lastIds);
+        pub const PreparedRows = history_rows.PreparedRows;
+        pub const hashRows = history_rows.hashRows;
+        pub const hashRowsVisit = history_rows.hashRowsVisit;
+        pub const hashRowsVisitCounted = history_rows.hashRowsVisitCounted;
+        pub const prepareRows = history_rows.prepareRows;
+        pub const eqlHash = history_rows.eqlHash;
+        pub const reportTiming = history_rows.reportTiming;
 
         pub const toBf16 = core.bf16_round.bits;
 
@@ -332,6 +342,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// The n-gram table held open for an engine's life: hash, scale, shards.
         pub const Ngram = struct {
             gpa: std.mem.Allocator,
+            io: std.Io,
             hash: Hash,
             scale: f32,
             files: std.ArrayList(Open) = .empty,
@@ -347,9 +358,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             read_mode: ple_reader.Mode = .mmap,
             warm_ahead: bool = false,
             warm_async: bool = true,
+            profile_io: ?std.Io = null,
+            prepared_rows: bool = false,
             pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
             warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
-            ahead: ?std.Thread = null, // warmAsync's scoped read-ahead thread until joined (Ahead.join, deinit)
+            ahead_mutex: std.Io.Mutex = .init,
+            ahead: ?*AheadCompletion = null, // exact warmAsync worker identity, shared by its slot and Ahead handles
 
             pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
                 const nf4_on = @import("sys").environment.read(bool, "TF_FLASHNEXT_PLE_NF4", false) catch false;
@@ -444,50 +458,39 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
 
             pub const warmAhead = @import("cuda_ple_ahead.zig").NS(S).warm;
-            /// Borrows immutable Ngram readers and tokens on a helper thread; callers must defer join() before return.
+            /// Borrows immutable Ngram readers and tokens until callers join() or takeRows() before return.
             pub fn warmAsync(g: *Ngram, tokens: []const u32, from: usize, to: usize) @import("cuda_ple_ahead.zig").NS(S).Ahead {
                 return @import("cuda_ple_ahead.zig").NS(S).warmAsync(g, tokens, from, to);
             }
 
+            /// Extends a lane's exact prepared suffix while the next prompt chunk is gathered.
+            pub fn warmAsyncWithPrepared(g: *Ngram, tokens: []const u32, from: usize, to: usize, existing: ?*const PreparedRows) @import("cuda_ple_ahead.zig").NS(S).Ahead {
+                return @import("cuda_ple_ahead.zig").NS(S).warmAsyncWithPrepared(g, tokens, from, to, existing);
+            }
+
+            /// Suppresses duplicate inner read-ahead while an outer serving lane owns this sequence's window.
+            pub fn holdPreparedOwner(g: *Ngram) @import("cuda_ple_ahead.zig").NS(S).PreparedOwner {
+                return @import("cuda_ple_ahead.zig").NS(S).holdPreparedOwner(g);
+            }
+
+            pub fn ownsPreparedOwner(g: *Ngram) bool {
+                return @import("cuda_ple_ahead.zig").NS(S).ownsPreparedOwner(g);
+            }
+
             /// `embedding` for each token after `history` into out and xs.
             pub fn rows(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32) !void {
-                const heads = g.hash.heads;
-                const w = g.width();
-                if (history.len != g.hash.n - 1 or out.len != tokens.len * w or xs.len != out.len / 32) return error.UnexpectedTensor;
-                const items = tokens.len * heads;
-                const ids = try g.gpa.alloc(i64, items);
-                defer g.gpa.free(ids);
-                var hist: [max_n]i64 = undefined;
-                @memcpy(hist[0..history.len], history);
-                for (tokens, 0..) |token, t| {
-                    try lastIds(g.hash, hist[0..history.len], @intCast(token), ids[t * heads ..][0..heads]);
-                    for (0..history.len - 1) |i| hist[i] = hist[i + 1];
-                    hist[history.len - 1] = token;
-                }
-                const n_threads = @min(ple_pool.max_parts, items / 4);
-                if (g.format != .mlx and items > 1) {
-                    try @import("cuda_ple_gather.zig").run(g, ids, out);
-                } else if (n_threads <= 1 or g.pool == null) {
-                    try g.fill(ids, out, 0, items);
-                } else {
-                    const split: Split = .{ .g = g, .ids = ids, .out = out, .per = (items + n_threads - 1) / n_threads };
-                    try g.pool.?.run(n_threads, .{ .ctx = &split, .run = Split.part });
-                }
-                for (0..tokens.len) |t| {
-                    const row = out[t * w ..][0..w];
-                    if (g.format == .mlx and g.scale != 1) {
-                        for (row) |*v| {
-                            const f: f32 = @bitCast(@as(u32, v.*) << 16);
-                            v.* = toBf16(f * g.scale);
-                        }
-                    }
-                    sumGroups(row, xs[t * (w / 32) ..][0 .. w / 32]);
-                }
-                @memcpy(history, hist[0..history.len]);
+                return g.rowsPrepared(history, tokens, out, xs, null);
             }
+            pub fn rowsPrepared(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32, prepared: ?*const PreparedRows) !void {
+                return @import("cuda_ple_row_receipt.zig").NS(S).rowsWithReceipt(g, history, tokens, out, xs, prepared, true, null);
+            }
+            pub fn rowsForAhead(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32, observed: ?[]i64) !void {
+                return @import("cuda_ple_row_receipt.zig").NS(S).rowsWithReceipt(g, history, tokens, out, xs, null, false, observed);
+            }
+            pub const reportExact = @import("cuda_ple_row_receipt.zig").NS(S).reportExact;
         };
-
         test {
+            _ = history_rows;
             _ = @import("cuda_ple_gather_lanes.zig").NS(S);
             _ = @import("cuda_ple_nf4_test.zig").NS(S);
             _ = @import("cuda_ple_nvfp4_test.zig").NS(S);
@@ -500,6 +503,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = ple_split;
             _ = @import("cuda_ple_ahead.zig").NS(S);
             _ = @import("cuda_ple_next.zig").NS(S);
+            if (comptime !flashnext_geom.isQwen4Moe(S)) _ = @import("cuda_ple_qwen4_test.zig");
         }
     };
 }

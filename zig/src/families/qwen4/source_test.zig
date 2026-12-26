@@ -213,14 +213,14 @@ test "Qwen4 PLE source: maintained CUDA body, packed weight products and exact F
     const text = try @import("../flashnext/hybrid_ple_source.zig").cuda(a);
     defer a.free(text);
     try std.testing.expectEqualStrings(@embedFile("../../../kernels/cuda/qwen4_ple.cu"), text);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "__global__"));
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, "__global__"));
     try std.testing.expect(std.mem.indexOf(u8, text, "const float* __restrict__ CW") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "KEYS[static_cast<long long>(r) * (S + 1) * D") != null);
     const controlled = try @import("ple_control_source.zig").cuda(a, text);
     defer a.free(controlled);
     try std.testing.expect(std.mem.startsWith(u8, controlled, text));
-    try std.testing.expectEqual(@as(usize, 10), std.mem.count(u8, controlled, "__global__"));
-    for (@import("ple_control_source.zig").names) |name| try std.testing.expect(std.mem.indexOf(u8, controlled, name) != null);
+    try std.testing.expectEqual(@as(usize, 15), std.mem.count(u8, controlled, "__global__"));
+    for (@import("ple_control_source.zig").names ++ @import("ple_control_source.zig").fused_names) |name| try std.testing.expect(std.mem.indexOf(u8, controlled, name) != null);
     var problem: @import("config.zig").Problem = .{};
     var c = try @import("config.zig").parse(a, @embedFile("fixtures/tiny-dense.json"), &problem);
     defer c.deinit();
@@ -265,7 +265,7 @@ test "Qwen4 native resource sources: every registered launch resolves its actual
         seen += 1;
     };
     try std.testing.expectEqual(@as(usize, 310), seen);
-    for (@import("gdn_control_source.zig").cuda_names ++ @import("ple_control_source.zig").names ++ [_][:0]const u8{ "qwen4_dense_act_bad_nan", "qwen4_dense_act_bad_repeat", "qwen4_dense_act_bad_tail" }) |symbol| {
+    for (@import("gdn_control_source.zig").cuda_names ++ @import("ple_control_source.zig").names ++ @import("ple_control_source.zig").fused_names ++ [_][:0]const u8{ "qwen4_dense_act_bad_nan", "qwen4_dense_act_bad_repeat", "qwen4_dense_act_bad_tail" }) |symbol| {
         var matches: usize = 0;
         for (registry.cuda_pending) |record| if (std.mem.eql(u8, record.launch.symbol, symbol)) {
             matches += 1;

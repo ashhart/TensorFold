@@ -464,7 +464,6 @@ pub fn Ops(comptime G: type) type {
             };
             const gated = try o.take(h.rows, h.width);
             const normed = try o.take(h.rows, h.width);
-            const tail_rows = (c.ple_conv - 1) * c.ngram;
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 const segs = state.segments();
                 const batched = if (comptime @hasDecl(G, "batch_ops")) try G.batch_ops.pleBatch(o.gpu, w, segs, state_slot, projections, h, gated, normed) else false;
@@ -472,19 +471,25 @@ pub fn Ops(comptime G: type) type {
                     var off: usize = 0;
                     for (segs) |seg| {
                         const n = seg.tokens.len;
-                        const cin = try o.take(tail_rows + n, h.width);
-                        try o.gpu.ple(o.scratch, w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
+                        try o.convolvePle(w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n));
                         off += n;
                     }
                 }
             } else {
-                const cin = try o.take(tail_rows + h.rows, h.width);
-                try o.gpu.ple(o.scratch, w, state, state_slot, projections, h, gated, normed, cin);
+                try o.convolvePle(w, state, state_slot, projections, h, gated, normed);
             }
             try o.note(phys_layer, "ple", "gated", gated);
             try o.note(phys_layer, "ple", "normed", normed);
             try o.note(phys_layer, "ple", "residual", h);
             return h;
+        }
+        fn convolvePle(o: *Self, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor) !void {
+            if (comptime @hasDecl(G, "pleCuda")) {
+                if (o.gpu.ple_fused_tail) return o.gpu.pleCuda(o.scratch, w, state, layer, projections, h, gated, normed, null);
+            }
+            const tail_rows = (o.model.c.ple_conv - 1) * o.model.c.ngram;
+            const cin = try o.take(tail_rows + h.rows, h.width);
+            try o.gpu.ple(o.scratch, w, state, layer, projections, h, gated, normed, cin);
         }
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             if (comptime @hasDecl(G, "stagePle")) return o.gpu.stagePle(o.host, o.model.weights, w, tokens, embedding, offset, o.problem);

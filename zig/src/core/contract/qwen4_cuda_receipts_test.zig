@@ -43,6 +43,12 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
                 try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             continue;
         }
+        if (std.mem.startsWith(u8, record.launch.symbol, "qwen4_ple_conv_fused")) {
+            try t.expect(record.later_pending);
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 5 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            continue;
+        }
         if (fiveSm(record.launch.name)) {
             // The fast projection launches carry a five-SM 13.0 receipt; later compilers stay pending.
             five += 1;

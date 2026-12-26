@@ -542,7 +542,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try p.stage(ids);
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
-            var gather: parts.Gather = .{ .ngram = p.m.ngram, .history = p.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = p.io, .lanes = p.lanes };
+            var gather: parts.Gather = .{ .ngram = p.m.ngram, .history = p.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = p.io, .lanes = p.lanes, .prepared_ple = if (p.lanes.len == 0) p.seq.prepared_ple else null };
             gather.main();
             if (gather.failed) |err| return err;
             try p.upload(s.ple_emb, std.mem.sliceAsBytes(emb));

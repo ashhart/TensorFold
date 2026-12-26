@@ -28,14 +28,14 @@ pub fn generate(a: std.mem.Allocator, io: std.Io) ![]const u8 {
     const replacements = [_][2][]const u8{
         .{ "#pragma once", "" },                       .{ "#include <cuda_bf16.h>", "" },                                                                .{ "#include <cuda_fp16.h>", "" },                                                                .{ "#include \"common/glue_math.cuh\"", "" },
         .{ "__device__ __forceinline__ ", "inline " }, .{ "extern \"C\" __global__ void __launch_bounds__(512) qwen4_ple_gate", "Task qwen4_ple_gate" }, .{ "extern \"C\" __global__ void __launch_bounds__(512) qwen4_ple_conv", "void qwen4_ple_conv" }, .{ "__shared__ float", "static float" },
-        .{ "blockIdx.", "cpu_block." },                .{ "threadIdx.x", "cpu_lane" },                                                                   .{ "blockDim.x", "512" },
+        .{ "blockIdx.", "cpu_block." },                .{ "threadIdx.x", "cpu_lane" },                                                                   .{ "blockDim.x", "512" },                                                                         .{ "gridDim.x", "cpu_grid.x" },
     };
     for (replacements) |r| {
         text = try std.mem.replaceOwned(u8, a, text, r[0], r[1]);
         helpers = try std.mem.replaceOwned(u8, a, helpers, r[0], r[1]);
     }
     var out: std.Io.Writer.Allocating = .init(a);
-    try out.writer.print("#include \"hc_native_support.h\"\nnamespace pc {{\nstatic uint3 cpu_block;\n{s}\n{s}\n", .{ helpers, text });
+    try out.writer.print("#include \"hc_native_support.h\"\nnamespace pc {{\nstatic uint3 cpu_block, cpu_grid;\n{s}\n{s}\n", .{ helpers, text });
     const dense_source = @embedFile("../kernels/cuda/qwen4_hc.cu");
     var dense: []const u8 = dense_source[(std.mem.indexOf(u8, dense_source, "template<int CONTROL>\n__device__ __forceinline__ void qwen4_dense_run(") orelse return error.DenseSource)..];
     dense = try std.mem.concat(a, u8, &.{ try edit.function(@embedFile("../kernels/cuda/qwen4_hc_act.cuh"), "float hc_silu("), "\n", dense });
@@ -51,7 +51,7 @@ pub fn generate(a: std.mem.Allocator, io: std.Io) ![]const u8 {
     for ([_][]const u8{ "qwen4_dense_act", "qwen4_dense_act_bad_nan", "qwen4_dense_act_bad_repeat", "qwen4_dense_act_bad_tail" }, 0..) |name, i| try out.writer.print("case {d}:{s}(gate,up,out,width,repeat);break;\n", .{ i, name });
     try out.writer.writeAll("default:std::abort();}}}}\n");
     try out.writer.writeAll(
-        \\static void run(int control,const unsigned char* const* input,unsigned char* gated_out,unsigned char* normed_out,unsigned char* hidden_out,unsigned char* tail_out,int rows,int D,int S,unsigned repeat) {
+        \\static void run(int control,const unsigned char* const* input,unsigned char* gated_out,unsigned char* normed_out,unsigned char* hidden_out,unsigned char* tail_out,int rows,int D,int S,unsigned repeat,bool fused,int stride) {
         \\ const auto* kv=reinterpret_cast<const bfloat*>(input[0]);const auto* h=reinterpret_cast<const bfloat*>(input[1]);
         \\ const auto* ks=reinterpret_cast<const float*>(input[2]);const auto* qs=reinterpret_cast<const float*>(input[3]);const auto* cs=reinterpret_cast<const float*>(input[4]);
         \\ const auto* cw=reinterpret_cast<const float*>(input[5]);const auto* prior=reinterpret_cast<const bfloat*>(input[6]);
@@ -64,12 +64,18 @@ pub fn generate(a: std.mem.Allocator, io: std.Io) ![]const u8 {
         const name = if (i == 0) "qwen4_ple_gate" else ctl.names[(i - 1) * 2];
         try out.writer.print("case {d}:tasks[t]={s}(kv,kv+w,h,ks,qs,gated,ss,eps,D,S{s});break;\n", .{ i, name, if (i == 0) "" else ",int(repeat)" });
     }
-    try out.writer.writeAll("default:std::abort();}}run_tasks(tasks,512);}\n std::memcpy(hidden,h,rows*w*2);\n for(int r=0;r<rows;++r)for(int block=0;block<(w+511)/512;++block){cpu_block={uint(r),uint(block),0};for(cpu_lane=0;cpu_lane<512;++cpu_lane){switch(control){\n");
+    try out.writer.writeAll("default:std::abort();}}run_tasks(tasks,512);}\n std::memcpy(hidden,h,rows*w*2);\n cpu_grid={uint(rows),uint((w+511)/512),1};\n if(fused){for(int r=0;r<rows;++r)for(int block=0;block<(w+511)/512;++block){cpu_block={uint(r),uint(block),0};for(cpu_lane=0;cpu_lane<512;++cpu_lane){switch(control){\n");
+    for (0..5) |i| {
+        const name = if (i == 0) "qwen4_ple_conv_fused" else ctl.fused_names[i - 1];
+        try out.writer.print("case {d}:{s}(gated,ss,cs,prior,cw,hidden,hidden,normed,reinterpret_cast<bfloat*>(tail_out),eps,D,S,4,3,stride{s});break;\n", .{ i, name, if (i == 0) "" else ",int(repeat)" });
+    }
+    try out.writer.writeAll("default:std::abort();}}}std::free(ss);return;}\n for(int r=0;r<rows;++r)for(int block=0;block<(w+511)/512;++block){cpu_block={uint(r),uint(block),0};for(cpu_lane=0;cpu_lane<512;++cpu_lane){switch(control){\n");
     for (0..5) |i| {
         const name = if (i == 0) "qwen4_ple_conv" else ctl.names[(i - 1) * 2 + 1];
         try out.writer.print("case {d}:{s}(gated,ss,cs,prior,cw,hidden,hidden,normed,eps,D,S,4,3{s});break;\n", .{ i, name, if (i == 0) "" else ",int(repeat)" });
     }
-    try out.writer.writeAll("default:std::abort();}}}\n auto* cat=static_cast<bfloat*>(std::malloc((9+rows)*w*2));if(!cat)std::abort();std::memcpy(cat,prior,9*w*2);std::memcpy(cat+9*w,normed,rows*w*2);for(int r=0;r<rows;++r)std::memcpy(tail_out+r*9*w*2,cat+(r+1)*w,9*w*2);std::free(cat);std::free(ss);\n}\n}\nextern \"C\" void tf_q4_cuda_ple_native_cpu(int control,const unsigned char* const* input,unsigned char* gated,unsigned char* normed,unsigned char* hidden,unsigned char* tail,int rows,int hidden_size,int streams,unsigned repeat){pc::run(control,input,gated,normed,hidden,tail,rows,hidden_size,streams,repeat);}\n");
+    try out.writer.writeAll("default:std::abort();}}}\n auto* cat=static_cast<bfloat*>(std::malloc((9+rows)*w*2));if(!cat)std::abort();std::memcpy(cat,prior,9*w*2);std::memcpy(cat+9*w,normed,rows*w*2);for(int r=0;r<rows;++r)std::memcpy(tail_out+r*9*w*2,cat+(r+1)*w,9*w*2);std::free(cat);std::free(ss);\n}\n}\nextern \"C\" void tf_q4_cuda_ple_native_cpu(int control,const unsigned char* const* input,unsigned char* gated,unsigned char* normed,unsigned char* hidden,unsigned char* tail,int rows,int hidden_size,int streams,unsigned repeat){pc::run(control,input,gated,normed,hidden,tail,rows,hidden_size,streams,repeat,false,9*hidden_size*streams);}\n");
+    try out.writer.writeAll("extern \"C\" void tf_q4_cuda_ple_fused_cpu(int control,const unsigned char* const* input,unsigned char* gated,unsigned char* normed,unsigned char* hidden,unsigned char* tail,int rows,int hidden_size,int streams,unsigned repeat,int stride){pc::run(control,input,gated,normed,hidden,tail,rows,hidden_size,streams,repeat,true,stride);}\n");
     try out.writer.writeAll("extern \"C\" void tf_q4_cuda_dense_native_cpu(int control,const unsigned short* gate,const unsigned short* up,unsigned short* out,int rows,int width,unsigned repeat){pc::dense_run(control,gate,up,out,rows,width,repeat);}\n");
     return out.toOwnedSlice();
 }

@@ -2,6 +2,8 @@
 const std = @import("std");
 const ngram = @import("hybrid_ngram");
 
+pub const IdCounts = struct { attempted: usize = 0, completed: usize = 0 };
+
 pub const History = struct {
     shifted: [128][16]u32 = undefined,
     spill: ?[][16]u32 = null,
@@ -60,6 +62,9 @@ pub const History = struct {
     }
 
     pub fn ids(h: *const History, policy: ngram.View, offset: usize, tokens: []const u32, out: []usize) !void {
+        return h.idsCounted(policy, offset, tokens, out, null);
+    }
+    pub fn idsCounted(h: *const History, policy: ngram.View, offset: usize, tokens: []const u32, out: []usize, counts: ?*IdCounts) !void {
         if (offset > h.count or tokens.len > h.count - offset) return error.Qwen4PleHistory;
         const heads = (policy.ngram - 1) * policy.heads_per_ngram;
         if (h.order != policy.ngram or h.eos != policy.eos or h.vocab != policy.vocab or
@@ -72,8 +77,10 @@ pub const History = struct {
                 hash ^= @as(u64, row[j]) *% policy.multipliers[j];
                 const first = (j - 1) * policy.heads_per_ngram;
                 for (first..first + policy.heads_per_ngram) |head| {
+                    if (counts) |c| c.attempted += 1;
                     const rem = @mod(@as(i64, @bitCast(hash)), @as(i64, @intCast(policy.sizes[head])));
                     out[r * heads + head] = try std.math.add(usize, policy.offsets[head], @intCast(rem));
+                    if (counts) |c| c.completed += 1;
                 }
             }
         }

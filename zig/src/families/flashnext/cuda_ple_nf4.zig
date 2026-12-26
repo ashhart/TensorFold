@@ -327,7 +327,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// `Ngram.init` with the NF4 switch and cache root given, so tests drive them without the environment.
         pub fn initNgram(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, nf4_on: bool, cache_root: ?[]const u8) !ple.Ngram {
             const cfg = try ple.readSpec(gpa, io, model_dir);
-            var g: ple.Ngram = .{ .gpa = gpa, .hash = try ple.Hash.init(.{
+            var g: ple.Ngram = .{ .gpa = gpa, .io = io, .hash = try ple.Hash.init(.{
                 .vocab = cfg.vocab,
                 .ngram = cfg.ngram,
                 .per = cfg.per,
@@ -381,6 +381,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             g.warm_ahead = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_AHEAD", false);
             g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", true);
+            if (flashnext_geom.isQwen4Moe(S) and try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false)) g.profile_io = io;
+            g.prepared_rows = if (comptime flashnext_geom.isQwen4Moe(S))
+                try @import("sys").environment.read(bool, "TF_QWEN4_PLE_PREPARED_ROWS", false)
+            else
+                false;
             g.scale = switch (g.format) {
                 .mlx => try ple_scale.from(gpa, io, model_dir, wm, &loc, "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", false),
                 .nvfp4 => try ple_scale.from(gpa, io, model_dir, wm, &loc, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),

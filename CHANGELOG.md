@@ -180,6 +180,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
 
+- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
+
 - **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
 
 - perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).

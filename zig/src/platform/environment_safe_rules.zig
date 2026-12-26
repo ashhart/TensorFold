@@ -33,6 +33,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_NVFP4_DECODE_WARPS", .scope = .cuda, .kind = .word, .words = &.{ "1", "4" }, .blank_default = false, .forms = "1 or 4 decode warps (unset: 4)" },
     .{ .name = "TF_FLASHNEXT_PROMPT_EXPERT_TILE", .scope = .flashnext, .kind = .word, .words = &.{ "0", "1", "2" }, .blank_default = false, .forms = "0 (off), 1 (up projection), or 2 (up and down projections; unset: off)" },
     .{ .name = "TF_FLASHNEXT_LOAD_THREADS", .scope = .flashnext, .kind = .size, .min = 1, .max = 32, .blank_default = false, .forms = "a whole NVFP4 loading-thread count from 1 to 32 (unset: 8; set blank is invalid)" },
+    .{ .name = "TF_QWEN4_PLE_PREPARED_ROWS", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; reuse exact matching Qwen4 PLE lookahead windows)" },
+    .{ .name = "TF_QWEN4_PLE_FUSED_TAIL", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; fuse Qwen4 convolution history publication)" },
     .{ .name = "TF_FLASHNEXT_PLE_IO", .scope = .flashnext, .kind = .word, .words = &.{ "mmap", "pread" }, .blank_default = false, .forms = "mmap or pread (unset: pread on Linux, mmap elsewhere; set blank is invalid)" },
     .{ .name = "TENSORFOLD_CHECKPOINT_SHA256", .scope = .flashnext, .kind = .path, .forms = "exactly 64 hexadecimal digits for the checkpoint SHA-256 (unset: hash the checkpoint; the identity reader checks length and digits)" },
     .{ .name = "TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .scope = .cuda, .kind = .positive_real, .trim = " ", .forms = "a finite positive GiB cap whose scaled byte count is at least 1 and below 2^64 (unset or blank: no cap)" },

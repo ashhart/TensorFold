@@ -16,7 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             biases: [2][64]u8 = @splat(@splat(0)),
 
             fn init(f: *Fixture) !void {
-                f.* = .{ .g = .{ .gpa = t.allocator, .scale = 0.375, .hash = try ple.Hash.init(.{
+                f.* = .{ .g = .{ .gpa = t.allocator, .io = t.io, .scale = 0.375, .hash = try ple.Hash.init(.{
                     .vocab = 100,
                     .ngram = 2,
                     .per = 2,

@@ -491,6 +491,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pooled: []cuda.DeviceBuffer,
             tail: cuda.DeviceBuffer,
             history: *[2]i64,
+            prepared_ple: ?*const ple.PreparedRows = null,
             /// Tokens the caches hold.
             cap: usize,
             /// Block scores for an attention block's rows [min(rows, att_rows), scoreStride(cap)] fp32 (the engine's).
@@ -531,6 +532,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             ids: []const u32,
             emb: []u16,
             xs: []f32,
+            prepared_ple: ?*const ple.PreparedRows = null,
             failed: ?anyerror = null,
             ns: i96 = 0,
             io: std.Io,
@@ -541,7 +543,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
                 defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
                 if (g.lanes.len == 0) {
-                    g.ngram.rows(g.history, g.ids, g.emb, g.xs) catch |err| {
+                    g.ngram.rowsPrepared(g.history, g.ids, g.emb, g.xs, g.prepared_ple) catch |err| {
                         g.failed = err;
                     };
                     return;
@@ -557,7 +559,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
         };
-
         pub const Pg = @import("cuda_glue.zig").NS(S).Pg;
     };
 }

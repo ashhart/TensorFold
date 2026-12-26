@@ -4,7 +4,7 @@ const receipts = @import("measurements/qwen4_130_sm121.zig");
 const limits = @import("limits.zig");
 const suffixes = [_][]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
 pub const cuda = blk: {
-    var out: [19]registry.CudaRecord = undefined;
+    var out: [24]registry.CudaRecord = undefined;
     var at = 0;
     for (.{ .{ "qwen4_dense_act", "qwen4_hc", 256 }, .{ "qwen4_ple_gate", "qwen4_ple", 512 }, .{ "qwen4_ple_conv", "qwen4_ple", 512 }, .{ "qwen4_gdn_chain", "qwen4_gdn", 1024 } }) |item| {
         for (suffixes, 0..) |suffix, i| {
@@ -12,6 +12,12 @@ pub const cuda = blk: {
             out[at] = .{ .launch = .{ .name = item[1] ++ " " ++ item[0] ++ suffix, .symbol = item[0] ++ suffix, .image = item[1], .threads = item[2] }, .usage = receipts.usage(item[1] ++ " " ++ item[0] ++ suffix), .later_pending = true };
             at += 1;
         }
+    }
+    // New fused symbols have no compiler receipts yet. Preserve the existing measured originals.
+    for (suffixes) |suffix| {
+        const symbol = "qwen4_ple_conv_fused" ++ suffix;
+        out[at] = .{ .launch = .{ .name = "qwen4_ple " ++ symbol, .symbol = symbol, .image = "qwen4_ple", .threads = 512 }, .usage = registry.none, .later_pending = true };
+        at += 1;
     }
     const save = "tf_qwen4_gdn_save_conv";
     out[at] = .{ .launch = .{ .name = "qwen4_hc " ++ save, .symbol = save, .image = "qwen4_hc", .threads = 1024 }, .usage = registry.none, .later_pending = true };
