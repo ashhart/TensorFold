@@ -14,6 +14,7 @@ pub const Spec = struct {
     capacity: u32,
     vocab: u32,
     draft_width: u32,
+    drafts: u32, // the most a pass holds: the width, less DFly2's anchor slot
 };
 
 pub const Header = extern struct {
@@ -51,7 +52,7 @@ fn add(a: usize, b: usize) !usize {
 
 pub fn layout(spec: Spec, at: u32) !Layout {
     if (at == 0 or at > spec.capacity or spec.layers == 0 or spec.sparse > spec.layers or spec.vocab == 0 or
-        spec.draft_width == 0 or spec.draft_width > max_held + 1) return error.DiskLayout;
+        spec.draft_width == 0 or spec.drafts > spec.draft_width or spec.drafts > max_held) return error.DiskLayout;
     const history = try mul(at, @sizeOf(u32));
     const logits = try mul(spec.vocab, @sizeOf(u16));
     const metadata = std.mem.alignForward(usize, try add(try add(@sizeOf(Header), history), logits), 4);
@@ -73,7 +74,7 @@ pub fn layout(spec: Spec, at: u32) !Layout {
 pub fn encodeHeader(bytes: []u8, spec: Spec, at: u32, anchor: u32, selected: bool, held: [max_held]u32, nheld: u32) !Layout {
     const l = try layout(spec, at);
     if (bytes.len != l.image) return error.SnapshotSize;
-    if (anchor >= prompt_rows or nheld >= spec.draft_width or nheld > max_held) return error.SnapshotOutOfStep;
+    if (anchor >= prompt_rows or nheld > spec.drafts) return error.SnapshotOutOfStep;
     var clean: [max_held]u32 = @splat(0);
     @memcpy(clean[0..nheld], held[0..nheld]);
     const h: Header = .{
@@ -104,7 +105,7 @@ pub fn decodeHeaderBytes(header_bytes: []const u8, total_bytes: usize, spec: Spe
     if (!std.mem.eql(u8, &h.magic, &magic) or h.version != version or h.flags & ~@as(u32, 1) != 0 or
         h.at != at or h.anchor >= prompt_rows or h.layers != spec.layers or h.sparse != spec.sparse or
         h.capacity != spec.capacity or h.vocab != spec.vocab or h.draft_width != spec.draft_width or
-        h.nheld >= spec.draft_width or h.nheld > max_held) return error.DiskLayout;
+        h.nheld > spec.drafts) return error.DiskLayout;
     const l = try layout(spec, at);
     if (total_bytes != l.image) return error.SnapshotSize;
     if (h.metadata_bytes != l.metadata or h.image_bytes != l.image) return error.DiskLayout;
@@ -152,7 +153,7 @@ pub fn getLogits(bytes: []const u8, history_len: usize, out: []u16) !void {
 
 test "kept image layout excludes rollback-stale rows and serializes independent metadata" {
     const t = std.testing;
-    const spec: Spec = .{ .layers = 3, .sparse = 2, .capacity = 32, .vocab = 5, .draft_width = 6 };
+    const spec: Spec = .{ .layers = 3, .sparse = 2, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5 };
     const at: u32 = 7;
     const l = try layout(spec, at);
     try t.expectEqual(@as(usize, 7 * 576 * 2), l.kv);
@@ -193,7 +194,7 @@ test "kept image layout excludes rollback-stale rows and serializes independent 
 
 test "kept image validation catches truncation stale geometry and incomplete metadata" {
     const t = std.testing;
-    const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 6 };
+    const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5 };
     const l = try layout(spec, 8);
     const bytes = try t.allocator.alloc(u8, l.image);
     defer t.allocator.free(bytes);
@@ -215,4 +216,23 @@ test "kept image validation catches truncation stale geometry and incomplete met
     var short_history: [8]u32 = @splat(0);
     try t.expectError(error.SnapshotSize, getHistory(bytes[0..16], 8, &short_history));
     try t.expectError(error.SnapshotOutOfStep, encodeHeader(bytes, spec, 8, prompt_rows, false, @splat(0), 0));
+}
+
+test "kept image holds a full set of drafts, one fewer than the width for DFly2 and all of it for DFly2.1" {
+    const t = std.testing;
+    const held = [max_held]u32{ 11, 12, 13, 14, 15, 16 };
+    for ([_]u32{ 4, 5 }) |drafts| {
+        const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 5, .drafts = drafts };
+        const l = try layout(spec, 8);
+        const bytes = try t.allocator.alloc(u8, l.image);
+        defer t.allocator.free(bytes);
+        _ = try encodeHeader(bytes, spec, 8, 0, false, held, drafts);
+        const h = try decodeHeader(bytes, spec, 8);
+        try t.expectEqual(drafts, h.nheld);
+        try t.expectEqualSlices(u32, held[0..drafts], h.held[0..drafts]);
+        try t.expectError(error.SnapshotOutOfStep, encodeHeader(bytes, spec, 8, 0, false, held, drafts + 1));
+        var fewer = spec;
+        fewer.drafts -= 1;
+        try t.expectError(error.DiskLayout, decodeHeader(bytes, fewer, 8));
+    }
 }
