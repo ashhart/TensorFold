@@ -19,7 +19,8 @@ const Reader = struct {
 };
 
 fn linuxReady() bool {
-    return builtin.os.tag == .linux and descriptor.linux_statfs;
+    if (comptime builtin.os.tag != .linux) return false;
+    return descriptor.linux_statfs;
 }
 
 test "digest linux volume: a record survives a simulated remount that renumbers st_dev" {
@@ -97,6 +98,7 @@ test "digest linux volume: identities are stable per file system and differ by f
 }
 
 test "digest linux volume: a tmpfs file under /dev/shm keeps the device key" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     if (!linuxReady()) return error.SkipZigTest;
     var dir = Io.Dir.cwd().openDir(t.io, "/dev/shm", .{}) catch return error.SkipZigTest;
     defer dir.close(t.io);
@@ -157,6 +159,7 @@ test "digest linux volume: distinct Btrfs f_fsid values keep separate volume ind
 }
 
 test "digest linux volume: a negative descriptor fails the volume probe instead of panicking" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     if (!linuxReady()) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
