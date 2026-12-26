@@ -5,7 +5,7 @@ const cuda = @import("root.zig");
 const dense = @import("exl3_block_dense.zig");
 
 const LinTable = dense.LinTable;
-const dense3_k2s = dense.dense3_k2s;
+pub const lin2_k2s = [_]u32{ 4, 6, 8, 10, 12 };
 const linear_k2s = dense.linear_k2s;
 
 // TF_DSV41_LIN2 (ours, lin2.cu): the 17-32-row programs of the dense linears in one pass over the weights
@@ -63,21 +63,21 @@ pub fn twoTile(m: usize) bool {
 pub const Lin2 = struct {
     module: cuda.Module,
     mode: Lin2Mode,
-    lanes: [dense3_k2s.len][2]cuda.Function, // WK 4, 8
+    lanes: [lin2_k2s.len][2]cuda.Function, // WK 4, 8
     linear: [linear_k2s.len][3]cuda.Function, // WK 2, 4, 8
     /// TF_DSV41_LIN2_CLUSTER: lanesc at lanesc_cfgs (resolved only with the knob: an older lin2 fatbin still loads)
-    lanesc: [dense3_k2s.len][lanesc_cfgs.len]cuda.Function = undefined,
+    lanesc: [lin2_k2s.len][lanesc_cfgs.len]cuda.Function = undefined,
 
     pub fn resolve(module: cuda.Module, mode: Lin2Mode) !Lin2 {
         var l: Lin2 = .{ .module = module, .mode = mode, .lanes = undefined, .linear = undefined };
-        inline for (dense3_k2s, 0..) |k2, i| {
+        inline for (lin2_k2s, 0..) |k2, i| {
             l.lanes[i][0] = try module.function(lanes2Symbol(k2, 4, 2));
             l.lanes[i][1] = try module.function(lanes2Symbol(k2, 8, 1));
         }
         inline for (linear_k2s, 0..) |k2, i| inline for (.{ 2, 4, 8 }, 0..) |wk, j| {
             l.linear[i][j] = try module.function(if (mode.pf) linear2Symbol(k2, wk, true) else linear2Symbol(k2, wk, false));
         };
-        if (mode.cluster) inline for (dense3_k2s, 0..) |k2, i| inline for (lanesc_cfgs, 0..) |c, j| {
+        if (mode.cluster) inline for (lin2_k2s, 0..) |k2, i| inline for (lanesc_cfgs, 0..) |c, j| {
             l.lanesc[i][j] = try module.function(lanescSymbol(k2, c[0], c[1], c[2]));
         };
         return l;
