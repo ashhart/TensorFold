@@ -422,11 +422,14 @@ pub const Copy = struct {
 
 // --- mm_argmax: the greedy draw over a bf16 logits row, ties to the lower id ---------------------------------------
 
-/// tf_bf16_argmax_better (core/bf16_argmax.metal): NaN first (lower id among NaNs), then larger, ties to the lower id.
-fn better(v: f32, i: usize, best: f32, at: usize) bool {
-    if (std.math.isNan(v)) return !std.math.isNan(best) or i < at;
-    if (std.math.isNan(best)) return false;
-    return v > best or (v == best and i < at);
+/// tf_bf16_argmax_key (core/bf16_argmax.metal): every NaN above +inf, both zeros at 0x8000, else the finite key.
+fn argmaxKey(word: u16) u32 {
+    return if ((word & 0x7fff) > 0x7f80) 0x10000 else if (word & 0x8000 != 0) 0x10000 - @as(u32, word) else @as(u32, word) ^ 0x8000;
+}
+
+/// tf_bf16_argmax_better: the larger key, ties to the lower id; a 0 key never replaces the sentinel.
+fn better(key: u32, i: usize, best: u32, at: usize) bool {
+    return key > best or (key == best and i < at);
 }
 
 pub const Argmax = struct {
@@ -502,10 +505,10 @@ pub const Argmax = struct {
     }
 
     pub fn check(t: *Argmax, _: g.Gate) !?[]const u8 {
-        var best: f32 = -std.math.inf(f32);
+        var best: u32 = 0;
         var at: usize = std.math.maxInt(u32);
-        for (t.logits, 0..) |v, i| if (better(c.fromBf16(v), i, best, at)) {
-            best = c.fromBf16(v);
+        for (t.logits, 0..) |v, i| if (better(argmaxKey(v), i, best, at)) {
+            best = argmaxKey(v);
             at = i;
         };
         const got = std.mem.bytesToValue(u32, t.rig.bytes(t.out, 4));
