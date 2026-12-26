@@ -451,3 +451,7 @@ test {
     _ = @import("cluster_transport_test.zig");
     _ = @import("cluster_cancel_test.zig");
 }
+
+test {
+    _ = @import("doctor_golden10_test.zig");
+}
