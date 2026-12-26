@@ -218,6 +218,24 @@ fn hashFileStreaming(io: Io, dir: Io.Dir, name: []const u8) !struct { bytes: u64
     return .{ .bytes = st.size, .digest = h.finalResult() };
 }
 
+/// Official FITQ 2.0 pins the pre-quantization source config in meta.model.config_sha256 and
+/// the final config.json (with injected quantization_config) in meta.source_files.
+fn sourceConfigHashMatches(meta: json.Node, digest: [32]u8) bool {
+    const sf = meta.get("source_files") orelse return false;
+    const so = sf.object() orelse return false;
+    for (so) |entry| {
+        if (!std.mem.eql(u8, entry.key, "config.json")) continue;
+        const fields = entry.node.object() orelse return false;
+        for (fields) |field| {
+            if (!std.mem.eql(u8, field.key, "sha256")) continue;
+            const hx = field.node.string() orelse return false;
+            if (!isLowerHex64(hx)) return false;
+            return std.mem.eql(u8, &payload.digestOf(hx), &digest);
+        }
+    }
+    return false;
+}
+
 /// Validates `meta.source_files` schema and, when `dir` is non-null, verifies each sibling's size and SHA-256.
 pub fn checkSourceFiles(io: Io, dir: ?[]const u8, meta: json.Node, why: ?*fitq.Why) !usize {
     const sf = meta.get("source_files") orelse return 0;
@@ -391,7 +409,9 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
 
     if (opened.meta.get("model")) |mn| if (mn.object() != null) {
         if (mn.get("config_sha256")) |cs| if (cs.string()) |hex| {
-            if (!isLowerHex64(hex) or !std.mem.eql(u8, &payload.digestOf(hex), &cfg.sha256))
+            var matches = isLowerHex64(hex) and std.mem.eql(u8, &payload.digestOf(hex), &cfg.sha256);
+            if (!matches and is_v2) matches = sourceConfigHashMatches(opened.meta, cfg.sha256);
+            if (!matches)
                 return refuse(opts.why, error.SourceFileMismatch, "config.json: sha256 differs from meta.model.config_sha256", .{});
         };
         if (mn.get("model_type")) |mt| if (mt.string()) |mtype| {
