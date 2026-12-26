@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12011` **GGUF parser:** Retain validated metadata descriptors across index construction to avoid re-parsing the prefix (thanks `@joshuaswarren`).
+
 - **Core:** add pure-Zig SiOQ-DynaMoE Soft-LRU, SIQPROF2, SIQKVMN1, and env rules. Thanks to @gilby.
 
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
