@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1(cuda): restore TF_KV_SHARE=n prompts at exact cached rows via a budgeted private partial-page tail and sliding-ring blob, with automatic whole-page fallback when cache pages are below 5n+1 (warm 8.6K TTFT 0.237 s to 0.139 s on GB10; unset, 0, and Kolibri-1.1 unchanged) (#11676).
+
 - serve: add fit-and-forget zero-flag startup sizing, inherited sampled `repetition_penalty`, and single-line `ready:` summary (#11884).
 
 - Nemotron 3.5 Decision CUDA: add ModelOpt mixed-precision NVFP4/FP8 checkpoint serving with fused norm/SiLU activation quantizers, strict `--precision` checks, and startup probe (#10180).
