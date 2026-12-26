@@ -67,8 +67,8 @@ pub const Modules = struct {
     tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
     tfq6: ?cuda.tfq6.Kernels = null, // a checkpoint with TFQ v6 experts (cuda_tfq6)
 
-    /// `block32`: a csf0_v1 checkpoint's block 32 experts' image too (experts.wantsBlock32); `tfq6_width`: cuda_tfq6's.
-    pub fn load(d: *const cuda.Driver, ctx: *const cuda.Context, block32: ?cuda.experts32.Values, roped: bool, with_tfq3: bool, tfq6_width: ?usize) !Modules {
+    /// `block32`: a csf0_v1 checkpoint's block 32 experts' image too (experts.wantsBlock32); `with_tfq6`: cuda_tfq6's.
+    pub fn load(d: *const cuda.Driver, ctx: *const cuda.Context, block32: ?cuda.experts32.Values, roped: bool, with_tfq3: bool, with_tfq6: ?@import("cuda_tfq6.zig").Shape) !Modules {
         try cuda_pdl.bind(ctx);
         const k = cuda.kernels;
         var m: Modules = undefined;
@@ -107,7 +107,7 @@ pub const Modules = struct {
         m.tfq5_prefill = if ((try ctx.capability()) >= 89) .fp8 else .fp16;
         errdefer if (m.tfq3) |*x| x.unload();
         errdefer if (m.tfq5) |*x| x.unload();
-        m.tfq6 = if (tfq6_width) |width| try @import("cuda_tfq6.zig").kernels(d, width) else null;
+        m.tfq6 = if (with_tfq6) |at| try @import("cuda_tfq6.zig").kernels(d, at) else null;
         errdefer if (m.tfq6) |*x| x.unload();
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);

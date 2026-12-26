@@ -4,6 +4,9 @@ const cuda = @import("cuda");
 const cfg = @import("config.zig");
 const shard = @import("cuda_shard.zig");
 
+/// A rank's widest expert, and the model's width.
+pub const Shape = struct { width: usize, dims: usize };
+
 /// Where a load finds the shards.
 pub const Source = struct { io: std.Io, dir: []const u8 };
 
@@ -12,11 +15,12 @@ pub fn has(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Co
     return !c.exl3 and c.dense_layers < c.layers and cuda.tfq6.hasMoeLayer(gpa, io, dir, c.dense_layers);
 }
 
-/// The kernels, with scratch for experts `width` wide: a prompt chunk goes through in launches of default_batch_slots.
-pub fn kernels(d: *const cuda.Driver, width: usize) !cuda.tfq6.Kernels {
+/// The kernels, with scratch for prompt launches of default_batch_slots, `at` most: each input quantized once.
+pub fn kernels(d: *const cuda.Driver, at: Shape) !cuda.tfq6.Kernels {
     var k = try cuda.tfq6.Kernels.load(d);
     errdefer k.unload();
-    try k.reserveMoe(cuda.tfq6.moe_rt.default_batch_slots * width);
+    const slots = cuda.tfq6.moe_rt.default_batch_slots;
+    try k.reserveMoe(@max(slots * at.width, cuda.tfq6.moe_plan.aheadBytes(slots, at.width, at.dims) / 4 + 1));
     return k;
 }
 
