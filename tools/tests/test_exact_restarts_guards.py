@@ -156,8 +156,8 @@ class ExactRestartsGuardsTests(unittest.TestCase):
         prompts_path = self.root / "valid-prompts.json"
         prompts_path.write_text(json.dumps([prompt]), encoding="utf-8")
 
-        def run_cli(mode: str):
-            out_path = self.root / f"out-{mode}.json"
+        def run_cli(mode: str, stream_only=False):
+            out_path = self.root / f"out-{mode}-{stream_only}.json"
             seen = {}
 
             def fake_urlopen(req, timeout=600):
@@ -168,19 +168,32 @@ class ExactRestartsGuardsTests(unittest.TestCase):
                 seen[key] = seen.get(key, 0) + 1
                 cached = 0 if fresh else (9 if seen[key] > 1 or len(messages) > 1 else 0)
                 content = "[" * 200 + '"]' * 200 if mode == "brackets" else "ok"
-                payload = {
-                    "choices": [{"finish_reason": "length", "message": {"content": content}}],
+                tail = {
                     "tensorfold": {"token_ids": list(range(8)), "drafts": False},
                     "speculative": {"drafted": 0, "accepted": 0},
                     "usage": {"prompt_tokens": 9, "completion_tokens": 8,
                               "prompt_tokens_details": {"cached_tokens": cached}},
                 }
-                raw = json.dumps(payload)
-                if mode == "deep":
-                    raw = raw[:-1] + ',"extra":' + "[" * 130 + "0" + "]" * 130 + "}"
-                elif mode == "overflow":
-                    raw = raw[:-1] + ',"extra":1e309}'
-                return _FakeResp(raw.encode("utf-8"))
+
+                def faulted(obj):
+                    raw = json.dumps(obj)
+                    if stream_only and not body.get("stream"):
+                        return raw
+                    if mode == "deep":
+                        raw = raw[:-1] + ',"extra":' + "[" * 130 + "0" + "]" * 130 + "}"
+                    elif mode == "overflow":
+                        raw = raw[:-1] + ',"extra":1e309}'
+                    return raw
+
+                if not body.get("stream"):
+                    choice = {"finish_reason": "length", "message": {"content": content}}
+                    return _FakeResp(faulted({"choices": [choice], **tail}).encode("utf-8"))
+                half = len(content) // 2
+                chunks = [
+                    json.dumps({"choices": [{"delta": {"content": content[:half]}, "finish_reason": None}]}),
+                    faulted({"choices": [{"delta": {"content": content[half:]}, "finish_reason": "length"}], **tail}),
+                ]
+                return _FakeResp("".join(f"data: {c}\n\n" for c in chunks + ["[DONE]"]).encode("utf-8"))
 
             argv = [
                 "--base", "http://127.0.0.1:8080", "--fresh-base", "http://127.0.0.1:8081",
@@ -213,6 +226,15 @@ class ExactRestartsGuardsTests(unittest.TestCase):
         self.assertEqual(code_ovf, 1)
         self.assertEqual(rep_ovf["status"], "fail")
         self.assertTrue(any("non-finite" in f["reason"] for f in rep_ovf["failures"]), rep_ovf["failures"])
+
+        for mode, reason in (("deep", "depth"), ("overflow", "non-finite")):
+            code_sse, rep_sse = run_cli(mode, stream_only=True)
+            self.assertEqual(code_sse, 1)
+            self.assertEqual(rep_sse["status"], "fail")
+            self.assertTrue(rep_sse["failures"], mode)
+            for failure in rep_sse["failures"]:
+                self.assertIn("/stream/", failure["request"])
+                self.assertIn(reason, failure["reason"])
 
 
 if __name__ == "__main__":
