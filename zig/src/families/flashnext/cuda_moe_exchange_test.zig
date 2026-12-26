@@ -79,7 +79,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         /// Rank `rank`'s collective over one end of `pair`, its NCCL faked.
-        fn collective(pair: *[2]c_int, rank: usize, timeout_ms: u64) !Collective {
+        fn collective(pair: *[2]c_int, rank: usize, world: usize, timeout_ms: u64) !Collective {
             if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, pair) != 0) return error.SocketPair;
             var c: Collective = undefined;
             c.failed = false;
@@ -87,10 +87,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             c.roce = null;
             c.world = 2;
             c.extra_count = 0;
+            c.p2p = null;
             c.comm = @ptrFromInt(0x1000);
             c.link = .{ .fd = pair[0] };
             c.timeout_ms = timeout_ms;
             c.rank = rank;
+            c.world = world;
             c.lib.api.ncclAllReduce = Fake.reduce;
             c.lib.api.ncclAllGather = Fake.gather;
             c.api.ncclReduceScatter = Fake.scatter;
@@ -105,44 +107,54 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        test "rounds and windows keep the all-reduce; a wider prompt pass splits, at --tp 2 only" {
-            for (1..mtp.round_rows + 1) |n| {
-                try expect(!exchange.rowSplit(2, n));
-                try expectEqual(n, exchange.clearedRows(2, n));
-            }
+        test "rounds and windows keep the all-reduce; a wider prompt pass splits at --tp 2 and 4" {
+            for ([_]usize{ 2, 4 }) |world| for (1..mtp.round_rows + 1) |n| {
+                try expect(!exchange.rowSplit(world, n));
+                try expectEqual(n, exchange.clearedRows(world, n));
+            };
             for ([_]usize{ mtp.round_rows + 1, batch.default_chunk, chunk.lone_rows, batch.max_chunk }) |n| {
                 try expect(exchange.rowSplit(2, n));
+                try expect(exchange.rowSplit(4, n));
                 try expect(!exchange.rowSplit(1, n));
                 try expectEqual(n, exchange.clearedRows(1, n));
             }
         }
 
-        test "the ranks' rows cover a split pass once, in blocks that pad at most the scratch's one spare row" {
-            var n: usize = mtp.round_rows + 1;
-            while (n <= batch.max_chunk) : (n += if (n < 600) 1 else 997) {
-                const h = exchange.block(n);
-                const r0 = cuda.rank_scatter.share(n, 2, 0);
-                const r1 = cuda.rank_scatter.share(n, 2, 1);
-                try expect(r0[0] == 0 and r0[1] == h and r1[0] == h and r1[1] == n);
-                try expect(exchange.clearedRows(2, n) == 2 * h and 2 * h - n <= 1);
+        test "the ranks' rows cover a split pass once, in blocks that pad at most world - 1 spare rows" {
+            for ([_]usize{ 2, 4 }) |world| {
+                var n: usize = mtp.round_rows + 1;
+                while (n <= batch.max_chunk) : (n += if (n < 600) 1 else 997) {
+                    const h = exchange.blockFor(n, world);
+                    try expect(exchange.clearedRows(world, n) == world * h and world * h - n < world);
+                    var covered: usize = 0;
+                    for (0..world) |r| {
+                        const lo = r * h;
+                        const hi = @min(lo + h, n);
+                        try expect(hi > lo);
+                        try expectEqual(covered, lo);
+                        covered = hi;
+                    }
+                    try expectEqual(n, covered);
+                }
             }
             try expectEqual(@as(usize, 2 * 8192), exchange.clearedRows(2, batch.max_chunk));
+            try expectEqual(@as(usize, 4 * 4096), exchange.clearedRows(4, batch.max_chunk));
         }
 
         test "a split pass reduce-scatters its rank's block in place, sums that block's rows and gathers the sums in place" {
             var d: cuda.Driver = undefined;
             d.api.cuLaunchKernel = Fake.launch;
             const bufs: Bufs = .{};
-            for ([_]usize{ 0, 1 }) |rank| for ([_]usize{ 65, 66, 1537, batch.default_chunk, batch.max_chunk }) |n| {
+            for ([_]usize{ 2, 4 }) |world| for (0..world) |rank| for ([_]usize{ 65, 66, 67, 68, 1537, batch.default_chunk, batch.max_chunk }) |n| {
                 var pair: [2]c_int = .{ -1, -1 };
-                var c = try collective(&pair, rank, 1000);
+                var c = try collective(&pair, rank, world, 1000);
                 defer close(pair);
                 var pass: Pass = .{ .s = &bufs, .k = .{ .moe_sum = .{ .d = &d, .handle = @ptrFromInt(1) } }, .stream = .{ .d = &d, .handle = null } };
                 Fake.reset();
                 try exchange.run(&pass, &c, n);
-                const h = (n + 1) / 2;
+                const h = (n + world - 1) / world;
                 const lo = rank * h;
-                const rows = if (rank == 0) h else n - h;
+                const rows = @min(lo + h, n) - lo;
                 try expectEqual(@as(usize, 3), Fake.len);
                 const rs = Fake.calls[0];
                 try expect(rs.kind == .scatter and rs.f32 and rs.send == bufs.y and rs.recv == bufs.y + lo * row_y and rs.count == h * slots * dims);
@@ -151,7 +163,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try expectEqual([6]u32{ @intCast(rows), dims / 256, 1, 256, 1, 1 }, k.grid);
                 try expectEqual([5]u64{ bufs.y + lo * row_y, bufs.wts + lo * slots * 4, bufs.moe_f32 + lo * dims * 4, dims, slots }, k.args);
                 const ag = Fake.calls[2];
-                try expect(ag.kind == .gather and ag.f32 and ag.send == bufs.moe_f32 + rank * h * dims * 4 and ag.recv == bufs.moe_f32 and ag.count == h * dims);
+                try expect(ag.kind == .gather and ag.f32 and ag.send == bufs.moe_f32 + lo * dims * 4 and ag.recv == bufs.moe_f32 and ag.count == h * dims);
                 try expect(pass.pending_f32 and !c.failed and Fake.aborts == 0);
             };
         }
@@ -161,7 +173,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// sum or sumBlock under one failure: what it returned, what reached NCCL.
         fn outcome(comptime block: bool, failure: enum { none, empty, peer, async_error, stuck }) !Outcome {
             var pair: [2]c_int = .{ -1, -1 };
-            var c = try collective(&pair, 1, 50);
+            var c = try collective(&pair, 1, 2, 50);
             defer close(pair);
             var d: cuda.Driver = undefined;
             const stream: cuda.Stream = .{ .d = &d, .handle = null };

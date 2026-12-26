@@ -15,10 +15,10 @@ pub fn size(k: anytype, n: usize) usize {
     if (n < k.forms.fact_rows) return 16;
     return cuda.experts.promptTile(.nvfp4);
 }
-/// FACT128 uses its WM=2 entries; K32 remains a 64-pair alternative; decode calls retain equal waves and the same bits.
+/// FACT128 uses WM=2 entries; K32 stays 64-pair; pt == 16 uses sm_70 row1 when loaded else equal waves.
 pub fn run(k: anytype, pt: usize, s: cuda.Stream, epi: cuda.experts.Epi, in: cuda.experts.Rows, l: cuda.experts.Layer, p: cuda.grouped.Plan, out: u64, items: usize, skip: i32) !void {
     if (pt == 64) if (k.expert_tile) |*tile| if (tile.takes(epi)) return tile.run(s, epi, in, l, p, out, items, skip);
-    const launch = if (pt == 16) &cuda.experts_waves.run else if (pt == 128) &cuda.experts.Nvfp4Experts.runFact128 else &cuda.experts.Nvfp4Experts.runFact;
+    const launch = if (pt == 16) &cuda.experts_waves.runRow1 else if (pt == 128) &cuda.experts.Nvfp4Experts.runFact128 else &cuda.experts.Nvfp4Experts.runFact;
     return launch(&k.nvfp4, s, epi, in, l, p, out, items, skip);
 }
 

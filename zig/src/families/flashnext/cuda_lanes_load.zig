@@ -49,8 +49,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
             const served = mode == .modelopt or mode == .exl3 or mode == .tfq3;
-            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(served, o.tp, o.slide, captured != null)) {
-                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ on one GPU with our own glue", .{});
+            const on_volta = (try ctx.capability()) == 70;
+            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(served, mode == .modelopt, on_volta, o.tp, o.slide, captured != null)) {
+                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4, EXL3 or TFQ on one GPU (or ModelOpt NVFP4 at --tp 2/4 on sm_70) with our own glue", .{});
                 return error.FlashNextQwen4MoeScope;
             }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
@@ -60,7 +61,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.tp != 1 and mode != .modelopt and mode != .tfq3 and mode != .exl3) return error.FlashNextRanksNeedModelopt;
             if (o.tp != 1 and captured != null) return error.FlashNextRanksOnCapturedGlue;
             // decode graph captures each layer collective; dense split adds its own until qualified later
-            if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
+            if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDirOn(gpa, io, dir, o.tp, on_volta)) return error.DecodeGraphWithDenseSplit;
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
@@ -87,7 +88,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (captured) |kernels| own.set = try F.comparison(gpa, io, driver, ctx, kernels, o.drafts);
             errdefer if (own.set) |*x| x.deinit();
             if (o.tp > 1) {
-                var id = try ranks.identityWorld(gpa, io, dir, o.context, chunk, o.tp);
+                var id = try ranks.identityWorld(gpa, io, dir, o.context, chunk, o.tp, on_volta);
                 id.mtp = @intFromBool(o.drafts);
                 if (o.vision) |v| {
                     try @import("qwen_vision").media.checkLimits(v);

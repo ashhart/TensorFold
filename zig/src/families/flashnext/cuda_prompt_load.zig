@@ -286,7 +286,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, pack_idx_fn: ?cuda.Function, base: []const u8, linear: bool, with_ple: bool, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
             // decided before any view is held: deciding maps layer 0's shard
-            const heads = try dense_split.heads(store, world);
+            const on_volta = world == 4 and (try driver.currentCapability()) == 70;
+            const heads = try dense_split.headsOn(store, world, on_volta);
             const cut: ?Cut = if (!heads.eql(.full)) try Cut.init(dims, world, rank) else null;
             // the rank's place among the heads' holders: 0 when one rank holds them all
             const at: usize = if (cut != null) rank else 0;
