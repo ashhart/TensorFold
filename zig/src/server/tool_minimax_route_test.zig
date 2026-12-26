@@ -30,6 +30,8 @@ const paris_line = "get_weather({\"city\":\"Paris\"})\n";
 const london_line = "get_weather({\"city\":\"London\"})\n";
 /// Its second tool was not offered.
 const refused = open ++ paris ++ call("get_forecast", city("Rome")) ++ close;
+/// Its invoke holds text outside any parameter, so the rewrite refuses it.
+const broken = open ++ ns ++ "<invoke name=\"get_weather\">junk " ++ city("Rome") ++ ns ++ "</invoke>\n" ++ close;
 
 /// What a client reads: calls, one `name(arguments)` a line, text, finish reason and indices of complete calls.
 const Seen = struct { calls: std.ArrayList(u8) = .empty, content: std.ArrayList(u8) = .empty, finish: []const u8 = "", complete: []const u8 = "" };
@@ -136,4 +138,39 @@ test "tool_minimax: a reply max_tokens cuts in a later call reports none of a re
     try expectBoth(good ++ refused ++ "\n" ++ cut, "", true, .{ .whole = paris_line, .sent = paris_line ++ cut_line, .finish = "length", .complete = "[0]" });
     try expectBoth(open ++ twice ++ close ++ "\n" ++ cut, "", true, .{ .whole = paris_line, .sent = paris_line ++ cut_line, .finish = "length", .complete = "[0]" });
     try expectBoth(good ++ open ++ london, "", true, .{ .whole = paris_line, .sent = paris_line, .finish = "length", .complete = "[0]" });
+}
+
+/// The content a stream sent in rounds of one token before its last content delta.
+fn earlyContent(a: Allocator, reply: []const u8) ![]const u8 {
+    var tokens: std.ArrayList(u32) = .empty;
+    for (reply) |byte| try tokens.append(a, byte);
+    try tokens.append(a, pre.eos);
+    const body = request ++ ",\"max_tokens\":4096,\"stream\":true}";
+    var got = try pre.sendText(tokens.items, false, body, .{ .markers = reply_text.mm_markers }, 1);
+    defer got.deinit();
+    var deltas: std.ArrayList([]const u8) = .empty;
+    for (got.events.items) |raw| {
+        const payload = (json.parse(a, raw) catch continue).ok;
+        const choices = payload.get("choices") orelse continue;
+        if (choices.array.len == 0) continue;
+        const delta = choices.array[0].get("delta") orelse continue;
+        const text = delta.strField("content") orelse continue;
+        if (text.len > 0) try deltas.append(a, try a.dupe(u8, text));
+    }
+    if (deltas.items.len == 0) return "";
+    return std.mem.concat(a, u8, deltas.items[0 .. deltas.items.len - 1]);
+}
+
+test "tool_minimax: an opener no invoke follows is prose that streams on, and a block after it still calls" {
+    const prose = "Write " ++ tool_minimax.open ++ " to call a tool, then more words follow here and here.";
+    try expectReply(prose, "", "");
+    try expectReply(prose ++ "\n" ++ open ++ london ++ close, "", london_line);
+    try expectReply(prose ++ "\n" ++ broken ++ " after it.", "", "");
+    try expectReply("\u{e9}" ++ ns ++ "\u{fc} " ++ tool_minimax.open ++ "\u{f1} m\u{e1}s " ++ ns ++ "<invoke  name=\"x\"> " ++ open ++ paris ++ close, "", paris_line);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ prose, prose ++ "\n" ++ open ++ london ++ close, "Say " ++ tool_minimax.open ++ "\n  " ++ prose }) |reply| {
+        errdefer std.debug.print("reply: {s}\n", .{reply});
+        try std.testing.expect(std.mem.indexOf(u8, try earlyContent(arena.allocator(), reply), "more words") != null);
+    }
 }
