@@ -274,7 +274,8 @@ fn isCompositionSecond(cp: u21) bool {
 
 fn canBreakBefore(cp: u21, compat: bool, compose: bool) bool {
     if (combiningClass(cp) != 0) return false;
-    if (cp >= s_base and cp < s_base + s_count) return false;
+    // Hangul syllables decompose to a leading L jamo, which cannot compose with the previous starter.
+    if (cp >= s_base and cp < s_base + s_count) return true;
     if (decomposition(cp) != null) return false;
     if (compat and compatibility(cp) != null) return false;
     if (compose and isCompositionSecond(cp)) return false;
