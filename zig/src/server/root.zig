@@ -109,6 +109,7 @@ test {
     _ = @import("fast_sse/frame_test.zig");
     _ = @import("fast_sse/stream_test.zig");
     _ = @import("recipient_reply_test.zig");
+    _ = @import("recipient_recovery_test.zig");
     _ = @import("recipient_cut_test.zig");
     _ = @import("recipient_grammar_test.zig");
     _ = @import("recipient_logprobs_test.zig");
