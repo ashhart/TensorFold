@@ -12,6 +12,7 @@ pub const proposer = @import("proposer.zig");
 pub const tail_pattern = @import("tail_pattern.zig");
 pub const copy_index = @import("copy_index.zig"); // dormant indexed verbatim-suffix copy drafter
 pub const json_copy = @import("json_copy.zig");
+pub const diff_mirror = @import("diff_mirror.zig");
 pub const recall = @import("recall.zig");
 pub const recall_store = @import("recall_store.zig");
 pub const sampling = @import("sampling.zig");
@@ -137,6 +138,7 @@ test {
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
     _ = @import("path_b_admit_test.zig");
+    _ = @import("diff_mirror_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");
