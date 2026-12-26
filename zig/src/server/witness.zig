@@ -44,6 +44,7 @@ pub fn excludedFor(args: cli.Args, admits_drafter: bool) ?[]const u8 {
         .{ "--spill-max-age", args.spill_max_age_days != 7 },
         .{ "--compact-at", args.compact_auto or args.compact_fraction != null },
         .{ "--compact-memory", args.compact_memory != null },
+        .{ "--precog-dir", args.precog_dir != null },
         .{ "--cortheon", args.cortheon },
         .{ "--recall", args.recall },
         .{ "--drafter", args.drafter != null and !admits_drafter },
