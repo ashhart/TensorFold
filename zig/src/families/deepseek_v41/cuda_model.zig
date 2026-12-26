@@ -110,6 +110,7 @@ pub const Model = struct {
     sessions: ?*sg.Sessions = null,
     /// live slots (TF_DSV41_SLOTS; > 1: stacked state and row-mode windows, batch.zig)
     slots: u32 = 1,
+    prepared: bool = false, // weights or config came from prepared images, not the checkpoint (cuda_witness.zig)
     /// TF_DSV41_ARENA's sub-allocator (dev_arena.zig), for the process's lifetime
     dev_arena: ?*@import("dev_arena.zig").Installed = null,
     supervisor: ?@import("model_supervisor.zig").Supervisor = null,
@@ -133,11 +134,9 @@ pub const Model = struct {
         if (m.slot_pass) |x| return x.pass();
         return if (m.pass) |p| p.pass() else null;
     }
-
     pub fn rank(m: *const Model) u32 {
         return m.tcfg.rank;
     }
-
     /// Loads this rank (TF_TP_RANK / WORLD / DEVICE / MASTER / PORT) of `pack_dir` with `assets` (the module doc).
     pub fn open(gpa: std.mem.Allocator, io: std.Io, pack_dir: []const u8, assets: []const u8, o: Options) !*Model {
         try cuda_stage.validateOptions(o);
@@ -328,6 +327,7 @@ pub const Model = struct {
             t_build += t1 - t0;
             t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
         }
+        m.prepared = prepared_boot != null or (cache != null and cache.?.stats.hits > 0);
         if (prepared_boot == null) @import("core").checkpoint.cache.files(io, m.pack.dir, m.pack.files.items);
         const ms = struct {
             fn of(ns: i96) f64 {
