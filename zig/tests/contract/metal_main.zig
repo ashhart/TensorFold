@@ -8,7 +8,7 @@ const affine_k = @import("metal_affine.zig");
 const gather_k = @import("metal_affine_gather.zig");
 const topk_k = @import("metal_topk.zig");
 const ling_route = @import("metal_ling_route.zig");
-const ling_mla = @import("metal_ling_mla.zig");
+const ling_main = @import("metal_ling_main.zig");
 const tile_k = @import("metal_tile.zig");
 const h3_topk = @import("metal_h3_topk.zig");
 const drama3_k = @import("metal_drama3.zig");
@@ -268,9 +268,9 @@ pub fn main(init: std.process.Init) !u8 {
         ling = try ling_route.Route.init(a, device, queue);
         try kernels.append(a, ling.?.kernel());
     }
-    var ling_mla_set = ling_mla.Suite{ .a = a, .device = device, .queue = queue };
-    defer ling_mla_set.deinit();
-    try ling_mla_set.collect(&kernels, o.only);
+    var ling_sets = ling_main.Suites.of(a, device, queue);
+    defer ling_sets.deinit();
+    try ling_sets.collect(&kernels, o.only);
     var inkling2_suites: @import("metal_inkling2_main.zig").Suites = undefined;
     try inkling2_suites.init(a, device, queue, &kernels, o.only);
     defer inkling2_suites.deinit();
