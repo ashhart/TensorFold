@@ -61,13 +61,18 @@ pub const Keys = struct {
         return (key_rows + 1) * row; // a spare row, to start a whole number of rows from the layer's first cache
     }
 
-    pub fn init(d: *const cuda.Driver, c: *const cfg.Config) !?Keys {
-        if (!has(c)) return null;
-        const row = c.latentRow() * 2;
-        return .{ .buf = try cuda.DeviceBuffer.alloc(d, c.loop.body * stride(row)), .row = row };
+    /// Every set's bytes: they lie in the stream's arena, where an i32 row index reaches them from any first cache.
+    pub fn bytes(c: *const cfg.Config) usize {
+        return if (has(c)) c.loop.body * stride(c.latentRow() * 2) else 0;
     }
 
-    /// Bytes from `lc` to `p`: the driver may place either first.
+    /// The sets at `ptr`, `bytes` of the arena.
+    pub fn init(d: *const cuda.Driver, c: *const cfg.Config, ptr: u64) ?Keys {
+        if (!has(c)) return null;
+        return .{ .buf = .{ .d = d, .ptr = ptr, .len = bytes(c), .borrowed = true }, .row = c.latentRow() * 2 };
+    }
+
+    /// Bytes from `lc` to `p`, either first.
     fn apart(p: u64, lc: u64) !i64 {
         return (std.math.cast(i64, p) orelse return error.LoopKeysTooFar) - (std.math.cast(i64, lc) orelse return error.LoopKeysTooFar);
     }
