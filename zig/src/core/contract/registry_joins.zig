@@ -215,6 +215,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("minimax_records.zig").records ++
     @import("ling_route_records.zig").records ++
     @import("ling_mla_records.zig").records ++
+    @import("ling_tfq6_records.zig").records ++
     @import("qwen27_moe_records.zig").records ++
     @import("qwen27_dspine_records.zig").records ++
     @import("qwen27_prompt_records.zig").records ++
