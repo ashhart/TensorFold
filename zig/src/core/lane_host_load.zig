@@ -80,6 +80,7 @@ pub fn publish(h: *LaneHost) void {
 
 /// A prompt pass starts and its fill shows, a new attempt from zero: a requeued job's repeated work counts again.
 pub fn began(h: *LaneHost, job: *Job) void {
+    h.core.arriving = &h.filling.items.len; // read at each round and first draft
     {
         h.lock();
         defer h.unlock(); // its publish sees the pass and its fill together: a blocking prefill may unlock no more

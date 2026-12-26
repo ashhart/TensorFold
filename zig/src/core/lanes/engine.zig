@@ -46,6 +46,7 @@ pub const Engine = struct {
     rule: depth.Rule,
     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
     admitted: u32 = 0, // the streams its host serves at once (LaneHost.init; 0: none known), Config.streamsAtOnce
+    arriving: *const usize = &@as(usize, 0), // its host's count of prompts filling: streams the next rounds share
     drafted: u64 = 0,
     accepted: u64 = 0,
     shared_rounds: u64 = 0,
@@ -431,7 +432,8 @@ pub const Engine = struct {
     /// Ask the head for the next round's drafts; returns the resolved depth (0: a copy ahead under copy_first).
     pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
-        const d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
+        var d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
+        if (budget == null and !try @import("block_pay.zig").payAlone(e, s, d, 1 + e.arriving.*)) d = 0;
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
         return d;

@@ -5,6 +5,7 @@ const alloc = @import("allocate.zig");
 const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
 const ctx = @import("ctx_bucket.zig");
+const blocks = @import("block_pay.zig");
 
 /// Model.pair_drafts: a round whose head drafts go to exactly two readers caps each reader at `most` (0: off).
 pub fn pairCap(most: u32, depths: []i64) void {
@@ -74,10 +75,11 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     const counts = if (paired) |p|
         try alloc.allocateDrafts(a, fixed, probs, e.cfg.verifyCosts(live), if (e.rule.k.fixed_draft_block) p.plain else p.fixed, e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .block_ms = if (e.rule.k.fixed_draft_block) p.fixed + p.head - p.plain else 0, .step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.mtp_step_ms, .extra_step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.draft_step_ms, .batched = e.cfg.draft_streams and alloc.pricedBatched(), .heads = neural, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) })
     else
-        try alloc.allocateDrafts(a, fixed, probs, e.cfg.verifyCosts(live), e.rule.overheadMsAt(@intCast(live), bucket, sampled), e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMsAt(live, bucket, sampled), .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) });
+        try alloc.allocateDrafts(a, fixed, probs, e.cfg.verifyCosts(live), e.rule.overheadMsAt(@intCast(live), bucket, sampled), e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMsAt(live, bucket, sampled) + e.rule.k.verify_row_ms * @as(f64, @floatFromInt(ctx_sum / live)), .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) });
     for (heads, out) |i, *budget| {
         budget.* = if (neural[i]) counts[i] else 0;
     }
+    if (e.cfg.shared_most > 0 and limits == null and !blocks.pay(e, plans, fixed, probs, neural, counts)) @memset(out, 0);
     if (limits) |l| {
         if (e.cfg.granted_depth) {
             try payReserved(e, l.who, probs, heads, sampled, bucket, out);

@@ -120,7 +120,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     // A zero-depth request still absorbs verified rows for a stream that later runs alone.
     const lanes = e.cfg.k.lane_depth > 0;
     var copy_hits: []bool = &.{};
-    if (calibration or !e.cfg.shared_heads)
+    if (calibration or !e.cfg.headsAt(plans.len + e.arriving.*))
         @memset(budgets, 0)
     else if (lanes)
         try @import("lane_depth.zig").budgets(e, plans, heads.items, budgets)

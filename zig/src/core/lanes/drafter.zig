@@ -19,6 +19,7 @@ pub const Facts = struct {
     zero_streams: bool = false, // absorb() takes a shared round's depth-0 heads in one call (Model.zero_streams)
     one_stream: bool = false, // one stream at a time: the wrapper refuses a second live stream at admission
     shared_heads: bool = true, // false: only a round of one live stream asks for drafts (shared rounds verify copies)
+    shared_most: u32 = 0, // the most streams a shared round holds drafts for, copies aside (0: any)
     stream_bytes: usize = 0, // device bytes each opened stream holds (its caches), for memory admission
     trees: bool = false, // hold() takes a tree of lanes (Hold.lanes), each lane its parent's rank-r token
     window_costs: []const Cost = &.{}, // the target's window ms by rows (timed at load), for the depth rule
@@ -32,6 +33,8 @@ pub const Facts = struct {
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
+    hold_row_ms: f64 = 0, // and what each context row its blocks read adds, where contexts are read whole
+    verify_row_ms: f64 = 0, // what each context row behind a verified row adds to shared_costs, timed near none
     // kept rows a depth-0 stream may owe before the wrapper absorbs them (0: every round; at most owed_max)
     lazy_rows: u32 = 0,
     prompt_reach: u32 = 0, // prompt rows before its last that later reads reach: all a lazy drafter absorbs
