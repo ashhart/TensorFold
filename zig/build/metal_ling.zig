@@ -78,4 +78,12 @@ pub fn addTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tfq6", .module = ling.import_table.get("tfq6").? } },
     });
     host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tfq6_mod })).step);
+    const tfq6_device_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/native_kernels_tfq6_device_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling_sources", .module = ling.import_table.get("ling_sources").? }, .{ .name = "tfq6", .module = ling.import_table.get("tfq6").? } },
+    });
+    b.step("test-ling-metal-tfq6", "Ling's TFQ6 kernels: rows together against rows alone and a float64 product (needs a Metal device)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tfq6_device_mod })).step);
 }
