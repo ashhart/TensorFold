@@ -84,9 +84,7 @@ pub const Sink = struct {
     }
 };
 
-fn bf16f(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16f = @import("bf16_round").value;
 
 fn fmtName(buf: []u8, comptime fmt: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buf, fmt, args);

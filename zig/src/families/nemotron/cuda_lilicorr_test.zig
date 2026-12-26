@@ -243,7 +243,7 @@ test "the lat_attn bias lane reads (h*lattice+qi)*lattice+ki (host oracle, ask-5
 
 // lilicorr_kernels) REDd on them - the kernel, its sibling tf_lilicorr_factor and the head
 
-// reference (cuda_lilicorr_head.zig:380) all silu; cured, bar relative (silu spans |v|=8.5,
+// reference (cuda_lilicorr_head.zig:361) all silu; cured, bar relative (silu spans |v|=8.5,
 
 // below the old 5e-3 abs bar over the bf16 grid). Device fail-before: the A9 controls' injectors.
 

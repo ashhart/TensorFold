@@ -10,9 +10,7 @@ const glue = @import("cuda_glue.zig");
 const X = cuda.experts.Nvfp4Experts;
 const bf16Of = core.bf16_round.bits;
 
-pub fn bf16f(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const bf16f = @import("bf16_round").value;
 
 pub fn uploadBuf(w: *weights.Weights, d: *const cuda.Driver, bytes: []const u8) !u64 {
     var buf = try cuda.DeviceBuffer.fromHost(d, bytes);

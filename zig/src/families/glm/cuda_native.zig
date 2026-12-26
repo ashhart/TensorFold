@@ -284,7 +284,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.progress.enter(.weights);
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, &own.group.lib, own.group.comm, p.rank, p.world, .{ .capacity = cap, .mtp = o.drafts, .settings = set, .vision = o.vision, .drafter = o.drafter != null, .owner = &own.group });
     errdefer own.e.deinit();
-    if (a.share != 0 and own.e.settings.pages and std.mem.eql(u8, @import("core").profile.value(.stable, .TF_KV_PAGE_DISK) orelse "", "1"))
+    if (a.share != 0 and own.e.settings.pages and @import("core").profile.pageTier())
         try @import("cuda_page_disk.zig").capture(own.e, a.kernels);
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's
         var problem: []const u8 = "";
@@ -448,12 +448,9 @@ pub fn snap_reuses(ptr: *anyopaque, at: u32) bool {
     return snap_spare(ptr) >= snap_bytes(ptr, at);
 }
 
-/// The radix entry owns these actual prefix pages even when its canonical path names different ones.
-pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
-    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    const k: *engine.Kept = @ptrCast(@alignCast(saved));
-    return @import("cuda_snapshot_refs.zig").reclaimable(e, k.id);
-}
+/// TF_KV_SHARE: the pool pages a kept state holds itself, and whether it may give them back (cuda_share.zig).
+pub const snap_pool_pages = share_mod.statePages;
+pub const snap_reclaimable = share_mod.stateReclaimable;
 
 /// The prompt pass stands at `at` (a mark at a chunk start): copy the state there under a new id, with its cuts below.
 pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
@@ -542,7 +539,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
         error.RankMismatch => "the ranks' settings differ (each rank's log names the one): start them alike",
-        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash BF16 on exactly two tiled ranks; unset it for replicated weights, other models, TFQ3, full GLM or TF_GLM_MM=0",
+        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash on exactly two tiled ranks or full GLM on exactly three; unset it for replicated weights, other models or rank counts, TFQ3 or TF_GLM_MM=0",
         error.Fp8OnPages => "--kv-cache fp8 keeps a window per stream: unset TF_KV_PAGES, or set it to auto or off",
         error.BadKvPages => "TF_KV_PAGES: give auto, on (or 1, all) or off (or 0)",
         error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower --context to give the pool more room",

@@ -1,6 +1,9 @@
-/** Reads a GGUF v3 file and admits the dense llama models the pocket engines reproduce bit for bit. */
+/** Reads a GGUF v3 file and admits the llama models the pocket engines reproduce bit for bit. */
+import { BLOCKS } from './wgsl/quant.js'
 
-const KINDS = new Map([[0, { name: 'F32', size: 4 }], [1, { name: 'F16', size: 2 }], [30, { name: 'BF16', size: 2 }]])
+const DENSE = { F32: { values: 1, size: 4 }, F16: { values: 1, size: 2 }, BF16: { values: 1, size: 2 } }
+const NUMBERS = { F32: 0, F16: 1, Q4_0: 2, Q4_1: 3, Q8_0: 8, Q4_K: 12, Q6_K: 14, BF16: 30 }
+const KINDS = new Map(Object.entries(NUMBERS).map(([name, n]) => [n, { name, ...DENSE[name], ...BLOCKS[name] }]))
 const LIMIT = BigInt(Number.MAX_SAFE_INTEGER)
 
 /** The chat template `prepare_model.py` writes: BOS, then the last message as it was typed. */
@@ -103,8 +106,13 @@ export function parseGguf(bytes) {
   const tensors = new Map()
   for (const { name, shape, kind, offset } of heads) {
     const type = KINDS.get(kind)
-    if (!type) throw new Error(`tensor '${name}' has GGML type ${kind}; this page runs F32, F16 and BF16 only`)
-    const size = shape.reduce((a, b) => a * b, type.size)
+    if (!type) {
+      throw new Error(`tensor '${name}' has GGML type ${kind}; this page runs ${Object.keys(NUMBERS).join(', ')}`)
+    }
+    if (shape[0] % type.values !== 0) {
+      throw new Error(`GGUF: rows of ${shape[0]} values in '${name}' do not fill ${type.name} blocks of ${type.values}`)
+    }
+    const size = (shape.reduce((a, b) => a * b, 1) / type.values) * type.size
     if (start + offset + size > bytes.length) throw new Error(`GGUF: tensor '${name}' runs past the end of the file`)
     tensors.set(name, { name, shape, kind: type.name, bytes: bytes.subarray(start + offset, start + offset + size) })
   }
@@ -122,7 +130,7 @@ function halfBits(h) {
   return (sign | ((113 - shift) << 23) | (((fraction << shift) & 0x3ff) << 13)) >>> 0
 }
 
-/** A tensor's values as FP32 bits; F16 and BF16 widen exactly. */
+/** A dense tensor's values as FP32 bits; F16 and BF16 widen exactly. */
 export function floatBits(tensor) {
   const { bytes, kind } = tensor
   if (kind === 'F32') {
@@ -184,7 +192,7 @@ function readVocabulary(metadata) {
   }
 }
 
-/** Admits a dense llama model, or throws the reason it would not run exactly here. */
+/** Admits a llama model, or throws the reason it would not run exactly here. */
 export function admitModel({ metadata, tensors }) {
   const architecture = metadata.get('general.architecture')
   if (architecture !== 'llama') throw new Error(`architecture '${architecture}' is not supported, only llama`)
@@ -193,6 +201,7 @@ export function admitModel({ metadata, tensors }) {
     const tensor = left.get(name)
     if (!tensor) throw new Error(`GGUF: tensor '${name}' is missing`)
     if (tensor.shape.join() !== shape.join()) throw new Error(`GGUF: '${name}' is [${tensor.shape}], not [${shape}]`)
+    if (shape.length === 1 && BLOCKS[tensor.kind]) throw new Error(`GGUF: the vector '${name}' is quantized`)
     left.delete(name)
     return tensor
   }

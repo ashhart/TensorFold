@@ -1,5 +1,6 @@
 //! Muse Glimmer 1.5 native Metal 4 family exports.
 pub const config = @import("config.zig");
+pub const gpu_plan = @import("gpu_plan.zig");
 pub const store = @import("store.zig");
 pub const shards = @import("shards.zig");
 pub const exl3_weights = @import("exl3_weights.zig");

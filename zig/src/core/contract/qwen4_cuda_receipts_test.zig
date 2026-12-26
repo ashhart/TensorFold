@@ -6,12 +6,17 @@ const fast = @import("weight_only_fast_records.zig");
 const tiles = @import("projection_tile_records.zig");
 const hcn = @import("qwen4_hcn_rows.zig");
 const m1_opt = @import("qwen4_m1_opt_records.zig");
+const utq_cuda = @import("utq_cuda_records.zig");
 fn fiveSm(name: []const u8) bool {
     for (fast.cuda ++ tiles.cuda ++ hcn.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
 fn isM1Opt(name: []const u8) bool {
     for (m1_opt.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
+    return false;
+}
+fn isHcnGs64Pending(name: []const u8) bool {
+    for (utq_cuda.qwen4_hcn_gs64) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
     return false;
 }
 test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
@@ -55,6 +60,16 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
                 try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             var fresh = record;
             fresh.usage = registry.usageFor(record, .{ .major = 13, .minor = 3 });
+            try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
+            continue;
+        }
+        if (isHcnGs64Pending(record.launch.name)) {
+            // The HCN gs64 launches carry five-SM 13.2 receipts; earlier and later compilers stay pending.
+            try t.expect(record.later_pending);
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            var fresh = record;
+            fresh.usage = registry.usageFor(record, .{ .major = 13, .minor = 2 });
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
             continue;
         }
@@ -123,4 +138,29 @@ test "q4wide dense keeps the sm_121 compile separate from missing targets and la
         try std.testing.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 2 }));
     }
     try std.testing.expectEqual(1, count);
+}
+
+test "Qwen4 BF16 prompt launches apply only on GB10 and fit the measured image" {
+    const t = std.testing;
+    for ([_][]const u8{ "tf_q4wide_bf16_64", "tf_q4wide_bf16_32", "tf_q4wide_bf16_tiny" }, [_]u32{ 256, 128, 128 }, [_]u32{ 248, 179, 36 }, [_]u32{ 49152, 24576, 0 }) |symbol, threads, regs, shared| {
+        var found: usize = 0;
+        for (registry.all_cuda) |record| {
+            if (!std.mem.eql(u8, record.launch.symbol, symbol)) continue;
+            found += 1;
+            try t.expectEqualStrings("q4wide_dense", record.launch.image);
+            try t.expectEqual(threads, record.launch.threads);
+            try t.expectEqual(0, record.launch.dynamic);
+            try t.expectEqual(121, record.launch.max_sm);
+            const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
+            for (limits.sms, measured) |sm, u| {
+                try t.expectEqual(sm.sm == 121, registry.targetDecision(record, sm, u) == .applicable);
+                if (sm.sm == 121) {
+                    try t.expectEqualDeep(limits.Usage{ .regs = regs, .static = shared, .bound = threads }, u);
+                } else try t.expectEqual(0, u.regs);
+            }
+            try t.expectEqual(0, try registry.checkCuda(t.allocator, &.{record}, true));
+            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 2 }));
+        }
+        try t.expectEqual(1, found);
+    }
 }

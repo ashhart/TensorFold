@@ -52,6 +52,13 @@ rounds run eager. Both give a row the same bits.
   stream: at a 32k window 1.29 GiB a stream, at 64k 1.92 GiB. Each sliding layer's ring holds a pass and its window
   (8,768 keys).
 - The prompt cache keeps a stream's state at any row: full layers' keys up to it and each sliding layer's last 512.
+  With `TF_KV_SHARE=n` for positive n, the store shares complete 512-row pages. At a saved cut it copies the remaining
+  full-layer rows with the sliding rings. A later matching prompt restores these into private storage and resumes at
+  the saved row. On Bienenelfe-1 each state needs at most five 10 MiB pages for those copies. The store reserves room
+  for n such states within the admitted cache and uses the remaining whole pages for prefixes. Startup reports
+  `TF_KV_SHARE exact tails` when at least one prefix page fits after that reservation. Otherwise it reports
+  `TF_KV_SHARE whole pages (cache budget too small for exact tails)` and keeps the existing page-edge behavior.
+  Unset or zero keeps the copy store. Kolibri 1.1 keeps its existing cache policy.
 - Drafts: the lane core's copy drafts verify in windows of up to 16 rows. `--drafter DIR` adds the EAGLE-3 drafter
   (below); a request for the model's own draft head is refused by name, as it has none.
 - Refused at load: other quantizations, `norm_topk_prob`, other layer kinds, a config with a vision tower, shapes the

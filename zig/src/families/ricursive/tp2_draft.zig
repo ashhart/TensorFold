@@ -312,9 +312,7 @@ pub const Draft = struct {
         }
     }
 
-    fn bf(v: u16) f32 {
-        return @bitCast(@as(u32, v) << 16);
-    }
+    const bf = @import("bf16_round").value;
 
     /// Rows row0.. of the last hold (`rows` in all): each row's best candidate after the one before (the selector).
     fn chain(d: *const Draft, rows: usize, row0: usize, pending: u32, out: []u32) void {

@@ -14,9 +14,7 @@ pub const Coeffs = struct {
     }
 };
 
-fn widen(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const widen = @import("bf16_round").value;
 
 /// torch.relu as the vendor's kernel writes it (v <= 0 ? 0 : v): NaN stays NaN, -0 becomes +0.
 pub fn relu(v: anytype) @TypeOf(v) {

@@ -16,6 +16,8 @@ All PR workflows run on GitHub-hosted ephemeral runners with `permissions: conte
   and `release-paths` on `main`, nightly, and manual dispatch. Pushes to `main` let an in-progress run finish to save
   fresh caches, `release-paths` and `zig-macos-dev-tools` deduplicate cache keys by shared-source hash, and each
   `lead/train-*` branch keeps its own concurrency group. Full local CI on the landing train remains the merge gate.
+  Every suite a PR runs is pinned to `test-host-a`, because only its job saves the build cache that PRs restore.
+  `test-host-b` leaves out whatever `test-host-a` runs, so only the two together are a full run.
 - **Scoped workflows:** `app.yml`, `web.yml`, `pack-compare.yml`, and `runtime-feed-checks.yml` run on matching paths
   and all expose `workflow_dispatch` so fork owners can run them manually on their own fork before opening a PR.
 

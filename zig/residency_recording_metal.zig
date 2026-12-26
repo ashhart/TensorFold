@@ -516,6 +516,7 @@ pub const ComputeEncoder = struct {
         e.dispatch(.{ .width = 0 }, .{ .width = 0 }, false);
     }
     pub fn barrier(_: @This()) void {}
+    pub fn useResource(_: @This(), _: Buffer, _: usize) void {}
     pub fn updateFence(_: @This(), _: objc.Id) void {}
     pub fn waitForFence(_: @This(), _: objc.Id) void {}
     pub fn dispatchType(_: @This()) DispatchType {

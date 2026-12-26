@@ -1,0 +1,4 @@
+module CTensorfold {
+    header "../../../../include/tensorfold.h"
+    export *
+}

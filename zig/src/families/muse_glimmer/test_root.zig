@@ -17,4 +17,5 @@ test {
     _ = @import("exl3_fallback_test.zig");
     _ = @import("snapshot_test.zig");
     _ = @import("dflash2_tree_test.zig");
+    _ = @import("gpu_plan_test.zig");
 }

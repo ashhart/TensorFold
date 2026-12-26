@@ -17,6 +17,28 @@ test "copy cap: strict setting is off when absent and refuses invalid values" {
     try std.testing.expectEqual(@as(?usize, 8), try env.value(?usize, "TF_X3_COPY_CAP", "8", null));
 }
 
+test "copy cap: only a zero cap disables copy-first at configuration time" {
+    const name = "TF_X3_COPY_CAP";
+    const sys = @import("sys");
+    const old = if (env.rawText(name)) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+    defer {
+        if (old) |raw| {
+            _ = sys.env.setenv(name, raw.ptr, 1);
+            a.free(raw);
+        } else _ = sys.env.unsetenv(name);
+    }
+
+    for ([_]?[:0]const u8{ null, "0", "1", "8" }, [_]?usize{ null, 0, 1, 8 }) |raw, cap| {
+        if (raw) |v| {
+            try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, v.ptr, 1));
+        } else _ = sys.env.unsetenv(name);
+        var conf = try cfg.Config.init(a, .{ .exact_width = 8, .copy_first = true }, 8, 7);
+        defer conf.deinit(a);
+        try std.testing.expectEqual(cap, conf.copy_cap);
+        try std.testing.expectEqual(cap != 0, conf.k.copy_first);
+    }
+}
+
 test "copy cap: planner keeps a prefix and leaves forced rows and an absent cap unchanged" {
     var conf = try cfg.Config.init(a, .{ .exact_width = 16, .batch_rows = 32, .hidden_rows = true }, 16, 15);
     defer conf.deinit(a);

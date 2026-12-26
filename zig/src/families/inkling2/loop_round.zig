@@ -7,8 +7,11 @@ const ops = @import("ops.zig");
 const attention = @import("kernels.zig");
 const modelopt = @import("modelopt.zig");
 const loop_math = @import("loop_math_cuda.zig");
+const core = @import("core");
 const engine = @import("loop_engine.zig");
 const dspark = @import("dspark.zig");
+const vision = @import("vision.zig");
+pub const ImageRows = @import("cuda_vision.zig").ImageRows;
 
 const Model = engine.Model;
 const Kernels = engine.Kernels;
@@ -79,10 +82,30 @@ fn piecesOf(parts: []const Part, grid: bool, out: *[max_slots]Part) error{BadLoo
 /// Every chain's rows in one pass; logits of rows [head0, head0 + heads). Each stream's bits are its solo forward's.
 pub const Frame = struct { parts: [max_slots]Part, groups: [max_slots]Group, streams: usize, n_groups: usize, rows: usize, spans: [max_slots]Part, n_spans: usize };
 
+/// Ensure every spliced image position in this chunk holds the image placeholder token.
+pub fn validateImagePlaceholders(tokens: []const u32, p0: usize, spans: []const vision.Span, image_token: u32) !void {
+    const hi = p0 + tokens.len;
+    for (spans) |sp| {
+        const cut = core.image_rows.cut(sp, p0, hi) orelse continue;
+        for (tokens[cut.at - p0 ..][0..cut.n]) |tok| {
+            if (tok != image_token) return error.Inkling2VisionPlacement;
+        }
+    }
+}
+
 /// Validate and stage live host metadata before stream capture starts.
 pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
     const f = try prepare(m, s, chains, head0, heads, record);
     try launches(m, k, s, &f, head0, heads, record);
+}
+
+/// Prompt chunk forward with optional BF16 image row splicing after normed token embeddings.
+pub fn forwardWithImages(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool, images: ?ImageRows) !void {
+    const im = images orelse return forward(m, k, s, chains, head0, heads, record);
+    if (chains.len != 1 or record) return error.Inkling2VisionPlacement;
+    try validateImagePlaceholders(chains[0].tokens, chains[0].p0, im.spans, m.w.c.image_token);
+    const f = try prepare(m, s, chains, head0, heads, record);
+    try launchesWithImages(m, k, s, &f, head0, heads, record, im);
 }
 
 /// Native decode/verification entry; prompt forwards retain their direct entry point.
@@ -178,6 +201,10 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
 
 /// Only device work over staged metadata; direct execution and graphs call this same function.
 pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool) !void {
+    return launchesWithImages(m, k, s, f, head0, heads, record, null);
+}
+
+fn launchesWithImages(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, head0: usize, heads: usize, record: bool, images: ?ImageRows) !void {
     const c = m.w.c.text;
     const h: usize = c.hidden;
     const rows = f.rows;
@@ -194,6 +221,9 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
     }
 
     try ops.embed(&k.glue, s, m.s.ids, rows, m.w.embed, m.w.embed_norm, m.s.partial_a, h, c.eps);
+    if (images) |im| if (im.spans.len > 0) {
+        try vision.splice(m.d, s, c.hidden, im.rows, im.spans, ps[0].p0, ps[0].p0 + ps[0].n, m.s.partial_a);
+    };
     var partial = m.s.partial_a;
     var next = m.s.partial_b;
     var n_blocks: usize = 0;

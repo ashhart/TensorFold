@@ -67,6 +67,8 @@ def artifact_ref(value, root):
 
 
 def signature(info):
+    if os.name == "nt":
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -81,7 +83,8 @@ class Artifacts:
         path = declared_path.resolve(strict=True)
         if path not in self.verified:
             hasher = hashlib.sha256()
-            with os.fdopen(regular_fd(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(regular_fd(path, flags), "rb") as handle:
                 before = signature(os.fstat(handle.fileno()))
                 for block in iter(lambda: handle.read(1024 * 1024), b""):
                     hasher.update(block)

@@ -22,6 +22,7 @@ pub const loader = @import("loader.zig");
 pub const metal_dense = @import("metal_dense.zig");
 pub const metal_draft = @import("metal_draft.zig");
 pub const metal_engram = @import("metal_engram.zig");
+pub const metal_exl3_experts = @import("metal_exl3_experts.zig");
 pub const metal_index = @import("metal_index.zig");
 pub const metal_linears = @import("metal_linears.zig");
 pub const metal_model = @import("metal_model.zig");

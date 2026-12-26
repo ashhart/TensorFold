@@ -1,93 +1,221 @@
-//! A layer loader's tensors read past the page cache (direct_gather), the next layer on a thread while one packs.
+//! Layer tensors streamed past the page cache (stream_load + stream_load_files), the next while one packs.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const gather = @import("direct_gather.zig");
+const direct_io = @import("direct_io.zig");
+const stream_load = @import("stream_load/root.zig");
+const stream_files = @import("stream_load_files.zig");
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
 const Tensor = @import("checkpoint.zig").Tensor;
 
-/// One prefix's tensors: their names, their views (repointed at the copies), and the copies by name.
+/// One prefix's tensors: safetensors extents planned and streamed into an aligned buffer, plus lookup maps.
 const Slot = struct {
+    gpa: std.mem.Allocator = undefined,
     prefix: [320]u8 = undefined,
     prefix_len: usize = 0,
     names: std.ArrayList([]const u8) = .empty,
-    views: std.ArrayList([]const u8) = .empty,
-    ptrs: std.ArrayList(*[]const u8) = .empty,
+    extents: std.ArrayList(stream_load.Extent) = .empty,
+    extent_idx: std.ArrayList(?usize) = .empty, // index into `extents`, or null for 0-byte tensors
+    mapped: std.ArrayList(?usize) = .empty, // original mapped pointer for `repoint`, null when lazy or 0-byte
+    buf: stream_load.Buffer = &.{}, // aligned storage reused across layers
     copies: std.StringHashMapUnmanaged([]const u8) = .empty,
-    mapped: std.ArrayList(usize) = .empty, // each view's address in the mapping, before the read repointed it
-    moved: std.AutoHashMapUnmanaged(usize, []const u8) = .empty, // the copies by mapped address (repoint)
+    moved: std.AutoHashMapUnmanaged(usize, []const u8) = .empty,
+    plan: ?stream_load.Plan = null,
+    barrier: stream_load.Barrier = undefined,
+    pipeline: stream_load.Pipeline = undefined,
+    result: anyerror!void = {},
+    running: bool = false,
+    thread: ?std.Thread = null,
 
     fn deinit(s: *Slot, gpa: std.mem.Allocator) void {
-        s.mapped.deinit(gpa);
-        s.moved.deinit(gpa);
+        if (s.plan) |*p| p.deinit();
+        if (s.buf.len != 0) gpa.free(s.buf);
         s.names.deinit(gpa);
-        s.views.deinit(gpa);
-        s.ptrs.deinit(gpa);
+        s.extents.deinit(gpa);
+        s.extent_idx.deinit(gpa);
+        s.mapped.deinit(gpa);
         s.copies.deinit(gpa);
+        s.moved.deinit(gpa);
+    }
+
+    fn clearPlan(s: *Slot) void {
+        if (s.plan) |*p| {
+            p.deinit();
+            s.plan = null;
+        }
+    }
+
+    fn sink(s: *Slot) stream_load.Sink {
+        return .{ .ptr = s, .buffer = buffer, .commit = commit };
+    }
+
+    fn buffer(ptr: *anyopaque, _: u32, len: usize) anyerror!stream_load.Buffer {
+        const s: *Slot = @ptrCast(@alignCast(ptr));
+        if (len == 0) return s.buf[0..0];
+        if (s.buf.len < len) {
+            if (s.buf.len != 0) s.gpa.free(s.buf);
+            s.buf = &.{};
+            s.buf = try s.gpa.alignedAlloc(u8, .fromByteUnits(stream_load.alignment), len);
+        }
+        return s.buf[0..len];
+    }
+
+    fn commit(ptr: *anyopaque, unit: u32, bytes: []const u8) anyerror!void {
+        const s: *Slot = @ptrCast(@alignCast(ptr));
+        if (bytes.len != s.plan.?.bytes[unit]) return error.BufferTooSmall;
+    }
+
+    fn runSync(s: *Slot, source: stream_load.Source, readers: usize) anyerror!void {
+        s.pipeline = try stream_load.Pipeline.init(&s.plan.?, source, s.sink(), &s.barrier, .{
+            .readers = readers -| 1,
+            .window = 1,
+        });
+        try s.pipeline.run();
+        try s.barrier.wait(0);
+    }
+
+    fn startAhead(s: *Slot, source: stream_load.Source, readers: usize) anyerror!void {
+        s.pipeline = try stream_load.Pipeline.init(&s.plan.?, source, s.sink(), &s.barrier, .{
+            .readers = readers -| 1,
+            .window = 1,
+        });
+        s.result = {};
+        s.running = true;
+        s.thread = std.Thread.spawn(.{}, runThread, .{s}) catch blk: {
+            runThread(s);
+            break :blk null;
+        };
+    }
+
+    fn runThread(s: *Slot) void {
+        s.result = s.pipeline.run();
+    }
+
+    fn waitAhead(s: *Slot, cancel_it: bool) anyerror!void {
+        if (!s.running) return;
+        if (cancel_it) s.pipeline.cancel();
+        const ready = if (!cancel_it) s.barrier.wait(0) else {};
+        if (s.thread) |th| th.join();
+        s.thread = null;
+        s.running = false;
+        if (!cancel_it) {
+            try ready;
+            try s.result;
+        }
+    }
+
+    fn publish(s: *Slot, gpa: std.mem.Allocator) !void {
+        const plan = &s.plan.?;
+        try s.copies.ensureTotalCapacity(gpa, @intCast(s.names.items.len));
+        try s.moved.ensureTotalCapacity(gpa, @intCast(s.names.items.len));
+        for (s.names.items, s.extent_idx.items, s.mapped.items) |k, maybe_idx, maybe_addr| {
+            const view: []const u8 = if (maybe_idx) |idx|
+                s.buf[plan.at[idx]..][0..@intCast(s.extents.items[idx].len)]
+            else
+                &.{};
+            s.copies.putAssumeCapacity(k, view);
+            if (maybe_addr) |addr| s.moved.putAssumeCapacity(addr, view);
+        }
+        s.clearPlan();
     }
 };
 
-/// Off (every call a no-op) with TF_LOAD_DIRECT=0, no readers, off Linux, or more shards than one read draws on.
+/// Off (every call a no-op) with TF_LOAD_DIRECT=0, no readers, bound snapshots, or unopenable shards.
 pub const Layers = struct {
     gpa: std.mem.Allocator,
     ck: ?*Checkpoint = null,
-    sources: [gather.max_sources]gather.Source = undefined,
-    n: usize = 0,
-    pair: gather.Pair,
-    // each read fills the next slot and the pair's next arena: a slot's views point into its own arena
+    readers: usize = 0,
+    files: stream_files.Files = undefined,
+    has_files: bool = false,
+    custom_source: ?stream_load.Source = null,
     slots: [2]Slot = .{ .{}, .{} },
     at: usize = 0, // the slot the next read fills
-    ahead: bool = false, // slots[at ^ 1] is being read by the pair's thread
+    ahead: bool = false, // slots[1 - at] is being streamed on its own thread
     current: ?*Slot = null, // the slot `enter` handed out last
 
     pub fn init(gpa: std.mem.Allocator, ck: *Checkpoint, readers: usize) Layers {
-        var l: Layers = .{ .gpa = gpa, .pair = .init(gpa, readers) };
-        const files = ck.files.items;
-        if (builtin.os.tag != .linux or readers == 0 or !gather.enabled() or files.len > gather.max_sources) return l;
-        for (files, l.sources[0..files.len]) |*f, *s| {
-            if (f.snapshot != null) return l;
-            s.* = .{ .path = f.path, .memory = f.map.memory };
+        if (readers == 0 or !direct_io.enabled() or ck.files.items.len == 0) return .{ .gpa = gpa };
+        if (builtin.os.tag != .linux) {
+            if (builtin.os.tag != .macos) return .{ .gpa = gpa };
+            if (!(@import("sys").environment.loadDirectMetal() catch false)) return .{ .gpa = gpa };
         }
-        l.n = files.len;
-        l.ck = ck;
-        return l;
+        return openMode(gpa, ck, readers, true);
+    }
+
+    /// Streams shards through page-cache reads on any OS (explicit fallback when direct I/O is unsupported).
+    pub fn initBuffered(gpa: std.mem.Allocator, ck: *Checkpoint, readers: usize) Layers {
+        if (readers == 0 or ck.files.items.len == 0) return .{ .gpa = gpa };
+        return openMode(gpa, ck, readers, false);
+    }
+
+    /// Streams through a caller-supplied `stream_load.Source` (host fault-injection and fallback tests).
+    pub fn initWithSource(gpa: std.mem.Allocator, ck: *Checkpoint, readers: usize, src: stream_load.Source) Layers {
+        if (readers == 0 or ck.files.items.len == 0) return .{ .gpa = gpa };
+        for (ck.files.items) |*f| if (f.snapshot != null) return .{ .gpa = gpa };
+        return .{ .gpa = gpa, .ck = ck, .readers = readers, .custom_source = src };
+    }
+
+    fn openMode(gpa: std.mem.Allocator, ck: *Checkpoint, readers: usize, try_direct: bool) Layers {
+        const files = ck.files.items;
+        if (files.len > std.math.maxInt(u32)) return .{ .gpa = gpa };
+        for (files) |*f| if (f.snapshot != null) return .{ .gpa = gpa };
+        const paths = gpa.alloc([:0]const u8, files.len) catch return .{ .gpa = gpa };
+        defer gpa.free(paths);
+        for (files, paths) |*f, *path| path.* = f.path;
+        // fallback to standard mmap when the OS or filesystem refuses reopening the shard paths
+        const opened = (if (try_direct) stream_files.Files.open(gpa, paths) else stream_files.Files.openBuffered(gpa, paths)) catch return .{ .gpa = gpa };
+        return .{ .gpa = gpa, .ck = ck, .readers = readers, .files = opened, .has_files = true };
     }
 
     pub fn on(l: *const Layers) bool {
         return l.ck != null;
     }
 
-    /// `prefix`'s tensors as the copies `get` returns (read now unless read ahead), and `next`'s read begun.
+    /// Shards currently reading with O_DIRECT or F_NOCACHE (0 after fallback to buffered reads).
+    pub fn directShards(l: *const Layers) usize {
+        return if (l.has_files) l.files.directCount() else 0;
+    }
+
+    fn activeSource(l: *Layers) stream_load.Source {
+        return l.custom_source orelse l.files.source();
+    }
+
+    /// `prefix`'s tensors as the copies `get` returns (streamed now unless read ahead), and `next`'s load begun.
     pub fn enter(l: *Layers, prefix: []const u8, next: ?[]const u8) !void {
         const ck = l.ck orelse return;
         ck.copies = null;
+        l.current = null;
         var want: [320]u8 = undefined;
         const name = try std.fmt.bufPrint(&want, "{s}{s}", .{ ck.scope, prefix });
-        try l.pair.wait();
+        const src = l.activeSource();
         var s = &l.slots[1 - l.at];
-        if (!l.ahead or !std.mem.eql(u8, s.prefix[0..s.prefix_len], name)) {
-            s = try l.collect(prefix);
-            try l.pair.read(l.sources[0..l.n], s.ptrs.items);
+        const hit = l.ahead and std.mem.eql(u8, s.prefix[0..s.prefix_len], name);
+        if (l.ahead) {
+            l.ahead = false;
+            try s.waitAhead(!hit);
+            if (!hit) s.clearPlan();
         }
-        l.ahead = false;
-        try s.copies.ensureTotalCapacity(l.gpa, @intCast(s.names.items.len));
-        for (s.names.items, s.views.items) |k, v| s.copies.putAssumeCapacity(k, v);
-        try s.moved.ensureTotalCapacity(l.gpa, @intCast(s.views.items.len));
-        for (s.mapped.items, s.views.items) |a, v| s.moved.putAssumeCapacity(a, v);
+        if (!hit) {
+            s = try l.collect(prefix);
+            try s.runSync(src, l.readers);
+        }
+        try s.publish(l.gpa);
         ck.copies = &s.copies;
         l.current = s;
         // the slot read ahead into held the layer before this one: its bytes are on the device
-        const t = try l.collect(next orelse return);
-        try l.pair.start(l.sources[0..l.n], t.ptrs.items, null);
+        const next_slot = try l.collect(next orelse return);
+        try next_slot.startAhead(src, l.readers);
         l.ahead = true;
     }
 
     /// The tensors `get` returns from the mapping again (a layer too large to read whole), after any read under way.
     pub fn mapped(l: *Layers) void {
-        const ck = l.ck orelse return;
-        l.pair.wait() catch {};
-        l.ahead = false;
-        ck.copies = null;
+        if (l.ahead) {
+            l.ahead = false;
+            l.slots[1 - l.at].waitAhead(true) catch {};
+            l.slots[1 - l.at].clearPlan();
+        }
+        if (l.ck) |ck| ck.copies = null;
         l.current = null;
     }
 
@@ -112,35 +240,49 @@ pub const Layers = struct {
     }
 
     pub fn deinit(l: *Layers) void {
-        l.pair.deinit();
-        if (l.ck) |ck| ck.copies = null;
+        l.mapped();
+        if (l.has_files) {
+            l.files.close();
+            l.has_files = false;
+        }
         for (&l.slots) |*s| s.deinit(l.gpa);
     }
 
-    /// The next slot holding `prefix`'s names and mapped views; only the checkpoint's indexes are read.
+    /// The next slot planned over `prefix`'s safetensors header extents; works for mapped and lazy checkpoints.
     fn collect(l: *Layers, prefix: []const u8) !*Slot {
         const gpa = l.gpa;
         const ck = l.ck.?;
         const s = &l.slots[l.at];
         l.at = 1 - l.at;
+        s.clearPlan();
+        s.gpa = gpa;
         s.prefix_len = (try std.fmt.bufPrint(&s.prefix, "{s}{s}", .{ ck.scope, prefix })).len;
         s.names.clearRetainingCapacity();
-        s.views.clearRetainingCapacity();
-        s.copies.clearRetainingCapacity();
+        s.extents.clearRetainingCapacity();
+        s.extent_idx.clearRetainingCapacity();
         s.mapped.clearRetainingCapacity();
+        s.copies.clearRetainingCapacity();
         s.moved.clearRetainingCapacity();
         const full = s.prefix[0..s.prefix_len];
-        for (ck.files.items) |*f| for (f.names.keys()) |k| {
-            if (!std.mem.startsWith(u8, k, full)) continue;
-            try s.names.append(gpa, k);
-            try s.views.append(gpa, f.get(k).?.bytes);
-        };
-        try s.ptrs.resize(gpa, s.views.items.len);
-        try s.mapped.resize(gpa, s.views.items.len);
-        for (s.views.items, s.ptrs.items, s.mapped.items) |*v, *p, *a| {
-            p.* = v;
-            a.* = @intFromPtr(v.ptr);
+        for (ck.files.items, 0..) |*f, fi| {
+            for (f.names.keys(), f.names.values()) |k, e| {
+                if (!std.mem.startsWith(u8, k, full)) continue;
+                const len = e.end - e.begin;
+                try s.names.append(gpa, k);
+                if (len == 0) {
+                    try s.extent_idx.append(gpa, null);
+                    try s.mapped.append(gpa, null);
+                } else {
+                    const idx = s.extents.items.len;
+                    try s.extents.append(gpa, .{ .unit = 0, .file = @intCast(fi), .offset = f.data + e.begin, .len = len });
+                    try s.extent_idx.append(gpa, idx);
+                    const addr: ?usize = if (f.lazy == null) @intFromPtr(f.map.memory.ptr) + f.data + e.begin else null;
+                    try s.mapped.append(gpa, addr);
+                }
+            }
         }
+        s.plan = try stream_load.Plan.init(gpa, 1, s.extents.items, .{});
+        s.barrier = stream_load.Barrier.init(ck.io, 1);
         return s;
     }
 };

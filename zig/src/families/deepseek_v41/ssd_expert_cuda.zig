@@ -113,7 +113,6 @@ pub fn attach(f: *fwd.Forward, ssd_state: *?*State) !void {
         if (!quiet) log.err("dsv41 ssd_experts: TF_DSV41_PF_TBO=1 is unsupported with SSD routed-expert residency", .{});
         return error.UnsupportedMode;
     }
-    f.graphs_default = false;
     f.opts.ssd_layers = st.layerIndices();
     f.ssd_experts = st;
     ssd_state.* = null;

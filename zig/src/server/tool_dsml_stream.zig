@@ -64,6 +64,8 @@ fn invokes(s: anytype, text: []const u8) Next {
     const open = tagAt(text, i, d.sp.invoke_open);
     const close = tagAt(text, i, d.sp.close);
     if (open == .whole) {
+        // a rewritten block is read whole: one refused for a later call must not have sent its first
+        if (d.sent == 0 and tool_dsml.rewritten(text[d.start..])) return .rejected;
         d.from = i + d.sp.invoke_open.len;
         d.at = d.from;
         d.stage = .name;

@@ -21,7 +21,10 @@ pub fn preTokenizerRegex(pre: ?[]const u8) []const u8 {
 
 fn writeJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
     try out.append(a, '"');
-    for (s) |c| {
+    var start: usize = 0;
+    for (s, 0..) |c, i| {
+        if (c >= 0x20 and c != '"' and c != '\\') continue;
+        try out.appendSlice(a, s[start..i]);
         switch (c) {
             '"' => try out.appendSlice(a, "\\\""),
             '\\' => try out.appendSlice(a, "\\\\"),
@@ -33,10 +36,31 @@ fn writeJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocat
                 const hex = std.fmt.bufPrint(&esc, "\\u{x:0>4}", .{c}) catch unreachable;
                 try out.appendSlice(a, hex);
             },
-            else => try out.append(a, c),
+            else => unreachable,
         }
+        start = i + 1;
     }
-    try out.append(a, '"');
+    try out.ensureUnusedCapacity(a, s.len - start + 1);
+    out.appendSliceAssumeCapacity(s[start..]);
+    out.appendAssumeCapacity('"');
+}
+
+test "JSON string spans retain non-ASCII bytes and the existing escape spelling" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try writeJsonString(a, &out, "");
+    try std.testing.expectEqualStrings("\"\"", out.items);
+    out.clearRetainingCapacity();
+    try writeJsonString(a, &out, "\x00abc\"é\\\t\n\r\x08\x0b\x1f世界");
+    try std.testing.expectEqualStrings("\"\\u0000abc\\\"é\\\\\\t\\n\\r\\u0008\\u000b\\u001f世界\"", out.items);
+    out.clearRetainingCapacity();
+    const long: [513]u8 = @splat('x');
+    try writeJsonString(a, &out, &long);
+    try std.testing.expectEqual(@as(usize, long.len + 2), out.items.len);
+    try std.testing.expectEqual(@as(u8, '"'), out.items[0]);
+    try std.testing.expectEqualSlices(u8, &long, out.items[1 .. out.items.len - 1]);
+    try std.testing.expectEqual(@as(u8, '"'), out.items[out.items.len - 1]);
 }
 
 /// Serializes GGUF tokenizer metadata to HuggingFace tokenizer.json, or null for score-ranked SPM BPE.

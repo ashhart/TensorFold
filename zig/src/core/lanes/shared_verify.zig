@@ -22,7 +22,7 @@ pub fn eligible(e: *const Engine, plans: []const Plan) bool {
 /// The drafts of a round of several streams (or of an explicit floor): the rule's verify price when it has one.
 pub fn choose(e: *Engine, a: std.mem.Allocator, plans: []const Plan, fixed: []const u32, probs: []const []const f64, explicit: bool) ![]u32 {
     const untimed: @import("table.zig").Table = .{};
-    const costs = if (explicit) &untimed else &e.cfg.shared_costs;
+    const costs = if (explicit) &untimed else e.cfg.verifyCosts(plans.len);
     const bucket = ctx.ofPlans(plans);
     const sampled = win.anySampled(plans);
     const overhead = if (explicit) 0 else e.rule.overheadMsAt(plans.len, bucket, sampled);

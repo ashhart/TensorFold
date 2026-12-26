@@ -1,15 +1,15 @@
 //! nemotron_decision.cu's launches: torch's bf16 glue, and bidirectional attention over packed segments.
+const std = @import("std");
 const cuda = @import("cuda");
 
 const threads = 256;
 const max_width = 16 * threads;
 
-/// nd_seg_kernel<128, 8, 4, 8>: eight warps as four query heads by two 16-row tiles.
+/// tf_nd16_attn: 8 warps (4 query heads x two 16-row tiles) over 1 key head (32 Q / 8 KV heads of 128).
 const Seg = struct {
-    const sym = "_ZN20tf_prefill_attention13nd_seg_kernelILi128ELi8ELi4ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_PK4int4PK4int2iiif";
-    const heads_per_block = 4;
+    const sym = "tf_nd16_attn";
     pub const rows_per_block = 32;
-    const smem: u32 = 8 * 32 * 16 * 16; // eight 32-key slots of 128 dims
+    const smem: u32 = 2 * 2 * 64 * 128 * 2; // two stages of 64 keys, K and V, 128 bf16 each
 };
 
 pub const rows_per_tile = Seg.rows_per_block;
@@ -21,6 +21,10 @@ pub const Kernels = struct {
     table_fn: cuda.Function,
     silu_mul_fn: cuda.Function,
     readout_fn: cuda.Function,
+    fp8_fn: cuda.Function,
+    fp4_fn: cuda.Function,
+    silu_q_fn: cuda.Function,
+    rms_q_fn: cuda.Function,
     seg_fn: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
@@ -36,6 +40,10 @@ pub const Kernels = struct {
             .table_fn = try mod.function("tf_nd_rope_table"),
             .silu_mul_fn = try mod.function("tf_nd_silu_mul"),
             .readout_fn = try mod.function("tf_nd_readout"),
+            .fp8_fn = try mod.function("tf_nd_quant_fp8"),
+            .fp4_fn = try mod.function("tf_nd_quant_nvfp4"),
+            .silu_q_fn = try mod.function("tf_nd_silu_quant"),
+            .rms_q_fn = try mod.function("tf_nd_add_rms_quant"),
             .seg_fn = seg,
         };
     }
@@ -96,16 +104,71 @@ pub const Kernels = struct {
         try go(k.readout_fn, s, count, 1, threads, 0, &a);
     }
 
+    /// q [n] e4m3 = satfinite(x * (1 / scale)), a static per-tensor input scale.
+    pub fn quantFp8(k: *const Kernels, s: cuda.Stream, x: u64, q: u64, scale: f32, n: usize) !void {
+        if (n == 0) return;
+        var a: cuda.Args = .{};
+        a.add(x);
+        a.add(q);
+        a.add(1.0 / scale);
+        a.add(@as(i64, @intCast(n)));
+        try go(k.fp8_fn, s, (n + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// x [rows, width] -> NVFP4 pairs q [rows, width / 2] and block scales sf (128x4 tiles) at global 1 / scale.
+    pub fn quantNvfp4(k: *const Kernels, s: cuda.Stream, x: u64, q: u64, sf: u64, scale: f32, rows: usize, width: usize) !void {
+        if (rows == 0) return;
+        if (width % 16 != 0 or x % 16 != 0 or q % 8 != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        for ([_]u64{ x, q, sf }) |p| a.add(p);
+        a.add(1.0 / scale);
+        a.add(int(rows));
+        a.add(int(width));
+        a.add(int(std.mem.alignForward(usize, width / 16, 4)));
+        try go(k.fp4_fn, s, (rows * width / 16 + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// Quantized activations: codes, NVFP4 block scales, input_scale (kernels multiply by 1 / scale), and mode.
+    pub const Quantized = struct { q: u64, sf: u64, scale: f32, nvfp4: bool };
+
+    /// out = silu(gu[:, :F]) * gu[:, F:] as quantized codes only (the down projection's input).
+    pub fn siluQuant(k: *const Kernels, s: cuda.Stream, gu: u64, out: Quantized, rows: usize, ffn: usize) !void {
+        if (rows == 0) return;
+        const q_align: usize = if (out.nvfp4) 8 else 16;
+        if (ffn % 16 != 0 or gu % 16 != 0 or out.q % q_align != 0) return error.RowShape;
+        var a: cuda.Args = .{};
+        for ([_]u64{ gu, out.q, out.sf }) |p| a.add(p);
+        a.add(1.0 / out.scale);
+        a.add(int(rows));
+        a.add(int(ffn));
+        a.add(int(std.mem.alignForward(usize, ffn / 16, 4)));
+        a.add(@as(i32, if (out.nvfp4) 2 else 1));
+        try go(k.silu_q_fn, s, (rows * ffn / 16 + threads - 1) / threads, 1, threads, 0, &a);
+    }
+
+    /// h += y in place (y null: h as is), then rms(h) w as quantized codes only; rows up to 4096 wide.
+    pub fn addRmsQuant(k: *const Kernels, s: cuda.Stream, h: u64, y: ?u64, w: u64, out: Quantized, rows: usize, width: usize, eps: f32) !void {
+        const q_align: usize = if (out.nvfp4) 8 else 16;
+        if (width > max_width or width % 16 != 0 or h % 16 != 0 or (if (y) |p| p % 16 != 0 else false) or w % 16 != 0 or out.q % q_align != 0) return error.RowShape;
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        for ([_]u64{ h, y orelse 0, w, out.q, out.sf }) |p| a.add(p);
+        a.add(1.0 / out.scale);
+        a.add(int(width));
+        a.add(eps);
+        a.add(int(std.mem.alignForward(usize, width / 16, 4)));
+        a.add(@as(i32, if (out.nvfp4) 2 else 1));
+        try go(k.rms_q_fn, s, rows, 1, threads, 0, &a);
+    }
+
     /// Bidirectional GQA over packed segments: seg int4 [segments], tile int2 [tiles] (`tiles` blocks of 32 rows).
     pub fn attention(k: *const Kernels, s: cuda.Stream, q: u64, kk: u64, v: u64, out: u64, seg: u64, tile: u64, tiles: usize, heads: usize, kv_heads: usize, scale: f32) !void {
         if (tiles == 0) return;
-        const group = heads / kv_heads;
-        if (group % Seg.heads_per_block != 0) return error.UnsupportedShape;
+        if (heads != 32 or kv_heads != 8) return error.UnsupportedShape;
         var a: cuda.Args = .{};
         for ([_]u64{ q, kk, v, out, seg, tile }) |p| a.add(p);
-        for ([_]usize{ heads, kv_heads, group }) |n| a.add(int(n));
         a.add(scale);
-        try go(k.seg_fn, s, tiles, heads / Seg.heads_per_block, threads, Seg.smem, &a);
+        try go(k.seg_fn, s, tiles, kv_heads, threads, Seg.smem, &a);
     }
 };
 

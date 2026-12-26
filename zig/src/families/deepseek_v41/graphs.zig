@@ -108,7 +108,11 @@ pub fn emitStart(n: u32, b: u32, s: Settings, limit: u64) i64 {
 
 /// Why a window's program cannot be captured (null: it can): a glue step that reads the device on the host.
 pub fn audit(cs: []const calls.Call) ?[]const u8 {
-    for (cs) |c| if (c.glue and std.mem.eql(u8, c.name, "glue.trace")) return "glue.trace downloads the streams";
+    for (cs) |c| {
+        if (!c.glue) continue;
+        if (std.mem.eql(u8, c.name, "glue.trace")) return "glue.trace downloads the streams";
+        if (std.mem.eql(u8, c.name, "glue.ssd_ensure_prefill")) return "glue.ssd_ensure_prefill is prefill-only";
+    }
     return null;
 }
 

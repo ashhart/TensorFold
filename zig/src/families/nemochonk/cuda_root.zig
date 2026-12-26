@@ -34,9 +34,11 @@ test {
     _ = kernels_exl3;
     _ = weights_exl3;
     _ = @import("cuda/weights_exl3_test.zig");
+    _ = @import("cuda/tfsnap_lane_test.zig");
     _ = taps;
     _ = dflash2_config;
     _ = dflash2;
+    _ = @import("cuda/target_round.zig");
     _ = @import("cuda/tp.zig");
     _ = @import("cuda/tp_identity.zig");
     _ = @import("cuda/tp_startup.zig");
@@ -48,6 +50,7 @@ test {
     _ = @import("cuda/vision_refusal_test.zig");
     _ = @import("cuda/backend_helpers.zig");
     _ = @import("cuda/kernels_dense.zig");
+    _ = @import("cuda/dsa_war_test.zig");
     std.testing.refAllDecls(layer);
     std.testing.refAllDecls(forward);
     std.testing.refAllDecls(backend);

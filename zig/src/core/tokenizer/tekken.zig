@@ -12,25 +12,34 @@ fn inCats(cp: u21, mask: u32) bool {
 const upper_mask = unicode.bit(Cat.Lu) | unicode.bit(Cat.Lt) | unicode.bit(Cat.Lm) | unicode.bit(Cat.Lo) | unicode.mark;
 const lower_mask = unicode.bit(Cat.Ll) | unicode.bit(Cat.Lm) | unicode.bit(Cat.Lo) | unicode.mark;
 
+inline fn isAsciiAlphaNum(cp: u21) bool {
+    return (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z') or (cp >= '0' and cp <= '9');
+}
+
 fn upperish(cp: u21) bool {
+    if (cp < 0x80) return cp >= 'A' and cp <= 'Z';
     return inCats(cp, upper_mask);
 }
 
 fn lowerish(cp: u21) bool {
+    if (cp < 0x80) return cp >= 'a' and cp <= 'z';
     return inCats(cp, lower_mask);
 }
 
 fn isNumber(cp: u21) bool {
+    if (cp < 0x80) return cp >= '0' and cp <= '9';
     return inCats(cp, unicode.number);
 }
 
 /// [^\r\n\p{L}\p{N}]
 fn lead(cp: u21) bool {
-    return cp != '\r' and cp != '\n' and !inCats(cp, unicode.letter | unicode.number);
+    if (cp < 0x80) return cp != '\r' and cp != '\n' and !isAsciiAlphaNum(cp);
+    return !inCats(cp, unicode.letter | unicode.number);
 }
 
 /// [^\s\p{L}\p{N}]
 fn punct(cp: u21) bool {
+    if (cp < 0x80) return !((cp >= 9 and cp <= 13) or cp == ' ') and !isAsciiAlphaNum(cp);
     return !unicode.isSpace(cp) and !inCats(cp, unicode.letter | unicode.number);
 }
 
@@ -41,8 +50,10 @@ fn isCrLfSlash(cp: u21) bool {
 const Text = struct {
     s: []const u8,
 
-    fn at(t: Text, i: usize) ?struct { cp: u21, len: usize } {
+    inline fn at(t: Text, i: usize) ?struct { cp: u21, len: usize } {
         if (i >= t.s.len) return null;
+        const b = t.s[i];
+        if (b < 0x80) return .{ .cp = b, .len = 1 };
         const r = unicode.scan(t.s, i);
         return .{ .cp = r.cp orelse 0xFFFD, .len = r.len };
     }
@@ -144,6 +155,8 @@ pub const Special = struct {
     is_control: bool,
 };
 
+const SpecialIndex = @import("tekken_specials.zig").Index;
+
 pub const Tekken = struct {
     arena: std.heap.ArenaAllocator,
     num_special: u32,
@@ -156,6 +169,7 @@ pub const Tekken = struct {
     specials: []Special,
     /// Named (non-`<SPECIAL_*>`) specials sorted longest-first for greedy matching.
     named_specials: []Special,
+    special_index: SpecialIndex = .{},
     special_lookup: std.StringHashMapUnmanaged(u32),
     digest: [32]u8,
 
@@ -179,8 +193,10 @@ pub const Tekken = struct {
 
         var num_special: u32 = 1000;
         var vocab_size: u32 = 262144;
-        var vocab_list: std.ArrayList(struct { rank: u32, bytes: []const u8 }) = .empty;
+        var vocab_list: std.ArrayList(struct { rank: u32, off: usize, len: usize }) = .empty;
         defer vocab_list.deinit(gpa);
+        var token_buf: std.ArrayList(u8) = .empty;
+        defer token_buf.deinit(gpa);
         var special_list: std.ArrayList(Special) = .empty;
         defer special_list.deinit(gpa);
 
@@ -245,6 +261,7 @@ pub const Tekken = struct {
             } else if (std.mem.eql(u8, key, "vocab")) {
                 if (try scanner.next() != .array_begin) return error.InvalidTekken;
                 try vocab_list.ensureTotalCapacity(gpa, @min(@as(usize, 261144), raw.len / 16 + 16));
+                try token_buf.ensureTotalCapacity(gpa, @min(@as(usize, 4 * 1024 * 1024), raw.len / 4 + 64));
                 while (true) {
                     const peek = try scanner.peekNextTokenType();
                     if (peek == .array_end) {
@@ -273,9 +290,10 @@ pub const Tekken = struct {
                         }
                     }
                     const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(b64);
-                    const dst = try a.alloc(u8, dec_len);
-                    try std.base64.standard.Decoder.decode(dst, b64);
-                    try vocab_list.append(gpa, .{ .rank = rank, .bytes = dst });
+                    const off = token_buf.items.len;
+                    try token_buf.resize(gpa, off + dec_len);
+                    try std.base64.standard.Decoder.decode(token_buf.items[off..][0..dec_len], b64);
+                    try vocab_list.append(gpa, .{ .rank = rank, .off = off, .len = dec_len });
                 }
             } else {
                 try scanner.skipValue();
@@ -286,14 +304,16 @@ pub const Tekken = struct {
         const n_vocab: u32 = if (vocab_size > num_special) vocab_size - num_special else @intCast(vocab_list.items.len);
         const total_vocab = std.math.add(u32, num_special, n_vocab) catch return error.InvalidTekken;
         if (total_vocab > max_tokens) return error.InvalidTekken;
+        const token_slab = try a.dupe(u8, token_buf.items);
         const vocab_bytes = try a.alloc([]const u8, n_vocab);
         @memset(vocab_bytes, "");
         var ranks: std.StringHashMapUnmanaged(u32) = .empty;
         try ranks.ensureTotalCapacity(a, n_vocab);
         for (vocab_list.items) |it| {
             if (it.rank < n_vocab) {
-                vocab_bytes[it.rank] = it.bytes;
-                try ranks.put(a, it.bytes, it.rank);
+                const slice = token_slab[it.off..][0..it.len];
+                vocab_bytes[it.rank] = slice;
+                try ranks.put(a, slice, it.rank);
             }
         }
 
@@ -320,6 +340,7 @@ pub const Tekken = struct {
             }
         }.less);
         const named_specials = try a.dupe(Special, named_list.items);
+        const special_index = try SpecialIndex.build(a, gpa, named_specials);
 
         return .{
             .arena = arena,
@@ -329,6 +350,7 @@ pub const Tekken = struct {
             .ranks = ranks,
             .specials = specials,
             .named_specials = named_specials,
+            .special_index = special_index,
             .special_lookup = special_lookup,
             .digest = digest,
         };
@@ -423,7 +445,7 @@ pub const Tekken = struct {
             if (best_r == INF) break;
 
             // Merge best_i and best_i + 1 by deleting parts[best_i + 1].
-            for (best_i + 1..n) |k| parts[k] = parts[k + 1];
+            std.mem.copyForwards(Part, parts[best_i + 1 .. n], parts[best_i + 2 .. n + 1]);
             n -= 1;
 
             // Recompute pair ranks for best_i - 1 and best_i.
@@ -497,79 +519,47 @@ pub const Tekken = struct {
     pub fn encodeAlloc(t: *const Tekken, a: Allocator, text: []const u8, allow_special: bool) Allocator.Error![]u32 {
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(a);
-        if (!allow_special or t.named_specials.len == 0) {
+        if (!allow_special or t.special_index.isEmpty()) {
             try t.encodePlain(a, text, &out);
             return out.toOwnedSlice(a);
         }
         var pos: usize = 0;
-        var scan: usize = 0;
-        while (scan < text.len) {
-            const b = text[scan];
-            if (b == '[' or b == '<') {
-                var matched: ?Special = null;
-                for (t.named_specials) |sp| {
-                    if (std.mem.startsWith(u8, text[scan..], sp.str)) {
-                        matched = sp;
-                        break;
-                    }
-                }
-                if (matched) |sp| {
-                    if (scan > pos) try t.encodePlain(a, text[pos..scan], &out);
-                    try out.append(a, sp.rank);
-                    scan += sp.str.len;
-                    pos = scan;
-                    continue;
-                }
-            }
-            scan += 1;
+        while (t.special_index.findNext(text, pos)) |hit| {
+            if (hit.at > pos) try t.encodePlain(a, text[pos..hit.at], &out);
+            try out.append(a, hit.special.rank);
+            pos = hit.at + hit.special.str.len;
         }
         if (pos < text.len) try t.encodePlain(a, text[pos..], &out);
         return out.toOwnedSlice(a);
     }
 
     pub fn decodeAlloc(t: *const Tekken, a: Allocator, ids: []const u32) Allocator.Error![]u8 {
+        var total: usize = 0;
+        for (ids) |id| {
+            if (t.tokenBytes(id)) |bytes| total += bytes.len;
+        }
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(a);
+        try out.ensureTotalCapacity(a, total);
         for (ids) |id| {
-            if (t.tokenBytes(id)) |bytes| try out.appendSlice(a, bytes);
+            if (t.tokenBytes(id)) |bytes| out.appendSliceAssumeCapacity(bytes);
         }
         return out.toOwnedSlice(a);
     }
 };
 
-test "Tekken v15 exact regex splitting including RTL 3-digit grouping" {
-    const cases = [_]struct { in: []const u8, want: []const []const u8 }{
-        .{ .in = "The capital of France is", .want = &.{ "The", " capital", " of", " France", " is" } },
-        .{ .in = "Numbers: 1, 12, 123, 1234, 12345, 123456, 1234567, 3.14159", .want = &.{
-            "Numbers", ":",   " ", "1", ",",   " ",   "12", ",", " ", "123", ",",   " ", "1", "234", ",", " ",
-            "12",      "345", ",", " ", "123", "456", ",",  " ", "1", "234", "567", ",", " ", "3",   ".", "14",
-            "159",
-        } },
-        .{ .in = "def fib(n: int) -> int:\n    return n\n", .want = &.{
-            "def", " fib", "(n", ":", " int", ")", " ->", " int", ":\n", "   ", " return", " n", "\n",
-        } },
-        .{ .in = "Hello   world!\n\n  foo/bar\r\n   日本語テスト 🚀 café naïve", .want = &.{
-            "Hello", "  ", " world", "!\n\n", " ", " foo", "/bar", "\r\n", "  ",
-            " 日本語テスト",
-            " 🚀",
-            " café",
-            " naïve",
-        } },
-        .{ .in = "{\"reasoning_effort\":\"high\"}", .want = &.{ "{\"", "reasoning", "_effort", "\":\"", "high", "\"}" } },
-    };
-    for (cases) |c| {
-        var idx: usize = 0;
-        var pos: usize = 0;
-        while (pos < c.in.len) : (idx += 1) {
-            const end = nextPiece(c.in, pos).?;
-            try std.testing.expect(idx < c.want.len);
-            try std.testing.expectEqualStrings(c.want[idx], c.in[pos..end]);
-            pos = end;
-        }
-        try std.testing.expectEqual(c.want.len, idx);
+test "Tekken ASCII fast-path classes match Unicode 16 tables for all 128 code points" {
+    for (0..128) |raw| {
+        const cp: u21 = @intCast(raw);
+        try std.testing.expectEqual(inCats(cp, upper_mask), upperish(cp));
+        try std.testing.expectEqual(inCats(cp, lower_mask), lowerish(cp));
+        try std.testing.expectEqual(inCats(cp, unicode.number), isNumber(cp));
+        try std.testing.expectEqual(cp != '\r' and cp != '\n' and !inCats(cp, unicode.letter | unicode.number), lead(cp));
+        try std.testing.expectEqual(!unicode.isSpace(cp) and !inCats(cp, unicode.letter | unicode.number), punct(cp));
     }
 }
 
 test {
     _ = @import("tekken_grammar.zig");
+    _ = @import("tekken_fast_test.zig");
 }

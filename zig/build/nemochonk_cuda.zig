@@ -153,6 +153,7 @@ pub fn module(
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, target, optimize, cuda) },
         },
     });
     attachImages(b, m, embedded);
@@ -178,6 +179,7 @@ fn serveEngineModule(
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, target, optimize, cuda) },
             .{ .name = "engine_api", .module = api },
         },
     });
@@ -392,6 +394,7 @@ fn longGraphSteps(b: *std.Build, all: *std.Build.Step) void {
                 .{ .name = "cuda", .module = stack.cuda },
                 .{ .name = "core", .module = stack.core },
                 .{ .name = "lanes", .module = stack.lanes },
+                .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, b.graph.host, mode, stack.cuda) },
             },
         });
         attachImages(b, m, null);

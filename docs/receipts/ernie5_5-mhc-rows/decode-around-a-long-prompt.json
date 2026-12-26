@@ -1,0 +1,119 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, fresh server starts in the order they ran after one that is not counted: the same decode three times on one server, A, B and C: four distinct short prompts at once, 128 greedy tokens each, tools/bench_concurrent.py, the mean gap between a stream's tokens. One cold 32,000-token prompt runs between two of them and an idle pause of the same 36 s between the other two",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "62ad8f2b858501d82325ce4e331ad412e6739cfb",
+ "head_sha": "7f6b75120df74985a048cdf116895878e75015f4",
+ "base_binary_sha256": "fa327c76827e341e21ad11e17174fefb5b3ed4b50773a9fa21f16a6733948000",
+ "head_binary_sha256": "de136b0e4ae06344155bff24a91b11627a1fe7d1076923c67f40a0f5aeae52c1",
+ "starts": [
+  {
+   "start": 1,
+   "arm": "head",
+   "long_prompt": "between A and B",
+   "A_mean_gap_ms": 199.203,
+   "B_mean_gap_ms": 200.702,
+   "C_mean_gap_ms": 200.886,
+   "startup_verify_window_ms": [
+    54.91,
+    77.87
+   ]
+  },
+  {
+   "start": 2,
+   "arm": "base",
+   "long_prompt": "between B and C",
+   "A_mean_gap_ms": 197.2,
+   "B_mean_gap_ms": 198.696,
+   "C_mean_gap_ms": 198.641,
+   "startup_verify_window_ms": [
+    55.62,
+    78.49
+   ]
+  },
+  {
+   "start": 3,
+   "arm": "base",
+   "long_prompt": "between A and B",
+   "A_mean_gap_ms": 199.244,
+   "B_mean_gap_ms": 200.716,
+   "C_mean_gap_ms": 199.587,
+   "startup_verify_window_ms": [
+    56.62,
+    79.03
+   ]
+  },
+  {
+   "start": 4,
+   "arm": "head",
+   "long_prompt": "between B and C",
+   "A_mean_gap_ms": 198.79,
+   "B_mean_gap_ms": 201.832,
+   "C_mean_gap_ms": 201.796,
+   "startup_verify_window_ms": [
+    55.76,
+    79.85
+   ]
+  },
+  {
+   "start": 5,
+   "arm": "base",
+   "long_prompt": "between A and B",
+   "A_mean_gap_ms": 200.522,
+   "B_mean_gap_ms": 202.499,
+   "C_mean_gap_ms": 201.783,
+   "startup_verify_window_ms": [
+    56.38,
+    79.28
+   ],
+   "slow_starts_set_aside_ms": [
+    [
+     76.59,
+     80.71
+    ]
+   ]
+  },
+  {
+   "start": 6,
+   "arm": "head",
+   "long_prompt": "between B and C",
+   "A_mean_gap_ms": 197.971,
+   "B_mean_gap_ms": 200.8,
+   "C_mean_gap_ms": 201.271,
+   "startup_verify_window_ms": [
+    66.15,
+    78.97
+   ]
+  },
+  {
+   "start": 7,
+   "arm": "head",
+   "long_prompt": "between A and B",
+   "A_mean_gap_ms": 200.543,
+   "B_mean_gap_ms": 200.45,
+   "C_mean_gap_ms": 200.981,
+   "startup_verify_window_ms": [
+    56.41,
+    79.5
+   ]
+  },
+  {
+   "start": 8,
+   "arm": "base",
+   "long_prompt": "between B and C",
+   "A_mean_gap_ms": 201.547,
+   "B_mean_gap_ms": 201.598,
+   "C_mean_gap_ms": 203.369,
+   "startup_verify_window_ms": [
+    55.7,
+    79.69
+   ],
+   "slow_starts_set_aside_ms": [
+    [
+     56.06,
+     107.5
+    ]
+   ]
+  }
+ ]
+}

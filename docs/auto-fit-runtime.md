@@ -1,8 +1,17 @@
 # Auto-fit startup executor
 
 `tensorfold serve MODEL --auto-fit` applies the single fit receipt before model or
-text startup. Without that flag, serve retains its existing behavior and performs
-no auto-fit metadata read or hardware probe.
+text startup. Zero-flag serve applies the same receipt whenever `--context` is
+omitted (`zig/src/server/fit_forget.zig`): a fitting receipt sets context, streams
+and prompt cache together, capped at the trained window and the measured room; a
+priced receipt that cannot fit stops startup before any load and names
+`--context N`; every setup the executor cannot price (refused settings below,
+unpriced families, CUDA and HIP, no measurement, a `TF_STAGE_RANK` ring or
+`--allow-switch`) keeps the engine's own sizing exactly as before. A named
+`--context` (0 included) or `--auto-fit` skips the implicit receipt and its probe.
+After the load, one `ready:` line names the model, the planned device budget, the
+context and its source, the request sampling defaults and the exact accelerators
+(verified drafts, prompt cache) the engine runs.
 
 The executor publishes context, exact stream count and prompt-cache budget as one
 startup tuple. It preserves explicit values verbatim, including context 0 and an

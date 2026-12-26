@@ -94,13 +94,20 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         };
         try configure(opened.engine.ctx, .{ .timeout_ns = args.stall_ns, .exit = args.stall_exit, .family = model_type });
     }
-    if (args.auto_serve_tuner != .off) {
+    const serve_autotune_env = try @import("sys").environment.read(bool, "TF_SERVE_AUTOTUNE", false);
+    const effective_autotune: api.AutoServeMode = if (args.auto_serve_tuner != .off)
+        args.auto_serve_tuner
+    else if (serve_autotune_env)
+        .canary
+    else
+        .off;
+    if (effective_autotune != .off) {
         const configure = opened.engine.vtable.configure_auto_serve orelse {
-            problem.* = "--auto-serve-tuner is not supported by this engine";
+            problem.* = "--auto-serve-tuner / TF_SERVE_AUTOTUNE is not supported by this engine";
             opened.close(opened.ctx);
             return null;
         };
-        try configure(opened.engine.ctx, args.auto_serve_tuner);
+        try configure(opened.engine.ctx, effective_autotune);
     }
     return opened;
 }

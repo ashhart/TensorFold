@@ -14,7 +14,11 @@ pub const cuda = [_]registry.CudaRecord{
     glue("tf_nd_rope_table", .{ 22, 22, 22, 22, 22 }, 0),
     glue("tf_nd_silu_mul", .{ 19, 22, 22, 20, 20 }, 0),
     glue("tf_nd_readout", .{ 40, 40, 40, 38, 38 }, 32),
-    .{ .launch = .{ .name = "nemotron_decision nd_seg_kernel", .symbol = "_ZN20tf_prefill_attention13nd_seg_kernelILi128ELi8ELi4ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_PK4int4PK4int2iiif", .image = "nemotron_decision", .threads = 256, .dynamic = 65536, .opt_in = true }, .usage = .{ .{ .regs = 213, .static = 0, .bound = 256 }, .{ .regs = 213, .static = 0, .bound = 256 }, .{ .regs = 213, .static = 0, .bound = 256 }, .{ .regs = 238, .static = 0, .bound = 256 }, .{ .regs = 238, .static = 0, .bound = 256 } } },
+    glue("tf_nd_quant_fp8", .{ 12, 12, 10, 10, 10 }, 0),
+    glue("tf_nd_quant_nvfp4", .{ 32, 32, 32, 35, 35 }, 0),
+    glue("tf_nd_silu_quant", .{ 35, 36, 36, 34, 36 }, 0),
+    glue("tf_nd_add_rms_quant", .{ 43, 43, 44, 42, 42 }, 32),
+    .{ .launch = .{ .name = "nemotron_decision tf_nd16_attn", .symbol = "tf_nd16_attn", .image = "nemotron_decision", .threads = 256, .dynamic = 65536, .opt_in = true }, .usage = .{ .{ .regs = 229, .static = 0, .bound = 256 }, .{ .regs = 229, .static = 0, .bound = 256 }, .{ .regs = 229, .static = 0, .bound = 256 }, .{ .regs = 230, .static = 0, .bound = 256 }, .{ .regs = 230, .static = 0, .bound = 256 } } },
 };
 
 test "Nemotron Decision CUDA: every launch is in the live registry and fits every SM" {

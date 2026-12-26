@@ -5,6 +5,7 @@ const admission = @import("native_admission.zig");
 const tfp6 = @import("metal_tfq6.zig");
 const Storage = struct {
     pub const Buffer = void;
+    pub const supports_utq = @hasDecl(@import("core"), "utq_metal");
     pub fn upload(_: *Storage, _: []const u8) !Buffer {
         return error.PlanWouldUpload;
     }
@@ -23,9 +24,12 @@ pub const Inventory = struct {
     fitq2: bool = false,
     fitq2_max_k: usize = 0,
     fitq2_unfused: bool = false,
+    utq: bool = false,
     pub fn at(i: Inventory, c: *const cfg.Config, rows: usize) !u64 {
         const extra: u64 = if (i.tfp6)
             tfp6.scratchBytes(rows)
+        else if (i.utq)
+            try @import("utq_serve.zig").scratchBytes(c, rows)
         else if (i.exl3)
             try @import("metal_exl3_nax.zig").scratchBytes(c, rows)
         else if (i.fitq2) blk: {
@@ -59,13 +63,14 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     _ = try admission.check(c, .metal, p);
     const uses_fitq2 = try @import("core").checkpoint.fitq_model.format.v2.isDir(io, dir);
     const uses_tfp6 = !uses_fitq2 and c.experts > 0 and tfp6.hasFirst(a, io, dir);
-    const uses_exl3 = !uses_fitq2 and !uses_tfp6 and c.experts > 0 and c.quant.mode == .exl3;
+    const uses_utq = !uses_fitq2 and !uses_tfp6 and c.experts > 0 and c.quant.mode == .utq;
+    const uses_exl3 = !uses_fitq2 and !uses_tfp6 and !uses_utq and c.experts > 0 and c.quant.mode == .exl3;
     var reader = if (uses_fitq2)
         try @import("metal_fitq2.zig").openReader(a, io, dir, c, p)
     else
         try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
-    const uses_bf16_moe = !uses_fitq2 and !uses_tfp6 and !uses_exl3 and @import("metal_bf16_moe.zig").matches(&reader, c);
+    const uses_bf16_moe = !uses_fitq2 and !uses_tfp6 and !uses_utq and !uses_exl3 and @import("metal_bf16_moe.zig").matches(&reader, c);
     var fitq2_max_k: usize = 0;
     var fitq2_unfused = false;
     const experts = if (uses_fitq2) blk: {
@@ -75,6 +80,8 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
         break :blk sz.total - sz.scratch_bytes;
     } else if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
+    else if (uses_utq)
+        try @import("utq_serve.zig").gpuBytes(a, io, dir, c, 0, p)
     else if (uses_exl3)
         try @import("metal_exl3_nax.zig").bytes(&reader, c, 0, p) - try @import("metal_exl3_nax.zig").scratchBytes(c, 0)
     else if (uses_bf16_moe)
@@ -83,7 +90,7 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
         try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
     const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
-    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .fitq2 = uses_fitq2, .fitq2_max_k = fitq2_max_k, .fitq2_unfused = fitq2_unfused, .embedding = embedding };
+    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .fitq2 = uses_fitq2, .fitq2_max_k = fitq2_max_k, .fitq2_unfused = fitq2_unfused, .utq = uses_utq, .embedding = embedding };
 }
 
 pub fn room(working_set: u64, allocated: u64, reserve: u64) !u64 {
@@ -112,7 +119,8 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
         }
         const all_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 16 };
         const tfp6_override = o.metal4 and i.tfp6 and o.tfp6_prefill_rows > 0;
-        const wide_prefill = o.metal4 and (i.exl3 or (i.tfp6 and !tfp6_override));
+        // UTQ kernels give one row the same bits at every width, so wide passes need no Metal 4 kernel set.
+        const wide_prefill = i.utq or (o.metal4 and (i.exl3 or (i.tfp6 and !tfp6_override)));
         const pw_start: usize = if (!wide_prefill)
             6
         else if (available >= @as(u64, 64) << 30)

@@ -105,7 +105,7 @@ def download() -> bytes:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source", type=Path, help="a dense llama GGUF to prepare instead of the download")
+    parser.add_argument("--source", type=Path, help="a llama GGUF to prepare instead of the download")
     parser.add_argument("--output", type=Path, default=Path(__file__).with_name("pocket.gguf"))
     args = parser.parse_args()
     try:

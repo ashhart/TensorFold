@@ -124,7 +124,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
         p.probe_rows = @intCast(@min(rows, @as(i64, @intCast(p.count()))));
         st.probe = null;
     };
-    try cut.applyDraftBudget(a, s, &p);
+    try cut.applyDraftBudgetWithEntropy(a, s, &p, e.cfg.k.lane_depth == 0);
     try trail.event(e, &.{ f("ev", trail.str("plan")), f("stream", trail.str(s.id)), f("kind", trail.str(@tagName(p.kind))), f("n", trail.int(p.count())), f("tree", .{ .bool = p.parents != null }) });
     return p;
 }

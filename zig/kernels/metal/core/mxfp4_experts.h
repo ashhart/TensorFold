@@ -71,11 +71,11 @@ struct XpArgs {
   float beta, lin;
 };
 
-// The slot's activation rows (pairs' rows) staged in threadgroup memory, RP rows at a time.
-template <int RP>
+// The slot's activation rows (pairs' rows) staged in threadgroup memory, RP rows a time; FULL: r0 + RP <= count.
+template <int RP, bool FULL = false>
 inline uint k3_stage(threadgroup bfloat* xs, device const bfloat* X, device const uint* pairs, uint first,
                      uint count, uint r0, uint K, uint topk, bool by_row, uint t, uint nt) {
-  const uint rn = min(uint(RP), count - r0);
+  const uint rn = FULL ? uint(RP) : min(uint(RP), count - r0);
   for (uint r = 0; r < rn; ++r) {
     const uint p = pairs[first + r0 + r];
     device const bfloat* src = X + (by_row ? p / topk : first + r0 + r) * K;
@@ -84,8 +84,8 @@ inline uint k3_stage(threadgroup bfloat* xs, device const bfloat* X, device cons
   return rn;
 }
 
-// Lane 8o+c runs chain c (groups c, c+8, ...) of output o: 32 codes from zero, fma by scale.
-template <int RP, int NW>
+// Lane 8o+c runs chain c (groups c, c+8, ...) of output o: 32 codes from zero, fma by scale; FULL: rn is RP.
+template <int RP, int NW, bool FULL = false>
 inline void k3_xp_chains(thread float (&acc)[NW][RP], threadgroup const bfloat* xs, uint K, uint rn,
                          device const uchar* const thread (&wp)[NW], device const uchar* const thread (&ws)[NW],
                          uint c) {
@@ -106,7 +106,7 @@ inline void k3_xp_chains(thread float (&acc)[NW][RP], threadgroup const bfloat* 
         }
       }
       for (int r = 0; r < RP; ++r) {
-        if (uint(r) >= rn) break;
+        if (!FULL && uint(r) >= rn) break;
         threadgroup const bfloat* x = xs + r * K + 32 * g + 16 * h;
         for (int j = 0; j < 16; j += 2) {
           const float2 x2 = float2(*(threadgroup const bfloat2*)(x + j));

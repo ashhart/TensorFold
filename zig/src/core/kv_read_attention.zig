@@ -2,9 +2,7 @@ const std = @import("std");
 const kv = @import("shared_kv.zig");
 const reads = @import("kv_reads.zig");
 
-fn bf16(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16 = @import("bf16_round").value;
 
 pub const Result = struct { output: []f32, traffic: reads.Traffic };
 

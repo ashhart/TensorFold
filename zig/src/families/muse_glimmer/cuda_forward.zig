@@ -14,6 +14,7 @@ const graph_mod = @import("cuda_graph.zig");
 const q4_fwd = @import("cuda_q4_forward.zig");
 const nv_fwd = @import("cuda_nvfp4_forward.zig");
 const exl3_fwd = @import("cuda_exl3_forward.zig");
+const dense_fwd = @import("cuda_dense_forward.zig");
 const tree_mod = @import("cuda_tree.zig");
 const vis_mod = @import("cuda_vision.zig");
 const vk = @import("cuda_vision_kernels.zig");
@@ -104,6 +105,8 @@ pub const Engine = struct {
     host_pos: []i64,
     host_tree_masks: [16]u16 = @splat(0),
     host_tree_base: [1]i64 = .{0},
+    /// Only a dense checkpoint has them; the quantized formats still order their own calls.
+    rounds: ?dense_fwd.Rounds = null,
     sc: Scratch,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     scratch_bytes: u64 = 0,
@@ -121,10 +124,6 @@ pub const Engine = struct {
         const q_dim = cfg.heads * cfg.head_dim;
         const kv_dim = cfg.kv_heads * cfg.head_dim;
         const inter = cfg.intermediate;
-        const host_ids = try gpa.alloc(u32, rows);
-        errdefer gpa.free(host_ids);
-        const host_pos = try gpa.alloc(i64, rows);
-        errdefer gpa.free(host_pos);
         var e: Engine = .{
             .gpa = gpa,
             .d = d,
@@ -137,11 +136,14 @@ pub const Engine = struct {
             .max_logit_rows = logit_rows,
             .normed_cap_rows = normed_rows,
             .logit_cap_rows = logit_buf_rows,
-            .host_ids = host_ids,
-            .host_pos = host_pos,
+            .host_ids = &.{},
+            .host_pos = &.{},
             .sc = undefined,
         };
         errdefer e.deinit();
+        e.host_ids = try gpa.alloc(u32, rows);
+        e.host_pos = try gpa.alloc(i64, rows);
+        if (w.q4 == null and w.nvfp4 == null and w.exl3 == null) e.rounds = try dense_fwd.Rounds.init(gpa, cfg.layers);
         e.sc = .{
             .ids = try e.allocBuf(rows * @sizeOf(u32)),
             .positions = try e.allocBuf(rows * @sizeOf(i64)),
@@ -210,6 +212,7 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         e.graphs.deinit();
+        if (e.rounds) |*r| r.deinit(e.gpa);
         if (e.exl3_dense) |*de| de.unload();
         for (e.buffers.items) |*b| b.free();
         e.buffers.deinit(e.gpa);
@@ -349,98 +352,13 @@ pub const Engine = struct {
         if (e.w.q4 != null) return q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
         if (e.w.nvfp4 != null) return nv_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
         if (e.w.exl3 != null) return exl3_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
-        try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
+        try dense_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
     pub fn applyVisionOverrides(e: *const Engine, chains: []const Chain) !void {
         const vis = e.active_vis orelse return;
         const vops = e.vis_ops orelse return error.BuiltWithoutKernels;
         try vis_mod.applyOverrides(vops, e.s, vis, chains, e.sc.residual, @intCast(e.w.config.hidden));
-    }
-
-    fn runLayersDense(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
-        const cfg = &e.w.config;
-        const dt = cfg.dtype;
-        const elem: u64 = dt.byteSize();
-        const rows_u32: u32 = @intCast(total_rows);
-        const h: u32 = @intCast(cfg.hidden);
-        const q_dim: u32 = @intCast(cfg.heads * cfg.head_dim);
-        const kv_dim: u32 = @intCast(cfg.kv_heads * cfg.head_dim);
-        const inter: u32 = @intCast(cfg.intermediate);
-        const vocab: u32 = @intCast(cfg.vocab);
-        const rms_eps: f32 = @floatCast(cfg.rms_norm_eps);
-        const post_eps: f32 = @floatCast(cfg.post_norm_eps);
-        const qk_scale: f32 = @floatCast(cfg.qk_scale_factor);
-        const q_row_bytes: u64 = @as(u64, q_dim) * elem;
-        const kv_row_bytes: u64 = @as(u64, kv_dim) * elem;
-        const h_row_bytes: u64 = @as(u64, h) * elem;
-
-        try e.ops.launchEmbed(e.s, rows_u32, e.w.embed_tokens, e.sc.ids, e.sc.residual, h, vocab, rms_eps, dt);
-        try e.applyVisionOverrides(chains);
-        try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, e.w.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
-
-        layer_loop: for (e.w.layers, 0..) |ly, li| {
-            const is_last = (li + 1 == e.w.layers.len);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.q_proj, e.sc.q, q_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.k_proj, e.sc.k, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.v_proj, e.sc.v, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.gate_proj, e.sc.gate, q_dim, h, false);
-
-            const kv_slots = e.kv.slotsForLayer(li);
-            const ring_win = e.kv.ringWindowForLayer(li);
-            const is_full = cfg.isFull(li);
-            const theta = if (is_full) 0.0 else cfg.layer_theta[li];
-            var row_off: u64 = 0;
-            for (chains) |c| {
-                const c_rows: u32 = @intCast(c.tokens.len);
-                const k_cache = e.kv.kPtr(c.slot, li);
-                const v_cache = e.kv.vPtr(c.slot, li);
-                const q_ptr = e.sc.q + row_off * q_row_bytes;
-                const k_ptr = e.sc.k + row_off * kv_row_bytes;
-                const v_ptr = e.sc.v + row_off * kv_row_bytes;
-                const g_ptr = e.sc.gate + row_off * q_row_bytes;
-                const a_ptr = e.sc.attn_out + row_off * q_row_bytes;
-                const p_ptr = e.sc.positions + row_off * @sizeOf(i64);
-                try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
-                if (is_last and kv_only_final_layer) break :layer_loop;
-                try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
-                row_off += c_rows;
-            }
-
-            try e.lin.project(e.s, rows_u32, e.sc.attn_out, ly.o_proj, e.sc.sublayer, h, q_dim, false);
-            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_gate_proj, e.sc.mlp_gate, inter, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_up_proj, e.sc.mlp_up, inter, h, false);
-            try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.mlp_act, ly.mlp_down_proj, e.sc.sublayer, h, inter, false);
-
-            const next_w = if (is_last) e.w.final_norm else e.w.layers[li + 1].input_layernorm;
-            if (e.q4_ops) |q4_ops| {
-                const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
-                const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
-                var tap_ptr: u64 = 0;
-                var ntaps: u32 = 0;
-                var tap_idx: i32 = -1;
-                if (e.drafter) |dr| if (total_rows <= dr.max_ctx_rows) if (dr.c.tapIndexOf(li)) |ti| {
-                    if (write_taps) tap_ptr = dr.taps_buf;
-                    ntaps = dr.c.ntaps;
-                    tap_idx = ti;
-                };
-                // Suppressing stores must retain the fused update and residual rounding of a tapped layer.
-                if (cv_ptr != 0 or tap_idx >= 0) {
-                    try q4_ops.launchPostNormResidualFused(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
-                    continue;
-                }
-            }
-            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
-        }
-
-        if (emit_count == 0) return;
-        const emit_u32: u32 = @intCast(emit_count);
-        const head_in = e.sc.normed + @as(u64, emit_from) * h_row_bytes;
-        try e.lin.project(e.s, emit_u32, head_in, e.w.lm_head, e.sc.logits, vocab, h, true);
-        try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
-        try e.ops.launchArgmaxF32(e.s, emit_u32, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
     }
 
     /// Execute one combined DFlash-2 draft + 16-row target verify round in a single CUDA Graph (1 sync/round!).

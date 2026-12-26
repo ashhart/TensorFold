@@ -26,8 +26,7 @@ static void packed(int rows, int rounds) {
                 auto* y = output.data+1+size_t(first)*stride+col;
                 const auto* weight = w[reverse && i >= 2 ? 5-i : i].data;
                 if (prompt) {
-                    tf_q4wide_dense<<<dim3((p.n+31)/32,(count+127)/128),256>>>(
-                        x.data,weight,nullptr,nullptr,y,p,stride);
+                    ::prompt(x.data,weight,nullptr,nullptr,y,p,stride,true);
                     CUDA(cudaGetLastError());
                 } else {
                     tf_qwen4_projection<<<dim3((p.n+3)/4,count),128>>>(

@@ -58,9 +58,7 @@ pub fn attnIndex(l: usize) usize {
     return l / 4;
 }
 
-pub fn promote(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const promote = @import("bf16_round").value;
 
 pub const TpShape = struct {
     model: geometry.Shape,

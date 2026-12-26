@@ -402,10 +402,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var shown = try kv_pages.text(F, a, served.stream_bytes, layout, paged, kv_pages.enginePaged(loaded), kv_pages.allOnPages(loaded), @intCast(window), kept, o.kv8);
     if (counted.ledger) |lp| shown[0] = try @import("cuda_ledger.zig").text(a, lp, window);
     const store_limit = if (choice.limits) |bounds| bounds.snaps else try @import("cuda_streams.zig").shareStore(F, explicit, cache, counted.slots, if (paged) |p| p.snaps else 0);
-    const cache_text = try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or store_limit != null, counted.slots, paged, layout, counted.planned, shown[1]);
+    const shared = choice.tailed(F, loaded, paged, store_limit);
     h.startup = try std.fmt.allocPrint(gpa, @import("cuda_startup.zig").format, .{
-        capability,                     device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
-        try choice.text(a, cache_text), if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
+        capability,                                                                                                                                               device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
+        try shared.text(a, try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or store_limit != null, counted.slots, paged, layout, counted.planned, shown[1])), if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
     });
     errdefer gpa.free(h.startup);
     try @import("cuda_host_store.zig").open(h, F, gpa, loaded, o, a, io, g, kernels, kept, cache, share);
@@ -418,7 +418,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     }
     if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, if (stamps) |*b| b else null, problem)) return null;
     errdefer if (h.produce) |x| x.stop();
-    h.prompts = try choice.open(F, gpa, loaded, layout, store_limit);
+    h.prompts = try shared.open(F, gpa, loaded, layout, store_limit);
     errdefer if (h.prompts) |x| x.close();
     if (comptime @import("cuda_glm_disk.zig").serves(F)) if (@import("cuda_glm_page_disk.zig").wanted(F, share, o))
         try @import("cuda_glm_page_disk.zig").install(h, io, &g.ctx, loaded.target, kernels, o);

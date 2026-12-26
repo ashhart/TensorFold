@@ -20,6 +20,7 @@ pub const spiece = @import("spiece_load.zig");
 const Allocator = std.mem.Allocator;
 pub const Memo = @import("memo.zig").Memo;
 pub const split_barrier = @import("split_barrier.zig");
+pub const byte_join = @import("byte_join.zig");
 pub const eos = @import("checkpoint_eos"); // a shared module: std-only families read it too
 pub const identity = @import("identity.zig").identity; // what ids mean as loaded: what Recall keys its record by
 

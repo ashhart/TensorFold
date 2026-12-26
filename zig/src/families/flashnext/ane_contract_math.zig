@@ -54,9 +54,7 @@ pub fn bfBits(v: f32) u16 {
     return @intCast((u + 0x7fff + ((u >> 16) & 1)) >> 16);
 }
 
-pub fn bfValue(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const bfValue = @import("bf16_round").value;
 
 /// x rounded to bf16 as the kernels' fp32-to-bfloat conversions do (nearest even).
 pub fn bf(x: f64) f64 {

@@ -76,6 +76,8 @@ pub const gate_fast = @embedFile("gate_fast.metal");
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.
 pub const index = segs_h ++ @embedFile("index.metal") ++ "\n" ++ @embedFile("index_nax.metal");
+/// The INT8 prompt indexer, its own library beside the index helpers: the stated order, on integer group dots.
+pub const index_i8 = segs_h ++ @embedFile("index.metal") ++ "\n" ++ @embedFile("index_i8.metal");
 /// DeepSeek V4.1 Engram: FP8 row dequantisation, F16 wkv, the gate and the residual add.
 pub const engram = @embedFile("engram.metal");
 /// DeepSeek-V4.1's MoE route: the top-k of sqrt(softplus(logit)) + bias, per row (deepseek_v41/route.metal).

@@ -58,11 +58,16 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor) ![2]Tensor {
             if (comptime @hasDecl(G, "projectPair")) {
+                const utq_active = comptime (@hasField(G, "utq") and @hasDecl(G, "UtqWeights") and G.UtqWeights != void);
+                const utq_pair = utq_active and o.gpu.utq != null and o.gpu.utq.?.in_verify and
+                    a.params.format == .bf16 and b.params.format == .bf16 and !a.isUtq() and !b.isUtq() and
+                    !a.isFitq() and !b.isFitq() and a.exl3_halves == 0 and b.exl3_halves == 0;
+                const exl3_pair = a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= 16;
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-                const exl3_ok = a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= most and x.rows <= 16;
+                const exl3_ok = exl3_pair and x.rows <= most and x.rows <= 16;
                 const fitq_ok = a.isFitq() and b.isFitq();
                 const full_ok = (comptime @hasDecl(G, "takesFullRows")) and o.gpu.takesFullRows(a) and o.gpu.takesFullRows(b) and x.rows <= 16;
-                if (o.trace == null and (exl3_ok or fitq_ok or full_ok) and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                if ((utq_pair or exl3_ok or fitq_ok or full_ok) and o.trace == null and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
                     const mark = o.scratch.used;
                     const ya = try o.take(x.rows, @intCast(a.params.n));
                     const yb = try o.take(x.rows, @intCast(b.params.n));
@@ -70,7 +75,15 @@ pub fn Ops(comptime G: type) type {
                     try o.scratch.rewind(mark);
                 }
             }
+            o.shareInput(true);
+            defer o.shareInput(false);
             return .{ try o.project(a, x), try o.project(b, x) };
+        }
+        /// UTQ matrices that share signs rotate one input once while nothing else writes it.
+        fn shareInput(o: *Self, on: bool) void {
+            if (comptime @hasField(G, "utq") and @hasDecl(G, "UtqWeights") and G.UtqWeights != void) {
+                if (comptime @hasDecl(G.UtqWeights, "shareInput")) if (o.gpu.utq) |*u| u.shareInput(on);
+            }
         }
         pub fn projectInto(o: *Self, matrix: Model.Matrix, x: Tensor, y: Tensor) !void {
             if (comptime has_clef) if (o.gpu.clef) |*k| return k.linear(try o.gpu.encoder(), matrix, x, y, 0);
@@ -82,7 +95,8 @@ pub fn Ops(comptime G: type) type {
             const wide_prompt = if (comptime G.kind == .cuda and @hasField(G, "prompt_active")) o.gpu.prompt_active else false;
             const full_rows = (comptime @hasDecl(G, "takesFullRows")) and o.gpu.takesFullRows(matrix);
             const most: usize = if (wide_prompt or matrix.isFitq() or full_rows) x.rows else if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-            if (x.rows <= most) {
+            const wide_utq = @hasDecl(G, "UtqWeights") and G.kind == .cuda and G.UtqWeights != void and (matrix.isUtq() or (o.gpu.utq != null and !o.gpu.utq.?.in_verify and matrix.params.format == .bf16));
+            if (x.rows <= most or wide_utq) {
                 try o.projectInto(matrix, x, y);
                 return y;
             }
@@ -338,6 +352,8 @@ pub fn Ops(comptime G: type) type {
             if (comptime @hasDecl(G, "projectPacked")) {
                 if (try o.gpu.projectPacked(matrices, x, out)) return out;
             }
+            o.shareInput(true);
+            defer o.shareInput(false);
             var start_idx: usize = 0;
             var start_col: usize = 0;
             if (comptime @hasDecl(G, "projectPackedPrefix")) {
@@ -352,7 +368,7 @@ pub fn Ops(comptime G: type) type {
                 for (matrices[start_idx..]) |m| {
                     if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
                     const n: usize = @intCast(m.params.n);
-                    try o.projectInto(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
+                    try o.projectInto(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16, .allocation_bytes = n * 2 });
                     col += n;
                 }
                 return out;

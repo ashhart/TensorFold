@@ -8,6 +8,7 @@ const rig_ = @import("contract_rig.zig");
 const contract = core.contract;
 const c = contract.spec;
 const g = contract.gates;
+const quant = contract.quant;
 const grouped = cuda.grouped;
 const ex_ = cuda.experts;
 const Mx = ex_.Mxfp4Experts;
@@ -133,9 +134,7 @@ pub const Experts = struct {
 
     /// Weight i of its row: code `q` times 2^(s - 127) in bf16, exact for the scales Mxfp4Experts takes, -0 kept.
     fn decoded(q: u8, s: u8) u16 {
-        const mag = [8]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-        const b: u32 = @bitCast(mag[q & 7] * @as(f32, @bitCast(@as(u32, s) << 23)));
-        return @intCast((b >> 16) | (if (q & 8 != 0) @as(u32, 0x8000) else 0));
+        return @intCast(quant.mxfp4(q, s).round(quant.bf16));
     }
 
     fn setCode(self: *Experts, i: usize, q: u8) void {

@@ -16,14 +16,19 @@ pub fn identity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
     const config = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
     try hashJsonValue(&h, try std.json.parseFromSliceLeaky(std.json.Value, a, config, .{}), false);
     for (try shards(a, io, dir, &h)) |name| {
-        h.update(name);
         const file = try Io.Dir.cwd().openFile(io, try std.fs.path.join(a, &.{ dir, name }), .{});
         defer file.close(io);
         const size = try file.length(io);
-        h.update(std.mem.asBytes(&size));
-        h.update(try header(a, io, file, size));
+        hashShard(&h, name, size, try header(a, io, file, size));
     }
     return h.finalResult();
+}
+
+/// One shard's part of `identity`, for a reader that already holds its JSON header (fit_checkpoint.read).
+pub fn hashShard(h: *Sha256, name: []const u8, size: u64, text: []const u8) void {
+    h.update(name);
+    h.update(std.mem.asBytes(&size));
+    h.update(text);
 }
 
 /// The shard names `Content` reads, in name order: the index's, model.safetensors, or the numbered shards.
@@ -86,7 +91,7 @@ fn numberedShard(name: []const u8) bool {
 }
 
 /// The index's shard names (or the one model.safetensors) in name order, each once; the index text goes into `h`.
-fn shards(a: std.mem.Allocator, io: Io, dir: []const u8, h: ?*Sha256) ![]const []const u8 {
+pub fn shards(a: std.mem.Allocator, io: Io, dir: []const u8, h: ?*Sha256) ![]const []const u8 {
     const index = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
     const text: ?[]const u8 = Io.Dir.cwd().readFileAlloc(io, index, a, .limited(1 << 26)) catch |err| switch (err) {
         error.FileNotFound => null,

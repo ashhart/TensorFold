@@ -116,7 +116,7 @@ pub const Store = struct {
         try cuda.tfq3_format.row_signs.glmNonMoeDirectory(io, dir);
         const s = try gpa.create(Store);
         errdefer gpa.destroy(s);
-        const page_disk = if (@import("profile").get(.TF_KV_PAGE_DISK)) |v| std.mem.eql(u8, v, "1") else false;
+        const page_disk = @import("profile").pageTier();
         const root: []u8 = if (page_disk) try gpa.dupe(u8, dir) else &.{};
         errdefer gpa.free(root);
         const page_stamp = if (page_disk) try @import("cuda_page_identity.zig").stamps(gpa, io, dir) else null;

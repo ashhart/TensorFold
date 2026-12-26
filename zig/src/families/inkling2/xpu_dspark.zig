@@ -17,8 +17,8 @@ pub const key_chunk = 256;
 pub const step_chunk = 4096;
 /// Target taps a row carries: the three tapped visits and the final norm, mixed by the drafter's softmax rows.
 pub const taps = 4;
-/// Rows of a slot's saved verify-window taps (the lane's widest window).
-pub const win_rows = 16;
+/// Rows of a slot's saved taps: the host's prompt chunk (a verify window is at most 16 of them).
+pub const win_rows = 64;
 /// The fixed 8-key head of the kernels: dspark.cl's 24 query heads over 8 key heads of 128.
 pub const heads = 24;
 pub const kv_heads = 8;

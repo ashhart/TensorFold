@@ -79,11 +79,11 @@ const World = struct {
     rows: [most][page]u32 = @splat(@splat(0)),
     now: i96 = 0,
 
-    const Setup = struct { pages: usize, snaps: usize, forks: usize = 8, room: usize = most, blob: usize = 0, planned: bool = false, family: *const Family.VTable = &Family.listed };
+    const Setup = struct { pages: usize, snaps: usize, forks: usize = 8, room: usize = most, blob: usize = 0, planned: bool = false, lookahead: u32 = 0, family: *const Family.VTable = &Family.listed };
 
     fn init(w: *World, o: Setup) !void {
         w.* = .{ .pool = try Pool.init(gpa, o.pages, page_bytes), .family = .{ .pool = &w.pool, .blob = o.blob }, .store = undefined };
-        const rules: radix.Rules = .{ .page = page, .min_gap = 8, .min_prompt = 0, .planned = o.planned, .grid = if (o.planned) 8 else 0 };
+        const rules: radix.Rules = .{ .page = page, .min_gap = 8, .min_prompt = 0, .planned = o.planned, .grid = if (o.planned) 8 else 0, .lookahead = o.lookahead };
         w.store = try radix.Store.init(gpa, .{ .ptr = &w.family, .vtable = o.family }, radix.pagesOf(Pool, &w.pool, page_bytes), rules);
         w.store.limit(.{ .pages = o.pages, .snaps = o.snaps });
         w.store.forks.limits = .{ .forks = o.forks, .pages = o.room };
@@ -167,7 +167,7 @@ const World = struct {
         for (names[0..n], 0..) |count, id| {
             try expectEqual(count, w.store.forks.holds.counts.get(@intCast(id)) orelse 0);
             if (count == 0) continue;
-            try expect(refs[id] > leased[id]); // the tree or its state holds it too, so nobody counts it reclaimable
+            try expect(refs[id] > leased[id]); // the tree or its state holds it too: it is not reclaimable
             refs[id] += 1;
         }
         try testing.expectEqualSlices(u32, refs[0..n], w.pool.refs);
@@ -305,8 +305,10 @@ test "a branch names its fork's key and salt, repeats every token, and has a chu
     const alice: forks.Owner = @as([32]u8, @splat(1));
     const bob: forks.Owner = @as([32]u8, @splat(2));
     const trunk = words(17, 1);
-    _ = try w.admit(.salted(&trunk, 7), 16, 5);
-    w.end(0);
+    for ([_]u32{ 8, 16 }) |at| {
+        _ = try w.admit(.salted(trunk[0 .. at + 1], 7), at, at / page + 1);
+        w.end(0);
+    }
     const s = &w.store;
     const id: Id = @splat(1);
     _ = try forks.open(s, .{ .id = id, .owner = alice, .q = .salted(&trunk, 7), .base = 16, .ttl_ns = 10 }, 0);
@@ -320,10 +322,15 @@ test "a branch names its fork's key and salt, repeats every token, and has a chu
     edited[3] += 1;
     try expectError(error.ForkMismatch, forks.attach(s, id, alice, .salted(&edited, 7), 0));
     try expectError(error.ForkMismatch, forks.attach(s, id, alice, .of(&key), 0));
-    try expectError(error.ForkMismatch, forks.attach(s, id, alice, .salted(key[0..16], 7), 0)); // nothing to prefill
+    try expectError(error.ForkMismatch, forks.attach(s, id, alice, .salted(key[0..16], 7), 0)); // it adds nothing
     var planned = q;
-    planned.starts = &.{12}; // its chunk from 12 runs across the fork: other arithmetic
-    try expectError(error.ForkUnaligned, forks.attach(s, id, alice, planned, 0));
+    for ([_][]const u32{ &.{12}, &.{ 8, 12 } }) |starts| { // a chunk from 12 runs across the fork
+        planned.starts = starts;
+        try expectError(error.ForkUnaligned, forks.attach(s, id, alice, planned, 0)); // nor will the state at 8 do
+    }
+    var partly = q;
+    partly.prompt_len += 1; // a key that does not name every row resumes nothing
+    try expectError(error.ForkUnaligned, forks.attach(s, id, alice, partly, 0));
     planned.starts = &.{ 12, 16 };
     forks.detach(s, try forks.attach(s, id, alice, planned, 0), 0);
     forks.detach(s, try forks.attach(s, id, alice, q, 0), 0);
@@ -432,6 +439,29 @@ test "a fork covers the whole base or says so, and never makes a state of its ow
     try w.close();
 }
 
+test "a fork pins no state that read past the shared text, so a branch may go on from there with any token" {
+    for ([_]bool{ false, true }, [_]u32{ 12, 8 }) |planned, below| {
+        var w: World = undefined;
+        try w.init(.{ .pages = 32, .snaps = 4, .planned = planned, .lookahead = 1 });
+        const trunk = words(18, 1);
+        try w.send(&trunk, 16, 5); // its state at 16 read token 16, which only this prompt need have
+        try expectError(error.ForkNotCached, w.open(1, &trunk, 16));
+        try expectEqual(@as(u32, 16), (try w.open(1, &trunk, 17)).at); // one token further, every branch has it
+        const longer = branch(17, 1, 0);
+        try expectEqual(@as(u32, 16), try w.descend(@splat(1), .of(&longer), 17, 6));
+        const early = branch(16, 1, 1);
+        try expectError(error.ForkMismatch, w.descend(@splat(1), .of(&early), 16, 6)); // not what the state read
+        const other = words(18, 2);
+        try w.send(other[0..14], 12, 4);
+        try w.send(&other, 16, 5);
+        try expectEqual(below, (try w.open(2, &other, 16)).at); // not at 16, though a state is there
+        const key = branch(16, 2, 0);
+        try expectEqual(below, try w.descend(@splat(2), .of(&key), 16, 6));
+        try w.check();
+        try w.close();
+    }
+}
+
 test "a state's own pages are held with it, or counted against the room when its family does not list them" {
     for ([_]bool{ true, false }) |lists| {
         var w: World = undefined;
@@ -480,7 +510,7 @@ test "a fork that runs out of memory holds nothing" {
 }
 
 /// What the random runs met.
-const Met = struct { opened: usize = 0, branched: usize = 0, refused: usize = 0, lost: usize = 0, alone: usize = 0 };
+const Met = struct { opened: usize = 0, branched: usize = 0, ahead: usize = 0, refused: usize = 0, lost: usize = 0, alone: usize = 0 };
 
 /// One random run of prompts, forks, branches, deletes, flushes and failures, recounted after every step.
 fn run(seed: usize, met: *Met) !void {
@@ -491,23 +521,28 @@ fn run(seed: usize, met: *Met) !void {
     const blob = seed % 3;
     const snaps = 3 + seed % 3;
     const pages = 11 + snaps * blob + 9 + seed % 13;
+    const ahead: u32 = @intFromBool(seed % 2 == 1);
     var w: World = undefined;
-    try w.init(.{ .pages = pages, .snaps = snaps, .forks = 4, .room = forks.room(pages, 11, snaps, blob), .blob = blob });
+    try w.init(.{ .pages = pages, .snaps = snaps, .forks = 4, .room = forks.room(pages, 11, snaps, blob), .blob = blob, .lookahead = ahead });
     for (0..80) |serial| {
         w.now += rnd.uintLessThan(u8, 3);
         w.family.fail_restore = rnd.uintLessThan(u8, 12) == 0;
         const k = rnd.uintLessThan(u8, 3);
         const history = 8 * (1 + rnd.uintLessThan(u32, 4));
         const key = try arena.allocator().alloc(u32, history + 1 + rnd.uintLessThan(u32, 7));
-        for (key, 0..) |*t, i| t.* = if (i < 8) @intCast(i) else 1000 * (@as(u32, k) + 1) + @as(u32, @intCast(i)); // 8 words all share
+        // the first 8 words are every conversation's
+        for (key, 0..) |*t, i| t.* = if (i < 8) @intCast(i) else 1000 * (@as(u32, k) + 1) + @as(u32, @intCast(i));
         const live = w.store.forks.list.items;
         switch (rnd.uintLessThan(u8, 14)) {
             0...3 => if (w.admit(.of(key), history, 11)) |_| {} else |e| if (e != error.LaneMemory) return e,
             4...5 => {
+                const base = history + rnd.uintLessThan(u32, 2);
                 var id: Id = @splat(k);
                 id[1] = @intCast(serial);
-                const o: forks.Open = .{ .id = id, .q = .of(key), .base = history, .least = if (rnd.boolean()) 1 else null, .ttl_ns = 12 };
-                if (forks.open(&w.store, o, w.now)) |_| {
+                id[2] = @intCast(base);
+                const o: forks.Open = .{ .id = id, .q = .of(key), .base = base, .least = if (rnd.boolean()) 1 else null, .ttl_ns = 12 };
+                if (forks.open(&w.store, o, w.now)) |x| {
+                    try expect(x.at + ahead <= base); // its state read only what every branch repeats
                     met.opened += 1;
                 } else |e| if (e == error.OutOfMemory) return e;
             },
@@ -515,12 +550,14 @@ fn run(seed: usize, met: *Met) !void {
                 const x = live[rnd.uintLessThan(usize, live.len)];
                 const at = x.at;
                 const id = x.id; // attaching may free `x`, its time over
-                const mine = try arena.allocator().alloc(u32, at + 1 + rnd.uintLessThan(u32, 8));
+                const shared = rnd.intRangeAtMost(u32, at + ahead, id[2]); // how much of the base it repeats
+                const mine = try arena.allocator().alloc(u32, shared + 1 + rnd.uintLessThan(u32, 7));
                 for (mine, 0..) |*t, i| t.* = if (i < 8) @intCast(i) else 1000 * (@as(u32, id[0]) + 1) + @as(u32, @intCast(i));
-                for (mine[at..]) |*t| t.* = 9000 + @as(u32, @intCast(serial));
+                for (mine[shared..]) |*t| t.* = 9000 + @as(u32, @intCast(serial));
                 if (w.descend(id, .of(mine), @intCast(mine.len - 1), 10 + rnd.uintLessThan(usize, 2))) |from| {
                     try expect(from >= at);
                     met.branched += 1;
+                    met.ahead += ahead;
                 } else |e| switch (e) {
                     error.ForkLost => met.lost += 1,
                     error.LaneMemory, error.ForkNotFound => met.refused += 1,
@@ -537,7 +574,7 @@ fn run(seed: usize, met: *Met) !void {
                 1 => _ = try w.store.forgetPrefix(key[0..@min(key.len, 9 + rnd.uintLessThan(usize, 8))], null),
                 else => {
                     while (w.streams.items.len > 0) w.end(0);
-                    _ = try w.admit(.of(key), history, 11); // alone, the largest request always fits beside the forks
+                    _ = try w.admit(.of(key), history, 11); // alone, the largest request fits beside the forks
                     met.alone += w.store.forks.states;
                 },
             },
@@ -550,5 +587,5 @@ fn run(seed: usize, met: *Met) !void {
 test "random forks, branches, deletes, flushes and failed restores leave every count exact" {
     var met: Met = .{};
     for (0..200) |seed| try run(seed, &met);
-    try expect(met.opened > 0 and met.branched > 0 and met.refused > 0 and met.lost > 0 and met.alone > 0);
+    try expect(met.opened > 0 and met.branched > met.ahead and met.ahead > 0 and met.refused > 0 and met.lost > 0 and met.alone > 0);
 }

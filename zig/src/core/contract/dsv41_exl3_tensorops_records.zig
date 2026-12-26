@@ -35,7 +35,7 @@ pub const records = [_]M{
     dense("tf_exl3_to_dense_h12_bm32", 32),
     dense_mhalf("tf_exl3_to_dense_h12_bm64"),
     dense("tf_exl3_to_dense_h12_bm32t", 16),
-    .{ .name = base ++ "moe tf_exl3_to_moe_plan", .threads = 512, .tg_memory = 2048, .reserved = 512, .offline = false },
+    .{ .name = base ++ "moe tf_exl3_to_moe_plan", .threads = 512, .tg_memory = 4112, .reserved = 512, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_moe_rot_in", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_moe_h4_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },
     .{ .name = base ++ "moe tf_exl3_to_moe_h5_bm16", .threads = 128, .tg_memory = 8192, .reserved = 128, .offline = false },

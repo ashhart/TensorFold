@@ -54,6 +54,8 @@ const columns = @import("launches/columns.zig");
 const vision = @import("launches/vision.zig");
 const dense_text = @import("launches/dense_text.zig");
 pub const draft = @import("launches/draft.zig");
+/// The MLX entries and each GPU's choice of them, for host checks of the tile a product takes.
+pub const mlx_entries = @import("launches/mlx_entries.zig");
 pub const exl3 = @import("launches/exl3.zig");
 pub const exl3_hc = @import("launches/exl3_hc.zig");
 pub const exl3_mul24 = @import("launches/exl3_mul24.zig");

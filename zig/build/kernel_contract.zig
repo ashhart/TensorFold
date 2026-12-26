@@ -27,7 +27,9 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
+    if (b.top_level_steps.get("test-lfm-metal-argmax-host")) |lfm_argmax| step.dependOn(&lfm_argmax.step);
     @import("clef_cuda_contract.zig").hostTest(b, step);
+    @import("rms_norm_test.zig").hostTest(b, step);
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
         .target = b.graph.host,
@@ -275,7 +277,6 @@ fn nemochonkGdpSources(b: *std.Build) *std.Build.Module {
 fn nemochonkExl3Sources(b: *std.Build) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/nemochonk/exl3_sources.zig") });
 }
-
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     root.addImport("fitq_plan", @import("metal_fitq_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug, engine));
@@ -295,6 +296,7 @@ pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Bui
 
 /// macOS: tf-kernel-contract over the engine's Metal kernels; `kernel-contract` runs it on this Mac's GPU.
 pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal_mod: *std.Build.Module, engine: *std.Build.Module, sources: *std.Build.Module, kimi_metallib: *std.Build.Module, nemochonk_metallib: *std.Build.Module, test_step: *std.Build.Step) void {
+    @import("qwen4.zig").utqFusedGpu(b, target, engine);
     @import("rotary_sweep.zig").steps(b, target, metal_mod);
     @import("ling_forward.zig").steps(b, target, optimize, metal_mod, sources, kimi_metallib);
     const inkling2_metal = engine.import_table.get("inkling2_metal").?;
@@ -391,6 +393,9 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const fd_qual_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_fast_decode_qual.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| fd_qual_root.addImport(name, m);
     b.step("test-dsv41-exl3-fast-decode-qual", "Fast decode full admitted-domain precision qualification sweep (Metal, CPU FP64)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fd_qual_root, .filters = &.{"dsv41 exl3 qual:"} })).step);
+    const ozaki_qual_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_ozaki_qual.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ozaki_qual_root.addImport(name, m);
+    b.step("test-dsv41-exl3-ozaki-qual", "Ozaki-II dense/shared exact rows=1..N qualification").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ozaki_qual_root, .filters = &.{"ozaki qual:"} })).step);
     const ink2_fp8_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_fp8_prefill.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_fp8_root.addImport(name, m);
     b.step("test-inkling2-fp8-contract", "Inkling 2 Mini Block-FP8 and prefill tl128 NAX gates 1-4 and planted controls on Metal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ink2_fp8_root, .filters = &.{"inkling2 fp8 contract:"} })).step);
@@ -456,6 +461,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const q4_wide_paired_run = b.addRunArtifact(q4_wide_paired);
     q4_wide_paired_run.has_side_effects = true;
     b.step("test-qwen4-wide-paired", "Paired wide vs scalar Metal weight-only projection bytes across Qwen4 geometry and edges on this GPU").dependOn(&q4_wide_paired_run.step);
+    @import("rms_norm_test.zig").metalTest(b, target, optimize, metal_mod, sources);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,

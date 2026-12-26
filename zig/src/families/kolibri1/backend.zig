@@ -187,9 +187,10 @@ pub const Kolibri = struct {
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
         if ((l.fill orelse l.len) != at) return error.NotAtMark; // a state is copied only where the pass stands
         if (x.prompts == null) return snap.save(x.gpa, x.m, x.s, l.slot, at, 0, &.{});
-        // TF_KV_SHARE: the store holds [0, at) as pages, and the sliding rings in pages it holds too
-        var blob = try kp.holdBlob(x.gpa, &x.pool.?, snap.blobPages(x.m, at, at));
-        return snap.save(x.gpa, x.m, x.s, l.slot, at, at, blob) catch |e| {
+        const from = snap.edge(at);
+        var blob = try kp.holdBlob(x.gpa, &x.pool.?, snap.blobPages(x.m, at, from));
+        return snap.save(x.gpa, x.m, x.s, l.slot, at, from, blob) catch |e| {
+            x.s.synchronize() catch {}; // an earlier piece may already be queued
             kp.dropBlob(x.gpa, &x.pool.?, &blob);
             return e;
         };
@@ -208,6 +209,7 @@ pub const Kolibri = struct {
     }
 
     pub fn dropState(x: *Kolibri, k: *snap.Saved) void {
+        if (x.pending == k) x.pending = null; // promise can evict a root tail between plan and restore
         if (k.blob.len > 0) {
             x.s.synchronize() catch {}; // a restore's queued copies out of them are done
             kp.dropBlob(x.gpa, &x.pool.?, &k.blob);
@@ -272,6 +274,7 @@ pub const Kolibri = struct {
         const p = s.prompt();
         if (p.len == 0) return error.EmptyPrompt;
         if (!limits.fits(x.m.context, p.len, @as(usize, s.max_new))) return error.PastContext;
+        defer x.pending = null; // also on failed planning, slot reservation or mapping
         const got = try x.lanes.getOrPut(x.gpa, s);
         if (!got.found_existing) {
             var lease: kv.Lease = .{};
@@ -304,7 +307,7 @@ pub const Kolibri = struct {
         s.cached = 0;
         s.rebuilt = null;
         s.fed = 0;
-        l.fill = if (x.prompts != null) try x.resumeShared(s, l) else x.resumeAt(s, l, p.len);
+        l.fill = if (x.prompts != null) try snap.resumeShared(x.m, x.s, l.slot, x.pending, l.from, s) else x.resumeAt(s, l, p.len);
         s.fill_at.store(@intCast(l.fill.?), .monotonic);
         if (x.rebuild(s)) |from| l.fill = from;
         return l;
@@ -334,16 +337,6 @@ pub const Kolibri = struct {
         };
         s.cached = k.at;
         return k.at;
-    }
-
-    /// TF_KV_SHARE: where the adopted pages end, the pending rings put in (a failure fails the pass: pages are shared).
-    fn resumeShared(x: *Kolibri, s: *Stream, l: *Lane) !usize {
-        const k = x.pending orelse return if (l.from == 0) 0 else error.KeptStateMismatch;
-        x.pending = null;
-        if (k.at != l.from) return error.KeptStateMismatch;
-        try snap.restore(x.m, x.s, l.slot, k);
-        s.cached = l.from;
-        return l.from;
     }
 
     /// TF_KV_SHARE: at mark `at` the store takes the lane's pages and rings; pages it held already replace the lane's.

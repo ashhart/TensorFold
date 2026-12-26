@@ -30,15 +30,11 @@ pub fn geometry(kind: Kind, nkeys: usize) Geo {
 }
 
 pub fn e2m1(code: u8) f32 {
-    const e: u32 = (code >> 1) & 3;
-    const m: f32 = @floatFromInt(code & 1);
-    const v: f32 = if (e == 0) m * 0.5 else std.math.ldexp(m + 2, @as(i32, @intCast(e)) - 2);
-    return if (code & 8 != 0) -v else v;
+    return contract.quant.singles.e2m1[code];
 }
 
 pub fn e8m0(code: u8) f32 {
-    if (code == 255) return std.math.nan(f32);
-    return std.math.ldexp(@as(f32, 1), @as(i32, code) - 127);
+    return contract.quant.singles.ue8m0[code];
 }
 
 /// ReLU keeping a NaN, as the kernel does (a max against zero would turn it into 0).

@@ -84,9 +84,7 @@ pub fn dequant(blk: *const [block_bytes]u8, i: usize) f32 {
     return c.dl * @as(f32, @floatFromInt(code(blk, i))) - c.ml;
 }
 
-pub fn bf16ToF32(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+pub const bf16ToF32 = @import("bf16_round").value;
 
 /// Round to nearest even; a NaN keeps its sign and top payload bits and stays quiet.
 pub fn f32ToBf16(f: f32) u16 {

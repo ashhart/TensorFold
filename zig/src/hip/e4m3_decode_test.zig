@@ -1,6 +1,6 @@
 //! Exhaustive host bit-exact tests for branchless FTZ-immune OCP E4M3FN -> FP32 and FP16x2 decode.
 const std = @import("std");
-const fp8 = @import("core").quant.fp8;
+const quant = @import("core").contract.quant;
 const T = std.testing;
 
 extern "c" fn tf_e4m3_f32(c: u32) u32;
@@ -16,20 +16,12 @@ fn isF16Subnormal(bits: u16) bool {
     return (bits & 0x7c00) == 0 and (bits & 0x03ff) != 0;
 }
 
-test "HIP E4M3 branchless FP32 decode: exhaustive 256-code IEEE-754 bit-exact check against core.quant.fp8" {
+test "HIP E4M3 branchless FP32 decode: every one of the 256 codes is the quant contract's word bit for bit" {
     for (0..256) |i| {
         const b: u8 = @intCast(i);
         const got_bits = tf_e4m3_f32(b);
         try T.expectEqual(tf_e4m3_old_lds(b), got_bits);
-        const ref = fp8.e4m3(b);
-        if (b & 0x7f == 0x7f) {
-            try T.expect(std.math.isNan(ref));
-            try T.expectEqual(@as(u32, 0x7fc00000), got_bits);
-            continue;
-        }
-        const ref_f32: f32 = @floatCast(ref);
-        const want_bits: u32 = @bitCast(ref_f32);
-        try T.expectEqual(want_bits, got_bits);
+        try T.expectEqual(quant.e4m3(b).round(quant.fp32), got_bits);
         try T.expect(!isF32Subnormal(got_bits));
     }
     try T.expectEqual(@as(u32, 0x00000000), tf_e4m3_f32(0x00));
@@ -64,13 +56,7 @@ test "HIP E4M3 branchless FP16 and packed FP16x2 decode: exhaustive 256-code exa
         const b: u8 = @intCast(i);
         const got_f16 = tf_e4m3_f16(b);
         try T.expect(!isF16Subnormal(got_f16));
-        const ref = fp8.e4m3(b);
-        if (b & 0x7f == 0x7f) {
-            try T.expectEqual(@as(u16, 0x7e00), got_f16);
-        } else {
-            const want_f16: u16 = @bitCast(@as(f16, @floatCast(ref)));
-            try T.expectEqual(want_f16, got_f16);
-        }
+        try T.expectEqual(quant.e4m3(b).round(quant.fp16), got_f16);
         const partner: u8 = @intCast(255 - i);
         const pair: u32 = @as(u32, b) | (@as(u32, partner) << 8);
         const packed_f16 = tf_e4m3_pair(pair);

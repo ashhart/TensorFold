@@ -12,15 +12,11 @@ const nan = std.math.nan(f32);
 pub const exp_spread: f64 = 0x1p-20;
 
 pub fn fp4(code: u8) f32 {
-    const mags = [8]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-    return if (code & 8 != 0) -mags[code & 7] else mags[code & 7];
+    return contract.quant.singles.e2m1[code];
 }
 
 pub fn e4m3(code: u8) f32 {
-    const e: i32 = (code >> 3) & 15;
-    const m: f32 = @floatFromInt(code & 7);
-    const v: f32 = if (e == 0) std.math.ldexp(m, -9) else std.math.ldexp(1 + m / 8, e - 7);
-    return if (code & 0x80 != 0) -v else v;
+    return contract.quant.singles.e4m3[code];
 }
 
 pub fn pow2(e: i32) f32 {

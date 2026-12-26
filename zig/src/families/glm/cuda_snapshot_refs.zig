@@ -19,6 +19,13 @@ pub fn give(e: anytype, ids: []u32) void {
     e.gpa.free(ids);
 }
 
+/// The pool pages kept state `id` holds itself, whatever ids its tree path names; a follower's states hold none.
+pub fn own(e: anytype, id: u64) []const u32 {
+    if (e.share.rank != 0) return &.{};
+    const s = e.snaps.get(id) orelse return &.{};
+    return s.shared_ids;
+}
+
 /// Idle snapshots may release their own prefix holds; tree paths, leases and other snapshots retain theirs.
 pub fn reclaimable(e: anytype, id: u64) bool {
     if (!active(e) or e.share.rank != 0) return false;

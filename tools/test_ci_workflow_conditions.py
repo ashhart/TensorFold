@@ -9,6 +9,12 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def zig_targets(run):
+    """Name the steps one `zig build` command line asks for, without its options or the timeout's value."""
+    words = run.split()
+    return {word for before, word in zip(words[1:], words[2:]) if not word.startswith("-") and before != "--test-timeout"}
+
+
 class WorkflowConditionTests(unittest.TestCase):
     def test_only_same_repository_landing_trains_can_skip_jobs(self):
         expected_skips = {"app.yml": 5, "no-gpu.yml": 1, "pr-fast.yml": 1, "web.yml": 4, "zig-fmt.yml": 1}
@@ -33,9 +39,9 @@ class WorkflowConditionTests(unittest.TestCase):
                 self.assertEqual(count, expected_count)
 
     def test_heavy_no_gpu_jobs_run_on_main_nightly_and_dispatch_only(self):
-        # 29 Nov: these four run on main, the nightly schedule and dispatch; trains run their checks in local CI
+        # These three heavy jobs stay on main, nightly, and dispatch; landing trains run them in local CI.
         workflow = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())
-        for job_name in ("zig-b", "zig-windows", "release-paths", "zig-macos-dev-tools"):
+        for job_name in ("zig-b", "zig-windows", "zig-macos-dev-tools"):
             with self.subTest(job=job_name):
                 self.assertEqual(str(workflow["jobs"][job_name].get("if", "")), "${{ github.event_name != 'pull_request' }}")
 
@@ -43,7 +49,7 @@ class WorkflowConditionTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())
         jobs = workflow["jobs"]
         self.assertIn("changes", jobs)
-        for job_name in ("comfyui-moss-installer", "benchmark-clients", "pytest", "zig"):
+        for job_name in ("comfyui-moss-installer", "benchmark-clients", "pytest", "zig", "release-paths"):
             needs = jobs[job_name].get("needs", [])
             if isinstance(needs, str):
                 needs = [needs]
@@ -69,6 +75,28 @@ class WorkflowConditionTests(unittest.TestCase):
         zig_steps = {s.get("name"): s for s in workflow["jobs"]["zig"]["steps"] if s.get("name")}
         self.assertEqual(str(zig_steps["zig build PR fast host suite"].get("if", "")), "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(str(zig_steps["zig build test-host-a"].get("if", "")), "${{ github.event_name != 'pull_request' }}")
+
+    def test_every_pr_zig_suite_is_in_the_shard_that_saves_the_cache(self):
+        # Pull requests restore the cache main's `zig` job saves; a suite it never builds starts cold every time.
+        steps = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())["jobs"]["zig"]["steps"]
+        runs = {s.get("name"): str(s.get("run", "")) for s in steps}
+        pr, main = zig_targets(runs["zig build PR fast host suite"]), zig_targets(runs["zig build test-host-a"])
+        policy = (ROOT / "zig/build/host_tests.zig").read_text()
+        pinned = set(re.findall(r'"([^"]+)"', policy.split("const heavy_a = ", 1)[1].split("};", 1)[0]))
+        self.assertIn("test-cuda-host", pr)
+        self.assertIn("test-host-a", main)
+        self.assertEqual(sorted(pr - pinned - main), [])
+
+    def test_host_jobs_build_native_cpu_with_their_suite(self):
+        # Built alone after the suite, this one large optimized executable leaves the runner's other cores idle.
+        jobs = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())["jobs"]
+        for job_name, suites in (("zig", 2), ("zig-windows", 1)):
+            builds = [zig_targets(s["run"]) for s in jobs[job_name]["steps"] if s.get("run", "").startswith("zig build")]
+            with self.subTest(job=job_name):
+                self.assertEqual(len(builds), suites)
+                for targets in builds:
+                    self.assertIn("native-cpu", targets)
+                    self.assertIn("fuzz-cortheon", targets)
 
     def test_pr_fast_checks_documentation_links_on_every_pr(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/pr-fast.yml").read_text())

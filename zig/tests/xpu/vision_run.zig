@@ -2,8 +2,9 @@
 const std = @import("std");
 const xpu = @import("xpu");
 const images = @import("xpu_contract_images");
-const Xv = @import("inkling2_xpu").vision;
-const host = @import("inkling2_vision_host");
+const ink = @import("inkling2_vision_run");
+const Xv = ink.plan.vision;
+const host = ink.host;
 const shim = @import("contract_inkling2_dev.zig");
 
 const V = Xv.Vision(shim);

@@ -7,9 +7,7 @@ pub fn bf16(v: f32) u16 {
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-pub fn widen(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const widen = @import("bf16_round").value;
 
 /// Keys' cubic kernel (a = -0.5) at x >= 0, in fp32 with fused steps, as the release's resize rounds it.
 fn cubic(x: f32) f32 {

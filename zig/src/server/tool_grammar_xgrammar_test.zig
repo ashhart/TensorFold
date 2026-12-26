@@ -74,7 +74,7 @@ pub const Lib = struct {
         return l.mayStop(m);
     }
 
-    fn step(l: Lib, m: *anyopaque, token: []const u8) !bool {
+    pub fn step(l: Lib, m: *anyopaque, token: []const u8) !bool {
         const id = for (vocab[1..], 1..) |v, t| {
             if (std.mem.eql(u8, v, token)) break t;
         } else return error.NotInVocab;
@@ -86,9 +86,14 @@ pub const Lib = struct {
     }
 
     fn mayStop(l: Lib, m: *anyopaque) !bool {
+        return (try l.mask(m))[0] & 1 != 0;
+    }
+
+    /// The tokens the grammar allows next, a bit each.
+    pub fn mask(l: Lib, m: *anyopaque) ![words]u32 {
         var bits: [words]u32 = @splat(0);
         if (l.f.fill(m, @ptrCast(&bits), words) != 0) return error.Fill;
-        return bits[0] & 1 != 0;
+        return bits;
     }
 };
 
@@ -267,5 +272,6 @@ test "grammar compile through xgrammar: 8,000 optional properties are refused at
 }
 
 test {
+    _ = @import("recipient_grammar_xgrammar_test.zig");
     _ = @import("structural_tag_xgrammar_test.zig");
 }

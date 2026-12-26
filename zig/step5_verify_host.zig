@@ -2,6 +2,7 @@
 const std = @import("std");
 pub const safetensors = @import("src/core/safetensors.zig");
 pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
+pub const entropy_weight_load = @import("src/core/entropy_weight_load.zig");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const cfg = @import("src/families/step5/config.zig");

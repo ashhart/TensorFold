@@ -63,7 +63,8 @@ pub const families: []const api.Family = blk: {
     out[metadata_count + 5] = .{ .model_type = "zonos3", .formats = &.{"bf16"} };
     // A literal, as fish and zonos3: importing uocr_cuda.zig here pulls cuda_refusal.zig into every registry reader
     out[metadata_count + 6] = .{ .model_type = "unlimited-ocr", .formats = &.{"bf16"} };
-    out[metadata_count + 7] = .{ .model_type = "ministral3", .formats = &.{"bf16"} }; // Nemotron Decision (as d1)
+    // Nemotron Decision (as d1)
+    out[metadata_count + 7] = .{ .model_type = "ministral3", .formats = &.{ "bf16", "nvfp4", "fp8" } };
     var at: usize = metadata_count + 8;
     for (registry) |F| if (@hasDecl(F, "cuda_also_model_types")) for (F.cuda_also_model_types) |alias| {
         out[at] = .{ .model_type = alias, .formats = F.formats, .decision_formats = if (@hasDecl(F, "decision_formats")) F.decision_formats else &.{} };

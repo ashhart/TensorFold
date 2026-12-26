@@ -4,6 +4,196 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
+
+- **HIP Serving**: Skip full-vocabulary penalty sweeps for short replies (`<= V/16`) with exact per-token deduplication (#12031).
+
+- Kolibri-1 CUDA: budgeted private tails with `kv_fork` pool-page tracking (#11676).
+
+- Qwen27 Metal: use precise sine and cosine on Metal YaRN RoPE (Fixes #11479) (#12035).
+
+- Tokenizer: index Tekken specials, add ASCII splitter fast paths, and pack vocab slab (#12021).
+
+- Tokenizer: replace Unigram hash-map trie with compact CSR trie and stack lattice (#12014).
+
+- Checkpoint: skip redundant shard-header pass when bindings cover every tensor (#12012).
+
+- GGUF: append unchanged tokenizer JSON string spans in bulk (#12010).
+
+- GGUF metadata: borrowed fixed-width numeric arrays in O(1) for faster parsing (#12000).
+
+- Tokenizer: reused general BPE scratch buffers across pieces to cut arena growth (#11999).
+
+- **FITQ**: Accept FITQ 2.0 `config.json` files verified against `source_files` while preserving the original `config_sha256` for drafter pairing (#11944).
+
+- Hexagon HTP: added exact exp32, SwiGLU, and GQA attention kernels with host tests (#12006).
+
+- Server: write SSE JSON directly into the frame buffer (#12015).
+
+- CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
+
+- core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
+
+- Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
+
+- DeepSeek-V4.1 CUDA: parallel EXL3 form builds, pipelined layer upload, and opt-in KV growth preview (#12019).
+
+- quality_receipt: refuse Unix sockets cleanly where Python has no AF_UNIX (#12026).
+
+- CI: fixed Windows `bench_paired` flags/stat parity, Python 3.11 IPv6 bracket URL validation, and raised `benchmark-clients` timeout to 15m (#12016).
+
+- **CLI (`doctor`)**: Add `--golden10` exactness and readiness proof doctor with signed receipt checks (#11966).
+
+- ernie5_5: run mHC on each rank's own prompt rows and gather the next input (#11988). Thanks to @Bizuayeu.
+
+- **Server & CLI (`sessions`)**: Add signed agent-hibernation session admission gate for exact park and resume (#11970).
+
+- **Muse Glimmer CUDA Drafter Parity:** Fixed post-norm residual reduction width to match exact 512-thread target reduction so drafted and plain decode agree bit-for-bit (#11758).
+
+- glm cuda: routed experts from TFQ v6 shards beside the safetensors, cut by width to the rank (#11815). Thanks to @Bizuayeu.
+
+muse_glimmer: import gpu_plan test through family module to fix test-muse-glimmer compile (#11993)
+
+- fix(exl3): guard host-only NaN handling in EXL3 test path (#11859) (#11980). Thanks to @joshuaswarren.
+
+- perf(muse_glimmer): skip final untapped layer post-KV work on non-final prefill chunks (#11820). Thanks to @mrv777.
+
+- metal: share explicit-rounding RMS norm helper and DFlash2 norm macros (#11974). Thanks to @jsarv32.
+
+- **Nanbeige**: Add clean-room lossless Nanbeige family support across CPU, CUDA, and XPU (#11981).
+
+- **DeepSeek-V4.1 (CUDA)**: Require TP rank agreement on 15 served launch settings at bootstrap before any collective runs (#11978).
+
+- **Ling-3.2-Flash**: Parse Ling-3.2-Flash config/3D RoPE sections and discover its MTP layer cleanly (#8995).
+
+- **Hy4 Flash (Metal)**: Add bit-exact EXL3 routed experts and NAX list attention kernels on Metal (#11954).
+
+- **Muse Glimmer (HIP/RDNA)**: Add lossless RDNA and DFlash-2 draft support (#11972).
+
+- **Server (`metrics`)**: Expose per-request GPU energy counters in millijoules on CUDA and Metal (#11968).
+
+- **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
+
+- **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
+
+- **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
+
+- Remove 17 dead, unreferenced Bucket-D host prototype modules (`-5,834` LOC) and ratchet `BASELINE_UNWIRED_ISLANDS` from `131` down to `114` (#11879)
+
+- **Core**: Compute `tier_hud` mean TTFT from `u192` quotient and remainder to avoid `> u128` float libcall aborts on `linux-aarch64` (#11869).
+
+- serve: add fit-and-forget zero-flag startup sizing, inherited sampled `repetition_penalty`, and single-line `ready:` summary (#11884).
+
+- Nemotron 3.5 Decision CUDA: add ModelOpt mixed-precision NVFP4/FP8 checkpoint serving with fused norm/SiLU activation quantizers, strict `--precision` checks, and startup probe (#10180).
+
+- **CI (PR/main parity)**: align `pull_request` path triggers in `benchmark-clients` and `release-paths` with `main` checks and add workflow parity regression tests.
+
+- Wire lossless `.tfsnap` GPU lane hibernation (`E-Snapshot` with fail-closed contract/key checks) and `--learn` persistence into NemoChonk CUDA serving lanes (#11874)
+
+- Qwen4 CUDA: add exact sm_121 BF16 dense prompt projection tiles (`tf_q4wide_bf16_64`, `_32`, `_tiny`) reusing shared panels across 8x4 products (2.2x cold 2K prefill under `TF_QWEN4_WIDE_PREFILL=1`) (#8311).
+
+- **Tools (benchmark tests)**: use `signal.raise_signal(signal.SIGTERM)` in `tools/tests/test_bench_agent_traces.py` so Windows runs the Python SIGTERM cleanup handler instead of terminating the test runner.
+
+- Tools: add fail-closed HIP and XPU static kernel safety gate (tools/zig/hip_xpu_safety_check.py) covering device-0 hardcodes, single-device static caches, int32 global index wraps, and lossy fast math (#11932).
+
+- Metal: add explicit thread address-space qualifiers to Ozaki MoE MSL reference parameters for macOS 26 compatibility (#11899)
+
+- **XPU**: Add an opt-in exact Xe2/Arc B70 flash-attention decode path behind `TF_XPU_B70_FLASH_ATTN` (#11894).
+
+- kimi_k3 metal: add exact FP32-accumulated 16-row split-K dense and GLU block dispatch (#11890).
+
+- docs, tools: harden doc_links anchor and pinned-ref gate and repair 2 dead LFM3 receipt links (#11911)
+
+- **Bindings / C ABI**: export stable `libtensorfold` C ABI v1 (`include/tensorfold.h`) from `libmlxtf` and `libvulkantf` with C, Python, JS (Bun/Deno/Node), Rust, and Swift bindings (#11855)
+
+- **Lanes / Scheduling**: wire unified chunked prefill and decode batch scheduling into `lane_host` and `lane_host_fill` (#11851)
+
+- **FlashNext**: Split Linux pack peak test ceilings by CPU architecture (`x86_64` vs `aarch64`) (#11870).
+
+- tools, docs: add local zero-phone-home first-10-min agent readiness self-check (#11910)
+
+- tools, docs: add reproducible multi-turn agent trace benchmark and exactness receipt harness (#11908)
+
+- Add `.tfdelta` v1 content-addressed model delta packs and `tensorfold delta diff|apply|verify` updater with bit-exact SHA-256 verification (#11872)
+
+- Wire `core.stream_load` and `stream_load_files` live into `checkpoint_direct.Layers` across 6 direct-loading model families with zero lazy `mmap` and thread-safe `O_DIRECT` fallback (#11845).
+
+- NemoChonk CUDA: launch every planned MXFP4 prefill bucket-2 expert tile by bounding `grid.y` with `min(tiles_stride, floor(2 * pairs / 65))` instead of `pairs / 33` (Refs #11779) (#11878)
+
+- Linux digest cache: key records by a stable local file system identity from `statfs` `f_fsid` instead of the device number, so a Btrfs reboot reuses cached checkpoint digests (#11876)
+
+- Add a reproducible 5-minute exact agent hibernation demo pack (`examples/agent-hibernation/demo.sh`, `docs/agent-hibernation-demo.md`) with synthetic GGUF generator and automated flag/tamper smoke tests (#11832).
+
+- Sessions: spill and restore across ranks by entry identity (key + position), drop a cache entry whose NVMe file the disk refused instead of ending a follower, and count freed pages per residue in `Store.planSpill` (Refs #11862) (#11885)
+
+- Replace 61 duplicate host BF16 widening helpers across 65 files with canonical `bf16_round.value` (net -101 LOC) (#11833).
+
+- Add 0-ULP FP32 `erf`-based GEGLU (`core/geglu_erf.zig`) and wire strict `.gelu_erf` admission into Spark 2.5 config (#11875)
+
+- Skip per-row masks on whole routed-expert tiles in Kimi K3 Metal MoE (`k3_xp_up_r{1,4}` / `k3_xp_down_r{1,4}`) with exact 0-ULP reduction order and masked tail handling (#11867)
+
+- Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
+
+- nemochonk (CUDA): give each `nc_dsa_kv_ix_write` block reduction its own shared partials, removing a shared-memory WAR race in the indexer-cache write (fixes #11778) (#11873)
+
+- Align MiniMax-M3 streaming tool-call parsing with whole-reply block refusal semantics so refused or truncated blocks emit no partial calls (#11861)
+
+- **Inkling 2 Mini (CUDA)**: serve images with `--vision` by loading the checkpoint's image tower and splicing its BF16 rows into the prompt (refs #7448) (#11868)
+
+- Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
+
+- **Muse Glimmer (Metal)**: size EXL3 projection paths and prefill command-buffer seams by the Metal GPU's actual core count (fixes #11795) (#11848)
+
+- **CI**: deduplicate host shard test targets, warm PR cache suites in shard A, and deduplicate file-input test runs (#11846)
+
+- GLM CUDA: load body-layer MXFP8 attention, indexer, and shared-expert projections via the existing MTP lane packing and exact `kv_b` BF16 widening paths (#11806, thanks @Bizuayeu).
+
+- Extract and wire the universal chain-only speculative tree verifier (`core.spec_tree_universal`) into DeepSeek-V4.1 draft branch resolution (#11839).
+
+- Wire opt-in Myelin bridge hook for Muse Glimmer Metal serving (`muse_glimmer_metal.zig`, `myelin_opt.zig`) while keeping default `-Dmyelin=false` builds zero-Myelin (#11842).
+
+- CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
+
+- KV Fork & GLM: fix lookahead prefix fork pinning (`400 kv_fork_mismatch`) and report exact GLM held pool pages (#11816).
+
+- Docs: align `docs/releases/1.4.10.md`, `docs/agent-hibernation.md`, and `docs/session-receipts.md` with `v1.4.10` runtime scope (#11824).
+
+- Kimi K3 & GLM: add Metal `mem_device` replay fence for KDA/SSM transitions and fix GLM PDL KDA `__restrict__` aliasing (#11813).
+
+- **Muse Glimmer:** add native `response_format` grammar wrapping and per-message logprob splitting (#11804).
+
+- **Core:** open checkpoints in a single pass over the safetensors index, eliminating 5 redundant allocations per open (#11801).
+
+- **Web Pocket:** add 0-ULP bit-exact WebGPU and WebAssembly row kernels for GGUF Q4/Q6/Q8 and FP8 checkpoints (#11807).
+
+- **Fluid CUDA:** drive Muse Glimmer and NemoChonk CUDA forward passes from the shared mega-dispatch table and fix Muse startup allocator cleanup (#11796).
+
+- **Docs:** remove resolved issues and reconcile stale rows in `docs/known-issues.md` and `docs/optimization-ledger.md` (#11799).
+
+- **Core / Quantization:** add exact FP8/MXFP4/NVFP4/EXL3/TFQ3 universal dequant contract and 12-digest golden verifier (#11793)
+
+- **Lossless embedded metallib compression & zero-init TLS** (#11760) — deflates embedded Metal libraries at build time with byte-for-byte + XxHash64 round-trip verification (`5.8 MB -> 1.5 MB`) and zero-initializes `pass_metrics.mode` TLS to trim binary size and cold-boot overhead.
+
+- **Lanes / Autotune:** wire opt-in serving autotune governor (`TF_SERVE_AUTOTUNE`) and exact edit-copy drafter (`TF_EDIT_COPY_DRAFT`) with auto-rollback (#10886)
+
+- **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
+
+- **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
+
+- perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).
+
+- perf(server): trim cold-boot startup latency in HF post-processor and text loading (#11767).
+
+- Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
+
+- ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
+
+## 1.4.10
+
+- fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
+
+- session: add lossless .tfsnap agent hibernation, O(1) COW fork, and Ed25519 receipts (#11720).
+
 - core(fluid): add pluggable exact token mixers and skip-envelope contract (#11761).
 
 - **Fluid Core strictly 0-ULP first-boot kernel schedule tuner** (#11755) — tunes candidate schedules within a bounded startup budget using zero heap allocations, atomic record persistence, and strict 0-ULP bit-exact verification against stock before accepting any schedule.
@@ -60,7 +250,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - tools: add transitive Zig host-test graph and content-hash reuse planner (#11713).
 
-- fix(glm,cuda): preserve NaN in TFQ3 grouped clamped SwiGLU (#11701).
+- fix(glm,cuda): preserve NaN in TFQ grouped clamped SwiGLU (#11701).
 
 - core: add deterministic rank-ordered TP reduce with chunked staging (Slice 1) (#11699).
 
@@ -72,7 +262,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: opt-in bit-exact dense EXL3 decode on M5 tensor units (TF_DSV41_EXL3_EXACT) (#11672). Thanks to @spavlenko.
 
-- feat(hy4_flash,cuda): load RadixArk Hy4.1-flash-NVFP4 checkpoints with BF16 dense and shared experts (#11622). Thanks to @aakaash9.
+- feat(hunyuan4-flash,cuda): load RadixArk Hunyuan-4.1 Flash NVFP4 checkpoints with BF16 dense and shared experts (#11622). Thanks to @aakaash9.
 
 - tools: add a zero-lossy static CI gate to pr_check (#11693).
 
@@ -82,7 +272,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Kimi-K3.1:** Add DFlash2 tap-plane contract and opt-in Metal tap-buffer plumbing (#11685).
 
-- Metal TFQ5 MoE: share routed-expert weight reads across batched streams with bit-exact per-row accumulation (#11652)
+- Metal TFQ MoE: share routed-expert weight reads across batched streams with bit-exact per-row accumulation (#11652)
 
 - **ERNIE 5.5 CUDA:** Enable 32-row A8 MoE prompt tiles for chunks of 64+ rows on SM121 TP=2 (#11630).
 
@@ -102,7 +292,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - fix(deepseek_v41,cuda): support dense F16 projections and float-linear engram.wkv (#11662, fixes #11574).
 
-- Hy4-flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without `BadHy4Capacity` (#11659, Fixes #11639)
+- Hunyuan-4 Flash Metal: raise recall group cap from `65536` to `65664` via `cache_slots` so `--context 262144` serves without capacity-rounding failure (#11659, Fixes #11639)
 
 - **muse_glimmer (#11411):** Reuse 16-row Q4 logits and keep 0-ULP Split-K across wide verify. Thanks to @tjm8874.
 
@@ -214,7 +404,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - perf(flashnext cuda): lossless GDN prompt, graphed 1-GPU decode, DFlash2 verify opts, and QMMF small-N unfuse (#11489). Thanks to @cantkow.
 
-- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, #2444 P3) (#11518). Thanks to @jschmied.
+- qwen3_5 cuda: TF_QWEN_REQUEST_STARTS keeps message starts on the TF_QWEN_KV_SHARE store (#3617, P3) (#11518). Thanks to @jschmied.
 
 - qwen27: enable --rope-yarn static YaRN context extension on Metal (#11527). Thanks to @cantkow.
 
@@ -242,9 +432,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - feat(nemochonk/cuda): add multi-node TP=2 over RoCE RDMA + Rank 1 idle sleep (#11354). Thanks to @cantkow.
 
-- cuda: one definition of the qwen35 attention loaders' put and tile reads (#6939, same SASS) (#11474). Thanks to @jschmied.
+- cuda: one definition of the qwen35 attention loaders' put and tile reads (same SASS) (#11474). Thanks to @jschmied.
 
-- cuda: the EXL3 block linears share their parts, checked against float64 (#6939, same SASS) (#11473). Thanks to @jschmied.
+- cuda: the EXL3 block linears share their parts, checked against float64 (same SASS) (#11473). Thanks to @jschmied.
 
 - dsv41(cuda): a prompt window joins the L2 prefetches it forked (#11472). Thanks to @hackenschere.
 

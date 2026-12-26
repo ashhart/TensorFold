@@ -30,7 +30,7 @@ pub const Settings = struct {
     pair_experts: bool = false, // TF_GLM_PAIR_EXPERTS=1: paired chunks share 128-pair NVFP4 routed-expert items (0: two 64-pair passes)
     prefill_overlap: bool = false, // TF_GLM_PREFILL_OVERLAP=1: overlap final-layer tap exchange with next-chunk prep
     index_split: u32 = 2048, // TF_GLM_INDEX_SPLIT: from this position on, rank 0 splits a prompt chunk's indexer rows (0: never)
-    dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: exact Flash BF16 output shards over two tiled ranks
+    dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: DSA output shards, Flash over two tiled ranks or full GLM over three
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
     dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits (16: bf16)

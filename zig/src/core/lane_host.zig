@@ -590,4 +590,5 @@ test {
     _ = @import("lane_host_reply_keep.zig");
     _ = @import("lane_host_auto_serve_test.zig");
     _ = @import("lane_host_packed_prefill_test.zig");
+    _ = @import("lane_host_unified_test.zig");
 }

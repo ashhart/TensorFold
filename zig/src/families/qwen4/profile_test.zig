@@ -156,8 +156,8 @@ test "Qwen4 engine: a one-row forward stages host rows once and writes packed pr
     b.copies = 0;
     b.writes = 0;
     try e.forward(&.{.{ .state = &slot.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
-    // The state base, last-logits and recording mixers' row copies remain; the embedding and each PLE layer write once.
-    var copies: usize = 2;
+    // CUDA ping-pongs one row without a base copy; logits and mixer row copies remain; each PLE writes once.
+    var copies: usize = if (fake.G.kind == .cuda) 1 else 2;
     for (0..c.layers) |i| copies += @as(usize, if (c.kinds[i] == .linear_attention) 2 else 0) + @intFromBool(c.ple[i]);
     try t.expectEqual(copies, b.copies);
     try t.expectEqual(1 + c.ple_count, b.writes);

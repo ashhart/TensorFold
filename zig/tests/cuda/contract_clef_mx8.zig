@@ -9,24 +9,17 @@ const common = @import("contract_clef_common.zig");
 
 /// E4M3 code to value: bias 7, three mantissa bits, no infinities, 0x7f and 0xff NaN.
 pub fn e4m3(code: u8) f64 {
-    const mag = code & 0x7f;
-    if (mag == 0x7f) return std.math.nan(f64);
-    const m: f64 = @floatFromInt(mag & 7);
-    const e: i32 = mag >> 3;
-    const v = if (e == 0) m * 0x1p-9 else std.math.ldexp(1 + m / 8, e - 7);
-    return if (code & 0x80 != 0) -v else v;
+    return contract.quant.doubles.e4m3[code];
 }
 
 /// E2M1 code to value: 0, 0.5, 1, 1.5, 2, 3, 4, 6 and their negatives.
 pub fn e2m1(code: u8) f64 {
-    const values = [8]f64{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-    const v = values[code & 7];
-    return if (code & 8 != 0) -v else v;
+    return contract.quant.doubles.e2m1[code];
 }
 
 /// A UE8M0 scale byte: 2^(b - 127), 0xff NaN.
 pub fn ue8m0(b: u8) f64 {
-    return if (b == 0xff) std.math.nan(f64) else std.math.ldexp(@as(f64, 1), @as(i32, b) - 127);
+    return contract.quant.doubles.ue8m0[b];
 }
 
 /// The positive finite codes' values, in code order (which is value order).

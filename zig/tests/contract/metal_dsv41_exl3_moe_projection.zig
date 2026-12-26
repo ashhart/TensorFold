@@ -33,7 +33,7 @@ pub fn controlSource(a: std.mem.Allocator, ctl: Control) ![]u8 {
     const from, const to = switch (ctl) {
         .none => return a.dupe(u8, sources.core_exl3_tensorops_moe),
         .nonfinite => .{ "  tf_exl3_to_moe_hadamard(v, lane);", "  for (uint q = 0u; q < 4u; ++q) if (!isfinite(v[q])) v[q] = 0.0f;\n  tf_exl3_to_moe_hadamard(v, lane);" },
-        .guard => .{ "y[ulong(slot) * a.y_stride + n] = bfloat(out);", "y[ulong(slot) * a.y_stride + n] = bfloat(out);\n      if (slot == 0u && n == 0u) y[-1] = bfloat(0.0f);" },
+        .guard => .{ "y[ulong(slot) * a.y_stride + n] = Y(out);", "y[ulong(slot) * a.y_stride + n] = Y(out);\n      if (slot == 0u && n == 0u) y[-1] = Y(0.0f);" },
         .sums => .{ "op.run(sA, tB, cT);", "op.run(sA, tB, cT);\n      for (ushort i = 0u; i < 2u * uint(BM); ++i) cT[i] = float(half(cT[i]));" },
         .h5 => .{ "(5u * M + 4u + (M & 1u))", "(4u * M + 4u + (M & 1u))" },
         .tail => .{ "if (r >= tile.tile_rows) continue;", "if (r >= tile.tile_rows || r == 16u) continue;" },

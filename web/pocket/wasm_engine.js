@@ -2,6 +2,7 @@
 import { cosSin, ropeFrequencies } from './exact_math.js'
 import { floatBits } from './gguf.js'
 import { assemble } from './wat.js'
+import { BLOCKS, repack } from './wgsl/quant.js'
 
 const PAGE = 65536
 
@@ -16,11 +17,17 @@ export class WasmEngine {
     this.model = model
     this.kernels = kernels
     this.end = PAGE
-    const load = (tensor) => {
-      const bits = floatBits(tensor)
-      const at = this.#place(bits.length)
-      new Uint32Array(kernels.memory.buffer, at, bits.length).set(bits)
+    const put = (data) => {
+      const at = this.#place(Math.ceil(data.byteLength / 4))
+      new Uint8Array(kernels.memory.buffer, at, data.byteLength).set(
+        new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+      )
       return at
+    }
+    const load = (tensor) => {
+      if (!BLOCKS[tensor.kind]) return { at: put(floatBits(tensor)) }
+      const { span, codes, scales, biases } = repack(tensor.kind, tensor.bytes)
+      return { span, at: put(codes), scales: put(scales), biases: put(biases) }
     }
     const { hidden, intermediate, heads, kvHeads, headDim } = model
     this.embedding = load(model.embedding)
@@ -52,6 +59,27 @@ export class WasmEngine {
     return at
   }
 
+  /** x = row `token` of the embedding table. */
+  #embed(token) {
+    const { embedding: { at, span, scales, biases }, kernels: { memory: { buffer } }, model: { hidden } } = this
+    const x = new Float32Array(buffer, this.x, hidden)
+    const first = token * hidden
+    if (span === undefined) {
+      new Uint8Array(buffer).copyWithin(this.x, at + 4 * first, at + 4 * (first + hidden))
+      return
+    }
+    const codes = new Uint8Array(buffer, at + first, hidden)
+    const scale = new Float32Array(buffer, scales + (4 * first) / span, hidden / span)
+    const bias = new Float32Array(buffer, biases + (4 * first) / span, hidden / span)
+    for (let c = 0; c < hidden; c++) x[c] = scale[Math.floor(c / span)] * codes[c] + bias[Math.floor(c / span)]
+  }
+
+  /** out[r] = row r of `matrix` times x, rounded once to FP32. */
+  #project({ at, span, scales, biases }, rows, cols, x, out) {
+    if (span === undefined) this.kernels.project(at, rows, cols, x, out)
+    else this.kernels.affine(at, scales, biases, span, rows, cols, x, out)
+  }
+
   /** Empties the KV cache and sizes it for `capacity` tokens. */
   open(capacity) {
     this.end = this.cache
@@ -71,15 +99,15 @@ export class WasmEngine {
     const memory = k.memory.buffer
     const trig = new Float64Array(memory, this.trig, this.pairs * 2)
     this.frequencies.forEach((frequency, i) => trig.set(cosSin(position * frequency), 2 * i))
-    new Uint8Array(memory).copyWithin(x, this.embedding + token * hidden * 4, this.embedding + (token + 1) * hidden * 4)
+    this.#embed(token)
     const by = 1 / Math.sqrt(headDim)
     this.layers.forEach((layer, l) => {
       const first = l * this.capacity * kvDim * 4
       const row = first + position * kvDim * 4
-      k.norm(x, layer.attnNorm, hidden, eps, xn)
-      k.project(layer.q, heads * headDim, hidden, xn, q)
-      k.project(layer.k, kvDim, hidden, xn, this.keys + row)
-      k.project(layer.v, kvDim, hidden, xn, this.values + row)
+      k.norm(x, layer.attnNorm.at, hidden, eps, xn)
+      this.#project(layer.q, heads * headDim, hidden, xn, q)
+      this.#project(layer.k, kvDim, hidden, xn, this.keys + row)
+      this.#project(layer.v, kvDim, hidden, xn, this.values + row)
       k.rope(q, heads, headDim, this.pairs, this.trig)
       k.rope(this.keys + row, kvHeads, headDim, this.pairs, this.trig)
       for (let h = 0; h < heads; h++) {
@@ -88,19 +116,19 @@ export class WasmEngine {
         const [keys, values] = [this.keys + shared, this.values + shared]
         k.attend(q + at, keys, values, kvDim * 4, position + 1, headDim, by, this.scores, mixed + at)
       }
-      k.project(layer.o, hidden, heads * headDim, mixed, o)
+      this.#project(layer.o, hidden, heads * headDim, mixed, o)
       k.add(x, o, hidden)
-      k.norm(x, layer.ffnNorm, hidden, eps, xn)
-      k.project(layer.gate, m.intermediate, hidden, xn, gate)
-      k.project(layer.up, m.intermediate, hidden, xn, up)
+      k.norm(x, layer.ffnNorm.at, hidden, eps, xn)
+      this.#project(layer.gate, m.intermediate, hidden, xn, gate)
+      this.#project(layer.up, m.intermediate, hidden, xn, up)
       k.gate(gate, up, m.intermediate)
-      k.project(layer.down, hidden, m.intermediate, gate, o)
+      this.#project(layer.down, hidden, m.intermediate, gate, o)
       k.add(x, o, hidden)
     })
     this.length = position + 1
     if (!choose) return undefined
-    this.inverse = k.norm(x, this.outputNorm, hidden, eps, xn)
-    k.project(this.head, m.rows, hidden, xn, this.logits)
+    this.inverse = k.norm(x, this.outputNorm.at, hidden, eps, xn)
+    this.#project(this.head, m.rows, hidden, xn, this.logits)
     const next = k.argmax(this.logits, m.choices)
     if (next < 0) throw new Error('the model produced a logit that is not finite')
     return next

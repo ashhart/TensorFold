@@ -245,7 +245,8 @@ pub const Server = struct {
                 srv.think_close = try a.dupe(u32, &.{ end.?, message.?, content.? });
                 srv.think_close_end = end;
             } else srv.info.thinking_budget = false;
-        } else if (text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
+            // a thought written as a message has no such close: forced, it is text, or breaks a grammar's value
+        } else if (if (srv.recipients) null else text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
             const lead = try text.encode(a, "\n", false);
             const trail = try text.encode(a, "\n\n", false);
             srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });
@@ -345,7 +346,7 @@ pub const Server = struct {
             .min_p = @floatCast(number(options.get("min_p")) orelse 0.0),
         };
     }
-    /// Additive penalties use configured defaults; repetition is request-only and defaults to identity.
+    /// Additive penalties use configured defaults; a sampled request inherits the served repetition default.
     pub fn resolvePenalties(srv: *Server, cx: *Cx, f: Value, instruct: bool) errors.Refused!api.Penalties {
         const options = try json.newObject(cx.a);
         const supplied = try fields.parseNumbers(cx, f);
@@ -353,7 +354,7 @@ pub const Server = struct {
         try merge(options, cx, supplied);
         const presence = number(options.get("presence_penalty")) orelse 0;
         const frequency = number(options.get("frequency_penalty")) orelse 0;
-        const repetition = try fields.repetitionFactor(cx, number(supplied.get("repetition_penalty")) orelse 1, srv.info.capability(.repetition_penalty), srv.backendName());
+        const repetition = try fields.repetitionFactor(cx, fields.repetitionAsked(supplied, .{ .object = options }, srv.info.capability(.repetition_penalty)), srv.info.capability(.repetition_penalty), srv.backendName());
         if (!srv.info.capability(.penalties) and (presence != 0 or frequency != 0)) return cx.fail(.request, "presence_penalty and frequency_penalty are not supported by backend '{s}': send 0 or leave them out", .{srv.backendName()});
         return .{ .presence = @floatCast(presence), .frequency = @floatCast(frequency), .repetition = repetition };
     }
@@ -368,9 +369,8 @@ pub const Server = struct {
         if (has_tools and required and !srv.info.capability(.structures)) return cx.fail(.request, "backend '{s}' cannot enforce tool_choice \"required\" or a named function: it has no token grammar support; send \"auto\" or \"none\"", .{srv.backendName()});
     }
 
-    /// The grammar a request asks for, or its refusal when the engine cannot enforce it.
+    /// The grammar a request asks for, or its refusal. `prompt_ids`: a chat's prompt, empty for a raw one.
     pub fn checkFeatures(srv: *Server, cx: *Cx, f: Value, has_tools: bool, thinking: bool, prompt_ids: []const u32, tools: []const Value, request: *api.Request) errors.Refused!void {
-        _ = prompt_ids;
         errdefer srv.release(false, request.*); // a refused request frees what it compiled here
         const required = if (f.get("tool_call_required")) |r| r.truthy() else false;
         const one_call = if (f.get("tool_call_single")) |x| x.truthy() else false;
@@ -385,7 +385,7 @@ pub const Server = struct {
         if (try grammar.spec(cx, f)) |s| {
             if (!srv.info.capability(.structures)) return cx.refuse("structured output (response_format and the guided_* fields) is not supported by this engine yet");
             if (s.text.len > grammar.max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, s.text.len, grammar.max_text / 1024 });
-            const st = try srv.compiledStructure(cx, s.kind, s.text, s.field, thinking);
+            const st = try @import("recipient_grammar.zig").structure(srv, cx, f, s, prompt_ids, thinking);
             if (request.structure) |tool| tool.free();
             request.structure = st;
         }

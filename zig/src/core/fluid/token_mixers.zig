@@ -1,4 +1,4 @@
-//! The four token mixers as data: each names the planes its layer keeps, and all code past that reads only planes.
+//! The five token mixers as data: each names the planes its layer keeps, and all code past that reads only planes.
 const std = @import("std");
 
 pub const state = @import("mixer_state.zig");
@@ -109,6 +109,23 @@ pub const Gdn = struct {
     }
 };
 
+/// Mamba-2: an FP32 state [heads][head_dim][state_dim] and the short conv's last taps - 1 inputs (x, B and C).
+pub const Mamba = struct {
+    heads: u32,
+    head_dim: u32,
+    state_dim: u32,
+    groups: u32, // of B and C, each state_dim wide
+    taps: u32,
+
+    fn planes(m: Mamba, out: *Planes) Refusal!void {
+        if (m.groups == 0 or m.heads % m.groups != 0 or m.taps < 2) return error.BadMixer;
+        const inputs = @as(u128, m.heads) * m.head_dim + 2 * @as(u128, m.groups) * m.state_dim; // x, B, C
+        const width = std.math.cast(u32, inputs) orelse return error.MixerTooLarge;
+        try out.add(.{ .role = .recurrence, .growth = .fold, .elem = .f32, .heads = m.heads, .rows = m.head_dim, .width = m.state_dim });
+        try out.add(.{ .role = .conv_tail, .growth = .slide, .elem = .bf16, .rows = m.taps - 1, .width = width });
+    }
+};
+
 /// Sparse attention: a base's rows, and an index key a token whose scores pick the `topk` rows a query reads.
 pub const Dsa = struct {
     base: Base,
@@ -132,11 +149,12 @@ pub const Dsa = struct {
     }
 };
 
-/// A layer's token mixer. A fifth one needs a struct that names its planes, and one arm here.
+/// A layer's token mixer. A sixth one needs a struct that names its planes, and one arm here.
 pub const TokenMixerSpec = union(enum) {
     gqa: Gqa,
     mla: Mla,
     gdn: Gdn,
+    mamba: Mamba,
     dsa: Dsa,
 
     /// What one layer keeps: the only question the paged state ever asks a mixer.

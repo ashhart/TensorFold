@@ -17,7 +17,7 @@ pub const Result = struct { key: Key, value: Value, hit: bool };
 pub const Cache = struct {
     root: ?[]const u8,
     limit: usize = max_entries,
-    /// Only tests pin a volume identity; otherwise each opened file's local APFS volume UUID selects its index.
+    /// Only tests pin a volume identity; otherwise a local APFS or Linux file system identity selects its index.
     pin: if (builtin.is_test) ?struct { id: ?[16]u8, broken: bool = false } else void = if (builtin.is_test) null else {},
 
     fn volumeOf(c: Cache, file: Io.File) !?[16]u8 {

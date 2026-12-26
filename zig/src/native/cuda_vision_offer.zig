@@ -100,7 +100,15 @@ fn omniVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u3
 
 /// The device bytes a family's tower takes beside its text weights on this rank, 0 without --vision.
 pub fn weightBytes(comptime F: type, a: Allocator, io: std.Io, o: api.Open) !u64 {
-    if (comptime @hasDecl(F, "visionBytes")) if (o.vision != null) return F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+    if (comptime @hasDecl(F, "visionBytes")) if (o.vision) |vo| {
+        // A tower sized by the image-token budget takes the count the family opens with.
+        if (comptime @typeInfo(@TypeOf(F.visionBytes)).@"fn".param_types.len == 6) {
+            const own: ?u32 = comptime if (@hasDecl(F, "default_image_tokens")) F.default_image_tokens else null;
+            const tokens = if (vo.image_tokens_set) vo.image_tokens else own orelse vo.image_tokens;
+            return F.visionBytes(a, io, o.dir, o.rank, o.tp, tokens); // its holder's rank
+        }
+        return F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+    };
     return 0;
 }
 
@@ -285,4 +293,31 @@ pub fn audio(x: ?*nemotron.audio.Audio) ?api.AudioOffer {
         }
     }.f;
     return .{ .ctx = a, .prepare = prepare, .locator = "<|audio|>", .audio_tokens = a.rows.limit, .max_audios = nemotron.audio.max_clips };
+}
+
+test "vision admission passes the requested image-token budget, or the family's default when unset" {
+    const Fake = struct {
+        pub const default_image_tokens: u32 = 1024;
+        pub fn visionBytes(_: Allocator, _: std.Io, _: []const u8, _: u32, _: u32, tokens: u32) !u64 {
+            return tokens;
+        }
+    };
+    const Plain = struct {
+        pub fn visionBytes(_: Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
+            return 7;
+        }
+    };
+    const a = std.testing.allocator;
+    var set: api.Open = .{
+        .model_type = "inkling2_loop",
+        .dir = "",
+        .vision = .{ .image_tokens = 4096, .image_tokens_set = true },
+    };
+    try std.testing.expectEqual(@as(u64, 4096), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = .{ .image_tokens = 4096, .image_tokens_set = false };
+    try std.testing.expectEqual(@as(u64, 1024), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = null;
+    try std.testing.expectEqual(@as(u64, 0), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = .{ .image_tokens = 4096, .image_tokens_set = true };
+    try std.testing.expectEqual(@as(u64, 7), try weightBytes(Plain, a, std.testing.io, set));
 }

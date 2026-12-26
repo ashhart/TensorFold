@@ -3,6 +3,7 @@
 const std = @import("std");
 const rt = @import("xpu").rt;
 const cfgm = @import("xpu_config.zig");
+const b70_attn = @import("xpu_b70_attn.zig");
 const ld = @import("xpu").loader;
 
 const spv_basic = @import("xpu").kernels.basic;
@@ -37,7 +38,7 @@ pub const Moe = struct { gate: Buf, bias: Buf, fc1: Table, fc2: Table, shup: Tab
 pub const Attn = struct { q: Table, k: Table, v: Table, o: Table, kc: Buf, vc: Buf };
 pub const Layer = struct { norm: Buf, mixer: union(cfgm.Kind) { mamba: Mamba, moe: Moe, attention: Attn } };
 
-const Kernels = struct {
+pub const Kernels = struct {
     embed: rt.Kernel,
     embed_tok: rt.Kernel,
     rms: rt.Kernel,
@@ -63,13 +64,14 @@ const Kernels = struct {
     /// Matrix-engine decode attention (windows of up to 16 rows too); null: another head geometry.
     a_dec: ?rt.Kernel,
     a_dmerge: ?rt.Kernel,
+    b70: ?b70_attn.Kernels = null,
     head: rt.Kernel,
     am_part: rt.Kernel,
     am_fin: rt.Kernel,
 };
 
 /// Device scratch shared by all layers (one token at a time).
-const Scratch = struct {
+pub const Scratch = struct {
     tok: Buf,
     x: Buf,
     xn: Buf,
@@ -125,6 +127,7 @@ pub const Model = struct {
     trace: bool = false,
     /// Round the lm_head logits to bf16 before argmax and readback, as upstream.
     bf16_logits: bool = false,
+    b70_flash_attn: bool = false,
 
     fn table(l: *ld.Loader, prefix: []const u8) !Table {
         var buf: [160]u8 = undefined;
@@ -146,6 +149,7 @@ pub const Model = struct {
         var am = try r.module(spv_attn);
         var gm = try r.module(spv_glue);
         const dec_shape = cfg.head_dim == 128 and cfg.num_attention_heads == 32 and cfg.num_key_value_heads == 2; // nem_attn_dec
+        const b70_enabled = try b70_attn.readFlag();
         const k: Kernels = .{
             .embed = try bm.kernel("embed4", .{ 64, 1, 1 }),
             .embed_tok = try bm.kernel("embed4_tok", .{ 64, 1, 1 }),
@@ -178,6 +182,7 @@ pub const Model = struct {
                 var dm = try r.moduleWith(spv_attn_dec, "-cl-intel-256-GRF-per-thread");
                 break :blk try dm.kernel("nem_attn_dec_merge", .{ 256, 1, 1 });
             } else null,
+            .b70 = try b70_attn.loadPair(r, cfg, b70_enabled),
             .head = try am.kernel("qmv4_f32", .{ 64, 1, 1 }),
             .am_part = try am.kernel("argmax_partial", .{ 256, 1, 1 }),
             .am_fin = try am.kernel("argmax_final", .{ 256, 1, 1 }),
@@ -220,6 +225,7 @@ pub const Model = struct {
             .s = s,
             .cap = cap,
             .max_chunks = max_chunks,
+            .b70_flash_attn = b70_enabled,
         };
         const v: usize = cfg.vocab_size; // embed4 reads row id unchecked: [v, h / 8] words, [v, h / 64] bf16 scales and biases
         if (m.emb.w.len != v * (h / 8) * 4 or m.emb.s.len != v * (h / 64) * 2 or m.emb.b.len != m.emb.s.len) return error.UnexpectedShape;
@@ -344,18 +350,30 @@ pub const Model = struct {
         try run(&m.k.e_comb, .{ (m.cfg.hidden_size + 63) / 64, 1, 1 }, .{ s.ey, s.wts, s.sy, s.delta, m.cfg.hidden_size, top_k });
     }
 
+    /// Runs one decode attention step, routing to Xe2/B70 split-KV FlashAttention when opted in.
+    pub fn decodeAttention(m: *Model, w: Attn, len: u32, scale: f32) !b70_attn.Outcome {
+        const c = m.cfg;
+        const s = m.s;
+        const none: u32 = 0;
+        const scratch: b70_attn.Scratch = .{ .q = s.q, .kc = w.kc, .vc = w.vc, .out = s.att, .po = s.po, .pm = s.pm, .pl = s.pl };
+        const b70_k: ?*b70_attn.Kernels = if (m.k.b70) |*bk| bk else null;
+        if (try b70_attn.dispatch(m.r, b70_k, c, m.cap, len, scale, m.b70_flash_attn, scratch) == .b70) return .b70;
+        const nch = (len + attn_chunk - 1) / attn_chunk;
+        if (m.k.a_dec) |*kd| try run(kd, .{ c.num_key_value_heads * 2, nch, 1 }, .{ s.q, w.kc, w.vc, s.po, s.pm, s.pl, len, none, scale }) else try run(&m.k.a_part, .{ c.num_key_value_heads, nch, 1 }, .{ s.q, w.kc, w.vc, s.po, s.pm, s.pl, len, attn_chunk, c.num_key_value_heads, none, scale });
+        if (m.k.a_dmerge) |*kd| try run(kd, .{ c.num_attention_heads, 1, 4 }, .{ s.po, s.pm, s.pl, s.att, len, none }) else try run(&m.k.a_merge, .{ c.num_attention_heads, 1, 1 }, .{ s.po, s.pm, s.pl, s.att, len, attn_chunk, c.num_attention_heads, none });
+        return .fallback;
+    }
+
     fn attention(m: *Model, w: Attn) !void {
         const c = m.cfg;
         const s = m.s;
         const q_dim = c.num_attention_heads * c.head_dim;
         const kv_dim = c.num_key_value_heads * c.head_dim;
         const len = m.pos + 1;
-        const nch = (len + attn_chunk - 1) / attn_chunk;
         const none: u32 = 0;
         try run(&m.k.a_qkv, .{ q_dim / 4 + kv_dim / 2, 1, 1 }, .{ w.q.w, w.q.s, w.q.b, w.k.w, w.k.s, w.k.b, w.v.w, w.v.s, w.v.b, s.xn, s.q, w.kc, w.vc, c.hidden_size, m.pos * kv_dim, q_dim, kv_dim });
         const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
-        if (m.k.a_dec) |*kd| try run(kd, .{ c.num_key_value_heads * 2, nch, 1 }, .{ s.q, w.kc, w.vc, s.po, s.pm, s.pl, len, none, scale }) else try run(&m.k.a_part, .{ c.num_key_value_heads, nch, 1 }, .{ s.q, w.kc, w.vc, s.po, s.pm, s.pl, len, attn_chunk, c.num_key_value_heads, none, scale });
-        if (m.k.a_dmerge) |*kd| try run(kd, .{ c.num_attention_heads, 1, 4 }, .{ s.po, s.pm, s.pl, s.att, len, none }) else try run(&m.k.a_merge, .{ c.num_attention_heads, 1, 1 }, .{ s.po, s.pm, s.pl, s.att, len, attn_chunk, c.num_attention_heads, none });
+        _ = try m.decodeAttention(w, len, scale);
         try run(&m.k.a_qmv, .{ c.hidden_size / 4, 1, 1 }, .{ w.o.w, w.o.s, w.o.b, s.att, s.delta, q_dim, none, none, c.hidden_size });
     }
 

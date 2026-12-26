@@ -38,6 +38,8 @@ pub const Structure = struct {
     compiled: ?grammar.Compiled = null,
     /// grammar_budget: mask tokens after which the reply could no longer complete within its token limits.
     budget: bool = false,
+    /// What it holds on a model that writes messages to recipients: the answer alone, or its reply's messages too.
+    holds: enum { reply, answer, messages } = .reply,
 
     pub fn free(st: Structure) void {
         if (st.compiled) |g| g.free();

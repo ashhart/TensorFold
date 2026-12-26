@@ -42,7 +42,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     for (contract_images) |src| {
         _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}/{s}.bin", .{ device, src.name }));
     }
-    projNgen(b, files, ngen_include, device);
+    projNgen(b, files, ngen_include, device, false);
     const install = b.addInstallDirectory(.{
         .source_dir = files.getDirectory(),
         .install_dir = .prefix,
@@ -54,7 +54,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     audit.addArg("limits");
     audit.addDirectoryArg(files.getDirectory());
     b.step("xpu-kernel-contract-limits", "Every registered XPU launch against the BMG card and its compiled images (no GPU)").dependOn(&audit.step);
-    expNgen(b, files, ngen_include, device);
+    expNgen(b, files, ngen_include, device, false);
     runner(b, target, optimize, ocloc, device, prebuilt, ngen_include);
     @import("xe2_dpas.zig").steps(b, target, optimize, ocloc, device);
 }
@@ -109,9 +109,9 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             if (std.mem.eql(u8, src.name, "contract_gate_controls")) continue; // built with the other controls above
             _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}.bin", .{src.name}));
         }
-        projNgen(b, files, ngen_include, "");
+        projNgen(b, files, ngen_include, "", false);
     }
-    expNgen(b, files, ngen_include, "");
+    expNgen(b, files, ngen_include, "", false);
     const images = b.createModule(.{ .root_source_file = files.add("xpu_contract_images.zig", b.fmt("{s}{s}", .{
         \\pub const glue align(8) = @embedFile("glue.bin").*;
         \\pub const tp align(8) = @embedFile("tp.bin").*;
@@ -193,7 +193,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const experts_scatter align(8) = @embedFile("contract_inkling2_experts_scatter.bin").*;
         \\pub const experts_combine align(8) = @embedFile("contract_inkling2_experts_combine.bin").*;
         ,
-        expImagesSource(b),
+        expImagesSource(b, false),
     })), .target = target, .optimize = optimize });
     const state_exe = b.addExecutable(.{ .name = "tf-inkling2-state-check", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/inkling2_state_check.zig"),
@@ -211,12 +211,13 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     run_xpu.addOptions("kernel_options", options);
     run_xpu.addImport("ze", ze);
     run_xpu.addImport("core", run_core);
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const family = b.createModule(.{
         .root_source_file = b.path("zig/src/families/inkling2/xpu_run.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "core", .module = run_core }},
+        .imports = &.{ .{ .name = "core", .module = run_core }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu", .module = run_xpu }, .{ .name = "xpu_inkling2_images", .module = serving(b, ocloc, device, ngen_include) } },
     });
     const forward_exe = b.addExecutable(.{ .name = "tf-inkling2-forward-xpu", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/inkling2_forward_run.zig"),
@@ -229,6 +230,45 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "inkling2_run", .module = family },
         },
     }) });
+    const serving_exe = b.addExecutable(.{ .name = "tf-inkling2-serving-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_serving_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+            .{ .name = "lanes", .module = lanes },
+        },
+    }) });
+    const logprobs_exe = b.addExecutable(.{ .name = "tf-inkling2-logprobs-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_logprobs_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+            .{ .name = "lanes", .module = lanes },
+        },
+    }) });
+    b.step("tf-inkling2-logprobs-xpu", "Build the Inkling 2 logprobs and decisions check for a card: the lanes against the forward's own logits").dependOn(&b.addInstallArtifact(logprobs_exe, .{}).step);
+    const dspark_exe = b.addExecutable(.{ .name = "tf-inkling2-dspark-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_dspark_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+            .{ .name = "lanes", .module = lanes },
+        },
+    }) });
+    b.step("tf-inkling2-dspark-xpu", "Build the Inkling 2 DSpark check for a card: drafted lanes against the same without drafts").dependOn(&b.addInstallArtifact(dspark_exe, .{}).step);
+    b.step("tf-inkling2-serving-xpu", "Build the Inkling 2 serving check for a card: the lanes against the forward driven directly").dependOn(&b.addInstallArtifact(serving_exe, .{}).step);
     b.step("tf-inkling2-forward-xpu", "Build the Inkling 2 forward driver for a card (smoke and the fidelity bar)").dependOn(&b.addInstallArtifact(forward_exe, .{}).step);
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -263,8 +303,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .imports = &.{
             .{ .name = "xpu", .module = xpu },
             .{ .name = "xpu_contract_images", .module = images },
-            .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
-            .{ .name = "inkling2_vision_host", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision_host.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) },
+            .{ .name = "inkling2_vision_run", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision_run_root.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) },
         },
     }) });
     b.step("tf-xpu-vision-run", "Build the image tower runner: Inkling 2's tower on a card against the HF rows").dependOn(&b.addInstallArtifact(vrun, .{}).step);
@@ -404,12 +443,13 @@ const proj_p_images = [_][2][]const u8{
 };
 
 /// Built for the host and run at build time; `sub` is the audit device folder, empty for runner.
-fn projNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
+fn projNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8, serving_only: bool) void {
     const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
     const gen_bin = gen.addOutputFileArg("ink_proj_ngen");
     gen.addFileArg(b.path("zig/tools/xpu/ink_proj_ngen.cpp"));
     gen.addFileInput(b.path("zig/tools/xpu/ink_proj_prompt.hpp"));
     for (proj_p_images) |z| {
+        if (serving_only and !std.mem.eql(u8, z[1], "0")) continue; // the baseline only
         const run = std.Build.Step.Run.create(b, b.fmt("nGEN {s}", .{z[0]}));
         run.addFileArg(gen_bin);
         const out = run.addOutputFileArg(b.fmt("{s}.bin", .{z[0]}));
@@ -444,14 +484,16 @@ const exp_kernels = [_]struct { []const u8, []const u8, []const u8, bool }{
 };
 const exp_planted = [_]struct { []const u8, u32 }{ .{ "gu_p", 1 }, .{ "gu_p", 2 }, .{ "gu_p", 3 }, .{ "gu_s", 1 }, .{ "gu_s", 2 }, .{ "dn_p", 2 }, .{ "gu_m", 1 }, .{ "dn_m", 1 } };
 
-fn expImages(b: *std.Build) []const ExpImage {
+fn expImages(b: *std.Build, serving_only: bool) []const ExpImage {
     var list: std.ArrayList(ExpImage) = .empty;
     for (exp_geometries) |g| for (exp_kernels) |k| {
+        // tiny is the contract's own geometry; the checkpoints use mini and ckpt
+        if (serving_only and std.mem.eql(u8, g[0], "tiny")) continue;
         const gu = std.mem.eql(u8, k[1], "gate_up");
         list.append(b.allocator, .{ .name = b.fmt("inkling2_exp_p_{s}_{s}", .{ g[0], k[0] }), .part = k[1], .tile = k[2], .nin = if (gu) g[1] else g[2], .nout = if (gu) 2 * g[2] else g[1], .ctl = 0, .mx = k[3] }) catch @panic("OOM");
     };
     const tiny = exp_geometries[1];
-    for (exp_planted) |pl| for (exp_kernels) |k| if (std.mem.eql(u8, k[0], pl[0])) {
+    if (!serving_only) for (exp_planted) |pl| for (exp_kernels) |k| if (std.mem.eql(u8, k[0], pl[0])) {
         const gu = std.mem.eql(u8, k[1], "gate_up");
         list.append(b.allocator, .{ .name = b.fmt("contract_inkling2_exp_p_tiny_{s}_c{d}", .{ k[0], pl[1] }), .part = k[1], .tile = k[2], .nin = if (gu) tiny[1] else tiny[2], .nout = if (gu) 2 * tiny[2] else tiny[1], .ctl = pl[1], .mx = k[3] }) catch @panic("OOM");
     };
@@ -459,12 +501,12 @@ fn expImages(b: *std.Build) []const ExpImage {
 }
 
 /// Built for the host and run at build time; `sub` is the audit device folder, empty for runner.
-fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
+fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8, serving_only: bool) void {
     const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
     const gen_bin = gen.addOutputFileArg("ink2_exp_prompt_ngen");
     gen.addFileArg(b.path("zig/tools/xpu/ink2_exp_prompt_ngen.cpp"));
     for ([_][]const u8{ "ink2_exp_prompt.hpp", "ink2_exp_prompt_main.hpp" }) |h| gen.addFileInput(b.path(b.fmt("zig/tools/xpu/{s}", .{h})));
-    for (expImages(b)) |z| {
+    for (expImages(b, serving_only)) |z| {
         const run = std.Build.Step.Run.create(b, b.fmt("nGEN {s}", .{z.name}));
         run.addFileArg(gen_bin);
         run.addArgs(&.{ z.part, z.tile });
@@ -479,14 +521,14 @@ fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []cons
 fn ngenNames(b: *std.Build) []const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
     for (proj_p_images) |z| list.append(b.allocator, z[0]) catch @panic("OOM");
-    for (expImages(b)) |z| list.append(b.allocator, z.name) catch @panic("OOM");
+    for (expImages(b, false)) |z| list.append(b.allocator, z.name) catch @panic("OOM");
     return list.items;
 }
 
 /// The runner's images module, the nGEN images' part: ngen_names and ngen_blobs, one entry an image.
-fn expImagesSource(b: *std.Build) []const u8 {
+fn expImagesSource(b: *std.Build, serving_only: bool) []const u8 {
     var text: std.ArrayList(u8) = .empty;
-    const imgs = expImages(b);
+    const imgs = expImages(b, serving_only);
     for (imgs, 0..) |z, i| text.appendSlice(b.allocator, b.fmt("pub const ngen_{d} align(8) = @embedFile(\"{s}.bin\").*;\n", .{ i, z.name })) catch @panic("OOM");
     text.appendSlice(b.allocator, "pub const ngen_names = [_][]const u8{") catch @panic("OOM");
     for (imgs) |z| text.appendSlice(b.allocator, b.fmt("\"{s}\", ", .{z.name})) catch @panic("OOM");
@@ -494,4 +536,34 @@ fn expImagesSource(b: *std.Build) []const u8 {
     for (imgs, 0..) |_, i| text.appendSlice(b.allocator, b.fmt("&ngen_{d}, ", .{i})) catch @panic("OOM");
     text.appendSlice(b.allocator, "};\n") catch @panic("OOM");
     return text.items;
+}
+
+/// The engine's serving images, no controls or baselines: a source name, then the name the module exports.
+const serving_images = [_][2][]const u8{
+    .{ "inkling2_attention", "inkling2" },
+    .{ "inkling2_attention_tiny_sliding", "inkling2_attention_tiny_sliding" },
+    .{ "inkling2_attention_tiny_global", "inkling2_attention_tiny_global" },
+    .{ "inkling2_glue", "inkling2_glue" },
+    .{ "inkling2_glue_tiny", "inkling2_glue_tiny" },
+    .{ "inkling2_loop", "inkling2_loop" },
+    .{ "inkling2_experts", "experts" },
+    .{ "inkling2_vision", "inkling2_vision" },
+    .{ "inkling2_dspark", "inkling2_dspark" },
+};
+
+/// The serving images as a module (`xpu_inkling2_images`), for the plain native build and the contract build.
+pub fn serving(b: *std.Build, ocloc: []const u8, device: []const u8, ngen_include: []const u8) *std.Build.Module {
+    const files = b.addWriteFiles();
+    var text: std.ArrayList(u8) = .empty;
+    for (serving_images) |pair| {
+        for (contract_images) |src| if (std.mem.eql(u8, src.name, pair[0])) {
+            _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}.bin", .{src.name}));
+        };
+        text.appendSlice(b.allocator, b.fmt("pub const {s} align(8) = @embedFile(\"{s}.bin\").*;\n", .{ pair[1], pair[0] })) catch @panic("OOM");
+    }
+    text.appendSlice(b.allocator, "pub const inkling2_proj_p align(8) = @embedFile(\"inkling2_proj_p.bin\").*;\n") catch @panic("OOM");
+    projNgen(b, files, ngen_include, "", true);
+    expNgen(b, files, ngen_include, "", true);
+    text.appendSlice(b.allocator, expImagesSource(b, true)) catch @panic("OOM");
+    return b.createModule(.{ .root_source_file = files.add("xpu_inkling2_images.zig", text.items) });
 }

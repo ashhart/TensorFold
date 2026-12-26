@@ -21,7 +21,8 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
     uint8_t* __restrict__ ix_cache,
     const DsaRow* __restrict__ mrows,
     DsaArgs a) {
-  __shared__ float part[8];
+  // One shared array per reduction (sum, variance, amax): no warp overwrites a partial another warp may read.
+  __shared__ float part_sum[4], part_var[4], part_max[4];
   const uint32_t r = blockIdx.x;
   const uint32_t t = threadIdx.x;
   const uint32_t sg = t >> 5;
@@ -43,27 +44,27 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_kv_ix_write(
     if (t < IDX_DIM) {
       x = __bfloat162float(qkv_row[q_dim + 512u + t]);
       const float s = nc_warp_sum(x);
-      if (lane == 0u) part[sg] = s;
+      if (lane == 0u) part_sum[sg] = s;
     }
     __syncthreads();
     float diff = 0.0f;
     if (t < IDX_DIM) {
-      const float mean = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float mean = (part_sum[0] + part_sum[1] + part_sum[2] + part_sum[3]) * (1.0f / 128.0f);
       diff = x - mean;
       const float v = nc_warp_sum(diff * diff);
-      if (lane == 0u) part[sg] = v;
+      if (lane == 0u) part_var[sg] = v;
     }
     __syncthreads();
     float normed = 0.0f;
     if (t < IDX_DIM) {
-      const float var = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float var = (part_var[0] + part_var[1] + part_var[2] + part_var[3]) * (1.0f / 128.0f);
       normed = nc_bf16_round(fmaf(diff * rsqrtf(var + 1e-6f), __bfloat162float(ln_w[t]), __bfloat162float(ln_b[t])));
       const float am = nc_warp_max(fabsf(normed));
-      if (lane == 0u) part[sg] = am;
+      if (lane == 0u) part_max[sg] = am;
     }
     __syncthreads();
     if (t < IDX_DIM) {
-      const float amax = fmaxf(fmaxf(part[0], part[1]), fmaxf(part[2], part[3]));
+      const float amax = fmaxf(fmaxf(part_max[0], part_max[1]), fmaxf(part_max[2], part_max[3]));
       const uint8_t e8 = nc_amax_to_e8m0(fmaxf(amax, 1e-10f));
       const float sc = nc_e8m0(e8);
       const float inv = (e8 == 0u || sc == 0.0f) ? 0.0f : (1.0f / sc);

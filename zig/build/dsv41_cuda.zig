@@ -52,6 +52,17 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return m;
 }
 pub fn steps(b: *std.Build) void {
+    const load_kv = b.step("test-dsv41-load-kv-host", "Boot form equality and KV plan accounting in Debug and ReleaseSafe");
+    const focused = b.step("test-dsv41-load-kv-focused", "Form, pipeline ownership and KV accounting controls without network dependencies");
+    inline for (.{ .debug, .safe }) |mode| {
+        const suite = moduleAt(b, b.graph.host, mode, "load_kv_test.zig", false);
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
+        tests.setCwd(b.path("."));
+        load_kv.dependOn(&tests.step);
+        const controls = b.addRunArtifact(b.addTest(.{ .root_module = suite, .filters = &.{ "parallel forms:", "load pipeline:", "boot plan", "auto KV:", "autoTokens:", "autoDiscreteTokens:" } }));
+        controls.setCwd(b.path("."));
+        focused.dependOn(&controls.step);
+    }
     const prepared_admission = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prepared_admission_test.zig", false), .filters = &.{"prepared admission:"} }));
     prepared_admission.setCwd(b.path("."));
     b.step("test-dsv41-prepared-admission-host", "Prepared pack ownership through actual CUDA admission refusals").dependOn(&prepared_admission.step);

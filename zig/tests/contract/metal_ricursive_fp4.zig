@@ -19,20 +19,14 @@ pub const Args = extern struct { rows: u32, n: u32, k: u32, ldy: u32, global: f3
 pub const global: f32 = 6.1e-4;
 pub const stress_global: f32 = 0x1p-11;
 
-/// E2M1's eight magnitudes; bit 3 is the sign.
-const e2m1 = [8]f64{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-
+/// An E2M1 code's value.
 pub fn fp4(code: u4) f64 {
-    const v = e2m1[code & 7];
-    return if (code & 8 != 0) -v else v;
+    return contract.quant.doubles.e2m1[code];
 }
 
-/// Unsigned E4M3 (OCP's e4m3fn without its sign): bias 7, three mantissa bits, subnormals m x 2^-9, 0x7f NaN.
+/// Unsigned E4M3: a scale's value by OCP's e4m3fn, its sign bit dropped as the kernel drops it.
 pub fn e4m3(code: u8) f64 {
-    if (code & 0x7f == 0x7f) return std.math.nan(f64);
-    const e: i32 = (code >> 3) & 15;
-    const m: f64 = @floatFromInt(code & 7);
-    return if (e == 0) m * 0x1p-9 else std.math.ldexp(1 + m / 8, e - 7);
+    return contract.quant.doubles.e4m3[code & 0x7f];
 }
 
 /// A matrix [n, k] in the release's layout: nibbles low first, 16 a block (two u32 words), one E4M3 code a block.

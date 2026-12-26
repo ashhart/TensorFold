@@ -105,8 +105,13 @@ test {
     _ = @import("reply_text.zig");
     _ = @import("reply_stops.zig");
     _ = @import("reply_incremental_test.zig");
+    _ = @import("fast_sse/detok_test.zig");
+    _ = @import("fast_sse/frame_test.zig");
+    _ = @import("fast_sse/stream_test.zig");
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");
+    _ = @import("recipient_grammar_test.zig");
+    _ = @import("recipient_logprobs_test.zig");
     _ = @import("muse_schema_test.zig");
     _ = @import("tool_parse.zig");
     _ = @import("tool_protocol_security_test.zig");
@@ -116,6 +121,7 @@ test {
     _ = @import("tool_mistral.zig");
     _ = @import("tool_lfm2_stream_test.zig");
     _ = @import("tool_minimax.zig");
+    _ = @import("tool_minimax_route_test.zig");
     _ = @import("tool_stream.zig");
     _ = @import("tool_params.zig");
     _ = @import("tool_grammar.zig");
@@ -211,6 +217,7 @@ test {
     _ = @import("clef_systemone_test.zig");
     _ = @import("memory_routes.zig");
     _ = @import("process_memory.zig");
+    _ = @import("process_energy.zig");
     _ = @import("process_resident.zig");
     _ = @import("log.zig");
     _ = @import("log_test.zig");

@@ -1,6 +1,7 @@
 // Ripple's glue at the release's rounding points (modeling_ricursive in bf16): bf16 residual, four norms a layer.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/rms_norm.metal"
 
 #define TF_UNROLL_4 _Pragma("clang loop unroll(full)")
 
@@ -26,12 +27,7 @@ constant constexpr uint RC_LERP = 2; // rc_add_norm: also VX = lerp(V0, X, blend
 
 // A row's fp32 sum of squares over the threadgroup into 1 / rms: rsqrt(mean + eps), the parts summed in order.
 inline float rc_inv(float sum, constant rc_args& a, uint t, uint n, threadgroup float* part) {
-  sum = simd_sum(sum);
-  if (t % 32 == 0) part[t / 32] = sum;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float total = 0.0f;
-  for (uint s = 0; s < n / 32; ++s) total += part[s];
-  return precise::rsqrt(total / float(a.width) + a.eps);
+  return tf_rms_inv(sum, a.width, a.eps, t, n, part);
 }
 
 // torch.lerp on bf16 (its vectorized form): fma(w, e - s, s) below one half, else fma(w - 1, e - s, e); rounded once.

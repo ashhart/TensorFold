@@ -1,16 +1,19 @@
 /** Runs an admitted llama model on WebGPU, several tokens per submit, with doubles built from 32-bit integers. */
 import { cosSin, ropeFrequencies } from './exact_math.js'
 import { floatBits } from './gguf.js'
+import { BLOCKS, repack, shaderWords } from './wgsl/quant.js'
 
 /** The members of `struct Op` in forward.wgsl, in order. */
 export const OP_FIELDS = [
   'count', 'cols', 'weight', 'weight2', 'src', 'dst', 'stride', 'residual', 'heads', 'group', 'width', 'capacity',
-  'scores', 'spare', 'trig', 'eps_low', 'eps_high', 'by_low', 'by_high', 'size_low', 'size_high',
+  'scores', 'spare', 'trig', 'eps_low', 'eps_high', 'by_low', 'by_high', 'size_low', 'size_high', 'bits', 'span',
+  'scales', 'biases',
 ]
 
 const ENTRY_POINTS = [
   'embed', 'project', 'gate', 'norm_inverse', 'norm_apply', 'rope', 'attention_score', 'attention_top', 'attention_exp',
-  'attention_total', 'attention_share', 'attention_blend', 'choose', 'self_test',
+  'attention_total', 'attention_share', 'attention_blend', 'choose', 'self_test', 'affine_embed', 'affine_project',
+  'activate', 'fp8_values', 'fp8_project',
 ]
 
 const wide = (count) => Math.ceil(count / 64)
@@ -18,7 +21,7 @@ const wide = (count) => Math.ceil(count / 64)
 const doubleWords = (value) => [...new Uint32Array(new Float64Array([value]).buffer)]
 
 export class WebGpuEngine {
-  /** `source` is the text of forward.wgsl. */
+  /** `source` is the text of forward.wgsl followed by that of wgsl/quant.wgsl. */
   static async create(model, source, gpu = globalThis.navigator?.gpu) {
     const adapter = await gpu?.requestAdapter({ powerPreference: 'high-performance' })
     if (!adapter) throw new Error('this browser offers no WebGPU adapter')
@@ -61,8 +64,17 @@ export class WebGpuEngine {
     let words = 0
     const place = (tensor) => {
       if (!tensors.has(tensor)) {
-        tensors.set(tensor, words)
-        words += tensor.shape.reduce((a, b) => a * b, 1)
+        const count = tensor.shape.reduce((a, b) => a * b, 1)
+        const { bits, span } = BLOCKS[tensor.kind] ?? {}
+        const matrix = { weight: words }
+        if (span === undefined) {
+          words += count
+        } else {
+          matrix.scales = words + (count / 32) * bits
+          matrix.biases = matrix.scales + count / span
+          words = matrix.biases + count / span
+        }
+        tensors.set(tensor, { ...matrix, bits, span })
       }
       return tensors.get(tensor)
     }
@@ -71,7 +83,10 @@ export class WebGpuEngine {
       layers: model.layers.map((layer) => Object.fromEntries(Object.entries(layer).map(([k, t]) => [k, place(t)]))),
     }
     this.weights = this.#buffer(words, GPUBufferUsage.STORAGE, 'the model')
-    for (const [tensor, at] of tensors) this.device.queue.writeBuffer(this.weights, 4 * at, floatBits(tensor))
+    for (const [tensor, { weight }] of tensors) {
+      const data = BLOCKS[tensor.kind] ? shaderWords(repack(tensor.kind, tensor.bytes)) : floatBits(tensor)
+      this.device.queue.writeBuffer(this.weights, 4 * weight, data)
+    }
   }
 
   async #compile(source) {
@@ -109,7 +124,8 @@ export class WebGpuEngine {
     this.kvDim = kvDim
     this.on = {
       tokens: place(capacity + 1), faults: place(1), x: place(hidden), xn: place(hidden), q: place(heads * headDim),
-      mixed: place(heads * headDim), gate: place(intermediate), logits: place(rows), spare: place(2 * heads),
+      mixed: place(heads * headDim), gate: place(intermediate), up: place(intermediate), logits: place(rows),
+      spare: place(2 * heads),
       scores: place(2 * heads * capacity), trig: place(2 * ropeDims * capacity),
       keys: place(layers.length * capacity * kvDim), values: place(layers.length * capacity * kvDim),
     }
@@ -121,7 +137,7 @@ export class WebGpuEngine {
     this.device.queue.writeBuffer(this.state, 4 * this.on.trig, turns)
   }
 
-  #bind(words, ops, positions) {
+  #bind(words, ops, positions, weights = this.weights) {
     const { device, slot } = this
     for (const buffer of this.owned ?? []) buffer.destroy()
     this.state = this.#buffer(words, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, 'the context')
@@ -140,7 +156,7 @@ export class WebGpuEngine {
     this.ops = ops
     this.groups = [
       bind(this.layouts[0], [
-        { buffer: this.weights }, { buffer: this.state }, { buffer: slots, size: 4 * OP_FIELDS.length },
+        { buffer: weights }, { buffer: this.state }, { buffer: slots, size: 4 * OP_FIELDS.length },
       ]),
       bind(this.layouts[1], [{ buffer: steps, size: 4 }]),
     ]
@@ -156,16 +172,18 @@ export class WebGpuEngine {
     const ops = []
     let last = false
     const add = (entry, groups, fields) => ops.push({ entry, groups, fields, last })
-    const project = (weight, src, cols, dst, count, more) => (
-      add('project', wide(count), { weight, src, cols, dst, count, ...more }))
-    const norm = (weight) => {
+    const project = (matrix, src, cols, dst, count, more) => (
+      add(matrix.span ? 'affine_project' : 'project', wide(count), { ...matrix, src, cols, dst, count, ...more }))
+    const norm = ({ weight }) => {
       const fields = {
         count: hidden, src: on.x, dst: on.xn, spare: on.spare, weight, eps_low, eps_high, size_low, size_high,
       }
       add('norm_inverse', 1, fields)
       add('norm_apply', wide(hidden), fields)
     }
-    add('embed', wide(hidden), { count: hidden, weight: at.embedding, src: on.tokens, dst: on.x })
+    add(at.embedding.span ? 'affine_embed' : 'embed', wide(hidden), {
+      ...at.embedding, count: hidden, src: on.tokens, dst: on.x,
+    })
     at.layers.forEach((w, l) => {
       const keys = on.keys + l * capacity * kvDim
       const values = on.values + l * capacity * kvDim
@@ -190,9 +208,15 @@ export class WebGpuEngine {
       add('attention_blend', wide(heads * headDim), { ...head, src: values, dst: on.mixed })
       project(w.o, on.mixed, heads * headDim, on.x, hidden, { residual: 1 })
       norm(w.ffnNorm)
-      add('gate', wide(intermediate), {
-        count: intermediate, cols: hidden, weight: w.gate, weight2: w.up, src: on.xn, dst: on.gate,
-      })
+      if (w.gate.span || w.up.span) {
+        project(w.gate, on.xn, hidden, on.gate, intermediate)
+        project(w.up, on.xn, hidden, on.up, intermediate)
+        add('activate', wide(intermediate), { count: intermediate, src: on.up, dst: on.gate })
+      } else {
+        add('gate', wide(intermediate), {
+          count: intermediate, cols: hidden, weight: w.gate.weight, weight2: w.up.weight, src: on.xn, dst: on.gate,
+        })
+      }
       project(w.down, on.gate, intermediate, on.x, hidden, { residual: 1 })
     })
     last = true
@@ -291,5 +315,16 @@ export class WebGpuEngine {
     this.#bind(6 * count, [{ entry: 'self_test', groups: wide(count), fields: { count, dst: 4 * count } }], 1)
     this.device.queue.writeBuffer(this.state, 0, inputs)
     return this.#finish(this.#record(0, 1, 0), [[4 * count, 2 * count]])
+  }
+
+  /** Runs the kernel `entry` on a matrix of its own and the input `vector`, and returns `words` result words. */
+  async rows(entry, matrix, vector, fields, words) {
+    const weights = this.#buffer(matrix.length, GPUBufferUsage.STORAGE, 'the matrix')
+    this.device.queue.writeBuffer(weights, 0, matrix)
+    const dst = vector.length
+    this.#bind(dst + words, [{ entry, groups: wide(fields.count), fields: { ...fields, dst } }], 1, weights)
+    this.owned.push(weights)
+    this.device.queue.writeBuffer(this.state, 0, vector)
+    return this.#finish(this.#record(0, 1, 0), [[dst, words]])
   }
 }

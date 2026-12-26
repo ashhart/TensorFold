@@ -21,7 +21,7 @@ pub const Span = struct {
 pub const Share = struct {
     rank: usize,
     world: usize,
-    dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS: backbone Flash DSA output shards, not a K split
+    dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS: backbone DSA output shards, not a K split
     kda: Span, // KDA heads
     mla: Span, // DSA heads
     dense: Span, // the dense MLP's intermediate rows
@@ -29,11 +29,10 @@ pub const Share = struct {
     shared: Span, // the shared expert's intermediate rows
     vocab: Span, // the head's rows
 
-    /// Full-K output columns `rank` owns under the exact TP=2 DSA opt-in.
+    /// Full-K output columns `rank` owns under the DSA opt-in: whole tiles of 64, the wider shares first.
     pub fn outputColumns(width: usize, rank: usize, world: usize) !Span {
-        if (world != 2 or rank >= world or width == 0 or width % world != 0) return error.BadDsaColumnShard;
-        const n = width / world;
-        return .{ .lo = rank * n, .hi = (rank + 1) * n };
+        if (world < 2 or rank >= world) return error.BadDsaColumnShard;
+        return span(.{ .kind = .column, .unit = unit }, width, rank, world) catch error.BadDsaColumnShard;
     }
 
     /// Rank `rank` of `world`; refused where a rank would be left empty (the Python family's split_units refuses it).
@@ -94,9 +93,16 @@ pub const Share = struct {
     }
 };
 
-/// Build an ordinary shard, refusing the DSA output-column opt-in outside its exact BF16 TP=2 model and topology.
+/// The shapes DSA output columns split: GLM-5.3-Flash's over two ranks, full GLM's over three.
+fn splitsColumns(c: *const Config, world: usize) bool {
+    if (c.kv_lora != 512 or c.mla_heads != 64 or c.i_heads != 32 or c.i_dim != 128) return false;
+    if (c.dsa) return world == 3 and c.hidden == 6144 and c.q_lora == 2048 and c.rope == 64;
+    return world == 2 and c.hidden == 4096 and c.q_lora == 1536 and c.rope == 0 and c.nope == 256;
+}
+
+/// Build an ordinary shard, refusing the DSA output-column opt-in outside its exact models and topologies.
 pub fn withDsaColumns(c: *const Config, first: usize, total: usize, world: usize, enabled: bool, tiled: bool, tfq3: bool) !Share {
-    if (enabled and (!tiled or tfq3 or world != 2 or total != 2 or c.dsa or c.hidden != 4096 or c.q_lora != 1536 or c.kv_lora != 512 or c.rope != 0 or c.mla_heads != 64 or c.nope != 256 or c.i_heads != 32 or c.i_dim != 128)) return error.UnsupportedDsaColumns;
+    if (enabled and (!tiled or tfq3 or total != world or !splitsColumns(c, world))) return error.UnsupportedDsaColumns;
     var result = try Share.of(c, first, total);
     result.dsa_columns = enabled;
     return result;
@@ -162,6 +168,25 @@ test "GLM DSA columns: whole outputs split over two ranks, with no partial or ex
     try std.testing.expectError(error.BadDsaColumnShard, Share.outputColumns(2048, 0, 1));
     try std.testing.expectError(error.BadDsaColumnShard, Share.outputColumns(2048, 2, 2));
     try std.testing.expectError(error.BadDsaColumnShard, Share.outputColumns(2047, 0, 2));
+}
+
+test "GLM DSA columns: 2,624 outputs over three ranks are 14, 14 and 13 tiles of 64" {
+    for ([_]Span{ .{ .lo = 0, .hi = 896 }, .{ .lo = 896, .hi = 1792 }, .{ .lo = 1792, .hi = 2624 } }, 0..) |want, rank| {
+        try std.testing.expectEqual(want, try Share.outputColumns(2624, rank, 3));
+    }
+    try std.testing.expectError(error.BadDsaColumnShard, Share.outputColumns(64, 1, 2)); // one tile: rank 1 would hold none
+}
+
+test "GLM DSA columns: full GLM's shape opts in on three tiled ranks only" {
+    const full: Config = .{ .dsa = true, .hidden = 6144, .q_lora = 2048, .kv_lora = 512, .rope = 64 };
+    for (0..3) |rank| try std.testing.expect((try withDsaColumns(&full, rank, 3, 3, true, true, false)).dsa_columns);
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 2, 2, true, true, false));
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 3, 3, true, false, false));
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&full, 0, 3, 3, true, true, true));
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&.{}, 0, 3, 3, true, true, false)); // Flash stays TP=2
+    var narrow = full;
+    narrow.q_lora = 1536;
+    try std.testing.expectError(error.UnsupportedDsaColumns, withDsaColumns(&narrow, 0, 3, 3, true, true, false));
 }
 
 test "GLM DSA columns: global Flash configs admit both tiled TP2 ranks" {

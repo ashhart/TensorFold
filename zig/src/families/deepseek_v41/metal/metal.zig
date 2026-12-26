@@ -78,6 +78,8 @@ test {
     _ = @import("prompt_sets_test.zig");
     _ = @import("engram_fallback_test.zig");
     _ = @import("exact_dispatch_test.zig");
+    _ = @import("index_i8_test.zig");
+    _ = @import("index_i8_cases_test.zig");
     _ = @import("xnax_unpack_test.zig");
     _ = @import("moe_order_test.zig");
     _ = tail_input;

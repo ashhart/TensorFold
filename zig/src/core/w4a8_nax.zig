@@ -288,9 +288,7 @@ pub fn packI8Tiles(
     }
 }
 
-fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16ToF32 = bf16_round.value;
 
 const BufView = struct { buf: mtl.Buffer, off: usize = 0 };
 

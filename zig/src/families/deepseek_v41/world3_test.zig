@@ -207,7 +207,7 @@ test "world three: the default configuration plans every rank, each with its own
     }
 }
 
-test "world three: other uneven worlds and every serving path are still refused" {
+test "world three: serving admits three ranks on whole output groups, and other uneven worlds are still refused" {
     const a = testing.allocator;
     const c: Config = .{};
     var pack = try defaultPack(a, &c);
@@ -216,9 +216,30 @@ test "world three: other uneven worlds and every serving path are still refused"
     try testing.expectError(error.BadWorld, plan.build(a, &c, &pack, .{ .rank = 3, .world = 3 }));
     const two_groups = config.tiny();
     try testing.expectError(error.BadWorld, plan.build(a, &two_groups, &pack, .{ .rank = 0, .world = 3 }));
-    for ([_]u32{ 1, 2, 4 }) |world| try admission.serving(&c, world);
-    try testing.expectError(error.BadWorld, admission.serving(&c, 3));
-    try testing.expectError(error.BadWorld, admission.nativePrefill(&c, 3));
+    for ([_]u32{ 1, 2, 3, 4 }) |world| try admission.serving(&c, world);
+    for ([_]u32{ 1, 2, 3, 4 }) |world| try admission.nativePrefill(&c, world);
+    for ([_]u32{ 0, 5, 6, 7 }) |world| try testing.expectError(error.BadWorld, admission.serving(&c, world));
+    for ([_]u32{ 0, 5, 6, 7 }) |world| try testing.expectError(error.BadWorld, admission.nativePrefill(&c, world));
+    try testing.expectError(error.BadWorld, admission.serving(&two_groups, 3));
+    try testing.expectError(error.BadWorld, admission.nativePrefill(&two_groups, 3));
+    // 40 heads a rank: whole groups, but neither padded nor whole 32-head tiles for the prefill core
+    var forty: Config = .{};
+    forty.heads = 120;
+    forty.o_groups = 12;
+    try admission.serving(&forty, 3);
+    try testing.expectError(error.UnsupportedPrefillHeads, admission.nativePrefill(&forty, 3));
+    // 40 heads in 5 groups split 16, 16 and 8: only the last rank's share is refused
+    var short: Config = .{};
+    short.heads = 40;
+    short.o_groups = 5;
+    try admission.serving(&short, 3);
+    try testing.expectError(error.UnsupportedPrefillHeads, admission.nativePrefill(&short, 3));
+    // 72 heads in 3 groups: 24 a rank in one group of 24, which does not tile the 32-head core
+    var wide: Config = .{};
+    wide.heads = 72;
+    wide.o_groups = 3;
+    try admission.serving(&wide, 3);
+    try testing.expectError(error.UnsupportedPrefillHeads, admission.nativePrefill(&wide, 3));
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const b = arena.allocator();

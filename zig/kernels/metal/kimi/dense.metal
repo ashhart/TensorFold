@@ -100,10 +100,12 @@ K3_ROWS(bfloat, bf16, 1)
 K3_ROWS(bfloat, bf16, 2)
 K3_ROWS(bfloat, bf16, 4)
 K3_ROWS(bfloat, bf16, 8)
+K3_ROWS(bfloat, bf16, 16)
 K3_ROWS(float, f32, 1)
 K3_ROWS(float, f32, 2)
 K3_ROWS(float, f32, 4)
 K3_ROWS(float, f32, 8)
+K3_ROWS(float, f32, 16)
 
 #define K3_GLU(RB) \
   template [[host_name("k3_glu_r" #RB)]] kernel void k3_glu<RB>(device const bfloat*, device const bfloat*, \
@@ -112,3 +114,4 @@ K3_GLU(1)
 K3_GLU(2)
 K3_GLU(4)
 K3_GLU(8)
+K3_GLU(16)

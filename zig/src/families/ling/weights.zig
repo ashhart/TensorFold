@@ -342,7 +342,38 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     const cwd = std.Io.Dir.cwd();
     const json = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     const hf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "hf_quant_config.json" }), a, .limited(1 << 22)) catch null;
-    const c = try config.parseWith(gpa, json, hf, why);
+    var c = try config.parseWith(gpa, json, hf, why);
     try kdaGeometry(&c, why);
-    return .{ .ck = try core.Checkpoint.openModel(gpa, io, dir), .c = c };
+    var ck = try core.Checkpoint.openModel(gpa, io, dir);
+    if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
+    return .{ .ck = ck, .c = c };
+}
+
+/// MTP layers a config that names none leaves out (Ling-3.2-flash ships one): 1 when layer `layers` has enorm.
+pub fn mtpLayers(ck: *const core.Checkpoint, layers: u32) u32 {
+    if (layers >= config.max_layers) return 0; // the per-layer tables hold no more
+    var b: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&b, "model.layers.{d}.enorm.weight", .{layers}) catch return 0;
+    return @intFromBool(ck.has(name));
+}
+
+test "the MTP layer a config leaves out is found by its enorm, within the layer tables" {
+    const io = std.testing.io;
+    for ([_][2]u32{ .{ 2, 1 }, .{ config.max_layers - 1, 1 }, .{ config.max_layers, 0 } }) |x| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const head = try std.fmt.allocPrint(std.testing.allocator, "{{\"model.layers.{d}.enorm.weight\":{{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}}}", .{x[0]});
+        defer std.testing.allocator.free(head);
+        var len: [8]u8 = undefined;
+        std.mem.writeInt(u64, &len, head.len, .little);
+        const file = try std.mem.concat(std.testing.allocator, u8, &.{ &len, head, "\x00\x00\x00\x00" });
+        defer std.testing.allocator.free(file);
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = file });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+        defer std.testing.allocator.free(dir);
+        var ck = try core.Checkpoint.openModel(std.testing.allocator, io, dir);
+        defer ck.close();
+        try std.testing.expectEqual(x[1], mtpLayers(&ck, x[0]));
+        try std.testing.expectEqual(@as(u32, 0), mtpLayers(&ck, x[0] - 1));
+    }
 }

@@ -6,6 +6,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const env = @import("sys").environment;
 const family = @import("root.zig");
+const learn = @import("tfsnap_learn.zig");
 
 const A = std.mem.Allocator;
 const GiB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -132,6 +133,7 @@ const Host = struct {
     core_eng: ?lanes.Engine = null,
     cache: ?api.prompt_cache.Store = null,
     host: ?api.LaneHost = null,
+    learned: ?learn.Learned = null,
     started: bool = false,
     follower_done: bool = false,
     vis_markers: [3]u32 = .{ 10, 12, 13 },
@@ -161,6 +163,7 @@ const Host = struct {
             if (h.group) |*g| g.abort();
         }
         if (h.cache) |*c| c.deinit();
+        if (h.learned) |*l| l.deinit();
         if (h.core_eng) |*c| c.deinit();
         if (h.config) |*cfg| cfg.deinit(h.a);
         if (h.drafted) |*dr| dr.deinit();
@@ -253,6 +256,9 @@ const Host = struct {
         snap.deinit(h.a);
     }
 
+    const snaps: api.prompt_cache.Snapshots.VTable = .{ .bytes = snapBytes, .save = snapSave, .restore = snapRestore, .drop = snapDrop, .charged = snapCharge };
+    const learned_snaps = learn.withDisk(Host, snaps);
+
     fn snapCharge(_: *anyopaque, saved: api.prompt_cache.Saved) u64 {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         return snap.charge();
@@ -270,8 +276,9 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.rank >= o.tp) return "NemoChonk CUDA: --rank must be less than --tp";
     if (o.tp > 1 and o.drafts and o.drafter != null) return "NemoChonk CUDA: --drafter is not supported with --tp 2";
     if (o.tp > 1 and o.vision != null) return "NemoChonk CUDA: --vision is not supported with --tp 2";
-    if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off)
-        return "NemoChonk CUDA: learned states and on-disk prompt states are not implemented";
+    if (o.slide or o.learn_conversations or o.recall or o.record != null or o.spill != .off)
+        return "NemoChonk CUDA: on-disk conversation states, recall, records and --slide are not implemented (only --learn)";
+    if (learn.refusal(o)) |why| return why;
     if (o.loops != null) return "NemoChonk CUDA: --loops is for a looped model, not this fixed-layer graph";
     if (o.segments) |n| if (n != 1) return "NemoChonk CUDA: --segments must be 1";
     const count = requestedLanes(o);
@@ -356,24 +363,22 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     const dev_ord: c_int = @intCast(o.device orelse 0);
 
     // Exchange checkpoint, build, precision, and execution-setting identity before any paired collectives run.
-    if (world > 1) {
-        const identity = try family.tp_identity.compute(gpa, io, o.dir, .{
-            .release = o.release,
-            .kernel_digest = family.kernels.Kernels.embeddedDigest(),
-            .world = world,
-            .capacity = @intCast(capacity),
-            .streams = streams,
-            .use_mtp = use_mtp,
-            .use_shortlist = rt.use_shortlist,
-            .use_graphs = rt.use_graphs,
-            .use_tp_graphs = rt.use_tp_graphs,
-            .adaptive_topk = rt.adaptive_topk,
-            .use_dflash2 = use_dflash2,
-            .roce_wanted = cuda.roce.wanted(world),
-            .roce_kb = rt.roce_kb,
-        });
-        try cuda.tp_watch.ready(io, identity);
-    }
+    const exec: family.tp_identity.ExecIdentity = .{
+        .release = o.release,
+        .kernel_digest = family.kernels.Kernels.embeddedDigest(),
+        .world = world,
+        .capacity = @intCast(capacity),
+        .streams = streams,
+        .use_mtp = use_mtp,
+        .use_shortlist = rt.use_shortlist,
+        .use_graphs = rt.use_graphs,
+        .use_tp_graphs = rt.use_tp_graphs,
+        .adaptive_topk = rt.adaptive_topk,
+        .use_dflash2 = use_dflash2,
+        .roce_wanted = cuda.roce.wanted(world),
+        .roce_kb = rt.roce_kb,
+    };
+    if (world > 1) try cuda.tp_watch.ready(io, try family.tp_identity.compute(gpa, io, o.dir, exec));
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa, .io = io };
@@ -521,19 +526,15 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         };
     }
 
+    if (o.learn != null) h.learned = try learn.Learned.open(gpa, io, o, &m.state, exec);
     if (cache > 0) {
         h.cache = api.prompt_cache.Store.init(
             gpa,
-            .{ .ptr = h, .vtable = &.{
-                .bytes = Host.snapBytes,
-                .save = Host.snapSave,
-                .restore = Host.snapRestore,
-                .drop = Host.snapDrop,
-                .charged = Host.snapCharge,
-            } },
+            .{ .ptr = h, .vtable = if (h.learned != null) &Host.learned_snaps else &Host.snaps },
             .{ .chunk = 512, .min_prompt = 0, .warm = .on, .repeat_min = 1 },
             cache,
         );
+        if (h.learned) |*l| h.cache.?.imprint = &l.imprint;
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
         h.host.?.info_.prompt_cache_capacity = .{
@@ -580,4 +581,5 @@ pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 
 test {
     _ = @import("serve_engine_test.zig");
+    _ = @import("tfsnap_learn_test.zig");
 }

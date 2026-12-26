@@ -1,5 +1,7 @@
 """Regression guards for quality_receipt qr_collect validation, socket hygiene, and follow bounds."""
+import socket
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,10 +42,36 @@ class QualityReceiptCollectGuardsTests(unittest.TestCase):
         fake_sock = mock.Mock()
         fake_sock.connect.side_effect = OSError("refused")
         conn = qr_collect.Unix("/tmp/nonexistent-qr-guard.sock", timeout=1.0)
-        with mock.patch.object(qr_collect.socket, "socket", return_value=fake_sock), self.assertRaises(OSError):
+        af_unix = getattr(socket, "AF_UNIX", 1)  # Windows Python 3.11 has no AF_UNIX: stand one in
+        with (
+            mock.patch.object(qr_collect.socket, "AF_UNIX", af_unix, create=True),
+            mock.patch.object(qr_collect.socket, "socket", return_value=fake_sock) as make,
+            self.assertRaises(OSError),
+        ):
             conn.connect()
+        make.assert_called_once_with(af_unix, socket.SOCK_STREAM)
         fake_sock.close.assert_called_once()
         self.assertIsNone(conn.sock)
+
+    def test_missing_af_unix_is_an_os_error_and_a_quality_error(self):
+        make = mock.Mock()
+        no_unix = types.SimpleNamespace(SOCK_STREAM=socket.SOCK_STREAM, socket=make, timeout=socket.timeout)
+        path = "/tmp/nonexistent-qr-guard.sock"
+        with mock.patch.object(qr_collect, "socket", no_unix):
+            conn = qr_collect.Unix(path, timeout=1.0)
+            with self.assertRaises(OSError) as got:
+                conn.connect()
+            self.assertNotIsInstance(got.exception, AttributeError)
+            self.assertIn("not supported", str(got.exception))
+            self.assertIsNone(conn.sock)
+            with self.assertRaises(QualityError) as failed:
+                qr_collect.Server("http://localhost", unix=path).call("/v1/models")
+            self.assertIn("not supported", str(failed.exception))
+            self.assertFalse(qr_collect.health(path, mock.Mock(), 0))
+            with mock.patch.object(qr_collect.subprocess, "Popen") as popen, self.assertRaises(OSError):
+                qr_collect.launch("unused", "unused", {}, [], "/tmp/unused.log", wait=1)
+            popen.assert_not_called()
+        make.assert_not_called()
 
     def test_model_tokenize_generate_and_score_reject_malformed_shapes(self):
         server = qr_collect.Server("http://127.0.0.1:8080")

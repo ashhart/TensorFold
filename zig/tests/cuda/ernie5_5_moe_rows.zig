@@ -190,7 +190,7 @@ const Bench = struct {
 
 const Inputs = struct { h: u64, halves: u64, own: [2]u64 };
 
-/// The hidden rows and the routed partials: unit variance, signed zeros, large pairs that cancel; NaN in the padding.
+/// The hidden rows and the routed partials: unit variance, signed zeros, large pairs that cancel, NaN padding.
 fn inputs(r: *Rig, a: std.mem.Allocator, n: usize) !Inputs {
     var rng = std.Random.DefaultPrng.init(0x4d6f_4552);
     const h = try a.alloc(u16, (n + n % 2) * hidden);
@@ -235,7 +235,7 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, x: fw.MoeKernel
     const width = (fam.state.Store{ .positions = 40960, .chunk = @intCast(n) }).width();
     var plans: [2]rows.Plan = undefined;
     for (&plans, 0..) |*p, rank| {
-        p.* = (try fam.hca_local.choose(cfg, n, width, .prompt, true, rank)) orelse return error.InvalidShape;
+        p.* = (try fam.hca_local.choose(cfg, n, 2048, width, .prompt, true, rank)) orelse return error.InvalidShape;
     }
     var bench: Bench = .{
         .rig = &rig,
@@ -293,7 +293,7 @@ pub fn run(gpu: check.Gpu) !void {
     };
     // the routed kernels are not launched here: the partials are inputs
     const x: fw.MoeKernels = .{ .moe = undefined, .glue = &glue, .ex = undefined, .plan = undefined };
-    const shapes = [_]usize{ 512, 513, 1024, 1280, 1856, 2001, 2048 };
+    const shapes = [_]usize{ 512, 513, 1024, 1280, 1856, 2001, 2047, 2048 };
     for (shapes) |n| try runShape(gpu, s, k, x, &cfg, &w, n);
     try check.expect(try weights.intact(), "MoE weight guards", .{});
     check.pass("ernie5_5-moe-rows: MoE and dense, {d} row counts byte-identical, 3 controls red at each", .{shapes.len});

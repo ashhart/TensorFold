@@ -11,6 +11,7 @@ pub const Config = struct {
     enabled: bool,
     has_hive_v1: bool,
     has_league: bool,
+    has_muse_glimmer: bool,
     local_path: ?[]const u8,
     dep: ?*std.Build.Dependency,
     options: *std.Build.Step.Options,
@@ -26,15 +27,18 @@ pub const Config = struct {
             null;
         const has_hive_v1 = hasSub(b, enabled, local_path, dep, "src/hive_v1_pkg.zig", "hive_v1");
         const has_league = hasSub(b, enabled, local_path, dep, "src/league/root.zig", "league");
+        const has_muse_glimmer = hasFile(b, enabled, local_path, dep, muse_glimmer_bridge);
         const options = b.addOptions();
         options.addOption(bool, "enabled", enabled);
         options.addOption(bool, "has_hive_v1", has_hive_v1);
         options.addOption(bool, "has_league", has_league);
+        options.addOption(bool, "has_muse_glimmer", has_muse_glimmer);
         options.addOption([]const u8, "package", "tf_myelin");
         return .{
             .enabled = enabled,
             .has_hive_v1 = has_hive_v1,
             .has_league = has_league,
+            .has_muse_glimmer = has_muse_glimmer,
             .local_path = local_path,
             .dep = dep,
             .options = options,
@@ -57,6 +61,19 @@ pub const Config = struct {
             return true;
         }
         return if (dep) |pkg| pkg.builder.modules.contains(mod_name) else false;
+    }
+
+    /// Whether the package holds `rel_file`: a bridge it ships as a source file, not an exported module.
+    fn hasFile(b: *std.Build, enabled: bool, local_path: ?[]const u8, dep: ?*std.Build.Dependency, rel_file: []const u8) bool {
+        if (!enabled) return false;
+        if (local_path) |dir| {
+            const file = std.fs.path.join(b.allocator, &.{ dir, rel_file }) catch @panic("OOM");
+            std.Io.Dir.cwd().access(b.graph.io, file, .{}) catch return false;
+            return true;
+        }
+        const pkg = dep orelse return false;
+        pkg.builder.root.access(b.graph.io, rel_file, .{}) catch return false;
+        return true;
     }
 
     pub fn pkgPath(c: Config, b: *std.Build, sub: []const u8) std.Build.LazyPath {
@@ -130,6 +147,7 @@ pub const Config = struct {
         const settings_step = b.step("test-settings-hive-host", "Verify tensorfold settings hive dispatch in standard and -Dmyelin=true builds");
         settings_step.dependOn(&settings_run.step);
         all.dependOn(settings_step);
+        @import("muse_glimmer_myelin_host.zig").steps(b, c.options_mod, c.has_muse_glimmer, all);
 
         if (!c.enabled) return;
         if (c.local_path == null and c.dep == null) return;
@@ -274,6 +292,20 @@ const Walk = struct {
         return w.cachedMod(w.hive_eng_targets, target, "src/core/hive_engine.zig");
     }
 
+    /// The Muse Glimmer Metal bridge, beside qwen27's: `native/muse_glimmer_myelin.zig` imports it when compiled.
+    fn attachMuseGlimmer(w: *Walk, m: *std.Build.Module, tf_mod: *std.Build.Module, core: *std.Build.Module, target: std.Build.ResolvedTarget, opt: ?std.builtin.OptimizeMode) void {
+        if (m.import_table.contains("tf_myelin_muse_glimmer")) return;
+        const mg = w.b.createModule(.{
+            .root_source_file = w.cfg.pkgPath(w.b, muse_glimmer_bridge),
+            .target = target,
+            .optimize = opt,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "tensorfold", .module = tf_mod }, .{ .name = "tf_myelin_core", .module = core } },
+        });
+        for ([_][]const u8{ "metal", "engine_api", "sys", "muse_glimmer" }) |name| if (m.import_table.get(name)) |v| mg.addImport(name, v);
+        m.addImport("tf_myelin_muse_glimmer", mg);
+    }
+
     fn step(w: *Walk, s: *std.Build.Step) void {
         if ((w.seen_steps.getOrPut(w.b.allocator, s) catch @panic("OOM")).found_existing) return;
         if (s.cast(std.Build.Step.Compile)) |compile| w.module(compile.root_module, compile.root_module.resolved_target);
@@ -390,6 +422,7 @@ const Walk = struct {
                 if (m.import_table.get("engine_api")) |v| q27m.addImport("engine_api", v);
                 if (m.import_table.get("sys")) |v| q27m.addImport("sys", v);
                 m.addImport("tf_myelin_qwen27", q27m);
+                if (w.cfg.has_muse_glimmer) w.attachMuseGlimmer(m, tf_mod, my_core, target, opt);
             }
         }
         if (ends(path, "core/root.zig") and !m.import_table.contains("tf_myelin_day0_admit")) {
@@ -397,6 +430,8 @@ const Walk = struct {
         }
     }
 };
+
+pub const muse_glimmer_bridge = "src/native/muse_glimmer_myelin.zig";
 
 fn ends(path: []const u8, suffix: []const u8) bool {
     if (path.len < suffix.len) return false;

@@ -104,9 +104,7 @@ pub fn total(s: Shape) usize {
     return t;
 }
 
-fn bf16(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16 = @import("bf16_round").value;
 
 // round to nearest even, as the device does
 const toBf16 = core.bf16_round.bits;

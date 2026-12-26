@@ -255,9 +255,7 @@ fn loadStage(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer, m: []const 
     e.head = if (g.tied) try linear(e, e, ck, stage, m, "embed_tokens", g.vocab, g.hidden, g.bits.head) else try linear(e, e, ck, stage, "language_model.", "lm_head", g.vocab, g.hidden, g.bits.head);
 }
 
-fn bf16f(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16f = @import("bf16_round").value;
 
 /// f32 to bf16, round to nearest even; NaN stays NaN.
 const f32bf16 = core.bf16_round.bits;

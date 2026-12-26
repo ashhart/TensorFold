@@ -6,6 +6,7 @@ const weights = @import("weights.zig");
 const pipelines = @import("pipelines.zig");
 const kv = @import("kv.zig");
 const ps = @import("prompt_scratch.zig");
+const shared = @import("prompt_shared.zig");
 const pl = @import("prompt_layer.zig");
 
 const Px = pl.Px;
@@ -474,14 +475,10 @@ pub fn encodeWoA(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, R
             if (try mma.encodeBatched(&x.p.mma, e, cv(mma.Ref, s.oq), cv(mma.Ref, w.wo_a.w), cv(mma.Ref, w.wo_a.s), cv(mma.Ref, s.oa), .{ .k = kg, .n = ol, .rows = R, .out = .bf16 }, G, xs.?, ws.?, ss.?, ys.?)) return;
         }
     }
+    if (w.x3) |*m| return shared.outputX3(x, e, m, s.oq, s.oa, G, R, kg, ol);
     for (0..G) |gi| {
         const in = plus(s.oq, gi * R * kg * 2);
         const out = plus(s.oa, gi * R * ol * 2);
-        if (w.x3) |*m| {
-            try x.x3Proj(e, m.m.wo_a[gi] orelse return error.MissingProjection, in, out, R, false);
-            e.barrier();
-            continue;
-        }
         const wg: weights.Fp8 = .{ .w = plus(w.wo_a.w, gi * ol * kg), .s = plus(w.wo_a.s, gi * ol / 32 * (kg / 32)), .k = kg, .n = ol };
         try x.proj(e, in, wg, out, R);
     }

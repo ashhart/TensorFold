@@ -15,40 +15,151 @@ pub const Options = struct {
     byte_ids: [256]?u32 = @splat(null),
 };
 
-/// A byte trie over the matchable pieces; a terminal node holds the piece's vocabulary id.
+/// Compact static CSR byte trie with a 256-entry root jump table; terminal nodes hold their vocabulary id.
 const Trie = struct {
-    edges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    ends: std.ArrayListUnmanaged(?u32) = .empty,
+    const no_node = std.math.maxInt(u32);
+    const no_id = std.math.maxInt(u32);
 
-    fn insert(t: *Trie, a: Allocator, s: []const u8, id: u32) Allocator.Error!void {
-        if (s.len == 0) return;
-        if (t.ends.items.len == 0) try t.ends.append(a, null);
-        var node: u32 = 0;
-        for (s) |b| {
-            const gop = try t.edges.getOrPut(a, @as(u64, node) << 8 | b);
-            if (!gop.found_existing) {
-                try t.ends.append(a, null);
-                gop.value_ptr.* = @intCast(t.ends.items.len - 1);
-            }
-            node = gop.value_ptr.*;
+    const Entry = struct {
+        end_id: u32 = no_id,
+        edge_start: u32 = 0,
+        edge_len: u16 = 0,
+    };
+
+    root: [256]u32 = @splat(no_node),
+    root_count: u32 = 0,
+    nodes: []Entry = &.{},
+    edge_bytes: []u8 = &.{},
+
+    fn build(a: Allocator, pieces: []const []const u8, match: []const bool) Allocator.Error!Trie {
+        var count: usize = 0;
+        for (pieces, match) |piece, ok| {
+            if (ok and piece.len > 0) count += 1;
         }
-        if (t.ends.items[node] == null) t.ends.items[node] = id;
+        if (count == 0) return .{};
+
+        const order = try a.alloc(u32, count);
+        defer a.free(order);
+        var k: usize = 0;
+        for (pieces, match, 0..) |piece, ok, id| {
+            if (ok and piece.len > 0) {
+                order[k] = @intCast(id);
+                k += 1;
+            }
+        }
+        std.mem.sort(u32, order, pieces, struct {
+            fn less(ps: []const []const u8, lhs: u32, rhs: u32) bool {
+                const ord = std.mem.order(u8, ps[lhs], ps[rhs]);
+                return if (ord != .eq) ord == .lt else lhs < rhs;
+            }
+        }.less);
+
+        const Range = struct { node: u32, lo: u32, hi: u32 };
+        var nodes: std.ArrayListUnmanaged(Entry) = .empty;
+        errdefer nodes.deinit(a);
+        try nodes.ensureTotalCapacity(a, count);
+        var edge_bytes: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer edge_bytes.deinit(a);
+        try edge_bytes.ensureTotalCapacity(a, count);
+
+        var curr: std.ArrayListUnmanaged(Range) = .empty;
+        defer curr.deinit(a);
+        var next: std.ArrayListUnmanaged(Range) = .empty;
+        defer next.deinit(a);
+
+        var root: [256]u32 = @splat(no_node);
+        var i: u32 = 0;
+        while (i < order.len) {
+            const b = pieces[order[i]][0];
+            const sub_lo = i;
+            i += 1;
+            while (i < order.len and pieces[order[i]][0] == b) : (i += 1) {}
+            const child_idx: u32 = @intCast(nodes.items.len);
+            try nodes.append(a, .{});
+            root[b] = child_idx;
+            try curr.append(a, .{ .node = child_idx, .lo = sub_lo, .hi = i });
+        }
+        const root_count: u32 = @intCast(nodes.items.len);
+
+        var depth: usize = 1;
+        while (curr.items.len > 0) : (depth += 1) {
+            next.clearRetainingCapacity();
+            for (curr.items) |r| {
+                var cur = r.lo;
+                var end_id: u32 = no_id;
+                while (cur < r.hi and pieces[order[cur]].len == depth) : (cur += 1) {
+                    if (end_id == no_id) end_id = order[cur];
+                }
+                const edge_start: u32 = @intCast(edge_bytes.items.len);
+                var edge_len: u16 = 0;
+                while (cur < r.hi) {
+                    const b = pieces[order[cur]][depth];
+                    const sub_lo = cur;
+                    cur += 1;
+                    while (cur < r.hi and pieces[order[cur]][depth] == b) : (cur += 1) {}
+                    const child_idx: u32 = @intCast(nodes.items.len);
+                    try nodes.append(a, .{});
+                    try edge_bytes.append(a, b);
+                    try next.append(a, .{ .node = child_idx, .lo = sub_lo, .hi = cur });
+                    edge_len += 1;
+                }
+                nodes.items[r.node] = .{
+                    .end_id = end_id,
+                    .edge_start = edge_start,
+                    .edge_len = edge_len,
+                };
+            }
+            std.mem.swap(std.ArrayListUnmanaged(Range), &curr, &next);
+        }
+
+        const owned_nodes = try nodes.toOwnedSlice(a);
+        errdefer a.free(owned_nodes);
+        const owned_bytes = try edge_bytes.toOwnedSlice(a);
+        return .{
+            .root = root,
+            .root_count = root_count,
+            .nodes = owned_nodes,
+            .edge_bytes = owned_bytes,
+        };
     }
 
     fn deinit(t: *Trie, a: Allocator) void {
-        t.edges.deinit(a);
-        t.ends.deinit(a);
+        a.free(t.nodes);
+        a.free(t.edge_bytes);
         t.* = .{};
     }
 
     /// The child of `node` on `b`, null when no piece continues with that byte.
-    fn child(t: *const Trie, node: u32, b: u8) ?u32 {
-        return t.edges.get(@as(u64, node) << 8 | b);
+    inline fn child(t: *const Trie, node: u32, b: u8) ?u32 {
+        const entry = t.nodes[node];
+        const len: usize = entry.edge_len;
+        if (len == 0) return null;
+        const start = entry.edge_start;
+        const bytes = t.edge_bytes[start..][0..len];
+        const base = t.root_count + start;
+        if (len == 1) return if (bytes[0] == b) base else null;
+        if (len <= 16) {
+            for (bytes, 0..) |eb, idx| {
+                if (eb == b) return base + @as(u32, @intCast(idx));
+                if (eb > b) return null;
+            }
+            return null;
+        }
+        var lo: usize = 0;
+        var rem: usize = len;
+        while (rem > 1) {
+            const half = rem >> 1;
+            const mid = lo + half;
+            if (bytes[mid] <= b) lo = mid;
+            rem -= half;
+        }
+        return if (bytes[lo] == b) base + @as(u32, @intCast(lo)) else null;
     }
 
     /// The piece id a node completes, null when no piece ends there.
-    fn endId(t: *const Trie, node: u32) ?u32 {
-        return t.ends.items[node];
+    inline fn endId(t: *const Trie, node: u32) ?u32 {
+        const id = t.nodes[node].end_id;
+        return if (id == no_id) null else id;
     }
 };
 
@@ -105,7 +216,7 @@ pub const Unigram = struct {
         var lowest = u.scores[0];
         for (u.scores) |score| lowest = @min(lowest, score);
         u.unk_score = lowest - unk_penalty;
-        for (u.pieces, 0..) |piece, id| if (match[id]) try u.trie.insert(a, piece, @intCast(id));
+        u.trie = try Trie.build(a, u.pieces, match);
         return u;
     }
 
@@ -124,36 +235,46 @@ pub const Unigram = struct {
     pub fn encode(u: *const Unigram, a: Allocator, text: []const u8, out: *std.ArrayList(u32)) Error!void {
         if (text.len == 0) return;
         if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidTokenizer;
-        const best = try a.alloc(f64, text.len + 1);
-        defer a.free(best);
-        const from = try a.alloc(Node, text.len + 1);
-        defer a.free(from);
+        const stack_cap = 512;
+        var stack_best: [stack_cap + 1]f64 = undefined;
+        var stack_from: [stack_cap + 1]Node = undefined;
+        const heap = text.len > stack_cap;
+        const best = if (heap) try a.alloc(f64, text.len + 1) else stack_best[0 .. text.len + 1];
+        defer if (heap) a.free(best);
+        const from = if (heap) try a.alloc(Node, text.len + 1) else stack_from[0 .. text.len + 1];
+        defer if (heap) a.free(from);
         @memset(best, minus_inf);
-        for (from) |*node| node.* = .{};
+        from[0] = .{};
         best[0] = 0;
-        var next: usize = 0;
-        for (0..text.len) |start| {
-            if (start != next) continue; // a byte inside a character is not a lattice position
-            const cp_len = unicode.decodeAt(text, start).len;
-            next = start + cp_len;
+        var start: usize = 0;
+        while (start < text.len) {
+            const first_byte = text[start];
+            const cp_len: usize = if (first_byte < 0x80) 1 else (std.unicode.utf8ByteSequenceLength(first_byte) catch unreachable);
+            const next_start = start + cp_len;
+            defer start = next_start;
             if (best[start] == minus_inf) continue;
-            var node: u32 = 0;
             var single = false;
-            var end = start;
-            while (end < text.len) : (end += 1) {
-                node = u.trie.child(node, text[end]) orelse break;
-                const id = u.trie.endId(node) orelse continue;
-                const at = end + 1;
-                if (at - start == cp_len) single = true;
-                const score = best[start] + u.scores[id];
-                if (score > best[at]) {
-                    best[at] = score;
-                    from[at] = .{ .start = start, .id = id };
+            var node = u.trie.root[first_byte];
+            if (node != Trie.no_node) {
+                var end = start;
+                while (true) {
+                    if (u.trie.endId(node)) |id| {
+                        const at = end + 1;
+                        if (at - start == cp_len) single = true;
+                        const score = best[start] + u.scores[id];
+                        if (score > best[at]) {
+                            best[at] = score;
+                            from[at] = .{ .start = start, .id = id };
+                        }
+                    }
+                    end += 1;
+                    if (end >= text.len) break;
+                    node = u.trie.child(node, text[end]) orelse break;
                 }
             }
             if (single) continue;
             // One unknown edge per uncovered character, never a zero-cost byte edge: those would tie whole pieces.
-            const at = start + cp_len;
+            const at = next_start;
             const score = best[start] + u.unk_score;
             if (score > best[at]) {
                 best[at] = score;

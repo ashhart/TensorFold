@@ -2,7 +2,9 @@
 
 Host-side contracts for reading a checkpoint in the order a forward needs it, so
 that a forward can start on the first weights while the rest are still being read.
-No engine calls this module yet, and no load time is claimed for it.
+`checkpoint_direct.Layers` (`core.checkpoint.direct`) drives this module and
+`stream_load_files.Files` for live layer-by-layer checkpoint loading; no load time
+is claimed for it.
 
 - `plan.zig` turns each unit's tensors into aligned chunks. A unit is whatever a
   forward waits for at once: a layer, or a part of one.

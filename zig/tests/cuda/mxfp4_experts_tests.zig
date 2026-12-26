@@ -1,6 +1,7 @@
 //! Grouped MXFP4 experts: the downs' bf16 experts' bytes and float64 bounds in each form; the prompt up's decode bytes.
 const std = @import("std");
 const cuda = @import("cuda");
+const quant = @import("core").contract.quant;
 const check = @import("check.zig");
 const Gpu = check.Gpu;
 
@@ -23,10 +24,7 @@ fn f(h: u16) f64 {
 
 /// An E2M1 code times 2^(s - 127) as bf16 bits: exact for the scales Mxfp4Experts takes, -0 kept.
 fn decoded(code: u4, s: u8) u16 {
-    const mag = [8]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-    const v = mag[code & 7] * @as(f32, @bitCast(@as(u32, s) << 23)); // 2^(s - 127), s >= 1
-    const b: u32 = @bitCast(v);
-    return @intCast((b >> 16) | (if (code & 8 != 0) @as(u32, 0x8000) else 0));
+    return @intCast(quant.mxfp4(code, s).round(quant.bf16));
 }
 
 /// Downs from 96 inputs take the prompt's plain reads, the up from 256 its two shared stages; 384 refills the first.

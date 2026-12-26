@@ -317,6 +317,7 @@ test "muse_glimmer cuda kernels: fake driver loads all 8 symbols and packs exact
     try t.expectEqual(@as(usize, 10), Rec.call_n);
     try t.expectEqual(@as(c_uint, 4), Rec.calls[0].gx);
     try t.expectEqual(@as(c_uint, 256), Rec.calls[0].bx);
+    try t.expectEqual(@as(c_uint, 512), Rec.calls[3].bx);
     try t.expectEqual(@as(c_uint, 4), Rec.calls[8].gx);
     try t.expectEqual(@as(c_uint, 256), Rec.calls[8].bx);
     try t.expectEqual(@as(c_uint, 8), Rec.calls[9].gx);
@@ -511,4 +512,13 @@ test "muse_glimmer launchAttention keeps 16/8 Split-KV across rows <= 128 within
         try t.expectEqual(tc.want_raw, sp);
         try t.expectEqual(@as(c_uint, tc.want_raw), Rec.calls[0].gz);
     }
+
+    // An engine that runs out of host memory as it starts gives back what it has, once.
+    const Start = struct {
+        fn run(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, o: *const kernels.Ops, w: *const wts_mod.Weights, cache: *kv_mod.KvCache, lin: *lin_mod.LinearRunner) !void {
+            var e = try fwd.Engine.init(gpa, d, s, o, w, cache, lin, 16);
+            e.deinit();
+        }
+    };
+    try t.checkAllAllocationFailures(t.allocator, Start.run, .{ &drv, st, &ops, &dummy_w, &kv, &dummy_lin });
 }

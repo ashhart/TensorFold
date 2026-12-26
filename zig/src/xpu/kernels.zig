@@ -39,3 +39,5 @@ pub const nanbeige43: []const u8 = if (available) &Blob("spv_nanbeige43").bytes 
 pub const qwen3_asr: []const u8 = if (available) &Blob("spv_qwen3_asr").bytes else &.{};
 /// Qwen3-ASR's one-row Linear, asr_gemm's bits at one row, in its own image.
 pub const qwen3_asr_mv: []const u8 = if (available) &Blob("spv_qwen3_asr_mv").bytes else &.{};
+/// Arc Pro B70 / Xe2 lossless F16/BF16 split-KV FlashAttention decode (partial and merge).
+pub const b70_flash_attn_decode: []const u8 = if (available) &Blob("spv_b70_flash_attn_decode").bytes else &.{};

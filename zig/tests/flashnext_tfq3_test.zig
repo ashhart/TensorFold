@@ -5,6 +5,7 @@ const tf = @import("tensorfold");
 const fz = tf.flashnext_replay;
 const tfq3 = fz.tfq3;
 const rp = @import("flashnext_tfq3_report.zig");
+const quant = @import("contract").quant;
 
 const D = tfq3.hidden_size;
 const NI = tfq3.moe_inter;
@@ -82,56 +83,22 @@ fn fillSyntheticTables(buf: *[16384]u8) void {
     }
 }
 
-fn decodeHalf4(tbl: *const [16384]u8, bits: u32, st_ptr: *u32, syms: [4]u32) [8]f64 {
+/// Four symbols' eight weights, by the quant contract, from the packed level and coset tables of the walk's width.
+fn decodeHalf4(tbl: *const [16384]u8, walk: *quant.tfq3.Walk, syms: [4]u32) [8]f64 {
     const words: [*]const u32 = @ptrCast(@alignCast(tbl.ptr));
     const halfs: [*]const u16 = @ptrCast(@alignCast(tbl.ptr));
-    var st = st_ptr.*;
-    const sh: u5 = @intCast(bits * 2);
-    const h0 = st *% 0x9E3779B1;
-    const st1 = (st << sh) | syms[0];
-    const h1 = st1 *% 0x9E3779B1;
-    const st2 = (st1 << sh) | syms[1];
-    const h2 = st2 *% 0x9E3779B1;
-    const st3 = (st2 << sh) | syms[2];
-    const h3 = st3 *% 0x9E3779B1;
-    st = (st3 << sh) | syms[3];
-    st_ptr.* = st;
-
-    const c_base: usize = if (bits == 3) 4640 else if (bits == 4) 4896 else 5152;
-    const c0_i: usize = @intCast((h0 >> 16) & 63);
-    const c2_i: usize = @intCast((h2 >> 16) & 63);
-    const f16f = struct {
-        fn g(u: u16) f64 {
-            return @floatCast(@as(f16, @bitCast(u)));
-        }
-    }.g;
-    const lut_off: usize = if (bits == 3) 16 else if (bits == 4) 272 else 1296;
-    const idxs: [4]usize = if (bits == 3) .{
-        ((syms[0] << 2) ^ (h0 >> 24)) & 255,
-        ((syms[1] << 2) ^ (h1 >> 24)) & 255,
-        ((syms[2] << 2) ^ (h2 >> 24)) & 255,
-        ((syms[3] << 2) ^ (h3 >> 24)) & 255,
-    } else if (bits == 4) .{
-        ((syms[0] << 2) ^ (h0 >> 22)) & 1023,
-        ((syms[1] << 2) ^ (h1 >> 22)) & 1023,
-        ((syms[2] << 2) ^ (h2 >> 22)) & 1023,
-        ((syms[3] << 2) ^ (h3 >> 22)) & 1023,
-    } else .{
-        (syms[0] ^ (h0 >> 22)) & 1023,
-        (syms[1] ^ (h1 >> 22)) & 1023,
-        (syms[2] ^ (h2 >> 22)) & 1023,
-        (syms[3] ^ (h3 >> 22)) & 1023,
-    };
+    const c_base: usize = if (walk.bits == 3) 4640 else if (walk.bits == 4) 4896 else 5152;
+    const lut_off: usize = if (walk.bits == 3) 16 else if (walk.bits == 4) 272 else 1296;
     var out: [8]f64 = undefined;
-    for (0..4) |p| {
-        const cb = if (p < 2) c0_i else c2_i;
-        const lv = words[lut_off + idxs[p]];
-        const lx = f16f(@truncate(lv & 0xFFFF));
-        const ly = f16f(@truncate(lv >> 16));
-        const qx: f16 = @floatCast(lx * f16f(halfs[c_base + cb * 4 + 0]) + f16f(halfs[c_base + cb * 4 + 2]));
-        const qy: f16 = @floatCast(ly * f16f(halfs[c_base + cb * 4 + 1]) + f16f(halfs[c_base + cb * 4 + 3]));
-        out[p * 2 + 0] = @floatCast(qx);
-        out[p * 2 + 1] = @floatCast(qy);
+    for (syms, 0..) |sym, p| {
+        const pick = walk.next(sym);
+        const level = words[lut_off + pick.level];
+        const coset = halfs[c_base + pick.coset * 4 ..][0..4]; // the pair's steps, then its offsets
+        const pair = [2]u16{
+            quant.tfq3.weight(@truncate(level), coset[0], coset[2]),
+            quant.tfq3.weight(@intCast(level >> 16), coset[1], coset[3]),
+        };
+        for (pair, 0..) |word, i| out[p * 2 + i] = @floatCast(@as(f16, @bitCast(word)));
     }
     return out;
 }
@@ -154,7 +121,7 @@ fn matvecCpuRot(
         const sc_row = (strip >> 3) * n_bc;
         for (0..32) |lane| {
             const h = fragHome(@intCast(lane));
-            var st: u32 = 0x13579BDF ^ (@as(u32, @intCast(lane)) *% 0x9E3779B1);
+            var walk: quant.tfq3.Walk = .init(bits, @intCast(lane));
             var a0: f64 = 0.0;
             var a1: f64 = 0.0;
             for (0..n_bc) |bc| {
@@ -181,7 +148,7 @@ fn matvecCpuRot(
                         }
                         syms[p] = sym;
                     }
-                    const q = decodeHalf4(tbl, bits, &st, syms);
+                    const q = decodeHalf4(tbl, &walk, syms);
                     const cb = bc * 128 + kt * 16 + h.x;
                     for (0..4) |k| {
                         ba0 += q[k] * x_rot[cb + k];

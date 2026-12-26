@@ -1,0 +1,111 @@
+{
+  "arch": "aarch64",
+  "arm": "head",
+  "binary_sha256": "06606a37fcd5b50e9b08cf55b90bedde765288c1ebde41726f3eac3b944439de",
+  "checkpoint_id": "baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+  "chip": "gb10",
+  "claim": "ERNIE 5.5 with its bundled draft answers four streams at once no slower at TP=2 on two GB10 than main, with the same tokens: a verify window's sampled rows without top_k are now drawn on several host threads, and this pack's requests, which set top_k 20 or are greedy, take the same path as before.",
+  "control": null,
+  "generated_at_utc": "2026-12-25T15:17:23Z",
+  "git": {
+    "base_sha": "295d2272fb7dd397832da7b1c8ac645e5692395a",
+    "head_sha": "ba92dd1b4cd7b0baba63cabd2bfcfef2b71aab8e"
+  },
+  "os": "linux",
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "prompts": {
+    "code_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "784edce772c9b01afdeb21624552750946dc024ad5fc4de74c552c040a306b23",
+      "prompt_tokens": 45,
+      "tok_s": 15.683,
+      "token_sha": "6927f93c6cc0",
+      "token_sha256": "6927f93c6cc0953ba192a7a91debd69825589b160d0b2ae7018a47c9ac9e502d",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.6995,
+      "wall_s": 8.8613
+    },
+    "logprobs_long": {
+      "skipped": "skipped: logprobs are not supported by this model or backend"
+    },
+    "prose_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "317d292753207f60c68144e99bb078db6150a642a1c363799cfe3993d476155c",
+      "prompt_tokens": 36,
+      "tok_s": 11.067,
+      "token_sha": "b698fe5741c8",
+      "token_sha256": "b698fe5741c897160b1c5bd8ec6162741a289abc2795d93b582e042ab87c7405",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.2944,
+      "wall_s": 11.8599
+    },
+    "prose_seeded": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "576b2435f5e0b8cdffe2a9d773382e066bc1b9d517f2d21bbf9be03320e60cd7",
+      "prompt_tokens": 31,
+      "tok_s": 7.053,
+      "token_sha": "5e453b8c953e",
+      "token_sha256": "5e453b8c953eb900fb94091af3cbc98e69e9a3a987a4a4ce3b8fa2564e90ab5c",
+      "tokens": 64,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.4756,
+      "wall_s": 9.5496
+    },
+    "reasoning_greedy": {
+      "cache_state": "cold",
+      "cached_tokens": 0,
+      "complete": true,
+      "output_sha256": "4d98f71860f3199960de190d399280647cb7aac549484eeadead04c7d7e636b9",
+      "prompt_tokens": 54,
+      "tok_s": 19.273,
+      "token_sha": "90a200ac2cb2",
+      "token_sha256": "90a200ac2cb2d282e9bbbea703ace54c0150f42e62ad7d640979cdf5ae89602f",
+      "tokens": 128,
+      "tool_calls": 0,
+      "tool_sha256": null,
+      "ttft_s": 0.9352,
+      "wall_s": 7.5765
+    }
+  },
+  "rank_group": "tp2",
+  "record_sha256": "f2fc844f478e068b40669531db631e16999cdac1d6e2b7933c1a31bcbff5fdeb",
+  "rounds": [
+    {
+      "agg_tok_s": 37.77,
+      "arm": "head",
+      "index": 0,
+      "median_ttft_s": 0.58755,
+      "prefill_tok_s": 13.9951,
+      "started_at_utc": "2026-12-25T15:17:11.786299Z",
+      "wall_s": 11.861264
+    }
+  ],
+  "schema": "tf-receipt-rank-group-v1",
+  "topology": "2x GB10, TP=2 over a direct RoCE link",
+  "workload": {
+    "cold_cache": true,
+    "concurrency": 4,
+    "draft": true,
+    "profile": "concurrent",
+    "prompt_lengths": {
+      "code_greedy": 45,
+      "logprobs_long": 0,
+      "prose_greedy": 36,
+      "prose_seeded": 31,
+      "reasoning_greedy": 54
+    }
+  },
+  "world_size": 2
+}

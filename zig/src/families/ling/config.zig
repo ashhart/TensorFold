@@ -1,6 +1,7 @@
 //! Ling-3.1-flash's shape from config.json (bailing_hybrid), refusing what the engine does not run.
 const std = @import("std");
 const route = @import("route.zig");
+const config_vl = @import("config_vl.zig");
 
 /// Backbone plus MTP layers the per-layer tables hold (Ling-3.1-flash: 72 + 1).
 pub const max_layers = 80;
@@ -70,6 +71,7 @@ pub const Config = struct {
     expert_limit: [max_layers]f32, // expert_swiglu_limit_list by layer, 0 for none
     shared_limit: [max_layers]f32, // share_expert_swiglu_limit_list by layer, 0 for none
     mtp: u32,
+    mtp_given: bool, // num_nextn_predict_layers is in the config: weights.open counts the layer only without it
     tie: bool,
     eos: [4]u32,
     eos_n: u32,
@@ -424,6 +426,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     c.group = try int(o, "layer_group_size", why);
     c.dense_layers = try int(o, "first_k_dense_replace", why);
     c.dense_inter = try int(o, "intermediate_size", why);
+    c.mtp_given = o.get("num_nextn_predict_layers") != null;
     c.mtp = if (o.get("num_nextn_predict_layers")) |_| try int(o, "num_nextn_predict_layers", why) else 0;
     if (c.layers == 0 or c.group == 0 or c.dense_layers > c.layers or c.hidden == 0 or c.vocab == 0) {
         why.set("{d} layers in groups of {d}, {d} dense: not a layer schedule", .{ c.layers, c.group, c.dense_layers });
@@ -469,6 +472,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         return error.NumericRange;
     }
     c.rope_style = if (try flag(o, "rope_interleave", true, why)) .gptj else .neox;
+    try config_vl.mropeSection(o, &c, why);
     if (o.get("rope_scaling")) |r| if (r != .null) {
         why.set("rope_scaling: the engine's MLA has plain rope only", .{});
         return error.RopeScaling;

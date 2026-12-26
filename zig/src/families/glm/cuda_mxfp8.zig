@@ -100,7 +100,7 @@ pub fn bf16Rows(p: Mxfp8, lo: usize, hi: usize, out: []u16) error{ NotExact, Bad
     };
 }
 
-/// Rows [lo, hi) of `p` widened to bf16 onto the loader's host bytes (an MTP kv_b); inexact: refused by `module`.
+/// Rows [lo, hi) of `p` widened to bf16 onto the loader's host bytes (a kv_b); inexact: refused by `module`.
 pub fn appendWide(L: anytype, p: Mxfp8, module: []const u8, lo: usize, hi: usize) !void {
     const out = try L.gpa.alloc(u16, try wideCount(p, lo, hi));
     defer L.gpa.free(out);

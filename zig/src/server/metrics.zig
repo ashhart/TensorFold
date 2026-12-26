@@ -1,6 +1,7 @@
 //! Prometheus text for GET /metrics, family for family as the Python server writes it.
 const std = @import("std");
 const process = @import("process_memory.zig");
+const energy = @import("process_energy.zig");
 const resident = @import("process_resident.zig");
 const api = @import("engine_api");
 const prefix = "tensorfold:";
@@ -162,6 +163,7 @@ pub const Metrics = struct {
         try histogram(w, "request_prefill_seconds", "Seconds a finished request's prompt pass took.", snap.prefill);
         if (snap.phases) try histogram(w, "request_queue_seconds", "Seconds a finished request waited before admission.", snap.queue);
         try processGauges(w, process.read());
+        try energyGauges(w, energy.read());
         try residentGauges(w, resident.read(io));
         if (!view.parked) {
             try gauge(w, "num_requests_running", "gauge", "Requests in prefill or decode. A mirror of tensorfold:requests_running.", view.running);
@@ -237,6 +239,7 @@ pub const Metrics = struct {
         try histogram(w, "request_prefill_seconds", "Seconds a finished request's prompt pass took.", snap.prefill);
         if (snap.phases) try histogram(w, "request_queue_seconds", "Seconds a finished request waited before admission.", snap.queue);
         try processGauges(w, process.read());
+        try energyGauges(w, energy.read());
         try residentGauges(w, resident.read(io));
         if (memory) |mem| {
             try gauge(w, "device_memory_bytes", "gauge", "Device memory the engine holds now: weights, caches and live streams; only where the backend counts it (CUDA).", mem.active);
@@ -282,6 +285,11 @@ fn processGauges(w: *std.Io.Writer, sample: ?process.Snapshot) !void {
     try gauge(w, "process_footprint_peak_bytes", "gauge", "Kernel lifetime peak physical footprint including Metal buffers; never reset by health (macOS).", p.lifetime_peak_physical_footprint_bytes);
 }
 
+fn energyGauges(w: *std.Io.Writer, sample: ?energy.Snapshot) !void {
+    const e = sample orelse return;
+    try gauge(w, "process_energy_nj_total", "counter", "Cumulative process energy in nanojoules since process start (macOS).", e.energy_nj);
+}
+
 fn residentGauges(w: *std.Io.Writer, sample: ?resident.Snapshot) !void {
     const r = sample orelse return;
     if (r.resident_bytes) |b| try gauge(w, "process_resident_bytes", "gauge", "Current resident set (VmRSS); device memory is not in it, so it is not a physical footprint (Linux).", b);
@@ -299,6 +307,15 @@ test "process gauges omit unknown samples and keep current and lifetime peak dis
     try processGauges(&out.writer, .{ .physical_footprint_bytes = 0, .lifetime_peak_physical_footprint_bytes = 12 });
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold:process_footprint_bytes 0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold:process_footprint_peak_bytes 12\n") != null);
+}
+
+test "energy gauges omit unavailable samples and render cumulative nanojoules" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try energyGauges(&out.writer, null);
+    try std.testing.expectEqual(@as(usize, 0), out.written().len);
+    try energyGauges(&out.writer, .{ .energy_nj = 125, .user_time_ns = 1, .system_time_ns = 2 });
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "# TYPE tensorfold:process_energy_nj_total counter\ntensorfold:process_energy_nj_total 125\n") != null);
 }
 
 test "resident gauges render each count the kernel reports, and only those" {

@@ -190,9 +190,7 @@ pub const Weights = struct {
     }
 };
 
-fn bf16ToF32(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 fn roundEven(x: f32) f32 {
     if (!std.math.isFinite(x)) return 0.0;

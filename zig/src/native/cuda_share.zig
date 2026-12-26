@@ -5,6 +5,7 @@ const core = @import("core");
 const kv = core.kv_pool;
 const hooks = core.kv_prompts;
 const Adapter = @import("prompt_pages.zig").Adapter;
+const TailMode = @import("prompt_pages.zig").TailMode;
 const Limits = api.prompt_radix.Limits;
 const kolibri = @import("kolibri1").native;
 const spark = @import("spark25").native;
@@ -15,11 +16,19 @@ const eligible = preflight.eligible;
 pub const Choice = struct {
     limits: ?Limits = null,
     reason: ?[]const u8 = null,
+    tail: TailMode = .existing, // never `.exact` beside `limits`: see `tailed`
+
+    /// `decide` (Spark2.5 only today) prices no Kolibri private tail (<= 511 rows): `limits` keep `.existing`.
+    pub fn tailed(c: Choice, comptime F: type, loaded: anytype, plan: ?kv.Plan, limit: ?usize) Choice {
+        var t = c;
+        if (c.limits == null) t.tail = TailMode.choose(F, loaded, plan, limit);
+        return t;
+    }
 
     pub fn open(c: Choice, comptime F: type, a: std.mem.Allocator, loaded: anytype, layout: ?kv.Layout, limit: ?usize) !?*Adapter {
         if (comptime !@hasDecl(F, "share_attach")) return null;
         const snaps = limit orelse return null;
-        const adapter = try Adapter.open(F, a, loaded.target, layout.?.page_tokens, snaps);
+        const adapter = try Adapter.openWithMode(F, a, loaded.target, layout.?.page_tokens, snaps, c.tail);
         if (c.limits) |bounds| (adapter orelse return error.PageStoreUnavailable).store.limit(bounds);
         return adapter;
     }
@@ -27,7 +36,7 @@ pub const Choice = struct {
     pub fn text(c: Choice, a: std.mem.Allocator, cache: []const u8) ![]const u8 {
         if (c.limits) |l| return std.fmt.allocPrint(a, "{s}, TF_KV_SHARE share by default ({d} prefix pages, {d} states)", .{ cache, l.pages, l.snaps });
         if (c.reason) |why| return std.fmt.allocPrint(a, "{s}, TF_KV_SHARE copies: {s}", .{ cache, why });
-        return cache;
+        return c.tail.text(a, cache);
     }
 };
 
@@ -71,6 +80,10 @@ fn decide(comptime F: type, target: *anyopaque, o: api.Open, count: ?usize, layo
 }
 
 const testing = std.testing;
+
+test {
+    _ = @import("cuda_kolibri_tail_test.zig");
+}
 
 test "CUDA cache default: Spark2.5 yields to automatic spill and shares where there is no disk" {
     const refusal = @import("cuda_refusal.zig");

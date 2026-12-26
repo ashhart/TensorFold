@@ -8,7 +8,8 @@ threadlocal var buckets: [7]Bucket = @splat(.{});
 threadlocal var current: Phase = .planning;
 threadlocal var changed: f64 = 0;
 threadlocal var started: f64 = 0;
-threadlocal var mode: []const u8 = "";
+/// Null, not "": with one initialised thread-local, macOS copies all of them, signal stack included, per thread.
+threadlocal var mode: ?[]const u8 = null;
 threadlocal var width: u32 = 0;
 threadlocal var verified_rows: u32 = 0;
 pub fn rows(n: usize) void {
@@ -81,7 +82,7 @@ pub fn end() void {
     charge();
     const total = (time() - started) * 1000;
     active = false;
-    for (buckets, 0..) |b, i| std.log.info("q27_pass loop={s} width={d} rows={d} phase={s} ms={d:.6} wait_ms={d:.6} gpu_ms={d:.6} waits={d} commits={d} allocations={d} bytes={d} buffers={d} total_ms={d:.6}", .{ mode, width, verified_rows, @tagName(@as(Phase, @fromBackingInt(@intCast(i)))), b.ms, b.wait_ms, b.gpu_ms, b.waits, b.commits, b.allocations, b.bytes, b.buffers, total });
+    for (buckets, 0..) |b, i| std.log.info("q27_pass loop={s} width={d} rows={d} phase={s} ms={d:.6} wait_ms={d:.6} gpu_ms={d:.6} waits={d} commits={d} allocations={d} bytes={d} buffers={d} total_ms={d:.6}", .{ mode.?, width, verified_rows, @tagName(@as(Phase, @fromBackingInt(@intCast(i)))), b.ms, b.wait_ms, b.gpu_ms, b.waits, b.commits, b.allocations, b.bytes, b.buffers, total });
 }
 /// The host owns this forwarding allocator for the whole serving lifetime, including escaped round plans.
 pub const Counting = struct {
@@ -113,6 +114,16 @@ pub const Counting = struct {
 var test_time: f64 = 1;
 fn testClock() f64 {
     return test_time;
+}
+test "pass metrics: a new thread's label is null, so thread storage starts as zero bytes" {
+    const Fresh = struct {
+        fn run(blank: *bool) void {
+            blank.* = mode == null;
+        }
+    };
+    var blank = false;
+    (try std.Thread.spawn(.{}, Fresh.run, .{&blank})).join();
+    try std.testing.expect(blank);
 }
 test "pass metrics: nested scopes count actual allocations and partition waits without extra synchronization" {
     var counted = Counting{ .parent = std.testing.allocator };

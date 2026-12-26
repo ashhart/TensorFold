@@ -5,10 +5,17 @@ import { Tokenizer } from './tokenizer.js'
 import { NativeBridge, badgeFor, compareReplies, recordedReply, relay, tokenSha256 } from './verify_bridge.js'
 import { WasmEngine } from './wasm_engine.js'
 import { WebGpuEngine } from './webgpu_engine.js'
+import { checkRows } from './wgsl/rows_check.js'
 
 const LANES = ['wasm', 'webgpu', 'native', 'relay']
-const CHECKS = ['arithmetic', 'state', 'wasm', 'webgpu', 'relay']
+const CHECKS = ['arithmetic', 'rows', 'state', 'wasm', 'webgpu', 'relay']
 const count = (value) => value.toLocaleString('en')
+
+/** A check the GPU has to pass before its replies count. `of` names the words and what they should equal. */
+function gpuCheck(name, total, wrong, of) {
+  const text = `${count(total - wrong)} of ${count(total)} ${of}`
+  return { state: wrong === 0 ? 'exact' : 'different', text, reason: `${name}: ${text}` }
+}
 
 export class Pocket {
   constructor({ document, location, fetch, gpu, WebSocket }) {
@@ -76,21 +83,27 @@ export class Pocket {
     this.#lock(false)
   }
 
-  /** Opens the GPU and compares its integer-built doubles with WebAssembly before any reply counts. */
+  /** Opens the GPU and checks its integer-built doubles and its quantized rows before any reply counts. */
   async #openGpu(model) {
     this.webgpu?.close()
     this.webgpu = null
     try {
-      const webgpu = await WebGpuEngine.create(model, await this.#source('forward.wgsl'), this.gpu)
+      const shader = await Promise.all(['forward.wgsl', 'wgsl/quant.wgsl'].map((name) => this.#source(name)))
+      const webgpu = await WebGpuEngine.create(model, shader.join('\n'), this.gpu)
       const cases = arithmeticCases(this.wasm.kernels)
+      const { length } = cases.expected
       const wrong = countDifferent(cases.expected, await webgpu.compute(cases.inputs))
-      const total = cases.expected.length
-      const text = `${count(total - wrong)} of ${count(total)} result words equal WebAssembly's`
-      this.gpuCheck = { state: wrong === 0 ? 'exact' : 'different', text, reason: `GPU arithmetic: ${text}` }
+      const rows = await checkRows(webgpu, JSON.parse(await this.#source('wgsl/native_rows.json')))
+      this.gpuChecks = {
+        arithmetic: gpuCheck('GPU arithmetic', length, wrong, "result words equal WebAssembly's"),
+        rows: gpuCheck('GPU rows', rows.total, rows.wrong, "words of quantized rows equal native's"),
+      }
       this.webgpu = webgpu
     } catch (error) {
-      this.gpuCheck = { state: 'idle', text: error.message }
+      const failed = { state: 'idle', text: error.message }
+      this.gpuChecks = { arithmetic: failed, rows: failed }
     }
+    this.gpuCheck = Object.values(this.gpuChecks).find(({ state }) => state !== 'exact') ?? this.gpuChecks.arithmetic
   }
 
   #reset() {
@@ -154,7 +167,7 @@ export class Pocket {
     this.at('stop').disabled = false
     this.#badge({ level: 'running', title: 'COMPARING', detail: 'Running the same prompt on each engine.' })
     const results = { gpu: this.gpuCheck.state === 'idle' ? null : this.gpuCheck }
-    this.#check('arithmetic', this.gpuCheck.state, this.gpuCheck.text)
+    for (const [name, { state, text }] of Object.entries(this.gpuChecks)) this.#check(name, state, text)
     try {
       await this.#compare(request, results, this.stopper.signal)
       this.#badge(badgeFor(results), results.native?.sha256)

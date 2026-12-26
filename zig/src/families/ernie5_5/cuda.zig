@@ -15,6 +15,7 @@ pub const qmmf_bf16 = @import("qmmf_bf16.zig");
 pub const forward = @import("forward.zig");
 pub const l2pf = @import("l2pf.zig");
 pub const model = @import("model.zig");
+pub const batch = @import("batch.zig");
 pub const backend = @import("backend.zig");
 pub const snap = @import("snap.zig");
 pub const dspark = @import("dspark.zig");
@@ -31,6 +32,9 @@ pub const dspark_cuda = @import("cuda_dspark.zig");
 
 test {
     _ = @import("backend.zig");
+    _ = @import("batch.zig");
+    _ = @import("batch_test.zig");
+    _ = @import("batch_serve.zig");
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");
     _ = @import("work_rows_test.zig");

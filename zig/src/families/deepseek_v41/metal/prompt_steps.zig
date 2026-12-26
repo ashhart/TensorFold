@@ -23,7 +23,7 @@ pub fn begin(ptr: *anyopaque, slot: u32, ids: []const u32) anyerror!iface.Target
     };
     // the profile (TF_DSV41_PROMPT_PROF) counts every prompt's encoder chunks from here to this one's `finish`
     const pr = &t.pr.?;
-    pr.prof = .{ .t0 = prompt.now() };
+    pr.prof = prompt.Prof.begin(prompt.Prof.ozOf(t.promptEnv().p.x3));
     s.began = pr.prof.t0;
     s.mark = t.stats.launches;
     s.filling = true;
@@ -67,7 +67,7 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     const td = prompt.now();
     pr.finish(env, &s.kv, &s.tail) catch |e| return t.fail(e);
     pr.prof.dec_ns = prompt.now() - td;
-    pr.report(env.c, n - s.resumed, prompt.now() - s.began);
+    pr.report(env.c, prompt.Prof.ozOf(env.p.x3), n - s.resumed, prompt.now() - s.began);
     s.filling = false;
     return t.endPrompt(s, null, smp, draw);
 }

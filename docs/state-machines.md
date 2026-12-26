@@ -59,3 +59,16 @@ An open failure leaves the runner closed. The runner publishes output only after
 | Any | Call fails | Invalid request or DSP failure | Released | Discard output. A retry starts with an empty cache |
 
 The call sequence fixes the two transitions. Decode before prefill, repeated appends and reuse of a previous call's cache are unavailable. The fixture covers consecutive slots and preserves both prefill positions on append. The serving cache owns sliding-window eviction separately. [Cache fixture](../zig/tests/hexagon/sdk/kv_cache.c) · [Host tests](../zig/tests/hexagon/test_kv_cache.c) · [Runner](../zig/tests/hexagon/kv_cache_fixture.zig)
+
+### Hexagon Gemma layer 0 SwiGLU and attention fixtures
+
+`--swiglu` takes one 10,240-word gate row and one 10,240-word up row. `--gqa-attn` takes one or two query rows and three cached key and value rows of two 256-wide heads. Both use the session and publication rules above, and both reject an argument before opening FastRPC.
+
+| From | Event | Guard | To | Effect |
+|---|---|---|---|---|
+| Closed | Read fixture | Variant, repeats and the input lengths are valid | Prepared | Retain gate, up, query, key and value until the call returns |
+| Prepared | Run | Variant is serial or grouped | Running | Run the requested number of repetitions over one guarded call |
+| Running | Return | DSP finished and its buffers kept their guards | Open | Keep the result only on success |
+| Running | Planted fault | One output bit differs from the reference | Refused | A planted one-bit control must fail the comparison |
+
+A non-finite result and a refused comparison both leave any existing output file in place. [SwiGLU fixture](../zig/tests/hexagon/swiglu_fixture.zig) · [Attention fixture](../zig/tests/hexagon/gqa_attn_fixture.zig) · [Provider](../zig/tests/hexagon/sdk/block_ops.c) · [SwiGLU tests](../zig/tests/hexagon/test_swiglu_kernel.c) · [Attention tests](../zig/tests/hexagon/test_gqa_attn_kernel.c)

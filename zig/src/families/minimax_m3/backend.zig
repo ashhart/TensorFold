@@ -489,9 +489,7 @@ pub const Metal = struct {
     }
 };
 
-fn logit(word: u16) f32 {
-    return @bitCast(@as(u32, word) << 16);
-}
+const logit = @import("bf16_round").value;
 
 fn argmax(l: []const u16) usize {
     var best: usize = 0;

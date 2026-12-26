@@ -43,6 +43,7 @@ const destructive = [_][2][]const u8{
     .{ "DELETE", "/v1/recall" },
     .{ "DELETE", "/v1/voices/nobody" },
     .{ "POST", "/v1/slide/consolidate" },
+    .{ "POST", "/v1/sessions/resume" },
 };
 
 fn serve(text: *late.DropLate, backend: *late.Capture, keys: ?*auth.Store) !*server.Server {
@@ -93,4 +94,102 @@ test "security: with API keys, the same routes keep their scope rules from any a
         const got = try call(srv, a, r[0], r[1], .{ .peer = "10.1.2.3", .key = "cli-1" });
         try t.expect(!got.loopback_only);
     }
+}
+
+test "security: POST /v1/sessions/resume enforces admin gate at auth_gate and handler" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var file = try @import("auth_scope_test.zig").KeyFile.init(
+        "app[inference]: infer-sec\nmon[read]: read-sec\nops[admin]: admin-sec\n",
+    );
+    defer file.deinit();
+    var problem: []const u8 = "";
+    var keys = try auth.Store.init(t.allocator, &.{}, "", file.path, false, &problem);
+    defer keys.deinit();
+    var text: late.DropLate = .{};
+    var backend: late.Capture = .{};
+    defer t.allocator.free(backend.prompt);
+    const srv = try serve(&text, &backend, &keys);
+    defer srv.deinit();
+    // Handler defense-in-depth refuses non-admin scopes and unauthenticated callers even past middleware.
+    for ([_]struct { scopes: scope.Scopes, label: ?[]const u8 }{
+        .{ .scopes = .{ .inference = true, .listed = true }, .label = "app" },
+        .{ .scopes = .{ .read = true, .listed = true }, .label = "mon" },
+        .{ .scopes = scope.full, .label = null },
+    }) |case| {
+        var wire: Wire = .{ .a = a };
+        const body = try a.dupe(u8, "{}");
+        var hdrs = [_]http.Header{.{ .name = "Content-Length", .value = "2" }};
+        var conn: http.Conn = .{
+            .fd = -1,
+            .peer = "127.0.0.1",
+            .buf = body,
+            .end = body.len,
+            .gpa = a,
+            .version = "HTTP/1.1",
+            .method = "POST",
+            .path = "/v1/sessions/resume",
+            .headers = &hdrs,
+            .write_hooks = .{ .ctx = &wire, .write = Wire.write },
+            .close = false,
+            .auth_enabled = true,
+            .key_label = case.label,
+            .key_scopes = case.scopes,
+        };
+        routes.dispatch(srv, &conn, a);
+        try t.expect(std.mem.startsWith(u8, wire.bytes.items, "HTTP/1.1 403 "));
+        try t.expect(std.mem.indexOf(u8, wire.bytes.items, "insufficient_scope") != null);
+    }
+    // auth_gate blocks unauthenticated (401) and non-admin keys (403) before dispatch, and admits admin.
+    const auth_gate = @import("auth_gate.zig");
+    for ([_]struct { hdr: ?[]const u8, code: []const u8 }{
+        .{ .hdr = null, .code = "HTTP/1.1 401 " },
+        .{ .hdr = "Bearer infer-sec", .code = "HTTP/1.1 403 " },
+        .{ .hdr = "Bearer read-sec", .code = "HTTP/1.1 403 " },
+    }) |case| {
+        var wire: Wire = .{ .a = a };
+        var hdrs_buf: [1]http.Header = undefined;
+        const hdrs: []http.Header = if (case.hdr) |h| blk: {
+            hdrs_buf[0] = .{ .name = "Authorization", .value = h };
+            break :blk hdrs_buf[0..1];
+        } else &.{};
+        var conn: http.Conn = .{
+            .fd = -1,
+            .peer = "127.0.0.1",
+            .buf = &.{},
+            .gpa = a,
+            .version = "HTTP/1.1",
+            .method = "POST",
+            .path = "/v1/sessions/resume",
+            .headers = hdrs,
+            .write_hooks = .{ .ctx = &wire, .write = Wire.write },
+            .close = false,
+        };
+        try t.expect(!auth_gate.admit(&keys, &conn, a));
+        try t.expect(std.mem.startsWith(u8, wire.bytes.items, case.code));
+    }
+    var wire_ok: Wire = .{ .a = a };
+    const body_ok = try a.dupe(u8, "{}");
+    var admin_hdrs = [_]http.Header{
+        .{ .name = "Authorization", .value = "Bearer admin-sec" },
+        .{ .name = "Content-Length", .value = "2" },
+    };
+    var conn_ok: http.Conn = .{
+        .fd = -1,
+        .peer = "127.0.0.1",
+        .buf = body_ok,
+        .end = body_ok.len,
+        .gpa = a,
+        .version = "HTTP/1.1",
+        .method = "POST",
+        .path = "/v1/sessions/resume",
+        .headers = &admin_hdrs,
+        .write_hooks = .{ .ctx = &wire_ok, .write = Wire.write },
+        .close = false,
+        .auth_enabled = true,
+    };
+    try t.expect(auth_gate.admit(&keys, &conn_ok, a));
+    routes.dispatch(srv, &conn_ok, a);
+    try t.expect(std.mem.startsWith(u8, wire_ok.bytes.items, "HTTP/1.1 400 "));
 }

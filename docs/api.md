@@ -640,7 +640,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
 | `presence_penalty`, `frequency_penalty` | OpenAI's, from -2 to 2: before each draw, greedy or sampled, a token the reply already holds loses `presence_penalty` from its logit and `frequency_penalty` once for each time it holds it; the prompt's tokens do not count. Drafted replies equal undrafted ones with them. Applied by Qwen3.8-27B and Qwen3.5-MoE on CUDA, and Qwen3.8-27B and Qwen3.8-Flash-Next on Metal; other engines refuse nonzero values with 400; zero, null and omitted values keep working | Native |
 | `logit_bias` | A non-empty object of token-id to bias values is refused with 400; `{}`, null and omitted values keep working | Both |
-| `repetition_penalty` | Request-only positive finite float32 factor; omitted or null is 1. GLM-5.3-Flash on CUDA transforms each distinct token present in the full prompt, committed reply and current verification ancestry once: negative BF16 logits are widened to float32 and multiplied by the factor, nonnegative logits are divided, before temperature and filtering. Unsupported engines refuse an effective nonidentity float32 factor with 400 | Native |
+| `repetition_penalty` | Positive finite float32 factor; omitted or null takes generation_config.json's flat `repetition_penalty` for a sampled request on an engine that applies it (temperature 0 and `do_sample: false` keep 1), else 1. GLM-5.3-Flash on CUDA transforms each distinct token present in the full prompt, committed reply and current verification ancestry once: negative BF16 logits are widened to float32 and multiplied by the factor, nonnegative logits are divided, before temperature and filtering. Unsupported engines refuse an effective nonidentity float32 factor with 400 | Native |
 | `seed` | Explicit sampling key; native fallback uses configured defaults, then a fresh key (see below) | Both |
 | `stream` | Server-sent events; the last event carries usage | Both |
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
@@ -690,9 +690,10 @@ UTF-8 sequences.
 the requested `top_logprobs`), and the entries' `bytes` joined spell `content`. With thinking on, the reasoning's
 tokens are in `logprobs.reasoning_content`; with tools, each call has an `{index, content}` group in
 `logprobs.tool_calls` with the entries of the markup the model wrote for it (not the arguments JSON the reply returns;
-a closer the server adds to a cut call has none). Thinking markers, the whitespace the text drops, a stop string and
-the text after it have no entries. A token the text shows only part of, such as one a stop string ends inside, shows
-the kept bytes in `token` and `bytes` and its id in `token_id`, with its own `logprob` and alternatives.
+a closer the server adds to a cut call has none). Thinking markers, the headers of Muse's messages and the blank lines
+that join them, the whitespace the text drops, a stop string and the text after it have no entries. A token the text
+shows only part of, such as one a stop string ends inside, shows the kept bytes in `token` and `bytes` and its id in
+`token_id`, with its own `logprob` and alternatives.
 
 A stream sends each entry with the chunk whose text completes that token, reasoning entries before the answer's first
 text; with tools offered, the entries come in one chunk before the finishing one, once the calls are parsed. The
@@ -1096,6 +1097,14 @@ back to the host before each verify, the grammar cuts the ones it rejects and dr
 closing markup), and each row's logits are masked before its draw, so drafted, `"draft": false` and concurrent replies
 are the same.
 
+Muse models write a reply as messages to recipients, so the native server's grammar covers those messages too. With
+thinking on, a structured chat reply may open with one thought (`to=self`), returned as `reasoning_content`; the
+answer's header must follow, then only the value, returned whole as `content` even when a string in it spells one of
+the model's markers. A checkpoint whose end tokens include `<|eom|>`, the marker that closes a thought, gets no thought
+there, nor before a required tool call. With `grammar_budget: true` the value starts at the reply's first token, with
+no thought. A raw `/v1/completions` prompt gets the grammar alone, as its client writes the header. A `structural_tag`
+reply (below) is free text, so it keeps every message the model writes, tool calls included.
+
 The native server also takes `response_format: {"type": "structural_tag", "structures": [...], "triggers": [...]}` on
 `/v1/chat/completions` and `/v1/completions`. The reply is free text, and each structure's `begin` string opens a region
 that must be JSON matching its `schema` and close with its `end` string. Each structure is
@@ -1292,10 +1301,11 @@ back sends the text twice, which costs prompt tokens on the next turn.
 `thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
 while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
 closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
-thought message and open the text channel. A model that closes the block earlier is left alone. The cut depends on token
-count, so serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops
-the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its
-GPU-side rounds, on one Mac and in speed-up mode.
+thought message and open the text channel. Muse writes its thought as a message with no such close, so a budget is
+accepted and cuts nothing. A model that closes the block earlier is left alone. The cut depends on token count, so
+serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops the engine
+at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its GPU-side
+rounds, on one Mac and in speed-up mode.
 
 With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
 the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the

@@ -41,7 +41,8 @@ struct DsaArgs {
     uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float part[8];
+  // Separate threadgroup arrays per reduction (sum, variance) prevent inter-simdgroup WAR overwrite races.
+  threadgroup float part_sum[4], part_var[4];
   if (r >= a.rows) return;
   const DsaRow mr = mrows[r];
   const ulong entry = ulong(mr.slot) * a.slot_keys + mr.pos;
@@ -61,19 +62,19 @@ struct DsaArgs {
     if (t < IDX_DIM) {
       x = float(qkv_row[q_dim + 512u + t]);
       const float s = simd_sum(x);
-      if (lane == 0) part[sg] = s;
+      if (lane == 0) part_sum[sg] = s;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float diff = 0.0f;
     if (t < IDX_DIM) {
-      const float mean = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float mean = (part_sum[0] + part_sum[1] + part_sum[2] + part_sum[3]) * (1.0f / 128.0f);
       diff = x - mean;
       const float v = simd_sum(diff * diff);
-      if (lane == 0) part[sg] = v;
+      if (lane == 0) part_var[sg] = v;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (t < IDX_DIM) {
-      const float var = (part[0] + part[1] + part[2] + part[3]) * (1.0f / 128.0f);
+      const float var = (part_var[0] + part_var[1] + part_var[2] + part_var[3]) * (1.0f / 128.0f);
       device bfloat* ix_dst = reinterpret_cast<device bfloat*>(ix_cache) + entry * BF16_IX_ELEMS;
       ix_dst[t] = bfloat(fma(diff * rsqrt(var + 1e-6f), float(ln_w[t]), float(ln_b[t])));
     }

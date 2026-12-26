@@ -71,7 +71,7 @@ pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime
         for (plans) |*p| try @import("window_cut.zig").prefix(a, p, 0);
     } else try win.allocate(e, plans);
     try @import("grammar_parallel.zig").run(e, plans, calibration);
-    for (plans) |*p| try @import("window_cut.zig").applyDraftBudget(a, p.stream, p);
+    for (plans) |*p| try @import("window_cut.zig").applyDraftBudgetWithEntropy(a, p.stream, p, e.cfg.k.lane_depth == 0);
     var windows = try a.alloc(be.Window, plans.len);
     var out = try a.alloc(be.Verified, plans.len);
     var total: u64 = 0;
@@ -119,18 +119,28 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     const next_ctx = ctx.ofPlans(plans);
     // A zero-depth request still absorbs verified rows for a stream that later runs alone.
     const lanes = e.cfg.k.lane_depth > 0;
+    var copy_hits: []bool = &.{};
     if (calibration or !e.cfg.shared_heads)
         @memset(budgets, 0)
     else if (lanes)
         try @import("lane_depth.zig").budgets(e, plans, heads.items, budgets)
     else if (e.cfg.allocate_shared_drafts)
         try @import("shared_drafts.zig").budgets(e, plans, heads.items, budgets)
-    else if (independent)
-        try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, plans.len, next_ctx)
-    else
-        try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, whos.len, next_ctx);
+    else {
+        const ed = @import("entropy_depth.zig");
+        const n_streams = if (independent) plans.len else whos.len;
+        if (ed.anyActive(e, plans, heads.items)) {
+            copy_hits = try a.alloc(bool, heads.items.len);
+            @memset(copy_hits, false);
+            var track: ed.CopySet = .{ .inner = win.probe(e), .heads = heads.items, .plans = plans, .hits = copy_hits };
+            try e.rule.budgetsForAt(whos, track.probe(), sampled, budgets, n_streams, next_ctx);
+        } else {
+            try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, n_streams, next_ctx);
+        }
+    }
     if (!calibration and !lanes) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
     if (!calibration and !lanes) @import("shared_drafts.zig").pairCap(e.cfg.pair_drafts, budgets);
+    if (!calibration and !lanes) @import("entropy_depth.zig").applySharedWithCopies(e, plans, heads.items, budgets, copy_hits);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });

@@ -148,12 +148,13 @@ pub const Engine = struct {
             return err;
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
-        if (is_tfq3) c.enableTfqAlign();
+        const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
+        if (is_tfq3 or is_tfq6) c.enableTfqAlign();
         var stream = try cuda.Stream.init(d, false);
         errdefer stream.deinit();
         const config_hash = try ranks.hashFile(a, io, cfg_path);
         const program_hash = try ranks.hashFile(a, io, "/proc/self/exe");
-        const checkpoint_digest = try @import("cuda_checkpoint_identity.zig").of(a, io, checkpoint, world, is_tfq3);
+        const checkpoint_digest = try @import("cuda_checkpoint_identity.zig").of(a, io, checkpoint, world, is_tfq3 or is_tfq6);
         var fp = ranks.Fingerprint.of(
             world,
             rank,
@@ -182,7 +183,7 @@ pub const Engine = struct {
         errdefer gpa.free(spans);
         for (spans, 0..) |*sp, q| sp.* = (try shard.Share.of(&c, q, held.total)).vocab;
         const block32 = if (is_tfq3 or exl3.isExl3(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
-        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3);
+        var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) share.moeMost(&c) else null);
         errdefer m.deinit();
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);

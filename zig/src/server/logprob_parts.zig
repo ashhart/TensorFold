@@ -8,6 +8,7 @@ const Options = @import("kept_probs.zig").Opts;
 const tp = @import("tool_parse.zig");
 const mm = @import("tool_minimax.zig");
 const errors = @import("errors.zig");
+const recipient_reply = @import("recipient_reply.zig");
 const Server = @import("server.zig").Server;
 const Cx = errors.Cx;
 const A = std.mem.Allocator;
@@ -17,8 +18,8 @@ const Error = error{ Failed, OutOfMemory };
 /// Entries a stream already sent with its text, by channel.
 pub const Sent = struct { content: usize = 0, reasoning: usize = 0 };
 
-/// A finished reply's tokens and rows, projected once its text and calls are final; `closer` ends a call EOS cut.
-pub const Capture = struct { tokens: []const u32, rows: []const api.LogprobRow, thinking: bool, stops: rt.Stops, closer: []const u8 = "", sent: Sent = .{}, positions: bool = false, opts: Options = .{} };
+/// A finished reply's tokens and rows, for its final text; `closer` ends a call EOS cut, `recipient` read it.
+pub const Capture = struct { tokens: []const u32, rows: []const api.LogprobRow, thinking: bool, stops: rt.Stops, closer: []const u8 = "", sent: Sent = .{}, positions: bool = false, opts: Options = .{}, recipient: ?recipient_reply.Reading = null };
 
 /// What a projection lists: the entries, or each entry's raw token position (a token stream's anchor).
 pub const Form = enum { entries, positions };
@@ -70,6 +71,8 @@ pub const Live = struct {
     cursor: usize = 0,
     wanted: usize = 0,
     tail: [2]Tail = .{ .{}, .{} }, // piece frontier per channel: content, reasoning
+    recipient: ?recipient_reply.Reading = null, // reads a reply written as messages: `ranges` are theirs, in order
+    done: usize = 0, // the first of those that no later text can change
 
     pub fn add(l: *Live, srv: *Server, a: A, tokens: []const u32) Error!void {
         return l.spelled.add(srv, a, tokens);
@@ -96,6 +99,11 @@ pub const Live = struct {
 
     /// `layout` for a stream: the same ranges, rebuilt only over text added per chunk. `whole` keeps `layout`.
     fn liveRanges(l: *Live, srv: *Server, a: A, visible: []const u8, tokens: []const u32, thinking: bool, shown: Shown) Error!void {
+        if (l.recipient) |*r| {
+            _ = try r.split(a, visible, .streaming);
+            l.done = try messageRanges(a, visible, r.st.parts.items, l.done, shown, &l.ranges);
+            return;
+        }
         var answer_at: usize = 0;
         var prose_end: usize = visible.len; // stray prose before a think block ends where the block starts
         var resume_at: usize = visible.len;
@@ -190,6 +198,23 @@ pub const Live = struct {
     }
 };
 
+/// One range for each of `parts`, as far as its channel's text shows it; gives how many can no longer change.
+fn messageRanges(a: A, visible: []const u8, parts: []const recipient_reply.Part, done: usize, shown: Shown, ranges: *std.ArrayList(Range)) A.Error!usize {
+    var closed = done;
+    for (parts[@min(done, parts.len)..], done..) |p, i| {
+        if (i == ranges.items.len) try ranges.append(a, .{ .start = p.start, .end = p.start, .channel = if (p.thought) .reasoning else .content });
+        const text = if (p.thought) shown.reasoning orelse "" else shown.content;
+        const r = &ranges.items[i];
+        r.end = @min(r.end, p.end); // a stop cut can freeze `visible` short of a range end set on longer text
+        const at = @min(p.at + (r.end - r.start), text.len);
+        const n = @min(p.end - r.end, text.len - at);
+        r.end += std.mem.findDiff(u8, visible[r.end..][0..n], text[at..][0..n]) orelse n;
+        r.open = i + 1 == parts.len or r.end < p.end; // the last may still grow, a cut one be shown further
+        if (!r.open and i == closed) closed += 1;
+    }
+    return closed;
+}
+
 /// The newly settled pieces of one channel past `sent`, which grows by their count; `tail` skips what was sent.
 fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent: *usize, tail: *Tail) Error![]const Piece {
     const all = try pieces(a, s, ranges, channel, 0, tail.*);
@@ -225,7 +250,10 @@ fn whole(srv: *Server, a: A, c: Capture, shown: Shown, form: Form) Error!V {
     const visible = c.stops.visible(s.raw.items, false);
     // the reply's text splits with the closer it was given, as chat_generation's finish splits it
     const text = if (c.closer.len > 0) try std.mem.concat(a, u8, &.{ visible, c.closer }) else visible;
-    const ranges = try layout(srv, a, text, c.tokens, c.thinking, true, shown);
+    var messages: std.ArrayList(Range) = .empty;
+    const read = c.recipient != null and shown.calls == null; // no call left the text its messages were read into
+    if (read) _ = try messageRanges(a, text, try c.recipient.?.messages(a, text), 0, shown, &messages);
+    const ranges = if (read) messages.items else try layout(srv, a, text, c.tokens, c.thinking, true, shown);
     const out = try json.newObject(a);
     try out.put(a, "content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .content, 0, .{}), form, c.opts) });
     if (shown.reasoning != null or c.thinking) try out.put(a, "reasoning_content", .{ .array = try values(srv, a, &s, c.tokens, c.rows, try pieces(a, &s, ranges, .reasoning, 0, .{}), form, c.opts) });
@@ -468,6 +496,31 @@ test "fresh: the tail frontier holds on a token-edge piece in an open range" {
     try std.testing.expectEqual(@as(usize, 1), third.len);
     try std.testing.expectEqual(@as(usize, 2), third[0].token);
     try std.testing.expectEqual(@as(usize, 3), sent);
+}
+
+test "live ranges: each message's range goes as far as its shown text, never past a stop-frozen edge" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var live: Live = .{ .recipient = .{ .lead = "assistant to=self<|message|>" } };
+    const srv: *Server = undefined; // a reply read as messages never dereferences it
+    const reply = "Hm so.<|eom|><|start|>assistant to=user<|message|>DEEP END";
+    const at = reply.len - "DEEP END".len;
+    const cases = [_]struct { visible: []const u8, thought: []const u8, prose: []const u8, ends: [2]usize, open: [2]bool }{
+        .{ .visible = reply, .thought = "Hm s", .prose = "", .ends = .{ 4, at }, .open = .{ true, true } },
+        .{ .visible = reply, .thought = "Hm so.", .prose = "DEEP", .ends = .{ 6, at + 4 }, .open = .{ false, true } },
+        .{ .visible = reply, .thought = "Hm so.", .prose = "DEEP END", .ends = .{ 6, at + 8 }, .open = .{ false, true } },
+        .{ .visible = reply[0 .. at + 2], .thought = "Hm so.", .prose = "DEEP END", .ends = .{ 6, at + 2 }, .open = .{ false, true } },
+    };
+    for (cases) |c| {
+        try live.liveRanges(srv, a, c.visible, &.{}, true, .{ .content = c.prose, .reasoning = c.thought });
+        try std.testing.expectEqual(@as(usize, 2), live.ranges.items.len);
+        for (live.ranges.items, [_]usize{ 0, at }, c.ends, c.open) |r, start, end, open| {
+            try std.testing.expectEqual(start, r.start);
+            try std.testing.expectEqual(end, r.end);
+            try std.testing.expectEqual(open, r.open);
+        }
+    }
 }
 
 test "live ranges: a stop-frozen visible never leaves an end past its edge" {

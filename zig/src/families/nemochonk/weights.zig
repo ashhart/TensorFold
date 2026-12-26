@@ -136,9 +136,7 @@ fn fmt(buf: []u8, comptime f: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buf, f, args);
 }
 
-fn bf16BitsToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16BitsToF32 = @import("bf16_round").value;
 
 fn roundToBf16F32(x: f32) f32 {
     const bits: u32 = @bitCast(x);

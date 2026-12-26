@@ -97,6 +97,14 @@ def need(obj, *keys):
     return obj
 
 
+def unix_socket():
+    """A new Unix stream socket, or an OSError where this Python has no AF_UNIX (Windows Python 3.11)."""
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        raise OSError("Unix domain sockets are not supported on this platform")
+    return socket.socket(af_unix, socket.SOCK_STREAM)
+
+
 class Unix(http.client.HTTPConnection):
     """HTTP over a Unix socket."""
 
@@ -105,7 +113,7 @@ class Unix(http.client.HTTPConnection):
         self.unix = path
 
     def connect(self):
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock = unix_socket()
         try:
             sock.settimeout(self.timeout)
             sock.connect(self.unix)
@@ -330,7 +338,7 @@ def sha256_file(path):
 def health(path, p, until):
     """True when the server on ``path`` answers ``/health`` with 200 before ``until`` and while ``p`` runs."""
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        with unix_socket() as s:
             s.settimeout(0.2)
             s.connect(path)  # waits in the listen queue until the child accepts
             s.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -355,7 +363,7 @@ def launch(binary, model, env, args, log_path, wait=1800):
     path = os.path.join(tempfile.mkdtemp(prefix="qr-"), "s")
     p = None
     try:  # from the spawn until it is ready the child is ours to stop, whatever ends it (an interrupt or SIGTERM included)
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lis, open(log_path, "ab") as log:
+        with unix_socket() as lis, open(log_path, "ab") as log:
             lis.bind(path)
             lis.listen(64)
             p = subprocess.Popen([binary, "serve", model, "--listen-fd", str(lis.fileno()), "--no-update-check",

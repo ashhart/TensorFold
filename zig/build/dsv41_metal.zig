@@ -120,9 +120,11 @@ pub fn hostSteps(b: *std.Build) void {
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
     const prompt_sets = b.step("test-dsv41-prompt-sets-host", "Prompt staging identity and overwrite failures in Debug and ReleaseSafe");
+    const ix_i8 = b.step("test-dsv41-ix-i8-host", "INT8 prompt indexer against the stated order, bit for bit, in Debug and ReleaseSafe");
     for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
         const pkg = if (mode == .debug) p else package(b, metal, sources, mode);
         prompt_sets.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"prompt_sets_test"} })).step);
+        ix_i8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"dsv41 ix int8 (issue 11798)"} })).step);
     }
     b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
     const mk_dir = "zig/src/families/deepseek_v41/metal/";
@@ -147,6 +149,9 @@ pub fn hostSteps(b: *std.Build) void {
             .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "engine_api", .module = p.host.import_table.get("engine_api").? }, .{ .name = "lanes", .module = p.host.import_table.get("lanes").? }, .{ .name = "tokenizer", .module = p.host.import_table.get("tokenizer").? }, .{ .name = "sessions", .module = p.host.import_table.get("sessions").? } },
         });
         host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes_test })).step);
+        const lanes_safe = b.createModule(.{ .root_source_file = lanes_test.root_source_file, .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+        for (lanes_test.import_table.keys(), lanes_test.import_table.values()) |name, module| lanes_safe.addImport(name, module);
+        b.step("test-dsv41-serve-lanes-safe", "DeepSeek-V4.1 serve_lanes and prompt steps over the CPU twin in ReleaseSafe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes_safe })).step);
         const published = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"published admission:"} }));
         b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and refusals").dependOn(&published.step);
     }

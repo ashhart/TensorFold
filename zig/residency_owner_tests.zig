@@ -13,6 +13,7 @@ pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const checkpoint_host = @import("src/core/checkpoint.zig");
 pub const safetensors = @import("src/core/safetensors.zig");
 pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
+pub const entropy_weight_load = @import("src/core/entropy_weight_load.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const gpu_profile = @import("src/core/gpu_profile.zig");
 pub const tree_slots = @import("src/core/tree_slots.zig");

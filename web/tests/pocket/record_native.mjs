@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { admitModel, parseGguf } from '../../pocket/gguf.js'
 import { Tokenizer } from '../../pocket/tokenizer.js'
 import { NativeBridge, relay } from '../../pocket/verify_bridge.js'
-import { GOLDEN_MODELS, pairedCharacter, tinyModel } from './tiny_model.mjs'
+import { GOLDEN_MODELS, QUANT_MODELS, pairedCharacter, tinyModel } from './tiny_model.mjs'
 
 const ORIGIN = 'http://127.0.0.1:8099'
 const COUNT = 64
@@ -136,6 +136,15 @@ try {
         await relay({ engine, bridge: recorder, tokenizer, prompt, count: COUNT, wanted: HANDOFF })
       }
       recorded.models[name] = replies
+    })
+  }
+  const quantized = JSON.parse(readFileSync(new URL('native_quant.json', import.meta.url), 'utf8'))
+  for (const [name, replies] of Object.entries(quantized.models)) {
+    await serving(native, home, tinyModel(QUANT_MODELS[name]), async (bridge) => {
+      for (const { input, count, token_ids } of replies) {
+        if ((await ask(bridge, input, count)).token_ids.join() === token_ids.join()) continue
+        throw new Error(`${name}: the server and native_quant.json differ after ${JSON.stringify(input)}`)
+      }
     })
   }
   save(new URL('native_replies.json', import.meta.url), recorded)

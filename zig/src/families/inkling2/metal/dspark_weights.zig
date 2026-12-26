@@ -6,7 +6,7 @@ const cfg = @import("../config.zig");
 const dm = @import("core").draft_metadata;
 const drafter_meta = @import("../drafter_metadata.zig");
 const Model = @import("model.zig").Model;
-const fold = @import("dspark_fold.zig");
+const fold = @import("../dspark_fold.zig");
 const q4 = @import("draft_head_q4.zig");
 
 pub const hidden = 2304;
@@ -255,7 +255,7 @@ pub fn loadValidatedBase(gpa: std.mem.Allocator, device: mtl.Device, unembed_bf1
     errdefer phi.deinit();
     const beta = try device.buffer(vocabulary * 2, mtl.ResourceOptions.shared);
     errdefer beta.deinit();
-    try fold.fold(gpa, unembed_bf16, weights.hidden_out.host(u16), weights.hidden_bias.host(u16), phi.slice(u16, vocabulary * rank), beta.slice(u16, vocabulary));
+    try fold.fold(gpa, unembed_bf16, weights.hidden_out.host(u16), weights.hidden_bias.host(u16), rank, phi.slice(u16, vocabulary * rank), beta.slice(u16, vocabulary), .rank_major, 8);
     return .{ .checkpoint = checkpoint, .weights = weights, .dflare = dflare, .phi = phi, .beta = beta };
 }
 

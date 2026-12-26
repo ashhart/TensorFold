@@ -179,7 +179,8 @@ fn supported(s: *const Store) bool {
 fn covered(s: *const Store, o: Open) ?*Node {
     if (o.q.key.len != o.q.prompt_len) return null; // such a key resumes nothing (Schedule.keyed)
     var q = o.q;
-    q.key = q.key[0..@min(q.key.len, @as(usize, o.base) + s.past())]; // cut to a position, as Store.forget cuts one
+    // cut so that the deepest state a lookup may find, and the lookahead it read, lie within the shared tokens
+    q.key = q.key[0..@min(q.key.len, @as(usize, o.base) + s.past() - s.rules.lookahead)];
     q.prompt_len = @intCast(q.key.len);
     const f = s.find(q) orelse return null;
     const last: u32 = @intCast(q.key.len - s.past());
@@ -244,4 +245,25 @@ fn remove(s: *Store, i: usize) void {
 fn index(s: *const Store, id: contract.Id, owner: Owner) ?usize {
     for (s.forks.list.items, 0..) |x, i| if (!x.closed and std.mem.eql(u8, &x.id, &id) and std.meta.eql(x.owner, owner)) return i;
     return null;
+}
+
+test "each reason to refuse a fork or its branch answers its own HTTP status and code" {
+    const testing = std.testing;
+    const cases = [_]struct { Error, u16, []const u8 }{
+        .{ error.ForkMismatch, 400, "kv_fork_mismatch" },
+        .{ error.ForkNotFound, 404, "kv_fork_not_found" },
+        .{ error.ForkNotCached, 409, "kv_fork_not_cached" },
+        .{ error.ForkLost, 409, "kv_fork_lost" },
+        .{ error.ForkUnaligned, 409, "kv_fork_unaligned" },
+        .{ error.TooManyForks, 429, "kv_fork_limit" },
+        .{ error.ForkRoom, 429, "kv_fork_no_room" },
+        .{ error.ForkUnsupported, 501, "kv_fork_unsupported" },
+        .{ error.OutOfMemory, 503, "kv_fork_no_memory" },
+    };
+    try testing.expectEqual(@typeInfo(Error).error_set.error_names.?.len, cases.len); // a new reason needs a row
+    for (cases) |c| {
+        const told = refusal(c[0]);
+        try testing.expectEqual(c[1], told.status());
+        try testing.expectEqualStrings(c[2], told.code());
+    }
 }

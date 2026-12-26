@@ -242,7 +242,7 @@ inline void exl3_v3_body(
     return;
   }
 
-  auto finish_band = [&](auto& acc_b, uint b_off, uint bp0, uint bp1, bool bl0, bool bl1) {
+  auto finish_band = [&](thread auto& acc_b, uint b_off, uint bp0, uint bp1, bool bl0, bool bl1) {
     if (SK == 1u) {
       if (bl0) {
         device float* dst = sums + ulong(bp0) * a.n + w0 + hx;

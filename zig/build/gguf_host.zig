@@ -2,6 +2,7 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, all: *std.Build.Step) void {
+    @import("swa_host.zig").steps(b, all);
     const host = b.step("test-gguf-host", "Checked GGUF containers and typed metadata without a GPU");
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
         const m = b.createModule(.{ .root_source_file = b.path("zig/src/core/gguf.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });

@@ -41,6 +41,15 @@ fn form(keys: usize, chunks: usize) ar.Form {
     return .{ .score = 23, .fast_exp = false, .chunk_exp = false, .p_rel = 0, .num = 2 * k + n + 2, .den = k + n + 2, .exp_ulps = .{ 4 * (k + 2), 2 } };
 }
 
+/// The tensor units' (mla_lists_nax.metal): 9 mma steps and 3 adds a score, P in bf16, 2 steps and a rescale a tile.
+fn unitForm(keys: usize) ar.Form {
+    const t: f64 = @floatFromInt((keys + 31) / 32);
+    return .{ .score = 9 * ar.mma_step + 3, .fast_exp = false, .chunk_exp = false, .p_rel = 0x1p-8, .num = (2 * ar.mma_step + 1) * t + 1, .den = 2 * t + 13, .div = 5, .exp_ulps = .{ 4 * (t + 1), 0 } };
+}
+
+/// Gate 1's plants past the common ones: -Inf at a chunk's first key, a query whose every score is NaN.
+pub const Plants = struct { first_inf: bool = false, nan_query: bool = true };
+
 /// Gate 4's values by residue: 127 and 16,256 in turn, the second half negated, four nudged; a window sums to 4.
 fn stressValue(rho: usize) f32 {
     const at = rho % 256;
@@ -55,6 +64,8 @@ pub const Inputs = struct {
     heads: usize = 0,
     stride: usize = 0,
     fill: g.Fill = .random,
+    /// The tensor units' sums, not the row kernels'.
+    units: bool = false,
     /// [rows][heads][576] absorbed queries, [slots + 1][576] the cache (the last slot all NaN), [rows][stride] lists.
     q: []u16 = &.{},
     cache: []u16 = &.{},
@@ -139,9 +150,9 @@ pub const Inputs = struct {
     }
 
     /// NaN, +Inf and -Inf in a query, keys rows 1 to 3 see and two sinks; `first_inf` adds -Inf at row 4's first key.
-    fn plant(in: *Inputs, first_inf: bool) void {
+    fn plant(in: *Inputs, also: Plants) void {
         const inf = fl.inf32;
-        if (in.heads > 1) in.q[(0 * in.heads + 1) * key + 3] = c.toBf16(fl.nan32);
+        if (in.heads > 1 and also.nan_query) in.q[(0 * in.heads + 1) * key + 3] = c.toBf16(fl.nan32);
         const at = [_]struct { row: usize, back: usize, col: usize, v: f32 }{
             .{ .row = 1, .back = 1, .col = 5, .v = inf },
             .{ .row = 2, .back = 5, .col = lat + 8, .v = -inf },
@@ -161,7 +172,7 @@ pub const Inputs = struct {
             in.sinks[2] = fl.nan32;
             in.sinks[3] = -inf;
         }
-        if (!first_inf or in.rows < 5) return;
+        if (!also.first_inf or in.rows < 5) return;
         in.cache[in.list(4)[0] * key + lat + 8] = c.toBf16(-inf);
         for (0..in.rows * in.heads) |rh| in.q[rh * key + lat + 8] = c.toBf16(1);
     }
@@ -218,7 +229,7 @@ pub const Inputs = struct {
             @memcpy(v[0..lat], k[0..lat]);
             @memset(v[lat..], 0);
         }
-        const f = form(@min(n, chunk), (in.stride - 1) / chunk + 1);
+        const f = if (in.units) unitForm(n) else form(@min(n, chunk), (in.stride - 1) / chunk + 1);
         for (0..in.heads) |hd| {
             const sink: f64 = in.sinks[hd];
             const m = if (std.math.isNegativeInf(sink)) n else n + 1;
@@ -251,7 +262,7 @@ pub const Inputs = struct {
 };
 
 /// `shape.rows` rows of `shape.n` heads, the last at position `shape.k` - 1; null where the lists cannot serve it.
-pub fn build(a: std.mem.Allocator, l: Lists, shape: c.Shape, fill: g.Fill, seed: u64, first_inf: bool) !?Inputs {
+pub fn build(a: std.mem.Allocator, l: Lists, shape: c.Shape, fill: g.Fill, seed: u64, also: Plants) !?Inputs {
     const rows = shape.rows;
     const end = shape.k;
     if (rows == 0 or shape.n == 0 or shape.n > 64 or end < rows) return null;
@@ -292,6 +303,6 @@ pub fn build(a: std.mem.Allocator, l: Lists, shape: c.Shape, fill: g.Fill, seed:
     }
     for (in.q) |*x| x.* = if (fill == .stress) 0 else c.toBf16(rng.float(f32) * 4 - 2);
     for (in.sinks) |*x| x.* = if (fill == .stress) -fl.inf32 else rng.float(f32) * 4 - 2;
-    if (fill == .nonfinite) in.plant(first_inf);
+    if (fill == .nonfinite) in.plant(also);
     return in;
 }

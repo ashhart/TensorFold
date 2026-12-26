@@ -7,6 +7,7 @@ pub const Policy = enum {
     fcfs,
     adaptive,
     interactive,
+    unified,
 
     pub fn measured(p: Policy) bool {
         return p == .adaptive or p == .interactive;

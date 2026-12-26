@@ -36,9 +36,7 @@ pub fn nowMs() f64 {
     return @as(f64, @floatFromInt(ts.sec)) * 1e3 + @as(f64, @floatFromInt(ts.nsec)) * 1e-6;
 }
 
-fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 fn bf16Round(x: f32) f32 {
     const u: u32 = @bitCast(x);

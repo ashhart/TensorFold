@@ -174,6 +174,8 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.NanbeigeQuantization, error.UnsupportedQuantization => "Nanbeige4.3-3B on CUDA reads its INT4 release's " ++
             "compressed-tensors pack-quantized int4 g32 asymmetric and int8 g128 symmetric weights only; the reason is logged",
         error.BadNanbeigeConfig, error.UnsupportedNanbeigeConfig => "expected the official Nanbeige4.3-3B two-pass config",
+        error.NanbeigeSlidingWindow => "this config's sliding window (sliding_window, layer_types) hides key tokens (Nanbeige4.3-3B) " ++
+            "on CUDA attends to every key on every layer",
         error.NanbeigeExtraTensors, error.UnexpectedTensor, error.MissingTensor => "expected the tensors of the official " ++
             "Nanbeige4.3-3B BF16 text checkpoint or INT4 release; the tensor is logged",
         else => null,

@@ -83,6 +83,8 @@ kernel void k3_kda(device const bfloat* proj [[buffer(0)]], device const bfloat*
       win[c][2] = float(s.log_x[r * 3 * W + ch[c]]);
     }
   }
+  // Every simdgroup read these log rows; the new window writes them again only once all those reads are done.
+  if (seg.kept > 0) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
   const float A = precise::exp(w.A_log[h]);
   for (uint r = 0; r <= seg.rows; ++r) {
     if ((r == 0 && seg.kept > 0) || (r == seg.rows && (seg.flags & SEG_COMMIT) != 0)) {

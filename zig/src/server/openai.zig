@@ -40,6 +40,8 @@ pub const Out = struct {
         open: *const fn (ctx: *anyopaque, prompt_len: usize) error{Closed}!void,
         /// One ``data:`` payload; null is ``[DONE]``.
         event: *const fn (ctx: *anyopaque, payload: ?Value) error{Closed}!void,
+        /// A chunk of words alone, as a whole frame (fast_sse/frame.zig); null: ``event`` gets every chunk.
+        text: ?*const fn (ctx: *anyopaque, frame: []const u8) error{Closed}!void = null,
         /// A whole JSON reply.
         reply: *const fn (ctx: *anyopaque, status: u16, payload: Value) void,
         /// Bytes that keep a silent stream alive (an SSE comment, or the API's ping); null: none.
@@ -271,6 +273,7 @@ pub const Run = struct {
     token_cursor: token_stream.Cursor = .{},
     streamed_prose: bool = false,
     prose_sent: std.ArrayList(u8) = .empty, // the content a tool stream sent
+    frames: @import("fast_sse/frame.zig").Frames = .{}, // what every text chunk repeats
     text_offset: usize = 0, // characters a completion stream's logprob rows have covered
     turn: ?*cortheon.Turn = null, // --cortheon's work on this request
     call_ids: ids.Calls, // the reply's tool-call ids, from this request (openai_calls.zig)

@@ -2,6 +2,7 @@
 const std = @import("std");
 const pq = @import("quant/pack_quantized.zig");
 const json_typed = @import("json_typed.zig");
+const swa = @import("swa_layers.zig");
 
 pub const hidden = 3072;
 pub const intermediate = 10752;
@@ -51,6 +52,10 @@ const Contract = struct {
     skip_loop_final_norm: bool,
     attention_bias: bool,
     quantization_config: ?std.json.Value = null,
+    layer_types: ?std.json.Value = null,
+    sliding_window: ?std.json.Value = null,
+    use_sliding_window: ?std.json.Value = null,
+    max_window_layers: ?std.json.Value = null,
 };
 
 /// How the projections are stored: BF16, or the INT4 release's compressed-tensors int4 g32 with int8 g128 modules.
@@ -92,6 +97,14 @@ fn geometry(c: Contract) !void {
         c.rope_theta != theta or c.rope_scaling != null or c.rms_norm_eps != eps or
         c.tie_word_embeddings or c.skip_loop_final_norm or c.attention_bias)
         return error.UnsupportedNanbeigeConfig;
+    const window: swa.Fields = .{
+        .layer_types = c.layer_types,
+        .sliding_window = c.sliding_window,
+        .use_sliding_window = c.use_sliding_window,
+        .max_window_layers = c.max_window_layers,
+    };
+    if (swa.fromConfig(window, physical_layers, c.max_position_embeddings) catch return error.NanbeigeSlidingWindow) |_|
+        return error.NanbeigeSlidingWindow;
 }
 
 pub fn admitStorage(a: std.mem.Allocator, json: []const u8, why: *pq.Why) !Storage {

@@ -1,8 +1,8 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
-pub const stall_timeout = @import("stall_timeout.zig");
 pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
+pub const spec_tree_universal = @import("spec_tree_universal/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
@@ -26,6 +26,7 @@ pub const refined = @import("refined/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
 pub const stream_load = @import("stream_load/root.zig");
 pub const stream_load_files = @import("stream_load_files.zig");
+pub const boot_card = @import("fluid/boot_card.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
@@ -33,6 +34,8 @@ pub const unserved = @import("unserved.zig");
 pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
+pub const gguf_forward = @import("gguf_forward.zig");
+pub const agent_hibernate = @import("agent_hibernate/root.zig");
 pub const fitq = @import("fitq.zig");
 pub const utq = @import("utq/utq.zig");
 pub const npy = @import("npy.zig");
@@ -41,16 +44,13 @@ pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
-pub const inflight_prefix = @import("inflight_prefix/root.zig");
 /// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
 pub const vision_embed_cache = @import("vision_embed_cache.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
-pub const deployment_fit = @import("deployment_fit.zig");
 pub const tier_residency = @import("tier_residency/root.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
-pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
 pub const hetero_tp_plan = @import("hetero_tp_plan/root.zig");
 pub const parallel = @import("parallel.zig");
@@ -106,6 +106,8 @@ pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
 pub const act_ref = @import("act_ref.zig");
+/// GEGLU through the exact erf GELU in fp32 steps, with an fp32 erf rounded once.
+pub const geglu_erf = @import("geglu_erf.zig");
 /// Byte-split-proof streaming parser for thinking, prose and tool calls: see stream_tool/root.zig.
 pub const stream_tool = @import("stream_tool/root.zig");
 pub const bf16_round = @import("bf16_round");
@@ -127,6 +129,7 @@ pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
 /// Lossless entropy coding of MXFP4 and FP8 weights: 32 lanes a stream, decoded in the registers that multiply.
 pub const entropy_weight = @import("entropy_weight.zig");
+pub const entropy_weight_load = @import("entropy_weight_load.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -173,6 +176,7 @@ test {
     _ = bos_sink_guard;
     _ = warm_pool;
     _ = stream_load_files;
+    _ = boot_card;
     _ = ue8m0_codec;
     _ = espa_expert_stream;
     _ = prefill_sched;
@@ -221,6 +225,7 @@ test {
     _ = norms_ref;
     _ = l2_ref;
     _ = act_ref;
+    _ = geglu_erf;
     _ = bf16_round;
     _ = joint_schema;
     _ = embed_ref;
@@ -242,13 +247,15 @@ test {
     _ = checkpoint;
     _ = @import("checkpoint_prefetch.zig");
     _ = @import("checkpoint_direct.zig");
+    _ = @import("checkpoint_stream_test.zig");
     _ = @import("dfloat11.zig");
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");
+    _ = @import("checkpoint_entropy_test.zig");
+    _ = @import("checkpoint_plan_test.zig");
     _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
     _ = artifact_resolution;
-    _ = deployment_fit;
     _ = tier_residency;
     _ = low_memory_plan;
     _ = parallel;
@@ -275,6 +282,7 @@ test {
     _ = image_rows;
     _ = stream_tool;
     _ = @import("nvfp4_fixture_test.zig");
+    _ = @import("quant_decoders_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
     _ = unserved;

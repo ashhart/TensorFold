@@ -12,6 +12,7 @@ const dflash2 = @import("xpu_dflash2.zig");
 const DFlash2 = dflash2.Adapter(xq.drafter, XpuLanes);
 const nem = @import("xpu_nem.zig");
 const admit = @import("xpu_admit.zig");
+const inkling2_row = @import("xpu_inkling2.zig");
 const Allocator = std.mem.Allocator;
 
 pub const backends: []const []const u8 = &.{"xpu"};
@@ -242,7 +243,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--rope-yarn: the native Intel GPU engine has no YaRN rope; serve without --rope-yarn, or on CUDA";
         return null;
     }
-    if (o.vision != null) {
+    if (o.vision != null and !(std.mem.eql(u8, o.model_type, inkling2_row.model_type) and inkling2_row.pictures)) {
         problem.* = "--vision: the native Intel GPU engine reads text only";
         return null;
     }
@@ -261,8 +262,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         if (std.mem.eql(u8, o.model_type, "qwen3_5")) return openQwen27(a, gpa, io, o, problem);
         if (std.mem.eql(u8, o.model_type, "qwen4_exp")) return @import("xpu_flashnext.zig").open(a, gpa, io, o, problem);
         const gemma = if (nem.has_gemma4) ", Gemma 4 E4B (gemma4, MLX 4/64)" else "";
-        problem.* = try std.fmt.allocPrint(a, "the XPU engine serves Qwen3.8-27B (qwen3_5, MLX affine 4/64 or symmetric GPTQ 4/128), Qwen3.8 Flash Next (qwen4_exp, MLX 4/32), Nemotron-H (nemotron_h, MLX 4/64){s}, LFM3 (lfm3, MLX 4/64) and Nanbeige4.3-3B (nanbeige, its INT4 release), not {s}", .{ gemma, o.model_type });
-    } else problem.* = try std.fmt.allocPrint(a, "this XPU build (no DPAS) serves Nemotron-H (nemotron_h, MLX 4/64), LFM3 (lfm3, MLX 4/64) and Nanbeige4.3-3B (nanbeige, its INT4 release), not {s}: Qwen3.8-27B, Qwen3.8 Flash Next and Gemma 4 E4B need DPAS (-Dxpu-dpas=true)", .{o.model_type});
+        const ink = if (inkling2_row.refuse_only) "" else ", Inkling 2 Mini (inkling2_loop)";
+        problem.* = try std.fmt.allocPrint(a, "the XPU engine serves Qwen3.8-27B (qwen3_5, MLX affine 4/64 or symmetric GPTQ 4/128), Qwen3.8 Flash Next (qwen4_exp, MLX 4/32), Nemotron-H (nemotron_h, MLX 4/64){s}{s}, LFM3 (lfm3, MLX 4/64) and Nanbeige4.3-3B (nanbeige, its INT4 release), not {s}", .{ gemma, ink, o.model_type });
+    } else problem.* = try std.fmt.allocPrint(a, "this XPU build (no DPAS) serves Nemotron-H (nemotron_h, MLX 4/64), LFM3 (lfm3, MLX 4/64) and Nanbeige4.3-3B (nanbeige, its INT4 release), not {s}: Qwen3.8-27B, Qwen3.8 Flash Next and Gemma 4 E4B need DPAS (-Dxpu-dpas=true), as does Inkling 2 Mini", .{o.model_type});
     return null;
 }
 

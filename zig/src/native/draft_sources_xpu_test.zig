@@ -12,6 +12,7 @@ comptime {
     _ = @import("xpu_dflash2_lone_test.zig");
     _ = @import("xpu_nem.zig"); // the MTP stream-admission host tests
     _ = @import("xpu_verify_sink_test.zig");
+    _ = @import("xpu_inkling2_host.zig"); // its "inkling2 host:" test
 }
 
 test "draft sources: XPU Qwen27 copies and actual DFlash2 attachment" {
@@ -153,7 +154,7 @@ test "lfm3 refusal: the XPU open refuses the block FP8 export by name, before th
     try std.testing.expectEqualStrings(cfg.config.servedProblem(error.Lfm3Fp8BlockNotOnXpu).?, problem);
 }
 
-test "inkling2 refusal: the XPU open refuses Inkling 2 Mini by name, before the driver or any weight" {
+test "inkling2 refusal: a build without the engine refuses Inkling 2 Mini by name, before the driver or any weight" {
     const std = @import("std");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -169,7 +170,7 @@ test "inkling2 refusal: the XPU open refuses Inkling 2 Mini by name, before the 
     const o: @import("engine_api").Open = .{ .dir = dir, .model_type = cfg.model_type, .context = 4096 };
     try std.testing.expect((try @import("xpu.zig").open(a, std.testing.allocator, io, o, &problem)) == null);
     try std.testing.expectEqualStrings(try cfg.refusal(a, cfg.fixtures.mini), problem);
-    try std.testing.expect(std.mem.indexOf(u8, problem, "not available yet") != null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "has no Inkling 2 Mini engine") != null);
     // a config the family refuses keeps its own reason, still ahead of the driver
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{" });
     try std.testing.expect((try @import("xpu.zig").open(a, std.testing.allocator, io, o, &problem)) == null);
@@ -424,4 +425,32 @@ test "lfm3 refusal: a prompt needs room for a reply and other engines keep their
     try t.expectError(error.PromptTooLong, checkLength(lfm, 17, 1, 16));
     try checkLength(nem, 14, 1, 16);
     try t.expectError(error.PromptTooLong, checkLength(nem, 15, 1, 16));
+}
+
+test "inkling2 refusal: each flag the Intel GPU engine does not serve is named, ahead of the checkpoint" {
+    const std = @import("std");
+    const api = @import("engine_api");
+    const row = @import("xpu_inkling2.zig");
+    const base: api.Open = .{ .dir = "/nonexistent", .model_type = "inkling2_loop" };
+    try std.testing.expect(row.flagRefusal(base) == null);
+    var drafting = base;
+    drafting.drafter = "/x"; // the DSpark drafter is served: the open reads its checkpoint, not the flag
+    try std.testing.expect(row.flagRefusal(drafting) == null);
+    inline for (.{
+        .{ "kv8", true, "--kv-cache fp8" },
+        .{ "prompt_int8", true, "--prompt-precision int8" },
+        .{ "tp", @as(u32, 2), "tensor parallelism" },
+        .{ "learn", @as(?[]const u8, "/x"), "--learn" },
+        .{ "speed_up", @as(?[]const u8, "x"), "--speed-up" },
+        .{ "loops", @as(?u32, 2), "--loops" },
+        .{ "mtp_drafts", @as(?u32, 2), "draft controls" },
+        .{ "cfg_enabled", true, "classifier-free guidance" },
+    }) |c| {
+        var o = base;
+        @field(o, c[0]) = c[1];
+        const why = row.flagRefusal(o).?;
+        try std.testing.expect(std.mem.startsWith(u8, why, "inkling2_loop: "));
+        try std.testing.expect(std.mem.indexOf(u8, why, c[2]) != null);
+        try std.testing.expectEqualStrings(why, row.refuse(std.testing.failing_allocator, std.testing.io, o).?);
+    }
 }

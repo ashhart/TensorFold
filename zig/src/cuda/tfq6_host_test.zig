@@ -264,6 +264,63 @@ test "CUDA TFQ v6: MoE EP-in-TP compaction preserves shared su_off and exact CPU
     }
 }
 
+test "CUDA TFQ v6: MoE width cuts keep gate and up rows exactly, and down's rank parts sum to the whole" {
+    const gpa = std.testing.allocator;
+    const width = @import("tfq6_moe_width.zig");
+    const experts: u32 = 3;
+    const dims: u32 = 256;
+    const inter: u32 = 384;
+    var prng = std.Random.DefaultPrng.init(0x7F666003);
+    const rng = prng.random();
+    var x: [dims]f32 = undefined;
+    for (&x) |*v| v.* = rng.float(f32) * 2.0 - 1.0;
+    var h: [inter]f32 = undefined;
+    for (&h) |*v| v.* = rng.float(f32) * 2.0 - 1.0;
+    const raw = try buildTestMoeShard(gpa, experts, dims, inter, true, true, 0xC3);
+    defer gpa.free(raw);
+    const p = try tfq6.validateTfp6Shard(raw);
+    const full = try moe.buildMoeMetas(gpa, p, experts, dims, inter, 0, experts);
+    defer gpa.free(full);
+    const Span = struct { lo: u32, len: u32 };
+    const cuts = [_][]const Span{ &.{ .{ .lo = 0, .len = 128 }, .{ .lo = 128, .len = 128 }, .{ .lo = 256, .len = 128 } }, &.{ .{ .lo = 0, .len = 256 }, .{ .lo = 256, .len = 128 } } };
+    for ([_]bool{ false, true }) |a8| for (cuts) |cut| for (full, 0..) |fm, e| {
+        var gate: [inter]f64 = undefined;
+        var up: [inter]f64 = undefined;
+        var down: [dims]f64 = undefined;
+        const gu_w: usize = @intCast(try tfq6.tensorU32Words(inter, dims, fm.gate_rate_x2));
+        const up_w: usize = @intCast(try tfq6.tensorU32Words(inter, dims, fm.up_rate_x2));
+        const dn_w: usize = @intCast(try tfq6.tensorU32Words(dims, inter, fm.down_rate_x2));
+        const gu_s: usize = @intCast(tfq6.matScales(inter, dims));
+        try tfq6.matvecRef(p.weights[@intCast(fm.gate_word_off)..][0..gu_w], p.scales[fm.gate_sc_off..][0..gu_s], inter, dims, fm.gate_rate_x2, p.su_sv[fm.gate_su_off..][0..dims], p.su_sv[fm.gate_sv_off..][0..inter], &x, a8, &gate);
+        try tfq6.matvecRef(p.weights[@intCast(fm.up_word_off)..][0..up_w], p.scales[fm.up_sc_off..][0..gu_s], inter, dims, fm.up_rate_x2, p.su_sv[fm.up_su_off..][0..dims], p.su_sv[fm.up_sv_off..][0..inter], &x, a8, &up);
+        try tfq6.matvecRef(p.weights[@intCast(fm.down_word_off)..][0..dn_w], p.scales[fm.down_sc_off..][0..gu_s], dims, inter, fm.down_rate_x2, p.su_sv[fm.down_su_off..][0..inter], p.su_sv[fm.down_sv_off..][0..dims], &h, a8, &down);
+        var sum: [dims]f64 = @splat(0.0);
+        for (cut) |s| {
+            var c = try width.compact(gpa, p, experts, dims, inter, s.lo, s.len);
+            defer c.deinit(gpa);
+            const cw = std.mem.bytesAsSlice(u32, c.words);
+            const cs = std.mem.bytesAsSlice(u16, c.scales);
+            const cv = std.mem.bytesAsSlice(u16, c.su_sv);
+            const cm = c.metas[e];
+            try std.testing.expectEqual(cm.gate_su_off, cm.up_su_off);
+            const n: usize = s.len;
+            const sc: usize = @intCast(tfq6.matScales(s.len, dims));
+            var y: [inter]f64 = undefined;
+            try tfq6.matvecRef(cw[@intCast(cm.gate_word_off)..], cs[cm.gate_sc_off..][0..sc], s.len, dims, cm.gate_rate_x2, cv[cm.gate_su_off..][0..dims], cv[cm.gate_sv_off..][0..n], &x, a8, y[0..n]);
+            for (0..n) |i| try std.testing.expectEqual(gate[s.lo + i], y[i]);
+            try tfq6.matvecRef(cw[@intCast(cm.up_word_off)..], cs[cm.up_sc_off..][0..sc], s.len, dims, cm.up_rate_x2, cv[cm.up_su_off..][0..dims], cv[cm.up_sv_off..][0..n], &x, a8, y[0..n]);
+            for (0..n) |i| try std.testing.expectEqual(up[s.lo + i], y[i]);
+            var part: [dims]f64 = undefined;
+            try tfq6.matvecRef(cw[@intCast(cm.down_word_off)..], cs[cm.down_sc_off..][0..sc], dims, s.len, cm.down_rate_x2, cv[cm.down_su_off..][0..n], cv[cm.down_sv_off..][0..dims], h[s.lo..][0..n], a8, &part);
+            for (&sum, part) |*a, b| a.* += b;
+        }
+        for (down, sum) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-9 * (1.0 + @abs(want)));
+    };
+    // off the 128 grid, past the width, or empty: refused
+    for ([_]Span{ .{ .lo = 64, .len = 128 }, .{ .lo = 256, .len = 256 }, .{ .lo = 0, .len = 0 }, .{ .lo = 0, .len = 192 } }) |s|
+        try std.testing.expectError(error.InvalidTfq6Geometry, width.compact(gpa, p, experts, dims, inter, s.lo, s.len));
+}
+
 test "CUDA TFQ v6: MoE bucketing geometry, maxTiles bound, and EP-in-TP sentinel permutation" {
     const gpa = std.testing.allocator;
     try std.testing.expectEqual(@as(u32, 8), moe.pickTileBm(4, 8, 128));

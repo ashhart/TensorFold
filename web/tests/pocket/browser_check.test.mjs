@@ -35,8 +35,8 @@ async function checking(t, names, options) {
 test('the command passes when every lane shows the replies native gave', async () => {
   const { code, out } = await command(process.execPath, '--input-type=module', '-e', STAND_IN)
   assert.equal(code, 0, out)
-  assert.equal(out.match(/^PASS /gm)?.length, 8, out)
-  assert.match(out, /^8 of 8 replies are bit-exact/m)
+  assert.equal(out.match(/^PASS /gm)?.length, 14, out)
+  assert.match(out, /^14 of 14 replies are bit-exact/m)
 })
 
 test('the command fails when the browser does not start or ends with an error', async () => {

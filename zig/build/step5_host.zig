@@ -37,7 +37,7 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
 }
 
 fn wireCore(b: *std.Build, family: *std.Build.Module) void {
-    const source = b.addWriteFiles().add("step5-test-core.zig", "pub const safetensors = @import(\"family\").safetensors;\npub const checkpoint_file_cache = @import(\"family\").checkpoint_file_cache;\n");
+    const source = b.addWriteFiles().add("step5-test-core.zig", "pub const safetensors = @import(\"family\").safetensors;\npub const checkpoint_file_cache = @import(\"family\").checkpoint_file_cache;\npub const entropy_weight_load = @import(\"family\").entropy_weight_load;\n");
     const core = b.createModule(.{ .root_source_file = source, .target = b.graph.host, .imports = &.{.{ .name = "family", .module = family }} });
     family.addImport("core", core);
 }

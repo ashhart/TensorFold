@@ -4,5 +4,5 @@ pub const forks = @import("forks.zig");
 
 test {
     _ = contract;
-    _ = forks; // its tests are pool_test.zig's, over a real page pool (kv_pool_checks.zig)
+    _ = forks; // its other tests are pool_test.zig's, over a real page pool (kv_pool_checks.zig)
 }

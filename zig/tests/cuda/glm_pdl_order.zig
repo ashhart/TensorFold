@@ -182,6 +182,54 @@ fn mmReduce(c: *Ctx, b: *const Bufs, mode: Mode, m: cuda.Module) anyerror!void {
     try go(try m.function("glm_mm_reduce"), .{ .grid = .{ .x = reduce_total / 256 }, .block = .{ .x = 256 } }, mode, c, &a);
 }
 
+/// A commit's replay, then the verify that starts from the state it writes, both launched as production does.
+const Kda = struct {
+    const kda = cuda.kda;
+    const heads = 4;
+    const rows = 4;
+    const n = heads * kda.dk;
+    const state = n * kda.dv; // FP32 values
+    const saved = rows * n; // values of each of k, the decay and v
+    const row_bytes = 10 * saved + 4 * rows * heads; // saved rows: k and decay FP32, v BF16, beta FP32
+    /// From the slow writer: the state before the last window, then that window's saved rows.
+    const in_bytes = 4 * state + row_bytes;
+    /// The replayed state, the verify's state, its rows, its saved rows, the three-kernel chain's q and read-out.
+    const out_bytes = 8 * state + 2 * saved + row_bytes + 6 * saved;
+    /// What no launch here writes, in one buffer: projections, conv rows and weights, the conv's weights longest.
+    const settled_bytes = 4 * 3 * n * kda.taps;
+    var settled: u64 = 0;
+
+    fn savedAt(at: u64, out: u64, state_out: u64) kda.Saves {
+        return .{ .out = out, .state_out = state_out, .k = at, .g = at + 4 * saved, .v = at + 8 * saved, .b = at + 10 * saved };
+    }
+
+    fn pair(c: *Ctx, b: *const Bufs, mode: Mode, m: cuda.Module, apart: bool) !void {
+        var ks = try kda.Kernels.load(m);
+        ks.pdl = mode == .dependent;
+        const old = savedAt(b.in.ptr + 4 * state, 0, 0);
+        const now = b.out.ptr;
+        if (apart) {
+            try kda.replay(&ks, c.s, b.in.ptr, old.k, old.v, old.g, old.b, rows, heads, now);
+        } else {
+            const window: kda.Replay = .{ .state_in = b.in.ptr, .state_stride = state, .k = old.k, .v = old.v, .g = old.g, .b = old.b, .kv_stride = saved, .b_stride = rows * heads, .state_out = now };
+            try kda.replayLayers(&ks, c.s, window, rows, heads, 1);
+        }
+        const w = settled;
+        const verify: kda.Chain = .{ .p = w, .p_stride = 3 * n + heads, .b_off = 3 * n, .a = w, .a_stride = n, .g = w, .g_stride = n, .conv_state = w, .conv_w = w, .state_in = now, .a_log = w, .dt_bias = w, .norm_w = w, .eps = 1e-6, .lower = -5, .heads = heads };
+        const at = now + 8 * state + 2 * saved;
+        const scratch: kda.Wide = .{ .q = at + row_bytes, .y = at + row_bytes + 4 * saved };
+        try kda.chain(&ks, c.s, verify, rows, savedAt(at, now + 8 * state, now + 4 * state), if (apart) scratch else null);
+    }
+
+    fn fused(c: *Ctx, b: *const Bufs, mode: Mode, m: cuda.Module) anyerror!void {
+        try pair(c, b, mode, m, false);
+    }
+
+    fn threeKernels(c: *Ctx, b: *const Bufs, mode: Mode, m: cuda.Module) anyerror!void {
+        try pair(c, b, mode, m, true);
+    }
+};
+
 /// The qmmf decode rows: a lane whose functions come from `m` (the head's or main's qmmf image), `pdl` when dependent.
 const Qmmf = struct {
     var lane: q.Lane = undefined;
@@ -228,6 +276,10 @@ fn named(d: *const cuda.Driver, f: cuda.Function) [:0]const u8 {
 
 fn bf16(r: std.Random) u16 {
     return (r.int(u16) & 0x807f) | (@as(u16, 118 + r.uintLessThan(u16, 16)) << 7); // finite, |x| from 2^-9 to 2^7
+}
+/// BF16 below a half whose pairs are finite FP32 below a half too, so replayed states stay finite.
+fn tame(r: std.Random) u16 {
+    return (r.int(u16) & 0x807f) | (@as(u16, 116 + r.uintLessThan(u16, 10)) << 7);
 }
 fn f32v(r: std.Random) f32 {
     return (r.float(f32) - 0.5) * 8;
@@ -368,7 +420,7 @@ pub fn run(gpu: check.Gpu, main_dir: ?[]const u8) !void {
             }
         }.r);
     }
-    const images = [_][]const u8{ "glm_vision", "glm_ops", "glm_glue", "glm_quant", "glm_dflash", "glm_mm" };
+    const images = [_][]const u8{ "glm_vision", "glm_ops", "glm_glue", "glm_quant", "glm_dflash", "glm_mm", "glm_kda" };
     var mods: [images.len]cuda.Module = undefined;
     inline for (images, 0..) |name, i| mods[i] = try cuda.Module.load(gpu.d, @field(cuda.kernels, name));
     defer for (&mods) |*m| m.unload();
@@ -377,6 +429,11 @@ pub fn run(gpu: check.Gpu, main_dir: ?[]const u8) !void {
     var w = try cuda.DeviceBuffer.fromHost(gpu.d, host_w);
     defer w.free();
     norm_w = w.ptr;
+    const host_kda = try bytesOf(u16, a, Kda.settled_bytes / 2, 6, tame);
+    defer a.free(host_kda);
+    var settled = try cuda.DeviceBuffer.fromHost(gpu.d, host_kda);
+    defer settled.free();
+    Kda.settled = settled.ptr;
     const Case = struct { name: []const u8, image: usize, input: Bytes, out: usize, run: Launch };
     const cases = [_]Case{
         .{ .name = "glm_vision glm_vis_to_bf16", .image = 0, .input = try bytesOf(f32, a, 1 << 16, 21, f32v), .out = (1 << 16) * 2, .run = visToBf16 },
@@ -385,6 +442,8 @@ pub fn run(gpu: check.Gpu, main_dir: ?[]const u8) !void {
         .{ .name = "glm_quant tf_glm_nvfp4_amax (a weight writer)", .image = 3, .input = try bytesOf(u16, a, amax_e * 8192, 24, bf16), .out = amax_e * 4, .run = amax },
         .{ .name = "glm_dflash df_swiglu", .image = 4, .input = try bytesOf(u16, a, swiglu_rows * 2 * swiglu_f, 25, bf16), .out = swiglu_rows * swiglu_f * 2, .run = swiglu },
         .{ .name = "glm_mm glm_mm_reduce", .image = 5, .input = try bytesOf(f32, a, reduce_sk * reduce_total, 26, f32v), .out = reduce_total * 2, .run = mmReduce },
+        .{ .name = "glm_kda replay_layers, then the verify chain on its state", .image = 6, .input = try bytesOf(u16, a, Kda.in_bytes / 2, 27, tame), .out = Kda.out_bytes, .run = Kda.fused },
+        .{ .name = "glm_kda replay, then prep, step and out on its state", .image = 6, .input = try bytesOf(u16, a, Kda.in_bytes / 2, 28, tame), .out = Kda.out_bytes, .run = Kda.threeKernels },
     };
     defer for (cases) |k| a.free(k.input);
     for (cases) |k| {

@@ -45,6 +45,7 @@ pub const kv_pool = h.kv_pool;
 pub const draft_metadata = h.draft_metadata;
 pub const joint_schema = h.joint_schema;
 pub const utq = h.utq;
+pub const utq_metal = @import("src/metal/utq/utq.zig");
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
 }

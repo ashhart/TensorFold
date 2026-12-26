@@ -12,14 +12,19 @@ pub fn qualified(c: anytype, ctx: anytype) !bool {
     return std.mem.eql(u8, try ctx.name(&buf), "NVIDIA GB10");
 }
 
+/// FITQ 2.0 and UTQ checkpoints keep BF16 routers, readouts and hyper-connections, so unset selects their fast/exact-order kernels.
+pub fn selected(c: anytype, override: ?bool) bool {
+    return override orelse (c.quant.mode == .utq or c.quant.mode == .fitq2);
+}
+
 pub fn planFast(comptime Projection: type, c: anytype) !bool {
     const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
-    return fast_override orelse (c.quant.mode == .fitq2);
+    return selected(c, fast_override);
 }
 
 pub fn loadKernels(comptime C: type, comptime Projection: type, b: anytype, out: anytype, image: []const u8) !void {
     const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
-    out.projection_memory = b.projection orelse .{ .fast = fast_override orelse false };
+    out.projection_memory = b.projection orelse .{ .fast = selected(out.c, fast_override) };
     out.projection = try Projection.Kernels.loadWithOptions(b.driver, image, false, .{
         .fast = if (out.projection_memory.fast) true else fast_override,
         .fused_argmax = try core.weight_only.fusedArgmaxEnabled(),
@@ -64,4 +69,15 @@ pub fn projectArgmax(comptime C: type, comptime Projection: type, g: anytype, sc
     const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
     const pv: Projection.View = .{ .buffer = &parts.buffer, .offset = parts.offset, .len = try parts.bytes() };
     try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, pv, ov);
+}
+
+test "Qwen4 fast projection: unset selects UTQ and FITQ 2.0 and an explicit value always wins" {
+    const Fake = struct { quant: struct { mode: @FieldType(@FieldType(@import("config.zig").Config, "quant"), "mode") } };
+    const t = std.testing;
+    for (std.enums.values(@FieldType(@FieldType(Fake, "quant"), "mode"))) |mode| {
+        const c: Fake = .{ .quant = .{ .mode = mode } };
+        try t.expectEqual(mode == .utq or mode == .fitq2, selected(&c, null));
+        try t.expect(!selected(&c, false));
+        try t.expect(selected(&c, true));
+    }
 }

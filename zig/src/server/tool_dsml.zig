@@ -34,6 +34,15 @@ fn spelled(comptime block: [2][]const u8, comptime sep: []const u8) Spelling {
 /// Existing tool_calls and spaced calls, followed by the structural grammar's function_calls envelope.
 pub const spellings = [_]Spelling{ spelled(reply_text.calls[2], ""), spelled(reply_text.calls[4], " "), grammarSpelling() };
 
+const rewritten_head = spellings[0].open ++ "\n" ++ spellings[0].invoke_open;
+
+/// Whether a block the server rewrote opens `text`: closed, and without the newline DeepSeek writes after a name.
+pub fn rewritten(text: []const u8) bool {
+    if (!std.mem.startsWith(u8, text, rewritten_head)) return false;
+    const q = std.mem.indexOfScalarPos(u8, text, rewritten_head.len, '"') orelse return false;
+    return std.mem.startsWith(u8, text[q..], "\"><") and std.mem.indexOfPos(u8, text, q, spellings[0].close) != null;
+}
+
 /// xgrammar deepseek_v4_1_xml writes spaced parameter tags inside the canonical unspaced invokes.
 fn grammarSpelling() Spelling {
     var sp = spelled(reply_text.calls[5], "");

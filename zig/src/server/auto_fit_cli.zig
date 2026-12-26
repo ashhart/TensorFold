@@ -72,4 +72,5 @@ test "auto fit: --auto-fit is an opt-in native flag; zero-flag serve leaves it o
 
 test {
     _ = @import("auto_fit_runtime_test.zig");
+    _ = @import("fit_forget.zig");
 }

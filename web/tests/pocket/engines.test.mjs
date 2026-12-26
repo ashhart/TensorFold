@@ -8,30 +8,40 @@ import { Tokenizer } from '../../pocket/tokenizer.js'
 import { tokenSha256 } from '../../pocket/verify_bridge.js'
 import { WasmEngine } from '../../pocket/wasm_engine.js'
 import { WebGpuEngine } from '../../pocket/webgpu_engine.js'
+import { sha256 } from '../../pocket/wgsl/rows_check.js'
 import { fakeGpu } from './fake_gpu.mjs'
-import { GOLDEN_MODELS, tinyModel } from './tiny_model.mjs'
+import { GOLDEN_MODELS, QUANT_MODELS, tinyModel } from './tiny_model.mjs'
 
 const source = (name) => readFileSync(new URL(`../../pocket/${name}`, import.meta.url), 'utf8')
-const native = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
+const recorded = (name) => JSON.parse(readFileSync(new URL(name, import.meta.url), 'utf8'))
+const native = recorded('native_replies.json')
+const replies = { ...native.models, ...recorded('native_quant.json').models }
+const shader = ['forward.wgsl', 'wgsl/quant.wgsl'].map(source).join('\n')
 const load = (recipe) => admitModel(parseGguf(tinyModel(recipe)))
 const onWasm = (model) => WasmEngine.create(model, source('kernels.wat'))
-const onGpu = (model, order, shader = source('forward.wgsl')) => WebGpuEngine.create(model, shader, fakeGpu({ order }))
+const onGpu = (model, order, code = shader) => WebGpuEngine.create(model, code, fakeGpu({ order }))
 
-for (const [name, recipe] of Object.entries(GOLDEN_MODELS)) {
+for (const [name, recipe] of Object.entries({ ...GOLDEN_MODELS, ...QUANT_MODELS })) {
   test(`${name}: both engines give native's tokens and equal state`, async () => {
     const model = load(recipe)
     const tokenizer = new Tokenizer(model.vocabulary)
     const wasm = await onWasm(model)
     const gpus = [await onGpu(model, 'forward'), await onGpu(model, 'reverse')]
-    for (const [i, reply] of native.models[name].entries()) {
+    for (const [i, reply] of replies[name].entries()) {
       const prompt = tokenizer.encode(reply.input)
       assert.equal(prompt.length, reply.prompt_tokens)
       const ids = await wasm.generate(prompt, reply.count)
       assert.deepEqual(ids, reply.token_ids)
-      assert.equal(await tokenSha256(ids), reply.token_sha256)
+      const state = wasm.snapshot()
+      if (reply.state_sha256) {
+        const shared = state.subarray(0, state.length - 2 * wasm.length - 2)
+        assert.equal(await sha256(shared), reply.state_sha256, "native's K/V rows and logits")
+      } else {
+        assert.equal(await tokenSha256(ids), reply.token_sha256)
+      }
       const gpu = gpus[i % 2]
       assert.deepEqual(await gpu.generate(prompt, reply.count), reply.token_ids)
-      assert.equal(countDifferent(wasm.snapshot(), await gpu.snapshot()), 0, 'K/V rows and logits')
+      assert.equal(countDifferent(state, await gpu.snapshot()), 0, 'K/V rows and logits')
     }
   })
 }
@@ -53,9 +63,11 @@ test('the norm adds its squares from left to right', async () => {
 })
 
 test('shader invocations never touch a word that another one writes', async () => {
-  const model = load(GOLDEN_MODELS.bf16_part_rope)
-  const expected = await (await onWasm(model)).generate([1, 300, 301], 3)
-  assert.deepEqual(await (await onGpu(model, 'race')).generate([1, 300, 301], 3), expected)
+  for (const recipe of [GOLDEN_MODELS.bf16_part_rope, QUANT_MODELS.q4_1_q8_0_tied]) {
+    const model = load(recipe)
+    const expected = await (await onWasm(model)).generate([1, 300, 301], 3)
+    assert.deepEqual(await (await onGpu(model, 'race')).generate([1, 300, 301], 3), expected)
+  }
 })
 
 /** The first token of the recorded f32 reply that is new after `from` tokens: a stop inside a GPU batch. */
@@ -98,8 +110,8 @@ test('the arithmetic check passes, and catches a wrong rounding, order or consta
   const model = load()
   const { kernels } = await onWasm(model)
   const cases = arithmeticCases(kernels)
-  const wrong = async (shader) => {
-    const gpu = await onGpu(model, 'forward', shader)
+  const wrong = async (code) => {
+    const gpu = await onGpu(model, 'forward', code)
     return countDifferent(cases.expected, await gpu.compute(cases.inputs))
   }
   assert.equal(cases.expected.length, 16384)
@@ -110,16 +122,15 @@ test('the arithmetic check passes, and catches a wrong rounding, order or consta
     ['i < 55u; i++) {\n    rest = shift_left(rest, 2u);', 'i < 54u; i++) {\n    rest = shift_left(rest, 2u);'],
     ['0x3fe62e42u', '0x3fe62e43u'],
   ]) {
-    const text = source('forward.wgsl')
-    assert.ok(text.includes(from), from)
-    assert.ok(await wrong(text.replace(from, to)) > 0, from)
+    assert.ok(shader.includes(from), from)
+    assert.ok(await wrong(shader.replace(from, to)) > 0, from)
   }
 })
 
 test('says why there is no GPU engine', async () => {
   const model = load()
-  await assert.rejects(WebGpuEngine.create(model, source('forward.wgsl'), undefined), /no WebGPU adapter/)
+  await assert.rejects(WebGpuEngine.create(model, shader, undefined), /no WebGPU adapter/)
   await assert.rejects(onGpu(model, 'forward', 'fn broken( {'), /does not compile/)
   const small = fakeGpu({ limits: { maxStorageBufferBindingSize: 4096 } })
-  await assert.rejects(WebGpuEngine.create(model, source('forward.wgsl'), small), /more than this GPU binds/)
+  await assert.rejects(WebGpuEngine.create(model, shader, small), /more than this GPU binds/)
 })

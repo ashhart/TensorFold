@@ -1,22 +1,20 @@
 //! W4A16 gate/up contract tests: decodes, K16 step rounding, refusals, and tiled sums against scalar sums.
 const std = @import("std");
 const w4 = @import("w4a16_gate_up.zig");
+// only the tables: this file also builds alone, without the modules contract.zig needs
+const values = @import("quant_contract/tables.zig").doubles;
 
 const t = std.testing;
 const Shape = w4.Shape;
 
-/// An E2M1 nibble's value from the format's table, independent of fp4pair's shift.
+/// An E2M1 nibble's value from the quant contract, independent of fp4pair's shift.
 fn e2m1(n: u4) f64 {
-    const mag = [8]f64{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
-    return (if (n & 8 != 0) @as(f64, -1) else 1) * mag[n & 7];
+    return values.e2m1[n];
 }
 
-/// An E4M3 byte's value from sign, exponent (bias 7) and mantissa.
+/// An E4M3 byte's value from the quant contract.
 fn e4m3(b: u8) f64 {
-    const sign: f64 = if (b & 0x80 != 0) -1 else 1;
-    const e: i32 = (b >> 3) & 0xf;
-    const m: f64 = @floatFromInt(b & 7);
-    return sign * if (e == 0) std.math.ldexp(m / 8, -6) else std.math.ldexp(1 + m / 8, e - 7);
+    return values.e4m3[b];
 }
 
 fn value(h: u16) f64 {

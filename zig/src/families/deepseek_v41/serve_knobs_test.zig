@@ -1,4 +1,4 @@
-//! Host tests of the served knobs' readers, and the fused dense prefill (TF_DSV41_PF_DENSE=fused) on the real emitter.
+//! Served knob readers and fused dense prefill on the production emitter.
 const std = @import("std");
 const testing = std.testing;
 const calls = @import("block_calls.zig");
@@ -11,6 +11,7 @@ const Config = @import("config.zig").Config;
 
 // CED replay's programs on the same emitter (TF_DSV41_PREFILL=replay)
 test {
+    _ = @import("serve_tp_settings_test.zig");
     _ = @import("ced_test.zig");
     _ = @import("cone.zig");
     _ = @import("cone_test.zig");
@@ -56,7 +57,7 @@ test "pfdense.pick: the override, the table (its small config at few rows), the 
     try testing.expectEqual([2]u32{ 1, 4 }, p.pick(4096, 1024, 10, 2048));
     try testing.expectEqual([2]u32{ 3, 4 }, p.pick(4096, 1024, 10, 512));
     try testing.expectEqual([2]u32{ 7, 8 }, p.pick(1024, 7168, 8, 2048));
-    // not in the table: pfdense.heuristic on 48 SMs (BM 128 at 512 CTAs; BM 64 when 128's last wave is a third empty)
+    // Untabled shapes use the 48-SM heuristic: BM 128 at 512 CTAs, BM 64 for a sparse last wave.
     try testing.expectEqual([2]u32{ 0, 8 }, p.pick(4096, 4096, 10, 2048));
     try testing.expectEqual([2]u32{ 3, 8 }, (knob_types.PfDense{}).pick(4096, 1024, 10, 2048));
     const o: knob_types.PfDense = .{ .entries = entries, .override = .{ 5, 2 } };
@@ -231,7 +232,7 @@ test "the stream top-k's resident scratch for the boot check: none under the thr
     const cfg: Config = .{};
     // 4,096 positions: no layer sees 4,096 compressed keys
     try testing.expectEqual(@as(u64, 0), pk.streamScratch(&cfg, 4096, 2048));
-    // 1M context: a 2,048-row segment streams 1,024 rows a launch (= BUDGET, 256 MiB); 512 rows fit whole (128 MiB)
+    // At 1M context, 2K segments stream 1K rows per 256 MiB launch; 512 rows fit in 128 MiB.
     try testing.expectEqual(@as(u64, 256 << 20), pk.streamScratch(&cfg, 1 << 20, 2048));
     try testing.expectEqual(@as(u64, 128 << 20), pk.streamScratch(&cfg, 1 << 20, 512));
     // the emitter's own L.ix.stream at the limit's last segment is the same size

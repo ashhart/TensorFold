@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
 const process = @import("process_memory.zig");
+const energy = @import("process_energy.zig");
 const routes = @import("routes.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
@@ -34,7 +35,8 @@ fn memoryBody(srv: *Server, a: Allocator) !One {
             try o.put(a, "process", .{ .object = m });
         }
         try o.put(a, "switch", try model_switch.object(a, sw));
-        return .{ .code = if (@import("model_switch_install.zig").healthy(sw)) 200 else 503, .value = .{ .object = o } };
+        const value = try withEnergy(a, .{ .object = o }, energy.read());
+        return .{ .code = if (@import("model_switch_install.zig").healthy(sw)) 200 else 503, .value = value };
     };
     var device: ?api.Memory = null;
     var info: api.Info = srv.info;
@@ -47,7 +49,19 @@ fn memoryBody(srv: *Server, a: Allocator) !One {
         device = srv.engine.memory(false);
         srv.engine.status(&status, &.{});
     }
-    return .{ .code = 200, .value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache) };
+    return .{ .code = 200, .value = try withEnergy(a, try snapshotWithCache(a, info, process.read(), device, status.prompt_cache), energy.read()) };
+}
+
+/// Adds kernel process energy counters when available; platforms without a sample omit the field.
+fn withEnergy(a: Allocator, value: json.Value, sample: ?energy.Snapshot) !json.Value {
+    const s = sample orelse return value;
+    const m = try json.newObject(a);
+    try m.put(a, "source", .{ .string = "darwin_rusage_info_v6" });
+    try m.put(a, "energy_nj", try json.intValue(a, s.energy_nj));
+    try m.put(a, "user_time_ns", try json.intValue(a, s.user_time_ns));
+    try m.put(a, "system_time_ns", try json.intValue(a, s.system_time_ns));
+    try value.object.put(a, "energy", .{ .object = m });
+    return value;
 }
 
 fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory) !json.Value {
@@ -101,6 +115,35 @@ fn snapshotWithCache(a: Allocator, info: api.Info, proc: ?process.Snapshot, devi
         try o.put(a, "prompt_cache_hold_reason", if (c.hold) .{ .string = "memory_pressure" } else .null);
     }
     return .{ .object = o };
+}
+
+test "energy report serializes all fields for a sample, omits null, and matches host OS" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const absent = try withEnergy(a, .{ .object = try json.newObject(a) }, null);
+    try std.testing.expect(absent.get("energy") == null);
+    const synthetic = try withEnergy(a, .{ .object = try json.newObject(a) }, .{
+        .energy_nj = 859_854_656,
+        .user_time_ns = 100_889_083,
+        .system_time_ns = 36_417,
+    });
+    const se = synthetic.get("energy").?.object;
+    try std.testing.expectEqual(@as(usize, 4), se.count());
+    try std.testing.expectEqualStrings("darwin_rusage_info_v6", se.get("source").?.string);
+    try std.testing.expectEqual(@as(i64, 859_854_656), se.get("energy_nj").?.int64().?);
+    try std.testing.expectEqual(@as(i64, 100_889_083), se.get("user_time_ns").?.int64().?);
+    try std.testing.expectEqual(@as(i64, 36_417), se.get("system_time_ns").?.int64().?);
+    const live = try withEnergy(a, .{ .object = try json.newObject(a) }, energy.read());
+    if (@import("builtin").os.tag == .macos) {
+        if (energy.read() != null) {
+            const e = live.get("energy").?.object;
+            try std.testing.expectEqualStrings("darwin_rusage_info_v6", e.get("source").?.string);
+            try std.testing.expect(e.get("energy_nj").?.int64().? >= 0);
+            try std.testing.expect(e.get("user_time_ns").?.int64().? > 0);
+            try std.testing.expect(e.get("system_time_ns").?.int64().? > 0);
+        }
+    } else try std.testing.expect(live.get("energy") == null);
 }
 
 test "unknown scopes are omitted and known zero budget remains visible" {

@@ -134,6 +134,13 @@ def _normalize_http_url(url: str):
         return None
     if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         return None
+    netloc = parsed.netloc
+    if "[" in netloc or "]" in netloc:
+        if not netloc.startswith("[") or "]" not in netloc:
+            return None
+        _, rest = netloc.split("]", 1)
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return None
     if not host:
         return None
     if port is not None and not 1 <= port <= 65535:

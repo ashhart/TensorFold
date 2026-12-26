@@ -9,6 +9,7 @@ test {
     _ = rc;
     _ = @import("tool_protocol_security_test.zig"); // moved from tool_parse.zig; server root imports all three too
     _ = @import("tool_minimax_nested_test.zig");
+    _ = @import("tool_minimax_parallel_test.zig");
     _ = @import("tool_parse_bounds_test.zig");
     _ = @import("tool_json_close.zig");
 }

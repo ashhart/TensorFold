@@ -13,7 +13,9 @@ const main_payload_hashes = [2][3][]const u8{
     .{ "5c1f504914d9bcbf07d36d209bf3ca5d999e81ebd8e0452a296d583a1c4cea14", "50704748745904236dd5a8ce0127c7a1d5b33ab1990eee9b7edd4a725d4547ac", "233fa80d521e6572777c520fd86baa5f6c09d10af9b2d3a8280424fbf6c9260b" },
     .{ "e761d1217af487d9905ceb88e98d7eedd4eb213d643d0e871edd35f8f9611cd7", "50704748745904236dd5a8ce0127c7a1d5b33ab1990eee9b7edd4a725d4547ac", "233fa80d521e6572777c520fd86baa5f6c09d10af9b2d3a8280424fbf6c9260b" },
 };
-const main_linux_peaks = [_]usize{ 601023, 599747 };
+const builtin = @import("builtin");
+/// Linux host allocation peaks split by CPU architecture; the x86_64 ceilings stay as measured.
+const main_linux_peaks = if (builtin.cpu.arch == .aarch64) [_]usize{ 636772, 618946 } else [_]usize{ 601023, 599747 };
 
 fn completePackHash(a: std.mem.Allocator, bytes: []const u8) ![32]u8 {
     const data = 8 + std.mem.readInt(u64, bytes[0..8], .little);

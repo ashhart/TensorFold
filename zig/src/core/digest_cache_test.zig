@@ -41,6 +41,7 @@ test "digest cache lookup never reads a payload, even through a write-only descr
 test {
     _ = @import("digest_parallel_test.zig");
     _ = @import("digest_volume_test.zig");
+    _ = @import("digest_linux_volume_test.zig");
 }
 
 const Reader = struct {

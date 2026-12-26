@@ -59,6 +59,12 @@ pub const Model = struct {
     const Symbol = struct { id: u32, prev: i32, next: i32, alive: bool = true };
     const Candidate = struct { rank: u32, pos: u32, id: u32 };
 
+    pub const BpeScratch = struct {
+        symbols: std.ArrayList(Symbol) = .empty,
+        piece: std.ArrayList(u8) = .empty,
+        queue: std.PriorityQueue(Candidate, void, order) = .empty,
+    };
+
     fn order(_: void, x: Candidate, y: Candidate) std.math.Order {
         if (x.rank != y.rank) return std.math.order(x.rank, y.rank);
         return std.math.order(x.pos, y.pos);
@@ -71,9 +77,10 @@ pub const Model = struct {
     fn bpe(m: *const Model, ctx: *steps.Context, vocab: *const Vocab, word: []const u8, out: *std.ArrayList(u32)) Error!void {
         const a = ctx.a;
         if (m.ignore_merges) if (m.id(vocab, word)) |whole| return out.append(a, whole);
-        var symbols: std.ArrayList(Symbol) = .empty;
+        const symbols = &ctx.bpe.symbols;
+        symbols.clearRetainingCapacity();
         var pending_unk: ?u32 = null;
-        var piece: std.ArrayList(u8) = .empty;
+        const piece = &ctx.bpe.piece;
         var i: usize = 0;
         while (i < word.len) {
             const len = unicode.decodeAt(word, i).len;
@@ -114,7 +121,8 @@ pub const Model = struct {
             s.prev = @as(i32, @intCast(k)) - 1;
             s.next = if (k + 1 < syms.len) @intCast(k + 1) else -1;
         }
-        var queue = std.PriorityQueue(Candidate, void, order).empty;
+        const queue = &ctx.bpe.queue;
+        queue.clearRetainingCapacity();
         for (0..syms.len -| 1) |k| if (m.pair(syms[k].id, syms[k + 1].id)) |hit|
             try queue.push(a, .{ .rank = hit.rank, .pos = @intCast(k), .id = hit.id });
         while (queue.pop()) |top| {

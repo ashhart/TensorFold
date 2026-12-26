@@ -105,11 +105,29 @@ pub const Params = struct {
     chain: bool = true,
 };
 
+/// Optional opt-in edit-aware rolling suffix-copy drafter hooks (`TF_EDIT_COPY_DRAFT=1`, null by default).
+pub const EditCopyHooks = struct {
+    ctx: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        propose: *const fn (ctx: *anyopaque, history: []const u32, tail: []const u32, max_draft: i64) anyerror![]const u32,
+        observe: *const fn (ctx: *anyopaque, proposed: i64, accepted: i64) void,
+        round: *const fn (ctx: *anyopaque, rows: u32, kept: u32) void,
+        skip_chain: *const fn (ctx: *anyopaque, count: usize) bool,
+        last_match: *const fn (ctx: *anyopaque) i64,
+        last_end: *const fn (ctx: *anyopaque) usize,
+        corroborated: *const fn (ctx: *anyopaque) bool,
+        deinit: *const fn (ctx: *anyopaque, gpa: Allocator) void,
+    };
+};
+
 /// Continuations with enough matching context; silent for `silence_rounds` asks after rejection, not rounds.
 pub const SuffixLookup = struct {
     gpa: Allocator,
     params: Params,
     suffix: ?@import("suffix_index.zig").Index = null,
+    edit_copy: ?EditCopyHooks = null,
     index: std.AutoHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty,
     compact: packed_index.Index = .{},
     indexed: usize = 0,
@@ -140,6 +158,10 @@ pub const SuffixLookup = struct {
     }
 
     pub fn deinit(s: *SuffixLookup) void {
+        if (s.edit_copy) |ec| {
+            ec.vtable.deinit(ec.ctx, s.gpa);
+            s.edit_copy = null;
+        }
         if (s.suffix) |*x| x.deinit();
         s.json.deinit();
         s.clearIndex();
@@ -150,6 +172,7 @@ pub const SuffixLookup = struct {
     }
 
     pub fn proposer(s: *SuffixLookup) Proposer {
+        if (s.edit_copy != null) return .{ .ptr = s, .vtable = &edit_copy_vtable };
         if (s.suffix != null) return .{ .ptr = s, .vtable = &indexed_vtable };
         return .{ .ptr = s, .vtable = if (s.params.vote_below > 0) &vtable else &inactive_vtable };
     }
@@ -167,6 +190,22 @@ pub const SuffixLookup = struct {
         result.voted = corroborated;
         break :blk result;
     };
+    const edit_copy_vtable: Proposer.VTable = blk: {
+        var result = inactive_vtable;
+        result.skip_chain = editCopySkipChain;
+        result.round = editCopyRound;
+        result.voted = editCopyCorroborated;
+        break :blk result;
+    };
+    fn editCopySkipChain(ptr: *anyopaque, count: usize) bool {
+        return if (@as(*SuffixLookup, @ptrCast(@alignCast(ptr))).edit_copy) |ec| ec.vtable.skip_chain(ec.ctx, count) else false;
+    }
+    fn editCopyCorroborated(ptr: *anyopaque) bool {
+        return if (@as(*SuffixLookup, @ptrCast(@alignCast(ptr))).edit_copy) |ec| ec.vtable.corroborated(ec.ctx) else false;
+    }
+    fn editCopyRound(ptr: *anyopaque, rows: u32, kept: u32) void {
+        if (@as(*SuffixLookup, @ptrCast(@alignCast(ptr))).edit_copy) |ec| ec.vtable.round(ec.ctx, rows, kept);
+    }
 
     fn skipChain(ptr: *anyopaque, count: usize) bool {
         const s: *SuffixLookup = @ptrCast(@alignCast(ptr));
@@ -303,6 +342,16 @@ pub const SuffixLookup = struct {
 
     /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
     pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+        if (s.edit_copy) |ec| {
+            const got = try ec.vtable.propose(ec.ctx, history, tail, max_draft);
+            s.last_match = ec.vtable.last_match(ec.ctx);
+            s.last_end = ec.vtable.last_end(ec.ctx);
+            if (got.len > 0) {
+                s.proposals += 1;
+                s.proposed_tokens += @intCast(got.len);
+            }
+            return got;
+        }
         if (s.suffix) |*x| {
             const got = x.propose(history, tail, @intCast(@max(0, max_draft)));
             s.last_match = @intCast(x.matched);
@@ -418,6 +467,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.edit_copy) |ec| {
+            ec.vtable.observe(ec.ctx, proposed, accepted);
+            return;
+        }
         if (s.suffix) |*x| {
             x.observe(@intCast(proposed), @intCast(@max(0, accepted)));
             return;

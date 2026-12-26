@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "HAP_perf.h"
+#include "block_ops_request.h"
 #include "contract_call.h"
 #include "guarded_buffer.h"
 #include "kv_cache.h"
@@ -224,6 +225,109 @@ int tf_scale_contract_rpc_run_kv_cache(remote_handle64 handle, const float *keys
         *cycles = elapsed;
         status = 0;
     }
+    free(memory);
+    return status;
+}
+
+int tf_scale_contract_rpc_run_swiglu(remote_handle64 handle, const float *gate, int gateLen,
+                                     const float *up, int upLen, float *output, int outputLen,
+                                     int variant, int repetitions, uint64 *cycles) {
+    if (handle != 1 || !gate || !up || !output || !cycles ||
+        !valid_swiglu_request(variant, repetitions) ||
+        gateLen != TF_SWIGLU_INPUT || upLen != TF_SWIGLU_INPUT || outputLen != TF_SWIGLU_OUTPUT) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    if (!valid_fp_mode()) {
+        return TF_SCALE_FP_MODE_FAILURE;
+    }
+
+    size_t bytes = TF_SWIGLU_OUTPUT * sizeof(float);
+    size_t allocation = bytes + 2 * GUARD_BYTES;
+    unsigned char *memory = malloc(2 * allocation);
+    if (!memory) {
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    float *gates = guarded_buffer(memory, bytes);
+    float *ups = guarded_buffer(memory + allocation, bytes);
+    memcpy(gates, gate, bytes);
+    memcpy(ups, up, bytes);
+    float *dst = malloc(bytes);
+    if (!dst) {
+        free(memory);
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    tf_swiglu_fixture(gates, ups, dst, variant);
+    uint64 start = HAP_perf_get_pcycles();
+    __asm__ volatile("" ::: "memory");
+    for (int pass = 0; pass < repetitions; ++pass) {
+        tf_swiglu_fixture(gates, ups, dst, variant);
+    }
+    __asm__ volatile("" ::: "memory");
+    uint64 elapsed = HAP_perf_get_pcycles() - start;
+    int status = TF_SCALE_INTEGRITY_FAILURE;
+    if (guards_intact(gates, bytes) && guards_intact(ups, bytes) &&
+        memcmp(gates, gate, bytes) == 0 && memcmp(ups, up, bytes) == 0) {
+        memcpy(output, dst, bytes);
+        *cycles = elapsed;
+        status = 0;
+    }
+    free(dst);
+    free(memory);
+    return status;
+}
+
+int tf_scale_contract_rpc_run_gqa_attn(remote_handle64 handle, const float *query, int queryLen,
+                                       const float *key, int keyLen, const float *value, int valueLen,
+                                       float *output, int outputLen, int rows, int variant,
+                                       int repetitions, uint64 *cycles) {
+    if (handle != 1 || !query || !key || !value || !output || !cycles ||
+        !valid_gqa_attn_request(rows, variant, repetitions) ||
+        queryLen != rows * 8 * 256 || keyLen != TF_ATTN_CACHE || valueLen != TF_ATTN_CACHE ||
+        outputLen != rows * 8 * 256) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    if (!valid_fp_mode()) {
+        return TF_SCALE_FP_MODE_FAILURE;
+    }
+
+    size_t query_bytes = (size_t)queryLen * sizeof(float);
+    size_t cache_bytes = TF_ATTN_CACHE * sizeof(float);
+    struct tf_gqa_attn_layout layout = tf_gqa_attn_layout(query_bytes, cache_bytes);
+    unsigned char *memory = malloc(layout.total);
+    if (!memory) {
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    float *queries = guarded_buffer(memory + layout.queries, query_bytes);
+    float *keys = guarded_buffer(memory + layout.keys, cache_bytes);
+    float *values = guarded_buffer(memory + layout.values, cache_bytes);
+    float *inputs = guarded_buffer(memory + layout.inputs, query_bytes);
+    memcpy(queries, query, query_bytes);
+    memcpy(keys, key, cache_bytes);
+    memcpy(values, value, cache_bytes);
+    memcpy(inputs, query, query_bytes);
+    float *dst = malloc(query_bytes);
+    if (!dst) {
+        free(memory);
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    tf_gqa_attn_fixture(queries, keys, values, rows, dst, variant);
+    uint64 start = HAP_perf_get_pcycles();
+    __asm__ volatile("" ::: "memory");
+    for (int pass = 0; pass < repetitions; ++pass) {
+        tf_gqa_attn_fixture(queries, keys, values, rows, dst, variant);
+    }
+    __asm__ volatile("" ::: "memory");
+    uint64 elapsed = HAP_perf_get_pcycles() - start;
+    int status = TF_SCALE_INTEGRITY_FAILURE;
+    if (guards_intact(queries, query_bytes) && guards_intact(keys, cache_bytes) &&
+        guards_intact(values, cache_bytes) && guards_intact(inputs, query_bytes) &&
+        memcmp(queries, query, query_bytes) == 0 && memcmp(inputs, query, query_bytes) == 0 &&
+        memcmp(keys, key, cache_bytes) == 0 && memcmp(values, value, cache_bytes) == 0) {
+        memcpy(output, dst, query_bytes);
+        *cycles = elapsed;
+        status = 0;
+    }
+    free(dst);
     free(memory);
     return status;
 }

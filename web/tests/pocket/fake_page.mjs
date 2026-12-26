@@ -1,4 +1,5 @@
 /** Stand-ins for the browser around pocket.js: the elements of index.html, its files, and a recorded server. */
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 export const pageFile = (name) => readFileSync(new URL(`../../pocket/${name}`, import.meta.url), 'utf8')
@@ -32,6 +33,9 @@ export const fakeFetch = (model) => async (name) => {
   if (name !== 'pocket.gguf') return { ok: true, status: 200, text: async () => pageFile(name) }
   return { ok: model !== undefined, status: model ? 200 : 404, arrayBuffer: async () => model.slice().buffer }
 }
+
+/** The `token_sha256` a server sends for these token ids. */
+export const tokenDigest = (ids) => createHash('sha256').update(ids.join()).digest('hex')
 
 /** What a server that knows only the recorded `replies` sends for one request; `change` can falsify a reply. */
 export function recordedEvents(replies, { input, max_output_tokens: count }, change = (reply) => reply) {

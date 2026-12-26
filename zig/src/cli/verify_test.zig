@@ -328,6 +328,23 @@ test "verify JSON seal tamper detection catches altered verdict, counts, digests
     try std.testing.expect(std.mem.indexOf(u8, err2.written(), "Seal: INVALID (seal_mismatch)") != null);
 }
 
+test "verify reads a crafted seal whose diff counts sum past 2^64 without overflowing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const most = std.math.maxInt(usize);
+    const checks = [2]seal.CheckResult{
+        .{ .name = .repeat_deterministic, .passed = false, .token_diffs = most },
+        .{ .name = .drafted_equals_plain, .passed = false, .token_diffs = most },
+    };
+    var crafted = seal.buildReceipt("http://u", "m", seal.sha256Hex("p"), 8, 4, &checks);
+    try std.testing.expectEqual(@as(usize, most), crafted.total_token_diffs);
+    crafted.total_token_diffs = 0;
+    crafted.seal_sha256 = seal.computeSealSha256(crafted);
+    const res = try seal.verifySealJson(a, try seal.encodeJsonAlloc(a, crafted));
+    try std.testing.expectEqual(seal.VerifySealStatus.verdict_inconsistent, res.status);
+}
+
 const fixture_pair = "\"token\":\"exact\",\"logprob\":-0.125";
 const fixture_row = "{{" ++ fixture_pair ++ ",\"top_logprobs\":[{{" ++ fixture_pair ++ "}}]}}";
 

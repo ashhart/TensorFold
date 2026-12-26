@@ -25,6 +25,7 @@ const chat_cli = @import("chat_cli.zig");
 const launch_cli = @import("launch_cli.zig");
 const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
+const fit_forget = @import("fit_forget.zig");
 
 const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json]" ++
@@ -85,7 +86,7 @@ pub fn main(init: std.process.Init) !u8 {
     // help and a bare run lead with what this machine runs: the saved profile, or a quick scan with no driver
     if (argv.len == 2 and (std.mem.eql(u8, argv[1], "--help") or std.mem.eql(u8, argv[1], "-h") or std.mem.eql(u8, argv[1], "help"))) {
         try std.Io.File.stdout().writeStreamingAll(io, device_cli.summary(init));
-        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
+        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
         return 0;
     }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "device")) return device_cli.main(init, argv[2..]);
@@ -143,7 +144,7 @@ pub fn main(init: std.process.Init) !u8 {
     // a chat with a running server works on every platform; chat_cli.zig refuses its own serve child on Windows
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "chat")) return chat_cli.main(init, argv[2..]);
     if (argv.len < 2 or !std.mem.eql(u8, argv[1], "serve")) {
-        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
+        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
         return 2;
     }
     const started = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -243,6 +244,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (draft.automatic) log.line("drafter {s}, found in the local cache (--drafter none serves without it)", .{draft.name.?});
     if (args.silence.refusal(model_type) orelse args.redraw.refusal(model_type)) |why| return fail(why);
     if (try @import("auto_fit_cli.zig").gate(a, io, dir, &args)) |why| return fail(why); // only under --auto-fit
+    const ring = init.environ_map.get("TF_STAGE_RANK") != null; // each ring rank holds only its own layers
+    const sizing = try fit_forget.resolve(a, io, dir, &args, ring); // omitted --context: measured plan or engine's
+    if (sizing == .refused) return fail(sizing.refused);
     // Device profile blocks unrunnable models; on macOS pass "" so family-only refusals reach Day-0.
     if (device_cli.serveRefusal(a, io, init.environ_map, if (comptime @import("builtin").os.tag == .macos) "" else model_type)) |why| return fail(why);
     // model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
@@ -281,6 +285,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why
         if (args.auto_fit and e == error.OutOfMemory) return fail("--auto-fit: startup ran out of memory after planning; reduce context/cache or stop competing loads");
+        if (sizing == .planned and e == error.OutOfMemory) return fail("startup ran out of memory after the fit plan: name --context N or stop competing loads");
         return e;
     } orelse return fail(problem);
     defer up.text.deinit();
@@ -301,11 +306,14 @@ pub fn main(init: std.process.Init) !u8 {
         return if (problem.len > 0) fail(problem) else e;
     };
     if (record) |r| if (!up.engine.engine.attachRecall(r)) return fail(not_lanes);
-    const penalties = up.engine.engine.info().capability(.penalties);
-    const instruct = try instructSampling(a, io, dir, args, model_type, penalties, &problem);
+    const info = up.engine.engine.info();
+    const penalties = info.capability(.penalties);
+    const repetition = try @import("family_sampling.zig").servedRepetition(a, try generationConfig(a, io, dir), info.capability(.repetition_penalty));
+    const instruct = try instructSampling(a, io, dir, args, model_type, penalties, repetition, &problem);
     if (problem.len > 0) return fail(problem);
-    const default_sampling = try sampling(a, io, dir, args, model_type, penalties, &problem);
+    const default_sampling = try sampling(a, io, dir, args, model_type, penalties, repetition, &problem);
     if (problem.len > 0) return fail(problem);
+    fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len });
     return serve.run(gpa, io, args, .{
         .engine = up.engine.engine,
         .stop = .{ .ctx = &closer, .close = Closer.close, .halt = Closer.halt },
@@ -332,7 +340,7 @@ pub fn main(init: std.process.Init) !u8 {
         .plan_make = engines.plan,
         .owned = engines.owned,
         .released_open = engines.released,
-        .text_identity = up.text.identity(a) catch null,
+        .text_identity = startup.switchIdentity(args.switching(), up.text, a),
     });
 }
 
@@ -440,29 +448,27 @@ fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]cons
 }
 
 /// The family's defaults, generation_config.json's sampling and thinking overlay, then the serve flags.
-fn sampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, problem: *[]const u8) !?json.Value {
+fn sampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, repetition: ?f64, problem: *[]const u8) !?json.Value {
     const family = @import("family_sampling.zig");
     const config = try generationConfig(a, io, dir);
-    return family.resolveWithPenalties(a, model_type, config, samplingFlags(args), penalties) catch |e| switch (e) {
+    const set = family.resolveWithPenalties(a, model_type, config, samplingFlags(args), penalties) catch |e| switch (e) {
         error.InvalidModeSampling => {
             problem.* = "generation_config.json has an invalid mode_sampling block";
             return null;
         },
         else => |x| return x,
     };
+    return family.withRepetition(a, set, repetition, true);
 }
 
 /// --instruct-sampling or checkpoint mode_sampling.standard for sampled thinking-off chats, or ``problem``.
-fn instructSampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, problem: *[]const u8) !?json.Value {
+fn instructSampling(a: std.mem.Allocator, io: std.Io, dir: []const u8, args: cli.Args, model_type: []const u8, penalties: bool, repetition: ?f64, problem: *[]const u8) !?json.Value {
     const family = @import("family_sampling.zig");
     const config = try generationConfig(a, io, dir);
-    const got = if (args.instruct_sampling) |text|
-        try family.startup(a, model_type, config, samplingFlags(args), penalties, text)
-    else
-        try family.startupAuto(a, model_type, config, samplingFlags(args), penalties);
+    const got = try family.startupServed(a, model_type, config, samplingFlags(args), penalties, args.instruct_sampling, repetition);
     if (got.note) |n| log.line("{s}", .{n});
     if (got.problem) |p| problem.* = p;
-    return got.set;
+    return family.withRepetition(a, got.set, repetition, false);
 }
 
 fn generationConfig(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]const u8 {

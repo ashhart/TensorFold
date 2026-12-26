@@ -54,7 +54,7 @@ pub const Suite = struct {
     lfm3_conv_count: usize = 0,
     lfm3_qk_probes: [3]lfm3_qk_segments.Probe = undefined,
     lfm3_qk_count: usize = 0,
-    lfm3_argmax_probes: [3]argmax.Probe = undefined,
+    lfm3_argmax_probes: [4]argmax.Probe = undefined,
     lfm3_argmax_count: usize = 0,
     lfm3_sum_probes: [8]lfm3_sums.Probe = undefined,
     lfm3_sum_count: usize = 0,
@@ -160,7 +160,7 @@ pub const Suite = struct {
             s.lfm3_qk_count += 1;
         };
         for (s.lfm3_qk_probes[0..s.lfm3_qk_count]) |*probe| try kernels.append(a, probe.kernel());
-        for ([_]lfm2_controls.Mutation{ .none, .argmax_last_tie, .argmax_no_flag }) |m| {
+        for ([_]lfm2_controls.Mutation{ .none, .argmax_last_tie, .argmax_no_flag, .argmax_flush_subnormal }) |m| {
             if (!wanted(only, argmax.familyName(.lfm3, m))) continue;
             s.lfm3_argmax_probes[s.lfm3_argmax_count] = try argmax.Probe.initFor(a, device, queue, .lfm3, m);
             s.lfm3_argmax_count += 1;

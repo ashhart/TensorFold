@@ -48,9 +48,7 @@ pub const served = [_]Dims{
 /// The served shapes less the two LM-head ones, for CPU models of the same bodies.
 pub const host_served = served[0 .. served.len - 2];
 
-fn value(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const value = @import("bf16_round").value;
 
 /// One row's id under a backend's rule, scanning ids in order.
 pub fn pick(rule: Rule, row: []const u16) u32 {

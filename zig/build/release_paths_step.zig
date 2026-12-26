@@ -16,7 +16,7 @@ pub fn binaries(b: *std.Build, tool: *std.Build.Step.Compile, native: std.Build.
     return privacy.directory(b, tool, stage.getDirectory()).cast(std.Build.Step.Run).?;
 }
 
-pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Module, options: *std.Build.Step.Options, sdk_override: ?[]const u8) void {
+pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Module, options: *std.Build.Step.Options, sdk_override: ?[]const u8, metal_std_override: ?[]const u8) void {
     const step = b.step("check-release-paths", "Build this host's release server as dist does and run the release path check on it");
     const host = b.graph.host.result;
     for (dist.platforms) |p| {
@@ -27,7 +27,7 @@ pub fn steps(b: *std.Build, tool: *std.Build.Step.Compile, ids: *std.Build.Modul
         };
         const target = b.resolveTargetQuery(p.query);
         const dsv41 = if (dist.dsv41Server(b, target, options, sdk, null, null)) |exe| exe.getEmittedBin() else null;
-        step.dependOn(&binaries(b, tool, dist.server(b, target, ids, options, sdk, null).getEmittedBin(), dsv41).step);
+        step.dependOn(&binaries(b, tool, dist.server(b, target, ids, options, sdk, null, metal_std_override).getEmittedBin(), dsv41).step);
         break;
     } else {
         step.dependOn(&b.addFail("check-release-paths: dist ships no server for this host (macOS arm64, Linux x86_64 or aarch64)").step);
@@ -62,6 +62,7 @@ const clean = "\x00/dev/urandom\x00/v1/chat/completions\x00" ++ std.fmt.comptime
 pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const step = b.step("test-check-release-paths", "check-release-paths refuses planted source, home and 1.1.7 header paths; passes a clean binary");
     all.dependOn(step);
+    @import("metal_std.zig").tests(b, all);
     const tool = privacy.checker(b);
     inline for (planted) |fixture| {
         const run = binary(b, tool, b.addWriteFiles().add(fixture.name, head ++ fixture.text ++ "\x01\x02"));

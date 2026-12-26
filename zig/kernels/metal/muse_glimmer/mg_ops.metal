@@ -442,13 +442,34 @@ struct FusedNormArgs {
   const bool do_cap = (a.softcap > 0.0f);
   const float inv_cap = do_cap ? (1.0f / a.softcap) : 0.0f;
 
-  for (uint v = tid; v < a.vocab; v += 256u) {
-    float val = row[v] * a.out_mult;
-    if (do_cap) val = a.softcap * precise::tanh(clamp(val * inv_cap, -15.0f, 15.0f));
-    row[v] = val;
-    if (val > bv || (val == bv && v < bi)) {
-      bv = val;
-      bi = v;
+  if ((a.vocab & 3u) == 0u) {
+    const uint vocab4 = a.vocab >> 2;
+    device float4* row4 = reinterpret_cast<device float4*>(row);
+    for (uint v4 = tid; v4 < vocab4; v4 += 256u) {
+      float4 val = row4[v4] * a.out_mult;
+      if (do_cap) {
+        val = float4(
+            a.softcap * precise::tanh(clamp(val.x * inv_cap, -15.0f, 15.0f)),
+            a.softcap * precise::tanh(clamp(val.y * inv_cap, -15.0f, 15.0f)),
+            a.softcap * precise::tanh(clamp(val.z * inv_cap, -15.0f, 15.0f)),
+            a.softcap * precise::tanh(clamp(val.w * inv_cap, -15.0f, 15.0f)));
+      }
+      row4[v4] = val;
+      const uint base_v = v4 << 2;
+      if (val.x > bv || (val.x == bv && base_v < bi)) { bv = val.x; bi = base_v; }
+      if (val.y > bv || (val.y == bv && (base_v + 1u) < bi)) { bv = val.y; bi = base_v + 1u; }
+      if (val.z > bv || (val.z == bv && (base_v + 2u) < bi)) { bv = val.z; bi = base_v + 2u; }
+      if (val.w > bv || (val.w == bv && (base_v + 3u) < bi)) { bv = val.w; bi = base_v + 3u; }
+    }
+  } else {
+    for (uint v = tid; v < a.vocab; v += 256u) {
+      float val = row[v] * a.out_mult;
+      if (do_cap) val = a.softcap * precise::tanh(clamp(val * inv_cap, -15.0f, 15.0f));
+      row[v] = val;
+      if (val > bv || (val == bv && v < bi)) {
+        bv = val;
+        bi = v;
+      }
     }
   }
   #pragma clang loop unroll(full)

@@ -32,9 +32,7 @@ fn bits(x: f32) u16 {
 
 pub const bitsOf = bits;
 
-fn val(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+const val = @import("bf16_round").value;
 
 /// One core layer's tensors: its mixer and its LoRAs (`lora_b` per extra pass).
 const Core = struct {

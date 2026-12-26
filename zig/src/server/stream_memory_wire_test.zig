@@ -8,10 +8,10 @@ const scan = @import("stream_scan_text.zig");
 const A = std.mem.Allocator;
 const V = json.Value;
 
-const Script = struct {
+pub const Script = struct {
     ids: []const u32,
     stride: usize,
-    fn engine(s: *@This()) api.Engine {
+    pub fn engine(s: *@This()) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
     fn info(_: *anyopaque) api.Info {
@@ -33,10 +33,10 @@ const Script = struct {
     }
 };
 
-const Capture = struct {
+pub const Capture = struct {
     a: A,
     bytes: std.ArrayList(u8) = .empty,
-    fn write(ptr: *anyopaque, bytes: []const u8) error{Closed}!void {
+    pub fn write(ptr: *anyopaque, bytes: []const u8) error{Closed}!void {
         const c: *@This() = @ptrCast(@alignCast(ptr));
         c.bytes.appendSlice(c.a, bytes) catch return error.Closed;
     }

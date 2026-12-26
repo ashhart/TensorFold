@@ -82,9 +82,7 @@ pub const Params = struct {
     }
 };
 
-pub fn bf16(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const bf16 = @import("bf16_round").value;
 
 pub const toBf16 = @import("core").bf16_round.bits; // round to nearest even
 

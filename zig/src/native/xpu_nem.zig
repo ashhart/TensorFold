@@ -139,7 +139,8 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = why;
         return null;
     };
-    if (comptime @hasDecl(S, "refuse_only")) { // a row that declares it has no engine: its refusal is the whole answer
+    // a row that declares it has no engine: its refusal is the whole answer
+    if (comptime @hasDecl(S, "refuse_only") and S.refuse_only) {
         problem.* = try std.fmt.allocPrint(a, "{s}: the native Intel GPU engine has no backend for this checkpoint yet", .{S.model_type});
         return null;
     }
@@ -150,6 +151,8 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this model's {d}-token window", .{ window, native });
         return null;
     }
+    // a row with its own backend, not lane.Xpu
+    if (comptime @hasDecl(S, "openOwn")) return S.openOwn(a, gpa, io, o, window, problem);
     const h = try gpa.create(Host(S));
     h.gpa = gpa;
     h.driver = xpu.Driver.open() catch |e| {

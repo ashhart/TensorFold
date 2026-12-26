@@ -153,5 +153,6 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     fast_gpu_run.has_side_effects = true;
     b.step("test-exl3-fast", "Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE, SGMM, fused epilogue parity and benchmark")
         .dependOn(&fast_gpu_run.step);
+    @import("hy4_flash.zig").metalTests(b, target, optimize, metal);
     @import("exl3_quant.zig").metalTargets(b, target, optimize, metal, exl3_core, projection);
 }

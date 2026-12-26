@@ -48,6 +48,7 @@ pub const VkTfStats = extern struct {
 pub const VkTfTokenCb = ?*const fn (user_data: ?*anyopaque, token_id: u32, utf8: [*]const u8, utf8_len: usize) callconv(.c) u8;
 pub const VkTfWaveTokenCb = ?*const fn (user_data: ?*anyopaque, stream_idx: u32, token_id: u32, utf8: [*]const u8, utf8_len: usize) callconv(.c) u8;
 comptime {
+    _ = @import("c_api_tensorfold.zig"); // include/tensorfold.h, exported by this library too
     if (@sizeOf(VkTfGenOptions) != 56 or @offsetOf(VkTfGenOptions, "seed") != 24 or @offsetOf(VkTfGenOptions, "repetition_penalty") != 36) {
         @compileError("VkTfGenOptions ABI layout mismatch");
     }
@@ -131,7 +132,7 @@ pub export fn vktf_load_ex(
 ) callconv(.c) ?*VkTfEngine {
     return vktf_load_full(model_dir_c, null, max_context, device_index, force_simd, 0);
 }
-fn loadFullInternal(
+pub fn loadFullInternal(
     model_dir: []const u8,
     draft_opt: ?[]const u8,
     max_context: u32,

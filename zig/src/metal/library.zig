@@ -1,5 +1,6 @@
 //! Libraries (a build-time metallib, or source compiled at run time) and compute pipelines.
 const std = @import("std");
+const boot_diet = @import("boot_diet");
 const objc = @import("objc.zig");
 const platform = @import("sys");
 const metal4 = @import("metal4.zig");
@@ -72,8 +73,19 @@ pub const Library = struct {
         return .{ .id = id orelse return fail("metallib {s}: {s}", path, err) };
     }
 
-    /// A metallib held in memory (for example embedded in the executable); Metal copies the bytes.
+    /// A metallib held in memory, plain or as the build packs the ones it embeds; Metal copies the bytes.
     pub fn fromBytes(device: Device, bytes: []const u8) Error!Library {
+        if (!boot_diet.isPacked(bytes)) return fromPlain(device, bytes);
+        const a = std.heap.page_allocator;
+        const plain = boot_diet.unpack(a, bytes) catch |err| {
+            std.log.err("embedded metallib ({d} bytes packed): {t}", .{ bytes.len, err });
+            return error.LibraryLoad;
+        };
+        defer a.free(plain);
+        return fromPlain(device, plain);
+    }
+    /// A watched load hashes these bytes, so packing an image leaves its digest as it was.
+    fn fromPlain(device: Device, bytes: []const u8) Error!Library {
         built.report(bytes, null);
         const data = dispatch_data_create(bytes.ptr, bytes.len, null, null) orelse return error.LibraryLoad;
         defer dispatch_release(data);

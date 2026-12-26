@@ -6,9 +6,7 @@ pub fn fma(a: f32, b: f32, c: f32) f32 {
     return @mulAdd(f32, a, b, c);
 }
 
-pub fn bf16ToF32(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const bf16ToF32 = @import("bf16_round").value;
 
 /// cvt.rn.bf16.f32: round to nearest even, any NaN to 0x7fff.
 pub fn f32ToBf16(v: f32) u16 {

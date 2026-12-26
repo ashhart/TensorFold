@@ -7,8 +7,9 @@ const c = contract.spec;
 const g = contract.gates;
 const rig_ = @import("rig.zig");
 const controls = @import("metal_lfm2_controls.zig");
+const cases = @import("metal_lfm2_argmax_cases.zig");
 
-const vocab = 128000;
+const vocab = cases.vocab;
 pub const name = "metal lfm2 argmax";
 
 /// The families whose verify rows take this pick: lfm2.metal's lfm2_argmax, and LFM3 ops.metal's lfm3_argmax.
@@ -22,6 +23,7 @@ pub fn familyName(family: Family, m: controls.Mutation) []const u8 {
             .none => "metal LFM3 argmax",
             .argmax_last_tie => "control: metal LFM3 argmax, a tie goes to the highest id",
             .argmax_no_flag => "control: metal LFM3 argmax, a nonfinite logit is not flagged",
+            .argmax_flush_subnormal => "control: metal LFM3 argmax, subnormal logits flush to zero",
             else => unreachable,
         },
     };
@@ -36,14 +38,6 @@ fn none(_: c.Shape) usize {
 
 pub fn spec() c.Spec {
     return .{ .name = name, .accum = .none, .depth = none, .out = .raw, .served = &shapes, .nan = .{ .stated = "a row with a NaN or an infinity is flagged nonfinite" }, .sums = .{ .f16 = 0, .bf16 = 0, .why = "picks compare values: no sums" } };
-}
-
-/// A bf16 logit for element `i`: few distinct values (ties in every row); the nonfinite fill plants NaN and infinities.
-fn value(i: usize, seed: u64, fill: g.Fill) u16 {
-    const h: u64 = (@as(u64, i) *% 0x9e3779b97f4a7c15 +% seed *% 0xbf58476d1ce4e5b9) >> 40;
-    if (fill == .nonfinite and h % 50021 < 3) return ([3]u16{ 0x7fc0, 0x7f80, 0xff80 })[h % 50021];
-    const v = @as(f32, @floatFromInt(h % 61)) / 8 - 4; // -4 to 3.5 in eighths, signed zeros among them
-    return if (v == 0 and (h >> 20) & 1 == 1) 0x8000 else c.toBf16(v);
 }
 
 pub const Probe = struct {
@@ -92,10 +86,7 @@ pub const Probe = struct {
         if (s.n != vocab or s.k != 1 or s.rows == 0 or s.rows > 32) return false;
         p.rows = s.rows;
         p.x = try p.a.alloc(u16, s.rows * vocab);
-        for (p.x, 0..) |*v, i| v.* = value(i, seed, f);
-        // Row 0's best value sits at two ids: the pick is the lower one.
-        p.x[0 * vocab + 70001] = c.toBf16(5);
-        p.x[0 * vocab + 1234] = c.toBf16(5);
+        cases.fillRows(p.x, s.rows, seed, f);
         p.args[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
         const n: u32 = vocab;
         p.args[1] = try p.rig.input(std.mem.asBytes(&n));
@@ -123,25 +114,8 @@ pub const Probe = struct {
         @memset(mag, 0);
     }
 
-    /// Each row's pick against the host's greedy draw: the first id of the largest value, or the row flagged.
+    /// Each row's pick against the exact BF16 order: the first id of the largest value, or the row flagged.
     pub fn check(p: *Probe, _: g.Gate) !?[]const u8 {
-        const out = p.rig.bytes(p.out, p.count());
-        for (0..p.rows) |r| {
-            const token = std.mem.readInt(u32, out[8 * r ..][0..4], .little);
-            const flag = std.mem.readInt(u32, out[8 * r + 4 ..][0..4], .little);
-            var best: ?usize = null;
-            var bad = false;
-            for (p.x[r * vocab ..][0..vocab], 0..) |w, id| {
-                const v = c.fromBf16(w);
-                if (!std.math.isFinite(v)) bad = true else if (best == null or v > c.fromBf16(p.x[r * vocab + best.?])) best = id;
-            }
-            if (bad) {
-                if (flag != 1) return "a row with a nonfinite logit is not flagged";
-                continue;
-            }
-            if (flag != 0) return "a finite row is flagged nonfinite";
-            if (token != best.?) return "a pick differs from the first id of the row's largest logit";
-        }
-        return null;
+        return cases.checkRows(p.x, p.rows, p.rig.bytes(p.out, p.count()));
     }
 };

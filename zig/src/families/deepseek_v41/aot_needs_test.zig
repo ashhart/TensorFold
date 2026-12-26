@@ -356,3 +356,35 @@ test "aot-needs: 3,840-row wide encoder passes require ZERO Triton AOT variants 
         }
     }
 }
+
+test "aot-needs: at three ranks the list holds every rank's variants, the 16-head rank's own among them" {
+    const gpa = testing.allocator;
+    const parsed = try std.json.parseFromSlice(struct { kernels: Sigs }, gpa, @embedFile("fixtures/aot-sigs.json"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    defer parsed.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const set = [_][2][:0]const u8{ .{ "TF_DSV41_CONTEXT", "8192" }, .{ "TF_DSV41_DRAFTS", "0" } };
+    defer for (set) |kv| {
+        _ = env.unsetenv(kv[0]);
+    };
+    for (set) |kv| _ = env.setenv(kv[0], kv[1], 1);
+    const cfg: Config = .{};
+    const w = try mainWidths(arena.allocator(), &cfg);
+    var sv = try aot_needs.Served.fromEnv();
+    sv.o.world = 3;
+    var log: std.Io.Writer.Allocating = .init(gpa);
+    defer log.deinit();
+    var all: Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+    defer all.deinit();
+    try @import("aot_sweep.zig").everyRank(gpa, &all, &cfg, &.{w}, sv, &log.writer);
+    var first: Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+    defer first.deinit();
+    try aot_needs.enumerate(gpa, &first, &cfg, &w, sv, &log.writer);
+    sv.o.rank = 2;
+    var last: Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+    defer last.deinit();
+    try aot_needs.enumerate(gpa, &last, &cfg, &w, sv, &log.writer);
+    try testing.expectEqual(@as(usize, 0), coneOnly(all.keys, first.keys));
+    try testing.expectEqual(@as(usize, 0), coneOnly(all.keys, last.keys));
+    try testing.expect(all.keys.count() > first.keys.count()); // rank 0's list alone misses the last rank's
+}

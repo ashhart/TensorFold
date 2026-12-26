@@ -226,3 +226,47 @@ test "nemochonk metal determinism: parallel DSA radix top-k uses disjoint per-pa
     try std.testing.expect(overlaps(emit, "state[r_loc * LONG_TOPK_STATE_WORDS + 9u]"));
     try std.testing.expect(overlaps(emit, "a.topk == 0u"));
 }
+
+/// Flags missing or repeated per-simdgroup threadgroup reduction array writes (`<name>[sg] =`).
+fn hasThreadgroupReductionWarHazard(src: []const u8) bool {
+    var written: [8][]const u8 = undefined;
+    var n_written: usize = 0;
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const eq = std.mem.indexOf(u8, line, "[sg] =") orelse continue;
+        var start = eq;
+        while (start > 0) : (start -= 1) {
+            const c = line[start - 1];
+            if (!std.ascii.isAlphanumeric(c) and c != '_') break;
+        }
+        const name = line[start..eq];
+        if (name.len == 0) continue;
+        for (written[0..n_written]) |prev| {
+            if (std.mem.eql(u8, prev, name)) return true;
+        }
+        if (n_written < written.len) {
+            written[n_written] = name;
+            n_written += 1;
+        }
+    }
+    return n_written < 2;
+}
+
+test "nemochonk metal determinism: nc_dsa_kv_ix_write uses disjoint threadgroup reduction arrays" {
+    const dsa = body(read(root ++ "kernels/metal/nemochonk/dsa.metal"), "void nc_dsa_kv_ix_write(");
+    try std.testing.expect(overlaps(dsa, "part_sum[4]"));
+    try std.testing.expect(overlaps(dsa, "part_var[4]"));
+    try std.testing.expect(overlaps(dsa, "part_sum[0]"));
+    try std.testing.expect(overlaps(dsa, "part_var[0]"));
+    try std.testing.expect(!overlaps(dsa, "part[sg]"));
+    try std.testing.expect(!hasThreadgroupReductionWarHazard(dsa));
+
+    // Negative control: reusing a single shared array across sum and variance reductions is flagged.
+    const buggy =
+        \\if (lane == 0) part[sg] = s;
+        \\threadgroup_barrier(mem_flags::mem_threadgroup);
+        \\if (lane == 0) part[sg] = v;
+    ;
+    try std.testing.expect(hasThreadgroupReductionWarHazard(buggy));
+}

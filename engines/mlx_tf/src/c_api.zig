@@ -16,6 +16,7 @@ const pcache_mod = @import("prefix_cache.zig");
 const safety = @import("c_api_safety.zig");
 comptime {
     _ = @import("c_api_generate.zig"); // its exports are part of the C API
+    _ = @import("c_api_tensorfold.zig"); // include/tensorfold.h, exported by this library too
 }
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
@@ -83,7 +84,7 @@ pub const MlxTfEngine = struct {
     arch_cstr: [64]u8 = @splat(0),
 };
 
-fn cSliceOpt(ptr: ?[*:0]const u8) ?[]const u8 {
+pub fn cSliceOpt(ptr: ?[*:0]const u8) ?[]const u8 {
     const p = ptr orelse return null;
     const s = std.mem.span(p);
     return if (s.len == 0) null else s;
@@ -99,7 +100,7 @@ pub export fn mlxtf_load(
     return mlxtf_load_ex(model_dir_c, dflash_dir_c, cross_draft_dir_c, max_context, max_streams, 0, 0);
 }
 
-const LiveLoadHooks = struct {
+pub const LiveLoadHooks = struct {
     pub fn initContext(_: @This(), n: usize) !mtl.Context {
         return mtl.Context.init(n);
     }

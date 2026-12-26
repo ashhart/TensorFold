@@ -78,9 +78,7 @@ pub const DeviceWeights = device.DeviceWeights;
 pub const loadDevice = device.loadDevice;
 
 /// bf16 bytes to f32: the 16 bits are f32's top half (a u16 f16 bitcast reads the wrong exponent).
-pub fn widenBits(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const widenBits = @import("bf16_round").value;
 
 pub fn widen(gpa: std.mem.Allocator, t: core.checkpoint.Tensor) ![]f32 {
     if (t.dtype != .bf16) return error.UnexpectedTensor;

@@ -155,6 +155,42 @@ test {
     _ = @import("glm_page_disk_wire_host.zig");
 }
 
+test "page disk GLM: shared memory is off by default, takes whole GiB, needs shared pages and refuses --confidential" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const api = @import("engine_api");
+    const env = @import("sys").env;
+    const variable = "TF_KV_PAGE_SHM";
+    const before = if (std.c.getenv(variable)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = env.setenv(variable, v, 1);
+            t.allocator.free(v);
+        } else _ = env.unsetenv(variable);
+    }
+    const o: api.Open = .{ .dir = "checkpoint", .model_type = "glm5_next" };
+    var closed = o;
+    closed.confidential = true;
+    var why: []const u8 = "";
+    _ = env.unsetenv(variable);
+    try t.expect(!codec.wanted(glm.native, true, o) and codec.accepts(glm.native, true, o, &why));
+    for ([_][:0]const u8{ "", " ", "0" }) |v| {
+        try t.expectEqual(@as(c_int, 0), env.setenv(variable, v, 1));
+        try t.expect(!codec.wanted(glm.native, true, o) and codec.accepts(glm.native, true, o, &why));
+    }
+    for ([_][:0]const u8{ "2.5", "all", "-1", "70000" }) |v| {
+        try t.expectEqual(@as(c_int, 0), env.setenv(variable, v, 1));
+        try t.expect(!codec.wanted(glm.native, true, o) and !codec.accepts(glm.native, true, o, &why));
+        try t.expect(std.mem.indexOf(u8, why, "whole number") != null);
+        try t.expect(codec.accepts(struct {}, false, o, &why)); // another family does not read it
+    }
+    try t.expectEqual(@as(c_int, 0), env.setenv(variable, "8", 1));
+    try t.expect(codec.wanted(glm.native, true, o) and codec.accepts(glm.native, true, o, &why));
+    try t.expect(codec.wanted(glm.native_dsa, true, o) and !codec.wanted(struct {}, true, o));
+    try t.expect(codec.accepts(struct {}, false, o, &why) and codec.accepts(struct {}, true, closed, &why));
+    try t.expect(!codec.wanted(glm.native, false, o) and !codec.accepts(glm.native, false, o, &why));
+    try t.expect(!codec.wanted(glm.native, true, closed) and !codec.accepts(glm.native, true, closed, &why));
+}
+
 test "page disk GLM: registered switch defaults off and enables only the approved paged GLM disk combination" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const api = @import("engine_api");

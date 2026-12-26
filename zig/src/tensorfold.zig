@@ -22,6 +22,8 @@ pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const gguf_forward = @import("core/gguf_forward.zig");
+pub const agent_hibernate = @import("core/agent_hibernate/root.zig");
 pub const fitq = @import("core/fitq.zig");
 pub const utq = @import("core/utq/utq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
@@ -91,8 +93,6 @@ pub const inkling2_dflash2_host = @import("families/inkling2/metal/dflash2_kerne
 pub const inkling2_small_dspark_host = @import("families/inkling2/metal/small_dspark_kernels.zig");
 pub const segments = @import("core/segments.zig");
 pub const prompt_tail = @import("core/prompt_tail.zig");
-/// A lane host's stall sentinel (--stall-seconds): the server reaches it as core.stall_timeout here too.
-pub const stall_timeout = @import("core/stall_timeout.zig");
 pub const row_projection = @import("core/row_projection.zig");
 pub const gguf_row_projection = @import("core/gguf_row_projection.zig");
 pub const frags = @import("core/frags.zig");
@@ -104,13 +104,21 @@ pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
 pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
+pub const exl3_layout = @import("core/exl3_layout.zig");
 pub const exl3_fast_dispatch = @import("core/exl3_fast_dispatch.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
+pub const exl3_projection_wave = @import("core/exl3_projection_wave.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
+/// The Metal `utq.v1` launchers and shard store Qwen4's UTQ checkpoints serve from.
+pub const utq_metal = @import("metal/utq/utq.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");
 pub const exl3_dequant = @import("core/exl3_dequant.zig");
+pub const exl3_ozaki = @import("core/exl3_ozaki.zig");
+pub const exl3_ozaki_small = @import("core/exl3_ozaki_small.zig");
+pub const exl3_ozaki_moe = @import("core/exl3_ozaki_moe.zig");
+pub const exl3_ozaki_moe_small = @import("core/exl3_ozaki_moe_small.zig");
 pub const exl3_tensorops = @import("core/exl3_tensorops.zig");
 pub const exl3_tensorops_moe = @import("core/exl3_tensorops_moe.zig");
 pub const metal_mv = @import("core/metal_mv.zig");
@@ -247,10 +255,13 @@ pub const kv_prompts = @import("core/kv_prompts.zig");
 pub const loopback = @import("core/loopback.zig");
 
 pub const rope_freq = @import("rope_freq");
+/// GEGLU through the exact erf GELU in fp32 steps, and the hidden_act map families admit it by.
+pub const geglu_erf = @import("core/geglu_erf.zig");
 
 /// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
 pub const entropy_weight = @import("core/entropy_weight.zig");
 pub const entropy_weight_metal = @import("core/entropy_weight_metal.zig");
+pub const entropy_weight_load = @import("core/entropy_weight_load.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.

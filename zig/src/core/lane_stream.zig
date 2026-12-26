@@ -98,7 +98,16 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
-    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .indexed_suffix = h.core.cfg.indexed_suffix and r.drafts, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .prior_reply = if (r.drafts) r.draft_token_ids else &.{}, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
+    } else {
+        job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .indexed_suffix = h.core.cfg.indexed_suffix and r.drafts and !h.core.cfg.edit_copy_draft, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .prior_reply = if (r.drafts) r.draft_token_ids else &.{}, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
+        if (h.core.cfg.edit_copy_draft and r.drafts) {
+            const cap: u16 = @intCast(@min(@max(h.core.cfg.max_copy, 1), 64));
+            @import("lane_edit_copy.zig").attach(h.gpa, &job.proposer, cap, h.core.cfg.family_mtp or h.core.cfg.most_drafts > 0) catch {
+                job.proposer.deinit();
+                return !h.drop(job, "the edit-copy drafter could not start");
+            };
+        }
+    }
     var proposer = job.custom orelse job.proposer.proposer();
     if (r.drafts) if (r.draft_patterns) |patterns| {
         job.patterns = h.gpa.create(lanes.proposer.Pair) catch {

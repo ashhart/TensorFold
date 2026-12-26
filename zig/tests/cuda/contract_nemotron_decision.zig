@@ -32,6 +32,7 @@ pub const Set = struct {
     rope: Cases(@import("contract_nemotron_decision_rope.zig").Case, common.nd.Kernels) = .{},
     rows: Cases(@import("contract_nemotron_decision_rows.zig").Case, common.nd.Kernels) = .{},
     attention: Cases(@import("contract_nemotron_decision_attn.zig").Case, common.nd.Kernels) = .{},
+    quant: Cases(@import("contract_nemotron_decision_quant.zig").Case, common.nd.Kernels) = .{},
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -47,10 +48,12 @@ pub const Set = struct {
         try set.rope.append(gpu, s, &set.kernels, a, list);
         try set.rows.append(gpu, s, &set.kernels, a, list);
         try set.attention.append(gpu, s, &set.kernels, a, list);
+        try set.quant.append(gpu, s, &set.kernels, a, list);
         return set;
     }
 
     fn freeCases(set: *Set) void {
+        set.quant.deinit();
         set.attention.deinit();
         set.rows.deinit();
         set.rope.deinit();

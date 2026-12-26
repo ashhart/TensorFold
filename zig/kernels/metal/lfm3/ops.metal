@@ -293,26 +293,27 @@ struct lfm3_qk_segment { ulong keys, values; uint base, rows, len, cap; float sc
     const device ushort* logits [[buffer(0)]], constant uint& vocab [[buffer(1)]], device uint* best [[buffer(2)]],
     uint row [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tv[32];
-  threadgroup uint ti[32], tn[32];
+  threadgroup uint tv[32], ti[32], tn[32];
   const device ushort* x = logits + size_t(row) * vocab;
-  float bv = -INFINITY;
-  uint bi = 0xffffffffu, bad = 0;
-  // Eight logits a load, ids rising along a thread: a strictly larger value moves the pick (vocab % 8 == 0).
+  uint bv = 0u, bi = 0xffffffffu, bad = 0u;
+  // Eight logits a load, ids rising along a thread: integer bf16 order keeps subnormals exact (vocab % 8 == 0).
   for (uint v = 8 * t; v < vocab; v += 8 * 1024) {
     const uint4 w = *(const device uint4*)(x + v);
     const uint words[4] = {w.x, w.y, w.z, w.w};
     for (uint j = 0; j < 8; ++j) {
-      const float f = as_type<float>((j % 2) ? (words[j / 2] & 0xFFFF0000u) : (words[j / 2] << 16));
-      if (!isfinite(f)) bad = 1;
-      else if (f > bv) {
-        bv = f;
-        bi = v + j;
+      const uint u = (j % 2) ? (words[j / 2] >> 16) : (words[j / 2] & 0xffffu);
+      if ((u & 0x7f80u) == 0x7f80u) bad = 1u;
+      else {
+        const uint ord = (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u);
+        if (ord > bv) {
+          bv = ord;
+          bi = v + j;
+        }
       }
     }
   }
   for (uint off = 16; off > 0; off >>= 1) {
-    const float ov = simd_shuffle_xor(bv, off);
+    const uint ov = simd_shuffle_xor(bv, off);
     const uint oi = simd_shuffle_xor(bi, off);
     if (ov > bv || (ov == bv && oi < bi)) {
       bv = ov;
@@ -331,7 +332,7 @@ struct lfm3_qk_segment { ulong keys, values; uint base, rows, len, cap; float sc
   bi = ti[lane];
   bad = tn[lane];
   for (uint off = 16; off > 0; off >>= 1) {
-    const float ov = simd_shuffle_xor(bv, off);
+    const uint ov = simd_shuffle_xor(bv, off);
     const uint oi = simd_shuffle_xor(bi, off);
     if (ov > bv || (ov == bv && oi < bi)) {
       bv = ov;

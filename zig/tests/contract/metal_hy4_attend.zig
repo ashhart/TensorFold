@@ -12,6 +12,7 @@ const ar = contract.attention_range;
 const fl = h.fl;
 const mla = h.hy.mla_metal;
 const Lists = inputs.Lists;
+const frags = @import("tensorfold").frags;
 const lat = inputs.lat;
 
 const stem = "hy4 mla_attention ";
@@ -20,14 +21,14 @@ const sparse_heads = 32;
 /// A row deep in a long stream: past the sliding window and the 2,048 keys a sparse layer attends unrecalled.
 const deep = 9000;
 
-/// The one-step pass (chunks) or the two-step one (scores, then each chunk's softmax over them).
-pub const Path = enum { chunks, scored };
+/// The one-step pass (chunks), the two-step one (scores, then the softmax over them), or the units' single launch.
+pub const Path = enum { chunks, scored, units };
 
 const one_step = "metal hy4 mla_attention tf_hy4_attend_chunks + tf_hy4_attend_merge";
 const two_step = "metal hy4 mla_attention tf_hy4_attend_scores + tf_hy4_attend_scored + tf_hy4_attend_merge";
 
 /// A planted control: one kernel's edit, the gate that must catch it, what it breaks, and its launch's word.
-pub const Fault = enum { drop_last, no_sink, half_sums, skip_nan, shuffle };
+pub const Fault = enum { drop_last, no_sink, half_sums, skip_nan, shuffle, short_list };
 const Control = struct { edit: fl.Edit, gate: c.Gate, what: []const u8, word: []const u8 };
 
 fn control(f: Fault) Control {
@@ -37,15 +38,21 @@ fn control(f: Fault) Control {
         .half_sums => .{ .edit = .{ .kernel = "tf_hy4_attend_chunks", .from = "accum[i] = fma(p, kv[i], accum[i] * old);", .to = "accum[i] = float(half(fma(p, kv[i], accum[i] * old)));" }, .gate = .sums, .what = "each chunk's values summed in half", .word = "half-sums" },
         .skip_nan => .{ .edit = .{ .kernel = "tf_hy4_attend_merge", .from = "const float p = precise::exp(part[lat] - top);", .to = "if (isnan(part[lat + 1])) continue;\n        const float p = precise::exp(part[lat] - top);" }, .gate = .nonfinite, .what = "the merge skipping a chunk whose mass is NaN", .word = "skip-nan" },
         .shuffle => .{ .edit = .{ .kernel = "tf_hy4_attend_scored", .from = "simd_shuffle(p, ushort(h + t))", .to = "simd_shuffle(p, ushort(t))" }, .gate = .shapes, .what = "each 32-key step's last 16 keys weighed as its first 16", .word = "shuffle" },
+        .short_list => .{ .edit = .{ .kernel = units_kernel, .from = "first + col < count", .to = "first + col + 1 < count" }, .gate = .shapes, .what = "each list's last key dropped", .word = "short-list" },
     };
 }
+
+const units_kernel = "tf_hy4_attend_lists_nax";
+const units_stem = "hy4 units mla_lists ";
+const nan_row_finding = "a row whose every score is NaN (a NaN query) gives 0 where float64 gives NaN: Metal's max drops each NaN, " ++
+    "so the running max stays -Inf, every weight is taken as 0 and the sink alone is left";
 
 /// Gate 1's finding: carried by an entry of its own that plants it, so the other entries keep a clean gate 1.
 const first_inf_finding = "a key whose score is -Inf at the start of a 512-key chunk gives its row's head NaN where " ++
     "float64 leaves the key out: the running max is still -Inf there, so the first rescale is exp(-Inf - -Inf)";
 
 /// What one registration runs: its pass, its lists, and a control's fault or the known finding's plant.
-pub const Case = struct { path: Path, lists: Lists, fault: ?Fault = null, first_inf: bool = false };
+pub const Case = struct { path: Path, lists: Lists, fault: ?Fault = null, first_inf: bool = false, nan_row: bool = false };
 
 const cases = [_]Case{
     .{ .path = .chunks, .lists = .window },
@@ -58,6 +65,10 @@ const cases = [_]Case{
     .{ .path = .chunks, .lists = .window, .fault = .half_sums },
     .{ .path = .chunks, .lists = .window, .fault = .skip_nan },
     .{ .path = .scored, .lists = .sparse, .fault = .shuffle },
+    .{ .path = .units, .lists = .sparse },
+    .{ .path = .units, .lists = .draft },
+    .{ .path = .units, .lists = .sparse, .nan_row = true },
+    .{ .path = .units, .lists = .sparse, .fault = .short_list },
 };
 
 /// Rows of n heads, the last at position k - 1: sliding layers (64 heads) a 512-key window, sparse ones (32) every key.
@@ -110,6 +121,16 @@ pub fn spec(v: Case, name: []const u8) c.Spec {
         .served = served,
         .replaces = if (v.path == .scored) one_step else null,
     };
+    if (v.path == .units) {
+        s.ops = 5; // precise::divide
+        s.tiles[1] = .{ .size = 16, .step = 1, .min = 1 };
+        s.tiles[2] = if (v.lists == .draft) .{} else .{ .size = 32, .step = 1, .min = 1 };
+    }
+    if (v.nan_row) {
+        s.served = served[0..1];
+        s.tiles = .{ .{}, .{}, .{} };
+        s.known = .{ .gate = .nonfinite, .finding = nan_row_finding };
+    }
     if (v.first_inf) {
         s.served = served[0..1];
         s.tiles = .{ .{}, .{}, .{} };
@@ -119,8 +140,12 @@ pub fn spec(v: Case, name: []const u8) c.Spec {
 }
 
 fn baseName(v: Case, buf: []u8) []const u8 {
-    const path = if (v.path == .chunks) one_step else two_step;
-    const extra = if (v.first_inf) ", -Inf score at a chunk's first key" else "";
+    const path = switch (v.path) {
+        .chunks => one_step,
+        .scored => two_step,
+        .units => "metal " ++ units_stem ++ units_kernel,
+    };
+    const extra = if (v.first_inf) ", -Inf score at a chunk's first key" else if (v.nan_row) ", a NaN query: every score of its row NaN" else "";
     return std.fmt.bufPrint(buf, "{s} {t}{s}", .{ path, v.lists, extra }) catch path;
 }
 
@@ -132,6 +157,15 @@ fn ownPipeline(a: std.mem.Allocator, device: mtl.Device, f: Fault) !mtl.Pipeline
     const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
     defer lib.deinit();
     return mtl.Pipeline.init(device, lib, e.kernel, false);
+}
+
+/// mla_lists_nax.metal as Nax.loadLists builds it.
+fn unitsPipeline(a: std.mem.Allocator, device: mtl.Device, f: ?Fault) !mtl.Pipeline {
+    const text = try fl.edited(a, sources.hy4_flash_mla_lists_nax, if (f) |x| control(x).edit else null);
+    defer a.free(text);
+    const body = try frags.source(device, a, text);
+    defer a.free(body);
+    return rig_.pipeline(device, body, units_kernel);
 }
 
 fn ref(r: rig_.Ref) mla.Ref {
@@ -154,7 +188,7 @@ pub const Probe = struct {
     out: rig_.Ref = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, plain: *const mla.Attention, v: Case) !Probe {
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .plain = plain, .v = v, .in = .{ .a = a }, .own = if (v.fault) |f| try ownPipeline(a, device, f) else null };
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .plain = plain, .v = v, .in = .{ .a = a }, .own = if (v.path == .units) try unitsPipeline(a, device, v.fault) else if (v.fault) |f| try ownPipeline(a, device, f) else null };
     }
 
     fn drop(t: *Probe) void {
@@ -203,7 +237,8 @@ pub const Probe = struct {
 
     pub fn prepare(t: *Probe, s: c.Shape, fill: g.Fill, seed: u64) !bool {
         t.drop();
-        t.in = (try inputs.build(t.a, t.v.lists, s, fill, seed, t.v.first_inf)) orelse return false;
+        t.in = (try inputs.build(t.a, t.v.lists, s, fill, seed, .{ .first_inf = t.v.first_inf, .nan_query = t.v.path != .units or t.v.nan_row })) orelse return false;
+        t.in.units = t.v.path == .units;
         const in = &t.in;
         const bytes = [_][]const u8{ std.mem.sliceAsBytes(in.q), std.mem.sliceAsBytes(in.cache), std.mem.sliceAsBytes(in.lists), std.mem.sliceAsBytes(in.counts), std.mem.sliceAsBytes(in.sinks) };
         for (bytes, &t.ins) |b, *r| r.* = try t.rig.input(b);
@@ -232,7 +267,21 @@ pub const Probe = struct {
         return encoded;
     }
 
+    /// As Nax.attendLists encodes it: a threadgroup a row and 16 heads.
+    fn launchUnits(t: *Probe) !void {
+        const p = t.rig.begin();
+        const e = p.e;
+        e.setPipeline(t.own.?);
+        for (t.ins, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+        e.setBuffer(t.out.buf, t.out.off, 5);
+        const args = extern struct { rows: u32, heads: u32, key_stride: u32, scale: f32 }{ .rows = @intCast(t.in.rows), .heads = @intCast(t.in.heads), .key_stride = @intCast(t.in.stride), .scale = h.hy.mla_attention.score_scale };
+        e.setValue(args, 6);
+        e.dispatchGroups(mtl.Size.of((t.in.heads + 15) / 16, t.in.rows, 1), mtl.Size.of(128, 1, 1));
+        try t.rig.finish(p);
+    }
+
     pub fn run(t: *Probe) !void {
+        if (t.v.path == .units) return t.launchUnits();
         return t.launch(t.pipes(), t.v.path == .scored);
     }
 
@@ -299,6 +348,7 @@ pub const Suite = struct {
             var label: [320]u8 = undefined;
             const name = fl.named(baseName(v, &base), if (v.fault) |f| control(f).what else null, &label);
             if (!fl.wanted(only, name)) continue;
+            if (v.path == .units and !@import("metal_support.zig").tensor(s.device.tensorUnits(), name)) continue;
             if (s.plain == null) {
                 try checkConfig(s.a);
                 const p = try s.a.create(mla.Attention);
@@ -320,7 +370,12 @@ pub const Suite = struct {
 };
 
 /// Gate 5's text for an `hy4 mla_attention ` launch: the source as Attention.load compiles it, or a control's edit.
-pub fn limitsText(a: std.mem.Allocator, _: mtl.Device, name: []const u8) !?fl.Texts {
+pub fn limitsText(a: std.mem.Allocator, device: mtl.Device, name: []const u8) !?fl.Texts {
+    if (std.mem.startsWith(u8, name, units_stem)) {
+        const edit: ?fl.Edit = if (std.mem.indexOf(u8, name, " control ") != null) control(.short_list).edit else null;
+        const text = try fl.edited(a, sources.hy4_flash_mla_lists_nax, edit);
+        return .{ .here = try frags.source(device, a, text), .pre_m5 = "" };
+    }
     if (!std.mem.startsWith(u8, name, stem)) return null;
     for (std.enums.values(Fault)) |f| {
         const ctl = control(f);

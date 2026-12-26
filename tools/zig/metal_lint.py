@@ -264,7 +264,11 @@ def lint(text, metal_version=400):
             if closing > call_at:
                 call_at = closing + 1
         if call_at < n_tok and tokens[call_at] == "(" and i not in declared_functions:
-            if word not in known_calls and not (i > 0 and tokens[i - 1] in (".", "->") and word in MEMBERS) and not is_type(word):
+            member_call = i > 0 and word in MEMBERS and (
+                tokens[i - 1] in (".", "->") or
+                (tokens[i - 1] == "template" and i > 1 and tokens[i - 2] in (".", "->"))
+            )
+            if word not in known_calls and not member_call and not is_type(word):
                 declaration = i > 0 and (tokens[i - 1] in types or is_type(tokens[i - 1]))
                 constructor = owner and word in symbols[owner[3]] and i > 0 and tokens[i - 1] in (">", ">>", ",")
                 if not declaration and not constructor:

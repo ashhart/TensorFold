@@ -5,7 +5,13 @@ const I32 = 5
 const F32 = 6
 const STRING = 8
 const ARRAY = 9
-const KINDS = { F32: [0, 4], F16: [1, 2], BF16: [30, 2] }
+const KINDS = { F32: 0, F16: 1, Q4_0: 2, Q4_1: 3, Q5_0: 6, Q8_0: 8, Q4_K: 12, Q6_K: 14, BF16: 30 }
+
+/** Quantized blocks: values, bytes, and the offset and usual exponent of each half-precision scale. */
+const BLOCKS = {
+  Q4_0: [32, 18, [[0, 10]]], Q4_1: [32, 20, [[0, 10], [2, 13]]], Q8_0: [32, 34, [[0, 7]]],
+  Q4_K: [256, 144, [[0, 5], [2, 8]]], Q6_K: [256, 210, [[208, 2]]],
+}
 
 /** Pieces with scores, so that the tokenizer has merges to rank. */
 const PIECES = [
@@ -87,8 +93,23 @@ class Writer {
   }
 }
 
+/** Random blocks whose scales keep most weights below 1 in magnitude. */
+function blocks(next, kind, count) {
+  const [values, size, scales] = BLOCKS[kind]
+  const out = Uint8Array.from({ length: (count / values) * size }, () => next() >>> 24)
+  const view = new DataView(out.buffer)
+  for (let at = 0; at < out.length; at += size) {
+    for (const [offset, exponent] of scales) {
+      const word = next()
+      view.setUint16(at + offset, ((word >>> 16) & 0x83ff) | ((exponent + (word & 1)) << 10), true)
+    }
+  }
+  return out
+}
+
 /** Random weights between 1/32 and 1 in magnitude, times 2^-`shrink`, as the stored bits. */
 function weights(next, kind, count, shrink = 0) {
+  if (BLOCKS[kind]) return blocks(next, kind, count)
   const [bits, fraction, top] = { F32: [32, 23, 126], BF16: [16, 7, 126], F16: [16, 10, 14] }[kind]
   const out = new (bits === 32 ? Uint32Array : Uint16Array)(count)
   for (let i = 0; i < count; i++) {
@@ -160,18 +181,24 @@ export function cancelling(tensors) {
   return tensors
 }
 
-/** `metadata` replaces entries, where null drops one, and `alter` edits the tensor list. */
+/** `kinds` gives tensors their own type, `metadata` replaces entries (null drops one), `alter` edits the list. */
 export function tinyModel({
-  seed = 1, kind = 'F32', tied = false, layers = 2, hidden = 16, heads = 4, kvHeads = 2, headDim = 4,
+  seed = 1, kind = 'F32', kinds = {}, tied = false, layers = 2, hidden = 16, heads = 4, kvHeads = 2, headDim = 4,
   ropeDims = headDim, ropeBase = 10000, intermediate = 24, context = 256, stop = 2, metadata = {},
   alter = (tensors) => tensors,
 } = {}) {
   const next = randomBits(seed)
   const rows = FIRST_PAIR + 2 * PAIRS
-  const matrix = (name, ...shape) => ({ name, shape, kind, data: weights(next, kind, shape[0] * (shape[1] ?? 1)) })
+  const matrix = (name, ...shape) => {
+    const stored = kinds[name.split('.').at(-2)] ?? kind
+    return { name, shape, kind: stored, data: weights(next, stored, shape[0] * shape[1]) }
+  }
   const norm = (name) => ({ name, shape: [hidden], kind: 'F32', data: weights(next, 'F32', hidden) })
   const head = pairedRows(next, hidden)
-  const table = (name, data) => ({ name, shape: [hidden, rows], kind: 'F32', data })
+  const table = (name, data) => {
+    if (BLOCKS[kinds[name.split('.')[0]]]) return matrix(name, hidden, rows)
+    return { name, shape: [hidden, rows], kind: 'F32', data }
+  }
   const tensors = alter([
     table('token_embd.weight', tied ? head : weights(next, 'F32', hidden * rows)),
     ...(tied ? [] : [table('output.weight', head)]),
@@ -209,7 +236,7 @@ export function tinyModel({
   for (const { name, shape, kind: stored, data } of tensors) {
     file.string(name).u32(shape.length)
     for (const size of shape) file.u64(size)
-    file.u32(KINDS[stored]?.[0] ?? 8).u64(offset)
+    file.u32(KINDS[stored]).u64(offset)
     offset += (data.byteLength + 31) & ~31
   }
   file.pad()
@@ -225,4 +252,17 @@ export const GOLDEN_MODELS = {
     seed: 3, kind: 'BF16', layers: 3, heads: 2, kvHeads: 1, headDim: 6, ropeDims: 4, ropeBase: 1000000,
   },
   cancelling: { seed: 4, layers: 1, heads: 2, kvHeads: 2, ropeDims: 2, alter: cancelling },
+}
+
+/** The models whose replies native_quant.json holds. The last one mixes types as a Q4_K_M file does. */
+export const QUANT_MODELS = {
+  q4_0: { seed: 5, kind: 'Q4_0', hidden: 32, headDim: 8, intermediate: 64, kinds: { token_embd: 'Q4_0' } },
+  q4_1_q8_0_tied: {
+    seed: 6, kind: 'Q4_1', layers: 1, hidden: 64, heads: 2, kvHeads: 1, headDim: 32, intermediate: 32, tied: true,
+    kinds: { token_embd: 'Q8_0', attn_output: 'Q8_0', ffn_up: 'F16' },
+  },
+  q4_k_m: {
+    seed: 7, kind: 'Q4_K', layers: 1, hidden: 256, kvHeads: 2, headDim: 64, intermediate: 256,
+    kinds: { attn_v: 'Q6_K', ffn_down: 'Q6_K', token_embd: 'Q4_K', output: 'Q6_K' },
+  },
 }

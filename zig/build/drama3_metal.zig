@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const embedded = @import("metal_targets.zig").embedded;
+const metal_std = @import("metal_std.zig");
 
 const dir = "zig/kernels/metal/drama3";
 const sources = [_][]const u8{ "dense.metal", "gdn.metal", "attn.metal", "moe.metal", "nvfp4.metal", "guidance.metal", "sample.metal", "codec.metal" };
@@ -33,11 +34,13 @@ pub fn addNative(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 }
 
 /// Each source compiled with `dir` on the include path (d3_common.h), safe math and precise fp32 functions.
-pub fn metallib(b: *std.Build, metal_std: []const u8) std.Build.LazyPath {
+pub fn metallib(b: *std.Build, spec: metal_std.Spec) std.Build.LazyPath {
+    const target_flags = metal_std.targetFlags(b, spec);
     const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
     const out = link.addOutputFileArg("drama3.metallib");
     for (sources) |name| {
-        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", b.fmt("-std={s}", .{metal_std}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise" });
+        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=precise" });
+        cc.addArgs(target_flags);
         cc.addPrefixedDirectoryArg("-I", b.path(dir));
         cc.addFileInput(b.path(dir ++ "/d3_common.h"));
         // codec.metal includes the shared u32 copy macros; a change there must rebuild its .air.

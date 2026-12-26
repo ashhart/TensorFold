@@ -485,7 +485,8 @@ pub fn buildReceipt(
     for (checks) |c| {
         if (!c.enabled) continue;
         enabled += 1;
-        total_diffs += c.token_diffs;
+        // saturates: a crafted seal can hold counts whose sum passes 2^64
+        total_diffs +|= c.token_diffs;
         if (c.passed and c.token_diffs == 0 and c.diff == null) {
             passed += 1;
         } else {

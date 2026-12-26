@@ -128,6 +128,11 @@ fn fullLayer(m: *const fwd.Model, j: usize) usize {
     unreachable;
 }
 
+/// Share complete pages only. The saved blob also owns [edge, at), so the lane can keep writing its last page.
+pub fn edge(at: u32) u32 {
+    return at - at % fwd.page_tokens;
+}
+
 /// Pages a state at `at` (full layers from `from`) takes when its copied rows are kept in pool pages.
 pub fn blobPages(m: *const fwd.Model, at: usize, from: usize) usize {
     return Blob.pagesFor(bytes(m, at, from), chunk(m), regions(m));
@@ -149,6 +154,19 @@ pub fn save(gpa: std.mem.Allocator, m: *const fwd.Model, s: cuda.Stream, slot: u
 pub fn restore(m: *const fwd.Model, s: cuda.Stream, slot: usize, k: *const Saved) !void {
     if (k.at > m.context) return error.PastContext;
     try each(m, slot, k.at, k.from, k.copyTo(m, s, false), copy);
+}
+
+/// Lookup borrows the state until the lane maps its pages. Reclaim can drop a root tail during reservation.
+pub fn resumeShared(m: *const fwd.Model, queue: cuda.Stream, slot: usize, pending: ?*const Saved, from: u32, request: *@import("lanes").Stream) !usize {
+    const k = pending orelse {
+        if (from >= fwd.page_tokens) return error.KeptStateMismatch; // never overwrite an adopted page
+        if (request.cache_why) |why| request.cache_why = why.ended(0);
+        return 0;
+    };
+    if (k.at != from or k.from != edge(from)) return error.KeptStateMismatch;
+    try restore(m, queue, slot, k);
+    request.cached = from;
+    return from;
 }
 
 /// Free a state once the stream's queued copies of it are done.
@@ -228,4 +246,8 @@ test "a paged state takes a full layer's positions through the slot's pages, a r
     try testing.expectEqual([3]usize{ (2 << 30) + 1 * pt * rb, runs.items[2][1], 7 * rb }, runs.items[2]);
     try testing.expectEqual(bytes(&m, at, pt), runs.items[3][1] + runs.items[3][2]);
     try testing.expectError(error.KeptPagesUnpaged, each(&m, 1, at, pt + 1, Count{ .runs = &runs }, Count.add));
+}
+
+test {
+    _ = @import("share_tail_test.zig");
 }

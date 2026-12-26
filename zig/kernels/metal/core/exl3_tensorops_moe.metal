@@ -122,7 +122,7 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
     xrot += (H) / 16u;                                                                                           \
   } while (0)
 
-// A 512-thread histogram orders the slots; thread 0 alone writes order, tiles, buckets and ind for determinism.
+// 512 threads count and order the slots, a thread an expert; thread 0 alone writes tiles, buckets and ind.
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3_to_moe_plan(
     const device uint* routes [[buffer(0)]], const device TfExl3Expert* descriptors [[buffer(1)]],
     device TfExl3ToMoePlan* plan [[buffer(2)]], constant TfExl3ToMoePlanArgs& a [[buffer(3)]],
@@ -135,36 +135,36 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
     if (ex < a.experts) atomic_fetch_add_explicit(&hist[ex], 1u, memory_order_relaxed);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (tid != 0u) return;
-  for (uint e = 0u; e <= a.experts; ++e) plan->offsets[e] = 0u;
-  for (uint e = 0u; e < a.experts; ++e) plan->offsets[e + 1u] = atomic_load_explicit(&hist[e], memory_order_relaxed);
-  uint sum = 0u;
-  for (uint e = 0u; e < a.experts; ++e) {
-    const uint count = plan->offsets[e + 1u];
-    plan->offsets[e] = sum;
-    sum += count;
-  }
-  plan->offsets[a.experts] = sum;
-  for (uint e = 0u; e < a.experts; ++e) atomic_store_explicit(&hist[e], plan->offsets[e], memory_order_relaxed);
-  for (uint s = 0u; s < a.slots; ++s) {
-    const uint ex = routes[s];
-    if (ex < a.experts) {
-      const uint c = atomic_load_explicit(&hist[ex], memory_order_relaxed);
-      plan->order[c] = s;
-      atomic_store_explicit(&hist[ex], c + 1u, memory_order_relaxed);
+  threadgroup uint offsets[513];
+  if (tid == 0u) {
+    uint sum = 0u;
+    for (uint e = 0u; e < a.experts; ++e) {
+      offsets[e] = plan->offsets[e] = sum;
+      sum += atomic_load_explicit(&hist[e], memory_order_relaxed);
     }
+    offsets[a.experts] = plan->offsets[a.experts] = sum;
   }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid < a.experts) {
+    uint at = offsets[tid], s = 0u;
+    for (; s + 4u <= a.slots; s += 4u) {
+      const uint4 ex = uint4(*(const device packed_uint4*)(routes + s));
+      for (uint i = 0u; i < 4u; ++i) if (ex[i] == tid) plan->order[at++] = s + i;
+    }
+    for (; s < a.slots; ++s) if (routes[s] == tid) plan->order[at++] = s;
+  }
+  if (tid != 0u) return;
   const uint tm = a.tile_m;
   uint flat_counts[3] = { 0u, 0u, 0u };
   uint bucket_counts[18] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
   uint xrot = 0u;
   const bool greedy = tm == 64u;
   for (uint e = 0u; e < a.experts; ++e) {
-    const uint count = plan->offsets[e + 1u] - plan->offsets[e];
+    const uint count = offsets[e + 1u] - offsets[e];
     if (count == 0u) continue;
     const uint b = tf_exl3_to_moe_bucket(descriptors[e].halves);
     if (b >= 6u) continue;
-    const uint start = plan->offsets[e];
+    const uint start = offsets[e];
     const bool mhalf = b == 1u || b == 2u || b == 5u;
     if (greedy && mhalf) {
       const uint full = count / 64u;
@@ -397,9 +397,9 @@ inline void tf_exl3_to_moe_kloop(const device TfExl3Expert& d, constant TfExl3To
   }
 }
 
-template <uint H, int BM>
+template <uint H, int BM, typename Y>
 inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, const device TfExl3ToMoeTile* tiles,
-                                     const device uint* order, device half* x_rot, device bfloat* y,
+                                     const device uint* order, device half* x_rot, device Y* y,
                                      constant TfExl3ToMoeGemmArgs& a, threadgroup half* wt,
                                      threadgroup float* red, uint sg, uint lane, uint2 tg) {
   using namespace mpp::tensor_ops;
@@ -457,7 +457,7 @@ inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, con
       const uint n = bn * 128u + lane + 32u * q;
       float out = (out_v[q] * 0.08838834764831845f) * tf_exl3_to_moe_scale(d.sv, n, d.sv_signs);
       if (d.has_bias != 0u) out += float(d.bias[n]);
-      y[ulong(slot) * a.y_stride + n] = bfloat(out);
+      y[ulong(slot) * a.y_stride + n] = Y(out);
     }
   }
 }

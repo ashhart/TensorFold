@@ -1,5 +1,6 @@
 //! Nemotron 3.5 Decision's config.json (a bidirectional Ministral 3) and decision.json, refused with every reason.
 const std = @import("std");
+const quant = @import("quant.zig");
 
 pub const architecture = "NemotronForDecision";
 
@@ -27,6 +28,7 @@ pub const Config = struct {
     vocab: usize,
     positions: usize, // max_position_embeddings
     rope: Rope,
+    quant: quant.Plan = .{}, // every projection bf16 unless the checkpoint is a ModelOpt export
 
     pub fn qkv(c: Config) usize {
         return (c.heads + 2 * c.kv_heads) * c.dim;
@@ -49,7 +51,6 @@ pub const Config = struct {
         const aa = arena.allocator();
         if (!hasArchitecture(o)) try bad.append(aa, "no NemotronForDecision architecture");
         if (!eqlStr(o.get("model_type"), "ministral3")) try bad.append(aa, "a model_type other than ministral3");
-        if (o.get("quantization_config") != null) try bad.append(aa, "a quantization_config (this path reads the BF16 checkpoint)");
         if (truthy(o.get("attention_bias")) or truthy(o.get("mlp_bias"))) try bad.append(aa, "a projection bias");
         if (truthy(o.get("tie_word_embeddings"))) try bad.append(aa, "a tied head (the checkpoint's lm_head is its own)");
         if (truthy(o.get("is_causal"))) try bad.append(aa, "causal attention (decision reads are bidirectional)");
@@ -79,7 +80,19 @@ pub const Config = struct {
                 .truncate = if (r.get("truncate")) |t| t == .bool and t.bool else true,
             } else undefined,
         };
+        var c_q = c;
+        const has_qcfg = if (o.get("quantization_config")) |q| q != .null else false;
+        if (has_qcfg) {
+            const q = o.get("quantization_config").?;
+            var why: []const u8 = "";
+            if (q != .object) try bad.append(aa, "a quantization_config that is not an object") else if (quant.plan(q.object, c.layers, &why)) |p| {
+                c_q.quant = p;
+            } else try bad.append(aa, why);
+        }
         if (c.dim != 128) try bad.append(aa, "a head dim other than 128");
+        if (c.layers > quant.max_layers) try bad.append(aa, "more than 128 layers");
+        if (has_qcfg and (c.hidden % 16 != 0 or c.ffn % 16 != 0))
+            try bad.append(aa, "FP8 or NVFP4 activations over widths that are not multiples of 16");
         if (c.hidden == 0 or c.hidden > 4096 or c.hidden % 8 != 0) try bad.append(aa, "a hidden size outside 8..4096 in steps of 8");
         if (c.heads != 32 or c.kv_heads != 8) try bad.append(aa, "query and key heads other than 32 and 8 (the attention kernels' shape)");
         if (c.hidden != c.heads * c.dim) try bad.append(aa, "a hidden size other than heads times head dim");
@@ -91,7 +104,7 @@ pub const Config = struct {
             problem.* = try std.fmt.allocPrint(a, "Nemotron Decision on CUDA cannot read this config: {s}", .{try std.mem.join(aa, "; ", bad.items)});
             return null;
         }
-        return c;
+        return c_q;
     }
 };
 
@@ -194,11 +207,21 @@ test "config: the checkpoint's own fields admit; a causal or quantized one is re
     const c = (try Config.parse(t.allocator, good, &problem)).?;
     try t.expectEqual(@as(usize, 6144), c.qkv());
     try t.expectEqual(@as(usize, 16384), c.rope.original_max);
-    const bad = "{\"architectures\":[\"NemotronForDecision\"],\"model_type\":\"ministral3\",\"is_causal\":true,\"quantization_config\":{}}";
+    const good_null =
+        \\{"architectures":["NemotronForDecision"],"model_type":"ministral3","hidden_size":4096,"intermediate_size":14336,
+        \\"num_hidden_layers":34,"num_attention_heads":32,"num_key_value_heads":8,"head_dim":128,"rms_norm_eps":1e-05,
+        \\"vocab_size":131072,"max_position_embeddings":262144,"hidden_act":"silu","is_causal":false,"tie_word_embeddings":false,
+        \\"quantization_config":null,"rope_parameters":{"rope_type":"yarn","rope_theta":5000000.0,"factor":16.0,
+        \\"original_max_position_embeddings":16384,"beta_fast":32.0,"beta_slow":1.0,"mscale":1.0,"mscale_all_dim":1.0,
+        \\"llama_4_scaling_beta":0.1}}
+    ;
+    const cn = (try Config.parse(t.allocator, good_null, &problem)).?;
+    try t.expect(!cn.quant.quantized(cn.layers));
+    const bad = "{\"architectures\":[\"NemotronForDecision\"],\"model_type\":\"ministral3\",\"is_causal\":true,\"quantization_config\":{\"quant_method\":\"gptq\"}}";
     try t.expect(try Config.parse(t.allocator, bad, &problem) == null);
     defer t.allocator.free(problem);
     try t.expect(std.mem.indexOf(u8, problem, "causal attention") != null);
-    try t.expect(std.mem.indexOf(u8, problem, "quantization_config") != null);
+    try t.expect(std.mem.indexOf(u8, problem, "ModelOpt") != null);
 }
 
 test "config: sizes past u32, other head shapes and a decision.json without its ids are refused, not cast" {
@@ -235,4 +258,20 @@ test "config: a hidden size the attention output does not fill, or a rope factor
     defer t.allocator.free(problem);
     try t.expect(std.mem.indexOf(u8, problem, "heads times head dim") != null);
     try t.expect(std.mem.indexOf(u8, problem, "rope factor") != null);
+}
+
+test "config: past 128 layers is refused for any checkpoint, and a quantized one needs widths in 16s" {
+    const t = std.testing;
+    const text =
+        \\{"architectures":["NemotronForDecision"],"model_type":"ministral3","hidden_size":4096,"intermediate_size":14344,
+        \\"num_hidden_layers":129,"num_attention_heads":32,"num_key_value_heads":8,"head_dim":128,"rms_norm_eps":1e-05,
+        \\"vocab_size":131072,"max_position_embeddings":262144,"hidden_act":"silu","rope_parameters":{"rope_type":"yarn",
+        \\"rope_theta":5000000.0,"factor":16.0,"original_max_position_embeddings":16384},
+        \\"quantization_config":{"quant_method":"modelopt"}}
+    ;
+    var problem: []const u8 = "";
+    try t.expect(try Config.parse(t.allocator, text, &problem) == null);
+    defer t.allocator.free(problem);
+    try t.expect(std.mem.indexOf(u8, problem, "more than 128 layers") != null);
+    try t.expect(std.mem.indexOf(u8, problem, "multiples of 16") != null);
 }

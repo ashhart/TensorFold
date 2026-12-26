@@ -405,3 +405,41 @@ test "Ling admission refuses overflowing layer and shared expert sizes" {
     try refused("\"num_hidden_layers\": 72", "\"num_hidden_layers\": 4294967295", error.TooManyLayers, "layers");
     try refused("\"num_shared_experts\": 1", "\"num_shared_experts\": 4294967295", error.Width, "shared expert");
 }
+
+const real32 = @embedFile("fixtures/config_3_2.json");
+
+test "Ling-3.2-flash's config.json parses to Ling-3.1's text model inside its vision wrapper" {
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, real32, &why);
+    const old = try load();
+    inline for (.{ "hidden", "layers", "vocab", "group", "dense_layers", "dense_inter", "kda_heads", "kda_dim", "experts", "topk", "n_group", "topk_group", "moe_inter", "shared_inter", "q_lora", "kv_lora", "rope_dim", "rope_theta", "rope_style", "routed_scale", "tie" }) |f|
+        try t.expectEqual(@field(old, f), @field(c, f));
+    // the SwiGLU clamp covers layers 64-71 for both expert kinds (3.1 clamps routed experts from 65)
+    for (0..72) |i| {
+        const want: f32 = if (i >= 64) 10 else 0;
+        try t.expectEqual(want, c.expert_limit[i]);
+        try t.expectEqual(want, c.shared_limit[i]);
+    }
+    try t.expectEqual(@as(u32, 1280), c.shared_inter);
+    try t.expectEqual(config.Quant.fp8_block128, c.quant); // beside text_config, not inside it
+    try t.expect(!c.mtp_given and old.mtp_given);
+}
+
+test "fixtures/config_3_2.json is inclusionAI/Ling-3.2-flash's at e3042e5f, byte for byte" {
+    var h: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(real32, &h, .{});
+    try t.expectEqualStrings("89928926dad988661c68cb24cf4b5e4e5090fc00ca11449d76afa6892e4d62cf", &std.fmt.bytesToHex(h, .lower));
+}
+
+test "Ling-3.2's mrope_section must cover the rope's 32 column pairs, huge sections included" {
+    const huge = "[9223372036854775807, 9223372036854775807, 34]";
+    for ([_][]const u8{ "[8, 12, 11]", "[8, 24]", "[-8, 28, 12]", "[33, 0, 0]", huge, "32" }) |x| {
+        const line = try std.fmt.allocPrint(t.allocator, "\"mrope_section\": {s}", .{x});
+        defer t.allocator.free(line);
+        const bad = try std.mem.replaceOwned(u8, t.allocator, real32, "\"mrope_section\": [8, 12, 12]", line);
+        defer t.allocator.free(bad);
+        try t.expect(!std.mem.eql(u8, bad, real32));
+        var why: config.Why = .{};
+        try t.expectError(error.RopeScaling, config.parse(t.allocator, bad, &why));
+    }
+}

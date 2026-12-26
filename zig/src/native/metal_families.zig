@@ -15,7 +15,7 @@ pub const affine_widths = blk: {
 };
 
 /// Flash Next's: the MLX affine widths, and TFQ3 when the checkpoint holds its .tffpw records (tfq3_files.hasRecords).
-pub const flashnext_formats = affine_widths.* ++ [_][]const u8{ @import("flashnext_memory").tfq3_files.format, "exlr8", "bf16", "exl3" };
+pub const flashnext_formats = affine_widths.* ++ [_][]const u8{ @import("flashnext_memory").tfq3_files.format, "exlr8", "bf16", "exl3", "utq" };
 
 /// Qwen3.5 dense: MLX affine widths plus EXL3 checkpoints.
 pub const qwen35_formats = affine_widths.* ++ [_][]const u8{"exl3"};

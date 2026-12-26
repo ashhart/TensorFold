@@ -6,6 +6,8 @@ pub fn Batch(comptime S: type) type {
         pub const Segment = struct { state: *S, tokens: []const u32 };
         items: []const Segment,
         last_only: bool = false,
+        /// One-row segments ping-pong their recurrent frames in place: no full-state copy at begin or keep.
+        in_place: bool = false,
         pub fn segments(b: *const Self) []const Segment {
             return b.items;
         }
@@ -25,7 +27,7 @@ pub fn Batch(comptime S: type) type {
         pub fn begin(b: *Self) !void {
             _ = try b.count();
             if (comptime @hasDecl(S, "canBeginMode")) {
-                if (b.last_only and b.items.len == 1) {
+                if (b.last_only and b.items.len == 1 and !(b.in_place and b.items[0].tokens.len == 1)) {
                     try b.items[0].state.canBeginMode(b.items[0].tokens.len, true);
                     errdefer b.poison();
                     try b.items[0].state.beginMode(b.items[0].tokens.len, true);
@@ -34,7 +36,13 @@ pub fn Batch(comptime S: type) type {
             }
             for (b.items) |item| try item.state.canBegin(item.tokens.len);
             errdefer b.poison();
-            for (b.items) |item| try item.state.begin(item.tokens.len);
+            for (b.items) |item| {
+                if (comptime @hasDecl(S, "beginInPlace")) if (b.in_place and item.tokens.len == 1) {
+                    try item.state.beginInPlace();
+                    continue;
+                };
+                try item.state.begin(item.tokens.len);
+            }
         }
         pub fn layers(b: *const Self) usize {
             return if (b.items.len == 0) 0 else b.items[0].state.layers();

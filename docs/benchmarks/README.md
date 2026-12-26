@@ -47,6 +47,10 @@ tensorfold bench --url http://127.0.0.1:8080 --api-key-file /path/to/key.txt --o
 
 For single-stream community leaderboard submissions (`community-v2`), see [Community benchmarks](../community-benchmarks.md) (`tensorfold benchmark`). For standalone tamper-evident exactness seals, see `tensorfold verify --help`.
 
+For multi-turn coding-agent session replay (48+ turns, warm prefix reuse, tool-call integrity, and turn-boundary freeze/resume parity), see [Multi-Turn Coding-Agent Trace Benchmark](../agent-trace-benchmark.md) (`tools/bench_agent_traces.py`).
+
+For assembling a deterministic, TensorFold-only v1.5.0 public proof report from verified local receipts, see [TensorFold v1.5.0 reproducible proof report](../v150-proof-report.md) (`tools/v150_proof_report.py`).
+
 ## Standardized Methodology (`tensorfold-bench-suite-v1`)
 
 Every run binds its suite specification, seed (`--seed 20261220` by default), prompt sizes, concurrency levels, and output budget into a deterministic `suite_sha256` digest. Only compare receipts that share the same `suite_sha256`, model revision, precision, and hardware profile.

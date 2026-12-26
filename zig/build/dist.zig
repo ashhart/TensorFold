@@ -29,8 +29,8 @@ pub const platforms = [_]Platform{
 };
 
 /// The server binary an archive ships: Metal over the macOS SDK, else CUDA with the given fatbins (null: host-only).
-pub fn server(b: *std.Build, target: std.Build.ResolvedTarget, ids: *std.Build.Module, options: *std.Build.Step.Options, sdk: []const u8, fatbins: ?[]const u8) *std.Build.Step.Compile {
-    return if (target.result.os.tag == .macos) root.distMetalServer(b, target, ids, options, sdk) else cuda.distServer(b, target, ids, options, fatbins);
+pub fn server(b: *std.Build, target: std.Build.ResolvedTarget, ids: *std.Build.Module, options: *std.Build.Step.Options, sdk: []const u8, fatbins: ?[]const u8, metal_std_override: ?[]const u8) *std.Build.Step.Compile {
+    return if (target.result.os.tag == .macos) root.distMetalServer(b, target, ids, options, sdk, metal_std_override) else cuda.distServer(b, target, ids, options, fatbins);
 }
 
 /// DeepSeek-V4.1 server shipped beside tensorfold-native: Metal on macOS, or CUDA on Linux when fatbins are given.
@@ -49,7 +49,7 @@ pub fn dsv41Server(
     return null;
 }
 
-pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.Options, version: ?[]const u8, xgrammar: ?[]const u8) void {
+pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.Options, version: ?[]const u8, xgrammar: ?[]const u8, metal_std_override: ?[]const u8) void {
     const privacy = @import("cuda_release_paths.zig").checker(b);
     const package_tests = b.addSystemCommand(&.{"python3"});
     package_tests.addFileArg(b.path("tools/release/check_package.py"));
@@ -65,7 +65,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
     const qwen4_tokenizer = b.option([]const u8, "dist-qwen4-tokenizer", "Pinned Qwen4 Ultra release tokenizer asset directory");
     const aot = b.option([]const u8, "dist-cuda-aot", "Optional CUDA capture root with sm<capability>/aot.json and cubins/");
     const host_only = b.option(bool, "dist-host-only", "Verification only: build unusable CUDA archives labelled host-only") orelse false;
-    @import("release_paths_step.zig").steps(b, privacy, ids, options, sdk_override);
+    @import("release_paths_step.zig").steps(b, privacy, ids, options, sdk_override, metal_std_override);
     if (version == null) {
         step.dependOn(&b.addFail("dist requires -Dversion=MAJOR.MINOR.PATCH; the release owner chooses the version").step);
         return;
@@ -105,7 +105,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
     };
     for (platforms) |p| {
         const target = b.resolveTargetQuery(p.query);
-        const exe = server(b, target, ids, options, sdk, fatbins);
+        const exe = server(b, target, ids, options, sdk, fatbins, metal_std_override);
         if (p.query.os_tag == .linux) if (fatbin_check) |check| exe.step.dependOn(check);
         const base_label = if (host_only and p.query.os_tag == .linux) b.fmt("{s}-host-only", .{p.label}) else p.label;
         const label = if (@import("myelin_opt.zig").isEnabled()) b.fmt("{s}-myelin", .{base_label}) else base_label;

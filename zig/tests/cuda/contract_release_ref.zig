@@ -6,16 +6,11 @@ const rows = core.contract.rows;
 const threads = core.contract.reference_threads;
 
 /// Every E4M3 code's value (0x7f and 0xff NaN).
-pub const e4m3: [256]f64 = blk: {
-    @setEvalBranchQuota(100000);
-    var v: [256]f64 = undefined;
-    for (&v, 0..) |*x, i| x.* = core.quant.fp8.e4m3(i);
-    break :blk v;
-};
+pub const e4m3 = core.contract.quant.doubles.e4m3;
 
 /// A UE8M0 scale byte's value (255 NaN).
 pub fn e8m0(b: u8) f64 {
-    return if (b == 255) std.math.nan(f64) else std.math.ldexp(@as(f64, 1), @as(i32, b) - 127);
+    return core.contract.quant.doubles.ue8m0[b];
 }
 
 /// The magnitude code nearest to q in [0, 448], a tie to the even code (round to nearest even with subnormals).

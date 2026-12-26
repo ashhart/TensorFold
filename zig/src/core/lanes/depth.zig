@@ -85,6 +85,7 @@ pub const Rule = struct {
     shared_cap: u32 = 0, // Model.shared_mtp_cap: most a shared round chains a stream; a lone one chains most_drafts (0: off)
     family_costs: *const Table,
     shared_costs: *const Table,
+    lone_verify_costs: bool = false, // a lone round reads family_costs, as shared_costs hold a group's
     mtp_step_ms: f64,
     draft_step_ms: f64 = 0, // a shared round's draft past a stream's first (budgets price it)
     plain_guard: bool,
@@ -103,9 +104,7 @@ pub const Rule = struct {
     greedy_ms_ctx: ctx.ExtraTables = .{},
     shared_rounds: u64 = 0,
     greedy_overhead: std.ArrayList(Overhead) = .empty, // overhead from rounds without a sampled stream
-
     shared_price: @import("shared_price.zig").Prices = .{},
-
     hold_order: []usize = &.{}, // reused hold ordering, at most batch_rows entries
 
     pub fn deinit(r: *Rule) void {
@@ -568,13 +567,14 @@ pub const Rule = struct {
     }
 
     pub fn observeOverheadAt(r: *Rule, streams: u32, bucket: u8, rows: u64, ms: f64, sampled: bool, head_ms: f64) !void {
-        const forward = r.shared_costs.get(@intCast(rows)) orelse return;
+        const prices = if (streams == 1 and r.lone_verify_costs) r.family_costs else r.shared_costs;
+        const forward = prices.get(@intCast(rows)) orelse return;
         if (r.k.learn_rows) try r.row_cost.observeAt(r.gpa, streams, bucket, rows, ms - forward - head_ms, sampled);
         // rows the table underprices are no fixed cost: called fixed, they would make the next draft look cheaper
         const row_ms = r.row_cost.extraMsAt(streams, bucket, sampled);
         // no fit yet: a wide round's excess may be its rows, and adding it to the overhead draws the next round wider
         if (r.k.learn_rows and streams > 1 and row_ms == 0 and rows > streams) return;
-        const paid = alloc.rowTerm(r.shared_costs, true, .{ .row_ms = row_ms }, rows, streams);
+        const paid = alloc.rowTerm(prices, true, .{ .row_ms = row_ms }, rows, streams);
         const extra = if (ms - forward - paid > 0.0) ms - forward - paid else 0.0;
         const fixed = if (extra - head_ms > 0.0) extra - head_ms else 0.0;
         try ctx.addOverhead(Overhead, r.gpa, &r.overhead, streams, bucket, fixed, extra - fixed);

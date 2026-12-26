@@ -221,17 +221,31 @@ pub const Drawer = struct {
 /// HF repetition processing widens raw scores before FP32 multiply/divide; it must not round back to BF16.
 pub fn process(a: std.mem.Allocator, values: []f32, r: Request) !void {
     try lanes.repetition.apply(a, values, r.repetition, r.history);
-    if (r.penalties.active()) {
-        const counts = try a.alloc(u32, values.len);
-        defer a.free(counts);
-        @memset(counts, 0);
-        for (r.reply) |id| {
-            if (id >= values.len) return error.BadHistoryToken;
-            counts[id] += 1;
-        }
-        for (values, counts) |*v, count| if (count != 0) {
-            v.* -= r.penalties.of(count);
-        };
+    if (!r.penalties.active() or r.reply.len == 0) return;
+
+    const counts = try a.alloc(u32, values.len);
+    defer a.free(counts);
+    @memset(counts, 0);
+    for (r.reply) |id| {
+        if (id >= values.len) return error.BadHistoryToken;
+        counts[id] += 1;
+    }
+    if (r.reply.len <= values.len / 16) {
+        applySparse(values, counts, r.reply, r.penalties);
+        return;
+    }
+    for (values, counts) |*v, count| if (count != 0) {
+        v.* -= r.penalties.of(count);
+    };
+}
+
+/// Consume each touched ID's total once, on the first visit.
+noinline fn applySparse(values: []f32, counts: []u32, reply: []const u32, penalties: lanes.sampling.Penalties) void {
+    for (reply) |id| {
+        const count = counts[id];
+        if (count == 0) continue;
+        values[id] -= penalties.of(count);
+        counts[id] = 0;
     }
 }
 
@@ -243,6 +257,35 @@ test "repetition keeps FP32 ranking and counts prompt tokens once, OpenAI penalt
     try std.testing.expectEqual(@as(f32, 2), values[3]);
     try std.testing.expectEqual(@as(u32, 1), try sample.drawWide(std.testing.allocator, values[0..2], null, 0));
     try std.testing.expectError(error.BadHistoryToken, process(std.testing.allocator, &values, .{ .sampling = null, .position = 0, .repetition = 1.1, .history = &.{4} }));
+}
+
+test "reply penalties: sparse and dense paths match the per-token formula bit for bit" {
+    var initial: [64]f32 = @splat(-0.0);
+    initial[0] = -1.375;
+    initial[63] = 2.25;
+    const history = [_]u32{ 63, 0, 63, 1, 1 };
+    const penalties: lanes.sampling.Penalties = .{ .presence = 0.3, .frequency = -0.17 };
+    // Four elements use the sparse path; five use the dense path.
+    for ([_][]const u32{ history[0..4], &history }) |reply| {
+        var want = initial;
+        for (&want, 0..) |*value, id| {
+            var count: u32 = 0;
+            for (reply) |seen| {
+                if (seen == id) count += 1;
+            }
+            if (count != 0) value.* -= penalties.of(count);
+        }
+        var got = initial;
+        try process(std.testing.allocator, &got, .{ .sampling = null, .position = 0, .reply = reply, .penalties = penalties });
+        try std.testing.expectEqualSlices(u8, std.mem.asBytes(&want), std.mem.asBytes(&got));
+    }
+}
+
+test "reply penalties: the first draw needs no count allocation" {
+    var values = [_]f32{ -0.0, 1.5 };
+    const want = values;
+    try process(std.testing.failing_allocator, &values, .{ .sampling = null, .position = 0, .penalties = .{ .presence = 1 } });
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&want), std.mem.asBytes(&values));
 }
 
 test "Request.screenK certifies greedy and bounded top_k draws and falls back for masks, penalties and top_k 0" {

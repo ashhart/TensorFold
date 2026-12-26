@@ -117,7 +117,7 @@ pub const KimiText = struct {
     }
 
     pub fn text(t: *KimiText) mt.Text {
-        return .{ .ctx = t, .vtable = &.{
+        return .{ .raw = @import("fast_sse/source.zig").Source.tiktoken(&t.tok), .ctx = t, .vtable = &.{
             .format = .kimi,
             .encode = encode,
             .encode_plain = plain,

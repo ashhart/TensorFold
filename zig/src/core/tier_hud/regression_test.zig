@@ -188,6 +188,25 @@ test "wide accumulator summary stays exact through its full sample count" {
     try std.testing.expectEqual(@as(f64, 0.0000015), fractional.meanTotalTtftMs());
 }
 
+test "mean TTFT in ms stays exact for u192 sums above maxInt(u128) with a remainder" {
+    const count: u64 = std.math.maxInt(u64);
+    const wide: u128 = 4 * @as(u128, std.math.maxInt(u64));
+    var acc = hud.TtftAccumulator{
+        .sample_count = count,
+        .cum_total_ttft_ns = @as(u192, wide) * count + 1,
+        .min_total_ttft_ns = wide,
+        .max_total_ttft_ns = wide + 1,
+    };
+    try std.testing.expect(acc.cum_total_ttft_ns > std.math.maxInt(u128));
+    const want = (@as(f64, @floatFromInt(wide)) + 1.0 / @as(f64, @floatFromInt(count))) / 1_000_000.0;
+    try std.testing.expectApproxEqRel(want, acc.meanTotalTtftMs(), 1e-15);
+    try std.testing.expectEqual(wide, acc.meanTotalTtftNs());
+    acc.cum_total_ttft_ns = @as(u192, wide) * count;
+    try std.testing.expectEqual(hud.nsToMs(wide), acc.meanTotalTtftMs());
+    const empty = hud.TtftAccumulator{};
+    try std.testing.expectEqual(@as(f64, 0.0), empty.meanTotalTtftMs());
+}
+
 fn invalidUtf8Alloc(gpa: std.mem.Allocator) !void {
     const json = try hud.formatJsonAlloc(gpa, .{
         .model = &@as([128]u8, @splat(0xff)),

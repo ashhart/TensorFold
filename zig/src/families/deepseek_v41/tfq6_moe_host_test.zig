@@ -10,7 +10,7 @@ const plan = @import("plan.zig");
 const stage_release = @import("stage_release.zig");
 const kr_ex = @import("dsv41_kernels").release.ex;
 
-test "DeepSeek TFQ MoE: CUDA format gate admits world=1 TFQ MoE while preserving release refusals" {
+test "DeepSeek TFQ MoE: CUDA format gate admits world=1 and world=3 TFQ MoE while preserving release refusals" {
     const a = testing.allocator;
     var release = try Config.parse(a, @embedFile("fixtures/flash1017-config.json"));
     try testing.expect(!release.tfq6_moe);
@@ -21,7 +21,12 @@ test "DeepSeek TFQ MoE: CUDA format gate admits world=1 TFQ MoE while preserving
     release.tfq6_moe = true;
     try testing.expect(cuda_format.problem(&release, 1, false) == null);
     try testing.expect(cuda_format.problem(&release, 1, true) == null);
-    try testing.expectEqualStrings(cuda_format.release_world_problem, cuda_format.problem(&release, 2, true).?);
+    // world 3: every rank a 768-column share of every expert, the shared expert's cut, on TFQ's 128-column tiles
+    try testing.expect(cuda_format.problem(&release, 3, false) == null);
+    for (0..3) |r| try testing.expectEqual(@as(u32, 768), (try @import("partition.zig").expertShare(&release, r, 3)).len);
+    // world 4's 576 columns are off the grid; world 2 has no receipts yet
+    try testing.expect(!cuda_format.tfq6Cuts(&release, 4));
+    for ([_]u32{ 2, 4, 8 }) |w| try testing.expectEqualStrings(cuda_format.tfq6_world_problem, cuda_format.problem(&release, w, true).?);
 }
 
 test "DeepSeek TFQ MoE: backbone emits TFQ MoE call while non-backbone and off keep release MXFP4" {

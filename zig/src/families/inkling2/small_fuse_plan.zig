@@ -41,9 +41,7 @@ pub fn bf16Bits(x: f32) u16 {
     return @truncate((bits +% 0x7fff +% ((bits >> 16) & 1)) >> 16);
 }
 
-pub fn bf16ToF32(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const bf16ToF32 = @import("bf16_round").value;
 
 fn rsqrtF32(x: f32) f32 {
     return @as(f32, 1.0) / @sqrt(x);

@@ -20,6 +20,8 @@ pub const affine = @import("contract/affine.zig");
 pub const steer = @import("contract/steer.zig");
 pub const dense = @import("contract/dense.zig");
 pub const norms_ref = @import("norms_ref.zig");
+/// Exact FP8, MXFP4, NVFP4, EXL3 and TFQ3 weights: the one arithmetic every backend's suite compares with.
+pub const quant = @import("quant_contract/root.zig");
 /// NVFP4 round trip (Kolibri 1.1's K and V): the host rule the Metal round must equal bit for bit.
 pub const nvfp4_round = @import("nvfp4_round.zig");
 /// Index scores, top-k and lists (Kolibri 1.1's selection): the host rule the Metal kernels must equal bit for bit.
@@ -130,6 +132,7 @@ test {
     _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
     _ = sym_int8_qsa;
+    _ = quant;
 }
 
 test {

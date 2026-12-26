@@ -8,6 +8,8 @@ const lg = @import("ernie5_5_l2pf_log.zig");
 const l2pf = ernie.l2pf;
 const abi = cuda.abi;
 const Model = ernie.model.Model;
+const Batch = ernie.batch;
+const body_rows = Batch.width * Batch.max_windows;
 /// Prompt chunks of 16 rows, so heads() is 8: 20 whole chunks (no prefetch), then a final cut of 5 (prefetch).
 const rows = 16;
 const prompt_len = 20 * rows + 5;
@@ -182,6 +184,49 @@ fn compare(a: std.mem.Allocator, off: *Model, on: *Model, r: usize, prompt: []co
     return launched;
 }
 
+/// Check the driver's log independently of rowsPrefetch, including short groups of two windows.
+fn verifyPrefetch(a: std.mem.Allocator, m: *Model, window: []const u32) !void {
+    const p = &m.l2.?;
+    const nonempty = try sites(a, p);
+    var states: [Batch.max_windows]ernie.model.Stream = undefined;
+    var streams: [Batch.max_windows]*ernie.model.Stream = undefined;
+    var opened: usize = 0;
+    defer for (streams[0..opened]) |st| m.close(st);
+    for (&states, &streams) |*state, *st| {
+        state.* = try m.openFor(window.len);
+        st.* = state;
+        opened += 1;
+    }
+    m.batch_ffn = true;
+    defer m.batch_ffn = false;
+    Log.clear();
+    for (1..window.len + 1) |n| {
+        Log.put(.call);
+        try m.feedWindow(streams[0], window[0..n]);
+        try m.rewind(streams[0], 0);
+    }
+    for (2..body_rows + 1) |total| {
+        var group: Batch = .{};
+        while (group.rows < total) {
+            const left = if (group.len == 0) total - 1 else total - group.rows;
+            try group.add(group.len, 0, window[0..@min(window.len, left)], false);
+        }
+        const live = streams[0..group.len];
+        try check.expect(m.accepts(&group, live), "refused {d} verify rows", .{total});
+        Log.put(.call);
+        try m.batchBody(&group, live);
+        for (live) |st| try m.rewind(st, 0);
+    }
+    try m.s.synchronize();
+    try m.checkPeer();
+    try check.expect(!Log.over and nonempty.len > 0, "invalid verify prefetch log", .{});
+    // Eight lone windows and the seven short batches each prefetch once. Rows 9..32 must issue no ops.
+    var eligible: [Batch.width + body_rows - 1]bool = @splat(false);
+    @memset(eligible[0 .. 2 * Batch.width - 1], true);
+    lg.run(Log.ops[0..Log.n], ids(m, p), nonempty, &eligible) catch |e| return fail("verify prefetch: {t}", .{e});
+    std.debug.print("ernie5_5-l2pf: verify rows 1..8, shared rows 2..{d}, {d} launches\n", .{ body_rows, lg.launches(Log.ops[0..Log.n]) });
+}
+
 /// A fork with no join must fail the log check (the planted missing join); its join then passes it.
 fn unjoined(on: *Model) !void {
     const p = &on.l2.?;
@@ -247,16 +292,16 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     defer w.deinit();
     var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
     defer k.unload();
-    if (w.tfq6Layers() > 0) try k.withTfq6(gpu.d, rows * w.config.moe.topk);
+    if (w.tfq6Layers() > 0) try k.withTfq6(gpu.d, body_rows * w.config.moe.topk);
     const d = Log.driver(gpu.d); // the prefetch's and the on model's main stream's calls are logged
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
     var s_on = try cuda.Stream.init(&d, false);
     defer s_on.deinit();
-    var off = try Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
+    var off = try Model.init(gpu.gpa, gpu.d, s, &w, &k, body_rows, positions, true);
     defer off.deinit();
     off.peer = peer;
-    var on = try Model.init(gpu.gpa, gpu.d, s_on, &w, &k, rows, positions, true);
+    var on = try Model.init(gpu.gpa, gpu.d, s_on, &w, &k, body_rows, positions, true);
     defer on.deinit();
     on.peer = peer;
     try check.expect(off.heads() == 8, "ernie5_5-l2pf: heads() is {d}, not 8", .{off.heads()});
@@ -271,6 +316,7 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     for (ranks) |r| {
         on.l2 = (try l2pf.L2pf.init(gpu.gpa, &d, &w, .{ .world = 2, .index = r })) orelse return fail("ernie5_5-l2pf: rank {d}'s table refused the release weights", .{r});
         launched += try compare(a, &off, &on, r, prompt, window);
+        try verifyPrefetch(a, &on, window);
         try unjoined(&on);
         try teardown(a, &off, &on, prompt);
         try refused(a, gpu, &d, &w, r);

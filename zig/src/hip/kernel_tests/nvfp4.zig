@@ -162,3 +162,36 @@ test "NVFP4: a row's bits are the same alone and in a round of seventeen" {
     defer gpa.free(round);
     try std.testing.expectEqualSlices(f32, alone, round[0..p.n]);
 }
+
+test "NVFP4: every code under every scale the reader takes is the quant contract's weight bit for bit" {
+    const exact = @import("core").contract.quant;
+    const t = try Rig.open(1 << 16);
+    defer t.close();
+    const n = 4096;
+    const k = 32;
+    const groups = k / quant.nvfp4.group;
+    // column c holds code c % 16 under scale byte c / 16 in one place, and zeros; the reader refuses a NaN scale
+    const codes = try gpa.alloc(u8, n * k / 2);
+    defer gpa.free(codes);
+    @memset(codes, 0);
+    const scales = try gpa.alloc(u8, n * groups);
+    defer gpa.free(scales);
+    for (0..n) |c| {
+        const byte: u8 = @intCast(c / 16);
+        @memset(scales[c * groups ..][0..groups], if (byte & 0x7f == 0x7f) 0x38 else byte);
+        const place = (c / 16) % k;
+        codes[c * k / 2 + place / 2] = @intCast((c % 16) << @intCast(4 * (place % 2)));
+    }
+    const hx: [17 * k]u16 = @splat(0x3f80);
+    for ([_]f32{ 1, 0.3 }) |global| for ([_]usize{ 1, 17 }) |rows| {
+        const got = try product(t, .{ .codes = codes, .scales = scales, .global = global, .n = n, .k = k }, hx[0 .. rows * k]);
+        defer gpa.free(got);
+        for (got, 0..) |v, i| {
+            const c = i % n;
+            const weight = exact.nvfp4(@intCast(c % 16), scales[c * groups]);
+            // the sum starts at +0, so a product of -0 leaves +0
+            const want = (exact.Exact{}).add(weight).mul(.fromF32(global)).round(exact.fp32);
+            try std.testing.expectEqual(want, @as(u32, @bitCast(v)));
+        }
+    };
+}

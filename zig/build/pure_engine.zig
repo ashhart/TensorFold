@@ -58,6 +58,7 @@ pub fn build(b: *std.Build) void {
     const cuda_options = @import("options.zig").cuda(b);
     _ = @import("options.zig").tp(b);
     const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
+    const metal_std_opt = b.option([]const u8, "metal-std", "Metal language version override (dev: host default; dist: Metal 4 tier)");
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b);
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
@@ -65,9 +66,9 @@ pub fn build(b: *std.Build) void {
     const xgrammar = grammar_build.option(b);
 
     switch (target.result.os.tag) {
-        .macos => metalTargets(b, target, optimize, draft_ids, build_options, null),
+        .macos => metalTargets(b, target, optimize, draft_ids, build_options, null, metal_std_opt),
         .linux => if (metal_lib != null)
-            metalTargets(b, target, optimize, draft_ids, build_options, metal_lib)
+            metalTargets(b, target, optimize, draft_ids, build_options, metal_lib, metal_std_opt)
         else
             cudaTargets(b, target, optimize, draft_ids, build_options, cuda_options),
         .windows => cudaTargets(b, target, optimize, draft_ids, build_options, cuda_options),
@@ -85,7 +86,7 @@ pub fn build(b: *std.Build) void {
     if (with_hip) hipTarget(b, target, optimize, build_options, hip_options);
     if (with_vulkan) b.step("vulkan", "Vulkan pure-engine target").dependOn(&b.addFail("Use -Dgpu=<arch> or standalone vulkan_tf for pure-engine Vulkan builds").step);
 
-    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar);
+    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar, metal_std_opt);
     @import("standalone_dist.zig").targets(b, release_version);
     const lanes_cpu = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     grammar_build.steps(b, target, xgrammar, lanes_cpu);
@@ -173,13 +174,15 @@ fn metalTargets(
     draft_ids: *std.Build.Module,
     build_options: *std.Build.Step.Options,
     metal_lib: ?[]const u8,
+    metal_std_override: ?[]const u8,
 ) void {
-    const metal_std = b.option([]const u8, "metal-std", "Metal language version (default: MLX's for this macOS)") orelse metal_build.mlxMetalStd(b);
+    const metal_std_mod = @import("metal_std.zig");
+    const metal_std = metal_std_override orelse metal_build.mlxMetalStd(b);
     const shaders = metal_build.hasMetalCompiler(b);
     const no_shaders = b.addWriteFiles().add("no-shaders.metallib", "");
     const no_compiler: ?*std.Build.Step = if (shaders) null else &b.addFail("this program embeds compiled Metal shaders: install Xcode").step;
     const mlx_flags = metal_build.mlxFlags(b, metal_std);
-    const lib = metal_build.metallib(b, "tensorfold", &metal_lists.kernels, &mlx_flags);
+    const lib = metal_build.metallib(b, "tensorfold", &metal_lists.kernels, mlx_flags);
     const lib_install = b.addInstallFile(lib, "lib/tensorfold.metallib");
     b.step("metallib", "Compile zig/kernels/metal into tensorfold.metallib").dependOn(&lib_install.step);
     b.getInstallStep().dependOn(&lib_install.step);
@@ -189,7 +192,7 @@ fn metalTargets(
         mods.metal.addObjectFile(.{ .cwd_relative = lib_path });
         mods.metal.link_libcpp = true;
     }
-    const attached = metal_build.attachNativeEngines(b, target, optimize, mods, metal_std, &mlx_flags, shaders, no_shaders, null, no_compiler);
+    const attached = metal_build.attachNativeEngines(b, target, optimize, mods, metal_std_mod.Plan.single(metal_std_mod.specFor(metal_std)), shaders, no_shaders, null, no_compiler);
     attached.engines.addOptions("build_options", build_options);
 
     const exe = metal_server.nativeServer(b, target, optimize, mods.metal, mods.engine, mods.living, attached.api, attached.engines, build_options, null, no_compiler);

@@ -235,3 +235,40 @@ test "the DSpark drafter's chances: a greedy held prefix only, none for a sample
     try t.expect(!try v.chances(&s[0], got[0..1]));
     try t.expectEqualSlices(f64, &.{ 0.75, 0.5, 0.25, -1 }, &got); // the refusals wrote nothing
 }
+
+test "DSpark absorbs successive suffix copies without holding another block" {
+    const gpa = t.allocator;
+    var problem: config.Problem = .{};
+    const c = try config.parse(gpa, @import("config_edit.zig").release_json, &problem);
+    var rig: Rig = undefined;
+    rig.init(c, 0);
+    const d = try drafter.Drafter.init(gpa, &rig.m, false);
+    defer drop(d);
+
+    // Use the served facts, counting the calls at the drafter boundary without running a kernel.
+    var head: lanes.drafted_fixture.FakeDrafter = .{ .facts_ = d.drafter().facts() };
+    defer head.deinit();
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var wrapped = try lanes.drafted.Drafted.init(gpa, target.backend(), head.drafter());
+    defer wrapped.deinit();
+    var cfg = try lanes.Config.init(gpa, wrapped.facts(.{ .exact_width = model.window_rows }), 8, 7);
+    defer cfg.deinit(gpa);
+    var clock: lanes.fake.FixedClock = .{};
+    var engine = lanes.Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+    defer engine.deinit();
+
+    // The fake target repeats every 16 tokens. Its prompt ends eight tokens into the repeat.
+    var ids: [49]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = lanes.fake.next(ids[0..i], null, i);
+    var copy = try lanes.proposer.SuffixLookup.init(gpa, .{});
+    defer copy.deinit();
+    var s = try lanes.Stream.init(gpa, .{ .id = "copy", .prompt = ids[0..24], .max_new = ids.len - 24, .drafts = true, .proposer = copy.proposer() });
+    defer s.deinit(gpa);
+    try engine.addStream(&s);
+    const initial = head.holds;
+    while (engine.activeCount() > 0) try engine.step();
+    try t.expectEqualSlices(u32, ids[24..], s.emitted());
+    try t.expect(copy.accepted_tokens > c.dspark.block);
+    try t.expectEqual(initial, head.holds);
+}

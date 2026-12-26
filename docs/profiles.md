@@ -117,8 +117,8 @@ Coverage includes:
 - Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
   and the residency hold off.
 - Qwen4 `TF_QWEN4_FAST_PROJ` reports both `0` and `1` for CUDA `qwen4_moe` and `qwen4_moe_text`.
-  With no override, eligible GB10 block-FP8 Qwen4-35B-A3B runs select fast aligned BF16 projections
-  with K ≥ 512 for one row and for target verification windows totaling 2–16 rows.
+  With no override, UTQ checkpoints select every fast projection. Eligible GB10 block-FP8 Qwen4-35B-A3B runs select
+  fast aligned BF16 projections with K ≥ 512 for one row and for target verification windows totaling 2–16 rows.
   The loader reports availability separately for one row, 2–8 verification rows and 9–16 verification rows. Other Qwen4 CUDA and Metal scopes report only `1`.
 - Qwen4 on Metal and CUDA: `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
   identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
@@ -258,7 +258,9 @@ that each setting changed a reply. Each stable fallback is null. The release bac
 | `experimental` | `TF_DSV41_EXPERT_TOPP`, `TF_DSV41_OWN_PREFILL`, `TF_DSV41_PREFILL_PIECES`, `TF_DSV41_SLOTS`, `TF_DSV41_MHC_DEFER`, `TF_DSV41_DRAFTS`, `TF_DSV41_SAMPLING`, `TF_DSV41_IMAGES`, `TF_DSV41_BIAS_VL`, `TF_DSV41_ENGRAM_DIR`, `TF_DSV41_SCHEMA_PROMPT`, `TF_DSV41_TOOL_GRAMMAR`, `TF_DSV41_COPY_DRAFTER` |
 
 The DeepSeek-V4.1 Metal server also reads `TF_DSV41_PREFILL_PIECES`: there `1` runs a prompt in steps between the
-other streams' rounds ([environment](environment.md)); `stable` leaves it absent, so prompts run whole.
+other streams' rounds ([environment](environment.md)); `stable` leaves it absent, so prompts run in steps when more
+than one slot is served and whole with one. A prompt that asks for its rows (`prompt_logprobs`) runs whole either
+way.
 
 The pool settings have separate rows because each can be set independently. `NEEDS_POOL` forces pool geometry
 in the AOT asset planner; it does not select the served engine's pool. Its class is therefore `debug`.

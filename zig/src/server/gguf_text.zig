@@ -156,6 +156,7 @@ pub const GgufText = struct {
             true;
         return .{
             .exact_token_bytes = exact,
+            .raw = if (t.hf_tok) |*tok| @import("fast_sse/source.zig").Source.hf(tok) else null,
             .ctx = t,
             .vtable = if (t.hf_json != null) &vtable_with_grammar else &vtable_plain,
         };

@@ -132,3 +132,26 @@ test "FP8: a row's bits are the same alone and in a round of seventeen" {
     defer gpa.free(round);
     try std.testing.expectEqualSlices(f32, alone, round[0..p.n]);
 }
+
+test "FP8: every finite code alone in its column is the quant contract's weight bit for bit" {
+    const exact = @import("core").contract.quant;
+    const t = try Rig.open(1 << 16);
+    defer t.close();
+    const n = 256;
+    const k = 64;
+    var codes: [n * k]u8 = @splat(0);
+    // the reader refuses the two NaN codes, which the kernel takes for 480 and -480: their columns stay zero
+    for (0..n) |c| codes[c * k + c % k] = if (c & 0x7f == 0x7f) 0 else @intCast(c);
+    // 1 and 17 rows take the decode block and the 64-row tile
+    const hx: [17 * k]u16 = @splat(0x3f80);
+    for ([_]f32{ 1, 0.3, 0.01171875, 0x1p-100 }) |scale| for ([_]usize{ 1, 17 }) |rows| {
+        const got = try product(t, .{ .codes = &codes, .scale = scale, .n = n, .k = k }, hx[0 .. rows * k]);
+        defer gpa.free(got);
+        for (got, 0..) |v, i| {
+            const c = i % n;
+            // the sum starts at +0, so a product of -0 leaves +0
+            const want = (exact.Exact{}).add(exact.blockFp8(codes[c * k + c % k], scale)).round(exact.fp32);
+            try std.testing.expectEqual(want, @as(u32, @bitCast(v)));
+        }
+    };
+}

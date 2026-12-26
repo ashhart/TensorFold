@@ -4,9 +4,7 @@ const g = @import("geometry.zig");
 
 pub const Error = error{ BadKvRow, BadIndexRow };
 
-pub fn bf16ToF32(x: u16) f32 {
-    return @bitCast(@as(u32, x) << 16);
-}
+pub const bf16ToF32 = @import("bf16_round").value;
 
 /// Round to nearest even; NaN stays a quiet NaN.
 pub fn f32ToBf16(x: f32) u16 {

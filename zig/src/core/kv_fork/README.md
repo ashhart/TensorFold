@@ -28,6 +28,10 @@ optional:
 `tokens` is what no branch prefills again. A fork never prefills anything itself: send the prompt once as an ordinary
 request, then fork it with the same `messages`. Prompt images and audio are outside this contract for now.
 
+Some models' states also read the token after them (Flash Next, Nemotron). Their forks end early enough that this token
+is shared text too, so a branch may go on with any token. A history that ends exactly on a page edge may then have no
+state to fork, and gets `kv_fork_not_cached`: add a word to it, or accept a shorter state with `min_tokens`.
+
 ### `kv_fork_id` on `/v1/chat/completions` and `/v1/responses`
 
 The request's prompt must repeat every token the fork holds, under the same `cache_salt` and the same API key, and add
@@ -86,6 +90,9 @@ The store must keep one state a node, at a page's edge. Stores that keep only pa
 checkpoint parts answer `kv_fork_unsupported`. So do states that lend pool pages without naming them
 (`Snapshots.reclaimable` without `pool_pages`). A family whose states hold pages of their own should list them in
 `pool_pages`, and an empty list when they hold none. Until it does, their whole size counts against the forks' room.
+
+GLM lists its states' pages, so its prompts can be forked. Its states end every 2,048 tokens, and they too read the
+token after them. With `TF_GLM_REQUEST_STARTS=1`, GLM-5.3-Flash keeps tails and so answers `kv_fork_unsupported`.
 
 ## Cost
 

@@ -74,6 +74,8 @@ pub fn steps(b: *std.Build) void {
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_unit_safe })).step);
     const k4_lanes = @import("dsv41_cuda.zig").module(b, b.graph.host, "draft_host_test.zig", false);
     headk4.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = k4_lanes, .filters = &.{"HeadK4 lanes:"} })).step);
+    const rows_safe = @import("dsv41_cuda.zig").moduleAt(b, b.graph.host, .ReleaseSafe, "draft_host_test.zig", false);
+    b.step("test-dsv41-prompt-rows-safe", "DeepSeek-V4.1 logprob pieces and prompt rows under steps in ReleaseSafe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rows_safe, .filters = &.{ "DeepSeek logprobs:", "DeepSeek prompt rows:" } })).step);
     const warm_turns_mod = @import("dsv41_cuda.zig").module(b, b.graph.host, "warm_turns_test.zig", false);
     b.step("test-dsv41-warm-turns-host", "DeepSeek-V4.1 idle-only warm_turns gating, zero post-yield GPU work, savePrompt reuse and accounting").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = warm_turns_mod })).step);
 }

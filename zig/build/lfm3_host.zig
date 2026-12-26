@@ -1,7 +1,7 @@
 //! LFM3 checkpoint admission checks without Metal compilation or model execution.
 const std = @import("std");
 
-pub fn steps(b: *std.Build, all: *std.Build.Step) void {
+pub fn steps(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
     const st = b.createModule(.{
         .root_source_file = b.path("zig/src/core/safetensors.zig"),
         .target = b.graph.host,
@@ -59,6 +59,77 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
     const prefill_run = b.addRunArtifact(b.addTest(.{ .root_module = prefill, .filters = &.{"LFM3 prefill"} }));
     b.step("test-lfm3-prefill-host", "LFM3 prompt cancellation, yield and progress without a GPU").dependOn(&prefill_run.step);
     checks.dependOn(&prefill_run.step);
+    const kernel_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+    const lfm3_greedy = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/lfm3/greedy.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    const argmax_contract = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/contract.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "gpu_memory", .module = memory }, .{ .name = "safetensors", .module = st }, .{ .name = "rope_freq", .module = rope } },
+    });
+    const argmax_lanes = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/lanes/lanes.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const argmax_host = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_lfm_argmax_host.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "contract", .module = argmax_contract },
+            .{ .name = "kernel_sources", .module = kernel_sources },
+            .{ .name = "lanes", .module = argmax_lanes },
+            .{ .name = "lfm3_greedy", .module = lfm3_greedy },
+        },
+    });
+    const argmax_host_run = b.addRunArtifact(b.addTest(.{ .root_module = argmax_host }));
+    const greedy_run = b.addRunArtifact(b.addTest(.{ .root_module = lfm3_greedy }));
+    const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+    const mac_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = mac });
+    const mac_memory = b.createModule(.{ .root_source_file = b.path("zig/src/gpu_memory.zig"), .target = mac });
+    const mac_st = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = mac, .link_libc = true });
+    const mac_rope = b.createModule(.{ .root_source_file = b.path("zig/src/core/rope_freq.zig"), .target = mac });
+    const mac_bf16 = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_round.zig"), .target = mac });
+    const mac_contract = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/contract.zig"),
+        .target = mac,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "gpu_memory", .module = mac_memory },
+            .{ .name = "safetensors", .module = mac_st },
+            .{ .name = "rope_freq", .module = mac_rope },
+            .{ .name = "bf16_round", .module = mac_bf16 },
+        },
+    });
+    const mac_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = mac });
+    const mac_probe = b.addObject(.{
+        .name = "metal-lfm-argmax-probe-macos",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/contract/metal_lfm2_argmax.zig"),
+            .target = mac,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "metal", .module = mac_metal },
+                .{ .name = "contract", .module = mac_contract },
+                .{ .name = "kernel_sources", .module = mac_sources },
+            },
+        }),
+    });
+    _ = mac_probe.getEmittedBin();
+    const argmax_step = b.step("test-lfm-metal-argmax-host", "LFM2/LFM3 Metal integer BF16 argmax exactness, controls and aarch64-macos probe compile");
+    argmax_step.dependOn(&argmax_host_run.step);
+    argmax_step.dependOn(&greedy_run.step);
+    argmax_step.dependOn(&mac_probe.step);
+    checks.dependOn(argmax_step);
     all.dependOn(checks);
     const tool = b.addExecutable(.{ .name = "tf-lfm3-check", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/lfm3_check.zig"),

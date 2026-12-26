@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "block_ops_request.h"
 #include "contract_call.h"
 #include "kv_cache.h"
 #include "qk_rope_kernel.h"
@@ -103,6 +104,37 @@ int tf_kv_cache_contract_run(uint64_t handle, const float *keys, const float *va
     uint64 device_cycles;
     int status = tf_scale_contract_rpc_run_kv_cache(handle, keys, TF_KV_INPUT, values, TF_KV_INPUT,
                                                     output, TF_KV_OUTPUT, variant, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+int tf_swiglu_contract_run(uint64_t handle, const float *gate, const float *up, float *dst,
+                           int variant, int repetitions, uint64_t *cycles) {
+    if (!gate || !up || !dst || !cycles || !valid_swiglu_request(variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_swiglu(handle, gate, TF_SWIGLU_INPUT, up, TF_SWIGLU_INPUT,
+                                                 dst, TF_SWIGLU_OUTPUT, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+int tf_gqa_attn_contract_run(uint64_t handle, const float *query, const float *key, const float *value,
+                             float *dst, int rows, int variant, int repetitions, uint64_t *cycles) {
+    if (!query || !key || !value || !dst || !cycles ||
+        !valid_gqa_attn_request(rows, variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    int count = rows * 8 * 256;
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_gqa_attn(handle, query, count, key, TF_ATTN_CACHE,
+                                                    value, TF_ATTN_CACHE, dst, count, rows, variant,
+                                                    repetitions, &device_cycles);
     if (!status) {
         *cycles = device_cycles;
     }

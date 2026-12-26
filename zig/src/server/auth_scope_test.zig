@@ -266,3 +266,11 @@ test "auth scopes: POST /api/embeddings requires inference scope and refuses rea
     try t.expect(!scope.allows(.{ .read = true }, "POST", "/api/embeddings"));
     try t.expect(scope.allows(scope.full, "POST", "/api/embeddings"));
 }
+
+test "security: POST /v1/sessions/resume requires admin scope" {
+    try t.expect(scope.allows(scope.full, "POST", "/v1/sessions/resume"));
+    try t.expect(scope.allows(.{ .admin = true, .listed = true }, "POST", "/v1/sessions/resume"));
+    for ([_]scope.Scopes{ .{}, .{ .inference = true }, .{ .read = true }, .{ .inference = true, .read = true } }) |sc| {
+        try t.expect(!scope.allows(sc, "POST", "/v1/sessions/resume"));
+    }
+}

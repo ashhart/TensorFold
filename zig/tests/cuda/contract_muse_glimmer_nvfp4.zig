@@ -7,23 +7,9 @@ const rig_ = @import("contract_rig.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
+const values = core.contract.quant.doubles;
 
 const vocab = 64;
-const e2m1_lut = [16]f64{
-    0.0,  0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0,
-    -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
-};
-
-fn e4m3fn(b: u8) f64 {
-    const exp: u32 = (b >> 3) & 0xF;
-    const man: u32 = b & 0x7;
-    if (exp == 15 and man == 7) return std.math.nan(f64);
-    const sign: f64 = if ((b & 0x80) != 0) -1.0 else 1.0;
-    if (exp == 0) return sign * @as(f64, @floatFromInt(man)) * std.math.pow(f64, 2.0, -9.0);
-    const e: f64 = @floatFromInt(@as(i32, @intCast(exp)) - 7);
-    return sign * (1.0 + @as(f64, @floatFromInt(man)) / 8.0) * std.math.pow(f64, 2.0, e);
-}
-
 fn depth(_: c.Shape) usize {
     return 0;
 }
@@ -133,12 +119,12 @@ pub const Case = struct {
         for (0..self.shape.rows) |r| {
             const tok: usize = @intCast(self.ids[r]);
             for (0..ng) |gr| {
-                const sc = e4m3fn(self.scales[tok * ng + gr]) * s2;
+                const sc = values.e4m3[self.scales[tok * ng + gr]] * s2;
                 const cbase = (tok * ng + gr) * 8;
                 for (0..8) |bi| {
                     const byte = self.codes[cbase + bi];
-                    const lo = e2m1_lut[byte & 0xF] * sc;
-                    const hi = e2m1_lut[(byte >> 4) & 0xF] * sc;
+                    const lo = values.e2m1[byte & 0xF] * sc;
+                    const hi = values.e2m1[byte >> 4] * sc;
                     const o = r * d + gr * 16 + bi * 2;
                     want[o] = lo;
                     mag[o] = @abs(lo);
