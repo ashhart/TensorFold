@@ -34,6 +34,7 @@ pub fn Weights(comptime M: type, comptime U: type, comptime utq: type) type {
         normed: M.Buffer,
         few: M.Buffer,
         max_rows: usize,
+        in_verify: bool = false,
 
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, device: M.Device, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !Self {
             try @import("moe_quant.zig").geometry(c);
