@@ -62,9 +62,7 @@ def start_mock_server(fault=None, cold_delay_s=0.025, warm_delay_s=0.001, chunk_
                 payload = json.dumps({"prompt": body["prompt"], "state_hash": sh}).encode("utf-8")
                 snap_path.write_bytes(payload)
                 if state["fault"] == "sigterm_on_freeze":
-                    os.kill(os.getpid(), signal.SIGTERM)
-                    time.sleep(0.2)
-                    return
+                    signal.raise_signal(signal.SIGTERM)
                 return self._send_json(200, {
                     "object": "session.frozen", "state_hash": sh, "freeze_ms": 1.25, "compression_ratio": 2.4,
                     "tfsnap_sha256": hashlib.sha256(payload).hexdigest(),
