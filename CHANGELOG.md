@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **HIP Serving**: Skip full-vocabulary penalty sweeps for short replies (`<= V/16`) with exact per-token deduplication (#12031).
+
 - Kolibri-1 CUDA: budgeted private tails with `kv_fork` pool-page tracking (#11676).
 
 - Qwen27 Metal: use precise sine and cosine on Metal YaRN RoPE (Fixes #11479) (#12035).
