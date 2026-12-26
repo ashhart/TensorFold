@@ -790,6 +790,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - Update hardware estimator Vulkan SDPA context ceiling from 7168 to 8192 to match native Vulkan state (#10758)
 
+- Speed up GGUF Q4_0 host preparation on little-endian CPUs with a vectorized block writer (#10782)
+
 - Add NemoChonk multi-image ordering and follow-up chat prompt tests (Carries #10749) (#10756)
 
 - Add NemoChonk single-image tokenization and drafted-vs-plain parity tests (Carries #10745) (#10754)
