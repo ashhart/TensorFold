@@ -5,7 +5,7 @@ const plan_ = @import("plan.zig");
 
 pub fn validateLoad(c: *const config.Config, rank: usize, images: bool) !void {
     if (rank != 1) return error.Inkling2LoopOneRankOnly;
-    if (images) _ = try @import("cuda_vision_contract.zig").admit(c, .{ .image_tokens = 1, .max_images = 1 });
+    if (images and !c.has_vision) return error.Inkling2VisionTextOnly;
     if (c.quant != .modelopt_nvfp4) return error.UnsupportedQuant;
     const lp = c.text.loop orelse return error.Inkling2LoopRequired;
     if (lp.gate_rank != 64) return error.UnsupportedLoopGateRank;
