@@ -39,8 +39,10 @@ pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 pub const kv_pages = @embedFile("core/kv_pages.h");
 /// Qwen3.5-2B's KV in pages of the core pool: its layout kernels' helpers, the page address, the paged kernels.
 pub const qwen35_paged = @embedFile("qwen3_5/layout.metal") ++ kv_pages ++ @embedFile("qwen3_5/paged.metal");
+/// Shared split-K attention merge accumulation (core/split_k_merge.metal), inlined into gemma4 and qwen3_5.
+const core_split_k_merge = @embedFile("core/split_k_merge.metal");
 /// Gemma 4 dense decode glue around the core lane projections (families/gemma4/kernels.zig).
-pub const gemma4_glue = @embedFile("gemma4/glue.metal");
+pub const gemma4_glue = inlined(@embedFile("gemma4/glue.metal"), "../core/split_k_merge.metal", core_split_k_merge);
 /// Gemma 4 decode glue as the reg lane kernel's prologues and epilogue (families/gemma4/weights.zig).
 pub const gemma4_fused = @embedFile("gemma4/fused.metal");
 /// Gemma 4 prompt attention on the tensor units (families/gemma4/kernels.zig).

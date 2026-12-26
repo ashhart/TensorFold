@@ -30,6 +30,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     if (b.top_level_steps.get("test-lfm-metal-argmax-host")) |lfm_argmax| step.dependOn(&lfm_argmax.step);
     @import("clef_cuda_contract.zig").hostTest(b, step);
     @import("rms_norm_test.zig").hostTest(b, step);
+    @import("split_k_merge_test.zig").hostTest(b, step);
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
         .target = b.graph.host,
@@ -460,6 +461,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     q4_wide_paired_run.has_side_effects = true;
     b.step("test-qwen4-wide-paired", "Paired wide vs scalar Metal weight-only projection bytes across Qwen4 geometry and edges on this GPU").dependOn(&q4_wide_paired_run.step);
     @import("rms_norm_test.zig").metalTest(b, target, optimize, metal_mod, sources);
+    @import("split_k_merge_test.zig").metalTest(b, target, optimize, metal_mod, sources);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,
