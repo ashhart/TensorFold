@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `picture`: vectorize BMP BGR row channel shuffle with SIMD (#12081, @joshuaswarren)
+
 - `picture`: widen GIF LZW bit buffer to avoid per-code byte refills (#12080, @joshuaswarren)
 
 - core(wav): dispatch on sample format once per clip during WAV parsing (credit @joshuaswarren)
