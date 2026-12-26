@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
+
 - Server: write SSE JSON directly into the frame buffer (#12015).
 
 - CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
