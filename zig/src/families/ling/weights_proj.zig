@@ -143,8 +143,8 @@ pub const Reader = struct {
     pub fn linear(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
         if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
         return switch (r.c.format(module)) {
-            .bf16, .fitq2 => r.bf16(module, n, k),
-            .fp8_block128 => if (r.ck.has(try r.name(module, "weight_scale_inv"))) r.fp8Linear(module, n, k) else r.bf16(module, n, k),
+            .bf16 => r.bf16(module, n, k),
+            .fp8_block128, .fitq2 => if (r.ck.has(try r.name(module, "weight_scale_inv"))) r.fp8Linear(module, n, k) else r.bf16(module, n, k),
             .nvfp4 => error.LingFormat,
             // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 or fp8 weights
             .exl3 => if (r.ck.has(try r.name(module, "trellis")))
