@@ -32,7 +32,7 @@ fn sum(terms: []const f64, acc: c.Accum, order: g.Order) f64 {
 }
 
 pub const Case = struct {
-    pub const Which = enum { norm_bf16, norm_f32, gate, conv };
+    pub const Which = enum { norm_bf16, norm_f32, gate, conv, fused };
     rig: common.Rig,
     arena: std.heap.ArenaAllocator,
     which: Which,
@@ -43,16 +43,36 @@ pub const Case = struct {
     weight: []u16 = &.{},
     value: []u16 = &.{},
     initial: []f32 = &.{},
+    h: []f32 = &.{},
+    wquery: []u16 = &.{},
+    wconv: []u16 = &.{},
     input: u64 = 0,
     w: u64 = 0,
     v: u64 = 0,
     out: u64 = 0,
+    h_in: u64 = 0,
+    wq_in: u64 = 0,
+    wc_in: u64 = 0,
+    proj_out: u64 = 0,
+    f_norm_b: cuda.Function = undefined,
+    f_norm_f: cuda.Function = undefined,
+    f_gate: cuda.Function = undefined,
 
     pub fn init(gpu: gpu_check.Gpu, s: cuda.Stream, module: cuda.Module, which: Which, control: bool) !Case {
         const symbol = switch (which) {
             inline else => |op| contract.registry.clefSymbol("ple." ++ @tagName(op)),
         };
-        return .{ .rig = .{ .gpu = gpu, .s = s }, .arena = .init(gpu.gpa), .which = which, .control = control, .f = try module.function(symbol) };
+        const r = contract.registry;
+        return .{
+            .rig = .{ .gpu = gpu, .s = s },
+            .arena = .init(gpu.gpa),
+            .which = which,
+            .control = control,
+            .f = try module.function(symbol),
+            .f_norm_b = try module.function(r.clefSymbol("ple.norm_bf16")),
+            .f_norm_f = try module.function(r.clefSymbol("ple.norm_f32")),
+            .f_gate = try module.function(r.clefSymbol("ple.gate")),
+        };
     }
 
     pub fn deinit(self: *Case) void {
@@ -69,17 +89,19 @@ pub const Case = struct {
             inline .norm_bf16, .norm_f32 => |op| if (self.control) "control clef_cuda ple." ++ @tagName(op) ++ " ignores gamma" else "clef_cuda ple." ++ @tagName(op),
             .gate => if (self.control) "control clef_cuda ple.gate uses the key twice" else "clef_cuda ple.gate",
             .conv => if (self.control) "control clef_cuda ple.conv skips the final channel tile" else "clef_cuda ple.conv",
+            .fused => if (self.control) "control clef_cuda ple.fused uses the key weight twice" else "clef_cuda ple.fused",
         };
         return .{
             .name = name,
             .accum = .f32,
             .depth = depth,
-            .ops = if (self.which == .gate) 16 else 6,
+            .ops = if (self.which == .gate or self.which == .fused) 16 else 6,
             .out = if (self.norm()) .bf16 else .f32,
-            .nan = if (self.which == .gate) .{ .stated = "fmax maps a NaN dot magnitude to the finite floor and the value row propagates nonfinite inputs" } else .propagate,
+            .nan = if (self.which == .gate) .{ .stated = "fmax maps a NaN dot magnitude to the finite floor and the value row propagates nonfinite inputs" } else if (self.which == .fused) .{ .stated = "nonfinite norms propagate, fmax maps a NaN dot magnitude to the finite floor and the value row propagates nonfinite inputs" } else .propagate,
             .in_place = self.which == .conv,
             .tiles = .{ .{ .size = if (self.which == .conv) 3 else 1 }, .{}, .{} },
             .served = if (self.which == .conv) shapes(4) else shapes(width),
+            .replaces = if (self.which == .fused) "ple.norm_bf16, ple.norm_f32, ple.gate then ple.norm_f32" else null,
         };
     }
 
@@ -110,6 +132,21 @@ pub const Case = struct {
                 for (self.x, 0..) |*x, i| x.* = if (i / wide == 0) 129 else -130;
                 for (self.weight, 0..) |*w, i| w.* = c.toBf16(if (i % 4 == 2) 129 else 128);
                 @memset(self.initial, 0);
+            },
+            .fused => {
+                // Integer squares stay FP32-exact in every order but drift under BF16; signs keep the dot +40.
+                for (self.x, 0..) |*x, i| {
+                    const m: f32 = @floatFromInt(15 + i % 4);
+                    x.* = if (i % width < 20) -m else m;
+                }
+                for (self.h, 0..) |*x, i| {
+                    const m: f32 = @floatFromInt(15 + (i * 3) % 4);
+                    x.* = if (i % width < 1024) -m else m;
+                }
+                @memset(self.weight, 0);
+                @memset(self.wquery, 0);
+                @memset(self.wconv, 0);
+                for (self.value, 0..) |*v, i| v.* = c.toBf16(@floatFromInt(3 + (i * 3) % 5));
             },
         }
     }
@@ -143,6 +180,16 @@ pub const Case = struct {
             self.initial = try a.alloc(f32, self.count());
             for (self.initial) |*x| x.* = rng.float(f32) * 2 - 1;
         }
+        if (self.which == .fused) {
+            self.h = try a.alloc(f32, self.count());
+            for (self.h) |*x| x.* = rng.float(f32) * 2 - 1;
+            self.wquery = try a.alloc(u16, wide);
+            self.wconv = try a.alloc(u16, wide);
+            for (self.wquery) |*q| q.* = c.toBf16(@as(f32, @floatFromInt(rng.intRangeAtMost(i32, -4, 4))) / 8);
+            for (self.wconv) |*q| q.* = c.toBf16(@as(f32, @floatFromInt(rng.intRangeAtMost(i32, -4, 4))) / 8);
+            self.value = try a.alloc(u16, shape.rows * width);
+            for (self.value) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
+        }
         if (fill == .stress) self.stress();
         if (fill == .nonfinite) {
             self.x[0] = std.math.nan(f32);
@@ -150,7 +197,7 @@ pub const Case = struct {
             self.x[2 * width] = -std.math.inf(f32);
             self.x[3 * width] = std.math.inf(f32);
             self.x[3 * width + 1] = -std.math.inf(f32);
-            if (self.which == .gate) {
+            if (self.which == .gate or self.which == .fused) {
                 for ([_]usize{ 0, width, 2 * width, 3 * width, 3 * width + 1 }) |i| self.weight[i] = c.toBf16(1);
                 self.value[width] = c.toBf16(std.math.nan(f32));
                 self.value[width + 1] = c.toBf16(std.math.inf(f32));
@@ -170,6 +217,15 @@ pub const Case = struct {
         self.w = if (self.control and self.norm()) try self.rig.scratch(weights * 2) else try self.rig.input(std.mem.sliceAsBytes(self.weight));
         if (self.which == .gate) self.v = try self.rig.input(std.mem.sliceAsBytes(self.value));
         if (self.which == .conv) self.v = try self.rig.input(std.mem.sliceAsBytes(self.initial));
+        if (self.which == .fused) {
+            self.h_in = try self.rig.input(std.mem.sliceAsBytes(self.h));
+            self.wq_in = try self.rig.input(std.mem.sliceAsBytes(self.wquery));
+            self.wc_in = try self.rig.input(std.mem.sliceAsBytes(self.wconv));
+            self.v = try self.rig.input(std.mem.sliceAsBytes(self.value));
+            self.out = try self.rig.output(self.count() * 4);
+            self.proj_out = try self.rig.output(self.count() * 2);
+            return true;
+        }
         self.out = try self.rig.output(self.count() * c.size(self.spec().out));
         return true;
     }
@@ -183,7 +239,55 @@ pub const Case = struct {
                 try common.copy(&self.rig, self.out, self.v, self.count() * 4);
                 try common.launch(&self.rig, self.f, if (self.control) 31 else 32, rows, 256, .{ self.input, self.w, self.out });
             },
+            .fused => try common.launch(&self.rig, self.f, rows * 4, 1, 32, .{ self.input, self.h_in, self.w, if (self.control) self.w else self.wq_in, self.v, self.wc_in, self.out, self.proj_out }),
         }
+    }
+
+    /// The four launches this kernel folds, on copies of the same inputs: change then the convolution input.
+    pub fn replaced(self: *Case) ![]const u8 {
+        const items = self.shape.rows * 4;
+        const key = try self.rig.scratch(items * width * 2);
+        const query = try self.rig.scratch(items * width * 2);
+        const bchange = try self.rig.scratch(items * width * 4);
+        const bproj = try self.rig.scratch(items * width * 2);
+        try common.launch(&self.rig, self.f_norm_b, items, 1, 32, .{ self.input, self.w, key });
+        try common.launch(&self.rig, self.f_norm_f, items, 1, 32, .{ self.h_in, self.wq_in, query });
+        try common.launch(&self.rig, self.f_gate, items, 1, 32, .{ key, query, self.v, bchange });
+        try common.launch(&self.rig, self.f_norm_f, items, 1, 32, .{ bchange, self.wc_in, bproj });
+        const nb = items * width * 4;
+        const pb = items * width * 2;
+        const out = try self.arena.allocator().alloc(u8, nb + pb);
+        @memcpy(out[0..nb], try self.rig.bytes(bchange, nb));
+        @memcpy(out[nb..], try self.rig.bytes(bproj, pb));
+        return out;
+    }
+
+    /// One item's change (out) and convolution input (proj) through all four folded stages.
+    fn fusedRow(self: *Case, r: usize, acc: c.Accum, order: g.Order, out: []f64, proj: []f64) void {
+        const start = r * width;
+        var terms: [width]f64 = undefined;
+        for (&terms, 0..) |*t, j| {
+            const z: f64 = self.x[start + j];
+            t.* = z * z;
+        }
+        const rk = 1 / @sqrt(sum(&terms, acc, order) / width + 1e-6);
+        for (&terms, 0..) |*t, j| {
+            const z: f64 = self.h[start + j];
+            t.* = z * z;
+        }
+        const rq = 1 / @sqrt(sum(&terms, acc, order) / width + 1e-6);
+        for (&terms, 0..) |*t, j| {
+            const kv = common.bf(@as(f64, self.x[start + j]) * rk * (1 + @as(f64, c.fromBf16(self.weight[start % wide + j]))));
+            const qv = common.bf(self.h[start + j] * rq * (1 + @as(f64, c.fromBf16(self.wquery[start % wide + j]))));
+            t.* = common.bf(kv * qv);
+        }
+        const score = sum(&terms, acc, order) / @sqrt(@as(f64, width));
+        const arg = if (score == 0) 0 else std.math.copysign(@sqrt(@max(@abs(score), 1e-6)), score);
+        const alpha = 1 / (1 + @exp(-arg));
+        for (0..width) |j| out[j] = alpha * c.fromBf16(self.value[r / 4 * width + j]);
+        for (&terms, 0..) |*t, j| t.* = out[j] * out[j];
+        const rc = 1 / @sqrt(sum(&terms, acc, order) / width + 1e-6);
+        for (0..width) |j| proj[j] = common.bf(out[j] * rc * (1 + @as(f64, c.fromBf16(self.wconv[start % wide + j]))));
     }
 
     fn convolution(self: *Case, i: usize, acc: c.Accum, order: g.Order) f64 {
@@ -221,7 +325,10 @@ pub const Case = struct {
     }
 
     pub fn reference(self: *Case, want: []f64, mag: []f64) !void {
-        for (0..self.shape.rows * 4) |r| self.row(r, .none, .sequential, want[r * width ..][0..width]);
+        if (self.which == .fused) {
+            var proj: [width]f64 = undefined;
+            for (0..self.shape.rows * 4) |r| self.fusedRow(r, .none, .sequential, want[r * width ..][0..width], &proj);
+        } else for (0..self.shape.rows * 4) |r| self.row(r, .none, .sequential, want[r * width ..][0..width]);
         for (want, mag) |*v, *m| {
             m.* = @abs(v.*);
             if (self.norm()) {
@@ -237,6 +344,11 @@ pub const Case = struct {
     }
 
     pub fn simulate(self: *Case, acc: c.Accum, order: g.Order, out: []f64) !void {
+        if (self.which == .fused) {
+            var proj: [width]f64 = undefined;
+            for (0..self.shape.rows * 4) |r| self.fusedRow(r, acc, order, out[r * width ..][0..width], &proj);
+            return;
+        }
         for (0..self.shape.rows * 4) |r| self.row(r, acc, order, out[r * width ..][0..width]);
         if (self.norm()) for (out) |*v| {
             v.* = common.bf(v.*);
@@ -245,6 +357,26 @@ pub const Case = struct {
 
     pub fn check(self: *Case, gate: g.Gate) !?[]const u8 {
         const out = try self.rig.outputBytes();
+        if (self.which == .fused) {
+            const items = self.shape.rows * 4;
+            if (gate != .nonfinite) {
+                if (!std.mem.eql(u8, out, try self.replaced())) return "change or projection differs from the four launches it replaces";
+                return null;
+            }
+            const nb = items * width * 4;
+            const change = out[0..nb];
+            const proj = out[nb..][0 .. items * width * 2];
+            var wc: [width]f64 = undefined;
+            var wp: [width]f64 = undefined;
+            for (0..items) |r| {
+                self.fusedRow(r, .none, .sequential, &wc, &wp);
+                for (0..width) |j| {
+                    if (c.classOf(c.read(.f32, change, r * width + j)) != c.classOf(wc[j])) return "change differs in nonfinite class";
+                    if (c.classOf(c.read(.bf16, proj, r * width + j)) != c.classOf(wp[j])) return "projection differs in nonfinite class";
+                }
+            }
+            return null;
+        }
         const s = self.spec();
         var want: [width]f64 = undefined;
         for (0..self.shape.rows * 4) |r| {

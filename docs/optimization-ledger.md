@@ -202,7 +202,7 @@ decode speed gate.
 | 27. Profiles | yes | yes | yes | yes |
 | 28. Scale index | ? | ? | ? | ? |
 | 29. DSpine | no (no drafter) | no (no drafter) | no (no drafter) | no (no drafter) |
-| 30. Small-kernel fusion | ? | ? | ? | ? |
+| 30. Small-kernel fusion | ? | ? | open C [#11115] | ? |
 | 31. Stream-tile prefetch | ? | ? | ? | ? |
 | 32. Filled-item prompt grid | ? | ? | ? | ? |
 | 33. Dependent launches | ? | ? | ? | ? |
