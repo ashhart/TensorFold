@@ -64,11 +64,19 @@ pub fn rotary(position: u64, i: usize) SinCos {
     return .{ .cs = @cos(angle), .sn = @sin(angle) };
 }
 
-/// The first `rotary_dim` of a head's 256 rotated as (i, i + rotary_dim / 2) pairs at `position`, the rest copied.
-pub fn rotate(x: []const u16, position: u64, out: []u16) void {
+pub const RotaryRow = [c.rotary_dim / 2]SinCos;
+
+/// The phase depends only on position, so every query and key head in every layer shares it.
+pub fn rotaryRow(position: u64) RotaryRow {
+    var row: RotaryRow = undefined;
+    for (&row, 0..) |*r, i| r.* = rotary(position, i);
+    return row;
+}
+
+/// Rotate (i, i + rotary_dim / 2) pairs, leaving the unrotated part of the head unchanged.
+pub fn rotate(x: []const u16, row: *const RotaryRow, out: []u16) void {
     const half = c.rotary_dim / 2;
-    for (0..half) |i| {
-        const r = rotary(position, i);
+    for (row, 0..) |r, i| {
         const a: f64 = f32of(x[i]);
         const b: f64 = f32of(x[i + half]);
         out[i] = bf16of64(a * r.cs - b * r.sn);
@@ -124,7 +132,7 @@ test "the rotation keeps a head's norm and leaves the unrotated dims as they wer
     const rnd = prng.random();
     for (&x) |*v| v.* = bf16of(rnd.floatNorm(f32));
     var out: [c.head_dim]u16 = undefined;
-    rotate(&x, 1234, &out);
+    rotate(&x, &rotaryRow(1234), &out);
     try std.testing.expectEqualSlices(u16, x[c.rotary_dim..], out[c.rotary_dim..]);
     var before: f64 = 0;
     var after: f64 = 0;
@@ -133,6 +141,30 @@ test "the rotation keeps a head's norm and leaves the unrotated dims as they wer
         after += @as(f64, f32of(b)) * f32of(b);
     }
     try std.testing.expect(@abs(before - after) <= 0x1p-6 * before);
-    rotate(&x, 0, &out);
+    rotate(&x, &rotaryRow(0), &out);
     try std.testing.expectEqualSlices(u16, &x, &out);
+}
+
+test "shared rotary phases preserve every bf16 bit across query and key heads" {
+    const half = c.rotary_dim / 2;
+    var prng = std.Random.DefaultPrng.init(18128);
+    const rng = prng.random();
+    for ([_]u64{ 0, 1, 127, 4096, 262143 }) |pos| {
+        const row = rotaryRow(pos);
+        for (0..c.query_heads + c.kv_heads) |_| {
+            var x: [c.head_dim]u16 = undefined;
+            for (&x) |*v| v.* = bf16of(rng.floatNorm(f32));
+            var got: [c.head_dim]u16 = undefined;
+            rotate(&x, &row, &got);
+            var want = x;
+            for (0..half) |i| {
+                const r = rotary(pos, i);
+                const a: f64 = f32of(x[i]);
+                const b: f64 = f32of(x[i + half]);
+                want[i] = bf16of64(a * r.cs - b * r.sn);
+                want[i + half] = bf16of64(b * r.cs + a * r.sn);
+            }
+            try std.testing.expectEqualSlices(u16, &want, &got);
+        }
+    }
 }
