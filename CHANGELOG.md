@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12029` **Unicode normalization:** Stream normalization by stable runs with stack-backed cluster scratch and exact parity across all four forms (thanks `@joshuaswarren`).
+
 - `#12023` **Checkpoint index planning:** Collect and validate unique shard paths in a single pass with exact error parity (thanks `@joshuaswarren`).
 
 - perf(dsv41): reuse `prefillPrice` index growth priced at `full` across smaller adaptive prefill steps (#12097). Thanks to @joshuaswarren.
