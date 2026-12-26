@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GGUF: append unchanged tokenizer JSON string spans in bulk (#12010).
+
 - GGUF metadata: borrowed fixed-width numeric arrays in O(1) for faster parsing (#12000).
 
 - Tokenizer: reused general BPE scratch buffers across pieces to cut arena growth (#11999).
