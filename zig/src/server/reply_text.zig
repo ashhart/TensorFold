@@ -34,11 +34,13 @@ pub const Openers = struct { calls: []const [2][]const u8, leads: []const []cons
 pub const shared_openers: Openers = .{ .calls = &calls, .leads = &leads };
 /// MiniMax-M3's servers also watch for its own block, which tool_minimax.zig rewrites as DSML once it closes.
 const mm_calls = calls ++ [_][2][]const u8{.{ "]<]minimax[>[<tool_call>", "]<]minimax[>[</tool_call>" }};
-const mm_leads = leads ++ [_][]const []const u8{&.{}};
+/// Its lead is the invoke tool_minimax.zig reads first: an opener without one is prose, which that rewrite keeps.
+const mm_leads = leads ++ [_][]const []const u8{&.{"]<]minimax[>[<invoke name=\""}};
 const mm_openers: Openers = .{ .calls = &mm_calls, .leads = &mm_leads };
 /// Mistral 5 servers also watch `[TOOL_CALLS]`, rewritten to `<tool_call>` by tool_mistral.zig.
 const mistral_calls = calls ++ [_][2][]const u8{.{ "[TOOL_CALLS]", "\x00" }};
-const mistral_openers: Openers = .{ .calls = &mistral_calls, .leads = &mm_leads };
+const bare_leads = leads ++ [_][]const []const u8{&.{}};
+const mistral_openers: Openers = .{ .calls = &mistral_calls, .leads = &bare_leads };
 /// The openers for a server's markers: family-specific blocks only where those markers are active.
 pub fn openersOf(m: Markers) Openers {
     return if (std.mem.eql(u8, m.close, mm_markers.close)) mm_openers else if (std.mem.eql(u8, m.close, mistral_markers.close)) mistral_openers else shared_openers;
@@ -563,6 +565,9 @@ test "reply text: MiniMax-M3's call opener is watched for only under MiniMax-M3'
     const mm = openersOf(mm_markers);
     try std.testing.expectEqualStrings("x = a[i", try hideInto(a, &out, "x = a[i]", false, false, mm));
     try std.testing.expectEqualStrings("Checking. ", try hideInto(a, &out, "Checking. ]<]minimax[>[<tool_call>]<]minimax[>[<invoke", false, false, mm));
+    // an opener with no invoke after it is prose, shown with what follows it; one an invoke may still follow waits
+    try std.testing.expectEqualStrings("Say ]<]minimax[>[<tool_call> hi", try hideInto(a, &out, "Say ]<]minimax[>[<tool_call> hi", false, false, mm));
+    try std.testing.expectEqualStrings("Say ", try hideInto(a, &out, "Say ]<]minimax[>[<tool_call>\n]<]minimax[>[<inv", false, false, mm));
 }
 /// ``{key: text}``: a streamed delta (role, content or reasoning_content).
 pub fn deltaOf(a: Allocator, key: []const u8, text: []const u8) Allocator.Error!Value {
