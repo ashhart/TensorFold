@@ -1,8 +1,9 @@
 //! Host tests of gpu_plan: 40- vs 80-core command-buffer cuts, their FLOP bounds, and the seam's buffer sequence.
 const std = @import("std");
 const t = std.testing;
-const config = @import("config.zig");
-const plan = @import("gpu_plan.zig");
+const mg = @import("muse_glimmer");
+const config = mg.config;
+const plan = mg.gpu_plan;
 
 fn glimmer() config.Config {
     var c: config.Config = .{};

@@ -1,6 +1,6 @@
 //! GPU-core-aware host planning for Muse Glimmer's Metal passes: it picks no kernel and changes no arithmetic.
 const std = @import("std");
-const config = @import("config.zig");
+pub const config = @import("config.zig");
 
 /// The smallest Metal 4 tensor GPU (the 10-core M5) sizes a pass when the IORegistry gives no core count.
 pub const fallback_cores: u32 = 10;
