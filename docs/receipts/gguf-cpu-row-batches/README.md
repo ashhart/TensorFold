@@ -14,3 +14,10 @@
 | Arm Neoverse-N2 | Q8_0 | 6.76 | 13.60 | 2.01x | 0.03% | 8.10 s | 3.94 s |
 
 Records, written and checked by `tools/perf_receipt.py`: [perf-receipt-q4km-x86_64.json](perf-receipt-q4km-x86_64.json), [perf-receipt-q80-x86_64.json](perf-receipt-q80-x86_64.json), [perf-receipt-q4km-aarch64.json](perf-receipt-q4km-aarch64.json), [perf-receipt-q80-aarch64.json](perf-receipt-q80-aarch64.json).
+
+To check the standalone projection benchmark, build it with Zig 0.17.0 and run a 17-row case (one batch plus a tail):
+
+```sh
+zig build-exe -O ReleaseFast -femit-bin=gguf-project-bench zig/src/core/gguf_project_bench.zig
+./gguf-project-bench q8_0 17 256 5
+```
