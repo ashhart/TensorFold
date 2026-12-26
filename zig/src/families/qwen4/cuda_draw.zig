@@ -16,6 +16,8 @@ pub fn Drawer(comptime C: type, comptime L: type, comptime B: type) type {
         buffers: usize = 0,
         draws: C.sample.Draws = undefined,
         greedy: C.Function = undefined,
+        greedy_part: ?C.Function = null,
+        greedy_final: ?C.Function = null,
         mask: C.Function = undefined,
         pub fn bytes(vocab: usize, rows: usize, streams: usize) !usize {
             if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(i32) / vocab) return error.Qwen4DrawShape;
@@ -41,6 +43,11 @@ pub fn Drawer(comptime C: type, comptime L: type, comptime B: type) type {
             out.output = try b.allocate((rows + streams) * 4);
             out.buffers = 2;
             return out;
+        }
+        /// Borrow HcOpt's already-loaded 128-block BF16 argmax kernels (engine outlives drawer).
+        pub fn attachFastArgmax(d: *Self, part: ?C.Function, final: ?C.Function) void {
+            d.greedy_part = part;
+            d.greedy_final = final;
         }
         pub fn deinitDrained(d: *Self) void {
             if (d.buffers == 2) d.backend.release(d.output);
@@ -83,6 +90,13 @@ pub fn Drawer(comptime C: type, comptime L: type, comptime B: type) type {
                 const off = d.rows * @sizeOf(C.sample.Rule);
                 try d.backend.write(d.meta, off, std.mem.sliceAsBytes(pos[0..n]));
                 try d.draws.drawRows(d.backend.stream, ptr, d.vocab, d.meta.ptr, try d.meta.at(off), output, n, null);
+            } else if (n == 1 and bits.len == 0 and d.vocab >= 4096 and d.vocab <= std.math.maxInt(c_int) and (ptr & 15) == 0 and (d.meta.ptr & 7) == 0 and d.meta.len >= 128 * 16 and d.greedy_part != null and d.greedy_final != null) {
+                var ap: C.Args = .{};
+                inline for (.{ ptr, d.meta.ptr, @as(c_int, @intCast(d.vocab)) }) |v| ap.add(v);
+                try C.launch.launch(d.greedy_part.?, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 } }, d.backend.stream, &ap);
+                var af: C.Args = .{};
+                inline for (.{ d.meta.ptr, @as(c_int, 128), output }) |v| af.add(v);
+                try C.launch.launch(d.greedy_final.?, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, d.backend.stream, &af);
             } else {
                 var args: C.Args = .{};
                 args.add(ptr);

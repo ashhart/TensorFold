@@ -28,6 +28,17 @@ pub const cuda = [_]R{
     rec("qwen4_hc", "tf_qwen4_argmax_bf16_final", 128),
 };
 
+/// 0-ULP Qwen4 wide GDN (#8394), fused M=1 conv save, and HC launches; resources stay pending until measured per SM.
+pub const pending = [_]R{
+    rec("qwen4_gdn", "qwen4_gdn_m1_step_save", 128),
+    rec("qwen4_gdn", "qwen4_gdn_prepare", 128),
+    rec("qwen4_gdn", "qwen4_gdn_recur", 64),
+    rec("qwen4_gdn", "qwen4_gdn_recur_fast", 128),
+    rec("qwen4_gdn", "qwen4_gdn_finish", 128),
+    rec("qwen4_hc", "tf_qwen4_hc_writeback_norm_2048_4_fast", 256),
+    rec("qwen4_hc", "tf_qwen4_hc_pointwise_vec", 256),
+};
+
 pub const cuda_133 = [_]O{
     ov("qwen4_gdn", "qwen4_gdn_m1_step", .{ .{ .regs = 32, .static = 1096, .bound = 128 }, .{ .regs = 34, .static = 1096, .bound = 128 }, .{ .regs = 34, .static = 1096, .bound = 128 }, .{ .regs = 38, .static = 1096, .bound = 128 }, .{ .regs = 38, .static = 1096, .bound = 128 } }),
     ov("qwen4_gdn", "qwen4_gdn_m1_norm", .{ .{ .regs = 22, .static = 516, .bound = 128 }, .{ .regs = 21, .static = 516, .bound = 128 }, .{ .regs = 21, .static = 516, .bound = 128 }, .{ .regs = 21, .static = 516, .bound = 128 }, .{ .regs = 21, .static = 516, .bound = 128 } }),
