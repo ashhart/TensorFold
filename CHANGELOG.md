@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Decode: bit-exact BF16 integer-key argmax across decode backends (Refs #11478) (#12027).
+
 - Server: write SSE JSON directly into the frame buffer (#12015).
 
 - CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
