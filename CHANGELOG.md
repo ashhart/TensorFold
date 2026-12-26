@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: add opt-in default-off SiOQ-Switch multi-model scheduler behind `TF_SIOQ_SWITCH` (credit @gilby)
+
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
 
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
