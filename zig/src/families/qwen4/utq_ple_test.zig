@@ -1,4 +1,4 @@
-//! NF4 n-gram rows: the threaded prefill batch gives each row's own bits, and the named pages cover what a row reads.
+//! NF4 n-gram rows: threaded prefill matches scalar bits, and advised pages cover every row read.
 const std = @import("std");
 const serve = @import("utq_serve.zig");
 const t = std.testing;

@@ -366,15 +366,23 @@ pub const ComputeEncoder = struct {
 
     /// Later dispatches see every buffer write before this point (concurrent encoders).
     pub fn barrier(self: ComputeEncoder) void {
-        if (self.slot()) |s| return s.barrier(self.id);
-        objc.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
+        self.barrierWith(objc);
     }
 
-    /// While on, dispatches must be independent and may run together; both edges are barriers. Metal 3 keeps its order.
+    fn barrierWith(self: ComputeEncoder, comptime runtime: type) void {
+        if (self.slot()) |s| return s.barrierWith(runtime, self.id);
+        runtime.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
+    }
+
+    /// While on, independent dispatches may overlap between barriers; Metal 3 keeps its order.
     pub fn overlap(self: ComputeEncoder, on: bool) void {
-        const s = self.slot() orelse return self.barrier();
+        self.overlapWith(objc, on);
+    }
+
+    fn overlapWith(self: ComputeEncoder, comptime runtime: type, on: bool) void {
+        const s = self.slot() orelse return self.barrierWith(runtime);
         s.held = false;
-        s.barrier(self.id);
+        s.barrierWith(runtime, self.id);
         s.held = on;
     }
 
@@ -462,6 +470,41 @@ test "Metal submission stages: Metal 4 compute waits before dispatch and blit wa
     try std.testing.expectEqual(@as(?usize, metal4.stage_dispatch), Fake.calls[2].stages);
     try std.testing.expectEqualStrings("waitForFence:beforeEncoderStages:", Fake.calls[3].selector);
     try std.testing.expectEqual(@as(?usize, metal4.stage_blit), Fake.calls[3].stages);
+}
+
+test "Metal submission stages: overlap holds Metal 4 barriers and orders Metal 3" {
+    const Fake = struct {
+        var names: [8][]const u8 = undefined;
+        var len: usize = 0;
+
+        pub fn msg(comptime Ret: type, _: anytype, comptime name: [:0]const u8, _: anytype) Ret {
+            comptime std.debug.assert(Ret == void);
+            names[len] = name;
+            len += 1;
+        }
+    };
+    var enc_obj: u8 = 0;
+    const enc_id: Id = @ptrCast(&enc_obj);
+    var state: metal4.State = .{ .device = enc_id, .queue = enc_id, .event = enc_id, .residency = .{ .sets = @splat(enc_id) }, .table = undefined };
+    var slot: metal4.Slot = .{ .q = &state, .cb = enc_id, .allocator = enc_id, .table = enc_id, .block = undefined };
+    slot.serial = true;
+    slot.dirty = true;
+    const m4_enc: ComputeEncoder = .{ .id = enc_id, .m4 = &slot };
+    Fake.len = 0;
+    m4_enc.overlapWith(Fake, true);
+    slot.dirty = true;
+    m4_enc.barrierWith(Fake);
+    try std.testing.expect(slot.held and slot.dirty);
+    try std.testing.expectEqual(@as(usize, 1), Fake.len);
+    m4_enc.overlapWith(Fake, false);
+    try std.testing.expect(!slot.held and !slot.dirty);
+    try std.testing.expectEqual(@as(usize, 2), Fake.len);
+    for (Fake.names[0..2]) |n| try std.testing.expectEqualStrings("barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", n);
+    Fake.len = 0;
+    (ComputeEncoder{ .id = enc_id }).overlapWith(Fake, true);
+    (ComputeEncoder{ .id = enc_id }).overlapWith(Fake, false);
+    try std.testing.expectEqual(@as(usize, 2), Fake.len);
+    for (Fake.names[0..2]) |n| try std.testing.expectEqualStrings("memoryBarrierWithScope:", n);
 }
 
 test "Metal wait: the bound counts awake time, not time the Mac slept" {
