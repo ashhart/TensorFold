@@ -93,13 +93,16 @@ fn applyShare(h: *api.LaneHost, backend: Model) void {
     h.share.p = 1 - steps_decode_share;
 }
 
-/// Prompt steps with `decode_share` (--decode-share, refused outside [0, 1)): above 0, or as `stepsFromEnv` says.
-pub fn stepsFor(decode_share: ?f64) !bool {
+/// Prompt steps for `slots` lanes: --decode-share above 0 or `stepsFromEnv`; unset, any slot beside another steps.
+pub fn stepsFor(decode_share: ?f64, slots: u32) !bool {
     if (decode_share) |x| {
         if (!(x >= 0 and x < 1)) return error.BadDecodeShare;
         if (x > 0) return true;
     }
-    return stepsFromEnv();
+    if (try stepsFromEnv()) return true;
+    // an explicit --decode-share 0 or TF_DSV41_PREFILL_PIECES=0 keeps prompts whole, as before #11854
+    if (decode_share != null or try @import("sys").environment.read(?bool, "TF_DSV41_PREFILL_PIECES", null) != null) return false;
+    return slots > 1; // a second long prompt no longer holds a decoding stream's replies for its whole fill
 }
 
 /// Prompt steps for a target with pieces: TF_DSV41_PREFILL_PIECES=1, or LaneHost's srpt order or a prompt share set.
@@ -201,7 +204,7 @@ pub const Served = struct {
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;
-        // whole prompts only: steps, planned rounds and the phase wrapper run pieces that never score the prompt rows
+        // prompt rows from whole prompts: steps run one that asks for them whole; planned rounds never score them
         s.host.info_.prompt_logprobs = s.core.backend.vtable.prompt_rows and backend.rounds == null;
         s.host.info_.draft_sources = draftSources(dspark_on, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: a backend whose state is per thread binds it there
