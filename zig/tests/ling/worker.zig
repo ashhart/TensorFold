@@ -68,7 +68,8 @@ pub fn main(init: std.process.Init) !void {
     defer queue.deinit();
     const keepalive_queue = try device.queue();
     defer keepalive_queue.deinit();
-    var k = try ling.kernels.Kernels.init(gpa, device, device.tensorUnits());
+    const want_m4 = try ling.kernels.wantMetal4(device);
+    var k = try ling.kernels.Kernels.init(gpa, device, want_m4);
     defer k.deinit();
 
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -81,6 +82,10 @@ pub fn main(init: std.process.Init) !void {
     var experts = try ling.graph.Graph.loadWorkerExperts(gpa, io, device, dir, expert_lo, expert_hi);
     defer experts.deinit();
     const c = experts.c;
+    const eff_hi = if (expert_hi == 0) c.experts else expert_hi;
+    if (!ling.kernels.validWorkerRange(c.quant == .fp8_block128, expert_lo, eff_hi, c.experts)) {
+        return error.BadRdmaConfig;
+    }
     const ep_meta: ling.rdma_moe.EpMeta = .{
         .layers = c.layers,
         .dense_layers = c.dense_layers,
@@ -89,7 +94,8 @@ pub fn main(init: std.process.Init) !void {
         .experts = c.experts,
         .topk = c.topk,
         .expert_lo = expert_lo,
-        .expert_hi = expert_hi,
+        .expert_hi = eff_hi,
+        .fp8_path = if (k.usesFp8Nax()) ling.rdma_moe.fp8_path_nax else ling.rdma_moe.fp8_path_simd,
         .config_hash = cfg_hash,
     };
 

@@ -141,9 +141,14 @@ pub fn validFp8MoeArgs(a: Fp8MoeArgs) bool {
 
 pub fn validRdmaSplit(is_fp8: bool, expert_split: u32, experts: u32) bool {
     if (!is_fp8) return false;
-    if (experts < 2 or expert_split == 0 or expert_split >= experts) return false;
-    if (expert_split > 512 or experts - expert_split > 512) return false;
+    if (experts < 2 or expert_split != experts / 2) return false;
+    if (expert_split == 0 or expert_split > 512 or experts - expert_split > 512) return false;
     return true;
+}
+
+/// Validate Rank-1 worker range `[expert_lo, expert_hi)` matches the half split `[experts/2, experts)`.
+pub fn validWorkerRange(is_fp8: bool, expert_lo: u32, expert_hi: u32, experts: u32) bool {
+    return validRdmaSplit(is_fp8, expert_lo, experts) and expert_hi == experts;
 }
 
 /// Exact FP32 reference for split-invariant MoE combine: bfloat(shared + (lo_sum + hi_sum)).
@@ -194,11 +199,20 @@ test "fp8Moe host validation and ABI layout" {
     try t.expect(validRdmaSplit(true, 256, 512));
     try t.expect(!validRdmaSplit(false, 256, 512));
     try t.expect(!validRdmaSplit(true, 0, 512));
+    try t.expect(!validRdmaSplit(true, 200, 512));
+    try t.expect(!validRdmaSplit(true, 255, 512));
+    try t.expect(!validRdmaSplit(true, 257, 512));
     try t.expect(!validRdmaSplit(true, 512, 512));
     try t.expect(!validRdmaSplit(true, 256, 256));
     try t.expect(!validRdmaSplit(true, 256, 128));
     try t.expect(!validRdmaSplit(true, 1, 1));
     try t.expect(validRdmaSplit(true, 128, 256));
+    try t.expect(!validRdmaSplit(true, 100, 256));
+    try t.expect(validWorkerRange(true, 256, 512, 512));
+    try t.expect(validWorkerRange(true, 128, 256, 256));
+    try t.expect(!validWorkerRange(false, 256, 512, 512));
+    try t.expect(!validWorkerRange(true, 200, 512, 512));
+    try t.expect(!validWorkerRange(true, 256, 500, 512));
 }
 
 test "EP=2 FP32 combine matches single-node bit-for-bit across interleaved experts" {
@@ -214,4 +228,15 @@ test "EP=2 FP32 combine matches single-node bit-for-bit across interleaved exper
     }
     const ep2 = f32ToBf16Rn(shared + (lo_rank0 + hi_rank1));
     try t.expectEqual(single, ep2);
+
+    // Non-half split (200) shifts BF16 rounding vs half split (256), which is why only experts/2 is admitted.
+    const ce_experts = [_]u32{ 166, 179, 59, 219, 496, 49, 51, 356 };
+    const ce_terms = [_]f32{ -0x1.d9c40cp-33, -0x1.1101bap-25, -0x1.0151a8p-31, 0x1.681538p-29, -0x1.309018p-30, 0x1.096132p-28, 0x1.d0f6aep-32, 0x1.000174p-8 };
+    const single_256 = epCombineBitExact(&ce_terms, &ce_experts, 1.0, 256, null);
+    const ep_256 = epCombineBitExact(&ce_terms, &ce_experts, 1.0, 256, 256);
+    const ep_200 = epCombineBitExact(&ce_terms, &ce_experts, 1.0, 256, 200);
+    try t.expectEqual(@as(u16, 0x3f81), single_256);
+    try t.expectEqual(single_256, ep_256);
+    try t.expect(ep_200 != single_256);
+    try t.expect(!validRdmaSplit(true, 200, 512));
 }

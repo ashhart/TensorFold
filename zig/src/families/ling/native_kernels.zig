@@ -31,7 +31,13 @@ pub const seg_commit = types.seg_commit;
 pub const mla_splits = types.mla_splits;
 pub const partFloats = types.partFloats;
 pub const validRdmaSplit = types.validRdmaSplit;
+pub const validWorkerRange = types.validWorkerRange;
 pub const validFp8MoeArgs = types.validFp8MoeArgs;
+
+/// Whether Metal 4 NAX kernels are requested via `TF_METAL4` (defaults to `device.tensorUnits()`).
+pub fn wantMetal4(device: mtl.Device) !bool {
+    return @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
+}
 
 pub const Kernels = struct {
     rows_bf16: [4]mtl.Pipeline,
@@ -91,6 +97,11 @@ pub const Kernels = struct {
 
     pub fn deinit(k: *Kernels) void {
         init_mod.deinitKernels(k);
+    }
+
+    /// True when FP8 MoE dispatches on the Metal 4 NAX path instead of Metal 3 SIMD.
+    pub fn usesFp8Nax(k: *const Kernels) bool {
+        return k.fp8_moe_gu_nax != null and k.fp8_moe_down_nax != null;
     }
 
     pub fn rows(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, args: RowsArgs) void {
@@ -398,7 +409,7 @@ pub const Kernels = struct {
         e.useResource(slab, mtl.ResourceUsage.read);
         const local_n = a.expert_hi - a.expert_lo;
         const pairs = a.rows * a.top_k;
-        const use_nax = sc != null and local_n > 0 and local_n <= 512 and k.fp8_moe_gu_nax != null and k.fp8_moe_down_nax != null;
+        const use_nax = sc != null and local_n > 0 and local_n <= 512 and k.usesFp8Nax();
         if (use_nax) {
             const fs = sc.?;
             const max_tiles = @min(pairs, local_n + pairs / 16);

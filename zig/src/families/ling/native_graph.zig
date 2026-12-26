@@ -220,7 +220,7 @@ pub const Graph = struct {
         const expert_hi = if (req_hi == 0) c.experts else req_hi;
         if (expert_lo != 0 or expert_hi != c.experts) {
             if (c.quant != .fp8_block128) return error.UnsupportedQuant;
-            if (expert_lo >= expert_hi or expert_hi > c.experts) return error.BadTensorShape;
+            if (expert_lo != 0 or !kernels.validRdmaSplit(true, expert_hi, c.experts)) return error.BadRdmaConfig;
         }
 
         var r = try Reader.open(gpa, io, dir);
@@ -304,7 +304,7 @@ pub const Graph = struct {
         const c = try config.parse(gpa, cfg_bytes, &why);
         if (c.quant != .fp8_block128) return error.UnsupportedQuant;
         const eff_hi = if (expert_hi == 0) c.experts else expert_hi;
-        if (expert_lo >= eff_hi or eff_hi > c.experts or eff_hi - expert_lo > 512) return error.BadTensorShape;
+        if (!kernels.validWorkerRange(true, expert_lo, eff_hi, c.experts)) return error.BadRdmaConfig;
 
         var r = try Reader.open(gpa, io, dir);
         defer r.deinit();

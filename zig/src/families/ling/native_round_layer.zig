@@ -9,6 +9,16 @@ const State = @import("native_state.zig").State;
 const Scratch = @import("native_scratch.zig").Scratch;
 const Ref = kernels.Ref;
 
+pub const SparseRun = struct { start: u32, count: u32, is_sparse: bool };
+
+/// Next contiguous run of rows with uniform dense/sparse eligibility at `sparse_thresh`.
+pub fn nextSparseRun(mr: []const kernels.MlaRow, from: u32, sparse_thresh: u32) SparseRun {
+    const is_sp = mr[from].pos + 1 >= sparse_thresh;
+    var end: u32 = from + 1;
+    while (end < mr.len and (mr[end].pos + 1 >= sparse_thresh) == is_sp) : (end += 1) {}
+    return .{ .start = from, .count = end - from, .is_sparse = is_sp };
+}
+
 pub fn linearProjRows(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, in: Ref, w: Linear, out: Ref, rows_n: u32, K: u32, N: u32, x_stride: u32, y_stride: u32, f32_out: bool) void {
     _ = sc;
     if (g.row_major_bf16 and k.bf16_nax != null and x_stride == K) {
@@ -131,15 +141,16 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
     e.barrier();
 
     if (need_sparse) {
-        // Partition any batch at sparse_thresh so dense and sparse rows stay 0-ULP invariant across all row counts.
+        // Partition batches at sparse_thresh so dense and sparse rows stay 0-ULP invariant across row counts.
+        const base_row = mrows_ref.off / @sizeOf(kernels.MlaRow);
+        const mr = mrows_ref.buf.slice(kernels.MlaRow, base_row + rows_n)[base_row..][0..rows_n];
         const max_scored: u32 = ((sc.max_pos + 1) / c.index_compress_ratio + 3) / 4 * 4;
         const score_chunk: u32 = @max(@as(u32, 1), sc.csa_scores_floats / @max(max_scored, 1));
         var r0: u32 = 0;
         while (r0 < rows_n) {
-            const is_sp = (sc.row_pos[r0] + 1 >= sparse_thresh);
-            var r1: u32 = r0 + 1;
-            while (r1 < rows_n and (sc.row_pos[r1] + 1 >= sparse_thresh) == is_sp) : (r1 += 1) {}
-            const rc: u32 = r1 - r0;
+            const run = nextSparseRun(mr, r0, sparse_thresh);
+            const is_sp = run.is_sparse;
+            const rc: u32 = run.count;
             const q_sub = sc.ref("q").at(@as(usize, r0) * qw * 2);
             const qlat_sub = sc.ref("qlat").at(@as(usize, r0) * c.mla_heads * c.kv_lora * 4);
             const mr_sub = mrows_ref.at(@as(usize, r0) * @sizeOf(kernels.MlaRow));
@@ -169,7 +180,7 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
                 k.mlaMerge(e, sc.ref("partial"), mr_sub, olat_sub, sub_ma);
                 e.barrier();
             }
-            r0 = r1;
+            r0 += rc;
         }
     } else {
         k.mlaAttend(e, sc.ref("q"), sc.ref("qlat"), mrows_ref, sc.ref("partial"), ma);
@@ -276,7 +287,7 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
                 },
                 .fp8 => |fp8| {
                     const out_ref = if (ep_f32_out) sc.ref("rdma_local") else sc.ref("delta");
-                    const ep_mid: u32 = if (g.remote_moe) |rc| rc.expert_split else c.experts / 2;
+                    const ep_mid: u32 = c.experts / 2;
                     k.fp8Moe(e, xin, fp8.slab, .{ .buf = fp8.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), out_ref, sc.fp8ScratchRows(c, rows_n), .{
                         .rows = rows_n,
                         .hidden = H,
@@ -304,4 +315,44 @@ pub fn encodeLayer(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratc
         k.addRmsNorm(e, sc.ref("x"), sc.ref("delta"), .{ .buf = next_w }, sc.ref("xin"), rows_n, .{ .D = H, .x_stride = H, .y_stride = H, .eps = g.c.eps });
         e.barrier();
     }
+}
+
+test "CSA dense/sparse partition handles >1024-row batches straddling sparse_thresh" {
+    const t = std.testing;
+    const sparse_thresh: u32 = 2064;
+    // 2048-row second prefill chunk starting at pos 1024: rows [0..1039) dense, [1039..2048) sparse.
+    var rows_2048: [2048]kernels.MlaRow = undefined;
+    for (&rows_2048, 0..) |*r, idx| r.* = .{ .slot = 0, .pos = 1024 + @as(u32, @intCast(idx)) };
+    const r_dense = nextSparseRun(&rows_2048, 0, sparse_thresh);
+    try t.expectEqual(SparseRun{ .start = 0, .count = 1039, .is_sparse = false }, r_dense);
+    const r_sparse = nextSparseRun(&rows_2048, r_dense.count, sparse_thresh);
+    try t.expectEqual(SparseRun{ .start = 1039, .count = 1009, .is_sparse = true }, r_sparse);
+    try t.expectEqual(@as(u32, 2048), r_dense.count + r_sparse.count);
+
+    // 4096-row multi-segment batch alternating dense and sparse past index 1024.
+    const rows_4096 = try t.allocator.alloc(kernels.MlaRow, 4096);
+    defer t.allocator.free(rows_4096);
+    for (rows_4096, 0..) |*r, idx| {
+        const u: u32 = @intCast(idx);
+        const pos: u32 = if (u < 1500) u else if (u < 2600) sparse_thresh + (u - 1500) else if (u < 3100) u - 2600 else sparse_thresh + 500 + (u - 3100);
+        r.* = .{ .slot = u / 1500, .pos = pos };
+    }
+    const want = [_]SparseRun{
+        .{ .start = 0, .count = 1500, .is_sparse = false },
+        .{ .start = 1500, .count = 1100, .is_sparse = true },
+        .{ .start = 2600, .count = 500, .is_sparse = false },
+        .{ .start = 3100, .count = 996, .is_sparse = true },
+    };
+    var at: u32 = 0;
+    var seg: usize = 0;
+    while (at < rows_4096.len) : (seg += 1) {
+        const got = nextSparseRun(rows_4096, at, sparse_thresh);
+        try t.expectEqual(want[seg], got);
+        for (rows_4096[got.start .. got.start + got.count]) |m| {
+            try t.expectEqual(got.is_sparse, m.pos + 1 >= sparse_thresh);
+        }
+        at += got.count;
+    }
+    try t.expectEqual(want.len, seg);
+    try t.expectEqual(@as(u32, 4096), at);
 }
