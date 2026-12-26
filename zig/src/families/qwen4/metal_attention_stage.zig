@@ -4,7 +4,7 @@ const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 
-/// TF_Q4_ROWPAR_QKN=1 loads the staged prep on queues without the cache-write pipeline (default off).
+/// TF_Q4_ROWPAR_QKN=1 loads the staged prep on queues without the cache-write pipeline (default off; on for UTQ).
 pub const env_name = "TF_Q4_ROWPAR_QKN";
 pub const name = "qwen4_attn_prep_stage";
 pub const threads: usize = 256;
