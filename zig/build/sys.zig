@@ -10,7 +10,8 @@ pub fn wire(b: *std.Build) void {
     var asd_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var diet_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
     var pack_cores: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
-    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets, .diet_targets = &diet_targets, .pack_cores = &pack_cores };
+    var tfimage_targets: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
+    var w: Walk = .{ .b = b, .seen_steps = &seen_steps, .seen_mods = &seen_mods, .per_target = &per_target, .memory_targets = &memory_targets, .asd_targets = &asd_targets, .diet_targets = &diet_targets, .pack_cores = &pack_cores, .tfimage_targets = &tfimage_targets };
     for (b.top_level_steps.values()) |top| w.step(&top.step);
 }
 
@@ -24,6 +25,7 @@ const Walk = struct {
     asd_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     diet_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     pack_cores: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module),
+    tfimage_targets: *std.StringHashMapUnmanaged(*std.Build.Module),
     cli_opts: ?*std.Build.Step.Options = null,
 
     fn step(w: *Walk, s: *std.Build.Step) void {
@@ -52,7 +54,7 @@ const Walk = struct {
                 m.addImport("flashnext_memory", w.memory(target));
             const needs_cli_opts = ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or
                 ends(path, "cli/cli_wiring_ux_test.zig") or ends(path, "cli/tests.zig") or ends(path, "cli/update_cmd.zig") or
-                ends(path, "cli/bench.zig") or ends(path, "cli/bench_test.zig") or
+                ends(path, "cli/bench.zig") or ends(path, "cli/bench_test.zig") or ends(path, "cli/image_cmd_test.zig") or
                 ends(path, "src/main.zig");
             if (needs_cli_opts and !m.import_table.contains("cli_build_options"))
                 m.addOptions("cli_build_options", w.cliOptions());
@@ -66,6 +68,13 @@ const Walk = struct {
                 ends(path, "cli/delta_test.zig") or ends(path, "src/main.zig");
             if (needs_tfdelta and !m.import_table.contains("tfdelta")) if (m.import_table.get("core")) |core|
                 m.addImport("tfdelta", w.tfdelta(m, core, target));
+            const needs_tfimage = std.mem.indexOf(u8, path, "src/cli/") != null or
+                std.mem.indexOf(u8, path, "src/server/") != null or
+                std.mem.indexOf(u8, path, "src\\cli\\") != null or
+                std.mem.indexOf(u8, path, "src\\server\\") != null or
+                ends(path, "src/main.zig");
+            if (needs_tfimage and !m.import_table.contains("tfimage"))
+                m.addImport("tfimage", w.tfimage(target));
         };
         for (m.import_table.values()) |dep| w.module(dep, target);
     }
@@ -110,6 +119,17 @@ const Walk = struct {
         const key = target.result.zigTriple(w.b.allocator) catch @panic("OOM");
         const slot = w.diet_targets.getOrPut(w.b.allocator, key) catch @panic("OOM");
         if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{ .root_source_file = w.b.path("zig/src/core/boot_diet/image.zig"), .target = target });
+        return slot.value_ptr.*;
+    }
+
+    fn tfimage(w: *Walk, target: std.Build.ResolvedTarget) *std.Build.Module {
+        const key = target.result.zigTriple(w.b.allocator) catch @panic("OOM");
+        const slot = w.tfimage_targets.getOrPut(w.b.allocator, key) catch @panic("OOM");
+        if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{
+            .root_source_file = w.b.path("zig/src/formats/tfimage/root.zig"),
+            .target = target,
+            .link_libc = true,
+        });
         return slot.value_ptr.*;
     }
 

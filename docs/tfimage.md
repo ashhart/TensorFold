@@ -3,10 +3,27 @@
 A model image is one file, `model.tfimage`, that holds a checkpoint and what each chip needs to run it.
 This page specifies version 1 of the format. The code is in `zig/src/formats/tfimage/`.
 
-No command builds or runs an image yet. Today the format is a library with host tests, which need no GPU:
+## Commands
+
+Build, inspect, verify, and serve `.tfimage` checkpoints directly from `tensorfold`:
+
+```sh
+tensorfold image build <model_dir|file.gguf> -o <out.tfimage> [--sign-key <key>] [--json]
+tensorfold image inspect <file.tfimage> [--json]
+tensorfold image verify <file.tfimage> [--pubkey <key>] [--json]
+tensorfold serve <file.tfimage> [--image-pubkey <key>] [serve flags]
+```
+
+- `image build` packs weights, config, and tokenizer files byte for byte into a verified `.tfimage`, signs its ID when `--sign-key` is given (32/64 raw bytes or 64/128 hex chars), and verifies every payload leaf back before returning `0`.
+- `image inspect` validates the header, image ID, section table, padding, Merkle roots, signature block, and canonical manifest, printing a text or `--json` summary.
+- `image verify` performs full fail-closed Merkle verification across every payload leaf (`verifyAll`) and checks the Ed25519 signature against `--pubkey` (64 hex chars or a key file) when provided, exiting `0` only on an exact pass.
+- `serve <file.tfimage>` verifies the entire image (and `--image-pubkey` when supplied), stages verified checkpoint sections byte for byte into an isolated temporary directory cleaned up on exit, and refuses `--slide` because `.tfimage` checkpoints are read-only.
+
+Host tests run without a GPU:
 
 ```sh
 zig build test-tfimage-host
+zig build test-image-cli-host
 ```
 
 ## Sections
