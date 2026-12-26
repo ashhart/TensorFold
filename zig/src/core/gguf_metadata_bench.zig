@@ -20,10 +20,10 @@ fn fingerprint(doc: *const gguf.Document) [32]u8 {
     for (doc.metadata) |entry| {
         addBytes(&hash, entry.key);
         const value = doc.get(entry.key).?;
-        add(&hash, @intFromEnum(value));
+        add(&hash, @backingInt(value));
         switch (value) {
             .array => |array| {
-                add(&hash, @intFromEnum(array.kind));
+                add(&hash, @backingInt(array.kind));
                 add(&hash, array.len);
                 addBytes(&hash, array.bytes);
             },
@@ -35,7 +35,7 @@ fn fingerprint(doc: *const gguf.Document) [32]u8 {
     for (doc.tensors) |tensor| {
         addBytes(&hash, tensor.name);
         const indexed = doc.getTensor(tensor.name).?;
-        add(&hash, @intFromEnum(indexed.kind));
+        add(&hash, @backingInt(indexed.kind));
         add(&hash, indexed.rank);
         add(&hash, indexed.shape);
         add(&hash, indexed.offset);
