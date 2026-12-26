@@ -309,20 +309,32 @@ fn pixels(a: Allocator, arena: Allocator, h: Header, bits: usize, info: *const I
     return rgba;
 }
 
-/// The PNG filters reversed: None, Sub, Up, Average and Paeth, `bpp` bytes back for the pixel to the left.
+/// Dispatch once per row. Only Average and Paeth need both neighboring rows and left bytes.
 fn unfilter(kind: u8, row: []u8, prev: ?[]const u8, bpp: usize) error{Invalid}!void {
-    if (kind > 4) return error.Invalid;
-    for (row, 0..) |*v, i| {
-        const left: u8 = if (i >= bpp) row[i - bpp] else 0;
-        const up: u8 = if (prev) |p| p[i] else 0;
-        const corner: u8 = if (prev != null and i >= bpp) prev.?[i - bpp] else 0;
-        v.* +%= switch (kind) {
-            1 => left,
-            2 => up,
-            3 => @intCast((@as(u16, left) + up) >> 1),
-            4 => paeth(left, up, corner),
-            else => 0,
-        };
+    switch (kind) {
+        0 => {},
+        1 => for (row[bpp..], 0..) |*v, i| {
+            v.* +%= row[i];
+        },
+        2 => if (prev) |above| {
+            for (row, above) |*v, up| v.* +%= up;
+        },
+        inline 3, 4 => |filter| {
+            const above = prev orelse {
+                for (row[bpp..], 0..) |*v, i| {
+                    v.* +%= if (filter == 3) row[i] >> 1 else row[i];
+                }
+                return;
+            };
+            for (row[0..bpp], above[0..bpp]) |*v, up| {
+                v.* +%= if (filter == 3) up >> 1 else up;
+            }
+            for (row[bpp..], above[bpp..], 0..) |*v, up, i| {
+                const left = row[i];
+                v.* +%= if (filter == 3) @intCast((@as(u16, left) + up) >> 1) else paeth(left, up, above[i]);
+            }
+        },
+        else => return error.Invalid,
     }
 }
 
@@ -409,6 +421,40 @@ fn sample(row: []const u8, i: usize, depth: u8) u16 {
 /// An 8- or 16-bit channel as 8 bits: a 16-bit one's high byte.
 fn high(row: []const u8, i: usize, depth: u8) u8 {
     return if (depth == 16) row[2 * i] else row[i];
+}
+
+test "PNG row filters match the scalar predictors at both row boundaries" {
+    const testing = std.testing;
+    var encoded: [64]u8 = undefined;
+    var above: [64]u8 = undefined;
+    for (&encoded, &above, 0..) |*v, *up, i| {
+        v.* = @truncate(173 * i + 241);
+        up.* = @truncate(71 * i + 159);
+    }
+    for ([_]usize{ 1, 2, 3, 4, 6, 8 }) |bpp| {
+        for ([_]usize{ bpp, bpp * 7 }) |len| {
+            for ([_]?[]const u8{ null, above[0..len] }) |prev| {
+                for (0..5) |kind| {
+                    var expected = encoded;
+                    var actual = encoded;
+                    for (expected[0..len], 0..) |*v, i| {
+                        const left = if (i >= bpp) expected[i - bpp] else 0;
+                        const up = if (prev) |p| p[i] else 0;
+                        const corner = if (prev != null and i >= bpp) prev.?[i - bpp] else 0;
+                        v.* +%= switch (kind) {
+                            1 => left,
+                            2 => up,
+                            3 => @intCast((@as(u16, left) + up) >> 1),
+                            4 => paeth(left, up, corner),
+                            else => 0,
+                        };
+                    }
+                    try unfilter(@intCast(kind), actual[0..len], prev, bpp);
+                    try testing.expectEqualSlices(u8, &expected, &actual);
+                }
+            }
+        }
+    }
 }
 
 fn rejectShortPng(input: []const u8) !void {
