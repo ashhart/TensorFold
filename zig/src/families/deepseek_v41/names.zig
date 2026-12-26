@@ -256,6 +256,13 @@ pub fn dsparkNatives(c: *const Config) !Natives {
 pub const dspark_confidence = "confidence_head.proj.weight";
 pub const dspark_main_proj = "main_proj";
 
+/// Alternate checkpoint stem for DSpark Markov heads stored as markov_w1/markov_w2.
+pub fn dsparkAlias(stem: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, stem, "markov_head.embed")) return "markov_head.markov_w1";
+    if (std.mem.eql(u8, stem, "markov_head.head")) return "markov_head.markov_w2";
+    return null;
+}
+
 /// Names the text engine never reads: vision tower, image markers, image routing bias, bf16 copies of EXL3 groups.
 pub fn ignored(name: []const u8, has: anytype) bool {
     for ([_][]const u8{ "vision.", "aligner.", "image_" }) |p| if (std.mem.startsWith(u8, name, p)) return true;

@@ -191,6 +191,26 @@ test "a synthetic pack: both ranks plan every block, the parts tile the full ten
     try testing.expectEqual(@as(u64, 128 * 256 * 2), r0.top[0].bytes);
 }
 
+test "a synthetic pack: markov_w1 and markov_w2 aliases plan as DSpark Markov heads" {
+    const a = testing.allocator;
+    const c = config.tiny();
+    const raw = try tinyPack(a, &c, "", "");
+    defer a.free(raw);
+    const j1 = try std.mem.replaceOwned(u8, a, raw, "markov_head.embed.weight", "markov_head.markov_w1.weight");
+    defer a.free(j1);
+    const j2 = try std.mem.replaceOwned(u8, a, j1, "markov_head.head.weight", "markov_head.markov_w2.weight");
+    defer a.free(j2);
+    var p = Pack.init(a);
+    defer p.deinit();
+    try p.addHeader("model.safetensors", j2, std.math.maxInt(u32));
+    var pl = try plan.build(a, &c, &p, .{ .rank = 0, .world = 2 });
+    defer pl.deinit();
+    try testing.expectEqual(@as(usize, 0), pl.leftovers.len);
+    try testing.expect(pl.dspark != null);
+    try testing.expectEqualStrings("mtp.1.markov_head.markov_w1.weight", pl.dspark.?.natives[2].name);
+    try testing.expectEqualStrings("mtp.1.markov_head.markov_w2.weight", pl.dspark.?.natives[3].name);
+}
+
 test "a synthetic pack: unknown names are leftovers, missing ones and wrong shapes are refused" {
     const a = testing.allocator;
     const c = config.tiny();
