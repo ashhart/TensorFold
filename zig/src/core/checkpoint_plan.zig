@@ -43,7 +43,7 @@ pub const Plan = struct {
 
 const Index = struct { map: std.json.ObjectMap, names: []const []const u8 };
 
-/// Validate each shard once and preserve the original tensor map for binding.
+/// Match `st.index.weightMap`'s schema checks while validating each distinct shard only once.
 fn indexed(a: std.mem.Allocator, root: std.json.Value) !Index {
     if (root != .object) return error.BadIndex;
     const map = root.object.get("weight_map") orelse return error.BadIndex;
