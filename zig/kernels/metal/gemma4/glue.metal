@@ -1,6 +1,7 @@
 // Gemma 4's decode glue around the core lane projections: gilby's RowDecode kernels (#360) and MLX's ops it calls.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/split_k_merge.metal"
 
 // Each pipeline's constants: D, T, DH, NQ, NK, VK, W, HK, G, CK, S, BLK, SCALE, GELU_C0, GELU_C1, EB (kernels.zig).
 
@@ -288,21 +289,12 @@ kernel void gemma_attention_merge(const device float* PM [[buffer(0)]], const de
                                   uint3 tg [[threadgroup_position_in_grid]]) {
   const int qh = int(tg.y), r = int(tg.z);
   const int NCH = META[1], R = META[3];
-  constexpr int DPL = DH / 32;
   const size_t base = (size_t(qh) * R + r) * NCH;
-  float top = -INFINITY;
-  for (int c = 0; c < NCH; c++) top = metal::max(top, PM[base + c]);
-  float lsum = 0.0f, acc[DPL];
-  for (int i = 0; i < DPL; i++) acc[i] = 0.0f;
-  for (int c = 0; c < NCH; c++) {
-    const float e = PL[base + c] > 0.0f ? metal::exp(PM[base + c] - top) : 0.0f;
-    lsum = fma(PL[base + c], e, lsum);
-    for (int i = 0; i < DPL; i++) acc[i] = fma(PO[(base + c) * DH + lane * DPL + i], e, acc[i]);
-  }
-  for (int i = 0; i < DPL; i++) OUT[(size_t(r) * NQ + qh) * DH + lane * DPL + i] = bfloat(acc[i] / lsum);
+  device bfloat* out = OUT + (size_t(r) * NQ + qh) * DH;
+  tf_split_k_merge<DH>(PM, PL, PO, base, NCH, out, lane);
   if (xst == 0) return;
   simdgroup_barrier(mem_flags::mem_device);
-  gemma_row_sums(OUT + (size_t(r) * NQ + qh) * DH, DH, XS + qh * (DH / 64) * xst, xst, r, lane, 32);
+  gemma_row_sums(out, DH, XS + qh * (DH / 64) * xst, xst, r, lane, 32);
 }
 
 // Sum of squares over T threads into `out` (p: a threadgroup array of T / 32 floats).
