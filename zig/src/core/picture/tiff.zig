@@ -34,6 +34,45 @@ fn valueAt(a: Allocator, b: []const u8, e: Entry, index: usize, little: bool) !u
     };
 }
 
+const alpha_reciprocals = blk: {
+    var table: [256]u32 = @splat(0);
+    for (1..table.len) |a| table[a] = ((1 << 16) + @as(u32, @intCast(a)) - 1) / @as(u32, @intCast(a));
+    break :blk table;
+};
+
+/// The rounded-up reciprocal overestimates division by at most one because the numerator is below 2^16.
+fn unpremultiply(raw: []u8) void {
+    const Bytes = @Vector(16, u8);
+    const Wide = @Vector(16, u32);
+    const alpha_slots: @Vector(16, bool) = .{ false, false, false, true, false, false, false, true, false, false, false, true, false, false, false, true };
+    const spread = [_]i32{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3 };
+    const blocks = raw.len / 16;
+    for (0..blocks) |i| {
+        const row = raw[i * 16 ..][0..16];
+        const px: Bytes = row.*;
+        const alpha = @shuffle(u8, px, undefined, [_]i32{ 3, 7, 11, 15 });
+        const divisors: Wide = @shuffle(u32, @as(@Vector(4, u32), alpha), undefined, spread);
+        const reciprocals: @Vector(4, u32) = .{
+            alpha_reciprocals[alpha[0]], alpha_reciprocals[alpha[1]],
+            alpha_reciprocals[alpha[2]], alpha_reciprocals[alpha[3]],
+        };
+        const numerators = @as(Wide, px) * @as(Wide, @splat(255)) + (divisors >> @splat(1));
+        const estimates = (numerators * @shuffle(u32, reciprocals, undefined, spread)) >> @splat(16);
+        const corrections: Wide = @intFromBool(estimates * divisors > numerators);
+        const rgb: Bytes = @truncate(@min(estimates - corrections, @as(Wide, @splat(255))));
+        row.* = @select(u8, alpha_slots, px, rgb);
+    }
+    var i = blocks * 16;
+    while (i < raw.len) : (i += 4) {
+        const alpha = raw[i + 3];
+        for (raw[i..][0..3]) |*v| v.* = unpremultiplyChannel(v.*, alpha);
+    }
+}
+
+fn unpremultiplyChannel(v: u8, alpha: u8) u8 {
+    return if (alpha == 0) 0 else @intCast(@min(@as(u32, 255), (@as(u32, v) * 255 + alpha / 2) / alpha));
+}
+
 pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits) picture.Error!picture.Samples {
     if (bytes.len < 8) return error.Invalid;
     const little = if (std.mem.startsWith(u8, bytes, "II")) true else if (std.mem.startsWith(u8, bytes, "MM")) false else return error.Invalid;
@@ -115,14 +154,7 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         a.free(raw);
         return .{ .width = width, .height = height, .channels = 3, .data = out, .orientation = orientation };
     }
-    if (spp == 4 and extra_samples == 1) {
-        for (0..pixels) |p| {
-            const alpha = raw[p * 4 + 3];
-            for (0..3) |c| {
-                raw[p * 4 + c] = if (alpha == 0) 0 else @intCast(@min(@as(u32, 255), (@as(u32, raw[p * 4 + c]) * 255 + alpha / 2) / alpha));
-            }
-        }
-    }
+    if (spp == 4 and extra_samples == 1) unpremultiply(raw);
     return .{ .width = width, .height = height, .channels = spp, .data = raw, .orientation = orientation };
 }
 
@@ -243,6 +275,28 @@ test "TIFF 4-channel RGBA preserves alpha for over-white compositing" {
     var premul_rgb = try picture.decode(std.testing.io, a, premul_bytes);
     defer premul_rgb.deinit(a);
     try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 191, 127, 127, 10, 20, 30 }, premul_rgb.pixels);
+}
+
+test "TIFF associated alpha converts every channel and alpha exactly, including a partial SIMD block" {
+    const a = std.testing.allocator;
+    const side = 257;
+    const raw = try a.alloc(u8, side * side * 4);
+    defer a.free(raw);
+    for (0..side * side) |i| {
+        const v: u8 = @truncate(i);
+        raw[i * 4 ..][0..4].* = .{ v, v ^ 0xff, v +% 73, @truncate(i / 256) };
+    }
+    const bytes = try buildTestTiff(a, .{ .width = side, .height = side, .spp = 4, .photo = 2, .extra_samples = 1, .pixels = raw });
+    defer a.free(bytes);
+    const got = try decodeWithLimits(a, bytes, .{});
+    defer a.free(got.data);
+    for (0..side * side) |i| {
+        const before = raw[i * 4 ..][0..4];
+        const after = got.data[i * 4 ..][0..4];
+        try std.testing.expectEqual(before[3], after[3]);
+        for (before[0..3], after[0..3]) |v, channel|
+            try std.testing.expectEqual(unpremultiplyChannel(v, before[3]), channel);
+    }
 }
 
 test "TIFF Orientation tag 274 passes through and transposes rotated pixels" {
