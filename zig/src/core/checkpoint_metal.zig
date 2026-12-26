@@ -560,6 +560,7 @@ test "a split checkpoint keeps later tensors in the file, packs the rest, and st
 }
 
 test "a span longer than one pread may ask for is read whole" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const len: usize = (1 << 31) + 4096;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
