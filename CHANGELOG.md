@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal (`core`)**: Share the bit-exact split-K attention merge helper across Qwen3.5 and Gemma 4 (#11957).
+
 - `#12060` **Grammar continuation:** Compact and check token history in a single pass with exact slice parity (thanks `@joshuaswarren`).
 
 - `#12057` **Tekken grammar tokenizer:** Stream grammar JSON directly with a comptime ByteLevel escape table instead of building an intermediate tree (thanks `@joshuaswarren`).
