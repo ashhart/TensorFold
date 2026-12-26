@@ -26,10 +26,7 @@ inline fn align256(n: usize) usize {
     return std.mem.alignForward(usize, n, 256);
 }
 
-pub fn baseChunkRows(scratch_len: usize, per_row: usize) u32 {
-    const raw: u32 = @intCast(@max(@as(usize, 1), scratch_len / per_row));
-    return if (raw >= 128) (raw & ~@as(u32, 127)) else raw;
-}
+pub const baseChunkRows = @import("exl3_rows.zig").baseChunkRows;
 
 pub fn qkvgBaseRows(c: config.Config, scratch_len: usize, shared_suh: bool) u32 {
     const n_rot: usize = if (shared_suh) 1 else 4;

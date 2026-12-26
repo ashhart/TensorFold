@@ -18,4 +18,7 @@ test {
     _ = @import("snapshot_test.zig");
     _ = @import("dflash2_tree_test.zig");
     _ = @import("gpu_plan_test.zig");
+    _ = @import("exl3_rows_metal_test.zig");
+    _ = mg.exl3_rows;
+    _ = mg.exl3_nax_launch;
 }
