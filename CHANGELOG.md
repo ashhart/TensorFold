@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 (Metal)**: Enable parallel chunked prefill by default while keeping `prompt_logprobs` and `echo: true` bit-exact (#11975, Fixes #11854).
+
 - **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
 
 - **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
