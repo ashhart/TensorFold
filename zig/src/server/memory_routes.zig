@@ -47,7 +47,9 @@ fn memoryBody(srv: *Server, a: Allocator) !One {
         device = srv.engine.memory(false);
         srv.engine.status(&status, &.{});
     }
-    return .{ .code = 200, .value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache) };
+    const value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache);
+    try @import("session_park_live.zig").put(srv, a, value);
+    return .{ .code = 200, .value = value };
 }
 
 fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory) !json.Value {

@@ -84,6 +84,7 @@ pub const Input = struct {
     execution_witness: bool = false,
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
+    session_id: ?[]const u8 = null, // the body's "session_id" (session_park_live.zig)
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
     pub fn promptRows(input: Input) ?u8 {
@@ -538,6 +539,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (gen.incremental != null) {
         request.stop = null;
     } else if (stops_opt.strings.len > 0) request.stop = .{ .ctx = &stop_hook, .check = StopHook.check };
+    @import("session_park_live.zig").admit(srv, input.session_id, &request); // a parked session's state first
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),
@@ -573,6 +575,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     }
     if (input.workspace) |call| if (call.revision) |revision| try workspace.metadata(a, &reply, revision);
     reply.warm_prefix = prepared.warm_prefix;
+    @import("session_park_live.zig").turnEnd(srv, input.session_id, &request, reply.finish_reason);
     return reply;
 }
 
@@ -594,5 +597,4 @@ pub fn run(srv: *Server, cx: *Cx, input: Input, sink: ?Sink, gone: anytype) Fail
 
 /// The token loop and the text it streams.
 const Generation = @import("chat_generation.zig").Generation;
-
 pub const deltaOf = reply_text.deltaOf;
