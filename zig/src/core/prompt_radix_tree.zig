@@ -213,11 +213,32 @@ pub const Tree = struct {
         return null;
     }
 
+    /// Text-only windows touch or overlap, so one comparison can cover several page keys.
+    fn commonText(t: *const Tree, cached: []const u32, prompt: []const u32, pages: usize) usize {
+        var p: usize = 1; // child already matched the first page, including its lookahead
+        while (p < pages) {
+            const count = @min(pages - p, 16);
+            const at = p * t.page;
+            const width = count * t.page + t.ahead;
+            const a = cached[at..][0..width];
+            const b = prompt[at..][0..width];
+            if (!std.mem.eql(u32, a, b)) {
+                const diff = std.mem.findDiff(u32, a, b).?;
+                return p + (diff -| t.ahead) / t.page;
+            }
+            p += count;
+        }
+        return p;
+    }
+
     /// Whole pages of `n` (from `at`) that `k` repeats, words, `ahead` more and images each, at most `most`.
     fn common(t: *const Tree, n: *const Node, k: Key, at: usize, most: usize) usize {
+        const pages = @min(t.npages(n), most);
+        if (pages >= 4 and n.images.len == 0 and k.images.len == 0 and pages * t.page + t.ahead <= k.tokens.len - at)
+            return t.commonText(n.tokens, k.tokens[at..], pages);
         const w = t.page + t.ahead;
         var p: usize = 0;
-        while (p < t.npages(n) and p < most) : (p += 1) {
+        while (p < pages) : (p += 1) {
             const lo = at + p * t.page;
             if (!std.mem.eql(u32, n.tokens[p * t.page ..][0..w], k.tokens[lo..][0..w])) break;
             if (!sameImages(n.images, k.images, lo, lo + w)) break;

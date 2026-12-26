@@ -235,6 +235,34 @@ test "two images under one key at one position are two branches; the text before
     try testing.expect(s.find(withImages(&prompt, &c)) == null); // a third picture: nothing past the text resumes
 }
 
+test "text page batches preserve every first mismatch and clipped lookahead boundary" {
+    const page = 4;
+    const ahead = 3;
+    const count = 40;
+    var f: Fake = .{};
+    var s = try radix.Store.init(testing.allocator, f.family(), f.pages(), .{ .page = page, .lookahead = ahead });
+    defer s.deinit();
+    const stored = seq(count * page + ahead);
+    var ids: [count]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = @intCast(i);
+    f.take(&ids);
+    defer f.end(&ids);
+
+    var held: [count]u32 = undefined;
+    _ = try s.tree.insert(.{ .tokens = &stored }, &ids, &held);
+    var last: ?*radix.Node = null;
+    for (0..stored.len) |i| {
+        var edited = stored;
+        edited[i] = 10_000;
+        const expected = (i -| ahead) / page;
+        const got = s.tree.heldPrefix(.{ .tokens = &edited }, count, &held, &last);
+        try testing.expectEqual(expected, got);
+        try testing.expectEqualSlices(u32, ids[0..expected], held[0..got]);
+    }
+    try testing.expectEqual(@as(usize, count), s.tree.heldPrefix(.{ .tokens = &stored }, count, &held, &last));
+    try testing.expectEqual(@as(usize, 7), s.tree.heldPrefix(.{ .tokens = stored[0 .. 7 * page + ahead] }, 7, &held, &last));
+}
+
 test "with a lookahead word, an image starting at a page edge makes the page before it another page" {
     var f: Fake = .{};
     var s = try radix.Store.init(testing.allocator, f.family(), f.pages(), .{ .page = 4, .lookahead = 1, .min_gap = 1, .min_prompt = 0 });
