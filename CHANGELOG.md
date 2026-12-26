@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: pick `tf_moe_select`'s top-k (`k <= 16`) in one group-filtered insertion pass, rerunning the ordered scan for NaN keys and `k > 16`, bit-exact with the previous scan (#11987). Thanks to @joshuaswarren.
+
 - core(wav): dispatch on sample format once per clip during WAV parsing (credit @joshuaswarren)
 
 - core(gguf): fast-path string array scanning during GGUF metadata parsing (credit @joshuaswarren)
@@ -105,7 +107,6 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 - **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
 
 - **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
-- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
 
 - Remove 17 dead, unreferenced Bucket-D host prototype modules (`-5,834` LOC) and ratchet `BASELINE_UNWIRED_ISLANDS` from `131` down to `114` (#11879)
 
