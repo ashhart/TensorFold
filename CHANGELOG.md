@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12023` **Checkpoint index planning:** Collect and validate unique shard paths in a single pass with exact error parity (thanks `@joshuaswarren`).
+
 - perf(dsv41): reuse `prefillPrice` index growth priced at `full` across smaller adaptive prefill steps (#12097). Thanks to @joshuaswarren.
 
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
