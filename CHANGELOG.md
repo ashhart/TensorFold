@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools: add fail-closed HIP and XPU static kernel safety gate (tools/zig/hip_xpu_safety_check.py) covering device-0 hardcodes, single-device static caches, int32 global index wraps, and lossy fast math (#11932).
+
 - Metal: add explicit thread address-space qualifiers to Ozaki MoE MSL reference parameters for macOS 26 compatibility (#11899)
 
 - **XPU**: Add an opt-in exact Xe2/Arc B70 flash-attention decode path behind `TF_XPU_B70_FLASH_ATTN` (#11894).
