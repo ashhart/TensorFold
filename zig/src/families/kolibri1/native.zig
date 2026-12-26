@@ -280,6 +280,12 @@ pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
     return k.blob.len != 0 and (kolibri(ptr).pending != k or k.from == 0);
 }
 
+/// TF_KV_SHARE: the pool pages a state holds of its own, so kv_fork counts them (none for a linear-cache state).
+pub fn snap_pool_pages(_: *anyopaque, saved: *anyopaque) []const u32 {
+    const k: *const snap.Saved = @ptrCast(@alignCast(saved));
+    return k.blob;
+}
+
 /// TF_KV_SHARE: the pool the store keeps prompts in (null: linear caches, no pool).
 pub fn share_pool(ptr: *anyopaque) ?*kv.Pool {
     const x = kolibri(ptr);
