@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
+
 - **Metal (`core`)**: Share the bit-exact split-K attention merge helper across Qwen3.5 and Gemma 4 (#11957).
 
 - Tokenizer: index Tekken specials, add ASCII splitter fast paths, and pack vocab slab (#12021).
