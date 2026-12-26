@@ -34,13 +34,22 @@ pub const MoeDispatchPlan = struct {
     down_grid_x: u32,
 };
 
+fn quantized(slots: usize, width: usize) [2]usize {
+    return .{ std.mem.alignForward(usize, slots * width, 256), std.mem.alignForward(usize, slots * (width >> 7) * 4, 256) };
+}
+
+/// The activation room that `slots` pairs' inputs, quantized once ahead for gate and up, and their product take.
+pub fn aheadBytes(slots: usize, inter: usize, dims: usize) usize {
+    const x = quantized(slots, dims);
+    const y = quantized(slots, inter);
+    return 2 * (x[0] + x[1]) + y[0] + y[1];
+}
+
 pub fn planMoeDispatch(l: moe.MoeLayer, take: usize, top_k: u32, act_bytes: usize, act_fp32: bool, can_batch: bool) MoeDispatchPlan {
     const slots_u: usize = take * @as(usize, top_k);
-    const act_i8_b = std.mem.alignForward(usize, slots_u * l.inter, 256);
-    const act_sc_b = std.mem.alignForward(usize, slots_u * (l.inter >> 7) * 4, 256);
-    const gx_i8_b = std.mem.alignForward(usize, slots_u * l.dims, 256);
-    const gx_sc_b = std.mem.alignForward(usize, slots_u * (l.dims >> 7) * 4, 256);
-    const smem_need = 2 * (gx_i8_b + gx_sc_b) + act_i8_b + act_sc_b;
+    const act_i8_b, const act_sc_b = quantized(slots_u, l.inter);
+    const gx_i8_b, const gx_sc_b = quantized(slots_u, l.dims);
+    const smem_need = aheadBytes(slots_u, l.inter, l.dims);
     const use_a8_32 = l.prefers_a8 and act_fp32 and can_batch and take >= 17 and (act_i8_b + act_sc_b) <= act_bytes;
     const use_smem_dec = l.prefers_a8 and act_fp32 and take >= 1 and take <= 16 and smem_need <= act_bytes;
     const apart = take <= apart_rows and l.inter <= apart_inter;
