@@ -58,6 +58,29 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return .{ .address = try std.math.add(usize, @intCast(v.buffer.gpuAddress()), v.offset), .len = v.len };
             }
         };
+        /// TF_WO_SPLIT's kernels: split (8-row slices), 9-128 row tiles, and the tiles' group parts and their sum.
+        pub const SplitPipes = struct {
+            split: mtl.Pipeline,
+            tile: mtl.Pipeline,
+            tile_parts: mtl.Pipeline,
+            parts_sum: mtl.Pipeline,
+            fn deinit(s: SplitPipes) void {
+                for ([_]mtl.Pipeline{ s.parts_sum, s.tile_parts, s.tile, s.split }) |pipe| pipe.deinit();
+            }
+        };
+        /// The same kernels with group zero dropped, for the contract's controls.
+        fn badSplit(device: mtl.Device, lib: mtl.Library) !SplitPipes {
+            const kinds = [_]Kind{ .split, .tile, .tile_parts, .parts_sum };
+            var pipes: [kinds.len]mtl.Pipeline = undefined;
+            var n: usize = 0;
+            errdefer for (pipes[0..n]) |pipe| pipe.deinit();
+            inline for (kinds) |kind| {
+                pipes[n] = try mtl.Pipeline.init(device, lib, comptime route.symbol(kind) ++ "_bad_groups", false);
+                n += 1;
+                if (pipes[n - 1].maxThreads() < route.threads(kind) or pipes[n - 1].simdWidth() != 32) return error.WeightOnlyThreads;
+            }
+            return .{ .split = pipes[0], .tile = pipes[1], .tile_parts = pipes[2], .parts_sum = pipes[3] };
+        }
         pub fn source(a: std.mem.Allocator, header: []const u8, wrapper: []const u8, controls: bool) ![]u8 {
             const marker = "// TF_WEIGHT_ONLY_HEADER";
             if (std.mem.count(u8, wrapper, marker) != 1) return error.WeightOnlySource;
@@ -80,6 +103,10 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             have: route.Have = .{},
             argmax_override: ?*const fn (*const Kernels, mtl.ComputeEncoder, wo.Params, View, View, View, View) anyerror!void = null,
             argmax_extra: ?[2]mtl.Pipeline = null,
+            /// TF_WO_SPLIT's kernels with group zero dropped, loaded only for the contract's controls.
+            split_bad_groups: ?SplitPipes = null,
+            /// The parts launch's per-group sums, allocated with TF_WO_SPLIT.
+            scratch: ?mtl.Buffer = null,
             pub fn load(device: mtl.Device, text: []const u8, controls: bool) !Kernels {
                 return loadPolicy(device, text, controls, try readPolicy());
             }
@@ -126,16 +153,35 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                         out.have.insert(kind);
                     } else p.deinit();
                 };
+                if (opts.wo.split) {
+                    if (controls) out.split_bad_groups = try badSplit(device, lib);
+                    out.scratch = try device.buffer(wo.split.parts_bytes, mtl.ResourceOptions.private);
+                }
                 return out;
             }
             /// The owner must drain its command buffers before releasing these pipelines.
             pub fn deinit(k: *Kernels) void {
+                if (k.scratch) |buffer| buffer.deinit();
+                if (k.split_bad_groups) |pipes| pipes.deinit();
                 if (k.argmax_extra) |pipes| for (pipes) |pipe| pipe.deinit();
                 for (k.argmax_pipes[0..k.argmax_count]) |pipe| pipe.deinit();
                 for (k.fast_pipes[0..k.fast_count]) |pipe| pipe.deinit();
                 for (k.wo_pipes) |slot| if (slot) |p| p.deinit();
                 for (k.pipes[0..k.count]) |pipe| pipe.deinit();
                 k.* = undefined;
+            }
+            /// The TF_WO_* pipeline for `kind`, or null when its setting is off or the device could not make it.
+            pub fn woPipe(k: *const Kernels, kind: Kind) ?mtl.Pipeline {
+                return k.wo_pipes[@backingInt(kind)];
+            }
+            /// TF_WO_SPLIT's four kernels, or null when it is off or the device could not make one of them.
+            pub fn splitSet(k: *const Kernels) ?SplitPipes {
+                return .{
+                    .split = k.woPipe(.split) orelse return null,
+                    .tile = k.woPipe(.tile) orelse return null,
+                    .tile_parts = k.woPipe(.tile_parts) orelse return null,
+                    .parts_sum = k.woPipe(.parts_sum) orelse return null,
+                };
             }
             /// The opt-in kernel and grid `encode` would launch, or null for the maintained one; checks run first.
             pub fn selection(k: *const Kernels, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !?Pick {
@@ -148,8 +194,67 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 return k.argmax_count == argmax_names.len and p.format == .bf16;
             }
             pub fn encode(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
+                if (k.splitSet()) |pipes| if (try k.encodeSplit(pipes, enc, p, x, w, s, b, out, 0)) return;
                 if (k.fast_enabled and p.format != .f16) return k.testEncodeFast(enc, p, x, w, s, b, out, .production, 0);
                 return k.testEncode(enc, p, x, w, s, b, out, .production, 0);
+            }
+            /// `out` as columns of a wider row (`stride` values a row) through the split kernels; false when off.
+            pub fn encodeColumns(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View, stride: usize) !bool {
+                const pipes = k.splitSet() orelse return false;
+                if (stride < @as(usize, @intCast(p.n))) return error.WeightOnlyShape;
+                return k.encodeSplit(pipes, enc, p, x, w, s, b, out, stride);
+            }
+            /// The split, tile or parts launch when a plan takes `p` (`stride` 0: rows of n); else false.
+            pub fn encodeSplit(k: *const Kernels, pipes: SplitPipes, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View, stride: usize) !bool {
+                if (enc.deviceId() != k.device.id) return error.WeightOnlyContext;
+                const views = [_]View{ x, w, s, b, out };
+                const ranges = [_]wo.Range{ try x.range(k.device), try w.range(k.device), try s.range(k.device), try b.range(k.device), try out.range(k.device) };
+                try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
+                const rows: usize = @intCast(p.rows);
+                const ostride: usize = if (stride == 0) @intCast(p.n) else stride;
+                const stride_c = std.math.cast(c_int, ostride) orelse return error.WeightOnlyShape;
+                const before = std.math.mul(usize, rows - 1, ostride) catch return error.WeightOnlyShape;
+                const values = std.math.add(usize, before, @intCast(p.n)) catch return error.WeightOnlyShape;
+                if (ranges[4].len / 2 < values) return error.WeightOnlyShape;
+                var meta: wo.split.Meta = undefined;
+                var grid: mtl.Size = undefined;
+                var threads: usize = 256;
+                if (wo.split.parts(p, ranges[0], ranges[1])) |plan| {
+                    meta = plan.meta;
+                    meta.ostride = stride_c;
+                    enc.setPipeline(pipes.tile_parts);
+                    for (views[0..4], 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
+                    enc.setBuffer(k.scratch.?, 0, 4);
+                    enc.setBytes(std.mem.asBytes(&p), 5);
+                    enc.setBytes(std.mem.asBytes(&meta), 6);
+                    enc.dispatchGroups(mtl.Size.of(plan.cols, plan.rows, plan.chunks), mtl.Size.of(256, 1, 1));
+                    enc.barrier();
+                    enc.setPipeline(pipes.parts_sum);
+                    enc.setBuffer(k.scratch.?, 0, 0);
+                    enc.setBuffer(out.buffer, out.offset, 1);
+                    enc.setBytes(std.mem.asBytes(&p), 2);
+                    enc.setBytes(std.mem.asBytes(&meta), 3);
+                    enc.dispatchGroups(mtl.Size.of((@as(usize, @intCast(p.n)) + 255) / 256, rows, 1), mtl.Size.of(256, 1, 1));
+                    enc.barrier();
+                    return true;
+                }
+                if (wo.split.tile(p, ranges[0], ranges[1])) |plan| {
+                    enc.setPipeline(pipes.tile);
+                    meta = plan.meta;
+                    grid = mtl.Size.of(plan.cols, plan.rows, 1);
+                } else if (wo.split.plan(p, ranges[0], ranges[1])) |plan| {
+                    enc.setPipeline(pipes.split);
+                    meta = plan.meta;
+                    grid = mtl.Size.of(plan.grid, plan.slices, 1);
+                    threads = plan.threads;
+                } else return false;
+                meta.ostride = stride_c;
+                for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
+                enc.setBytes(std.mem.asBytes(&p), 5);
+                enc.setBytes(std.mem.asBytes(&meta), 6);
+                enc.dispatchGroups(grid, mtl.Size.of(threads, 1, 1));
+                enc.barrier();
+                return true;
             }
             pub fn testEncode(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
                 if (@backingInt(control) >= k.count) return error.WeightOnlyControl;

@@ -148,7 +148,7 @@ test "TF_WO launch: the strict reader takes exactly 0 or 1 for each setting and 
         }
     };
     try T.expectEqual(M.Policy{}, try M.policyFrom(Env{ .name = "", .raw = "" }));
-    const names = [_][]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" };
+    const names = [_][]const u8{ "TF_WO_BF16_FAST", "TF_WO_BF16_TILED", "TF_WO_BF16_SG", "TF_WO_MLX8_FAST", "TF_WO_MLX8_TILED", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64", "TF_WO_SPLIT" };
     inline for (@typeInfo(M.Policy).@"struct".field_names, names) |field, name| {
         for ([_][]const u8{ "0", "1" }) |raw| {
             const got = try M.policyFrom(Env{ .name = name, .raw = raw });
@@ -161,4 +161,24 @@ test "TF_WO launch: the strict reader takes exactly 0 or 1 for each setting and 
         }
     }
     try T.expect(!(M.Policy{ .bf16_sg = true, .affine_sg = true, .affine_sg64 = true, .bf16_tiled = false }).any());
+}
+
+test "TF_WO launch: the reader refuses TF_WO_SPLIT beside an active SG setting and takes it beside the rest" {
+    const Env = struct {
+        on: []const []const u8,
+        pub fn get(e: @This(), name: [:0]const u8) ?[]const u8 {
+            for (e.on) |v| if (std.mem.eql(u8, v, name)) return "1";
+            return null;
+        }
+    };
+    for ([_][]const []const u8{
+        &.{ "TF_WO_SPLIT", "TF_WO_BF16_FAST", "TF_WO_BF16_SG" },
+        &.{ "TF_WO_SPLIT", "TF_WO_MLX8_FAST", "TF_WO_MLX8_SG" },
+        &.{ "TF_WO_SPLIT", "TF_WO_MLX8_FAST", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" },
+    }) |on| try T.expectError(error.InvalidEnvironment, M.policyFrom(Env{ .on = on }));
+    for ([_][]const []const u8{
+        &.{ "TF_WO_SPLIT", "TF_WO_BF16_FAST", "TF_WO_MLX8_FAST" },
+        // SG settings do nothing without their FAST parent.
+        &.{ "TF_WO_SPLIT", "TF_WO_BF16_SG", "TF_WO_MLX8_SG", "TF_WO_MLX8_SG64" },
+    }) |on| try T.expect((try M.policyFrom(Env{ .on = on })).split);
 }

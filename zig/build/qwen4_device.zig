@@ -28,6 +28,11 @@ pub fn metal(b: *std.Build) void {
     run.step.dependOn(sources);
     run.has_side_effects = true;
     b.step("test-qwen4-metal", "Run nonzero Qwen4 native Metal logits, picks and state exactness on a GPU").dependOn(&run.step);
+    const wide_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_wide_prompt.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
+    for (root.import_table.keys(), root.import_table.values()) |name, m| wide_root.addImport(name, m);
+    const wide_run = b.addRunArtifact(b.addExecutable(.{ .name = "qwen4-metal-wide-prompt", .root_module = wide_root }));
+    wide_run.has_side_effects = true;
+    b.step("test-qwen4-metal-wide-prompt", "128-row against 16-row TFP6 prompt passes on a synthetic pack: logits, GDN state and KV bytes on a GPU").dependOn(&wide_run.step);
     const nvfp4 = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_nvfp4_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = device }} });
     const nvfp4_run = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4 }));
     nvfp4_run.has_side_effects = true;

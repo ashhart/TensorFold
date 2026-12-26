@@ -59,6 +59,10 @@ pub const Options = struct {
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
 }
+/// TF_QWEN4_WIDE_PROMPT: 1 lets TFP6 packs on Metal read prompts 128 tokens a pass, keeping only GDN's last state.
+pub fn widePrompt() !bool {
+    return @import("sys").environment.read(bool, "TF_QWEN4_WIDE_PROMPT", false);
+}
 pub fn verifyRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
 }

@@ -124,6 +124,7 @@ archived one-stream M6 [receipt](receipts/README.md) `flashnext-metal-dflash2` h
 decode speed gate.
 
 | 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
+| 44. Wide Metal prompt passes | ? | ? | ? | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |
@@ -170,6 +171,7 @@ decode speed gate.
 | 41. Optional sampler probability output | ? | ? | ? | yes C [#3711] | ? |
 | 42. Parallel routing | ? | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | no | done [#5244] (opt-in) | no | no |
+| 44. Wide Metal prompt passes | ? | ? | ? | ? | ? |
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
@@ -217,6 +219,7 @@ decode speed gate.
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | done¹ M (q4_route, 32 lanes per row) | ? |
 | 43. Small-row FP8 prompt tile | no | done [#5244] (opt-in) | no | no |
+| 44. Wide Metal prompt passes | ? | ? | open M (opt-in) | no (no engine) |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
@@ -280,6 +283,7 @@ tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no (Metal; the 27B on CUDA is q3.5's path) | no | no | no |
+| 44. Wide Metal prompt passes | ? | ? | ? | ? |
 
 | Optimization | gdsa | kimi | qwen3 | snloop |
 | --- | --- | --- | --- | --- |
@@ -326,6 +330,7 @@ tokens instead, 1.50× on two GB10s and 1.97× on four at 3,357 tokens.
 | 41. Optional sampler probability output | ? | ? | ? | ? |
 | 42. Parallel routing | ? | ? | ? | ? |
 | 43. Small-row FP8 prompt tile | no | no | no | no |
+| 44. Wide Metal prompt passes | ? | ? | ? | ? |
 
 q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions and writes no text),
 llama `llama` (M), step5 `step5` (M), gdsa `glm_dsa` (M), kimi `kimi_k3` (M, native serving on [#2221]),
@@ -389,6 +394,7 @@ below; these are estimates for planning a port, not results.
 | 39. Drafted rows share the walk | none | medium | none | HIP qwen3_5: decode at one stream with drafts at 131K-258K, score half +1.0–5.1 %, values' half +0.4–6.9 % more |
 | 42. Parallel routing | none | low | none | Metal Flash Next TFQ3 (every Apple GPU runs it; measured on an M3 Ultra, published TFQ3 checkpoint): drafted decode +8.0 % against main, one row level, tokens equal |
 | 43. Small-row FP8 prompt tile | medium (kernel-only) | none | none | RTX 5090 Mobile synthetic gate; served-model qualification pending |
+| 44. Wide Metal prompt passes | big | none | none | Metal Qwen4 TFP6 (M5 Max): cold 2k-64k prompts 3.8-4.7x faster, tokens equal; opt-in, historical |
 
 ## The optimizations
 
@@ -800,6 +806,14 @@ below; these are estimates for planning a port, not results.
     qualified so far; this does not qualify any served model family, another SM120 device, or SM121/GB10. Exact-byte
     checks cover dispatch boundaries and poisoned output guards. The synthetic benchmark reports hot-cache and
     rotating-weight timings; no model checkpoint or end-to-end TTFT/token results are qualified. [#4951]
+44. **Wide Metal prompt passes.** Qwen4 TFP6 packs read prompts 16 tokens a pass, and the weight-only projections of
+    9-128 rows fell back to a kernel that gave each output one thread. `TF_QWEN4_WIDE_PROMPT=1` reads 128 tokens a pass,
+    GDN keeping only its last state; `TF_WO_SPLIT=1` runs 9-128 rows in 8-row split slices, 64x32 tiles, or tiles whose
+    groups split across threadgroups, all summed in production's order. Both are opt-in.
+
+    | Family | Gain (measured) | Where |
+    | --- | --- | --- |
+    | qwen4 (TFP6 Ultra) | against main 98efb52, not yet re-measured on this head: cold TTFT 16.6 → 3.5 s at 2k, 69.3 → 17.7 s at 8k, 282.7 → 73.4 s at 32k, 568.3 → 148.4 s at 64k; tokens equal | M5 Max |
 
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468
