@@ -22,17 +22,19 @@ const BitReader = struct {
     data: []const u8,
     bit: usize = 0,
 
-    fn read(self: *BitReader, n: u4) error{Invalid}!?u16 {
-        if (self.bit + n > self.data.len * 8) return null;
-        var v: u16 = 0;
-        for (0..n) |i| {
-            const at = self.bit + i;
-            const byte = self.data[at / 8];
-            const bit: u1 = @intCast((byte >> @intCast(at % 8)) & 1);
-            v |= @as(u16, bit) << @intCast(i);
-        }
+    fn read(self: *BitReader, n: u4) ?u16 {
+        const tail = self.data[self.bit / 8 ..];
+        const shift: u3 = @truncate(self.bit);
+        // A 12-bit LZW code starting at bit 7 fits in three bytes.
+        const window: u24 = if (tail.len >= 3)
+            std.mem.readInt(u24, tail[0..3], .little)
+        else window: {
+            if (@as(usize, shift) + n > tail.len * 8) return null;
+            break :window if (tail.len == 2) std.mem.readInt(u16, tail[0..2], .little) else tail[0];
+        };
+        const mask = (@as(u16, 1) << n) - 1;
         self.bit += n;
-        return v;
+        return @as(u16, @truncate(window >> shift)) & mask;
     }
 };
 
@@ -55,8 +57,7 @@ fn lzwDecode(a: Allocator, data: []const u8, min_code_size: u8, out: []u8) !void
         first[i] = @intCast(i);
     }
     while (true) {
-        const maybe = try br.read(code_size);
-        const code = maybe orelse break;
+        const code = br.read(code_size) orelse break;
         if (code == clear) {
             next = clear + 2;
             code_size = @intCast(min_code_size + 1);
@@ -256,6 +257,30 @@ pub fn decodeWithLimits(a: Allocator, bytes: []const u8, limits: picture.Limits)
         return .{ .width = canvas_w, .height = canvas_h, .channels = 4, .data = out, .orientation = 1 };
     }
     return error.Invalid;
+}
+
+test "GIF LZW code window matches bit order at every width, alignment and tail" {
+    const bytes = [_]u8{ 0x6d, 0xb2, 0x8f, 0x17 };
+    for (0..bytes.len + 1) |end| {
+        for (0..end * 8 + 1) |pos| {
+            for (3..13) |width| {
+                var br = BitReader{ .data = bytes[0..end], .bit = pos };
+                if (pos + width > end * 8) {
+                    try std.testing.expectEqual(@as(?u16, null), br.read(@intCast(width)));
+                    try std.testing.expectEqual(pos, br.bit);
+                    continue;
+                }
+                var expected: u16 = 0;
+                for (0..width) |i| {
+                    const bit = pos + i;
+                    const value = (bytes[bit / 8] >> @as(u3, @truncate(bit))) & 1;
+                    expected |= @as(u16, value) << @intCast(i);
+                }
+                try std.testing.expectEqual(@as(?u16, expected), br.read(@intCast(width)));
+                try std.testing.expectEqual(pos + width, br.bit);
+            }
+        }
+    }
 }
 
 test "GIF rejects out-of-range palette indices without panicking or leaking" {
