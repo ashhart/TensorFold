@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
 const errors = @import("errors.zig");
+const base64 = @import("embedding_base64.zig");
 const Parsed = @import("embedding_request.zig").Parsed;
 
 pub const unset_tokens: u32 = std.math.maxInt(u32);
@@ -67,14 +68,10 @@ pub fn encodeWithTokens(cx: *errors.Cx, model: []const u8, parsed: Parsed, outpu
                 for (array, values) |*slot, value| slot.* = .{ .float = value };
                 break :blk .{ .array = array };
             },
-            .base64 => blk: {
-                const byte_count = std.math.mul(usize, wanted, 4) catch return cx.fail(.server, "embedding encoding size overflows", .{});
-                const bytes = try cx.a.alloc(u8, byte_count);
-                for (values, 0..) |value, col| std.mem.writeInt(u32, bytes[col * 4 ..][0..4], @bitCast(value), .little);
-                const encoder = std.base64.standard.Encoder;
-                const text = try cx.a.alloc(u8, encoder.calcSize(bytes.len));
-                break :blk .{ .string = encoder.encode(text, bytes) };
-            },
+            .base64 => .{ .string = base64.encode(cx.a, values) catch |err| switch (err) {
+                error.Overflow => return cx.fail(.server, "embedding encoding size overflows", .{}),
+                error.OutOfMemory => return error.OutOfMemory,
+            } },
         };
         const object = try json.newObject(cx.a);
         try object.put(cx.a, "object", .{ .string = "embedding" });
