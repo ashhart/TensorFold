@@ -43,7 +43,7 @@ pub const Mutation = enum {
             .gather_own_halves => .{ .from = "out[got + i] = ushort(word >> ((i & 1) * 16));", .to = "out[got + i] = mine[mrow + i];" },
             .argmax_high_tie => .{ .from = "if (ob > best || (ob == best && oa < at)) best = ob, at = oa;", .to = "if (ob > best || (ob == best && oa > at)) best = ob, at = oa;" },
             .argmax_no_flag => .{ .from = "if (!isfinite(v)) { bad = true; continue; }", .to = "if (false) { bad = true; continue; }" },
-            .pick_high_tie => .{ .from = "(vp > vm || (vp == vm && ap < am)) ? ap : am;", .to = "(vp > vm || (vp == vm && ap > am)) ? ap : am;" },
+            .pick_high_tie => .{ .from = "(kp > km || (kp == km && ap < am)) ? ap : am;", .to = "(kp > km || (kp == km && ap > am)) ? ap : am;" },
             // The flag is planted only at the nonfinite fill, so dropping the rule is invisible at shapes.
             .pick_no_flag => .{ .from = "((am | ap) & PAIR_FLAG) != 0u", .to = "false" },
         };

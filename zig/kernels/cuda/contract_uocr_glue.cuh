@@ -86,23 +86,24 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_uocr_scatter_prev(const
   slots[(size_t)dest[blockIdx.x] * 1280 + c] = y[(size_t)(blockIdx.x > 0 ? blockIdx.x - 1 : 0) * 1280 + c];
 }
 
-// Gate 3: tf_uocr_argmax breaking ties to the higher id.
+// Gate 3: tf_uocr_argmax breaking ties to the higher id (the same integer keys, the tie rule flipped).
 extern "C" __global__ void __launch_bounds__(1024) tf_ctl_uocr_argmax_high(const bf16* logits, int n, int bar_eos,
                                                                            unsigned* out) {
-  __shared__ float bv[32];
+  __shared__ unsigned bv[32];
   __shared__ int bi[32];
-  float best = -INFINITY;
+  const unsigned short* words = reinterpret_cast<const unsigned short*>(logits);
+  unsigned best = 0x0080u;
   int at = -1;
   for (int i = threadIdx.x; i < n; i += 1024) {
     if (bar_eos && i == 1) continue;
-    const float v = ld(logits + i);
+    const unsigned v = ud_argmax_key(words[i]);
     if (v >= best) {
       best = v;
       at = i;
     }
   }
   for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+    const unsigned ov = __shfl_xor_sync(0xffffffffu, best, o);
     const int oi = __shfl_xor_sync(0xffffffffu, at, o);
     if (ov > best || (ov == best && oi > at)) {
       best = ov;
@@ -119,7 +120,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ctl_uocr_argmax_high(const
   best = bv[lane];
   at = bi[lane];
   for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+    const unsigned ov = __shfl_xor_sync(0xffffffffu, best, o);
     const int oi = __shfl_xor_sync(0xffffffffu, at, o);
     if (ov > best || (ov == best && oi > at)) {
       best = ov;
