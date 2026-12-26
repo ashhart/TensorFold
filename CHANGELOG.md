@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 (CUDA)**: Require TP rank agreement on 15 served launch settings at bootstrap before any collective runs (#11978).
+
 - **Ling-3.2-Flash**: Parse Ling-3.2-Flash config/3D RoPE sections and discover its MTP layer cleanly (#8995).
 
 - **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
