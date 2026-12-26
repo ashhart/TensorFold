@@ -1,0 +1,272 @@
+//! Lossless Ling-3.1/3.2/3.3 on Metal through the lane host (BF16 and native FP8 block-128 + EP=2 TB5 RDMA).
+const std = @import("std");
+const mtl = @import("metal");
+const family = @import("ling");
+const api = @import("engine_api");
+const lanes = @import("tensorfold").lanes;
+const LingVision = @import("ling_vision.zig").Vision;
+const M = family.backend.Metal;
+const A = std.mem.Allocator;
+const GiB: u64 = 1 << 30;
+
+const Gpu = struct {
+    device: mtl.Device,
+    queue: mtl.Queue,
+    k: family.kernels.Kernels,
+
+    fn init(a: A) !Gpu {
+        const device = try mtl.Device.init();
+        errdefer device.deinit();
+        const queue = try device.queue();
+        errdefer queue.deinit();
+        const want_m4 = try family.kernels.wantMetal4(device);
+        const k = try family.kernels.Kernels.init(a, device, want_m4);
+        return .{ .device = device, .queue = queue, .k = k };
+    }
+
+    fn deinit(g: *Gpu) void {
+        g.k.deinit();
+        g.queue.deinit();
+        g.device.deinit();
+    }
+};
+
+const Host = struct {
+    a: A,
+    gpu: ?Gpu = null,
+    graph: ?family.graph.Graph = null,
+    vision: ?*LingVision = null,
+    metal: ?*M = null,
+    cache: ?api.prompt_cache.Store = null,
+    config: ?lanes.Config = null,
+    clock: lanes.backend.WallClock = undefined,
+    core: ?lanes.Engine = null,
+    host: ?api.LaneHost = null,
+    warm: mtl.keepalive.Target = undefined,
+    started: bool = false,
+
+    fn close(ptr: *anyopaque) void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        if (h.started) h.host.?.stop();
+        if (h.cache) |*store| store.deinit();
+        if (h.core) |*core| core.deinit();
+        if (h.config) |*cfg| cfg.deinit(h.a);
+        if (h.metal) |m| m.deinit();
+        if (h.vision) |v| v.deinitDrained();
+        if (h.graph) |*graph| graph.deinit();
+        if (h.gpu) |*gpu| gpu.deinit();
+        h.a.destroy(h);
+    }
+
+    fn healthy(ptr: *anyopaque) bool {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        return h.metal.?.healthy.load(.acquire);
+    }
+
+    fn snapBytes(ptr: *anyopaque, at: u32) u64 {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const extra: u64 = if (h.metal) |m| (if (m.draft_snap) |ds| ds.bound(ds.ptr, at) else 0) else 0;
+        return family.snapshot.bound(&h.graph.?.c, at, family.backend.window) + extra;
+    }
+
+    fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.LingSnapshotOwner));
+        const m = h.metal.?;
+        const slot = try m.find(stream);
+        if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.LingSnapshotPosition;
+        const saved = try family.snapshot.save(m, slot, stream.prompt()[0..at]);
+        return @as(api.prompt_cache.Saved, @ptrCast(saved));
+    }
+
+    fn snapRestore(ptr: *anyopaque, owner: ?*anyopaque, saved: api.prompt_cache.Saved) !void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const stream: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.LingSnapshotOwner));
+        const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
+        const m = h.metal.?;
+        const slot = m.find(stream) catch try m.acquire(stream);
+        try family.snapshot.restore(m, slot, snap, stream.prompt(), @intCast(stream.reuse.at));
+    }
+
+    fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const snap: *family.snapshot.Snap = @ptrCast(@alignCast(saved));
+        snap.deinit(h.a);
+    }
+
+    fn snapCharge(_: *anyopaque, saved: api.prompt_cache.Saved) u64 {
+        const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
+        return snap.charge();
+    }
+};
+
+pub fn refusal(o: api.Open) ?[]const u8 {
+    if (o.tp != 1 or o.rank != 0) return "Ling: this native adapter serves one Metal device, --tp 1 and --rank 0";
+    if (o.device) |id| if (id != 0) return "Ling: this native adapter serves the default Metal device only";
+    if (o.kv8 or o.prompt_int8) return "Ling: this adapter retains bf16 activations and the exact latent cache";
+    if (o.precision) |p| if (p != .full) return "Ling: --precision checkpoint is unsupported; use full";
+    if (o.drafter != null or o.mtp_confidence != null) return "Ling: external drafters are not enabled in this adapter";
+    if (o.mtp_drafts) |d| if (d > family.backend.window - 1) return "Ling: --mtp-drafts must be between 0 and 15";
+    if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off) return "Ling: learned states and on-disk prompt states are not implemented";
+    if (o.loops != null) return "Ling: --loops is for a looped model, not this fixed-layer graph";
+    if (o.policy.len != 0) return "Ling: --policy is unsupported";
+    if (o.lanes == 0 or o.lanes > 8) return "Ling: --parallel must be 1 through 8";
+    if (o.keep) |n| if (n < 0) return "Ling: --checkpoint-slots must be nonnegative";
+    if (o.prompt_cache_gib) |n| if (!std.math.isFinite(n) or n < 0 or n > 1024) return "Ling: --prompt-cache-gib must be a finite budget from 0 through 1024";
+    return null;
+}
+
+pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
+    if (refusal(o)) |why| {
+        problem.* = why;
+        return null;
+    }
+    return inner(a, gpa, io, o, problem) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        if (problem.*.len == 0) problem.* = words(null, err) orelse
+            try std.fmt.allocPrint(a, "Ling: this native Metal adapter cannot open the checkpoint ({s})", .{@errorName(err)});
+        return null;
+    };
+}
+
+fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opened {
+    const config_path = try std.fs.path.join(a, &.{ o.dir, "config.json" });
+    defer a.free(config_path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, config_path, a, .limited(16 << 20));
+    defer a.free(bytes);
+    var why: family.config.Why = .{};
+    const c = family.config.parse(gpa, bytes, &why) catch |err| {
+        if (why.text().len > 0) problem.* = try a.dupe(u8, why.text());
+        return err;
+    };
+    if (c.quant != .bf16 and c.quant != .fp8_block128) {
+        problem.* = "Ling: this lossless Metal adapter supports BF16 and FP8 block-128 checkpoints only";
+        return error.UnsupportedQuant;
+    }
+    const yarn_factor: f64 = o.rope_yarn orelse 1.0;
+    if (!std.math.isFinite(yarn_factor) or yarn_factor < 1.0 or yarn_factor > 8.0) {
+        problem.* = "Ling: --rope-yarn must be between 1 and 8";
+        return error.LingContextLimit;
+    }
+    const max_cap: i64 = @intFromFloat(@floor(@as(f64, @floatFromInt(c.max_position_embeddings)) * yarn_factor));
+    const capacity: i64 = o.context orelse 8192;
+    if (capacity < 1 or capacity > max_cap) {
+        problem.* = try std.fmt.allocPrint(a, "Ling: --context {d} exceeds window {d} (pass --rope-yarn for extended context)", .{ capacity, max_cap });
+        return error.LingContextLimit;
+    }
+    const streams = o.lanes;
+    const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else 2 * GiB;
+    const prefill_rows = family.backend.configuredPrefillRows();
+
+    const h = try gpa.create(Host);
+    h.* = .{ .a = gpa };
+    errdefer Host.close(h);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    h.gpu = try Gpu.init(gpa);
+    const gpu = &h.gpu.?;
+
+    var rdma_client: ?*family.rdma_moe.Client = null;
+    errdefer if (rdma_client) |rc| rc.deinit();
+    var expert_hi: u32 = 0;
+    if (o.speed_up) |su_path| {
+        if (c.quant != .fp8_block128) {
+            problem.* = "Ling: --speed-up EP=2 RDMA requires an FP8 block-128 checkpoint";
+            return error.UnsupportedQuant;
+        }
+        const su_bytes = try std.Io.Dir.cwd().readFileAlloc(io, su_path, a, .limited(64 << 10));
+        const rcfg = try family.rdma_moe.parseSpeedUpJson(a, su_bytes);
+        if (!family.kernels.validRdmaSplit(c.quant == .fp8_block128, rcfg.expert_split, c.experts)) {
+            problem.* = "Ling: --speed-up expert_split must equal num_experts / 2 (<= 512 per rank)";
+            return error.BadRdmaConfig;
+        }
+        var cfg_hash: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &cfg_hash, .{});
+        const ep_meta: family.rdma_moe.EpMeta = .{
+            .layers = c.layers,
+            .dense_layers = c.dense_layers,
+            .hidden = c.hidden,
+            .moe_inter = c.moe_inter,
+            .experts = c.experts,
+            .topk = c.topk,
+            .expert_lo = 0,
+            .expert_hi = rcfg.expert_split,
+            .fp8_path = if (gpu.k.usesFp8Nax()) family.rdma_moe.fp8_path_nax else family.rdma_moe.fp8_path_simd,
+            .config_hash = cfg_hash,
+        };
+        rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, ep_meta);
+        expert_hi = rcfg.expert_split;
+        std.log.info("ling: connected EP=2 TB5 RDMA peer {s}:{d} on {s} (Rank 0 experts [0..{d}))", .{ rcfg.peer_ip, rcfg.port, rcfg.device, expert_hi });
+    }
+    h.graph = try family.graph.Graph.loadWithRange(gpa, io, gpu.device, gpu.queue, &gpu.k, o.dir, 0, expert_hi);
+    if (rdma_client != null) {
+        for (h.graph.?.layers) |layer| {
+            if (layer.mlp == .moe) {
+                switch (layer.mlp.moe.routed) {
+                    .fp8 => |fp8| if (fp8.expert_lo != 0 or fp8.expert_hi != expert_hi) {
+                        problem.* = "Ling: --speed-up EP=2 RDMA expert range mismatch";
+                        return error.BadRdmaConfig;
+                    },
+                    .bf16 => {
+                        problem.* = "Ling: --speed-up EP=2 RDMA requires FP8 routed experts on every MoE layer";
+                        return error.UnsupportedQuant;
+                    },
+                }
+            }
+        }
+    }
+    h.graph.?.remote_moe = rdma_client;
+    rdma_client = null;
+    if (o.vision) |vo| {
+        h.vision = try LingVision.open(gpa, io, gpu.device, gpu.queue, o.dir, h.graph.?.c.hidden, streams, h.graph.?.c.hasCsaIndexer(), vo, problem);
+    }
+    const mtp_drafts: u32 = if (h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
+    h.metal = try M.initOpts(gpa, &h.graph.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity), prefill_rows, false, yarn_factor, mtp_drafts);
+    const m = h.metal.?;
+    if (h.vision) |v| m.vision_hook = v.hook();
+    var facts = m.facts();
+    facts.copy_drafts = o.drafts;
+    if (m.hasMtp()) std.log.info("ling: native MTP speculative decoding enabled (max_drafts={d})", .{m.mtp_drafts});
+
+    h.config = try lanes.Config.init(gpa, facts, family.backend.window, family.backend.window - 1);
+    h.clock = .{ .io = io };
+    h.core = lanes.Engine.init(gpa, &h.config.?, m.backend(), h.clock.clock());
+    const name: []const u8 = if (std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl")) "bailing_moe_v3_vl" else "bailing_hybrid";
+    h.host = api.LaneHost.init(gpa, io, &h.core.?, .{
+        .name = name,
+        .lanes = streams,
+        .context_window = @intCast(capacity),
+        .prefill_step = prefill_rows,
+        .structures = true,
+        .thinking_budget = false,
+        .reasoning = true,
+        .prompt_cache = cache > 0,
+        .warm_turns = cache > 0,
+        .plain_only = !o.drafts,
+        .vision = if (h.vision) |v| v.offer() else null,
+        .policy = if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
+    });
+    h.host.?.explain = .{ .text = words };
+    h.host.?.health = .{ .ctx = h, .read = Host.healthy };
+    if (cache > 0) {
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Host.snapBytes, .save = Host.snapSave, .restore = Host.snapRestore, .drop = Host.snapDrop, .charged = Host.snapCharge } }, .{ .chunk = prefill_rows, .min_prompt = 256, .warm = .waits, .fork = true, .message_starts = 4, .repeat_min = 1 }, cache);
+        if (o.keep) |n| h.cache.?.most = @intCast(n);
+        h.host.?.cache = &h.cache.?;
+        h.host.?.warm_quiet = 150 * std.time.ns_per_ms;
+        h.host.?.info_.prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = Host.snapBytes(h, 1) };
+    }
+    h.warm = m.keepaliveTarget();
+    h.host.?.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick, .probe = mtl.keepalive.Target.busy };
+    try h.host.?.start();
+    h.started = true;
+    return .{ .engine = h.host.?.engine(), .close = Host.close, .ctx = h };
+}
+
+fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.LingContextLimit => "Ling: prompt plus reply exceeds configured --context",
+        error.LingSnapshotCapacity => "Ling: cached prompt state exceeds this engine's configured --context",
+        error.LingSnapshotPrefix => "Ling: cached prompt state does not match this prompt or engine",
+        else => null,
+    };
+}
