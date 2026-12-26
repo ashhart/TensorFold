@@ -17,9 +17,7 @@ pub const max_steps = 20;
 
 pub const Error = error{ HeadK4Shape, HeadK4Value, OutOfMemory };
 
-pub fn bf16(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const bf16 = @import("bf16_round").value;
 
 /// [rows, cols] int4 values in -7..7, two's complement nibbles (even column low), times one f16 scale a group.
 pub const Table = struct {

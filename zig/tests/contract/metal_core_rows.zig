@@ -49,12 +49,9 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
     };
 }
 
-/// An e4m3 code's value (no NaN codes are drawn): (1 + m/8) 2^(e-7), subnormals m/8 2^-6.
+/// An e4m3 code's value (no NaN codes are drawn).
 fn e4m3(code: u8) f64 {
-    const e: i32 = (code >> 3) & 15;
-    const m: f64 = @floatFromInt(code & 7);
-    const v = if (e == 0) m / 8 * 0x1p-6 else (1 + m / 8) * std.math.ldexp(@as(f64, 1), e - 7);
-    return if (code & 0x80 != 0) -v else v;
+    return contract.quant.doubles.e4m3[code];
 }
 
 pub const Rows = struct {

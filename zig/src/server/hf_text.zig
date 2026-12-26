@@ -239,10 +239,7 @@ pub const HfText = struct {
 
     /// The tokens ``add_special_tokens`` adds, each an id this tokenizer has (hf_post_processor.zig).
     fn readPostProcessor(t: *HfText, io: std.Io, a: Allocator, dir: []const u8) !void {
-        const doc = readJson(io, a, dir, "tokenizer.json");
-        if (doc != .object) return;
-        const pp = doc.object.get("post_processor") orelse return;
-        const around = try @import("hf_post_processor.zig").read(a, pp, t.tok.id_to_token.tokens.items.len);
+        const around = try files.postProcessor(io, t.gpa, a, dir, t.tok.id_to_token.tokens.items.len);
         t.prefix = around.prefix.items;
         t.suffix = around.suffix.items;
     }
@@ -251,7 +248,7 @@ pub const HfText = struct {
         if (t.native_gguf) |gg| return gg.text();
         if (t.native_kimi) |kimi| return kimi.text();
         if (t.native_nemochonk) |nc| return nc.text();
-        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .exact_token_bytes = if (t.tok.decoder) |*d| d.tokenLocal() else false, .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2 and (t.compiled != null or t.tool_compiled != null), .positional_without_tools = t.positional_without_tools, .positional_with_tools = t.positional_with_tools, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .raw = @import("fast_sse/source.zig").Source.hf(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,

@@ -7,6 +7,7 @@ pub const Mutation = enum {
     none,
     argmax_last_tie,
     argmax_no_flag,
+    argmax_flush_subnormal,
     conv_first_state,
     attention_first_cache,
     tap_packed_rows,
@@ -17,6 +18,7 @@ pub const Mutation = enum {
             .none => "",
             .argmax_last_tie => "control: metal lfm2 argmax, a tie goes to the highest id",
             .argmax_no_flag => "control: metal lfm2 argmax, a nonfinite logit is not flagged",
+            .argmax_flush_subnormal => "control: metal lfm2 argmax, subnormal logits flush to zero",
             .conv_first_state => "control: metal lfm2 stream conv, every stream reads the first stream's state",
             .attention_first_cache => "control: metal lfm2 stream attention, every stream writes the first stream's cache",
             .tap_packed_rows => "control: metal lfm2 tap copy, rows packed at the hidden size, not the taps' row",
@@ -39,7 +41,11 @@ pub const Mutation = enum {
         return switch (m) {
             .none => unreachable,
             .argmax_last_tie => .{ .from = "(ov == bv && oi < bi)", .to = "(ov == bv && oi > bi)" },
-            .argmax_no_flag => .{ .from = "if (!isfinite(f)) bad = 1;", .to = "if (false) bad = 1;" },
+            .argmax_no_flag => .{ .from = "if ((u & 0x7f80u) == 0x7f80u) bad = 1u;", .to = "if (false) bad = 1u;" },
+            .argmax_flush_subnormal => .{
+                .from = "const uint ord = (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u);",
+                .to = "const uint ord = ((u & 0x7f80u) == 0u) ? 0x8000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));",
+            },
             .conv_first_state => .{ .from = "lfm2_conv_row(bcx + size_t(s.base) * 3 * D, s.conv,", .to = "lfm2_conv_row(bcx + size_t(s.base) * 3 * D, segs[0].conv," },
             .attention_first_cache => .{ .from = "queries + b * QH * HD, s.keys, s.values,", .to = "queries + b * QH * HD, segs[0].keys, segs[0].values," },
             .tap_packed_rows => .{ .from = "(taps + size_t(i.y) * at.x + at.y))[i.x]", .to = "(taps + size_t(i.y) * D + at.y))[i.x]" },

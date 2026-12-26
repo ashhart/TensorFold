@@ -217,9 +217,7 @@ pub fn stageConvRef(hist_before: []const u16, raw: []const u16, width: usize, ro
     }
 }
 
-pub fn fromBf16(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const fromBf16 = @import("bf16_round").value;
 
 pub fn stageConvStaticRef(hist_before: []const u16, raw: []const u16, weight: []const u16, width: usize, rows: usize, commit: bool, hist_out: []u16, staged_out: []u16, conv_out: []f64) void {
     stageConvRef(hist_before, raw, width, rows, commit, hist_out, staged_out);

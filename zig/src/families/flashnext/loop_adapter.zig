@@ -72,9 +72,7 @@ pub const Tensor = struct {
     }
 };
 
-fn bf16ToF32(v: u16) f32 {
-    return @bitCast(@as(u32, v) << 16);
-}
+const bf16ToF32 = @import("bf16_round").value;
 
 /// Every tensor of a safetensors file as fp32 (F32, BF16 and F16 accepted), owned by one arena.
 pub const File = struct {

@@ -27,6 +27,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
+    if (b.top_level_steps.get("test-lfm-metal-argmax-host")) |lfm_argmax| step.dependOn(&lfm_argmax.step);
     @import("clef_cuda_contract.zig").hostTest(b, step);
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
@@ -389,6 +390,9 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const fd_qual_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_fast_decode_qual.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| fd_qual_root.addImport(name, m);
     b.step("test-dsv41-exl3-fast-decode-qual", "Fast decode full admitted-domain precision qualification sweep (Metal, CPU FP64)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fd_qual_root, .filters = &.{"dsv41 exl3 qual:"} })).step);
+    const ozaki_qual_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_ozaki_qual.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ozaki_qual_root.addImport(name, m);
+    b.step("test-dsv41-exl3-ozaki-qual", "Ozaki-II dense/shared exact rows=1..N qualification").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ozaki_qual_root, .filters = &.{"ozaki qual:"} })).step);
     const ink2_fp8_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_fp8_prefill.zig"), .target = target, .optimize = optimize, .link_libc = true });
     for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_fp8_root.addImport(name, m);
     b.step("test-inkling2-fp8-contract", "Inkling 2 Mini Block-FP8 and prefill tl128 NAX gates 1-4 and planted controls on Metal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ink2_fp8_root, .filters = &.{"inkling2 fp8 contract:"} })).step);

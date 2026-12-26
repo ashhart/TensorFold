@@ -239,7 +239,7 @@ pub const Engine = struct {
         var plans = [_]Plan{try win.plan(e, s, copied)};
         if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
-        try @import("window_cut.zig").applyDraftBudget(a, s, &plans[0]);
+        try @import("window_cut.zig").applyDraftBudgetWithEntropy(a, s, &plans[0], e.cfg.k.lane_depth == 0);
         const plan = plans[0];
         const early = e.cfg.family_mtp and s.drafts and plan.kind != .forced and e.cfg.speculate_early and plan.parents == null and s.grammar == null;
         const windows = [_]be.Window{try win.build(e, plan, early)};
@@ -257,7 +257,7 @@ pub const Engine = struct {
         if (e.cfg.family_mtp and s.drafts) {
             if (early and o.cut == null) {
                 var w = win.who(s);
-                const d: u32 = @intCast(try e.rule.headDepth(&w, null, win.probe(e)));
+                const d = try @import("entropy_depth.zig").governHead(e, s, &w, null);
                 try e.askDrafts(&.{.{ .stream = s, .follow = o.follow, .rows = o.path, .start = plan.position, .position = s.cache_len + 1, .depth = d, .early = true }});
             } else {
                 if (early) if (e.backend.vtable.unspeculate) |undo| try undo(e.backend.ptr, s);
@@ -412,6 +412,7 @@ pub const Engine = struct {
         const got = committed.items[0..landed];
         if (s.finished and got.len < path.len) path = path[0 .. got.len + 1];
         const keep = path.len;
+        if ((e.cfg.k.entropy_depth or s.entropy_gov != null) and p.kind != .forced and committed_rows.len >= keep and keep > 0) @import("entropy_depth.zig").observeRows(e, s, committed_rows[0..keep]);
         s.cache_len += keep;
         s.pending = committed.items[keep - 1];
         const chain = accept.isChain(parents);
@@ -431,7 +432,7 @@ pub const Engine = struct {
     /// Ask the head for the next round's drafts; returns the resolved depth (0: a copy ahead under copy_first).
     pub fn draftLate(e: *Engine, s: *Stream, start: u64, follow: []const u32, path: []const u32, budget: ?i64) !u32 {
         var w = win.who(s);
-        var d: u32 = @intCast(try e.rule.headDepth(&w, budget, win.probe(e)));
+        var d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
         if (budget == null and !try @import("block_pay.zig").payAlone(e, s, d, 1 + e.arriving.*)) d = 0;
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
         if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});

@@ -51,6 +51,13 @@ pub const File = struct {
         return .{ .fd = fd, .direct = false, .nocache = hint and file_cache.bypass(fd) };
     }
 
+    /// Plain page-cache open (no O_DIRECT, no F_NOCACHE): fallback when direct I/O is off or unsupported.
+    pub fn openBuffered(path: [:0]const u8) !File {
+        const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+        if (fd < 0) return error.FileNotFound;
+        return .{ .fd = fd, .direct = false, .nocache = false };
+    }
+
     pub fn close(f: *File) void {
         _ = platform.c.close(f.fd);
         f.* = undefined;
@@ -59,15 +66,28 @@ pub const File = struct {
     /// `len` bytes at `offset`, read as their aligned span into `buf`; the result is the requested bytes within it.
     pub fn read(f: File, buf: Buffer, offset: u64, len: usize) ![]u8 {
         var ignored: u8 = 0;
-        return readAt(f, buf, offset, len, &ignored, sysPread);
+        return readAt(f, buf, offset, len, &ignored, sysPread, null);
+    }
+
+    /// Like `read`, setting `fell_back.* = true` if Linux cleared O_DIRECT on `f.fd` after EINVAL.
+    pub fn readChecked(f: File, buf: Buffer, offset: u64, len: usize, fell_back: *bool) ![]u8 {
+        var ignored: u8 = 0;
+        return readAt(f, buf, offset, len, &ignored, sysPread, fell_back);
+    }
+
+    /// Like `readChecked`, calling `pread` instead of the OS pread for host fallback and short-read tests.
+    pub fn readVia(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread: PreadFn, fell_back: ?*bool) ![]u8 {
+        return readAt(f, buf, offset, len, ctx, pread, fell_back);
     }
 };
+
+pub const PreadFn = *const fn (*anyopaque, platform.c.fd_t, [*]u8, usize, u64) isize;
 
 fn sysPread(_: *anyopaque, fd: platform.c.fd_t, buf: [*]u8, len: usize, offset: u64) isize {
     return platform.c.pread(fd, buf, len, @intCast(offset));
 }
 
-fn readAt(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread: *const fn (*anyopaque, platform.c.fd_t, [*]u8, usize, u64) isize) ![]u8 {
+fn readAt(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread: PreadFn, fell_back: ?*bool) ![]u8 {
     const lo = std.mem.alignBackward(u64, offset, alignment);
     const want: usize = @intCast(offset + len - lo);
     const whole = span(offset, len);
@@ -86,6 +106,7 @@ fn readAt(f: File, buf: Buffer, offset: u64, len: usize, ctx: *anyopaque, pread:
             // a file system that took the O_DIRECT open can still refuse its reads: the file goes through the cache
             if (builtin.os.tag == .linux and e == .INVAL and aligned) {
                 try buffered(f.fd);
+                if (fell_back) |fb| fb.* = true;
                 aligned = false;
                 continue;
             }
@@ -196,8 +217,9 @@ test "a direct read the file system refuses is read again through the page cache
     defer gpa.free(want);
     try std.testing.expectEqual(@as(isize, @intCast(want.len)), std.c.pread(plain.fd, want.ptr, want.len, 12345));
     var refuse: Refuse = .{};
-    try std.testing.expectEqualSlices(u8, want, try readAt(f, buf, 12345, want.len, &refuse, Refuse.pread));
-    try std.testing.expect(refuse.refused);
+    var fell_back = false;
+    try std.testing.expectEqualSlices(u8, want, try readAt(f, buf, 12345, want.len, &refuse, Refuse.pread, &fell_back));
+    try std.testing.expect(refuse.refused and fell_back);
     const direct_flag: c_int = @bitCast(@as(u32, @bitCast(std.c.O{ .DIRECT = true })));
     try std.testing.expectEqual(@as(c_int, 0), std.c.fcntl(f.fd, std.c.F.GETFL) & direct_flag);
     // later reads through the descriptor, now buffered, still return the file's bytes
@@ -234,7 +256,7 @@ const Script = struct {
 fn direct(script: *Script, out: []u8, offset: u64) !void {
     var storage: [4 * alignment]u8 align(alignment) = undefined;
     const f: File = .{ .fd = -1, .direct = true, .nocache = false };
-    const got = try readAt(f, &storage, offset, out.len, script, Script.pread);
+    const got = try readAt(f, &storage, offset, out.len, script, Script.pread, null);
     @memcpy(out, got);
 }
 
@@ -268,7 +290,7 @@ test "a direct read past the end of the file is a short file, not a failed read"
 fn uncached(script: *Script, out: []u8, offset: u64, hinted: bool) !void {
     var storage: [4 * alignment]u8 align(alignment) = undefined;
     const f: File = .{ .fd = -1, .direct = false, .nocache = hinted };
-    const got = try readAt(f, &storage, offset, out.len, script, Script.pread);
+    const got = try readAt(f, &storage, offset, out.len, script, Script.pread, null);
     @memcpy(out, got);
 }
 

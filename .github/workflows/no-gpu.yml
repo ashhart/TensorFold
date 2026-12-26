@@ -25,10 +25,8 @@ concurrency:
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
 # whose local run is red starts this workflow on its branch by hand (workflow_dispatch) for GitHub's verdict.
 # Forks never skip these jobs.
-# 29 Nov (Ash: "fix 1 2 and 3"): GitHub's free runners ran ~8 h behind (54 runs queued, 5 of these an hour), while every
-# landing train runs Linux, Windows, Mac and pytest in our local CI on the merged tip. Pull requests now run the Linux
-# jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
-# dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
+
+# PRs run scoped Linux jobs, Linux+Windows benchmark-clients, and path-scoped release-paths.
 jobs:
   evidence-index:
     runs-on: ubuntu-24.04
@@ -59,6 +57,8 @@ jobs:
       pytest: ${{ steps.scope.outputs.pytest }}
       bench: ${{ steps.scope.outputs.bench }}
       comfyui: ${{ steps.scope.outputs.comfyui }}
+      metal: ${{ steps.scope.outputs.metal }}
+      release_paths: ${{ steps.scope.outputs.release_paths }}
     steps:
       - if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           fail_open() {
-            printf 'zig=true\npytest=true\nbench=true\ncomfyui=true\n' >> "$GITHUB_OUTPUT"
+            printf 'zig=true\npytest=true\nbench=true\ncomfyui=true\nmetal=true\nrelease_paths=true\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_REF" ]; then
             fail_open
@@ -84,6 +84,8 @@ jobs:
           else
             fail_open
           fi
+          grep -q '^metal=' "$GITHUB_OUTPUT" || printf 'metal=false\n' >> "$GITHUB_OUTPUT"
+          grep -q '^release_paths=' "$GITHUB_OUTPUT" || printf 'release_paths=false\n' >> "$GITHUB_OUTPUT"
   comfyui-moss-installer:
     needs: [changes]
     if: ${{ needs.changes.outputs.comfyui == 'true' }}
@@ -103,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
@@ -157,6 +159,8 @@ jobs:
           python3 tools/zig/cuda_common_check.py
           python3 tools/zig/cuda_fragment_check.py
           python3 -m unittest discover -s tools/zig -p cuda_common_check_test.py -v
+      - name: UTQ int8_gs64 CUDA host replay (ASan + UBSan)
+        run: python3 tools/tests/test_utq_gs64.py
       # check-pdl-loads needs nvcc; its SASS rules and planted early reads are checked here on fixtures.
       - name: Dependent-launch SASS checker fixtures
         run: python3 tools/test_pdl_early_loads.py -v
@@ -239,19 +243,18 @@ jobs:
             exit 0
           fi
           python3 -m unittest discover -s tools/zig -p host_tests_test.py -v
-      # Pull requests run the fast Linux host suite plus kernel-contract, goldens, serving pins, security and Cortheon
-      # fuzz in one zig build invocation so build graph evaluation and shared compiles run once in parallel.
+      # Pull requests run the fast Linux host suite plus kernel-contract, goldens, serving pins, security, Cortheon fuzz
+      # and the CPU engine's tensorfold-native (its tests, test-cpu, run under test) in one zig build invocation, so
+      # build graph evaluation and shared compiles run once in parallel.
       - name: zig build PR fast host suite
         if: ${{ github.event_name == 'pull_request' }}
-        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast test-kernel-contract test-golden test-gradient-serving test-qwen-serving-host test-glm-pdl-scan test-server-security test-pull-security fuzz-cortheon --test-timeout 15m
+        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast test-kernel-contract test-golden test-gradient-serving test-qwen-serving-host test-glm-pdl-scan test-server-security test-pull-security fuzz-cortheon native-cpu --test-timeout 15m
       # The host aggregate is split across `zig` and `zig-b` (two runners) and already covers every test-* check above
-      # (kernel-contract, golden, serving pins, security); adding fuzz-cortheon here avoids five redundant serial builds.
+      # (kernel-contract, golden, serving pins, security); adding fuzz-cortheon and native-cpu here avoids separate
+      # serial builds.
       - name: zig build test-host-a
         if: ${{ github.event_name != 'pull_request' }}
-        run: zig build -Dfixed-cpu test-host-a fuzz-cortheon --test-timeout 20m
-      # The CPU engine's tensorfold-native compiled and linked; its tests (test-cpu) run under test above.
-      - name: zig build native-cpu
-        run: zig build -Dfixed-cpu native-cpu
+        run: zig build -Dfixed-cpu test-host-a fuzz-cortheon native-cpu --test-timeout 20m
       - name: Served Flash Next gate regressions
         run: python3 -m unittest discover -s tools/zig -p flashnext_batch_serve_test.py
       # The generated Engram tables: committing a table that its generator no longer reproduces is a silent drift.
@@ -355,27 +358,25 @@ jobs:
       - name: Let a restored cache fit this checkout
         shell: bash
         run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || echo "::warning::zig_cache_restat failed, so this job rebuilds and reruns more than it needs to"
-      # Run all Windows host checks (unit tests, goldens, Cortheon fuzz, pull security, and CUDA type-check) in one
-      # zig build invocation so build graph evaluation, stdlib compilation, and test execution share one DAG.
+      # Run all Windows host checks (unit tests, goldens, Cortheon fuzz, pull security, CUDA type-check and the CPU
+      # engine's tensorfold-native, whose tests run under test) in one zig build invocation so build graph evaluation,
+      # stdlib compilation, and test execution share one DAG.
       - name: zig build Windows host suite
-        run: zig build -Dfixed-cpu test test-golden fuzz-cortheon test-pull-security compile-native-cuda-windows --test-timeout 10m
-      # The CPU engine's tensorfold-native on Windows; its tests (test-cpu) run under test above.
-      - name: zig build native-cpu
-        run: zig build -Dfixed-cpu native-cpu
+        run: zig build -Dfixed-cpu test test-golden fuzz-cortheon test-pull-security compile-native-cuda-windows native-cpu --test-timeout 10m
       - name: Save the build cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .zig-cache
           key: zig-build-v3-Windows-0.17.0-${{ github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  # The release's own path check on each platform's dist server (no fatbins), so a leak fails here, not at release.
-  # Pull requests check Linux x86_64 and macOS; main's pushes and the nightly run also check Linux arm64.
+  # Release path leak check and macOS Metal shader compile gate; PRs run strictly on matching path changes.
   release-paths:
-    if: ${{ github.event_name != 'pull_request' }}  # 29 Nov (Ash): main, nightly and dispatch only; trains run it in local CI
+    needs: [changes]
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.metal == 'true' || needs.changes.outputs.release_paths == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name != 'pull_request' && fromJSON('["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"]') || fromJSON('["macos-26", "ubuntu-24.04"]') }}
+        os: ${{ github.event_name != 'pull_request' && fromJSON('["macos-26", "ubuntu-24.04", "ubuntu-24.04-arm"]') || (needs.changes.outputs.release_paths == 'true' && fromJSON('["macos-26", "ubuntu-24.04"]') || fromJSON('["macos-26"]')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

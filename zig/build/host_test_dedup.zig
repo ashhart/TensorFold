@@ -95,9 +95,10 @@ fn runtimeRunner(compile: *Step.Compile) bool {
 fn sameContext(a: *Step.Run, b: *Step.Run) bool {
     if (a.producer != b.producer or a.step.owner != b.step.owner or a.step.max_rss != b.step.max_rss) return false;
     if (!std.meta.eql(a.argv.items[0], b.argv.items[0])) return false;
+    if (!sameInputs(a.file_inputs.items, b.file_inputs.items)) return false;
     inline for (comptime std.meta.fieldNames(Step.Run)) |field| {
         if (comptime !std.mem.eql(u8, field, "step") and !std.mem.eql(u8, field, "argv") and
-            !std.mem.eql(u8, field, "producer"))
+            !std.mem.eql(u8, field, "producer") and !std.mem.eql(u8, field, "file_inputs"))
         {
             if (!std.meta.eql(@field(a, field), @field(b, field))) return false;
         }
@@ -105,6 +106,16 @@ fn sameContext(a: *Step.Run, b: *Step.Run) bool {
     const ad = a.step.dependencies.items;
     const bd = b.step.dependencies.items;
     return std.mem.eql(*Step, ad, bd);
+}
+
+/// Each run holds its own copy of the files it declares, so compare names; any path but a source file differs.
+fn sameInputs(a: []const std.Build.LazyPath, b: []const std.Build.LazyPath) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x != .src_path or y != .src_path or x.src_path.owner != y.src_path.owner) return false;
+        if (!std.mem.eql(u8, x.src_path.sub_path, y.src_path.sub_path)) return false;
+    }
+    return true;
 }
 
 fn covers(broad: Selection, narrow: Selection) bool {

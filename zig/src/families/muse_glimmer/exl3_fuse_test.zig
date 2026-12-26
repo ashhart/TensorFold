@@ -9,17 +9,8 @@ const nax_mod = mg.exl3_weights.nax;
 const f32ToBf16 = mg.exl3_weights.f32ToBf16;
 
 fn makeDummyMat(k: usize, n: usize, suh: mtl.Buffer, svh: mtl.Buffer, signs: bool) proj.Matrix {
-    return .{
-        .trellis = .{ .buffer = suh, .offset = 0 },
-        .suh = .{ .buffer = suh, .offset = 0 },
-        .svh = .{ .buffer = svh, .offset = 0 },
-        .k = k,
-        .n = n,
-        .width = .{ .halves = 8 },
-        .codebook = .mul1,
-        .suh_format = if (signs) .packed_signs else .f16,
-        .svh_format = if (signs) .packed_signs else .f16,
-    };
+    const fmt: proj.ScaleFormat = if (signs) .packed_signs else .f16;
+    return .{ .trellis = .{ .buffer = suh, .offset = 0 }, .suh = .{ .buffer = suh, .offset = 0 }, .svh = .{ .buffer = svh, .offset = 0 }, .k = k, .n = n, .width = .{ .halves = 8 }, .codebook = .mul1, .suh_format = fmt, .svh_format = fmt };
 }
 
 fn fillBf16(rng: std.Random, buf: mtl.Buffer, count: usize, scale: f32) void {
@@ -282,8 +273,43 @@ test "Muse Glimmer fused EXL3 kernels are 0-ULP bit-identical to unfused path" {
                 for (0..n_out) |i| {
                     try std.testing.expectEqualSlices(u16, ref_rots[i].slice(u16, rows * D), fused_rots[i].slice(u16, rows * D));
                 }
+
+                // 3. Super-fused rot_out_post_norm_rot_in (TG=1024 + inline tap) 0-ULP vs unfused path.
+                const ntaps: u32 = 3;
+                const tap_idx: u32 = 1;
+                const tap_buf = try dev.buffer(rows * ntaps * D * 2, opts);
+                defer tap_buf.deinit();
+                @memset(tap_buf.slice(u16, rows * ntaps * D), 0);
+                @memcpy(res_fused.slice(u16, rows * D), h_init.slice(u16, rows * D));
+                const c4 = q.commandBuffer();
+                const e4 = c4.compute(.concurrent);
+                fp.rotOutPostNormRotIn(e4, .{ .buf = res_fused }, .{ .buffer = prev_sums, .offset = 0 }, prev_mat, .{ .buf = post_w }, .{ .buf = next_w }, .{ .buf = tap_buf }, next_mats[0..n_out], fused_views[0..n_out], rows, D, add_one, ntaps, tap_idx, 1e-5, 1e-6);
+                e4.end();
+                c4.commit();
+                c4.wait();
+                try std.testing.expect(c4.failure() == null);
+                try std.testing.expectEqualSlices(u16, res_ref.slice(u16, rows * D), res_fused.slice(u16, rows * D));
+                for (0..n_out) |i| {
+                    try std.testing.expectEqualSlices(u16, ref_rots[i].slice(u16, rows * D), fused_rots[i].slice(u16, rows * D));
+                }
+                for (0..rows) |r| {
+                    const got_tap = tap_buf.slice(u16, rows * ntaps * D)[(r * ntaps + tap_idx) * D ..][0..D];
+                    const exp_tap = res_ref.slice(u16, rows * D)[r * D ..][0..D];
+                    try std.testing.expectEqualSlices(u16, exp_tap, got_tap);
+                }
             }
         }
+
+        // 4. Vectorized mg_exl3_rot_in 0-ULP vs tf_exl3_rotate_in.
+        const c5 = q.commandBuffer();
+        const e5 = c5.compute(.concurrent);
+        try nax_mod.encodeRotateIn(&ex.pipes, e5, next_mats[0], .{ .buffer = h_init, .offset = 0 }, .{ .buffer = ref_rots[0], .offset = 0 }, rd);
+        fp.rotIn(e5, .{ .buf = h_init }, next_mats[0], .{ .buffer = fused_rots[0], .offset = 0 }, rows, D);
+        e5.end();
+        c5.commit();
+        c5.wait();
+        try std.testing.expect(c5.failure() == null);
+        try std.testing.expectEqualSlices(u16, ref_rots[0].slice(u16, rows * D), fused_rots[0].slice(u16, rows * D));
     }
 }
 
@@ -495,4 +521,76 @@ test "Muse Glimmer fused EXL3 multi-layer forward is 0-ULP bit-identical to unfu
         }
     }
     model.lm_head = lm_exl3;
+}
+
+test "Muse Glimmer 1-pass tree attn and fused reduce_rot_in are 0-ULP vs unfused split+reduce+rot_in" {
+    if (metallib_mod.bytes.len == 0) return error.SkipZigTest;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    defer dev.deinit();
+    const q = dev.queue4() catch try dev.queue();
+    defer q.deinit();
+    const lib = try mtl.Library.fromBytes(dev, metallib_mod.bytes);
+    defer lib.deinit();
+    var k = try mg.kernels.Kernels.init(dev, lib);
+    defer k.deinit();
+    const fp = if (k.exl3_fuse) |*p| p else return error.MissingFusedPipelines;
+    var ex = try mg.exl3.Gpu.init(std.testing.allocator, dev);
+    defer ex.deinit();
+
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const rows: u32 = 6;
+    const nh: u32 = 4;
+    const nkv: u32 = 1;
+    const hd: u32 = 128;
+    const q_dim: u32 = nh * hd;
+    const ring: u32 = 32;
+    const base_pos: u32 = 24;
+    var prng = std.Random.DefaultPrng.init(0x7EE_A77A);
+    const rng = prng.random();
+    const sizes = [_]usize{ rows * q_dim * 2, rows * q_dim * 2, ring * nkv * hd * 2, ring * nkv * hd * 2, rows * @sizeOf(mg.dflash2_tree.TreeRowMeta), rows * q_dim * 2, rows * nh * 16 * hd * 4, rows * nh * 16 * 4, rows * nh * 16 * 4, rows * q_dim * 2, rows * q_dim * 2, rows * q_dim * 2, q_dim * 2 };
+    var bufs: [sizes.len]mtl.Buffer = undefined;
+    var built: usize = 0;
+    defer for (0..built) |i| bufs[i].deinit();
+    for (sizes, 0..) |sz, i| {
+        bufs[i] = try dev.buffer(sz, opts);
+        built = i + 1;
+    }
+    const q_b, const g_b, const kc_b, const vc_b, const tm_b, const attn_o, const part_o, const part_m, const part_l, const rot_ref, const rot_1p, const rot_g4, const su_b = bufs;
+    fillBf16(rng, q_b, rows * q_dim, 0.5);
+    fillBf16(rng, g_b, rows * q_dim, 0.5);
+    fillBf16(rng, kc_b, ring * nkv * hd, 0.5);
+    fillBf16(rng, vc_b, ring * nkv * hd, 0.5);
+    @memcpy(tm_b.slice(mg.dflash2_tree.TreeRowMeta, rows), &[_]mg.dflash2_tree.TreeRowMeta{
+        .{ .slot = 0, .rope_pos = 24, .cache_pos = 24, .anc_mask = 0b000001 }, .{ .slot = 0, .rope_pos = 25, .cache_pos = 25, .anc_mask = 0b000011 },
+        .{ .slot = 0, .rope_pos = 25, .cache_pos = 26, .anc_mask = 0b000101 }, .{ .slot = 0, .rope_pos = 26, .cache_pos = 27, .anc_mask = 0b001101 },
+        .{ .slot = 0, .rope_pos = 26, .cache_pos = 28, .anc_mask = 0b010101 }, .{ .slot = 0, .rope_pos = 27, .cache_pos = 29, .anc_mask = 0b110101 },
+    });
+
+    for ([_]bool{ false, true }) |signs| {
+        fillScales(rng, su_b, q_dim, signs);
+        const o_mat = makeDummyMat(q_dim, q_dim, su_b, su_b, signs);
+        for ([_]bool{ false, true }) |is_full| {
+            const splits: u32 = if (is_full) 16 else 4;
+            const ta = mg.kernels.TreeAttnArgs{ .rows = rows, .n_heads = nh, .n_kv = nkv, .head_dim = hd, .kv_stride_slot = ring, .ring_mask = if (is_full) 0 else (ring - 1), .window = if (is_full) 0 else 16, .splits = splits, .sm_scale = 1.0 / @sqrt(128.0), .base_pos = base_pos };
+            const cmd = q.commandBuffer();
+            const e = cmd.compute(.concurrent);
+            k.treeAttnDecode(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = g_b }, .{ .buf = attn_o }, .{ .buf = part_o }, .{ .buf = part_m }, .{ .buf = part_l }, ta);
+            e.barrier();
+            try nax_mod.encodeRotateIn(&ex.pipes, e, o_mat, .{ .buffer = attn_o, .offset = 0 }, .{ .buffer = rot_ref, .offset = 0 }, .{ .count = rows, .x_stride = q_dim, .y_stride = q_dim, .output = .bf16 });
+            e.barrier();
+            fp.treeAttn1PassRotIn(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = g_b }, o_mat, .{ .buffer = rot_1p, .offset = 0 }, ta, is_full);
+            e.barrier();
+            fp.treeAttnSplitGqa4(e, .{ .buf = q_b }, .{ .buf = kc_b }, .{ .buf = vc_b }, .{ .buf = tm_b }, .{ .buf = part_o }, .{ .buf = part_m }, .{ .buf = part_l }, ta);
+            e.barrier();
+            fp.attnReduceRotIn(e, .{ .buf = part_o }, .{ .buf = part_m }, .{ .buf = part_l }, .{ .buf = g_b }, o_mat, .{ .buffer = rot_g4, .offset = 0 }, rows, nh, splits);
+            e.end();
+            cmd.commit();
+            cmd.wait();
+            try std.testing.expect(cmd.failure() == null);
+            try std.testing.expectEqualSlices(u16, rot_ref.slice(u16, rows * q_dim), rot_1p.slice(u16, rows * q_dim));
+            try std.testing.expectEqualSlices(u16, rot_ref.slice(u16, rows * q_dim), rot_g4.slice(u16, rows * q_dim));
+        }
+    }
 }

@@ -5,6 +5,7 @@ const models = @import("models.zig");
 pub const info = @import("info.zig");
 pub const pull = @import("pull.zig");
 pub const hub = @import("hub.zig");
+const delta = @import("delta.zig");
 const plan = @import("plan.zig");
 const pull_exlr8 = @import("pull_exlr8.zig");
 const pull_tfq5 = @import("pull_tfq5.zig");
@@ -15,6 +16,7 @@ const journal_log = @import("journal_log.zig");
 const setup_agents = @import("setup_agents.zig");
 const tune = @import("tune.zig");
 const verify = @import("verify.zig");
+const prove = @import("prove.zig");
 const bench = @import("bench.zig");
 const lora_merge = @import("core").lora_merge;
 /// The checkpoints `models` lists, sized, for `tensorfold device`.
@@ -61,6 +63,8 @@ const usage =
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
+    \\       tensorfold delta diff OLD NEW -o PACK.tfdelta [--json]
+    \\       tensorfold delta apply OLD PACK.tfdelta -o NEW [--expect SHA256] [--json]
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
     \\       tensorfold exl3 quant MODEL --out DIR [--bits 4|3.5|...] [--codebook mul1|mcg|inst3] [--hessians DIR]
     \\       tensorfold exl3 inspect DIR
@@ -69,6 +73,7 @@ const usage =
     \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
     \\       tensorfold verify --model MODEL [--url URL] [--checks LIST] [--out PATH] [--json]
     \\       tensorfold verify --check-seal FILE.json [--json]
+    \\       tensorfold prove keygen|sign|verify ...   (Ed25519 parity receipts from verify seals; prove --help)
     \\       tensorfold bench [--url URL] [--suite NAME] [--concurrency LIST] [--prompt-tokens LIST] [--max-tokens N] [--out PATH] [--markdown PATH] [--json]
     \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
     \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
@@ -89,9 +94,10 @@ pub const memory = info.memory;
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
+    if (std.mem.eql(u8, cmd, "delta")) return true;
     if (std.mem.eql(u8, cmd, "run")) return !run_cmd.isLowLevelRunnerArgs(args[1..]);
     if (std.mem.eql(u8, cmd, "cluster")) return cluster_cmd.wantsWizard(args);
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "fit") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune") or std.mem.eql(u8, cmd, "verify") or std.mem.eql(u8, cmd, "prove") or std.mem.eql(u8, cmd, "bench") or std.mem.eql(u8, cmd, "doctor") or std.mem.eql(u8, cmd, "update") or std.mem.eql(u8, cmd, "settings") or std.mem.eql(u8, cmd, "session");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -191,6 +197,7 @@ pub fn dispatch(
     if (std.mem.eql(u8, args[0], "verify")) {
         return verify.run(a, io, out, err, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "prove")) return prove.run(a, io, out, err, args[1..]);
     if (std.mem.eql(u8, args[0], "bench")) {
         return bench.run(a, io, out, err, env, args[1..]);
     }
@@ -211,6 +218,9 @@ pub fn dispatch(
             return 2;
         };
         return lora_merge.run(gpa, io, out, err, m.dense, m.adapter, m.dest, m.shipped);
+    }
+    if (std.mem.eql(u8, args[0], "delta")) {
+        return delta.run(gpa, io, out, err, env, args[1..]);
     }
     if (std.mem.eql(u8, args[0], "tfq3")) {
         return tfq3.run(a, io, out, err, env, args[1..]);
@@ -252,6 +262,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "info", "Org/Flash" }));
     try std.testing.expect(wants(&.{ "merge", "model", "adapter", "out" }));
     try std.testing.expect(wants(&.{ "merge", "dense", "adapter", "out", "--quantize", "shipped" }));
+    try std.testing.expect(wants(&.{"delta"}) and wants(&.{ "delta", "diff", "old", "new", "-o", "pack" }));
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
     try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
     try std.testing.expect(wants(&.{ "exl3", "inspect", "dir" }));
@@ -259,6 +270,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
     try std.testing.expect(wants(&.{"verify"}) and wants(&.{ "verify", "--model", "demo" }));
+    try std.testing.expect(wants(&.{"prove"}) and wants(&.{ "prove", "verify", "receipt.json" }));
     try std.testing.expect(wants(&.{"bench"}) and wants(&.{ "bench", "--url", "http://127.0.0.1:8080" }));
     try std.testing.expect(wants(&.{ "fit", "Org/Flash", "--json" }));
     try std.testing.expect(wants(&.{"run"}) and wants(&.{ "run", "qwen4-35b", "--serve" }));

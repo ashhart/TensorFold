@@ -79,6 +79,7 @@ pub fn moduleWithImages(
             .{ .name = "core", .module = core },
             .{ .name = "core_bridge", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, target, optimize, cuda) },
         },
     });
     m.addOptions("mg_kernel_options", opts);

@@ -96,11 +96,11 @@ pub const Case = struct {
         const a = self.arena.allocator();
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
-        self.rows = shape.rows;
-        const sg = try common.segments(a, self.which == .shared, shape.rows, shape.k);
+        self.rows = if (fill == .nonfinite) @max(shape.rows, shape.k) else shape.rows;
+        const sg = try common.segments(a, self.which == .shared, self.rows, shape.k);
         self.seg = sg.seg;
         self.tile = sg.tile;
-        self.of = try a.alloc(usize, shape.rows);
+        self.of = try a.alloc(usize, self.rows);
         for (0..self.seg.len / 4) |sn| for (0..@intCast(self.seg[4 * sn + 1])) |j| {
             self.of[@as(usize, @intCast(self.seg[4 * sn])) + j] = sn;
         };
@@ -125,7 +125,7 @@ pub const Case = struct {
         return true;
     }
 
-    /// NaN in a query, a key and a value; +inf and -inf in values of rows others see.
+    /// NaN in a query, key and value; ±inf values; and a head whose first 64-key tile scores -inf.
     fn plant(self: *Case) void {
         const b = c.toBf16;
         self.q[(0 * H + 0) * D + 3] = b(std.math.nan(f32));
@@ -133,6 +133,13 @@ pub const Case = struct {
         if (self.rows > 2) self.v[(2 * KV + 1) * D + 9] = b(-std.math.inf(f32));
         if (self.rows > 3) self.v[(3 * KV + 5) * D + 20] = b(std.math.inf(f32));
         if (self.rows > 4) self.v[(4 * KV + 5) * D + 20] = b(-std.math.inf(f32));
+        // Key head 3 scores -inf on its first 64-key tile and finite after, so its outputs stay finite.
+        if (self.rows > 64) {
+            for (0..self.rows) |row| for (3 * (H / KV)..4 * (H / KV)) |h| {
+                self.q[(row * H + h) * D] = b(1.0);
+            };
+            for (0..64) |row| self.kk[(row * KV + 3) * D] = b(-std.math.inf(f32));
+        }
     }
 
     /// Gate 4: every key alike (each p is 1); a read's values mirrored over its rows, the other branches' zero.

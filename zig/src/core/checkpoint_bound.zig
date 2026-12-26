@@ -85,6 +85,11 @@ pub const Bound = struct {
         return if (b.entries[1].stamp_bytes) |bytes| try a.dupe(u8, bytes) else null;
     }
 
+    /// The stamped index bytes, for a caller that runs `referenced` after using them; null without an index.
+    pub fn stampedIndex(b: *const Bound) ?[]const u8 {
+        return b.entries[1].stamp_bytes;
+    }
+
     pub fn markTampered(b: *const Bound) void {
         b.poisoned.store(true, .release);
     }

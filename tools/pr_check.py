@@ -11,6 +11,7 @@ import sys
 
 from pr_check_exact import Moves, served_tests, zero_lossy_additions
 from pr_check_lexer import kind_of
+from unwired_island_check import BASELINE_UNWIRED_ISLANDS, compare as compare_unwired_islands
 
 SOURCE_SUFFIXES = {'.zig', '.py', '.c', '.h', '.cpp', '.hpp', '.cu', '.cuh', '.hip', '.cl', '.metal',
                    '.sh', '.js', '.jsx', '.ts', '.tsx', '.swift', '.m', '.mm', '.rs', '.go', '.java', '.kt'}
@@ -229,13 +230,35 @@ def check(root, requested=None, pr=None):
     findings.extend(new_lean(before, after))
     structure_findings, structure = import_cycles(root, base, current)
     findings.extend(structure_findings)
+    island_findings, islands = unwired_islands(base, current)
+    findings.extend(island_findings)
+    findings.extend(portability_issues(base, current, changes, additions))
     return findings, dict(merge_base=revision,changed_files=len(changes),lean_base=sum(before.values()),
-                          lean_head=sum(after.values()),new_lean=sum((after - before).values()), **structure)
+                          lean_head=sum(after.values()),new_lean=sum((after - before).values()),
+                          **structure, **islands)
 
 
 def import_cycles(root, base, current):
     """New closing cycles, core imports and unapproved cross-family edges are ERRORs."""
     return runpy.run_path(str(root / 'tools/zig/structure_check.py'))['compare'](base, current)
+
+
+def unwired_islands(base, current):
+    """New unwired core/ or formats/ modules outside zig/src/experimental/ are ERRORs."""
+    return compare_unwired_islands(base, current, baseline=BASELINE_UNWIRED_ISLANDS)
+
+
+def portability_issues(base, current, changes, additions):
+    """Windows/Metal 4/macOS core-export/common-env portability guards are ERRORs."""
+    mod = getattr(portability_issues, '_mod', None)
+    if mod is None:
+        import importlib.util
+        path = Path(__file__).resolve().parent / 'zig/portability_check.py'
+        spec = importlib.util.spec_from_file_location('tf_portability_check', path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        portability_issues._mod = mod
+    return mod.check_changes(base, current, changes, additions)
 
 
 def main(argv=None):
@@ -263,7 +286,9 @@ def main(argv=None):
           f"({counts['closing_cycle']} closing on their own), {counts['removed_cycle']} removed; "
           f"cross-family edges {counts['family_head']} vs {counts['family_base']}, "
           f"{counts['new_family']} new, {counts['removed_family']} removed, "
-          f"{counts['allowed_family']} allowed")
+          f"{counts['allowed_family']} allowed; "
+          f"unwired islands {counts.get('island_head', 0)} vs {counts.get('island_base', 0)}, "
+          f"{counts.get('new_island', 0)} new, {counts.get('removed_island', 0)} removed")
     errors = sum(level == 'ERROR' for level, _ in findings)
     warnings = sum(level == 'WARN' for level, _ in findings)
     print(f'{errors} error(s), {warnings} warning(s); warnings are advisory')

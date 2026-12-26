@@ -31,7 +31,7 @@ test "prepared admission: each real pre-transfer refusal releases the arena, inc
     };
     defer _ = env.unsetenv("TF_DSV41_RELEASE_PREVIEW");
     _ = env.setenv("TF_DSV41_RELEASE_PREVIEW", "0", 1);
-    for ([_]u32{ 4, 3, 8 }, 0..) |world, which| {
+    for ([_]u32{ 4, 5, 8 }, 0..) |world, which| {
         var tmp = t.tmpDir(.{});
         defer tmp.cleanup();
         const root = try tmp.dir.realPathFileAlloc(io, ".", a);

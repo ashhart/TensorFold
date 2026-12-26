@@ -316,6 +316,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32
     .{ .name = "zonos3_teacher", .flags = glue }, // ours: ZONOS3's SSL teacher's attention and convolution in fp32
     .{ .name = "fn_int4", .flags = &.{"-O3"}, .min_sm = 80 }, // GPTQ int4 g128 routed experts and lm_head (fn_int4.cu)
+    .{ .name = "utq", .flags = glue, .min_sm = 80 }, // UTQ trellis decode, fused MoE, TC prefill, and int8_gs64
     .{ .name = "fitq_load", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ load repack, int8row lookup, and q-plane checks
     .{ .name = "fitq_rot", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ Hadamard input rotation and int8 quant producer
     .{ .name = "fitq_dec", .flags = &.{"-O3"}, .min_sm = 80 }, // FITQ decode GEMV/GEMM kernels (t2..t6, plain8)

@@ -33,7 +33,7 @@ pub const Index = struct {
 
 /// One DSA layer on a rank of `heads` heads: proj, norms, q_b, kv_b per head as wk/wv, o, indexer; shapes from config.
 pub const Layer = struct {
-    proj: projection.Proj, // [q_a | kv_a], q_b and o as the checkpoint stores them: bf16, block FP8 or the MTP's MXFP8
+    proj: projection.Proj, // [q_a | kv_a], q_b and o as the checkpoint stores them: bf16, block FP8 or MXFP8
     proj_columns: ?shard.Span = null,
     q_norm: u64,
     kv_norm: u64,
@@ -429,7 +429,8 @@ pub fn columnsFor(exchange: anytype, rank: usize, world: usize) ?Columns {
 /// One segment's cache writes from row `r0` after `prepare` ran across a shared batch.
 pub fn writeKeysAt(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r0: usize, rows: usize, pos: u64) !void {
     var v = s;
-    v.lat += r0 * l.lw * 2;
+    v.dp += r0 * (l.q_lora + l.row()) * 2; // a roped row's key columns are read here
+    v.lat += r0 * l.row() * 2;
     v.ikr += r0 * (l.index.d + l.index.heads) * 2;
     v.igr += r0 * l.index.d * 4;
     try writeKeys(k, stream, l, c, v, rows, pos);

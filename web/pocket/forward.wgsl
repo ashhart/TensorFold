@@ -6,7 +6,8 @@ struct Op {
   heads: u32, group: u32, width: u32, capacity: u32,
   scores: u32, spare: u32, trig: u32, eps_low: u32,
   eps_high: u32, by_low: u32, by_high: u32, size_low: u32,
-  size_high: u32,
+  size_high: u32, bits: u32, span: u32, scales: u32,
+  biases: u32,
 }
 
 struct Now { position: u32 }
@@ -357,6 +358,23 @@ fn row_sum(first: u32) -> u32 {
   return f32_from_f64(sum);
 }
 
+// Writes a row's product, or adds it to what is there when op.residual is set.
+fn put_row(row: u32, value: u32) {
+  let at = op.dst + now.position * op.stride + row;
+  if (op.residual == 0u) {
+    state[at] = value;
+  } else {
+    state[at] = f32_from_f64(f64_add(f64_from_f32(state[at]), f64_from_f32(value)));
+  }
+}
+
+// f32(gate / (1 + exp(-gate)) * up)
+fn gated(gate_bits: u32, up_bits: u32) -> u32 {
+  let g = f64_from_f32(gate_bits);
+  let silu = f64_div(g, f64_add(ONE, f64_exp(vec2u(g.x, g.y ^ SIGN))));
+  return f32_from_f64(f64_mul(silu, f64_from_f32(up_bits)));
+}
+
 @compute @workgroup_size(64)
 fn embed(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
@@ -366,22 +384,13 @@ fn embed(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn project(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
-  let value = row_sum(op.weight + id.x * op.cols);
-  let at = op.dst + now.position * op.stride + id.x;
-  if (op.residual == 0u) {
-    state[at] = value;
-  } else {
-    state[at] = f32_from_f64(f64_add(f64_from_f32(state[at]), f64_from_f32(value)));
-  }
+  put_row(id.x, row_sum(op.weight + id.x * op.cols));
 }
 
 @compute @workgroup_size(64)
 fn gate(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= op.count) { return; }
-  let g = f64_from_f32(row_sum(op.weight + id.x * op.cols));
-  let up = f64_from_f32(row_sum(op.weight2 + id.x * op.cols));
-  let silu = f64_div(g, f64_add(ONE, f64_exp(vec2u(g.x, g.y ^ SIGN))));
-  state[op.dst + id.x] = f32_from_f64(f64_mul(silu, up));
+  state[op.dst + id.x] = gated(row_sum(op.weight + id.x * op.cols), row_sum(op.weight2 + id.x * op.cols));
 }
 
 @compute @workgroup_size(1)

@@ -26,7 +26,7 @@ pub const Suite = struct {
         s.prompt = .{ .a = a, .device = device, .queue = queue, .kernels = s.kernels };
         try s.prompt.?.collect(only);
         for (std.enums.values(lfm2_controls.Mutation)) |m| {
-            const argmax_side = m == .none or m == .argmax_last_tie or m == .argmax_no_flag;
+            const argmax_side = m == .none or m == .argmax_last_tie or m == .argmax_no_flag or m == .argmax_flush_subnormal;
             if (argmax_side) {
                 if (!wanted(only, if (m == .none) lfm2_argmax.name else m.name())) continue;
                 const p = try a.create(lfm2_argmax.Probe);

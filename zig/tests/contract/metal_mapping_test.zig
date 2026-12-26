@@ -322,6 +322,48 @@ test "Metal launch map: the three EXL3 multi-row walk kernels are mapped on M3 a
     try std.testing.expectEqual(@as(usize, 3), count);
 }
 
+test "Metal launch map: Ozaki-II dense and B2 MoE launches are M5-only and small-row launches are Metal 3.2" {
+    var dense_count: usize = 0;
+    var small_count: usize = 0;
+    var moe_count: usize = 0;
+    var moe_small_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki dense ")) {
+            dense_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki small ")) {
+            small_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki moe small ")) {
+            moe_small_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki moe ")) {
+            moe_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 24), dense_count);
+    try std.testing.expectEqual(@as(usize, 26), small_count);
+    try std.testing.expectEqual(@as(usize, 14), moe_count);
+    try std.testing.expectEqual(@as(usize, 9), moe_small_count);
+}
+
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {

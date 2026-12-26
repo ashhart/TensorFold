@@ -3,11 +3,17 @@ const std = @import("std");
 const mtl = @import("metal");
 const src = @import("inkling2_metal");
 const rig_ = @import("rig.zig");
+const quant = @import("contract").quant;
 const host = @import("tensorfold").inkling2_metal_host.experts;
 const plan = @import("tensorfold").inkling2_metal_host.experts_plan;
 const label = "metal inkling2 experts MXFP8 decoder";
 const from = "ink2_mx_bf(W[at], S[row * (a.k / 32u) + col / 32u])";
 const to = "ink2_mx_bf(W[at], min(uint(S[row * (a.k / 32u) + col / 32u]) + 1u, 255u))";
+
+/// Whether a weight's bf16 word is the quant contract's; byte 255, the format's NaN, is 2^128 to these kernels.
+pub fn agrees(code: u8, scale: u8, bits: u16) bool {
+    return scale == 255 or quant.bf16.same(quant.mxfp8(code, scale).round(quant.bf16), bits);
+}
 
 fn hr(b: rig_.Ref) host.Ref {
     return .{ .buf = b.buf, .off = b.off };
@@ -46,7 +52,7 @@ fn exact(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, control: bo
         for (0..256) |scale| for (0..256) |code| {
             const bits = std.mem.readInt(u16, bytes[2 * (256 * scale + code) ..][0..2], .little);
             const want: u16 = @truncate(@as(u32, @bitCast(plan.mxWeight(@intCast(code), @intCast(scale)))) >> 16);
-            if (bits != want) equal = false;
+            if (bits != want or !agrees(@intCast(code), @intCast(scale), bits)) equal = false;
         };
     }
     return equal;

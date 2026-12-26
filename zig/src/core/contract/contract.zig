@@ -38,9 +38,7 @@ pub fn read(e: Elem, bytes: []const u8, i: usize) f64 {
 /// fp32 to bf16, round to nearest even (NaN stays NaN).
 pub const toBf16 = @import("bf16_round").bits;
 
-pub fn fromBf16(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const fromBf16 = @import("bf16_round").value;
 
 /// A value's class: the non-finite gate compares classes element by element, tolerance-free.
 pub const Class = enum { finite, nan, pos_inf, neg_inf };

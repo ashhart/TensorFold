@@ -150,9 +150,7 @@ pub fn selectBits(q4_on: bool, q8_on: bool) ?u8 {
     return null;
 }
 
-fn bf16Value(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+const bf16Value = @import("bf16_round").value;
 
 fn bf16Round(x: f32) u16 {
     const u: u32 = @bitCast(x);

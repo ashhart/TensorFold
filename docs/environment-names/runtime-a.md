@@ -52,6 +52,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |
+| `TF_ENTROPY_DRAFT_GOV` | release, tool, test | other |
 | `TF_ERNIE55_BATCH_FFN` | release, tool, test | other |
 | `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |
@@ -64,6 +65,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
+| `TF_EXL3_PREFILL_OZAKI` | tool, test | other |
 | `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXPERIMENTAL` | release, tool, test | other |
@@ -317,6 +319,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
 | `TF_KV_PAGE_DISK` | release, tool, test | other |
+| `TF_KV_PAGE_SHM` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |

@@ -39,6 +39,7 @@ pub const snap_spare = native.snap_spare;
 pub const snap_reuses = native.snap_reuses;
 pub const snap_save = native.snap_save;
 pub const snap_restore = native.snap_restore;
+pub const snap_pool_pages = native.snap_pool_pages;
 pub const share_pool = native.share_pool;
 pub const share_attach = native.share_attach;
 pub const share_kept_ppm = native.share_kept_ppm;

@@ -18,6 +18,14 @@ pub fn repetitionFactor(cx: *Cx, factor: f64, supported: bool, backend: []const 
     return effective;
 }
 
+/// A request's own factor; else, for a sampled request on a capable engine, its inherited default; else identity.
+pub fn repetitionAsked(supplied: Value, options: Value, inherit: bool) f64 {
+    if (supplied.field("repetition_penalty")) |v| if (v.float64()) |f| return f;
+    const t = if (options.field("temperature")) |v| v.float64() orelse 0 else 0;
+    if (!inherit or !(t > 0)) return 1;
+    return if (options.field("repetition_penalty")) |v| v.float64() orelse 1 else 1;
+}
+
 /// Python's type name for ``'<type>' object has no attribute 'get'``.
 pub fn typeName(v: Value) []const u8 {
     return switch (v) {

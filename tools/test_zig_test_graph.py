@@ -444,21 +444,39 @@ class SyntheticRepo(unittest.TestCase):
         outside.write_text("changed outside")
         self.assertEqual(graph_tool.fingerprint_step(self.root, DYN, ["zig/src/outside.txt"], "0.17.0"), before)
 
+    def test_host_toolchain_literal_ignored_while_escaping_build_reads_fail_open(self):
+        with tempfile.TemporaryDirectory() as ext:
+            real, ext_posix = os.path.realpath(str(self.root)), Path(ext).as_posix()
+            self.assertEqual(parse_tool.files_under(real, ext_posix), ([], True))
+            self.assertEqual(parse_tool.files_under(real, "/no/such/host/toolchain"), ([], True))
+            # Unrelated absolute fallback beside Dir.cwd() (like /opt/rocm/bin) must not poison _outside.
+            self.write({"zig/build/tool.zig": 'const std = @import("std");\npub fn probe(b: *std.Build) []const u8 {\n'
+                        f'    std.Io.Dir.cwd().access(b.graph.io, "zig/src", .{{}}) catch {{}};\n'
+                        f'    return b.pathResolve(&.{{ std.fs.path.dirname("hipcc") orelse "{ext_posix}", "..", "include" }});\n}}\n'})
+            g = self.graph()
+            self.assertEqual((g.problems(CHAIN), g.select(["zig/src/sub/c.zig"])["selected"]), ([], [CHAIN]))
+            self.assertIsNotNone(g.fingerprint(CHAIN))
+            os.symlink(ext, str(self.root / "zig/src/ext_link"))
+            for case, body in {"symlink": 'std.Io.Dir.cwd().openDir(b.graph.io, "zig/src/ext_link", .{})',
+                               "direct_abs": f'std.Io.Dir.cwd().openDir(b.graph.io, "{ext_posix}", .{{}})',
+                               "direct_dotdot": 'b.build_root.handle.openDir(b.graph.io, "../outside", .{})'}.items():
+                with self.subTest(case=case):
+                    self.write({"zig/build/tool.zig": f'const std = @import("std");\npub fn f(b: *std.Build) void {{ _ = {body}; }}\n'})
+                    g = self.graph()
+                    self.assertTrue(any("leaves the repository" in p for p in g.problems(CHAIN)) and g.fingerprint(CHAIN) is None)
+
     def test_fail_open_plan_skips_fingerprints(self):
         g = self.graph()
         plan = g.plan(["build.zig"], self.ledger)
-        self.assertEqual((plan["fingerprints"], plan["run"], plan["skipped_cached"]), ({}, [CHAIN, OTHER], []))
-        self.assertIsNone(g._build)
+        self.assertEqual((plan["fingerprints"], plan["run"], plan["skipped_cached"], g._build), ({}, [CHAIN, OTHER], [], None))
 
     def test_fingerprints_are_deterministic_and_cover_only_the_closure(self):
-        first = self.graph().fingerprint(CHAIN)
+        first, files = self.graph().fingerprint(CHAIN), ["zig/src/b.zig", "zig/src/a.zig"]
         self.assertRegex(first, r'^[0-9a-f]{64}$')
         self.assertEqual(self.graph().fingerprint(CHAIN), first)
-        files = ["zig/src/b.zig", "zig/src/a.zig"]
-        self.assertEqual(graph_tool.fingerprint_step(self.root, CHAIN, files, "0.17.0"),
-                         graph_tool.fingerprint_step(self.root, CHAIN, files[::-1], "0.17.0", {}))
-        self.assertNotEqual(graph_tool.fingerprint_step(self.root, CHAIN, files, "0.17.0"),
-                            graph_tool.fingerprint_step(self.root, CHAIN, files, "0.17.1"))
+        fp = lambda f, v="0.17.0", d=None: graph_tool.fingerprint_step(self.root, CHAIN, f, v, d)
+        self.assertEqual(fp(files), fp(files[::-1], d={}))
+        self.assertNotEqual(fp(files), fp(files, "0.17.1"))
         self.write({"zig/src/other.zig": 'const one = @import("cyc1.zig");\n'})
         self.assertEqual(self.graph().fingerprint(CHAIN), first)
 
@@ -467,58 +485,46 @@ class SyntheticRepo(unittest.TestCase):
         plan = self.graph().plan(changed, self.ledger)
         self.assertEqual((plan["run"], plan["skipped_cached"]), ([CHAIN], []))
         graph_tool.record_pass(self.ledger, {CHAIN: plan["fingerprints"][CHAIN]})
-        self.assertEqual(os.listdir(self.ledger.parent), ["ledger.json"])
-        plan = self.graph().plan(changed, self.ledger)
-        self.assertEqual((plan["run"], plan["skipped_cached"]), ([], [CHAIN]))
+        self.assertEqual((os.listdir(self.ledger.parent), self.graph().plan(changed, self.ledger)["skipped_cached"]), (["ledger.json"], [CHAIN]))
         self.write({"zig/src/sub/c.zig": 'pub const data = @embedFile("data.txt"); \n'})
         plan = self.graph().plan(changed, self.ledger)
         self.assertEqual((plan["run"], plan["skipped_cached"]), ([CHAIN], []))
         graph_tool.record_pass(self.ledger, plan["fingerprints"])
         self.assertEqual(self.graph().plan(changed, self.ledger)["skipped_cached"], [CHAIN])
         self.write({".zig-version": "0.17.1\n"})
-        plan = self.graph().plan(changed, self.ledger)
-        self.assertEqual((plan["run"], plan["skipped_cached"]), ([CHAIN], []))
+        self.assertEqual(self.graph().plan(changed, self.ledger)["run"], [CHAIN])
         plan = self.graph().plan([".zig-version"], self.ledger)
-        self.assertTrue(plan["fail_open"])
-        self.assertEqual((plan["run"], plan["skipped_cached"]), ([CHAIN, OTHER], []))
+        self.assertEqual((plan["fail_open"], plan["run"], plan["skipped_cached"]), (True, [CHAIN, OTHER], []))
 
     def test_ledger_only_skips_recorded_passes(self):
-        fingerprint = self.graph().fingerprint(CHAIN)
-        entries = {CHAIN: {"fingerprint": fingerprint, "status": "fail"}}
+        fp = self.graph().fingerprint(CHAIN)
         self.ledger.parent.mkdir(parents=True)
-        self.ledger.write_text(json.dumps({"version": 1, "entries": entries}), encoding="utf-8")
-        self.assertEqual(graph_tool.plan_cached({CHAIN: fingerprint}, self.ledger), ([CHAIN], []))
+        self.ledger.write_text(json.dumps({"version": 1, "entries": {CHAIN: {"fingerprint": fp, "status": "fail"}}}), encoding="utf-8")
+        self.assertEqual(graph_tool.plan_cached({CHAIN: fp}, self.ledger), ([CHAIN], []))
         self.ledger.write_text("not json", encoding="utf-8")
-        self.assertEqual(graph_tool.plan_cached({CHAIN: fingerprint, DYN: None}, self.ledger), ([CHAIN, DYN], []))
-        with self.assertRaises(ValueError):
-            graph_tool.record_pass(self.ledger, {DYN: None})
+        self.assertEqual(graph_tool.plan_cached({CHAIN: fp, DYN: None}, self.ledger), ([CHAIN, DYN], []))
+        self.assertRaises(ValueError, graph_tool.record_pass, self.ledger, {DYN: None})
 
     def test_failed_atomic_write_keeps_the_old_ledger_and_no_temp_file(self):
         graph_tool.record_pass(self.ledger, {CHAIN: "a" * 64})
         before = self.ledger.read_bytes()
         with mock.patch.object(graph_tool.os, "replace", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                graph_tool.record_pass(self.ledger, {OTHER: "b" * 64})
-        self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(os.listdir(self.ledger.parent), ["ledger.json"])
+            self.assertRaises(OSError, graph_tool.record_pass, self.ledger, {OTHER: "b" * 64})
+        self.assertEqual((self.ledger.read_bytes(), os.listdir(self.ledger.parent)), (before, ["ledger.json"]))
 
     def test_cli_json_explain_and_record_pass(self):
         done = self.cli("--changed", "zig/src/sub/c.zig", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
         result = json.loads(done.stdout)
-        for key in ("fail_open", "reason", "discovered_count", "selected", "skipped_unaffected", "fingerprints",
-                    "skipped_cached"):
-            self.assertIn(key, result)
+        self.assertTrue({"fail_open", "reason", "discovered_count", "selected", "skipped_unaffected", "fingerprints", "skipped_cached"} <= set(result))
         self.assertEqual((result["selected"], result["discovered_count"]), ([CHAIN], 2))
         explain = self.cli("--explain", CHAIN)
         self.assertEqual(explain.returncode, 0, explain.stderr)
-        self.assertIn(f"fingerprint {result['fingerprints'][CHAIN]}", explain.stdout)
-        self.assertIn("  zig/src/sub/data.txt\n", explain.stdout)
+        self.assertTrue(f"fingerprint {result['fingerprints'][CHAIN]}" in explain.stdout and "  zig/src/sub/data.txt\n" in explain.stdout)
         recorded = self.cli("--ledger", str(self.ledger), "--record-pass", CHAIN)
         self.assertEqual(recorded.returncode, 0, recorded.stderr)
         again = json.loads(self.cli("--changed", "zig/src/sub/c.zig", "--json", "--ledger", str(self.ledger)).stdout)
-        self.assertEqual((again["run"], again["skipped_cached"]), ([], [CHAIN]))
-        self.assertEqual(self.cli("--explain", "test-nope-host").returncode, 2)
+        self.assertEqual((again["run"], again["skipped_cached"], self.cli("--explain", "test-nope-host").returncode), ([], [CHAIN], 2))
         self.assertIn("fail_open true", self.cli("--changed").stdout)
 
 
@@ -569,22 +575,15 @@ class RealRepo(unittest.TestCase):
 
     def test_build_zig_plan_with_a_ledger_is_fast_and_never_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            began = time.monotonic()
-            graph = graph_tool.TestGraph(REPO)
-            plan = graph.plan(["build.zig"], Path(tmp) / "ledger.json")
-            elapsed = time.monotonic() - began
-        self.assertTrue(plan["fail_open"])
-        self.assertEqual((len(plan["run"]), plan["fingerprints"], plan["skipped_cached"]), (len(graph.steps), {}, []))
-        self.assertIsNone(graph._build)
+            began, graph = time.monotonic(), graph_tool.TestGraph(REPO)
+            plan, elapsed = graph.plan(["build.zig"], Path(tmp) / "ledger.json"), time.monotonic() - began
+        self.assertEqual((plan["fail_open"], len(plan["run"]), plan["fingerprints"], plan["skipped_cached"], graph._build), (True, len(graph.steps), {}, [], None))
         self.assertLess(elapsed, 10.0)
 
     def test_missing_path_plan_is_fast_and_never_builds_the_graph(self):
-        began = time.monotonic()
-        graph = graph_tool.TestGraph(REPO)
-        plan = graph.plan(["zig/src/core/no_such_file.zig"])
-        elapsed = time.monotonic() - began
-        self.assertTrue(plan["fail_open"])
-        self.assertEqual(plan["reason"], "zig/src/core/no_such_file.zig is deleted or missing")
+        began, graph = time.monotonic(), graph_tool.TestGraph(REPO)
+        plan, elapsed = graph.plan(["zig/src/core/no_such_file.zig"]), time.monotonic() - began
+        self.assertEqual((plan["fail_open"], plan["reason"]), (True, "zig/src/core/no_such_file.zig is deleted or missing"))
         self.assertEqual((len(plan["run"]), plan["fingerprints"], graph._build), (len(graph.steps), {}, None))
         self.assertLess(elapsed, 10.0)
 

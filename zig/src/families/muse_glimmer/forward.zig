@@ -9,6 +9,10 @@ const State = @import("state.zig").State;
 const round = @import("round.zig");
 const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
+const gpu_plan = @import("gpu_plan.zig");
+
+/// The layer-boundary command-buffer seam of one target pass.
+pub const Seam = gpu_plan.Seam(mtl.Queue);
 
 pub const VisSpan = struct {
     pos: u32,
@@ -32,6 +36,8 @@ pub const Options = struct {
     vis: ?VisOverride = null,
     /// Optional EXL3 GPU dispatcher (required whenever `m.has_exl3` is true).
     exl3_gpu: ?*const exl3.Gpu = null,
+    /// Optional seam that ends the command buffer between layers once its core-scaled FLOP budget is spent.
+    seam: ?*Seam = null,
 };
 
 inline fn sync(e: mtl.ComputeEncoder) void {
@@ -59,9 +65,10 @@ pub fn encode(
     k: *const kernels.Kernels,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const H = c.hidden;
@@ -355,6 +362,7 @@ pub fn encode(
                 }
             }
         }
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     // 2b + 3. Final plain RMSNorm (if not fused) + LM head + softcap/argmax overlapped with DFlash-2 update.

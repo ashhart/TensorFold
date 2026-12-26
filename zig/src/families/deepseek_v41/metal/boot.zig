@@ -141,11 +141,12 @@ pub const Boot = struct {
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", default_split_k);
         const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
+        const prefill_ozaki = try environment.read(bool, "TF_EXL3_PREFILL_OZAKI", prefill_tensorops == .off);
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
         const exl3_exact_on = try environment.read(bool, "TF_DSV41_EXL3_EXACT", false);
         if (exl3_exact_on and c.format != .exl3) std.log.warn("dsv41 metal: TF_DSV41_EXL3_EXACT=1 does nothing for a {s} pack", .{@tagName(c.format)});
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .exl3_exact = exl3_exact_on, .nax_turbo = o.nax_turbo });
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .prefill_ozaki = prefill_ozaki, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .exl3_exact = exl3_exact_on, .nax_turbo = o.nax_turbo });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();

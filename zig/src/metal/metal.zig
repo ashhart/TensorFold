@@ -12,6 +12,7 @@ pub const Device = @import("device.zig").Device;
 pub const Buffer = @import("device.zig").Buffer;
 pub const MappedFile = @import("device.zig").MappedFile;
 pub const Library = @import("library.zig").Library;
+pub const selectMetallib = @import("metallib_select.zig").select;
 pub const CompileOptions = @import("library.zig").CompileOptions;
 pub const Pipeline = @import("library.zig").Pipeline;
 pub const PipelineTable = @import("library.zig").PipelineTable;

@@ -66,6 +66,10 @@ class MetalLint(unittest.TestCase):
     def test_fixed_standard_methods_do_not_hide_unknown_member_calls(self):
         self.assertEqual([f.name for f in m.lint("kernel void f() { object.misspelled(); }")], ["misspelled"])
 
+    def test_template_member_calls_keep_the_member_whitelist(self):
+        text = "kernel void f() { tA.template slice<64, 128>(0, 0); p->template slice<64, 128>(0, 0); tA.template bogus<64>(0); }"
+        self.assertEqual([f.name for f in m.lint(text)], ["bogus"])
+
     def test_metal4_cooperative_tensor_queries(self):
         text = '''#if __METAL_VERSION__ >= 400
 kernel void f() {

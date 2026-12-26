@@ -6,7 +6,7 @@ import test from 'node:test'
 import { Pocket } from '../../pocket/pocket.js'
 import { tokenSha256 } from '../../pocket/verify_bridge.js'
 import { fakeGpu } from './fake_gpu.mjs'
-import { NoServer, fakeDocument, fakeFetch, pageFile, recordedServer } from './fake_page.mjs'
+import { NoServer, fakeDocument, fakeFetch, pageFile, recordedServer, tokenDigest } from './fake_page.mjs'
 import { tinyModel } from './tiny_model.mjs'
 
 const native = JSON.parse(readFileSync(new URL('native_replies.json', import.meta.url), 'utf8'))
@@ -35,7 +35,7 @@ test('all four lanes give the native tokens and the badge says so', async () => 
   assert.equal(at('badge').dataset.level, 'exact')
   assert.equal(at('badge-detail').textContent, 'WebAssembly, WebGPU, Relay = native, 64 tokens, same SHA-256')
   assert.equal(at('badge-hash').textContent, whole.token_sha256)
-  for (const check of ['arithmetic', 'state', 'wasm', 'webgpu', 'relay']) {
+  for (const check of ['arithmetic', 'rows', 'state', 'wasm', 'webgpu', 'relay']) {
     assert.equal(at(`check-${check}`).dataset.state, 'exact', check)
   }
   for (const lane of ['wasm', 'webgpu', 'native']) assert.equal(at(`${lane}-text`).textContent, whole.text, lane)
@@ -46,7 +46,7 @@ test('all four lanes give the native tokens and the badge says so', async () => 
 test('one different native token turns the badge red', async () => {
   const change = (reply) => {
     const token_ids = reply.token_ids.with(-1, 300)
-    return { ...reply, token_ids, token_sha256: createHash('sha256').update(token_ids.join()).digest('hex') }
+    return { ...reply, token_ids, token_sha256: tokenDigest(token_ids) }
   }
   const { page, at } = await open({ WebSocket: recordedServer(native.models.f32, change) })
   await page.run()
@@ -114,19 +114,25 @@ test('without WebGPU the WebAssembly reply still counts', async () => {
   assert.match(at('webgpu-note').textContent, /no WebGPU adapter/)
 })
 
-test('a GPU that rounds wrongly runs no reply and turns the badge red', async () => {
-  const files = fakeFetch(tinyModel())
-  const fetch = async (name) => {
-    const file = await files(name)
-    const wrong = async () => (await file.text()).replace('let tie = (m.x & 0x3ffu) == 0x200u;', 'let tie = false;')
-    return name === 'forward.wgsl' ? { ...file, text: wrong } : file
-  }
-  const { page, at } = await open({ fetch })
-  await page.run()
-  assert.equal(at('badge').dataset.level, 'different')
-  assert.match(at('badge-detail').textContent, /GPU arithmetic: [\d,]+ of 16,384/)
-  assert.equal(at('webgpu-hash').textContent, '')
-})
+for (const [what, shader, from, to, reason] of [
+  ['rounds wrongly', 'forward.wgsl', 'let tie = (m.x & 0x3ffu) == 0x200u;', 'let tie = false;',
+    /GPU arithmetic: [\d,]+ of 16,384/],
+  ['gets two words of all quantized rows wrong', 'wgsl/quant.wgsl', '- 2u - op.bits;', '- 1u - op.bits;',
+    /GPU rows: 294,564 of 294,566/],
+]) {
+  test(`a GPU that ${what} runs no reply and turns the badge red`, async () => {
+    const files = fakeFetch(tinyModel())
+    const fetch = async (name) => {
+      const file = await files(name)
+      return name === shader ? { ...file, text: async () => (await file.text()).replace(from, to) } : file
+    }
+    const { page, at } = await open({ fetch })
+    await page.run()
+    assert.equal(at('badge').dataset.level, 'different')
+    assert.match(at('badge-detail').textContent, reason)
+    assert.equal(at('webgpu-hash').textContent, '')
+  })
+}
 
 test('stopping ends the run and claims nothing', async () => {
   const { page, at } = await open({ gpu: null })

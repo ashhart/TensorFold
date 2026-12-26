@@ -13,6 +13,7 @@ const ple = @import("contract_qwen4_ple.zig");
 const dense = @import("contract_qwen4_dense.zig");
 const hcn_k256 = @import("contract_qwen4_hcn.zig");
 const m1_opt = @import("contract_qwen4_m1_opt.zig");
+const utq_cuda = @import("contract_utq_cuda.zig");
 const qsa_norm = @import("contract_qwen4_qsa_norm.zig");
 const qsa_scores = @import("contract_qwen4_qsa_scores.zig");
 const qsa_scores_paged = @import("contract_qwen4_qsa_scores_paged.zig");
@@ -44,6 +45,7 @@ pub const Suite = struct {
     dense_suite: ?*dense.Suite = null,
     hcn_suite: ?*hcn_k256.Suite = null,
     m1_opt_suite: ?*m1_opt.Suite = null,
+    utq_suite: ?*utq_cuda.Suite = null,
     qsa_norm_suite: ?*qsa_norm.Suite = null,
     qsa_scores_suite: ?*qsa_scores.Suite = null,
     qsa_scores_paged_suite: ?*qsa_scores_paged.Suite = null,
@@ -116,11 +118,13 @@ pub const Suite = struct {
         }
         self.hcn_suite = try hcn_k256.Suite.create(a, gpu, stream, &self.kernels, &self.hc_kernels, out);
         self.m1_opt_suite = try m1_opt.Suite.create(a, gpu, stream, &self.hc_kernels.module, &self.pointwise_kernels, pick, out);
+        self.utq_suite = try utq_cuda.Suite.create(a, gpu, stream, out);
     }
     /// A failed drain retains the heap owner, cases and module until device teardown.
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
         for (&self.save_cases) |*case| case.deinit();
+        if (self.utq_suite) |us| us.destroy(a);
         if (self.m1_opt_suite) |m1s| m1s.destroy(a);
         if (self.hcn_suite) |hcn| hcn.destroy(a);
         if (self.exlr8_suite) |s| s.destroy(a);

@@ -21,6 +21,8 @@ pub fn canFlush(s: *const Store, count: u32) bool {
 pub fn flush(s: *Store, count: u32) error{UnsupportedRetain}!Cleared {
     if (!canFlush(s, count)) return error.UnsupportedRetain;
     forks.loseAll(s); // a flush drops what forks pin too: their requests are refused by name
+    if (s.disk) |d| d.pressure(); // a cut that still waits for a tier pins a node this flush may drop
+    if (s.shm) |x| x.clear();
     const before: Cleared = .{ .states = s.tree.snaps, .bytes = s.tree.held() };
     retain(&s.tree, count);
     s.shared_keys.clearRetainingCapacity();

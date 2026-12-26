@@ -148,10 +148,13 @@ test "the answers' exact bytes" {
     try testing.expectEqualStrings("{\"id\":\"kvf_5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"object\":\"kv.fork.deleted\",\"deleted\":true,\"in_use\":3}", w.buffered());
 }
 
-test "every refusal has a client or server status, and a code of its own" {
+test "every refusal has the status and code README.md gives it, and a code of its own" {
     const all = std.enums.values(Refusal);
     for (all, 0..) |r, i| {
-        try testing.expect(r.status() >= 400 and r.status() < 600 and r.words().len > 0);
+        var buf: [64]u8 = undefined;
+        const row = try std.fmt.bufPrint(&buf, "\n| {d} | `{s}` | ", .{ r.status(), r.code() });
+        try testing.expect(std.mem.indexOf(u8, @embedFile("README.md"), row) != null);
+        try testing.expect(r.words().len > 0);
         try testing.expect(std.mem.startsWith(u8, r.code(), "kv_fork_"));
         for (all[0..i]) |o| try testing.expect(!std.mem.eql(u8, o.code(), r.code()));
     }

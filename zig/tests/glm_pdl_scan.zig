@@ -15,6 +15,9 @@ const weight_first = "mm_kernel<";
 /// Kernels that write weights: they wait but let no dependent in early (qmmf and glm_mm read weights first).
 const writers = [_][]const u8{ "glm_mm_tile4", "glm_mm_tile6", "glm_mm_tile8", "glm_mm_tile16", "tf_glm_nvfp4_amax", "tf_glm_nvfp4_quantize", "tf_glm_quantize4" };
 
+/// The KDA inputs no launch writes; states, saved rows, conv rows and projections all come from earlier launches.
+const kda_weights = [_][]const u8{ "cw", "a_log", "dt_bias", "norm_w" };
+
 const open_c = "/" ++ "*"; // a C block comment's ends, spelled apart
 const close_c = "*" ++ "/";
 
@@ -57,6 +60,24 @@ fn weightsOnly(src: []const u8, from: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, src[a..b], " \t\n()[]{}<>,;:+-*/&|!=?.");
     while (it.next()) |t| if (std.mem.eql(u8, t, "x") or std.mem.eql(u8, t, "ldx")) return false;
     return true;
+}
+
+/// The first input in KDA source `src` that ptxas may load above the wait: non-coherent, yet not a fixed weight.
+fn earlyInput(src: []const u8) ?[]const u8 {
+    const qualifier = "__restrict__";
+    if (std.mem.indexOf(u8, src, "__ldg") != null) return "__ldg";
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, src, at, qualifier)) |q| {
+        at = q + qualifier.len;
+        const from = if (std.mem.lastIndexOfAny(u8, src[0..q], "(,;{")) |p| p + 1 else 0;
+        if (std.mem.indexOf(u8, src[from..q], "const ") == null) continue; // an output: a store never passes the wait
+        var words = std.mem.tokenizeAny(u8, src[at..], " ,)\n");
+        const name = words.next() orelse "a nameless input";
+        for (kda_weights) |w| {
+            if (std.mem.eql(u8, w, name)) break;
+        } else return name;
+    }
+    return null;
 }
 
 fn problemsIn(src: []const u8) !usize {
@@ -109,4 +130,29 @@ test "GLM kernels: late, conditional and missing waits fail; a macro body and a 
 
 test "GLM kernels: leading block comments and later literals keep a valid entry wait visible" {
     try std.testing.expectEqual(@as(usize, 0), try problemsIn("extern \"C\" __global__ void tf_glm_h(int* x) {\n  " ++ open_c ++ " routing belongs to predecessors " ++ close_c ++ "\n  glm_pdl::enter();\n  const char* text = \"braces } and glm_pdl::enter(); in text\";\n  const char quote = '\\'';\n  x[0] = 1;\n}\n"));
+}
+
+test "GLM KDA: what an earlier launch writes is read coherently, so no verify reads a state its replay still owes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const sources = [_][]const u8{ @embedFile("glm_kda.cu"), @embedFile("kda.cuh") };
+    var planted: usize = 0;
+    for (sources) |src| {
+        try std.testing.expectEqualStrings("", earlyInput(src) orelse "");
+        // Each coherent input made `const __restrict__` again, one at a time.
+        for ([_][]const u8{ "const float* ", "const __nv_bfloat16* " }) |pointer| {
+            var at: usize = 0;
+            while (std.mem.indexOfPos(u8, src, at, pointer)) |p| {
+                at = p + pointer.len;
+                const name = src[at..std.mem.indexOfAnyPos(u8, src, at, " ,)").?];
+                if (std.mem.eql(u8, name, "__restrict__")) continue;
+                const bad = try std.mem.concat(arena.allocator(), u8, &.{ src[0..at], "__restrict__ ", src[at..] });
+                try std.testing.expectEqualStrings(name, earlyInput(bad) orelse "");
+                planted += 1;
+            }
+        }
+    }
+    try std.testing.expect(planted >= 52); // the six entries' 26 inputs and their bodies' 26
+    try std.testing.expectEqualStrings("__ldg", earlyInput("s[j][i] = __ldg(state_in + i);") orelse "");
+    try std.testing.expectEqual(null, earlyInput("void k(const float* __restrict__ cw, float* __restrict__ state_out)"));
 }

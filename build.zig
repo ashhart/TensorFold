@@ -94,17 +94,22 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/zero_trust_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/derive_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/arch_desc_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/mega_dispatch_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/tfdelta_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tier_hud_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/hetero_tp_plan_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cta_raster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/tp_reduce_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/shm_prefix_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/fluid_bootcard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/model_check_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prop_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/decode_os_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/chunked_batch_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/scope_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/env_seam_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fluid_tune_host.zig").steps(b, selected_optimize orelse .debug);
@@ -112,6 +117,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/verify_sink_host.zig").steps(b);
     @import("zig/build/lane_status_host.zig").steps(b);
     @import("zig/build/cache_replay.zig").steps(b);
+    @import("zig/build/spec_tree_universal_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/dsv41_shared.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/dsv41_cuda.zig").steps(b);
     @import("zig/build/dsv41_state.zig").steps(b);
@@ -125,6 +131,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/copy_source.zig").steps(b);
     @import("zig/build/checkpoint_io_host.zig").steps(b, target);
     @import("zig/build/auto_fit_host.zig").steps(b, target);
+    @import("zig/build/fit_forget_host.zig").steps(b, target);
     @import("zig/build/artifact_identity.zig").steps(b, target);
     @import("zig/build/tfimage_host.zig").steps(b, selected_optimize orelse .debug);
     if (target.result.os.tag == .macos) @import("zig/build/masked_values.zig").steps(b, target, .ReleaseSafe);
@@ -144,7 +151,6 @@ pub fn build(b: *std.Build) void {
     // One shared module: every consumer imports the same instance, so no compilation sees two roots for one file.
     const build_options_module = build_options.createModule();
     const optimize = selected_optimize orelse .fast;
-    @import("zig/build/engram_io_host.zig").steps(b, b.graph.host, selected_optimize orelse .debug);
     @import("zig/build/csa2_prune_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/gumbel_verify_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/refined_host.zig").steps(b, selected_optimize orelse .debug);
@@ -155,7 +161,9 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Unit tests (macOS includes available Metal device checks)");
     @import("zig/build/moe_hetero_host.zig").steps(b, test_step, selected_optimize orelse .Debug);
     @import("zig/build/fluid_channel_host.zig").steps(b, test_step);
+    @import("zig/build/boot_diet.zig").tests(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/ue8m0_codec_host.zig").steps(b, test_step, if (b.user_input_options.contains("optimize")) optimize else .Debug);
+    @import("zig/build/quant_contract_host.zig").steps(b, test_step);
     @import("zig/build/host_tests.zig").sharedReads(b);
     const uocr_prompt = b.createModule(.{
         .root_source_file = b.path("zig/src/families/uocr/prompt_plan.zig"),
@@ -169,6 +177,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/nemotron_decode_host.zig").steps(b);
     @import("zig/build/draft_parity.zig").steps(b);
     @import("zig/build/gguf_host.zig").steps(b, test_step);
+    @import("zig/build/geglu_erf_host.zig").steps(b, test_step);
     @import("zig/build/metal_idle_residency_hold_host.zig").steps(b, test_step);
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/multi_stream_spec_host.zig").steps(b, optimize, test_step);
@@ -193,6 +202,7 @@ pub fn build(b: *std.Build) void {
     server_build.webHostTests(b, test_step);
     server_build.ollamaHostTests(b, test_step);
     server_build.launchHostTests(b, test_step);
+    server_build.bootHostTests(b, test_step);
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
     @import("zig/build/qwen4_ios.zig").steps(b, draft_ids);
@@ -210,6 +220,8 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/kernel_symbols.zig").tests(b, test_step);
     @import("zig/build/checkpoint_security.zig").tests(b, test_step);
     @import("zig/build/kimi_dflash_host.zig").tests(b, test_step);
+    @import("zig/build/kimi_xp_tiles_host.zig").steps(b, optimize, test_step);
+    @import("zig/build/kimi_splitk_host.zig").steps(b, optimize, test_step);
     @import("zig/build/muse_vit_graph_host.zig").tests(b, test_step);
     @import("zig/build/stream_tool_host.zig").steps(b, optimize, test_step);
     const pipeline_registry_host = b.step("test-pipeline-registry-host", "Diffusers model_index.json admission, subcomponent trees and registry refusals on the host");
@@ -232,6 +244,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/exl3_walk_host.zig").add(b);
     @import("zig/build/exl3_small_m_host.zig").add(b);
     @import("zig/build/muse_glimmer_q4k_host.zig").add(b);
+    @import("zig/build/muse_glimmer_plan_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     const fitq_host = @import("zig/build/metal_fitq_host.zig").steps(b, test_step);
@@ -288,7 +301,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/digest.zig").steps(b, test_step, draft_ids, build_options);
     @import("zig/build/flashnext_budget.zig").steps(b, test_step);
     @import("zig/build/flashnext_batch_host.zig").tests(b, test_step);
-    @import("zig/build/lfm3_host.zig").steps(b, test_step);
+    @import("zig/build/lfm3_host.zig").steps(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/molmo3_host.zig").steps(b, test_step);
     @import("zig/build/qwen3_asr_host.zig").steps(b, test_step);
     @import("zig/build/parakeet_tdt_host.zig").steps(b, test_step);
@@ -378,10 +391,11 @@ pub fn build(b: *std.Build) void {
     }
     const tp_options = @import("zig/build/options.zig").tp(b);
     const metal_lib = b.option([]const u8, "metal-lib", "Library (.a or .so) exporting the ObjC/Metal C ABI for Linux arm64 Metal builds");
+    const metal_std_opt = b.option([]const u8, "metal-std", "Metal language version override (dev: host default; dist: Metal 4 tier)");
     test_step.dependOn(metal_build.determinismStep(b, optimize));
     switch (target.result.os.tag) {
-        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null),
-        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib) else {
+        .macos => metalTargets(b, target, optimize, draft_ids, build_options, test_step, null, metal_std_opt),
+        .linux => if (metal_lib != null) metalTargets(b, target, optimize, draft_ids, build_options, test_step, metal_lib, metal_std_opt) else {
             cuda_build.targets(b, target, optimize, draft_ids, build_options, cuda_options);
             @import("zig/build/exl3_quant.zig").cudaTargets(b, target, optimize, cuda_options.nvcc, null, cuda_options.sms);
         },
@@ -410,7 +424,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module);
     @import("zig/build/prefill_widths_metal.zig").tests(b, test_step);
     const xgrammar = grammar_build.option(b);
-    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar);
+    dist_build.targets(b, draft_ids, build_options, release_version, xgrammar, metal_std_opt);
     @import("zig/build/standalone_dist.zig").targets(b, release_version);
     @import("zig/build/release_paths_step.zig").tests(b, test_step);
     @import("zig/build/sessions.zig").add(b, test_step);
@@ -420,7 +434,6 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/tp_check.zig").add(b, target, test_step);
     @import("zig/build/gradient_host.zig").add(b);
     @import("zig/build/glm_pdl_scan.zig").add(b);
-    @import("zig/build/graph_host.zig").add(b);
     @import("zig/build/graph_tp_host.zig").steps(b, optimize);
     @import("zig/build/nemochonk_cuda.zig").steps(b, target, optimize, build_options_module);
     @import("zig/build/living_tools_host.zig").steps(b);
@@ -438,6 +451,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/no_backend_host.zig").steps(b, test_step);
     if (target.result.os.tag != .macos) @import("zig/build/qwen3_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
     xpu_build.hostTests(b, test_step);
+    @import("zig/build/xpu_b70_flashattn_host.zig").steps(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/inkling2_xpu.zig").hostTests(b, test_step);
     @import("zig/build/inkling2_mini_base.zig").steps(b, test_step);
     @import("zig/build/cuda_vmm_sleep_host.zig").steps(b, test_step);
@@ -462,6 +476,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/src/core/autotune/governor_host.zig").steps(b, optimize, test_step);
     core_checks.realtimeVoiceHostTests(b, b.graph.host, test_step);
     core_checks.verifyHostTests(b, b.graph.host, test_step);
+    core_checks.proveHostTests(b, b.graph.host, test_step);
     core_checks.benchHostTests(b, b.graph.host, test_step);
     core_checks.doctorApplePmpHostTests(b, b.graph.host, test_step);
     core_checks.fusedEpilogueHost(b, test_step);
@@ -543,8 +558,8 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/checkpoint_config.zig").wire(b);
     @import("zig/build/save_guard.zig").wire(b);
     @import("zig/build/cpu_contract.zig").steps(b, test_step);
-    @import("zig/build/seal_kv_tcq_host.zig").wire(b, test_step);
     @import("zig/build/tier_residency_host.zig").wire(b, optimize, test_step);
+    @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/bf16_round.zig").wire(b, test_step);
     @import("zig/build/kv_compress_lossless_host.zig").wire(b);
     @import("zig/build/tfq3_format.zig").wire(b, test_step);
@@ -553,11 +568,8 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/qwen35_layers.zig").wire(b, test_step);
     @import("zig/build/dev_tools.zig").wire(b, target);
     @import("zig/build/profile.zig").wire(b, test_step);
-    @import("zig/build/model_helpers_host.zig").steps(b);
-    @import("zig/build/inflight_prefix_host.zig").steps(b, test_step);
     @import("zig/build/draft_tree_budget_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/formal_rollback_verify_host.zig").steps(b, selected_optimize orelse .debug, test_step);
-    @import("zig/build/fluid_mixers_host.zig").tests(b, test_step);
     @import("zig/build/host_ci.zig").steps(b);
     @import("zig/build/shared_filtered_tests.zig").wire(b);
     @import("zig/build/test_reads.zig").wire(b); // tests declare the files they read

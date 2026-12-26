@@ -70,6 +70,20 @@ test "cli.dispatch: doctor --help and doctor --json succeed without devices" {
     try std.testing.expect(parsed.value.object.get("status") != null);
 }
 
+test "cli.dispatch: prove --help reaches the receipt CLI; a bad prove subcommand is a usage error" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_w: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expect(cli.wants(&.{ "prove", "sign", "--key", "k", "--seal", "s.json" }));
+    try std.testing.expectEqual(@as(u8, 0), try cli.dispatch(a, a, std.testing.io, &out.writer, &err_w.writer, &env, &.{ "prove", "--help" }));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "tensorfold prove verify RECEIPT.json") != null);
+    try std.testing.expectEqual(@as(u8, 2), try cli.dispatch(a, a, std.testing.io, &out.writer, &err_w.writer, &env, &.{ "prove", "mint" }));
+    try std.testing.expect(std.mem.indexOf(u8, err_w.written(), "usage: tensorfold prove keygen") != null);
+}
+
 test "update_cmd and cli.dispatch: update --help, --check, and target --version planning" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -258,6 +272,29 @@ test "cluster_cmd: live loopback TCP peer handshake persists authenticated coord
     var probe_state: cluster_wizard.ClusterState = .{};
     defer probe_state.deinit(a);
     try std.testing.expect(!(try cluster_state_store.load(a, io, closed_path, &probe_state)));
+}
+
+test "cli.dispatch: delta gets its words and both streams, and its exit code comes back" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    const Case = struct { code: u8, words: []const []const u8, out: []const u8 = "", err: []const u8 = "" };
+    const cases = [_]Case{
+        .{ .code = 0, .words = &.{ "delta", "--help" }, .out = "usage: tensorfold delta diff OLD NEW" },
+        .{ .code = 2, .words = &.{"delta"}, .err = "diff or apply comes first" },
+        .{ .code = 1, .words = &.{ "delta", "apply", "no such folder", "p", "-o", "new" }, .err = "there is no folder no such folder" },
+        .{ .code = 1, .words = &.{ "delta", "diff", "no such folder", "new", "-o", "p", "--json" }, .out = "{\"ok\":false,\"code\":\"FileNotFound\"" },
+    };
+    for (cases) |case| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err_w: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(case.code, try cli.dispatch(a, std.testing.allocator, std.testing.io, &out.writer, &err_w.writer, &env, case.words));
+        for ([_][]const u8{ out.written(), err_w.written() }, [_][]const u8{ case.out, case.err }) |text, want| {
+            try std.testing.expectEqual(want.len == 0, text.len == 0);
+            try std.testing.expect(std.mem.indexOf(u8, text, want) != null);
+        }
+    }
 }
 
 test "doctor_env.memoryOverridesFromPairs parses CUDA, HIP, and reserve caps canonically" {

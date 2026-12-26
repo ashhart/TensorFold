@@ -24,9 +24,7 @@ pub fn reference(first: u32, second: u32, margin: f32, greedy: u32) error{TopIsN
     return if (r.first == greedy) r else error.TopIsNotGreedy;
 }
 
-fn widen(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+const widen = @import("bf16_round").value;
 
 /// The two best of bf16 logits, each the first of equal values (torch.argmax's rule); a NaN makes the margin NaN.
 pub fn top(logits: []const u16) Top {

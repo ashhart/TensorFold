@@ -397,3 +397,98 @@ test "GLM shared starts: canonical snapshot and tree holds reclaim safely in a f
         try t.expectEqual(@as(usize, 3), p.pool.available());
     }
 }
+
+test "GLM shared starts: a fork holds a kept state and its pages, and its branch restores the same bytes; tails take no fork" {
+    const old = try enabled();
+    defer reset(old);
+    const forks = @import("engine_api").kv_fork.forks;
+    inline for (.{ glm.native, glm.native_dsa }) |F| for ([_][:0]const u8{ "0", "1" }) |starts| {
+        _ = @import("sys").env.setenv("TF_GLM_REQUEST_STARTS", starts, 1);
+        const lends = starts[0] == '1'; // each state then holds its prefix's pages itself
+        var d = rec.init();
+        var f: Fixture = undefined;
+        try f.init(&d, 0, 1, true);
+        defer f.deinit();
+        try f.e.prepareSnapshots(8 * f.e.stateBytes(4096));
+        const page = 2 * (512 * f.e.c.kv_lora * 2 + 128 * f.e.c.i_dim * 2);
+        var kv = try cuda.DeviceBuffer.alloc(&d, 12 * page);
+        defer kv.free();
+        var p: glm.pages.Pages = undefined;
+        p.pool = try core.kv_pool.Pool.init(a, 12, page);
+        defer p.pool.deinit();
+        f.e.pages = &p;
+        var ids: [12]u32 = undefined;
+        try t.expect(p.pool.hold(&ids));
+        defer for (ids[4..]) |id| p.pool.release(id);
+        @memset(rec.bytes(kv.ptr, kv.len), 0xA5);
+        var source = f.seq;
+        source.st = try common.pagedSeq(&d, &f, kv.ptr, page, ids[0..6]);
+        defer source.st.deinit();
+        const store = (try adapter.Adapter.open(F, a, &f.e, 512, 4)).?;
+        defer store.close();
+        defer f.e.cur = &f.seq;
+        try f.mark(2048, 2055, 97);
+        const cold = try f.e.keepState();
+        f.e.cur = &source;
+        try f.e.restoreState(cold);
+        f.e.dropState(cold);
+        f.e.share_pages = true;
+        const prompt: [4097]u32 = @splat(7);
+        var unused: glm.share.Owner = .{};
+        var path: [4]u32 = undefined;
+        _ = p.prompts.?.keep(.of(&prompt), 2048, &unused, ids[0..4], &path);
+        for (ids[0..4]) |id| p.pool.release(id); // the store has them now
+        const s = &store.store;
+        const own = s.tree.family.vtable.pool_pages.?(&f.e, s.tree.root.kids.items[0].entry.?.saved.?);
+        const listed: usize = if (lends) 4 else 0;
+        try t.expectEqualSlices(u32, ids[0..listed], own);
+        s.forks.limits = .{ .forks = 1, .pages = 4 }; // no room for a page beside the prompt's own
+        var ask: forks.Open = .{ .id = @splat(1), .q = .of(&prompt), .base = 2048, .ttl_ns = 1 };
+        try t.expectEqual(F == glm.native and lends, s.tails);
+        if (s.tails) {
+            try t.expectError(error.ForkUnsupported, forks.open(s, ask, 0));
+            continue;
+        }
+        try t.expectError(error.ForkNotCached, forks.open(s, ask, 0)); // the state at 2048 read token 2048 too
+        ask.base = 2049;
+        const x = try forks.open(s, ask, 0);
+        try t.expectEqual(@as(u32, 2048), x.at);
+        try t.expectEqualSlices(u32, ids[0..4], x.pages[0..4]);
+        try t.expectEqualSlices(u32, own, x.pages[4..]);
+        try t.expect(!s.reclaim(1)); // under any pressure the state stays, and its pages
+        const holders: u32 = if (lends) 3 else 2; // the tree, the fork and, where it holds them, the state
+        for (ids[0..4]) |id| try t.expectEqual(holders, p.pool.holders(id));
+        var words = prompt;
+        for (words[2049..]) |*w| w.* = 9;
+        var turn = try lanes.Stream.init(a, .{ .id = "fork", .prompt = &words, .max_new = 1, .history_len = 2049 });
+        defer turn.deinit(a);
+        const held = try forks.attach(s, ask.id, null, .of(&words), 0);
+        defer forks.detach(s, held, 0);
+        var owner: glm.share.Owner = .{};
+        defer owner.close(&f.e);
+        var adopted: std.ArrayList(u32) = .empty;
+        defer {
+            p.give(adopted.items);
+            adopted.deinit(a);
+        }
+        const plan = try glm.share.begin(&f.e, &turn, &owner, &adopted);
+        defer a.free(plan.marks);
+        try forks.honoured(held, plan.from);
+        try t.expectEqualSlices(u32, ids[0..4], adopted.items);
+        var mapping: [6]u32 = undefined;
+        @memcpy(mapping[0..4], adopted.items);
+        @memcpy(mapping[4..], ids[6..8]);
+        var dest = f.seq;
+        dest.st = try common.pagedSeq(&d, &f, kv.ptr, page, &mapping);
+        defer dest.st.deinit();
+        @memset(rec.bytes(dest.st.arena.buf.ptr, dest.st.arena.buf.len), 0xE9);
+        const shared = try a.dupe(u8, rec.bytes(kv.ptr + ids[0] * page, 4 * page));
+        defer a.free(shared);
+        dest.resume_pin = owner.pin;
+        owner.pin = null;
+        f.e.cur = &dest;
+        try f.e.restoreState(owner.pending.?.id);
+        try common.expectSamePrefix(f.e.c, &f.seq.st, &dest.st, 2048, 2055);
+        try t.expectEqualSlices(u8, shared, rec.bytes(kv.ptr + ids[0] * page, 4 * page)); // no branch writes them
+    };
+}

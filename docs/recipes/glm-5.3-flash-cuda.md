@@ -380,6 +380,9 @@ commit and checkpoint geometry stay with the family. This extraction does not ad
 
 The `glm_kda` image retains its six exported symbols, launch bounds and `-O3 --fmad=false` flags.
 The arithmetic bodies live in `zig/kernels/cuda/common/kda.cuh`; no reduction or rounding expression changes.
+Inputs an earlier launch writes (projections, convolution rows, states and saved rows) carry no `__restrict__`, so a
+dependent launch loads them after its wait. `test-glm-pdl-scan` checks the source, `check-pdl-loads` the SASS, and
+`tf-cuda-test glm-pdl-order` runs a replay and the verify after it behind a slow writer.
 `zig build test-kda-host test-glm-tp3-host` checks launch arguments against the frozen predecessor and GLM's
 projection dispatch. Host tests do not prove machine-code identity: before landing, run the complete
 [CUDA SASS comparison](cuda-sass-identity.md) against the parent before extraction, then `tf-cuda-test glm-ref`

@@ -81,6 +81,27 @@ test "raw bits at the edges: signed zeros from underflow, subnormal ties, the no
     try std.testing.expectEqual(@as(u16, 0x8000), bits(-0x1p-135)); // fp32's path agrees
 }
 
+/// A finite bf16's value by the format's fields: the sign, eight exponent bits and seven fraction bits.
+fn fields(h: u16) f64 {
+    const e: i32 = (h >> 7) & 0xff;
+    const f: f64 = @floatFromInt(h & 0x7f);
+    const v = if (e == 0) std.math.ldexp(f, -133) else std.math.ldexp(128 + f, e - 134);
+    return if (h >> 15 == 1) -v else v;
+}
+
+test "value() is the format's value on all 65,536 patterns, keeps a NaN's bits, and bits() gives each pattern back" {
+    for (0..1 << 16) |i| {
+        const h: u16 = @intCast(i);
+        const v = value(h);
+        const nan = h & 0x7fff > 0x7f80;
+        try std.testing.expectEqual(@as(u32, h) << 16, @as(u32, @bitCast(v))); // the bits the replaced copies gave
+        try std.testing.expectEqual(nan, std.math.isNan(v));
+        try std.testing.expectEqual(if (nan) h | 0x40 else h, bits(v)); // a signaling NaN comes back quiet
+        if (h & 0x7f80 != 0x7f80) try std.testing.expectEqual(fields(h), @as(f64, v));
+        if (h & 0x7fff == 0x7f80) try std.testing.expectEqual(std.math.copysign(std.math.inf(f32), v), v);
+    }
+}
+
 /// The Flash Next, GLM and DeepSeek host copies bits() replaced, as they were spelled.
 fn replaced(v: f32) u16 {
     const u: u32 = @bitCast(v);

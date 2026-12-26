@@ -442,6 +442,7 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TENSORFOLD_PREFILL_BUDGET", .raw = "4294967295", .n = std.math.maxInt(u32) },
     .{ .name = "TENSORFOLD_PREFILL_POLICY", .raw = "fcfs", .n = 0 },
     .{ .name = "TENSORFOLD_PREFILL_POLICY", .raw = " fcfs\t", .n = 0 },
+    .{ .name = "TENSORFOLD_PREFILL_POLICY", .raw = "unified", .n = 3 },
     .{ .name = "TENSORFOLD_PREFILL_TOKENS", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_PREFILL_TOKENS", .raw = " 64\t", .n = 64 },
     .{ .name = "TENSORFOLD_PREFILL_TOKENS", .raw = "16384", .n = 16384 },

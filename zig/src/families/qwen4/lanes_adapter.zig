@@ -339,6 +339,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 l.pens.clear();
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
+            const utq_scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setUtqVerify");
+            if (utq_scoped) l.e.gpu.setUtqVerify(true);
+            defer if (utq_scoped) l.e.gpu.setUtqVerify(false);
             if (comptime @hasField(D, "output")) {
                 if (comptime E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "has_decode_graph") and E.Gpu.has_decode_graph) {
                     if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0) {
@@ -414,6 +417,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n] };
                 count += n;
             }
+            const utq_scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setUtqVerify");
+            if (utq_scoped) l.e.gpu.setUtqVerify(true);
+            defer if (utq_scoped) l.e.gpu.setUtqVerify(false);
             if (comptime @hasDecl(D, "drawCoupledVerify") and @hasDecl(D, "readVerifyResults") and @hasField(D, "coupled_verify")) {
                 if (l.d.coupled_verify) {
                     l.coupled_pens.clear();

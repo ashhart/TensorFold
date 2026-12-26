@@ -84,6 +84,41 @@
       (local.set $rows (i32.sub (local.get $rows) (i32.const 1)))
       (br_if $row (local.get $rows))))
 
+  ;; out[r] = f32(sum over groups of scale * sum(x * code) + bias * sum(x)), with a byte for each code
+  (func $affine (export "affine") (param $codes i32) (param $scale i32) (param $bias i32) (param $span i32)
+    (param $rows i32) (param $cols i32) (param $x i32) (param $out i32)
+    (local $at i32) (local $end i32) (local $stop i32)
+    (local $v f64) (local $coded f64) (local $plain f64) (local $total f64)
+    (local.set $end (i32.add (local.get $x) (i32.shl (local.get $cols) (i32.const 2))))
+    (loop $row
+      (local.set $total (f64.const 0))
+      (local.set $at (local.get $x))
+      (loop $group
+        (local.set $coded (f64.const 0))
+        (local.set $plain (f64.const 0))
+        (local.set $stop (i32.add (local.get $at) (i32.shl (local.get $span) (i32.const 2))))
+        (loop $value
+          (local.set $v (f64.promote_f32 (f32.load (local.get $at))))
+          (local.set $coded
+            (f64.add (local.get $coded)
+              (f64.mul (local.get $v) (f64.convert_i32_u (i32.load8_u (local.get $codes))))))
+          (local.set $plain (f64.add (local.get $plain) (local.get $v)))
+          (local.set $codes (i32.add (local.get $codes) (i32.const 1)))
+          (local.set $at (i32.add (local.get $at) (i32.const 4)))
+          (br_if $value (i32.lt_u (local.get $at) (local.get $stop))))
+        (local.set $total
+          (f64.add (local.get $total)
+            (f64.add
+              (f64.mul (f64.promote_f32 (f32.load (local.get $scale))) (local.get $coded))
+              (f64.mul (f64.promote_f32 (f32.load (local.get $bias))) (local.get $plain)))))
+        (local.set $scale (i32.add (local.get $scale) (i32.const 4)))
+        (local.set $bias (i32.add (local.get $bias) (i32.const 4)))
+        (br_if $group (i32.lt_u (local.get $at) (local.get $end))))
+      (f32.store (local.get $out) (f32.demote_f64 (local.get $total)))
+      (local.set $out (i32.add (local.get $out) (i32.const 4)))
+      (local.set $rows (i32.sub (local.get $rows) (i32.const 1)))
+      (br_if $row (local.get $rows))))
+
   ;; out[i] = f32(x[i] * inverse * w[i]) and returns inverse = 1 / sqrt(mean(x * x) + eps)
   (func $norm (export "norm") (param $x i32) (param $w i32) (param $n i32) (param $eps f64) (param $out i32)
     (result f64)

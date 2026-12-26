@@ -5,6 +5,7 @@ const family = @import("muse_glimmer");
 const metallib_mod = @import("muse_glimmer_metallib");
 const api = @import("engine_api");
 const lanes = @import("tensorfold").lanes;
+const myelin = @import("muse_glimmer_myelin.zig");
 
 const M = family.backend.Metal;
 const A = std.mem.Allocator;
@@ -21,7 +22,7 @@ const Gpu = struct {
         errdefer device.deinit();
         const queue = device.queue4() catch try device.queue();
         errdefer queue.deinit();
-        const lib = try mtl.Library.fromBytes(device, metallib_mod.bytes);
+        const lib = try mtl.Library.fromBytes(device, mtl.selectMetallib(metallib_mod, mtl.objc.osVersion().major, device.tensorUnits()));
         errdefer lib.deinit();
         const k = try family.kernels.Kernels.init(device, lib);
         return .{ .device = device, .queue = queue, .lib = lib, .k = k };
@@ -51,6 +52,7 @@ const Host = struct {
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
     host: ?api.LaneHost = null,
+    myelin: ?*myelin.BridgeFor(Host) = null, // --myelin: the tf-myelin bridge's LaneHost hook; null: off
     started: bool = false,
     image_markers: [3]u32 = .{ 200080, 200092, 200081 },
     video_markers: [4]u32 = .{ 200082, 200091, 200087, 200083 },
@@ -58,6 +60,7 @@ const Host = struct {
     fn close(ptr: *anyopaque) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         if (h.started) h.host.?.stop();
+        if (h.myelin) |bridge| bridge.deinit();
         if (h.cache) |*store| store.deinit();
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
@@ -196,6 +199,7 @@ fn requestedLanes(o: api.Open) u32 {
 }
 
 pub fn refusal(o: api.Open) ?[]const u8 {
+    if (myelin.refusal(o)) |why| return why;
     if (o.tp != 1 or o.rank != 0) return "Muse Glimmer 1.5: this native adapter serves one Metal device, --tp 1 and --rank 0";
     if (o.device) |id| if (id != 0) return "Muse Glimmer 1.5: this native adapter serves the default Metal device only";
     if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off)
@@ -432,6 +436,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         };
     }
 
+    if (o.myelin) h.myelin = try myelin.BridgeFor(Host).attach(gpa, io, h, myelin.config(o));
     try h.host.?.start();
     h.started = true;
     return .{ .engine = h.host.?.engine(), .close = Host.close, .ctx = h };

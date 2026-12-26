@@ -25,12 +25,6 @@ release notes identify the change.
   can be resized or released between completed rounds; an idle or newly lone host can release it after the previous
   verification has been kept. A revised physical-memory peak comparison with 1.0.12 remains unmeasured.
 - Qwen3.8-27B cold prefill at 64K tokens on RTX 50-series GPUs (sm_120) measures about 2% slower than 1.1.0; 32K and shorter prompts, and GB10, are at parity or faster.
-- Flash Next on Metal with explicit --parallel 2 or more ([#1893](https://github.com/ashhart/TensorFold/issues/1893)):
-  on an M3 Ultra with the MLX 4-bit checkpoint, in a 12-turn chat of about 15,000 tokens, 8 of the 11 resumed
-  turns reused 31 to 350 fewer tokens than the single host, about 0.4 s in all. Replies are the same. On an M5 Ultra
-  with the MLX 4-bit checkpoint, two overlapping clients still finish later at `--parallel 2` than at `--parallel 1`
-  (47 s against 40 s; 44 s with `--decode-share 0.95`), and so does a 64K prompt beside a reply (21 s against 19 s).
-  The default --parallel auto uses the single host.
 - The archived 1.0.12 gfx1151 Qwen [receipts](receipts/README.md) (`gfx1151-qwen-833bbfcb`) do not exercise
   drafted/plain comparisons for the 9B and 27B checkpoints, which have no draft head. The 27B cancellation failure was fixed in
   1.1.2 ([#1028](https://github.com/ashhart/TensorFold/pull/1028)), with a
