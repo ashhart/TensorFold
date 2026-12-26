@@ -40,9 +40,13 @@ pub const Index = struct {
         return x.tokens[position + 1 - x.ngram .. position + 1];
     }
 
+    fn home(tokens: []const u32, mask: usize) usize {
+        return @intCast(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens)) & mask);
+    }
+
     fn slot(x: *const Index, tokens: []const u32) usize {
         const mask = x.heads.len / x.width - 1;
-        var i: usize = @intCast(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(tokens)) & mask);
+        var i = home(tokens, mask);
         while (true) : (i = (i + 1) & mask) {
             const head = x.get(x.heads, i);
             if (head == 0 or std.mem.eql(u32, x.key(head - 1), tokens)) return i;
@@ -53,6 +57,32 @@ pub const Index = struct {
         const i = x.slot(x.key(position));
         x.put(x.links, position, x.get(x.heads, i));
         x.put(x.heads, i, @intCast(position + 1));
+    }
+
+    fn copyChains(next: *Index, old: *const Index) void {
+        const start = @min(old.len, old.ngram - 1) * old.width;
+        const end = old.len * old.width;
+        @memcpy(next.links[start..end], old.links[start..end]);
+        if (next.heads.len == old.heads.len) {
+            @memcpy(next.heads, old.heads);
+            return;
+        }
+        if (old.width == 3) rehashHeads(u24, old, next.heads) else rehashHeads(u32, old, next.heads);
+    }
+
+    fn rehashHeads(comptime Int: type, old: *const Index, heads: []u8) void {
+        const Packed = [@bitSizeOf(Int) / 8]u8;
+        @memset(heads, 0);
+        const slots = std.mem.bytesAsSlice(Packed, heads);
+        const mask = slots.len - 1;
+        // Old slots already represent distinct keys; links and their newest-first order don't change.
+        for (std.mem.bytesAsSlice(Packed, old.heads)) |packed_head| {
+            const head = std.mem.readInt(Int, &packed_head, .little);
+            if (head == 0) continue;
+            var i = home(old.key(head - 1), mask);
+            while (std.mem.readInt(Int, &slots[i], .little) != 0) i = (i + 1) & mask;
+            slots[i] = packed_head;
+        }
     }
 
     /// Growth publishes only after all allocations succeed, preserving old chains on allocation failure.
@@ -73,10 +103,14 @@ pub const Index = struct {
         const heads = try a.alloc(u8, head_bytes);
         errdefer a.free(heads);
         @memcpy(tokens[0..x.len], x.tokens[0..x.len]);
-        @memset(heads, 0);
         var next: Index = .{ .tokens = tokens, .links = links, .heads = heads, .len = x.len, .ngram = ngram, .width = width };
-        var position = ngram - 1;
-        while (position < next.len) : (position += 1) next.indexPosition(position);
+        if (x.ngram == ngram and x.width == width) {
+            next.copyChains(x);
+        } else {
+            @memset(heads, 0);
+            var position = ngram - 1;
+            while (position < next.len) : (position += 1) next.indexPosition(position);
+        }
         x.deinit(a);
         x.* = next;
     }
@@ -115,6 +149,32 @@ test "packed prompt lookup: position widths preserve sentinels and the 24-bit bo
             index.put(&data, 1, value);
             try std.testing.expectEqual(value, index.get(&data, 1));
         };
+    }
+}
+
+test "packed prompt lookup: growing preserves all chain positions and their order" {
+    const a = std.testing.allocator;
+    const history = [_]u32{ 1, 2, 1, 2, 1, 3, 1, 2, 2, 3, 1, 2, 1, 3, 1, 2, 1, 2, 4, 1, 2 };
+    for ([_]usize{ 1, 3, 8 }) |ngram| {
+        var index: Index = .{};
+        defer index.deinit(a);
+        for (1..history.len + 1) |len| {
+            try index.extend(a, ngram, history[0..len]);
+            if (len < ngram) continue;
+            for (0..len - ngram + 1) |start| {
+                const key_tokens = history[start..][0..ngram];
+                var cursor_ = index.cursor(key_tokens);
+                var end = len;
+                while (end >= ngram) : (end -= 1) {
+                    if (std.mem.eql(u32, history[end - ngram .. end], key_tokens))
+                        try std.testing.expectEqual(@as(?u32, @intCast(end - 1)), cursor_.next());
+                }
+                try std.testing.expectEqual(null, cursor_.next());
+            }
+        }
+        const absent: [8]u32 = @splat(99);
+        var missing = index.cursor(absent[0..ngram]);
+        try std.testing.expectEqual(null, missing.next());
     }
 }
 
