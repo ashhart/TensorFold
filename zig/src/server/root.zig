@@ -20,6 +20,7 @@ pub const Server = server.Server;
 pub const Config = server.Config;
 
 test {
+    _ = @import("precog_param.zig");
     _ = @import("responses_tool_thinking_test.zig");
     _ = @import("imprint_forget_test.zig");
     _ = @import("draft_hint_test.zig");

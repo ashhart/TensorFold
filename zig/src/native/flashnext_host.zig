@@ -16,6 +16,7 @@ const disk = @import("flashnext_disk.zig");
 const Snaps = @import("flashnext_snaps.zig").Snaps;
 const Resident = @import("resident.zig").Resident;
 const images = @import("flashnext_images.zig");
+const precog = @import("flashnext_precog.zig");
 const holdResident = @import("flashnext_residency.zig").hold;
 const dropResident = @import("flashnext_residency.zig").drop;
 const Allocator = std.mem.Allocator;
@@ -300,6 +301,7 @@ pub const Host = struct {
 
         fn marked(ctx: *anyopaque, at: usize) void {
             const c: *Ctx = @ptrCast(@alignCast(ctx));
+            if (precog.maybeCapture(c.h, c.job.request, at)) return;
             const t0 = c.h.now();
             if (c.h.cache) |*store| {
                 const r = c.job.request;
@@ -382,7 +384,15 @@ pub const Host = struct {
         h.prompt = r.prompt; // a learned state read back in `begin` is named by these tokens
         job.key = if (r.images.len > 0) images.key(arena.allocator(), r) catch r.prompt else r.prompt; // a state fits its frame alone
         const frame = tf.flashnext_replay.vis_prompt.frameKey(r.images);
-        if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
+        const precog_mode = precog.modeOf(r);
+        var cap_marks_buf: [1]u32 = .{0};
+        if (precog_mode != .none) {
+            precog.prepare(h, job, arena.allocator(), frame, &cap_marks_buf, &plan) catch |e| {
+                emit(job, .{ .prefilled = 0 });
+                fin.message = @errorName(e);
+                return;
+            };
+        } else if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
             const prev_salt, const prev_q, const prev_f = .{ store.salt, store.image_query, store.image_frame };
             store.salt, store.image_query, store.image_frame = .{ r.cacheSalt(), r.images, frame };
             defer {
@@ -436,8 +446,8 @@ pub const Host = struct {
             fin.message = @errorName(h.eng.pairError(e));
             return;
         };
-        if (res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
-        if ((res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
+        if (precog_mode == .none and res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
+        if (precog_mode == .none and (res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
         if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
         fin.reason = switch (res.reason) {
             .stop => .stop,

@@ -106,6 +106,15 @@ pub const Image = struct {
 /// One audio clip of a prompt: 16 kHz mono samples for the `tokens` placeholder rows from `at`; `hash` keys the cache.
 pub const Audio = struct { samples: []const f32, at: u32, tokens: u32, hash: u64 = 0 };
 
+/// Request-local external BF16 KV/state splice and exact-state capture controls.
+pub const ExternalSplice = struct {
+    splice_path: []const u8 = "",
+    capture_path: []const u8 = "",
+    capture_begin: u32 = 0,
+    capture_cnt: u32 = 0,
+    capture_flags: u32 = 0,
+};
+
 pub const Spec = struct {
     id: []const u8,
     prompt: []const u32,
@@ -145,11 +154,13 @@ pub const Spec = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null, // effective cache key and its exact optional salt
     memory_active: bool = false, // Folded Memory Weights v3 state injected as virtual prefix
+    external_splice: ExternalSplice = .{},
 };
 pub const Stream = struct {
     embedding: ?@import("embedding.zig").Batch = null,
     readout: ?*const @import("readout.zig").Spec = null, // the request's; the backend writes its logits
     memory_active: bool = false,
+    external_splice: ExternalSplice = .{},
     id: []const u8,
     prompt_len: usize,
     max_new: u32,
@@ -305,6 +316,7 @@ pub const Stream = struct {
             .key = spec.key,
             .cache_salt = spec.cache_salt,
             .memory_active = spec.memory_active,
+            .external_splice = spec.external_splice,
         };
         // under a grammar a forced close ends at the think end: the grammar takes the reply from the next token
         if (spec.grammar) |g| if (g.after) |end| if (std.mem.indexOfScalar(u32, s.think_close, end)) |at| {

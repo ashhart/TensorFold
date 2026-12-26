@@ -93,9 +93,18 @@ pub fn open(h: *LaneHost, job: *Job) bool {
             job.key[0] = 0x8000_0000 | @as(u32, @truncate(std.hash.Wyhash.hash(f, std.mem.asBytes(&job.key[0])) & 0x7fff_ffff));
         }
     };
-    if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and (h.handoff.keep_remote or !@import("lane_remote.zig").wins(h, job))) reuse = kept(h, job);
+    const ext_splice = r.external_splice.splice_path.len > 0;
+    const ext_capture = !ext_splice and r.external_splice.capture_path.len > 0 and r.external_splice.capture_cnt > 0;
+    if (!memory_active and !ext_capture and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and (h.handoff.keep_remote or !@import("lane_remote.zig").wins(h, job))) reuse = kept(h, job);
+    if (ext_splice) {
+        reuse.marks = &.{};
+        reuse.spliced = true;
+    }
     if (!memory_active) @import("lane_remote.zig").use(h, job, &reuse);
     const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
+    const cap_end: u32 = if (ext_capture) r.external_splice.capture_begin +| r.external_splice.capture_cnt else 0;
+    const ext_cap_cut = ext_capture and !handoff and cap_end > 0 and cap_end < effective_prompt.len;
+    if (ext_cap_cut) job.cut = .{cap_end};
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
     } else {
@@ -158,7 +167,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .prompt_logprobs = r.prompt_logprobs,
         .loop_guard = r.loop_guard,
         .loop_stop = r.loop_stop,
-        .chunks = if (memory_active) &.{} else if (handoff) &job.cut else r.chunks,
+        .chunks = if (memory_active) &.{} else if (handoff or ext_cap_cut) &job.cut else r.chunks,
         .message_starts = if (memory_active) &.{} else r.message_starts,
         .history_len = if (memory_active) 0 else r.history_len,
         .shared_prefixes = if (memory_active) &.{} else r.shared_prefixes,
@@ -173,6 +182,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .key = if (memory_active) &.{} else r.cache_key,
         .cache_salt = r.cacheSalt(),
         .memory_active = memory_active,
+        .external_splice = r.external_splice,
     }) catch {
         freeProposer(h, job);
         recalls.release(job);
