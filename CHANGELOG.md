@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12060` **Grammar continuation:** Compact and check token history in a single pass with exact slice parity (thanks `@joshuaswarren`).
+
 - `#12057` **Tekken grammar tokenizer:** Stream grammar JSON directly with a comptime ByteLevel escape table instead of building an intermediate tree (thanks `@joshuaswarren`).
 
 - `#12024` **Tokenizer precompiled charsmap:** Bulk-copy unmatched ASCII spans in `precompiled.Map` and `SentencePiece` normalizer with byte-exact parity (thanks `@joshuaswarren`).
