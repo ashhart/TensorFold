@@ -42,6 +42,7 @@ TF_FITQ_PRE(fq2, Fq20Fq2, 3)
 TF_FITQ_PRE(fq2p5, Fq20Fq2p5, 3)
 TF_FITQ_PRE(fq3, Fq20Fq3, 3)
 TF_FITQ_PRE(fq6, Fq20Fq6, 2)
+TF_FITQ_PRE(fq5p5, Fq20Fq5p5, 2)
 
 #define TF_FITQ_PRE2_CASE(ID, DEC) case ID: tf_fitq::gpre_item_seg<tf_fitq::DEC>(s, blk, nth); break;
 
@@ -66,6 +67,7 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_pre2_mix(const tf_f
         TF_FITQ_PRE2_CASE(9, Fq20Fq2p5)
         TF_FITQ_PRE2_CASE(10, Fq20Fq3)
         TF_FITQ_PRE2_CASE(11, Fq20Fq6)
+        TF_FITQ_PRE2_CASE(12, Fq20Fq5p5)
         default: break;
     }
 }

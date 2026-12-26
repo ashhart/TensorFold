@@ -38,6 +38,7 @@ pub fn code(comptime C: type, r: *const contract.Record) !C.fitq.Code {
         .fq3p5 => .t3p5,
         .fq4 => .t4,
         .fq5 => .t5,
+        .fq5p5 => .fq5p5,
         .fq6 => .fq6,
         else => error.UnsupportedFitqCode,
     };

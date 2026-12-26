@@ -251,6 +251,14 @@ struct W3SplitDec<FQ10Code<L_BITS, KS_C, F_BITS, N_NIBBLES, SC, DELTA, P1, U4V_N
                 wf[0] = f1.y; wf[1] = f1.z; wf[2] = f1.w;
                 dec_one<1, 0>(wc, wf, a10); dec_one<1, 1>(wc, wf, a11);
             }
+        } else if constexpr (F_BITS == 4) {
+            const uint4 f0 = sw4[(C_CH + 2 * wr) * 32 + lane];
+            const uint4 f1 = sw4[(C_CH + 2 * wr + 1) * 32 + lane];
+            uint32_t wf[4];
+            wf[0] = f0.x; wf[1] = f0.y; wf[2] = f0.z; wf[3] = f0.w;
+            dec_one<0, 0>(wc, wf, a00); dec_one<0, 1>(wc, wf, a01);
+            wf[0] = f1.x; wf[1] = f1.y; wf[2] = f1.z; wf[3] = f1.w;
+            dec_one<1, 0>(wc, wf, a10); dec_one<1, 1>(wc, wf, a11);
         } else {
             const uint4 f0 = sw4[(C_CH + wr) * 32 + lane];
             uint32_t wf[2];

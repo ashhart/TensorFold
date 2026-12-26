@@ -34,8 +34,8 @@ fn blankSeg(n: u32, k: u32) Seg {
     };
 }
 
-test "fitq plan: twelve FITQ codes exist, with canonical ids 0..11" {
-    try std.testing.expectEqual(@as(usize, 12), std.enums.values(Code).len);
+test "fitq plan: thirteen FITQ codes exist, with canonical ids 0..12" {
+    try std.testing.expectEqual(@as(usize, 13), std.enums.values(Code).len);
     try std.testing.expectEqual(@as(u8, 0), @backingInt(Code.t2));
     try std.testing.expectEqual(@as(u8, 1), @backingInt(Code.t2p5));
     try std.testing.expectEqual(@as(u8, 2), @backingInt(Code.t3));
@@ -48,8 +48,10 @@ test "fitq plan: twelve FITQ codes exist, with canonical ids 0..11" {
     try std.testing.expectEqual(@as(u8, 9), @backingInt(Code.fq2p5));
     try std.testing.expectEqual(@as(u8, 10), @backingInt(Code.fq3));
     try std.testing.expectEqual(@as(u8, 11), @backingInt(Code.fq6));
+    try std.testing.expectEqual(@as(u8, 12), @backingInt(Code.fq5p5));
     try std.testing.expectEqual(@as(?Code, .t4), Code.parse("t4"));
     try std.testing.expectEqual(@as(?Code, .fq6), Code.parse("fq6"));
+    try std.testing.expectEqual(@as(?Code, .fq5p5), Code.parse("fq5p5"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("plain8"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("v2_pd0102"));
     try std.testing.expectEqual(@as(?Code, null), Code.parse("plain6"));

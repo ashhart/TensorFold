@@ -176,7 +176,7 @@ pub fn Planner(comptime C: type) type {
             return switch (code) {
                 .t3, .t3p5, .t4, .t5, .fq3 => 448,
                 .t2, .t2p5, .fq2, .fq2p5 => 512,
-                .t6, .fq6 => 256,
+                .t6, .fq6, .fq5p5 => 256,
                 .plain8 => 128,
             };
         }

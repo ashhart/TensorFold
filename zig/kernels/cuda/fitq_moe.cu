@@ -132,6 +132,7 @@ TF_FITQ_MOE_GX(fq2, Fq20Fq2Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GX(fq2p5, Fq20Fq2p5Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GX(fq3, Fq20Fq3Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GX(fq6, Fq20Fq6Gx, TF_FITQ_GX_LB)
+TF_FITQ_MOE_GX(fq5p5, Fq20Fq5p5Gx, TF_FITQ_GX_LB)
 
 #define TF_FITQ_MOE_GXV_P(NAME, DEC, LB, PIPE)                                                                         \
     extern "C" __global__ void LB tf_fitq_moe_guv_##NAME(MoePlan p, MoeSide gu) {                                      \
@@ -153,6 +154,7 @@ TF_FITQ_MOE_GXV(fq2, Fq20Fq2Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GXV(fq2p5, Fq20Fq2p5Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GXV(fq3, Fq20Fq3Gx, TF_FITQ_GX_LB_NIB)
 TF_FITQ_MOE_GXV_P(fq6, Fq20Fq6Gx, __launch_bounds__(32 * tf_fitq::GX_WARPS, 2), true)
+TF_FITQ_MOE_GXV_P(fq5p5, Fq20Fq5p5Gx, __launch_bounds__(32 * tf_fitq::GX_WARPS, 2), true)
 
 // Plain8 verify instances with two k-tiles in flight per warp.
 extern "C" __global__ void TF_FITQ_GX_LB tf_fitq_moe_guvp_plain8(MoePlan p, MoeSide gu) {
@@ -176,6 +178,7 @@ TF_FITQ_MOE_GX8(fq2, Fq20Fq2Gx)
 TF_FITQ_MOE_GX8(fq2p5, Fq20Fq2p5Gx)
 TF_FITQ_MOE_GX8(fq3, Fq20Fq3Gx)
 TF_FITQ_MOE_GX8(fq6, Fq20Fq6Gx)
+TF_FITQ_MOE_GX8(fq5p5, Fq20Fq5p5Gx)
 
 extern "C" __global__ void __launch_bounds__(32 * tf_fitq::GX_WIDE_WARPS, 2) tf_fitq_moe_gu8_t3(MoePlan p, MoeSide gu) {
     tf_fitq::gx_body<tf_fitq::SyAvT3, false, 0, false, tf_fitq::GX_WIDE_WARPS>(p, gu, nullptr, 0);

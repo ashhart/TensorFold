@@ -501,7 +501,7 @@ test "Qwen4 CUDA FITQ: every call supplies Act and preserves the intermediate BF
 
 test "Qwen4 CUDA FITQ 2.0: code2 mapping, dense group coalescing, QMMF eligibility, and WY GDN bounds" {
     const cases = [_]struct { fq.v2.Code, C.fitq.Code }{
-        .{ .fq2, .fq2 }, .{ .fq2p5, .fq2p5 }, .{ .fq3, .fq3 }, .{ .fq3p5, .t3p5 }, .{ .fq4, .t4 }, .{ .fq5, .t5 }, .{ .fq6, .fq6 },
+        .{ .fq2, .fq2 }, .{ .fq2p5, .fq2p5 }, .{ .fq3, .fq3 }, .{ .fq3p5, .t3p5 }, .{ .fq4, .t4 }, .{ .fq5, .t5 }, .{ .fq5p5, .fq5p5 }, .{ .fq6, .fq6 },
     };
     for (cases) |tc| {
         const r: contract.Record = .{ .name = "w", .kind = .@"packed", .layer = 0, .role = "", .rank = 2, .shape = .{ 128, 512, 1, 1, 1 }, .code2 = tc[0] };

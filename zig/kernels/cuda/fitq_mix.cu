@@ -173,6 +173,7 @@ __device__ __forceinline__ void run_1d(const MoePlan& p, const MoeSide& m, float
         TF_FITQ_MIX10_CASE(9, Fq20Fq2p5Gx, false)
         TF_FITQ_MIX10_CASE(10, Fq20Fq3Gx, false)
         TF_FITQ_MIX10_CASE(11, Fq20Fq6Gx, PIPE_WIDE)
+        TF_FITQ_MIX10_CASE(12, Fq20Fq5p5Gx, PIPE_WIDE)
         default: break;
     }
 #undef TF_FITQ_MIX10_CASE
@@ -278,6 +279,7 @@ __device__ __forceinline__ void run_fed(const MoePlan& p, const MoeSide& m, floa
         TF_FITQ_MIX10F_CASE(9, Fq20Fq2p5Gx, false)
         TF_FITQ_MIX10F_CASE(10, Fq20Fq3Gx, false)
         TF_FITQ_MIX10F_CASE(11, Fq20Fq6Gx, PIPE_WIDE)
+        TF_FITQ_MIX10F_CASE(12, Fq20Fq5p5Gx, PIPE_WIDE)
         default: break;
     }
 #undef TF_FITQ_MIX10F_CASE
@@ -407,6 +409,7 @@ __device__ __forceinline__ void run_v10(const MoePlan& p, const MoeSide& m, floa
         TF_FITQ_MIXV10_CASE(9, Fq20Fq2p5Gx)
         TF_FITQ_MIXV10_CASE(10, Fq20Fq3Gx)
         TF_FITQ_MIXV10_CASE(11, Fq20Fq6Gx)
+        TF_FITQ_MIXV10_CASE(12, Fq20Fq5p5Gx)
         default: break;
     }
 #undef TF_FITQ_MIXV10_CASE

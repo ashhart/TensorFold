@@ -37,7 +37,7 @@ pub const U1Fns = struct {
 };
 
 fn hasWideT56(cs: []const Code) bool {
-    for (cs) |cd| if (cd == .t5 or cd == .t6 or cd == .fq6) return true;
+    for (cs) |cd| if (cd == .t5 or cd == .t6 or cd == .fq6 or cd == .fq5p5) return true;
     return false;
 }
 
@@ -119,8 +119,8 @@ pub fn runU1(e: *const moe.Experts, k: *const Kernels, s: Stream, l: moe.Layer, 
     const mx_dn: moe.MixArgs = if (m_opt) |m| mix.mixArgs(m.dn[0..m.ndn], m.dn_of) else std.mem.zeroes(moe.MixArgs);
     const gu_sc: i32 = if (m_opt) |m| (if (m.ngu == 1) @backingInt(m.gu[0]) else -1) else @backingInt(l.gu.code);
     const dn_sc: i32 = if (m_opt) |m| (if (m.ndn == 1) @backingInt(m.dn[0]) else -1) else @backingInt(l.dn.code);
-    const gu_wide = if (m_opt) |m| hasWideT56(m.gu[0..m.ngu]) else (l.gu.code == .t5 or l.gu.code == .t6 or l.gu.code == .fq6);
-    const dn_wide = if (m_opt) |m| hasWideT56(m.dn[0..m.ndn]) else (l.dn.code == .t5 or l.dn.code == .t6 or l.dn.code == .fq6);
+    const gu_wide = if (m_opt) |m| hasWideT56(m.gu[0..m.ngu]) else (l.gu.code == .t5 or l.gu.code == .t6 or l.gu.code == .fq6 or l.gu.code == .fq5p5);
+    const dn_wide = if (m_opt) |m| hasWideT56(m.dn[0..m.ndn]) else (l.dn.code == .t5 or l.dn.code == .t6 or l.dn.code == .fq6 or l.dn.code == .fq5p5);
     const gu_has_p8 = if (m_opt) |m| rules.sideHasPlain8(m.gu[0..m.ngu]) else (l.gu.code == .plain8);
     const dn_has_p8 = if (m_opt) |m| rules.sideHasPlain8(m.dn[0..m.ndn]) else (l.dn.code == .plain8);
     const p2_r2048 = l.gu.rot_in == 2048 and l.dn.rot_in == 256 and @as(u64, k.sms) * e.u1_2phase_occ >= 128;

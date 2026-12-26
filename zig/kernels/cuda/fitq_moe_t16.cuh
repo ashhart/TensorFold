@@ -33,6 +33,7 @@ extern "C" __global__ void __launch_bounds__(256, 1) tf_fitq_moe_u1_gu_r2048(
         case 9: mix10::u1_body<tf_fitq::Fq20Fq2p5Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         case 10: mix10::u1_body<tf_fitq::Fq20Fq3Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         case 11: mix10::u1_body<tf_fitq::Fq20Fq6Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
+        case 12: mix10::u1_body<tf_fitq::Fq20Fq5p5Gx, false, 8, true, true>(gu, pair, blk, mw, fx, &famax, &fsum, nullptr, 0, sm); break;
         default: break;
     }
 }
@@ -60,7 +61,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
         const uint32_t* sg = isign ? (isign + size_t(e) * sstride) : nullptr;
         w5_act_rot256_2w(hgu + size_t(pair) * ldh, sg, fx, &famax, &fsum, r_mx, r_sum);
     } else {
-        const int wch = (code == 6 || code == 11) ? 12 : (code == 5) ? 10 : (code == 4) ? 8 : (code == 3) ? 7 : (code == 2 || code == 10) ? 6 : (code == 1 || code == 9) ? 5 : 4;
+        const int wch = (code == 6 || code == 11) ? 12 : (code == 12) ? 11 : (code == 5) ? 10 : (code == 4) ? 8 : (code == 3) ? 7 : (code == 2 || code == 10) ? 6 : (code == 1 || code == 9) ? 5 : 4;
         const uint4* wp = reinterpret_cast<const uint4*>(mw.w) + (size_t(blk) * 8 + w) * wch * 32 + lane;
         uint4* dst = w_smem + ((w - 2) * 12) * 32 + lane;
         for (int c = 0; c < wch; ++c) cp_async16(dst + c * 32, wp + c * 32, 16);
@@ -104,6 +105,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
     struct Tag9 { using type = Fq20Fq2p5Gx; };
     struct Tag10 { using type = Fq20Fq3Gx; };
     struct Tag11 { using type = Fq20Fq6Gx; };
+    struct Tag12 { using type = Fq20Fq5p5Gx; };
     switch (code) {
         case 0: run_code(Tag0{}); break;
         case 1: run_code(Tag1{}); break;
@@ -116,6 +118,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_fitq_moe_u1_dn_kt8_act_r
         case 9: run_code(Tag9{}); break;
         case 10: run_code(Tag10{}); break;
         case 11: run_code(Tag11{}); break;
+        case 12: run_code(Tag12{}); break;
         default: break;
     }
 }
@@ -230,6 +233,7 @@ extern "C" __global__ void __launch_bounds__(128, 6) tf_fitq_moe_pre4_t16_rf(
         case 9: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2p5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 10: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq3, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         case 11: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq6, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
+        case 12: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq5p5, false>(segs, per_u, nth, nullptr, 0, nullptr, nullptr); break;
         default: break;
     }
 }
@@ -253,6 +257,7 @@ extern "C" __global__ void __launch_bounds__(128, 6) tf_fitq_moe_pre4_t16_out(
         case 9: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq2p5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 10: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq3, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         case 11: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq6, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
+        case 12: tf_fitq::gpre4_tok16_seg<tf_fitq::Fq20Fq5p5, true>(segs, per_u, nth, y_f32, ldy, members, hdn_base); break;
         default: break;
     }
 }

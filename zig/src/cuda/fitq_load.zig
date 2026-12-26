@@ -12,7 +12,7 @@ const fitq = @import("fitq.zig");
 const Kernels = fitq.Kernels;
 const Code = host.Code;
 const codes = std.enums.values(Code);
-const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6 };
+const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6, .fq5p5 };
 
 /// Loads the five embedded FITQ images (owned: call unload), resolves all kernels, and configures opt-in smem.
 pub fn load(d: *const Driver) !Kernels {

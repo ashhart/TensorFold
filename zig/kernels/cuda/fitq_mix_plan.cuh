@@ -118,6 +118,7 @@ __device__ __forceinline__ void run_lean_u1(const tf_fitq::MoePlan& p, const tf_
         TF_FITQ_LEAN_CASE(9, Fq20Fq2p5Gx)
         TF_FITQ_LEAN_CASE(10, Fq20Fq3Gx)
         TF_FITQ_LEAN_CASE(11, Fq20Fq6Gx)
+        TF_FITQ_LEAN_CASE(12, Fq20Fq5p5Gx)
         default: break;
     }
 #undef TF_FITQ_LEAN_CASE

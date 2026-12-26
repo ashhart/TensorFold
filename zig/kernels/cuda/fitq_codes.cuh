@@ -249,14 +249,17 @@ using Fq20Plain8 = T8;                             // plain8: 8.00 bpw, raw u8, 
 using Fq20Fq2P    = FQ10Code<32, 8, 0, 3, 1, 0, true>;
 using Fq20Fq2p5P  = FQ10Code<32, 10, 0, 3, 1, 0, true>;
 using Fq20Fq3P    = FQ10Code<32, 8, 1, 2, 1, 8, true>;
+using Fq20Fq5p5P  = FQ10Code<24, 6, 4, 3, 3, 4, true>;
 using Fq20Fq6P    = FQ10Code<32, 8, 4, 4, 3, 4, true>;
 using Fq20Fq2U4v   = FQ10Code<32, 8, 0, 3, 1, 0, false, 1, true>;
 using Fq20Fq2p5U4v = FQ10Code<32, 10, 0, 3, 1, 0, false, 1, true>;
 using Fq20Fq3U4v   = FQ10Code<32, 8, 1, 2, 1, 8, false, 1, true>;
+using Fq20Fq5p5U4v = FQ10Code<24, 6, 4, 3, 3, 4, false, 1, true>;
 using Fq20Fq6U4v   = FQ10Code<32, 8, 4, 4, 3, 4, false, 1, true>;
 using Fq20Fq2Gx    = FQ10Code<32, 8, 0, 3, 1, 0, false, 0, true, true>;
 using Fq20Fq2p5Gx  = FQ10Code<32, 10, 0, 3, 1, 0, false, 0, true, true>;
 using Fq20Fq3Gx    = FQ10Code<32, 8, 1, 2, 1, 8, false, 0, true, true>;
+using Fq20Fq5p5Gx  = FQ10Code<24, 6, 4, 3, 3, 4, false, 0, true, true>;
 using Fq20Fq6Gx    = FQ10Code<32, 8, 4, 4, 3, 4, false, 0, true, true>;
 
 static_assert(Fq20Fq0p5::WORDS == 4 && Fq20Fq0p75::WORDS == 6 && Fq20Fq1::WORDS == 8, "FITQ 2.0 W mismatch");

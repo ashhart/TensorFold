@@ -177,6 +177,7 @@ __device__ __forceinline__ void u1_switch(int code, const tf_fitq::MoeSide& m, i
         TF_FITQ_U1_CASE(9, Fq20Fq2p5Gx)
         TF_FITQ_U1_CASE(10, Fq20Fq3Gx)
         TF_FITQ_U1_CASE(11, Fq20Fq6Gx)
+        TF_FITQ_U1_CASE(12, Fq20Fq5p5Gx)
         default: break;
     }
 #undef TF_FITQ_U1_CASE

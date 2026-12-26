@@ -44,7 +44,7 @@ const pre_threads = 256;
 pub const prompt_shared = host.prompt_shared;
 
 /// Split-trellis V=4 codes with zero-sum u4v (_4v) and 2-stage PIPE1 (_p_1, _p_2) instances.
-const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6 };
+const fq10s = [_]Code{ .t3p5, .t4, .t5, .t6, .fq2, .fq2p5, .fq3, .fq6, .fq5p5 };
 /// KS_C=8 split-trellis codes served by the warp-partitioned-N 1..8 row kernel (fitq_dec_wn.cuh).
 pub const wn_codes = [_]Code{ .t4, .t5, .t6, .fq6 };
 fn fq10Index(c: Code) ?usize {

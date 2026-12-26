@@ -61,19 +61,19 @@ pub fn planPairs() usize {
 pub fn promptPairs(c: Code, dims: u32, width: u32) ?u32 {
     if (dims < 4096) return switch (c) {
         .t3p5, .t4, .t5 => 55,
-        .t6, .fq6 => 60,
+        .t6, .fq6, .fq5p5 => 60,
         .t3, .fq3 => 83,
         .t2p5, .fq2p5 => 94,
         .t2, .fq2 => 96,
         .plain8 => if (moeSelfplanOn()) 60 else null,
     };
     if (width >= 2048) return switch (c) {
-        .t3p5, .t4, .t5, .t6, .fq6 => 47,
+        .t3p5, .t4, .t5, .t6, .fq6, .fq5p5 => 47,
         .t3, .fq3 => 70,
         else => null,
     };
     return switch (c) {
-        .t3p5, .t4, .t5, .t6, .fq6 => 60,
+        .t3p5, .t4, .t5, .t6, .fq6, .fq5p5 => 60,
         .t3, .fq3 => 95,
         else => null,
     };
@@ -91,7 +91,7 @@ pub fn quarterPairs(c: Code, dims: u32, width: u32) ?[2]u32 {
     if (dims >= 4096) return null;
     return switch (c) {
         .t3p5, .t4 => .{ 25, 156 },
-        .t5, .t6, .fq6 => .{ 23, 156 },
+        .t5, .t6, .fq6, .fq5p5 => .{ 23, 156 },
         .t3, .fq3 => .{ 31, 156 },
         .t2p5, .fq2p5 => .{ 34, 156 },
         .t2, .fq2 => .{ 36, 156 },
@@ -105,7 +105,7 @@ pub fn verifyRows(c: Code, dims: u32) u32 {
     return switch (c) {
         .t3, .t3p5, .t4, .t5, .fq3 => 448,
         .t2, .t2p5, .fq2, .fq2p5 => 512,
-        .t6, .fq6 => 256,
+        .t6, .fq6, .fq5p5 => 256,
         .plain8 => verify_rows,
     };
 }
@@ -116,7 +116,7 @@ pub fn verifyCode(code: Code, rows: u32, dims: u32, width: u32) bool {
     return switch (code) {
         .t2, .t2p5, .t3p5, .t4, .t5, .fq2, .fq2p5 => true,
         .t3, .fq3 => width < 2048 or rows <= 24,
-        .t6, .fq6 => width < 2048 or rows <= 17,
+        .t6, .fq6, .fq5p5 => width < 2048 or rows <= 17,
         .plain8 => width < 2048,
     };
 }

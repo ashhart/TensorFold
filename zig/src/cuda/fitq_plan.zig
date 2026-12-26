@@ -1,10 +1,10 @@
 //! FITQ A8 kernels' host side without a device: code types, kernel-order sizes, segment table, and split plans.
 const std = @import("std");
 
-const words_v1 = [_]u32{ 16, 20, 24, 28, 32, 40, 48, 64, 16, 20, 24, 48 };
-const centre_v1 = [_]i32{ 32347, 32347, 32347, 5376, 7296, 29312, 28800, 32768, 5760, 5760, 4864, 30720 };
+const words_v1 = [_]u32{ 16, 20, 24, 28, 32, 40, 48, 64, 16, 20, 24, 48, 44 };
+const centre_v1 = [_]i32{ 32347, 32347, 32347, 5376, 7296, 29312, 28800, 32768, 5760, 5760, 4864, 30720, 24960 };
 
-/// FITQ matrix encodings decoded by the CUDA kernels (v1 t2..t6, plain8, plus v2 fq2, fq2p5, fq3, fq6).
+/// FITQ matrix encodings decoded by the CUDA kernels (v1 t2..t6, plain8, plus v2 fq2, fq2p5, fq3, fq6, fq5p5).
 pub const Code = enum(u8) {
     t2,
     t2p5,
@@ -18,6 +18,7 @@ pub const Code = enum(u8) {
     fq2p5,
     fq3,
     fq6,
+    fq5p5,
     /// u32 words per 16 x 16 tile (SPEC §6.1; plain8: 256 bytes = 64 words).
     pub fn words(c: Code) u32 {
         return words_v1[@backingInt(c)];

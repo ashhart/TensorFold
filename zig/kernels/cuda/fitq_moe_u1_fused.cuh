@@ -474,6 +474,7 @@ __device__ __forceinline__ void w6_burst_switch_4w(
         case 9: w6_burst_kloop_4w<Fq20Fq2p5Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         case 10: w6_burst_kloop_4w<Fq20Fq3Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         case 11: w6_burst_kloop_4w<Fq20Fq6Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
+        case 12: w6_burst_kloop_4w<Fq20Fq5p5Gx>(wptr, blk, kt_tot, k0, k1, xrow, ready_ptr, w, lane, sm); break;
         default: break;
     }
 }
