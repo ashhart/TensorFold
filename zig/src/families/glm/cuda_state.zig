@@ -109,6 +109,7 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
         const k: usize = @intFromBool(shape.pooled(j)) * keep;
         try sizes.appendSlice(gpa, &.{ rows * keep * lc_bytes, k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
     }
+    try sizes.append(gpa, loop_mod.Keys.bytes(c)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
     if (table) |t| try sizes.append(gpa, t * 4);
     if (table) |t| if (ltable) try sizes.append(gpa, t * 4);
@@ -463,14 +464,14 @@ pub const State = struct {
         const rings = try gpa.alloc(u64, 2 * (nd + 1));
         for (0..nd + 1) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
         const ring_rows = @min(capacity, shapeOf(w).keys);
-        var st: State = .{ .pool = c.kpool, .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8 and head) p[8 + 4 * nd] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = if (head) pk_rows else 0 }, .mtp_pos_dev = p[12 + 4 * nd], .prompt_hidden = p[13 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw, .kv8 = kv8, .head = head };
+        var st: State = .{ .pool = c.kpool, .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8 and head) p[8 + 4 * nd] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = if (head) pk_rows else 0 }, .mtp_pos_dev = p[13 + 4 * nd], .prompt_hidden = p[14 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw, .kv8 = kv8, .head = head };
         if (paged) |q| {
-            st.table = p[14 + 4 * nd];
-            if (q.split) st.ltable = p[15 + 4 * nd];
+            st.table = p[15 + 4 * nd];
+            if (q.split) st.ltable = p[16 + 4 * nd];
             st.capacity = 0; // no rows until a stream's pages are mapped
             st.place(w, q);
         }
-        st.loop = try loop_mod.Keys.init(d, c);
+        st.loop = loop_mod.Keys.init(d, c, p[12 + 4 * nd]);
         return st;
     }
 
@@ -482,7 +483,6 @@ pub const State = struct {
     }
 
     pub fn deinit(st: *State) void {
-        if (st.loop) |*k| k.buf.free();
         st.arena.buf.free();
         st.gpa.free(st.cur);
         st.gpa.free(st.caches);
