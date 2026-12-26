@@ -1,17 +1,12 @@
 // Strict-FP32 Metal kernels for Loop4-HC v3.0 Depth-AttnRes workspace entry, cross-pass mixer and LoopCD-Hidden.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/bf16_round.metal"
 
 struct DepthAttendParams { uint rows; uint hc_count; uint hidden; uint query_dim; uint prev_count; uint is_entry; float eps; };
 struct LowRankAParams { uint rows; uint in_dim; uint rank; };
 struct LowRankBParams { uint rows; uint hc_count; uint hidden; uint rank; float eps; };
 struct CdHiddenParams { uint rows; uint hc_count; uint hidden; float omega; float eps; };
-
-inline ushort bf16_bits(float v) {
-    uint u = as_type<uint>(v);
-    if ((u & 0x7fffffffu) > 0x7f800000u) return ushort((u >> 16) | 0x40u);
-    return ushort((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
-}
 
 inline float bf16_value(ushort h) { return as_type<float>(uint(h) << 16); }
 
@@ -183,7 +178,7 @@ kernel void qwen4_loop4hc_lowrank_b_gate(
                 for (uint r = 0u; r < p.rank; ++r) dd = fma(smid[r], up_b[w_off + r], dd);
             }
             const float bf = bf16_value(base[row_off + d]);
-            out[row_off + d] = bf16_bits(bf + ga * (tilde[row_off + d] - bf) + gb * (dd * scale));
+            out[row_off + d] = tf_round_bf16(bf + ga * (tilde[row_off + d] - bf) + gb * (dd * scale));
         }
     }
 }
@@ -214,6 +209,6 @@ kernel void qwen4_loop4hc_cd_hidden(
         metal::precise::sqrt(tg_sum(esq, tid, sdata) / float(D) + p.eps);
     for (uint d = tid; d < D; d += 256u) {
         const float mf = bf16_value(final_s[row_off + d]), rf = bf16_value(ref_s[row_off + d]);
-        out[row_off + d] = bf16_bits((mf + p.omega * (mf - rf)) * scale);
+        out[row_off + d] = tf_round_bf16((mf + p.omega * (mf - rf)) * scale);
     }
 }

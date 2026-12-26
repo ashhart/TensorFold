@@ -1,16 +1,11 @@
 // Fast 4-warp rotate_in/rotate_out, fused Split-K reduce+rotate_out, and fused MoE epilogues.
+#include "bf16_round.metal"
 
 inline bool tf_fast_active(const device uint* routes, constant TfExl3FastArgs& a, uint row) {
   return row < a.rows && (a.indexed ? routes[row] < a.experts : (!a.routed || routes[row] == a.expert_id));
 }
 
 inline float tf_fast_bf(ushort x) { return as_type<float>(uint(x) << 16u); }
-
-inline ushort tf_fast_round_bf16(float x) {
-  uint u = as_type<uint>(x);
-  if ((u & 0x7fffffffu) > 0x7f800000u) return ushort((u >> 16u) | 0x40u);
-  return ushort((u + 0x7fffu + ((u >> 16u) & 1u)) >> 16u);
-}
 
 inline float tf_fast_clip(float x, float lo, float hi) { return x != x ? x : clamp(x, lo, hi); }
 inline float tf_fast_silu(float g) { return g / (1.0f + precise::exp(-g)); }
@@ -213,9 +208,9 @@ static_assert(sizeof(TfExl3RotSwiGLU) == 32, "TfExl3RotSwiGLU ABI mismatch");
       const float bad = simd_max(isfinite(vq) ? 0.0f : 1.0f);
       const int e = tf_fast_e4m3_exp(amax);
       const float q = tf_fast_e4m3_val(tf_fast_e4m3_code(min(fabs(vq) * tf_fast_pow2(-e), 448.0f), signbit(vq))) * tf_fast_pow2(e);
-      act_val = tf_fast_bf(tf_fast_round_bf16(bad != 0.0f ? NAN : q));
+      act_val = tf_fast_bf(tf_round_bf16(bad != 0.0f ? NAN : q));
     } else {
-      act_val = tf_fast_bf(tf_fast_round_bf16(s));
+      act_val = tf_fast_bf(tf_round_bf16(s));
     }
     v[j] = act_val * tf_fast_scale(d_su, col, d_signs);
   }
@@ -301,7 +296,7 @@ static_assert(sizeof(TfExl3RotCombine) == 32, "TfExl3RotCombine ABI mismatch");
   const ulong y_base = ulong(row) * d.y_stride + base + lane;
   if (bad_flag != 0u) {
     TF_FAST_UNROLL
-    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = tf_fast_round_bf16(NAN);
+    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = tf_round_bf16(NAN);
     return;
   }
   float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -317,9 +312,9 @@ static_assert(sizeof(TfExl3RotCombine) == 32, "TfExl3RotCombine ABI mismatch");
     for (uint j = 0u; j < 4u; ++j) acc[j] += tf_fast_bf(shared_down[sh_base + 32u * j]);
   }
   TF_FAST_UNROLL
-  for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = tf_fast_round_bf16(acc[j]);
+  for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = tf_round_bf16(acc[j]);
   if (TF_FAST_CTL == 7 && row == 0u && base == 0u && lane == 0u) {
-    y[ulong(d.rows) * d.y_stride] = tf_fast_round_bf16(1.0f);
+    y[ulong(d.rows) * d.y_stride] = tf_round_bf16(1.0f);
   }
 }
 
@@ -407,7 +402,7 @@ inline void tf_exl3_hc_post_col(float b, const device bfloat* res, const device 
   ushort bits[4];
   if (bad_flag != 0u) {
     TF_FAST_UNROLL
-    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_fast_round_bf16(NAN);
+    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_round_bf16(NAN);
   } else {
     float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     const uint pick_lim = (TF_FAST_CTL == 5 && !d.has_shared && d.picks > 1u) ? (d.picks - 1u) : d.picks;
@@ -422,9 +417,9 @@ inline void tf_exl3_hc_post_col(float b, const device bfloat* res, const device 
       for (uint j = 0u; j < 4u; ++j) acc[j] += tf_fast_bf(shared_down[sh_base + 32u * j]);
     }
     TF_FAST_UNROLL
-    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_fast_round_bf16(acc[j]);
+    for (uint j = 0u; j < 4u; ++j) y[y_base + 32u * j] = bits[j] = tf_round_bf16(acc[j]);
     if (TF_FAST_CTL == 7 && row == 0u && base == 0u && lane == 0u) {
-      y[ulong(d.rows) * d.y_stride] = tf_fast_round_bf16(1.0f);
+      y[ulong(d.rows) * d.y_stride] = tf_round_bf16(1.0f);
     }
   }
   const ulong hc_row = ulong(row) * 4u * d.n;
