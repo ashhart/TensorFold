@@ -460,3 +460,81 @@ test "LBF11 refuses empty container with payload, overlapping or gapped director
     );
     try testing.expectError(error.TruncatedBuffer, lbf11.decodeTileWithHeader(trailing, hdr, 0, &tile_out));
 }
+
+test "LBF11 SIMD paths match bit-exact across tail lengths, sparse escapes, and corrupt SIMD-lane escape counts" {
+    var prng = std.Random.DefaultPrng.init(0x51AD_1BF1);
+    const rng = prng.random();
+    const lengths = [_]usize{ 1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 63, 64, 65, 127, 128, 129 };
+    for (lengths) |len| {
+        const buf = try testing.allocator.alloc(u16, len);
+        defer testing.allocator.free(buf);
+        const out = try testing.allocator.alloc(u16, len);
+        defer testing.allocator.free(out);
+
+        for (0..4) |kind| {
+            for (buf, 0..) |*slot, i| {
+                const sm: u8 = rng.int(u8);
+                const exp: u8 = switch (kind) {
+                    0 => 0x7A,
+                    1 => if (i == 0 or i == 15 or i == len - 1) 0x33 else @intCast(0x78 + (i % 5)),
+                    2 => if (i == 1 or i == 16 or i == len - 1) 0x22 else @intCast(0x70 + (i % 13)),
+                    else => @intCast((i * 19) & 0xFF),
+                };
+                slot.* = lbf11.mergeBf16(sm, exp);
+            }
+            const blob = try lbf11.encode(testing.allocator, buf, 64);
+            defer testing.allocator.free(blob);
+            try lbf11.decodeAll(blob, out);
+            try testing.expectEqualSlices(u16, buf, out);
+        }
+    }
+
+    // Corrupt escape count in an exp3_escape tile where an escape occurs inside the 16-wide SIMD path (index >= 16).
+    var w64: [64]u16 = undefined;
+    for (&w64, 0..) |*slot, i| {
+        const exp: u8 = if (i == 17 or i == 25) 0x21 else @intCast(0x78 + (i % 7));
+        slot.* = lbf11.mergeBf16(@intCast(i), exp);
+    }
+    const b3 = try lbf11.encode(testing.allocator, &w64, 64);
+    defer testing.allocator.free(b3);
+    const s3 = try lbf11.inspect(b3);
+    try testing.expectEqual(@as(u32, 1), s3.mode_counts[@backingInt(lbf11.TileMode.exp3_escape)]);
+    const bad3 = try testing.allocator.alloc(u8, b3.len - 1);
+    defer testing.allocator.free(bad3);
+    @memcpy(bad3, b3[0 .. b3.len - 1]);
+    const pay_off = lbf11.header_bytes + lbf11.tile_entry_bytes;
+    std.mem.writeInt(u32, bad3[24..28], @intCast(bad3.len - pay_off), .little);
+    std.mem.writeInt(u32, bad3[lbf11.header_bytes + 4 ..][0..4], @intCast(bad3.len - pay_off), .little);
+    std.mem.writeInt(u32, bad3[pay_off + 1 + 7 ..][0..4], 1, .little);
+    recomputeContainerCrc32(bad3);
+    var out64: [64]u16 = undefined;
+    try testing.expectError(error.CorruptTile, lbf11.decodeAll(bad3, &out64));
+
+    // Corrupt escape count in an exp4_escape tile where an escape occurs inside the 16-wide SIMD path (index >= 16).
+    for (&w64, 0..) |*slot, i| {
+        const exp: u8 = if (i == 18 or i == 31) 0x19 else @intCast(0x70 + (i % 15));
+        slot.* = lbf11.mergeBf16(@intCast(i * 3), exp);
+    }
+    const b4 = try lbf11.encode(testing.allocator, &w64, 64);
+    defer testing.allocator.free(b4);
+    const s4 = try lbf11.inspect(b4);
+    try testing.expectEqual(@as(u32, 1), s4.mode_counts[@backingInt(lbf11.TileMode.exp4_escape)]);
+    const bad4 = try testing.allocator.alloc(u8, b4.len - 1);
+    defer testing.allocator.free(bad4);
+    @memcpy(bad4, b4[0 .. b4.len - 1]);
+    std.mem.writeInt(u32, bad4[24..28], @intCast(bad4.len - pay_off), .little);
+    std.mem.writeInt(u32, bad4[lbf11.header_bytes + 4 ..][0..4], @intCast(bad4.len - pay_off), .little);
+    std.mem.writeInt(u32, bad4[pay_off + 1 + 15 ..][0..4], 1, .little);
+    recomputeContainerCrc32(bad4);
+    try testing.expectError(error.CorruptTile, lbf11.decodeAll(bad4, &out64));
+
+    // Verify container CRC32 matches std.hash.Crc32 across varied unaligned lengths.
+    var crc_buf: [73]u8 = undefined;
+    for (&crc_buf, 0..) |*b, idx| b.* = @intCast((idx * 37 + 11) & 0xFF);
+    const lbf_simd = @import("lbf11_simd.zig");
+    for (0..crc_buf.len + 1) |len| {
+        const expected = std.hash.Crc32.hash(crc_buf[0..len]);
+        const got = lbf_simd.crc32Update(0xFFFF_FFFF, crc_buf[0..len]) ^ 0xFFFF_FFFF;
+        try testing.expectEqual(expected, got);
+    }
+}
