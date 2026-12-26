@@ -1,10 +1,16 @@
 //! A host tier for the page pool: logical pages whose canonical rows live in host RAM, cached by device frames.
 const std = @import("std");
 const kv = @import("kv_pool.zig");
+const qmod = @import("kv_tier_queues.zig");
 const Allocator = std.mem.Allocator;
 
 /// No frame (for a page) or no page (for a frame).
-pub const none: u32 = std.math.maxInt(u32);
+pub const none: u32 = qmod.none;
+
+pub const Policy = qmod.Policy;
+pub const Zone = qmod.Zone;
+pub const Options = qmod.Options;
+pub const Stats = qmod.Stats;
 
 /// What the ranks of one model agree on before they open a tier: the smallest of each.
 pub const Shape = struct {
@@ -33,7 +39,17 @@ pub const Lease = struct {
     lent: std.ArrayList(u32) = .empty, // frames lent to the stream: mapped to no page, the family's to manage
 };
 
-pub const Census = struct { frames: usize, free: usize, resident: usize, pinned: usize, dirty: usize, promised: usize, lent: usize };
+pub const Census = struct {
+    frames: usize,
+    free: usize,
+    resident: usize,
+    pinned: usize,
+    dirty: usize,
+    promised: usize,
+    lent: usize,
+    hot: usize = 0,
+    cold: usize = 0,
+};
 
 pub const Tier = struct {
     gpa: Allocator,
@@ -43,10 +59,11 @@ pub const Tier = struct {
     dirty: []bool, // per page: the frame holds rows the host store lacks
     page_of: []u32, // per frame: its page or `none`
     gen: []u32, // per frame: changes whenever the frame stops holding the page it held
-    stamp: []u64, // per frame: the LRU clock at its last use
+    stamp: []u64, // per frame: the access clock at its last use
     pinned: []u32, // per frame: calls reading it
     free_frames: []u32,
     lent_mark: []bool, // per frame: lent to a lease
+    queues: qmod.Queues, // O(1) segmented hot-cold frame queues and epoch-decayed page hit counters
     nfree: usize,
     promised: usize = 0, // frames promised, summed over leases
     nlent: usize = 0, // frames lent, summed over leases
@@ -55,7 +72,12 @@ pub const Tier = struct {
 
     /// In place (the pool's release hook points here): `host.len / page_bytes` logical pages, `frames` frames.
     pub fn init(t: *Tier, gpa: Allocator, host: []u8, frames: usize, page_bytes: u64) !void {
-        if (page_bytes == 0 or host.len % page_bytes != 0 or frames == 0 or host.len == 0)
+        return t.initWithOptions(gpa, host, frames, page_bytes, .{});
+    }
+
+    /// Like `init`, with explicit eviction policy, hot-set capacity, promotion threshold, and decay period.
+    pub fn initWithOptions(t: *Tier, gpa: Allocator, host: []u8, frames: usize, page_bytes: u64, opts: Options) !void {
+        if (page_bytes == 0 or host.len % page_bytes != 0 or frames == 0 or host.len == 0 or opts.promote_hits == 0)
             return error.BadTierGeometry;
         const npages: usize = @intCast(host.len / page_bytes);
         var pool = try kv.Pool.init(gpa, npages, page_bytes);
@@ -75,6 +97,8 @@ pub const Tier = struct {
         const free_frames = try gpa.alloc(u32, frames);
         errdefer gpa.free(free_frames);
         const lent_mark = try gpa.alloc(bool, frames);
+        errdefer gpa.free(lent_mark);
+        const queues = try qmod.Queues.init(gpa, npages, frames, opts);
         @memset(frame_of, none);
         @memset(dirty, false);
         @memset(page_of, none);
@@ -83,12 +107,13 @@ pub const Tier = struct {
         @memset(pinned, 0);
         @memset(lent_mark, false);
         for (free_frames, 0..) |*f, i| f.* = @intCast(frames - 1 - i); // frame 0 first
-        t.* = .{ .gpa = gpa, .pool = pool, .host = host, .frame_of = frame_of, .dirty = dirty, .page_of = page_of, .gen = gen, .stamp = stamp, .pinned = pinned, .free_frames = free_frames, .lent_mark = lent_mark, .nfree = frames };
+        t.* = .{ .gpa = gpa, .pool = pool, .host = host, .frame_of = frame_of, .dirty = dirty, .page_of = page_of, .gen = gen, .stamp = stamp, .pinned = pinned, .free_frames = free_frames, .lent_mark = lent_mark, .queues = queues, .nfree = frames };
         t.pool.freed = .{ .ctx = t, .call = freed };
     }
 
     pub fn deinit(t: *Tier) void {
         t.pool.deinit();
+        t.queues.deinit(t.gpa);
         t.gpa.free(t.frame_of);
         t.gpa.free(t.dirty);
         t.gpa.free(t.page_of);
@@ -98,6 +123,32 @@ pub const Tier = struct {
         t.gpa.free(t.free_frames);
         t.gpa.free(t.lent_mark);
         t.* = undefined;
+    }
+
+    /// Cumulative hit, miss, promotion, demotion, cooling, and eviction telemetry.
+    pub fn stats(t: *const Tier) Stats {
+        return t.queues.stats;
+    }
+
+    /// Active eviction policy (`.hot_cold` or `.lru`).
+    pub fn policy(t: *const Tier) Policy {
+        return t.queues.policy;
+    }
+
+    /// Switch eviction policy in place without invalidating resident frames or active pins.
+    pub fn setPolicy(t: *Tier, next_policy: Policy) void {
+        t.queues.setPolicy(next_policy, t.count(), t.nlent, t.page_of, t.stamp);
+    }
+
+    /// Placement zone of logical page `id` (`.hot`, `.cold`, or `.free` when not resident).
+    pub fn zoneOf(t: *const Tier, id: u32) Zone {
+        const f = t.frame_of[id];
+        return if (f == none) .free else t.queues.zone[f];
+    }
+
+    /// Current epoch-decayed access frequency of logical page `id`.
+    pub fn hitsOf(t: *const Tier, id: u32) u8 {
+        return t.queues.decayedHits(id);
     }
 
     pub fn count(t: *const Tier) usize {
@@ -143,13 +194,18 @@ pub const Tier = struct {
         if (l.pins.items.len + l.lent.items.len >= l.frames) return error.FrameMemory;
         try l.pins.ensureUnusedCapacity(t.gpa, 1);
         var miss = false;
-        if (t.frame_of[id] == none) {
-            const f = t.takeFrame() orelse return error.FrameMemory;
+        var f = t.frame_of[id];
+        if (f == none) {
+            f = t.takeFrameFor(id) orelse return error.FrameMemory;
             t.page_of[f] = id;
             t.frame_of[id] = f;
+            t.queues.onMap(f);
+            t.queues.stats.misses += 1;
             miss = true;
+        } else {
+            t.queues.stats.hits += 1;
+            if (t.queues.zone[f] == .hot) t.queues.stats.hot_hits += 1 else t.queues.stats.cold_hits += 1;
         }
-        const f = t.frame_of[id];
         t.pinned[f] += 1;
         t.touch(id);
         l.pins.appendAssumeCapacity(id);
@@ -173,6 +229,7 @@ pub const Tier = struct {
     /// The frame a failed batch took for a miss goes back unmapped (generation moved on), unless something pins it.
     fn undo(t: *Tier, o: Fill) void {
         if (t.fault == .keep_failed_miss or !o.miss or t.frame_of[o.page] != o.frame or t.pinned[o.frame] != 0) return;
+        t.queues.page_hits[o.page] -|= 1;
         t.unmap(o.frame);
         t.free_frames[t.nfree] = o.frame;
         t.nfree += 1;
@@ -201,6 +258,7 @@ pub const Tier = struct {
             t.lent_mark[f] = true;
             l.lent.appendAssumeCapacity(f);
             t.nlent += 1;
+            t.queues.onLend(f, t.count(), t.nlent, t.page_of);
         }
     }
 
@@ -226,9 +284,11 @@ pub const Tier = struct {
         for (start..start + n) |f| {
             t.gen[f] +%= 1;
             t.lent_mark[f] = true;
+            t.queues.zone[f] = .lent;
             l.lent.appendAssumeCapacity(@intCast(f));
         }
         t.nlent += n;
+        t.queues.rebalanceHot(t.count(), t.nlent, t.page_of);
         return @intCast(start);
     }
 
@@ -242,18 +302,47 @@ pub const Tier = struct {
             const f = l.lent.pop().?;
             t.gen[f] +%= 1;
             t.lent_mark[f] = false;
+            t.queues.onGiveBack(f);
             t.free_frames[t.nfree] = f;
             t.nfree += 1;
             t.nlent -= 1;
         }
     }
 
-    /// The LRU clock moves on for `id` (a hit the device saw, or a call that read it).
+    /// Record an access for `id`: advances clock, updates decayed frequency, and promotes to hot when eligible.
     pub fn touch(t: *Tier, id: u32) void {
         const f = t.frame_of[id];
         if (f == none) return;
         t.clock += 1;
         t.stamp[f] = t.clock;
+        t.queues.onTouch(f, id, t.count(), t.nlent, t.page_of);
+    }
+
+    /// Demote a paused session's clean unpinned page to cold-victim priority; false if pinned, dirty, or unmapped.
+    pub fn cool(t: *Tier, id: u32) bool {
+        if (id >= t.pool.total() or t.pool.refs[id] == 0) return false;
+        const f = t.frame_of[id];
+        if (f != none and (t.pinned[f] > 0 or t.dirty[id])) return false;
+        return t.queues.onCool(if (f == none) null else f, id);
+    }
+
+    /// Demote each clean unpinned page in `ids` to cold-victim priority; returns resident frames cooled.
+    pub fn coolPages(t: *Tier, ids: []const u32) usize {
+        var n: usize = 0;
+        for (ids) |id| if (t.cool(id)) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// Demote a paused stream's private clean unpinned pages to cold-victim priority, keeping shared prefixes hot.
+    pub fn coolLease(t: *Tier, l: *const Lease) usize {
+        var n: usize = 0;
+        for (l.pages.ids.items) |id| {
+            if (id == none or id >= t.pool.total() or t.pool.refs[id] != 1) continue;
+            if (t.cool(id)) n += 1;
+        }
+        return n;
     }
 
     /// Rows were written into `id`'s frame, which `l` pins: the host store lacks them until `sync`.
@@ -281,12 +370,26 @@ pub const Tier = struct {
         return t.host[id * b ..][0..b];
     }
 
-    /// Drop up to `n` unpinned frames, least recently used first; the count dropped.
+    /// Drop up to `n` unpinned clean frames, cold victims first then hot LRU; returns the count dropped.
     pub fn evict(t: *Tier, n: usize) usize {
         var done: usize = 0;
         while (done < n) : (done += 1) {
             const f = t.victim() orelse break;
             t.unmap(f);
+            t.queues.stats.evictions += 1;
+            t.free_frames[t.nfree] = f;
+            t.nfree += 1;
+        }
+        return done;
+    }
+
+    /// Drop up to `n` unpinned clean cold frames without evicting hot frames; returns the count dropped.
+    pub fn evictCold(t: *Tier, n: usize) usize {
+        var done: usize = 0;
+        while (done < n) : (done += 1) {
+            const f = t.queues.victimCold(t.page_of, t.pinned, t.dirty, t.fault == .ignore_pins, t.fault == .ignore_dirty) orelse break;
+            t.unmap(f);
+            t.queues.stats.evictions += 1;
             t.free_frames[t.nfree] = f;
             t.nfree += 1;
         }
@@ -325,7 +428,7 @@ pub const Tier = struct {
     }
 
     pub fn census(t: *const Tier) Census {
-        var c: Census = .{ .frames = t.count(), .free = t.nfree, .resident = 0, .pinned = 0, .dirty = 0, .promised = t.promised, .lent = t.nlent };
+        var c: Census = .{ .frames = t.count(), .free = t.nfree, .resident = 0, .pinned = 0, .dirty = 0, .promised = t.promised, .lent = t.nlent, .hot = t.queues.nhot, .cold = t.queues.ncold };
         for (t.page_of, t.pinned) |p, n| {
             c.resident += @intFromBool(p != none);
             c.pinned += @intFromBool(n > 0);
@@ -365,9 +468,10 @@ pub const Tier = struct {
             if (t.dirty[p] and f == none) return error.Broken; // unflushed rows with no frame
         }
         if (t.promised > t.count()) return error.Broken;
+        try t.queues.audit(t.page_of, t.lent_mark, t.nfree, t.nlent);
     }
 
-    /// A hash of what two ranks must hold alike: mapping, generations, LRU order, pins, holders, promises, dirty pages.
+    /// A hash of what two ranks must hold alike: mapping, generations, queues, frequency, pins, promises, dirty pages.
     pub fn digest(t: *const Tier) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.sliceAsBytes(t.frame_of));
@@ -381,10 +485,23 @@ pub const Tier = struct {
         h.update(std.mem.sliceAsBytes(t.pool.free[0..t.pool.nfree]));
         const counts = [_]u64{ t.promised, t.pool.promised, t.clock, t.nlent };
         h.update(std.mem.sliceAsBytes(&counts));
+        t.queues.hashInto(&h);
         return h.final();
     }
 
-    /// A free frame, or the least recently used unpinned one dropped.
+    /// A free frame, or the highest-priority evictable victim for a miss on `incoming`.
+    fn takeFrameFor(t: *Tier, incoming: u32) ?u32 {
+        if (t.nfree > 0) {
+            t.nfree -= 1;
+            return t.free_frames[t.nfree];
+        }
+        const f = t.queues.victimForMiss(incoming, t.page_of, t.pinned, t.dirty, t.stamp, t.fault == .ignore_pins, t.fault == .ignore_dirty) orelse return null;
+        t.unmap(f);
+        t.queues.stats.evictions += 1;
+        return f;
+    }
+
+    /// A free frame, or the highest-priority evictable victim (cold first, then hot LRU) dropped.
     fn takeFrame(t: *Tier) ?u32 {
         if (t.nfree > 0) {
             t.nfree -= 1;
@@ -392,34 +509,30 @@ pub const Tier = struct {
         }
         const f = t.victim() orelse return null;
         t.unmap(f);
+        t.queues.stats.evictions += 1;
         return f;
     }
 
-    /// The mapped frame with the oldest stamp, not pinned and with no unflushed rows (the lowest index among equals).
+    /// Next unpinned clean victim frame: cold head (cooled/probation) first, then hot LRU head.
     fn victim(t: *const Tier) ?u32 {
-        var best: ?u32 = null;
-        for (t.page_of, 0..) |p, f| {
-            if (p == none) continue;
-            if (t.pinned[f] > 0 and t.fault != .ignore_pins) continue;
-            if (t.dirty[p] and t.fault != .ignore_dirty) continue;
-            if (best == null or t.stamp[f] < t.stamp[best.?]) best = @intCast(f);
-        }
-        return best;
+        return t.queues.victimAny(t.page_of, t.pinned, t.dirty, t.fault == .ignore_pins, t.fault == .ignore_dirty);
     }
 
     /// The frame stops holding its page: the generation moves on so a table naming it is stale.
     fn unmap(t: *Tier, f: u32) void {
         const p = t.page_of[f];
         if (t.dirty[p] and t.fault != .ignore_dirty) std.debug.panic("kv tier: frame {d} dropped with page {d} unflushed", .{ f, p });
+        t.queues.onUnmap(f);
         t.frame_of[p] = none;
         t.dirty[p] = false;
         t.page_of[f] = none;
         if (t.fault != .keep_generation) t.gen[f] +%= 1;
     }
 
-    /// The pool freed `id` (its last holder let go): its frame is free again.
+    /// The pool freed `id` (its last holder let go): its frame is free again and its ghost hit count resets.
     fn freed(ctx: *anyopaque, id: u32) void {
         const t: *Tier = @ptrCast(@alignCast(ctx));
+        t.queues.onFreePage(id);
         const f = t.frame_of[id];
         if (f == none) return;
         if (t.pinned[f] != 0 and t.fault == .none) std.debug.panic("kv tier: page {d} freed while pinned", .{id});
@@ -433,4 +546,5 @@ pub const Tier = struct {
 test {
     _ = @import("kv_tier_test.zig");
     _ = @import("kv_tier_digest_test.zig");
+    _ = @import("kv_tier_hot_cold_test.zig");
 }
