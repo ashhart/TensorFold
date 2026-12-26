@@ -68,6 +68,35 @@ test "streaming normalize keeps O(1) scratch across mixed ASCII, CJK, Cyrillic, 
     }
 }
 
+fn repeat(comptime text: []const u8, comptime n: usize) [text.len * n]u8 {
+    var out: [text.len * n]u8 = undefined;
+    for (0..n) |i| @memcpy(out[i * text.len ..][0..text.len], text);
+    return out;
+}
+
+test "long Hangul runs keep scratch inline and compose trailing jamo across the flush threshold" {
+    const padding: [256]u8 = @splat(' ');
+    // Twenty-four LV syllables fill 48 marks; the next T jamo must still compose with the last LV.
+    const input = comptime repeat(&(repeat("\u{AC00}", 24) ++ "\u{11A8}\u{AC01}".*), 32) ++ padding;
+    const composed = comptime repeat(&(repeat("\u{AC00}", 23) ++ "\u{AC01}\u{AC01}".*), 32) ++ padding;
+    const nfd_chunk = comptime repeat("\u{1100}\u{1161}", 23) ++ repeat("\u{1100}\u{1161}\u{11A8}", 2);
+    const decomposed = comptime repeat(&nfd_chunk, 32) ++ padding;
+    for ([_]unicode.Form{ .nfc, .nfkc }) |form| {
+        // Allow the output allocation only. Padding leaves room for the final cluster's reserve.
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
+        const a = failing.allocator();
+        const got = try unicode.normalize(a, &input, form);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(&composed, got);
+    }
+    const a = std.testing.allocator;
+    for ([_]unicode.Form{ .nfd, .nfkd }) |form| {
+        const got = try unicode.normalize(a, &input, form);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(&decomposed, got);
+    }
+}
+
 test "normalize leaks nothing on allocation failure including heap MarkBuf spill" {
     const a = std.testing.allocator;
     var sample: std.ArrayList(u8) = .empty;
