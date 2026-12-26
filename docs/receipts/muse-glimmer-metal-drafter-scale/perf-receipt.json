@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-26T01:07:12Z",
+  "claim": "Metal assistant scored at its own scale with coupled drafts at the request temperature: faster drafted decode, token hashes equal",
+  "git": {
+    "base_sha": "a2f12bae6ce7ec994ac13fba5ca190edfa5b9cbe",
+    "head_sha": "4ae0c4cd4be2560ed112d62ff10b73fdbdbdc70e"
+  },
+  "environment": {
+    "chip": "apple-m5-pro",
+    "os": "darwin",
+    "arch": "arm64",
+    "checkpoint_id": "Honkware/Muse-Glimmer-1.5-30B-exl3-SC-5.0bpw@0ad8725cec + meta-models/Muse-Glimmer-1.5-30B-assistant@f8417c127e",
+    "draft": true,
+    "base_binary_sha256": "3d780594ab9afb2f11b8c76b6c149755a8be1a5f717cbc8add934667a11f04d7",
+    "head_binary_sha256": "237391a7edeae609ecf6bf6ce089b87d8ab809e3682b8e6e4e7397792726cc64"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "6ce6aaae94c1c3483860c224427f631f48c0bdc1df89dee63c7e4c6a555bcea7",
+    "alt_token_sha256": "23b243940c753aa74eada8176d139a4bd605c2a20dee027f73c6dcf640ae05d9",
+    "diverged": true
+  },
+  "draft_check": {
+    "prompt_id": "prose_greedy",
+    "plain_token_sha256": "ed35ed9876d808a67c3ba5d09cd3b46004f9ae18bd0d205e11f211c86464f30b",
+    "draft_token_sha256": "ed35ed9876d808a67c3ba5d09cd3b46004f9ae18bd0d205e11f211c86464f30b",
+    "equal": true
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base",
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 43.335
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 65.283
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 65.475
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 43.193
+    },
+    {
+      "index": 4,
+      "arm": "base",
+      "agg_tok_s": 43.29
+    },
+    {
+      "index": 5,
+      "arm": "head",
+      "agg_tok_s": 65.744
+    },
+    {
+      "index": 6,
+      "arm": "head",
+      "agg_tok_s": 65.666
+    },
+    {
+      "index": 7,
+      "arm": "base",
+      "agg_tok_s": 43.479
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 43.324,
+    "mean_head_tok_s": 65.542,
+    "gain_pct": 51.282,
+    "base_noise_pct": 0.662
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 169,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "ed35ed9876d808a67c3ba5d09cd3b46004f9ae18bd0d205e11f211c86464f30b",
+        "output_sha256": "80bb618a3b537b5628a092044c1fdd0bc1ff084f30181a63ec761f3466f21648",
+        "tok_s": 35.128,
+        "ttft_s": 0.6599
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 169,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "ed35ed9876d808a67c3ba5d09cd3b46004f9ae18bd0d205e11f211c86464f30b",
+        "output_sha256": "80bb618a3b537b5628a092044c1fdd0bc1ff084f30181a63ec761f3466f21648",
+        "tok_s": 50.94,
+        "ttft_s": 0.6541
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 178,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "02956feaa2834221dac986778c79c57df53187f142d86d836c9cb9ffcae59c44",
+        "output_sha256": "d8832ca4c93ce76ae8c3d2ad92795a7a64808194be6b2f3341e05cdccd5ed8e6",
+        "tok_s": 43.953,
+        "ttft_s": 0.6834
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 178,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "02956feaa2834221dac986778c79c57df53187f142d86d836c9cb9ffcae59c44",
+        "output_sha256": "d8832ca4c93ce76ae8c3d2ad92795a7a64808194be6b2f3341e05cdccd5ed8e6",
+        "tok_s": 61.924,
+        "ttft_s": 0.6705
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 187,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "a0416b259234a89b8b82d7b66c7d69f5986add70df4ce6ff915657a7ed833e28",
+        "output_sha256": "31ee38f95fa2201d969201b7e581b359f46b7528c22a73850ba3f7f06381a64c",
+        "tok_s": 59.546,
+        "ttft_s": 0.6876
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 187,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "a0416b259234a89b8b82d7b66c7d69f5986add70df4ce6ff915657a7ed833e28",
+        "output_sha256": "31ee38f95fa2201d969201b7e581b359f46b7528c22a73850ba3f7f06381a64c",
+        "tok_s": 86.197,
+        "ttft_s": 0.6742
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 164,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "6ce6aaae94c1c3483860c224427f631f48c0bdc1df89dee63c7e4c6a555bcea7",
+        "output_sha256": "650f1638cc857e3505e7ddf5622c448995874afe83dfcbe74ec35169ecbff5c3",
+        "tok_s": 40.043,
+        "ttft_s": 0.7011
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 164,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "6ce6aaae94c1c3483860c224427f631f48c0bdc1df89dee63c7e4c6a555bcea7",
+        "output_sha256": "650f1638cc857e3505e7ddf5622c448995874afe83dfcbe74ec35169ecbff5c3",
+        "tok_s": 84.469,
+        "ttft_s": 0.6846
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      },
+      "head": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      }
+    }
+  },
+  "exactness_sha256": "eaf2b2e0922f838aeaf111d348222258bc29e3a27609f46a9ecf6ea004a070ff",
+  "receipt_sha256": "f50d6eab8972f995cf97d25e5e81aeb2d8eb3f33178029ca777ff3d9e77fc0df"
+}
