@@ -30,6 +30,7 @@ pub const Route = enum {
     zonos,
     // Pre-Qwen4 native engines (early HC-Cascade refusal)
     kimi,
+    ling,
     nemochonk,
     muse_glimmer,
     glm_loop,
@@ -107,6 +108,8 @@ const spark_formats: []const []const u8 = &.{
 pub const entries = [_]Entry{
     .{ .model_type = "kimi_k3", .route = .kimi, .formats = &.{"mxfp4"} },
     .{ .model_type = "kimi_k31", .route = .kimi, .formats = &.{"mxfp4"} },
+    .{ .model_type = "bailing_hybrid", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
+    .{ .model_type = "bailing_moe_v3_vl", .route = .ling, .formats = &.{ "bf16", "fp8-block128" }, .drafter = true, .vision = true },
     .{ .model_type = "mistral_large5", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "nemochonk", .route = .nemochonk, .formats = &.{ "mxfp4", "mxfp8", "bf16", "tfq6", "exl3" } },
     .{ .model_type = "muse_glimmer", .route = .muse_glimmer, .formats = &.{ "bf16", "exl3" }, .vision = true, .drafter = true },
@@ -200,7 +203,7 @@ pub fn isGemma4(model_type: []const u8) bool {
 /// Whether `model_type` exits before the Qwen4 gate and therefore refuses `--hc-cascade*` early.
 pub fn refusesEarlyHcCascade(model_type: []const u8) bool {
     return switch (routeOf(model_type) orelse return false) {
-        .drama, .zonos, .kimi, .nemochonk, .muse_glimmer, .glm_loop => true,
+        .drama, .zonos, .kimi, .ling, .nemochonk, .muse_glimmer, .glm_loop => true,
         else => false,
     };
 }

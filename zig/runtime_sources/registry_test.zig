@@ -34,6 +34,7 @@ test "Metal runtime source registry: H3 and Ling standalone libraries preserve o
     const prompt = @import("../kernels/metal/h3/prompt_kernels.zig").source;
     const decoder = @import("../kernels/metal/h3/image_decoder.zig").source;
     const ling = @import("../kernels/metal/ling/sources.zig");
+    const ling_rt = @import("../kernels/metal/ling_sources.zig");
     for ([_]bool{ false, true }) |units| {
         var arena: std.heap.ArenaAllocator = .init(t.allocator);
         defer arena.deinit();
@@ -43,6 +44,16 @@ test "Metal runtime source registry: H3 and Ling standalone libraries preserve o
         try expectEvery(set, decoder);
         try expectEvery(set, ling.route);
         try expectEvery(set, ling.mla);
+        try expectEvery(set, ling.ops);
+        try expectEvery(set, ling.bf16_proj);
+        try expectEvery(set, ling.csa_indexer);
+        try expectEvery(set, ling.moe_fp8_nax);
+        try expectEvery(set, ling.dspark);
+        try expectEvery(set, try ling_rt.withKimiCommon(arena.allocator(), ling.ling_kda));
+        if (units) {
+            try expectEvery(set, ling.bf16_nax);
+            try expectEvery(set, ling.mla_nax_proj);
+        }
         try expectEvery(set, ks.lfm3);
     }
 }
