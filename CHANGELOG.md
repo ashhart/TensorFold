@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(exl3): guard host-only NaN handling in EXL3 test path (#11859) (#11980). Thanks to @joshuaswarren.
+
 - perf(muse_glimmer): skip final untapped layer post-KV work on non-final prefill chunks (#11820). Thanks to @mrv777.
 
 - metal: share explicit-rounding RMS norm helper and DFlash2 norm macros (#11974). Thanks to @jsarv32.
