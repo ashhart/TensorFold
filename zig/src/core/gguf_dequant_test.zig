@@ -135,6 +135,42 @@ test "GGUF dequant: repacked affine row projection matches FP64 source dequantiz
     }
 }
 
+test "GGUF dequant: batched affine rows keep every single-row dot bit across all ten plain quants" {
+    const gpa = t.allocator;
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const rng = prng.random();
+    // Each row's second half repeats its first against negated inputs, so only the f64 rounding residue is left.
+    for ([_][2]usize{ .{ 37, 512 }, .{ 32, 1024 }, .{ 16, 48 }, .{ 5, 512 } }) |shape| {
+        const rows, const cols = shape;
+        const x = try gpa.alloc(f32, cols);
+        defer gpa.free(x);
+        for (x[0 .. cols / 2], x[cols / 2 ..]) |*v, *negated| {
+            v.* = rng.floatNorm(f32) * std.math.ldexp(@as(f32, 1.0), rng.intRangeAtMost(i32, -8, 8));
+            negated.* = -v.*;
+        }
+        const out = try gpa.alloc(f32, rows);
+        defer gpa.free(out);
+        for (ref.kinds) |kind| {
+            const geo = ref.geometry(kind);
+            const raw = try gpa.alloc(u8, rows * cols / geo.values * geo.bytes);
+            defer gpa.free(raw);
+            for (0..raw.len / geo.bytes) |bi| makeDeterministicBlock(kind, rng.int(u64), raw[bi * geo.bytes ..][0..geo.bytes]);
+            if (cols % (2 * geo.values) == 0) {
+                const half = raw.len / rows / 2;
+                for (0..rows) |r| @memcpy(raw[(2 * r + 1) * half ..][0..half], raw[2 * r * half ..][0..half]);
+            }
+            var aff = try g.affine.repack(gpa, kind, raw);
+            defer aff.deinit();
+            if (cols % aff.shape.format.group != 0) continue;
+            try dequant.projectAffine(&aff, rows, cols, x, out);
+            for (out, 0..) |got, r| {
+                const want = try dequant.dotAffineRow(&aff, r, cols, x);
+                try t.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+            }
+        }
+    }
+}
+
 test "GGUF dequant: refuses non-finite half scales before writing any output" {
     var block_buf: [256]u8 = undefined;
     var dst: [256]f32 = @splat(42.0);
