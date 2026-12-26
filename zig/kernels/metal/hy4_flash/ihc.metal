@@ -201,7 +201,7 @@ kernel void tf_hy4_ihc_add(
     output[full] = bfloat(float(residual[full]) + post[ulong(tid.y) * 4 + tid.x / a.width] * float(branch[local]));
 }
 
-// The fusion is attached only to slot zero of every DFly2 block.
+// Adds the fusion to one slot of a draft block: slot zero for DFly2, the first three in turn for DFly2.1.
 kernel void tf_hy4_draft_fuse(
     device bfloat *embedded [[buffer(0)]],
     const device bfloat *delta [[buffer(1)]],

@@ -372,7 +372,7 @@ pub const Draft = struct {
         self.add(e, s.after_attention, v.branch, y, rows, h);
     }
 
-    /// Logits of drafted token `index`, corrected (its hidden row, or in DFly2.1 the logits) by the token before it.
+    /// Logits of drafted token `index`, corrected by the token before it.
     pub fn next(self: *const Draft, target: *const model.Model, e: mtl.ComputeEncoder, s: *const Frame, previous: Ref, index: u32) !Ref {
         if (index >= self.drafts() or s.lanes == 0) return error.BadHy4DraftColumn;
         const column = self.first + index;
@@ -388,7 +388,7 @@ pub const Draft = struct {
         try mlp(&target.common, e, self.correction, &s.common, s.concat, s.delta, rows);
         e.barrier();
         if (self.logits) |l| {
-            // the readout takes rows side by side, and one lane's draft row is
+            // one lane only: the readout takes rows side by side, and two lanes' draft rows lie a block apart
             if (rows != 1) return error.BadHy4DraftFrame;
             const vocab = l.out.n;
             const change = s.change orelse return error.ShortHy4Scratch;
