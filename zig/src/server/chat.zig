@@ -450,22 +450,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, if (input.prompt == null) rendered.ids else &.{}, input.tools, &request);
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
-    if (reasoning) {
-        const budget_field = f.get("thinking_budget");
-        const budget: i64 = if (budget_field != null and budget_field.?.truthy()) budget_field.?.int64() orelse 0 else srv.config.thinking_budget;
-        if (budget > 0 and !srv.info.capability(.thinking_budget))
-            return cx.refuse("thinking_budget is not supported by this native engine");
-        if (srv.think_close.len > 0) request.loop_guard = srv.config.loop_guard;
-        request.loop_stop = request.loop_guard and srv.config.loop_stop;
-        if ((budget > 0 or request.loop_guard) and srv.think_close.len > 0) {
-            if (budget > 0) request.think_budget = @intCast(@min(budget, std.math.maxInt(u32)));
-            request.think_close = srv.think_close;
-            request.think_end = srv.think_close_end;
-        }
-        @import("tool_think.zig").apply(&request, srv.config.tool_think_close and srv.info.capability(.thinking_budget) and (fields_mod.flag(f, "tool_call_required") orelse false), srv.think_close, srv.think_close_end);
-        // The answer quota is separate only on engines that enforce it.
-        if (srv.info.capability(.answer_limit)) @import("thinking_reserve.zig").apply(&request, srv.config.thinking_reserve, if (window > 0) window - n else std.math.maxInt(u32), srv.think_close_end);
-    }
+    const room = if (window > 0) window - n else std.math.maxInt(u32);
+    try @import("tool_think.zig").limit(srv, cx, f, &request, input.prompt == null, reasoning, room);
     request.logprobs = input.logprobs;
     request.prompt_logprobs = input.promptRows();
     if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);

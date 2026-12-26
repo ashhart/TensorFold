@@ -1137,7 +1137,8 @@ starts after the think-end token. A reply cut short by `max_tokens` can remain i
 With `--tool-think-close` (off by default), a required or named call on an engine that takes `thinking_budget` gets a
 think budget of `max_tokens - max(256, max_tokens / 4)`, or the request's own `thinking_budget` when that is smaller,
 so the think block closes with room left for the call instead of ending as `length`. It changes the reply of any such
-call whose thinking would have run past that point. `"auto"`, `"none"` and requests without tools are unchanged.
+call whose thinking would have run past that point. `"auto"`, `"none"` and requests without tools are unchanged,
+as are Muse's required calls, whose grammar covers the thought too.
 Drafting stays enabled and uses the same grammar masks as plain decoding.
 
 This requires the loaded backend's structured-output capability and `libtfgrammar`. Nemotron, Qwen3.5-2B,
@@ -1301,11 +1302,14 @@ back sends the text twice, which costs prompt tokens on the next turn.
 `thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
 while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
 closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
-thought message and open the text channel. Muse writes its thought as a message with no such close, so a budget is
-accepted and cuts nothing. A model that closes the block earlier is left alone. The cut depends on token count, so
-serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops the engine
-at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its GPU-side
-rounds, on one Mac and in speed-up mode.
+thought message and open the text channel. Muse uses `<|eom|><|start|>assistant`, after which the model addresses
+its next message to the user or a tool; its budget counts from the end of the thought's header. An answer or a call
+that Muse opens without a thought is not cut, and a Muse request under a grammar (a structured output, a required
+or named call, a strict tool) takes no budget, reserve or loop guard. Where `<|eom|>` ends the model's replies, a
+budget is accepted and cuts nothing. A model that closes the block earlier is left alone. The cut depends on token
+count, so serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA
+stops the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside
+its GPU-side rounds, on one Mac and in speed-up mode.
 
 With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
 the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the
@@ -2270,6 +2274,8 @@ key may always ask. Only these two routes carry the binding: `/v1/responses`, `/
 | `finish_reason` | The reply's |
 | `request` | The resolved request the engine read: `max_tokens` after the window's clamp; `sampling` (null when greedy, else the `seed` actually used, `temperature`, `top_k`, `top_p` and `min_p`); `presence_penalty`, `frequency_penalty`; `eos` and `stop`; `drafts`; `think_budget`, `think_close`, `think_end`, `answer_max`; `loop_guard`, `loop_stop`; `call` (a required tool call's gate); `structure` (the grammar's `kind`, `text_sha256`, `after`, `budget`); `logprobs`, `prompt_logprobs`, `decide` and `untaught` |
 | `request_sha256` | SHA-256 over `request`, walked in order as below |
+
+A limited Muse reply that opens its own thought also has `think_prefix` in `request`: the ids of the header.
 
 Every field is length-prefixed: its byte length as a little-endian u64, then its bytes. `request_sha256` hashes the field
 `tensorfold resolved request v1`, then the value: `n` for null; `b` then `1` or `0`; `i` then the integer's decimal

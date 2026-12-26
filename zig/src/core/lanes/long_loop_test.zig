@@ -223,3 +223,35 @@ test "strict loop guard catches short thinking/answer cycles early while default
     try std.testing.expectEqual(@as(?u32, null), ll.answerShortCycleAt(&ans_buf, &.{}, ans_buf.len));
     try std.testing.expectEqual(@as(?u32, 3), ll.strictAnswerShortCycle(&ans_buf, &.{}, ans_buf.len));
 }
+
+test "think prefix: a loop in a reply that skips its thought fires as an answer's, at one token in windows" {
+    const gpa = std.testing.allocator;
+    var tokens: std.ArrayList(u32) = .empty;
+    defer tokens.deinit(gpa);
+    for (0..stream.answer_warm_in) |i| try tokens.append(gpa, @intCast(1000 + i));
+    for (0..600) |_| try tokens.append(gpa, 7);
+    const want = stream.answer_warm_in + 1 + stream.answer_short_min_run;
+    for ([_]usize{ 1, 6, 4096 }) |step| {
+        var s = try stream.Stream.init(gpa, .{
+            .id = "skip",
+            .prompt = &.{1},
+            .max_new = 2000,
+            .think_close = &.{ 90, 91 },
+            .think_end = 90,
+            .think_prefix = &.{ 1000, 5 },
+            .loop_guard = true,
+        });
+        defer s.deinit(gpa);
+        try std.testing.expect(s.think_open);
+        var at: usize = 0;
+        while (!s.finished and at < tokens.items.len) {
+            const window = tokens.items[at..@min(at + step, tokens.items.len)];
+            const take = if (stream.loopCut(&s, window)) |cut| window[0 .. cut + 1] else window;
+            try std.testing.expectEqual(take.len, try s.commit(gpa, take, &.{}));
+            at += take.len;
+        }
+        try std.testing.expectEqual(want, s.emitted().len);
+        try std.testing.expect(s.reason == .stop and s.force.items.len == 0);
+        try std.testing.expectEqual(@as(?u32, 1), s.answer_loop_period);
+    }
+}

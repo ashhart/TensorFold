@@ -115,6 +115,7 @@ test {
     _ = @import("recipient_recovery_test.zig");
     _ = @import("recipient_cut_test.zig");
     _ = @import("recipient_grammar_test.zig");
+    _ = @import("recipient_thinking_test.zig");
     _ = @import("recipient_logprobs_test.zig");
     _ = @import("muse_schema_test.zig");
     _ = @import("tool_parse.zig");
