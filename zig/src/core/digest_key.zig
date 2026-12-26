@@ -124,23 +124,18 @@ fn linuxVolume(file: std.Io.File) !?[16]u8 {
     comptime std.debug.assert(@sizeOf(LinuxStatfs) == 120 and @offsetOf(LinuxStatfs, "fsid") == 56);
     var fs: LinuxStatfs = undefined;
     const linux = std.os.linux;
-    if (linux.errno(linux.syscall2(.fstatfs, @intCast(file.handle), @intFromPtr(&fs))) != .SUCCESS)
+    const fd = @as(usize, @bitCast(@as(isize, file.handle)));
+    if (linux.errno(linux.syscall2(.fstatfs, fd, @intFromPtr(&fs))) != .SUCCESS)
         return error.DigestVolumeFailed;
     return linuxIdentity(@bitCast(@as(isize, fs.kind)), fs.fsid);
 }
 
-/// Local file systems whose `f_fsid` comes from the file system UUID, not from a device number or a server.
+/// Persistent local file systems whose `f_fsid` comes from a UUID or dataset, not a device number or a server.
 pub fn linuxIdentity(kind: u64, fsid: [2]i32) ?[16]u8 {
     const local = [_]u64{
         0xef53, // ext2, ext3 and ext4
         0x9123683e, // btrfs, whose f_fsid also separates subvolumes that share inode numbers
-        0x58465342, // xfs
-        0xf2f52010, // f2fs
-        0x01021994, // tmpfs
-        0x858458f6, // ramfs
         0x2fc12fc1, // zfs
-        0xca451a4e, // bcachefs
-        0x3434, // nilfs2
         0x52654973, // reiserfs
         0x3153464a, // jfs
         0x24051905, // ubifs
