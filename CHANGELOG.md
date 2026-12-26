@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+qwen4(cuda): ping-pong one-row batched lanes in place to remove redundant state copies (#11986, Fixes #7472)
+
 - Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
 
 - glm cuda: routed experts from TFQ v6 shards beside the safetensors, cut by width to the rank (#11815). Thanks to @Bizuayeu.
