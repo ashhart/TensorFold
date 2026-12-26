@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { isLinkLocalOrMetadataHost, isPrivateHost } from './security-addresses'
+import { isLinkLocalOrMetadataHost, isLoopbackHost, isLoopbackIp, isPrivateHost } from './security-addresses'
 
 // Public DNS names that merely begin with IPv6 prefix letters must not be mistaken for address literals.
 for (const name of ['fdic.gov', 'fcc.gov', 'fd.example.com', 'fe80.example.com', 'feast.example', 'feb.example.org']) {
@@ -19,5 +19,14 @@ assert.equal(isPrivateHost('localhost'), true)
 assert.equal(isPrivateHost('[::ffff:a00:1]'), true, 'a mapped LAN address stays private')
 assert.equal(isPrivateHost('[2001:db8::1]'), false)
 assert.equal(isPrivateHost('example.com'), false)
+for (const name of ['127.evil.com', '127.0.0.1.evil.com', '127.0.0.999', '127.1']) {
+  assert.equal(isLoopbackHost(name), false, `${name} is not a numeric 127/8 literal`)
+  assert.equal(isLoopbackIp(name), false, `${name} is not a numeric 127/8 IP`)
+}
+for (const literal of ['127.0.0.1', '127.255.255.254', '[::1]', '[::ffff:127.0.0.1]']) {
+  assert.equal(isLoopbackHost(literal), true, `${literal} is loopback`)
+  assert.equal(isLoopbackIp(literal), true, `${literal} is a loopback IP`)
+}
+assert.equal(isLoopbackHost('localhost'), true)
 
 console.log('Host classification treats IPv6 prefixes only as address literals, never as DNS name prefixes')

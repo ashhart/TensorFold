@@ -4,6 +4,8 @@
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi
 const BARE_HOST_RE = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b/gi
+const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,24}\b/gi
+const QUERY_OR_FRAGMENT_RE = /[?#][^\s<>"'`)\]]*/g
 // Bare names only count with a common web TLD, so file names like main.py or README.md
 // (also real TLDs) don't vet a domain an attacker could register.
 const BARE_HOST_TLDS = new Set(['com', 'org', 'net', 'io', 'dev', 'ai', 'co', 'uk', 'app', 'gov', 'edu', 'info', 'tech', 'cloud', 'so', 'sh', 'me'])
@@ -30,7 +32,13 @@ export function userMentionedHosts(userTexts: string[]): Set<string> {
       const link = match.replace(/[.,;:!?*]+$/, '')
       try { hosts.add(new URL(link).hostname.toLowerCase().replace(/\.$/, '')) } catch { /* not a URL */ }
     }
-    for (const match of text.match(BARE_HOST_RE) ?? []) {
+    // URLs and email addresses are not bare-host endorsements: their query/path
+    // parameters and email domains must not vet an unrelated web_fetch target.
+    const bareText = text
+      .replace(URL_RE, ' ')
+      .replace(EMAIL_RE, ' ')
+      .replace(QUERY_OR_FRAGMENT_RE, ' ')
+    for (const match of bareText.match(BARE_HOST_RE) ?? []) {
       const host = match.toLowerCase()
       if (BARE_HOST_TLDS.has(host.slice(host.lastIndexOf('.') + 1))) hosts.add(host)
     }

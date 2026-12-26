@@ -391,9 +391,13 @@ export function createRemoteHostApi(deps: RemoteHostApiDeps) {
     const confineToHome = scope.confineToHome || project?.workspaceBoundary === 'home'
     const candidateCwd = opts.cwd || project?.cwd || (projectWorkspace?.kind === 'ssh' ? projectWorkspace.path : '') || store.settings.defaultCwd || ''
     let selectedCwd = ''
-    if (kind !== 'chat' && confineToHome) {
-      selectedCwd = await resolvePairedWorkspace(candidateCwd, projectWorkspace)
-      projectWorkspace = { kind: 'local', path: selectedCwd }
+    if (confineToHome) {
+      if (kind === 'chat' && !candidateCwd && !projectWorkspace) {
+        selectedCwd = ''
+      } else {
+        selectedCwd = await resolvePairedWorkspace(candidateCwd || projectWorkspace?.path || '', projectWorkspace)
+        projectWorkspace = { kind: 'local', path: selectedCwd }
+      }
     } else if (kind === 'chat') {
       selectedCwd = ''
     } else if (projectWorkspace?.kind === 'ssh' && candidateCwd === projectWorkspace.path) {
@@ -814,8 +818,13 @@ export function createRemoteHostApi(deps: RemoteHostApiDeps) {
   async function assertRemoteThreadWorkspace(threadId: string, scope: RemoteWorkspaceScope): Promise<Thread> {
     const thread = requireActiveThreadOnThisHost(threadId)
     const project = thread.projectId ? requireActiveProjectOnThisHost(thread.projectId) : null
-    if (thread.kind !== 'chat' && (scope.confineToHome || thread.workspaceBoundary === 'home' || project?.workspaceBoundary === 'home')) {
-      await resolvePairedWorkspace(thread.cwd, thread.workspace ?? project?.workspace)
+    const workspace = thread.workspace ?? project?.workspace
+    const confined = scope.confineToHome || thread.workspaceBoundary === 'home' || project?.workspaceBoundary === 'home'
+    const projectCwd = thread.kind === 'chat' && !thread.cwd && !workspace ? project?.cwd || '' : ''
+    const chatWithoutWorkspace = thread.kind === 'chat' && !thread.cwd && !workspace && !projectCwd
+    if (confined && !chatWithoutWorkspace) {
+      const cwd = thread.cwd || projectCwd || (thread.kind === 'chat' && workspace?.kind === 'local' ? workspace.path : '')
+      await resolvePairedWorkspace(cwd, workspace)
     }
     return thread
   }

@@ -29,8 +29,11 @@ const SECRET_VALUE_RULES: SecretValueRule[] = [
   { kind: 'bearer', re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/g, mask: (_match, mask) => `Bearer ${mask}` },
   {
     kind: 'assignment',
-    re: /(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*['"]?[^\s'"]{6,}/gi,
-    mask: (match, mask) => match.replace(/([=:]\s*['"]?)[^\s'"]+$/, `$1${mask}`),
+    re: /(?:[A-Za-z0-9]*[_-])?(?:api[_-]?key|secret|token|password|passwd|pwd|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b\s*['"]?\s*[=:]\s*(?:"(?:[^"\\]|\\.){6,}"|'(?:[^'\\]|\\.){6,}'|['"]?[^\s'",;)}\]]{6,})/gi,
+    mask: (match, mask) => {
+      const separator = match.search(/[=:]/)
+      return separator >= 0 ? `${match.slice(0, separator + 1)}${mask}` : mask
+    },
   },
   {
     kind: 'assignment',

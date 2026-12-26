@@ -433,6 +433,11 @@ await (async () => {
     const filesAsOwner = await fetch(`${base}/v1/files?dir=${encodeURIComponent('~')}`, { headers: owner })
     assert.equal(filesAsOwner.status, 200)
     assert.equal(pairedListDirCalls.at(-1)?.options?.confineToHome, false, 'the owner token keeps unrestricted directory listing')
+    const outsideChat = await fetch(`${base}/v1/threads`, {
+      method: 'POST', headers: { Authorization: `Bearer ${paired.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'chat', cwd: '/tmp' }),
+    })
+    assert.equal(outsideChat.status, 403, 'paired chat creation cannot select an outside workspace')
 
     for (const role of ['owner', 'operator'] as const) {
       await withSecurityRole(role, async () => {
