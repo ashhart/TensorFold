@@ -2,10 +2,13 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// The better of two (value, id) candidates: NaN first (lower id among NaNs), then the larger value, then the lower id.
-inline bool tf_bf16_argmax_better(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
+// Canonical integer order of a bf16 logit: NaN above +inf, both zeros at 0x8000, every finite key above 0.
+inline uint tf_bf16_argmax_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+// The better of two (key, id) candidates: the larger key, then the lower id (a signed-zero tie keeps it).
+inline bool tf_bf16_argmax_better(uint a, uint ia, uint b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
@@ -14,16 +17,16 @@ inline bool tf_bf16_argmax_better(float a, uint ia, float b, uint ib) {
   [[kernel]] void NAME(const device bfloat* logits [[buffer(0)]], device uint* ids [[buffer(1)]],                  \
       constant uint& vocab [[buffer(2)]], uint t [[thread_position_in_threadgroup]],                               \
       uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {                       \
-    threadgroup float vals[32];                                                                                    \
+    threadgroup uint vals[32];                                                                                     \
     threadgroup uint idxs[32];                                                                                     \
-    float best = -INFINITY;                                                                                        \
+    uint best = 0u;                                                                                                \
     uint at = 0xffffffffu;                                                                                         \
     for (uint i = t; i < vocab; i += 1024) {                                                                       \
-      const float v = float(logits[i]);                                                                            \
-      if (tf_bf16_argmax_better(v, i, best, at)) { best = v; at = i; }                                             \
+      const uint k = tf_bf16_argmax_key(uint(reinterpret_cast<const device ushort*>(logits)[i]));                 \
+      if (tf_bf16_argmax_better(k, i, best, at)) { best = k; at = i; }                                             \
     }                                                                                                              \
     for (ushort d = 16; d > 0; d >>= 1) {                                                                          \
-      const float ov = simd_shuffle_xor(best, d);                                                                  \
+      const uint ov = simd_shuffle_xor(best, d);                                                                   \
       const uint oi = simd_shuffle_xor(at, d);                                                                     \
       if (tf_bf16_argmax_better(ov, oi, best, at)) { best = ov; at = oi; }                                         \
     }                                                                                                              \
@@ -33,7 +36,7 @@ inline bool tf_bf16_argmax_better(float a, uint ia, float b, uint ib) {
     best = vals[lane];                                                                                             \
     at = idxs[lane];                                                                                               \
     for (ushort d = 16; d > 0; d >>= 1) {                                                                          \
-      const float ov = simd_shuffle_xor(best, d);                                                                  \
+      const uint ov = simd_shuffle_xor(best, d);                                                                   \
       const uint oi = simd_shuffle_xor(at, d);                                                                     \
       if (tf_bf16_argmax_better(ov, oi, best, at)) { best = ov; at = oi; }                                         \
     }                                                                                                              \

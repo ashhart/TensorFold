@@ -179,10 +179,23 @@ kernel void tf_round_accept(device uint* window [[buffer(0)]],
   }
 }
 
-// The better of two (value, index) candidates: NaN first, then the larger value, ties to the lower index (MLX argmax).
-inline bool tf_first(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
+// Integer order of a bf16 logit: NaN above +inf, both zeros 0x8000, every finite word above the 0 sentinel.
+inline uint tf_round_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+// The bf16 word a key names: 0x10000 is a NaN, 0 is -inf, else the key's own word back again.
+inline ushort tf_round_word(uint k) {
+  return k == 0x10000u ? 0x7fc0u : (k == 0u ? 0xff80u : ushort(k > 0x8000u ? (k ^ 0x8000u) : (0x10000u - k)));
+}
+
+// The logit a key names in fp32 (a NaN stays NaN), so a chance's exp() reads the value the key orders.
+inline float tf_round_val(uint k) {
+  return as_type<float>(uint(tf_round_word(k)) << 16);
+}
+
+// The better of two (key, index) candidates: the larger key, ties to the lower index (MLX argmax).
+inline bool tf_first(uint a, uint ia, uint b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
@@ -203,7 +216,7 @@ kernel void tf_round_top1(const device bfloat* x [[buffer(0)]],
                           uint t [[thread_position_in_threadgroup]],
                           uint sgi [[simdgroup_index_in_threadgroup]],
                           uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float bv[32];
+  threadgroup uint bv[32];
   threadgroup uint bi[32];
   threadgroup float top_v[1];
   threadgroup uint top_i[1];
@@ -214,24 +227,24 @@ kernel void tf_round_top1(const device bfloat* x [[buffer(0)]],
     if (t < 3 * how.y) live[3 * how.z + t] = 0;
     return;
   }
-  float best = -INFINITY;
+  uint best = 0u;
   uint at = 0xffffffffu;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(x[i]);
+    const uint v = tf_round_key(uint(reinterpret_cast<const device ushort*>(x)[i]));
     if (tf_first(v, i, best, at)) { best = v; at = i; }
   }
   for (uint o = 16; o > 0; o >>= 1) {
-    const float ov = simd_shuffle_xor(best, o);
+    const uint ov = simd_shuffle_xor(best, o);
     const uint oi = simd_shuffle_xor(at, o);
     if (tf_first(ov, oi, best, at)) { best = ov; at = oi; }
   }
   if (lane == 0) { bv[sgi] = best; bi[sgi] = at; }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (t == 0) {
-    float b0 = bv[0];
+    uint b0 = bv[0];
     uint i0 = bi[0];
     for (int q = 1; q < 32; q++) if (tf_first(bv[q], bi[q], b0, i0)) { b0 = bv[q]; i0 = bi[q]; }
-    top_v[0] = b0;
+    top_v[0] = tf_round_val(b0);
     top_i[0] = i0;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -239,11 +252,11 @@ kernel void tf_round_top1(const device bfloat* x [[buffer(0)]],
   const float top = top_v[0];
   for (uint i = t; i < vocab; i += 1024) sum += metal::exp(float(x[i]) - top);
   sum = simd_sum(sum);
-  if (lane == 0) bv[sgi] = sum;
+  if (lane == 0) bv[sgi] = as_type<uint>(sum);
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (t == 0) {
     float total = 0.0f;
-    for (int q = 0; q < 32; q++) total += bv[q];
+    for (int q = 0; q < 32; q++) total += as_type<float>(bv[q]);
     total_v[0] = total;
     const float p0 = metal::exp(top - top) / total;
     ids[0] = map[top_i[0]];
@@ -271,14 +284,14 @@ kernel void tf_round_top1(const device bfloat* x [[buffer(0)]],
   if (t < 3 * how.y) live[3 * how.z + t] = go[0] ? tmpl[t] : 0;
   if (seconds == 0 || state[S_GUESS] != 0) return;
   // the second choice (tf_topk_probs's rank 1): the best id past the first, its chance
-  float b1 = -INFINITY;
+  uint b1 = 0u;
   uint a1 = 0xffffffffu;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(x[i]);
+    const uint v = tf_round_key(uint(reinterpret_cast<const device ushort*>(x)[i]));
     if (i != top_i[0] && tf_first(v, i, b1, a1)) { b1 = v; a1 = i; }
   }
   for (uint o = 16; o > 0; o >>= 1) {
-    const float ov = simd_shuffle_xor(b1, o);
+    const uint ov = simd_shuffle_xor(b1, o);
     const uint oi = simd_shuffle_xor(a1, o);
     if (tf_first(ov, oi, b1, a1)) { b1 = ov; a1 = oi; }
   }
@@ -286,11 +299,11 @@ kernel void tf_round_top1(const device bfloat* x [[buffer(0)]],
   if (lane == 0) { bv[sgi] = b1; bi[sgi] = a1; }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (t == 0) {
-    float v1 = bv[0];
+    uint v1 = bv[0];
     uint i1 = bi[0];
     for (int q = 1; q < 32; q++) if (tf_first(bv[q], bi[q], v1, i1)) { v1 = bv[q]; i1 = bi[q]; }
     second[3 * how.x] = map[i1];
-    second[3 * how.x + 1] = as_type<uint>(metal::exp(v1 - top_v[0]) / total_v[0]);
+    second[3 * how.x + 1] = as_type<uint>(metal::exp(tf_round_val(v1) - top_v[0]) / total_v[0]);
     second[3 * how.x + 2] = as_type<uint>(reach_v[0]);
   }
 }

@@ -302,24 +302,29 @@ kernel void glm_swiglu(const device bfloat* gu [[buffer(0)]], device bfloat* act
   act[size_t(p.y) * a.y_stride + p.x] = sl * up;
 }
 
+// Integer order of a bf16 logit; a NaN is 0, below -inf's 0x0080, so a NaN never wins.
+inline uint glm_argmax_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
 // Each row's argmax over bf16 logits (the larger value, the lower index on a tie), 1024 threads a row.
 kernel void glm_argmax(const device bfloat* logits [[buffer(0)]], device uint* out [[buffer(1)]],
                        constant uint& vocab [[buffer(2)]], uint row [[threadgroup_position_in_grid]],
                        uint t [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
                        uint sg [[simdgroup_index_in_threadgroup]]) {
   const device bfloat* x = logits + size_t(row) * vocab;
-  float best = -INFINITY;
+  uint best = 0x0080u;
   uint at = 0xffffffffu;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(x[i]);
-    if (v > best) { best = v; at = i; }
+    const uint k = glm_argmax_key(uint(reinterpret_cast<const device ushort*>(x)[i]));
+    if (k > best) { best = k; at = i; }
   }
   for (ushort o = 16; o > 0; o >>= 1) {
-    const float ob = simd_shuffle_xor(best, o);
+    const uint ob = simd_shuffle_xor(best, o);
     const uint oa = simd_shuffle_xor(at, o);
     if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
   }
-  threadgroup float vb[32];
+  threadgroup uint vb[32];
   threadgroup uint va[32];
   if (lane == 0) { vb[sg] = best; va[sg] = at; }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -327,7 +332,7 @@ kernel void glm_argmax(const device bfloat* logits [[buffer(0)]], device uint* o
   best = vb[lane];
   at = va[lane];
   for (ushort o = 16; o > 0; o >>= 1) {
-    const float ob = simd_shuffle_xor(best, o);
+    const uint ob = simd_shuffle_xor(best, o);
     const uint oa = simd_shuffle_xor(at, o);
     if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
   }
