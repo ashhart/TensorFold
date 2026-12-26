@@ -103,14 +103,9 @@ pub fn seq(e: anytype) !Seq {
 
 /// Bytes sequence `q` takes on this rank: its state and each other share's.
 pub fn seqBytes(q: *const Seq) u64 {
-    var n = stateBytes(&q.st);
-    for (q.more) |*st| n += stateBytes(st);
+    var n: u64 = q.st.arena.buf.len;
+    for (q.more) |*st| n += st.arena.buf.len;
     return n;
-}
-
-/// A state's arena, and GLM-5.4's second key sets beside it.
-fn stateBytes(st: *const fw.State) u64 {
-    return st.arena.buf.len + if (st.loop) |k| k.buf.len else 0;
 }
 
 pub fn freeStates(gpa: std.mem.Allocator, more: []fw.State) void {
@@ -280,5 +275,7 @@ test "GLM-5.4 config: a stream is charged every byte its state takes, its second
         defer q.st.deinit();
         try std.testing.expectEqual(body > 0, q.st.loop != null);
         try std.testing.expectEqual(Fake.taken, seqBytes(&q));
+        // the keys: in the arena, before the last words, which a kept state copies through to its end
+        if (q.st.loop) |k| try std.testing.expect(k.buf.ptr >= q.st.arena.buf.ptr and k.buf.ptr + k.buf.len <= q.st.mtp_pos_dev);
     }
 }
