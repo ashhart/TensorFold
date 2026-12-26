@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Serve:** Book in-flight fills' shared prompt blocks on the prefix_tree_cow ledger (`TENSORFOLD_PREFIX_TREE`). Thanks to @joshuaswarren.
+
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
 
 - Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
