@@ -278,3 +278,48 @@ test "UE8M0 codec: every allocation failure with resizing refused balances owner
     try t.expectError(error.InvalidShape, c.packMatrix(allocator, &.{ 1, 2, 3 }, 2));
     try t.expectEqual(@as(usize, 0), no_allocations.allocations);
 }
+
+test "UE8M0 codec: SIMD tails, unaligned buffers, high-base invalid deltas and >2048-row matrices" {
+    var backing: [67]u8 = undefined;
+    var enc_buf: [68]u8 = undefined;
+    var dec_buf: [67]u8 = undefined;
+    for ([_]usize{ 15, 16, 17, 23, 24, 25, 31, 32, 33, 63, 64 }) |n| {
+        const row = backing[1 .. 1 + n];
+        for ([_]u8{ 0, 1, 3 }) |span| {
+            for (row, 0..) |*v, i| v.* = @intCast(120 + (i * 5 + 3) % (span + 1));
+            const enc = try c.encodeRow(row, enc_buf[1..]);
+            try c.decodeRow(enc, dec_buf[1 .. 1 + n]);
+            try t.expectEqualSlices(u8, row, dec_buf[1 .. 1 + n]);
+        }
+    }
+    var bad_d1: [2 + 3]u8 = .{ 1, 254, 0, 0, 0x04 };
+    try rejected(error.InvalidDelta, &bad_d1, 20);
+    var bad_d2_254: [2 + 5]u8 = .{ 2, 254, 0, 0, 0, 0, 0x01 };
+    try rejected(error.InvalidDelta, &bad_d2_254, 20);
+    var bad_d2_253: [2 + 5]u8 = .{ 2, 253, 0, 0, 0, 0, 0x08 };
+    try rejected(error.InvalidDelta, &bad_d2_253, 20);
+    var bad_d2_252: [2 + 5]u8 = .{ 2, 252, 0, 0, 0, 0, 0x0C };
+    try rejected(error.InvalidDelta, &bad_d2_252, 20);
+
+    const many_rows: usize = 2060;
+    const row_len: usize = 33;
+    const mat_in = try t.allocator.alloc(u8, many_rows * row_len);
+    defer t.allocator.free(mat_in);
+    for (0..many_rows) |r| {
+        const base: u8 = @intCast(90 + (r % 30));
+        const span: usize = switch (r % 4) {
+            0 => 1,
+            1 => 2,
+            2 => 4,
+            else => 6,
+        };
+        for (mat_in[r * row_len ..][0..row_len], 0..) |*v, j| v.* = @intCast(base + (j * 3 + r) % span);
+    }
+    var matrix = try c.packMatrix(t.allocator, mat_in, row_len);
+    defer matrix.deinit();
+    var out_row: [row_len]u8 = undefined;
+    for ([_]usize{ 0, 2047, 2048, 2059 }) |r| {
+        try matrix.unpackRow(r, &out_row);
+        try t.expectEqualSlices(u8, mat_in[r * row_len ..][0..row_len], &out_row);
+    }
+}
