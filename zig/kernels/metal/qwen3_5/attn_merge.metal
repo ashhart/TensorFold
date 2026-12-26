@@ -3,6 +3,7 @@
 using namespace metal;
 typedef bfloat bfloat16_t;
 typedef half float16_t;
+#include "../core/split_k_merge.metal"
 [[kernel]] void custom_kernel_qwen35_attn_merge_float_float_float_int32_t_bfloat16_t(
   const device float* PM [[buffer(0)]],
   const device float* PL [[buffer(1)]],
@@ -17,17 +18,7 @@ constexpr int D = 256;
   const int qh = int(threadgroup_position_in_grid.y);
   const int w = int(threadgroup_position_in_grid.z);
   const int W = dims[1], NCH = dims[3];
-  constexpr int DPL = D / 32;
   const int base = (qh * W + w) * NCH;
-  float mx_ = -INFINITY;
-  for (int c = 0; c < NCH; c++) mx_ = metal::max(mx_, PM[base + c]);
-  float lsum = 0.0f, acc[DPL];
-  for (int i = 0; i < DPL; i++) acc[i] = 0.0f;
-  for (int c = 0; c < NCH; c++) {
-    const float e = PL[base + c] > 0.0f ? metal::exp(PM[base + c] - mx_) : 0.0f;
-    lsum = fma(PL[base + c], e, lsum);
-    for (int i = 0; i < DPL; i++) acc[i] = fma(PO[size_t(base + c) * D + int(lane) * DPL + i], e, acc[i]);
-  }
-  for (int i = 0; i < DPL; i++) OUT[((w * 8) + qh) * D + int(lane) * DPL + i] = bfloat(acc[i] / lsum);
+  tf_split_k_merge<D>(PM, PL, PO, size_t(base), NCH, OUT + size_t((w * 8) + qh) * D, lane);
 
 }
