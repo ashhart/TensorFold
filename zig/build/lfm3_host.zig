@@ -125,7 +125,15 @@ pub fn steps(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Optimize
         }),
     });
     _ = mac_probe.getEmittedBin();
+    const argmax_order = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_bf16_argmax_order.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pick_sources", .module = @import("bf16_argmax_sources.zig").module(b) }},
+    });
+    const argmax_order_run = b.addRunArtifact(b.addTest(.{ .root_module = argmax_order }));
     const argmax_step = b.step("test-lfm-metal-argmax-host", "LFM2/LFM3 Metal integer BF16 argmax exactness, controls and aarch64-macos probe compile");
+    argmax_step.dependOn(&argmax_order_run.step);
     argmax_step.dependOn(&argmax_host_run.step);
     argmax_step.dependOn(&greedy_run.step);
     argmax_step.dependOn(&mac_probe.step);

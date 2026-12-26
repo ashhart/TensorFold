@@ -339,9 +339,12 @@ struct fl_prep_args { uint rows, heads, kv_heads, dim, pos, ring, rope, stride; 
   A[(size_t)p.y * a.width + p.x] = bfloat(float(bfloat(g * s)) * u);
 }
 
-inline bool fl_better(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
+// Integer order of a bf16 logit: NaN above +inf, both zeros 0x8000, every finite word above the 0 sentinel.
+inline uint fl_argmax_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+inline bool fl_better(uint a, uint ia, uint b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
@@ -349,16 +352,16 @@ inline bool fl_better(float a, uint ia, float b, uint ib) {
 [[kernel]] void fl_argmax(const device bfloat* logits [[buffer(0)]], device uint* ids [[buffer(1)]],
     constant uint& vocab [[buffer(2)]], uint t [[thread_position_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float vals[32];
+  threadgroup uint vals[32];
   threadgroup uint idxs[32];
-  float best = -INFINITY;
+  uint best = 0u;
   uint at = 0xffffffffu;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(logits[i]);
+    const uint v = fl_argmax_key(uint(reinterpret_cast<const device ushort*>(logits)[i]));
     if (fl_better(v, i, best, at)) { best = v; at = i; }
   }
   for (ushort d = 16; d > 0; d >>= 1) {
-    const float ov = simd_shuffle_xor(best, d);
+    const uint ov = simd_shuffle_xor(best, d);
     const uint oi = simd_shuffle_xor(at, d);
     if (fl_better(ov, oi, best, at)) { best = ov; at = oi; }
   }
@@ -368,7 +371,7 @@ inline bool fl_better(float a, uint ia, float b, uint ib) {
   best = vals[lane];
   at = idxs[lane];
   for (ushort d = 16; d > 0; d >>= 1) {
-    const float ov = simd_shuffle_xor(best, d);
+    const uint ov = simd_shuffle_xor(best, d);
     const uint oi = simd_shuffle_xor(at, d);
     if (fl_better(ov, oi, best, at)) { best = ov; at = oi; }
   }
