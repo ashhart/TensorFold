@@ -258,11 +258,15 @@ pub fn loadLayerWeights(
     const buf_opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
     const slab = try device.buffer(per_expert * c.experts, buf_opts);
-    errdefer slab.deinit();
-    try allocs.append(gpa, slab);
+    {
+        errdefer slab.deinit();
+        try allocs.append(gpa, slab);
+    }
     const desc_buf = try device.buffer(@as(usize, c.experts) * @sizeOf(kernels.Bf16ExpertDesc), buf_opts);
-    errdefer desc_buf.deinit();
-    try allocs.append(gpa, desc_buf);
+    {
+        errdefer desc_buf.deinit();
+        try allocs.append(gpa, desc_buf);
+    }
 
     const base = slab.gpuAddress();
     const mem = slab.contents();
