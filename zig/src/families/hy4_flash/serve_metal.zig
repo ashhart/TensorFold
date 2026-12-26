@@ -483,7 +483,7 @@ pub const Metal = struct {
     fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) !lanes.LogprobRow {
         const self = cast(ptr);
         const l = (try self.cacheOf(s)).logits;
-        return row(l, @intCast(argmax(l)), s.logprobs orelse 0);
+        return row(l, @intCast(@import("greedy_key.zig").argmax(l)), s.logprobs orelse 0);
     }
 
     /// The window's pending token and drafts in one pass, every row drawn; `keep` rolls the rest back.
@@ -577,13 +577,5 @@ pub const Metal = struct {
         }
     }
 };
-
-fn argmax(l: []const u16) usize {
-    var best: usize = 0;
-    for (l, 0..) |w, i| if (@as(f32, @bitCast(@as(u32, w) << 16)) > @as(f32, @bitCast(@as(u32, l[best]) << 16))) {
-        best = i;
-    };
-    return best;
-}
 
 const row = lanes.logprob.bf16Row;

@@ -19,6 +19,18 @@ inline float pair_bf16(uint bits) {
   return as_type<float>(bits << 16);
 }
 
+// Integer order of a finite logit: sign - magnitude below and word | sign above, so both zeros key at sign.
+inline uint pair_key(uint word, bool wide) {
+  const uint sign = wide ? 0x8000u : 0x80000000u;
+  const uint mag = word & (sign - 1u);
+  return (word & sign) != 0u ? (sign - mag) : (word | sign);
+}
+
+// A keyed logit's fp32 value: a wide (bf16) word widens exactly, a narrow one is already fp32.
+inline float pair_value(uint word, bool wide) {
+  return as_type<float>(wide ? (word << 16) : word);
+}
+
 // True once the host gave up: FAILED is set before the wait releases, so a later kernel poisons its output rows.
 inline bool pair_link_broken(device atomic_uint* sync, uint t) {
   if (atomic_load_explicit(&sync[FAILED], memory_order_relaxed) == 0u) return false;
@@ -72,23 +84,25 @@ kernel void pair_argmax(const device float* logits [[buffer(0)]], constant uint4
   const device float* xf = logits + row;
   const device ushort* xb = reinterpret_cast<const device ushort*>(logits) + row;
   const bool wide = dims.w != 0u;
-  float best = -INFINITY;
+  uint best = wide ? 0x0080u : 0x00800000u;
   uint at = PAIR_SENTINEL;
   bool bad = false;
   for (uint i = t; i < dims.z; i += 1024) {
-    const float v = wide ? pair_bf16(uint(xb[i])) : xf[i];
+    const uint w = wide ? uint(xb[i]) : as_type<uint>(xf[i]);
+    const float v = pair_value(w, wide);
     if (!isfinite(v)) { bad = true; continue; } // the flagged id is the argmax over finite logits
-    if (v > best) best = v, at = dims.y + i;
+    const uint k = pair_key(w, wide);
+    if (k > best) best = k, at = dims.y + i;
   }
   for (ushort o = 16; o > 0; o >>= 1) {
-    const float ob = simd_shuffle_xor(best, o);
+    const uint ob = simd_shuffle_xor(best, o);
     const uint oa = simd_shuffle_xor(at, o);
     if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
   }
   // The flag is the row's, not the thread's: one lane saw a non-finite logit, so every lane must know.
   uint dirty = bad ? 1u : 0u;
   for (ushort o = 16; o > 0; o >>= 1) dirty |= simd_shuffle_xor(dirty, o);
-  threadgroup float vb[32];
+  threadgroup uint vb[32];
   threadgroup uint va[32];
   threadgroup uint vd[32];
   if (lane == 0) vb[sg] = best, va[sg] = at, vd[sg] = dirty;
@@ -98,13 +112,16 @@ kernel void pair_argmax(const device float* logits [[buffer(0)]], constant uint4
   at = va[lane];
   dirty = vd[lane];
   for (ushort o = 16; o > 0; o >>= 1) {
-    const float ob = simd_shuffle_xor(best, o);
+    const uint ob = simd_shuffle_xor(best, o);
     const uint oa = simd_shuffle_xor(at, o);
     if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
     dirty |= simd_shuffle_xor(dirty, o);
   }
   if (lane == 0) {
-    out[2 * r] = dirty != 0u ? as_type<uint>(NAN) : as_type<uint>(best);
+    // The winning id reads its own word back from the logits: the same bytes, no extra threadgroup memory.
+    const uint word = at == PAIR_SENTINEL ? (wide ? 0xff80u : 0xff800000u)
+                                         : (wide ? uint(xb[at - dims.y]) : as_type<uint>(xf[at - dims.y]));
+    out[2 * r] = dirty != 0u ? as_type<uint>(NAN) : as_type<uint>(pair_value(word, wide));
     out[2 * r + 1] = dirty != 0u ? (at | PAIR_FLAG) : at;
   }
 }
@@ -119,11 +136,11 @@ kernel void pair_pick(device atomic_uint* sync [[buffer(0)]], constant uint2& rx
   }
   if (t != 0) return;
   for (uint r = 0; r < rx.x; ++r) {
-    const float vm = as_type<float>(mine[2 * r]);
+    const uint km = pair_key(mine[2 * r], false);
     const uint am = mine[2 * r + 1];
-    const float vp = as_type<float>(atomic_load_explicit(&peer[2 * r], memory_order_relaxed));
+    const uint kp = pair_key(atomic_load_explicit(&peer[2 * r], memory_order_relaxed), false);
     const uint ap = atomic_load_explicit(&peer[2 * r + 1], memory_order_relaxed);
     // A non-finite row on either Mac draws no token: the same sentinel a broken link reads, never an id.
-    picks[r] = ((am | ap) & PAIR_FLAG) != 0u ? PAIR_SENTINEL : (vp > vm || (vp == vm && ap < am)) ? ap : am;
+    picks[r] = ((am | ap) & PAIR_FLAG) != 0u ? PAIR_SENTINEL : (kp > km || (kp == km && ap < am)) ? ap : am;
   }
 }

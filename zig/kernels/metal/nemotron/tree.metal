@@ -334,10 +334,18 @@ kernel void tf_gather_rows(const device bfloat* src [[buffer(0)]],
   dst[size_t(pos.y) * size.x + pos.x] = src[size_t(rows[pos.y]) * size.x + pos.x];
 }
 
+// Integer order of a bf16 logit: NaN above +inf, both zeros 0x8000, every finite word above the 0 sentinel.
+inline uint tf_tree_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+// The bf16 word a key names: 0x10000 is a NaN, 0 is -inf, else the key's own word back again.
+inline ushort tf_tree_word(uint k) {
+  return k == 0x10000u ? 0x7fc0u : (k == 0u ? 0xff80u : ushort(k > 0x8000u ? (k ^ 0x8000u) : (0x10000u - k)));
+}
+
 // tf_argmax_bf16's order: a NaN first, then the larger value, then the lower id.
-inline bool tf_before(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
+inline bool tf_before(uint a, uint ia, uint b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
@@ -351,29 +359,29 @@ kernel void tf_topk_probs(const device bfloat* logits [[buffer(0)]],
                           uint t [[thread_position_in_threadgroup]],
                           uint sgi [[simdgroup_index_in_threadgroup]],
                           uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float bv[32];
+  threadgroup uint bv[32];
   threadgroup uint bi[32];
   threadgroup uint chosen[4];
-  threadgroup float cval[4];
+  threadgroup uint cval[4];
   const device bfloat* x = logits + size_t(row) * vocab;
   for (int r = 0; r < 4; r++) {
-    float best = -INFINITY;
+    uint best = 0u;
     uint at = 0xffffffffu;
     for (uint i = t; i < vocab; i += 1024) {
       bool taken = false;
       for (int q = 0; q < r; q++) taken = taken || chosen[q] == i;
-      const float v = float(x[i]);
+      const uint v = tf_tree_key(uint(reinterpret_cast<const device ushort*>(x)[i]));
       if (!taken && tf_before(v, i, best, at)) { best = v; at = i; }
     }
     for (uint o = 16; o > 0; o >>= 1) {
-      const float ov = simd_shuffle_xor(best, o);
+      const uint ov = simd_shuffle_xor(best, o);
       const uint oi = simd_shuffle_xor(at, o);
       if (tf_before(ov, oi, best, at)) { best = ov; at = oi; }
     }
     if (lane == 0) { bv[sgi] = best; bi[sgi] = at; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (t == 0) {
-      float b0 = bv[0];
+      uint b0 = bv[0];
       uint i0 = bi[0];
       for (int q = 1; q < 32; q++) if (tf_before(bv[q], bi[q], b0, i0)) { b0 = bv[q]; i0 = bi[q]; }
       chosen[r] = i0;
@@ -382,17 +390,17 @@ kernel void tf_topk_probs(const device bfloat* logits [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   float sum = 0.0f;
-  const float top = cval[0];
+  const float top = as_type<float>(uint(tf_tree_word(cval[0])) << 16);
   for (uint i = t; i < vocab; i += 1024) sum += metal::exp(float(x[i]) - top);
   sum = simd_sum(sum);
-  if (lane == 0) bv[sgi] = sum;
+  if (lane == 0) bv[sgi] = as_type<uint>(sum);
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (t == 0) {
     float total = 0.0f;
-    for (int q = 0; q < 32; q++) total += bv[q];
+    for (int q = 0; q < 32; q++) total += as_type<float>(bv[q]);
     for (int r = 0; r < 4; r++) {
       ids[row * 4 + r] = map[chosen[r]];
-      probs[row * 4 + r] = metal::exp(cval[r] - top) / total;
+      probs[row * 4 + r] = metal::exp(as_type<float>(uint(tf_tree_word(cval[r])) << 16) - top) / total;
     }
   }
 }

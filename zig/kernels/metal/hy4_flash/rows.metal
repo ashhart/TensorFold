@@ -59,25 +59,26 @@ template [[host_name("tf_hy4_rows_r1_q8")]] [[kernel]] decltype(tf_hy4_rows<1, 8
                               uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
                               uint sg [[simdgroup_index_in_threadgroup]]) {
   const device ushort* x = logits + size_t(row) * a.x;
-  float best = -INFINITY;
+  uint best = 0x0080u;
   uint id = 0xffffffffu;
   for (uint i = t; i < a.x; i += 1024) {
-    const float v = as_type<float>(uint(x[i]) << 16);
+    const uint u = uint(x[i]);
+    const uint v = (u & 0x7fffu) > 0x7f80u ? 0u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
     if (v > best) { best = v; id = i; }
   }
   for (ushort o = 16; o > 0; o >>= 1) {
-    const float ov = simd_shuffle_xor(best, o);
+    const uint ov = simd_shuffle_xor(best, o);
     const uint oi = simd_shuffle_xor(id, o);
     if (ov > best || (ov == best && oi < id)) { best = ov; id = oi; }
   }
-  threadgroup float bv[32];
+  threadgroup uint bv[32];
   threadgroup uint bi[32];
   if (lane == 0) { bv[sg] = best; bi[sg] = id; }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (sg == 0) {
     best = bv[lane]; id = bi[lane];
     for (ushort o = 16; o > 0; o >>= 1) {
-      const float ov = simd_shuffle_xor(best, o);
+      const uint ov = simd_shuffle_xor(best, o);
       const uint oi = simd_shuffle_xor(id, o);
       if (ov > best || (ov == best && oi < id)) { best = ov; id = oi; }
     }

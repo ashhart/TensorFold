@@ -166,21 +166,26 @@ kernel void k3_router(device const float* logits [[buffer(0)]], device const flo
   }
 }
 
+// Integer order of a bf16 logit: a NaN is 0, below -inf's 0x0080, so a NaN never wins; zeros tie at 0x8000.
+inline uint k3_argmax_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
 // Greedy token: the largest bf16 logit of a row, ties to the lower id.
 kernel void k3_argmax(device const bfloat* logits [[buffer(0)]], device uint* out [[buffer(1)]],
                       constant uint& V [[buffer(2)]], uint row [[threadgroup_position_in_grid]],
                       uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
                       uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float bv[TG / 32];
+  threadgroup uint bv[TG / 32];
   threadgroup uint bi[TG / 32];
-  float v = -INFINITY;
+  uint v = 0x0080u;
   uint i = 0;
   for (uint k = t; k < V; k += TG) {
-    const float x = float(logits[row * V + k]);
+    const uint x = k3_argmax_key(uint(reinterpret_cast<const device ushort*>(logits)[row * V + k]));
     if (x > v) v = x, i = k;
   }
   for (ushort off = 16; off >= 1; off >>= 1) {
-    const float ov = simd_shuffle_down(v, off);
+    const uint ov = simd_shuffle_down(v, off);
     const uint oi = simd_shuffle_down(i, off);
     if (ov > v || (ov == v && oi < i)) v = ov, i = oi;
   }

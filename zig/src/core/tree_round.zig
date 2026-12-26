@@ -37,16 +37,23 @@ pub fn checkArgmax(p: Argmax) !void {
 pub fn checkMatch(p: Match) !void {
     if (p.rows == 0 or p.rows > max_rows or p.vocab == 0 or p.eos_count > max_rows) return error.BadRoundShape;
 }
+/// Order key of a finite bf16 word: both zeros at 0x8000, every finite key in [0x0081, 0xff7f].
+pub fn orderKey(word: u16) u32 {
+    return if (word & 0x8000 != 0) 0x10000 - @as(u32, word) else @as(u32, word) ^ 0x8000;
+}
+
 pub fn rowArgmax(words: []const u16) Pick {
     var pick = Pick{};
-    var best: f32 = -std.math.inf(f32);
+    var best: u32 = 0;
     for (words, 0..) |bits, id| {
-        const value: f32 = @bitCast(@as(u32, bits) << 16);
-        if (!std.math.isFinite(value)) {
-            pick.nonfinite |= if (std.math.isNan(value)) @as(u32, 1) else if (value > 0) @as(u32, 2) else @as(u32, 4);
-        } else if (pick.token == invalid_token or value > best) {
-            best = value;
-            pick.token = @intCast(id);
+        if ((bits & 0x7f80) == 0x7f80) {
+            pick.nonfinite |= if ((bits & 0x7fff) > 0x7f80) @as(u32, 1) else if (bits & 0x8000 == 0) @as(u32, 2) else @as(u32, 4);
+        } else {
+            const value = orderKey(bits);
+            if (pick.token == invalid_token or value > best) {
+                best = value;
+                pick.token = @intCast(id);
+            }
         }
     }
     if (pick.nonfinite != 0) pick.token = invalid_token;
@@ -142,6 +149,11 @@ test "terminal matched row stays unconsumed and malformed result is rejected" {
 }
 test "finite ties choose first token and nonfinite kinds invalidate a row" {
     try std.testing.expectEqual(Pick{ .token = 0 }, rowArgmax(&.{ 0x8000, 0, 0x8000 }));
+    // The smallest positive subnormal beats both zeros, and -max still beats the 0 key of the sentinel.
+    try std.testing.expectEqual(Pick{ .token = 2 }, rowArgmax(&.{ 0x0000, 0x8000, 0x0001 }));
+    try std.testing.expectEqual(Pick{ .token = 1 }, rowArgmax(&.{ 0x8001, 0x8000, 0x8001 }));
+    try std.testing.expectEqual(Pick{ .token = 0 }, rowArgmax(&.{ 0xff7f, 0xff7f }));
+    try std.testing.expectEqual(Pick{ .token = 3 }, rowArgmax(&.{ 0x807f, 0x807e, 0x8001, 0x8000 }));
     try std.testing.expectEqual(Pick{ .token = 1 }, rowArgmax(&.{ 0xbf80, 0x3f80, 0x3f80 }));
     try std.testing.expectEqual(Pick{ .token = invalid_token, .nonfinite = 7 }, rowArgmax(&.{ 0x7fc1, 0x7f80, 0xff80, 0x3f80 }));
     try std.testing.expectError(error.BadRoundShape, checkArgmax(.{ .rows = max_rows + 1, .vocab = 1, .stride = 1 }));

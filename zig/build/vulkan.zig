@@ -278,7 +278,7 @@ pub const stage4_shaders_src =
     \\pub const copy_u16 align(4) = @embedFile("copy_u16.spv").*;
 ;
 
-/// Stage 5's images: the greedy gate's three passes; argreduce_chunk is -DUSE_BF16, combine reduces the f32 partials.
+/// Stage 5's images: the greedy gate's three passes; argreduce_chunk is -DUSE_BF16, combine folds uint keys.
 pub const stage5_variants = [_]ShaderVariant{
     .{ .name = "finite_logits", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{} },
     .{ .name = "finite_logits_sg", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{"-DSUBGROUP_FOLD"} },

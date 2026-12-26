@@ -20,28 +20,29 @@ pub const source =
     \\  }
     \\#endif
     \\}
-    \\// a row's argmax over this rank's vocab columns [lo, lo + n) of the full-width logits: (value, index), the
-    \\// larger value and on a tie the lower index, as fz_argmax
+    \\// a row's argmax over this rank's vocab columns [lo, lo + n) of the full-width logits: (key, index), the
+    \\// larger key and on a tie the lower index, as fz_argmax
+    \\inline uint tp_key(uint u) { return (u & 0x7fffu) > 0x7f80u ? 0u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u)); }
     \\kernel void tp_argmax_part(device const bfloat* logits [[buffer(0)]], device uint* out [[buffer(1)]],
     \\    constant uint4& dims [[buffer(2)]], uint row [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     \\    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
-    \\  device const bfloat* x = logits + row * dims.x;
-    \\  float best = -INFINITY; uint at = 0xffffffffu;
-    \\  for (uint i = dims.y + t; i < dims.y + dims.z; i += 1024) { const float v = float(x[i]); if (v > best) { best = v; at = i; } }
+    \\  device const ushort* x = reinterpret_cast<device const ushort*>(logits + row * dims.x);
+    \\  uint best = 0u; uint at = 0xffffffffu;
+    \\  for (uint i = dims.y + t; i < dims.y + dims.z; i += 1024) { const uint v = tp_key(uint(x[i])); if (v > best) { best = v; at = i; } }
     \\  for (ushort o = 16; o > 0; o >>= 1) {
-    \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
+    \\    const uint ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
     \\    if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
     \\  }
-    \\  threadgroup float vb[32]; threadgroup uint va[32];
+    \\  threadgroup uint vb[32]; threadgroup uint va[32];
     \\  if (lane == 0) { vb[sg] = best; va[sg] = at; }
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  if (sg != 0) return;
     \\  best = vb[lane]; at = va[lane];
     \\  for (ushort o = 16; o > 0; o >>= 1) {
-    \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
+    \\    const uint ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
     \\    if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
     \\  }
-    \\  if (lane == 0) { out[2 * row] = as_type<uint>(best); out[2 * row + 1] = at; }
+    \\  if (lane == 0) { out[2 * row] = best; out[2 * row + 1] = at; }
     \\}
     \\// post, poll until the peer's half lands, then each row's pick from both halves: the larger value, the lower index on a tie
     \\kernel void tp_pick(device atomic_uint* sync [[buffer(0)]], constant uint2& sx [[buffer(1)]],
@@ -49,9 +50,9 @@ pub const source =
     \\    device atomic_uint* peer [[buffer(4)]], device uint* picks [[buffer(5)]], device atomic_uint* flag [[buffer(6)]]) {
     \\  tp_post_poll(sync, flag, sx, rows[0], true, 0);
     \\  for (int r = 0; r < rows[0]; r++) {
-    \\    const float vm = as_type<float>(mine[2 * r]);
+    \\    const uint vm = mine[2 * r];
     \\    const uint am = mine[2 * r + 1];
-    \\    const float vp = as_type<float>(atomic_load_explicit(&peer[2 * r], memory_order_relaxed));
+    \\    const uint vp = atomic_load_explicit(&peer[2 * r], memory_order_relaxed);
     \\    const uint ap = atomic_load_explicit(&peer[2 * r + 1], memory_order_relaxed);
     \\    picks[r] = (vp > vm || (vp == vm && ap < am)) ? ap : am;
     \\  }
