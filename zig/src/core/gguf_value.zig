@@ -164,7 +164,7 @@ test "packed GGUF arrays preserve every numeric kind and stop before following f
     const kinds = [_]Kind{ .uint8, .int8, .uint16, .int16, .uint32, .int32, .float32, .uint64, .int64, .float64 };
     for (kinds) |k| {
         var bytes: [29]u8 = @splat(0xff);
-        std.mem.writeInt(u32, bytes[0..4], @intFromEnum(k), .little);
+        std.mem.writeInt(u32, bytes[0..4], @backingInt(k), .little);
         std.mem.writeInt(u64, bytes[4..12], 2, .little);
         const end = 12 + 2 * k.minimum();
         bytes[end] = 0x42;
@@ -191,7 +191,7 @@ test "packed GGUF arrays preserve every numeric kind and stop before following f
 
 test "packed GGUF arrays preserve float payloads and still validate booleans" {
     var bytes: [20]u8 = undefined;
-    std.mem.writeInt(u32, bytes[0..4], @intFromEnum(Kind.float32), .little);
+    std.mem.writeInt(u32, bytes[0..4], @backingInt(Kind.float32), .little);
     std.mem.writeInt(u64, bytes[4..12], 2, .little);
     std.mem.writeInt(u32, bytes[12..16], 0x7fc01234, .little);
     std.mem.writeInt(u32, bytes[16..20], 0x80000000, .little);
@@ -206,7 +206,7 @@ test "packed GGUF arrays preserve float payloads and still validate booleans" {
     try std.testing.expectEqual(@as(usize, 12), c.pos);
 
     c.pos = 0;
-    std.mem.writeInt(u32, bytes[0..4], @intFromEnum(Kind.boolean), .little);
+    std.mem.writeInt(u32, bytes[0..4], @backingInt(Kind.boolean), .little);
     std.mem.writeInt(u64, bytes[4..12], 2, .little);
     bytes[12..14].* = .{ 1, 2 };
     try std.testing.expectError(error.InvalidBoolean, c.value(.array, 0));
