@@ -204,7 +204,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return h;
         }
 
-        fn resumeSaved(b: *Self, s: *lanes.Stream, slot: u32) u32 {
+        fn resumeSaved(b: *Self, s: *lanes.Stream, slot: u32) !u32 {
             const saved = s.reuse.saved orelse return 0;
             const k: *const Saved = @ptrCast(@alignCast(saved));
             if (k.snap.at != s.reuse.at or k.snap.at == 0 or k.snap.at >= s.prompt().len) {
@@ -212,12 +212,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 return 0;
             }
             b.p.pool.restore(k.snap, slot) catch {
-                b.p.pool.reset(slot) catch {};
+                try b.p.pool.reset(slot);
                 s.reuse_failed = true;
                 return 0;
             };
             if (b.p.drafter) |d| d.copy(k.snap.slot, slot, k.snap.at) catch {
-                b.p.pool.reset(slot) catch {};
+                try b.p.pool.reset(slot);
                 d.reset(slot);
                 s.reuse_failed = true;
                 return 0;
@@ -231,16 +231,19 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             if (prompt.len == 0) return error.EmptyPrompt;
             if (prompt.len > b.p.context or s.max_new > b.p.context - prompt.len) return error.PastContext;
             try b.admit(0, prompt);
-            if (b.slotOf(s) == null) {
+            const claimed = b.slotOf(s) == null;
+            if (claimed) {
                 const slot = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
                 b.lane[slot] = .{};
                 b.streams[slot] = s;
             }
+            // Callers attach their errdefer release only after opening() returns: undo a new claim here.
+            errdefer if (claimed) release(b, s);
             const slot = b.slotOf(s).?;
             const l = &b.lane[slot].?;
             try b.p.pool.reset(slot);
             if (b.p.drafter) |d| d.reset(slot);
-            const at = b.resumeSaved(s, slot);
+            const at = try b.resumeSaved(s, slot);
             l.len = at;
             l.fill = at;
             s.fill_at.store(at, .monotonic);
