@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **FITQ**: Accept FITQ 2.0 `config.json` files verified against `source_files` while preserving the original `config_sha256` for drafter pairing (#11944).
+
 - Hexagon HTP: added exact exp32, SwiGLU, and GQA attention kernels with host tests (#12006).
 
 - Server: write SSE JSON directly into the frame buffer (#12015).
