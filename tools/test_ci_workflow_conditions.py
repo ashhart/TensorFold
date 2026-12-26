@@ -39,9 +39,9 @@ class WorkflowConditionTests(unittest.TestCase):
                 self.assertEqual(count, expected_count)
 
     def test_heavy_no_gpu_jobs_run_on_main_nightly_and_dispatch_only(self):
-        # 29 Nov: these four run on main, the nightly schedule and dispatch; trains run their checks in local CI
+        # These three heavy jobs stay on main, nightly, and dispatch; landing trains run them in local CI.
         workflow = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())
-        for job_name in ("zig-b", "zig-windows", "release-paths", "zig-macos-dev-tools"):
+        for job_name in ("zig-b", "zig-windows", "zig-macos-dev-tools"):
             with self.subTest(job=job_name):
                 self.assertEqual(str(workflow["jobs"][job_name].get("if", "")), "${{ github.event_name != 'pull_request' }}")
 
@@ -49,7 +49,7 @@ class WorkflowConditionTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/no-gpu.yml").read_text())
         jobs = workflow["jobs"]
         self.assertIn("changes", jobs)
-        for job_name in ("comfyui-moss-installer", "benchmark-clients", "pytest", "zig"):
+        for job_name in ("comfyui-moss-installer", "benchmark-clients", "pytest", "zig", "release-paths"):
             needs = jobs[job_name].get("needs", [])
             if isinstance(needs, str):
                 needs = [needs]
