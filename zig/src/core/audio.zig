@@ -30,18 +30,34 @@ pub fn resample(gpa: std.mem.Allocator, x: []const f32, from: u32, to: u32) ![]f
     const len = x.len;
     const target: usize = @intFromFloat(@ceil(@as(f64, @floatFromInt(new * len)) / @as(f64, @floatFromInt(orig))));
     const out = try gpa.alloc(f32, target);
-    for (out, 0..) |*o, n| {
-        const i = n / new;
-        const k = n % new;
-        var acc: f32 = 0;
-        const kr = kern[k * klen ..][0..klen];
-        for (kr, 0..) |kv, m| {
-            const p = @as(i64, @intCast(i * orig + m)) - @as(i64, @intCast(width)); // padded index -> x index
-            if (p >= 0 and p < len) acc += kv * x[@intCast(p)];
-        }
-        o.* = acc;
-    }
+    convolve(out, x, kern, orig, new, width, klen);
     return out;
+}
+
+fn convolve(out: []f32, x: []const f32, kern: []const f32, orig: usize, new: usize, width: usize, klen: usize) void {
+    var frame: usize = 0;
+    var written: usize = 0;
+    while (written < out.len) : (frame += orig) {
+        // All phases in this frame share the same zero-padding boundaries.
+        const samples = x[frame -| width..@min(x.len, frame + (klen - width))];
+        const skip = width -| frame;
+        const phases = @min(new, out.len - written);
+        for (out[written..][0..phases], 0..) |*o, k| {
+            const taps = kern[k * klen + skip ..][0..samples.len];
+            var acc: f32 = 0;
+            for (taps, samples) |kv, sample| acc += kv * sample;
+            o.* = acc;
+        }
+        written += phases;
+    }
+}
+
+test "resampling clips both ends and writes only the requested phases of the last frame" {
+    var out: [5]f32 = undefined;
+    const samples = [_]f32{ 1, 2, 4 };
+    const taps = [_]f32{ 1, 2, 3, 4, -4, -3, -2, -1, 9, 8, 7, 6 };
+    convolve(&out, &samples, &taps, 2, 3, 1, 4);
+    try std.testing.expectEqualSlices(f32, &.{ 24, -11, 46, 10, -20 }, &out);
 }
 
 test "resampling keeps torchaudio's output length and a constant signal's level" {
