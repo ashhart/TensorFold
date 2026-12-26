@@ -1,5 +1,6 @@
 //! Shared FITQ optimized kernels: 1-warp predec, direct-sW dense/MoE prefill, Split-K, small-row Stream-K.
 const std = @import("std");
+const abi = @import("abi.zig");
 const Driver = @import("driver.zig").Driver;
 const DeviceBuffer = @import("memory.zig").DeviceBuffer;
 const Module = @import("module.zig").Module;
@@ -149,6 +150,9 @@ pub const Kernels = struct {
     plain8_4c_grid: [2]u32,
     plain8_u1_fns: [2]Function,
     plain8_u1_grid: [2]u32,
+    plain8_u1_qtr_fn: Function,
+    plain8_u1_qtr_grid: u32,
+    pdl: bool,
     pre1c_w3_fns: [2]Function,
     pre_plain8_w3_fns: [2]Function,
     pre1c_sk_w3_fn: Function,
@@ -164,11 +168,19 @@ pub const Kernels = struct {
     sms: u32,
     smem_optin: u32,
 
+    fn dependentLaunches(d: *const Driver) bool {
+        var dev: abi.Device = 0;
+        var major: c_int = 0;
+        if (d.api.cuCtxGetDevice(&dev) != abi.success) return false;
+        return d.api.cuDeviceGetAttribute(&major, .compute_capability_major, dev) == abi.success and major >= 9;
+    }
+
     pub fn load(d: *const Driver, dec_mod: Module, pre_mod: Module, sms: u32, smem_optin: u32) !Kernels {
         var r: Kernels = undefined;
         r.sk = null;
         r.sms = sms;
         r.smem_optin = smem_optin;
+        r.pdl = dependentLaunches(d);
         inline for (.{ "", "_sums" }, 0..) |suffix, v| {
             const p1w3 = try pre_mod.function("tf_fitq_pre1c_w3" ++ suffix);
             if (host.promptCompactFits(smem_optin)) try p1w3.allowDynamicShared(49152);
@@ -181,8 +193,10 @@ pub const Kernels = struct {
             r.plain8_4c_grid[v] = sms * @max(try p84.occupancy(dec_threads, decShared(2)), 1);
             const p8u1 = try dec_mod.function("tf_fitq_dec_plain8_u1" ++ suffix);
             r.plain8_u1_fns[v] = p8u1;
-            r.plain8_u1_grid[v] = sms * @max(try p8u1.occupancy(128, 0), 1);
+            r.plain8_u1_grid[v] = sms * @max(try p8u1.occupancy(256, 0), 1);
         }
+        r.plain8_u1_qtr_fn = try dec_mod.function("tf_fitq_dec_plain8_u1_qtr");
+        r.plain8_u1_qtr_grid = sms * @max(try r.plain8_u1_qtr_fn.occupancy(128, 0), 1);
         r.pre1c_sk_w3_fn = try pre_mod.function("tf_fitq_pre1c_sk_w3");
         r.pre_plain8_sk_w3_fn = try pre_mod.function("tf_fitq_pre_plain8_sk_w3");
         if (host.promptCompactFits(smem_optin)) {
@@ -418,6 +432,8 @@ pub const Kernels = struct {
         var tab = try host.SegTab.of(segs);
         const total_nb = segBlocks(segs);
         var unit0: i32 = 0;
+        var all_bo1: bool = true;
+        var all_nks1: bool = true;
         for (0..segs.len) |i| {
             var sg = &tab.s[i];
             const nb: i32 = @intCast(sg.n128 >> 7);
@@ -426,6 +442,8 @@ pub const Kernels = struct {
                 const want: i32 = @intCast(@min(@as(u32, @intCast(@divTrunc(sg.kt, 8))), r.sms / total_nb));
                 nks = @max(1, @min(sg.nks, want));
             }
+            if (sg.bo != 1) all_bo1 = false;
+            if (nks != 1) all_nks1 = false;
             sg.nks = nks;
             sg.kts = @divTrunc(sg.kt + nks - 1, nks);
             sg.unit0 = unit0;
@@ -433,11 +451,16 @@ pub const Kernels = struct {
             unit0 += sg.units;
         }
         const total_units: u32 = @intCast(@max(unit0, 1));
-        const grid = @min(r.plain8_u1_grid[v], total_units);
         var a: launch.Args = .{};
         a.add(tab);
         a.add(@as(i32, @intCast(segs.len)));
-        try launch.launch(r.plain8_u1_fns[v], .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &a);
+        if (v == 0 and all_bo1 and all_nks1 and total_nb > 0 and total_nb < r.sms) {
+            const qtr_grid = @min(r.plain8_u1_qtr_grid, total_units * 4);
+            try launch.launch(r.plain8_u1_qtr_fn, .{ .grid = .{ .x = qtr_grid, .y = 1, .z = 1 }, .block = .{ .x = 128 }, .pdl = r.pdl }, s, &a);
+            return;
+        }
+        const grid = @min(r.plain8_u1_grid[v], total_units);
+        try launch.launch(r.plain8_u1_fns[v], .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = 256 }, .pdl = r.pdl }, s, &a);
     }
 };
 
