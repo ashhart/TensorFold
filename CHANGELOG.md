@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12029` **Unicode normalization:** Stream normalization by stable runs with stack-backed cluster scratch and exact parity across all four forms (thanks `@joshuaswarren`).
+
 - `#12023` **Checkpoint index planning:** Collect and validate unique shard paths in a single pass with exact error parity (thanks `@joshuaswarren`).
 
 - server: add opt-in default-off SiOQ-Switch multi-model scheduler behind `TF_SIOQ_SWITCH` (credit @gilby)
