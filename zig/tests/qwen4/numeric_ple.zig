@@ -5,7 +5,7 @@ const m = @import("math.zig");
 pub fn apply(g: *n.G, w: n.Model.Ple, state: anytype, layer: usize, projections: n.Tensor, h: n.Tensor, gated: n.Tensor, normed: n.Tensor) !void {
     const c = g.c;
     const range = state.layout.layers[layer].ple;
-    const tail = n.view(u16, try state.current(range));
+    const tail = try g.a.dupe(u16, n.view(u16, try state.current(range)));
     for (0..h.rows) |r| {
         const p = n.row(projections, r);
         const key = try n.norm(g, w.key_norm, p[0..c.wide()], c.hidden, c.eps);
