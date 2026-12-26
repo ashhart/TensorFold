@@ -30,6 +30,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const kvl = @import("cuda_kv_lanes.zig").NS(S);
         const lane_costs = @import("cuda_lane_costs.zig").NS(S);
         const pens = @import("cuda_penalties.zig").NS(S);
+        const prompt_lp = @import("cuda_logprobs.zig").NS(S);
 
         pub const model_type = "qwen4_exp";
         pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3", "exl3" };
@@ -203,6 +204,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             kv: kvl.State = .{},
             pens: pens.Rows = .{}, // presence and frequency penalties' device staging (cuda_penalties.zig)
             lp: ?*logprobs.State = null, // the logprob rows' module and buffers, made at the first ask
+            prompt_lp: @import("cuda_logprobs.zig").State = .{},
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
             }
@@ -244,6 +246,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                     .probabilities = probabilitiesFn,
                     .score = @import("cuda_score.zig").NS(S).Hook(Cuda, Tri).call,
                     .first_masked = logprobs.NS(S, Cuda).firstMaskedFn,
+                    .prompt_rows = true,
                 };
                 const ranked_table = comptime @import("cuda_score.zig").NS(S).withoutScore(scoring_table);
                 const bare = comptime logprobs.NS(S, Cuda).withoutFirstRow(scoring_table); // C1: DFlash2 refuses logprobs at admission
@@ -357,11 +360,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + rows));
                 defer ahead.join();
                 const next = ids[cut.stop..@min(ids.len, cut.stop + rows)];
-                if (self.dflash) |df| try df.prefillLane(Tri, self.tri(), self.engine, self.stream, &l.seq, &l.dflash, ids, at, cut.stop, marks, last) else if (l.draft) |*d| {
-                    try self.ops().prefillChunk(&l.seq, d, ids, at, cut.stop, marks, next);
-                } else if (self.ranks) |r| {
-                    try r.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true });
-                } else try self.engine.forward(Tri, self.tri(), &l.seq, ids[at..cut.stop], .{ .logits = if (last) .last else .none, .prompt = true, .marks = marks, .next = next });
+                try prompt_lp.prefillChunk(Tri, self, s, l, ids, at, cut.stop, marks, last, next);
                 l.filled = if (last) null else cut.stop;
                 if (cut.kept > 0) try snaps.handOver(self, s, l, marks[0..cut.kept]);
                 try snaps.reached(self, s, l, cut.stop, last);
@@ -392,6 +391,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             own.engine.round_graph.clear();
             own.pens.deinit(own.gpa);
             if (own.greedy_best) |*gb| gb.deinit();
+            own.prompt_lp.deinit();
             own.logits.free();
             if (own.dflash) |df| df.deinit();
             if (own.lp) |lp| lp.deinit(own.gpa);
@@ -503,7 +503,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 if (self.ranks) |r| try r.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr) else try self.engine.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr);
                 try logprobs.NS(S, Cuda).plainBatch(self, windows, out, seqs, at_window, at, n, lp_hook != null);
             }
-            if (lp_hook != null) try logprobs.NS(S, Cuda).readBack(self, windows, out);
+            if (lp_hook != null and held > 0) try logprobs.NS(S, Cuda).readBack(self, windows, out, drafted[0..held]);
         }
 
         /// Each window keeps its first rows (a chain's prefix): the DeltaNet states replayed over them alone.
@@ -573,6 +573,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             _ = @import("cuda_lanes_load.zig").NS(S).EnvRefusalCases(@This());
             _ = @import("cuda_lane_costs.zig").NS(S);
             _ = dflash2;
+            _ = logprobs;
+            _ = prompt_lp;
         }
     };
 }

@@ -126,3 +126,8 @@ test "contract image: UTQ selects its embedded image for every registered symbol
     }
     try std.testing.expectEqual(@as(usize, 137), count);
 }
+
+test "contract image: all five Volta VTC images and Qwen4 HCN select distinct matching bytes" {
+    for ([_][]const u8{ "qmmf_vtc", "nvfp4_experts_vtc", "flashnext_attn_vtc", "flashnext_hcn_vtc", "flashnext_hcn_qwen4_vtc", "flashnext_hcn_qwen4", "p2p_collective", "flashnext_batch_h4", "flashnext_batch_qwen4_h4" }) |name|
+        try std.testing.expectEqualStrings(name, try resolve(name));
+}

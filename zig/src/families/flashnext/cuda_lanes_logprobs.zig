@@ -124,25 +124,21 @@ pub fn NS(comptime S: flashnext_geom.Shape, comptime Cuda: type) type {
             return self.take(token);
         }
 
-        /// The prompt's last row's row for the drawn first token, over the host copy the pass left in the sequence.
+        /// The prompt's last row's row for the drawn first token, over the host copy with fp64 LSE.
         pub fn firstRow(self: *Cuda, l: anytype, k: ?u8) !LogRow {
             if (l.first) |row| return row;
             const count = k orelse return error.NoFirstRow;
-            const lp = try ensure(self);
             if (l.seq.logits.len != prompt.vocabulary * 2) return error.LogprobsUnsupported;
-            @memcpy(lp.row.slice(u8)[0..l.seq.logits.len], l.seq.logits);
-            lp.picks.slice(u32)[0] = l.first_pick;
-            try lp.draws.logprobRows(self.stream, try lp.row.device(), prompt.vocabulary, try lp.picks.device(), count, false, try lp.words.device(), 1);
-            try self.stream.synchronize();
-            const row = LogRow.fromWords(lp.words.slice(u32)[0..row_words], l.first_pick, count);
+            const row = try @import("cuda_logprobs.zig").bf16BytesRow(self.gpa, l.seq.logits, prompt.vocabulary, l.first_pick, count);
             l.first = row;
             return row;
         }
 
-        /// The same table with `first_row` dropped: the capability a DFlash2 load does not offer, so admission refuses.
+        /// The same table with `first_row` and `prompt_rows` dropped: DFlash2 does not offer logprobs.
         pub fn withoutFirstRow(t: be.Backend.VTable) be.Backend.VTable {
             var out = t;
             out.first_row = null;
+            out.prompt_rows = false;
             return out;
         }
 
@@ -163,22 +159,25 @@ pub fn NS(comptime S: flashnext_geom.Shape, comptime Cuda: type) type {
             return lp.raw.?.ptr + at;
         }
 
-        /// A plain round's rows and samples for one batch: launches when asked, then the read-back.
+        /// A plain round's rows and samples for one batch: scores host logits with fp64 LSE when asked.
         pub fn plainBatch(self: *Cuda, wins: []const be.Window, out: []be.Verified, seqs: []const *prompt.Seq, at_window: []const usize, at: usize, n: usize, asked: bool) !void {
             for (0..n) |i| {
                 const wi = at_window[at + i];
-                out[wi].sampled[0] = try self.tokenAt(seqs[at + i], wins[wi].stream, wins[wi].positions[0], wins[wi].masks, wins[wi]);
-                if (asked and out[wi].rows.len > 0) try launch(self, self.logits.ptr + i * prompt.vocabulary * 2, &.{out[wi].sampled[0]}, wins[wi].stream.logprobs.?, wi);
+                const tok = try self.tokenAt(seqs[at + i], wins[wi].stream, wins[wi].positions[0], wins[wi].masks, wins[wi]);
+                out[wi].sampled[0] = tok;
+                if (asked and out[wi].rows.len > 0) {
+                    out[wi].rows[0] = try @import("cuda_logprobs.zig").bf16BytesRow(self.gpa, seqs[at + i].logits, prompt.vocabulary, tok, wins[wi].stream.logprobs.?);
+                }
             }
         }
 
-        /// Each window's rows once the verify's stream has settled; the words wait in its slot until then.
-        pub fn readBack(self: *Cuda, wins: []const be.Window, out: []be.Verified) !void {
-            const lp = self.lp orelse return error.LogprobsUnsupported;
+        /// Each drafted window's rows once the verify's stream has settled; the words wait in its slot until then.
+        pub fn readBack(self: *Cuda, wins: []const be.Window, out: []be.Verified, drafted: []const usize) !void {
+            const lp = self.lp orelse return;
             try self.stream.synchronize();
-            for (wins, out, 0..) |w, *o, wi| {
-                if (o.rows.len == 0) continue;
-                readRowsTop(o, lp.words.slice(u32)[wi * lp.rows * row_words ..][0 .. lp.rows * row_words], w.stream.logprobs.?);
+            for (drafted) |wi| {
+                if (out[wi].rows.len == 0) continue;
+                readRowsTop(&out[wi], lp.words.slice(u32)[wi * lp.rows * row_words ..][0 .. lp.rows * row_words], wins[wi].stream.logprobs.?);
             }
         }
 

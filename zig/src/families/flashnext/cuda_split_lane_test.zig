@@ -134,11 +134,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &r.pair) != 0) return error.SocketPair;
                 r.c = undefined;
                 r.c.rank = 0;
+                r.c.world = 2;
                 r.c.failed = false;
                 r.c.round_graph = null;
                 r.c.roce = null;
                 r.c.world = 2;
                 r.c.extra_count = 0;
+                r.c.p2p = null;
                 r.c.comm = @ptrFromInt(0x1000);
                 r.c.link = .{ .fd = r.pair[0] };
                 r.c.timeout_ms = 1000;
@@ -218,6 +220,26 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (calls) |c| try std.testing.expect(c.kind != .sum and c.kind != .memset);
                 if (one) for (calls) |c| try std.testing.expect(c.f != copy_id);
             };
+            r.c.world = 4;
+            for ([_]usize{ 1, 4 }) |n| for (0..4) |rank| {
+                r.c.rank = rank;
+                const cut = try Cut.init(dims, 4, rank);
+                var lw = r.layer(out_k, true, cut);
+                lw.heads = .quarter;
+                lw.out.n = dims / 4;
+                lw.out.native = Rig.tryPin(cuda.modelopt.bf16Weight(0x2000, dims / 4, out_k));
+                var p = r.pass(n, true);
+                Rec.n = 0;
+                try std.testing.expectEqual(@as(usize, 1), try split_lane.out(&p, x_at, 0x20, &lw));
+                const calls = recorded();
+                const one = n == 1;
+                const copies: usize = if (one) 0 else 8;
+                try std.testing.expect(calls.len == 3 + copies or calls.len == 4 + copies);
+                try std.testing.expectEqual(Call{ .kind = .gather, .a = .{ x_at, @intCast(r.s.rank_gather), @intCast(n * out_k / 4), @backingInt(nccl.DataType.bf16), 0, 0 } }, calls[0]);
+                const at = calls.len - 1 - copies / 2;
+                try std.testing.expectEqual(Call{ .kind = .gather, .a = .{ @intCast(r.s.rank_output), @intCast(if (one) part_at else r.s.rank_result), @intCast(n * dims / 4), @backingInt(nccl.DataType.f32), 0, 0 } }, calls[at]);
+                for (calls) |c| try std.testing.expect(c.kind != .sum and c.kind != .memset);
+            };
         }
 
         test "split out lane: an unsplit layer launches exactly what Pass.lane launches, with or without a collective" {
@@ -294,6 +316,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 r.c.rank = rank;
                 var native: @import("cuda_mixed_experts.zig").NS(S).Owned = undefined;
                 native.rank = rank;
+                native.world = 2;
                 native.split_shared = split;
                 native.shared_width = wt.moe_w;
                 const width: usize = if (split) wt.moe_w / 2 else wt.moe_w;
@@ -350,6 +373,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             r.c.rank = 0;
             var native: @import("cuda_mixed_experts.zig").NS(S).Owned = undefined;
             native.rank = 0;
+            native.world = 2;
             native.split_shared = false;
             native.shared_width = wt.moe_w;
             for (0..3) |i| {

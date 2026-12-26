@@ -32,7 +32,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A non-final prompt chunk on one rank that nothing taps: its last layer's MLP stream and experts go unread.
         pub fn unreadTail(self: anytype) bool {
             const h = self.hooks;
-            return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null;
+            return self.m.collective == null and h.logits == .none and h.streams == 0 and h.keep == null and h.moe_add == null and h.prompt_rows == null;
         }
     };
 }

@@ -40,7 +40,6 @@ pub const families = cuda_families.families;
 pub fn offersStructures(comptime F: type, loaded: anytype, served: anytype) bool {
     return if (comptime std.mem.eql(u8, F.model_type, "ricursive")) loaded.backend.vtable.first_masked != null else served.backend.vtable.first_masked != null;
 }
-
 /// `tensorfold device`: the SMs this build's kernels are for, and every GPU the driver lists (cuda_device.zig).
 pub const kernel_sms = cuda_device.kernel_sms;
 pub const listGpus = cuda_device.list;
@@ -198,8 +197,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     if (o.myelin_day0) return @import("day0_cuda.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "unlimited-ocr")) return @import("uocr_cuda.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("cuda_qwen3.zig").open(a, gpa, io, o, problem, budget, windows);
-    switch (try open_family.special(a, gpa, io, o, problem)) {
-        .not_mine => {},
+    const on_volta = (try @import("cuda_sm70_refusal.zig").isVolta(a, o, false, targets, cuda_device.selectedCapability, problem)) orelse return null;
+    switch (try open_family.specialOn(a, gpa, io, o, on_volta, problem)) {
+        .not_mine => if (open_family.isFlashNextQwen4MoeOn(gpa, io, o, on_volta)) return openWith(@import("flashnext").qwen4_moe_native, a, gpa, io, o, problem),
         .opened => |engine| return engine,
     }
     inline for (registry) |F| if (std.mem.eql(u8, o.model_type, F.model_type) and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
