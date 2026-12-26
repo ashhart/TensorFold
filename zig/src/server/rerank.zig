@@ -6,6 +6,7 @@ const errors = @import("errors.zig");
 const openai = @import("openai.zig");
 const reply_text = @import("reply_text.zig");
 const model_text = @import("model_text.zig");
+const rerank_order = @import("rerank_order.zig");
 const wait = @import("wait_reason.zig");
 const refusals = @import("refusals.zig");
 const Server = @import("server.zig").Server;
@@ -34,8 +35,7 @@ const Ask = struct {
 /// #1895's default cap on a prompt's tokens: the model card's max_length.
 pub const max_length_default = 8192;
 
-/// One document's score and the label logits it came from.
-const Scored = struct { score: f64, yes: f64, no: f64 };
+const Scored = rerank_order.Scored;
 
 /// Compact separators and UTF-8 as it is.
 pub fn encode(a: Allocator, v: Value) Allocator.Error![]u8 {
@@ -402,12 +402,7 @@ fn message(a: Allocator, role: []const u8, words: []const u8) Allocator.Error!Va
 /// #1895's shape: `results` best first (equal scores in request order, cut to top_n), then `usage`.
 fn build(srv: *Server, cx: *Cx, ask: Ask, frame: *?Frame, scored: []const Scored, tokens: usize) errors.Refused!Value {
     const order = try cx.a.alloc(usize, scored.len);
-    for (order, 0..) |*o, i| o.* = i;
-    std.sort.insertion(usize, order, scored, struct {
-        fn before(s: []const Scored, x: usize, y: usize) bool {
-            return s[x].score > s[y].score;
-        }
-    }.before);
+    rerank_order.sort(scored, order);
     const n = @min(order.len, ask.top_n orelse order.len);
     const results = try cx.a.alloc(Value, n);
     for (order[0..n], results) |i, *item| {
