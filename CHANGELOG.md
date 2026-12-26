@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon HTP: added exact exp32, SwiGLU, and GQA attention kernels with host tests (#12006).
+
 - Server: write SSE JSON directly into the frame buffer (#12015).
 
 - CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
