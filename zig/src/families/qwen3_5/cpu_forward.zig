@@ -102,11 +102,15 @@ pub fn run(m: *const Model, s: *st.Scratch, segments: []const Segment, tokens: [
     for (tokens) |id| if (id >= c.vocab) return error.InvalidQwenToken;
     @memcpy(s.ids[0..total], tokens);
     perRow(m, &Embed{ .m = m, .s = s }, Embed.row, total);
+    var prepare_rope = true;
     for (m.blocks, 0..) |blk, i| {
         perRow(m, &Norm{ .s = s, .weight = blk.input_norm, .residual = i != 0 }, Norm.row, total);
         switch (blk.mixer) {
             .delta => |d| delta(m, s, d, i, segments, record, total),
-            .attention => |a| attention(m, s, a, i, segments, total),
+            .attention => |a| {
+                attention(m, s, a, i, segments, total, prepare_rope);
+                prepare_rope = false;
+            },
         }
         perRow(m, &Norm{ .s = s, .weight = blk.post_norm, .residual = true }, Norm.row, total);
         project(m, s, s.x, total, &.{ blk.gate, blk.up }, &.{ s.gate, s.up });
@@ -195,15 +199,18 @@ const Rotate = struct {
     cache: *st.Cache,
     layer: usize,
     base: usize,
+    prepare: bool,
     fn row(ro: *const Rotate, w: usize) void {
         const s = ro.s;
         const r = ro.base + w;
         const position = ro.cache.len + w;
-        for (0..c.query_heads) |h| ops.rotate(s.q[(r * c.query_heads + h) * c.head_dim ..][0..c.head_dim], position, s.queries[(r * c.query_heads + h) * c.head_dim ..][0..c.head_dim]);
+        const phase = &s.rope[r];
+        if (ro.prepare) phase.* = ops.rotaryRow(position);
+        for (0..c.query_heads) |h| ops.rotate(s.q[(r * c.query_heads + h) * c.head_dim ..][0..c.head_dim], phase, s.queries[(r * c.query_heads + h) * c.head_dim ..][0..c.head_dim]);
         const kv = ro.cache.blocks[ro.layer].attention;
         for (0..c.kv_heads) |h| {
             const dst = (h * ro.cache.capacity + position) * c.head_dim;
-            ops.rotate(s.knorm[(r * c.kv_heads + h) * c.head_dim ..][0..c.head_dim], position, kv.keys[dst..][0..c.head_dim]);
+            ops.rotate(s.knorm[(r * c.kv_heads + h) * c.head_dim ..][0..c.head_dim], phase, kv.keys[dst..][0..c.head_dim]);
             @memcpy(kv.values[dst..][0..c.head_dim], s.v[(r * c.kv_heads + h) * c.head_dim ..][0..c.head_dim]);
         }
     }
@@ -235,12 +242,12 @@ const Gate = struct {
     }
 };
 
-fn attention(m: *const Model, s: *st.Scratch, a: @import("cpu_model.zig").Attention, layer: usize, segments: []const Segment, total: usize) void {
+fn attention(m: *const Model, s: *st.Scratch, a: @import("cpu_model.zig").Attention, layer: usize, segments: []const Segment, total: usize, prepare_rope: bool) void {
     project(m, s, s.x, total, &.{ a.q, a.k, a.v }, &.{ s.qraw, s.k, s.v });
     perRow(m, &HeadNorm{ .s = s, .a = a }, HeadNorm.row, total);
     var base: usize = 0;
     for (segments) |seg| {
-        perRow(m, &Rotate{ .s = s, .cache = seg.cache, .layer = layer, .base = base }, Rotate.row, seg.rows);
+        perRow(m, &Rotate{ .s = s, .cache = seg.cache, .layer = layer, .base = base, .prepare = prepare_rope }, Rotate.row, seg.rows);
         var at: Attend = .{ .s = s, .cache = seg.cache, .layer = layer, .base = base };
         m.pool.run(&at, Attend.task, seg.rows * c.query_heads);
         base += seg.rows;

@@ -126,6 +126,7 @@ pub const Scratch = struct {
     qraw: []u16,
     knorm: []u16,
     queries: []u16,
+    rope: []mixers.ops.RotaryRow,
     gate: []u16,
     up: []u16,
     act: []u16,
@@ -149,6 +150,7 @@ pub const Scratch = struct {
         inline for (.{ "qkv", "gate", "up", "act" }) |name| @field(out, name) = try a.alloc(u16, rows * c.intermediate);
         out.qraw = try a.alloc(u16, rows * 2 * c.hidden);
         out.knorm = try a.alloc(u16, rows * c.kv_heads * c.head_dim);
+        out.rope = try a.alloc(mixers.ops.RotaryRow, rows);
         inline for (.{ "a", "b", "beta" }) |name| @field(out, name) = try a.alloc(u16, rows * c.linear_heads);
         out.g = try a.alloc(f32, rows * c.linear_heads);
         out.xp = try a.alloc(f32, rows * c.intermediate);
