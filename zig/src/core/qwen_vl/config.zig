@@ -29,8 +29,13 @@ pub const Config = struct {
     /// Qwen3-VL's DeepStack taps: the blocks, rising, after which a merger of its own reads the residual.
     deepstack: [max_deepstack]u32 = @splat(0),
     deepstack_len: u32 = 0,
+    external_proj: bool = false, // Ling-3.2-flash: disable_merger_proj=true with root linear_proj.{0,2}
 
     pub const max_deepstack = 4;
+
+    pub fn mergerMid(c: Config) u32 {
+        return if (c.external_proj) c.out_hidden else c.merged();
+    }
 
     /// The DeepStack taps, in block order.
     pub fn taps(c: *const Config) []const u32 {
@@ -84,6 +89,16 @@ pub const Config = struct {
         var c: Config = .{ .depth = 0, .hidden = 0, .heads = 0, .intermediate = 0, .out_hidden = 0, .patch = 0, .temporal = 0, .merge = 0, .positions = 0, .image_token = 0, .vision_start = 0, .vision_end = 0, .min_pixels = 56 * 56, .max_pixels = 28 * 28 * 1280, .rescale = 1.0 / 255.0, .mean = .{ 0.48145466, 0.4578275, 0.40821073 }, .std = .{ 0.26862954, 0.26130258, 0.27577711 } };
         inline for (.{ .{ "depth", "depth" }, .{ "hidden_size", "hidden" }, .{ "num_heads", "heads" }, .{ "intermediate_size", "intermediate" }, .{ "out_hidden_size", "out_hidden" }, .{ "patch_size", "patch" }, .{ "temporal_patch_size", "temporal" }, .{ "spatial_merge_size", "merge" }, .{ "num_position_embeddings", "positions" } }) |kv| {
             @field(c, kv[1]) = try positive(vc.object.get(kv[0]));
+        }
+        if (vc.object.get("disable_merger_proj")) |v| {
+            if (v != .bool) return error.VisionConfig;
+            if (v.bool) {
+                c.external_proj = true;
+                if (doc.object.get("text_config")) |tc| {
+                    if (tc != .object) return error.VisionConfig;
+                    c.out_hidden = try positive(tc.object.get("hidden_size"));
+                }
+            }
         }
         inline for (.{ .{ "image_token_id", "image_token" }, .{ "vision_start_token_id", "vision_start" }, .{ "vision_end_token_id", "vision_end" } }) |kv| {
             @field(c, kv[1]) = try positive(doc.object.get(kv[0]));
@@ -274,4 +289,39 @@ test "Qwen4-35B-A3B's published video processor file sets the video bounds" {
     try std.testing.expectEqual(@as(?u64, 25165824), c.video_max_pixels);
     try std.testing.expectEqual(@as(u64, 65536), c.min_pixels);
     try std.testing.expectEqual(@as(u64, 16777216), c.max_pixels);
+}
+
+test "disable_merger_proj enables external_proj, derives out_hidden from text_config, and refuses bad values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const with_ext = try std.mem.replaceOwned(
+        u8,
+        a,
+        sample_config,
+        "\"out_hidden_size\": 5120,",
+        "\"out_hidden_size\": 5120, \"disable_merger_proj\": true,",
+    );
+    try std.testing.expect(!std.mem.eql(u8, with_ext, sample_config));
+    const with_tc = try std.mem.replaceOwned(
+        u8,
+        a,
+        with_ext,
+        "\"vision_end_token_id\": 248054",
+        "\"vision_end_token_id\": 248054, \"text_config\": {\"hidden_size\": 4096}",
+    );
+    try std.testing.expect(!std.mem.eql(u8, with_tc, with_ext));
+    const c = (try Config.parse(a, with_tc, null, null)).?;
+    try std.testing.expect(c.external_proj);
+    try std.testing.expectEqual(@as(u32, 4096), c.out_hidden);
+    try std.testing.expectEqual(@as(u32, 4096), c.mergerMid());
+    const disabled = try std.mem.replaceOwned(u8, a, with_tc, "\"disable_merger_proj\": true", "\"disable_merger_proj\": false");
+    const c_off = (try Config.parse(a, disabled, null, null)).?;
+    try std.testing.expect(!c_off.external_proj);
+    try std.testing.expectEqual(@as(u32, 5120), c_off.out_hidden);
+    try std.testing.expectEqual(@as(u32, 4608), c_off.mergerMid());
+    const bad_flag = try std.mem.replaceOwned(u8, a, with_tc, "\"disable_merger_proj\": true", "\"disable_merger_proj\": 1");
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, bad_flag, null, null));
+    const bad_tc = try std.mem.replaceOwned(u8, a, with_tc, "\"hidden_size\": 4096", "\"hidden_size\": 0");
+    try std.testing.expectError(error.VisionConfig, Config.parse(a, bad_tc, null, null));
 }

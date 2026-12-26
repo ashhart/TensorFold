@@ -83,6 +83,9 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .url = "http://127.0.0.1:9" } } },
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .link = "en7" } } },
         .{ "--mcdma-produce", .{ .confidential = true, .remote_prefill = .{ .produce = "en7" } } },
+        .{ "--myelin", .{ .confidential = true, .myelin = true } },
+        .{ "--myelin-day0", .{ .confidential = true, .myelin_day0 = true } },
+        .{ "--myelin-cache-dir", .{ .confidential = true, .myelin_cache_dir = "/tmp/myelin-cache" } },
         .{ "--allow-myelin-install", .{ .confidential = true, .allow_myelin_install = true } },
     };
     for (sent) |c| {
@@ -506,4 +509,61 @@ test "spill age storage flags: the default is accepted and an explicit override 
     }
     try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{}));
     try std.testing.expectEqual(@as(?[]const u8, null), confidential.kept(.{ .spill_max_age_days = 7 }));
+}
+
+test "confidential: DeepSeek's start-up inputs given as flags start with no TF_* variable, and the variables stay refused (#10687)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sys = @import("sys");
+    const names = [_][:0]const u8{ "TF_DSV41_ASSETS", "TF_DSV41_ENGRAM_DIR", "TF_EXPERIMENTAL" };
+    var saved: [names.len]?[:0]u8 = undefined;
+    for (names, &saved) |name, *s| s.* = if (sys.getenv(name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer for (names, saved) |name, s| {
+        _ = if (s) |v| sys.env.setenv(name, v, 1) else sys.env.unsetenv(name);
+    };
+    const on = try parse(a, &.{ "m", "--confidential", "--dsv41-assets", "/srv/assets", "--dsv41-engram-dir", "/srv/engram", "--experimental", "deepseek", "--prompt-cache-gib", "0" });
+    try t.expectEqualStrings("/srv/assets", on.dsv41_assets.?);
+    try t.expectEqualStrings("deepseek", sys.getenv("TF_EXPERIMENTAL").?);
+    // the start-up environment is what --confidential reads: the flags' settings are not in it
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/bin");
+    try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &env));
+    try env.put("TF_DSV41_ASSETS", "/srv/assets");
+    try t.expect(try confidential.refusal(a, on, &env) != null);
+    var u: cli.Usage = .{};
+    try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--experimental", "glm" }, &u));
+}
+
+test "confidential: the launcher's DeepSeek handoff starts from --experimental alone, and a caller's TF_* variable stays refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sys = @import("sys");
+    const handoff = @import("checkpoint_cli").dsv41_handoff;
+    const saved = if (sys.getenv("TF_EXPERIMENTAL")) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer _ = if (saved) |v| sys.env.setenv("TF_EXPERIMENTAL", v, 1) else sys.env.unsetenv("TF_EXPERIMENTAL");
+    const on = try parse(a, &.{ "m", "--confidential", "--experimental", "deepseek", "--prompt-cache-gib", "0" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "/bin");
+    // the child parses the same argv, so what it refuses is what the handoff put in its environment
+    const child = try handoff.buildHandoffEnv(a, &env, on.experimental != null);
+    try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &child.environ_map));
+    try env.put("TF_EXPERIMENTAL", "deepseek");
+    const named = try handoff.buildHandoffEnv(a, &env, on.experimental != null);
+    try t.expect(std.mem.indexOf(u8, (try confidential.refusal(a, on, &named.environ_map)).?, "TF_EXPERIMENTAL") != null);
+}
+
+test "confidential: the engine is told, so DeepSeek opens one rank when neither --tp nor --rank is given (#10687)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const o = try cli.request(a, "d", "deepseek_v41", try parse(a, &.{ "m", "--confidential", "--prompt-cache-gib", "0" }));
+    try t.expect(o.confidential and !o.given.tp and !o.given.rank);
+    try t.expectEqual(@as(u32, 1), o.tp);
+    // the control: without the flag the engine keeps its own default
+    try t.expect(!(try cli.request(a, "d", "deepseek_v41", try parse(a, &.{"m"}))).confidential);
 }

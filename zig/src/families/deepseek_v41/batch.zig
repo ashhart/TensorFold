@@ -95,8 +95,7 @@ pub const Batch = struct {
         errdefer if (assembled) b.deinit() else gpa.destroy(b);
         const r = f.runner;
         // graphs as the one-slot forward's default (served: on unless TF_DSV41_GRAPHS=0; the gates' drivers: off)
-        var s = try graphs.Settings.fromEnvOr(f.graphs_default);
-        if (f.layer_hash != null) s.on = false;
+        const s = try resolveGraphSettings(f);
         var tab = try Table.init(r.d, cap);
         errdefer if (!assembled) tab.deinit();
         const pend = try gpa.alloc(?Pend, ss.n);
@@ -332,6 +331,8 @@ pub const Batch = struct {
             for (parts, 0..) |sp, pi| {
                 if (sp[0] == sp[1]) continue;
                 b.span = sp;
+                g.piecewise.current = cs;
+                g.piecewise.span = sp;
                 const pk: graphs.Key = .{ .rows = key.rows, .ctx = key.ctx, .part = if (at == null) 0 else @intCast(pi + 1) };
                 const t0 = ph.nowNs();
                 const out = try g.cache.run(pk, r.stream, fp, .{ .ctx = b, .run = body });
@@ -552,6 +553,13 @@ pub const Batch = struct {
 
     const fingerprint = batch_graph.fingerprint;
 };
+
+/// Multi-slot graph settings: disabled whenever layer-hash diagnostics are active (SSD uses piecewise graphs).
+pub fn resolveGraphSettings(f: *const fwd.Forward) !graphs.Settings {
+    var s = try graphs.Settings.fromEnvOr(f.graphs_default);
+    if (f.layer_hash != null) s.on = false;
+    return s;
+}
 
 /// Row-mode options for multi-slot batches: pin batch-invariant dispatch so peers cannot alter reductions.
 pub fn rowOptions(f: *const fwd.Forward) block.Options {

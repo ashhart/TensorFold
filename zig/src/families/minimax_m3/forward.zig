@@ -6,6 +6,7 @@ const cfg = @import("config.zig");
 const st = @import("state.zig");
 const vision = @import("vision.zig");
 const wts = @import("weights.zig");
+const sched = @import("forward_schedule.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const Model = @import("model.zig").Model;
@@ -149,48 +150,13 @@ pub fn runShared(m: *const Model, s: *st.Scratch, segments: []const Segment, ids
         @memcpy(s.ids.slice(u32, n), ids);
     }
     if (out.draw != null and (out.all or segments.len != 1)) return error.InvalidMiniMaxSegments;
-    const h: usize = c.hidden;
-    const nr: u32 = @intCast(n);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const t0 = if (out.timing != null) seconds() else 0;
     const cb = m.queue.commandBuffer();
-    const x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
-    const W = m.weights;
-    embed(x, out.ids orelse b(s.ids), n);
-    if (out.images.len > 0) {
-        if (segments.len != 1) return error.InvalidMiniMaxSegments;
-        const p0 = segments[0].cache.len;
-        for (out.images) |span| {
-            const lo = @max(span.at, p0);
-            const hi = @min(span.at + span.n, p0 + n);
-            if (lo >= hi) continue;
-            const v = m.vision orelse return error.NoMiniMaxVision;
-            v.inject(x.e, span.rows.at((lo - span.at) * h * 2), .{ .buf = s.resid, .off = (lo - p0) * h * 4 }, @intCast(hi - lo));
-        }
-    }
-    const normed = Args{ .rows = nr, .width = c.hidden, .eps = c.eps };
-    x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
-    for (W.layers[0..c.layers], 0..) |l, i| {
-        try layer(x, segments, l, i, n, if (i + 1 < c.layers) W.layers[i + 1].input_norm else null);
-        // the residual after a tapped layer, every row, into the drafter's features
-        if (out.taps) |tb| if (m.tap_at[i] >= 0) {
-            x.e.setPipeline(m.tap);
-            x.e.setBuffer(s.resid, 0, 0);
-            x.e.setValue([4]u32{ nr, c.hidden, m.taps, @intCast(m.tap_at[i]) }, 1);
-            x.e.setBuffer(tb.buf, tb.off, 2);
-            x.e.dispatchThreads(mtl.Size.of(c.hidden, n, 1), mtl.Size.of(256, 1, 1));
-        };
-    }
-    if (out.all) {
-        x.glue(.norm, normed, &.{ b(s.resid), t(W.norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
-        try x.project(W.head, s.x, 0, s.logits_all, 0, n);
-    } else {
-        x.glue(.norm, normed, &.{ bo(s.resid, (n - 1) * h * 4), t(W.norm), A, b(s.x) }, .{ 1, 1, 1 }, .{ 256, 1, 1 }, true);
-        try x.project(W.head, s.x, 0, segments[0].cache.logits, 0, 1);
-        if (out.draw) |d| pick(x, segments[0].cache.logits, d);
-    }
-    x.e.end();
+    const bd: Bind = .{ .x = .{ .e = cb.compute(.serial), .m = m, .s = s }, .segments = segments, .n = n, .out = out };
+    try sched.run(&bd);
+    bd.x.e.end();
     if (out.timing) |tm| tm.encode += seconds() - t0;
     cb.commit();
     if (out.flight) |f| {
@@ -204,6 +170,166 @@ pub fn runShared(m: *const Model, s: *st.Scratch, segments: []const Segment, ids
     }
     if (out.timing) |tm| tm.gpu += cb.gpuSeconds();
 }
+
+/// The shared forward schedule's Metal binding: the encoder, its segments, rows and outputs.
+pub const Bind = struct {
+    x: Enc,
+    segments: []const Segment,
+    n: usize,
+    out: Out,
+
+    pub fn layers(bd: *const Bind) usize {
+        return bd.x.m.config.layers;
+    }
+
+    pub fn rows(bd: *const Bind) usize {
+        return bd.n;
+    }
+
+    pub fn tail(bd: *const Bind) usize {
+        _ = bd;
+        return 0;
+    }
+
+    pub fn embed(bd: *const Bind) !void {
+        embedRows(bd.x, bd.out.ids orelse b(bd.x.s.ids), bd.n);
+    }
+
+    pub fn images(bd: *const Bind) !void {
+        const m = bd.x.m;
+        const s = bd.x.s;
+        const h: usize = m.config.hidden;
+        if (bd.out.images.len > 0) {
+            if (bd.segments.len != 1) return error.InvalidMiniMaxSegments;
+            const p0 = bd.segments[0].cache.len;
+            for (bd.out.images) |span| {
+                const lo = @max(span.at, p0);
+                const hi = @min(span.at + span.n, p0 + bd.n);
+                if (lo >= hi) continue;
+                const v = m.vision orelse return error.NoMiniMaxVision;
+                v.inject(bd.x.e, span.rows.at((lo - span.at) * h * 2), .{ .buf = s.resid, .off = (lo - p0) * h * 4 }, @intCast(hi - lo));
+            }
+        }
+    }
+
+    pub fn inputNorm(bd: *const Bind) !void {
+        const c = &bd.x.m.config;
+        const s = bd.x.s;
+        const W = bd.x.m.weights;
+        const normed = Args{ .rows = @intCast(bd.n), .width = c.hidden, .eps = c.eps };
+        bd.x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ bd.n, 1, 1 }, .{ 1024, 1, 1 }, true);
+    }
+
+    pub fn attnInputs(bd: *const Bind, i: usize) !void {
+        const s = bd.x.s;
+        try bd.x.project(bd.x.m.weights.layers[i].attn.qkv, s.x, 0, s.q, 0, bd.n);
+    }
+
+    pub fn attend(bd: *const Bind, i: usize, from: usize) !void {
+        _ = from;
+        const l = bd.x.m.weights.layers[i];
+        var base: usize = 0;
+        for (bd.segments) |seg| {
+            try attention(bd.x, seg.cache, l.attn, i, base, seg.rows);
+            base += seg.rows;
+        }
+    }
+
+    /// The o projection and its residual add normed by `l.post_norm`.
+    pub fn attnOut(bd: *const Bind, i: usize, from: usize) !void {
+        _ = from;
+        const x = bd.x;
+        const c = &x.m.config;
+        const s = x.s;
+        const l = x.m.weights.layers[i];
+        const normed = Args{ .rows = @intCast(bd.n), .width = c.hidden, .eps = c.eps };
+        try x.project(l.attn.o, s.o, 0, s.y, 0, bd.n);
+        x.glue(.add_norm, normed, &.{ b(s.resid), b(s.y), t(l.post_norm), A, b(s.x) }, .{ bd.n, 1, 1 }, .{ 1024, 1, 1 }, true);
+    }
+
+    /// Dense or routed feed-forward and its residual add normed by the next layer's input norm.
+    pub fn feedForward(bd: *const Bind, i: usize, from: usize) !void {
+        _ = from;
+        const x = bd.x;
+        const m = x.m;
+        const s = x.s;
+        const c = &m.config;
+        const h: usize = c.hidden;
+        const n = bd.n;
+        const nr: u32 = @intCast(n);
+        const W = m.weights;
+        const l = W.layers[i];
+        const normed = Args{ .rows = nr, .width = c.hidden, .eps = c.eps };
+        const next: ?wts.Tensor = if (i + 1 < c.layers) W.layers[i + 1].input_norm else null;
+        switch (l.ffn) {
+            .dense => |d| {
+                try mlp(x, d, s.y, n, c.dense_intermediate);
+                if (next) |w| {
+                    x.glue(.add_norm, normed, &.{ b(s.resid), b(s.y), t(w), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
+                } else x.glue(.add, Args{ .rows = nr, .width = c.hidden }, &.{ b(s.resid), b(s.y), A }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
+            },
+            .moe => |e| {
+                x.glue(.router, Args{ .rows = nr, .width = c.hidden, .heads = c.experts }, &.{ b(s.x), t(e.router), A, b(s.logits32) }, .{ c.experts / 8, (n + 7) / 8, 1 }, .{ 256, 1, 1 }, true);
+                // a decode window's picks and its slots by expert in one threadgroup; a prompt chunk's picks a row each
+                if (n > st.batch_rows) {
+                    x.glue(.route_pick, Args{ .rows = nr, .width = c.experts, .heads = c.topk }, &.{ b(s.logits32), t(e.bias), A, b(s.pick), b(s.wts) }, .{ n, 1, 1 }, .{ 32, 1, 1 }, true);
+                } else x.glue(.route_groups, Args{ .rows = nr, .width = c.experts, .heads = c.topk }, &.{ b(s.logits32), t(e.bias), A, b(s.pick), b(s.wts), b(s.groups), b(s.members) }, .{ 1, 1, 1 }, .{ 32 * n, 1, 1 }, true);
+                const slots = n * c.topk;
+                const inter: u32 = c.moe_intermediate;
+                const act = Args{ .rows = @intCast(slots), .width = inter, .stride = 2 * inter, .alpha = c.swiglu_alpha, .limit = c.swiglu_limit };
+                if (n > st.batch_rows) {
+                    try expertsByExpert(x, e, n, act);
+                } else {
+                    var gu = e.gu;
+                    gu.repeat = c.topk;
+                    try x.experts(gu, s.x, s.egu, s.pick, slots);
+                    x.glue(.swiglu, act, &.{ b(s.egu), A, b(s.ea) }, .{ inter, slots, 1 }, .{ 256, 1, 1 }, false);
+                    try x.experts(e.down, s.ea, s.ey, s.pick, slots);
+                }
+                try mlp(x, e.shared, s.shared, n, c.shared_intermediate);
+                const madd = Args{ .rows = nr, .width = c.hidden, .heads = c.topk, .eps = c.eps, .scale = c.routed_scale };
+                if (next) |w| {
+                    x.glue(.moe_add_norm, madd, &.{ b(s.resid), b(s.ey), b(s.pick), b(s.wts), b(s.shared), t(w), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
+                } else x.glue(.moe_add, madd, &.{ b(s.resid), b(s.ey), b(s.pick), b(s.wts), b(s.shared), A }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
+            },
+        }
+    }
+
+    /// The residual after a tapped layer, every row, into the drafter's features.
+    pub fn afterLayer(bd: *const Bind, i: usize) !void {
+        const x = bd.x;
+        const m = x.m;
+        const s = x.s;
+        const c = &m.config;
+        if (bd.out.taps) |tb| if (m.tap_at[i] >= 0) {
+            x.e.setPipeline(m.tap);
+            x.e.setBuffer(s.resid, 0, 0);
+            x.e.setValue([4]u32{ @intCast(bd.n), c.hidden, m.taps, @intCast(m.tap_at[i]) }, 1);
+            x.e.setBuffer(tb.buf, tb.off, 2);
+            x.e.dispatchThreads(mtl.Size.of(c.hidden, bd.n, 1), mtl.Size.of(256, 1, 1));
+        };
+    }
+
+    /// The final norm and head: every row's logits, or the last row's and its optional draw.
+    pub fn finish(bd: *const Bind) !void {
+        const x = bd.x;
+        const m = x.m;
+        const s = x.s;
+        const c = &m.config;
+        const h: usize = c.hidden;
+        const n = bd.n;
+        const W = m.weights;
+        const normed = Args{ .rows = @intCast(n), .width = c.hidden, .eps = c.eps };
+        if (bd.out.all) {
+            x.glue(.norm, normed, &.{ b(s.resid), t(W.norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
+            try x.project(W.head, s.x, 0, s.logits_all, 0, n);
+        } else {
+            x.glue(.norm, normed, &.{ bo(s.resid, (n - 1) * h * 4), t(W.norm), A, b(s.x) }, .{ 1, 1, 1 }, .{ 256, 1, 1 }, true);
+            try x.project(W.head, s.x, 0, bd.segments[0].cache.logits, 0, 1);
+            if (bd.out.draw) |d| pick(x, bd.segments[0].cache.logits, d);
+        }
+    }
+};
 
 fn seconds() f64 {
     var ts: std.c.timespec = undefined;
@@ -251,61 +377,11 @@ fn pick(x: Enc, logits: mtl.Buffer, d: Draw) void {
 }
 
 /// Embeddings of the token ids at `ids` (n of them) into the residual.
-fn embed(x: Enc, ids: B, n: usize) void {
+fn embedRows(x: Enc, ids: B, n: usize) void {
     const c = &x.m.config;
     const E = x.m.weights.embed;
     const args = Args{ .rows = @intCast(n), .width = c.hidden, .bits = E.bits, .group = @intCast(E.group) };
     x.glue(.embed, args, &.{ ids, bo(E.w, E.w_off), bo(E.scales, E.s_off), bo(E.biases, E.b_off), A, b(x.s.resid) }, .{ c.hidden, n, 1 }, .{ 256, 1, 1 }, false);
-}
-
-/// Layer `i` on every segment's rows (s.x their input norm); its last add norms the residual by `next`.
-fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, next: ?wts.Tensor) !void {
-    const m = x.m;
-    const s = x.s;
-    const c = &m.config;
-    const h: usize = c.hidden;
-    const nr: u32 = @intCast(n);
-    const normed = Args{ .rows = nr, .width = c.hidden, .eps = c.eps };
-    try x.project(l.attn.qkv, s.x, 0, s.q, 0, n);
-    var base: usize = 0;
-    for (segments) |seg| {
-        try attention(x, seg.cache, l.attn, i, base, seg.rows);
-        base += seg.rows;
-    }
-    try x.project(l.attn.o, s.o, 0, s.y, 0, n);
-    x.glue(.add_norm, normed, &.{ b(s.resid), b(s.y), t(l.post_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
-    switch (l.ffn) {
-        .dense => |d| {
-            try mlp(x, d, s.y, n, c.dense_intermediate);
-            if (next) |w| {
-                x.glue(.add_norm, normed, &.{ b(s.resid), b(s.y), t(w), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
-            } else x.glue(.add, Args{ .rows = nr, .width = c.hidden }, &.{ b(s.resid), b(s.y), A }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
-        },
-        .moe => |e| {
-            x.glue(.router, Args{ .rows = nr, .width = c.hidden, .heads = c.experts }, &.{ b(s.x), t(e.router), A, b(s.logits32) }, .{ c.experts / 8, (n + 7) / 8, 1 }, .{ 256, 1, 1 }, true);
-            // a decode window's picks and its slots by expert in one threadgroup; a prompt chunk's picks a row each
-            if (n > st.batch_rows) {
-                x.glue(.route_pick, Args{ .rows = nr, .width = c.experts, .heads = c.topk }, &.{ b(s.logits32), t(e.bias), A, b(s.pick), b(s.wts) }, .{ n, 1, 1 }, .{ 32, 1, 1 }, true);
-            } else x.glue(.route_groups, Args{ .rows = nr, .width = c.experts, .heads = c.topk }, &.{ b(s.logits32), t(e.bias), A, b(s.pick), b(s.wts), b(s.groups), b(s.members) }, .{ 1, 1, 1 }, .{ 32 * n, 1, 1 }, true);
-            const slots = n * c.topk;
-            const inter: u32 = c.moe_intermediate;
-            const act = Args{ .rows = @intCast(slots), .width = inter, .stride = 2 * inter, .alpha = c.swiglu_alpha, .limit = c.swiglu_limit };
-            if (n > st.batch_rows) {
-                try expertsByExpert(x, e, n, act);
-            } else {
-                var gu = e.gu;
-                gu.repeat = c.topk;
-                try x.experts(gu, s.x, s.egu, s.pick, slots);
-                x.glue(.swiglu, act, &.{ b(s.egu), A, b(s.ea) }, .{ inter, slots, 1 }, .{ 256, 1, 1 }, false);
-                try x.experts(e.down, s.ea, s.ey, s.pick, slots);
-            }
-            try mlp(x, e.shared, s.shared, n, c.shared_intermediate);
-            const madd = Args{ .rows = nr, .width = c.hidden, .heads = c.topk, .eps = c.eps, .scale = c.routed_scale };
-            if (next) |w| {
-                x.glue(.moe_add_norm, madd, &.{ b(s.resid), b(s.ey), b(s.pick), b(s.wts), b(s.shared), t(w), A, b(s.x) }, .{ n, 1, 1 }, .{ 1024, 1, 1 }, true);
-            } else x.glue(.moe_add, madd, &.{ b(s.resid), b(s.ey), b(s.pick), b(s.wts), b(s.shared), A }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
-        },
-    }
 }
 
 /// A chunk's routed experts by expert (each expert's weights read once): sorted, gate|up, SwiGLU, down back to s.ey.

@@ -243,3 +243,38 @@ test "FSR heat: unset, the same demands evict as CLOCK did, and use counts are l
     try std.testing.expect(try hot.peek(0) == null and try hot.peek(3) != null);
     try std.testing.expectEqual(hand, hot.hand);
 }
+
+test "FSR read-ahead is counted as used, late or wasted" {
+    var c = try Cache.init(a, 8, 3);
+    defer c.deinit();
+    for ([_]usize{ 4, 5, 6 }) |k| try c.publish((try c.reserve(k, true)).?); // read ahead for the group 4..7
+    try fill(&c, &.{4}); // demanded at the group's next demand
+    c.release();
+    c.passed(4, 4);
+    try fill(&c, &.{5}); // demanded one round later
+    c.release();
+    c.passed(4, 4);
+    try std.testing.expectEqual(@as(u64, 0), c.ahead_wasted);
+    try fill(&c, &.{ 5, 0 }); // 6 leaves without a demand; a second use of 5 counts nothing
+    c.release();
+    try std.testing.expect(try c.peek(6) == null);
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_used);
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_late);
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_wasted);
+    try fill(&c, &.{1}); // displacing a demanded expert is not a wasted read-ahead
+    c.release();
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_wasted);
+}
+
+test "FSR a forecast that gives its slot back leaves the read-ahead it displaced uncounted" {
+    var c = try Cache.init(a, 8, 1);
+    defer c.deinit();
+    try c.publish((try c.reserve(4, true)).?);
+    const unread = (try c.reserve(5, true)).?; // displaces 4, which nothing demanded
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_wasted);
+    try c.giveBack(unread);
+    try std.testing.expectEqual(@as(u64, 0), c.ahead_wasted);
+    try fill(&c, &.{4});
+    c.release();
+    try std.testing.expectEqual(@as(u64, 1), c.ahead_used);
+}

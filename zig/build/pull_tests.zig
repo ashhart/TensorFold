@@ -11,7 +11,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "native_engines", .module = engines }},
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core } },
     }) }));
     b.step("test-rm-host", "Checkpoint removal in a temporary cache: shared blobs, refs, dry runs, refusals and links out").dependOn(&rm.step);
     test_step.dependOn(&rm.step);
@@ -24,6 +24,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     }) }));
     b.step("test-artifact-transaction-host", "Pinned target/drafter resolution and recoverable cache publication").dependOn(&artifact.step);
     test_step.dependOn(&artifact.step);
+    const delta = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/delta_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core } },
+    }) }));
+    b.step("test-tfdelta-cli-host", "tensorfold delta: packs made and applied, cached models, refusals and exit codes").dependOn(&delta.step);
+    test_step.dependOn(&delta.step);
     if (target.result.os.tag != .windows) { // its fixture is plain files under std.testing.tmpDir; the one POSIX item is `follow`'s rotation check on the stat inode
         const journal_log = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/cli/journal_log.zig"), .target = target, .optimize = optimize }) }));
         b.step("test-journal-log-host", "tensorfold log over a fixture journal and request-log file: list, show, --json and follow across a rotation").dependOn(&journal_log.step);

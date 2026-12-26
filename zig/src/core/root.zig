@@ -1,61 +1,59 @@
 //! Backend-neutral engine parts: checkpoint files, the CUDA draft-depth rule, the copy index, the tokenizer.
-pub const stall_timeout = @import("stall_timeout.zig");
 pub const bos_sink_guard = @import("bos_sink_guard/root.zig");
 pub const graph_tp = @import("graph_tp/root.zig");
 pub const draft_tree_budget = @import("draft_tree_budget/root.zig");
-pub const slot_compactor = @import("slot_compactor/root.zig");
+pub const spec_tree_universal = @import("spec_tree_universal/root.zig");
 pub const moe_hetero = @import("moe_hetero/root.zig");
 pub const weight_readout = @import("weight_readout/root.zig");
 pub const mode_sampling = @import("mode_sampling/root.zig");
-pub const kv_exponent_pack = @import("kv_exponent_pack/root.zig");
-pub const boot_manifest = @import("boot_manifest/root.zig");
 pub const zero_trust = @import("zero_trust/root.zig");
-pub const edit_copy_drafter = @import("edit_copy_drafter/root.zig");
-pub const day0_admit = @import("myelin/day0_admit.zig");
+pub const model_check = @import("model_check/root.zig");
+pub const myelin_day0_admit = if (@import("myelin_build_options").enabled) @import("tf_myelin_day0_admit") else struct {
+    pub fn config(_: @import("std").mem.Allocator, _: []const u8, _: *[]const u8) !?void {
+        return null;
+    }
+};
 
 pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("benchmark_group.zig");
-pub const metal_vm = @import("metal_vm/root.zig");
 pub const ue8m0_codec = @import("ue8m0_codec/root.zig");
 pub const tier_hud = @import("tier_hud/root.zig");
-pub const moe_expert_prefetch = @import("moe_expert_prefetch/root.zig");
 pub const espa_expert_stream = @import("espa_expert_stream/root.zig");
 pub const prefill_sched = @import("prefill_sched/root.zig");
-pub const fair_scheduler = @import("fair_scheduler/root.zig");
 pub const kv_compress_lossless = @import("kv_compress_lossless");
-pub const roofline_banner = @import("roofline_banner/root.zig");
+pub const prop = @import("prop/root.zig");
+pub const refined = @import("refined/root.zig");
 pub const warm_pool = @import("warm_pool/root.zig");
-pub const moe_grouped_fc1 = @import("moe_grouped_fc1/root.zig");
+pub const stream_load = @import("stream_load/root.zig");
+pub const stream_load_files = @import("stream_load_files.zig");
+pub const boot_card = @import("fluid/boot_card.zig");
 pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
+pub const unserved = @import("unserved.zig");
 pub const safetensors = @import("safetensors.zig");
 pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
-pub const glp_steer = @import("glp_steer/root.zig");
+pub const gguf_forward = @import("gguf_forward.zig");
+pub const agent_hibernate = @import("agent_hibernate/root.zig");
 pub const fitq = @import("fitq.zig");
+pub const utq = @import("utq/utq.zig");
 pub const npy = @import("npy.zig");
 pub const exl3_format = @import("exl3_format.zig");
 pub const exl3_ngram = @import("exl3_ngram.zig");
 pub const exlr8 = @import("exlr8.zig");
 pub const eaq_container = @import("eaq_container.zig");
 pub const digest_cache = @import("digest_cache.zig");
-pub const inflight_prefix = @import("inflight_prefix/root.zig");
 /// Opt-in host-RAM LRU of merged vision embeddings, content-keyed: see vision_embed_cache.zig.
 pub const vision_embed_cache = @import("vision_embed_cache.zig");
-pub const kv_brain = @import("kv_brain/kv_brain.zig");
 pub const checkpoint_identity = @import("checkpoint_identity.zig");
 pub const disk_checkpoint_identity = @import("disk_checkpoint_identity.zig");
 pub const artifact_resolution = @import("artifact_resolution.zig");
-pub const deployment_fit = @import("deployment_fit.zig");
 pub const tier_residency = @import("tier_residency/root.zig");
 pub const low_memory_plan = @import("low_memory_plan.zig");
-pub const low_memory_plan_bridge = @import("low_memory_plan_bridge.zig");
 pub const fit_request = @import("fit_request.zig");
 pub const hetero_tp_plan = @import("hetero_tp_plan/root.zig");
 pub const parallel = @import("parallel.zig");
-/// Split-invariant streamed tool-call assembler and argument schema guard: see stream_tool_guard/root.zig.
-pub const stream_tool_guard = @import("stream_tool_guard/root.zig");
 pub const fit_domains = @import("fit_domains.zig");
 pub const fit_receipt = @import("fit_receipt.zig");
 pub const fit_contract = @import("fit_contract.zig");
@@ -74,9 +72,6 @@ pub const direct_gather = @import("direct_gather.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const checkpoint_host = checkpoint; // the name the engine module (tensorfold.zig) also gives it
 pub const draft_depth = @import("draft_depth.zig");
-/// SoloSpec adapter forge: training plan and the exactness receipt that gates publication.
-pub const solospec_forge = @import("solospec_forge/root.zig");
-pub const spec_horizon = @import("spec_horizon/root.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
@@ -86,16 +81,16 @@ pub const proposal_rows = @import("proposal_rows.zig");
 pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
 pub const wav = @import("wav.zig"); // reference clips in, speech out
 pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders that read clips in
-pub const gpu_preflight = @import("gpu_preflight/root.zig");
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
+pub const json_typed = @import("json_typed.zig");
+pub const derive = @import("derive/root.zig");
 pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
 pub const lora_merge = @import("lora_merge_dir.zig");
 pub const runtime_lora = @import("runtime_lora.zig"); // exact PEFT overlays, never merged; MOSS-Image serves them
 pub const quant = @import("quant/quant.zig");
-pub const proxy_lm_head = @import("proxy_lm_head/root.zig");
 /// Diffusion host primitives every image and video family shares: seeded latents, FP32 schedulers and CFG.
 pub const diffusion = @import("diffusion/root.zig");
 // dflash_* contracts sit beside this file, deliberately unexported here; bound core roots re-export them.
@@ -111,6 +106,8 @@ pub const tune_runner = @import("tune_runner.zig");
 pub const norms_ref = @import("norms_ref.zig");
 pub const l2_ref = @import("l2_ref.zig");
 pub const act_ref = @import("act_ref.zig");
+/// GEGLU through the exact erf GELU in fp32 steps, with an fp32 erf rounded once.
+pub const geglu_erf = @import("geglu_erf.zig");
 /// Byte-split-proof streaming parser for thinking, prose and tool calls: see stream_tool/root.zig.
 pub const stream_tool = @import("stream_tool/root.zig");
 pub const bf16_round = @import("bf16_round");
@@ -130,6 +127,9 @@ pub const nvfp4_round = @import("nvfp4_round.zig");
 /// The NVFP4 W4A16 gate/up prefill contract: exact decode, packed tiles and K16 step sums on the host.
 pub const w4a16_gate_up = @import("w4a16_gate_up.zig");
 pub const index_rows = @import("index_rows.zig");
+/// Lossless entropy coding of MXFP4 and FP8 weights: 32 lanes a stream, decoded in the registers that multiply.
+pub const entropy_weight = @import("entropy_weight.zig");
+pub const entropy_weight_load = @import("entropy_weight_load.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -158,39 +158,28 @@ pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
-pub const kv_defrag = @import("kv_defrag/root.zig");
-pub const kv_brain_store = @import("kv_brain_store/root.zig");
-pub const kv_offload_tier = @import("kv_offload_tier/root.zig");
-pub const adaptive_effort = @import("adaptive_effort/root.zig");
-pub const kv_ring_window = @import("kv_ring_window/root.zig");
 pub const loop_order = @import("loop_order.zig");
+pub const loopback = @import("loopback.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
 pub const draft_metadata = @import("draft_metadata.zig");
 pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
-pub const prefix_index = @import("prefix_index/root.zig");
 pub const state_walk = @import("state_walk.zig");
-/// Shared prefix KV pages, prefill coalescing and copy-on-write branches: see cow_prefix_tree/root.zig.
-pub const cow_prefix_tree = @import("cow_prefix_tree/root.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
+pub const scope = @import("scope/root.zig");
 pub const cuda_vmm_sleep = @import("cuda_vmm_sleep.zig");
 pub const cuda_vmm_sleep_cuda = @import("cuda_vmm_sleep_cuda.zig");
-pub const turn_branch_ledger = @import("turn_branch_ledger/root.zig");
 
 test {
     _ = zero_trust;
-    _ = edit_copy_drafter;
     _ = bos_sink_guard;
-    _ = metal_vm;
-    _ = roofline_banner;
     _ = warm_pool;
-    _ = moe_grouped_fc1;
+    _ = stream_load_files;
+    _ = boot_card;
     _ = ue8m0_codec;
-    _ = moe_expert_prefetch;
     _ = espa_expert_stream;
     _ = prefill_sched;
-    _ = fair_scheduler;
     _ = rope_words;
     _ = nanbeige43;
     _ = sparse_index;
@@ -201,6 +190,7 @@ test {
     _ = nvfp4_round;
     _ = w4a16_gate_up;
     _ = index_rows;
+    _ = entropy_weight;
     _ = torch_pth;
     _ = wav;
     _ = y4m;
@@ -222,7 +212,6 @@ test {
     _ = shard_edit;
     _ = lora_merge;
     _ = quant;
-    _ = proxy_lm_head;
     _ = diffusion;
     _ = runtime_lora;
     _ = quant.gptq;
@@ -233,16 +222,15 @@ test {
     _ = nvfp4_slice;
     _ = registry;
     _ = tuning;
-    _ = stream_tool_guard;
     _ = norms_ref;
     _ = l2_ref;
     _ = act_ref;
+    _ = geglu_erf;
     _ = bf16_round;
     _ = joint_schema;
     _ = embed_ref;
     _ = contract;
     _ = tree_round;
-    _ = gpu_preflight;
     _ = attention_ref;
     _ = attention_range;
     _ = gdn_prep_ref;
@@ -259,13 +247,15 @@ test {
     _ = checkpoint;
     _ = @import("checkpoint_prefetch.zig");
     _ = @import("checkpoint_direct.zig");
+    _ = @import("checkpoint_stream_test.zig");
     _ = @import("dfloat11.zig");
     _ = dfloat11_config;
     _ = @import("checkpoint_coded_test.zig");
+    _ = @import("checkpoint_entropy_test.zig");
+    _ = @import("checkpoint_plan_test.zig");
     _ = @import("checkpoint_fitq.zig");
     _ = checkpoint_identity;
     _ = artifact_resolution;
-    _ = deployment_fit;
     _ = tier_residency;
     _ = low_memory_plan;
     _ = parallel;
@@ -277,10 +267,10 @@ test {
     _ = direct_gather;
     _ = frame_rounds;
     _ = draft_depth;
-    _ = solospec_forge;
     _ = prompt_tail;
     _ = @import("copy_index.zig");
     _ = ids_json;
+    _ = json_typed;
     _ = pipeline_registry;
     _ = proposal_vocab;
     _ = proposal_rows;
@@ -292,20 +282,15 @@ test {
     _ = image_rows;
     _ = stream_tool;
     _ = @import("nvfp4_fixture_test.zig");
+    _ = @import("quant_decoders_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
+    _ = unserved;
     _ = kv_pool;
-    _ = kv_defrag;
     _ = kv_prompts;
-    _ = prefix_index;
     _ = state_walk;
-    _ = cow_prefix_tree;
     _ = vision_embed_cache;
-    _ = kv_brain;
     _ = kv_compress_lossless;
-    _ = kv_offload_tier;
-    _ = turn_branch_ledger;
-    _ = session_affinity;
 }
 
 pub const frame_rounds = @import("frame_rounds.zig");
@@ -331,8 +316,6 @@ pub const hc_pointwise_contract = @import("contract/hc_pointwise.zig");
 pub const dflash_checkpoint = @import("dflash_checkpoint.zig");
 pub const fsr_trace = @import("fsr/trace.zig");
 
-pub const cow_prefix = @import("cow_prefix/root.zig");
 pub const solospec = @import("solospec/root.zig");
 pub const gumbel_verify = @import("gumbel_verify/root.zig");
-pub const swarm_router = @import("swarm_router/root.zig");
-pub const session_affinity = @import("session_affinity/root.zig");
+pub const env_seam = @import("env_seam/root.zig");

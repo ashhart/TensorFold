@@ -26,7 +26,7 @@ kernel void k3_mla_cache(device const bfloat* kv [[buffer(0)]], device const bfl
                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float part[8];
   device const bfloat* x = kv + row * a.kv_stride;
-  device bfloat* dst = k3_keys(a, rows[row]) + rows[row].pos * KEY;
+  device bfloat* dst = k3_keys(a, rows[row]) + ulong(rows[row].pos) * KEY;
   float ss = 0.0f;
   for (uint i = t; i < LAT; i += 256) ss = fma(float(x[i]), float(x[i]), ss);
   ss = simd_sum(ss);
@@ -84,7 +84,7 @@ kernel void k3_mla_attend(device const bfloat* q [[buffer(0)]], device const flo
     const uint kn = min(TILE, span.y - k0);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = t; i < kn * KEY / 4; i += nsg * 32)
-      ((threadgroup uint2*)tile)[i] = ((device const uint2*)(keys + k0 * KEY))[i];
+      ((threadgroup uint2*)tile)[i] = ((device const uint2*)(keys + ulong(k0) * KEY))[i];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint j = 0; j < kn; ++j) {
       threadgroup const bfloat* key = tile + j * KEY;

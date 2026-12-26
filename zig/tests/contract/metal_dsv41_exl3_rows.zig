@@ -16,6 +16,7 @@ const base = "dsv41 exl3 rows ";
 const limit = tf.dsv41_metal.experts.swiglu_limit;
 
 const kept = "low[i] += (high[i] - (next - part)) + (product - part);";
+const kept_walk = "sums[nb + lane] = high + low;";
 const up_clamp = "tf_exl3_clip(float(bfloat(uo)), -limit, limit)";
 const rule = "the replaced chain's bytes on the same inputs: a NaN and both infinities in x reach the outputs as its do";
 
@@ -31,6 +32,7 @@ fn rowsSpec(v: row.Variant, name: []const u8) c.Spec {
     var s = row.spec(v, name);
     s.served = &served_rows;
     s.tiles = .{ .{ .size = 4, .step = 1, .min = 2 }, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } };
+    if (v.walk_rows) s.replaces = "tf_exl3_matmul_row_walk (each row its own launch at the same split count)";
     return s;
 }
 
@@ -58,6 +60,23 @@ fn plantRows(a: std.mem.Allocator, device: mtl.Device, p: *row.Proj) !void {
     for (&p.pipes.rows.?, ex.row_groups) |*pl, rg| {
         var buf: [32]u8 = undefined;
         const planted = try mtl.Pipeline.init(device, lib, rg.name(&buf), false);
+        pl.deinit();
+        pl.* = planted;
+    }
+}
+
+/// The multi-row walk kernels of `p` rebuilt from the source with the walk's merged sums stored as zero.
+fn plantWalkRows(a: std.mem.Allocator, device: mtl.Device, p: *row.Proj) !void {
+    const text = try std.mem.replaceOwned(u8, a, sources.core_exl3_walk, kept_walk, "sums[nb + lane] = 0.0f;");
+    defer a.free(text);
+    if (std.mem.eql(u8, text, sources.core_exl3_walk)) return error.ControlNotPlanted;
+    const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+    defer lib.deinit();
+    if (p.pipes.rows_walk == null) return error.WalkRowsUnavailable;
+    for (&p.pipes.rows_walk.?, ex.walk_rows.tiles) |*pl, rp| {
+        var buf: [32]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buf, "tf_exl3_matmul_rows_walk{d}", .{rp});
+        const planted = try mtl.Pipeline.init(device, lib, name, false);
         pl.deinit();
         pl.* = planted;
     }
@@ -246,6 +265,11 @@ pub const Suite = struct {
         .{ .v = .{ .halves = 12, .book = .inst3 }, .name = base ++ "tf_exl3_matmul_rows 3inst 6-bit" },
         .{ .v = .{ .halves = 16, .book = .mcg }, .name = base ++ "tf_exl3_matmul_rows mcg 8-bit" },
         .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .ctl = true }, .name = base ++ "control: the rows body's TwoSum error term dropped" },
+        .{ .v = .{ .halves = 12, .book = .mcg, .split = 16, .walk_rows = true }, .name = base ++ "tf_exl3_matmul_rows_walk mcg 6-bit" },
+        .{ .v = .{ .halves = 16, .book = .mcg, .out = .f32, .split = 16, .walk_rows = true }, .name = base ++ "tf_exl3_matmul_rows_walk mcg 8-bit fp32 out" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .split = 7, .walk_rows = true }, .name = base ++ "tf_exl3_matmul_rows_walk mul1 3-bit uneven slices" },
+        .{ .v = .{ .halves = 5, .book = .mul1, .split = 16, .walk_rows = true }, .name = base ++ "tf_exl3_matmul_rows_walk mul1 2.5-bit" },
+        .{ .v = .{ .halves = 12, .book = .mcg, .split = 16, .walk_rows = true, .ctl = true }, .name = base ++ "control: the multi-row walk's merged sums stored as zero" },
     };
     const pair_list = [_]struct { v: PairVariant, name: []const u8 }{
         .{ .v = .{ .gate = .{ 5, .mul1 }, .up = .{ 4, .mcg } }, .name = base ++ "tf_exl3_swiglu w1 mul1 2.5-bit, w3 mcg 2-bit" },
@@ -261,11 +285,11 @@ pub const Suite = struct {
             if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
             const p = try a.create(row.Proj);
             errdefer a.destroy(p);
-            p.* = try row.Proj.init(a, device, queue, .{ .halves = entry.v.halves, .book = entry.v.book, .out = entry.v.out }, entry.name);
+            p.* = try row.Proj.init(a, device, queue, .{ .halves = entry.v.halves, .book = entry.v.book, .out = entry.v.out, .split = entry.v.split, .walk_rows = entry.v.walk_rows }, entry.name);
             errdefer p.deinit();
             // every served count through the rows kernels, whatever the machine
             p.pipes.gpu_cores = std.math.maxInt(u32);
-            if (entry.v.ctl) try plantRows(a, device, p);
+            if (entry.v.ctl) try if (entry.v.walk_rows) plantWalkRows(a, device, p) else plantRows(a, device, p);
             try contract.register(a, &s.rows, kernels, p, .{ .spec = rowsSpec(entry.v, entry.name), .ctx = p, .vt = &vt_rows, .control = if (entry.v.ctl) .shapes else null });
         }
         for (pair_list) |entry| {

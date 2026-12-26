@@ -256,7 +256,7 @@ extern "C" __global__ void __launch_bounds__(NT) tf_route_topk(const float* L, i
     int pick = 0;
     for (int k = 0; k < TOPK; ++k) {
         float bv = -INFINITY;
-        int bi = 0x7fffffff;
+        int bi = NE;  // padded sentinel: the first padded slot wins every tie anyway; NE == 1024 rows still resolve to it
 #pragma unroll
         for (int j = 0; j < MOST; ++j) {
             const int i = threadIdx.x + j * NT;

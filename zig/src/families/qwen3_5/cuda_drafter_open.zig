@@ -74,6 +74,9 @@ fn openDFlash(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8
     if (l.caches.count() != 0 or l.pool.items.len != 0) return error.TapsAfterStreams;
     const d = try Draft.init(gpa, io, l.e, dir);
     errdefer d.deinit();
+    d.direct_absorb = try @import("sys").environment.read(bool, "TF_Q35_DFLASH_DIRECT_ABSORB", false) and
+        d.c.kind == .dflash2 and @import("cuda_geometry.zig").dense27(l.e.g) and
+        l.e.embed_bits == 4 and l.e.mo == null and !l.e.g.exl3 and l.e.affine.pdl;
     try l.e.setTaps(d.taps());
     d.target_taps = l.e.tapBytes();
     cost_adapter.identify(l, dir, .dflash);

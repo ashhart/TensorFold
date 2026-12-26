@@ -6,6 +6,7 @@ pub const pages = @import("cuda_snapshot_pages.zig");
 pub const layout = @import("cuda_snapshot_layout.zig");
 pub const refs = @import("cuda_snapshot_refs.zig");
 const drafter_snap = @import("cuda_drafter_snap.zig");
+const prompt_cuts = @import("cuda_prompt_cuts.zig");
 
 pub const Setup = struct { ptr: *anyopaque, run: *const fn (*anyopaque, u64) anyerror!void };
 
@@ -85,11 +86,16 @@ pub fn keepAs(e: anytype, id: u64) !void {
     errdefer e.gpa.free(cur);
     try pool.move(e.stream, &lease, &plan, true);
     try e.stream.synchronize();
-    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = plan.len, .full_len = full_len, .pos = at, .mtp_len = e.cur.st.mtp_len, .cur = cur, .bases = .{ e.cur.st.base, e.cur.st.mtp_base }, .shared = plan.shared, .drafter_from = drafter_from, .shared_ids = shared_ids, .home = home });
+    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = plan.len, .full_len = full_len, .pos = at, .mtp_len = e.cur.st.mtp_len, .cur = cur, .bases = .{ e.cur.st.base, e.cur.st.mtp_base }, .below = prompt_cuts.below(e.cur.cuts.items, @intCast(at)), .shared = plan.shared, .drafter_from = drafter_from, .shared_ids = shared_ids, .home = home });
     if (profiled) {
         const wall_ms: f64 = @as(f64, @floatFromInt(std.Io.Clock.awake.now(e.io).toNanoseconds() - started)) / 1e6;
         std.log.info("glm prof snapshot rank={d} slot={d} id={d} pos={d} bytes={d} parts={d} wall_ms={d:.4}", .{ e.share.rank, e.slot, id, at, plan.len, plan.count, wall_ms });
     }
+}
+
+/// Whether an index ring of `rows` rows based at `base` holds every row up to `len`, as the image's ring bytes do.
+fn ringHolds(base: usize, len: usize, rows: usize) bool {
+    return base <= len and len - base <= rows;
 }
 
 /// A disk read's state: `at`'s pages leased under rank 0's id on each rank, refused by `restore` until `seal`.
@@ -103,13 +109,8 @@ pub fn blankAs(e: anytype, id: u64, at: usize) !void {
     e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = 0, .pos = at, .mtp_len = 0, .cur = cur, .bases = .{ 0, 0 }, .shared = heldPages(e, at) });
 }
 
-/// Whether an index ring of `rows` rows based at `base` holds every row up to `len`, as the image's ring bytes do.
-fn ringHolds(base: usize, len: usize, rows: usize) bool {
-    return base <= len and len - base <= rows;
-}
-
-/// A blank state made whole from its image's words (its bytes are in or follow): a restore takes it from here.
-pub fn seal(e: anytype, id: u64, mtp_len: usize, bases: [2]usize, cur: u64) !void {
+/// A blank state made whole from its image's words, with the cuts digest they carry: a restore takes it from here.
+pub fn seal(e: anytype, id: u64, mtp_len: usize, bases: [2]usize, cur: u64, below: u64) !void {
     const s = e.snaps.getPtr(id) orelse return error.NoKeptState;
     if (s.len != 0) return error.StateKept;
     if (s.cur.len > 64 or (s.cur.len < 64 and cur >> @intCast(s.cur.len) != 0)) return error.DiskWords;
@@ -127,6 +128,7 @@ pub fn seal(e: anytype, id: u64, mtp_len: usize, bases: [2]usize, cur: u64) !voi
     s.full_len = n;
     s.mtp_len = mtp_len;
     s.bases = bases;
+    s.below = below;
 }
 
 pub fn restore(e: anytype, id: u64) !void {

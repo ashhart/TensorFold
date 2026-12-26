@@ -5,6 +5,8 @@ const mtl = @import("metal");
 pub const Ref = struct {
     buf: mtl.Buffer,
     off: usize = 0,
+    /// Set only on a GGUF Q4_K projection: `Kernels.dense`, `qkvg` and `gateUpSwiglu` hand it to these kernels.
+    q4k: ?*const @import("q4k_kernels.zig").Kernels = null,
 
     pub fn at(r: Ref, bytes: usize) Ref {
         return .{ .buf = r.buf, .off = r.off + bytes };
@@ -39,6 +41,7 @@ pub const Tensor = struct {
     rank: u8 = 1,
     host: ?[]const u8 = null,
     host_is_mmap: bool = false,
+    repacked_nax: bool = false,
 
     pub fn count(t: Tensor) usize {
         var n: usize = 1;
@@ -83,6 +86,17 @@ pub const Source = struct {
         return try s.getFn(s.ptr, name, null, shape, true);
     }
 };
+
+/// Advises the OS to read `host` sequentially (improves cold shard load without hurting warm page cache).
+pub fn adviseSequential(host: []const u8) void {
+    if (host.len == 0) return;
+    const page = std.heap.pageSize();
+    const base = @intFromPtr(host.ptr);
+    const end = base + host.len;
+    const lo = std.mem.alignForward(usize, base, page);
+    const hi = std.mem.alignBackward(usize, end, page);
+    if (hi > lo) _ = std.c.madvise(@ptrFromInt(lo), hi - lo, std.c.MADV.SEQUENTIAL);
+}
 
 /// Advises the OS to drop clean mmap pages strictly inside `host` after GPU repack.
 pub fn evictMmapPages(host: []const u8) void {

@@ -1,4 +1,4 @@
-//! Inkling 2 Mini's complete one-rank, text-only CUDA engine and checkpoint/snapshot admission.
+//! Inkling 2 Mini's one-rank CUDA engine, vision tower, and checkpoint/snapshot admission.
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -10,6 +10,10 @@ const engine = @import("loop_engine.zig");
 const backend = @import("loop_backend.zig");
 const dspark = @import("dspark.zig");
 const cuda_dspark = @import("cuda_dspark.zig");
+const cuda_pack = @import("cuda_pack.zig");
+const vision = @import("vision.zig");
+const vc = @import("cuda_vision_contract.zig");
+const cuda_vision = @import("cuda_vision.zig");
 
 pub const model_type = "inkling2_loop";
 pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
@@ -20,6 +24,7 @@ pub const prompt_rows: u32 = engine.pass_rows;
 pub const window_rows: u32 = engine.window_rows;
 pub const explains_open = true;
 pub const takes_drafter = true;
+pub const default_image_tokens: u32 = vision.default_tokens;
 /// `--kv-cache fp8` is refused before any checkpoint read until Mini's CUDA attention reads FP8 rows (cuda_kv8.zig).
 pub const kvHostRefusal = @import("cuda_kv8.zig").refusal;
 
@@ -42,6 +47,7 @@ pub const Options = struct {
 
 pub const Owned = struct {
     gpa: std.mem.Allocator,
+    boot_pack: ?*cuda_pack.BootPack = null,
     dir: []u8,
     admission: loop.Admission,
     kernels: engine.Kernels,
@@ -49,6 +55,7 @@ pub const Owned = struct {
     weights: @import("loop_weights.zig").Weights,
     model: engine.Model,
     backend: backend.Backend,
+    vision: ?*cuda_vision.Vision = null,
 };
 
 pub const Loaded = struct {
@@ -60,6 +67,7 @@ pub const Loaded = struct {
     ctx: *anyopaque,
     deinit: *const fn (*anyopaque) void,
     reserve: *const fn (*anyopaque, u32) anyerror!void = reserve,
+    vision: ?*cuda_vision.Vision = null,
     target: *Owned,
 };
 
@@ -71,22 +79,57 @@ fn release(p: *anyopaque) void {
     o.stream.synchronize() catch {};
     o.gpa.free(o.dir);
     o.backend.deinit();
+    if (o.vision) |v| v.deinit();
     o.stream.deinit();
     o.model.deinit();
     o.kernels.deinit();
     o.weights.deinit();
+    if (o.boot_pack) |bp| bp.deinit(o.gpa);
     const gpa = o.gpa;
     gpa.destroy(o);
 }
 
 /// The server's stream count: a cache slot each, past the one allocated at load.
 fn reserve(p: *anyopaque, streams: u32) anyerror!void {
-    return own(p).backend.reserve(streams);
+    const o = own(p);
+    if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
+    try o.model.dropSlots(o.stream);
+    if (o.boot_pack) |bp| {
+        bp.begin();
+        defer bp.end();
+        try o.model.addSlots(o.stream, streams);
+        try o.backend.slotBuffers(streams);
+        bp.end();
+        bp.logSummary("reserve");
+        return;
+    }
+    try o.model.addSlots(o.stream, streams);
+    try o.backend.slotBuffers(streams);
 }
 
 pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
     const o: *const Owned = @ptrCast(@alignCast(p));
     return o.admission.fits(prompt, max_tokens) and o.backend.admits(prompt, max_tokens);
+}
+
+/// Tower weights and scratch bytes for --vision admission on rank 0.
+pub fn visionBytes(
+    a: std.mem.Allocator,
+    io: std.Io,
+    dir: []const u8,
+    rank: u32,
+    world: u32,
+    image_tokens: u32,
+) !u64 {
+    if (world != 1 or rank != 0) return error.Inkling2LoopOneRankOnly;
+    const path = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
+    defer a.free(bytes);
+    var why: config.Why = .{};
+    const c = try config.parse(a, bytes, &why);
+    const plan = (try vc.admit(&c, .{ .image_tokens = image_tokens, .max_images = 1 })) orelse return 0;
+    return vision.Tower.bytesFor(a, io, dir, c.vision, plan.image_tokens);
 }
 
 pub fn requestedLanes(count: u32, fixed: bool) error{Inkling2TooManyStreams}!u32 {
@@ -97,7 +140,7 @@ pub fn requestedLanes(count: u32, fixed: bool) error{Inkling2TooManyStreams}!u32
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     if (kernels != null) return error.Inkling2CapturedKernels;
     if (o.segments != 1 or o.tp != 1 or o.rank != 0) return error.Inkling2LoopOneRankOnly;
-    if (o.vision != null) return error.Inkling2LoopTextOnly;
+    const pack_vram = try cuda_pack.enabled();
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
@@ -107,7 +150,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         std.log.err("Inkling 2 Mini config refused: {s}", .{why.text()});
         return err;
     };
-    try loop.validateLoad(&c, 1, false);
+    const vision_lim: ?vc.Request = if (o.vision) |v| .{ .image_tokens = v.image_tokens, .max_images = v.max_images } else null;
+    try loop.validateLoad(&c, 1, vision_lim != null);
+    if (vision_lim) |lim| _ = try vc.admit(&c, lim);
     if (o.context == 0 or o.context > c.text.max_context or o.context > std.math.maxInt(u32)) return error.BadLoopCache;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer ck.close();
@@ -120,6 +165,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     for (ck.files.items) |file| try @import("names.zig").merge(header_arena.allocator(), &merged, file.names);
     try @import("names.zig").precisionsWithDir(gpa, io, merged, c.text.layers, dir, &precisions);
     const p = try plan_.build(&c.text, precisions[0..c.text.layers]);
+    const boot_pack: ?*cuda_pack.BootPack = if (pack_vram) try cuda_pack.BootPack.init(gpa, ctx) else null;
+    errdefer if (boot_pack) |bp| bp.deinit(gpa);
+    if (boot_pack) |bp| bp.begin();
+    defer if (boot_pack) |bp| bp.end();
     var w = try @import("loop_weights.zig").loadWith(gpa, io, ctx.d, &ck, &c, p, dir);
     errdefer w.deinit();
     if (ck.unused() != 0) return error.UnusedCheckpointTensor;
@@ -130,17 +179,26 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer stream.deinit();
     var m = try engine.Model.init(gpa, ctx.d, stream, &w, o.context);
     errdefer m.deinit();
+    const vis: ?*cuda_vision.Vision = if (vision_lim) |lim| try cuda_vision.Vision.init(gpa, io, ctx.d, dir, &c, lim) else null;
+    errdefer if (vis) |v| v.deinit();
     var be = try backend.Backend.init(gpa, ctx.d, &m, &k, stream);
     errdefer be.deinit();
     be.copy_drafts = o.drafts;
+    be.vision = vis;
     const out = try gpa.create(Owned);
     errdefer gpa.destroy(out);
-    out.* = .{ .gpa = gpa, .dir = try gpa.dupe(u8, dir), .admission = .{ .context = @intCast(o.context) }, .kernels = k, .stream = stream, .weights = w, .model = m, .backend = be };
+    const dir_copy = try gpa.dupe(u8, dir);
+    errdefer gpa.free(dir_copy);
+    if (boot_pack) |bp| {
+        bp.end();
+        bp.logSummary("open");
+    }
+    out.* = .{ .gpa = gpa, .boot_pack = boot_pack, .dir = dir_copy, .admission = .{ .context = @intCast(o.context) }, .kernels = k, .stream = stream, .weights = w, .model = m, .backend = be, .vision = vis };
     // The value copies above own pointers to their old stack homes; retarget the live model/backend now.
     out.model.w = &out.weights;
     out.backend.m = &out.model;
     out.backend.k = &out.kernels;
-    return .{ .backend = out.backend.backend(), .facts = out.backend.facts(), .rows = window_rows, .stream_bytes = backend.streamBytes(&out.model), .ctx = out, .deinit = release, .target = out };
+    return .{ .backend = out.backend.backend(), .facts = out.backend.facts(), .rows = window_rows, .stream_bytes = backend.streamBytes(&out.model), .ctx = out, .deinit = release, .vision = out.vision, .target = out };
 }
 
 pub const OpenedDrafter = struct {
@@ -166,24 +224,72 @@ fn reserveDrafter(ptr: *anyopaque, streams: u32) anyerror!void {
     return d.reserve(streams);
 }
 
+const DrafterHandle = struct {
+    own: *Owned,
+    ctx: *anyopaque,
+    close: *const fn (*anyopaque) void,
+    reserve: *const fn (*anyopaque, u32) anyerror!void,
+};
+
+fn closeDrafterHandle(ptr: *anyopaque) void {
+    const h: *DrafterHandle = @ptrCast(@alignCast(ptr));
+    const gpa = h.own.gpa;
+    h.close(h.ctx);
+    gpa.destroy(h);
+}
+
+fn reserveDrafterHandle(ptr: *anyopaque, streams: u32) anyerror!void {
+    const h: *DrafterHandle = @ptrCast(@alignCast(ptr));
+    if (h.own.boot_pack) |bp| {
+        bp.begin();
+        defer bp.end();
+        try h.reserve(h.ctx, streams);
+        bp.end();
+        bp.logSummary("drafter-reserve");
+        return;
+    }
+    try h.reserve(h.ctx, streams);
+}
+
+fn wrapDrafter(o: *Owned, opened: OpenedDrafter) !OpenedDrafter {
+    if (o.boot_pack == null) return opened;
+    errdefer opened.close(opened.ctx);
+    const h = try o.gpa.create(DrafterHandle);
+    h.* = .{ .own = o, .ctx = opened.ctx, .close = opened.close, .reserve = opened.reserve };
+    return .{ .drafter = opened.drafter, .ctx = h, .close = closeDrafterHandle, .reserve = reserveDrafterHandle, .first_rows = opened.first_rows };
+}
+
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
+    if (o.boot_pack) |bp| bp.begin();
+    defer if (o.boot_pack) |bp| bp.end();
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
         if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
         const d = try @import("cuda_dflash2.zig").openForTarget(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
         o.model.dflash2_active = true;
-        return .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve };
+        errdefer o.model.dflash2_active = false;
+        const wrapped = try wrapDrafter(o, .{ .drafter = d.drafter, .ctx = d.ctx, .close = d.close, .reserve = d.reserve });
+        if (o.boot_pack) |bp| {
+            bp.end();
+            bp.logSummary("drafter");
+        }
+        return wrapped;
     }
     if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
     _ = try cuda_dspark.Drafter.validateBeforeLoad(gpa, io, &o.model.w.c, o.dir, dir, null);
     o.kernels.draft = try dspark.Kernels.load(o.model.d);
-    errdefer {
-        o.kernels.draft.?.unload();
+    errdefer if (o.kernels.draft) |*dk| {
+        dk.unload();
         o.kernels.draft = null;
-    }
+    };
     const d = try cuda_dspark.Drafter.init(gpa, io, &o.model, &o.kernels, o.stream, o.dir, dir);
-    return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
+    const wrapped = try wrapDrafter(o, .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter });
+    if (o.boot_pack) |bp| {
+        bp.end();
+        bp.logSummary("drafter");
+    }
+    return wrapped;
 }
 
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
@@ -205,14 +311,14 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Inkling2LoopOneRankOnly => "Inkling 2 Mini runs at one CUDA rank with one segment; TP and multi-segment modes are refused",
-        error.Inkling2LoopTextOnly => "Inkling 2 Mini is text-only on CUDA: images and --vision are refused",
+        error.Inkling2LoopTextOnly => "Inkling 2 Mini on CUDA needs --vision to serve images",
         error.UnsupportedQuant => "Inkling 2 Mini EXL3 checkpoints are served on Metal only; CUDA runs ModelOpt NVFP4/MXFP8 and TFQ3/TFQ5 checkpoints",
         error.TfqExpertSidecarsUnsupported => @import("tfq6_sidecars.zig").unsupported,
         error.UnsupportedInkling2Taps => "the DSpark checkpoint needs Mini's four visit taps in checkpoint order",
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
         error.ChainsOnly => "Inkling 2 Mini serves only non-branching text drafts",
-        else => null,
+        else => cuda_vision.Vision.explain(err),
     };
 }
 
@@ -442,4 +548,24 @@ test "Mini CUDA admission refuses EXL3 Mini v1 and v2 checkpoints while keeping 
         try t.expectEqual(config.Quant.exl3_mini_v1, exl3.quant);
         try t.expectError(error.UnsupportedQuant, loop.validateLoad(&exl3, 1, false));
     }
+}
+
+test "Mini CUDA open refuses invalid TF_INKLING2_PACK_VRAM before any allocation" {
+    const t = std.testing;
+    const sys = @import("sys");
+    const prev = if (sys.getenv("TF_INKLING2_PACK_VRAM")) |v| try t.allocator.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (prev) |v| {
+            _ = sys.env.setenv("TF_INKLING2_PACK_VRAM", v.ptr, 1);
+            t.allocator.free(v);
+        } else {
+            _ = sys.env.unsetenv("TF_INKLING2_PACK_VRAM");
+        }
+    }
+    _ = sys.env.setenv("TF_INKLING2_PACK_VRAM", "yes", 1);
+    var failing = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var d: cuda.Driver = undefined;
+    const ctx: cuda.Context = .{ .d = &d, .handle = undefined, .device = 0 };
+    try t.expectError(error.InvalidEnvironment, open(failing.allocator(), std.testing.io, &ctx, "/nonexistent", null, .{ .context = 4096, .drafts = false }));
+    try t.expectEqual(@as(usize, 0), failing.allocations);
 }

@@ -14,15 +14,27 @@ pub const release_world = 4;
 pub const release_world_problem = "DeepSeek V4.1 CUDA: the release's FP8 and MXFP4 weights run at TF_TP_WORLD=4 " ++
     "(72 GiB a rank); other worlds need the EXL3 pack";
 
+pub const tfq6_world_problem = "DeepSeek V4.1 CUDA: TFQ experts run at TF_TP_WORLD=1 or 3 (each rank holds a " ++
+    "128-column share of every expert)";
+
 pub const release_preview_problem = "DeepSeek V4.1 CUDA: the release weights are not admitted yet (the FP32 " ++
     "compressor and mHC arms and the teacher-forced comparison are open); TF_DSV41_RELEASE_PREVIEW=1 runs them";
 
 /// The refusal's text for `c` at `world` (`preview`: TF_DSV41_RELEASE_PREVIEW=1), null when this engine runs it.
 pub fn problem(c: *const Config, world: u32, preview: bool) ?[]const u8 {
     if (c.format != .release_fp8) return null;
-    if (c.tfq6_moe and world == 1) return null;
+    if (c.tfq6_moe) return if ((world == 1 or world == 3) and tfq6Cuts(c, world)) null else tfq6_world_problem;
     if (world != release_world) return release_world_problem;
     return if (preview) null else release_preview_problem;
+}
+
+/// Every rank's share of the experts' width sits on TFQ's 128-column tiles.
+pub fn tfq6Cuts(c: *const Config, world: u32) bool {
+    for (0..world) |r| {
+        const s = @import("partition.zig").expertShare(c, r, world) catch return false;
+        if (s.lo % 128 != 0 or s.len % 128 != 0) return false;
+    }
+    return world > 0;
 }
 
 /// Gate format admission and boot release assets before opening the pack.

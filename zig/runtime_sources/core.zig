@@ -8,7 +8,7 @@ const affine = @import("../src/core/affine_mm.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
     const fitq_options = mtl.CompileOptions{ .language = mtl.types.languageVersion(3, 2), .math_functions = .precise };
     try s.addFrom("core", "fitq", &.{ ks.core_fitq_dequant, ks.core_fitq_rot_gemv }, ks.core_fitq_rot_gemv, fitq_options);
-    inline for (.{ "core_row_projection", "core_gguf_row_projection", "core_exl3_projection", "core_exl3_fast", "core_exl3_fast_decode", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_nvfp4_round", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask", "core_wsp_readout", "lbf11_pack", "lbf11_gemv" }) |name|
+    inline for (.{ "core_row_projection", "core_gguf_row_projection", "core_exl3_projection", "core_exl3_fast", "core_exl3_fast_decode", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_tfq5_moe_grouped", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_nvfp4_round", "core_entropy_weight_decode", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask", "core_wsp_readout", "lbf11_pack", "lbf11_gemv" }) |name|
         try s.raw("core", name, @field(ks, name));
     // Kolibri 1.1's selection compiles after the NVFP4 round's functions, as its loader builds it
     try s.rawFrom("core", "core_sparse_rows", &.{ ks.core_nvfp4_round, ks.core_sparse_rows }, try @import("../src/core/sparse_rows_metal.zig").source(s.a, 0));
@@ -47,6 +47,10 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.raw("core", "tree-round", @import("tree_round_sources").text);
     try s.raw("core", "tree-commit", @import("tree_commit_sources").text);
     try s.raw("core", "draft-ops", @import("draft_ops_sources").text);
+    try s.rawFrom("core", "utq-proj", &.{ ks.core_utq_tile, ks.core_utq_proj }, ks.core_utq_proj);
+    try s.rawFrom("core", "utq-moe", &.{ ks.core_utq_tile, ks.core_utq_moe }, ks.core_utq_moe);
+    try s.rawFrom("core", "utq-aux", &.{ ks.core_utq_tile, ks.core_utq_aux }, ks.core_utq_aux);
+    try s.rawFrom("core", "utq-fused", &.{ ks.core_utq_tile, ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_utq_fused }, ks.core_utq_fused);
 }
 
 fn projections(s: *Set) !void {

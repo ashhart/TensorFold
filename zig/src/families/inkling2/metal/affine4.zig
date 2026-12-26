@@ -82,9 +82,7 @@ pub fn toBf16(x: f32) u16 {
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-pub fn fromBf16(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const fromBf16 = @import("bf16_round").value;
 
 /// Alignment-safe conversion of a little-endian FP32 tensor slice to BF16 (lossless for BF16-origin MLX casts).
 pub fn convertF32BytesToBf16(src_bytes: []const u8, dst: []u16) void {

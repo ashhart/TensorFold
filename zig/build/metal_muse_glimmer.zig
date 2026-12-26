@@ -1,5 +1,7 @@
 //! Muse Glimmer 1.5 Metal module, metallib, parity check, and test wiring.
 const std = @import("std");
+const embedded = @import("metal_targets.zig").embedded;
+const embeddedDual = @import("metal_targets.zig").embeddedDual;
 const lists = @import("metal_source_lists.zig");
 
 pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
@@ -45,13 +47,6 @@ pub fn module(
     return mg;
 }
 
-fn embedded(b: *std.Build, lib: std.Build.LazyPath) *std.Build.Module {
-    const wf = b.addWriteFiles();
-    _ = wf.addCopyFile(lib, "muse_glimmer.metallib");
-    const src = wf.add("metallib.zig", "pub const bytes = @embedFile(\"muse_glimmer.metallib\");\n");
-    return b.createModule(.{ .root_source_file = src });
-}
-
 pub fn addTargets(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -69,7 +64,7 @@ pub fn addTargets(
     const mg_lib = metallib(b, flags);
     b.getInstallStep().dependOn(&b.addInstallFile(mg_lib, "lib/muse_glimmer.metallib").step);
     const mg_mod = module(b, target, optimize, metal, engine, lanes);
-    const mg_bytes = embedded(b, if (shaders) mg_lib else no_shaders);
+    const mg_bytes = embedded(b, if (shaders) mg_lib else no_shaders, "muse_glimmer.metallib");
     engines.addImport("muse_glimmer", mg_mod);
     engines.addImport("muse_glimmer_metallib", mg_bytes);
 
@@ -110,6 +105,15 @@ pub fn addTargets(
         .imports = &.{.{ .name = "muse_glimmer", .module = mg_mod }},
     });
     const fix_run = b.addRunArtifact(b.addTest(.{ .root_module = fix_mod }));
+    const snap_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/muse_glimmer/snapshot_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "muse_glimmer", .module = mg_mod }},
+    });
+    const snap_run = b.addRunArtifact(b.addTest(.{ .root_module = snap_mod }));
+    b.step("test-muse-glimmer-snapshot-host", "Muse Glimmer 1.5 pure-CPU prompt-cache snapshot unit tests").dependOn(&snap_run.step);
     const mg_test_step = b.step("test-muse-glimmer", "Muse Glimmer 1.5 host and Metal 4 parity unit tests");
     mg_test_step.dependOn(&mg_run.step);
     mg_test_step.dependOn(&fix_run.step);
@@ -124,8 +128,17 @@ pub fn addDist(
     engine: *std.Build.Module,
     lanes: *std.Build.Module,
     engines: *std.Build.Module,
-    flags: []const []const u8,
+    base_flags: []const []const u8,
+    m4_flags: ?[]const []const u8,
+    shaders: bool,
+    no_shaders: std.Build.LazyPath,
 ) void {
     engines.addImport("muse_glimmer", module(b, target, .fast, metal, engine, lanes));
-    engines.addImport("muse_glimmer_metallib", embedded(b, metallib(b, flags)));
+    const mod = if (!shaders)
+        embedded(b, no_shaders, "muse_glimmer.metallib")
+    else if (m4_flags) |mf|
+        embeddedDual(b, metallib(b, base_flags), metallib(b, mf), "muse_glimmer.metallib", "muse_glimmer_metal4.metallib")
+    else
+        embedded(b, metallib(b, base_flags), "muse_glimmer.metallib");
+    engines.addImport("muse_glimmer_metallib", mod);
 }

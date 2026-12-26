@@ -122,39 +122,48 @@ pub const Lane = struct {
     probs: [7]f32 = @splat(0),
     held_len: u32 = 0,
     sampled: bool = false,
+    preopened: bool = false,
 
     pub fn init(device: mtl.Device, capacity: usize) !Lane {
         if (capacity == 0 or capacity > 1048576) return error.DSparkLaneGeometry;
         var l: Lane = .{ .k = undefined, .v = undefined, .rings = host.rings(capacity), .newest = undefined };
-        var made: usize = 0;
-        errdefer {
-            for (0..made) |i| {
-                l.k[i].deinit();
-                l.v[i].deinit();
-            }
-        }
-        for (l.rings, 0..) |ring, i| {
-            const bytes = ring * kv * 2;
-            l.k[i] = try device.buffer(bytes, mtl.ResourceOptions.private);
-            l.v[i] = device.buffer(bytes, mtl.ResourceOptions.private) catch |err| {
-                l.k[i].deinit();
-                return err;
-            };
-            made += 1;
-        }
-        l.newest = try device.buffer(hidden * 2, mtl.ResourceOptions.private);
+        try initLaneBuffers(device, l.rings, &l.k, &l.v, &l.newest);
         return l;
     }
 
     pub fn deinit(l: *Lane) void {
-        l.newest.deinit();
-        for (0..3) |i| {
-            l.k[i].deinit();
-            l.v[i].deinit();
-        }
+        deinitLaneBuffers(&l.k, &l.v, &l.newest);
         l.* = undefined;
     }
 };
+
+pub fn initLaneBuffers(device: mtl.Device, rings: [3]usize, k: *[3]mtl.Buffer, v: *[3]mtl.Buffer, newest: *mtl.Buffer) !void {
+    var made: usize = 0;
+    errdefer {
+        for (0..made) |i| {
+            k[i].deinit();
+            v[i].deinit();
+        }
+    }
+    for (rings, 0..) |ring, i| {
+        const bytes = ring * kv * 2;
+        k[i] = try device.buffer(bytes, mtl.ResourceOptions.private);
+        v[i] = device.buffer(bytes, mtl.ResourceOptions.private) catch |err| {
+            k[i].deinit();
+            return err;
+        };
+        made += 1;
+    }
+    newest.* = try device.buffer(hidden * 2, mtl.ResourceOptions.private);
+}
+
+pub fn deinitLaneBuffers(k: *[3]mtl.Buffer, v: *[3]mtl.Buffer, newest: *mtl.Buffer) void {
+    newest.deinit();
+    for (0..3) |i| {
+        k[i].deinit();
+        v[i].deinit();
+    }
+}
 
 pub fn exactSnapBytes(end: usize, has_tail: bool) u64 {
     const keys = @as(u64, @intCast(end)) + 2 * @as(u64, @intCast(@min(end, local_ring)));
@@ -234,7 +243,7 @@ pub const Snap = struct {
     }
 };
 
-fn blitSnap(queue: mtl.Queue, lane: *const Lane, snap_buf: mtl.Buffer, end: usize, tail: ?Tail, tail_off: ?usize, restoring: bool, comptime what: []const u8) !void {
+pub fn blitSnap(queue: mtl.Queue, lane: anytype, snap_buf: mtl.Buffer, end: usize, tail: ?Tail, tail_off: ?usize, restoring: bool, comptime what: []const u8) !void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = queue.commandBuffer();

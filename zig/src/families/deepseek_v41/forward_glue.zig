@@ -145,6 +145,8 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     if (std.mem.eql(u8, step, "kit_weights"))
         return k.kitWeights(try r.tensorAddr(c.args[0].arg.t), try r.tensorAddr(c.args[1].arg.t), numel(c.args[0].arg.t));
     if (std.mem.eql(u8, step, "kit_logits")) return k.kitLogits(try r.tensorAddr(c.args[0].arg.t), numel(c.args[0].arg.t));
+    if (std.mem.eql(u8, step, "ssd_ensure")) return @import("ssd_expert_cuda.zig").glueDecode(f, r, c);
+    if (std.mem.eql(u8, step, "ssd_ensure_release")) return @import("ssd_expert_cuda.zig").glueRelease(f, r, c);
     if (std.mem.eql(u8, step, "engram_rows")) {
         if (g) |gr| return f.engramGathered(gr, r, c);
         return f.engramRows(r, c);

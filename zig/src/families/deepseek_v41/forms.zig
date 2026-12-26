@@ -6,21 +6,24 @@ const load = @import("cuda_weights.zig");
 const plan = @import("plan.zig");
 const prepare = @import("prepare.zig");
 const named = @import("named.zig");
+const ssd_rt = @import("ssd_expert_runtime.zig");
 
 pub const Source = struct {
     d: *const cuda.Driver,
     weights: *const load.Weights,
     plan: *const plan.Plan,
+    ssd_runtime: ?*const ssd_rt.Runtime = null,
 
-    fn download(s: *const Source, a: std.mem.Allocator, name: []const u8) ![]u8 {
+    pub fn download(s: *const Source, a: std.mem.Allocator, name: []const u8) ![]u8 {
         const t = s.weights.get(name) orelse return error.MissingWeight;
         const host = try a.alloc(u8, t.len);
+        errdefer a.free(host);
         try cuda.DeviceBuffer.download(.{ .d = s.d, .ptr = t.ptr, .len = t.len }, 0, host);
         return host;
     }
 
     /// (K tiles, N tiles, int16 words a tile) of a group's trellis.
-    fn trellis(s: *const Source, w: []const u8) ![3]usize {
+    pub fn trellis(s: *const Source, w: []const u8) ![3]usize {
         var b: [256]u8 = undefined;
         const t = s.weights.get(try std.fmt.bufPrint(&b, "{s}.trellis", .{w})) orelse return error.MissingWeight;
         if (t.rank != 3) return error.NotTrellis;
@@ -91,14 +94,19 @@ fn buildArena(a: std.mem.Allocator, s: *const Source, role: []const u8) !?[]cons
         return out;
     }
     if (std.mem.startsWith(u8, what, "tp")) {
+        const sh = s.weights.get(try std.fmt.allocPrint(a, "{s}.trellis", .{shared})) orelse return error.MissingWeight;
+        const out = try a.alloc(u8, 8 * (E + 1));
+        if (s.ssd_runtime) |rt| if (rt.hasLayer(L)) {
+            @memset(out[0 .. 8 * E], 0);
+            std.mem.writeInt(u64, out[8 * E ..][0..8], sh.ptr, .little);
+            return out;
+        };
         // trellis address = ragged base + offset, shared expert last; a uniform stack ("<w>.trellis"): same offsets
         const data = s.weights.get(try std.fmt.allocPrint(a, "{s}.moe.{s}.data", .{ layer, w })) orelse uniform: {
             const t = s.weights.get(try std.fmt.allocPrint(a, "{s}.moe.{s}.trellis", .{ layer, w })) orelse return error.MissingWeight;
             if (t.len != lay.trellisBytes()) return error.ExpertStackSize;
             break :uniform t;
         };
-        const sh = s.weights.get(try std.fmt.allocPrint(a, "{s}.trellis", .{shared})) orelse return error.MissingWeight;
-        const out = try a.alloc(u8, 8 * (E + 1));
         for (0..E) |e| std.mem.writeInt(u64, out[8 * e ..][0..8], data.ptr + lay.byteOffset(e), .little);
         std.mem.writeInt(u64, out[8 * E ..][0..8], sh.ptr, .little);
         return out;

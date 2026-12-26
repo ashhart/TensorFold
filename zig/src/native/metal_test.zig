@@ -35,6 +35,10 @@ test "slide admission: Metal entry points refuse before checkpoint or device acc
             const want = "Muse Glimmer 1.5: learned states and on-disk prompt states are not implemented";
             try @import("slide_open_test.zig").message(open, f.model_type, want);
             try @import("slide_open_test.zig").message(@import("muse_glimmer_metal.zig").open, f.model_type, want);
+        } else if (std.mem.eql(u8, f.model_type, "glm_loop") or std.mem.eql(u8, f.model_type, "glm_loop_text")) {
+            const want = "GLM-5.4: learned states and on-disk prompt states are not implemented";
+            try @import("slide_open_test.zig").message(open, f.model_type, want);
+            try @import("slide_open_test.zig").message(@import("glm_loop_metal.zig").open, f.model_type, want);
         } else try check(open, "Macs", &.{f.model_type});
     }
     try check(@import("gemma4.zig").open, "Macs", &.{"gemma4"});

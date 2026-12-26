@@ -12,6 +12,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.muse_glimmer_exl3_fuse", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_ops", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_dflash2", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
+    .{ .path = "kernel_sources.muse_glimmer_tree", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
     .{ .path = "kernel_sources.rms_row", .reason = "include-only fragment inlined into ops/embed_norm and glm_glue; never compiled alone" },
     .{ .path = "kernel_sources.core_w4a8_nax", .reason = "isolated W4A8/W8A8 NAX operators with no engine loader yet; register them once one serves them" },
@@ -335,4 +336,27 @@ test "Metal runtime source coverage: Qwen4 NAX q8 HC is emitted whole with its l
 
 test "Metal runtime source emitter argument contracts" {
     _ = inventory.emit_args;
+}
+
+test "Metal runtime source coverage: DeepSeek V4.1 tensor-unit decode and prefill libraries match their loaders' text" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const ks = sources.dsv41;
+    const set = try inventory.generateForOs(arena.allocator(), true, 17, 26);
+    const want = [_]struct { name: []const u8, text: []const u8 }{
+        .{ .name = "fp8_mma_nax", .text = "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ ks.fp8_mma },
+        .{ .name = "fp8_nax_dec", .text = ks.fp8_nax_dec },
+        .{ .name = "fp8_dec_turbo", .text = ks.fp8_dec_turbo },
+        .{ .name = "decode_turbo", .text = ks.decode_turbo },
+        .{ .name = "decode_fused", .text = ks.decode_fused },
+        .{ .name = "prefill_fused", .text = ks.prefill_fused },
+    };
+    for (want) |w| {
+        var found: usize = 0;
+        for (set.entries.items) |entry| if (std.mem.eql(u8, entry.family, "deepseek-v41") and std.mem.eql(u8, entry.name, w.name)) {
+            found += 1;
+            try std.testing.expectEqualStrings(w.text, entry.text);
+        };
+        try std.testing.expectEqual(@as(usize, 1), found);
+    }
 }

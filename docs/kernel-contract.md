@@ -229,6 +229,39 @@ and output finiteness. Run all four shapes on the device, then compare the saved
 against the FP64 reference.
 [Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-query-and-key-normalization-and-rope)
 
+### Hexagon Gemma 4 E4B SwiGLU feed-forward
+
+The layer 0 fixture computes `silu(gate) * up` over the E4B intermediate width of 10,240. The exponent of
+`-gate` is the binary32 nearest to that power, with ties to even, computed without a libm call: a double-double
+head and 26 Taylor terms, then a decision against the exact midpoint of the two neighbouring binary32 values.
+Each of the three remaining steps rounds separately: adding one, dividing the gate by that sum, and multiplying
+by `up`. A NaN result is returned as `0x7fc00000`.
+
+`zig build test-hexagon-exp32-host` checks the shared exponential against `(float)exp((double)x)` on 6,000,000
+samples over the whole binary32 range, plus hand cases at both ends and one planted one-bit fault.
+`zig build test-hexagon-swiglu-host` checks the operator byte for byte against an independent reference that
+rounds each step once to binary32, on 15 counts from 0 to 10,240, 36 non-finite gate and up pairs and four
+planted faults: the wrong exponent sign, a tanh activation, a dropped `up` factor and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-swiglu-feed-forward)
+
+### Hexagon Gemma 4 E4B grouped-query causal attention
+
+The layer 0 fixture runs 8 query heads over 2 key and value heads of width 256, four query heads to each
+grouped head. Queries hold `rows * 8 * 256` words and each cache three token-major rows of two 256-wide heads.
+The query rows are the last causal positions of the cache, so a single row sees all three keys and the second
+of two rows sees two. A score is the ordered dot product of one query head and its grouped key head, each
+product and addition rounded to binary32, times `1/16`. The softmax subtracts the row maximum, exponentiates
+with the shared 0-ulp binary32 exponential and sums in ascending key order; a NaN score wins the row maximum,
+so a non-finite score reaches every weight in its row. Each output starts at positive zero and adds
+`weight * value` in rising key order, then returns the canonical NaN for any NaN.
+
+`zig build test-hexagon-gqa-attn-host` checks both kernels byte for byte against an independent reference that
+rounds each step once, at 19 shapes from 1 to 512 cached keys, repeats each kernel and checks the output
+guards. Eight rows carry an infinity or a NaN in a key and in a value at the last cached position. Five planted
+faults per shape must be refused: the causal mask, the weight order, the softmax maximum, the grouped head map
+and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-grouped-query-causal-attention)
+
 ## Adding a kernel
 
 1. Write its test type in `zig/tests/contract/` (Metal), `zig/tests/cuda/contract_*.zig` (CUDA),
@@ -278,7 +311,8 @@ Hy4-flash's `tf_hy4_attend_chunks` and `tf_hy4_attend_scored` give NaN for a row
 with a -Inf score, where float64 leaves that key out: the running max is still -Inf there, so the first rescale is
 exp(-Inf - -Inf). Its `tf_hy4_attend_nax` gives NaN for a row whose 32-key tile reads a non-finite value at a key it
 masks (0 x Inf inside the P x V mma), and 0 for a row whose every score is NaN, where float64 gives NaN: Metal's `max`
-drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Each has an entry of its own.
+drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Its `tf_hy4_attend_lists_nax`
+gives 0 for that row the same way. Each has an entry of its own.
 Hy4-flash's `tf_hy4_route_select_rank` ranks a NaN key 0, since every comparison with it is false, so it races the
 row's best expert for the first pick; the core select it stands beside never picks a NaN key.
 Hy4-flash's `tf_hy4_group_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `max(dot, 0.0f)`.
@@ -433,6 +467,16 @@ count routed to them; their control drops the rows body's TwoSum error term and 
 of `tf_exl3_swiglu` (w1 mul1 2.5 and w3 mcg 2 bits; w1 3inst 6 and w3 mul1 1.5 bits with biases) must equal the bytes
 of w1 and w3 through `tf_exl3_matmul_hoisted` then `tf_dsv41_f_swiglu`, y then its act_quant round trip, at the shared
 expert's 1, 2, 4 and 16 rows; their control drops the up clamp.
+The opt-in `TF_DSV41_EXL3_EXACT` lane (`deepseek_v41/exl3_exact_units.metal` and `exl3_exact_walk.metal`, M5 tensor
+units) has two launch registrations, mcg 6 bits to bf16 and 8 bits to fp32: one launch is `tf_dsv41_x3x_prep`, the
+`tf_dsv41_x3x_{12,16}_{1..4}` kernel of its row count and `tf_dsv41_x3x_redo`, and its bytes must equal
+`tf_exl3_matmul_row_walk`'s at 16 slices, each row launched alone, at the eight dense decode shapes over 1 to 16 rows
+(every digit tile count) and the row, N and K edges. Gate 4's stress inputs are past the int8 digits' range, so they
+take the lane's fallback, as such inputs do in service; the certified sums are integer sums with no fp16 or fp32
+accumulator. `tf_dsv41_x3x_colnorm` has two registrations that check each column's norm against the host decoder's
+weights in float64. Five controls go red: the certificate off (non-finite: a NaN or Inf row keeps its int8 sums), and
+at shapes the digits of x in base 512, the int8 sums 2^-13 too large, every sum redone by a fold without its low
+part, and norms 0.2% short.
 The decode gate/up and down for an expert's slot of 2 to 16 rows (`tf_dsv41_xp_upc_rows`, `tf_dsv41_xp_down_rows`)
 decode its weights once for every row of a pass, each row in the one-row kernel's order: both run with every row on
 the same six experts as well, and a probe holds a launch's act, out and combine output bit-equal to each row launched
@@ -546,6 +590,12 @@ replaying them, written back or not, and `tf_q35k_apply_pend`, bit-equal to `tf_
 CUDA also checks Dory's paged caches (`window_pages.cu`): `tf_wrows_put` places rows in a shuffled arena bit for bit, and the
 head dim 256 decode and prompt kernels read them through a page table, each output within float64's range (two controls:
 swapped stream tables, a stale page id).
+CUDA also checks Gemma 4 31B's V-only global pages (`window_vonly.cu`, `TF_GEMMA4_V_ONLY`), each a replacement
+bit-equal to the K+V path, NaN, infinities, signed zeros and subnormals included: `tf_vonly_keys` makes keys from values
+equal to the keys `tf_qk_rows_round` wrote and `tf_wrows_put` placed (pages of 256 and 37, positions to 262,163), and
+the V-only decode `tf_wrows_part_512_pg_vo` + `tf_wrows_merge_512_pg_vo` equals `tf_wrows_part_512_pg` +
+`tf_wrows_merge_512_pg` over K+V pages, its float64 replay included; `tf_wrows_put_v` places V as `tf_wrows_put` does
+(three controls: one bit of one made key flipped, keys without the bf16 rounding of w * V, keys from another k norm).
 CUDA also checks Dory's attention inputs (`qk_l2.cuh`): RoPE first, each head's L2 norm, q times its scale vector, v as is, at
 head dim 256 and positions past 199,800 (two controls, each dropping one rounding point).
 CUDA also checks Dory's activation rows (`act_l2.cuh`): the scaled sigmoid output gate over all heads and the scaled SwiGLU,
@@ -918,8 +968,7 @@ log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose sec
 after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
 epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
 rows on the decode kernel (a prompt runs `ink2_proj_p`), a head of more than 64 rows or whose tiles are
-not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
-still refuses Inkling 2.
+not the vocabulary's. The embed does not bound its ids: the engine's open does.
 
 HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
 the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
@@ -1019,7 +1068,7 @@ than its rows), a call with no streams, a prompt over more than one stream, a pr
 partial buffers too small for the call or that cannot hold one prompt tile, and a tile table that is not the rows'. A
 prompt window is at most 24 tiles of 21 rows (504 rows). `Geometry.fromText` and `Kernels.load` refuse any geometry but
 the compiled one (24 query heads, 8 key heads, 1,024 positions): there is no per-geometry build yet. INT8 caches are
-outside it. The engine is not wired: the XPU open still refuses Inkling 2.
+outside it.
 
 On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32 BF16 decode kernels
 (`dense_decode_wave<DotBF16, 1>` for `m = 1` and `dense_decode_wave<DotBF16, 4>` for `2 <= m <= 4`, fp32 and BF16 out,
@@ -1096,8 +1145,8 @@ highest id, the attention chunks folded last to first, and one build with `exp`,
 off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form
 for this module: it has no integer divide of a stride, and no result here has been seen to depend on the launch before
 it; the work before each launch stays as the guard. The plan refuses a checkpoint without a draft head, or one whose
-width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
-is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
+width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2). At the engine
+level, `tf-inkling2-dspark-xpu` checks that drafted tokens equal the undrafted stream's.
 
 Inkling 2's image tower has XPU kernels, one image `inkling2_vision` (`zig/kernels/xpu/inkling2/vision*.h`, launch plan
 `families/inkling2/xpu_vision.zig`, which reads every width, head count and depth from `vision_config`; registrations
@@ -1117,7 +1166,25 @@ controls, one image each, go red: K blocks chained last to first, bf16 by trunca
 last partial read as the first, a score dot walked down the head dimension, the rotary's partner sign, the merger's
 activation left unrounded and the position taps left unrounded. `tf-xpu-vision-run REFDIR PICTURE...` runs the whole
 tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
-engine and its `--vision` admission are not wired.
+Inkling 2 engine serves the tower behind `--vision`.
+
+XPU serves Inkling 2's logprobs and decision scores from the card's capped f32 logits rows without a new kernel
+(`families/inkling2/xpu_logrow.zig`, baseline XPU-LOGROW; checked by `tf-inkling2-logprobs-xpu`, not by the kernel
+contract). A row is the head's capped f32 logits read back and reduced on the host by the lanes' `f32Row`: the maximum
+of the values; the sum in f64 of `exp(x - max)` in id order; `lse = max + ln(sum)` kept in f64; a logprob is
+`f32(f64(x) - lse)`, rounded once; the best ids by raw logit descending, ties to the lower id. (`bf16Row`, the CUDA and
+Metal row, rounds `lse` to f32 first, so its logprobs can differ from these in the last bit; its ids and order do not.)
+A decision's `score` runs the prompt through a free state slot in the prompt's own chunks, then reads the last row: one
+widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The card check compares
+every served row with an independent full sort over the logits of the forward driven directly (the
+best id is the forward's argmax), the tokens with logprobs on and off, four streams with logprobs against their solo
+runs, and the score hook against a direct scoring, also while a stream is live. Structured output is served from the
+same capped f32 row (`xpu_mask.zig`): a masked row's greedy token is the largest allowed logit with ties to the lower
+id, a seeded one the keyed draw among the allowed ids; `first_masked` redraws the prompt's last row (kept under a
+grammar), and a window's rows take their own mask words. The card check runs a grammar-constrained stream against the
+same constraint applied over the forward's rows step by step, four streams with masks against their solo runs, and the
+packed `decide` hook (each branch scored as trunk then branch, no sharing of the trunk) against `score` over the same
+labels, logits bit for bit and the same argmax; a bad decision is refused with its problem before any work.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
@@ -1572,6 +1639,70 @@ FP16 and BF16 simulations must fail in each of the three accumulator orders. Poo
 reduction separately from the physical grid width, so the small stress grid remains a valid launch.
 NaN and both infinity signs have explicit class controls. These registrations still require the device gates.
 
+## Qwen4 routed FP8 prompt tiles
+
+[Gate 5 records](../zig/src/core/contract/q4wide_records.zig) for the `q4wide_fp8` image use the
+`Fp8Experts.run` launch and the kernels' 128-thread bound. Both launches have cluster width 1.
+
+| Symbol | Threads per block | Dynamic shared bytes | sm_121 registers per thread | sm_121 static shared bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `tf_q4wide_up` | 128 | 0 | 182 | 32,768 |
+| `tf_q4wide_down` | 128 | 0 | 182 | 32,768 |
+
+The [sm_121 measurements](receipts/cuda-gate5-sm121/README.md) are provisional pending compiler and
+image verification. The other four release SMs and later compiler sets still need measurements.
+
+## Qwen4 CUDA dense prompt projection
+
+`tf_q4wide_dense` replaces `tf_qwen4_projection` in the CUDA contract. Gate 3 compares every BF16 output byte
+with the scalar projection on the same buffers, slicing the baseline into views of at most 128 rows.
+The dense grid covers 128 rows by 32 columns per block. The checks include both sides of the 32-row and
+8-column specializations, tile edges, a 129-by-35 double tail, 512-by-32 outputs at K=2048, and separate
+row, column and K probes reaching 8192. Contiguous and padded destinations exercise the output stride.
+The runner checks the padding before packing rows for comparison.
+
+The 22 cases use BF16 activations. BF16, FP16 and scaled E4M3 weights allow single-element K tails.
+NVFP4 uses one E4M3 scale per 16 weights and a global scale, with K a multiple of 16. These four layouts
+accumulate in groups of 64. MLX4 and MLX8 use whole groups of 32, 64 or 128 with BF16, FP16 or FP32
+scales and biases. Each lane accumulates FP32 FMAs in increasing K order before the lane-zero XOR tree
+(16, 8, 4, 2, 1). Group totals add in order before a single round to nearest even BF16.
+The shared fixtures check nonfinite classes against FP64, five guarded repeats and FP32 accumulation.
+Three shape controls omit the last row, swap two BF16 inputs across lanes, or split MLX4 groups of 128
+into pairs of 64 with duplicated metadata. The latter two turn an exact zero into one on the cancellation row.
+
+Gate 5 records the nvcc 13.0.88 sm_121 compile for `q4wide_dense` (`zig build fatbins -Dsm=121`, fatbin SHA-256
+`c0407ad950221e133728898b17c2ae6fbb2e09d201540dd0fb4490f4b9fcd540`, with the BF16 entries below).
+The launch and bound are 256 threads, with 255 registers per thread, 49,152 B static shared memory
+(two 24,576 B panels) and zero dynamic shared memory. The raw `cuobjdump` count of 50,176 B includes
+the block's reserved 1,024 B, which [the cubin reader](../zig/src/core/contract/cubin.zig) subtracts.
+`ptxas` reports an 8 B stack frame, 4 B of spill stores and 4 B of spill loads. The disassembly has one
+`STL` and one `LDL` at the same stack offset even though `cuobjdump` reports `LOCAL:0`.
+Other SMs, independent later compiler records and device gates remain pending.
+
+## Qwen4 BF16 prompt projections on sm_121
+
+The contract runner loads all three specializations from `q4wide_dense` only on sm_121.
+Each has its own Gates 1–4 case and lane-order control. Gate 3 compares every output bit with
+`tf_qwen4_projection` over the same BF16 inputs and weights, slicing the scalar calls at 128 rows.
+The control swaps two inputs in a cancellation row and requires the result to change from zero to one.
+
+| Symbol | Rows per block | Columns per block | Threads | Registers per thread | Static shared bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tf_q4wide_bf16_64` | 128 | 64 | 256 | 248 | 49,152 |
+| `tf_q4wide_bf16_32` | 64 | 32 | 128 | 179 | 24,576 |
+| `tf_q4wide_bf16_tiny` | 4 | 1 or 4 | 128 | 36 | 0 |
+
+All use group 64, K divisible by 64 and zero dynamic shared memory. The two unmasked kernels need
+complete tiles and 16-byte aligned inputs and weights. The narrow kernel requires exactly 32 columns.
+The wide cases include multiple column tiles and multiple 512-row stripes. The tiny path tests both
+column counts and partial final blocks. Single rows go through the separate head projection.
+All cases check contiguous and padded output strides. For the shortened probes in Gates 1, 2 and 4,
+the runner allocates and launches a full unmasked tile. The nonfinite and FP32 checks inspect the
+requested rows and the repeat check compares the entire result.
+
+[Gate 5 measurements and reproduction](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections)
+cover nvcc 13.0.88 only. All three specializations have zero stack and spill bytes.
+
 ## Qwen4 draft tap gather
 
 Qwen4's draft-only `tf_q4d2_gather_taps` copies raw BF16 words from tap planes into position-major draft rows.
@@ -1647,3 +1778,40 @@ control that reads the next row's picks, red. For several streams, `tf_tfq6_moe_
 planned windows of 1 to 100 rows and 8 to 512 slots against the one-row launches, with a control that reads the next
 row's picks and a refusal past 512 slots. `tfq6_moe_rows_records.zig` holds nvcc 13.0's usage on all five SMs; nvcc
 13.3 compiles the same registers and shared bytes.
+
+Inkling 2 Mini's Metal DFlash 2 selector adds `tf_ink2_df2_walk_sample` (`zig/kernels/metal/inkling2/dflash2_sample.metal`,
+registered in `inkling2_dflash2_metal_records.zig` with 256 threads and 528 bytes of threadgroup memory, tested by
+`metal_inkling2_dflash2*.zig`) for keyed-Gumbel coupled sampled walks matching `lanes.gpu_full`'s SplitMix64 uniform,
+with planted controls for dropping Gumbel noise (`walk_sample`) and unguarded invalid predecessors (`walk_sample_nonfinite`).
+
+## GLM-5.4 looped-layer MLA
+
+GLM-5.4 (`glm_loop`) runs its 28 loop layers twice. `cuda_loop_plan.zig` maps each of the release's 106 runs to
+its stored layer and to that layer's full key bank. Each later pass also gets a ring of its own newest keys. A
+later pass reads the top-k picks of its first pass and runs no indexer. Every other run reads the newest indexer
+at or before it. `check` refuses a plan that breaks any of these rules, and six planted routing faults must fail it.
+
+`glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
+row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole
+128-key units over 16 splits, cut as the Metal family cuts them. On a later pass, split 16 holds the newest 128
+keys of the pass's ring. Every operation is an IEEE add, multiply, FMA or division (`--fmad=false`). Each lane
+accumulates latent columns `lane + 32 i` and roped columns `lane`, `lane + 32` in that order, then the XOR
+butterfly (16, 8, 4, 2, 1) gives the score. `tf_exp` comes from `common/glue_math.cuh`. The softmax weights
+stay FP32. The merge takes the largest live maximum and one factor per split, accumulates FP32 FMAs in split
+order, and rounds once to BF16 as the latent's format. A ring holds the window plus a launch's rows, so a prompt
+chunk stores every row before attending without lapping a key one of its rows still reads.
+
+`test-glm-loop-cuda-mla-host` runs the kernel source itself on the host, with its warps as coroutines and its
+shuffles as the same butterfly. Its bytes equal `cuda_loop_mla.zig`'s lane model on cycle 0 and on a later
+pass, and a batch equals each row launched alone (M=1). A later pass's 16-row prompt chunk equals its rows
+decoded one by one, both while the window fills and across the ring's wrap. Over 2^20 arguments, `tf_exp` gives
+the model's bits. The two control kernels (keys visited backwards, each weight rounded through BF16) differ from
+the served bytes and equal the model's faults of the same kind. Three more faults must also fail:
+- splits cut from the batch's largest count, which breaks batch equality;
+- a later pass run without its window;
+- a stale pick bank.
+
+A ring without room for the chunk breaks prompt-decode equality, and the shape check refuses it.
+
+`tf-cuda-test glm-loop-mla` repeats these comparisons on the device with 64 heads. Gate registration, the
+records and every device run remain pending; nothing serves `glm_loop` on CUDA yet.

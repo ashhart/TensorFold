@@ -44,6 +44,18 @@ pub fn launchHostTests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&run.step);
 }
 
+/// Boot work a plain serve leaves out, without a GPU, a checkpoint or the server's other modules.
+pub fn bootHostTests(b: *std.Build, all: *std.Build.Step) void {
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/server/boot_host_test.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+    }) });
+    const run = b.addRunArtifact(tests);
+    b.step("test-server-boot-host", "Boot work a plain serve leaves out, without a GPU or a checkpoint").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// --confidential's loader policy over Level Zero: XPU discovery and initialization ask it before any open.
 pub fn confidentialXpuHostTests(b: *std.Build, all: *std.Build.Step) void {
     if (b.graph.host.result.os.tag == .windows) return; // Level Zero and std.DynLib: Linux and macOS only
@@ -193,6 +205,8 @@ fn lingChat(b: *std.Build, server: *std.Build.Module) *std.Build.Module {
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
     @import("host_ci.zig").toolGuards(b, server, all);
     b.step("test-chat-render-host", "POST /v1/chat/completions/render: the chat route's prompt ids, refusals and key gate, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "chat render:", "auth scopes:" } })).step);
+    b.step("test-muse-glimmer-schema-host", "Muse Glimmer chat templates get a json response_format; HfText and the chat route, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"muse_schema_test."} })).step);
+    b.step("test-recipient-grammar-host", "Muse replies under response_format: the grammar the engine gets and the reply read back, no run").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "recipient grammar:", "recipient replies:", "recipient cut:", "structure field:" } })).step);
     b.step("test-handoff-transport-host", "HTTP handoff transport admission through the real lane host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"completion_prompt_test."} })).step);
     const media = b.step("test-media-prefix-host", "Full media cache identities and literal template markers without devices");
     media.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "media prefix:", "image_key.", "images_video_marker_test.", "audio." } })).step);
@@ -319,6 +333,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     inkling.has_side_effects = true;
     all.dependOn(&inkling.step);
     b.step("test-server-inkling2-reply-host", "Inkling 2 native reply split, tools and default-model isolation without devices").dependOn(&inkling.step);
+    const gguf_serve = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"GGUF serve:"} }));
+    all.dependOn(&gguf_serve.step);
+    b.step("test-gguf-serve-host", "GGUF server admission, HfText BPE/SPM loading, Jinja templates and witness stamps without devices").dependOn(&gguf_serve.step);
     const fim = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"completions suffix:"} }));
     fim.has_side_effects = true; // reads TF_TOKENIZER_DIRS on every run
     b.step("test-completions-fim-host", "Completions' suffix: FIM prompts and end tokens through a real HfText, and TF_TOKENIZER_DIRS' tokenizers").dependOn(&fim.step);

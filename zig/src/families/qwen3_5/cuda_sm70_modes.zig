@@ -9,7 +9,7 @@ pub const current = sm110.current;
 
 /// Dense MLX affine 4-bit/group-64 Qwen3.5 geometry qualified on sm_70.
 pub fn admitsGeometry(g: geometry.Geometry) bool {
-    if (g.moe() or g.exl3 or g.tfq3 or g.tfq5 or g.fitq or g.bf16 or g.kinds.modelopt or g.kinds.ct) return false;
+    if (g.moe() or g.exl3 or g.exlr8 or g.tfq3 or g.tfq5 or g.fitq or g.bf16 or g.kinds.modelopt or g.kinds.ct) return false;
     if (g.rope != .plain or g.pocket != 0 or g.loop != null) return false;
     return !g.bits.mixed(g.layers);
 }
@@ -84,6 +84,26 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.QwenSm70DraftNodesUnqualified => "TF_DRAFT_NODES is not qualified for Qwen on sm_70; unset it",
         else => null,
     };
+}
+
+test "SM70 refuses an EXLR8 manifest over an otherwise affine-4 layout" {
+    var g: geometry.Geometry = .{
+        .hidden = 2048,
+        .intermediate = 6144,
+        .layers = 24,
+        .vocab = 248320,
+        .k_heads = 16,
+        .v_heads = 16,
+        .q_heads = 8,
+        .kv_heads = 2,
+        .eps = 1e-6,
+        .tied = true,
+        .context = 262144,
+        .linear = @splat(false),
+    };
+    try std.testing.expect(admitsGeometry(g));
+    g.exlr8 = true; // Geometry.read detects the manifest separately from the affine quantization table.
+    try std.testing.expect(!admitsGeometry(g));
 }
 
 test "SM70 accepts default BF16 modes and refuses unqualified options with explanations" {

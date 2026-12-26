@@ -1,7 +1,6 @@
 // NemoChonk SM12.1 Sparse DSA: swizzled ldmatrix indexer, 0-spill radix top-2048, pipelined MQA prefill.
 #include "nc_common.cuh"
 
-static constexpr uint32_t N_HEADS = 16;
 static constexpr uint32_t HEAD_DIM = 256;
 static constexpr uint32_t IDX_HEADS = 4;
 static constexpr uint32_t IDX_DIM = 128;
@@ -10,7 +9,7 @@ static constexpr float MQA_SCALE = 0.0625f;
 static constexpr float IDX_W_SCALE = 0.04419417382415922f;
 
 struct DsaRow { uint32_t slot, pos, anc_mask, base_pos; };
-struct DsaArgs { uint32_t rows, slot_keys, topk, use_sparse, splits, qkv_stride, has_ix, row_base; };
+struct DsaArgs { uint32_t rows, slot_keys, topk, use_sparse, splits, qkv_stride, has_ix, row_base, n_heads; };
 
 __device__ __forceinline__ uint32_t nc_f32_ord(float v) {
   const uint32_t fb = __float_as_uint(v);
@@ -346,8 +345,8 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
   __shared__ float sm_l[16];
   __shared__ uint32_t sm_idx[2][32];
 
-  const uint32_t r = blockIdx.x;
-  if (r >= a.rows) return;
+  const uint32_t r = blockIdx.x, h_base = blockIdx.y * 16u;
+  if (r >= a.rows || h_base >= a.n_heads) return;
   const uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u, gq = lane >> 2, tl = lane & 3u;
 
   const DsaRow mr = mrows[r];
@@ -363,7 +362,7 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
   for (uint32_t it = 0u; it < 2u; ++it) {
     const uint32_t i = tid + it * 256u;
     const uint32_t h = i >> 5, c8 = i & 31u;
-    nc_cp_async_cg_16(&sm_q[nc_dsa_swiz256(h, c8)], q_base + h * HEAD_DIM + (c8 << 3));
+    nc_cp_async_cg_16_z(&sm_q[nc_dsa_swiz256(h, c8)], q_base + (h_base + h) * HEAD_DIM + (c8 << 3), h_base + h < a.n_heads);
   }
   nc_cp_async_commit();
   if (sparse && tid < 32u) sm_idx[0][tid] = (tid < n_keys) ? __ldg(idx_row + tid) : 0u;
@@ -474,11 +473,11 @@ extern "C" __global__ void __launch_bounds__(256) nc_dsa_mqa_prefill_sparse(
   __syncthreads();
   const float inv0 = (sm_l[gq] > 0.0f) ? (1.0f / sm_l[gq]) : 0.0f;
   const float inv1 = (sm_l[gq + 8u] > 0.0f) ? (1.0f / sm_l[gq + 8u]) : 0.0f;
-  __nv_bfloat16* y_base = out + static_cast<uint64_t>(r) * (N_HEADS * HEAD_DIM);
+  __nv_bfloat16* y_base = out + (static_cast<uint64_t>(r) * a.n_heads + h_base) * HEAD_DIM;
 #pragma unroll
   for (uint32_t dt = 0u; dt < 4u; ++dt) {
     const uint32_t d0 = sg * 32u + dt * 8u + 2u * tl;
-    *reinterpret_cast<uint32_t*>(y_base + gq * HEAD_DIM + d0) = nc_pack_bf2_u32(o_acc[dt][0] * inv0, o_acc[dt][1] * inv0);
-    *reinterpret_cast<uint32_t*>(y_base + (gq + 8u) * HEAD_DIM + d0) = nc_pack_bf2_u32(o_acc[dt][2] * inv1, o_acc[dt][3] * inv1);
+    if (h_base + gq < a.n_heads) *reinterpret_cast<uint32_t*>(y_base + gq * HEAD_DIM + d0) = nc_pack_bf2_u32(o_acc[dt][0] * inv0, o_acc[dt][1] * inv0);
+    if (h_base + gq + 8u < a.n_heads) *reinterpret_cast<uint32_t*>(y_base + (gq + 8u) * HEAD_DIM + d0) = nc_pack_bf2_u32(o_acc[dt][2] * inv1, o_acc[dt][3] * inv1);
   }
 }

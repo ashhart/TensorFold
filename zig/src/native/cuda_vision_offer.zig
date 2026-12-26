@@ -1,6 +1,7 @@
 //! What a CUDA family with an image tower offers the server: its processor, image token, markers and limits.
 const std = @import("std");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const qwen35 = @import("qwen35");
 const nemotron = @import("nemotron");
 const Allocator = std.mem.Allocator;
@@ -12,8 +13,7 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
     const prepare = struct {
         fn f(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
             const t: *T = @ptrCast(@alignCast(ctx));
-            const p = try t.prepare(a, bytes, max_tokens);
-            return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+            return vision_bridge.preparedImage(try t.prepare(a, bytes, max_tokens));
         }
     }.f;
     if (comptime T == qwen35.native.vision.Vision) {
@@ -54,27 +54,11 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
 /// A tower's video prepare behind the server's VideoSource: its frames decoded into the family's sink.
 fn Video(comptime T: type) type {
     return struct {
-        src: api.VideoSource,
-
-        fn decode(c: *anyopaque, indices: []const u32, sink: *T.video.Sink) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(c));
-            const into = struct {
-                fn take(s: *anyopaque, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) anyerror!void {
-                    const g: *T.video.Sink = @ptrCast(@alignCast(s));
-                    try g.take(k, rgb, w, h, stride);
-                }
-            }.take;
-            try self.src.decode(self.src.ctx, indices, .{ .ctx = sink, .take = into });
-        }
-
         fn prepare(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
             const t: *T = @ptrCast(@alignCast(ctx));
-            var ad: @This() = .{ .src = src };
-            const s: T.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = decode };
-            const p = try t.prepareVideo(a, s, max_tokens, max_frames);
-            const groups = try a.alloc(api.PreparedImage, p.groups.len);
-            for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-            return .{ .groups = groups, .times = p.times };
+            var ad: vision_bridge.VideoAdapter(T.video.Sink, T.video.Source) = .{ .src = src };
+            const p = try t.prepareVideo(a, ad.source(), max_tokens, max_frames);
+            return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times };
         }
     };
 }
@@ -111,14 +95,20 @@ fn omniVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u3
         a.free(p.times);
         a.free(p.labels);
     }
-    const groups = try a.alloc(api.PreparedImage, p.groups.len);
-    for (groups, p.groups) |*o, g| o.* = .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .tokens = g.tokens, .hash = g.hash };
-    return .{ .groups = groups, .times = p.times, .labels = p.labels };
+    return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times, .labels = p.labels };
 }
 
 /// The device bytes a family's tower takes beside its text weights on this rank, 0 without --vision.
 pub fn weightBytes(comptime F: type, a: Allocator, io: std.Io, o: api.Open) !u64 {
-    if (comptime @hasDecl(F, "visionBytes")) if (o.vision != null) return F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+    if (comptime @hasDecl(F, "visionBytes")) if (o.vision) |vo| {
+        // A tower sized by the image-token budget takes the count the family opens with.
+        if (comptime @typeInfo(@TypeOf(F.visionBytes)).@"fn".param_types.len == 6) {
+            const own: ?u32 = comptime if (@hasDecl(F, "default_image_tokens")) F.default_image_tokens else null;
+            const tokens = if (vo.image_tokens_set) vo.image_tokens else own orelse vo.image_tokens;
+            return F.visionBytes(a, io, o.dir, o.rank, o.tp, tokens); // its holder's rank
+        }
+        return F.visionBytes(a, io, o.dir, o.rank, o.tp); // its holder's rank
+    };
     return 0;
 }
 
@@ -303,4 +293,31 @@ pub fn audio(x: ?*nemotron.audio.Audio) ?api.AudioOffer {
         }
     }.f;
     return .{ .ctx = a, .prepare = prepare, .locator = "<|audio|>", .audio_tokens = a.rows.limit, .max_audios = nemotron.audio.max_clips };
+}
+
+test "vision admission passes the requested image-token budget, or the family's default when unset" {
+    const Fake = struct {
+        pub const default_image_tokens: u32 = 1024;
+        pub fn visionBytes(_: Allocator, _: std.Io, _: []const u8, _: u32, _: u32, tokens: u32) !u64 {
+            return tokens;
+        }
+    };
+    const Plain = struct {
+        pub fn visionBytes(_: Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
+            return 7;
+        }
+    };
+    const a = std.testing.allocator;
+    var set: api.Open = .{
+        .model_type = "inkling2_loop",
+        .dir = "",
+        .vision = .{ .image_tokens = 4096, .image_tokens_set = true },
+    };
+    try std.testing.expectEqual(@as(u64, 4096), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = .{ .image_tokens = 4096, .image_tokens_set = false };
+    try std.testing.expectEqual(@as(u64, 1024), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = null;
+    try std.testing.expectEqual(@as(u64, 0), try weightBytes(Fake, a, std.testing.io, set));
+    set.vision = .{ .image_tokens = 4096, .image_tokens_set = true };
+    try std.testing.expectEqual(@as(u64, 7), try weightBytes(Plain, a, std.testing.io, set));
 }

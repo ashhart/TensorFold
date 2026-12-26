@@ -35,6 +35,8 @@ TensorFold Web on 8090), then `npm run build` to refresh `tensorfold_web/ui_dist
   page. Conversations, Bench runs and usage are kept in SQLite under the user's config folder.
 - `ui/`: TypeScript, React and Vite, built to static files shipped inside the Python package.
 - `tests/`: pytest against a stand-in engine (`tensorfold_web/mock_engine.py`) that speaks the same HTTP as TensorFold.
+- `pocket/`: a separate demo page, outside the package, that runs a small model in the browser and checks its tokens
+  against the native server ([how to run it](pocket/README.md)).
 
 Sources follow CONTRIBUTING's 600-line limit. HTTP routes, engine control, benchmark modes, learning and reports are split by responsibility.
 

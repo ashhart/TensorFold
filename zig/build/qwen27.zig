@@ -28,6 +28,15 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
         const head = if (std.mem.eql(u8, part, "attention_prompt")) "@embedFile(\"prompt_pick.metal\") ++ " else "";
         index = b.fmt("{s}pub const {s} = {s}@embedFile(\"{s}.metal\");\n", .{ index, part, head, part });
     }
+    for ([_][2][]const u8{
+        .{ "bf16_proj", "zig/kernels/metal/qwen4/bf16_proj.metal" },
+        .{ "bf16_proj_fused", "zig/kernels/metal/qwen4/bf16_proj_fused.metal" },
+        .{ "moe_exl3", "zig/kernels/metal/qwen4/moe_exl3.metal" },
+        .{ "moe_exl3_nax", "zig/kernels/metal/qwen4/moe_exl3_nax.metal" },
+    }) |extra| {
+        _ = files.addCopyFile(b.path(extra[1]), b.fmt("{s}.metal", .{extra[0]}));
+        index = b.fmt("{s}pub const {s} = @embedFile(\"{s}.metal\");\n", .{ index, extra[0], extra[0] });
+    }
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/prompt_pick.metal"), "prompt_pick.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/deltanet.metal"), "gdn.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/deltanet_slots.metal"), "gdn_slots.metal");
@@ -73,7 +82,6 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const core_lane = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_projection.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core_lane })).step);
     const lane_imports: []const std.Build.Module.Import = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core_lane", .module = core_lane } };
-    _ = program(b, "tf-myelin-check", "Build Myelin GPU bit-exactness and M5 speedup check", "zig/tests/myelin_kernel_check.zig", target, false, &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } });
     _ = program(b, "tf-core-lane-small", "Build bounded synthetic small-width core timing and retained-byte comparison", "zig/tests/core_lane_small.zig", target, false, lane_imports);
     _ = program(b, "tf-core-lane-reg-check", "Build the reg kernel's byte check against the cooperative kernel (M5 GPU)", "zig/tests/core_lane_reg.zig", target, false, lane_imports);
     const frozen_lane = b.createModule(.{ .root_source_file = b.path("zig/tests/fixtures/fn_lane/golden.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core_lane", .module = core_lane }} });
@@ -182,6 +190,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     test_step.dependOn(&qwen_tests.step);
     const qwen_test_step = b.step("test-qwen27", "CPU Qwen config, affine and complete tensor graph contracts");
     qwen_test_step.dependOn(&qwen_tests.step);
+    const exl3_host = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"qwen27 exl3 host:"} }));
+    b.step("test-qwen27-exl3-host", "Qwen27 EXL3 MoE and BF16 bounds refusal checks without a GPU").dependOn(&exl3_host.step);
+    const exl3_metal = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{"qwen27 exl3 GPU:"} }));
+    b.step("test-qwen27-exl3-metal", "Qwen27 EXL3 MoE and BF16 0-ULP row-invariance on live Metal GPU").dependOn(&exl3_metal.step);
     retainedTapHost(b, target, test_step);
 
     const header_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true }) }));

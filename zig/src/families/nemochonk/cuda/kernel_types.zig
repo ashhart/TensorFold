@@ -57,14 +57,109 @@ pub const Lbf11Weight = struct {
     K: u32,
 };
 
+pub const Exl3DenseWeight = struct {
+    trellis: Ref,
+    suh: Ref,
+    svh: Ref,
+    N: u32,
+    K: u32,
+    ks: u64,
+    ns: u64,
+    bits: u8 = 4,
+};
+
+pub const Exl3MoeWeight = struct {
+    slab: cuda.DeviceBuffer,
+    table: cuda.DeviceBuffer,
+    w1_suh: Ref,
+    max_padded_i: u32,
+    e_lo: u32 = 0,
+    e_count: u32 = 0,
+    bits: u8 = 4,
+};
+
+pub const Exl3ExpertDesc = extern struct {
+    w1_trellis: u64,
+    w2_trellis: u64,
+    w1_svh: u64,
+    w2_suh: u64,
+    w2_svh: u64,
+    active_i: u32,
+    padded_i: u32,
+    w1_n_stride: u64,
+    w2_n_stride: u64,
+};
+
+pub const Exl3ScratchRefs = struct {
+    x_rot: Ref,
+    sums: Ref,
+};
+
+pub const Exl3MoeScratchRefs = struct {
+    x_rot: Ref,
+    x_sorted: Ref,
+    sums: Ref,
+    act_rot: Ref,
+    xp_out: Ref,
+    buckets: Ref,
+    bpairs: Ref,
+    where: Ref,
+    bcount: Ref,
+    lat_sum: Ref,
+};
+
+pub const Exl3RotInArgs = extern struct {
+    rows: u32,
+    k: u32,
+    x_stride: u32,
+    pad: u32 = 0,
+};
+
+pub const Exl3RotOutArgs = extern struct {
+    rows: u32,
+    n: u32,
+    y_stride: u32,
+    splits: u32,
+};
+
+pub const Exl3Relu2RotArgs = extern struct {
+    rows: u32,
+    n: u32,
+    splits: u32,
+    pad: u32 = 0,
+    clamp_scale: f32,
+};
+
+pub const Exl3DenseArgs = extern struct {
+    rows: u32,
+    n: u32,
+    k: u32,
+    splits: u32,
+    ks: u64,
+    ns: u64,
+};
+
+pub const Exl3MoeArgs = extern struct {
+    rows: u32,
+    latent: u32,
+    max_inter: u32,
+    experts: u32,
+    topk: u32,
+    e_lo: u32,
+    e_count: u32,
+    clamp_scale: f32,
+};
+
 pub const DenseWeight = union(enum) {
     bf16: Bf16Weight,
     lbf11: Lbf11Weight,
+    exl3: Exl3DenseWeight,
 
     pub fn rows(self: DenseWeight) u32 {
         return switch (self) {
             .bf16 => |w| w.N,
             .lbf11 => |w| w.N,
+            .exl3 => |w| w.N,
         };
     }
 
@@ -72,6 +167,7 @@ pub const DenseWeight = union(enum) {
         return switch (self) {
             .bf16 => |w| w.K,
             .lbf11 => |w| w.K,
+            .exl3 => |w| w.K,
         };
     }
 
@@ -87,13 +183,14 @@ pub const DenseWeight = union(enum) {
                         .sm = w.sm.at(blk0 * 256),
                         .bp = w.bp.at(blk0 * 96),
                         .esc_off = w.esc_off.at(blk0 * 4),
-                        .esc = w.esc, // esc_off stores absolute byte offset from esc base!
+                        .esc = w.esc,
                         .e_base = w.e_base,
                         .N = n_rows,
                         .K = w.K,
                     },
                 };
             },
+            .exl3 => unreachable,
         };
     }
 };
@@ -169,9 +266,14 @@ pub const GdpSeg = extern struct {
     save_nibbles: u64 = 0xFFFFFFFFFFFFFFFF,
 };
 
+pub const PutWords = extern struct {
+    w: [96]u32,
+};
+
 pub const GdpArgs = extern struct {
     log_rows: u32,
     eps: f32,
+    h_num: u32 = 24,
 };
 
 pub const GdpState = extern struct {
@@ -199,6 +301,8 @@ pub const GdpChunkArgs = extern struct {
     nc: u32,
     slot: u32,
     eps: f32,
+    h_num: u32 = 24,
+    pad_h: u32 = 0,
     off_q: u64,
     off_k: u64,
     off_v: u64,
@@ -232,6 +336,7 @@ pub const DsaArgs = extern struct {
     qkv_stride: u32 = 4608,
     has_ix: u32 = 0,
     row_base: u32 = 0,
+    n_heads: u32 = 16,
 };
 
 pub const ExpertPtrs = extern struct {

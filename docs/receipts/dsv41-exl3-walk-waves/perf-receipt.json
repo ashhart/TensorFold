@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-25T01:35:59Z",
+  "claim": "DeepSeek-V4.1 EXL3 drafted decode is faster on an Apple M5 Ultra when a batch of independent dense projections runs stage by stage side by side, with identical greedy tokens and drafted equal to plain.",
+  "git": {
+    "base_sha": "392aa9b6942c3a6207bb8930a176395787dc9a4a",
+    "head_sha": "492c927eb0e30b9097defcac10c10f02302420e5"
+  },
+  "environment": {
+    "chip": "apple-m5-ultra",
+    "os": "darwin",
+    "arch": "arm64",
+    "checkpoint_id": "BobClawblaw/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-2.5bpw-dense6bpw-mcg@5d278aef9de2ee4fa967395518d38a681cad5fee",
+    "draft": true,
+    "base_binary_sha256": "151c14758896c54ef8660090532b24db7c7202ca3f70da97bfd91dcbe8698e4d",
+    "head_binary_sha256": "ff7921ddddafc82d0d06f7a003e493f9de887f50880f8a9475a7553d49bbdc3a"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "0ff4d42f84e540d099715375897dc23426133d51d77e1046d52ba07320179169",
+    "alt_token_sha256": "610de43ae44e1a49ee1ba4bce01e1d146189969d651bd6900935b225b4058b91",
+    "diverged": true
+  },
+  "draft_check": {
+    "prompt_id": "prose_greedy",
+    "plain_token_sha256": "920142b667479e48d0cfd88b049e44da3e43a060bcd471013f4a8a761ba29c65",
+    "draft_token_sha256": "920142b667479e48d0cfd88b049e44da3e43a060bcd471013f4a8a761ba29c65",
+    "equal": true
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 66.532
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 72.255
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 72.194
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 65.676
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 66.104,
+    "mean_head_tok_s": 72.225,
+    "gain_pct": 9.259,
+    "base_noise_pct": 1.303
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "920142b667479e48d0cfd88b049e44da3e43a060bcd471013f4a8a761ba29c65",
+        "output_sha256": "6b3e16f6104b74ce3f9cbfd9fce22a860f9aa287ee82c2e6ed41ce57445d3b9a",
+        "tok_s": 45.601,
+        "ttft_s": 0.6402
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "920142b667479e48d0cfd88b049e44da3e43a060bcd471013f4a8a761ba29c65",
+        "output_sha256": "6b3e16f6104b74ce3f9cbfd9fce22a860f9aa287ee82c2e6ed41ce57445d3b9a",
+        "tok_s": 52.584,
+        "ttft_s": 0.6368
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 57,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "02c066c069b5a14dbafdb8d6fea8e545e846ed7e551159805640a87b542cd9ce",
+        "output_sha256": "8d506788792d509fc34f0c628ccee5c23e865f562223c21b9a882df05b021aaa",
+        "tok_s": 55.5,
+        "ttft_s": 0.7092
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 57,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "02c066c069b5a14dbafdb8d6fea8e545e846ed7e551159805640a87b542cd9ce",
+        "output_sha256": "8d506788792d509fc34f0c628ccee5c23e865f562223c21b9a882df05b021aaa",
+        "tok_s": 60.62,
+        "ttft_s": 0.711
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 65,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b6b4984acc41da5de54bce41f31d6ee46140b41cf10ca86138527d66e4b89a69",
+        "output_sha256": "bfc652793f18297bdff779941051f88f5ce625518f039aedd6b1ac113014b3be",
+        "tok_s": 54.571,
+        "ttft_s": 0.7538
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 65,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b6b4984acc41da5de54bce41f31d6ee46140b41cf10ca86138527d66e4b89a69",
+        "output_sha256": "bfc652793f18297bdff779941051f88f5ce625518f039aedd6b1ac113014b3be",
+        "tok_s": 58.871,
+        "ttft_s": 0.7518
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 42,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "0ff4d42f84e540d099715375897dc23426133d51d77e1046d52ba07320179169",
+        "output_sha256": "443a9e8f5e96f3e741cbb5ad10cb49a6537457276c70471f6f2a77e78a50336c",
+        "tok_s": 36.422,
+        "ttft_s": 0.6072
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 42,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "0ff4d42f84e540d099715375897dc23426133d51d77e1046d52ba07320179169",
+        "output_sha256": "443a9e8f5e96f3e741cbb5ad10cb49a6537457276c70471f6f2a77e78a50336c",
+        "tok_s": 41.698,
+        "ttft_s": 0.6076
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "tokens": 10098,
+        "prompt_tokens": 50,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "329027b4c5a4741a633e2d57db4985b1ba55437ec330f02793b11db62e35028f",
+        "output_sha256": "807b6d6f408890f904238cfc3cc6401358b2b14de494e35deab6bd8aa859c451",
+        "tok_s": 66.715,
+        "ttft_s": 0.6571
+      },
+      "head": {
+        "tokens": 10098,
+        "prompt_tokens": 50,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "329027b4c5a4741a633e2d57db4985b1ba55437ec330f02793b11db62e35028f",
+        "output_sha256": "807b6d6f408890f904238cfc3cc6401358b2b14de494e35deab6bd8aa859c451",
+        "tok_s": 73.267,
+        "ttft_s": 0.6567
+      },
+      "token_equal": true
+    }
+  },
+  "exactness_sha256": "3dac22d3ef9bfbc81755cadf4d45ea53aab3c5a91264d7c5cdc7ce450d32a9a1",
+  "receipt_sha256": "9393bd948a857b16071328909ddf7af5950a1bd683c50472bc3c9c352a3f876c"
+}

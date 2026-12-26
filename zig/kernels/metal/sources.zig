@@ -13,7 +13,9 @@ pub const hy4_flash_mla_project = @embedFile("hy4_flash/mla_project.metal");
 pub const hy4_flash_mla_attention = @embedFile("hy4_flash/mla_attention.metal");
 pub const hy4_flash_ihc = @embedFile("hy4_flash/ihc.metal");
 pub const hy4_flash_rows = @embedFile("hy4_flash/rows.metal");
+pub const hy4_flash_expert_tiles = @embedFile("hy4_flash/expert_tiles.metal");
 pub const hy4_flash_mla_nax = @embedFile("hy4_flash/mla_nax.metal");
+pub const hy4_flash_mla_lists_nax = @embedFile("hy4_flash/mla_lists_nax.metal");
 pub const hy4_flash_route_rows = @embedFile("hy4_flash/route_rows.metal");
 pub const hy4_flash_engram = @embedFile("hy4_flash/engram.metal");
 pub const hy4_flash_affine_experts = @embedFile("hy4_flash/affine_experts.metal");
@@ -93,18 +95,33 @@ pub const core_exl3_nax_int8 = @embedFile("core/exl3_nax_int8.metal");
 pub const core_exl3_dequant = @embedFile("core/exl3_dequant.metal");
 /// Metal 4 tensor-unit dense prefill over the stored trellis, the opt-in TF_EXL3_PREFILL_TENSOROPS path.
 pub const core_exl3_tensorops_dense = @embedFile("core/exl3_tensorops_dense.metal");
+/// Ozaki-II int8 CRT helpers, exact int96/non-finite math, and unpack primitives.
+pub const ozaki_int8 = @embedFile("core/exl3_ozaki_int8.metal");
+/// S=8 Ozaki-II int8 CRT dense kernels and zero-sync per-row GPU fixup.
+pub const ozaki_int8_s8 = @embedFile("core/exl3_ozaki_int8_s8.metal");
+/// Ozaki-II dense int8 GEMM and constant-grid LUT unpack/encode.
+pub const ozaki_dense = @embedFile("core/exl3_ozaki_dense.metal");
+/// Exact int64/int96 small-row EXL3 mul1 kernels (pure Metal 3.2, rows = 1..N).
+pub const ozaki_small = @embedFile("core/exl3_ozaki_small.metal") ++ @embedFile("core/exl3_ozaki_small_fixup.metal") ++ @embedFile("core/exl3_ozaki_small_batch.metal");
+/// Ozaki-II MoE radix-2048 B2 planner, rotate/encode, zero-sync fixup, and fused epilogues.
+pub const ozaki_moe = @embedFile("core/exl3_ozaki_moe.metal") ++ @embedFile("core/exl3_ozaki_moe_fuse.metal");
+/// Ozaki-II MoE radix-2048 B2 NAX GEMM kernels (h5/h6, BM=32/16, standard + high-exponent).
+pub const ozaki_moe_b2 = @embedFile("core/exl3_ozaki_moe_b2.metal");
+/// Pure Metal 3.2 exact int64/int96 small-row and decode routed MoE (h5/h6 mul1).
+pub const ozaki_moe_small = @embedFile("core/exl3_ozaki_moe_small.metal") ++ @embedFile("core/exl3_ozaki_moe_epilogue.metal");
 /// Metal 4 tensor-unit grouped MoE over disk-native expert descriptors, the same opt-in path.
 pub const core_exl3_tensorops_moe = @embedFile("core/exl3_tensorops_moe.metal") ++ @embedFile("core/exl3_tensorops_moe_mhalf.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
-pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal");
+pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal") ++ @embedFile("core/exl3_rows_walk.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe_multi.metal") ++
+    "\n" ++ @embedFile("core/exl3_fast_moe_rows.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
@@ -118,6 +135,8 @@ pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
 pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
 pub const core_tfq5 = @embedFile("core/tfq5.metal");
 pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
+/// The TFQ5 MoE kernels grouped by expert, compiled after the per-pair kernels whose helpers they call.
+pub const core_tfq5_moe_grouped = core_tfq5_moe ++ @embedFile("core/tfq5_moe_grouped.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");
@@ -322,6 +341,8 @@ pub const core_row_glue = @embedFile("core/row_glue.metal");
 pub const core_nvfp4_round = @embedFile("core/nvfp4_round.metal");
 /// Kolibri 1.1's selection: index scores, an exact row top-k, lists and masks (core/sparse_rows_metal.zig).
 pub const core_sparse_rows = @embedFile("core/sparse_rows.metal");
+/// Row products on entropy-coded MXFP4 and FP8 weights, and the bytes back (core/entropy_weight_metal.zig).
+pub const core_entropy_weight_decode = @embedFile("core/entropy_weight_decode.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.
@@ -349,12 +370,14 @@ pub const core_simd_qmm_bits = @embedFile("core/simd_qmm_bits.metal");
 pub const core_affine_embed = @embedFile("core/affine_embed.metal");
 /// Step-5's glue at StepFun's rounding points: embed, norms, q/k rotation, gate, SwiGLU, residual adds.
 pub const step5_glue = core_affine_embed ++ @embedFile("step5/glue.metal");
+/// Shared threadgroup RMS norm reduction and row scaling with explicit rounding modes (core/rms_norm.metal).
+const core_rms_norm = @embedFile("core/rms_norm.metal");
 /// MiniMax-M3 glue at transformers' roundings: norms, rotation, SwiGLU-OAI, router, indexer and attention.
-pub const minimax_m3_glue = core_affine_embed ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("minimax_m3/glue.metal");
+pub const minimax_m3_glue = core_affine_embed ++ @embedFile("core/bf16_argmax.metal") ++ inlined(@embedFile("minimax_m3/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3's prompt attention on the tensor units over each row's kept index blocks.
 pub const minimax_m3_attention_nax = @embedFile("minimax_m3/attention_nax.metal");
 /// MiniMax-M3 DSpark drafter: norms, q/k into context rings, block attention, Markov chain and taps.
-pub const minimax_m3_dspark = @embedFile("minimax_m3/dspark.metal");
+pub const minimax_m3_dspark = inlined(@embedFile("minimax_m3/dspark.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3 decode experts, after core_row_projection: sums expert by expert, each weight read once.
 pub const minimax_m3_experts = @embedFile("minimax_m3/experts.metal");
 /// The DFlash2 drafters' shared RMS norm rows (core/df_norm.metal: macros), ahead of each drafter's file.
@@ -375,7 +398,7 @@ pub const step5_attend_nax = @embedFile("step5/attend_nax.metal");
 /// Step-5's image tower (perception encoder, downsampler convs, projector) on gemm_nax's tensor-unit GEMMs.
 pub const step5_vision = vision_head_glue ++ @embedFile("step5/vision.metal");
 /// Spark2.5 glue at PyTorch roundings: embed, fp32 residuals and norms, rope, head gate and exact GELU.
-pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("spark25/glue.metal");
+pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ inlined(@embedFile("spark25/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// Spark2.5's and Llama's prompt attention on the tensor units (gemma4's prompt kernel; nax.h inlined at load).
 const prompt_attention_nax = @embedFile("core/prompt_attention_nax.metal");
 /// Spark2.5's prompt attention (core/prompt_attention_nax.metal as sp_prompt_attention).
@@ -389,7 +412,7 @@ pub const llama_attention_nax = "#define TF_PROMPT_ATTENTION ll_prompt_attention
 /// Llama's bf16 prompt projections on gemm_nax's tensor-unit GEMM (nax.h inlined at load).
 pub const llama_gemm = gemm_nax ++ @embedFile("llama/gemm.metal");
 /// Ripple's glue at the release's rounding points: embedding, four norms a layer, q/k norm, RoPE, gate, clamp.
-pub const ricursive_glue = @embedFile("ricursive/glue.metal");
+pub const ricursive_glue = inlined(@embedFile("ricursive/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// The NVFP4 release's MLP row kernels and dequantization; its tensor-unit GEMM after gemm_nax.metal.
 pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
@@ -501,6 +524,11 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
+pub const core_utq_tile = @embedFile("utq/utq_tile.h");
+pub const core_utq_proj = core_utq_tile ++ @embedFile("utq/utq_proj.metal");
+pub const core_utq_moe = core_utq_tile ++ @embedFile("utq/utq_moe.metal");
+pub const core_utq_aux = core_utq_tile ++ @embedFile("utq/utq_aux.metal");
+pub const core_utq_fused = core_utq_tile ++ @embedFile("utq/utq_seam.h") ++ core_weight_only_body ++ core_hc_activation_body ++ @embedFile("utq/utq_fused.metal");
 
 const mg_common_hdr = blk: {
     const raw = @embedFile("muse_glimmer/mg_common.h");
@@ -510,3 +538,4 @@ const mg_common_hdr = blk: {
 pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);

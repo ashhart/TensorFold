@@ -313,7 +313,7 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
                 return false;
             }
         }
-        try err_out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ repo, try safeModelType(a, model_type, auth) });
+        try @import("core").unserved.print(err_out, repo, try safeModelType(a, model_type, auth));
         return false;
     }
 

@@ -37,7 +37,15 @@ pub fn family(a: std.mem.Allocator, io: std.Io, dir: []const u8, meta: core.fit_
         return unpriced(meta, try env.describe(a, "TF_METAL4", env.rawText("TF_METAL4").?));
     const q8 = env.read(bool, "TF_QWEN4_Q8_BACKBONE", false) catch
         return unpriced(meta, try env.describe(a, "TF_QWEN4_Q8_BACKBONE", env.rawText("TF_QWEN4_Q8_BACKBONE").?));
-    if (metal4 or q8) return unpriced(meta, "TF_METAL4 and TF_QWEN4_Q8_BACKBONE need their own complete fit costs");
+    const hc_i8 = env.read(bool, "TF_QWEN4_HC_INT8", false) catch
+        return unpriced(meta, try env.describe(a, "TF_QWEN4_HC_INT8", env.rawText("TF_QWEN4_HC_INT8").?));
+    _ = env.read(bool, "TF_QWEN4_HC_CACHE", true) catch
+        return unpriced(meta, try env.describe(a, "TF_QWEN4_HC_CACHE", env.rawText("TF_QWEN4_HC_CACHE").?));
+    const i8_dense = env.read(bool, "TF_QWEN4_INT8_DENSE", false) catch
+        return unpriced(meta, try env.describe(a, "TF_QWEN4_INT8_DENSE", env.rawText("TF_QWEN4_INT8_DENSE").?));
+    const i8_moe = env.read(bool, "TF_QWEN4_INT8_MOE", false) catch
+        return unpriced(meta, try env.describe(a, "TF_QWEN4_INT8_MOE", env.rawText("TF_QWEN4_INT8_MOE").?));
+    if (metal4 or q8 or hc_i8 or i8_dense or i8_moe) return unpriced(meta, "TF_METAL4 and Qwen4 opt-in Q8/INT8 modes need their own complete fit costs");
     const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     defer a.free(text);
     const q = try a.create(Quote);

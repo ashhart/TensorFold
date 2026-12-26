@@ -31,7 +31,7 @@ pub const Config = vcfg.Config;
 
 const Kernels = struct {
     lib: mtl.Library,
-    gemm: [3][2][2]mtl.Pipeline, // [bf16 nt, f32 nt, f32 nn][M % 64 == 0][N % 128 == 0]
+    gemm: mtl.vision_ops.GemmSet,
     bias: mtl.Pipeline,
     add: mtl.Pipeline,
     rms: mtl.Pipeline,
@@ -48,12 +48,7 @@ const Kernels = struct {
         const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         var k: Kernels = undefined;
         k.lib = lib;
-        const kinds = [_][]const u8{ "bf16_nt", "f32_nt", "f32_nn" };
-        for (kinds, 0..) |kind, ki| for (0..2) |m| for (0..2) |n| {
-            var name: [64]u8 = undefined;
-            const full = try std.fmt.bufPrint(&name, "glmv_gemm_{s}_{d}{d}", .{ kind, m, n });
-            k.gemm[ki][m][n] = try mtl.Pipeline.init(device, lib, full, false);
-        };
+        k.gemm = try mtl.vision_ops.GemmSet.init(device, lib, "glmv");
         inline for (.{ .{ "bias", "glmv_bias" }, .{ "add", "glmv_add" }, .{ "rms", "glmv_rms" }, .{ "layer_norm", "glmv_layer_norm" }, .{ "qkv", "glmv_qkv" }, .{ "softmax", "glmv_softmax" }, .{ "heads_", "glmv_heads" }, .{ "swiglu", "glmv_swiglu" }, .{ "gelu", "glmv_gelu" } }) |kv| {
             @field(k, kv[0]) = try mtl.Pipeline.init(device, lib, kv[1], false);
         }
@@ -61,7 +56,7 @@ const Kernels = struct {
     }
 
     fn deinit(k: *Kernels) void {
-        for (&k.gemm) |*a| for (a) |*b| for (b) |p| p.deinit();
+        k.gemm.deinit();
         inline for (.{ "bias", "add", "rms", "layer_norm", "qkv", "softmax", "heads_", "swiglu", "gelu" }) |f| @field(k, f).deinit();
         k.lib.deinit();
     }
@@ -276,30 +271,16 @@ pub const Vision = struct {
 
     /// y [M, N] = x [M, K] w^T in bf16 (w as stored, [N, K]).
     fn gemmLinear(v: *Vision, enc: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: u32, N: u32, K: u32) void {
-        v.gemm(enc, 0, x, w, y, M, N, K, K, K, N, 1, 0, 0, 0);
+        v.k.gemm.linear(enc, x, w, y, M, N, K, N);
     }
 
     /// tfp::gemm_nax: d [batch, M, N] = a x b (kind 0: bf16 a b^T, 1: fp32 a b^T, 2: fp32 a b), batches `s*` apart.
     fn gemm(v: *Vision, enc: mtl.ComputeEncoder, kind: usize, a: Ref, b: Ref, d: Ref, M: u32, N: u32, K: u32, lda: u32, ldb: u32, ldd: u32, batch: u32, sa: usize, sb: usize, sd: usize) void {
-        const tn = (N + 127) / 128;
-        const tm = (M + 63) / 64;
-        enc.setPipeline(v.k.gemm[kind][@intFromBool(M % 64 == 0)][@intFromBool(N % 128 == 0)]);
-        enc.setBuffer(a.buf, a.off, 0);
-        enc.setBuffer(b.buf, b.off, 1);
-        var p: [16]i32 = @splat(0);
-        const vals = [_]usize{ M, N, K, lda, ldb, ldd, tn, tm, 2, K / 256, sa, sb, sd, 0, 0 };
-        for (vals, 0..) |x, i| p[i] = @intCast(x);
-        enc.setBytes(std.mem.asBytes(&p), 2);
-        enc.setBuffer(d.buf, d.off, 3);
-        enc.dispatchThreads(mtl.Size.of(@as(usize, tn << 2) * 32, (tm + 3) / 4 * 4, @as(usize, batch) * 2), mtl.Size.of(32, 4, 2));
+        v.k.gemm.dispatch(enc, kind, a, b, d, M, N, K, lda, ldb, ldd, batch, sa, sb, sd);
     }
 
     fn biasAdd(v: *Vision, enc: mtl.ComputeEncoder, y: Ref, b: Ref, rows: u32, width: u32) void {
-        enc.setPipeline(v.k.bias);
-        enc.setBuffer(y.buf, y.off, 0);
-        enc.setBuffer(b.buf, b.off, 1);
-        enc.setValue(width, 2);
-        enc.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.biasAdd(enc, v.k.bias, y, b, rows, width);
     }
 
     fn add(v: *Vision, enc: mtl.ComputeEncoder, x: Ref, y: Ref, n: usize) void {
@@ -319,11 +300,7 @@ pub const Vision = struct {
     }
 
     fn layerNorm(v: *Vision, enc: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, y: Ref, rows: u32, width: u32) void {
-        enc.setPipeline(v.k.layer_norm);
-        const bufs = [_]Ref{ x, w, b, y };
-        for (bufs, 0..) |r, i| enc.setBuffer(r.buf, r.off, i);
-        enc.setValue(extern struct { rows: u32, width: u32, eps: f32 }{ .rows = rows, .width = width, .eps = 1e-5 }, 4);
-        enc.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+        mtl.vision_ops.layerNorm(enc, v.k.layer_norm, x, w, b, y, rows, width, 1e-5);
     }
 
     fn swiglu(v: *Vision, enc: mtl.ComputeEncoder, n: usize) void {

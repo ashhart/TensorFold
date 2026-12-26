@@ -6,7 +6,7 @@ const X = @import("inkling2_experts_xpu");
 const dpas = core.xe2_dpas;
 const pack = X.pack;
 
-pub const Fmt = enum { nvfp4, mxfp8 };
+pub const Fmt = @import("contract_inkling2_experts_prompt_cases.zig").Fmt;
 
 /// The kernels' `to_bf`: round to nearest even, every NaN 0xffc0 (the NaN the DPAS leaves).
 pub fn toBf(f: f32) u16 {

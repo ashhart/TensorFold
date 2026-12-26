@@ -41,6 +41,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
         const sizes = @import("cuda_seq_bytes.zig").NS(S);
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
+        const kv_pieces = @import("core").kv_pool.pieces;
 
         /// One draft and its temperature-1 probability under the head.
         pub const Pick = struct { token: u32, prob: f64 };
@@ -89,8 +90,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             best: cuda.DeviceBuffer,
             /// Before a window: each DeltaNet layer's conv window and (from the pass) projection rows; the n-gram tail.
             saved: cuda.DeviceBuffer,
-            /// A window's DeltaNet end states: swapped in when every row is kept.
-            spare: [linear_n]cuda.DeviceBuffer = undefined,
+            /// Where the saved n-gram tail and the window's n-gram rows are (in `saved`, or pieces of their own).
+            saved_tail: u64 = 0,
+            saved_nrow: u64 = 0,
+            /// On pieces: each block of `streams`; no `logits`, a window's scores stay where its verify wrote them.
+            stream_blocks: []u64 = &.{},
+            logit_paged: bool = false,
+            window_scores: u64 = 0,
+            /// A window's DeltaNet end states when the pending-row log is off (swapped in when kept whole).
+            spare: ?[linear_n]cuda.DeviceBuffer = null,
             /// Where `saved` holds each piece and how large the spares are, at the model's heads (its sequence's).
             layout: Layout,
             /// A window ran with the states written to `spare` and is not yet kept or rolled back.
@@ -148,8 +156,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn bytes(cap: usize, draft_n: usize, rows: usize, h: Heads) usize {
                 const l = Layout.of(h);
                 const head = 2 * sizes.kvBytes(cap, head_heads) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
-                const log = if (late()) logBytes() else 0;
-                return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
+                const state_buf = if (late()) logBytes() else linear_n * l.state;
+                return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + state_buf;
             }
 
             /// Drafting streams keep a partly kept window's DeltaNet rows pending.
@@ -181,6 +189,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 } else d.pending += @intCast(kept);
             }
 
+            fn allocSpares(driver: *cuda.Driver, state_bytes: usize) ![linear_n]cuda.DeviceBuffer {
+                var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                var made: usize = 0;
+                errdefer for (sp[0..made]) |*b| b.free();
+                while (made < linear_n) : (made += 1) sp[made] = try cuda.DeviceBuffer.alloc(driver, state_bytes);
+                return sp;
+            }
+
             /// A head cache of `cap` entries; `rows` the widest prompt chunk.
             pub fn init(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, draft_n: usize, rows: usize, h: Heads) !Draft {
                 const l: Layout = .of(h);
@@ -205,11 +221,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer d.best.free();
                 d.saved = try cuda.DeviceBuffer.alloc(driver, d.layout.saved);
                 errdefer d.saved.free();
-                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
+                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes()) else d.spare = try allocSpares(driver, d.layout.state);
                 errdefer if (d.log) |*b| b.free();
-                var made: usize = 0;
-                errdefer for (d.spare[0..made]) |*b| b.free();
-                while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                errdefer if (d.spare) |*sp| for (sp) |*b| b.free();
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 errdefer gpa.free(d.host);
                 d.point();
@@ -219,44 +233,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Device bytes `initVerifyOnly` allocates for an external drafter (verify/rollback buffers only).
             pub fn verifyOnlyBytes(h: Heads) usize {
                 const l = Layout.of(h);
-                const log = if (late()) logBytes() else 0;
-                return l.rows * vocab * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
+                const state_buf = if (late()) logBytes() else linear_n * l.state;
+                return l.rows * vocab * 2 + bestBytes(l.rows) + l.saved + state_buf;
             }
 
             /// Verify + GDN/QSA rollback state for an external drafter (no embedded MTP KV cache or streams).
             pub fn initVerifyOnly(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, h: Heads) !Draft {
                 const l: Layout = .of(h);
                 const empty: cuda.DeviceBuffer = .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true };
-                var d: Draft = .{
-                    .gen = @import("cuda_window_graph.zig").NS(S).nextGen(),
-                    .stream = stream,
-                    .gpa = gpa,
-                    .cap = cap,
-                    .rows_cap = l.rows,
-                    .kc = empty,
-                    .vc = empty,
-                    .ikc = empty,
-                    .pooled = empty,
-                    .streams = empty,
-                    .out = empty,
-                    .logits = undefined,
-                    .dlogits = empty,
-                    .best = undefined,
-                    .saved = undefined,
-                    .host = undefined,
-                    .layout = l,
-                };
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = l.rows, .kc = empty, .vc = empty, .ikc = empty, .pooled = empty, .streams = empty, .out = empty, .logits = undefined, .dlogits = empty, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
                 d.logits = try cuda.DeviceBuffer.alloc(driver, l.rows * vocab * 2);
                 errdefer d.logits.free();
                 d.best = try cuda.DeviceBuffer.alloc(driver, bestBytes(l.rows));
                 errdefer d.best.free();
                 d.saved = try cuda.DeviceBuffer.alloc(driver, d.layout.saved);
                 errdefer d.saved.free();
-                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
+                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes()) else d.spare = try allocSpares(driver, d.layout.state);
                 errdefer if (d.log) |*b| b.free();
-                var made: usize = 0;
-                errdefer for (d.spare[0..made]) |*b| b.free();
-                while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                errdefer if (d.spare) |*sp| for (sp) |*b| b.free();
                 d.host = try gpa.alloc(u16, l.rows * vocab);
                 errdefer gpa.free(d.host);
                 d.point();
@@ -270,7 +264,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const rows_cap = @max(rows, l.rows);
                 var n: usize = 0;
                 for ([_]usize{ rows_cap * wide * 2, wide * 2, l.rows * vocab * 2, draft_n * 2, bestBytes(l.rows), l.saved, if (late()) logBytes() else 0 }) |x| n += a(usize, x, 256);
-                return n + linear_n * a(usize, l.state, 256);
+                return n + if (late()) 0 else linear_n * a(usize, l.state, 256);
+            }
+
+            fn carve(dr: *const cuda.Driver, p: *u64, n: usize) cuda.DeviceBuffer {
+                const b: cuda.DeviceBuffer = .{ .d = dr, .ptr = p.*, .len = n, .borrowed = true };
+                p.* += std.mem.alignForward(usize, n, 256);
+                return b;
+            }
+
+            fn carveFixed(d: *Draft, driver: *const cuda.Driver, at: *u64, draft_n: usize) void {
+                d.streams = carve(driver, at, d.rows_cap * wide * 2);
+                d.out = carve(driver, at, wide * 2);
+                d.logits = carve(driver, at, d.layout.rows * vocab * 2);
+                d.dlogits = carve(driver, at, draft_n * 2);
+                d.best = carve(driver, at, bestBytes(d.layout.rows));
+                d.saved = carve(driver, at, d.layout.saved);
+                if (late()) d.log = carve(driver, at, logBytes()) else {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    for (&sp) |*b| b.* = carve(driver, at, d.layout.state);
+                    d.spare = sp;
+                }
             }
 
             /// init's draft whose fixed-size buffers are zeroed views of `block`.
@@ -278,7 +292,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const bytes_in = partsBytes(draft_n, rows, h);
                 if (block.len < bytes_in) return error.FlashNextRunTooShort;
                 const l: Layout = .of(h);
-                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .spare = undefined, .host = undefined, .layout = l };
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
                 d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
                 errdefer d.kc.free();
                 d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
@@ -287,22 +301,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer d.ikc.free();
                 d.pooled = try cuda.DeviceBuffer.alloc(driver, sizes.pooledBytes(cap));
                 errdefer d.pooled.free();
-                const Carve = struct {
-                    fn take(dr: *const cuda.Driver, p: *u64, n: usize) cuda.DeviceBuffer {
-                        const b: cuda.DeviceBuffer = .{ .d = dr, .ptr = p.*, .len = n, .borrowed = true };
-                        p.* += std.mem.alignForward(usize, n, 256);
-                        return b;
-                    }
-                };
                 var at = block.ptr;
-                d.streams = Carve.take(driver, &at, d.rows_cap * wide * 2);
-                d.out = Carve.take(driver, &at, wide * 2);
-                d.logits = Carve.take(driver, &at, l.rows * vocab * 2);
-                d.dlogits = Carve.take(driver, &at, draft_n * 2);
-                d.best = Carve.take(driver, &at, bestBytes(l.rows));
-                d.saved = Carve.take(driver, &at, d.layout.saved);
-                if (late()) d.log = Carve.take(driver, &at, logBytes());
-                for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                d.carveFixed(driver, &at, draft_n);
                 std.debug.assert(at - block.ptr == bytes_in);
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 errdefer gpa.free(d.host);
@@ -313,7 +313,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             /// The keep's history and projection rows in `saved`, and the end states into the spares.
-            fn point(d: *Draft) void {
+            pub fn point(d: *Draft) void {
                 var li: usize = 0;
                 for (&d.keep.layers, 0..) |*lk, layer| {
                     if (!wt.linearLayer(layer)) continue;
@@ -325,12 +325,105 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                     li += 1;
                 }
+                d.saved_tail = d.saved.ptr + d.layout.tail_at;
+                d.saved_nrow = d.saved.ptr + d.layout.nrow_at;
                 d.aim();
+            }
+
+            /// A pool lane's draft pieces in initPieces' order; streams in blocks of max_rows rows, no logits.
+            pub fn pieceSizes(gpa: std.mem.Allocator, out: *std.ArrayList(u64), draft_n: usize, rows: usize) !void {
+                const l = Layout.of(pool_heads);
+                if (!late()) try out.appendNTimes(gpa, l.state, linear_n); // spares
+                try out.appendNTimes(gpa, l.conv, linear_n); // saved conv windows
+                try out.appendNTimes(gpa, max_rows * l.proj, linear_n); // saved projection rows
+                // saved n-gram tail and rows, the head's output row, the draft head's scores, best values
+                try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, wide * 2, draft_n * 2, bestBytes(l.rows) });
+                if (late()) {
+                    try out.append(gpa, log_ctl_bytes); // the pending-row log's control word, then each layer's log
+                    try out.appendNTimes(gpa, layer_log_bytes, linear_n);
+                }
+                try streamRows(rows).sizes(gpa, out);
+            }
+
+            /// Rows [at, at + m) of a paged draft's streams into the pass's s.h, which the head piece reads first.
+            pub fn gatherStreams(d: *const Draft, p: anytype, at: usize, m: usize) !void {
+                const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = streamRows(d.rows_cap), .from = @intCast(at) };
+                var i: u32 = 0;
+                while (i < m) {
+                    const x = placed.next(i, @intCast(m));
+                    try p.copy(p.s.h + i * wide * 2, x.addr, x.rows * wide * 2);
+                    i += x.rows;
+                }
+            }
+
+            /// `streams` read through pages by row: blocks of max_rows rows, so a window's rows are block 0's.
+            pub fn streamRows(rows: usize) kv_pieces.Rows {
+                return .{ .rows = @intCast(@max(rows, max_rows)), .block = max_rows, .row = wide * 2 };
+            }
+
+            /// Where row `i` of `streams` is: in its block on pieces, else past the buffer's start.
+            pub fn streamAt(d: *const Draft, i: usize) u64 {
+                if (d.stream_blocks.len == 0) return d.streams.ptr + i * wide * 2;
+                return streamRows(d.rows_cap).at(d.stream_blocks, @intCast(i));
+            }
+
+            /// A lone window's scores: its own buffer; on pieces none, so only verifyIn/verifyMany score it.
+            pub fn windowScores(d: *const Draft) error{FlashNextPagedDraftVerify}!u64 {
+                return if (d.logit_paged) error.FlashNextPagedDraftVerify else d.logits.ptr;
+            }
+
+            /// A pool lane's head on pieces: its cache on `paged`'s pages, `at` the addresses of pieceSizes' pieces.
+            pub fn initPieces(gpa: std.mem.Allocator, driver: *cuda.Driver, cap: usize, draft_n: usize, rows: usize, paged: *const pages.Paged, at: []const u64) !Draft {
+                const l = Layout.of(pool_heads);
+                const n = linear_n;
+                const sp_n: usize = if (late()) 0 else n;
+                const base = sp_n + 2 * n;
+                const own = base + 5 + if (late()) 1 + n else 0;
+                const blocks = streamRows(rows).blocks();
+                if (at.len != own + blocks) return error.FlashNextRunTooShort;
+                const B = struct {
+                    fn of(dr: *const cuda.Driver, ptr: u64, len: usize) cuda.DeviceBuffer {
+                        return .{ .d = dr, .ptr = ptr, .len = len, .borrowed = true };
+                    }
+                };
+                const head = wt.attn_n;
+                const rows_cap = @max(rows, max_rows);
+                const stream_at = at[own..][0..blocks];
+                // streams: block 0 (a window's rows, max_rows of them); logits: none
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .gpa = gpa, .cap = cap, .rows_cap = rows_cap, .kc = B.of(driver, paged.at(head, .key), 0), .vc = B.of(driver, paged.at(head, .value), 0), .ikc = B.of(driver, paged.at(head, .index), 0), .pooled = B.of(driver, paged.at(head, .pooled), 0), .pg = paged.pg(), .pooled_lane = true, .streams = B.of(driver, stream_at[0], max_rows * wide * 2), .out = undefined, .logits = B.of(driver, 0, 0), .dlogits = undefined, .best = undefined, .saved = B.of(driver, 0, 0), .host = undefined, .layout = l };
+                if (!late()) {
+                    var sp: [linear_n]cuda.DeviceBuffer = undefined;
+                    for (&sp, at[0..n]) |*b, ptr| b.* = B.of(driver, ptr, l.state);
+                    d.spare = sp;
+                }
+                d.saved_tail = at[base];
+                d.saved_nrow = at[base + 1];
+                d.out = B.of(driver, at[base + 2], wide * 2);
+                d.dlogits = B.of(driver, at[base + 3], draft_n * 2);
+                d.best = B.of(driver, at[base + 4], bestBytes(l.rows));
+                if (late()) d.log = B.of(driver, at[base + 5], log_ctl_bytes);
+                var li: usize = 0;
+                for (&d.keep.layers, 0..) |*lk, layer| {
+                    if (!wt.linearLayer(layer)) continue;
+                    lk.hist = at[sp_n + li];
+                    lk.proj = at[sp_n + n + li];
+                    if (d.log) |b| {
+                        lk.log = at[base + 6 + li];
+                        lk.log_ctl = b.ptr;
+                    }
+                    li += 1;
+                }
+                d.stream_blocks = try gpa.dupe(u64, stream_at);
+                errdefer gpa.free(d.stream_blocks);
+                d.logit_paged = true;
+                d.host = try gpa.alloc(u16, @max(max_rows * vocab, draft_n));
+                d.aim();
+                return d;
             }
 
             /// Device bytes `initIn` takes from a run: every buffer but the head's cache, each on a 256-byte boundary.
             pub fn runBytes(draft_n: usize, rows: usize) usize {
-                return bytes(0, draft_n, rows, pool_heads) + (7 + linear_n) * 256;
+                return bytes(0, draft_n, rows, pool_heads) + (7 + if (late()) @as(usize, 0) else linear_n) * 256;
             }
 
             /// A pool lane's model heads: the pages hold the whole layer.
@@ -340,47 +433,44 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn initIn(gpa: std.mem.Allocator, driver: *cuda.Driver, cap: usize, draft_n: usize, rows: usize, paged: *const pages.Paged, base: u64, len: usize) !Draft {
                 if (len < runBytes(draft_n, rows)) return error.FlashNextRunTooShort;
                 var at = base;
-                const Carve = struct {
-                    fn take(d: *const cuda.Driver, p: *u64, n: usize) cuda.DeviceBuffer {
-                        const b: cuda.DeviceBuffer = .{ .d = d, .ptr = p.*, .len = n, .borrowed = true };
-                        p.* += std.mem.alignForward(usize, n, 256);
-                        return b;
+                const page = struct {
+                    fn of(dr: *const cuda.Driver, ptr: u64) cuda.DeviceBuffer {
+                        return .{ .d = dr, .ptr = ptr, .len = 0, .borrowed = true };
                     }
-                    fn page(d: *const cuda.Driver, ptr: u64) cuda.DeviceBuffer {
-                        return .{ .d = d, .ptr = ptr, .len = 0, .borrowed = true };
-                    }
-                };
+                }.of;
                 const head = wt.attn_n;
                 const l: Layout = .of(pool_heads);
-                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = Carve.page(driver, paged.at(head, .key)), .vc = Carve.page(driver, paged.at(head, .value)), .ikc = Carve.page(driver, paged.at(head, .index)), .pooled = Carve.page(driver, paged.at(head, .pooled)), .pg = paged.pg(), .pooled_lane = true, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
-                d.streams = Carve.take(driver, &at, d.rows_cap * wide * 2);
-                d.out = Carve.take(driver, &at, wide * 2);
-                d.logits = Carve.take(driver, &at, l.rows * vocab * 2);
-                d.dlogits = Carve.take(driver, &at, draft_n * 2);
-                d.best = Carve.take(driver, &at, bestBytes(l.rows));
-                d.saved = Carve.take(driver, &at, d.layout.saved);
-                if (late()) d.log = Carve.take(driver, &at, logBytes());
-                for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = page(driver, paged.at(head, .key)), .vc = page(driver, paged.at(head, .value)), .ikc = page(driver, paged.at(head, .index)), .pooled = page(driver, paged.at(head, .pooled)), .pg = paged.pg(), .pooled_lane = true, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
+                d.carveFixed(driver, &at, draft_n);
                 std.debug.assert(at - base <= len);
                 d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
                 d.point();
                 return d;
             }
 
-            /// Each DeltaNet layer's window end state into its spare buffer.
+            /// Each DeltaNet layer's window end state: 0 with a log (ReplaySSM skips state_out), else its spare buffer.
             fn aim(d: *Draft) void {
                 var li: usize = 0;
                 for (&d.keep.layers, 0..) |*lk, layer| {
                     if (!wt.linearLayer(layer)) continue;
-                    lk.state_out = d.spare[li].ptr;
+                    lk.state_out = if (d.log != null) 0 else d.spare.?[li].ptr;
                     li += 1;
                 }
             }
 
-            /// An open window kept whole: its end states become the sequence's (buffers swapped), no rows left pending.
+            /// Open window kept whole: logged streams stay pending (ReplaySSM); else swap spares.
             pub fn settle(d: *Draft, seq: *prompt.Seq) void {
                 if (!d.open) return;
-                for (seq.state[0..linear_n], &d.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
+                if (d.log != null) {
+                    if (d.rows == 1) {
+                        d.log_first = 0;
+                        d.pending = 0;
+                    } else d.keptLate(d.rows);
+                    if (d.loop) |*x| x.settle(seq);
+                    d.open = false;
+                    return;
+                }
+                for (seq.state[0..linear_n], &d.spare.?) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
                 d.aim();
                 if (d.loop) |*x| x.settle(seq);
                 d.open = false;
@@ -399,7 +489,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
                 d.gpa.free(d.host);
                 if (d.loop) |*x| x.deinit(d.gpa);
-                for (&d.spare) |*b| b.free();
+                if (d.stream_blocks.len > 0) d.gpa.free(d.stream_blocks);
+                if (d.spare) |*sp| for (sp) |*b| b.free();
                 if (d.log) |*b| b.free();
                 d.saved.free();
                 d.best.free();
@@ -418,6 +509,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.len = 0;
                 d.drafted = 0;
                 d.rows = 0;
+                d.open = false;
                 d.log_first = 0;
                 d.pending = 0;
             }

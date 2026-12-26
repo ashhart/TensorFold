@@ -10,8 +10,9 @@ response times and startup are not uniformly faster.
 - Baseline: PR836, `5e1c3feaa79e40f7659537d96b939129abe39df9`.
 - Validation source: `fd306e82e020c1a58f160e247efd013441cfa826`.
   The publication uses the identical 13 changed source files; their SHA256s
-  are in [evidence.json](evidence.json). CUDA kernels and build inputs are
-  unchanged, and all 37 compiled CUDA fatbins match the baseline byte for byte.
+  are in `evidence.json`, [archived](../README.md) with `metrics.csv`. CUDA
+  kernels and build inputs are unchanged, and all 37 compiled CUDA fatbins
+  match the baseline byte for byte.
 - One NVIDIA DGX Spark, GB10/SM121, 128 GB unified memory; Ubuntu 24.04.5 LTS,
   aarch64. Host driver `580.178.04` (`nvidia-smi` CUDA line `13.0`, the
   driver ceiling). That driver string was recorded on this Spark on 16 October
@@ -31,7 +32,7 @@ response times and startup are not uniformly faster.
   candidate
   `e42ab4fc5079bfdeafe61234de4d044fec62e18877568e87fb19bb7e9523d581`.
   Each binary's source archive matches the baseline or candidate archive in
-  [evidence.json](evidence.json).
+  `evidence.json`.
 - Target: `TensorFold/Qwen3.8-27B-MLX-4bit`, revision
   `70ae7fac63274ff2eac54152031433374cb80f2f`.
 - Drafter: `z-lab/Qwen3.8-27B-DFlash2`, revision
@@ -64,7 +65,7 @@ Beside that gain, fresh single-stream chat completion is 2.23% longer
 (decode 2.32% lower) and fresh sixteen-stream chat completion is 1.37% longer.
 This is delivery ordering after prefill. It is not faster prefill arithmetic
 and it is not a startup speedup. All repeat-cell results and both original
-observations are in [metrics.csv](metrics.csv), including the slower cases.
+observations are in `metrics.csv`, including the slower cases.
 
 Fresh four/sixteen-stream batches contain distinct prompts. Repeated batches
 send the same `s00` prompt to every stream after a primer, rather than repeating

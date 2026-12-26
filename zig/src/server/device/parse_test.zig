@@ -90,6 +90,29 @@ test "device scan: WSL is told by its kernel, and an AMD APU's gfx target comes 
     try t.expectEqual(@as(u64, 96) << 30, a.gpus[0].memory);
 }
 
+test "device scan: an XDNA2 NPU changes the profile without becoming a Radeon GPU" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const original = try parse.linux(a, "x86_64", fx.strix_halo);
+    const npu: parse.Pci = .{ .slot = "0000:c5:00.1", .class = "0x118000\n", .vendor = "0x1022\n", .device = "0x17f0\n" };
+    const older: parse.Pci = .{ .slot = "0000:c5:00.2", .class = npu.class, .vendor = npu.vendor, .device = "0x1502\n" };
+    const other_vendor: parse.Pci = .{ .slot = "0000:c5:00.3", .class = npu.class, .vendor = "0x8086\n", .device = npu.device };
+    const other_class: parse.Pci = .{ .slot = "0000:c5:00.4", .class = "0x040100\n", .vendor = npu.vendor, .device = npu.device };
+    var readings = fx.strix_halo;
+    readings.pci = &.{ npu, older, other_vendor, other_class, readings.pci[0] };
+    const mixed = try parse.linux(a, "x86_64", readings);
+    try t.expectEqual(@as(u32, 1), mixed.xdna2_npus);
+    try t.expectEqual(@as(usize, 1), mixed.gpus.len);
+    try t.expectEqualStrings("gfx1151", mixed.gpus[0].gfx);
+    try t.expect(!std.mem.eql(u8, &machine.fingerprint(original), &machine.fingerprint(mixed)));
+
+    readings.pci = &.{npu};
+    const npu_only = try parse.linux(a, "x86_64", readings);
+    try t.expectEqual(@as(u32, 1), npu_only.xdna2_npus);
+    try t.expectEqual(@as(usize, 0), npu_only.gpus.len);
+}
+
 test "device scan: Windows' DXGI adapters, the software renderer left out, an integrated GB10's carve-out dropped" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

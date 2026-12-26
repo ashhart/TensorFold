@@ -36,7 +36,6 @@ pub const Identity = @import("identity.zig").Identity;
 pub const connection_arena_limit: usize = 1 << 20;
 
 pub const Config = @import("server_config.zig").Config;
-
 /// --name-priority: background by default when the id the request names is configured (openai.replyModel parity).
 pub fn namedBackground(config: Config, f: Value) bool {
     var asked = config.served_name;
@@ -153,32 +152,31 @@ pub const Server = struct {
     /// Recall's record (--recall), which GET and DELETE /v1/recall read and empty; main opens and closes it.
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
-    /// --vision-image-cache-mib's prepared images; null when the flag is off.
-    image_cache: ?*@import("image_cache.zig").Cache = null,
-    /// Reads what the template and tokenizer decide once: late system role, think markers, efforts, the forced close.
-    pub fn media(srv: *const Server) @import("messages.zig").Media {
+    image_cache: ?*@import("image_cache.zig").Cache = null, // --vision-image-cache-mib's prepared images; null when the flag is off
+    hive: if (@import("myelin_build_options").enabled) ?*@import("tf_myelin_server").HiveRuntime else void = if (@import("myelin_build_options").enabled) null else {}, // the live Hive landscape the /v1/myelin/hive endpoints serve
+    pub fn media(srv: *const Server) @import("messages.zig").Media { // late system role, think markers, efforts, the forced close
         return @import("input_types.zig").media(srv);
     }
-    /// The prepared-image cache keyed to the model folder now served; null when --vision-image-cache-mib is off.
-    pub fn imageCache(srv: *const Server) ?@import("image_cache.zig").Use {
+    pub fn myelinHive(srv: *Server) if (@import("myelin_build_options").enabled) ?*@import("tf_myelin_server").HiveRuntime else ?*anyopaque {
+        return if (comptime @import("myelin_build_options").enabled) srv.hive else null; // Mode A: null, no Hive type compiled
+    }
+    pub fn imageCache(srv: *const Server) ?@import("image_cache.zig").Use { // keyed to the served model folder; null when --vision-image-cache-mib is off
         const cache = srv.image_cache orelse return null;
         return .{ .cache = cache, .model = srv.config.model_dir };
     }
-    /// Effective image byte and decoded pixel limits; `override` keeps a route's own byte caps (OCR).
     pub fn imageLimits(srv: *const Server, override: ?@import("images.zig").ByteLimits) @import("images.zig").ImageLimits {
-        return srv.imageLimitsFor(override, null);
+        return srv.imageLimitsFor(override, null); // effective byte and pixel limits; `override` keeps a route's own caps (OCR)
     }
     /// Effective image limits with optional route byte and decoded-picture overrides (OCR).
     pub fn imageLimitsFor(srv: *const Server, bytes: ?@import("images.zig").ByteLimits, pic: ?@import("core").picture.Limits) @import("images.zig").ImageLimits {
         return srv.config.vision_limits.imageLimitsFor(bytes, pic);
     }
-    /// HTTP request body limit for vision routes: scales above `base` only when `vision` is enabled and bytes rise.
     pub fn requestBodyLimit(srv: *const Server, base: usize) usize {
-        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base;
+        return if (srv.info.vision != null) srv.config.vision_limits.bodyLimit(base) else base; // vision routes: above `base` only when `vision` is on
     }
     /// HTTP request body limit for System One: scales above `base` only when `pictures` is enabled and bytes rise.
     pub fn picturesBodyLimit(srv: *const Server, base: usize) usize {
-        return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base;
+        return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base; // System One only
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
@@ -191,6 +189,7 @@ pub const Server = struct {
         slide = .{ .gpa = gpa, .io = io, .path = null, .arena = .init(gpa), .model_arena = .init(gpa) }; // moved to srv
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
+        if (comptime @import("myelin_build_options").enabled) srv.hive = try @import("tf_myelin_server").HiveRuntime.init(gpa, io); // its Hive console
         try srv.video_jobs.setLimits(config);
         srv.prompt_memo.describe(text.ctx, text.templateParts()); // the prompt memo's template set, once per model
         if (config.vision_image_cache_mib > 0) srv.image_cache = try @import("image_cache.zig").Cache.create(gpa, io, @as(usize, config.vision_image_cache_mib) << 20);
@@ -246,7 +245,8 @@ pub const Server = struct {
                 srv.think_close = try a.dupe(u32, &.{ end.?, message.?, content.? });
                 srv.think_close_end = end;
             } else srv.info.thinking_budget = false;
-        } else if (text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
+            // a thought written as a message has no such close: forced, it is text, or breaks a grammar's value
+        } else if (if (srv.recipients) null else text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
             const lead = try text.encode(a, "\n", false);
             const trail = try text.encode(a, "\n\n", false);
             srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });
@@ -271,6 +271,10 @@ pub const Server = struct {
         srv.keepalive = null;
     }
     pub fn deinit(srv: *Server) void {
+        if (comptime @import("myelin_build_options").enabled) if (srv.hive) |h| { // its landscape goes with it
+            h.deinit();
+            srv.hive = null;
+        };
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
         srv.media_jobs.deinit();
         if (srv.workspace) |workspace| workspace.deinit();
@@ -342,7 +346,7 @@ pub const Server = struct {
             .min_p = @floatCast(number(options.get("min_p")) orelse 0.0),
         };
     }
-    /// Additive penalties use configured defaults; repetition is request-only and defaults to identity.
+    /// Additive penalties use configured defaults; a sampled request inherits the served repetition default.
     pub fn resolvePenalties(srv: *Server, cx: *Cx, f: Value, instruct: bool) errors.Refused!api.Penalties {
         const options = try json.newObject(cx.a);
         const supplied = try fields.parseNumbers(cx, f);
@@ -350,13 +354,12 @@ pub const Server = struct {
         try merge(options, cx, supplied);
         const presence = number(options.get("presence_penalty")) orelse 0;
         const frequency = number(options.get("frequency_penalty")) orelse 0;
-        const repetition = try fields.repetitionFactor(cx, number(supplied.get("repetition_penalty")) orelse 1, srv.info.capability(.repetition_penalty), srv.backendName());
+        const repetition = try fields.repetitionFactor(cx, fields.repetitionAsked(supplied, .{ .object = options }, srv.info.capability(.repetition_penalty)), srv.info.capability(.repetition_penalty), srv.backendName());
         if (!srv.info.capability(.penalties) and (presence != 0 or frequency != 0)) return cx.fail(.request, "presence_penalty and frequency_penalty are not supported by backend '{s}': send 0 or leave them out", .{srv.backendName()});
         return .{ .presence = @floatCast(presence), .frequency = @floatCast(frequency), .repetition = repetition };
     }
 
-    /// A specific engine name, or the server's backend identity when the shared host uses its default name.
-    pub fn backendName(srv: *const Server) []const u8 {
+    pub fn backendName(srv: *const Server) []const u8 { // a specific engine name, else the server's backend identity
         return if (std.mem.eql(u8, srv.info.name, "lanes") and srv.config.identity.backend.len > 0) srv.config.identity.backend else srv.info.name;
     }
 
@@ -366,9 +369,8 @@ pub const Server = struct {
         if (has_tools and required and !srv.info.capability(.structures)) return cx.fail(.request, "backend '{s}' cannot enforce tool_choice \"required\" or a named function: it has no token grammar support; send \"auto\" or \"none\"", .{srv.backendName()});
     }
 
-    /// The grammar a request asks for, or its refusal when the engine cannot enforce it.
+    /// The grammar a request asks for, or its refusal. `prompt_ids`: a chat's prompt, empty for a raw one.
     pub fn checkFeatures(srv: *Server, cx: *Cx, f: Value, has_tools: bool, thinking: bool, prompt_ids: []const u32, tools: []const Value, request: *api.Request) errors.Refused!void {
-        _ = prompt_ids;
         errdefer srv.release(false, request.*); // a refused request frees what it compiled here
         const required = if (f.get("tool_call_required")) |r| r.truthy() else false;
         const one_call = if (f.get("tool_call_single")) |x| x.truthy() else false;
@@ -383,7 +385,7 @@ pub const Server = struct {
         if (try grammar.spec(cx, f)) |s| {
             if (!srv.info.capability(.structures)) return cx.refuse("structured output (response_format and the guided_* fields) is not supported by this engine yet");
             if (s.text.len > grammar.max_text) return cx.fail(.request, "{s}: the grammar is {d} bytes, more than the {d} KiB a grammar may be", .{ s.field, s.text.len, grammar.max_text / 1024 });
-            const st = try srv.compiledStructure(cx, s.kind, s.text, s.field, thinking);
+            const st = try @import("recipient_grammar.zig").structure(srv, cx, f, s, prompt_ids, thinking);
             if (request.structure) |tool| tool.free();
             request.structure = st;
         }

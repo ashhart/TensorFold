@@ -5,9 +5,7 @@ const core = @import("core");
 /// torch.finfo(torch.float32).tiny: the floor of the bridge read's mean square.
 const tiny: f32 = 1.17549435e-38;
 
-pub fn float(b: u16) f32 {
-    return @bitCast(@as(u32, b) << 16);
-}
+pub const float = @import("bf16_round").value;
 
 /// f32 to bf16, round to nearest even (NaN stays NaN).
 pub fn round(x: f32) u16 {

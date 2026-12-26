@@ -66,6 +66,10 @@ class MetalLint(unittest.TestCase):
     def test_fixed_standard_methods_do_not_hide_unknown_member_calls(self):
         self.assertEqual([f.name for f in m.lint("kernel void f() { object.misspelled(); }")], ["misspelled"])
 
+    def test_template_member_calls_keep_the_member_whitelist(self):
+        text = "kernel void f() { tA.template slice<64, 128>(0, 0); p->template slice<64, 128>(0, 0); tA.template bogus<64>(0); }"
+        self.assertEqual([f.name for f in m.lint(text)], ["bogus"])
+
     def test_metal4_cooperative_tensor_queries(self):
         text = '''#if __METAL_VERSION__ >= 400
 kernel void f() {
@@ -77,6 +81,20 @@ kernel void f() {
 }
 #endif'''
         self.assertEqual(m.lint(text, 400), [])
+
+    def test_metal41_fp8_unpack(self):
+        text = '''#if __METAL_VERSION__ >= 410
+kernel void f() {
+ packed_metal_fp8_e4m3<8> pk;
+ const vec<bfloat, 8> u0 = unpack<bfloat>(pk);
+ const vec<bfloat, 8> u1 = metal::unpack<bfloat>(pk);
+ u0[0]; u1[0];
+}
+#endif'''
+        self.assertEqual(m.lint(text, 410), [])
+        self.assertEqual(m.lint(text.replace("unpack", "misspelled"), 410),
+                         [m.Finding(4, "unknown-call", "misspelled"),
+                          m.Finding(5, "unknown-call", "misspelled")])
 
     def test_helper_tensor_threadgroup_views(self):
         for kind in ("tensor", "tensor_view"):

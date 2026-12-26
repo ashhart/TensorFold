@@ -3,6 +3,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! The MoE pass's native experts: NVFP4, block-FP8 or BF16 pairs, shared on rank 0.
+        const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mixed = @import("cuda_mixed_experts.zig").NS(S);
@@ -14,9 +15,59 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const dims = wt.dims;
         const experts_n = wt.experts_n;
 
+        /// Returns the fused TFQ5 shared descriptor when the main stream runs it instead of side.
+        fn tfq5FusedShared(self: anytype, native: *const mixed.Owned, tk: *const cuda.tfq5.Kernels, layer: cuda.tfq5.MoeLayer, n: usize) ?cuda.tfq5_shared.Shared {
+            const mma = cuda.tfq5_prompt.mmaTile(self.k.forms.tfq5_mma, n);
+            const grouped = self.k.tfq5_grouped != null and (mma != null or cuda.tfq5_prompt.takes(n));
+            return if (grouped) null else @import("cuda_shared_moe.zig").NS(S).take(self, native, tk, layer, n);
+        }
+
+        /// True when pre-router side-stream launch is guaranteed a matching join in `run`.
+        pub fn canPreSide(self: anytype, native: *const mixed.Owned, n: usize) bool {
+            if (n == 0 or clearsY(native.world, native.rank)) return false;
+            if (native.exl3 != null) return self.k.exl3 != null and self.s.exl3_scratch != 0;
+            if (native.tfq5) |*tl| {
+                const tk = if (self.k.tfq5) |*t| t else return false;
+                return tfq5FusedShared(self, native, tk, tl.layer, n) == null;
+            }
+            if (native.tfq3 != null) return self.k.tfq3 != null;
+            if (native.int4 != null) return false;
+            return switch (native.experts.format) {
+                .nvfp4, .fp8g => true,
+                .bf16 => self.k.bf16 != null,
+                else => false,
+            };
+        }
+
+        /// Record the side-stream fork event before routing when `run` is guaranteed to join it.
+        pub fn markShared(self: anytype, native: *const mixed.Owned, n: usize) !?shared.Side {
+            if (!canPreSide(self, native, n)) return null;
+            return shared.mark(self, native);
+        }
+
+        /// Launch the shared expert on a previously marked side stream and return ownership for join/error cleanup.
+        pub fn launchShared(self: anytype, side: shared.Side, native: *const mixed.Owned, n: usize) !shared.Side {
+            try shared.launch(self, side, native, n);
+            return side;
+        }
+
+        /// Join or drain a launched shared side stream on an error exit before reaching `run`.
+        pub fn abortShared(self: anytype, side: shared.Side) void {
+            shared.ensureJoined(self, side, true);
+        }
+
+        /// Transfer ownership of an active side stream handle, clearing the caller's slot.
+        pub fn takeSide(slot: *?shared.Side) ?shared.Side {
+            const x = slot.*;
+            slot.* = null;
+            return x;
+        }
+
         /// moeBlockKeep's native layer: each routed pair's fp32 row into y [pairs, dims], the shared slot's on rank 0.
-        pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan) !void {
+        pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan, pre_side: ?shared.Side) !void {
             const s = self.s;
+            var live_side: ?shared.Side = pre_side;
+            errdefer if (live_side) |x| shared.ensureJoined(self, x, true);
             if (native.exl3) |*el| {
                 const ek = if (self.k.exl3) |*t| t else return error.UnsupportedQuantization;
                 if (s.exl3_scratch == 0) return error.UnsupportedQuantization;
@@ -24,7 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
                 const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
                 if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
-                const side = try shared.fork(self, native, n);
+                if (live_side == null) live_side = try shared.fork(self, native, n);
                 if (n >= 64 and cuda.exl3_experts.prompt.eligible(el.layer)) {
                     const psc = try cuda.exl3_experts.prompt.scratch(s.exl3_scratch, el.layer, n, s.slots);
                     try ek.prompt.run(ek, self.k.router, self.stream, el.layer, s.mixed, dims, picks, n, psc, plan, s.y, el.layer.experts);
@@ -33,7 +84,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const sc = try cuda.exl3_experts.fusedScratch(s.exl3_scratch, el.layer, n, s.slots);
                     try ek.runWith(self.stream, el.layer, s.mixed, dims, .bf16, picks, 0, n, 0, sc, s.y, .{ .router = &self.k.router, .plan = plan, .tile = tile });
                 }
-                if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
+                if (takeSide(&live_side)) |x| try shared.join(self, x, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
                 if (native.world != 1) {
                     const collective = self.m.collective orelse return error.TensorParallelUnavailable;
                     if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
@@ -50,18 +101,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const mma = cuda.tfq5_prompt.mmaTile(self.k.forms.tfq5_mma, n);
                 const grouped = self.k.tfq5_grouped != null and (mma != null or cuda.tfq5_prompt.takes(n));
                 // a grouped or MMA pass keeps the shared expert on its side stream
-                const sx = if (grouped) null else @import("cuda_shared_moe.zig").NS(S).take(self, native, tk, tl.layer, n);
-                const side = if (sx != null) null else try shared.fork(self, native, n);
+                const sx = tfq5FusedShared(self, native, tk, tl.layer, n);
+                if (sx != null) std.debug.assert(live_side == null);
+                if (sx == null and live_side == null) live_side = try shared.fork(self, native, n);
                 const sl: u32 = @intCast(s.slots);
                 if (grouped) {
                     // TF_FLASHNEXT_TFQ5_MMA: every width on FP16 MMA, decode included, so no row depends on its pass
                     const p: cuda.tfq5_prompt.Pass = .{ .x = s.mixed, .x_stride = dims, .picks = picks, .pick_stride = sl, .ey = s.y, .out_slot_stride = sl, .rows = n, .top_k = sl - 1, .mode = .swiglu_plain, .in_f32 = false, .out_f32 = true, .mma = mma };
+                    // Single-format invariant: tfq5 layers never set allExl3Prompt, so moe_act holds full cap.
                     try cuda.tfq5_prompt.launch(self.k.tfq5_grouped.?, self.k.router, plan, self.stream, tl.layer, p, s.moe_act, @import("cuda_scratch_sizes.zig").NS(S).moeActBytes(s.cap, s.slots));
                 } else if (sx) |sh| {
                     try cuda.tfq5_shared.launch(tk, tk.shared.?, self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, .swiglu_plain, sh);
                 } else try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, .swiglu_plain, false, true);
                 if (sx == null) {
-                    if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
+                    if (takeSide(&live_side)) |x| try shared.join(self, x, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
                 }
                 if (native.world != 1) {
                     const collective = self.m.collective orelse return error.TensorParallelUnavailable;
@@ -76,7 +129,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
                 const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
                 if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
-                const side = try shared.fork(self, native, n);
+                if (live_side == null) live_side = try shared.fork(self, native, n);
                 const sl: u32 = @intCast(s.slots);
                 if (n >= 64 and native.world == 1 and tk.opt != null and self.k.forms.tfq3Mma(tl.layer.has_tfq4)) {
                     try tk.moeGrouped(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true, .{
@@ -94,7 +147,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 } else {
                     try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
                 }
-                if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
+                if (takeSide(&live_side)) |x| try shared.join(self, x, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
                 if (native.world != 1) {
                     const collective = self.m.collective orelse return error.TensorParallelUnavailable;
                     if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
@@ -112,7 +165,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
             const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
             if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
-            const side = try shared.fork(self, native, n);
+            if (live_side == null) live_side = try shared.fork(self, native, n);
             switch (owned.format) {
                 .nvfp4 => {
                     const pt = nvfp4_tile.size(self.k, n);
@@ -134,7 +187,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 },
                 else => return error.UnsupportedQuantization,
             }
-            if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
+            if (takeSide(&live_side)) |x| try shared.join(self, x, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
             if (native.world != 1) {
                 const collective = self.m.collective orelse return error.TensorParallelUnavailable;
                 if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
@@ -175,4 +228,63 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
 test {
     _ = @import("cuda_fp8_switch_test.zig");
+    _ = @import("cuda_batch_side_error_test.zig");
+}
+
+test "Flash Next FP8 switch: pre-router side stream refuses TFQ5 fused shared and int4" {
+    const std = @import("std");
+    const cuda = @import("cuda");
+    const S = flashnext_geom.qwen4_moe;
+    const mod = NS(S);
+    const mixed = @import("cuda_mixed_experts.zig").NS(S);
+    const wt = @import("cuda_prompt_wt.zig").NS(S);
+    const Kernels = @import("cuda_batch_kernels.zig").NS(S).Kernels;
+    const w_gu: cuda.qmmf.Weight = .{ .codes = 0x1000, .scales = 0, .k = wt.dims, .n = wt.moe_w, .npad = wt.moe_w, .mode = .bf16 };
+    const w_dn: cuda.qmmf.Weight = .{ .codes = 0x2000, .scales = 0, .k = wt.moe_w, .n = wt.dims, .npad = wt.dims, .mode = .bf16 };
+    var tk: cuda.tfq5.Kernels = undefined;
+    tk.shared = @as(cuda.tfq5_shared.Fns, undefined);
+    tk.moe_act = .{ .d = undefined, .ptr = 0x4000, .len = 64 * 1024 * 1024 };
+    tk.moe_act_floats = 16 * 1024 * 1024;
+    var k: Kernels = undefined;
+    k.forms = .{};
+    k.exl3 = null;
+    k.tfq3 = null;
+    k.tfq5 = tk;
+    k.tfq5_grouped = null;
+    k.bf16 = null;
+    const FakeScratch = struct { shared_act: u64 = 0x8000, y: u64 = 0x10000, slots: usize = wt.slots, exl3_scratch: u64 = 0x20000 };
+    const FakePass = struct { k: *const Kernels, s: FakeScratch = .{} };
+    const pass: FakePass = .{ .k = &k };
+    var native: mixed.Owned = undefined;
+    native.exl3 = null;
+    native.tfq5 = null;
+    native.tfq3 = null;
+    native.int4 = null;
+    native.world = 1;
+    native.rank = 0;
+    native.split_shared = false;
+    native.experts.format = .fp8g;
+    native.shared[0].native = w_gu;
+    native.shared[1].native = w_gu;
+    native.shared[2].native = w_dn;
+    try std.testing.expect(mod.canPreSide(pass, &native, 16));
+    try std.testing.expect(!mod.canPreSide(pass, &native, 0));
+    native.world = 2;
+    try std.testing.expect(!mod.canPreSide(pass, &native, 16));
+    native.world = 1;
+    var tfq5_owned: cuda.tfq5.OwnedMoeLayer = undefined;
+    tfq5_owned.layer = std.mem.zeroes(cuda.tfq5.MoeLayer);
+    tfq5_owned.layer.inter = wt.moe_w;
+    native.tfq5 = tfq5_owned;
+    // Fused TFQ5 shared takes n=16 on Qwen4 MoE, so pre_side must refuse to avoid racing with main stream.
+    try std.testing.expect(!mod.canPreSide(pass, &native, 16));
+    // Past fused TFQ5 shared's 64-row limit, side stream is joined by run so pre_side is allowed.
+    try std.testing.expect(mod.canPreSide(pass, &native, 128));
+    // Grouped MMA also keeps shared on side stream.
+    k.tfq5_grouped = @as(cuda.tfq5_prompt.Grouped, undefined);
+    k.forms.tfq5_mma = true;
+    try std.testing.expect(mod.canPreSide(pass, &native, 16));
+    native.tfq5 = null;
+    native.int4 = @as(@import("cuda_int4_experts.zig").NS(S).Layer, undefined);
+    try std.testing.expect(!mod.canPreSide(pass, &native, 16));
 }

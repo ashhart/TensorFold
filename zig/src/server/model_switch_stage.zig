@@ -139,6 +139,7 @@ fn outOfMemory() Why {
 
 /// The candidate's own model_type from its config.json, as a cold start reads it before its request.
 fn modelType(a: Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ?[]const u8 {
+    if (@import("gguf_refusal.zig").isGguf(dir)) return @import("gguf_refusal.zig").modelType(a, io, dir, problem) catch null;
     const bytes = (@import("checkpoint_config").read(a, io, dir, problem) catch return null) orelse return null;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return null;
     if (doc != .object) return null;

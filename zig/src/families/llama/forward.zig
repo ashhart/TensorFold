@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const cfg = @import("config.zig");
+const looped = @import("looped.zig");
 const st = @import("state.zig");
 const wts = @import("weights.zig");
 const tfq5_metal = @import("../../core/tfq5_metal.zig");
@@ -30,6 +31,7 @@ const Enc = struct {
     e: mtl.ComputeEncoder,
     m: *const Model,
     s: *st.Scratch,
+    row_prompt: bool = false,
 
     fn glue(x: Enc, g: Glue, args: anytype, bufs: []const B, grid: [3]usize, group: [3]usize, groups: bool) void {
         x.e.setPipeline(x.m.pipe(g));
@@ -94,12 +96,13 @@ const Enc = struct {
                 .four => .matvec_1_o4,
                 .eight => .matvec_1_o8,
             } else if (n_rows <= 2) .matvec_2 else if (n_rows <= 4) .matvec_4 else if (n_rows <= 8) .matvec_8 else if (n_rows <= 16) .matvec_16 else .matvec_32;
-            e.setPipeline(x.m.pipe(variant));
+            const pair = x.row_prompt and n_rows == 16 and looped.pairedProjection(d.k, d.n);
+            e.setPipeline(x.m.pipe(if (pair) .matvec_16_o2 else variant));
             e.setBuffer(in, 0, 0);
             e.setBuffer(d.buf, d.off, 1);
             e.setValue(MArgs{ .rows = @intCast(n_rows), .n = @intCast(d.n), .k = @intCast(d.k), .ldy = @intCast(ldy) }, 2);
             e.setBuffer(out, out_off, 3);
-            e.dispatchGroups(mtl.Size.of(mv.groups(d.n, mv.forRows(n_rows, x.m.matvec_outputs)), 1, 1), mtl.Size.of(256, 1, 1));
+            e.dispatchGroups(mtl.Size.of(mv.groups(d.n, if (pair) .two else mv.forRows(n_rows, x.m.matvec_outputs)), 1, 1), mtl.Size.of(256, 1, 1));
             return;
         }
         x.gemmOn(d, in, out, out_off, n_rows, ldy);
@@ -199,12 +202,20 @@ pub fn run(m: *const Model, s: *st.Scratch, cache: *st.Cache, ids: []const u32, 
 
 /// Several streams' rows in one forward, each segment's attention over its own cache: every row keeps its solo bits.
 pub fn runShared(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []const u32, out: Out) !void {
-    return runImpl(m, s, segments, ids, out, false);
+    return runImpl(m, s, segments, ids, out, false, .none);
+}
+
+const Prompt = enum { none, intermediate, last };
+
+/// A row prompt's intermediate chunks only populate KV. Even a reuse mark stores no logits.
+pub fn runPrompt(m: *const Model, s: *st.Scratch, cache: *st.Cache, ids: []const u32, last: bool) !void {
+    const mode: Prompt = if (!m.config.row_prompts) .none else if (last) .last else .intermediate;
+    return runImpl(m, s, &.{.{ .cache = cache, .rows = ids.len }}, ids, .{}, false, mode);
 }
 
 /// Qwen3 prompt-only pooling: the final normalized last row in s.x, without an output projection.
 pub fn runHidden(m: *const Model, s: *st.Scratch, cache: *st.Cache, ids: []const u32) !void {
-    return runImpl(m, s, &.{.{ .cache = cache, .rows = ids.len }}, ids, .{}, true);
+    return runImpl(m, s, &.{.{ .cache = cache, .rows = ids.len }}, ids, .{}, true, .none);
 }
 
 /// Partial forward through layer `layer_sem`, copying BF16 residuals at `layer_lex` and `layer_sem` (synced).
@@ -271,7 +282,7 @@ pub fn runPartial(
     }
 }
 
-fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []const u32, out: Out, comptime hidden_only: bool) !void {
+fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []const u32, out: Out, comptime hidden_only: bool, prompt: Prompt) !void {
     const n = ids.len;
     const c = &m.config;
     if (n == 0 or n > s.rows or (out.all and n > st.batch_rows) or (!out.all and segments.len != 1)) return error.LlamaRowsExceeded;
@@ -295,7 +306,7 @@ fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []co
     defer pool.pop();
     const t0 = if (out.timing != null) seconds() else 0;
     const cb = m.queue.commandBuffer();
-    var x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
+    var x = Enc{ .e = cb.compute(.serial), .m = m, .s = s, .row_prompt = prompt != .none };
     const W = m.weights;
     embed(x, out.ids orelse b(s.ids), n);
     const normed = Args{ .rows = nr, .width = @intCast(h), .eps = c.eps };
@@ -318,7 +329,7 @@ fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []co
     if (out.all) {
         x.glue(.norm, normed, &.{ b(r), t(W.norm), A, b(x.s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
         x.dense(W.head, x.s.x, s.logits_all, 0, n, c.vocab);
-    } else {
+    } else if (prompt != .intermediate) {
         x.glue(.norm, normed, &.{ bo(r, (n - 1) * h * 2), t(W.norm), A, b(x.s.x) }, .{ 1, 1, 1 }, .{ 256, 1, 1 }, true);
         if (!hidden_only) x.dense(W.head, x.s.x, segments[0].cache.logits, 0, 1, c.vocab);
         if (out.draw) |d| pick(x, segments[0].cache.logits, d);

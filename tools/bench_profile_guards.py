@@ -7,7 +7,6 @@ failure instead of a traceback. Standard library only.
 
   from bench_profile_guards import Verdict, reply_problem
 """
-import ipaddress
 import math
 import re
 import sys
@@ -65,17 +64,20 @@ def sha_of(value):
     return value.get("token_sha256") if isinstance(value, dict) else None
 
 
+def _leaks_ipv4(raw: str) -> bool:
+    """True for a non-loopback dotted quad; one with a zero-padded octet counts only in a private range."""
+    o = [int(part) for part in raw.split(".")]
+    private = o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or o[:2] in ([192, 168], [169, 254])
+    return max(o) <= 255 and o != [127, 0, 0, 1] and (private or ".".join(map(str, o)) == raw)
+
+
 def private_problem(values) -> str | None:
     """Why supplied text cannot be published: a home-directory path or a non-loopback IPv4 address."""
     for name, value in values:
         if HOME_PATH.search(value):
             return f"{name} contains a home-directory path"
         for match in IPV4.finditer(value):
-            try:
-                address = ipaddress.IPv4Address(match.group(0))
-            except ipaddress.AddressValueError:
-                continue
-            if str(address) != "127.0.0.1":
+            if _leaks_ipv4(match.group(0)):
                 return f"{name} contains a non-loopback IPv4 address"
     return None
 

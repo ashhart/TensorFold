@@ -1,5 +1,6 @@
 //! Libraries (a build-time metallib, or source compiled at run time) and compute pipelines.
 const std = @import("std");
+const boot_diet = @import("boot_diet");
 const objc = @import("objc.zig");
 const platform = @import("sys");
 const metal4 = @import("metal4.zig");
@@ -35,6 +36,13 @@ pub const CompileOptions = struct {
     pub fn mlx() CompileOptions {
         return .{ .language = mlxLanguage(objc.osVersion().major) };
     }
+
+    /// Safe math, precise fp32 functions, and MLX's language version for this OS.
+    pub fn mlxPrecise() CompileOptions {
+        var o = mlx();
+        o.math_functions = .precise;
+        return o;
+    }
 };
 
 /// MLX's custom-kernel language version on macOS `major`: 4.1 from 27, 4.0 on 26, 3.2 on 15, else 3.1.
@@ -65,8 +73,19 @@ pub const Library = struct {
         return .{ .id = id orelse return fail("metallib {s}: {s}", path, err) };
     }
 
-    /// A metallib held in memory (for example embedded in the executable); Metal copies the bytes.
+    /// A metallib held in memory, plain or as the build packs the ones it embeds; Metal copies the bytes.
     pub fn fromBytes(device: Device, bytes: []const u8) Error!Library {
+        if (!boot_diet.isPacked(bytes)) return fromPlain(device, bytes);
+        const a = std.heap.page_allocator;
+        const plain = boot_diet.unpack(a, bytes) catch |err| {
+            std.log.err("embedded metallib ({d} bytes packed): {t}", .{ bytes.len, err });
+            return error.LibraryLoad;
+        };
+        defer a.free(plain);
+        return fromPlain(device, plain);
+    }
+    /// A watched load hashes these bytes, so packing an image leaves its digest as it was.
+    fn fromPlain(device: Device, bytes: []const u8) Error!Library {
         built.report(bytes, null);
         const data = dispatch_data_create(bytes.ptr, bytes.len, null, null) orelse return error.LibraryLoad;
         defer dispatch_release(data);
@@ -150,22 +169,36 @@ pub const Pipeline = struct {
     pub fn init(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, false, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, false, &dummy, &dummy_len, false);
     }
 
     /// `init` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
     pub fn initOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
         var dummy: [1]u8 = undefined;
         var dummy_len: usize = 0;
-        return make(device, library, name, indirect, true, &dummy, &dummy_len, false);
+        return make(device, library, name, indirect, false, true, &dummy, &dummy_len, false);
+    }
+
+    /// `init` with `threadGroupSizeIsMultipleOfThreadExecutionWidth = true` for SIMD-width-aligned dispatches.
+    pub fn initAligned(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, false, &dummy, &dummy_len, false);
+    }
+
+    /// `initAligned` for a pipeline the caller can do without: a failed build is logged as info, not as an error.
+    pub fn initAlignedOptional(device: Device, library: Library, name: []const u8, indirect: bool) Error!Pipeline {
+        var dummy: [1]u8 = undefined;
+        var dummy_len: usize = 0;
+        return make(device, library, name, indirect, true, true, &dummy, &dummy_len, false);
     }
 
     /// `init` that captures any missing-function or pipeline error message into `err_buf` without spamming logs.
     pub fn initWithLog(device: Device, library: Library, name: []const u8, indirect: bool, err_buf: []u8, err_len: *usize) Error!Pipeline {
-        return make(device, library, name, indirect, true, err_buf, err_len, true);
+        return make(device, library, name, indirect, false, true, err_buf, err_len, true);
     }
 
-    fn make(device: Device, library: Library, name: []const u8, indirect: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
+    fn make(device: Device, library: Library, name: []const u8, indirect: bool, aligned: bool, optional: bool, err_buf: []u8, err_len: *usize, capture: bool) Error!Pipeline {
         err_len.* = 0;
         const timing = @import("profile").startup_receipt.span(.metal_pipeline_build);
         defer timing.end();
@@ -182,6 +215,9 @@ pub const Pipeline = struct {
         defer objc.release(desc);
         objc.msg(void, desc, "setComputeFunction:", .{func});
         objc.msg(void, desc, "setSupportIndirectCommandBuffers:", .{indirect});
+        if (aligned) {
+            objc.msg(void, desc, "setThreadGroupSizeIsMultipleOfThreadExecutionWidth:", .{true});
+        }
         // the kernel's name on the pipeline, for the Metal 4 timeline only (TF_METAL4_TIMELINE): nothing else reads it
         if (metal4.enabled and timelineOn()) {
             const label = objc.string(name);
@@ -215,7 +251,81 @@ pub const Pipeline = struct {
         return objc.msg(usize, self.id, "staticThreadgroupMemoryLength", .{});
     }
 
+    /// Compile `source` with `options` and build one non-indirect pipeline `name`, releasing the library on return.
+    pub fn fromSource(device: Device, source: []const u8, options: CompileOptions, name: []const u8) Error!Pipeline {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        return init(device, lib, name, false);
+    }
+
+    /// Build `names.len` pipelines from `library` into `out`, rolling back earlier pipelines on failure.
+    pub fn loadAll(device: Device, library: Library, names: anytype, out: []Pipeline, indirect: bool) Error!void {
+        std.debug.assert(out.len == names.len);
+        var built_count: usize = 0;
+        errdefer deinitAll(out[0..built_count]);
+        for (names, 0..) |name, i| {
+            out[i] = try init(device, library, name, indirect);
+            built_count += 1;
+        }
+    }
+
+    /// Compile `source` with `options` and build `names.len` non-indirect pipelines into `out`.
+    pub fn fromSourceAll(device: Device, source: []const u8, options: CompileOptions, names: anytype, out: []Pipeline) Error!void {
+        const lib = try Library.fromSource(device, source, options);
+        defer lib.deinit();
+        try loadAll(device, lib, names, out, false);
+    }
+
+    pub fn deinitAll(pipes: []const Pipeline) void {
+        for (pipes) |p| p.deinit();
+    }
+
     pub fn deinit(self: Pipeline) void {
         objc.release(self.id);
     }
 };
+
+/// Fixed-size table of Metal compute pipelines addressed by comptime kernel name or index.
+pub fn PipelineTable(comptime names: anytype) type {
+    return struct {
+        const Self = @This();
+        items: [names.len]Pipeline,
+
+        pub fn init(device: Device, library: Library) Error!Self {
+            return initIndirect(device, library, false);
+        }
+
+        pub fn initIndirect(device: Device, library: Library, indirect: bool) Error!Self {
+            var out: Self = undefined;
+            try Pipeline.loadAll(device, library, names, &out.items, indirect);
+            return out;
+        }
+
+        pub fn fromSource(device: Device, source: []const u8, options: CompileOptions) Error!Self {
+            var out: Self = undefined;
+            try Pipeline.fromSourceAll(device, source, options, names, &out.items);
+            return out;
+        }
+
+        pub fn get(self: *const Self, comptime key: []const u8) Pipeline {
+            inline for (names, 0..) |name, i| if (comptime std.mem.eql(u8, name, key)) return self.items[i];
+            @compileError("unknown Metal pipeline " ++ key);
+        }
+
+        pub fn deinit(self: *Self) void {
+            Pipeline.deinitAll(&self.items);
+        }
+    };
+}
+
+test "PipelineTable: mlxPrecise preserves mlx language and comptime table resolves names" {
+    const base = CompileOptions.mlx();
+    const precise = CompileOptions.mlxPrecise();
+    try std.testing.expectEqual(base.language, precise.language);
+    try std.testing.expectEqual(types.MathMode.safe, precise.math_mode);
+    try std.testing.expectEqual(types.MathFunctions.precise, precise.math_functions);
+    const Table = PipelineTable([_][:0]const u8{ "alpha", "beta" });
+    var table: Table = .{ .items = .{ .{ .id = @ptrFromInt(16) }, .{ .id = @ptrFromInt(32) } } };
+    try std.testing.expectEqual(@as(usize, 16), @intFromPtr(table.get("alpha").id));
+    try std.testing.expectEqual(@as(usize, 32), @intFromPtr(table.get("beta").id));
+}

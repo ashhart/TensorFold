@@ -23,6 +23,22 @@ pub fn add(s: *Set, device: mtl.Device) !void {
 fn direct(s: *Set) !void {
     try s.raw("core", "core_exl3_rows", ks.core_exl3_rows);
     try s.raw("core", "core_exl3_walk", ks.core_exl3_walk);
+    try s.rawFrom("core", "ozaki-dense", &.{
+        ks.core_exl3_rows, ks.core_exl3_tensorops_dense, ks.ozaki_int8,
+        ks.ozaki_int8_s8,  ks.ozaki_dense,
+    }, ks.core_exl3_rows ++ ks.core_exl3_tensorops_dense ++
+        ks.ozaki_int8 ++ ks.ozaki_int8_s8 ++ ks.ozaki_dense);
+    try s.rawFrom("core", "ozaki-small", &.{
+        ks.ozaki_int8, ks.ozaki_small,
+    }, ks.ozaki_int8 ++ ks.ozaki_small);
+    try s.rawFrom("core", "ozaki-moe", &.{
+        ks.core_exl3_rows, ks.core_exl3_tensorops_dense, ks.ozaki_int8,
+        ks.ozaki_moe,      ks.ozaki_moe_b2,
+    }, ks.core_exl3_rows ++ ks.core_exl3_tensorops_dense ++
+        ks.ozaki_int8 ++ ks.ozaki_moe ++ ks.ozaki_moe_b2);
+    try s.rawFrom("core", "ozaki-moe-small", &.{
+        ks.ozaki_int8, ks.ozaki_moe_small,
+    }, ks.ozaki_int8 ++ ks.ozaki_moe_small);
     inline for (.{
         "hy4_flash_indexpool",
         "hy4_flash_index_recall",
@@ -33,6 +49,7 @@ fn direct(s: *Set) !void {
         "hy4_flash_ihc",
         "hy4_flash_engram",
         "hy4_flash_affine_experts",
+        "hy4_flash_expert_tiles",
         "hy4_flash_tensor_dispatch",
     }) |name| try s.raw("hy4-flash", name, @field(ks, name));
     try s.raw("lfm3", "lfm3_vision", ks.lfm3_vision);
@@ -48,6 +65,9 @@ fn deepseek(s: *Set) !void {
     try s.raw("deepseek-v41", "vision", ks.dsv41.vision);
     try s.rawFrom("deepseek-v41", "experts_exl3", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3 }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").text);
     try s.rawFrom("deepseek-v41", "experts_exl3_lean", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3, ks.dsv41.experts_exl3_lean }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").lean_text);
+    const x3x = @import("../src/families/deepseek_v41/metal/exl3_exact_dense.zig");
+    try s.rawFrom("deepseek-v41", "exl3_exact_units", &.{ ks.core_exl3_nax, ks.dsv41.exl3_exact_units }, x3x.units_text);
+    try s.rawFrom("deepseek-v41", "exl3_exact_walk", &.{ ks.core_exl3_walk, ks.dsv41.exl3_exact_walk }, x3x.walk_text);
     try s.rawFrom("deepseek-v41", "early", &.{ ks.dsv41.keyed, ks.dsv41.early }, ks.dsv41.keyed ++ ks.dsv41.early);
     try s.rawFrom("deepseek-v41", "markov", &.{ ks.dsv41.keyed, ks.dsv41.markov }, ks.dsv41.keyed ++ ks.dsv41.markov);
     try s.rawFrom("deepseek-v41", "early_filtered", &.{ ks.dsv41.keyed, ks.dsv41.early_filtered }, ks.dsv41.keyed ++ ks.dsv41.early_filtered);
@@ -56,6 +76,7 @@ fn deepseek(s: *Set) !void {
 
 fn hy4(s: *Set, device: mtl.Device) !void {
     try s.fragments("hy4-flash", "hy4_flash_mla_nax", ks.hy4_flash_mla_nax);
+    try s.fragments("hy4-flash", "hy4_flash_mla_lists_nax", ks.hy4_flash_mla_lists_nax);
     try s.rawFrom("hy4-flash", "rows", &.{ ks.core_row_projection, ks.hy4_flash_rows }, try std.mem.concat(s.a, u8, &.{
         @import("../src/core/row_projection.zig").source(true),
         ks.hy4_flash_rows,

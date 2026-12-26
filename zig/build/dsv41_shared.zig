@@ -12,6 +12,7 @@ pub fn moduleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return b.createModule(.{ .root_source_file = b.path(b.fmt("zig/src/families/deepseek_v41/{s}", .{file})), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "canon", .module = canon }, .{ .name = "mesh", .module = @import("mesh.zig").module(b, target, optimize, canon) } } });
 }
 pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
+    b.step("test-dsv41-non-bos-guard-host", "Position-based 1214 routing guard without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "non_bos_guard.zig") })).step);
     const env_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "env_validate.zig") }));
     b.step("test-dsv41-env-host", "Named DeepSeek environment refusals and unchanged valid forms").dependOn(&env_tests.step);
     const prepared_tests = b.addRunArtifact(b.addTest(.{ .root_module = moduleAt(b, b.graph.host, prepared_optimize, "prepared_only_test.zig") }));
@@ -59,4 +60,22 @@ pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
         .imports = &.{.{ .name = "dsv41", .module = pack_host }},
     }) });
     b.step("dsv41-engram-pack", "Build and install tf-dsv41-engram-pack (release Engram tables to packed row shards)").dependOn(&b.addInstallArtifact(pack_tool, .{}).step);
+    const ssd_pack_tool_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tools/dsv41_ssd_pack.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{.{ .name = "dsv41", .module = pack_host }},
+    });
+    const ssd_pack_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_pack_test.zig") }));
+    const ssd_cli_tests = b.addRunArtifact(b.addTest(.{ .root_module = ssd_pack_tool_mod }));
+    const ssd_pack_step = b.step("test-dsv41-ssd-pack-host", "DeepSeek-V4.1 4 KiB-aligned SSD expert pack layout, verifier, and opt-in env config tests");
+    ssd_pack_step.dependOn(&ssd_pack_tests.step);
+    ssd_pack_step.dependOn(&ssd_cli_tests.step);
+    const ssd_pack_tool = b.addExecutable(.{ .name = "tf-dsv41-ssd-pack", .root_module = ssd_pack_tool_mod });
+    b.step("dsv41-ssd-pack", "Build and install tf-dsv41-ssd-pack (DeepSeek-V4.1 4 KiB-aligned routed expert SSD pack tool)").dependOn(&b.addInstallArtifact(ssd_pack_tool, .{}).step);
+    const ssd_reader_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_reader_test.zig") }));
+    b.step("test-dsv41-ssd-reader-host", "DeepSeek-V4.1 direct io_uring/O_DIRECT SSD expert row reader and slot slab tests").dependOn(&ssd_reader_tests.step);
+    const ssd_runtime_tests = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "ssd_expert_runtime_test.zig") }));
+    b.step("test-dsv41-ssd-runtime-host", "DeepSeek-V4.1 unified-memory SSD routed-expert runtime, eviction, and loader tests").dependOn(&ssd_runtime_tests.step);
 }

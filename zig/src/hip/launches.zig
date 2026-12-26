@@ -54,7 +54,11 @@ const columns = @import("launches/columns.zig");
 const vision = @import("launches/vision.zig");
 const dense_text = @import("launches/dense_text.zig");
 pub const draft = @import("launches/draft.zig");
+/// The MLX entries and each GPU's choice of them, for host checks of the tile a product takes.
+pub const mlx_entries = @import("launches/mlx_entries.zig");
 pub const exl3 = @import("launches/exl3.zig");
+pub const exl3_hc = @import("launches/exl3_hc.zig");
+pub const exl3_mul24 = @import("launches/exl3_mul24.zig");
 pub const dsv41 = @import("launches/dsv41.zig");
 pub const tfq6 = @import("launches/tfq6.zig");
 
@@ -139,6 +143,10 @@ pub const Launcher = struct {
     draft: draft.Fns,
     /// EXL3 projections for decode rows (exl3/exl3.hip).
     exl3: exl3.Fns,
+    /// EXL3 fused HC and prologues (exl3/exl3_hc_fused.hip).
+    exl3_hc: exl3_hc.Fns,
+    /// Exact-activation FP16 EXL3 mul24 decode, prefill, and MoE kernels (exl3/exl3_mul24.hip).
+    exl3_mul24: exl3_mul24.Fns,
     /// DeepSeek-V4.1's indexer top-512 and MoE route (deepseek_v41/topk512.hip, route.hip).
     dsv41: dsv41.Fns,
     /// TFQ v6 wave32 A8 Hadamard MoE kernels (quant/tfq6_moe.hip).
@@ -395,6 +403,8 @@ pub const Launcher = struct {
         l.mamba = try mamba.Fns.load(l.mods[@backingInt(kernels.Group.mamba)]);
         l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)]);
         l.exl3 = try exl3.Fns.load(l.mods[@backingInt(kernels.Group.exl3)]);
+        l.exl3_hc = try exl3_hc.Fns.load(l.mods[@backingInt(kernels.Group.exl3_hc)]);
+        l.exl3_mul24 = try exl3_mul24.Fns.load(l.mods[@backingInt(kernels.Group.exl3_mul24)]);
         l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);

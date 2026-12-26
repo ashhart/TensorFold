@@ -56,6 +56,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         tap: [1]u32,
         problem: cfg.Problem = .{},
         gpu_chain: if (has_gpu_chain) ?ChainRuntime else void = if (has_gpu_chain) null else {},
+        chain_budget: if (has_gpu_chain) u64 else void = if (has_gpu_chain) 0 else {},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
         pub fn load(a: std.mem.Allocator, e: *E, adapter: *A, depth: u32, absorb_rows: usize, budget: u64, why: *cfg.Problem) !*Self {
             try @import("mtp_config.zig").check(&e.c, why);
@@ -115,10 +116,10 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 made += 1;
             }
             d.lanes = lanes;
-            if (comptime has_gpu_chain) if (try mtp_chain.requested()) {
-                try d.enableGpuChain(state_budget);
-            };
-            errdefer if (comptime has_gpu_chain) if (d.gpu_chain) |*gc| gc.deinit(d.a, d.e.backend);
+            if (comptime has_gpu_chain) {
+                d.chain_budget = state_budget;
+                _ = try mtp_chain.requested();
+            }
             e.absorb_rows = rows;
             adapter.mtp = .{ .ptr = d, .bytes = resume_.bytes, .capture = resume_.capture, .acquired = resume_.acquired };
             if (split) std.log.info("Qwen4 CUDA MTP block-FP8 attached, expert_bytes={d} lanes={d} depth_cap={d} absorb_rows={d}", .{ extra, lanes.len, depth, rows });
@@ -153,13 +154,13 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             d.weights.deinitDrained();
             d.a.destroy(d);
         }
-        /// Loads opt-in 1-CB zero-sync GPU MTP7 chain pipelines and device buffers for this drafter.
+        /// Loads the 1-CB zero-sync GPU MTP chain pipelines and device buffers for this drafter.
         pub fn enableGpuChain(d: *Self, budget: u64) !void {
             if (comptime !has_gpu_chain) return error.MtpGpuChainUnsupported;
             if (d.gpu_chain != null) return;
             d.gpu_chain = try ChainRuntime.init(d.a, d, budget);
         }
-        /// Opt-in 1-CB zero-sync GPU MTP7 chain plan sized to this drafter geometry.
+        /// The 1-CB zero-sync GPU MTP chain plan sized to this drafter geometry.
         pub fn gpuChainPlan(d: *const Self, depth: u32) !mtp_chain.ChainPlan {
             return mtp_chain.ChainPlan.init(.{
                 .depth = depth,
@@ -301,11 +302,10 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 }
                 const depth = @min(item.depth, max_depth);
                 const sampled = if (item.sampling) |s| std.math.isFinite(s.temperature) and s.temperature > 0 else false;
-                if (comptime has_gpu_chain) if (d.gpu_chain) |*gc| {
-                    if (!sampled and depth > 0 and depth <= mtp_chain.max_draft_steps and d.e.canFusedArgmax() and x.lane.state.pos + (depth - 1) <= x.lane.state.layout.capacity) {
-                        try gc.holdChain(d, x.lane, depth);
-                        continue;
-                    }
+                if (comptime has_gpu_chain) if (!sampled and depth > 0 and depth <= mtp_chain.max_draft_steps and d.e.canFusedArgmax() and x.lane.state.pos + (depth - 1) <= x.lane.state.layout.capacity and try mtp_chain.requested()) {
+                    if (d.gpu_chain == null) d.enableGpuChain(d.chain_budget) catch {};
+                    if (d.gpu_chain) |*gc| try gc.holdChain(d, x.lane, depth);
+                    if (d.gpu_chain != null) continue;
                 };
                 for (0..depth) |j| {
                     x.lane.held[j] = try d.readout(x.lane, item.position + j, item.sampling, null);

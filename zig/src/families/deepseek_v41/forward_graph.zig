@@ -12,6 +12,7 @@ const ft = @import("forward_types.zig");
 const ph = @import("phases.zig");
 const fwd = @import("forward.zig");
 const fwd_glue = @import("forward_glue.zig");
+const ssd_graph = @import("ssd_expert_graph.zig");
 const Forward = fwd.Forward;
 const glueFn = fwd_glue.glueFn;
 
@@ -84,14 +85,18 @@ pub fn graphedWindow(f: *Forward, ids: []const u32) !bool {
     // TF_DSV41_ROUND_GRAPH=split: the head's graph, then the tail's, launched while the GPU runs the head
     const at = if (g.split) |rg| hooks.set.round_graph.?.splitAt(cs, rg.head) else null;
     var outcome: graphs.gc.Outcome = .replayed;
+    g.piecewise.current = cs;
     if (at) |i| {
         g.span = .{ 0, i };
+        g.piecewise.span = g.span;
         const o1 = try g.cache.run(.{ .rows = key.rows, .ctx = key.ctx, .part = 1 }, r.stream, fp, .{ .ctx = f, .run = graphBody });
         g.span = .{ i, cs.len };
+        g.piecewise.span = g.span;
         outcome = try g.cache.run(.{ .rows = key.rows, .ctx = key.ctx, .part = 2 }, r.stream, fp, .{ .ctx = f, .run = graphBody });
         if (o1 == .captured) outcome = .captured;
     } else {
         g.span = .{ 0, cs.len };
+        g.piecewise.span = g.span;
         outcome = try g.cache.run(key, r.stream, fp, .{ .ctx = f, .run = graphBody });
     }
     if (f.phases) |x| x.add(if (outcome == .captured) .@"graph.capture" else .@"graph.replay", ph.nowNs() - t0);
@@ -141,6 +146,7 @@ pub const Graphed = struct {
     settings: graphs.Settings,
     rows_max: u32,
     engine: graphs.gc.CudaEngine,
+    piecewise: ssd_graph.CudaPiecewiseEngine,
     agreement: graphs.Agreement,
     cache: graphs.Cache,
     statics: graphs.Statics,
@@ -162,6 +168,7 @@ pub const Graphed = struct {
             .settings = s,
             .rows_max = rows,
             .engine = .{ .d = r.d },
+            .piecewise = ssd_graph.CudaPiecewiseEngine.init(f.gpa, .{ .d = r.d, .r = r }),
             .agreement = try graphs.Agreement.init(r.d, f.comm, r.stream),
             .cache = undefined,
             .statics = undefined,
@@ -172,7 +179,7 @@ pub const Graphed = struct {
         const rg = try (try hooks.roundGraph()).current();
         if (rg.split) g.split = rg;
         // `split`: a window's head and tail graphs in one cache of twice the cap (a head is ~1/43 of a window)
-        g.cache = graphs.Cache.init(f.gpa, g.engine.engine(), .{ .on = true, .max = if (rg.split) 2 * s.max else s.max, .hold = s.floor_hold });
+        g.cache = graphs.Cache.init(f.gpa, if (f.ssd_experts != null) g.piecewise.engine() else g.engine.engine(), .{ .on = true, .max = if (rg.split) 2 * s.max else s.max, .hold = s.floor_hold });
         g.cache.agree = g.agreement.agree();
         g.cache.room = graphs.room;
         g.cache.meter = graphs.meter;
@@ -210,7 +217,7 @@ pub const Graphed = struct {
     }
     pub fn deinitAfterDrain(g: *Graphed) void {
         const cs = g.cache.stats;
-        std.log.scoped(.dsv41).info("graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after a failed capture)" else "" });
+        std.log.scoped(.dsv41).info("graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after repeated failed captures)" else "" });
         g.cache.deinit();
         for (g.stages.items) |*st| st.deinit();
         g.stages.deinit(g.gpa);

@@ -11,6 +11,7 @@ pub const quant = h.quant;
 pub const exl3_format = h.exl3_format;
 pub const exl3_load = h.exl3_load;
 pub const exl3_ngram = h.exl3_ngram;
+pub const json_typed = h.json_typed;
 pub const replay_glue = h.replay_glue;
 pub const flashnext_replay = h.flashnext_replay;
 pub const api = h.api;
@@ -43,6 +44,8 @@ pub const bf16_round = h.bf16_round;
 pub const kv_pool = h.kv_pool;
 pub const draft_metadata = h.draft_metadata;
 pub const joint_schema = h.joint_schema;
+pub const utq = h.utq;
+pub const utq_metal = @import("src/metal/utq/utq.zig");
 pub const fsr = h.fsr;
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);

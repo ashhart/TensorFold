@@ -43,6 +43,7 @@ pub const GateUp = extern struct {
     k: c_int,
     topk: c_int,
     pad: c_int = 0,
+    row_ptrs: u64 = 0,
 };
 
 /// Mirrors RelDown: the grouped pairs' codes [pairs, k] and scales, w2 and its scales; bf16 partials [pairs, n].
@@ -57,6 +58,7 @@ pub const Down = extern struct {
     part: u64,
     n: c_int,
     k: c_int,
+    row_ptrs: u64 = 0,
 };
 
 /// Mirrors RelCombine: grouped partials, pair_of, the shared expert's bf16 rows (optional) into y.
@@ -104,7 +106,7 @@ pub const Swiglu = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Group) == 72 and @sizeOf(GateUp) == 176 and @sizeOf(Down) == 72);
+    std.debug.assert(@sizeOf(Group) == 72 and @sizeOf(GateUp) == 184 and @sizeOf(Down) == 80);
     std.debug.assert(@sizeOf(Combine) == 72 and @sizeOf(Tfq6Combine) == 80 and @sizeOf(Swiglu) == 64);
 }
 
@@ -263,13 +265,16 @@ pub const Ops = struct {
 pub fn checkGateUp(p: GateUp) !void {
     try Ops.checkTiles(p.n, p.k);
     if (p.x_ld < p.k or @rem(p.x_ld, 16) != 0 or (p.x + p.x_off) % 16 != 0 or p.xs_ld < @divExact(p.k, 32)) return error.Shape;
-    if (p.w1 % 16 != 0 or p.w3 % 16 != 0 or p.w1 == 0 or p.w3 == 0 or p.s1 == 0 or p.s3 == 0) return error.Shape;
+    if (p.row_ptrs != 0) {
+        if (p.row_ptrs % 8 != 0 or p.w1 % 16 != 0 or p.w3 % 16 != 0 or p.s1 == 0 or p.w3 == 0 or p.s3 == 0) return error.Shape;
+    } else if (p.w1 % 16 != 0 or p.w3 % 16 != 0 or p.w1 == 0 or p.w3 == 0 or p.s1 == 0 or p.s3 == 0) return error.Shape;
 }
 
 /// Down's: whole groups, 16-byte code rows and weight rows.
 pub fn checkDown(p: Down) !void {
     try Ops.checkTiles(p.n, p.k);
     if (p.x % 16 != 0 or p.w2 % 16 != 0 or p.w2 == 0 or p.s2 == 0) return error.Shape;
+    if (p.row_ptrs != 0 and p.row_ptrs % 8 != 0) return error.Shape;
 }
 
 /// Combine's: rows and columns, an output column offset at or past 0 inside its row stride.
@@ -309,6 +314,17 @@ test "release experts: refusals of misaligned weights and code rows, and of a co
     try std.testing.expectError(error.Shape, checkCombine(c));
     c.y_ld = 5128;
     try checkCombine(c);
+    var gu_ssd = gu;
+    gu_ssd.row_ptrs = 64;
+    gu_ssd.w1 = 0;
+    try checkGateUp(gu_ssd);
+    gu_ssd.row_ptrs = 68;
+    try std.testing.expectError(error.Shape, checkGateUp(gu_ssd));
+    var dn_ssd = dn;
+    dn_ssd.row_ptrs = 64;
+    try checkDown(dn_ssd);
+    dn_ssd.row_ptrs = 68;
+    try std.testing.expectError(error.Shape, checkDown(dn_ssd));
 }
 
 test "release experts: the warp tiles cover every active slot's column blocks; shapes refused" {

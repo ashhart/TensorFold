@@ -2,6 +2,7 @@ const std = @import("std");
 const json = @import("json");
 const Value = json.Value;
 const roleDelta = @import("chat_delta.zig").role;
+const frame = @import("fast_sse/frame.zig");
 
 pub fn StreamSink(comptime Run: type) type {
     return struct {
@@ -44,6 +45,7 @@ pub fn StreamSink(comptime Run: type) type {
             if (!s.tools) {
                 // completions stream text only, with its logprob rows when asked
                 if (!r.is_chat and delta != .string and (delta != .object or delta.object.get("content") == null)) return;
+                if (try frame.send(r, delta)) return;
                 return r.emit(r.chunk(delta, null) catch return error.Closed);
             }
             @import("openai_calls.zig").streamed(r, delta) catch return error.Closed;
@@ -51,6 +53,7 @@ pub fn StreamSink(comptime Run: type) type {
             const d = filtered orelse return;
             try r.prose();
             r.prose_sent.appendSlice(r.a, if (d == .string) d.string else d.strField("content") orelse "") catch return error.Closed;
+            if (try frame.send(r, d)) return;
             return r.emit(r.chunk(d, null) catch return error.Closed);
         }
     };

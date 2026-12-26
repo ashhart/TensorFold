@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const tf = @import("tensorfold");
 const lanes = tf.lanes;
 const glm = tf.glm;
@@ -258,32 +259,15 @@ fn borrowedState(ctx: *anyopaque, saved: *anyopaque) bool {
 /// Info.vision's prepare: an image's bytes to the tower's patches (families/glm/image.zig), on the HTTP thread.
 fn prepareImage(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
     const h: *Host = @ptrCast(@alignCast(ctx));
-    const p = try glm.image.prepare(h.wall.io, a, bytes, h.eng.vision.?.c, max_tokens);
-    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+    return vision_bridge.preparedImage(try glm.image.prepare(h.wall.io, a, bytes, h.eng.vision.?.c, max_tokens));
 }
 
 /// Info.vision's video offer: a decoded video's frames to the tower's frame groups (glm/video.zig), on the HTTP thread.
 fn prepareVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
     const h: *Host = @ptrCast(@alignCast(ctx));
-    const Adapter = struct {
-        src: api.VideoSource,
-        fn decode(c: *anyopaque, indices: []const u32, sink: *glm.video.Sink) anyerror!void {
-            const self: *@This() = @ptrCast(@alignCast(c));
-            const into = struct {
-                fn take(s: *anyopaque, k: usize, rgb: []const u8, w: u32, hh: u32, stride: usize) anyerror!void {
-                    const g: *glm.video.Sink = @ptrCast(@alignCast(s));
-                    try g.take(k, rgb, w, hh, stride);
-                }
-            }.take;
-            try self.src.decode(self.src.ctx, indices, .{ .ctx = sink, .take = into });
-        }
-    };
-    var ad: Adapter = .{ .src = src };
-    const s: glm.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = Adapter.decode };
-    const p = try glm.video.prepare(a, s, h.eng.vision.?.c, max_tokens, max_frames);
-    const groups = try a.alloc(api.PreparedImage, p.groups.len);
-    for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
-    return .{ .groups = groups, .times = p.times };
+    var ad: vision_bridge.VideoAdapter(glm.video.Sink, glm.video.Source) = .{ .src = src };
+    const p = try glm.video.prepare(a, ad.source(), h.eng.vision.?.c, max_tokens, max_frames);
+    return .{ .groups = try vision_bridge.preparedGroups(a, p.groups), .times = p.times };
 }
 
 fn follow(h: *Host) void {

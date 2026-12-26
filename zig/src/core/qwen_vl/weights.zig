@@ -46,12 +46,13 @@ pub const Weights = struct {
     }
 };
 
-const Want = struct { name: []const u8, shape: []const usize, ref: *Ref };
+const Want = struct { name: []const u8, shape: []const usize, ref: *Ref, abs_name: bool = false };
 
 /// Every tower tensor in buffer order with its shape (the patch weight as stored by MLX) and the place it fills.
 fn wanted(arena: std.mem.Allocator, c: Config, w: *Weights) !std.ArrayList(Want) {
     const h: usize = c.hidden;
     const m: usize = c.merged();
+    const mid: usize = c.mergerMid();
     var out: std.ArrayList(Want) = .empty;
     try out.append(arena, .{ .name = "patch_embed.proj.weight", .shape = try arena.dupe(usize, &.{ h, c.temporal, c.patch, c.patch, 3 }), .ref = &w.patch_w });
     try out.append(arena, .{ .name = "patch_embed.proj.bias", .shape = try arena.dupe(usize, &.{h}), .ref = &w.patch_b });
@@ -60,8 +61,15 @@ fn wanted(arena: std.mem.Allocator, c: Config, w: *Weights) !std.ArrayList(Want)
         const fields = .{ .{ "norm1.weight", &b.norm1_w, &[_]usize{h} }, .{ "norm1.bias", &b.norm1_b, &[_]usize{h} }, .{ "attn.qkv.weight", &b.qkv_w, &[_]usize{ 3 * h, h } }, .{ "attn.qkv.bias", &b.qkv_b, &[_]usize{3 * h} }, .{ "attn.proj.weight", &b.proj_w, &[_]usize{ h, h } }, .{ "attn.proj.bias", &b.proj_b, &[_]usize{h} }, .{ "norm2.weight", &b.norm2_w, &[_]usize{h} }, .{ "norm2.bias", &b.norm2_b, &[_]usize{h} }, .{ "mlp.linear_fc1.weight", &b.fc1_w, &[_]usize{ c.intermediate, h } }, .{ "mlp.linear_fc1.bias", &b.fc1_b, &[_]usize{c.intermediate} }, .{ "mlp.linear_fc2.weight", &b.fc2_w, &[_]usize{ h, c.intermediate } }, .{ "mlp.linear_fc2.bias", &b.fc2_b, &[_]usize{h} } };
         inline for (fields) |f| try out.append(arena, .{ .name = try std.fmt.allocPrint(arena, "blocks.{d}.{s}", .{ i, f[0] }), .shape = try arena.dupe(usize, f[2]), .ref = f[1] });
     }
-    const tail = .{ .{ "merger.norm.weight", &w.norm_w, &[_]usize{h} }, .{ "merger.norm.bias", &w.norm_b, &[_]usize{h} }, .{ "merger.linear_fc1.weight", &w.fc1_w, &[_]usize{ m, m } }, .{ "merger.linear_fc1.bias", &w.fc1_b, &[_]usize{m} }, .{ "merger.linear_fc2.weight", &w.fc2_w, &[_]usize{ c.out_hidden, m } }, .{ "merger.linear_fc2.bias", &w.fc2_b, &[_]usize{c.out_hidden} } };
-    inline for (tail) |f| try out.append(arena, .{ .name = f[0], .shape = try arena.dupe(usize, f[2]), .ref = f[1] });
+    try out.append(arena, .{ .name = "merger.norm.weight", .shape = try arena.dupe(usize, &.{h}), .ref = &w.norm_w });
+    try out.append(arena, .{ .name = "merger.norm.bias", .shape = try arena.dupe(usize, &.{h}), .ref = &w.norm_b });
+    if (c.external_proj) {
+        const ext = .{ .{ "linear_proj.0.weight", &w.fc1_w, &[_]usize{ mid, m } }, .{ "linear_proj.0.bias", &w.fc1_b, &[_]usize{mid} }, .{ "linear_proj.2.weight", &w.fc2_w, &[_]usize{ c.out_hidden, mid } }, .{ "linear_proj.2.bias", &w.fc2_b, &[_]usize{c.out_hidden} } };
+        inline for (ext) |f| try out.append(arena, .{ .name = f[0], .shape = try arena.dupe(usize, f[2]), .ref = f[1], .abs_name = true });
+    } else {
+        const tail = .{ .{ "merger.linear_fc1.weight", &w.fc1_w, &[_]usize{ m, m } }, .{ "merger.linear_fc1.bias", &w.fc1_b, &[_]usize{m} }, .{ "merger.linear_fc2.weight", &w.fc2_w, &[_]usize{ c.out_hidden, m } }, .{ "merger.linear_fc2.bias", &w.fc2_b, &[_]usize{c.out_hidden} } };
+        inline for (tail) |f| try out.append(arena, .{ .name = f[0], .shape = try arena.dupe(usize, f[2]), .ref = f[1] });
+    }
     for (w.deep, 0..) |*d, j| {
         const fields = .{ .{ "norm.weight", &d.norm_w, &[_]usize{m} }, .{ "norm.bias", &d.norm_b, &[_]usize{m} }, .{ "linear_fc1.weight", &d.fc1_w, &[_]usize{ m, m } }, .{ "linear_fc1.bias", &d.fc1_b, &[_]usize{m} }, .{ "linear_fc2.weight", &d.fc2_w, &[_]usize{ c.out_hidden, m } }, .{ "linear_fc2.bias", &d.fc2_b, &[_]usize{c.out_hidden} } };
         inline for (fields) |f| try out.append(arena, .{ .name = try std.fmt.allocPrint(arena, "deepstack_merger_list.{d}.{s}", .{ j, f[0] }), .shape = try arena.dupe(usize, f[2]), .ref = f[1] });
@@ -153,6 +161,11 @@ pub fn loadWithPrefixes(gpa: std.mem.Allocator, io: std.Io, factory: anytype, di
             used_prefix = pfx;
             break;
         }
+        if (c.external_proj) {
+            const ext_found = try shards.headersFor(arena, io, dir, "linear_proj.");
+            var it = ext_found.iterator();
+            while (it.next()) |kv| try found.put(arena, kv.key_ptr.*, kv.value_ptr.*);
+        }
         const wants = (try wanted(arena, c, &w)).items;
         if (found.count() != wants.len) {
             std.log.warn("qwen vision: the checkpoint has {d} {s}* tensors; this tower reads {d}", .{ found.count(), used_prefix, wants.len });
@@ -161,7 +174,7 @@ pub fn loadWithPrefixes(gpa: std.mem.Allocator, io: std.Io, factory: anytype, di
         items = try gpa.alloc(Item, wants.len);
         var path_ids: std.StringHashMapUnmanaged(u16) = .empty;
         for (wants, items, 0..) |want, *it, i| {
-            const name = try std.fmt.allocPrint(arena, "{s}{s}", .{ used_prefix, want.name });
+            const name = if (want.abs_name) want.name else try std.fmt.allocPrint(arena, "{s}{s}", .{ used_prefix, want.name });
             const s = found.get(name) orelse {
                 std.log.warn("qwen vision: the checkpoint has no tensor {s}", .{name});
                 return error.MissingVisionTensor;

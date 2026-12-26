@@ -6,9 +6,7 @@ const bf16_round = @import("bf16_round");
 /// fp32 to bf16, round to nearest even (torch's cast); NaN stays NaN.
 pub const bf16 = bf16_round.bits;
 
-pub fn widen(h: u16) f32 {
-    return @bitCast(@as(u32, h) << 16);
-}
+pub const widen = bf16_round.value;
 
 pub fn round(x: f32) f32 {
     return widen(bf16(x));

@@ -62,7 +62,7 @@ pub fn rope(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, pos: Ref
     e.setPipeline(p.of(.rope));
     bind(e, &.{ x, y, pos, table });
     e.setValue([6]u32{ head / 2, heads, head, heads * head, head - 64, positions }, 4);
-    grid(e, head / 2, heads, rows);
+    grid(e, (head / 2 + 3) / 4, heads, rows);
 }
 
 /// The argument refusals of rope, before the launch computes head - 64: a head under 64 or odd, no heads, no rows.
@@ -143,9 +143,10 @@ pub fn hcmean(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, y: Ref, rows: 
 }
 
 /// The MoE route: logits [rows][E] fp32, bias [E] (bias_vl beside it), image [rows] bytes; picks and weights [rows][k].
-pub const Route = struct { logits: Ref, bias: Ref, bias_vl: Ref, image: Ref, picks: Ref, weights: Ref };
+pub const Route = struct { logits: Ref, bias: Ref, bias_vl: Ref, image: Ref, picks: Ref, weights: Ref, guard: ?@import("non_bos_guard.zig").Selection = null };
 
 pub fn route(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, rows: u32, topk: u32, scale: f32) void {
+    if (r.guard != null) return @import("non_bos_guard.zig").encode(pipe, e, r, rows, topk, scale);
     e.setPipeline(pipe);
     bind(e, &.{ r.logits, r.bias, r.bias_vl, r.image });
     e.setValue(extern struct { rows: i32, topk: i32, scale: f32, eps: f32 }{ .rows = @intCast(rows), .topk = @intCast(topk), .scale = scale, .eps = 1e-20 }, 4);

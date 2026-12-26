@@ -1,6 +1,7 @@
 // MiniMax-M3.1-Flash's DSpark drafter and the target's taps for it, at ref/dspark.py's rounding points.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/rms_norm.metal"
 
 struct mm_tap_args { uint rows, width, taps, tap; };
 
@@ -18,16 +19,8 @@ struct mm_norm16_args { uint rows, width; float eps; };
     constant mm_norm16_args& a [[buffer(2)]], device bfloat* out [[buffer(3)]], uint row [[threadgroup_position_in_grid]],
     uint t [[thread_position_in_threadgroup]], uint n [[threads_per_threadgroup]]) {
   threadgroup float part[32];
-  const device bfloat* x = X + (size_t)row * a.width;
-  float sum = 0.0f;
-  for (uint i = t; i < a.width; i += n) sum = fma(float(x[i]), float(x[i]), sum);
-  sum = simd_sum(sum);
-  if (t % 32 == 0) part[t / 32] = sum;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float total = 0.0f;
-  for (uint s = 0; s < n / 32; ++s) total += part[s];
-  const float inv = precise::rsqrt(total / float(a.width) + a.eps);
-  for (uint i = t; i < a.width; i += n) out[(size_t)row * a.width + i] = bfloat(float(x[i]) * inv * (1.0f + float(w[i])));
+  tf_rms_norm_row<TF_RMS_GEMMA_ONE_PLUS>(X + (size_t)row * a.width, w, a.width, a.eps,
+                                         out + (size_t)row * a.width, t, n, part);
 }
 
 struct mm_dprep_args { uint rows, heads, kv_heads, pos0, rotary, stride, q_off, k_off, v_off, ring; float eps, theta; };

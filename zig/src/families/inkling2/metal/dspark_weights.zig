@@ -6,7 +6,7 @@ const cfg = @import("../config.zig");
 const dm = @import("core").draft_metadata;
 const drafter_meta = @import("../drafter_metadata.zig");
 const Model = @import("model.zig").Model;
-const fold = @import("dspark_fold.zig");
+const fold = @import("../dspark_fold.zig");
 const q4 = @import("draft_head_q4.zig");
 
 pub const hidden = 2304;
@@ -103,7 +103,27 @@ pub fn packRnn(src: []const u16, rec_dst: []u16, kappa_dst: []u16) void {
     }
 }
 
-fn require(t: ck.Tensor, dims: []const usize, _: []const u8) !ck.Tensor {
+pub const Base = struct {
+    checkpoint: ck.Checkpoint,
+    weights: Weights,
+    dflare: mtl.Buffer, // four H-wide rows: three layers, then the Markov head
+    phi: mtl.Buffer, // [256, 201024] BF16, folded once in binary64
+    beta: mtl.Buffer, // [201024] BF16
+
+    pub fn deinit(b: *Base) void {
+        b.beta.deinit();
+        b.phi.deinit();
+        b.dflare.deinit();
+        b.checkpoint.deinit();
+        b.* = undefined;
+    }
+
+    pub fn fixedBytes(b: *const Base) u64 {
+        return b.checkpoint.residentBytes() + b.dflare.length() + b.phi.length() + b.beta.length();
+    }
+};
+
+pub fn require(t: ck.Tensor, dims: []const usize, _: []const u8) !ck.Tensor {
     if (t.dtype != .bf16 or t.rank != dims.len) {
         return error.DSparkTensorShape;
     }
@@ -126,7 +146,7 @@ fn get(c: *const ck.Checkpoint, name: []const u8, dims: []const usize) !ck.Tenso
     return require(t, dims, name);
 }
 
-fn admit(c: *const cfg.Config) !void {
+pub fn admit(c: *const cfg.Config) !void {
     const m = c.mtp orelse return error.DSparkNotConfigured;
     if (m.layers != 3 or m.q_heads != 24 or m.kv_heads != 8 or m.head_dim != 128 or m.inter != intermediate or
         m.window != 1024 or m.block != 8 or m.rank != rank or m.rope_theta != 1e6 or m.taps_n != 4 or
@@ -198,7 +218,8 @@ pub fn load(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Load
     return loadValidated(gpa, target, dir);
 }
 
-fn loadValidated(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
+/// Load and validate `mtp.safetensors`, pack `dflare`, and fold the Markov head against `unembed_bf16`.
+pub fn loadValidatedBase(gpa: std.mem.Allocator, device: mtl.Device, unembed_bf16: []const u16, dir: []const u8) !Base {
     var checkpoint = ck.Checkpoint.init(gpa);
     errdefer checkpoint.deinit();
     const path: [:0]u8 = if (std.mem.endsWith(u8, dir, ".safetensors"))
@@ -206,7 +227,7 @@ fn loadValidated(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) 
     else
         try std.fmt.allocPrintSentinel(gpa, "{s}/mtp.safetensors", .{dir}, 0);
     defer gpa.free(path);
-    checkpoint.addFile(target.device, path, "") catch |err| {
+    checkpoint.addFile(device, path, "") catch |err| {
         std.log.err("DSpark cannot open {s}: {s}", .{ path, @errorName(err) });
         return error.DSparkMissingFile;
     };
@@ -225,26 +246,32 @@ fn loadValidated(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) 
         .rnn_bias = try get(c, "markov_head.rnn_proj.bias", &.{3 * rank}),
         .layers = layers,
     };
-    const dflare = try target.device.buffer(4 * hidden * 2, mtl.ResourceOptions.shared);
+    const dflare = try device.buffer(4 * hidden * 2, mtl.ResourceOptions.shared);
     errdefer dflare.deinit();
     const dflare_packed = dflare.slice(u16, 4 * hidden);
     for (weights.layers, 0..) |l, i| @memcpy(dflare_packed[i * hidden ..][0..hidden], l.dflare.host(u16));
     @memcpy(dflare_packed[3 * hidden ..][0..hidden], weights.markov_norm.host(u16));
-    const phi = try target.device.buffer(vocabulary * rank * 2, mtl.ResourceOptions.shared);
+    const phi = try device.buffer(vocabulary * rank * 2, mtl.ResourceOptions.shared);
     errdefer phi.deinit();
-    const beta = try target.device.buffer(vocabulary * 2, mtl.ResourceOptions.shared);
+    const beta = try device.buffer(vocabulary * 2, mtl.ResourceOptions.shared);
     errdefer beta.deinit();
+    try fold.fold(gpa, unembed_bf16, weights.hidden_out.host(u16), weights.hidden_bias.host(u16), rank, phi.slice(u16, vocabulary * rank), beta.slice(u16, vocabulary), .rank_major, 8);
+    return .{ .checkpoint = checkpoint, .weights = weights, .dflare = dflare, .phi = phi, .beta = beta };
+}
+
+fn loadValidated(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
     const unembed_bf16 = switch (target.weights.unembed) {
         .bf16 => |t| t,
         .affine4 => return error.UnsupportedDSparkTargetQuant,
     };
-    try fold.fold(gpa, unembed_bf16.host(u16), weights.hidden_out.host(u16), weights.hidden_bias.host(u16), phi.slice(u16, vocabulary * rank), beta.slice(u16, vocabulary));
+    var base = try loadValidatedBase(gpa, target.device, unembed_bf16.host(u16), dir);
+    errdefer base.deinit();
     const rnn_kappa = try target.device.buffer(2 * hidden * 3 * rank * 2, mtl.ResourceOptions.shared);
     errdefer rnn_kappa.deinit();
     const rnn_rec = try target.device.buffer(2 * rank * 3 * rank * 2, mtl.ResourceOptions.shared);
     errdefer rnn_rec.deinit();
-    packRnn(weights.rnn.host(u16), rnn_rec.slice(u16, 2 * rank * 3 * rank), rnn_kappa.slice(u16, 2 * hidden * 3 * rank));
-    return .{ .checkpoint = checkpoint, .weights = weights, .dflare = dflare, .phi = phi, .beta = beta, .rnn_kappa = rnn_kappa, .rnn_rec = rnn_rec };
+    packRnn(base.weights.rnn.host(u16), rnn_rec.slice(u16, 2 * rank * 3 * rank), rnn_kappa.slice(u16, 2 * hidden * 3 * rank));
+    return .{ .checkpoint = base.checkpoint, .weights = base.weights, .dflare = base.dflare, .phi = base.phi, .beta = base.beta, .rnn_kappa = rnn_kappa, .rnn_rec = rnn_rec };
 }
 
 test "load-time RNN permute splits and transposes recurrent and kappa projections" {

@@ -1,4 +1,4 @@
-//! Muse-Glimmer-1.5-30B CUDA forward engine: BF16/FP16, fractional_q4 MMA, DFlash-2, cvec, and Graphs.
+//! Muse-Glimmer-1.5-30B CUDA forward engine: BF16/FP16, Q4, NVFP4, EXL3, DFlash-2, vision, cvec, and Graphs.
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
@@ -12,7 +12,12 @@ const cvec_mod = @import("cuda_cvec.zig");
 const df2_mod = @import("cuda_dflash2.zig");
 const graph_mod = @import("cuda_graph.zig");
 const q4_fwd = @import("cuda_q4_forward.zig");
+const nv_fwd = @import("cuda_nvfp4_forward.zig");
+const exl3_fwd = @import("cuda_exl3_forward.zig");
+const dense_fwd = @import("cuda_dense_forward.zig");
 const tree_mod = @import("cuda_tree.zig");
+const vis_mod = @import("cuda_vision.zig");
+const vk = @import("cuda_vision_kernels.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 const prefill_plan = @import("cuda_prefill_plan.zig");
 
@@ -21,7 +26,15 @@ const DeviceBuffer = cuda.DeviceBuffer;
 
 const splitkv_chunk_rows: usize = 64;
 const splitkv_global_splits: u32 = 16;
+const splitkv_exl3_global_splits: u32 = 64;
 const splitkv_sliding_splits: u32 = 8;
+
+/// Split-KV grouping plan: preserves exact 16/8-split arithmetic for existing dense/Q4/NVFP4 formats.
+pub fn splitKvPlan(is_exl3: bool, dt: cfg_mod.Dtype, rows: u32, is_full: bool) struct { splits: u32, chunk_rows: u32 } {
+    _ = rows;
+    if (is_exl3 and dt == .bf16) return .{ .splits = if (is_full) splitkv_exl3_global_splits else splitkv_sliding_splits, .chunk_rows = 16 };
+    return .{ .splits = if (is_full) splitkv_global_splits else splitkv_sliding_splits, .chunk_rows = @intCast(splitkv_chunk_rows) };
+}
 
 /// One stream's contiguous token span in a forward call: KV slot, starting position, and token IDs.
 pub const Chain = struct {
@@ -63,14 +76,19 @@ pub const Scratch = struct {
     kv_layers: u64 = 0,
 };
 
-/// Executes exact BF16/FP16 and native Meta fractional_q4 Muse-Glimmer-1.5-30B prefill, decode, and DFlash-2 verify.
+/// Executes exact BF16/FP16, Meta fractional_q4, ModelOpt NVFP4, and EXL3 prefill, decode, and verify.
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     s: cuda.Stream,
     ops: *const kernels.Ops,
     q4_ops: ?*const q4k.Q4Ops = null,
+    nv: nv_fwd.Nv = .{},
+    prompt_pass: bool = false,
+    exl3_dense: ?cuda.exl3.Dense = null,
     tree_ops: ?tree_mod.TreeOps = null,
+    vis_ops: ?*const vk.VisionOps = null,
+    active_vis: ?vis_mod.VisOverride = null,
     active_tree: bool = false,
     w: *const weights.Weights,
     kv: *kv_mod.KvCache,
@@ -81,37 +99,31 @@ pub const Engine = struct {
     use_graphs: bool = false,
     max_batch_rows: usize,
     max_logit_rows: usize,
+    normed_cap_rows: usize,
+    logit_cap_rows: usize,
     host_ids: []u32,
     host_pos: []i64,
     host_tree_masks: [16]u16 = @splat(0),
     host_tree_base: [1]i64 = .{0},
+    /// Only a dense checkpoint has them; the quantized formats still order their own calls.
+    rounds: ?dense_fwd.Rounds = null,
     sc: Scratch,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     scratch_bytes: u64 = 0,
 
-    pub fn init(
-        gpa: std.mem.Allocator,
-        d: *const cuda.Driver,
-        s: cuda.Stream,
-        ops: *const kernels.Ops,
-        w: *const weights.Weights,
-        kv: *kv_mod.KvCache,
-        lin: *linear.LinearRunner,
-        max_batch_rows: usize,
-    ) !Engine {
+    pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const kernels.Ops, w: *const weights.Weights, kv: *kv_mod.KvCache, lin: *linear.LinearRunner, max_batch_rows: usize) !Engine {
         if (max_batch_rows == 0 or max_batch_rows > kv.max_chunk_rows) return error.UnsupportedOption;
         const cfg = &w.config;
         const elem: usize = cfg.dtype.byteSize();
         const rows = max_batch_rows;
         const logit_rows: usize = @min(rows, layout.max_logit_rows);
+        const exl3_bf16_head = if (w.exl3) |ew| ew.lm_head == .bf16 else false;
+        const normed_rows: usize = if (exl3_bf16_head) exl3_fwd.normedCapRows(rows) else rows;
+        const logit_buf_rows: usize = if (exl3_bf16_head) exl3_fwd.logitCapRows(logit_rows) else layout.logitBufferRows(cfg, rows);
         const h = cfg.hidden;
         const q_dim = cfg.heads * cfg.head_dim;
         const kv_dim = cfg.kv_heads * cfg.head_dim;
         const inter = cfg.intermediate;
-        const host_ids = try gpa.alloc(u32, rows);
-        errdefer gpa.free(host_ids);
-        const host_pos = try gpa.alloc(i64, rows);
-        errdefer gpa.free(host_pos);
         var e: Engine = .{
             .gpa = gpa,
             .d = d,
@@ -122,16 +134,21 @@ pub const Engine = struct {
             .lin = lin,
             .max_batch_rows = rows,
             .max_logit_rows = logit_rows,
-            .host_ids = host_ids,
-            .host_pos = host_pos,
+            .normed_cap_rows = normed_rows,
+            .logit_cap_rows = logit_buf_rows,
+            .host_ids = &.{},
+            .host_pos = &.{},
             .sc = undefined,
         };
         errdefer e.deinit();
+        e.host_ids = try gpa.alloc(u32, rows);
+        e.host_pos = try gpa.alloc(i64, rows);
+        if (w.q4 == null and w.nvfp4 == null and w.exl3 == null) e.rounds = try dense_fwd.Rounds.init(gpa, cfg.layers);
         e.sc = .{
             .ids = try e.allocBuf(rows * @sizeOf(u32)),
             .positions = try e.allocBuf(rows * @sizeOf(i64)),
             .residual = try e.allocBuf(rows * h * @sizeOf(f32)),
-            .normed = try e.allocBuf(rows * h * elem),
+            .normed = try e.allocBuf(normed_rows * h * elem),
             .sublayer = try e.allocBuf(rows * h * elem),
             .q = try e.allocBuf(rows * q_dim * elem),
             .k = try e.allocBuf(rows * kv_dim * elem),
@@ -141,10 +158,14 @@ pub const Engine = struct {
             .mlp_gate = try e.allocBuf(rows * inter * elem),
             .mlp_up = try e.allocBuf(rows * inter * elem),
             .mlp_act = try e.allocBuf(rows * inter * elem),
-            .logits = try e.allocBuf(logit_rows * cfg.vocab * @sizeOf(f32)),
+            .logits = try e.allocBuf(logit_buf_rows * cfg.vocab * @sizeOf(f32)),
             .pick_tokens = try e.allocBuf(logit_rows * @sizeOf(u32)),
             .pick_nonfinite = try e.allocBuf(logit_rows * @sizeOf(u32)),
         };
+        if (exl3_bf16_head) {
+            try d.check(d.api.cuMemsetD8_v2(e.sc.normed + @as(u64, rows) * @as(u64, h) * @as(u64, elem), 0, exl3_fwd.lm_head_pad_rows * h * elem), "cuMemsetD8");
+        }
+        if (w.exl3 != null) try exl3_fwd.init(&e);
         return e;
     }
 
@@ -152,13 +173,16 @@ pub const Engine = struct {
     pub fn attachTurbo(e: *Engine, q4_ops: *const q4k.Q4Ops, enable_graphs: bool) !void {
         const cfg = &e.w.config;
         const p_rows: usize = @min(e.max_batch_rows, splitkv_chunk_rows);
-        const slots = p_rows * cfg.heads * splitkv_global_splits;
+        const max_splits: usize = if (e.w.exl3 != null and cfg.dtype == .bf16) splitkv_exl3_global_splits else splitkv_global_splits;
+        const split_rows: usize = if (e.w.exl3 != null and cfg.dtype == .bf16) @min(e.max_batch_rows, 16) else p_rows;
+        const slots = @max(split_rows * cfg.heads * max_splits, p_rows * cfg.heads * 8);
         e.sc.part_o = try e.allocBuf(slots * cfg.head_dim * @sizeOf(f32));
         e.sc.part_m = try e.allocBuf(slots * @sizeOf(f32));
         e.sc.part_l = try e.allocBuf(slots * @sizeOf(f32));
         const qkvg_cols = 2 * cfg.heads * cfg.head_dim + 2 * cfg.kv_heads * cfg.head_dim;
         const sk_cols = @max(cfg.hidden, qkvg_cols);
-        e.sc.q4_splitk = try e.allocBuf(8 * 32 * sk_cols * @sizeOf(f32));
+        const sk_rows: usize = @min(e.max_batch_rows, q4k.splitk_max_rows);
+        e.sc.q4_splitk = try e.allocBuf(8 * sk_rows * sk_cols * @sizeOf(f32));
         const half = cfg.head_dim / 2;
         const inv_host = try e.gpa.alloc(f64, half);
         defer e.gpa.free(inv_host);
@@ -188,6 +212,8 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         e.graphs.deinit();
+        if (e.rounds) |*r| r.deinit(e.gpa);
+        if (e.exl3_dense) |*de| de.unload();
         for (e.buffers.items) |*b| b.free();
         e.buffers.deinit(e.gpa);
         e.gpa.free(e.host_ids);
@@ -195,7 +221,7 @@ pub const Engine = struct {
         e.* = undefined;
     }
 
-    fn allocBuf(e: *Engine, bytes: usize) !u64 {
+    pub fn allocBuf(e: *Engine, bytes: usize) !u64 {
         const len = @max(bytes, 256);
         var b = try DeviceBuffer.alloc(e.d, len);
         errdefer b.free();
@@ -214,22 +240,11 @@ pub const Engine = struct {
     }
 
     /// Execute one batched forward pass over `chains`; optionally compute logits + argmax for `emit_count` rows.
-    pub fn forwardChains(
-        e: *Engine,
-        chains: []const Chain,
-        emit_from: usize,
-        emit_count: usize,
-    ) !void {
+    pub fn forwardChains(e: *Engine, chains: []const Chain, emit_from: usize, emit_count: usize) !void {
         return e.forwardChainsWithOptions(chains, emit_from, emit_count, .{});
     }
 
-    pub fn forwardChainsWithOptions(
-        e: *Engine,
-        chains: []const Chain,
-        emit_from: usize,
-        emit_count: usize,
-        options: prefill_plan.ForwardOptions,
-    ) !void {
+    pub fn forwardChainsWithOptions(e: *Engine, chains: []const Chain, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
         if (chains.len == 0) return error.BadChain;
         const cfg = &e.w.config;
         var total_rows: usize = 0;
@@ -269,7 +284,7 @@ pub const Engine = struct {
             taps,
             false,
         ))) return error.BadWindow;
-        if (e.use_graphs and chains.len == 1 and total_rows <= 16) {
+        if (e.use_graphs and chains.len == 1 and total_rows <= 16 and e.active_vis == null) {
             const Ctx = struct { eng: *Engine, slot: usize, rows: usize, ef: usize, ec: usize, taps: bool, kv_only: bool };
             const ctx: Ctx = .{ .eng = e, .slot = chains[0].slot, .rows = total_rows, .ef = emit_from, .ec = emit_count, .taps = write_taps, .kv_only = kv_only_final_layer };
             const key: graph_mod.Key = .{
@@ -280,6 +295,7 @@ pub const Engine = struct {
                 .has_taps = write_taps,
                 .has_cvec = e.hasActiveCvec(),
                 .kv_only_final_layer = kv_only_final_layer,
+                .prompt = e.prompt_pass and e.nv.ops != null,
             };
             try e.graphs.run(e.s, key, ctx, struct {
                 fn rec(c: Ctx) !void {
@@ -296,24 +312,13 @@ pub const Engine = struct {
         try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
-    pub fn launchAttention(
-        e: *const Engine,
-        rows: u32,
-        q_ptr: u64,
-        k_cache: u64,
-        v_cache: u64,
-        g_ptr: u64,
-        a_ptr: u64,
-        p_ptr: u64,
-        kv_slots: u64,
-        ring_win: u32,
-        is_full: bool,
-    ) !void {
+    pub fn launchAttention(e: *const Engine, rows: u32, q_ptr: u64, k_cache: u64, v_cache: u64, g_ptr: u64, a_ptr: u64, p_ptr: u64, kv_slots: u64, ring_win: u32, is_full: bool) !void {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
         const sm_scale: f32 = cfg.smScaleF32();
+        // NVFP4: prompt rows take one split so chunk cuts and resumed tails keep the same bits
         if (e.q4_ops) |q4_ops| {
-            if (rows > 128) {
+            if (rows > 128 or (e.prompt_pass and e.nv.ops != null)) {
                 if (dt == .bf16) {
                     try q4_ops.launchGqaFlashMma(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, 0, 0, 0, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, 1, sm_scale);
                 } else {
@@ -321,153 +326,39 @@ pub const Engine = struct {
                 }
                 return;
             }
-            if (e.sc.part_o != 0) {
-                const splits: u32 = if (rows <= 16)
-                    (if (is_full) splitkv_global_splits else splitkv_sliding_splits)
-                else if (rows <= 32)
-                    8
-                else
-                    4;
+            if (e.sc.part_o != 0 and e.max_batch_rows > 0) {
+                const plan = splitKvPlan(e.w.exl3 != null, dt, rows, is_full);
+                const chunk_cap: u32 = @intCast(@min(@as(usize, plan.chunk_rows), e.max_batch_rows));
                 const q_row_bytes: u64 = @as(u64, cfg.heads * cfg.head_dim) * dt.byteSize();
                 var off: u32 = 0;
                 while (off < rows) {
-                    const take: u32 = @min(@as(u32, splitkv_chunk_rows), rows - off);
+                    const take: u32 = @min(chunk_cap, rows - off);
                     if (dt == .bf16) {
                         const tm = if (e.active_tree) e.sc.tree_masks else 0;
                         const tb = if (e.active_tree) e.sc.tree_base_dev else 0;
-                        try q4_ops.launchGqaFlashMmaEx(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), tm, tb, e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, splits, sm_scale);
+                        try q4_ops.launchGqaFlashMmaEx(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), tm, tb, e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, plan.splits, sm_scale);
                     } else {
-                        try q4_ops.launchGqaSplitKvGated(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, splits, sm_scale, dt);
+                        try q4_ops.launchGqaSplitKvGated(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, plan.splits, sm_scale, dt);
                     }
                     off += take;
                 }
                 return;
             }
         }
-        try e.ops.launchGqaDecodeGated(
-            e.s,
-            rows,
-            q_ptr,
-            k_cache,
-            v_cache,
-            g_ptr,
-            a_ptr,
-            p_ptr,
-            @intCast(cfg.heads),
-            @intCast(cfg.kv_heads),
-            kv_slots,
-            ring_win,
-            sm_scale,
-            dt,
-        );
+        try e.ops.launchGqaDecodeGated(e.s, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, sm_scale, dt);
     }
 
-    fn runLayers(
-        e: *Engine,
-        chains: []const Chain,
-        total_rows: usize,
-        emit_from: usize,
-        emit_count: usize,
-        write_taps: bool,
-        kv_only_final_layer: bool,
-    ) !void {
-        if (e.w.q4 != null) {
-            try q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
-            return;
-        }
-        try e.runLayersDense(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
+    fn runLayers(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
+        if (e.w.q4 != null) return q4_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
+        if (e.w.nvfp4 != null) return nv_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
+        if (e.w.exl3 != null) return exl3_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
+        try dense_fwd.run(e, chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
-    fn runLayersDense(
-        e: *Engine,
-        chains: []const Chain,
-        total_rows: usize,
-        emit_from: usize,
-        emit_count: usize,
-        write_taps: bool,
-        kv_only_final_layer: bool,
-    ) !void {
-        const cfg = &e.w.config;
-        const dt = cfg.dtype;
-        const elem: u64 = dt.byteSize();
-        const rows_u32: u32 = @intCast(total_rows);
-        const h: u32 = @intCast(cfg.hidden);
-        const q_dim: u32 = @intCast(cfg.heads * cfg.head_dim);
-        const kv_dim: u32 = @intCast(cfg.kv_heads * cfg.head_dim);
-        const inter: u32 = @intCast(cfg.intermediate);
-        const vocab: u32 = @intCast(cfg.vocab);
-        const rms_eps: f32 = @floatCast(cfg.rms_norm_eps);
-        const post_eps: f32 = @floatCast(cfg.post_norm_eps);
-        const qk_scale: f32 = @floatCast(cfg.qk_scale_factor);
-        const q_row_bytes: u64 = @as(u64, q_dim) * elem;
-        const kv_row_bytes: u64 = @as(u64, kv_dim) * elem;
-        const h_row_bytes: u64 = @as(u64, h) * elem;
-
-        try e.ops.launchEmbed(e.s, rows_u32, e.w.embed_tokens, e.sc.ids, e.sc.residual, h, vocab, rms_eps, dt);
-        try e.ops.launchCenteredRmsNorm(e.s, rows_u32, e.sc.residual, true, e.w.layers[0].input_layernorm, e.sc.normed, h, rms_eps, dt);
-
-        layer_loop: for (e.w.layers, 0..) |ly, li| {
-            const is_last = (li + 1 == e.w.layers.len);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.q_proj, e.sc.q, q_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.k_proj, e.sc.k, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.v_proj, e.sc.v, kv_dim, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.gate_proj, e.sc.gate, q_dim, h, false);
-
-            const kv_slots = e.kv.slotsForLayer(li);
-            const ring_win = e.kv.ringWindowForLayer(li);
-            const is_full = cfg.isFull(li);
-            const theta = if (is_full) 0.0 else cfg.layer_theta[li];
-            var row_off: u64 = 0;
-            for (chains) |c| {
-                const c_rows: u32 = @intCast(c.tokens.len);
-                const k_cache = e.kv.kPtr(c.slot, li);
-                const v_cache = e.kv.vPtr(c.slot, li);
-                const q_ptr = e.sc.q + row_off * q_row_bytes;
-                const k_ptr = e.sc.k + row_off * kv_row_bytes;
-                const v_ptr = e.sc.v + row_off * kv_row_bytes;
-                const g_ptr = e.sc.gate + row_off * q_row_bytes;
-                const a_ptr = e.sc.attn_out + row_off * q_row_bytes;
-                const p_ptr = e.sc.positions + row_off * @sizeOf(i64);
-                try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
-                if (is_last and kv_only_final_layer) break :layer_loop;
-                try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
-                row_off += c_rows;
-            }
-
-            try e.lin.project(e.s, rows_u32, e.sc.attn_out, ly.o_proj, e.sc.sublayer, h, q_dim, false);
-            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_gate_proj, e.sc.mlp_gate, inter, h, false);
-            try e.lin.project(e.s, rows_u32, e.sc.normed, ly.mlp_up_proj, e.sc.mlp_up, inter, h, false);
-            try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
-            try e.lin.project(e.s, rows_u32, e.sc.mlp_act, ly.mlp_down_proj, e.sc.sublayer, h, inter, false);
-
-            const next_w = if (is_last) e.w.final_norm else e.w.layers[li + 1].input_layernorm;
-            if (e.q4_ops) |q4_ops| {
-                const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
-                const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
-                var tap_ptr: u64 = 0;
-                var ntaps: u32 = 0;
-                var tap_idx: i32 = -1;
-                if (e.drafter) |dr| if (total_rows <= dr.max_ctx_rows) if (dr.c.tapIndexOf(li)) |ti| {
-                    if (write_taps) tap_ptr = dr.taps_buf;
-                    ntaps = dr.c.ntaps;
-                    tap_idx = ti;
-                };
-                // Suppressing stores must retain the fused update and residual rounding of a tapped layer.
-                if (cv_ptr != 0 or tap_idx >= 0) {
-                    try q4_ops.launchPostNormResidualFused(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, cv_ptr, cv_scale, tap_ptr, ntaps, tap_idx, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
-                    continue;
-                }
-            }
-            try e.ops.launchPostNormResidual(e.s, rows_u32, e.sc.residual, e.sc.sublayer, ly.post_feedforward_layernorm, next_w, e.sc.normed, h, post_eps, rms_eps, !is_last, dt);
-        }
-
-        if (emit_count == 0) return;
-        const emit_u32: u32 = @intCast(emit_count);
-        const head_in = e.sc.normed + @as(u64, emit_from) * h_row_bytes;
-        try e.lin.project(e.s, emit_u32, head_in, e.w.lm_head, e.sc.logits, vocab, h, true);
-        try e.ops.launchLogitSoftcap(e.s, e.sc.logits, @as(u64, emit_count) * vocab, @floatCast(cfg.output_multiplier), @floatCast(cfg.final_logit_softcapping));
-        try e.ops.launchArgmaxF32(e.s, emit_u32, e.sc.logits, e.sc.pick_tokens, e.sc.pick_nonfinite, vocab);
+    pub fn applyVisionOverrides(e: *const Engine, chains: []const Chain) !void {
+        const vis = e.active_vis orelse return;
+        const vops = e.vis_ops orelse return error.BuiltWithoutKernels;
+        try vis_mod.applyOverrides(vops, e.s, vis, chains, e.sc.residual, @intCast(e.w.config.hidden));
     }
 
     /// Execute one combined DFlash-2 draft + 16-row target verify round in a single CUDA Graph (1 sync/round!).
@@ -531,7 +422,7 @@ pub const Engine = struct {
     /// Synchronize and download `rows` FP32 logit rows (`rows * vocab` floats) from the last forward.
     pub fn readLogits(e: *const Engine, rows: usize, dst: []f32) !void {
         if (rows == 0) return;
-        if (rows > e.max_logit_rows or dst.len < rows * e.w.config.vocab) return error.BadWindow;
+        if (rows > @min(e.max_logit_rows, e.logit_cap_rows) or dst.len < rows * e.w.config.vocab) return error.BadWindow;
         try e.s.synchronize();
         const count = rows * e.w.config.vocab;
         try cuda.memory.download(e.d, e.sc.logits, std.mem.sliceAsBytes(dst[0..count]));
@@ -539,13 +430,15 @@ pub const Engine = struct {
 
     /// Chunked prefill for one stream; updates DFlash-2 context KV if attached, emits final prompt token pick.
     pub fn prefill(e: *Engine, slot: usize, start_pos: u64, tokens: []const u32) !Pick {
+        e.prompt_pass = true;
+        defer e.prompt_pass = false;
         return prefill_mod.prefill(e, slot, start_pos, tokens, Pick);
     }
 
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
     pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
         const n = tokens.len;
-        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or e.w.q4 == null) return error.BadWindow;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or (e.w.q4 == null and e.w.exl3 == null)) return error.BadWindow;
         if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
         for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
         try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);

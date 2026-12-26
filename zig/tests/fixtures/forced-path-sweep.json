@@ -43,6 +43,8 @@
     "TF_GLM_RANK",
     "TF_GLM_WORLD",
     "TF_INK2_GPU_TOKENS",
+    "TF_INK2_KV_SPLICE",
+    "TF_INK2_KV_SPLICE_ZERO",
     "TF_INK2_PREFILL_1024",
     "TF_INK2_PROF",
     "TF_INKLING2_BATCH_RESET",
@@ -56,6 +58,7 @@
     "TF_INKLING2_FEWER_LAUNCHES",
     "TF_INKLING2_METAL_DIR",
     "TF_INKLING2_METAL_SERIAL",
+    "TF_INKLING2_PACK_VRAM",
     "TF_INKLING2_PREFILL_CHUNKS",
     "TF_INKLING2_PROMPT_ROWS",
     "TF_INKLING2_REAL",
@@ -129,6 +132,7 @@
     "TF_Q35_CAPTURE",
     "TF_Q35_DFLASH_ABSORB_BATCH",
     "TF_Q35_DFLASH_CONTEXT_HOLD",
+    "TF_Q35_DFLASH_DIRECT_ABSORB",
     "TF_Q35_DFLASH_TRACE",
     "TF_Q35_GROUP_PROJ",
     "TF_Q35_SKIP_XS",
@@ -153,6 +157,7 @@
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
     "TF_QWEN35_CUDA_ANCHOR",
+    "TF_QWEN35_CUDA_FORK_PREFILL",
     "TF_QWEN35_CUDA_INLINE",
     "TF_QWEN35_CUDA_NVFP4_PREFILL_V2",
     "TF_QWEN35_CUDA_TAIL",
@@ -708,6 +713,45 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_INK2_KV_SPLICE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-env-parser",
+      "selector": "zig/src/native/inkling2.zig:304-305,307; zig/src/native/inkling2_kv_splice.zig:10,19,35; zig/src/families/inkling2/metal/backend.zig:471",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_KV_SPLICE_ZERO",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "kv-splice-zero-env-parser",
+      "selector": "zig/src/native/inkling2.zig:306; zig/src/native/inkling2_kv_splice.zig:20",
+      "requires": {
+        "env": {
+          "TF_INK2_KV_SPLICE": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
       "name": "TF_INK2_PREFILL_1024",
       "kind": "environment",
       "backends": [
@@ -1105,6 +1149,26 @@
       "alternatives": [
         {
           "value": "3",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_METAL4",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "metal4-env-parser",
+      "selector": "zig/src/families/inkling2/metal/small_model.zig:471",
+      "alternatives": [
+        {
+          "value": null
+        },
+        {
+          "value": "0",
           "expect": "equal"
         }
       ],
@@ -2194,6 +2258,24 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_Q35_DFLASH_DIRECT_ABSORB",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host directInput address and alignment checks; eager GB10 DFlash2 ring slice projection",
+      "selector": "zig/src/families/qwen3_5/cuda_drafter_open.zig:77",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal",
+          "reason": "Direct ring projection preserves exact kept tap bytes without changing target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_Q35_GROUP_PROJ",
       "kind": "environment",
       "backends": [
@@ -2509,6 +2591,23 @@
           "TF_QWEN35_CUDA_TAIL": "1"
         }
       },
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN35_CUDA_FORK_PREFILL",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "host strict flag plus lane_fork natural-grid in-flight checkpoint discovery on dense Qwen CUDA",
+      "selector": "zig/src/native/cuda.zig:410",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
       "family": "qwen35"
     },
     {
@@ -3251,6 +3350,12 @@
       "name": "TF_INKLING2_METAL_DIR",
       "kind": "lenient",
       "reason": "Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_PACK_VRAM",
+      "reason": "packs permanent CUDA Inkling-2-Mini boot and reserved device buffers via cuda.pack.Pack without selecting an alternate kernel path",
+      "kind": "environment",
       "family": "inkling2"
     },
     {

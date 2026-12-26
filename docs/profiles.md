@@ -48,6 +48,23 @@ Coverage includes:
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
+  On CUDA, only Spark2.5 (`spark2_5`) shares whole prompt pages by default, provided there is no usable
+  automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line gives
+  the prefix page and state limits or the reason for using copies.
+  Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
+  setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
+  A smaller `--checkpoint-slots` caps the count. Sharing remains opt-in for Kolibri-1 (`kolibri1`) and
+  Kolibri 1.1 (`kolibri1_1`), whose variable-size index blocks need a separate budget calculation.
+
+  Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. The startup
+  line reports `automatic SSD spill (#3619)` when the server chooses that path. Shared pages
+  live only until the engine closes. With `--prompt-cache-gib 0` or plain `--confidential`, no prompts are
+  retained even when disk is unavailable. Bounded confidential retention keeps its existing rules. Explicit disk
+  use, per-key cache salts and disabled paging keep the copy path where supported.
+  CUDA still refuses standalone `--learn`. A positive `TF_KV_SHARE=n`
+  requests the existing page store with up to `n` states and retains its mode restrictions. Set `TF_KV_SHARE=0`
+  for copies. As before, setting this variable also bypasses automatic spill.
+
   Dory's `TF_KV_SHARE` also puts its full-attention caches in pool pages, as `TENSORFOLD_DORY_KV_PAGES=1` does;
   with `TENSORFOLD_DORY_KV_PAGES=0` it refuses to load, by both names. With the switch unset, the startup line
   shows `TENSORFOLD_DORY_KV_PAGES=1 (arithmetic, TF_KV_SHARE)` and kept states carry the same identity as `=1`.
@@ -59,7 +76,8 @@ Coverage includes:
   dense/MoE, Flash Next, Bienenelfe-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ling,
   Ripple, Inkling 2 Mini):
   `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS`, exact `1` only.
-- Flash Next on CUDA: `TF_FLASHNEXT_KV_PAGES`, `TF_FLASHNEXT_KV_PAGES_ALL`.
+- Flash Next on CUDA: `TF_FLASHNEXT_KV_PAGES`, `TF_FLASHNEXT_KV_PAGES_ALL`, `TF_FLASHNEXT_STATE_PAGES` (exact `1`, with
+  `TF_FLASHNEXT_KV_PAGES`).
 - Flash Next on CUDA: `TF_FLASHNEXT_PENALTIES`, presence and frequency penalties served by default, where exact `0`
   refuses a nonzero penalty as before; zero penalties launch nothing.
 - Flash Next on CUDA with `--loop-adapter` at two passes or more: `TF_FLASHNEXT_LOOP_GRAPHS`, verify, shared-window
@@ -99,8 +117,8 @@ Coverage includes:
 - Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
   and the residency hold off.
 - Qwen4 `TF_QWEN4_FAST_PROJ` reports both `0` and `1` for CUDA `qwen4_moe` and `qwen4_moe_text`.
-  With no override, eligible GB10 block-FP8 Qwen4-35B-A3B runs select fast aligned BF16 projections
-  with K ≥ 512 for one row and for target verification windows totaling 2–16 rows.
+  With no override, UTQ checkpoints select every fast projection. Eligible GB10 block-FP8 Qwen4-35B-A3B runs select
+  fast aligned BF16 projections with K ≥ 512 for one row and for target verification windows totaling 2–16 rows.
   The loader reports availability separately for one row, 2–8 verification rows and 9–16 verification rows. Other Qwen4 CUDA and Metal scopes report only `1`.
 - Qwen4 on Metal and CUDA: `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
   identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
@@ -135,6 +153,27 @@ shared paged store (`TF_KV_SHARE`) and the Metal, HIP and XPU caches don't, and 
 A reader that resolves its switch by name uses `core.profile.lookup`: a registered name comes from this registry, and
 every other name keeps the libc lookup and default it had. GLM's rank settings read that way, and their fingerprint
 still carries each resolved value, so ranks that disagree still stop before weights load.
+
+## Qwen4 DFlash2 prices on CUDA
+
+No profile supplies `TF_QWEN4_DFLASH_PRICES_MS`. To opt in on GB10 with Qwen4-35B-A3B-FP8,
+use a block-8 DFlash2 `--drafter`, `--parallel 1` and lone heads. For example,
+
+```sh
+unset TF_QWEN4_DFLASH_SHARED_2
+export TF_QWEN4_DFLASH_PRICES_MS=35.0107201,38.7893131,43.8333317,48.4093216,54.4279267,58.1307397,61.5319985,65.1658432,9.79382056
+```
+
+The first eight values are forward times in milliseconds for verifier widths 1 through 8.
+The ninth covers a full draft block including selection. The initial cost for depth zero is the
+width-1 forward alone. Each positive depth adds the block cost once to the forward at width
+`depth + 1`, even when few output tokens remain. The lane still adapts depth and considers copies.
+The target verifies every proposal.
+
+Use measurements for the same device, checkpoint, drafter and projection settings. A valid table
+leaves multi-slot runs unpriced. Shared heads and incompatible block sizes cause a named startup
+refusal. To restore the default, `unset TF_QWEN4_DFLASH_PRICES_MS`. An empty value is invalid.
+See [environment validation](environment.md) for accepted forms.
 
 ## Additional arithmetic and learning settings
 
@@ -219,7 +258,9 @@ that each setting changed a reply. Each stable fallback is null. The release bac
 | `experimental` | `TF_DSV41_EXPERT_TOPP`, `TF_DSV41_OWN_PREFILL`, `TF_DSV41_PREFILL_PIECES`, `TF_DSV41_SLOTS`, `TF_DSV41_MHC_DEFER`, `TF_DSV41_DRAFTS`, `TF_DSV41_SAMPLING`, `TF_DSV41_IMAGES`, `TF_DSV41_BIAS_VL`, `TF_DSV41_ENGRAM_DIR`, `TF_DSV41_SCHEMA_PROMPT`, `TF_DSV41_TOOL_GRAMMAR`, `TF_DSV41_COPY_DRAFTER` |
 
 The DeepSeek-V4.1 Metal server also reads `TF_DSV41_PREFILL_PIECES`: there `1` runs a prompt in steps between the
-other streams' rounds ([environment](environment.md)); `stable` leaves it absent, so prompts run whole.
+other streams' rounds ([environment](environment.md)); `stable` leaves it absent, so prompts run in steps when more
+than one slot is served and whole with one. A prompt that asks for its rows (`prompt_logprobs`) runs whole either
+way.
 
 The pool settings have separate rows because each can be set independently. `NEEDS_POOL` forces pool geometry
 in the AOT asset planner; it does not select the served engine's pool. Its class is therefore `debug`.

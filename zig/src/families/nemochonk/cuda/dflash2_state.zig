@@ -312,13 +312,13 @@ test "NemoChonk CUDA DFlash2 Snap.byteLen tracks ring bounds" {
         .rank = 256,
         .conv = 4,
         .group = 16,
-        .n_taps = 5,
+        .tap_count = 5,
         .window = 4096,
         .eps = 1e-6,
         .theta = 1e6,
         .softcap = 30.0,
     };
-    c.windowed[4] = false;
+    c.global[4] = true;
     try t.expectEqual(@as(u64, 0), Snap.byteLen(&c, 0));
     try t.expectEqual(@as(u64, 43 * 5 * 2048 * 2), Snap.byteLen(&c, 43));
     try t.expectEqual(@as(u64, (4 * @as(u64, c.ring(0)) + 5000) * 2048 * 2), Snap.byteLen(&c, 5000));

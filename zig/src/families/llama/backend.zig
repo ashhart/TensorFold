@@ -179,9 +179,9 @@ pub const Metal = struct {
         return st.promptRows(&self.model.config);
     }
 
-    pub fn promptChunk(self: *Metal, cache: *st.Cache, ids: []const u32) !void {
+    pub fn promptChunk(self: *Metal, cache: *st.Cache, ids: []const u32, last: bool) !void {
         const scratch = if (ids.len > st.batch_rows) &self.prompt else &self.scratch;
-        try fwd.run(self.model, scratch, cache, ids, .{});
+        try fwd.runPrompt(self.model, scratch, cache, ids, last);
     }
 
     /// Admit and restore once, before either a whole prompt pass or its first step.
@@ -255,7 +255,7 @@ pub const Metal = struct {
         defer cache.deinit();
         var ids: [st.prompt_rows]u32 = undefined;
         for (&ids, 0..) |*t, i| t.* = @intCast((1000 + i * 37) % self.model.config.vocab);
-        try self.promptChunk(&cache, ids[0..chunk]);
+        try self.promptChunk(&cache, ids[0..chunk], true);
         cache.len += chunk;
         try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true });
     }
@@ -429,9 +429,7 @@ fn gib(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
 }
 
-fn logit(word: u16) f32 {
-    return @bitCast(@as(u32, word) << 16);
-}
+const logit = @import("bf16_round").value;
 
 fn argmax(l: []const u16) usize {
     var best: usize = 0;

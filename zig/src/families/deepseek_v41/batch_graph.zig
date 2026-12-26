@@ -9,6 +9,7 @@ const block = @import("block.zig");
 const run = @import("run.zig");
 const fwd = @import("forward.zig");
 const graphs = @import("graphs.zig");
+const ssd_graph = @import("ssd_expert_graph.zig");
 const rowtab = @import("rowtab.zig");
 const rowmode = @import("rowmode.zig");
 const batch = @import("batch.zig");
@@ -171,14 +172,20 @@ pub fn outcomeLog(out: graphs.gc.Outcome, g: *const Graphs) bool {
 /// Row graphs' state: the cache over the runner's stream, keyed (bucket rows, context bucket), every rank agreeing.
 pub const Graphs = struct {
     engine: graphs.gc.CudaEngine,
+    piecewise: ssd_graph.CudaPiecewiseEngine,
     agreement: graphs.Agreement,
     cache: graphs.Cache,
 
     /// `split`: a window's two graphs (head, tail) held in one cache of twice the cap (a head is ~1/43 of a window)
     pub fn init(g: *Graphs, f: *fwd.Forward, s: graphs.Settings, split: bool) !void {
         const r = f.runner;
-        g.* = .{ .engine = .{ .d = r.d }, .agreement = try graphs.Agreement.init(r.d, f.comm, r.stream), .cache = undefined };
-        g.cache = graphs.Cache.init(f.gpa, g.engine.engine(), .{ .on = true, .max = if (split) 2 * s.max else s.max, .hold = s.floor_hold });
+        g.* = .{
+            .engine = .{ .d = r.d },
+            .piecewise = ssd_graph.CudaPiecewiseEngine.init(f.gpa, .{ .d = r.d, .r = r }),
+            .agreement = try graphs.Agreement.init(r.d, f.comm, r.stream),
+            .cache = undefined,
+        };
+        g.cache = graphs.Cache.init(f.gpa, if (f.ssd_experts != null) g.piecewise.engine() else g.engine.engine(), .{ .on = true, .max = if (split) 2 * s.max else s.max, .hold = s.floor_hold });
         g.cache.agree = g.agreement.agree();
         g.cache.room = graphs.room;
         g.cache.meter = graphs.meter;
@@ -188,7 +195,7 @@ pub const Graphs = struct {
 
     pub fn deinit(g: *Graphs) void {
         const cs = g.cache.stats;
-        std.log.scoped(.dsv41).info("row graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after a failed capture)" else "" });
+        std.log.scoped(.dsv41).info("row graphs: {d} captured, {d} replayed, {d} eager, {d} keys held, {d} evicted, {d} dropped{s}", .{ cs.captured, cs.replayed, cs.eager, g.cache.count(), cs.evicted, cs.dropped, if (g.cache.failed) " (off after repeated failed captures)" else "" });
         g.cache.deinit();
         g.agreement.deinit();
     }

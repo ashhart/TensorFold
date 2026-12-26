@@ -51,7 +51,7 @@ kernel void ergo_sigmoid_topk_router(
             float prob = (logit >= 0.0f) ? (1.0f / (1.0f + exp(-logit)))
                                          : (exp(logit) / (1.0f + exp(logit)));
             probs_s[e] = prob;
-            score_s[e] = (p.has_bias != 0u) ? (prob + router_bias[e]) : prob;
+            score_s[e] = router_score((p.has_bias != 0u) ? (prob + router_bias[e]) : prob);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -94,6 +94,7 @@ kernel void ergo_sigmoid_topk_router(
                     gi = sg_i[s];
                 }
             }
+            gi = min(gi, p.n_experts - 1u);
             sel_idx[k]  = gi;
             sel_prob[k] = probs_s[gi];
             score_s[gi] = -INFINITY;

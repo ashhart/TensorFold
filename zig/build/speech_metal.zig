@@ -2,10 +2,11 @@
 const std = @import("std");
 const drama3_build = @import("drama3_metal.zig");
 const zonos3_build = @import("zonos3_metal.zig");
+const metal_std = @import("metal_std.zig");
 
-pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, engines: *std.Build.Module, lanes: *std.Build.Module, metal_std: []const u8, shaders: bool, no_shaders: std.Build.LazyPath, test_step: ?*std.Build.Step, no_compiler: ?*std.Build.Step) void {
-    const drama3_lib = drama3_build.metallib(b, metal_std);
-    const zonos3_lib = zonos3_build.metallib(b, metal_std);
+pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, engines: *std.Build.Module, lanes: *std.Build.Module, speech_spec: metal_std.Spec, shaders: bool, no_shaders: std.Build.LazyPath, test_step: ?*std.Build.Step, no_compiler: ?*std.Build.Step) void {
+    const drama3_lib = drama3_build.metallib(b, speech_spec);
+    const zonos3_lib = zonos3_build.metallib(b, speech_spec);
     if (test_step != null) {
         b.getInstallStep().dependOn(&b.addInstallFile(drama3_lib, "lib/drama3.metallib").step);
         b.getInstallStep().dependOn(&b.addInstallFile(zonos3_lib, "lib/zonos3.metallib").step);

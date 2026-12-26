@@ -11,6 +11,8 @@ pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
 /// Nanbeige/Nanbeige4.3-3B-Dflash2: five full-attention layers over 44 logical steps (22 layers, two passes).
 pub const nanbeige_tap_ids = [max_taps]u32{ 1, 10, 22, 32, 40, 0, 0, 0 };
+/// The Kimi K3.1 drafter's five layer outputs over the target's 93 (families/kimi_k3/taps.zig `dflash2`).
+pub const kimi_k31_tap_ids = [max_taps]u32{ 19, 37, 66, 78, 90, 0, 0, 0 };
 /// Its config.json as published at revision 0cf2149218bd.
 pub const nanbeige_fixture = @embedFile("nanbeige_fixture.json");
 /// DFlash2 (conv kernels and a candidate selector) or z-lab's DFlash v1 (a plain qwen3 body, taps fused by fc).
@@ -165,7 +167,7 @@ fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) !void {
     if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.BadDraftConfig;
 }
 /// The admitted parent a drafter's config is read against: its layer count is the one the config must name.
-pub const Target = struct { layers: u32 };
+pub const Target = struct { layers: u32, required_block: ?u32 = null };
 /// Match a declared layer count to the target. The causal profile also treats null as unspecified.
 fn targetLayers(o: std.json.ObjectMap, target: ?Target, nullable: bool) !u32 {
     const declared = o.get("num_target_layers");
@@ -196,6 +198,10 @@ fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal
     defer p.deinit();
     const o = try object(p.value);
     const d = try object(o.get("dflash_config") orelse return error.BadDraftConfig);
+    if (causal) if (target.?.required_block) |block| {
+        if (try integer(d, "block_size") != block or try integer(o, "block_size") != block)
+            return error.DraftBlockMismatch;
+    };
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
     if (!causal and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;

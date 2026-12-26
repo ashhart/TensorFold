@@ -3,9 +3,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 const cli = @import("cli.zig");
 const api = @import("engine_api");
+const myelin_opts = @import("myelin_build_options");
 const t = std.testing;
 
-test "myelin server: no switch is on by default; --myelin-day0 opens Day-0 alone on Metal and CUDA" {
+test "myelin server: Mode A refuses all five extension-only CLI switches; Mode B parses them off by default" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -14,6 +15,24 @@ test "myelin server: no switch is on by default; --myelin-day0 opens Day-0 alone
     try t.expect(!parsed_plain.allow_myelin_install);
     const plain = try cli.request(a, "d", "gemma2", parsed_plain);
     try t.expect(!plain.myelin and !plain.myelin_day0 and plain.myelin_cache_dir == null and !plain.myelin_no_cache);
+
+    if (comptime !myelin_opts.enabled) {
+        const refused_cases = [_][]const []const u8{
+            &.{ "m", "--myelin" },
+            &.{ "m", "--myelin-no-cache" },
+            &.{ "m", "--myelin-cache-dir", "/tmp/myelin" },
+            &.{ "m", "--myelin-day0" },
+            &.{ "m", "--allow-myelin-install" },
+        };
+        for (refused_cases) |argv| {
+            u = .{};
+            try t.expectError(error.Usage, cli.parse(a, argv, &u));
+            try t.expect(std.mem.indexOf(u8, u.message, "-Dmyelin=true") != null);
+            try t.expect(std.mem.indexOf(u8, u.message, "--with-myelin") != null);
+        }
+        return;
+    }
+
     if (builtin.os.tag != .macos and builtin.os.tag != .linux) {
         try t.expectError(error.Usage, cli.parse(a, &.{ "m", "--allow-myelin-install" }, &u));
         return t.expectError(error.Usage, cli.parse(a, &.{ "m", "--myelin-day0" }, &u));

@@ -22,6 +22,7 @@ const lane_backend = @import("cuda_bound.zig");
 const snaps = @import("cuda_snaps.zig");
 pub const requestStepFor = snaps.requestStepFor;
 const prompt_pages = @import("prompt_pages.zig");
+const prompt_sharing = @import("cuda_share.zig");
 const slide_adapter = @import("slide_adapter.zig");
 const cuda_disk = @import("cuda_disk.zig");
 const vision_offer = @import("cuda_vision_offer.zig");
@@ -75,6 +76,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
     startup: []u8 = &.{},
     lone: ?LoneRun = null, // the family's driver for a lone drafted stream, called with `family`
     store: ?*api.prompt_cache.Store = null, // kept Nemotron states; null when the budget is 0
+    discover_raw_grid: bool = false,
     kv: kv_pages.Watch = .{}, // what the load ledger hears of the KV pool (cuda_kv_pool.zig)
     kv_count: ?*@import("core").kv_pool.Pool = null, // the paged pool the lane host's ledger admits (#1943)
     kv_plan: ?@import("cuda_ledger.zig").Plan = null, // the KV ledger's budget and cost, read by the lane host
@@ -174,6 +176,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    if (try @import("gguf_gpu_refusal.zig").refuseWith(@import("core").gguf, a, io, "CUDA", o.dir, problem)) return null;
     if (try @import("core").cuda_vmm_sleep.refusal(a, platform.environment.Process{})) |why| {
         problem.* = why;
         return null;
@@ -347,8 +350,8 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         problem.* = "--learn-conversations writes the host prompt cache's states, and TF_QWEN_KV_SHARE keeps prompts as pool pages instead: serve with one of the two";
         return null;
     }
-    const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
-    if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
+    const explicit = try prompt_pages.wanted(F, loaded);
+    if (!@import("cuda_glm_page_disk.zig").accepts(F, explicit, o, problem) or !prompt_pages.learnAccepts(explicit, o.learn_conversations, problem)) return null;
     var rec = (try record.resolve(a, gpa, io, o, loaded, problem)) orelse return null;
     defer if (!opened) rec.deinit(gpa);
     var served = try drafted.wrap(F, a, gpa, io, loaded, o, problem) orelse return null;
@@ -369,7 +372,9 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         low = try std.fmt.allocPrint(a, " on rank {d}, the smallest room of the ranks", .{pr.rank});
     };
     const streams_room = @import("cuda_kv_room.zig").streamsRoom(loaded, room); // and a first window's planes in a carveout
-    var counted = try @import("cuda_streams.zig").count(F, a, loaded, o, .{ .room = streams_room, .model = model, .reserve = after.reserve, .low = low, .window = window, .stream_bytes = served.stream_bytes, .host_cache = host_cache, .host_budget = staging_budget, .share = share }, problem) orelse return null;
+    var counted = try @import("cuda_streams.zig").count(F, a, loaded, o, .{ .room = streams_room, .model = model, .reserve = after.reserve, .low = low, .window = window, .stream_bytes = served.stream_bytes, .host_cache = host_cache, .host_budget = staging_budget, .share = explicit }, problem) orelse return null;
+    const choice = try prompt_sharing.admit(F, loaded, o, @intCast(window), &counted.paged);
+    const share = explicit or choice.limits != null;
     const streams = counted.streams;
     const held = served.stream_bytes * (streams -| loaded.free_streams);
     const cache_room = @import("cuda_kv_room.zig").cacheRoom(loaded, room, served.stream_bytes, counted);
@@ -396,20 +401,24 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     try kv_pages.report(a, layout, paged);
     var shown = try kv_pages.text(F, a, served.stream_bytes, layout, paged, kv_pages.enginePaged(loaded), kv_pages.allOnPages(loaded), @intCast(window), kept, o.kv8);
     if (counted.ledger) |lp| shown[0] = try @import("cuda_ledger.zig").text(a, lp, window);
-    const store_limit = try @import("cuda_streams.zig").shareStore(F, share, cache, counted.slots, if (paged) |p| p.snaps else 0);
-    const cache_text = try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or store_limit != null, counted.slots, paged, layout, counted.planned, shown[1]);
+    const store_limit = if (choice.limits) |bounds| bounds.snaps else try @import("cuda_streams.zig").shareStore(F, explicit, cache, counted.slots, if (paged) |p| p.snaps else 0);
+    const shared = choice.tailed(F, loaded, paged, store_limit);
     h.startup = try std.fmt.allocPrint(gpa, @import("cuda_startup.zig").format, .{
-        capability, device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
-        cache_text, if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
+        capability,                                                                                                                                               device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
+        try shared.text(a, try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or store_limit != null, counted.slots, paged, layout, counted.planned, shown[1])), if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
     });
     errdefer gpa.free(h.startup);
     try @import("cuda_host_store.zig").open(h, F, gpa, loaded, o, a, io, g, kernels, kept, cache, share);
     errdefer if (h.store) |store| kv_pages.closeStore(gpa, store);
+    if (comptime F == qwen35.native) {
+        h.discover_raw_grid = try platform.environment.read(bool, "TF_QWEN35_CUDA_FORK_PREFILL", false) and
+            h.store != null and loaded.prompt_rows == F.snap_grid and streams > 1 and o.tp == 1 and
+            o.vision == null and o.drafter == null and served.source == null and !o.slide and
+            !o.kv8 and !o.prompt_int8 and o.loops == null and !o.remote_prefill.on() and o.remote_prefill.produce == null;
+    }
     if (!try @import("cuda_produce.zig").attach(h, F, gpa, loaded, o, a, if (stamps) |*b| b else null, problem)) return null;
     errdefer if (h.produce) |x| x.stop();
-    if (comptime @hasDecl(F, "share_attach")) if (store_limit) |limit| {
-        h.prompts = try prompt_pages.Adapter.open(F, gpa, loaded.target, @intCast(layout.?.page_tokens), limit);
-    };
+    h.prompts = try shared.open(F, gpa, loaded, layout, store_limit);
     errdefer if (h.prompts) |x| x.close();
     if (comptime @import("cuda_glm_disk.zig").serves(F)) if (@import("cuda_glm_page_disk.zig").wanted(F, share, o))
         try @import("cuda_glm_page_disk.zig").install(h, io, &g.ctx, loaded.target, kernels, o);
@@ -456,13 +465,13 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .lanes = streams,
         .draft_sources = .{ .drafter = served.source },
         .context_window = @intCast(window),
-        .prefill_step = snaps.requestStep(F),
+        .prefill_step = if (kv_pages.ownCache(loaded)) 0 else snaps.requestStep(F), // a family store cuts itself
         .prefill_min_chunk = snaps.requestMinimum(F),
         .prefill_anchor = o.vision == null and !o.remote_prefill.on() and o.remote_prefill.produce == null and snaps.suffixAnchor(F, h.store),
         .startup = h.startup,
         .cuda_pool_after_warmup = pool_sizing,
         .policy = if (@hasField(@TypeOf(loaded), "policy")) loaded.policy else "",
-        .prompt_cache = h.store != null,
+        .prompt_cache = h.store != null or (kv_pages.ownCache(loaded) and snaps.requestStep(F) > 0), // its starts
         .decode_share = o.decode_share,
         .default_decode_share = 0.25, // #3397: shares long fills only (past Share.default_arm_rows); short prompts keep main's cells
         .prompt_cache_capacity = cache_capacity,
@@ -514,7 +523,6 @@ test {
     _ = cuda_device; // the device and variable tests
     _ = open_family;
 }
-
 test "CUDA host preserves prefill_step, first-before-draft and chunk-invariance capability" {
     var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator, .prefill_chunks = 3 };
     defer target.deinit();
@@ -553,6 +561,7 @@ test {
     _ = @import("cuda_open.zig");
     _ = @import("cuda_vision_offer.zig");
     _ = @import("clef_precision.zig");
+    _ = prompt_sharing;
     _ = @import("qwen4_cuda_vision.zig");
     _ = @import("cuda_ledger.zig");
     _ = kv_pages;
@@ -565,28 +574,6 @@ test {
     _ = record;
     _ = @import("cuda_pool_after_warmup.zig");
     _ = @import("clef_ranks.zig"); // the Clef-2 split's handshake, refusal and weight-digest tests
-    _ = @import("clef_precision.zig");
-}
-test "Learner ownership: actual native close drains Nemotron before any source, trainer or parent free" {
-    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, false);
-}
-test "Learner ownership: direct Nemotron trainer destruction drains before its first owner free" {
-    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, true);
-}
-test "Save recovery: real native close drains the accepted trainer before any child or parent is released" {
-    try @import("trainer_close_test.zig").run(Host, Host.serve, Host.close);
-}
-test "Save recovery: real native close drains the dense trainer before any child or parent is released" {
-    try @import("dense_trainer_close_test.zig").run(Host, Host.serve, Host.close);
-}
-test "slide admission: cuda refuses before checkpoint or device access" {
-    try @import("slide_open_test.zig").omni(open);
-}
-test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
-    try @import("cuda_qwen3_test.zig").flags(open);
-    try @import("cuda_qwen3_test.zig").kernels(open);
-}
-test {
     _ = @import("copy_drafts_cuda_test.zig");
     _ = @import("glm_mtp_depth_cuda_test.zig");
     _ = cuda_families;
@@ -595,4 +582,19 @@ test {
     _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
     _ = @import("cuda_lifecycle_test.zig");
     _ = @import("day0_cuda.zig");
+}
+test "Learner ownership: Nemotron close and direct trainer destruction drain before owner free" {
+    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, false);
+    try @import("nemotron_trainer_test.zig").run(Host, Host.serve, Host.close, true);
+}
+test "Save recovery: real native close drains accepted and dense trainers before release" {
+    try @import("trainer_close_test.zig").run(Host, Host.serve, Host.close);
+    try @import("dense_trainer_close_test.zig").run(Host, Host.serve, Host.close);
+}
+test "slide admission: cuda refuses before checkpoint or device access" {
+    try @import("slide_open_test.zig").omni(open);
+}
+test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
+    try @import("cuda_qwen3_test.zig").flags(open);
+    try @import("cuda_qwen3_test.zig").kernels(open);
 }

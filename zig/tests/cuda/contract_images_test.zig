@@ -49,8 +49,8 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 53 prior, 105 fast, 22 HCN, 6 argmax and 23 prefill entries share 4 images; the paged twin has a fifth.
-    try std.testing.expectEqual(@as(usize, 210), count);
+    // 53 prior, 105 fast, 24 HCN (22 dense + 2 gs64), 6 argmax, 23 prefill, 7 opt share 4 images; paged is 5th.
+    try std.testing.expectEqual(@as(usize, 219), count);
     try std.testing.expectEqual(@as(usize, 5), names.count());
 }
 
@@ -77,4 +77,52 @@ test "contract image: Gemma MoE selects its embedded image for every new symbol"
     try std.testing.expectEqualStrings("gemma4_moe", try resolve("gemma4_moe"));
     const cat = @import("core").contract.gemma_moe;
     for (cat.records) |r| try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
+}
+
+test "contract image: NemoChonk nc_dsa_topk_par selects its embedded image for all 4 symbols" {
+    try std.testing.expectEqualStrings("nc_dsa_topk_par", try resolve("nc_dsa_topk_par"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "nc_dsa_topk_par")) continue;
+        try std.testing.expectEqualStrings("nc_dsa_topk_par", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 4), count);
+}
+
+test "contract image: NemoChonk nc_tp selects its embedded image for all 11 symbols" {
+    try std.testing.expectEqualStrings("nc_tp", try resolve("nc_tp"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "nc_tp")) continue;
+        try std.testing.expectEqualStrings("nc_tp", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 11), count);
+}
+
+test "contract image: NemoChonk vision selects nc_vision for all 9 launches" {
+    try std.testing.expectEqualStrings("nc_vision", try resolve("nc_vision"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "nc_vision")) continue;
+        try std.testing.expectEqualStrings("nc_vision", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 9), count);
+}
+
+test "contract image: UTQ selects its embedded image for every registered symbol" {
+    try std.testing.expectEqualStrings("utq", try resolve("utq"));
+    const registry = @import("core").contract.registry;
+    var count: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (!std.mem.eql(u8, r.launch.image, "utq")) continue;
+        try std.testing.expectEqualStrings("utq", try resolve(r.launch.image));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 137), count);
 }

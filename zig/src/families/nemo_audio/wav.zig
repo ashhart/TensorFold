@@ -22,6 +22,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) ![]f32 {
     if (f.channels != 1) return error.WavNotMono;
     if (f.rate != rate) return error.WavNot16k;
     const width: usize = f.bits / 8;
+    if (d.len % width != 0) return error.BadWav;
     const out = try gpa.alloc(f32, d.len / width);
     errdefer gpa.free(out);
     for (out, 0..) |*o, i| {
@@ -134,6 +135,19 @@ test "nemo audio wav: PCM24, PCM32 and WAVE_FORMAT_EXTENSIBLE, scaled as stored"
     defer gpa.free(d);
     try std.testing.expectEqualSlices(f32, &floats, d);
     try std.testing.expectError(error.WavNotMono, decode(gpa, fixtureFmt(&buf, 0xFFFE, 1, 2, rate, 16, &p16)));
+}
+
+test "nemo audio wav: partial final samples are refused" {
+    const gpa = std.testing.allocator;
+    var buf: [64]u8 = undefined;
+    const pcm16 = [_]u8{ 0, 0, 0 };
+    try std.testing.expectError(error.BadWav, decode(gpa, fixture(&buf, 1, 1, rate, 16, &pcm16)));
+    const pcm24 = [_]u8{ 0, 0, 0, 0 };
+    try std.testing.expectError(error.BadWav, decode(gpa, fixture(&buf, 1, 1, rate, 24, &pcm24)));
+    const pcm32 = [_]u8{ 0, 0, 0, 0, 0 };
+    try std.testing.expectError(error.BadWav, decode(gpa, fixture(&buf, 1, 1, rate, 32, &pcm32)));
+    const float32 = [_]u8{ 0, 0, 0, 0, 0 };
+    try std.testing.expectError(error.BadWav, decode(gpa, fixture(&buf, 3, 1, rate, 32, &float32)));
 }
 
 test "nemo audio wav: a float sample that is NaN or infinite is refused" {

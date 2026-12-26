@@ -53,6 +53,8 @@ fn generate(a: std.mem.Allocator, sources: []const []const u8) ![]const u8 {
         try out.print(a, "namespace v{d} {{\n{s}\n{s}}}\n", .{ v, text, runner });
     }
     try out.appendSlice(a, "extern \"C\" void tf_tq3h_math(float (*e)(float)) { tq3h::math_exp = e; }\n");
+    try out.appendSlice(a, "extern \"C\" float tf_tq3h_glu(int shared, float g, float u, float lim, unsigned mode) {\n" ++
+        "  return shared ? v0::tfq3_glu(g, u, lim, mode) : v0::tfq3_opt_glu(g, u, lim, mode);\n}\n");
     try out.appendSlice(a, "extern \"C\" int tf_tq3h_run(int variant, int kernel, unsigned bits, const uint64_t* a, " ++
         "unsigned gx, unsigned gy, unsigned threads) {\n  switch (variant) {\n");
     for (0..faults.variants) |v| try out.print(

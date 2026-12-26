@@ -9,6 +9,7 @@ const compact = @import("compact.zig");
 const prompt_mod = @import("prompt.zig");
 const openai = @import("openai.zig");
 const server_mod = @import("server.zig");
+const Server = server_mod.Server;
 const Conn = @import("http_conn.zig").Conn;
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
@@ -129,6 +130,7 @@ pub const Text = struct {
 pub const Eng = struct {
     window: u32,
     cache: bool = false,
+    rewind_cuts: api.RewindCuts = .enabled,
     prompts: std.ArrayList([]u8) = .empty,
     opened: bool = false,
     early: usize = 0,
@@ -140,7 +142,7 @@ pub const Eng = struct {
 
     fn info(ctx: *anyopaque) api.Info {
         const e: *Eng = @ptrCast(@alignCast(ctx));
-        return .{ .context_window = e.window, .name = "fake", .prompt_cache = e.cache };
+        return .{ .context_window = e.window, .name = "fake", .prompt_cache = e.cache, .rewind_cuts = if (e.rewind_cuts == .enabled and e.cache) .enabled else .disabled };
     }
 
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -170,7 +172,7 @@ pub fn freePrompts(e: *Eng) void {
     e.prompts.deinit(gpa);
 }
 
-fn start(eng: *Eng, text: *Text, at: ?server_mod.CompactAt, keep: ?u32, mem: ?[]const u8) !*server_mod.Server {
+pub fn start(eng: *Eng, text: *Text, at: ?server_mod.CompactAt, keep: ?u32, mem: ?[]const u8) !*server_mod.Server {
     return server_mod.Server.init(gpa, io, eng.engine(), text.text(), .{
         .served_name = "m",
         .model_ids = &.{"m"},

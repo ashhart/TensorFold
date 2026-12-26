@@ -13,6 +13,8 @@ const titles = [_]struct { model_type: []const u8, title: []const u8 }{
     .{ .model_type = "nemotron_h_omni", .title = "Nemotron 3.5 Super VL" },
     .{ .model_type = "qwen4_exp", .title = "Qwen3.8 Flash Next" },
     .{ .model_type = "glm5_next", .title = "GLM-5.3-Flash" },
+    .{ .model_type = "glm_loop", .title = "GLM-5.4" },
+    .{ .model_type = "glm_loop_text", .title = "GLM-5.4" },
     .{ .model_type = "mistral3", .title = "Mistral3 wrapper (LightOnOCR-3-1B only)" },
     .{ .model_type = "lighton_ocr", .title = "LightOnOCR-3-1B" },
     .{ .model_type = "sensenova_loop", .title = "SenseNova Loop" },
@@ -199,6 +201,11 @@ pub fn configInt(a: Allocator, io: std.Io, dir: []const u8, key: []const u8) ?u6
 
 /// config.json's model_type in `a`, "unknown" when unreadable.
 pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
+    if (@import("core").gguf.admit.isGgufPath(dir)) {
+        var ignored: []const u8 = "";
+        const info = @import("core").gguf.admit.inspectFile(a, a, io, dir, &ignored) catch return "unknown";
+        return a.dupe(u8, info.model_type) catch "unknown";
+    }
     const text = @import("checkpoint_config").optional(a, io, dir) orelse
         return if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) "mistral_large5" else "unknown";
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return "unknown";

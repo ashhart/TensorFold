@@ -88,12 +88,14 @@ fn experts(b: *Builder, block: []const u8, index: u32, proj: names.ExpertProj, s
     } } };
 }
 
-/// The Engram table of block `index`: its E4M3 rows and E8M0 scales checked, read from SSD by row, never uploaded.
+/// Block `index`'s Engram table, its header checked; a TFQ pack may leave it to TF_DSV41_ENGRAM_DIR's checked shards.
 fn engramTable(b: *Builder, index: u32) !void {
     const li = std.mem.indexOfScalar(u32, b.c.engram_layers.items(), index) orelse return error.NotEngram;
-    _ = try et.Plan.fromPack(b.pack, index, b.c.engram_rows.items()[li]);
     var pb: [64]u8 = undefined;
     const prefix = try std.fmt.bufPrint(&pb, "layers.{d}.engram.embed", .{index});
+    var wb: [80]u8 = undefined;
+    if (b.c.tfq6_moe and b.pack.get(try std.fmt.bufPrint(&wb, "{s}.weight", .{prefix})) == null) return;
+    _ = try et.Plan.fromPack(b.pack, index, b.c.engram_rows.items()[li]);
     try markAs(b, prefix, ".weight");
     try markAs(b, prefix, ".scale");
 }

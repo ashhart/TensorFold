@@ -8,6 +8,7 @@ const model = @import("model.zig");
 const loader = @import("load.zig");
 const tables = @import("tables.zig");
 const tables_bf16 = @import("tables_bf16.zig");
+const ple_pipe = @import("ple_pipe.zig");
 const cache = @import("cache.zig");
 const forward = @import("forward.zig");
 const head_mod = @import("head.zig");
@@ -41,14 +42,7 @@ pub const narrows = hip.policy.narrows;
 /// Bytes of the pinned staging a forward's uploads and n-gram rows go through.
 const staging_bytes = 64 << 20;
 
-/// A round's shape: each stream's cache slot, rows, and tree mode; one graph serves every later round of it.
-pub const Key = struct {
-    count: u32 = 0,
-    slots: [forward.max_segs]u32 = @splat(0),
-    rows: [forward.max_segs]u8 = @splat(0),
-    tree: bool = false,
-    anchored: bool = false,
-};
+pub const Key = @import("graph_key.zig").Key;
 
 /// What a round's launches leave: the forward's rows, the logits and where the arena stands after them.
 pub const Done = struct { out: forward.Out, logits: hip.ops.Tensor, used: usize };
@@ -73,6 +67,7 @@ pub const Engine = struct {
     keep: std.heap.ArenaAllocator,
     weights: loader.Weights,
     tables: tables.Tables,
+    ple_pipe: ?*ple_pipe.Pipe = null,
     host: forward.Host,
     /// Where the last forward's staged span starts (its end is `host.used`): the next prompt stages past it.
     stage_from: usize = 0,
@@ -115,6 +110,7 @@ pub const Engine = struct {
         var own: hip.Startup = .{ .link = if (o.world > 1) (o.group orelse return error.NoGroup).link() else null };
         const steps = o.startup orelse &own;
         const tail_on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_TAIL_GRAPH", false);
+        const async_ple_on = try @import("sys").environment.read(bool, "TF_HIP_ASYNC_PLE", false);
         const e = try gpa.create(Engine);
         e.stage_from = 0;
         errdefer gpa.destroy(e);
@@ -175,19 +171,16 @@ pub const Engine = struct {
         e.qk = w;
         errdefer for (&e.qk) |*b| b.free();
         e.weights.model.qk = .{ .q = e.qk[0].base(), .k = e.qk[1].base(), .eps = c.eps };
-        e.host = .{
-            .gpa = gpa,
-            .d = &e.driver,
-            .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)),
-            .tables = &e.tables,
-        };
+        e.ple_pipe = if (async_ple_on and e.weights.model.ple.layer > 0) try ple_pipe.Pipe.init(gpa, io, &e.driver, &e.tables, e.o.chunk) else null;
+        errdefer if (e.ple_pipe) |pp| pp.deinit();
+        e.host = .{ .gpa = gpa, .d = &e.driver, .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)), .tables = &e.tables, .ple_pipe = e.ple_pipe };
         errdefer e.host.staging.free();
         e.eos = e.tables.hasher.ref.eos;
         e.narrowed = null;
         e.pool = .{}; // before the scratch's dry run makes caches (unpaged: no pages yet)
-        // every weight is on the device now: only the n-gram rows a gather reads stay resident
         const live = try e.tables.spans(e.keep.allocator());
         e.ck.releaseExcept(live);
+        if (o.policy.head_screen and o.policy.kernels != .reference) e.weights.model.head_screen = try @import("head_screen.zig").build(gpa, &e.driver, &e.lib, e.stream, e.weights.model.head, &e.weights.buffers);
         e.arena = try hip.Arena.init(&e.driver, try e.fittedScratch());
         errdefer e.arena.deinit();
         if (exl3) if (e.weights.model.mtp) |*h| {
@@ -238,6 +231,7 @@ pub const Engine = struct {
         if (e.votes) |*v| v.deinit();
         e.drawer.deinit();
         e.arena.deinit();
+        if (e.ple_pipe) |pp| pp.deinit();
         e.host.staging.free();
         e.tables.deinit(e.keep.allocator());
         for (&e.qk) |*b| b.free();
@@ -340,7 +334,7 @@ pub const Engine = struct {
             _ = try head_mod.run(o, true, &e.weights.model, &e.host, &hsegs, out.streams, ones);
         }
         _ = try e.logits(o, out.mixed, verify_rows);
-        // the peak, not what is left at the end: each layer hands its scratch back when it is done
+        try @import("head_screen.zig").reserveArena(o, &e.weights.model, verify_rows);
         return counting.peak + (16 << 20);
     }
 
@@ -426,15 +420,17 @@ pub const Engine = struct {
         errdefer held.drop(); // a stage's deferred ids are this call's until the forward takes them
         // with the GPU idle no forward hides the gather: it waits for the layers before the n-gram layer instead
         const idle = try e.stream.done();
+        const later = idle or e.host.asyncPleEligible(&e.weights.model, &segs, false);
         if (e.host.used <= half) {
             e.host.used = half; // the last forward's span is in [stage_from, used): below half
             e.host.limit = len;
-            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, later) catch |err| if (err == error.StagingTooSmall) null else return err;
         } else if (e.stage_from >= half) {
             e.host.used = 0;
             e.host.limit = e.stage_from;
-            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, later) catch |err| if (err == error.StagingTooSmall) null else return err;
         }
+        if (held.stage) |st| if (st.async_ple) try e.ple_pipe.?.prefetch(c.id, c.len, c.history, tokens);
         try e.stream.synchronize();
         e.host.limit = len;
         e.arena.reset();
@@ -452,7 +448,7 @@ pub const Engine = struct {
     /// The graph choice for a round of windows `segs`, from its shape's history; every rank makes it in the same order.
     pub fn choose(e: *Engine, segs: []const forward.Seg) !Pick {
         e.chosen = null;
-        if (!e.graphed) return .eager;
+        if (!e.graphed or e.weights.model.head_screen != null) return .eager;
         const before = e.graphs.entries.items.len;
         const entry = try e.graphs.find(try keyOf(e, segs));
         e.chosen = entry;
@@ -473,6 +469,9 @@ pub const Engine = struct {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
         try @import("tail.zig").beforeRound(e);
+        if (!is_tree) if (e.anchor) |st| if (segs.len > anchor.eager_slot_cap and gdn.allSingle(segs) and st.anyPending(segs)) {
+            for (segs) |g| try e.flushPending(g.c);
+        };
         for (segs) |g| try g.c.prepareWrite(g.pos, g.tokens.len);
         e.host.used = 0;
         e.host.limit = e.host.staging.bytes.len;
@@ -549,21 +548,16 @@ fn body(ctx: Body) anyerror!Done {
     const out = try forward.run(o, &e.weights.model, &e.host, ctx.segs, true, ctx.staged);
     var rows: usize = 0;
     for (ctx.segs) |g| rows += g.tokens.len;
-    const logits = try e.logits(o, out.mixed, rows);
+    const logits = try @import("head_screen.zig").roundLogits(e, o, out.mixed, rows);
     return .{ .out = out, .logits = logits, .used = e.arena.used };
 }
 
 fn keyOf(e: *const Engine, segs: []const forward.Seg) !Key {
     if (segs.len > forward.max_segs) return error.TooManyStreams;
-    const is_tree = @import("tree.zig").anyTree(segs);
-    var k: Key = .{ .count = @intCast(segs.len), .tree = is_tree, .anchored = if (e.anchor) |st| !is_tree and (!gdn.allSingle(segs) or st.anyPending(segs)) else false };
-    for (segs, 0..) |g, i| {
-        // a graph names its slot's buffers: caches made elsewhere would have it use another stream's or freed memory
+    for (segs) |g| {
         if (g.c.layout.cap != e.o.capacity or !e.pool.holds(g.c)) return error.CachesNotPooled;
-        k.slots[i] = g.c.id;
-        k.rows[i] = @intCast(g.tokens.len);
     }
-    return k;
+    return @import("graph_key.zig").build(&e.weights.model, e.anchor, segs, @import("tree.zig").anyTree(segs));
 }
 
 fn nowNs(io: std.Io) i96 {

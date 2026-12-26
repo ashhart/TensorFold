@@ -13,6 +13,7 @@ const prefill_mod = @import("backend_prefill.zig");
 const draw32 = @import("draw32.zig");
 const Metal = @import("backend.zig").Metal;
 const window = @import("backend.zig").window;
+const costs = @import("backend_costs.zig");
 
 pub const TreeCfg = struct {
     max_nodes: u32 = 15,
@@ -98,12 +99,6 @@ test "shared MTP selects a continuous chain from competing siblings" {
     try std.testing.expectEqual(@as(u32, 0), selectChain(&candidates, 0).count);
 }
 
-// Calibrated exact LBF11+MXFP4 FullTarget verify latency (ms) by rows = 1 + M_draft.
-const verify_ms_table = [17]f32{
-    9.28,  9.28,  10.45, 11.13, 11.80, 12.25, 12.71, 13.16, 13.61,
-    14.29, 14.98, 15.66, 16.34, 16.93, 17.52, 18.10, 18.69,
-};
-
 fn runCb(cb: mtl.CommandBuffer) !void {
     cb.commit();
     cb.wait();
@@ -111,7 +106,8 @@ fn runCb(cb: mtl.CommandBuffer) !void {
 }
 
 /// Throughput-optimal CPU tree selection (<2us); any prefix of (cum_p desc, depth asc) is parent-closed.
-fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft_ms: f32) TreeOut {
+fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft_ms: f32, is_flash: bool, has_exl3: bool) TreeOut {
+    const vms: []const f32 = if (is_flash and has_exl3) &costs.flash_exl3_verify_ms_table else &costs.verify_ms_table;
     const nc: usize = @min(st.hdr.ncands, 160);
     if (nc == 0 or max_nodes == 0) return .{ .levels = st.hdr.levels_used };
     const max_m: usize = @min(@min(max_nodes, 15), nc);
@@ -136,7 +132,7 @@ fn selectOptimalTree(st: *const TreeStateFull, max_nodes: u32, cal: f32, t_draft
     for (0..max_m) |i| {
         ev += cal * st.cands[ord[i]].cum_p;
         const m = i + 1;
-        const tps = (1.0 + ev) / (t_draft_ms + verify_ms_table[m + 1]);
+        const tps = (1.0 + ev) / (t_draft_ms + vms[m + 1]);
         if (tps > best_tps) {
             best_tps = tps;
             best_m = m;
@@ -265,8 +261,8 @@ pub fn growDynamicTree(
         .has_lut = has_lut,
         .node_prune = cfg.node_prune,
         .stop_thresh = cfg.stop_thresh,
-        .verify_base_ms = if (is_large) 33.5 else 0.0,
-        .verify_slope_ms = if (is_large) 2.25 else 0.0,
+        .verify_base_ms = if (is_large and model.has_exl3) 20.5 else if (is_large) 33.5 else 0.0,
+        .verify_slope_ms = if (is_large and model.has_exl3) 0.96 else if (is_large) 2.25 else 0.0,
     };
 
     const cb1_levels: u32 = if (max_nodes == 0) 0 else @min(@as(u32, cfg.max_depth), @max(@min(cfg.cb1_levels, 4), 1));
@@ -329,8 +325,8 @@ pub fn growDynamicTree(
         const enc = cb.compute(.concurrent);
         var d: u32 = cur_d;
         while (d < end_d and q_off + 2 <= 47) : (d += 1) {
-            const cur_bn: u32 = if (d == cur_d) @min(@min(bw, 2), st_hdr.flen) else @min(bw, 2);
-            const nxt_bn: u32 = @min(bw, 2);
+            const cur_bn: u32 = if (d == cur_d) @min(@min(bw, 2), st_hdr.flen) else if (is_large and model.has_exl3) 1 else @min(bw, 2);
+            const nxt_bn: u32 = if (is_large and model.has_exl3) 1 else @min(bw, 2);
             var ba = base_ba;
             ba.d = d;
             ba.bn_prev = cur_bn;
@@ -380,7 +376,7 @@ pub fn growDynamicTree(
         return selectChain(st_full.cands[0..@min(st_hdr.ncands, 160)], cfg.max_depth);
     }
     if (cfg.use_cost_prune) {
-        return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms);
+        return selectOptimalTree(st_full, max_nodes, cfg.cal, draft_ms, model.c.hidden >= 4096, model.has_exl3);
     }
     var res = TreeOut{ .count = @min(st_hdr.out_count, 15), .levels = st_hdr.levels_used };
     for (0..res.count) |i| {
@@ -455,7 +451,8 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             cfg.d1_bn = 2;
             cfg.cb2_thresh = 0.18;
             cfg.cb3_thresh = 0.30;
-            cfg.deep_vocab = 65536;
+            if (m.graph.model.has_exl3) cfg.d0_vocab = 65536;
+            cfg.deep_vocab = if (m.graph.model.has_exl3) 32768 else 65536;
         }
 
         const pc: ?PendingCommit = if (m.pending_commit) |c0| blk: {

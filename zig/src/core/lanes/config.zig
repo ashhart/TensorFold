@@ -37,6 +37,7 @@ pub const Model = struct {
 
     exact_width: u32 = 1, // the widest window that reproduces one-token steps bit for bit
     first_copy_rows: u32 = 0, // a lone stream's first copy window (0: the exact width)
+    pattern_rows: u32 = 0, // a lone greedy stream's window for a long-held pattern (0: 16 rows; tail_pattern.zig)
     shared_copy_ramp: bool = false, // a shared round's copy takes the lone ramp too, to its stream's share of the rows
     gpu_tokens: bool = false, // one-token rounds may run a step ahead (pipelined)
     mtp: bool = false, // a draft head is loaded
@@ -52,6 +53,7 @@ pub const Model = struct {
     window_costs: []const Cost = &.{}, // forward ms by exact window width (timed at load)
     opening_costs: []const Cost = &.{}, // opening prices for streams outside a shared forward
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
+    lone_verify_costs: bool = false, // use the window table for single-stream grants too
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
     pair_drafts: u32 = 0, // most head drafts a reader in a shared round of exactly two drafting readers (0: off)
@@ -70,6 +72,7 @@ pub const Model = struct {
     draft_streams: bool = false, // the head drafts every stream of a shared round in one batch
     zero_streams: bool = false, // draft() takes a shared round's heads granted no drafts in one call
     plain_streams: u32 = 0, // a shared round with this many streams or more drafts none (0: off)
+    lane_depth: u32 = 0, // every drafting lane drafts this deep each round, whatever its cohort (0: priced)
     copy_first: bool = false, // a copy ahead takes the round: the head holds no drafts for it (a drafter's own pass)
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // a drafter's own hold pass, timed at load
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
@@ -99,6 +102,7 @@ pub const Config = struct {
     shared_price_policy: SharedPricePolicy = .require_table,
     draft_kv: ?DraftKv = null,
     priced_windows: bool = false,
+    measured_shared_verify: bool = false,
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     shared_heads: bool = true, // Model.shared_heads
@@ -106,6 +110,7 @@ pub const Config = struct {
     edit_cache: bool = false,
     suffix_vote: bool = false,
     indexed_suffix: bool = false,
+    edit_copy_draft: bool = false,
     copy_cap: ?usize = null, // TF_X3_COPY_CAP: unset keeps the complete copied continuation
     shared_grammar: bool = false,
     grammar_history: bool = false,
@@ -113,6 +118,7 @@ pub const Config = struct {
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates
     first_copy: u32,
+    pattern_rows: u32 = 0, // Model.pattern_rows, off when the exact width cannot verify it whole
     shared_copy_ramp: bool = false, // Model.shared_copy_ramp, with shared rounds (family_streams)
     base_width: u32,
     family_mtp: bool,
@@ -152,6 +158,7 @@ pub const Config = struct {
     family_costs: Table,
     opening_costs: Table = .{},
     shared_costs: Table,
+    lone_verify_costs: bool = false,
     lane_costs: Table, // window ms by rows to 64 (lanes/plan_lanes.zig)
     mtp_step_ms: f64,
     draft_step_ms: f64 = 0, // Model.draft_step_ms
@@ -168,9 +175,12 @@ pub const Config = struct {
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
         const adaptive_depth = try @import("sys").environment.read(bool, "TF_ADAPTIVE_DEPTH", false);
+        const entropy_depth = try @import("sys").environment.read(bool, "TF_ENTROPY_DRAFT_GOV", false);
+        const measured_shared_verify = try @import("sys").environment.read(bool, "TF_SHARED_VERIFY_MEASURED_RATE", false);
         const edit_cache = try @import("sys").environment.read(bool, "TF_EDIT_CACHE", false);
         const suffix_vote = try @import("sys").environment.read(bool, "TF_SUFFIX_VOTE", false);
         const indexed_suffix = try @import("sys").environment.read(bool, "TF_INDEXED_SUFFIX", false);
+        const edit_copy_draft = try @import("sys").environment.read(bool, "TF_EDIT_COPY_DRAFT", false);
         const copy_cap = try @import("sys").environment.read(?usize, "TF_X3_COPY_CAP", null);
         const width: u32 = @max(1, @min(@max(m.exact_width, 1), max_rows));
         if (m.draft_confidence) |floor| if (!(floor >= 0 and floor <= 1)) return error.InvalidDraftConfidence;
@@ -204,12 +214,14 @@ pub const Config = struct {
         return .{
             .draft_kv = m.draft_kv,
             .priced_windows = m.priced_windows,
+            .measured_shared_verify = measured_shared_verify and m.fixed_draft_block and m.plain_guard and m.allocate_shared_drafts,
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .shared_heads = m.shared_heads,
             .shared_price_policy = m.shared_price_policy,
-            .root_copies = (m.root_copies or indexed_suffix) and m.copy_drafts,
+            .root_copies = (m.root_copies or indexed_suffix or edit_copy_draft) and m.copy_drafts,
             .indexed_suffix = indexed_suffix and m.copy_drafts,
+            .edit_copy_draft = edit_copy_draft and m.copy_drafts,
             .edit_cache = edit_cache,
             .copy_cap = copy_cap,
             .suffix_vote = suffix_vote,
@@ -221,10 +233,11 @@ pub const Config = struct {
             .max_copy = max_copy,
             .own_copy_rates = m.own_copy_rates,
             .first_copy = first_copy,
+            .pattern_rows = if (m.pattern_rows <= max_copy + 1) m.pattern_rows else 0,
             .shared_copy_ramp = m.shared_copy_ramp and streams,
             .base_width = @min(width, first_copy + 1),
             .family_mtp = m.mtp and width >= 2 and m.speculate,
-            .speculate_early = m.speculate_early and !((m.root_copies or indexed_suffix) and m.copy_drafts),
+            .speculate_early = m.speculate_early and !((m.root_copies or indexed_suffix or edit_copy_draft) and m.copy_drafts),
             .pipelined = m.gpu_tokens,
             .plain_guard = m.plain_guard,
             .copy_guard = m.copy_guard,
@@ -249,21 +262,25 @@ pub const Config = struct {
             .family_costs = family_costs,
             .opening_costs = opening_costs,
             .shared_costs = try alloc.extendCosts(gpa, timed.items, batch_rows),
+            .lone_verify_costs = m.lone_verify_costs,
             .lane_costs = try alloc.extendCosts(gpa, m.lane_costs, 64),
             .mtp_step_ms = m.mtp_step_ms,
             .k = .{
                 .fixed_draft_block = m.fixed_draft_block,
                 .shared_step_ms = m.shared_step_ms,
                 .adaptive_depth = adaptive_depth,
+                .entropy_depth = entropy_depth,
                 .depth_rate = if (m.depth_rate > 0) m.depth_rate else (Constants{}).depth_rate,
                 .learn_rows = m.learn_row_costs,
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,
                 .grant_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).grant_slack,
                 .short_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).short_slack,
-                .copy_first = m.copy_first and !m.context_copies,
+                // A zero cap drops the copy at planning, so keep the drafter's fallback.
+                .copy_first = m.copy_first and !m.context_copies and copy_cap != 0,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
                 .absorb_ms = m.absorb_ms,
+                .lane_depth = if (m.mtp and m.speculate and m.shared_heads and !m.head_trees) @min(m.lane_depth, m.drafts, width - 1, max_draft) else 0,
             },
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,
@@ -279,6 +296,10 @@ pub const Config = struct {
             if (c.width >= 1 and c.width <= width) try table.put(gpa, c.width, c.ms);
         }
         return table;
+    }
+
+    pub fn verifyCosts(c: *const Config, live: usize) *const Table {
+        return if (live == 1 and c.lone_verify_costs) &c.family_costs else &c.shared_costs;
     }
 
     pub fn deinit(c: *Config, gpa: Allocator) void {
@@ -309,6 +330,18 @@ pub const Config = struct {
     }
 };
 
+test "one active stream prices its own window when the family asks" {
+    const a = std.testing.allocator;
+    const own = [_]Cost{ .{ .width = 1, .ms = 2 }, .{ .width = 2, .ms = 5 } };
+    const shared = [_]Cost{ .{ .width = 1, .ms = 8 }, .{ .width = 2, .ms = 9 } };
+    for ([_]bool{ false, true }) |separate| {
+        var cfg = try Config.init(a, .{ .exact_width = 2, .window_costs = &own, .shared_costs = &shared, .lone_verify_costs = separate }, 2, 1);
+        defer cfg.deinit(a);
+        try std.testing.expectEqual(@as(?f64, 9), cfg.verifyCosts(2).get(2));
+        try std.testing.expectEqual(@as(?f64, if (separate) 5 else 9), cfg.verifyCosts(1).get(2));
+    }
+}
+
 test "setup derives widths like Python" {
     const gpa = std.testing.allocator;
     var c = try Config.init(gpa, .{ .exact_width = 64, .first_copy_rows = 16, .gpu_tokens = true, .mtp = true, .speculate = true, .drafts = 4, .hidden_rows = true, .batch_rows = 128, .max_streams = 64 }, 64, 63);
@@ -321,6 +354,19 @@ test "setup derives widths like Python" {
     var steady = try Config.init(gpa, .{ .exact_width = 16, .mtp = true, .speculate = true, .drafts = 4, .depth_rate = 0.08 }, 16, 15);
     defer steady.deinit(gpa);
     try std.testing.expectEqual(@as(f64, 0.08), steady.k.depth_rate);
+}
+
+test "a pattern window is off without copies or where the exact width cannot verify it whole" {
+    const a = std.testing.allocator;
+    const Cell = struct { width: u32, copies: bool = true, want: u32 };
+    for ([_]Cell{ .{ .width = 128, .want = 64 }, .{ .width = 64, .want = 64 }, .{ .width = 63, .want = 0 }, .{ .width = 16, .want = 0 }, .{ .width = 128, .copies = false, .want = 0 } }) |cell| {
+        var c = try Config.init(a, .{ .exact_width = cell.width, .copy_drafts = cell.copies, .pattern_rows = 64 }, 128, 127);
+        defer c.deinit(a);
+        try std.testing.expectEqual(cell.want, c.pattern_rows);
+    }
+    var unset = try Config.init(a, .{ .exact_width = 128 }, 128, 127);
+    defer unset.deinit(a);
+    try std.testing.expectEqual(@as(u32, 0), unset.pattern_rows);
 }
 
 test "checkSharedPrices: an unpriced shared-drafting setup is refused, every other shape passes" {

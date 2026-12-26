@@ -336,3 +336,12 @@ test "EXL3 scratch caps preserve shared prompt metadata at 3072 rows and eight p
         try std.testing.expect(meta[s.rec.pos] != @as(i32, @intCast(start)));
     }
 }
+
+test "prompt_scratch: 16384-row chunk layout at 1M context stays under 14 GiB" {
+    const c: Config = .{};
+    var s: Scratch = .{ .units = false };
+    const bytes_1m = try s.layout(&c, 16384, 64, 1_048_576);
+    try std.testing.expect(bytes_1m > 10 << 30);
+    try std.testing.expect(bytes_1m < 14 << 30);
+    try std.testing.expectEqual(@as(u32, 16384), s.rows);
+}

@@ -6,6 +6,8 @@ const plan_ = @import("plan.zig");
 const names = @import("names.zig");
 const weights = @import("weights.zig");
 const proj = @import("xpu_proj.zig");
+const modelopt = @import("modelopt.zig");
+const experts_load = @import("xpu_experts_load.zig");
 
 /// A layer's joined projection weight (rows of xpu_proj.rows, K = hidden) and the tile table of its kind.
 pub const Joined = struct { w: u64, tiles: u64, n_tiles: u32 };
@@ -109,7 +111,15 @@ pub fn Xpu(comptime Dev: type) type {
             }
 
             pub fn experts(l: *Loader, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, i: u32, out: *weights.Layer) !void {
-                return l.base.experts(ck, c, p, i, out);
+                if (comptime !(@hasDecl(Dev, "pack_experts") and Dev.pack_experts)) return l.base.experts(ck, c, p, i, out);
+                const format: modelopt.Format = switch (p.layers[i].precision) {
+                    .nvfp4 => .nvfp4,
+                    .mxfp8 => .mxfp8,
+                    else => return error.UnsupportedExpertFormat,
+                };
+                var prefix: [96]u8 = undefined;
+                const name = try std.fmt.bufPrint(&prefix, "model.llm.layers.{d}.mlp.experts.", .{i});
+                out.experts = try experts_load.load(l, l.w.gpa, ck, name, format, c.text.experts, c.text.hidden, c.text.expert_inter);
             }
 
             pub fn tensor(l: *Loader, ck: *core.Checkpoint, comptime fmt: []const u8, args: anytype, dtype: core.safetensors.DType, dims: []const usize) !u64 {
@@ -120,6 +130,13 @@ pub fn Xpu(comptime Dev: type) type {
                 return 0;
             }
         };
+
+        /// True when nothing queued on the stream can still run; a Dev without `sync` queues nothing.
+        fn drained(place: Place) bool {
+            if (!@hasDecl(Dev, "sync")) return true;
+            Dev.sync(place.ctx, place.stream) catch return false;
+            return true;
+        }
 
         /// Arena: shared loader total with joined parts replaced by joined weights plus tile tables.
         fn arenaBytes(ck: *const core.Checkpoint, c: *const config.Config) !usize {
@@ -160,7 +177,8 @@ pub fn Xpu(comptime Dev: type) type {
             const total = try arenaBytes(ck, c);
             var arena = try Buffer.alloc(place, @max(total, 256));
             var out: Loaded = .{ .text = .{ .gpa = gpa, .c = c.*, .p = p }, .gpa = gpa, .arena = arena.len };
-            errdefer out.deinit();
+            // an upload whose wait failed may still be running: the arena is freed only once the stream drains
+            errdefer if (drained(place)) out.deinit();
             const w = &out.text;
             w.buffers.append(gpa, arena) catch |err| {
                 arena.free();

@@ -1,6 +1,8 @@
 //! Shared Nanbeige4.3-3B geometry, strict BF16 admission and explicit CUDA pack-quantized storage admission.
 const std = @import("std");
 const pq = @import("quant/pack_quantized.zig");
+const json_typed = @import("json_typed.zig");
+const swa = @import("swa_layers.zig");
 
 pub const hidden = 3072;
 pub const intermediate = 10752;
@@ -50,6 +52,10 @@ const Contract = struct {
     skip_loop_final_norm: bool,
     attention_bias: bool,
     quantization_config: ?std.json.Value = null,
+    layer_types: ?std.json.Value = null,
+    sliding_window: ?std.json.Value = null,
+    use_sliding_window: ?std.json.Value = null,
+    max_window_layers: ?std.json.Value = null,
 };
 
 /// How the projections are stored: BF16, or the INT4 release's compressed-tensors int4 g32 with int8 g128 modules.
@@ -72,7 +78,7 @@ pub const Storage = union(enum) {
 
 /// The existing Metal and shared BF16 contract keeps refusing quantized storage before geometry checks.
 pub fn admit(a: std.mem.Allocator, json: []const u8) !void {
-    const parsed = std.json.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
+    const parsed = json_typed.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
         return if (err == error.OutOfMemory) err else error.BadNanbeigeConfig;
     defer parsed.deinit();
     const c = parsed.value;
@@ -91,10 +97,18 @@ fn geometry(c: Contract) !void {
         c.rope_theta != theta or c.rope_scaling != null or c.rms_norm_eps != eps or
         c.tie_word_embeddings or c.skip_loop_final_norm or c.attention_bias)
         return error.UnsupportedNanbeigeConfig;
+    const window: swa.Fields = .{
+        .layer_types = c.layer_types,
+        .sliding_window = c.sliding_window,
+        .use_sliding_window = c.use_sliding_window,
+        .max_window_layers = c.max_window_layers,
+    };
+    if (swa.fromConfig(window, physical_layers, c.max_position_embeddings) catch return error.NanbeigeSlidingWindow) |_|
+        return error.NanbeigeSlidingWindow;
 }
 
 pub fn admitStorage(a: std.mem.Allocator, json: []const u8, why: *pq.Why) !Storage {
-    const parsed = std.json.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
+    const parsed = json_typed.parseFromSlice(Contract, a, json, .{ .ignore_unknown_fields = true }) catch |err|
         return if (err == error.OutOfMemory) err else error.BadNanbeigeConfig;
     defer parsed.deinit();
     const c = parsed.value;

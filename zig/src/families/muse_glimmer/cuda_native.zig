@@ -14,11 +14,15 @@ const df2_mod = @import("cuda_dflash2.zig");
 const fwd = @import("cuda_forward.zig");
 const be = @import("cuda_backend.zig");
 const snap = @import("cuda_snapshot.zig");
+const nv = @import("cuda_nvfp4.zig");
+const nv_fwd = @import("cuda_nvfp4_forward.zig");
+const vis_mod = @import("cuda_vision.zig");
 
 pub const model_type = cfg_mod.model_type;
 pub const cuda_also_model_types: []const []const u8 = &.{cfg_mod.text_type};
-pub const formats: []const []const u8 = &.{ "bf16", "fp16", "fractional-q4" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp16", "fractional-q4", "modelopt-nvfp4", "exl3" };
 pub const default_context: i64 = 32768;
+pub const default_image_tokens: u32 = 4096;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = @intCast(be.prompt_rows);
 pub const window_rows: u32 = @intCast(be.max_window);
@@ -37,6 +41,7 @@ pub const Options = struct {
     context: usize,
     drafts: bool = false,
     drafter: ?[]const u8 = null,
+    vision: ?vis_mod.Limits = null,
     segments: usize = 1,
     slide: bool = false,
     lanes: u32 = 1,
@@ -51,6 +56,7 @@ pub const Loaded = struct {
     stream_bytes: usize,
     free_streams: u32,
     draft_kind: ?[]const u8 = null,
+    vision: ?*vis_mod.Vision = null,
     ctx: *anyopaque,
     deinit: *const fn (*anyopaque) void,
     target: *be.MuseGlimmer,
@@ -60,10 +66,12 @@ const Owned = struct {
     gpa: std.mem.Allocator,
     ops: kern.Ops,
     q4_ops: ?q4k.Q4Ops = null,
+    nv_ops: ?nv.Ops = null,
     stream: cuda.Stream,
     weights: wts.Weights,
     lin: linear.LinearRunner,
     cvec: cvec_mod.ControlVector,
+    vision: ?*vis_mod.Vision = null,
     drafter: ?*df2_mod.Drafter = null,
     kv: kv_mod.KvCache,
     engine: fwd.Engine,
@@ -72,6 +80,10 @@ const Owned = struct {
 
 pub fn textWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     return wts.textWeightBytes(gpa, io, dir);
+}
+
+pub fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
+    return 0;
 }
 
 pub fn drafterWeightBytes(gpa: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
@@ -98,16 +110,23 @@ pub fn open(
     errdefer own.ops.unload();
     own.q4_ops = q4k.Q4Ops.load(ctx.d, &own.ops) catch null;
     errdefer if (own.q4_ops) |*q| q.unload();
+    own.nv_ops = null;
+    if (try wantsNvfp4(gpa, io, dir, o)) own.nv_ops = try nv.Ops.load(ctx);
+    errdefer if (own.nv_ops) |*n| n.unload();
     own.stream = try cuda.Stream.init(ctx.d, false);
     errdefer own.stream.deinit();
     const q4_ptr: ?*const q4k.Q4Ops = if (own.q4_ops) |*q| q else null;
-    own.weights = try wts.loadEx(gpa, io, ctx.d, own.stream, q4_ptr, dir, false);
+    const nv_ptr: ?*const nv.Ops = if (own.nv_ops) |*n| n else null;
+    own.weights = try wts.loadEx(gpa, io, ctx.d, own.stream, q4_ptr, nv_ptr, dir, false);
     errdefer own.weights.deinit();
     own.lin = try linear.LinearRunner.open(gpa, ctx.d, own.weights.config.dtype, layout.default_workspace_bytes);
     errdefer own.lin.deinit();
 
     own.cvec = try loadEnvControlVector(gpa, io, ctx.d, &own.weights.config);
     errdefer own.cvec.deinit();
+
+    own.vision = if (o.vision) |vl| try vis_mod.Vision.open(gpa, io, ctx.d, dir, vl) else null;
+    errdefer if (own.vision) |vt| vt.deinit();
 
     const context = @min(o.context, own.weights.config.max_position);
     if (context == 0) return error.ContextOverWindow;
@@ -117,7 +136,8 @@ pub fn open(
     const per_slot_logits: u64 = be.MuseGlimmer.openBytes(own.weights.config.vocab, 1);
     const df_wts: u64 = if (o.drafts and o.drafter != null) try drafterWeightBytes(gpa, io, o) else 0;
     const df_stream_ring: u64 = if (o.drafts and o.drafter != null) 44 * 1024 * 1024 else 0;
-    const scratch = try std.math.add(u64, try layout.scratchBytes(&own.weights.config, chunk_rows), df_wts);
+    const nv_scratch: u64 = if (nv_ptr) |n| nv_fwd.scratchBytes(n, &own.weights, chunk_rows) else 0;
+    const scratch = try std.math.add(u64, try layout.scratchBytes(&own.weights.config, chunk_rows), df_wts + nv_scratch);
     const kv_plan = try layout.kvPlanForChunk(&own.weights.config, context, chunk_rows);
     const per_stream_total = try std.math.add(u64, try std.math.add(u64, kv_plan.stream_bytes, per_slot_logits), df_stream_ring);
     if (scratch >= room) return if (o.lanes_fixed) error.ParallelPastMemory else error.NoStreamFits;
@@ -129,6 +149,7 @@ pub fn open(
 
     own.drafter = null;
     if (o.drafts) if (o.drafter) |ddir| {
+        if (own.weights.q4 == null and own.weights.config.dtype != .bf16) return error.UnsupportedDtype;
         const q4p = q4_ptr orelse return error.BuiltWithoutKernels;
         own.drafter = try df2_mod.Drafter.open(
             gpa,
@@ -138,7 +159,8 @@ pub fn open(
             &own.ops,
             q4p,
             &own.lin,
-            &own.weights.config,
+            nv_ptr,
+            &own.weights,
             ddir,
             @intCast(streams),
             @intCast(chunk_rows),
@@ -153,11 +175,14 @@ pub fn open(
     if (q4_ptr) |q4p| {
         try own.engine.attachTurbo(q4p, true);
     }
+    if (own.weights.nvfp4 != null) try nv_fwd.attach(&own.engine, nv_ptr orelse return error.BuiltWithoutKernels);
     if (own.cvec.buf != null) own.engine.cvec = &own.cvec;
+    if (own.vision) |vt| own.engine.vis_ops = &vt.ops;
     own.engine.drafter = own.drafter;
 
     own.served = try be.MuseGlimmer.init(gpa, ctx.d, &own.engine);
     errdefer own.served.deinit();
+    own.served.vision = own.vision;
     return .{
         .backend = own.served.backend(),
         .facts = own.served.facts(),
@@ -165,10 +190,20 @@ pub fn open(
         .stream_bytes = std.math.cast(usize, per_stream_total) orelse return error.OutOfMemory,
         .free_streams = @intCast(streams),
         .draft_kind = if (own.drafter != null) "DFlash2" else null,
+        .vision = own.vision,
         .ctx = own,
         .deinit = release,
         .target = &own.served,
     };
+}
+
+/// Whether the target or the drafter is ModelOpt NVFP4, so the lane, prompt GEMM and packer kernels load.
+fn wantsNvfp4(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options) !bool {
+    const cfg = try cfg_mod.Config.read(gpa, io, dir);
+    if (cfg.quant == .modelopt_nvfp4) return true;
+    const ddir = o.drafter orelse return false;
+    if (!o.drafts) return false;
+    return (try df2_mod.DConfig.loadFromDir(gpa, io, ddir)).quant == .modelopt_nvfp4;
 }
 
 fn loadEnvControlVector(
@@ -227,21 +262,24 @@ fn release(ptr: *anyopaque) void {
     own.engine.deinit();
     own.kv.deinit();
     if (own.drafter) |dr| dr.deinit();
+    if (own.vision) |vt| vt.deinit();
     own.cvec.deinit();
     own.lin.deinit();
     own.weights.deinit();
     own.stream.deinit();
+    if (own.nv_ops) |*n| n.unload();
     if (own.q4_ops) |*q| q.unload();
     own.ops.unload();
     own.gpa.destroy(own);
 }
 
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+    if (vis_mod.Vision.explain(err)) |w| return w;
     return switch (err) {
         error.BuiltWithoutKernels => "Muse-Glimmer-1.5-30B on CUDA requires compiled Muse-Glimmer kernel fatbins (-Dnvcc or -Dfatbins)",
         error.CapturedKernels => "Muse-Glimmer-1.5-30B runs on its own CUDA kernels: unset TENSORFOLD_CUDA_KERNELS",
-        error.VisionNotEnabled => "Muse-Glimmer-1.5-30B on CUDA is text-only: serve without --vision or image inputs",
-        error.UnsupportedDtype => "Muse-Glimmer-1.5-30B on CUDA requires verbatim BF16, FP16, or Meta packed fractional_q4 checkpoints",
+        error.VisionNotEnabled => "Muse-Glimmer-1.5-30B on CUDA: image input requires --vision",
+        error.UnsupportedDtype => "Muse-Glimmer-1.5-30B on CUDA requires verbatim BF16, FP16, Meta packed fractional_q4, ModelOpt NVFP4, or EXL3 checkpoints",
         error.BadControlVector => "TF_MUSE_GLIMMER_CVEC: invalid GGUF v3 controlvector file, scale, or layer range",
         error.NotDFlash2, error.BadDrafterConfig, error.MissingMaskToken, error.MissingTapIds, error.BadTapIds, error.UnsupportedDrafterGeometry, error.UnsupportedDrafterBlock, error.DrafterTargetMismatch, error.DrafterTapOutOfRange => "--drafter: checkpoint does not match a supported Muse-Glimmer-1.5 DFlash-2 assistant",
         error.UnsupportedModelType, error.BadConfig, error.InvalidConfig, error.LayerPattern, error.UnsupportedRope, error.HeadDim, error.GroupSize, error.TooManyLayers, error.UnsupportedActivation, error.Unsupported => "checkpoint config.json does not match a supported Muse-Glimmer-1.5-30B geometry",

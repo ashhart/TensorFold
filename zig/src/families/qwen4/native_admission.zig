@@ -3,10 +3,15 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const qsa = @import("cuda_attention.zig");
 pub const Backend = enum { metal, cuda, vulkan };
+/// True once the CUDA UTQ serving backend is wired; prevents admitting UTQ without an active backend.
+pub const cuda_utq_enabled = true;
+/// True once the Metal UTQ serving backend is wired; prevents admitting UTQ without an active backend.
+pub const metal_utq_enabled = true;
 /// The most serving lanes (--parallel) one engine opens.
 pub const max_streams = 128;
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
+    if (c.quant.mode == .utq and !((cuda_utq_enabled and backend == .cuda) or (metal_utq_enabled and backend == .metal))) return p.reject("UTQ backend");
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
     if (c.hidden == 0 or c.hidden % 256 != 0 or c.hidden > std.math.maxInt(i32) / (128 * c.streams)) return p.reject("hidden_size");
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");
@@ -50,6 +55,8 @@ pub const Options = struct {
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
     ane_columns: u32 = 0,
+    unmapped: bool = false,
+    expert_cache_bytes: u64 = 0,
 };
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
@@ -81,6 +88,7 @@ pub const Plan = struct {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
+        if (backend == .cuda and o.prefill_window != 0 and c.quant.mode == .fp8_block) try @import("cuda_prefill.zig").check(c, p);
         if (o.prefill_window > 8192) return p.reject("--window");
         if (o.streams == 0 or o.streams > max_streams) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
@@ -170,6 +178,8 @@ pub fn conservativeScratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: 
         for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     } else {
         const z = try qsa.sizes(g, call);
+        if (s.call_rows > serving_window and (g.heads > 65535 or g.heads + g.kv + g.index_heads + 1 > 65535 or
+            z.chunks > 65535 or (z.sparse and z.score_stride > 65535 * 64))) return error.Qwen4AttentionShape;
         for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
     }
     return scratch;
@@ -255,6 +265,11 @@ test "Qwen4 input residency: pinned budget and exact device/host breakdown are c
     o.budget += 1;
     _ = try Plan.make(&c, .cuda, 100, o, &p);
     try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
+}
+
+test {
+    _ = @import("cuda_prefill_test.zig");
+    _ = @import("cuda_prefill_hc_test.zig");
 }
 
 test "Qwen4 stream capacity: a budget of exactly the plan holds its own streams; past the model's context, none" {

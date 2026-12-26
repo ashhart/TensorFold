@@ -10,7 +10,6 @@ const topk_k = @import("metal_topk.zig");
 const ling_route = @import("metal_ling_route.zig");
 const ling_mla = @import("metal_ling_mla.zig");
 const tile_k = @import("metal_tile.zig");
-const h3_k = @import("metal_h3.zig");
 const h3_topk = @import("metal_h3_topk.zig");
 const drama3_k = @import("metal_drama3.zig");
 const drama_nvfp4 = @import("metal_drama3_nvfp4.zig");
@@ -19,7 +18,6 @@ const drama_combine = @import("metal_drama_combine.zig");
 const drama_cfg = @import("metal_drama_cfg.zig");
 const glm_eh_k = @import("metal_glm_eh.zig");
 const pair_k = @import("metal_pair.zig");
-const minimax_k = @import("metal_minimax.zig");
 const flash_pool = @import("metal_flashnext_pool.zig");
 const flash = @import("metal_flashnext.zig");
 const fsr = @import("metal_fsr.zig");
@@ -50,7 +48,6 @@ const common = [_]Reg{
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32, .sk = 4, .f32_out = true }, .name = "metal lane projection q6 g32 sk4 fp32 out" },
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
-const m5_only = @import("metal_lane_variants.zig").m5;
 fn wanted(o: opts.Opts, name: []const u8) bool {
     const only = o.only orelse return true;
     return std.mem.indexOf(u8, name, only) != null;
@@ -104,6 +101,9 @@ pub fn main(init: std.process.Init) !u8 {
         gemma_list.deinit(a);
     }
     var kernels: std.ArrayList(g.Kernel) = .empty;
+    var clef: @import("metal_clef.zig").Suite = .{};
+    defer clef.deinit();
+    try clef.collect(a, device, queue, o.only, &kernels);
     var tap_probes: [4]@import("metal_qwen4_tap_gather.zig").Probe = undefined;
     var tap_made: usize = 0;
     defer for (tap_probes[0..tap_made]) |*probe| probe.deinit();
@@ -274,7 +274,7 @@ pub fn main(init: std.process.Init) !u8 {
     var inkling2_suites: @import("metal_inkling2_main.zig").Suites = undefined;
     try inkling2_suites.init(a, device, queue, &kernels, o.only);
     defer inkling2_suites.deinit();
-    for ([_][]const Reg{ &common, if (tensor) &m5_only else &.{} }) |list| for (list) |v| {
+    for ([_][]const Reg{ &common, if (tensor) &@import("metal_lane_variants.zig").m5 else &.{} }) |list| for (list) |v| {
         if (!wanted(o, v.name)) continue;
         const p = try a.create(affine_k.Proj);
         p.* = try affine_k.Proj.init(a, device, queue, v.v, v.name);
@@ -325,7 +325,7 @@ pub fn main(init: std.process.Init) !u8 {
     var ricursive_set = @import("metal_ricursive_all.zig").Set{};
     defer ricursive_set.deinit(a);
     try ricursive_set.collect(a, device, queue, tensor, &kernels, o.only);
-    var h3: h3_k.Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    var h3: @import("metal_h3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer h3.deinit();
     try h3.collect(o.only);
     var h3_top: ?h3_topk.TopK = null;
@@ -362,6 +362,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer glm_tap.destroy();
     var core_rows = try @import("metal_core_rows.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_rows.destroy();
+    const core_ewd = try @import("metal_core_entropy.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_ewd.destroy();
     var core_glue = try @import("metal_core_glue.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_glue.destroy();
     var core_fp4 = try @import("metal_core_fp4.zig").Suite.create(a, device, queue, &kernels, o.only);
@@ -445,7 +447,7 @@ pub fn main(init: std.process.Init) !u8 {
     var q27_bytes: @import("metal_q27_bytes.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer q27_bytes.deinit();
     try q27_bytes.collect(o.only);
-    var minimax: minimax_k.Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    var minimax: @import("metal_minimax.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer minimax.deinit();
     try minimax.collect(o.only);
     var uocr: @import("metal_uocr.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -488,8 +490,7 @@ pub fn main(init: std.process.Init) !u8 {
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
     const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
     defer for (weight_cases[0..weight_made]) |*case| case.deinit();
-    const fused = @import("metal_weight_only_fast.zig").Suite;
-    const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
+    const fused_argmax = try @import("metal_weight_only_fast.zig").Suite.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();
     const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
     defer weight_wide.destroy();
@@ -566,8 +567,10 @@ pub fn main(init: std.process.Init) !u8 {
     defer mlx_tf_tfq5_moe.destroy();
     const mg_exl3 = try @import("metal_muse_glimmer_exl3.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer mg_exl3.destroy();
-    const nc_wide = try @import("metal_nemochonk_wide.zig").Suite.create(a, device, queue, &kernels, o.only);
-    defer nc_wide.destroy();
+    var nc_suites = try @import("metal_nemochonk_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
+    defer nc_suites.destroy();
+    const utq_proj = try @import("metal_utq_proj.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer utq_proj.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -586,14 +589,12 @@ pub fn main(init: std.process.Init) !u8 {
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
         try @import("metal_tfq5_moe_checks.zig").gates(mlx_tf_tfq5_moe, o.seed);
         try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
-        t.failed += try nc_wide.checkLayouts(o.seed);
+        t.failed += try nc_suites.checkPost(o.seed);
+        t.failed += try @import("metal_utq_fixtures.zig").run(a, init.io, device, queue, o.only);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
-    var lim: usize = 0;
-    if (o.limits) lim = try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only);
+    const lim: usize = if (o.limits) try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only) else 0;
     const t2 = std.Io.Clock.awake.now(init.io);
-    const g_ms: i64 = @intCast(@divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms));
-    const l_ms: i64 = @intCast(@divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms));
-    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, g_ms, l_ms });
+    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, @divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms), @divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms) });
     return if (t.problems() + lim == 0) 0 else 1;
 }

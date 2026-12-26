@@ -126,12 +126,7 @@ pub fn constNull(self: *Builder, ty: u32) u32 {
 
 pub fn constComposite(self: *Builder, ty: u32, elems: []const u32) u32 {
     const id = self.allocId();
-    var buf: [18]u32 = undefined;
-    std.debug.assert(elems.len <= 16);
-    buf[0] = ty;
-    buf[1] = id;
-    @memcpy(buf[2 .. 2 + elems.len], elems);
-    self.emitInst(&self.types_globals, Op.constant_composite, buf[0 .. 2 + elems.len]);
+    self.emitInstSplit(&self.types_globals, Op.constant_composite, &.{ ty, id }, elems);
     return id;
 }
 

@@ -277,14 +277,317 @@ test "cuda_tree: buildTreeMeta, packPathNibbles, isChainDraftParents, and makePa
     try t.expect(tr.isContiguousPath(&.{ 0, 1, 2 }));
     try t.expect(!tr.isContiguousPath(&.{ 0, 2, 4 }));
 
-    const nibs = try tr.packPathNibbles(&.{ 0, 2, 4 }, 6);
-    try t.expectEqual(@as(u64, 0x420), nibs);
+    try t.expectEqual(@as(u64, 0x420), try tr.packPathNibbles(&.{ 0, 2, 4 }, 6));
     try t.expectError(error.BadWindow, tr.packPathNibbles(&.{ 1, 2 }, 6));
     try t.expectError(error.BadWindow, tr.packPathNibbles(&.{ 0, 4, 2 }, 6));
 
     const pg = tr.makeParams(50, null, 15);
+    try t.expectEqual(@as(u64, 0), pg.seed);
+    try t.expectEqual(@as(u64, 50), pg.pos0);
+    try t.expectEqual(@as(f32, 0.60), pg.inv_t);
     try t.expectEqual(@as(f32, 0.0), pg.noise_w);
+    try t.expectEqual(@as(i32, 15), pg.max_nodes);
+    try t.expectEqual(@as(usize, 40), @sizeOf(tr.TreeParams));
+    try t.expectEqual(@as(usize, 16), @offsetOf(tr.TreeParams, "inv_t"));
+    try t.expectEqual(@as(usize, 20), @offsetOf(tr.TreeParams, "noise_w"));
+
+    for ([_]f64{ 0.0, -0.5, std.math.nan(f64) }) |bad_t| {
+        const p0 = tr.makeParams(50, .{ .temperature = bad_t, .seed = 99 }, 15);
+        try t.expectEqual(@as(u64, 0), p0.seed);
+        try t.expectEqual(@as(f32, 0.60), p0.inv_t);
+        try t.expectEqual(@as(f32, 0.0), p0.noise_w);
+    }
+
     const ps = tr.makeParams(50, .{ .temperature = 1.0, .seed = 42, .top_p = 0.95, .top_k = 64 }, 15);
     try t.expectEqual(@as(u64, 42), ps.seed);
-    try t.expectEqual(@as(f32, 0.7), ps.noise_w);
+    try t.expectEqual(@as(f32, 1.0), ps.inv_t);
+    try t.expectEqual(@as(f32, 0.0), ps.noise_w);
+    const p7 = tr.makeParams(50, .{ .temperature = 0.7, .seed = 7 }, 32);
+    try t.expectEqual(@as(f32, 0.0), p7.noise_w);
+    try t.expectEqual(@as(i32, 15), p7.max_nodes);
+    try t.expectApproxEqRel(@as(f32, @floatCast(1.0 / 0.7)), p7.inv_t, 1e-6);
+    const pt = tr.makeParams(50, .{ .temperature = 1e-9, .seed = 7 }, 0);
+    try t.expectEqual(@as(f32, 0.0), pt.noise_w);
+    try t.expectEqual(@as(f32, 1e6), pt.inv_t);
+    try t.expectEqual(@as(i32, 0), pt.max_nodes);
+}
+
+fn dfSm64(v: u64) u64 {
+    var x = v ^ (v >> 30);
+    x *%= 0xBF58_476D_1CE4_E5B9;
+    x ^= x >> 27;
+    x *%= 0x94D0_49BB_1331_11EB;
+    return x ^ (x >> 31);
+}
+
+fn dfUniform24(seed: u64, pos: u64, id: u32) f32 {
+    const base = dfSm64(dfSm64(seed +% 0x9E37_79B9_7F4A_7C15) ^ (pos *% 0xD1B5_4A32_D192_ED03));
+    const top: u32 = @intCast(dfSm64(base ^ @as(u64, id)) >> 40);
+    const u: f32 = (@as(f32, @floatFromInt(top)) + 0.5) * (1.0 / 16777216.0);
+    return @min(u, 0.99999994);
+}
+
+/// Host reference of df2_tree.cuh tf_mg_df_tree_walk over pre-combined slot candidate scores.
+fn hostWalkTree(
+    scores: []const [16]f32,
+    ids: []const [16]u32,
+    vocab: u32,
+    pr: @import("cuda_tree.zig").TreeParams,
+    out_drafts: *[15]u32,
+    out_parents: *[15]i32,
+) usize {
+    const Node = struct { cp: f32 = 0, tok: u32 = 0, dep: u32 = 0, par: i32 = -1, used: bool = false };
+    var fr: [64]Node = @splat(.{});
+    var f_len: usize = 0;
+    var emitted: usize = 0;
+    var exp_idx: i32 = -1;
+    var exp_slot: usize = 0;
+    var exp_cp: f32 = 1.0;
+    const max_n: usize = @min(@as(usize, @intCast(@max(pr.max_nodes, 0))), scores.len);
+
+    for (0..max_n) |_| {
+        if (exp_slot < scores.len) {
+            var cscore: [16]f32 = undefined;
+            var best: f32 = -std.math.inf(f32);
+            const draw_pos = pr.pos0 + @as(u64, @intCast(exp_slot));
+            for (0..16) |c| {
+                const raw = ids[exp_slot][c];
+                const ok = raw < vocab;
+                var sc: f32 = if (ok) scores[exp_slot][c] else -std.math.inf(f32);
+                if (ok and std.math.isFinite(sc)) {
+                    const g: f32 = if (pr.noise_w > 0.0) pr.noise_w * (-@log(-@log(dfUniform24(pr.seed, draw_pos, raw)))) else 0.0;
+                    sc = g + sc * pr.inv_t;
+                }
+                cscore[c] = if (std.math.isFinite(sc)) sc else -std.math.inf(f32);
+                best = @max(best, cscore[c]);
+            }
+            var cprob: [16]f32 = @splat(0);
+            var p_den: f32 = 0.0;
+            for (0..16) |c| if (std.math.isFinite(cscore[c]) and std.math.isFinite(best)) {
+                cprob[c] = @exp(cscore[c] - best);
+                p_den += cprob[c];
+            };
+            if (p_den > 0.0) for (0..16) |c| {
+                cprob[c] /= p_den;
+            };
+
+            const bcap = @min(@as(usize, @intCast(@max(if (exp_idx < 0) pr.root_branch else pr.deep_branch, 0))), 16);
+            var picked: u32 = 0;
+            for (0..bcap) |rk| {
+                var best_p: f32 = -1.0;
+                var best_c: ?usize = null;
+                for (0..16) |c| {
+                    if ((picked & (@as(u32, 1) << @intCast(c))) != 0) continue;
+                    if (ids[exp_slot][c] < vocab and cprob[c] > best_p) {
+                        best_p = cprob[c];
+                        best_c = c;
+                    }
+                }
+                const bc = best_c orelse break;
+                if (best_p <= 0.0) break;
+                picked |= (@as(u32, 1) << @intCast(bc));
+                const cp = exp_cp * best_p;
+                if (cp < pr.min_prob and !(emitted == 0 and f_len == 0 and rk == 0)) break;
+                var ins: usize = fr.len;
+                for (0..f_len) |j| if (!fr[j].used) {
+                    ins = j;
+                    break;
+                };
+                if (ins == fr.len and f_len < fr.len) {
+                    ins = f_len;
+                    f_len += 1;
+                } else if (ins == fr.len) {
+                    var worst_p = cp;
+                    for (0..fr.len) |j| if (fr[j].used and fr[j].cp < worst_p) {
+                        worst_p = fr[j].cp;
+                        ins = j;
+                    };
+                }
+                if (ins < fr.len) fr[ins] = .{ .cp = cp, .tok = ids[exp_slot][bc], .dep = @intCast(exp_slot), .par = exp_idx, .used = true };
+            }
+        }
+        var best_j: ?usize = null;
+        var best_cp: f32 = -1.0;
+        var best_dep: u32 = 99;
+        for (0..f_len) |j| if (fr[j].used and (fr[j].cp > best_cp or (fr[j].cp == best_cp and fr[j].dep < best_dep))) {
+            best_cp = fr[j].cp;
+            best_dep = fr[j].dep;
+            best_j = j;
+        };
+        const bj = best_j orelse break;
+        fr[bj].used = false;
+        out_drafts[emitted] = fr[bj].tok;
+        out_parents[emitted] = fr[bj].par;
+        exp_idx = @intCast(emitted);
+        exp_slot = @as(usize, fr[bj].dep) + 1;
+        exp_cp = fr[bj].cp;
+        emitted += 1;
+    }
+    return emitted;
+}
+
+fn synthTargetLogits(pos: u32, prev: u32, out: []f32) void {
+    const mode: usize = @intCast((@as(u64, pos) * 7 + @as(u64, prev) * 13 + 5) % out.len);
+    for (out, 0..) |*v, i| v.* = -4.0 + @as(f32, @floatFromInt((i * 5 + pos) % 7)) * 0.05;
+    out[mode] = 4.6;
+    out[(mode + 1) % out.len] = 2.1;
+    out[(mode + 2) % out.len] = 0.8;
+}
+
+fn synthDraftSlots(pos0: u32, anchor: u32, vocab: u32, scores: [][16]f32, ids: [][16]u32) void {
+    var prev = anchor;
+    for (0..scores.len) |s| {
+        const pos = pos0 + @as(u32, @intCast(s));
+        const mode: u32 = @intCast((@as(u64, pos) * 7 + @as(u64, prev) * 13 + 5) % vocab);
+        const margin: f32 = if (s == 0) 0.55 else 0.28;
+        for (0..16) |c| {
+            ids[s][c] = (mode + @as(u32, @intCast(c))) % vocab;
+            scores[s][c] = if (c == 0) margin else if (c == 1) margin * 0.65 else -0.05 * @as(f32, @floatFromInt(c));
+        }
+        prev = mode;
+    }
+}
+
+fn targetDraw(gpa: std.mem.Allocator, logits: []const f32, smp: ?@import("lanes").Sampling, pos: u32) !u32 {
+    if (smp) |s| if (s.temperature > 0.0) return @import("lanes").gpu_full.draw(gpa, logits, s, pos, null);
+    var best: f32 = -std.math.inf(f32);
+    var id: u32 = 0;
+    for (logits, 0..) |v, i| if (v > best) {
+        best = v;
+        id = @intCast(i);
+    };
+    return id;
+}
+
+fn runTreeRollout(
+    gpa: std.mem.Allocator,
+    smp: ?@import("lanes").Sampling,
+    override_noise: ?f32,
+    rb: i32,
+    db: i32,
+    out_tokens: []u32,
+) !struct { rounds: usize, accepted: usize } {
+    const tr = @import("cuda_tree.zig");
+    var logits: [32]f32 = undefined;
+    var d_scores: [8][16]f32 = undefined;
+    var d_ids: [8][16]u32 = undefined;
+    var drafts: [15]u32 = undefined;
+    var parents: [15]i32 = undefined;
+    var prev: u32 = 3;
+    var pos: u32 = 10;
+    var produced: usize = 0;
+    var rounds: usize = 0;
+    var accepted: usize = 0;
+
+    while (produced < out_tokens.len) {
+        var pr = tr.makeParams(pos, smp, 15);
+        if (override_noise) |nw| pr.noise_w = nw;
+        pr.root_branch = rb;
+        pr.deep_branch = db;
+        synthDraftSlots(pos, prev, 32, &d_scores, &d_ids);
+        const n_drafts = hostWalkTree(&d_scores, &d_ids, 32, pr, &drafts, &parents);
+        rounds += 1;
+
+        var cur_parent: i32 = -1;
+        var cur_tok = prev;
+        var cur_pos = pos;
+        while (produced < out_tokens.len) {
+            synthTargetLogits(cur_pos, cur_tok, &logits);
+            const drawn = try targetDraw(gpa, &logits, smp, cur_pos);
+            out_tokens[produced] = drawn;
+            produced += 1;
+            cur_tok = drawn;
+            cur_pos += 1;
+            var matched: ?i32 = null;
+            for (0..n_drafts) |j| if (parents[j] == cur_parent and drafts[j] == drawn) {
+                matched = @intCast(j);
+                break;
+            };
+            if (matched) |m| {
+                accepted += 1;
+                cur_parent = m;
+            } else break;
+        }
+        prev = cur_tok;
+        pos = cur_pos;
+    }
+    return .{ .rounds = rounds, .accepted = accepted };
+}
+
+test "cuda_tree: noise_w = 0 preserves lossless sampled verification, replay parity, and acceptance" {
+    const t = std.testing;
+    const gpa = t.allocator;
+    const tr = @import("cuda_tree.zig");
+    const lanes = @import("lanes");
+    const steps: usize = 24;
+    var solo: [steps]u32 = undefined;
+    var clean: [steps]u32 = undefined;
+    var replay: [steps]u32 = undefined;
+    var noisy: [steps]u32 = undefined;
+
+    for ([_]struct { rb: i32, db: i32 }{ .{ .rb = 1, .db = 1 }, .{ .rb = 6, .db = 4 } }) |shape| {
+        var clean_acc: usize = 0;
+        var noisy_acc: usize = 0;
+        for (101..117) |seed| {
+            const smp: lanes.Sampling = .{ .temperature = 1.0, .top_p = 0.95, .top_k = 64, .seed = seed };
+            var logits: [32]f32 = undefined;
+            var prev: u32 = 3;
+            for (0..steps) |k| {
+                synthTargetLogits(10 + @as(u32, @intCast(k)), prev, &logits);
+                solo[k] = try targetDraw(gpa, &logits, smp, 10 + @as(u32, @intCast(k)));
+                prev = solo[k];
+            }
+            const rc = try runTreeRollout(gpa, smp, null, shape.rb, shape.db, &clean);
+            const rr = try runTreeRollout(gpa, smp, null, shape.rb, shape.db, &replay);
+            const rn = try runTreeRollout(gpa, smp, 0.7, shape.rb, shape.db, &noisy);
+            try t.expectEqualSlices(u32, &solo, &clean);
+            try t.expectEqualSlices(u32, &solo, &replay);
+            try t.expectEqualSlices(u32, &solo, &noisy);
+            try t.expectEqual(rc.rounds, rr.rounds);
+            try t.expectEqual(rc.accepted, rr.accepted);
+            clean_acc += rc.accepted;
+            noisy_acc += rn.accepted;
+        }
+        try t.expect(clean_acc > noisy_acc);
+    }
+
+    var g_solo: [steps]u32 = undefined;
+    var g_tree: [steps]u32 = undefined;
+    var logits: [32]f32 = undefined;
+    var prev: u32 = 3;
+    for (0..steps) |k| {
+        synthTargetLogits(10 + @as(u32, @intCast(k)), prev, &logits);
+        g_solo[k] = try targetDraw(gpa, &logits, null, 10 + @as(u32, @intCast(k)));
+        prev = g_solo[k];
+    }
+    _ = try runTreeRollout(gpa, null, null, 6, 4, &g_tree);
+    try t.expectEqualSlices(u32, &g_solo, &g_tree);
+
+    var s_scores: [8][16]f32 = undefined;
+    var s_ids: [8][16]u32 = undefined;
+    synthDraftSlots(10, 3, 32, &s_scores, &s_ids);
+    var d1: [15]u32 = undefined;
+    var p1: [15]i32 = undefined;
+    var d2: [15]u32 = undefined;
+    var p2: [15]i32 = undefined;
+    const n1 = hostWalkTree(&s_scores, &s_ids, 32, tr.makeParams(10, .{ .temperature = 1.0, .seed = 101 }, 15), &d1, &p1);
+    const n2 = hostWalkTree(&s_scores, &s_ids, 32, tr.makeParams(10, .{ .temperature = 1.0, .seed = 102 }, 15), &d2, &p2);
+    try t.expectEqual(n1, n2);
+    try t.expectEqualSlices(u32, d1[0..n1], d2[0..n2]);
+    try t.expectEqualSlices(i32, p1[0..n1], p2[0..n2]);
+}
+
+test "muse_glimmer exl3: parses BobClawblaw mcg EXL3 config" {
+    const a = std.testing.allocator;
+    const exl3_json = try std.mem.replaceOwned(
+        u8,
+        a,
+        stock_q4_json,
+        "\"quant_method\": \"fractional_q4\",\n    \"bits\": 4,\n    \"group_size\": 256,\n    \"format\": \"packed\"",
+        "\"quant_method\": \"exl3\",\n    \"bits\": 4.0,\n    \"codebook\": \"mcg\"",
+    );
+    defer a.free(exl3_json);
+    const c = try cfg_mod.Config.parse(a, exl3_json, null);
+    try std.testing.expectEqual(cfg_mod.Quant.exl3, c.quant);
+    try std.testing.expectEqual(cfg_mod.Dtype.bf16, c.dtype);
 }

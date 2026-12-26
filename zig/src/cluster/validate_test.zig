@@ -90,6 +90,42 @@ test "config validate: a conflicting layout exits 1 and names the problem" {
     try std.testing.expectEqualStrings("", got.out);
 }
 
+test "config validate: ranks require unique node names even when nodes share a host" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const start =
+        \\{"schema":"tensorfold-cluster/1","cluster":"x",
+        \\"nodes":[{"name":"a","address":"host","backend":"cuda"},{"name":"b","address":"host","backend":"cuda"}],
+        \\"models":{"model":{"path":"/model",
+    ;
+    const Case = struct { fields: []const u8, problems: []const []const u8 = &.{} };
+    const cases = [_]Case{
+        .{ .fields = "\"nodes\":[\"b\",\"a\"]" },
+        .{ .fields = "\"mode\":\"disaggregated\",\"prefill\":[\"b\"],\"decode\":[\"a\"]" },
+        .{
+            .fields = "\"nodes\":[\"b\",\"b\"]",
+            .problems = &.{"models.model.nodes: node \"b\" is listed more than once"},
+        },
+        .{
+            .fields = "\"mode\":\"disaggregated\",\"prefill\":[\"b\",\"b\"],\"decode\":[\"a\",\"a\"]",
+            .problems = &.{
+                "models.model.prefill: node \"b\" is listed more than once",
+                "models.model.decode: node \"a\" is listed more than once",
+            },
+        },
+    };
+    for (cases) |case| {
+        const data = try std.mem.concat(a, u8, &.{ start, case.fields, "}}}" });
+        const file = try writeCluster(a, tmp, data);
+        const got = try run(a, &.{ "config", "validate", file });
+        try std.testing.expectEqual(@as(u8, if (case.problems.len == 0) 0 else 1), got.code);
+        for (case.problems) |problem| try std.testing.expect(has(got.err, problem));
+    }
+}
+
 test "config validate: a missing path exits 1 and includes the path tried" {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();

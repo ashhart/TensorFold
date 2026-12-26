@@ -8,8 +8,9 @@ extern fn tf_q4_node_attention([*]const u16, [*]const u16, [*]const u16, [*]cons
 pub fn delta(g: *n.G, w: n.Model.Linear, state: anytype, layer: usize, x: n.Tensor, y: n.Tensor) !void {
     const c = g.c;
     const l = state.layout.layers[layer];
-    const conv = n.view(u16, try state.current(l.conv));
-    const recurrent = n.view(f32, try state.current(l.recurrent));
+    // Like the CUDA kernels, the current frame is input only: a rejected or in-place window leaves it intact.
+    const conv = try g.a.dupe(u16, n.view(u16, try state.current(l.conv)));
+    const recurrent = try g.a.dupe(f32, n.view(f32, try state.current(l.recurrent)));
     const cw = n.vector(w.conv);
     const nw = n.vector(w.norm.buffer);
     const alog = n.vector(w.alog);

@@ -1,1 +1,0 @@
-RESULT head p2100 x14 (64 tok, alone, draft off): distinct=1 [14x3e02d]

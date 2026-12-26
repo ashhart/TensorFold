@@ -79,7 +79,7 @@ test "muse_glimmer cuda parity: weightless embed_norm, centered vs plain final R
             const nw = if (next_centered) &w_layer else &w_final;
             ref.postNormResidual(&res, &sub, &pw, nw, &next_out, 1e-8, 1e-5, next_centered, dt);
             var expect_next: [dim]u16 = undefined;
-            ref.rmsNormF32(&res, nw, &expect_next, 1e-5, next_centered, dt);
+            ref.rmsNormF32_512(&res, nw, &expect_next, 1e-5, next_centered, dt);
             try t.expectEqualSlices(u16, &expect_next, &next_out);
         }
     }
@@ -312,5 +312,64 @@ test "muse_glimmer cuda parity: 4-layer 3:1 hybrid dense micro-model with embed_
         try t.expect(!std.mem.eql(f32, &ref_logits, &try Run.forward(dt, &prompt_a, .{ .use_full_nope = false })));
         try t.expect(!std.mem.eql(f32, &ref_logits, &try Run.forward(dt, &prompt_a, .{ .use_embed_norm = false })));
         try t.expect(!std.mem.eql(f32, &ref_logits, &try Run.forward(dt, &prompt_a, .{ .plain_final_norm = false })));
+    }
+}
+
+test "muse_glimmer cuda parity: unified post-norm residual is 0-ULP identical with and without tap (planted controls)" {
+    const dim = 512;
+    for ([_]Dtype{ .bf16, .fp16 }) |dt| {
+        var res_init: [dim]f32 = undefined;
+        var sub: [dim]u16 = undefined;
+        var pw: [dim]u16 = undefined;
+        var nw: [dim]u16 = undefined;
+        for (&res_init, 0..) |*v, i| v.* = ref.round16(detF32(701, i) * 1.75, dt);
+        fill16(&sub, 702, 0.9, dt);
+        fill16(&pw, 703, 0.25, dt);
+        fill16(&nw, 704, 0.3, dt);
+
+        var res_plain = res_init;
+        var out_plain: [dim]u16 = undefined;
+        ref.postNormResidual(&res_plain, &sub, &pw, &nw, &out_plain, 1e-8, 1e-5, true, dt);
+
+        var res_tap = res_init;
+        var out_tap: [dim]u16 = undefined;
+        var tap: [dim]u16 = @splat(0);
+        ref.postNormResidualFull(&res_tap, &sub, &pw, &tap, &nw, &out_tap, 1e-8, 1e-5, true, dt);
+
+        try t.expectEqualSlices(u8, std.mem.asBytes(&res_plain), std.mem.asBytes(&res_tap));
+        try t.expectEqualSlices(u16, &out_plain, &out_tap);
+        for (0..dim) |d| try t.expectEqual(ref.store16(res_plain[d], dt), tap[d]);
+
+        // Planted negative control 1: unrounded FP32 residual (old tf_mg_post_norm_residual) diverges.
+        const ss_512 = blk: {
+            var tmp: [dim]f32 = undefined;
+            for (0..dim) |d| tmp[d] = ref.load16(sub[d], dt);
+            break :blk ref.blockSum512(&tmp, dt);
+        };
+        const inv_sub: f32 = 1.0 / @sqrt(ss_512 / @as(f32, @floatFromInt(dim)) + 1e-8);
+        var unrounded_diff: usize = 0;
+        for (0..dim) |d| {
+            const unrounded = res_init[d] + (ref.load16(sub[d], dt) * inv_sub) * (1.0 + ref.load16(pw[d], dt));
+            if (@as(u32, @bitCast(unrounded)) != @as(u32, @bitCast(res_plain[d]))) unrounded_diff += 1;
+        }
+        try t.expect(unrounded_diff > 0);
+
+        // Planted negative control 2: 256-thread vs 512-thread reduction order produces distinct sums.
+        var big: [4096]f32 = undefined;
+        for (&big, 0..) |*v, i| v.* = detF32(919, i) * (if (i % 7 == 0) @as(f32, 3.0) else @as(f32, 0.125));
+        var part256: [256]f32 = @splat(0.0);
+        for (big, 0..) |v, i| part256[i & 255] = @mulAdd(f32, v, v, part256[i & 255]);
+        var ss_256: f32 = 0.0;
+        for (0..8) |w| {
+            var lane = part256[w * 32 ..][0..32].*;
+            var off: usize = 16;
+            while (off > 0) : (off >>= 1) {
+                const prev = lane;
+                for (0..32) |l| lane[l] = prev[l] + prev[l ^ off];
+            }
+            ss_256 += lane[0];
+        }
+        const ss_512_big = ref.blockSum512(&big, dt);
+        try t.expect(@as(u32, @bitCast(ss_256)) != @as(u32, @bitCast(ss_512_big)));
     }
 }

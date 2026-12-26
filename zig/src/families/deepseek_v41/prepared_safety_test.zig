@@ -132,6 +132,15 @@ test "prepared safety: supported float projections retain their native half stor
         supported += @intFromBool(plain != null);
     }
     try t.expectEqual(@as(usize, 5), supported);
+    // an Engram layer's float wkv: its half storage in [N, K]; F32 or the transposed shape stay refused
+    const ek: usize = cfg.hashCols() * cfg.engram_head_dim;
+    const en: usize = (cfg.engram_max_ngram + 1) * cfg.hidden;
+    for ([_]pk.DType{ .bf16, .f16, .f32 }) |dtype| for ([_][2]usize{ .{ en, ek }, .{ ek, en } }, 0..) |shape, i| {
+        const info = tensorInfo(dtype, &shape);
+        const files = [_]geometry.File{.{ .name = "weights.safetensors", .size = info.start + info.nbytes, .data_start = 8 }};
+        const checked = geometry.tensor(&cfg, "layers.14.engram.wkv.weight", info, &files);
+        if (dtype != .f32 and i == 0) try checked else try t.expectError(error.BadPreparedManifest, checked);
+    };
     const mtp = tensorInfo(.f16, &.{ cfg.q_lora, cfg.hidden });
     const files = [_]geometry.File{.{ .name = "weights.safetensors", .size = mtp.start + mtp.nbytes, .data_start = 8 }};
     try t.expectError(error.BadPreparedManifest, geometry.tensor(&cfg, "mtp.0.attn.wq_a.weight", mtp, &files));

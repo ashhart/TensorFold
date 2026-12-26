@@ -1,9 +1,9 @@
-//! DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt and decode attention (16 heads x 512 dims, single-pass and Split-K).
+//! DeepSeek V4.1 opt-in Metal 4 NAX CSA2 prompt and decode attention (32-head prompt + 16-head decode/Split-K).
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 
-/// TF_DSV41_CSA2_NAX enables NAX CSA2 prompt and decode attention (follows TF_DSV41_NAX_TURBO on tensor-unit GPUs).
+/// TF_DSV41_CSA2_NAX overrides NAX CSA2 scope; unset follows TF_DSV41_NAX_TURBO or turbo (prefill only).
 pub const env_name = "TF_DSV41_CSA2_NAX";
 pub const head_dim: u32 = 512;
 pub const heads_per_group: u32 = 16;
@@ -21,6 +21,7 @@ pub const Bind = struct { q: Ref, w: Ref, c: Ref, i: Ref, m: Ref, sk: Ref, cs: R
 
 const Args = extern struct { rows: u32, heads: u32, scale: f32, splits: u32 = 1 };
 const names = [_][:0]const u8{ "tf_dsv41_attn_pre_nax_f32", "tf_dsv41_attn_pre_nax_bf16" };
+const names32 = [_][:0]const u8{ "tf_dsv41_attn_pre_nax32_f32", "tf_dsv41_attn_pre_nax32_bf16" };
 
 /// Whether the opt-in Metal 4 NAX CSA2 prompt path is enabled; malformed values are refused.
 pub fn chosen() !bool {
@@ -64,6 +65,7 @@ pub fn partsBytes() usize {
 
 pub const Pipelines = struct {
     pre: [2]mtl.Pipeline,
+    pre32: [2]mtl.Pipeline,
     segs: mtl.Pipeline,
     part: mtl.Pipeline,
     part_segs: mtl.Pipeline,
@@ -82,6 +84,10 @@ pub const Pipelines = struct {
         errdefer f32_pipe.deinit();
         const bf16_pipe = try mtl.Pipeline.init(device, lib, names[1], false);
         errdefer bf16_pipe.deinit();
+        const f32_32 = try mtl.Pipeline.init(device, lib, names32[0], false);
+        errdefer f32_32.deinit();
+        const bf16_32 = try mtl.Pipeline.init(device, lib, names32[1], false);
+        errdefer bf16_32.deinit();
         const segs_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_segs_bf16", false);
         errdefer segs_pipe.deinit();
         const part_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_part", false);
@@ -91,11 +97,12 @@ pub const Pipelines = struct {
         const merge_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_merge_bf16", false);
         errdefer merge_pipe.deinit();
         const parts = try device.buffer(partsBytes(), mtl.ResourceOptions.private);
-        return .{ .pre = .{ f32_pipe, bf16_pipe }, .segs = segs_pipe, .part = part_pipe, .part_segs = part_segs_pipe, .merge = merge_pipe, .parts = parts };
+        return .{ .pre = .{ f32_pipe, bf16_pipe }, .pre32 = .{ f32_32, bf16_32 }, .segs = segs_pipe, .part = part_pipe, .part_segs = part_segs_pipe, .merge = merge_pipe, .parts = parts };
     }
 
     pub fn deinit(p: *Pipelines) void {
         for (p.pre) |x| x.deinit();
+        for (p.pre32) |x| x.deinit();
         p.segs.deinit();
         p.part.deinit();
         p.part_segs.deinit();
@@ -118,11 +125,16 @@ fn encodeMerge(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, arg
 
 pub fn encodePrompt(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call) !void {
     try check(c);
-    e.setPipeline(p.pre[@backingInt(c.out)]);
+    const use32 = c.heads >= 32 and c.heads % 32 == 0 and c.rows >= 8;
+    e.setPipeline(if (use32) p.pre32[@backingInt(c.out)] else p.pre[@backingInt(c.out)]);
     const refs = [_]Ref{ b.q, b.w, b.c, b.i, b.m, b.sk, b.cs, b.o };
     for (refs, 0..) |r, n| e.setBuffer(r.buf, r.off, n);
     e.setValue(Args{ .rows = c.rows, .heads = c.heads, .scale = scale(), .splits = 1 }, 8);
-    e.dispatchGroups(mtl.Size.of(c.heads / heads_per_group, c.rows, 1), mtl.Size.of(threads, 1, 1));
+    if (use32) {
+        e.dispatchGroups(mtl.Size.of(c.heads / 32, c.rows, 1), mtl.Size.of(256, 1, 1));
+    } else {
+        e.dispatchGroups(mtl.Size.of(c.heads / heads_per_group, c.rows, 1), mtl.Size.of(threads, 1, 1));
+    }
 }
 
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, b: Bind, c: Call, max_keys: u32) !void {
@@ -207,4 +219,69 @@ test "dsv41 csa2 nax decode splits stay row-independent across 1..16 rows and fi
         }
     }
     try std.testing.expect(std.mem.indexOf(u8, sources.dsv41.csa2_nax, "tf_dsv41_attn_dec_nax_part_segs") != null);
+}
+
+fn hasToken(text: []const u8, word: []const u8) bool {
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, text, at, word)) |i| : (at = i + 1) {
+        const before = i == 0 or !(std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_');
+        const end = i + word.len;
+        const after = end == text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '_');
+        if (before and after) return true;
+    }
+    return false;
+}
+
+test "dsv41 csa2 nax kernels keep the base BF16 p1 + p2 probability pair and accumulation" {
+    const src = sources.dsv41.csa2_nax;
+    for ([_][]const u8{ "half", "half4", "exp2", "LOG2E", "HI_PREC", "M_IS_LOG2", "mma_16x32x32" }) |w| {
+        try std.testing.expect(!hasToken(src, w));
+    }
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "frag<bfloat> p1[2], p2[2];"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "const bfloat b1 = bfloat(p);"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "p2[kb][e] = bfloat(p - float(b1));"));
+    const pv1 = std.mem.indexOf(u8, src, "mma_16x32<false, false>(acc[c][0], acc[c][1], p1[kb], v0, v1);").?;
+    const pv2 = std.mem.indexOf(u8, src, "mma_16x32<false, false>(acc[c][0], acc[c][1], p2[kb], v0, v1);").?;
+    try std.testing.expect(pv1 < pv2);
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, src, "threadgroup int keyrow[2][32];"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, src, "threadgroup int keyrow[32];"));
+    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, src, "nax_accum("));
+}
+
+fn bfRound(x: f32) f32 {
+    const u: u32 = @bitCast(x);
+    return @bitCast((u + 0x7fff + ((u >> 16) & 1)) & 0xffff0000);
+}
+
+fn halfPair(x: f32) f32 {
+    const h1: f16 = @floatCast(x);
+    const h2: f16 = @floatCast(x - @as(f32, h1));
+    return @as(f32, h1) + @as(f32, h2);
+}
+
+test "dsv41 csa2 nax BF16 pair keeps P = 2^-30 exact where an FP16 pair flushes it to zero" {
+    var p: f32 = 0x1p-30;
+    std.mem.doNotOptimizeAway(&p);
+    const b1 = bfRound(p);
+    try std.testing.expectEqual(@as(u32, 0x30800000), @as(u32, @bitCast(b1 + bfRound(p - b1))));
+    try std.testing.expectEqual(@as(f32, 0), halfPair(p));
+}
+
+test "dsv41 csa2 nax BF16 QKV fixture with score -22.627417 yields base output 0xb324" {
+    // Window key 0 is zero, key 1 has dimension 0 = -512 (keys are values), sink score 0, Q dimension 0 = 1.
+    var key: f32 = -512;
+    std.mem.doNotOptimizeAway(&key);
+    const score = key * scale();
+    try std.testing.expectApproxEqAbs(@as(f32, -22.627417), score, 1e-5);
+    const m: f32 = 0;
+    const p = @exp(score - m);
+    const b1 = bfRound(p);
+    const b2 = bfRound(p - b1);
+    const l = 1.0 + p;
+    const af = @exp(m - m);
+    const es = @exp(@as(f32, 0) - m);
+    const out = (b1 * key + b2 * key) * (af / @mulAdd(f32, l, af, es));
+    try std.testing.expectEqual(@as(u16, 0xb324), @as(u16, @truncate(@as(u32, @bitCast(bfRound(out))) >> 16)));
+    const lossy = (halfPair(p) * key) * (af / @mulAdd(f32, l, af, es));
+    try std.testing.expectEqual(@as(f32, 0), @abs(bfRound(lossy)));
 }

@@ -24,6 +24,13 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
 /// The family's host regressions (shares, EXL3 cuts and admission, config, kernel geometry, the link header) in `all`.
 pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
     const family = module(b, host, .debug, cuda, core, lanes);
+    // the shared forward schedule's layer order on a recording binding, and its CUDA binding compiled for real
+    const sched_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/minimax_m3/forward_schedule_test.zig"), .target = host, .optimize = .debug }) }));
+    b.step("test-minimax-m3-forward-host", "MiniMax-M3's shared forward layer order on a recording binding, no GPU").dependOn(&sched_run.step);
+    all.dependOn(&sched_run.step);
+    const bind = b.addObject(.{ .name = "minimax-forward-cuda-binding", .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/minimax_forward_bindings.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "family", .module = family }} }) });
+    b.step("check-minimax-forward-cuda-binding", "Compile MiniMax-M3's shared forward schedule over the CUDA binding").dependOn(&bind.step);
+    all.dependOn(&bind.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = family }));
     b.step("test-minimax-cuda-host", "MiniMax-M3.1-Flash's CUDA backend host regressions (no GPU work)").dependOn(&run.step);
     all.dependOn(&run.step);

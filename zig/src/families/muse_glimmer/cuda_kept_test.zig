@@ -7,17 +7,19 @@ const fwd = @import("cuda_forward.zig");
 const df2 = @import("cuda_dflash2.zig");
 const t = std.testing;
 
-const Recorder = struct {
+pub const Recorder = struct {
     var taps: u64 = 0;
     var positions: [5]u64 = @splat(0);
     var slots: [5]u32 = @splat(0);
-    var rows: [5]u32 = @splat(0);
-    var fc_calls: usize = 0;
-    var kv_calls: usize = 0;
+    pub var rows: [5]u32 = @splat(0);
+    pub var fc_calls: usize = 0;
+    pub var kv_calls: usize = 0;
     var compact_calls: usize = 0;
     var graph_launches: usize = 0;
+    var graph_destroys: usize = 0;
+    var fail_launch: bool = false;
 
-    fn reset() void {
+    pub fn reset() void {
         taps = 0;
         positions = @splat(0);
         slots = @splat(0);
@@ -26,13 +28,15 @@ const Recorder = struct {
         kv_calls = 0;
         compact_calls = 0;
         graph_launches = 0;
+        graph_destroys = 0;
+        fail_launch = false;
     }
 
     fn arg(comptime T: type, params: [*]?*anyopaque, i: usize) T {
         return @as(*const T, @ptrCast(@alignCast(params[i].?))).*;
     }
 
-    fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+    pub fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         const a = params.?;
         switch (@intFromPtr(f.?)) {
             1 => {
@@ -63,33 +67,44 @@ const Recorder = struct {
         return cuda.abi.success;
     }
 
-    fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
+    pub fn begin(_: cuda.abi.Stream, _: cuda.abi.CaptureMode) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn end(_: cuda.abi.Stream, out: *cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
+    pub fn instantiate(out: *cuda.abi.GraphExec, _: cuda.abi.Graph, _: c_ulonglong) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(1);
         return cuda.abi.success;
     }
-    fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
+    pub fn destroyGraph(_: cuda.abi.Graph) callconv(.c) cuda.abi.Result {
         return cuda.abi.success;
     }
-    fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+    pub fn destroyExec(_: cuda.abi.GraphExec) callconv(.c) cuda.abi.Result {
+        graph_destroys += 1;
         return cuda.abi.success;
     }
-    fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn replay(_: cuda.abi.GraphExec, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         graph_launches += 1;
+        // 600 = CUDA_ERROR_NOT_READY: fails launchOn without triggering an error log.
+        if (fail_launch) return 600;
         return cuda.abi.success;
     }
-    fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    pub fn errName(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+        out.* = "CUDA_ERROR_INVALID_VALUE";
+        return cuda.abi.success;
+    }
+    pub fn errStr(_: cuda.abi.Result, out: *?[*:0]const u8) callconv(.c) cuda.abi.Result {
+        out.* = "injected failure";
+        return cuda.abi.success;
+    }
+    pub fn upload(dst: cuda.abi.DevicePtr, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         const bytes: [*]u8 = @ptrFromInt(dst);
         @memcpy(bytes[0..n], @as([*]const u8, @ptrCast(src.?))[0..n]);
         return cuda.abi.success;
     }
-    fn function(d: *const cuda.Driver, id: usize) cuda.Function {
+    pub fn function(d: *const cuda.Driver, id: usize) cuda.Function {
         return .{ .d = d, .handle = @ptrFromInt(id) };
     }
 };
@@ -104,6 +119,8 @@ fn checkKept(row_off: u32, tree: bool) !void {
     d.api.cuGraphDestroy = Recorder.destroyGraph;
     d.api.cuGraphExecDestroy = Recorder.destroyExec;
     d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
     d.api.cuMemcpyHtoDAsync_v2 = Recorder.upload;
     const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
 
@@ -150,10 +167,8 @@ fn checkKept(row_off: u32, tree: bool) !void {
     dr.v_tmp = 0;
     dr.splitk_buf = 0;
     dr.ring_size = df2.default_ring_size;
-    dr.ctx_graphs = @splat(null);
-    dr.ctx_graph_slot = @splat(std.math.maxInt(u32));
-    dr.ctx_graph_pos = @splat(0);
-    defer for (&dr.ctx_graphs) |*graph| if (graph.*) |*g| g.deinit();
+    dr.ctx_graphs = .{};
+    defer dr.ctx_graphs.deinit();
 
     var w: @import("cuda_weights.zig").Weights = undefined;
     w.config.layers = 1;
@@ -171,6 +186,7 @@ fn checkKept(row_off: u32, tree: bool) !void {
     engine.drafter = &dr;
     engine.host_pos = &host_pos;
     engine.sc.positions = @intFromPtr(&positions);
+    engine.sc.kv_layers = 0;
     engine.sc.kv_layers = 0;
     engine.tree_ops = .{ .rope_kv_write_tree = undefined, .kv_compact_path = Recorder.function(&d, 5) };
     var mg: backend.MuseGlimmer = .{
@@ -261,4 +277,259 @@ test "CUDA kept context offsets the second stream by seventeen rows once" {
 }
 test "CUDA kept tree context aligns compacted taps and positions at row zero" {
     try checkKept(17, true);
+}
+
+test "CUDA multi-stream DFlash-2 context graph cache avoids thrashing and promotes steady offsets" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernel = Recorder.launch;
+    d.api.cuStreamBeginCapture_v2 = Recorder.begin;
+    d.api.cuStreamEndCapture = Recorder.end;
+    d.api.cuGraphInstantiateWithFlags = Recorder.instantiate;
+    d.api.cuGraphDestroy = Recorder.destroyGraph;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
+    d.api.cuMemcpyHtoDAsync_v2 = Recorder.upload;
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    var ops: @import("cuda_kernels.zig").Ops = undefined;
+    ops.rmsnorm = Recorder.function(&d, 3);
+    var q4: @import("cuda_q4_kernels.zig").Q4Ops = undefined;
+    q4.gemm_mma_bn64 = Recorder.function(&d, 1);
+    q4.qkvg_mma = Recorder.function(&d, 2);
+    const hidden = 256;
+    const ntaps = 3;
+    var tap_rows: [32 * ntaps * hidden]u16 = @splat(0);
+    var positions: [32]i64 = undefined;
+    for (&positions, 0..) |*v, i| v.* = @intCast(100 + i);
+    var kc: [5]u64 = @splat(0);
+    var vc: [5]u64 = @splat(0);
+    var layers: [5]std.meta.Elem(@FieldType(df2.Drafter, "layers")) = undefined;
+    for (&layers) |*ly| {
+        ly.k_proj = .{ .q4 = .{} };
+        ly.v_proj = .{ .q4 = .{} };
+        ly.q_norm = 0;
+        ly.k_norm = 0;
+    }
+
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .hidden = hidden, .ntaps = ntaps };
+    dr.base_ops = &ops;
+    dr.q4_ops = &q4;
+    dr.df_ops.qk_norm_rope_kv = Recorder.function(&d, 4);
+    dr.fc = .{ .q4 = .{} };
+    dr.hidden_norm = 0;
+    dr.layers = &layers;
+    dr.kc = &kc;
+    dr.vc = &vc;
+    dr.taps_buf = @intFromPtr(&tap_rows);
+    dr.ctx_raw = 0;
+    dr.ctx = 0;
+    dr.q = 0;
+    dr.k_tmp = 0;
+    dr.v_tmp = 0;
+    dr.splitk_buf = 0;
+    dr.ring_size = df2.default_ring_size;
+    dr.ctx_graphs = .{};
+    defer dr.ctx_graphs.deinit();
+
+    const pos_ptr = @intFromPtr(&positions);
+    // Alternating slots 0 and 1 at row_off=0 capture once each, then replay without thrashing.
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 0, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 0, 0, 3, pos_ptr);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 0, 3, pos_ptr);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.captures);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.replays);
+
+    // Steady multi-stream offset (row_off=16): 1st call runs eager, 2nd promotes, 3rd replays.
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 2), dr.ctx_graphs.captures);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.captures);
+    Recorder.reset();
+    try dr.encodeContextUpdateAt(s, 1, 16, 4, pos_ptr);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.captures);
+    try t.expectEqual(@as(u64, 3), dr.ctx_graphs.replays);
+}
+
+test "DraftGraphCache holds distinct multi-stream slots and evicts LRU cleanly" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    var cache: df2.DraftGraphCache = .{};
+    defer cache.deinit();
+
+    // Fill 4 concurrent stream slots; all 4 must hit without eviction.
+    for (0..4) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        cache.tick += 1;
+        const v = cache.allocVictim();
+        v.* = .{ .valid = true, .key = key, .exec = .{ .d = &d, .handle = @ptrFromInt(i + 1) }, .used = cache.tick };
+        cache.captures += 1;
+    }
+    for (0..4) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        try t.expect(cache.find(key) != null);
+    }
+    // Distinct use_tree mode for same slot is keyed separately.
+    try t.expect(cache.find(.{ .slot = 0, .verify_ids = 0, .verify_pos = 0, .use_tree = true }) == null);
+
+    // Fill remaining entries to capacity, then verify LRU eviction replaces slot 0 (oldest).
+    for (4..df2.max_draft_graphs) |i| {
+        const key: df2.DraftGraphKey = .{ .slot = @intCast(i), .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        cache.tick += 1;
+        const v = cache.allocVictim();
+        v.* = .{ .valid = true, .key = key, .exec = .{ .d = &d, .handle = @ptrFromInt(i + 1) }, .used = cache.tick };
+    }
+    const extra_key: df2.DraftGraphKey = .{ .slot = 99, .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+    cache.tick += 1;
+    const victim = cache.allocVictim();
+    victim.* = .{ .valid = true, .key = extra_key, .exec = .{ .d = &d, .handle = @ptrFromInt(100) }, .used = cache.tick };
+    try t.expect(cache.find(.{ .slot = 0, .verify_ids = 0, .verify_pos = 0, .use_tree = false }) == null);
+    try t.expect(cache.find(extra_key) != null);
+}
+
+test "CtxGraphCache does not double-destroy when cuGraphLaunch fails after capture" {
+    var d: cuda.Driver = undefined;
+    d.func_name = null;
+    d.api.cuLaunchKernel = Recorder.launch;
+    d.api.cuStreamBeginCapture_v2 = Recorder.begin;
+    d.api.cuStreamEndCapture = Recorder.end;
+    d.api.cuGraphInstantiateWithFlags = Recorder.instantiate;
+    d.api.cuGraphDestroy = Recorder.destroyGraph;
+    d.api.cuGraphExecDestroy = Recorder.destroyExec;
+    d.api.cuGraphLaunch = Recorder.replay;
+    d.api.cuGetErrorName = Recorder.errName;
+    d.api.cuGetErrorString = Recorder.errStr;
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+
+    var ops: @import("cuda_kernels.zig").Ops = undefined;
+    ops.rmsnorm = Recorder.function(&d, 3);
+    var q4: @import("cuda_q4_kernels.zig").Q4Ops = undefined;
+    q4.gemm_mma_bn64 = Recorder.function(&d, 1);
+    q4.qkvg_mma = Recorder.function(&d, 2);
+    const hidden = 256;
+    const ntaps = 3;
+    var tap_rows: [16 * ntaps * hidden]u16 = @splat(0);
+    var positions: [16]i64 = @splat(100);
+    var kc: [5]u64 = @splat(0);
+    var vc: [5]u64 = @splat(0);
+    var layers: [5]std.meta.Elem(@FieldType(df2.Drafter, "layers")) = undefined;
+    for (&layers) |*ly| {
+        ly.k_proj = .{ .q4 = .{} };
+        ly.v_proj = .{ .q4 = .{} };
+        ly.q_norm = 0;
+        ly.k_norm = 0;
+    }
+
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .hidden = hidden, .ntaps = ntaps };
+    dr.base_ops = &ops;
+    dr.q4_ops = &q4;
+    dr.df_ops.qk_norm_rope_kv = Recorder.function(&d, 4);
+    dr.fc = .{ .q4 = .{} };
+    dr.hidden_norm = 0;
+    dr.layers = &layers;
+    dr.kc = &kc;
+    dr.vc = &vc;
+    dr.taps_buf = @intFromPtr(&tap_rows);
+    dr.ctx_raw = 0;
+    dr.ctx = 0;
+    dr.q = 0;
+    dr.k_tmp = 0;
+    dr.v_tmp = 0;
+    dr.splitk_buf = 0;
+    dr.ring_size = df2.default_ring_size;
+    dr.ctx_graphs = .{};
+
+    Recorder.reset();
+    Recorder.fail_launch = true;
+    try t.expectError(error.NotReady, dr.encodeContextUpdateAt(s, 0, 0, 2, @intFromPtr(&positions)));
+    // Ownership was already transferred to the cache entry, so launch failure must not destroy it yet.
+    try t.expectEqual(@as(usize, 0), Recorder.graph_destroys);
+    try t.expectEqual(@as(u64, 1), dr.ctx_graphs.captures);
+    dr.ctx_graphs.deinit();
+    // Exactly one destroy on deinit (no double-destroy).
+    try t.expectEqual(@as(usize, 1), Recorder.graph_destroys);
+}
+
+const Loaded = struct { q4: bool = false, exl3: bool = false, drafter: bool = true, logit_rows: usize = 128 };
+
+fn factsOf(x: Loaded) lanes.Model {
+    var d: cuda.Driver = undefined;
+    var w: @import("cuda_weights.zig").Weights = undefined;
+    w.q4 = if (x.q4) @as(@import("cuda_q4.zig").Q4Weights, undefined) else null;
+    w.exl3 = if (x.exl3) @as(@import("cuda_exl3.zig").Exl3Weights, undefined) else null;
+    var kv: @import("cuda_kv.zig").KvCache = undefined;
+    kv.streams = 8;
+    var dr: df2.Drafter = undefined;
+    dr.c = .{ .block_size = 16 };
+    var engine: fwd.Engine = undefined;
+    engine.w = &w;
+    engine.kv = &kv;
+    engine.max_logit_rows = x.logit_rows;
+    engine.drafter = if (x.drafter) &dr else null;
+    const mg: backend.MuseGlimmer = .{
+        .gpa = t.allocator,
+        .d = &d,
+        .engine = &engine,
+        .free_slots = &.{},
+        .slot_logits = &.{},
+        .slot_snap_id = &.{},
+        .slot_snap_at = &.{},
+        .host_logits = &.{},
+    };
+    return mg.facts();
+}
+
+test "MuseGlimmer.facts enables multi-stream chain safety and suffix-first copy cascade" {
+    const m = factsOf(.{});
+    try t.expect(m.copy_drafts);
+    try t.expect(m.root_copies);
+    try t.expect(m.copy_first);
+    try t.expect(m.shared_copy_ramp);
+    try t.expect(!m.shared_trees);
+    try t.expect(m.draft_streams);
+    try t.expectEqual(@as(u32, 64), m.first_copy_rows);
+    try t.expectEqual(@as(u32, 128), m.exact_width);
+    try t.expectEqual(@as(u32, 8), m.max_streams);
+}
+
+test "MuseGlimmer.facts gives long-held patterns 64 rows on Q4 with a drafter and room for them, else none" {
+    var cfg = try lanes.Config.init(t.allocator, factsOf(.{ .q4 = true }), 128, 127);
+    defer cfg.deinit(t.allocator);
+    try t.expectEqual(@as(u32, 64), cfg.pattern_rows);
+    try t.expect(cfg.family_mtp and cfg.root_copies);
+    for ([_]Loaded{ .{}, .{ .exl3 = true }, .{ .q4 = true, .drafter = false }, .{ .q4 = true, .logit_rows = 63 } }) |x| {
+        try t.expectEqual(@as(u32, 0), factsOf(x).pattern_rows);
+    }
+}
+
+/// Expected tokens a ms after `held` landings: k more land with chance (held + 1) / (held + 1 + k).
+fn patternRate(held: usize, rows: usize) f64 {
+    var expected: f64 = 0;
+    const seen: f64 = @floatFromInt(held + 1);
+    for (0..rows) |k| expected += seen / (seen + @as(f64, @floatFromInt(k)));
+    for (@import("cuda_tree.zig").df_window_costs) |c| if (c.width == rows) return expected / c.ms;
+    unreachable;
+}
+
+test "muse_glimmer window costs: 64 pattern rows beat 16 after two windows held, not after one, and 32 never do" {
+    const tail = lanes.tail_pattern;
+    const hold = tail.proven_windows * backend.pattern_rows;
+    for (1..tail.max_period + 1) |stride| {
+        // a pattern's first stride sets it, so only the tokens after it are landings
+        try t.expect(patternRate(hold - stride, 64) > patternRate(hold - stride, 16));
+        try t.expect(patternRate(backend.pattern_rows - stride, 64) < patternRate(backend.pattern_rows - stride, 16));
+    }
+    for ([_]usize{ 16, 128, 1024, 1 << 20 }) |held| try t.expect(patternRate(held, 32) < patternRate(held, 16));
 }

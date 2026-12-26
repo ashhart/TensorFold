@@ -15,7 +15,16 @@ pub const text = sources.core_exl3_projection ++ sources.dsv41.experts_exl3;
 pub const lean_text = text ++ sources.dsv41.experts_exl3_lean;
 
 /// Each matrix's `exl3_projection.ExpertDescriptor` by expert id, one for each of the call's experts.
-pub const Tables = struct { gate: Ref, up: Ref, down: Ref, count: u32 };
+pub const Tables = struct {
+    gate: Ref,
+    up: Ref,
+    down: Ref,
+    count: u32,
+    /// Set by the loader when no matrix is mul1; false when unknown.
+    no_mul1: bool = false,
+    /// Set by the loader when every matrix is halves-5 mcg at full width (reserved 0); false when unknown.
+    h5_mcg: bool = false,
+};
 
 const Args = extern struct { k: u32, n: u32, pairs: u32, experts: u32, limit: f32 = 0 };
 

@@ -8,6 +8,7 @@ const tool_specs = @import("tool_specs.zig");
 const lfm2 = @import("tool_grammar_lfm2.zig");
 const deepseek = @import("tool_grammar_deepseek.zig");
 const inkling = @import("tool_grammar_inkling.zig");
+const atem = @import("tool_grammar_atem.zig");
 const max_text = @import("grammar.zig").max_text;
 const Server = @import("server.zig").Server;
 const Value = json.Value;
@@ -47,6 +48,13 @@ const mm = "]<]minimax[>[";
 pub fn structure(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, thinking: bool) errors.Refused!api.Structure {
     const rendered = try probed(srv, cx);
     if (@import("chat_inkling2.zig").enabled(srv) and inkling.isNative(rendered, probe)) return native(srv, cx, tools, parallel, thinking);
+    if (srv.recipients and atem.isNative(rendered, probe, key)) if (try atem.build(cx.a, tools, parallel, thinking and !@import("recipient_grammar.zig").thoughtIsLast(srv))) |text| {
+        try fits(cx, text);
+        const reason = try std.fmt.allocPrint(cx.a, "tool_choice \"required\" or a named function on backend '{s}'", .{srv.backendName()});
+        var st = try srv.compiledStructure(cx, .structural_tag, text, reason, false);
+        st.field = "tool_choice";
+        return st;
+    };
     const s = style(rendered) orelse .json; // unrecognized markup uses the canonical call form the parser accepts
     const markup = lfm2.isStyle(rendered, probe, key);
     // measured for one call: parallel calls repeat that call's rule, and the limit counts each tool once
@@ -332,6 +340,7 @@ pub fn node(a: Allocator, kind: []const u8, entries: []const struct { []const u8
 
 test {
     _ = inkling;
+    _ = atem;
 }
 
 test "the probe call's markup picks the style" {

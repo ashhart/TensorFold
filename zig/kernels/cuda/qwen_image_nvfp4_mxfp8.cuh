@@ -1,4 +1,5 @@
 #pragma once
+#include "common/image_parts.cuh"
 // Pre-packed 2-kernel sm_121a MXFP8 FlashAttention-2 (tf_qi_pack_kv_mxfp8 + tf_qi_fa2_mxfp8_prepacked_w8).
 namespace tf_qi_fa2_fp8 {
 
@@ -8,6 +9,9 @@ using qmm_frag::cp16z;
 using qmm_frag::ldmatrix4;
 using tf_common::cp_wait;
 using tf_common::mma_mx_e4m3;
+using tf_image_parts::ex2_approx;
+using tf_image_parts::fp8_exp;
+using tf_image_parts::pow2_f32;
 
 constexpr int D = 128;
 constexpr int C16 = D / 8;    // 16 uint4s per BF16 row
@@ -17,25 +21,6 @@ constexpr int SLOT_DATA_U4 = 512; // 64 * 8 uint4 = 8 KiB
 constexpr int SLOT_SC_U4 = 16;    // 256 uint8 = 16 uint4
 constexpr int SLOT_STRIDE_U4 = SLOT_DATA_U4 + SLOT_SC_U4; // 528 uint4 = 8448 B
 constexpr float LOG2E = 1.4426950408889634f;
-
-__device__ __forceinline__ float ex2_approx(float x) {
-    float y;
-    asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(x));
-    return y;
-}
-
-__device__ __forceinline__ int fp8_exp(float amax) {
-    const float p = fmaxf(amax, 1e-4f) * (1.0f / 448.0f);
-    const uint32_t b = __float_as_uint(p);
-    int e = (int)((b >> 23) & 0xffu) - 127 + ((b & 0x7fffffu) != 0u ? 1 : 0);
-    if (e < -120) e = -120;
-    if (e > 120) e = 120;
-    return e;
-}
-
-__device__ __forceinline__ float pow2_f32(int e) {
-    return __uint_as_float((uint32_t)(e + 127) << 23);
-}
 
 __device__ __forceinline__ uint32_t pack_e4m3x4(float v0, float v1, float v2, float v3) {
     const __nv_fp8x2_storage_t p0 = __nv_cvt_float2_to_fp8x2(make_float2(v0, v1), __NV_SATFINITE, __NV_E4M3);

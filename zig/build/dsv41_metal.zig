@@ -119,10 +119,28 @@ pub fn hostSteps(b: *std.Build) void {
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
+    const prompt_sets = b.step("test-dsv41-prompt-sets-host", "Prompt staging identity and overwrite failures in Debug and ReleaseSafe");
+    const ix_i8 = b.step("test-dsv41-ix-i8-host", "INT8 prompt indexer against the stated order, bit for bit, in Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .debug, .ReleaseSafe }) |mode| {
+        const pkg = if (mode == .debug) p else package(b, metal, sources, mode);
+        prompt_sets.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"prompt_sets_test"} })).step);
+        ix_i8.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pkg.pkg, .filters = &.{"dsv41 ix int8 (issue 11798)"} })).step);
+    }
+    b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"non-BOS Metal:"} })).step);
+    const mk_dir = "zig/src/families/deepseek_v41/metal/";
+    const mk_fake = b.createModule(.{ .root_source_file = b.path(mk_dir ++ "markov_fake_metal.zig"), .target = b.graph.host });
+    const mk_root = b.createModule(.{ .root_source_file = b.path(mk_dir ++ "markov_overlap_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = mk_fake }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = p.host } } });
+    const mk_step = b.step("test-dsv41-markov-overlap-host", "DeepSeek-V4.1 Metal: one ask's GPU top-K select beside the full-vocab Markov chain");
+    mk_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mk_root })).step);
     if (b.graph.host.result.os.tag != .macos) {
         const host_step = b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal package host checks without a device");
         const host_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
         host_step.dependOn(&host_run.step);
+        host_step.dependOn(mk_step);
+        const fp8_dir = "zig/src/families/deepseek_v41/metal/";
+        const fp8_fake = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_dispatch_fake_metal.zig"), .target = b.graph.host });
+        const fp8_root = b.createModule(.{ .root_source_file = b.path(fp8_dir ++ "fp8_nax_dec_dispatch_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fp8_fake }, .{ .name = "kernel_sources", .module = sources } } });
+        host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fp8_root })).step);
         const lanes_test = b.createModule(.{
             .root_source_file = b.path("zig/src/families/deepseek_v41/serve_lanes_test.zig"),
             .target = b.graph.host,
@@ -131,6 +149,9 @@ pub fn hostSteps(b: *std.Build) void {
             .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "engine_api", .module = p.host.import_table.get("engine_api").? }, .{ .name = "lanes", .module = p.host.import_table.get("lanes").? }, .{ .name = "tokenizer", .module = p.host.import_table.get("tokenizer").? }, .{ .name = "sessions", .module = p.host.import_table.get("sessions").? } },
         });
         host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes_test })).step);
+        const lanes_safe = b.createModule(.{ .root_source_file = lanes_test.root_source_file, .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+        for (lanes_test.import_table.keys(), lanes_test.import_table.values()) |name, module| lanes_safe.addImport(name, module);
+        b.step("test-dsv41-serve-lanes-safe", "DeepSeek-V4.1 serve_lanes and prompt steps over the CPU twin in ReleaseSafe").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes_safe })).step);
         const published = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"published admission:"} }));
         b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and refusals").dependOn(&published.step);
     }
@@ -177,6 +198,8 @@ pub fn hostSteps(b: *std.Build) void {
     engram_st.dependOn(&engram_st_safe.step);
     const csa2_nax_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 csa2 nax"} }));
     b.step("test-dsv41-csa2-nax-host", "DeepSeek-V4.1 Metal: opt-in Metal 4 NAX CSA2 prompt defaults and geometry").dependOn(&csa2_nax_run.step);
+    const exl3_exact_host = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{"dsv41 exl3 exact host:"} }));
+    b.step("test-dsv41-exl3-exact-host", "DeepSeek-V4.1 Metal: TF_DSV41_EXL3_EXACT eligibility, launch choice, slab plan and scratch slices without a GPU").dependOn(&exl3_exact_host.step);
     const tfq_compile_src = b.addWriteFiles().add("dsv41_tfq_compile.zig",
         \\const m = @import("dsv41_metal");
         \\export fn compileDsv41TfqMetal() usize {
@@ -407,4 +430,26 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const sgmm_run = b.addRunArtifact(b.addTest(.{ .root_module = sgmm_mod }));
     sgmm_run.has_side_effects = true;
     b.step("test-dsv41-csa2-sgmm", "DeepSeek-V4.1 Metal: pure Metal 3.2 simdgroup_matrix sparse CSA2 GPU parity and benchmark").dependOn(&sgmm_run.step);
+    const bytes_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/turbo_bytes_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = quick.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = quick.host }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const exl3_exact_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/exl3_exact_dense_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host }, .{ .name = "exl3_proj", .module = p.pkg.import_table.get("exl3_proj").? }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const exl3_exact_test = b.addTest(.{ .root_module = exl3_exact_mod });
+    const exl3_exact_run = b.addRunArtifact(exl3_exact_test);
+    exl3_exact_run.has_side_effects = true;
+    b.step("test-dsv41-metal-exl3-exact", "DeepSeek-V4.1 Metal: TF_DSV41_EXL3_EXACT against the default lane bit for bit at 1..16 rows on every dense shape, with controls, and decode's call sites with the switch off and on").dependOn(&exl3_exact_run.step);
+    b.step("compile-dsv41-metal-exl3-exact", "DeepSeek-V4.1 Metal: compile the TF_DSV41_EXL3_EXACT device test without running it").dependOn(&exl3_exact_test.step);
+    const bytes_run = b.addRunArtifact(b.addTest(.{ .root_module = bytes_mod }));
+    bytes_run.has_side_effects = true;
+    b.step("test-dsv41-turbo-bytes", "DeepSeek-V4.1 Metal: each M5+ turbo decode launch writes the bytes of the launches it replaces").dependOn(&bytes_run.step);
 }

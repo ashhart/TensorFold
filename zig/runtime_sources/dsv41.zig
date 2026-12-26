@@ -19,12 +19,15 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     if (expertUnits(device)) try s.rawFrom("deepseek-v41", "expert-mma-units", &.{ ks.experts_kimi, ks.experts, ks.xmma, ks.xunits }, try xm.source(s.a, "", &.{}, true));
     if (device.tensorUnits()) {
         try s.rawFrom("deepseek-v41", "csa2_nax", &.{ ks.segs_h, ks.csa2_nax }, ks.csa2_nax);
+        try s.rawFrom("deepseek-v41", "index_i8", &.{ ks.segs_h, ks.index_i8 }, ks.index_i8);
         try s.rawFrom("deepseek-v41", "fp8_mma_nax", &.{ks.fp8_mma}, "#define TF_DSV41_NAX_QUALIFIED 1\n" ++ ks.fp8_mma);
         try s.raw("deepseek-v41", "xnax", ks.xnax);
         try s.raw("deepseek-v41", "xdec", ks.xdec);
         try s.raw("deepseek-v41", "fp8_nax_dec", ks.fp8_nax_dec);
-        try s.raw("deepseek-v41", "mv_nax", ks.mv_nax);
+        try s.raw("deepseek-v41", "fp8_dec_turbo", ks.fp8_dec_turbo);
         try s.raw("deepseek-v41", "decode_turbo", ks.decode_turbo);
+        try s.rawFrom("deepseek-v41", "decode_fused", &.{ ks.segs_h, ks.decode_fused }, ks.decode_fused);
+        try s.raw("deepseek-v41", "prefill_fused", ks.prefill_fused);
     }
     try s.raw("deepseek-v41", "tfq6", ks.tfq6);
     for ([_][2]u32{ .{ 256, 8 }, .{ 128, 4 } }) |shape|

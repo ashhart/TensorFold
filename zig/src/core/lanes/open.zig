@@ -40,38 +40,57 @@ pub const Reach = enum { rule, head };
 
 /// `add` for several streams, in passes `many_streams` wide; `errs[i]`: its error; `done[i]`: its prompt ran.
 pub fn addStreams(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
+    _ = addStreamsBatched(e, ss, errs, done);
+}
+
+/// `addStreams` plus the number of prompts accepted by the backend's batched forward, before first-token errors.
+pub fn addStreamsBatched(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) usize {
     for (errs) |*x| x.* = null;
     for (done) |*d| d.* = false;
-    e.settle() catch |err| return for (errs) |*x| {
-        x.* = err;
+    e.settle() catch |err| {
+        for (errs) |*x| x.* = err;
+        return 0;
     };
-    const many = e.backend.vtable.prefill_many orelse return addEach(e, ss, errs, done);
+    const many = e.backend.vtable.prefill_many orelse {
+        addEach(e, ss, errs, done);
+        return 0;
+    };
     const width: usize = if (e.backend.vtable.many_streams == 0) ss.len else e.backend.vtable.many_streams;
     var at: usize = 0;
+    var batched: usize = 0;
     while (at < ss.len) : (at += width) {
         const n = @min(width, ss.len - at);
         // the last pass's first tokens may have queued a round
-        if (at > 0) e.settle() catch |err| return for (errs[at..]) |*x| {
-            x.* = err;
+        if (at > 0) e.settle() catch |err| {
+            for (errs[at..]) |*x| x.* = err;
+            return batched;
         };
-        addPass(e, many, ss[at..][0..n], errs[at..][0..n], done[at..][0..n]);
+        if (addPass(e, many, ss[at..][0..n], errs[at..][0..n], done[at..][0..n])) batched += n;
     }
+    return batched;
 }
 
 /// One batched prompt pass over `ss` (a lone stream, a refusal or an error: each goes alone).
-fn addPass(e: *Engine, many: *const fn (ptr: *anyopaque, ss: []const *Stream) anyerror!bool, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
-    if (ss.len < 2) return addEach(e, ss, errs, done);
+fn addPass(e: *Engine, many: *const fn (ptr: *anyopaque, ss: []const *Stream) anyerror!bool, ss: []const *Stream, errs: []?anyerror, done: []bool) bool {
+    if (ss.len < 2) {
+        addEach(e, ss, errs, done);
+        return false;
+    }
     _ = e.arena.reset(.retain_capacity);
     for (ss) |s| trail.event(e, &.{ f("ev", str("add")), f("stream", str(s.id)) }) catch {};
     const together = many(e.backend.ptr, ss) catch |err| blk: { // one stream's refusal is its own: each goes alone
         std.log.warn("{d} prompts together: {s}; each goes alone", .{ ss.len, @errorName(err) });
         break :blk false;
     };
-    if (!together) return addEach(e, ss, errs, done);
+    if (!together) {
+        addEach(e, ss, errs, done);
+        return false;
+    }
     for (done) |*d| d.* = true;
     for (ss, errs) |s, *x| opened(e, s) catch |err| { // a stream cancelled in the pass gets no first token
         x.* = err;
     };
+    return true;
 }
 
 /// Whether `s` may join a batched prompt pass: `many_rows` (512 while decoding), resumed with `many_resumed`.
@@ -152,6 +171,7 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     }
     var first_row: [1]LogRow = undefined;
     if (s.logprobs != null) first_row[0] = (try e.backend.firstRow(s)).forToken(value);
+    if ((e.cfg.k.entropy_depth or s.entropy_gov != null) and s.logprobs != null) @import("entropy_depth.zig").observeRows(e, s, &first_row);
     _ = try s.commit(e.gpa, &.{value}, if (s.logprobs != null) &first_row else &.{});
     s.pending = value;
     if (s.finished) {
@@ -172,8 +192,7 @@ pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
         e.cfg.k.fixed_draft_block and !e.cfg.node_probabilities and !e.cfg.opening_costs.empty())
         who.first_costs = &e.cfg.opening_costs;
     who.draft_room -= 1; // the first token, committed right after this depth is read, takes one of the room
-    const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
-    return @intCast(if (e.cfg.shared_mtp_cap > 0 and e.live.items.len > 0) @min(d, e.cfg.shared_mtp_cap) else d); // joins a shared round
+    return @import("entropy_depth.zig").governFirst(e, s, &who, reach == .head and e.cfg.node_probabilities);
 }
 
 /// Whether the backend can run a prompt pass a chunk at a time between rounds (`fillStream`).

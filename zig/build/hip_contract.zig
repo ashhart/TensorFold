@@ -26,9 +26,22 @@ fn prefillHost(b: *std.Build, all: *std.Build.Step, old: bool) void {
     all.dependOn(&run.step);
 }
 
+fn moeSelectHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    const headers = b.addWriteFiles();
+    for ([_][]const u8{ "hip/hip_bfloat16.h", "hip/hip_fp16.h" }) |name| _ = headers.add(name, "");
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/moe_select_host.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(headers.getDirectory());
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/moe_select_host.cpp"), .flags = &.{ "-std=c++20", "-ffp-contract=off" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-hip-moe-select-host", "The production HIP router selector on NaN, tied and infinite logits without a device").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
     prefillHost(b, o.test_step, o.prefill_negative);
+    moeSelectHost(b, o.test_step, o.optimize);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
@@ -58,6 +71,44 @@ pub fn steps(b: *std.Build, o: Options) void {
     }), .filters = &.{"index select oracle:"} }));
     o.test_step.dependOn(&index_host.step);
     b.step("test-flashnext-index-contract-hip-host", "The index select contract's oracle on tie and order fixtures without a GPU").dependOn(&index_host.step);
+    const ple_anchor_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_ple_anchor.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"PLE anchor contract:"} }));
+    const sparse_batch_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_sparse_lanes_batch.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"sparse lanes batch contract:"} }));
+    const fnx_batch_contract = b.step("test-flashnext-batch-contract-hip-host", "Independent PLE anchor and batched sparse-lanes HIP contract references without a GPU");
+    for ([_]*std.Build.Step{ &ple_anchor_host.step, &sparse_batch_host.step }) |st| {
+        fnx_batch_contract.dependOn(st);
+        o.test_step.dependOn(st);
+    }
+    const exl3_hc_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_exl3_hc.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }) }));
+    const exl3_m24_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_exl3_mul24.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }) }));
+    o.test_step.dependOn(&exl3_hc_host.step);
+    o.test_step.dependOn(&exl3_m24_host.step);
+    const exl3_m24_step = b.step("test-exl3-mul24-contract-host", "EXL3 HC and mul24 contract references and negative-control checks without a GPU");
+    exl3_m24_step.dependOn(&exl3_hc_host.step);
+    exl3_m24_step.dependOn(&exl3_m24_host.step);
     const lighton_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_lighton_ref_test.zig"),
         .target = b.graph.host,
@@ -219,6 +270,16 @@ pub fn steps(b: *std.Build, o: Options) void {
     // the runner compiles on any host against stub kernels, so `test` catches what only it reaches
     const host_runner = runner(b, b.graph.host, .Debug, o.host, o.lighton_host, controls(b, "", null, null));
     o.test_step.dependOn(&host_runner.step);
+    const screen_checks = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_exl3_screen_check.zig"), .target = b.graph.host }) }));
+    const bound_mod = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/head_screen_bound_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    bound_mod.addIncludePath(b.path("zig/kernels/hip"));
+    bound_mod.addCSourceFile(.{ .file = b.path("zig/tests/hip/head_screen_bound_host.cpp"), .flags = &.{ "-std=c++20", "-fno-fast-math", "-ffp-contract=off" } });
+    const screen_bounds = b.addRunArtifact(b.addTest(.{ .root_module = bound_mod }));
+    o.test_step.dependOn(&screen_bounds.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&screen_bounds.step);
+    const screen_step = b.step("test-exl3-screen-contract-host", "Independent tie, bound, survivor, adversarial error-bound and nonfinite controls");
+    screen_step.dependOn(&screen_checks.step);
+    screen_step.dependOn(&screen_bounds.step);
     b.step("check-hip-kernel-contract-host", "Compile the complete HIP contract registry with inert kernels").dependOn(&host_runner.step);
     const matrix = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_tfq6_matrix.zig"),

@@ -1,70 +1,52 @@
-//! Direct read-only safetensors Engram row reader via positional pread with bounded cache and priority workers.
+//! Read-only safetensors Engram reader: RAM-pinned Layer-1, packed-FP8 cache, sorted coalesced pread.
 const std = @import("std");
-const builtin = @import("builtin");
 const c = std.c;
-const posix = std.posix;
 const host = @import("dsv41");
+const eio = @import("w12a_engram_io.zig");
+const layers_ = @import("engram_safetensors_layers.zig");
 
 const eh = host.engram_host;
 const er = host.engram_rows;
 const Pack = host.pack.Pack;
+const Job = eio.Job;
+const Ring = eio.Ring;
+const SeenEntry = eio.SeenEntry;
+const LayerReader = layers_.LayerReader;
 
-pub const min_cache_slots: u32 = 64;
+pub const min_cache_slots: u32 = eio.min_cache_slots;
 pub const default_cache_slots: u32 = 1 << 18;
-pub const max_cache_slots: u32 = 1 << 24;
-pub const max_workers: u32 = 32;
+pub const max_cache_slots: u32 = eio.max_cache_slots;
+pub const max_workers: u32 = 48;
+pub const resolvePinBudget = eio.resolvePinBudget;
 
-const empty_key: i64 = -1;
 const num_stripes: usize = 512;
-const queue_cap: usize = 131072;
-const queue_mask: usize = queue_cap - 1;
+const pop_batch: usize = 32;
+const max_scan_slices: usize = 32;
 const max_engram_layers: usize = eh.max_layers;
-const max_pread_chunk: usize = 32 * 1024 * 1024;
-const max_safetensors_header: u64 = 100 * 1024 * 1024;
 
 pub const Options = struct {
-    /// Cache slots per layer, clamped to a power of two in [min_cache_slots, max_cache_slots].
+    /// Cache slots per non-pinned layer, clamped to a power of two in [min_cache_slots, max_cache_slots].
     cache_slots: u32 = default_cache_slots,
     /// Reader thread count (0: serial reads on caller; null: auto-sized up to max_workers).
     workers: ?u32 = null,
     /// Total RAM budget for preloaded scale tables across layers (0: pread scales on demand).
     max_ram_scale_bytes: usize = 0,
+    /// Total RAM budget for the per-layer row caches; null (the default): `cache_slots` alone bounds them.
+    max_ram_cache_bytes: ?u64 = null,
+    /// Total RAM budget for pinning whole FP8 weight tables, mapped from their shards (0: stream via pread).
+    max_ram_pin_bytes: usize = 0,
 };
 
-const OpenedShard = struct {
-    fd: posix.fd_t,
-    file_size: u64,
-    data_start: u64,
-};
-
-const LayerReader = struct {
-    w_fd: posix.fd_t,
-    s_fd: posix.fd_t,
-    owns_s_fd: bool,
-    w_start: u64,
-    s_start: u64,
-    num_rows: u64,
-    cache_bits: u6,
-    scales: []u8,
-    keys: []i64,
-    vals: []u16,
-};
-
-const Job = struct {
-    li: u8,
-    dim: u16,
-    raw_id: i64,
-    uid: u64,
-    slot: u32,
-    out_ptr: ?[*]u16,
-    err_flag: ?*std.atomic.Value(bool),
-};
-
-const Ring = struct {
-    jobs: []Job = &.{},
-    head: usize = 0,
-    tail: usize = 0,
-    count: usize = 0,
+const ScanJob = struct {
+    li: usize,
+    dim: usize,
+    idx: []const i64,
+    out: []u16,
+    slices: [max_scan_slices + 1]usize = @splat(0),
+    next_slice: usize = 0,
+    num_slices: usize = 0,
+    inflight: usize = 0,
+    counts: [max_scan_slices][2]u64 = @splat(.{ 0, 0 }),
 };
 
 /// Returns true iff `model.safetensors.index.json` lists weight and scale tensors for every layer in `layer_ids`.
@@ -80,104 +62,31 @@ pub fn hasIndexedEngram(pack: *const Pack, layer_ids: []const u32) bool {
     return true;
 }
 
-fn resolveCacheBits(requested: u32, num_rows: u64) u6 {
-    const clamped: u32 = std.math.clamp(requested, min_cache_slots, max_cache_slots);
-    const bounded: u32 = if (num_rows < clamped) blk: {
-        const rows_u32: u32 = @intCast(@max(num_rows, min_cache_slots));
-        const pow2 = std.math.ceilPowerOfTwo(u32, rows_u32) catch clamped;
-        break :blk @min(pow2, clamped);
-    } else clamped;
-    const floor_pow2: u32 = @as(u32, 1) << @intCast(31 - @clz(bounded));
-    const final_slots: u32 = std.math.clamp(floor_pow2, min_cache_slots, max_cache_slots);
-    return @intCast(@ctz(final_slots));
-}
-
-fn resolveWorkers(requested: ?u32) usize {
-    if (requested) |n| return @min(n, max_workers);
-    const cpus = std.Thread.getCpuCount() catch 4;
-    return @min(@max(cpus, 1), max_workers);
-}
-
-fn fileSize(fd: posix.fd_t) !u64 {
-    if (builtin.os.tag == .linux) {
-        var sx: std.os.linux.Statx = undefined;
-        if (c.statx(fd, "", 0x1000, .{ .SIZE = true }, &sx) != 0) return error.StatFailed;
-        return sx.size;
-    }
-    var st: c.Stat = undefined;
-    if (c.fstat(fd, &st) != 0 or st.size < 0) return error.StatFailed;
-    return @intCast(st.size);
-}
-
-fn preadExact(fd: posix.fd_t, dst: []u8, off: u64) bool {
-    var done: usize = 0;
-    while (done < dst.len) {
-        const pos = std.math.add(u64, off, done) catch return false;
-        const c_off = std.math.cast(c.off_t, pos) orelse return false;
-        const want = @min(dst.len - done, max_pread_chunk);
-        const rc = c.pread(fd, dst.ptr + done, want, c_off);
-        if (rc < 0) {
-            if (c.errno(rc) == .INTR) continue;
-            return false;
-        }
-        if (rc == 0) return false;
-        done += @intCast(rc);
-    }
-    return true;
-}
-
-fn openShard(pack: *const Pack, file_idx: u32) !OpenedShard {
-    if (file_idx >= pack.files.items.len) return error.BadSafetensors;
-    const fd: posix.fd_t = if (pack.bound) |bn| blk: {
-        if (file_idx >= pack.bound_indices.items.len) return error.BadSafetensors;
-        const f = try bn.dupShard(pack.bound_indices.items[file_idx]);
-        break :blk f.handle;
-    } else blk: {
-        if (pack.dir.len == 0) return error.HeaderOnlyPack;
-        var pb: [std.fs.max_path_bytes + 1]u8 = undefined;
-        const raw_path = try std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}/{s}", .{ pack.dir, pack.files.items[file_idx] });
-        pb[raw_path.len] = 0;
-        const path: [:0]const u8 = pb[0..raw_path.len :0];
-        const opened = c.open(path.ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, @as(c.mode_t, 0));
-        if (opened < 0) return error.EngramOpenFailed;
-        break :blk opened;
-    };
-    errdefer _ = c.close(fd);
-    if (builtin.os.tag == .macos) {
-        _ = c.fcntl(fd, 48, @as(i32, 1)); // F_NOCACHE
-        _ = c.fcntl(fd, 45, @as(i32, 0)); // F_RDAHEAD
-    }
-    const fsize = try fileSize(fd);
-    if (fsize < 8) return error.TruncatedEngramShard;
-    var hdr_buf: [8]u8 = undefined;
-    if (!preadExact(fd, &hdr_buf, 0)) return error.TruncatedEngramShard;
-    const hdr_len = std.mem.readInt(u64, &hdr_buf, .little);
-    if (hdr_len == 0 or hdr_len > max_safetensors_header) return error.BadSafetensors;
-    const data_start = std.math.add(u64, 8, hdr_len) catch return error.BadSafetensors;
-    if (data_start > fsize) return error.TruncatedEngramShard;
-    return .{ .fd = fd, .file_size = fsize, .data_start = data_start };
-}
-
-fn validateTensorRange(start: u64, nbytes: u64, shard: OpenedShard) !void {
-    if (start < shard.data_start) return error.BadSafetensors;
-    const end = std.math.add(u64, start, nbytes) catch return error.BadSafetensors;
-    if (std.math.cast(c.off_t, end) == null) return error.BadSafetensors;
-    if (end > shard.file_size) return error.TruncatedEngramShard;
-}
-
 pub const SafetensorsRows = struct {
     gpa: std.mem.Allocator,
     layers: []LayerReader,
     lut: *[65536]u16,
+    miss_bits: []u64,
+    rows_buf: []Job,
+    rows_tmp: []Job,
+    issue_buf: []Job,
+    issue_tmp: []Job,
     stats: er.Stats = .{},
-
+    pread_calls: std.atomic.Value(u64) = .init(0),
     stripes: [num_stripes]c.pthread_mutex_t = @splat(.{}),
+    issue_mutex: c.pthread_mutex_t = .{},
     q_mutex: c.pthread_mutex_t = .{},
     q_cond: c.pthread_cond_t = .{},
     done_cond: c.pthread_cond_t = .{},
-    rings: [max_engram_layers]Ring = @splat(.{}),
+    scan_cond: c.pthread_cond_t = .{},
+    pref_rings: [max_engram_layers]Ring = @splat(.{}),
+    urg_rings: [max_engram_layers]Ring = @splat(.{}),
     q_total: usize = 0,
-    inflight: [max_engram_layers]usize = @splat(0),
+    next_seq: u64 = 1,
+    pause_pref_mask: u32 = 0,
+    pref_active: [max_engram_layers]usize = @splat(0),
+    urg_inflight: [max_engram_layers]usize = @splat(0),
+    scan: ?*ScanJob = null,
     stop: bool = false,
     worker_count: usize = 0,
     workers: [max_workers]?std.Thread = @splat(null),
@@ -193,31 +102,60 @@ pub const SafetensorsRows = struct {
         const lut = try gpa.create([65536]u16);
         errdefer gpa.destroy(lut);
         er.fillTable(lut);
-
-        var rings: [max_engram_layers]Ring = @splat(.{});
+        var made: usize = 0;
+        errdefer for (layers[0..made]) |*lr| layers_.close(gpa, lr);
+        var scale_budget: u64 = opts.max_ram_scale_bytes;
+        var cache_budget: ?u64 = opts.max_ram_cache_bytes;
+        var pin_budget: u64 = opts.max_ram_pin_bytes;
+        const layers_left: u64 = @intCast(layer_ids.len);
+        var max_urg: usize = eio.min_queue_cap;
+        for (layer_ids, layers, 0..) |lid, *lr, i| {
+            lr.* = try layers_.open(gpa, pack, lid, opts.cache_slots, layers_left - i, &scale_budget, &cache_budget, &pin_budget);
+            made += 1;
+            max_urg = @max(max_urg, eio.ringCap(lr.num_rows, eio.urg_max_cap));
+        }
+        var pref_rings: [max_engram_layers]Ring = @splat(.{});
+        var urg_rings: [max_engram_layers]Ring = @splat(.{});
         var rings_made: usize = 0;
-        errdefer for (rings[0..rings_made]) |rg| gpa.free(rg.jobs);
+        errdefer for (0..rings_made) |li| {
+            if (pref_rings[li].jobs.len > 0) gpa.free(pref_rings[li].jobs);
+            if (urg_rings[li].jobs.len > 0) gpa.free(urg_rings[li].jobs);
+        };
         for (0..layer_ids.len) |li| {
-            rings[li].jobs = try gpa.alloc(Job, queue_cap);
+            if (layers[li].pinned.len == 0) {
+                const pcap = eio.ringCap(layers[li].num_rows, eio.pref_max_cap);
+                const ucap = eio.ringCap(layers[li].num_rows, eio.urg_max_cap);
+                pref_rings[li] = .{ .jobs = try gpa.alloc(Job, pcap), .mask = pcap - 1 };
+                errdefer gpa.free(pref_rings[li].jobs);
+                urg_rings[li] = .{ .jobs = try gpa.alloc(Job, ucap), .mask = ucap - 1 };
+            }
             rings_made += 1;
         }
-
-        var made: usize = 0;
-        errdefer for (layers[0..made]) |*lr| closeLayer(gpa, lr);
-        var scale_budget = opts.max_ram_scale_bytes;
-        for (layer_ids, layers) |lid, *lr| {
-            lr.* = try openLayer(gpa, pack, lid, opts.cache_slots, &scale_budget);
-            made += 1;
-        }
-
+        const miss_bits = try gpa.alloc(u64, max_urg / 64);
+        errdefer gpa.free(miss_bits);
+        const rows_buf = try gpa.alloc(Job, max_urg);
+        errdefer gpa.free(rows_buf);
+        const rows_tmp = try gpa.alloc(Job, max_urg);
+        errdefer gpa.free(rows_tmp);
+        const issue_buf = try gpa.alloc(Job, max_urg);
+        errdefer gpa.free(issue_buf);
+        const issue_tmp = try gpa.alloc(Job, max_urg);
+        errdefer gpa.free(issue_tmp);
         self.* = .{
             .gpa = gpa,
             .layers = layers,
             .lut = lut,
-            .rings = rings,
+            .miss_bits = miss_bits,
+            .rows_buf = rows_buf,
+            .rows_tmp = rows_tmp,
+            .issue_buf = issue_buf,
+            .issue_tmp = issue_tmp,
+            .pref_rings = pref_rings,
+            .urg_rings = urg_rings,
         };
-        const want_workers = resolveWorkers(opts.workers);
-        for (0..want_workers) |i| {
+        const cpus = std.Thread.getCpuCount() catch 4;
+        const want = if (opts.workers) |n| @min(n, max_workers) else @min(@max(cpus / 2, 8), 16);
+        for (0..want) |i| {
             if (std.Thread.spawn(.{ .stack_size = 512 * 1024 }, workerMain, .{self})) |th| {
                 self.workers[i] = th;
                 self.worker_count += 1;
@@ -226,75 +164,19 @@ pub const SafetensorsRows = struct {
         return self;
     }
 
-    fn openLayer(gpa: std.mem.Allocator, pack: *const Pack, lid: u32, requested_cache: u32, scale_budget: *usize) !LayerReader {
-        var wb: [128]u8 = undefined;
-        var sb: [128]u8 = undefined;
-        const wname = try std.fmt.bufPrint(&wb, "layers.{d}.engram.embed.weight", .{lid});
-        const sname = try std.fmt.bufPrint(&sb, "layers.{d}.engram.embed.scale", .{lid});
-        const wi = try pack.need(wname);
-        const si = try pack.need(sname);
-        if (wi.dtype != .f8_e4m3 or wi.rank != 2 or wi.shape[0] == 0 or wi.shape[1] != er.values) return error.BadEngramShape;
-        if (si.dtype != .f8_e8m0 or si.rank != 2 or si.shape[0] != wi.shape[0] or si.shape[1] != 8) return error.BadEngramShape;
-        const num_rows: u64 = wi.shape[0];
-        const w_bytes = std.math.mul(u64, num_rows, er.values) catch return error.BadEngramShape;
-        const s_bytes = std.math.mul(u64, num_rows, 8) catch return error.BadEngramShape;
-        if (wi.nbytes != w_bytes or si.nbytes != s_bytes) return error.BadEngramShape;
-
-        const w_shard = try openShard(pack, wi.file);
-        errdefer _ = c.close(w_shard.fd);
-        try validateTensorRange(wi.start, wi.nbytes, w_shard);
-
-        const owns_s_fd = si.file != wi.file;
-        const s_shard = if (owns_s_fd) try openShard(pack, si.file) else w_shard;
-        errdefer if (owns_s_fd) {
-            _ = c.close(s_shard.fd);
-        };
-        try validateTensorRange(si.start, si.nbytes, s_shard);
-
-        var scales: []u8 = &.{};
-        if (s_bytes <= scale_budget.*) {
-            const slen: usize = @intCast(s_bytes);
-            const buf = try gpa.alloc(u8, slen);
-            errdefer gpa.free(buf);
-            if (!preadExact(s_shard.fd, buf, si.start)) return error.EngramReadFailed;
-            scales = buf;
-            scale_budget.* -= slen;
-        }
-        errdefer if (scales.len > 0) gpa.free(scales);
-
-        const cache_bits = resolveCacheBits(requested_cache, num_rows);
-        const slots: usize = @as(usize, 1) << cache_bits;
-        const keys = try gpa.alloc(i64, slots);
-        errdefer gpa.free(keys);
-        @memset(keys, empty_key);
-        const vals = try gpa.alloc(u16, slots * er.values);
-        errdefer gpa.free(vals);
-
-        return .{
-            .w_fd = w_shard.fd,
-            .s_fd = s_shard.fd,
-            .owns_s_fd = owns_s_fd,
-            .w_start = wi.start,
-            .s_start = si.start,
-            .num_rows = num_rows,
-            .cache_bits = cache_bits,
-            .scales = scales,
-            .keys = keys,
-            .vals = vals,
-        };
-    }
-
-    fn closeLayer(gpa: std.mem.Allocator, lr: *LayerReader) void {
-        _ = c.close(lr.w_fd);
-        if (lr.owns_s_fd) _ = c.close(lr.s_fd);
-        if (lr.scales.len > 0) gpa.free(lr.scales);
-        gpa.free(lr.keys);
-        gpa.free(lr.vals);
+    pub fn isPinned(self: *const SafetensorsRows, li: usize) bool {
+        return li < self.layers.len and self.layers[li].pinned.len > 0;
     }
 
     pub fn cacheSlots(self: *const SafetensorsRows) usize {
-        if (self.layers.len == 0) return 0;
-        return @as(usize, 1) << self.layers[0].cache_bits;
+        for (self.layers) |lr| if (lr.pinned.len == 0) return @as(usize, 1) << lr.cache_bits;
+        return 0;
+    }
+
+    pub fn totalRamBytes(self: *const SafetensorsRows) u64 {
+        var tot: u64 = 0;
+        for (self.layers) |lr| tot += lr.scales.len + lr.pinned.len + lr.keys.len * @sizeOf(i64) + lr.packed_rows.len;
+        return tot;
     }
 
     pub fn deinit(self: *SafetensorsRows) void {
@@ -302,14 +184,20 @@ pub const SafetensorsRows = struct {
         self.stop = true;
         _ = c.pthread_cond_broadcast(&self.q_cond);
         _ = c.pthread_mutex_unlock(&self.q_mutex);
-        for (&self.workers) |*w| {
-            if (w.*) |th| {
-                th.join();
-                w.* = null;
-            }
+        for (&self.workers) |*w| if (w.*) |th| {
+            th.join();
+            w.* = null;
+        };
+        self.gpa.free(self.issue_tmp);
+        self.gpa.free(self.issue_buf);
+        self.gpa.free(self.rows_tmp);
+        self.gpa.free(self.rows_buf);
+        self.gpa.free(self.miss_bits);
+        for (self.layers) |*lr| layers_.close(self.gpa, lr);
+        for (0..self.layers.len) |li| {
+            if (self.pref_rings[li].jobs.len > 0) self.gpa.free(self.pref_rings[li].jobs);
+            if (self.urg_rings[li].jobs.len > 0) self.gpa.free(self.urg_rings[li].jobs);
         }
-        for (self.layers) |*lr| closeLayer(self.gpa, lr);
-        for (0..self.layers.len) |li| self.gpa.free(self.rings[li].jobs);
         self.gpa.free(self.layers);
         self.gpa.destroy(self.lut);
         self.gpa.destroy(self);
@@ -319,136 +207,233 @@ pub const SafetensorsRows = struct {
         self.deinit();
     }
 
-    pub fn source(self: *SafetensorsRows) eh.Source {
-        return .{ .ptr = self, .vtable = &vtable };
-    }
-
-    const vtable: eh.Source.VTable = .{
-        .issue = issueFn,
-        .rows = rowsFn,
+    const source_vtable: eh.Source.VTable = .{
+        .issue = struct {
+            fn f(p: *anyopaque, li: usize, idx: []const i64) anyerror!void {
+                return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).issue(li, idx);
+            }
+        }.f,
+        .rows = struct {
+            fn f(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
+                return (@as(*SafetensorsRows, @ptrCast(@alignCast(p)))).rows(li, idx, dim, out);
+            }
+        }.f,
     };
 
-    inline fn hashSlot(uid: u64, cache_bits: u6) u32 {
-        const shift: u6 = @intCast(64 - @as(u7, cache_bits));
-        return @intCast((uid *% 0x9E3779B97F4A7C15) >> shift);
+    pub fn isAsyncSafe(s: ?eh.Source) bool {
+        return if (s) |src| src.vtable == &source_vtable else false;
     }
 
-    fn executeJob(self: *SafetensorsRows, job: Job) void {
-        const lr = &self.layers[job.li];
-        const stripe = &self.stripes[job.slot & (num_stripes - 1)];
-
-        _ = c.pthread_mutex_lock(stripe);
-        if (lr.keys[job.slot] == job.raw_id) {
-            if (job.out_ptr) |dst| @memcpy(dst[0..job.dim], lr.vals[@as(usize, job.slot) * er.values ..][0..job.dim]);
-            _ = c.pthread_mutex_unlock(stripe);
-            return;
-        }
-        _ = c.pthread_mutex_unlock(stripe);
-
-        var wbuf: [er.values]u8 = undefined;
-        var sbuf: [8]u8 = undefined;
-        if (!preadExact(lr.w_fd, &wbuf, lr.w_start + job.uid * er.values)) {
-            if (job.err_flag) |ef| ef.store(true, .release);
-            return;
-        }
-        if (lr.scales.len > 0) {
-            @memcpy(&sbuf, lr.scales[@as(usize, @intCast(job.uid)) * 8 ..][0..8]);
-        } else if (!preadExact(lr.s_fd, &sbuf, lr.s_start + job.uid * 8)) {
-            if (job.err_flag) |ef| ef.store(true, .release);
-            return;
-        }
-
-        var decoded: [er.values]u16 = undefined;
-        for (0..8) |b| {
-            const sc: usize = @as(usize, sbuf[b]) << 8;
-            const base = b * 32;
-            for (0..32) |j| decoded[base + j] = self.lut[sc | wbuf[base + j]];
-        }
-        if (job.out_ptr) |dst| @memcpy(dst[0..job.dim], decoded[0..job.dim]);
-
-        _ = c.pthread_mutex_lock(stripe);
-        lr.keys[job.slot] = job.raw_id;
-        @memcpy(lr.vals[@as(usize, job.slot) * er.values ..][0..er.values], &decoded);
-        _ = c.pthread_mutex_unlock(stripe);
+    pub fn isLayerPinned(s: ?eh.Source, li: usize) bool {
+        const src = s orelse return false;
+        return src.vtable == &source_vtable and @as(*const SafetensorsRows, @ptrCast(@alignCast(src.ptr))).isPinned(li);
     }
 
-    fn finishJob(self: *SafetensorsRows, li: u8) void {
-        _ = c.pthread_mutex_lock(&self.q_mutex);
-        self.inflight[li] -= 1;
-        if (self.inflight[li] == 0) _ = c.pthread_cond_broadcast(&self.done_cond);
-        _ = c.pthread_mutex_unlock(&self.q_mutex);
+    pub fn source(self: *SafetensorsRows) eh.Source {
+        return .{ .ptr = self, .vtable = &source_vtable };
     }
 
-    fn popHighestPriorityLocked(self: *SafetensorsRows) ?Job {
+    inline fn hashSlot(uid: u64, bits: u6) u32 {
+        return @intCast((uid *% 0x9E3779B97F4A7C15) >> @intCast(64 - @as(u7, bits)));
+    }
+
+    inline fn nextSeenGen(cur: *u32, table: []SeenEntry) u32 {
+        cur.* +%= 1;
+        if (cur.* == 0) {
+            for (table) |*e| e.gen = 0;
+            cur.* = 1;
+        }
+        return cur.*;
+    }
+
+    fn executeBatch(self: *SafetensorsRows, jobs: []const Job) void {
+        eio.executeCoalescedBatch(self.lut, self.layers, &self.stripes, &self.pread_calls, jobs);
+    }
+
+    fn popRingLocked(rg: *Ring, q_total: *usize, max_n: usize, out: *[pop_batch]Job) usize {
+        const want = @min(rg.count, max_n);
+        for (0..want) |k| {
+            out[k] = rg.jobs[rg.head];
+            rg.head = (rg.head + 1) & rg.mask;
+        }
+        rg.count -= want;
+        q_total.* -= want;
+        return want;
+    }
+
+    fn popBatchLocked(self: *SafetensorsRows, out: *[pop_batch]Job) ?struct { li: u8, n: usize, urgent: bool } {
+        var best_li: ?usize = null;
+        var best_seq: u64 = std.math.maxInt(u64);
         for (0..self.layers.len) |li| {
-            const rg = &self.rings[li];
-            if (rg.count > 0) {
-                const job = rg.jobs[rg.head];
-                rg.head = (rg.head + 1) & queue_mask;
-                rg.count -= 1;
-                self.q_total -= 1;
-                return job;
+            const rg = &self.urg_rings[li];
+            if (rg.count > 0 and rg.seq < best_seq) {
+                best_li = li;
+                best_seq = rg.seq;
             }
         }
-        return null;
+        if (best_li) |li| {
+            const rg = &self.urg_rings[li];
+            const want: usize = if (rg.count >= self.worker_count * 4) pop_batch else @min(rg.count, 4);
+            return .{ .li = @intCast(li), .n = popRingLocked(rg, &self.q_total, want, out), .urgent = true };
+        }
+        best_seq = std.math.maxInt(u64);
+        for (0..self.layers.len) |li| {
+            if ((self.pause_pref_mask & (@as(u32, 1) << @intCast(li))) != 0) continue;
+            const rg = &self.pref_rings[li];
+            if (rg.count > 0 and rg.seq < best_seq) {
+                best_li = li;
+                best_seq = rg.seq;
+            }
+        }
+        const li = best_li orelse return null;
+        const rg = &self.pref_rings[li];
+        const want: usize = if (rg.count >= self.worker_count * 4) pop_batch else @min(rg.count, 4);
+        const n = popRingLocked(rg, &self.q_total, want, out);
+        self.pref_active[li] += 1;
+        return .{ .li = @intCast(li), .n = n, .urgent = false };
+    }
+
+    fn hasWorkLocked(self: *const SafetensorsRows) bool {
+        if (self.scan) |st| if (st.next_slice < st.num_slices) return true;
+        for (0..self.layers.len) |li| {
+            if (self.urg_rings[li].count > 0) return true;
+            if ((self.pause_pref_mask & (@as(u32, 1) << @intCast(li))) == 0 and self.pref_rings[li].count > 0) return true;
+        }
+        return false;
+    }
+
+    fn scanSlice(self: *SafetensorsRows, st: *ScanJob, si: usize) void {
+        const lr = &self.layers[st.li];
+        const dim = st.dim;
+        const s0 = st.slices[si];
+        const s1 = st.slices[si + 1];
+        @memset(self.miss_bits[s0 >> 6 .. (s1 + 63) >> 6], 0);
+        var hits: u64 = 0;
+        var misses: u64 = 0;
+        for (s0..s1) |k| {
+            if (k + 4 < s1) {
+                const ps = hashSlot(@intCast(st.idx[k + 4]), lr.cache_bits);
+                @prefetch(&lr.keys[ps], .{ .rw = .read, .locality = 1, .cache = .data });
+                @prefetch(lr.packed_rows.ptr + @as(usize, ps) * er.row_bytes, .{ .rw = .read, .locality = 1, .cache = .data });
+            }
+            const raw_id = st.idx[k];
+            const slot = hashSlot(@intCast(raw_id), lr.cache_bits);
+            if (lr.keys[slot] == raw_id) {
+                const pr = lr.packed_rows.ptr + @as(usize, slot) * er.row_bytes;
+                eio.dequantRow(self.lut, pr, pr + er.values, dim, st.out.ptr + k * dim);
+                hits += 1;
+            } else {
+                self.miss_bits[k >> 6] |= @as(u64, 1) << @intCast(k & 63);
+                misses += 1;
+            }
+        }
+        st.counts[si] = .{ hits, misses };
     }
 
     fn workerMain(self: *SafetensorsRows) void {
         while (true) {
             _ = c.pthread_mutex_lock(&self.q_mutex);
-            while (self.q_total == 0 and !self.stop) _ = c.pthread_cond_wait(&self.q_cond, &self.q_mutex);
+            while (!self.stop and !self.hasWorkLocked()) {
+                _ = c.pthread_cond_wait(&self.q_cond, &self.q_mutex);
+            }
             if (self.stop) {
                 _ = c.pthread_mutex_unlock(&self.q_mutex);
                 return;
             }
-            const job = self.popHighestPriorityLocked().?;
+            if (self.scan) |st| if (st.next_slice < st.num_slices) {
+                const si = st.next_slice;
+                st.next_slice += 1;
+                st.inflight += 1;
+                _ = c.pthread_mutex_unlock(&self.q_mutex);
+                self.scanSlice(st, si);
+                _ = c.pthread_mutex_lock(&self.q_mutex);
+                st.inflight -= 1;
+                if (st.inflight == 0 and st.next_slice >= st.num_slices) _ = c.pthread_cond_signal(&self.scan_cond);
+                _ = c.pthread_mutex_unlock(&self.q_mutex);
+                continue;
+            };
+            var batch: [pop_batch]Job = undefined;
+            const got = self.popBatchLocked(&batch) orelse {
+                _ = c.pthread_mutex_unlock(&self.q_mutex);
+                continue;
+            };
             _ = c.pthread_mutex_unlock(&self.q_mutex);
-            self.executeJob(job);
-            self.finishJob(job.li);
+            self.executeBatch(batch[0..got.n]);
+            _ = c.pthread_mutex_lock(&self.q_mutex);
+            if (got.urgent) {
+                self.urg_inflight[got.li] -= got.n;
+                if (self.urg_inflight[got.li] == 0) _ = c.pthread_cond_broadcast(&self.done_cond);
+            } else {
+                self.pref_active[got.li] -= 1;
+                if (self.pref_active[got.li] == 0) _ = c.pthread_cond_broadcast(&self.done_cond);
+            }
+            _ = c.pthread_mutex_unlock(&self.q_mutex);
         }
     }
 
-    fn drainLayer(self: *SafetensorsRows, li: usize) void {
-        while (true) {
-            _ = c.pthread_mutex_lock(&self.q_mutex);
-            if (self.inflight[li] == 0) {
-                _ = c.pthread_mutex_unlock(&self.q_mutex);
-                return;
-            }
-            const rg = &self.rings[li];
+    fn pausePrefetch(self: *SafetensorsRows, li: usize) void {
+        const bit: u32 = @as(u32, 1) << @intCast(li);
+        _ = c.pthread_mutex_lock(&self.q_mutex);
+        self.pause_pref_mask |= bit;
+        while (self.pref_active[li] > 0 or self.urg_inflight[li] > 0) _ = c.pthread_cond_wait(&self.done_cond, &self.q_mutex);
+        _ = c.pthread_mutex_unlock(&self.q_mutex);
+    }
+
+    fn resumePrefetch(self: *SafetensorsRows, li: usize) void {
+        const bit: u32 = @as(u32, 1) << @intCast(li);
+        _ = c.pthread_mutex_lock(&self.q_mutex);
+        self.pause_pref_mask &= ~bit;
+        if (self.pref_rings[li].count > 0) _ = c.pthread_cond_broadcast(&self.q_cond);
+        _ = c.pthread_mutex_unlock(&self.q_mutex);
+    }
+
+    fn drainUrgent(self: *SafetensorsRows, li: usize) void {
+        _ = c.pthread_mutex_lock(&self.q_mutex);
+        while (self.urg_inflight[li] > 0) {
+            const rg = &self.urg_rings[li];
             if (rg.count > 0) {
-                const job = rg.jobs[rg.head];
-                rg.head = (rg.head + 1) & queue_mask;
-                rg.count -= 1;
-                self.q_total -= 1;
+                var batch: [pop_batch]Job = undefined;
+                const n = popRingLocked(rg, &self.q_total, @min(rg.count, pop_batch), &batch);
                 _ = c.pthread_mutex_unlock(&self.q_mutex);
-                self.executeJob(job);
-                self.finishJob(job.li);
+                self.executeBatch(batch[0..n]);
+                _ = c.pthread_mutex_lock(&self.q_mutex);
+                self.urg_inflight[li] -= n;
+                if (self.urg_inflight[li] == 0) _ = c.pthread_cond_broadcast(&self.done_cond);
                 continue;
             }
             _ = c.pthread_cond_wait(&self.done_cond, &self.q_mutex);
-            _ = c.pthread_mutex_unlock(&self.q_mutex);
         }
+        _ = c.pthread_mutex_unlock(&self.q_mutex);
     }
 
-    fn enqueueBatch(self: *SafetensorsRows, li: usize, batch: []const Job) usize {
+    fn enqueueInto(self: *SafetensorsRows, li: usize, urgent: bool, batch: []const Job) usize {
         _ = c.pthread_mutex_lock(&self.q_mutex);
-        const rg = &self.rings[li];
+        const rg = if (urgent) &self.urg_rings[li] else &self.pref_rings[li];
+        const was_empty = rg.count == 0;
         var added: usize = 0;
         for (batch) |j| {
-            if (rg.count >= queue_cap) break;
+            if (rg.count >= rg.jobs.len) break;
             rg.jobs[rg.tail] = j;
-            rg.tail = (rg.tail + 1) & queue_mask;
+            rg.tail = (rg.tail + 1) & rg.mask;
             rg.count += 1;
             self.q_total += 1;
             added += 1;
         }
         if (added > 0) {
-            self.inflight[li] += added;
-            if (added == 1) {
-                _ = c.pthread_cond_signal(&self.q_cond);
+            if (was_empty) {
+                rg.seq = self.next_seq;
+                self.next_seq += 1;
+            }
+            if (urgent) {
+                self.urg_inflight[li] += added;
+                if (added == 1) _ = c.pthread_cond_signal(&self.q_cond) else _ = c.pthread_cond_broadcast(&self.q_cond);
             } else {
-                _ = c.pthread_cond_broadcast(&self.q_cond);
+                self.stats.issued += added;
+                self.stats.reads += added;
+                self.stats.bytes += er.row_bytes * added;
+                if ((self.pause_pref_mask & (@as(u32, 1) << @intCast(li))) == 0) {
+                    if (added == 1) _ = c.pthread_cond_signal(&self.q_cond) else _ = c.pthread_cond_broadcast(&self.q_cond);
+                }
             }
         }
         _ = c.pthread_mutex_unlock(&self.q_mutex);
@@ -458,117 +443,157 @@ pub const SafetensorsRows = struct {
     pub fn issue(self: *SafetensorsRows, li: usize, idx: []const i64) !void {
         if (li >= self.layers.len) return error.BadEngramRows;
         const lr = &self.layers[li];
-        for (idx) |raw_id| {
-            if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
-        }
-        if (idx.len == 0 or self.worker_count == 0) return;
-
-        var stack_jobs: [256]Job = undefined;
-        var n_jobs: usize = 0;
-        for (idx) |raw_id| {
-            const uid: u64 = @intCast(raw_id);
-            const slot = hashSlot(uid, lr.cache_bits);
-            const stripe = &self.stripes[slot & (num_stripes - 1)];
-            _ = c.pthread_mutex_lock(stripe);
-            const hit = lr.keys[slot] == raw_id;
-            _ = c.pthread_mutex_unlock(stripe);
-            if (hit) continue;
-
-            var dup = false;
-            for (stack_jobs[0..n_jobs]) |j| if (j.raw_id == raw_id) {
-                dup = true;
-                break;
-            };
-            if (dup) continue;
-
-            stack_jobs[n_jobs] = .{ .li = @intCast(li), .dim = er.values, .raw_id = raw_id, .uid = uid, .slot = slot, .out_ptr = null, .err_flag = null };
-            n_jobs += 1;
-            if (n_jobs == stack_jobs.len) {
-                const added = self.enqueueBatch(li, stack_jobs[0..n_jobs]);
-                self.stats.issued += added;
-                self.stats.reads += added;
-                self.stats.bytes += er.row_bytes * added;
-                n_jobs = 0;
+        for (idx) |raw_id| if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
+        if (idx.len == 0 or lr.pinned.len > 0 or self.worker_count == 0) return;
+        _ = c.pthread_mutex_lock(&self.issue_mutex);
+        defer _ = c.pthread_mutex_unlock(&self.issue_mutex);
+        lr.issue_gen +%= 1;
+        const igen = lr.issue_gen;
+        const gen = nextSeenGen(&lr.issue_seen_cur, lr.issue_seen);
+        var off: usize = 0;
+        while (off < idx.len) {
+            const end = @min(idx.len, off + self.issue_buf.len);
+            var n_jobs: usize = 0;
+            for (idx[off..end]) |raw_id| {
+                const uid: u64 = @intCast(raw_id);
+                const slot = hashSlot(uid, lr.cache_bits);
+                if (@atomicLoad(i64, &lr.keys[slot], .monotonic) == raw_id) continue;
+                const se = &lr.issue_seen[hashSlot(uid, lr.seen_bits)];
+                if (se.gen == gen and se.key == raw_id) continue;
+                se.* = .{ .key = raw_id, .gen = gen, .first = 0 };
+                self.issue_buf[n_jobs] = .{ .li = @intCast(li), .dim = er.values, .slot = slot, .gen = igen, .raw_id = raw_id, .out_ptr = null, .err_flag = null };
+                n_jobs += 1;
             }
+            if (n_jobs > 0) {
+                eio.sortJobsByRawId(self.issue_buf[0..n_jobs], self.issue_tmp);
+                if (self.enqueueInto(li, false, self.issue_buf[0..n_jobs]) < n_jobs) return;
+            }
+            off = end;
         }
-        if (n_jobs > 0) {
-            const added = self.enqueueBatch(li, stack_jobs[0..n_jobs]);
-            self.stats.issued += added;
-            self.stats.reads += added;
-            self.stats.bytes += er.row_bytes * added;
+    }
+
+    fn runScan(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) [2]u64 {
+        const ns: usize = if (idx.len >= 2048 and self.worker_count >= 2) @min(max_scan_slices, @max(2, idx.len / 2048)) else 1;
+        var st = ScanJob{ .li = li, .dim = dim, .idx = idx, .out = out, .num_slices = ns };
+        for (1..ns) |i| st.slices[i] = @min(idx.len, ((idx.len * i / ns) + 63) & ~@as(usize, 63));
+        st.slices[ns] = idx.len;
+        if (ns == 1) {
+            self.scanSlice(&st, 0);
+            return st.counts[0];
         }
+        _ = c.pthread_mutex_lock(&self.q_mutex);
+        self.scan = &st;
+        _ = c.pthread_cond_broadcast(&self.q_cond);
+        while (st.next_slice < st.num_slices) {
+            const si = st.next_slice;
+            st.next_slice += 1;
+            _ = c.pthread_mutex_unlock(&self.q_mutex);
+            self.scanSlice(&st, si);
+            _ = c.pthread_mutex_lock(&self.q_mutex);
+        }
+        while (st.inflight > 0) _ = c.pthread_cond_wait(&self.scan_cond, &self.q_mutex);
+        self.scan = null;
+        _ = c.pthread_mutex_unlock(&self.q_mutex);
+        var tot = [2]u64{ 0, 0 };
+        for (0..ns) |i| {
+            tot[0] += st.counts[i][0];
+            tot[1] += st.counts[i][1];
+        }
+        return tot;
     }
 
     pub fn rows(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) !void {
         if (li >= self.layers.len or dim == 0 or dim > er.values or dim % 32 != 0) return error.BadEngramRows;
-        const need_out = std.math.mul(usize, idx.len, dim) catch return error.BadEngramRows;
-        if (out.len != need_out) return error.BadEngramRows;
+        if (out.len != (std.math.mul(usize, idx.len, dim) catch return error.BadEngramRows)) return error.BadEngramRows;
         const lr = &self.layers[li];
-        for (idx) |raw_id| {
-            if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
-        }
+        for (idx) |raw_id| if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
         if (idx.len == 0) return;
-
-        self.drainLayer(li);
-
-        var err_flag = std.atomic.Value(bool).init(false);
-        var stack_jobs: [256]Job = undefined;
-        var n_jobs: usize = 0;
-
-        for (idx, 0..) |raw_id, k| {
-            const dst = out[k * dim ..][0..dim];
-            const uid: u64 = @intCast(raw_id);
-            const slot = hashSlot(uid, lr.cache_bits);
-            const stripe = &self.stripes[slot & (num_stripes - 1)];
-            _ = c.pthread_mutex_lock(stripe);
-            if (lr.keys[slot] == raw_id) {
-                @memcpy(dst, lr.vals[@as(usize, slot) * er.values ..][0..dim]);
-                _ = c.pthread_mutex_unlock(stripe);
-                self.stats.hits += 1;
-                continue;
-            }
-            _ = c.pthread_mutex_unlock(stripe);
-
-            const job: Job = .{
-                .li = @intCast(li),
-                .dim = @intCast(dim),
-                .raw_id = raw_id,
-                .uid = uid,
-                .slot = slot,
-                .out_ptr = dst.ptr,
-                .err_flag = &err_flag,
-            };
-            self.stats.misses += 1;
-            self.stats.reads += 1;
-            self.stats.bytes += er.row_bytes;
-            if (self.worker_count == 0) {
-                self.executeJob(job);
-                continue;
-            }
-            stack_jobs[n_jobs] = job;
-            n_jobs += 1;
-            if (n_jobs == stack_jobs.len) {
-                self.enqueueRowsBatch(li, stack_jobs[0..n_jobs]);
-                n_jobs = 0;
-            }
+        if (lr.pinned.len > 0) {
+            self.stats.hits += eio.dequantPinnedParallel(self.lut, lr, idx, dim, out);
+            return;
         }
-        if (n_jobs > 0) self.enqueueRowsBatch(li, stack_jobs[0..n_jobs]);
-        self.drainLayer(li);
+        self.pausePrefetch(li);
+        defer self.resumePrefetch(li);
+        var err_flag = std.atomic.Value(bool).init(false);
+        const step = self.miss_bits.len * 64;
+        var off: usize = 0;
+        while (off < idx.len) : (off += step) {
+            const end = @min(idx.len, off + step);
+            self.rowsChunk(li, idx[off..end], dim, out[off * dim .. end * dim], &err_flag);
+        }
+        _ = c.pthread_mutex_lock(&self.issue_mutex);
+        const cur_done = lr.done_gen.load(.monotonic);
+        if (cur_done < lr.issue_gen) lr.done_gen.store(cur_done + 1, .release);
+        _ = c.pthread_mutex_unlock(&self.issue_mutex);
         if (err_flag.load(.acquire)) return error.EngramReadFailed;
     }
 
-    fn enqueueRowsBatch(self: *SafetensorsRows, li: usize, batch: []const Job) void {
-        const added = self.enqueueBatch(li, batch);
-        for (batch[added..]) |j| self.executeJob(j);
-    }
-
-    fn issueFn(ptr: *anyopaque, li: usize, idx: []const i64) anyerror!void {
-        const self: *SafetensorsRows = @ptrCast(@alignCast(ptr));
-        return self.issue(li, idx);
-    }
-
-    fn rowsFn(ptr: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
-        const self: *SafetensorsRows = @ptrCast(@alignCast(ptr));
-        return self.rows(li, idx, dim, out);
+    fn rowsChunk(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16, err_flag: *std.atomic.Value(bool)) void {
+        const lr = &self.layers[li];
+        const scanned = self.runScan(li, idx, dim, out);
+        self.stats.hits += scanned[0];
+        self.stats.misses += scanned[1];
+        if (scanned[1] == 0) return;
+        const gen = nextSeenGen(&lr.seen_cur, lr.seen);
+        var n_jobs: usize = 0;
+        var has_dups = false;
+        const words = (idx.len + 63) >> 6;
+        for (0..words) |wi| {
+            var w = self.miss_bits[wi];
+            var dup_mask: u64 = 0;
+            while (w != 0) {
+                const bit: u6 = @intCast(@ctz(w));
+                w &= w - 1;
+                const k = (wi << 6) | bit;
+                const raw_id = idx[k];
+                const uid: u64 = @intCast(raw_id);
+                const se = &lr.seen[hashSlot(uid, lr.seen_bits)];
+                if (se.gen == gen and se.key == raw_id) {
+                    dup_mask |= @as(u64, 1) << bit;
+                    has_dups = true;
+                    continue;
+                }
+                se.* = .{ .key = raw_id, .gen = gen, .first = @intCast(k) };
+                self.rows_buf[n_jobs] = .{ .li = @intCast(li), .dim = @intCast(dim), .slot = hashSlot(uid, lr.cache_bits), .gen = 0, .raw_id = raw_id, .out_ptr = out[k * dim ..].ptr, .err_flag = err_flag };
+                n_jobs += 1;
+            }
+            self.miss_bits[wi] = dup_mask;
+        }
+        _ = c.pthread_mutex_lock(&self.q_mutex); // a prompt's pre-issue thread counts its prefetches beside this
+        self.stats.reads += n_jobs;
+        self.stats.bytes += er.row_bytes * n_jobs;
+        _ = c.pthread_mutex_unlock(&self.q_mutex);
+        if (n_jobs > 0) {
+            eio.sortJobsByRawId(self.rows_buf[0..n_jobs], self.rows_tmp);
+            if (self.worker_count == 0) {
+                self.executeBatch(self.rows_buf[0..n_jobs]);
+            } else {
+                const added = self.enqueueInto(li, true, self.rows_buf[0..n_jobs]);
+                if (added < n_jobs) self.executeBatch(self.rows_buf[added..n_jobs]);
+                self.drainUrgent(li);
+            }
+        }
+        if (!has_dups) return;
+        for (0..words) |wi| {
+            var w = self.miss_bits[wi];
+            while (w != 0) {
+                const k = (wi << 6) | @as(u6, @intCast(@ctz(w)));
+                w &= w - 1;
+                const raw_id = idx[k];
+                const uid: u64 = @intCast(raw_id);
+                const dst = out[k * dim ..][0..dim];
+                const se = &lr.seen[hashSlot(uid, lr.seen_bits)];
+                const slot = hashSlot(uid, lr.cache_bits);
+                if (se.gen == gen and se.key == raw_id) {
+                    @memcpy(dst, out[@as(usize, se.first) * dim ..][0..dim]);
+                } else if (lr.keys[slot] == raw_id) {
+                    const pr = lr.packed_rows.ptr + @as(usize, slot) * er.row_bytes;
+                    eio.dequantRow(self.lut, pr, pr + er.values, dim, dst.ptr);
+                } else {
+                    const one = [1]Job{.{ .li = @intCast(li), .dim = @intCast(dim), .slot = slot, .gen = 0, .raw_id = raw_id, .out_ptr = dst.ptr, .err_flag = err_flag }};
+                    self.executeBatch(&one);
+                }
+            }
+        }
     }
 };

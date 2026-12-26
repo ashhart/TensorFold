@@ -52,6 +52,17 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return m;
 }
 pub fn steps(b: *std.Build) void {
+    const load_kv = b.step("test-dsv41-load-kv-host", "Boot form equality and KV plan accounting in Debug and ReleaseSafe");
+    const focused = b.step("test-dsv41-load-kv-focused", "Form, pipeline ownership and KV accounting controls without network dependencies");
+    inline for (.{ .debug, .safe }) |mode| {
+        const suite = moduleAt(b, b.graph.host, mode, "load_kv_test.zig", false);
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
+        tests.setCwd(b.path("."));
+        load_kv.dependOn(&tests.step);
+        const controls = b.addRunArtifact(b.addTest(.{ .root_module = suite, .filters = &.{ "parallel forms:", "load pipeline:", "boot plan", "auto KV:", "autoTokens:", "autoDiscreteTokens:" } }));
+        controls.setCwd(b.path("."));
+        focused.dependOn(&controls.step);
+    }
     const prepared_admission = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prepared_admission_test.zig", false), .filters = &.{"prepared admission:"} }));
     prepared_admission.setCwd(b.path("."));
     b.step("test-dsv41-prepared-admission-host", "Prepared pack ownership through actual CUDA admission refusals").dependOn(&prepared_admission.step);
@@ -68,6 +79,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-serve-line-host", "The DeepSeek start-up line names the resolved serving settings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/serve_line.zig"), .target = b.graph.host }) })).step);
     const planner = module(b, b.graph.host, "cuda_test.zig", false);
     @import("dsv41_sampling_contract.zig").catalog(b, planner);
+    b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"non-BOS CUDA:"} })).step);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
@@ -113,8 +125,9 @@ pub fn steps(b: *std.Build) void {
     consumers.addOptions("contract_options", controls);
     consumers.addAnonymousImport("fatbin_h3", .{ .root_source_file = b.addWriteFiles().add("compile-h3", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = b.addWriteFiles().add("compile-clef", "SYNTHETIC-COMPILE-ONLY") });
-    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });
+    for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = b.addWriteFiles().add("compile-controls", "SYNTHETIC-COMPILE-ONLY") });
+    @import("qwen_contract.zig").q4wide(b, consumers, consumers.import_table.get("cuda").?);
     @import("cuda_contract_deepseek.zig").inert(b, consumers);
     const consumer_object = b.addObject(.{ .name = "contract-consumers", .root_module = consumers });
     _ = consumer_object.getEmittedBin();

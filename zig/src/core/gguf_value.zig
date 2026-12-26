@@ -148,9 +148,66 @@ pub const Cursor = struct {
                 if (count > c.limits.array_elements) return error.TooManyArrayElements;
                 const n: usize = @intCast(count);
                 const start = c.pos;
-                for (0..n) |_| _ = try c.value(element, depth + 1);
+                switch (element) {
+                    .boolean, .string, .array => for (0..n) |_| {
+                        _ = try c.value(element, depth + 1);
+                    },
+                    else => _ = try c.take(n * element.minimum()),
+                }
                 break :blk .{ .array = .{ .kind = element, .len = n, .bytes = c.bytes[start..c.pos], .limits = c.limits } };
             },
         };
     }
 };
+
+test "packed GGUF arrays preserve every numeric kind and stop before following fields" {
+    const kinds = [_]Kind{ .uint8, .int8, .uint16, .int16, .uint32, .int32, .float32, .uint64, .int64, .float64 };
+    for (kinds) |k| {
+        var bytes: [29]u8 = @splat(0xff);
+        std.mem.writeInt(u32, bytes[0..4], @backingInt(k), .little);
+        std.mem.writeInt(u64, bytes[4..12], 2, .little);
+        const end = 12 + 2 * k.minimum();
+        bytes[end] = 0x42;
+        var c: Cursor = .{ .bytes = bytes[0 .. end + 1], .ceiling = end + 1, .limits = .{} };
+        const array = (try c.value(.array, 0)).array;
+        try std.testing.expectEqual(k, array.kind);
+        try std.testing.expectEqual(@as(usize, 2), array.len);
+        try std.testing.expectEqualSlices(u8, bytes[12..end], array.bytes);
+        try std.testing.expectEqual(@as(usize, end), c.pos);
+        try std.testing.expectEqual(@as(u8, 0x42), try c.int(u8));
+
+        var values = array.iterator();
+        for (0..2) |_| try std.testing.expectEqual(k, std.meta.activeTag((try values.next()).?));
+        try std.testing.expect((try values.next()) == null);
+
+        c.pos = 0;
+        c.ceiling = end - 1;
+        try std.testing.expectError(error.MetadataTooLarge, c.value(.array, 0));
+        c.pos = 0;
+        c.bytes = bytes[0 .. end - 1];
+        try std.testing.expectError(error.ArrayCountExceedsFile, c.value(.array, 0));
+    }
+}
+
+test "packed GGUF arrays preserve float payloads and still validate booleans" {
+    var bytes: [20]u8 = undefined;
+    std.mem.writeInt(u32, bytes[0..4], @backingInt(Kind.float32), .little);
+    std.mem.writeInt(u64, bytes[4..12], 2, .little);
+    std.mem.writeInt(u32, bytes[12..16], 0x7fc01234, .little);
+    std.mem.writeInt(u32, bytes[16..20], 0x80000000, .little);
+    var c: Cursor = .{ .bytes = &bytes, .ceiling = bytes.len, .limits = .{} };
+    var values = (try c.value(.array, 0)).array.iterator();
+    try std.testing.expectEqual(@as(u32, 0x7fc01234), @as(u32, @bitCast((try values.next()).?.float32)));
+    try std.testing.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast((try values.next()).?.float32)));
+
+    c.pos = 0;
+    std.mem.writeInt(u64, bytes[4..12], 0, .little);
+    try std.testing.expectEqual(@as(usize, 0), (try c.value(.array, 0)).array.bytes.len);
+    try std.testing.expectEqual(@as(usize, 12), c.pos);
+
+    c.pos = 0;
+    std.mem.writeInt(u32, bytes[0..4], @backingInt(Kind.boolean), .little);
+    std.mem.writeInt(u64, bytes[4..12], 2, .little);
+    bytes[12..14].* = .{ 1, 2 };
+    try std.testing.expectError(error.InvalidBoolean, c.value(.array, 0));
+}

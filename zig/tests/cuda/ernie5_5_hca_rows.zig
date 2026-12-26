@@ -306,7 +306,7 @@ const Bench = struct {
         const old_ms = @max(orig[0], orig[1]);
         const new_ms = @max(local[0], local[1]);
         const extra = new_ms - old_ms;
-        const limit: f64 = if (x.n == 2048) 2.4 else 1.1;
+        const limit: f64 = if (x.n > 1024) 2.4 else 1.1;
         std.debug.print("RESULT ernie5_5-hca-rows rows={d} p0={d} round=2 reps={d} " ++
             "old0_ms={d:.6} old1_ms={d:.6} new0_ms={d:.6} new1_ms={d:.6} " ++
             "old_ms={d:.6} new_ms={d:.6} extra_ms={d:.6} limit_ms={d:.1} bytes=equal controls=2/2 ok={}\n", .{
@@ -352,12 +352,12 @@ fn runShape(gpu: check.Gpu, s: cuda.Stream, kernels: fw.Kernels, cfg: *const fam
         .old = .{ try rankScratch(&rig, n), try rankScratch(&rig, n) },
         .full = try slots(&rig, n),
         .baseline = try rig.output(n * hidden * 2),
-        .scratch = try rankScratch(&rig, n),
-        .half = try slots(&rig, n / 2),
+        .scratch = try rankScratch(&rig, n + n % 2),
+        .half = try slots(&rig, (n + 1) / 2),
         .joined = try rig.output(n * hidden * 2),
         .plans = .{
-            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 0)) orelse return error.InvalidShape,
-            (try fam.hca_local.choose(cfg, n, width, .prompt, true, 1)) orelse return error.InvalidShape,
+            (try fam.hca_local.choose(cfg, n, 2048, width, .prompt, true, 0)) orelse return error.InvalidShape,
+            (try fam.hca_local.choose(cfg, n, 2048, width, .prompt, true, 1)) orelse return error.InvalidShape,
         },
     };
     for (bench.plans, 0..) |p, rank| {
@@ -399,13 +399,16 @@ pub fn run(gpu: check.Gpu) !void {
         .part = 0,
     };
     var passed: usize = 0;
-    for ([_]usize{ 1024, 2048 }) |n| {
-        for ([_]usize{ 0, warm_position }) |start| {
-            if (try runShape(gpu, s, k, &cfg, &w, n, start)) passed += 1;
-        }
-    }
+    const cases = [_][2]usize{
+        .{ 1024, 0 }, .{ 1024, warm_position }, .{ 2048, 0 }, .{ 2048, warm_position },
+        .{ 2001, 0 }, .{ 2001, 4 * 2001 },
+    };
+    for (cases) |c| passed += @intFromBool(try runShape(gpu, s, k, &cfg, &w, c[0], c[1]));
     try check.expect(try weights.intact(), "HCA weight guards", .{});
-    std.debug.print("SUMMARY ernie5_5-hca-rows bytes=4/4 controls=8/8 timing={d}/4 ok={}\n", .{ passed, passed == 4 });
-    try check.expect(passed == 4, "HCA row timing over limit", .{});
+    const ok = passed == cases.len;
+    std.debug.print("SUMMARY ernie5_5-hca-rows bytes={d}/{d} controls={d}/{d} timing={d}/{d} ok={}\n", .{
+        cases.len, cases.len, 2 * cases.len, 2 * cases.len, passed, cases.len, ok,
+    });
+    try check.expect(ok, "HCA row timing over limit", .{});
     check.pass("ernie5_5-hca-rows", .{});
 }

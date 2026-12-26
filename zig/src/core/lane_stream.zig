@@ -7,6 +7,11 @@ const pc = @import("prompt_cache.zig");
 const LaneHost = host.LaneHost;
 const Job = LaneHost.Job;
 
+fn soloStream(ctx: *const anyopaque) bool {
+    const h: *const LaneHost = @ptrCast(@alignCast(ctx));
+    return h.core.alone and h.admitted.items.len <= 1;
+}
+
 /// Free a job's proposer and optional hint after stream teardown, including a retry's abandoned stream.
 pub fn freeProposer(h: *LaneHost, job: *Job) void {
     if (job.patterns) |patterns| h.gpa.destroy(patterns);
@@ -93,7 +98,16 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
-    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .indexed_suffix = h.core.cfg.indexed_suffix and r.drafts, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .prior_reply = if (r.drafts) r.draft_token_ids else &.{}, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
+    } else {
+        job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .indexed_suffix = h.core.cfg.indexed_suffix and r.drafts and !h.core.cfg.edit_copy_draft, .vote_below = if (h.core.cfg.suffix_vote) h.core.cfg.enter_match else 0, .prior_reply = if (r.drafts) r.draft_token_ids else &.{}, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
+        if (h.core.cfg.edit_copy_draft and r.drafts) {
+            const cap: u16 = @intCast(@min(@max(h.core.cfg.max_copy, 1), 64));
+            @import("lane_edit_copy.zig").attach(h.gpa, &job.proposer, cap, h.core.cfg.family_mtp or h.core.cfg.most_drafts > 0) catch {
+                job.proposer.deinit();
+                return !h.drop(job, "the edit-copy drafter could not start");
+            };
+        }
+    }
     var proposer = job.custom orelse job.proposer.proposer();
     if (r.drafts) if (r.draft_patterns) |patterns| {
         job.patterns = h.gpa.create(lanes.proposer.Pair) catch {
@@ -103,6 +117,11 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         job.patterns.?.* = .init(proposer, patterns);
         proposer = job.patterns.?.proposer();
     };
+    if (r.drafts and lanes.tail_pattern.attachable(h.core.cfg, proposer, r.sampling, r.structure != null or r.call != null)) {
+        job.tail_patterns = .initSolo(proposer, .{ .ctx = h, .check = soloStream });
+        job.tail_patterns.tail.widen(h.core.cfg.pattern_rows);
+        proposer = job.tail_patterns.proposer();
+    }
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {

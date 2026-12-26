@@ -55,6 +55,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return masks.len == 0 and (!mtp.isSampled(sm) or (draw.usable(sm.?) and sm.?.top_k == k));
         }
 
+        /// A plain draft's draws read its own scores, so its rows go there; a paged one's read them in place.
+        fn ownRows(st: cuda.Stream, d: *mtp.Draft, scores: u64, row0: usize) !void {
+            if (d.logit_paged) return;
+            try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(d.logits.ptr, scores + row0 * vocab * 2, d.rows * vocab * 2, st.handle), "cuMemcpyDtoDAsync");
+        }
+
         pub fn drawsMany(h: anytype, st: cuda.Stream, a: std.mem.Allocator, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
             return drawsManyReady(h, st, a, scores, ds, sms, masks, outs, false);
         }
@@ -90,7 +96,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (ds, sms, masks, outs) |d, sm, mask, out| {
                 defer row0 += d.rows;
                 if (!group or !matching(sm, mask, k)) {
-                    try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(d.logits.ptr, scores + row0 * vocab * 2, d.rows * vocab * 2, st.handle), "cuMemcpyDtoDAsync");
+                    try ownRows(st, d, scores, row0);
                     try draw.draws(h, st, a, d, sm, mask, out);
                     continue;
                 }
@@ -98,7 +104,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (mtp.isSampled(sm)) {
                     for (pending[0..d.rows], 0..) |*tok, r| tok.* = draw.drawTopk(a, b.vals(row0 + r, k), b.cols(row0 + r, k), null, d.fed0 + 1 + r, sm.?) catch |err| {
                         if (err == error.ProposalNonfinite) {
-                            try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(d.logits.ptr, scores + row0 * vocab * 2, d.rows * vocab * 2, st.handle), "cuMemcpyDtoDAsync");
+                            try ownRows(st, d, scores, row0);
                             try draw.badCandidates(h, st, d, r);
                         }
                         return err;

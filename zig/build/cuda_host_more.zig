@@ -22,14 +22,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
             .{ .name = "cuda", .module = cuda },
         },
     });
-    const config_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = host, .optimize = .ReleaseSafe });
-    const config_metal_root = b.createModule(.{ .root_source_file = b.path("zig/src/core/myelin_host_root.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = config_metal }, .{ .name = "kernel_sources", .module = config_sources } } });
-    const config_metal_run = b.addRunArtifact(b.addTest(.{ .root_module = config_metal_root, .filters = &.{"config size:"} }));
     const config_size_run = b.addRunArtifact(b.addTest(.{ .root_module = config_sizes, .filters = &.{"config size:"} }));
-    const config_size_step = b.step("test-config-large-admission-host", "Nemotron native and Metal/CUDA Day-0 config admission above eight MiB without devices");
+    const config_size_step = b.step("test-config-large-admission-host", "Nemotron native config admission above eight MiB without devices");
     config_size_step.dependOn(&config_size_run.step);
-    config_size_step.dependOn(&config_metal_run.step);
-    step.dependOn(&config_metal_run.step);
     step.dependOn(&config_size_run.step);
     @import("flashnext_carveout_host.zig").steps(b, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), native, step);
     const h3_checkpoint = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/checkpoint.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = @import("h3_host.zig").coreModule(b, host) }} });
@@ -142,6 +137,13 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const parse_tests = b.createModule(.{ .root_source_file = b.path("zig/src/server/tool_parse_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template } } });
     _ = @import("server.zig").addTo(b, parse_tests, host, .debug);
     @import("server.zig").toolHostTests(b, parse_tests, server_tests, step);
+    // MiniMax-M3 blocks: the parser's tests again in ReleaseSafe, and the server's that rewrite or stream them
+    const parse_safe = b.createModule(.{ .root_source_file = b.path("zig/src/server/tool_parse_test.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template } } });
+    _ = @import("server.zig").addTo(b, parse_safe, host, .ReleaseSafe);
+    @import("server.zig").testImports(b, parse_safe, host, .ReleaseSafe);
+    const minimax = b.step("test-tool-minimax-host", "MiniMax-M3 blocks whose values hold their own tags, whole and streamed, Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ parse_tests, parse_safe }) |m| minimax.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"MiniMax"} })).step);
+    minimax.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "tool_minimax:", "tool conformance:", "thinking tail:", "tool text values:" } })).step);
     // Living Weights: the family-neutral learner, then the pocket in each family's shards over the core's shard files
     const living_run = b.addRunArtifact(b.addTest(.{ .root_module = mods.living }));
     const shards = b.createModule(.{ .root_source_file = b.path("zig/src/living_shards_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "living", .module = mods.living }} });
@@ -223,17 +225,6 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli_step.dependOn(&loop_cli.step);
     step.dependOn(&cli_run.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"plan"} })).step); // plan's verdict tests in the plain `zig build test` gate
-    const day0_cuda_step = b.step("test-myelin-day0-cuda-host", "Day-0 CUDA Myelin codegen, admission, 0-ULP gate, cache transfer and fallback dispatch (Debug & ReleaseSafe)");
-    const day0_dbg = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"day0 cuda:"} }));
-    const day0_rs_cuda = @import("cuda_runtime.zig").runtime(b, host, .ReleaseSafe, &.{});
-    const day0_rs = b.addRunArtifact(b.addTest(.{ .root_module = day0_rs_cuda, .filters = &.{"day0 cuda:"} }));
-    day0_cuda_step.dependOn(&day0_dbg.step);
-    day0_cuda_step.dependOn(&day0_rs.step);
-    if (host.result.os.tag != .windows) {
-        const day0_fb = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"day0 cuda fallback:"} }));
-        day0_cuda_step.dependOn(&day0_fb.step);
-    }
-    step.dependOn(day0_cuda_step);
     @import("jacobian_lens_record_host.zig").steps(b, host, cuda, mods, native, server_tests, test_optimize);
 }
 

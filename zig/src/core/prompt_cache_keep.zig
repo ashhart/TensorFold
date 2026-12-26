@@ -69,7 +69,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const slots = s.most -| promised.slots;
     if (s.family.vtable.compressed_ram) return placeCompressed(s, prompt, born, at, owner, starts, n, shared, image_noted, image_ids, decoded, &owns_images, &owns_decoded, bytes, limit, slots);
     if (s.reservation_guard != null) {
-        const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt);
+        const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt, .after_fence);
         // Only a charged-state family can use reusable storage for less than its conservative byte estimate.
         const reuse = promised.bytes == 0 and s.family.vtable.reuses != null and s.family.vtable.charged != null;
         if (bytes > limit or slots == 0 or (!reuse and s.held -| can.bytes + bytes > limit) or
@@ -155,7 +155,7 @@ fn placeCompressed(
         return false;
     }
     if (s.reservation_guard != null) {
-        const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt);
+        const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt, .after_fence);
         if (charged > limit or slots == 0 or s.held -| can.bytes + charged > limit or s.entries.items.len - can.slots >= slots) {
             s.family.vtable.drop(s.family.ptr, saved);
             s.ring.note(prompt[0..n], at, .not_kept);

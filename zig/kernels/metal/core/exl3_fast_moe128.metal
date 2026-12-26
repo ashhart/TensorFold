@@ -64,9 +64,9 @@ inline void tf_exl3_fast_moe128_multi(const device half* x, const device uchar* 
   const bool col_active = (nb + n_sg * 16u) < width;
   uint p0 = 0u, p1 = 0u, p2 = 0u;
   if (col_active && b0 < b1) tf_fast_load_words<Two, true>(base_n + ulong(b0) * ks, walk, p0, p1, p2);
-  float acc0[R], acc1[R];
-  TF_FAST_UNROLL
-  for (uint r = 0u; r < R; ++r) { acc0[r] = 0.0f; acc1[r] = 0.0f; }
+  // The one-row chains and fold for each row, so a row's bits never depend on its job's other rows.
+  float acc[R][8];
+  TF_FAST_UNROLL for (uint r = 0u; r < R; ++r) TF_FAST_UNROLL for (uint j = 0u; j < 8u; ++j) acc[r][j] = 0.0f;
   if (col_active) {
     for (uint bb = b0; bb < b1; ++bb) {
       const uint w0 = p0, w1 = p1, w2 = p2;
@@ -85,14 +85,16 @@ inline void tf_exl3_fast_moe128_multi(const device half* x, const device uchar* 
           xb[r] = half2(0.0h);
         }
       }
-      tf_fast_accum_multi_h_mul1<H, R>(c0, c1, xa, xb, acc0, acc1);
+      tf_fast_accum_scalar8_multi<H, R>(c0, c1, xa, xb, acc);
     }
   }
   TF_FAST_UNROLL
   for (uint r = 0u; r < R; ++r) {
     if (r >= rc) break;
-    float s0 = acc0[r]; s0 += simd_shuffle_xor(s0, ushort(1)); s0 += simd_shuffle_xor(s0, ushort(2));
-    float s1 = acc1[r]; s1 += simd_shuffle_xor(s1, ushort(1)); s1 += simd_shuffle_xor(s1, ushort(2));
+    float s0 = (acc[r][0] + acc[r][1]) + (acc[r][2] + acc[r][3]);
+    float s1 = (acc[r][4] + acc[r][5]) + (acc[r][6] + acc[r][7]);
+    s0 += simd_shuffle_xor(s0, ushort(1)); s0 += simd_shuffle_xor(s0, ushort(2));
+    s1 += simd_shuffle_xor(s1, ushort(1)); s1 += simd_shuffle_xor(s1, ushort(2));
     if ((lane & 3u) == 0u) {
       const uint c = lane >> 2u;
       red_buf[(r * KW + k_sg) * 128u + n_sg * 16u + c] = s0;
@@ -142,6 +144,15 @@ inline void tf_exl3_fast_moe128_general_r1(const device half* x, const device uc
         a5 = tf_fast_fma_step(float(xa.y), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 5u))), a5);
         a6 = tf_fast_fma_step(float(xb.x), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 6u))), a6);
         a7 = tf_fast_fma_step(float(xb.y), float(tf_fast_mul1(tf_fast_general_state(tile, halves, p0 + 7u))), a7);
+      } else if (codebook == 1u) {
+        a0 = tf_fast_fma_step(float(xa.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 0u))), a0);
+        a1 = tf_fast_fma_step(float(xa.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 1u))), a1);
+        a2 = tf_fast_fma_step(float(xb.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 2u))), a2);
+        a3 = tf_fast_fma_step(float(xb.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 3u))), a3);
+        a4 = tf_fast_fma_step(float(xa.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 4u))), a4);
+        a5 = tf_fast_fma_step(float(xa.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 5u))), a5);
+        a6 = tf_fast_fma_step(float(xb.x), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 6u))), a6);
+        a7 = tf_fast_fma_step(float(xb.y), float(tf_fast_mcg(tf_fast_general_state(tile, halves, p0 + 7u))), a7);
       } else {
         a0 = tf_fast_fma_step(float(xa.x), float(tab[tf_fast_general_state(tile, halves, p0 + 0u)]), a0);
         a1 = tf_fast_fma_step(float(xa.y), float(tab[tf_fast_general_state(tile, halves, p0 + 1u)]), a1);

@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
+const quant = core.contract.quant;
 
 fn bf(v: u16) f64 {
     return @as(f32, @bitCast(@as(u32, v) << 16));
@@ -15,6 +16,7 @@ fn tobf(v: f32) u16 {
 
 pub fn run(gpu: check.Gpu) !void {
     try scaleRange(gpu);
+    try everyWeight(gpu);
     const a = gpu.gpa;
     const n = 70; // a partial tile and padded rows
     const k = 1024; // split-K, both cluster and explicit reduction
@@ -140,4 +142,43 @@ fn scaleRange(gpu: check.Gpu) !void {
         }
     }
     check.pass("MXFP8: all 256 UE8M0 encodings preserve the specified value, including subnormal and NaN", .{});
+}
+
+/// Every finite code under every scale byte, through the production matmul: code c alone in row c, times one.
+fn everyWeight(gpu: check.Gpu) !void {
+    const n = 256;
+    const k = 64;
+    var codes: [n * k]u8 = @splat(0);
+    // fp8pair reads the two NaN codes as 480 and -480 where the format has NaN: their rows stay zero
+    for (0..n) |c| codes[c * k + c % k] = if (c & 0x7f == 0x7f) 0 else @intCast(c);
+    var tiled_codes: [n * k]u8 = undefined;
+    cuda.mxfp8.packCodes(&tiled_codes, &codes, n, k);
+    var dw = try cuda.DeviceBuffer.fromHost(gpu.d, &tiled_codes);
+    defer dw.free();
+    var ds = try cuda.DeviceBuffer.alloc(gpu.d, n * 2);
+    defer ds.free();
+    var x: [k]u16 = @splat(0x3f80);
+    var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(&x));
+    defer dx.free();
+    var dy = try cuda.DeviceBuffer.alloc(gpu.d, n * 2);
+    defer dy.free();
+    var lane = try cuda.qmmf.Lane.load(gpu.d, (try gpu.ctx.capability()) / 10);
+    defer lane.unload();
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    for (0..256) |i| {
+        const scale: u8 = @intCast(i);
+        try ds.fill8(scale, s.handle);
+        try lane.matmul(s, dx.ptr, k, 1, cuda.mxfp8.weight(dw.ptr, ds.ptr, n, k), dy.ptr, 0);
+        try s.synchronize();
+        var got: [n * 2]u8 = undefined;
+        try dy.download(0, &got);
+        for (0..n) |c| {
+            const bits = std.mem.readInt(u16, got[c * 2 ..][0..2], .little);
+            // the sum starts at +0, so a product of -0 leaves +0
+            const want = (quant.Exact{}).add(quant.mxfp8(codes[c * k + c % k], scale)).round(quant.bf16);
+            try check.expect(quant.bf16.same(want, bits), "MXFP8 code {x} under scale byte {d}: BF16 bits {x} versus {x}", .{ c, i, bits, want });
+        }
+    }
+    check.pass("MXFP8: every finite code under all 256 scale bytes is the quant contract's weight, bit for bit", .{});
 }

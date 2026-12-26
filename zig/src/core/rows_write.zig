@@ -517,10 +517,11 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
     const wants = try a.dupe(Want, prepared.wants);
     charge += @intCast(range_count * @sizeOf(image.Range));
     if (!w.fitsEviction(charge)) return if (may_wait and w.busyEviction(charge)) error.StagingBusy else error.StagingFull;
+    const chunks = [2][]u8{ try a.alloc(u8, io.chunk_bytes), try a.alloc(u8, io.chunk_bytes) };
     const cap_budget = (r.cap -| r.held()) -| w.reservedCap();
     const daily_budget = r.daily -| r.written().bytes -| w.reserved();
-    j.* = .{ .producer_done = .init(false), .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .compress = r.compress, .cap_budget = cap_budget, .daily_budget = daily_budget, .began = prepared.began };
-    for (&j.chunks) |*c| c.bytes = try a.alloc(u8, io.chunk_bytes);
+    // the arena is copied last: the job frees only what was allocated before this
+    j.* = .{ .producer_done = .init(false), .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .chunks = .{ .{ .bytes = chunks[0] }, .{ .bytes = chunks[1] } }, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .compress = r.compress, .cap_budget = cap_budget, .daily_budget = daily_budget, .began = prepared.began };
     w.submitEviction(j);
     stream(r, w, j, e.saved) catch |err| j.fail(err);
 }

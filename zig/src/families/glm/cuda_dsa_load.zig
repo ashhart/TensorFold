@@ -9,17 +9,30 @@ const projection = @import("cuda_proj.zig");
 const shard = @import("cuda_shard.zig");
 const mm = @import("cuda_mm.zig");
 
-/// Refuse non-BF16 column targets from checkpoint headers before layer allocation or upload; off adds no queries.
+/// What a split [q_a | kv_a] is stored as: either keeps its K slices at a rank's width.
+const split_wants: []const formats.Format = &.{ .bf16, .mxfp8 };
+
+/// Refuse column targets no split reads from checkpoint headers before layer allocation or upload; off adds no queries.
 pub fn preflightColumns(L: anytype, ids: []const u32) !void {
     if (!L.w.share.dsa_columns) return;
     const c = &L.w.config;
     for (ids) |i| {
         if (i >= c.layers) return error.BadLayer;
         if (c.kind(i) != .mla) continue;
-        try L.format("layers.{d}.self_attn.q_a_proj", .{i}, .bf16);
-        try L.format("layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, .bf16);
-        if (!c.shared.isSet(i)) try L.format("layers.{d}.self_attn.indexer.wq_b", .{i}, .bf16);
+        const q = try stored(L, i, "q_a_proj", split_wants);
+        const kv = try stored(L, i, "kv_a_proj_with_mqa", split_wants);
+        if (q != kv) { // only a rank that stacks both would see it, and mid-load
+            if (!@import("builtin").is_test) std.log.err("{s}layers.{d}.self_attn: q_a_proj stored as {t}, kv_a_proj_with_mqa as {t}; a split needs one format", .{ L.prefix, i, q, kv });
+            return error.UnreadableFormat;
+        }
+        if (!c.dsa and !c.shared.isSet(i)) _ = try stored(L, i, "indexer.wq_b", &.{.bf16});
     }
+}
+
+/// The one of `wants` that layer `i`'s attention module `rel` is stored as, or it is refused by name.
+fn stored(L: anytype, i: u32, comptime rel: []const u8, wants: []const formats.Format) !formats.Format {
+    var buf: [192]u8 = undefined;
+    return L.formatOne(L.ck, try std.fmt.bufPrint(&buf, "{s}layers.{d}.self_attn." ++ rel, .{ L.prefix, i }), wants);
 }
 
 /// weights.load's dsa(i) (latent): [q_a | kv_a], norms, q_b by heads, kv_b as wk/wv (AbsorbW), o by cols, indexer.
@@ -27,23 +40,18 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const c = &L.w.config;
     const h = L.w.share.mla;
     const qk = c.nope;
-    // the MTP layer's may be MXFP8 (FP4-Local's): on the lane as stored, kv_b widened exactly for its halves
     const mtp = i == c.layers;
-    const wants: []const formats.Format = if (mtp) &.{ .bf16, .fp8_pb, .mxfp8 } else &.{ .bf16, .fp8_pb };
+    const wants: []const formats.Format = &.{ .bf16, .fp8_pb, .mxfp8 }; // MXFP8 on the lane as stored, kv_b widened exactly
     var kb: [96]u8 = undefined;
     const kv_name = try std.fmt.bufPrint(&kb, "{s}layers.{d}.self_attn.kv_b_proj", .{ L.prefix, i });
-    const kv_mx = mtp and (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
+    const kv_mx = (try L.get("layers.{d}.self_attn.kv_b_proj.weight", .{i})).dtype == .f8_e4m3;
     try L.format("layers.{d}.self_attn.kv_b_proj", .{i}, if (kv_mx) .mxfp8 else .bf16);
     const kv_wide: ?formats.mxfp8.Mxfp8 = if (kv_mx) try formats.mxfp8.Mxfp8.read(L.ck, kv_name) else null;
     const columns = L.w.share.dsa_columns and !mtp;
-    const ps: ?shard.Span = if (columns) try shard.Share.outputColumns(c.q_lora + c.kv_lora, L.w.share.rank, L.w.share.world) else null;
+    const ps: ?shard.Span = if (columns) try shard.Share.outputColumns(c.q_lora + c.latentRow(), L.w.share.rank, L.w.share.world) else null;
     var proj_parts: [2]formats.Part = undefined;
     const proj_count = projectionParts(ps, c.q_lora, &proj_parts);
-    if (ps != null) {
-        try L.format("layers.{d}.self_attn.q_a_proj", .{i}, .bf16);
-        try L.format("layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, .bf16);
-    }
-    const proj = if (c.exl3_mul1 and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) &.{.bf16} else wants, "layers.{d}.dsa.proj");
+    const proj = if (c.exl3_mul1 and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
     try L.whole(try L.get("layers.{d}.self_attn.q_a_layernorm.weight", .{i}), .bf16);
     const q_norm = try L.put("layers.{d}.dsa.q_norm", .{i});
     try L.whole(try L.get("layers.{d}.self_attn.kv_a_layernorm.weight", .{i}), .bf16);
@@ -102,9 +110,10 @@ fn projectionParts(ps: ?shard.Span, q_lora: usize, parts: *[2]formats.Part) usiz
 /// The layer's own indexer: [wk | weights_proj], wq_b and its key LayerNorm; GLM-5.3-Flash's pool gate and ape too.
 fn index(L: anytype, i: u32, mtp: bool, inv: u64) !dsa_block.Index {
     const c = &L.w.config;
-    const iw: []const formats.Format = if (mtp) &.{ .bf16, .mxfp8 } else &.{.bf16};
+    const iw: []const formats.Format = &.{ .bf16, .mxfp8 };
     const kw = try formats.cutProj(L, L.prefix, i, &.{ .{ .rel = "self_attn.indexer.wk" }, .{ .rel = "self_attn.indexer.weights_proj" } }, iw, "layers.{d}.dsa.index.kw");
-    const qs: ?shard.Span = if (L.w.share.dsa_columns and !mtp) try shard.Share.outputColumns(c.i_heads * c.i_dim, L.w.share.rank, L.w.share.world) else null;
+    // full GLM's wq_b stays whole: its gather would stage in the q rows ropeQueries still reads
+    const qs: ?shard.Span = if (L.w.share.dsa_columns and !mtp and !c.dsa) try shard.Share.outputColumns(c.i_heads * c.i_dim, L.w.share.rank, L.w.share.world) else null;
     if (qs != null) try L.format("layers.{d}.self_attn.indexer.wq_b", .{i}, .bf16);
     const qb: projection.Proj = if (c.exl3_mul1 and qs == null) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.indexer.wq_b", .{i}, c.q_lora, c.i_heads * c.i_dim) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.indexer.wq_b", .rows = if (qs) |sp| .{ sp.lo, sp.hi } else null }}, if (qs != null) &.{.bf16} else iw, "layers.{d}.dsa.index.qb");
     try L.whole(try L.get("layers.{d}.self_attn.indexer.k_norm.weight", .{i}), .bf16);
@@ -143,7 +152,7 @@ fn ropeInv(L: anytype) !u64 {
     return L.w.rope_inv;
 }
 
-/// kv_b's rows [lo, hi) onto the host bytes: bf16 as stored, or MXFP8 (`mx`, the MTP layer's) widened exactly.
+/// kv_b's rows [lo, hi) onto the host bytes: bf16 as stored, or MXFP8 (`mx`) widened exactly.
 fn absorbRows(L: anytype, mx: ?formats.mxfp8.Mxfp8, t: anytype, name: []const u8, lo: usize, hi: usize, total: usize) !void {
     if (mx) |p| return formats.mxfp8.appendWide(L, p, name, lo, hi);
     try L.rows(t, lo, hi, total, .bf16);
@@ -158,14 +167,25 @@ test "GLM DSA columns: loader rows cover q_a and kv_a exactly once on each rank"
     try std.testing.expectEqual(@as(?[2]usize, .{ 1024, 1536 }), parts[0].rows);
     try std.testing.expectEqual(@as(?[2]usize, .{ 0, 512 }), parts[1].rows);
     try std.testing.expectEqualStrings("self_attn.kv_a_proj_with_mqa", parts[1].rel);
+    try std.testing.expectEqual(@as(usize, 1), projectionParts(try shard.Share.outputColumns(2624, 1, 3), 2048, &parts));
+    try std.testing.expectEqual(@as(?[2]usize, .{ 896, 1792 }), parts[0].rows);
+    try std.testing.expectEqual(@as(usize, 2), projectionParts(try shard.Share.outputColumns(2624, 2, 3), 2048, &parts));
+    try std.testing.expectEqual(@as(?[2]usize, .{ 1792, 2048 }), parts[0].rows);
+    try std.testing.expectEqual(@as(?[2]usize, .{ 0, 576 }), parts[1].rows);
     try std.testing.expectEqual(@as(usize, 2), projectionParts(null, 1536, &parts));
     try std.testing.expectEqual(@as(?[2]usize, null), parts[0].rows);
     try std.testing.expectEqual(@as(?[2]usize, null), parts[1].rows);
 }
 
-test "GLM DSA columns: full and half outputs keep the same glm_mm K slices" {
+test "GLM DSA columns: whole and split outputs keep the same K slices" {
+    for (0..3) |rank| {
+        const n = (try shard.Share.outputColumns(2624, rank, 3)).len();
+        try std.testing.expectEqual(mm.splitK(2624, 6144), mm.splitK(n, 6144));
+        try std.testing.expectEqual(cuda.qmmf.splitK(2624, 6144), cuda.qmmf.splitK(n, 6144));
+    }
     try std.testing.expectEqual(@as(usize, 8), mm.splitK(2048, 4096));
     try std.testing.expectEqual(mm.splitK(2048, 4096), mm.splitK(1024, 4096));
+    try std.testing.expectEqual(cuda.qmmf.splitK(2048, 4096), cuda.qmmf.splitK(1024, 4096));
     try std.testing.expectEqual(@as(usize, 4), mm.splitK(4096, 1536));
     try std.testing.expectEqual(mm.splitK(4096, 1536), mm.splitK(2048, 1536));
 }
@@ -177,8 +197,14 @@ test "GLM DSA columns: preflight is off without queries and checks only requeste
         const Self = @This();
         w: W,
         calls: usize,
-        fn format(self: *Self, comptime _: []const u8, _: anytype, _: anytype) !void {
+        mxfp8: usize = 0, // queries that take MXFP8 too
+        kv_a: formats.Format = .bf16,
+        ck: u0 = 0,
+        prefix: []const u8 = "",
+        fn formatOne(self: *Self, _: u0, module: []const u8, wants: []const formats.Format) !formats.Format {
             self.calls += 1;
+            self.mxfp8 += @intFromBool(std.mem.indexOfScalar(formats.Format, wants, .mxfp8) != null);
+            return if (std.mem.endsWith(u8, module, "kv_a_proj_with_mqa")) self.kv_a else wants[0];
         }
     };
     var mock: Mock = .{ .w = .{ .config = .{}, .share = undefined }, .calls = 0 };
@@ -191,4 +217,14 @@ test "GLM DSA columns: preflight is off without queries and checks only requeste
     try std.testing.expectEqual(@as(usize, 5), mock.calls);
     try std.testing.expectError(error.BadLayer, preflightColumns(&mock, &.{mock.w.config.layers}));
     try std.testing.expectEqual(@as(usize, 5), mock.calls);
+    try std.testing.expectEqual(@as(usize, 4), mock.mxfp8); // q_a and kv_a; wq_b splits in BF16 alone
+    mock.w.config.dsa = true;
+    try preflightColumns(&mock, &.{3}); // full GLM keeps wq_b whole: nothing to ask of it
+    try std.testing.expectEqual(@as(usize, 7), mock.calls);
+    mock.kv_a = .mxfp8;
+    for (0..3) |rank| { // every rank refuses a mixed pair from the headers: the mock can load nothing
+        mock.w.share = try shard.Share.of(&mock.w.config, rank, 3);
+        mock.w.share.dsa_columns = true;
+        try std.testing.expectError(error.UnreadableFormat, preflightColumns(&mock, &.{3}));
+    }
 }

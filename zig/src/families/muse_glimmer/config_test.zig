@@ -1,5 +1,6 @@
 //! Fail-closed admission and negative configuration tests for Muse Glimmer 1.5 and DFlash-2.
 const std = @import("std");
+const mtl = @import("metal");
 const mg = @import("muse_glimmer");
 const Config = mg.config.Config;
 const DConfig = mg.dflash2.DConfig;
@@ -131,5 +132,19 @@ test "DConfig.parse validates DFlash-2 geometry and enforces topk vocab ceiling"
         const mutated = try replaceOnce(a, valid_dflash, tc.needle, tc.repl);
         defer a.free(mutated);
         try std.testing.expectError(tc.err, DConfig.parse(a, mutated));
+    }
+}
+
+test "streamRepackMatrix validates integer and half-bit EXL3 NAX widths" {
+    const dummy: mtl.Buffer = .{ .id = @ptrFromInt(8) };
+    for ([_]u16{ 4, 5, 6, 7, 8, 10, 12, 14, 16 }) |halves| {
+        const mat = mg.exl3.Gpu.streamRepackMatrix(dummy, .{
+            .src_off = 0,
+            .dst_off = 0,
+            .k = 128,
+            .n = 128,
+            .halves = halves,
+        });
+        try std.testing.expectEqual(@as(usize, 64) * halves * 16, try mat.storageBytes());
     }
 }

@@ -64,6 +64,7 @@ pub const Generation = struct {
     rewrite_close: ?reply_text.Close = null, // the found close token's rewritten offset: the text before it is final
     mini_open: ?usize = null, // where a MiniMax call block first opened in the visible text, if one did
     mini_scanned: usize = 0, // the visible text searched for one, to here
+    mini_rewrite: @import("tool_minimax.zig").Rewriter = .{}, // its blocks as DSML, read on as the text grows
     kimi: ?@import("kimi_reply.zig").Stream = null,
     inkling2: ?@import("inkling2_reply.zig").Stream = null,
     hidden: std.ArrayList(u8) = .empty, // reused for the answer without its call blocks
@@ -175,7 +176,7 @@ pub const Generation = struct {
                 if (g.mini_open == null) g.mini_scanned = raw_visible.len;
             }
             // a reply holding no MiniMax block gets its decode buffer back untouched
-            break :text if (g.mini_open == null) raw_visible else try @import("tool_minimax.zig").dsml(g.a, raw_visible, g.tools);
+            break :text if (g.mini_open == null) raw_visible else try g.mini_rewrite.dsml(g.a, raw_visible, g.tools);
         };
         var answer = text;
         var thought: []const u8 = "";
@@ -531,13 +532,13 @@ pub const Generation = struct {
             .prompt_tokens = prompt_len,
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
             .completion_tokens = g.collected.items.len,
-            .reasoning_tokens = if (native) |n| n.reasoning_tokens else reply_text.reasoningCount(g.collected.items, think_end),
+            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },
             .thinking = thinking,
             .effort = effort,
-            .probability_rows = if (g.lp) |l| .{ .tokens = content_tokens, .rows = l.rows.items, .thinking = g.thinking, .stops = g.stops, .closer = close, .sent = l.sent, .positions = l.positions, .opts = l.opts } else null,
+            .probability_rows = if (g.lp) |l| .{ .tokens = content_tokens, .rows = l.rows.items, .thinking = g.thinking, .stops = g.stops, .closer = close, .sent = l.sent, .positions = l.positions, .opts = l.opts, .recipient = g.recipient } else null,
             .prompt_rows = if (m.prompt_rows) |r| try a.dupe(api.LogprobRow, r) else null,
             .loop_stop = stopped,
             .reasoning_recovered = recovered,

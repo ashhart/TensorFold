@@ -34,10 +34,10 @@ __device__ __forceinline__ void update(float (&s)[4][4], const float (&kk)[4], c
 }
 
 __device__ __forceinline__ void chain_kernel_body(
-        int H, const __nv_bfloat16* __restrict__ P, int p_stride, int b_off,
-        const __nv_bfloat16* __restrict__ A, int a_stride, const __nv_bfloat16* __restrict__ G, int g_stride,
-        const __nv_bfloat16* __restrict__ cs, const float* __restrict__ cw,
-        const float* __restrict__ state_in, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
+        int H, const __nv_bfloat16* P, int p_stride, int b_off,
+        const __nv_bfloat16* A, int a_stride, const __nv_bfloat16* G, int g_stride,
+        const __nv_bfloat16* cs, const float* __restrict__ cw,
+        const float* state_in, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
         const __nv_bfloat16* __restrict__ norm_w, float eps, float lower, int rows,
         __nv_bfloat16* __restrict__ out, float* __restrict__ state_out,
         float* __restrict__ k_save, __nv_bfloat16* __restrict__ v_save, float* __restrict__ g_save,
@@ -139,9 +139,9 @@ __device__ __forceinline__ void chain_kernel_body(
 }
 
 __device__ __forceinline__ void replay_kernel_body(
-        int H, const float* __restrict__ state_in, const float* __restrict__ k_save,
-        const __nv_bfloat16* __restrict__ v_save, const float* __restrict__ g_save,
-        const float* __restrict__ b_save, int rows, float* __restrict__ state_out) {
+        int H, const float* state_in, const float* k_save,
+        const __nv_bfloat16* v_save, const float* g_save,
+        const float* b_save, int rows, float* __restrict__ state_out) {
     const int h = blockIdx.x;
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
     __shared__ float vs[DV];
@@ -169,8 +169,8 @@ __device__ __forceinline__ void replay_kernel_body(
 
 // All layers at once: block (layer, head); per-layer strides of the state buffers and saved rows.
 __device__ __forceinline__ void replay_layers_kernel_body(
-        int H, const float* __restrict__ state_in, size_t state_stride, const float* __restrict__ k_save,
-        const __nv_bfloat16* __restrict__ v_save, const float* __restrict__ g_save, const float* __restrict__ b_save,
+        int H, const float* state_in, size_t state_stride, const float* k_save,
+        const __nv_bfloat16* v_save, const float* g_save, const float* b_save,
         size_t kv_stride, size_t b_stride, int rows, float* __restrict__ state_out) {
     const int layer = blockIdx.x / H, h = blockIdx.x % H;
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
@@ -207,8 +207,8 @@ __device__ __forceinline__ void replay_layers_kernel_body(
 
 // Block (row, head), 512 threads: conv + SiLU of the 3 x 128 q|k|v channels, the decay, beta, then the q/k norms.
 __device__ __forceinline__ void prep_kernel_body(
-        int H, const __nv_bfloat16* __restrict__ P, int p_stride, int b_off,
-        const __nv_bfloat16* __restrict__ A, int a_stride, const __nv_bfloat16* __restrict__ cs,
+        int H, const __nv_bfloat16* P, int p_stride, int b_off,
+        const __nv_bfloat16* A, int a_stride, const __nv_bfloat16* cs,
         const float* __restrict__ cw, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
         float lower, float* __restrict__ q_out, float* __restrict__ k_save, __nv_bfloat16* __restrict__ v_save,
         float* __restrict__ g_save, float* __restrict__ b_save) {
@@ -296,8 +296,8 @@ __device__ __forceinline__ void update4(float (&s)[4][4], const float (&kk)[4], 
 // Block (head, part): a warp owns 4 value rows; TR rows of saved k, q, decay, v, beta staged in smem at a time.
 template <int WARPS, int TR>
 __device__ __forceinline__ void step_kernel_body(
-        int H, const float* __restrict__ state_in, const float* __restrict__ q_in, const float* __restrict__ k_save,
-        const __nv_bfloat16* __restrict__ v_save, const float* __restrict__ g_save, const float* __restrict__ b_save,
+        int H, const float* state_in, const float* q_in, const float* k_save,
+        const __nv_bfloat16* v_save, const float* g_save, const float* b_save,
         int rows, __nv_bfloat16* __restrict__ y_out, float* __restrict__ state_out) {
     constexpr int NT = WARPS * 32, VR = WARPS * 4;
     const int h = blockIdx.x, v0 = blockIdx.y * VR;
@@ -360,7 +360,7 @@ __device__ __forceinline__ void step_kernel_body(
 
 // Block (row, head), 128 threads: the gated RMSNorm of the read-out.
 __device__ __forceinline__ void out_kernel_body(
-        int H, const __nv_bfloat16* __restrict__ y_in, const __nv_bfloat16* __restrict__ G, int g_stride,
+        int H, const __nv_bfloat16* y_in, const __nv_bfloat16* G, int g_stride,
         const __nv_bfloat16* __restrict__ norm_w, float eps, __nv_bfloat16* __restrict__ out) {
     const int r = blockIdx.x, h = blockIdx.y;
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;

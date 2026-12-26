@@ -12,10 +12,12 @@ release notes identify the change.
 - Dory on CUDA with `TF_KV_SHARE=n`: a kept state resumes on a 256-token page edge, so a turn prefills up to 255 more
   tokens than the copy store would. A short resume that also keeps a new state can start 17-23 ms later than the copy
   store's on a GB10 (153 against 130 ms at 3K tokens). Each state's sliding caches take 12 pool pages (168 MiB at two loops).
-- Bienenelfe-1 (Kolibri-1) on CUDA with `TF_KV_SHARE=n`: the prompt store keeps whole 512-token pages, so a shared start shorter
-  than a page (a chat template's first 45 tokens, say) is not reused, and a prompt is cut at a page boundary. On a GB10,
-  cold 2K chat prompts take about 10% longer to the first token than without the store (0.87 against 0.79 s). Decode
-  speed and tokens are the same, and prompts with no shared start take the same time.
+- Bienenelfe-1 (Kolibri-1) on CUDA with `TF_KV_SHARE=n` falls back to whole 512-token pages if the admitted cache
+  cannot hold a prefix page and the worst-case tail and sliding rings for each requested state. The startup line
+  names this budget fallback. In this mode a turn can prefill up to 511 extra rows. Neither mode reuses a shared start
+  shorter than a page, such as a chat template and a one-line system prompt (51 tokens). On a GB10, cold 2K chat
+  prompts take 0.61 s to the first token with exact tails and 0.73 s in the fallback, against 0.60 s for the copy
+  store. Tokens are the same.
 - Qwen3.5-2B with a JSON schema: on an integer field it wants to write as a decimal, the 2B can keep adding digits until
   `max_tokens`, because the grammar allows no decimal point there. Nemotron writes the same schema correctly.
 - Qwen3.8-27B: the drafter's landing counts last for the server's life, so the first greedy code reply after prose lands
@@ -25,16 +27,10 @@ release notes identify the change.
   can be resized or released between completed rounds; an idle or newly lone host can release it after the previous
   verification has been kept. A revised physical-memory peak comparison with 1.0.12 remains unmeasured.
 - Qwen3.8-27B cold prefill at 64K tokens on RTX 50-series GPUs (sm_120) measures about 2% slower than 1.1.0; 32K and shorter prompts, and GB10, are at parity or faster.
-- Flash Next on Metal with explicit --parallel 2 or more ([#1893](https://github.com/ashhart/TensorFold/issues/1893)):
-  on an M3 Ultra with the MLX 4-bit checkpoint, in a 12-turn chat of about 15,000 tokens, 8 of the 11 resumed
-  turns reused 31 to 350 fewer tokens than the single host, about 0.4 s in all. Replies are the same. On an M5 Ultra
-  with the MLX 4-bit checkpoint, two overlapping clients still finish later at `--parallel 2` than at `--parallel 1`
-  (47 s against 40 s; 44 s with `--decode-share 0.95`), and so does a 64K prompt beside a reply (21 s against 19 s).
-  The default --parallel auto uses the single host.
-- The [1.0.12 gfx1151 Qwen receipts](receipts/gfx1151-qwen-833bbfcb/README.md) do not exercise drafted/plain
-  comparisons for the 9B and 27B checkpoints, which have no draft head. The 27B cancellation failure was fixed in
+- The archived 1.0.12 gfx1151 Qwen [receipts](receipts/README.md) (`gfx1151-qwen-833bbfcb`) do not exercise
+  drafted/plain comparisons for the 9B and 27B checkpoints, which have no draft head. The 27B cancellation failure was fixed in
   1.1.2 ([#1028](https://github.com/ashhart/TensorFold/pull/1028)), with a
-  [separate single-GPU follow-up](receipts/gfx1151-cancel-76aafcf2/README.md). These historical receipts do not qualify
+  separate single-GPU follow-up (`gfx1151-cancel-76aafcf2`). These historical receipts do not qualify
   later releases, other checkpoints or multi-GPU serving.
 - Qwen3.8-Flash-Next on a Mac: a turn more than `--keep-warm` seconds after the last request (900 by default) takes
   about 2 s to its first token on an M3 Ultra, even when its prompt is cached, while macOS wires the model again.

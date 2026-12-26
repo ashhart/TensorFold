@@ -47,6 +47,8 @@ pub const Bufs = struct {
     hfn: Ref = undefined,
     /// [rows][vocab] fp32
     logits: Ref = undefined,
+    /// [rows] u32 GPU greedy argmax (0xFFFFFFFF on NaN)
+    argmax: Ref = undefined,
 
     pub fn init(device: mtl.Device, c: *const Config) !Bufs {
         var b: Bufs = .{};
@@ -87,6 +89,7 @@ pub const Bufs = struct {
         b.hf = L.take(b, &off, R * H * 2);
         b.hfn = L.take(b, &off, R * H * 2);
         b.logits = L.take(b, &off, R * @as(usize, c.vocab) * 4);
+        b.argmax = L.take(b, &off, R * 4);
         return off;
     }
 
@@ -97,6 +100,11 @@ pub const Bufs = struct {
     /// The launch's logits, row r at [r * vocab].
     pub fn logitsOf(b: *const Bufs, c: *const Config, rows: usize) []const f32 {
         return @alignCast(std.mem.bytesAsSlice(f32, b.bytes(b.logits, rows * c.vocab * 4)));
+    }
+
+    /// GPU greedy argmax token ids computed after the head (0xFFFFFFFF indicates NaN fallback).
+    pub fn argmaxOf(b: *const Bufs, rows: usize) []const u32 {
+        return @alignCast(std.mem.bytesAsSlice(u32, b.bytes(b.argmax, rows * 4)));
     }
 };
 
@@ -158,6 +166,10 @@ pub fn encodeEmbed(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Buf
 
 /// Layer i: Engram into streams[i % 2], its DSpark tap, then the layer from streams[i % 2] into the other pair.
 pub fn encodeLayer(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, i: usize) !void {
+    return encodeLayerFused(x, e, m, b, i, false, null);
+}
+
+fn encodeLayerFused(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, i: usize, pre_done: bool, next: ?@import("moe.zig").NextPre) !void {
     const c = x.c;
     const w = &m.layers[i];
     if (w.layer != m.first_layer + i) return error.LayerOrder;
@@ -174,7 +186,7 @@ pub fn encodeLayer(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Buf
             g.hcmean(&x.p.glue, e, streams, .{ .buf = taps, .off = t * c.hidden * 2 }, px.rows, c.hidden, T * c.hidden);
         }
     }
-    try layer.encode(x, e, w, .{ .x = b.streams[a], .pre = b.pres[a], .x_out = b.streams[1 - a], .pre_out = b.pres[1 - a] });
+    try layer.encodeStep(x, e, w, .{ .x = b.streams[a], .pre = b.pres[a], .x_out = b.streams[1 - a], .pre_out = b.pres[1 - a] }, pre_done, next);
 }
 
 /// Engram's step on bf16 rows (the values engram's embed makes): act_quant first, then the projection; adds in place.
@@ -216,16 +228,36 @@ pub fn encodeHead(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs
     const c = x.c;
     const gp = &x.p.glue;
     const last = m.layers.len % 2;
-    cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
-    e.barrier();
-    g.rmsnorm(gp, e, b.hf, m.top.norm, b.hfn, x.rows, c.hidden, c.eps);
-    e.barrier();
-    if (m.top.head_x3) |h| return x.x3Proj(e, h, b.hfn, b.logits, true);
-    if (m.top.head_lbf11) |hl| if (x.p.lbf11) |*lb| if (x.rows <= 16) {
-        lb.encode(e, b.hfn.buf, b.hfn.off, hl, b.logits.buf, b.logits.off, x.rows, c.hidden, c.vocab, 0, 0, 1, true, false);
-        return;
-    };
-    try g.mv(gp, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
+    if (x.p.decode_fused != null and c.hidden <= 5120 and c.hidden % 32 == 0) {
+        pipelines.decode_fused.hcpreRmsnorm(&x.p.decode_fused.?, e, b.streams[last], b.pres[last], m.top.norm, b.hf, b.hfn, x.rows, c.hidden, c.eps);
+        e.barrier();
+    } else {
+        cl.hcpre(x.p, e, b.streams[last], b.pres[last], b.hf, x.rows, c.hidden);
+        e.barrier();
+        g.rmsnorm(gp, e, b.hf, m.top.norm, b.hfn, x.rows, c.hidden, c.eps);
+        e.barrier();
+    }
+    return encodeHeadProj(x, e, m, b);
+}
+
+/// Final LM head + greedy argmax when `b.hf` and `b.hfn` were fused into the last combpostPrenorm.
+fn encodeHeadProj(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs) !void {
+    const c = x.c;
+    const gp = &x.p.glue;
+    // each head below picks its kernel by shape, never row count: a row's logits match at any rows (#11182)
+    if (m.top.head_x3) |h| {
+        try x.x3Proj(e, h, b.hfn, b.logits, true);
+    } else if (m.top.head_lbf11 != null and x.p.lbf11 != null and x.p.decode_turbo != null and m.top.head_lbf11.?.k % 256 == 0 and m.top.head_lbf11.?.n > 4096) {
+        pipelines.decode_turbo.lbf11Head(&x.p.decode_turbo.?, e, b.hfn, m.top.head_lbf11.?, b.logits, x.rows);
+    } else if (m.top.head_lbf11 != null and x.p.lbf11 != null and x.rows <= R) {
+        x.p.lbf11.?.encode(e, b.hfn.buf, b.hfn.off, m.top.head_lbf11.?, b.logits.buf, b.logits.off, x.rows, c.hidden, c.vocab, 0, 0, 1, true, false);
+    } else {
+        try g.mv(gp, e, b.hfn, m.top.head, b.logits, x.rows, c.hidden, c.vocab, true);
+    }
+    if (x.p.decode_fused) |*df| {
+        e.barrier();
+        pipelines.decode_fused.greedyArgmax(df, e, b.logits, b.argmax, x.rows, c.vocab);
+    }
 }
 
 /// The whole decode forward in one encoder (serial or concurrent), after `prepare` and the scratch's row records.
@@ -233,12 +265,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs) !v
     if (m.first_layer + m.layers.len != x.c.layers) return error.LayerOrder;
     if (x.rows == 0 or x.rows > R or x.rows != x.total()) return error.BadRows;
     segs.declare(x, e);
-    if (m.first_layer == 0) {
-        try encodeEmbed(x, e, m, b);
-        e.barrier();
-    }
-    for (0..m.layers.len) |i| try encodeLayer(x, e, m, b, i);
-    try encodeHead(x, e, m, b);
+    try encodeRange(x, e, m, b, 0, m.layers.len, true);
 }
 
 /// Command buffers a round of `run` is cut into: the GPU runs one while the host encodes the next.
@@ -251,6 +278,13 @@ pub fn chunkEnd(lo: usize, n: usize) usize {
     if (lo == 0) return @min(first_layers, n);
     const per = (n - first_layers + buffers - 2) / (buffers - 1);
     return @min(lo + @max(per, 1), n);
+}
+
+/// Turbo 3-CB split aligned with Engram layers (L0, L1..L13, L14..end) to eliminate CB0->CB1 host-encode bubbles.
+pub fn chunkEndTurbo(lo: usize, n: usize) usize {
+    if (lo == 0) return @min(first_layers, n);
+    if (lo < 14 and n > 14) return 14;
+    return n;
 }
 
 /// The decode forward in about `buffers` command buffers, each committed once encoded; waits for the last.
@@ -287,7 +321,7 @@ pub fn runTail(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks, 
     var committed: [max_buffers]u64 = undefined;
     var lo: usize = 0;
     while (true) {
-        const hi = chunkEnd(lo, m.layers.len);
+        const hi = if (x.p.fp8_dec != null) chunkEndTurbo(lo, m.layers.len) else chunkEnd(lo, m.layers.len);
         if (n == max_buffers) return error.TooManyBuffers;
         if (h.rows) |f| for (x.c.engram_layers.items(), 0..) |id, li| if (id >= m.first_layer + lo and id < m.first_layer + hi) f(h.ctx, li) catch |err| {
             if (n > 0) cbs[n - 1].wait();
@@ -350,8 +384,27 @@ fn encodeRange(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, l
         try encodeEmbed(x, e, m, b);
         e.barrier();
     }
-    for (lo..hi) |i| try encodeLayer(x, e, m, b, i);
-    if (run_head and hi == m.layers.len) try encodeHead(x, e, m, b);
+    const c = x.c;
+    const can_fuse = x.p.decode_fused != null and c.hidden > 2048 and c.hidden <= 5120 and c.hidden % 32 == 0;
+    var pre_done = false;
+    var head_norm_done = false;
+    for (lo..hi) |i| {
+        const w = &m.layers[i];
+        const a = i % 2;
+        const can_layer = can_fuse and w.x3 == null and w.tfq6 == null;
+        const fuse_next = can_layer and i + 1 < hi and std.mem.indexOfScalar(u32, c.engram_layers.items(), m.layers[i + 1].layer) == null;
+        const fuse_head = can_layer and run_head and hi == m.layers.len and i + 1 == hi;
+        const next: ?@import("moe.zig").NextPre = if (fuse_next)
+            .{ .pre = b.pres[1 - a], .norm = m.layers[i + 1].attn_norm }
+        else if (fuse_head)
+            .{ .pre = b.pres[1 - a], .norm = m.top.norm, .h = b.hf, .hn = b.hfn }
+        else
+            null;
+        try encodeLayerFused(x, e, m, b, i, pre_done, next);
+        pre_done = fuse_next;
+        if (fuse_head) head_norm_done = true;
+    }
+    if (run_head and hi == m.layers.len) try (if (head_norm_done) encodeHeadProj(x, e, m, b) else encodeHead(x, e, m, b));
 }
 
 test "a round's command buffers: one layer, then four even parts of the rest" {

@@ -31,9 +31,26 @@ inline void tf_early_better(thread float& v, thread uint& i, float ov, uint oi) 
   device const float* x = logits + ulong(row) * args.vocab;
   float bv = -INFINITY;
   uint bi = TF_NONE;
-  for (uint i = tid; i < args.vocab; i += TF_TG) {
-    const float v = x[i];
-    if (!isnan(v)) tf_early_better(bv, bi, v, i);
+  const uint v4 = args.vocab & ~3u;
+  const bool al = ((ulong(x) & 15u) == 0u);
+  if (al) {
+    device const float4* x4 = reinterpret_cast<device const float4*>(x);
+    for (uint i = tid * 4u; i < v4; i += TF_TG * 4u) {
+      const float4 vv = x4[i >> 2];
+      if (!isnan(vv.x)) tf_early_better(bv, bi, vv.x, i);
+      if (!isnan(vv.y)) tf_early_better(bv, bi, vv.y, i + 1u);
+      if (!isnan(vv.z)) tf_early_better(bv, bi, vv.z, i + 2u);
+      if (!isnan(vv.w)) tf_early_better(bv, bi, vv.w, i + 3u);
+    }
+    for (uint i = v4 + tid; i < args.vocab; i += TF_TG) {
+      const float v = x[i];
+      if (!isnan(v)) tf_early_better(bv, bi, v, i);
+    }
+  } else {
+    for (uint i = tid; i < args.vocab; i += TF_TG) {
+      const float v = x[i];
+      if (!isnan(v)) tf_early_better(bv, bi, v, i);
+    }
   }
   for (ushort off = 16; off > 0; off >>= 1) tf_early_better(bv, bi, simd_shuffle_down(bv, off), simd_shuffle_down(bi, off));
   if (lane == 0u) {
@@ -71,14 +88,59 @@ struct TfEarlyKeyedArgs {
   const ulong base = bases[row];
   float bs = -INFINITY, bv = -INFINITY;
   uint bi = TF_NONE, bad = 0u;
-  for (uint i = tid; i < args.vocab; i += TF_TG) {
-    const float v = x[i];
-    const float xv = v / args.t;
-    if (!tf_key_finite(v) || !tf_key_finite(xv)) {
-      bad = 1u;
-      continue;
+  const ulong ucut16 = 9007197577625600ul;
+  const ulong ucut8 = 9002221647691776ul;
+  const uint v4 = args.vocab & ~3u;
+  const bool al = ((ulong(x) & 15u) == 0u);
+  if (al) {
+    device const float4* x4 = reinterpret_cast<device const float4*>(x);
+    for (uint i = tid * 4u; i < v4; i += TF_TG * 4u) {
+      const float4 vv = x4[i >> 2];
+      const float vs[4] = {vv.x, vv.y, vv.z, vv.w};
+      for (uint lane_k = 0u; lane_k < 4u; lane_k++) {
+        const float v = vs[lane_k];
+        const float xv = v / args.t;
+        if (!tf_key_finite(v) || !tf_key_finite(xv)) {
+          bad = 1u;
+          continue;
+        }
+        const float d = bs - xv;
+        if (d >= 38.0f) continue;
+        const ulong u = tf_key_mix(base ^ ulong(i + lane_k));
+        const ulong top53 = u >> 11;
+        if ((d >= 16.0f && top53 < ucut16) || (d >= 8.0f && top53 < ucut8)) continue;
+        tf_key_beats(bs, bv, bi, xv + tf_key_gumbel(u), v, i + lane_k);
+      }
     }
-    tf_key_beats(bs, bv, bi, xv + tf_key_gumbel(tf_key_mix(base ^ ulong(i))), v, i);
+    for (uint i = v4 + tid; i < args.vocab; i += TF_TG) {
+      const float v = x[i];
+      const float xv = v / args.t;
+      if (!tf_key_finite(v) || !tf_key_finite(xv)) {
+        bad = 1u;
+        continue;
+      }
+      const float d = bs - xv;
+      if (d >= 38.0f) continue;
+      const ulong u = tf_key_mix(base ^ ulong(i));
+      const ulong top53 = u >> 11;
+      if ((d >= 16.0f && top53 < ucut16) || (d >= 8.0f && top53 < ucut8)) continue;
+      tf_key_beats(bs, bv, bi, xv + tf_key_gumbel(u), v, i);
+    }
+  } else {
+    for (uint i = tid; i < args.vocab; i += TF_TG) {
+      const float v = x[i];
+      const float xv = v / args.t;
+      if (!tf_key_finite(v) || !tf_key_finite(xv)) {
+        bad = 1u;
+        continue;
+      }
+      const float d = bs - xv;
+      if (d >= 38.0f) continue;
+      const ulong u = tf_key_mix(base ^ ulong(i));
+      const ulong top53 = u >> 11;
+      if ((d >= 16.0f && top53 < ucut16) || (d >= 8.0f && top53 < ucut8)) continue;
+      tf_key_beats(bs, bv, bi, xv + tf_key_gumbel(u), v, i);
+    }
   }
   for (ushort off = 16; off > 0; off >>= 1) {
     tf_key_beats(bs, bv, bi, simd_shuffle_down(bs, off), simd_shuffle_down(bv, off), simd_shuffle_down(bi, off));

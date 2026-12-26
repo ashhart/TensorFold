@@ -64,11 +64,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (self.lanes, dst) |l, *x| {
                     if (li >= l.seq.conv.len or li >= l.seq.state.len) return false;
                     const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
-                    if (lk.log != 0 and lk.state_out == 0) return error.UnexpectedTensor;
                     const proj = s.proj + row0 * gdn.proj_width * 2;
                     for ([_]u64{ l.seq.conv[li].ptr, lk.proj, lk.hist }) |p| if (p % 16 != 0) return false;
                     x.* = .{ .proj = proj, .conv = l.seq.conv[li].ptr, .state = l.seq.state[li].ptr, .state_out = lk.state_out, .log = lk.log, .ctl = lk.log_ctl, .keep_proj = lk.proj, .keep_hist = lk.hist, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
-                    keeps = keeps or lk.proj != 0 or lk.hist != 0;
+                    keeps = keeps or (lk.log == 0 and (lk.proj != 0 or lk.hist != 0));
                     row0 += l.rows;
                 }
                 if (keeps) keeps_mask |= @as(u64, 1) << @intCast(li);

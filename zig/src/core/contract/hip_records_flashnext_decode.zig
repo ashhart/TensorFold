@@ -227,4 +227,22 @@ pub const records = [_]Record{
             .{ .vgprs = 57, .sgprs = 26, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
         },
     },
+    .{
+        .launch = .{ .name = "flashnext tf_fn_ple_conv_anchor_batch_bf16", .symbol = "tf_fn_ple_conv_anchor_batch_bf16", .image = "flashnext", .threads = 256 },
+        .usage = .{
+            .{ .vgprs = 62, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 62, .sgprs = 32, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 62, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 62, .sgprs = 33, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{ .name = "flashnext tf_fn_sparse_lanes8_batch_bf16", .symbol = "tf_fn_sparse_lanes8_batch_bf16", .image = "flashnext", .threads = 64 },
+        .usage = .{
+            .{ .vgprs = 152, .sgprs = 56, .lds = 5728, .private = 0, .bound = 64, .wave = 32 },
+            .{ .vgprs = 152, .sgprs = 56, .lds = 5728, .private = 0, .bound = 64, .wave = 32 },
+            .{ .vgprs = 152, .sgprs = 56, .lds = 5728, .private = 0, .bound = 64, .wave = 32 },
+            .{ .vgprs = 152, .sgprs = 57, .lds = 5728, .private = 0, .bound = 64, .wave = 32 },
+        },
+    },
 };

@@ -1,4 +1,4 @@
-//! `glm-synth OUT_DIR [fp8pb|local]`: a 2-layer + MTP GLM-5.3-Flash checkpoint, dc.json; run TF_GLM_LAYERS=2.
+//! `glm-synth DIR [fp8pb|local|mxfp8|mxfp8-wide|tfq6]`: a 2-layer + MTP GLM-5.3-Flash checkpoint; run TF_GLM_LAYERS=2.
 const std = @import("std");
 const core = @import("core");
 const glm = @import("glm_cuda");
@@ -20,25 +20,41 @@ const layer1 = nv4("layers.1.mlp.experts") ++ "," ++ pb("layers.1.mlp.shared_exp
     pb("layers.1.self_attn.kv_a_proj_with_mqa") ++ "," ++ pb("layers.1.self_attn.q_b_proj") ++ "," ++ pb("layers.1.self_attn.o_proj");
 const mixed_block = mixed_head ++ nv4("layers.0.mlp") ++ "," ++ layer1 ++ "}}";
 /// local: as fp8pb; layer 0's KDA q k v o, dense MLP, lm_head and the MTP layer (mtp_block) as FP4-Local stores them.
-const local_block = mixed_head ++ mx8("lm_head") ++ "," ++ mx8(P ++ "layers.0.self_attn.q_proj") ++ "," ++ mx8(P ++ "layers.0.self_attn.k_proj") ++ "," ++
+const local_block = mixed_head ++ mx8_head ++ "," ++ layer1 ++ mtp_block ++ "}}";
+/// mxfp8: as local, layer 1's attention, indexer and shared expert in MXFP8 too (GLM-5.4's form but its experts).
+const mxfp8_block = mixed_head ++ mx8_head ++ "," ++ nv4("layers.1.mlp.experts") ++ mxLayer("layers.1.") ++ mtp_block ++ "}}";
+/// tfq6: mxfp8 with layer 1's experts in moe_L01.tffp6 (glm_tfq6_tests.write), none in the safetensors.
+const tfq6_block = mixed_head ++ mx8_head ++ mxLayer("layers.1.") ++ mtp_block ++ "}}";
+/// mxfp8-wide: mxfp8's values, every MXFP8 matrix stored as the bf16 it equals.
+const wide_block = mixed_head ++ nv4("layers.1.mlp.experts") ++ "," ++ w4("layers.2.mlp.experts") ++ "}}";
+const mx8_head = mx8("lm_head") ++ "," ++ mx8(P ++ "layers.0.self_attn.q_proj") ++ "," ++ mx8(P ++ "layers.0.self_attn.k_proj") ++ "," ++
     mx8(P ++ "layers.0.self_attn.v_proj") ++ "," ++ mx8(P ++ "layers.0.self_attn.o_proj") ++ "," ++ mx8(P ++ "layers.0.mlp.gate_proj") ++ "," ++
-    mx8(P ++ "layers.0.mlp.up_proj") ++ "," ++ mx8(P ++ "layers.0.mlp.down_proj") ++ "," ++ layer1 ++ mtp_block ++ "}}";
+    mx8(P ++ "layers.0.mlp.up_proj") ++ "," ++ mx8(P ++ "layers.0.mlp.down_proj");
 const mtp_at = std.fmt.comptimePrint("layers.{d}.", .{layers});
 /// The MTP layer's recipes as FP4-Local's: attention, kv_b, indexer, shared in MXFP8 (group_size), experts W4A16.
-const mtp_block = mtp: {
-    var s: []const u8 = ",\"" ++ P ++ mtp_at ++ "mlp.experts\": {\"group_size\": 16, \"quant_algo\": \"W4A16_NVFP4\"}";
-    for ([_][]const u8{ "q_a_proj", "kv_a_proj_with_mqa", "q_b_proj", "kv_b_proj", "o_proj", "indexer.wk", "indexer.weights_proj", "indexer.wq_b" }) |m| {
-        s = s ++ ",\"" ++ P ++ mtp_at ++ "self_attn." ++ m ++ "\": {\"group_size\": 32, \"quant_algo\": \"MXFP8\"}";
+const mtp_block = "," ++ w4(mtp_at ++ "mlp.experts") ++ mxLayer(mtp_at);
+
+/// `, "module": MXFP8` for layer `where`'s attention, indexer and shared expert.
+fn mxLayer(comptime where: []const u8) []const u8 {
+    comptime {
+        var s: []const u8 = "";
+        for ([_][]const u8{ "q_a_proj", "kv_a_proj_with_mqa", "q_b_proj", "kv_b_proj", "o_proj", "indexer.wk", "indexer.weights_proj", "indexer.wq_b" }) |m| {
+            s = s ++ ",\"" ++ P ++ where ++ "self_attn." ++ m ++ "\": {\"group_size\": 32, \"quant_algo\": \"MXFP8\"}";
+        }
+        for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }) |m| {
+            s = s ++ ",\"" ++ P ++ where ++ "mlp.shared_experts." ++ m ++ "\": {\"group_size\": 32, \"quant_algo\": \"MXFP8\"}";
+        }
+        return s;
     }
-    for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }) |m| {
-        s = s ++ ",\"" ++ P ++ mtp_at ++ "mlp.shared_experts." ++ m ++ "\": {\"group_size\": 32, \"quant_algo\": \"MXFP8\"}";
-    }
-    break :mtp s;
-};
+}
+
+fn w4(comptime module: []const u8) []const u8 {
+    return "\"" ++ P ++ module ++ "\": {\"group_size\": 16, \"quant_algo\": \"W4A16_NVFP4\"}";
+}
 const P = "model.language_model.";
 
-/// The synthetic checkpoint's forms: NVFP4 as nvidia's, FP4-Local's block FP8 added, or its MXFP8 too.
-pub const Kind = enum { nvfp4, fp8pb, local };
+/// The checkpoint's forms: nvidia's NVFP4, FP4-Local's block FP8 added, its MXFP8 too, or MXFP8 in every layer.
+pub const Kind = enum { nvfp4, fp8pb, local, mxfp8, @"mxfp8-wide", tfq6 };
 
 fn nv4(comptime module: []const u8) []const u8 {
     return "\"" ++ P ++ module ++ "\": {\"quant_algo\": \"NVFP4\", \"group_size\": 16}";
@@ -56,6 +72,7 @@ const Out = struct {
     a: std.mem.Allocator,
     rng: std.Random,
     list: std.ArrayList(New) = .empty,
+    wide: bool = false, // mxfp8() stores the bf16 its values equal
 
     fn put(o: *Out, name: []const u8, dtype: st.DType, shape: []const usize, bytes: []const u8) !void {
         try o.list.append(o.a, .{ .name = name, .dtype = dtype, .shape = try o.a.dupe(usize, shape), .bytes = bytes });
@@ -134,6 +151,12 @@ const Out = struct {
         const e: u8 = @intFromFloat(127 + @round(-std.math.log2(codes_rms * @sqrt(3.0 * @as(f64, @floatFromInt(k))))));
         const scales = try o.a.alloc(u8, n * k / 32);
         for (scales) |*x| x.* = e - 1 + o.rng.uintLessThan(u8, 3);
+        if (o.wide) {
+            const codes = o.list.pop().?.bytes;
+            const v = try o.a.alloc(u16, n * k);
+            try glm.weights.formats.mxfp8.bf16Rows(.{ .n = n, .k = k, .codes = codes, .scales = scales }, 0, n, v);
+            return o.put(try cat(o.a, base, ".weight"), .bf16, &.{ n, k }, std.mem.sliceAsBytes(v));
+        }
         try o.put(try cat(o.a, base, ".weight_scale"), .u8, &.{ n, k / 32 }, scales);
     }
 
@@ -241,7 +264,7 @@ fn dense(o: *Out, i: usize, mx: bool) !void {
 }
 
 /// The routed experts' form: bf16 (the MTP layer's, nvidia's), NVFP4, or W4A16_NVFP4 (FP4-Local's MTP layer).
-const Experts = enum { bf16, nvfp4, w4a16 };
+const Experts = enum { bf16, nvfp4, w4a16, none };
 
 /// The router, the shared expert (bf16, block FP8 with `fp8`, MXFP8 with `mx`) and the routed ones.
 fn moe(o: *Out, i: usize, routed: Experts, fp8: bool, mx: bool) !void {
@@ -250,15 +273,16 @@ fn moe(o: *Out, i: usize, routed: Experts, fp8: bool, mx: bool) !void {
     try o.any(try tensor(o.a, "layers.{d}.mlp.shared_experts.gate_proj", .{i}), 2048, hidden, fp8, mx);
     try o.any(try tensor(o.a, "layers.{d}.mlp.shared_experts.up_proj", .{i}), 2048, hidden, fp8, mx);
     try o.any(try tensor(o.a, "layers.{d}.mlp.shared_experts.down_proj", .{i}), hidden, 2048, fp8, mx);
-    for (0..experts) |e| {
+    if (routed != .none) for (0..experts) |e| {
         const s = try tensor(o.a, "layers.{d}.mlp.experts.{d}.", .{ i, e });
         const shapes = [_]struct { []const u8, usize, usize }{ .{ "gate_proj", 2048, hidden }, .{ "up_proj", 2048, hidden }, .{ "down_proj", hidden, 2048 } };
         for (shapes) |x| switch (routed) {
             .bf16 => try o.linear(try std.fmt.allocPrint(o.a, "{s}{s}.weight", .{ s, x[0] }), x[1], x[2]),
             .nvfp4 => try o.nvfp4(try cat(o.a, s, x[0]), x[1], x[2]),
             .w4a16 => try o.w4a16(try cat(o.a, s, x[0]), x[1], x[2]),
+            .none => unreachable,
         };
-    }
+    };
 }
 
 pub fn run(gpu: check.Gpu, out_dir: []const u8, form: Kind) !void {
@@ -268,8 +292,10 @@ pub fn run(gpu: check.Gpu, out_dir: []const u8, form: Kind) !void {
     var prng = std.Random.DefaultPrng.init(53);
     var o: Out = .{ .a = a, .rng = prng.random() };
     var g32 = std.Random.DefaultPrng.init(32); // local's float32 norms: a stream apart from the other tensors'
-    const fp8 = form != .nvfp4;
-    const mx = form == .local;
+    o.wide = form == .@"mxfp8-wide";
+    const body = o.wide or form == .mxfp8 or form == .tfq6; // layer 1 in MXFP8, not block FP8
+    const fp8 = form == .fp8pb or form == .local;
+    const mx = body or form == .local;
     const g: ?std.Random = if (mx) g32.random() else null;
     try o.bf16(P ++ "embed_tokens.weight", &.{ vocab, hidden }, 1.0);
     if (g) |r| try o.norm32(P ++ "norm.weight", r) else try o.bf16Const(P ++ "norm.weight", &.{hidden}, 1.0);
@@ -278,10 +304,10 @@ pub fn run(gpu: check.Gpu, out_dir: []const u8, form: Kind) !void {
     try hc(&o, 0);
     try norms(&o, 0, g);
     try dense(&o, 0, mx);
-    try mla(&o, 1, fp8, false);
+    try mla(&o, 1, fp8, body);
     try hc(&o, 1);
     try norms(&o, 1, g);
-    try moe(&o, 1, .nvfp4, fp8, false);
+    try moe(&o, 1, if (form == .tfq6) .none else .nvfp4, fp8, body);
     // the MTP layer: no hyper-connections, the draft head's norms and eh_proj; bf16, or with local FP4-Local's forms
     try mla(&o, layers, false, mx);
     try norms(&o, layers, null);
@@ -296,10 +322,14 @@ pub fn run(gpu: check.Gpu, out_dir: []const u8, form: Kind) !void {
         .nvfp4 => modelopt_block,
         .fp8pb => mixed_block,
         .local => local_block,
+        .mxfp8 => mxfp8_block,
+        .@"mxfp8-wide" => wide_block,
+        .tfq6 => tfq6_block,
     };
     const cfg = try std.mem.concat(a, u8, &.{ text[0..end], block, text[end..] });
     _ = try glm.config.parse(a, cfg);
     try std.Io.Dir.cwd().writeFile(gpu.io, .{ .sub_path = try std.fs.path.join(a, &.{ out_dir, "config.json" }), .data = cfg });
+    if (form == .tfq6) try @import("glm_tfq6_tests.zig").write(gpu.gpa, gpu.io, try std.fs.path.join(a, &.{ out_dir, "moe_L01.tffp6" }), experts, hidden, 2048, o.rng);
     try core.shard_edit.create(gpu.gpa, try std.fs.path.join(a, &.{ out_dir, "model.safetensors" }), &.{.{ "format", "pt" }}, o.list.items);
 
     // three prompts of the decode checks' lengths, ids under the eos at vocab - 2; want: 512 zeros (a length only)
@@ -321,6 +351,9 @@ pub fn run(gpu: check.Gpu, out_dir: []const u8, form: Kind) !void {
         .fp8pb => ", layer 1's MLA and shared in FP8_PB_WO",
         .local => ", layer 1's MLA and shared in FP8_PB_WO, layer 0's KDA q k v o, dense MLP, lm_head and the MTP layer's " ++
             "attention, indexer and shared in MXFP8, its experts W4A16_NVFP4, the post-attention and final norms float32",
+        .mxfp8 => ", as local with layer 1's attention, indexer and shared in MXFP8",
+        .tfq6 => ", as mxfp8 with layer 1's experts in a TFQ v6 shard",
+        .@"mxfp8-wide" => ", mxfp8's values with every MXFP8 matrix stored bf16",
     };
     check.pass("glm-synth: {d} tensors, {d} MiB, config {d} layers {d} experts vocabulary {d}{s}, dc.json in {s}", .{ o.list.items.len, bytes >> 20, layers, experts, vocab, forms, out_dir });
 }

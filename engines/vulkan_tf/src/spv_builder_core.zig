@@ -95,6 +95,29 @@ pub fn emitInst(self: *Builder, list: *std.ArrayList(u32), op: u16, ops: []const
     list.appendSliceAssumeCapacity(ops);
 }
 
+/// Emit one instruction from two operand runs without staging them in a
+/// fixed-size stack buffer. The SPIR-V word count is checked before any word
+/// is written, and allocation failure is reported through `oom`.
+pub fn emitInstSplit(self: *Builder, list: *std.ArrayList(u32), op: u16, prefix: []const u32, suffix: []const u32) void {
+    if (self.oom) return;
+    const operands = std.math.add(usize, prefix.len, suffix.len) catch {
+        self.oom = true;
+        return;
+    };
+    if (operands >= std.math.maxInt(u16)) {
+        self.oom = true;
+        return;
+    }
+    const wc: u32 = @intCast(1 + operands);
+    list.ensureUnusedCapacity(self.a, wc) catch {
+        self.oom = true;
+        return;
+    };
+    list.appendAssumeCapacity((wc << 16) | @as(u32, op));
+    list.appendSliceAssumeCapacity(prefix);
+    list.appendSliceAssumeCapacity(suffix);
+}
+
 pub fn emitInstStr(list: *std.ArrayList(u32), a: std.mem.Allocator, op: u16, prefix: []const u32, str: []const u8, suffix: []const u32) !void {
     const str_words = (str.len / 4) + 1;
     const total_prefix = std.math.add(usize, 1, prefix.len) catch return error.InstructionTooLong;
@@ -120,20 +143,11 @@ pub fn emitInstStr(list: *std.ArrayList(u32), a: std.mem.Allocator, op: u16, pre
 }
 
 pub fn decorate(self: *Builder, target: u32, dec: u32, extra: []const u32) void {
-    var buf: [6]u32 = undefined;
-    buf[0] = target;
-    buf[1] = dec;
-    @memcpy(buf[2 .. 2 + extra.len], extra);
-    self.emitInst(&self.annotations, Op.decorate, buf[0 .. 2 + extra.len]);
+    self.emitInstSplit(&self.annotations, Op.decorate, &.{ target, dec }, extra);
 }
 
 pub fn memberDecorate(self: *Builder, struct_ty: u32, member: u32, dec: u32, extra: []const u32) void {
-    var buf: [6]u32 = undefined;
-    buf[0] = struct_ty;
-    buf[1] = member;
-    buf[2] = dec;
-    @memcpy(buf[3 .. 3 + extra.len], extra);
-    self.emitInst(&self.annotations, Op.member_decorate, buf[0 .. 3 + extra.len]);
+    self.emitInstSplit(&self.annotations, Op.member_decorate, &.{ struct_ty, member, dec }, extra);
 }
 
 pub fn finish(self: *Builder) ![]u32 {

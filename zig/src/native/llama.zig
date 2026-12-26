@@ -1,4 +1,4 @@
-//! Llama on Metal served by the lane host: one-row rounds, windows of --drafter's or copied drafts, contexts budgeted.
+//! Llama on Metal under the lane host: one-row rounds, windows of --drafter's or copied drafts, budgeted contexts.
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const mem_ctrl = @import("memory_controller.zig");
+const lane_host = api.lane_host_setup;
 const metal_admit = @import("metal_admit.zig");
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -80,10 +81,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
             return null;
         }
     }
-    var ram: u64 = 0;
-    var len: usize = @sizeOf(u64);
-    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    const text: ?[]const u8 = if (std.c.getenv("LLAMA_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const ram = lane_host.hostRamBytes();
+    const text = @import("sys").environment.rawText("LLAMA_LOAD_LIMIT_GB");
     // the decode window's and the prompt chunk's buffers
     const chunk = fl.state.promptRows(&model.config); // a row-prompt model's chunks are decode windows
     var scratch: u64 = fl.state.scratchBytes(&model.config, fl.state.batch_rows) + fl.state.scratchBytes(&model.config, chunk);
@@ -144,17 +143,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = @intCast(chunk), .structures = true, .logprobs = true });
+    // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
+    const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
     h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = fl.backend.Metal;
-        // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
-        const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, rules);
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
     errdefer fl.residency.drop(h);
@@ -167,7 +160,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.host.info_.draft_kv = .{ .bytes = c.layers * fl.state.slots(d.options.capacity) * fl.state.kvBytes(c), .dtype = .bf16, .scope = .stream_limit };
         h.host.info_.draft_sources.drafter = .{ .kind = "Llama drafter", .name = o.drafter_name orelse o.drafter.? };
     }
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     h.folded_mem = null;
     // a saved bank is read only when --slide asks for learning: its file alone never attaches it
     if (o.slide and !mem_ctrl.useLegacyPocket()) {
@@ -179,8 +171,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.host.info_.folded_memory = true;
     }
     errdefer if (h.folded_mem) |fm| fm.deinit();
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 /// Row prompts' kept states: any row (one-row bits), message starts, a fork, and a history-less prompt's tail.
@@ -188,16 +179,18 @@ fn rowRules(chunk: u32) api.prompt_cache.Rules {
     return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true, .tail = true };
 }
 
-/// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
+/// Why the served model did not load, by name: the GPU, an unqualified geometry or a layout the family lacks.
 fn loadRefusal(a: std.mem.Allocator, err: anyerror) ![]const u8 {
     return switch (err) {
         error.LlamaNeedsTensorUnits => "the native Llama engine needs Metal 4 tensor units (an M5 or later) for its prompt GEMM and attention: this Mac's GPU (M1 to M4) has none",
         error.UnqualifiedLlamaCheckpoint => try std.fmt.allocPrint(a, "the native Llama engine serves only the checkpoints checked against Hugging Face ({s}): this llama checkpoint's geometry is not one of them", .{qualifiedNames(.served)}),
-        error.UnsupportedLlamaSlidingWindow => "this Mistral checkpoint attends through a sliding window (config.json's sliding_window): the native Llama engine attends to every key, so it serves Mistral checkpoints whose sliding_window is null",
+        error.UnsupportedLlamaSlidingWindow => "this checkpoint attends through a sliding window (config.json's sliding_window or layer_types): the native Llama engine attends to every key on every layer, so it serves checkpoints whose sliding_window is null or hides no key",
         error.UnsupportedLlamaTables => "this MLX conversion stores float16 scales and biases: the native Llama engine reads MLX affine weights with bf16 tables as stored, and float16 ones do not narrow to bf16 without loss; serve the bf16 release, or an MLX conversion made in bfloat16",
         error.LlamaHeadNotTied => "config.json ties the head to the embedding table (tie_word_embeddings), but the checkpoint also stores lm_head.weight: one of them is wrong",
         error.NanbeigeRequiresBf16 => "Nanbeige4.3-3B on Metal requires the publisher's BF16 text checkpoint",
         error.BadNanbeigeConfig, error.UnsupportedNanbeigeConfig => "expected the official Nanbeige4.3-3B two-pass config",
+        error.NanbeigeSlidingWindow => "this config's sliding window (sliding_window, layer_types) hides key tokens (Nanbeige4.3-3B) on " ++
+            "Metal attends to every key on every layer",
         else => try std.fmt.allocPrint(a, "the native Llama engine cannot load this checkpoint ({s})", .{@errorName(err)}),
     };
 }
@@ -223,7 +216,7 @@ fn longestWindow(c: *const fl.config.Config, dc: *const fl.config.Config, budget
     return fl.budget.longestWith(c, drafted, (budget -| (pairs - 1)) / pairs, most);
 }
 
-/// --drafter's refusal for a target its drafts were not measured to pay for (Nanbeige4.3-33B-INT4 on the M5 Ultra).
+/// --drafter's refusal for a target its drafts were not measured to pay for (Nanbeige4.3-33B-INT4, M5 Ultra).
 fn undrafted(a: std.mem.Allocator, q: *const fl.config.Qualified) !?[]const u8 {
     if (q.drafted) return null;
     return try std.fmt.allocPrint(a, "--drafter: {s} is served without a drafter: its drafts were measured slower than decoding without them; serve it without --drafter", .{q.name});
@@ -235,7 +228,7 @@ fn quantized(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return c.weights != .bf16;
 }
 
-/// --drafter's directory when drafts are on; one width (bf16 as published), so --drafter-bits is unread, as in Gemma 4.
+/// --drafter's directory when drafts are on; one width (bf16 as published), --drafter-bits unread, as in Gemma 4.
 fn drafterDir(o: api.Open) ?[]const u8 {
     return if (o.drafts) o.drafter else null;
 }

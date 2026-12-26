@@ -20,9 +20,11 @@ pub const images = struct {
     pub const attn: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_attn").bytes else &.{};
     pub const q4: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_q4").bytes else &.{};
     pub const dflash2: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_dflash2").bytes else &.{};
+    pub const vision: []const u8 = if (available) &Blob("mg_fatbin_muse_glimmer_vision").bytes else &.{};
 };
 
 pub const ops_threads: u32 = 256;
+pub const post_norm_threads: u32 = 512;
 pub const attn_threads: u32 = 128;
 pub const attn_warps_per_block: u32 = attn_threads / 32;
 
@@ -37,7 +39,7 @@ pub const KernelSpec = struct {
 pub const contracts = [_]KernelSpec{
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_embed_lookup", .threads = ops_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_rmsnorm", .threads = ops_threads },
-    .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_post_norm_residual", .threads = ops_threads },
+    .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_post_norm_residual", .threads = post_norm_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_rope_neox_kv_write", .threads = ops_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_attn_gate_sigmoid", .threads = ops_threads },
     .{ .image = "muse_glimmer_ops", .symbol = "tf_mg_swiglu", .threads = ops_threads },
@@ -175,7 +177,7 @@ pub const Ops = struct {
         a.add(next_eps);
         a.add(@as(i32, if (next_centered) 1 else 0));
         a.add(dtype.isFp16());
-        try cuda.launch.launch(o.post_norm_residual, .{ .grid = .{ .x = rows }, .block = .{ .x = ops_threads } }, s, &a);
+        try cuda.launch.launch(o.post_norm_residual, .{ .grid = .{ .x = rows }, .block = .{ .x = post_norm_threads } }, s, &a);
     }
 
     pub fn launchRopeKvWrite(

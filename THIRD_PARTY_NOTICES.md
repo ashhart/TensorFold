@@ -16,6 +16,16 @@ Copyright 2026 Maharajahu. The CUDA row codec is adapted from
 [ByteHinge v1.1.0](https://github.com/Maharajahu/ByteHinge/tree/96fe21b8a8fe41d867b4045c5bfa9a59ac96b2ac/integrations/qwen-embedding)
 under the [Apache License, Version 2.0](LICENSES/Apache-2.0.txt).
 
+## UTQ (`utq.v1`) quantization format and conformance vectors
+
+Copyright 2026 Scott Biggart. The `utq.v1` reader (`zig/src/core/utq/`), analytical signed `int8` Gaussian
+codebooks (`zig/src/core/utq/luts.bin`), and conformance fixtures (`zig/tests/fixtures/utq_v1/`) are adapted from
+the [UTQ 0.1.0 specification and conformance suite](https://github.com/swbiggart/utq/tree/ca896e2f2912802fd73637f5db4e0b1b30c72e99)
+under the
+[Apache License, Version 2.0](LICENSES/Apache-2.0.txt). Its tail-biting trellis concepts retain the ExLlamaV3
+attribution below; its `TILE_32x8` layout and FWHT-128 butterfly build on TensorFold's TFQ5 conventions. No model
+weights are bundled.
+
 ## Kimi K3 and K3.1-Pro release fixtures and native text adapter
 
 The configuration fixtures in `zig/src/families/kimi_k3/fixtures/` are Moonshot AI's release files, Copyright (c) 2026
@@ -648,7 +658,7 @@ build [atakans/Hy4-flash-NVFP4](https://huggingface.co/atakans/Hy4-flash-NVFP4) 
 `30f201acf0b4f9ba178817bcbc04ccfa3ec473f9`, made from Tencent's Hy4-flash release
 ([tencent/Hy4-flash](https://huggingface.co/tencent/Hy4-flash) at revision `d88c9dfd96ba4f2e6b92adba0b8e8f1c8696f959`)
 under the Tencent Hy License 1.0 (see [the license text](LICENSES/Tencent-Hy-1.0.txt)); no weights are included.
-`tools/hy4_flash/nvfp4.py` and `tools/hy4_flash/engram_fp8.py` rebuild that checkpoint (`docs/receipts/hy4-flash-nvfp4/`).
+`tools/hy4_flash/nvfp4.py` and `tools/hy4_flash/engram_fp8.py` rebuild that checkpoint (receipt `hy4-flash-nvfp4` in git history under `docs/receipts/`).
 
 ## ERNIE 5.5 pre-tokenizer fixture
 
@@ -712,3 +722,30 @@ GLM-5.3 License, which users accept when they obtain them.
 [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) as published on
 2026-12-07, unchanged. Both model cards declare the Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 TensorFold ships no weight file of either checkpoint.
+
+## Clef probabilities on macOS
+
+`shiftedExp` in `zig/src/server/clef_answer.zig` adapts the FP32 exponential
+from Zig 0.17.0 `lib/compiler_rt/exp.zig`, derived from musl expf.
+The [MIT license](LICENSES/MIT.txt) applies with these copyright notices.
+
+Copyright (c) Zig contributors
+Copyright © 2005-2020 Rich Felker, et al.
+
+## Exact exp, cos and sin in the browser demo
+
+`web/pocket/exact_math.js`, `web/pocket/kernels.wat` and `web/pocket/forward.wgsl` port the FP64 `exp`, and
+`exact_math.js` the FP64 `cos` and `sin`, from Zig 0.17.0 `lib/compiler_rt/exp.zig`, `trig.zig` and `rem_pio2.zig`,
+derived from musl. The [MIT license](LICENSES/MIT.txt) applies with these copyright notices.
+
+Copyright (c) Zig contributors
+Copyright © 2005-2020 Rich Felker, et al.
+
+musl took these functions from FreeBSD's msun, with this notice:
+
+> Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+> Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is
+> preserved.
+
+`ropeFrequencies` in `exact_math.js` is TensorFold's own code. It repeats the operation order of Zig's `std.math.pow`,
+which was ported from Go (BSD-3-Clause, Copyright (c) 2009 The Go Authors).

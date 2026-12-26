@@ -77,7 +77,9 @@ pub fn moduleWithImages(
         .imports = &.{
             .{ .name = "cuda", .module = cuda },
             .{ .name = "core", .module = core },
+            .{ .name = "core_bridge", .module = core },
             .{ .name = "lanes", .module = lanes },
+            .{ .name = "mega_dispatch", .module = @import("mega_dispatch_host.zig").shared(b, target, optimize, cuda) },
         },
     });
     m.addOptions("mg_kernel_options", opts);
@@ -109,6 +111,21 @@ pub fn nativeModule(
 ) *std.Build.Module {
     const imgs: []const ?std.Build.LazyPath = if (built_images) |*arr| arr else &.{};
     return moduleWithImages(b, target, optimize, cuda, core, lanes, imgs);
+}
+
+/// Attach Muse-Glimmer vision and DFlash-2 fatbins to the CUDA kernel-contract runner.
+pub fn addFatbinImports(b: *std.Build, m: *std.Build.Module) void {
+    const empty = b.addWriteFiles();
+    for ([_][]const u8{ "muse_glimmer_vision", "muse_glimmer_dflash2" }) |want| {
+        var found: ?std.Build.LazyPath = null;
+        if (built_images) |imgs| {
+            for (units, imgs) |u, img| if (std.mem.eql(u8, u.name, want)) {
+                found = img;
+                break;
+            };
+        }
+        m.addAnonymousImport(b.fmt("fatbin_{s}", .{want}), .{ .root_source_file = found orelse empty.add(b.fmt("{s}.fatbin", .{want}), "") });
+    }
 }
 
 pub fn host(
@@ -190,6 +207,7 @@ pub fn bench(
         .link_libc = true,
         .imports = &.{
             .{ .name = "cuda", .module = thin_cuda },
+            .{ .name = "lanes", .module = lanes },
             .{ .name = "muse_glimmer_cuda", .module = mg },
         },
     });

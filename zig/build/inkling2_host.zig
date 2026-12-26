@@ -101,7 +101,7 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const forced_run = b.addRunArtifact(b.addTest(.{ .root_module = forced_module, .filters = &.{
         "every generated Inkling selector",      "production host EXL3 layout",            "seeded two-layer plan",
         "planted unequal random-weight-derived", "batched reset opt-in",                   "production reset ",
-        "admitSmallConfig ",                     "refusal rejects --vision",               "inspectDir ",
+        "admitSmallConfig ",                     "refusal rejects --loops",                "inspectDir ",
         "exl3_config source admission",          "real Inkling 2 Small EXL3 pack headers",
     } }));
     const forced_step = b.step("test-inkling2-forced-path-host", "Inkling 2 path selectors and seeded two-layer output bytes without GPU execution");

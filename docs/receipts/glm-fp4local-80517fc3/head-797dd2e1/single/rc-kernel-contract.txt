@@ -1,3 +1,0 @@
-kernel-contract rc=1
-fatbins rc=0
-limits rc=1

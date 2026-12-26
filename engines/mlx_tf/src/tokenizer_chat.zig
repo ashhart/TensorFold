@@ -103,7 +103,7 @@ fn chatStyleCapacity(
                     try addLen(&total, msg.content.len);
                     if (add_gen_prompt or idx + 1 < msgs.len) try addLen(&total, "</s>".len);
                 } else if (std.mem.eql(u8, msg.role, "tool")) {
-                    try addLen(&total, "[TOOL_RESULTS][TOOL_CONTENT]".len + "[/TOOL_RESULTS]".len);
+                    try addLen(&total, "[TOOL_RESULTS]".len + "[/TOOL_RESULTS]".len);
                     try addLen(&total, msg.content.len);
                 } else if (std.mem.eql(u8, msg.role, "system") or std.mem.eql(u8, msg.role, "developer")) {
                     try addLen(&total, "[SYSTEM_PROMPT]".len + "[/SYSTEM_PROMPT]".len);
@@ -298,7 +298,7 @@ pub const Methods = struct {
                         try out.appendSlice(a, msg.content);
                         if (add_gen_prompt or idx + 1 < msgs.len) try out.appendSlice(a, "</s>");
                     } else if (std.mem.eql(u8, msg.role, "tool")) {
-                        try out.appendSlice(a, "[TOOL_RESULTS][TOOL_CONTENT]");
+                        try out.appendSlice(a, "[TOOL_RESULTS]");
                         try out.appendSlice(a, msg.content);
                         try out.appendSlice(a, "[/TOOL_RESULTS]");
                     } else if (std.mem.eql(u8, msg.role, "system") or std.mem.eql(u8, msg.role, "developer")) {

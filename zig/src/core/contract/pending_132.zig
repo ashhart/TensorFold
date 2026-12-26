@@ -14,8 +14,14 @@ pub fn lookup(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]limits.Us
     }
     if (release.major == 13 and release.minor == 3) {
         const measured = @import("measurements/qwen_lanes_133.zig").records ++
-            @import("measurements/pending_133.zig").records ++ @import("measurements/uocr_133.zig").records;
+            @import("measurements/pending_133.zig").records ++ @import("measurements/uocr_133.zig").records ++
+            @import("qwen4_m1_opt_records.zig").cuda_133 ++
+            @import("muse_glimmer_cuda_records.zig").cuda_133;
         for (measured) |r|
+            if (std.mem.eql(u8, r.name, name)) return r.usage;
+    }
+    if (release.major == 13 and release.minor == 2) {
+        for (@import("utq_cuda_132.zig").cuda_132) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }
     if (release.major < 13 or (release.major == 13 and release.minor < 2)) return null;

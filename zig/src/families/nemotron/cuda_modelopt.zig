@@ -7,6 +7,7 @@ const W = @import("cuda_weights.zig");
 const kern = @import("cuda_kernels.zig");
 const Config = @import("config.zig").Config;
 const draft_ids = @import("draft_ids.zig");
+const shared_bf16 = @import("cuda_shared_bf16.zig");
 const host4 = core.affine4_host;
 
 const Loader = W.Loader;
@@ -270,13 +271,13 @@ pub fn moe(L: *Loader, ck: *core.Checkpoint, label: []const u8, pre: []const u8,
     var b: [192]u8 = undefined;
     const r = try router(L, try name(&a, "{s}.router", .{label}), try ck.get(try name(&b, "{s}gate.weight", .{pre})), c);
     const bias = try ck.expect(try name(&b, "{s}gate.e_score_correction_bias", .{pre}), .f32, &.{c.experts});
-    return .{ .router = r, .bias = try L.raw(try name(&a, "{s}.bias", .{label}), bias), .experts = try experts(L, ck, label, pre, c) };
+    return .{ .router = r, .bias = try L.raw(try name(&a, "{s}.bias", .{label}), bias), .experts = try experts(L, ck, label, pre, c), .shared = if (c.shared_bf16) try shared_bf16.load(L, ck, label, pre, c) else null };
 }
 
 fn experts(L: *Loader, ck: *core.Checkpoint, label: []const u8, pre: []const u8, c: Config) !kern.Experts {
     const m = try kernels(L);
     const E = c.experts;
-    const e = E + 2;
+    const e = if (c.shared_bf16) E else E + 2;
     const width = c.expert_width;
     const D = c.hidden;
     var layer: kern.Experts = .{ .format = .nvfp4, .up = 0, .down = 0, .width = width, .dims = D, .experts = e, .relu2 = true };
@@ -297,12 +298,14 @@ fn experts(L: *Loader, ck: *core.Checkpoint, label: []const u8, pre: []const u8,
             try L.src.upload(base + e * codes + i * blocks, p.blocks.?.bytes);
             gs[@intFromBool(!up) * e + i] = p.scale;
         }
-        const s = try part(ck, try name(&b, "{s}shared_experts.{s}", .{ pre, if (up) "up_proj" else "down_proj" }));
-        if (s.kind != .nvfp4 or s.n != (if (up) 2 * n else n) or s.k != (if (up) k else 2 * k)) return error.SharedExpertWidth;
-        try L.src.upload(base + E * codes, s.w.bytes); // up: rows 0..2W are experts E and E + 1; down: [D, 2W] apart
-        try L.src.upload(base + e * codes + E * blocks, s.blocks.?.bytes);
-        gs[@intFromBool(!up) * e + E] = s.scale;
-        gs[@intFromBool(!up) * e + E + 1] = s.scale;
+        if (!c.shared_bf16) {
+            const s = try part(ck, try name(&b, "{s}shared_experts.{s}", .{ pre, if (up) "up_proj" else "down_proj" }));
+            if (s.kind != .nvfp4 or s.n != (if (up) 2 * n else n) or s.k != (if (up) k else 2 * k)) return error.SharedExpertWidth;
+            try L.src.upload(base + E * codes, s.w.bytes); // up: rows 0..2W are experts E, E + 1; down: [D, 2W] apart
+            try L.src.upload(base + e * codes + E * blocks, s.blocks.?.bytes);
+            gs[@intFromBool(!up) * e + E] = s.scale;
+            gs[@intFromBool(!up) * e + E + 1] = s.scale;
+        }
         const out = try L.alloc(try name(&a, "{s}.experts.{s}", .{ label, if (up) "up" else "down" }), Nvfp4Experts.bytes(e, n, k, 1));
         try L.src.flush();
         const st = L.ops.s;
@@ -312,7 +315,7 @@ fn experts(L: *Loader, ck: *core.Checkpoint, label: []const u8, pre: []const u8,
         } else {
             try m.pack.fp4Experts(st, base, base + e * codes, out, E, n, k, 0, k, 1, 0);
             const one = Nvfp4Experts.bytes(1, n, k, 1);
-            for (0..2) |h| try m.pack.fp4Experts(st, base + E * codes, base + e * codes + E * blocks, out + (E + h) * one, 1, n, 2 * k, h * k, k, 1, 0);
+            for (0..e - E) |h| try m.pack.fp4Experts(st, base + E * codes, base + e * codes + E * blocks, out + (E + h) * one, 1, n, 2 * k, h * k, k, 1, 0);
             layer.down = out;
         }
     }

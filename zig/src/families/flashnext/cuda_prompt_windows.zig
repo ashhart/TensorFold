@@ -18,7 +18,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A drafted window on one GPU as a graph; true once run.
         pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
-            if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
+            if (!window_graph.enabled() or hooks.stream_rows.bases.len > 0 or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
             if (ids.len > @import("cuda_mtp.zig").NS(S).max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
             // --loop-adapter: scratch and extra pass Keeps (spare states, logs) join key (cuda_loop_graphs.zig)
             if (e.loop != null and !loop_graphs.graphsOn()) return false;

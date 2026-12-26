@@ -38,4 +38,5 @@ test {
     _ = reconcile_split;
     _ = @import("disk_test.zig");
     _ = @import("store_test.zig");
+    _ = @import("ranks_fault_test.zig");
 }

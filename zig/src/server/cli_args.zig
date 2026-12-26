@@ -136,6 +136,10 @@ pub const Args = struct {
     master: []const u8 = "",
     master_port: u16 = 29551,
     policy: []const u8 = "", // every --policy joined by commas
+    // DeepSeek-V4.1's start-up inputs (cli_dsv41.zig): each also sets the setting its engine reads
+    dsv41_assets: ?[]const u8 = null,
+    dsv41_engram_dir: ?[]const u8 = null,
+    experimental: ?[]const u8 = null,
     execution_witness: bool = false, // a read-scoped snapshot of the engine, binary, text and settings that serve
     confidential: bool = false, // refuse every setting that keeps or exposes request content (confidential.zig)
     confidential_keep_seconds: i64 = 0, // with --confidential: the most a request's keep_seconds may ask

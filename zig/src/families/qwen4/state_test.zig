@@ -133,4 +133,5 @@ test "Qwen4 frames: missing rows, cancellation, phase, capacity and failed drain
 
 test {
     _ = @import("frames_default_test.zig");
+    _ = @import("batch_in_place_test.zig");
 }

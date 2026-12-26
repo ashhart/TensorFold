@@ -50,7 +50,14 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
     const seg_rows = e.n;
     e.n = n;
     defer e.n = seg_rows;
-    if (e.o.format == .release_fp8) return @import("release_moe.zig").body(e, L, n, x, bias, part);
+    if (e.o.format == .release_fp8) {
+        const first = e.out.items.len;
+        try @import("release_moe.zig").body(e, L, n, x, bias, part);
+        if (s.multi != null) for (e.out.items[first..]) |*call| {
+            if (std.mem.endsWith(u8, call.name, ".route_guard")) @constCast(call.args)[22].arg.t.role = .{ .buf = "w.mpos64" };
+        };
+        return;
+    }
     const D: i64 = e.cfg.hidden;
     const ex = e.cfg.expertsOf(L);
     const topk: i64 = ex.topk;
@@ -90,6 +97,8 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
             more[last.args.len] = .{ .arg = .{ .list = &.{} } };
             last.args = more;
         } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }});
+        if (comptime std.mem.eql(u8, bias, "bias"))
+            try @import("cuda_non_bos_guard.zig").route(e, L, if (e.o.image_rows != 0) "w.guard.text_pos" else if (s.multi != null) "w.mpos64" else "w.pos64", c0);
     }
     // the kit's fp16 weights, the shared slot masked, the routed slots' contiguous copies
     const rs: i64 = if (n == 1) slots else topk;
@@ -117,6 +126,7 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
     try e.glue(if (again) "gm_ticket_again" else "gm_ticket", &.{ticket});
     const tmax = @divFloor(P, gm_bm) + Et + 1;
     const lim: f64 = E.dec(e.cfg.swiglu_limit);
+    if (e.o.hasSsdLayer(L)) try e.glue("ssd_ensure_prefill", &.{ .{ .i = L }, pk });
     // TF_DSV41_GM_V2 (gm2pf.zig): x3gm._run_v2's gm2_kernel launches in place of the loop below
     if (e.o.gm_v2 != .off) try gm2pf.emit(e, e.o.gm_v2, .{ .L = L, .pre = pre, .P = P, .Et = Et, .D = D, .I = I, .pk = pk, .xg = xg, .xu = xu, .xd = xd, .y = y, .ticket = ticket, .limit = lim, .widths = widths }) else for (0..2) |down| {
         const wd = (widths orelse return error.NoWidth)[down];

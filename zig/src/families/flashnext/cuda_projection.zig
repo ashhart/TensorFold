@@ -9,6 +9,14 @@ pub const Part = struct {
     weight: cuda.qmmf.Weight,
 };
 
+/// The BF16 rows a block-FP8 stitched projection keeps beside its packed matrix: their weight and the rows they fill.
+pub const Tail = struct {
+    w: cuda.DeviceBuffer,
+    native: cuda.qmmf.Weight,
+    from: usize,
+    rows: usize,
+};
+
 pub const Projection = struct {
     w: cuda.DeviceBuffer,
     s: cuda.DeviceBuffer,
@@ -16,6 +24,7 @@ pub const Projection = struct {
     n: usize,
     k: usize,
     native: ?cuda.qmmf.Weight = null,
+    tail: ?Tail = null,
     /// Per-part NVFP4 weights retained when joined checkpoint parts carry distinct weight_scale_2 scalars.
     parts: [6]Part = undefined,
     parts_len: u8 = 0,
@@ -41,6 +50,16 @@ pub const Projection = struct {
             }
             self.parts_len = 0;
         }
+        if (self.tail) |*t| t.w.free();
+    }
+
+    /// The tail as a projection of its own (borrowed: never free it); null when this one has no tail.
+    pub fn tailView(self: Projection) ?Projection {
+        const t = self.tail orelse return null;
+        const z: cuda.DeviceBuffer = .{ .d = t.w.d, .ptr = 0, .len = 0 };
+        var w = t.w;
+        w.borrowed = true;
+        return .{ .w = w, .s = z, .b = z, .n = t.rows, .k = self.k, .native = t.native };
     }
 
     pub fn empty(d: *const cuda.Driver) Projection {

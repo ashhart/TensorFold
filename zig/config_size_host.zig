@@ -2,7 +2,7 @@
 const std = @import("std");
 const nemo = @import("src/families/nemotron/config.zig");
 const native = @import("src/families/nemotron/hip/native.zig");
-const cuda = @import("cuda").myelin.day0_model.Day0CudaModel;
+const myelin_opts = @import("myelin_build_options");
 const t = std.testing;
 
 const day0 =
@@ -50,6 +50,8 @@ test "config size: Nemotron parser and native HIP facts admit large JSON and ret
 }
 
 test "config size: actual CUDA Day0Model admission reads large valid JSON and refuses above 64 MiB" {
+    if (comptime !myelin_opts.enabled) return error.SkipZigTest;
+    const cuda = @import("tf_myelin_cuda").day0_model.Day0CudaModel;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

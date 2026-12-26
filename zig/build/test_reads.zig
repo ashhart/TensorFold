@@ -22,6 +22,7 @@ const reads = [_]struct { root: []const u8, files: []const []const u8 }{
         "zig/src/server/metrics.zig",
     } },
     .{ .root = "zig/src/families/lfm2/lfm2.zig", .files = &.{"zig/tests/fixtures/lfm2/images.json"} },
+    .{ .root = "zig/src/families/muse_glimmer/cuda.zig", .files = &.{ "zig/kernels/cuda/muse_glimmer/ops.cu", "zig/kernels/cuda/muse_glimmer/ops_fused.cuh" } },
 };
 
 pub fn wire(b: *std.Build) void {

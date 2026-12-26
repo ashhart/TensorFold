@@ -81,7 +81,7 @@ pub fn nowNs(io: std.Io) i128 {
 }
 
 // Small synthetic GPU kernel self-test (< 32 MiB VRAM) — runs without model weights on disk.
-pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels) !void {
+pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *nc.kernels.Kernels) !void {
     std.debug.print("\n=== NemoChonk Exact BF16 CUDA SM12.1 Synthetic Kernel Self-Test (cuBLAS={}) ===\n", .{k.cublas != null});
     var prng = std.Random.DefaultPrng.init(42);
     var rng = prng.random();
@@ -548,7 +548,7 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
                 try k.xpW2MmaBucket(stream, 0, nc.kernels.Ref.fromBuf(d_act_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_out_mma), max_m5, dn_a);
             } else {
                 try k.xpGatherX(stream, nc.kernels.Ref.fromBuf(d_x), nc.kernels.Ref.fromBuf(d_pairs), nc.kernels.Ref.fromBuf(d_out_mma), up_a);
-                const max_t = [3]u32{ @min(E, pairs), @min(E, pairs / 17), pairs / 33 };
+                const max_t = nc.layer.bucketMaxTiles(E, pairs, bstr);
                 inline for (0..3) |b| try k.xpW1MmaBucket(stream, b, nc.kernels.Ref.fromBuf(d_out_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles).at(b * bstr * 16), nc.kernels.Ref.fromBuf(d_nslots), null, nc.kernels.Ref.fromBuf(d_act_mma), max_t[b], up_a);
                 inline for (0..3) |b| try k.xpW2MmaBucket(stream, b, nc.kernels.Ref.fromBuf(d_act_mma), nc.kernels.Ref.fromBuf(d_tbl), nc.kernels.Ref.fromBuf(d_tiles).at(b * bstr * 16), nc.kernels.Ref.fromBuf(d_nslots), nc.kernels.Ref.fromBuf(d_out_mma), max_t[b], dn_a);
             }
@@ -574,6 +574,7 @@ pub fn runKernelSelfTest(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: 
 
     try @import("selftest_cuda_prefill.zig").run(gpa, d, stream, k, &rng);
     try @import("selftest_cuda_det.zig").run(gpa, d, stream, k, &rng);
+    try @import("selftest_cuda_exl3.zig").run(gpa, d, stream, k, &rng);
 
     std.debug.print("=== ALL SYNTHETIC KERNEL SELF-TESTS PASSED! ===\n", .{});
 }

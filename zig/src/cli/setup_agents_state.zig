@@ -1,5 +1,6 @@
 //! Ownership state persistence, credential parsing, and shared string codecs for `tensorfold setup`.
 const std = @import("std");
+const json_typed = @import("core").json_typed;
 const Allocator = std.mem.Allocator;
 
 pub const claude_model_key = "ANTHROPIC" ++ "_MODEL";
@@ -131,19 +132,6 @@ pub fn sha256Hex(a: Allocator, secret: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "{x}", .{&digest});
 }
 
-/// Returns true if `s` is a valid `http://` or `https://` URL without whitespace or control chars.
-pub fn isValidHttpUrl(s: []const u8) bool {
-    const rest = if (std.mem.startsWith(u8, s, "http://"))
-        s["http://".len..]
-    else if (std.mem.startsWith(u8, s, "https://"))
-        s["https://".len..]
-    else
-        return false;
-    if (rest.len == 0 or rest[0] == '/') return false;
-    for (s) |ch| if (ch <= 0x20 or ch == 0x7f) return false;
-    return true;
-}
-
 /// Returns true if `cmd` names `tensorfold` or `tensorfold-native` (bare or path-qualified).
 pub fn isTensorfoldCommand(cmd: []const u8) bool {
     if (cmd.len == 0) return false;
@@ -218,7 +206,7 @@ pub fn parseStateMap(a: Allocator, existing: ?[]const u8) !StateMap {
     var out: StateMap = .empty;
     const raw = existing orelse return out;
     if (std.mem.trim(u8, raw, " \t\r\n").len == 0) return out;
-    const parsed = std.json.parseFromSliceLeaky(StateEnvelope, a, raw, .{
+    const parsed = json_typed.parseFromSliceLeaky(StateEnvelope, a, raw, .{
         .allocate = .alloc_always,
         .ignore_unknown_fields = true,
     }) catch return error.MalformedState;

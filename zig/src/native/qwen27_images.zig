@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
+const vision_bridge = api.vision_bridge;
 const tf = @import("tensorfold");
 const lanes = tf.lanes;
 const q = tf.qwen27;
@@ -114,6 +115,5 @@ pub fn encode(v: *Vision, queue: mtl.Queue, s: *const lanes.Stream, slot: u32) !
 
 /// Info.vision's prepare: an image's bytes to the tower's patches (core/qwen_vl geometry), on the HTTP thread.
 pub fn prepare(v: *const Vision, io: std.Io, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
-    const p = try vl.geometry.prepare(io, a, bytes, v.c, max_tokens);
-    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+    return vision_bridge.preparedImage(try vl.geometry.prepare(io, a, bytes, v.c, max_tokens));
 }

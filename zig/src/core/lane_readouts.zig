@@ -39,6 +39,4 @@ pub fn complete(h: *LaneHost, job: *LaneHost.Job, ok: ?*bool) bool {
 }
 
 /// A BF16 value's bits as the FP32 it widens to exactly.
-pub fn widen(bits: u16) f32 {
-    return @bitCast(@as(u32, bits) << 16);
-}
+pub const widen = @import("bf16_round").value;

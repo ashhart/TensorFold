@@ -12,6 +12,7 @@ fn alignUp(n: usize, a: usize) usize {
 }
 
 pub fn recordCode(r: *const Record) !fq.Code {
+    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     return switch (r.kind) {
         .@"packed" => switch (r.code orelse return error.UnsupportedFitqCode) {
             .t2 => .t2,
@@ -74,6 +75,7 @@ pub const Plan = struct {
 
     /// The plan of `index`'s served projections for passes of `rows` rows on `sms` SMs.
     pub fn of(index: core.fitq.Index, rows: usize, sms: u32) !Plan {
+        if (index.isFitq2()) return error.UnsupportedFitqVersion;
         const rows_cap = cap(rows);
         var total: usize = 256;
         var raw_most: usize = 0;

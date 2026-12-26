@@ -7,12 +7,31 @@ const MoeLayer = @import("tfq6_moe.zig").MoeLayer;
 // staged loop 128-blocks (TFQ6_MOE_A8_STAGE_NBC): wider projections take the former loop and ignore xq
 pub const xq_max_width: u32 = 16 * 128;
 
-/// Kernels.moe_xq's regions: gate's codes, gate's scales, up's codes, up's scales (down's act reuses gate's two).
-pub fn xqRegions(k: *const base.Kernels) [4]u64 {
+/// Down reuses the gate pair after all blocks of the gate and up kernel have finished.
+pub const Regions = struct {
+    gate: u64 = 0,
+    gate_sc: u64 = 0,
+    up: u64 = 0,
+    up_sc: u64 = 0,
+
+    pub fn args(r: Regions) [4]u64 {
+        return .{ r.gate, r.gate_sc, r.up, r.up_sc };
+    }
+};
+
+pub fn fits(k: *const base.Kernels, l: MoeLayer, pairs: u32) bool {
+    return k.moe_xq != null and pairs <= k.moe_xq_pairs and @max(l.dims, l.inter) <= @min(k.moe_xq_width, xq_max_width);
+}
+
+pub fn regions(k: *const base.Kernels) Regions {
     const b = k.moe_xq.?.ptr;
     const codes: u64 = k.moe_xq_pairs * k.moe_xq_width;
     const scales: u64 = k.moe_xq_pairs * (k.moe_xq_width / 128) * 4;
-    return .{ b, b + 2 * codes, b + codes, b + 2 * codes + scales };
+    return .{ .gate = b, .gate_sc = b + 2 * codes, .up = b + codes, .up_sc = b + 2 * codes + scales };
+}
+
+pub fn xqRegions(k: *const base.Kernels) [4]u64 {
+    return regions(k).args();
 }
 
 /// tf_tfq6_moe_a8_xq: `pairs` pairs' act rows ([pairs][l.inter]) for down, as down's staged loop quantizes them.

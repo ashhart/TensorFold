@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const x3 = @import("exl3_proj").exl3_projection;
 const x3_fast = @import("exl3_proj").exl3_fast;
 const x3_fd = @import("exl3_proj").exl3_fast_decode;
+const x3_oz_small = @import("exl3_proj").exl3_ozaki_small;
 const xe = @import("experts_exl3.zig");
 const glue = @import("glue.zig");
 
@@ -18,7 +19,8 @@ fn at(r: Ref, bytes: usize) Ref {
     return .{ .buf = r.buf, .off = r.off + bytes };
 }
 
-fn swigluSums(gate_up: *const x3.gate_up.Pipelines, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: x3.View, y: Ref, yq: Ref, sg: x3.View, su: x3.View, rows: u32, limit: f32) !void {
+/// The SwiGLU epilogue over two fp32 sums slices `sg` and `su` (also TF_DSV41_EXL3_EXACT's).
+pub fn swigluSums(gate_up: *const x3.gate_up.Pipelines, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: x3.View, y: Ref, yq: Ref, sg: x3.View, su: x3.View, rows: u32, limit: f32) !void {
     const r: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
     const ag = try x3.matrixArgs(w1, in, view(y), sg, r);
     const au = try x3.matrixArgs(w3, in, view(yq), su, r);
@@ -39,6 +41,16 @@ fn swigluSums(gate_up: *const x3.gate_up.Pipelines, e: mtl.ComputeEncoder, w1: M
 
 fn bindView(e: mtl.ComputeEncoder, v: x3.View, index: usize) void {
     e.setBuffer(v.buffer, v.offset, index);
+}
+
+fn encodeSharedRaw(fd: *const x3_fd.Pipelines, oz_small: ?*const x3_oz_small.Pipelines, e: mtl.ComputeEncoder, m: Matrix, in: x3.View, sums: x3.View, rows: u32, slot: usize) !u32 {
+    if (oz_small) |os| if (x3_oz_small.eligible(m, rows)) {
+        const ep = os.nextEpoch();
+        try x3_oz_small.encodeSumsRaw(os, e, m, in, sums, rows, slot, ep);
+        return ep;
+    };
+    try x3_fd.encodeSums(fd, e, m, in, sums, rows);
+    return 0;
 }
 
 /// Routed pass as the fast encoder dispatches it: 32-column tiles when eligible, else 16, then a barrier.
@@ -190,6 +202,34 @@ pub fn moeFastDecode(
     topk: u32,
     limit: f32,
 ) !void {
+    return moeFastDecodeWith(fd, null, fp, proj, gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit);
+}
+
+pub fn moeFastDecodeWith(
+    fd: *const x3_fd.Pipelines,
+    oz_small: ?*const x3_oz_small.Pipelines,
+    fp: *const x3_fast.Pipelines,
+    proj: *const x3.Pipelines,
+    gate_up: *const x3.gate_up.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    t: xe.Tables,
+    in: Ref,
+    picks: Ref,
+    wts: Ref,
+    sact: Ref,
+    sactq: Ref,
+    sout: Ref,
+    out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+) !void {
     if (rows == 0 or topk == 0 or rows > 8) return error.UnsupportedExl3FastDecode;
     if (!x3_fd.eligible(w1, rows) or !x3_fd.eligible(w3, rows) or !x3_fd.eligible(w2, rows)) return error.UnsupportedExl3FastDecode;
     if (w1.n % 128 != 0 or w2.n % 128 != 0 or w1.n != w3.n) return error.UnsupportedExl3FastDecode;
@@ -227,17 +267,24 @@ pub fn moeFastDecode(
     const gu_sums_up: x3.View = .{ .buffer = scratch.buf, .offset = gu_sums_gate.offset + slots * expert_width * 4 };
     const dn_sums: x3.View = .{ .buffer = scratch.buf, .offset = scratch.off + dn_sums_off };
 
+    const oz_gu: ?*const x3_oz_small.Pipelines = if (oz_small) |os|
+        if (x3_oz_small.eligible(w1, rows) and x3_oz_small.eligible(w3, rows)) os else null
+    else
+        null;
     // stage 1: the shared w1 and w3 sums beside the routes' expansion, closed by its own trailing barrier
-    try x3_fd.encodeSums(fd, e, w1, view(in), sg, rows);
-    try x3_fd.encodeSums(fd, e, w3, view(in), su, rows);
+    const ep_w1 = try encodeSharedRaw(fd, oz_gu, e, w1, view(in), sg, rows, 0);
+    const ep_w3 = try encodeSharedRaw(fd, oz_gu, e, w3, view(in), su, rows, 1);
     x3_fast.encode.encodeGateUpRoutes(fp, e, view(picks), fused_ids, fused_sources, .{
         .rows = rows,
         .picks = topk,
         .experts = t.count,
     });
-
-    // stage 2: the shared SwiGLU beside the routed gate/up, closed by the routed pass's own trailing barrier
-    try swigluSums(gate_up, e, w1, w3, view(in), sact, sactq, sg, su, rows, limit);
+    // stage 2: shared SwiGLU (with inline rare-row fixup) beside routed gate/up, zero extra barrier
+    if (ep_w1 != 0 and ep_w3 != 0) {
+        try x3_oz_small.encodeSwiGLU(oz_small.?, e, w1, w3, view(in), sg, su, view(sact), view(sactq), rows, limit, 0, ep_w1, 1, ep_w3);
+    } else {
+        try swigluSums(gate_up, e, w1, w3, view(in), sact, sactq, sg, su, rows, limit);
+    }
     const a_gu: x3_fast.FastArgs = .{
         .k = @intCast(hidden),
         .n = @intCast(expert_width),
@@ -299,9 +346,8 @@ pub fn moeFastDecode(
     }, fused_ids, gate_desc);
 
     // stage 3: the shared w2 sums beside the routed gate and up, then one barrier
-    try x3_fd.encodeSums(fd, e, w2, view(sactq), sg, rows);
+    const ep_w2 = try encodeSharedRaw(fd, oz_small, e, w2, view(sactq), sg, rows, 0);
     if (use_multi) routedPassMulti(fp, e, base, gate_desc, gu_plan, gu_sums_gate, a_gu) else routedPass(fp, e, base, gate_desc, fused_ids, gu_sums_gate, a_gu);
-
     x3_fast.encode.encodeRotSwiGLUPreRotate(fp, e, gu_sums_gate, gu_sums_up, view(wts), view(picks), fused_ids, gate_desc, down_desc, base, .{
         .rows = @intCast(slots),
         .k = expert_width,
@@ -313,8 +359,12 @@ pub fn moeFastDecode(
         .limit = limit,
     });
 
-    // stage 4: shared w2 rotate_out beside routed SwiGLU and down rotate_in, then the trailing barrier
-    try x3_fd.rotateOut(proj, e, w2, sg, view(sout), rows, false);
+    // stage 4: shared w2 rotate_out (inline rare-row fixup) beside routed SwiGLU/PreRotate, zero extra barrier
+    if (ep_w2 != 0) {
+        try x3_oz_small.encodeRotOut(oz_small.?, e, w2, view(sactq), sg, view(sout), rows, false, 0, ep_w2);
+    } else {
+        try x3_fd.rotateOut(proj, e, w2, sg, view(sout), rows, false);
+    }
 
     // stage 5: the routed down, closed by its own trailing barrier
     if (use_multi) routedPassMulti(fp, e, base, down_desc, dn_plan, dn_sums, a_dn) else routedPass(fp, e, base, down_desc, view(picks), dn_sums, a_dn);
@@ -356,6 +406,66 @@ pub fn moeFastDecodeRest(
     topk: u32,
     limit: f32,
 ) !void {
+    return moeFastDecodeRestPost(fd, fp, proj, gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit, null);
+}
+
+/// moeFastDecodeRest whose combine, given `hc`, also writes the hyper-connection post of its output, one launch.
+pub fn moeFastDecodeRestPost(
+    fd: *const x3_fd.Pipelines,
+    fp: *const x3_fast.Pipelines,
+    proj: *const x3.Pipelines,
+    gate_up: *const x3.gate_up.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    t: xe.Tables,
+    in: Ref,
+    picks: Ref,
+    wts: Ref,
+    sact: Ref,
+    sactq: Ref,
+    sout: Ref,
+    out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    hc: ?x3_fast.encode.HcPost,
+) !void {
+    return moeFastDecodeRestPostWith(fd, null, fp, proj, gate_up, e, w1, w3, w2, t, in, picks, wts, sact, sactq, sout, out, scratch, rows, hidden, expert_width, topk, limit, hc);
+}
+
+pub fn moeFastDecodeRestPostWith(
+    fd: *const x3_fd.Pipelines,
+    oz_small: ?*const x3_oz_small.Pipelines,
+    fp: *const x3_fast.Pipelines,
+    proj: *const x3.Pipelines,
+    gate_up: *const x3.gate_up.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    t: xe.Tables,
+    in: Ref,
+    picks: Ref,
+    wts: Ref,
+    sact: Ref,
+    sactq: Ref,
+    sout: Ref,
+    out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    hc: ?x3_fast.encode.HcPost,
+) !void {
+    const ep_w1 = if (oz_small) |os| os.takeSharedEpoch(0) else 0;
+    const ep_w3 = if (oz_small) |os| os.takeSharedEpoch(1) else 0;
     if (!eligible(w1, w3, w2, rows, hidden, expert_width, topk, scratch)) return error.UnsupportedExl3FastDecode;
     const l = try fastLayout(w1, w2, rows, hidden, expert_width, topk, scratch);
     const base = view(scratch);
@@ -418,8 +528,12 @@ pub fn moeFastDecodeRest(
         .tile_n_stride = 0,
     };
 
-    // Wave 3: shared SwiGLU and the route expansion share the barrier after them.
-    try swigluSums(gate_up, e, w1, w3, view(in), sact, sactq, sg, su, rows, limit);
+    // Wave 3: shared SwiGLU (inline rare-row fixup) and route expansion share the barrier after them.
+    if (ep_w1 != 0 and ep_w3 != 0) {
+        try x3_oz_small.encodeSwiGLU(oz_small.?, e, w1, w3, view(in), sg, su, view(sact), view(sactq), rows, limit, 0, ep_w1, 1, ep_w3);
+    } else {
+        try swigluSums(gate_up, e, w1, w3, view(in), sact, sactq, sg, su, rows, limit);
+    }
     x3_fast.encode.encodeGateUpRoutes(fp, e, view(picks), fused_ids, fused_sources, .{
         .rows = rows,
         .picks = topk,
@@ -427,7 +541,7 @@ pub fn moeFastDecodeRest(
     });
 
     // Wave 4: shared w2 sums beside the routed rotate_in, closed by its trailing barrier.
-    try x3_fd.encodeSums(fd, e, w2, view(sactq), sg, rows);
+    const ep_w2 = try encodeSharedRaw(fd, oz_small, e, w2, view(sactq), sg, rows, 0);
     if (use_multi) {
         planMulti(fp, e, gate_desc, fused_ids, gu_plan, a_gu);
         planMulti(fp, e, down_desc, view(picks), dn_plan, a_dn);
@@ -442,11 +556,15 @@ pub fn moeFastDecodeRest(
         .routes = .{ .ids = fused_ids, .repeat = 1 },
     }, fused_ids, gate_desc);
 
-    // Wave 5: shared w2 rotate_out hidden beside the routed gate/up, closed by its barrier.
-    try x3_fd.rotateOut(proj, e, w2, sg, view(sout), rows, false);
+    // Wave 5: shared w2 rotate_out (inline rare-row fixup) beside routed gate/up (zero extra barrier).
+    if (ep_w2 != 0) {
+        try x3_oz_small.encodeRotOut(oz_small.?, e, w2, view(sactq), sg, view(sout), rows, false, 0, ep_w2);
+    } else {
+        try x3_fd.rotateOut(proj, e, w2, sg, view(sout), rows, false);
+    }
     if (use_multi) routedPassMulti(fp, e, base, gate_desc, gu_plan, gu_sums_gate, a_gu) else routedPass(fp, e, base, gate_desc, fused_ids, gu_sums_gate, a_gu);
 
-    // Wave 6: the routed SwiGLU and down rotate_in.
+    // Wave 6: routed SwiGLU/down rotate_in.
     x3_fast.encode.encodeRotSwiGLUPreRotate(fp, e, gu_sums_gate, gu_sums_up, view(wts), view(picks), fused_ids, gate_desc, down_desc, base, .{
         .rows = @intCast(l.slots),
         .k = expert_width,
@@ -460,7 +578,7 @@ pub fn moeFastDecodeRest(
 
     // Wave 7: the routed down, then the combine over both halves.
     if (use_multi) routedPassMulti(fp, e, base, down_desc, dn_plan, dn_sums, a_dn) else routedPass(fp, e, base, down_desc, view(picks), dn_sums, a_dn);
-    x3_fast.encode.encodeRotCombine(fp, e, dn_sums, view(sout), view(picks), down_desc, view(out), .{
+    x3_fast.encode.encodeRotCombineTail(fp, e, dn_sums, view(sout), view(picks), down_desc, view(out), hc, .{
         .rows = rows,
         .n = hidden,
         .picks = topk,

@@ -1,4 +1,4 @@
-//! Live Metal 1-CB zero-sync MTP7 chain runtime wired directly into mtp_drafter.zig.
+//! Live Metal 1-CB zero-sync MTP chain runtime wired directly into mtp_drafter.zig.
 const std = @import("std");
 const graph = @import("graph.zig");
 const hybrid = @import("hybrid_graph");
@@ -154,7 +154,7 @@ pub fn Runtime(comptime G: type, comptime B: type) type {
             self.* = undefined;
         }
 
-        /// Executes greedy depth=1..7 drafting in 1 Metal command buffer, 0 intermediate syncs, 1 80-B drain.
+        /// Executes greedy depth=1..15 drafting in 1 Metal command buffer, 0 intermediate syncs, 1 80-B drain.
         pub fn holdChain(self: *const Self, d: anytype, lane: anytype, depth: u32) !void {
             const c = &d.c;
             var cfg = self.plan.cfg;

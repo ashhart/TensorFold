@@ -1,6 +1,7 @@
 // Exact native BF16 & bit-exact LBF11 GEMV/Split-K/MMA/cuBLAS projections, fused Gate+Down, and fused LM-head argmax.
 const cuda = @import("cuda");
 const kt = @import("kernel_types.zig");
+const tp_k = @import("kernels_tp.zig");
 
 const Stream = cuda.Stream;
 const Args = cuda.Args;
@@ -224,6 +225,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(f, .{ .grid = .{ .x = (da.N + rpb - 1) / rpb }, .block = .{ .x = 128 } }, s, &args);
             },
+            .exl3 => return error.UnsupportedExl3DenseDispatch,
         }
     }
 
@@ -301,6 +303,7 @@ pub const Ops = struct {
                 args.add(p.e_base);
                 try launch(k.lbf11_gate_down[bi], .{ .grid = .{ .x = (total_N + 7) / 8 }, .block = .{ .x = 128 } }, s, &args);
             },
+            .exl3 => return error.UnsupportedExl3DenseDispatch,
         }
     }
 
@@ -474,11 +477,84 @@ pub const Ops = struct {
                 try launch(k.lbf11_lmhead_argmax_join, .{ .grid = .{ .x = 1 }, .block = .{ .x = 256 } }, s, &aj);
                 return true;
             },
+            .exl3 => return false,
         }
         var aj = Args{};
         aj.add(parts.ptr);
         aj.add(out_tok.ptr);
         try launch(k.argmax_join, .{ .grid = .{ .x = 1 }, .block = .{ .x = 128 } }, s, &aj);
         return true;
+    }
+
+    /// Vocab-sharded local LM-head argmax for TP=2: writes per-rank best (val, global_id) pairs [rows].
+    pub fn lmheadArgmaxLocalPairs(
+        k: anytype,
+        s: Stream,
+        x: Ref,
+        w_local: DenseWeight,
+        vocab_off: u32,
+        parts: Ref,
+        local_pairs: Ref,
+        da: DenseArgs,
+    ) !bool {
+        if (da.rows == 0 or da.rows > 16 or da.K % 256 != 0) return false;
+        switch (w_local) {
+            .lbf11 => |p| {
+                if (da.rows == 1) {
+                    const n_parts: u32 = 1024;
+                    var a = Args{};
+                    a.add(x.ptr);
+                    a.add(p.sm.ptr);
+                    a.add(p.bp.ptr);
+                    a.add(p.esc_off.ptr);
+                    a.add(p.esc.ptr);
+                    a.add(@as(u64, 0));
+                    a.add(parts.ptr);
+                    a.add(da);
+                    a.add(p.e_base);
+                    a.add(vocab_off);
+                    try launch(k.lbf11_lmhead_argmax_r1, .{ .grid = .{ .x = n_parts }, .block = .{ .x = 128 } }, s, &a);
+                    try tp_k.Ops.argmaxPartsToPairs(&k.tp, s, parts, local_pairs, 1, n_parts);
+                    return true;
+                }
+                const blks: u32 = 1024;
+                const fn_lmh = switch (da.rows) {
+                    1, 2 => k.lbf11.lmh_reg[0],
+                    3 => k.lbf11.lmh_reg[1],
+                    4 => k.lbf11.lmh_reg[2],
+                    5 => k.lbf11.lmh_reg[3],
+                    else => k.lbf11.lmh_reg[4],
+                };
+                var a = Args{};
+                a.add(x.ptr);
+                a.add(p.sm.ptr);
+                a.add(p.bp.ptr);
+                a.add(p.esc_off.ptr);
+                a.add(p.esc.ptr);
+                a.add(@as(u64, 0));
+                a.add(parts.ptr);
+                a.add(da);
+                a.add(p.e_base);
+                a.add(vocab_off);
+                a.add(@as(u32, 0));
+                a.add(blks);
+                try launch(fn_lmh, .{ .grid = .{ .x = blks }, .block = .{ .x = 128 } }, s, &a);
+                try tp_k.Ops.argmaxPartsToPairs(&k.tp, s, parts, local_pairs, da.rows, blks);
+                return true;
+            },
+            .bf16 => |p| {
+                if (da.rows != 1 or da.K > 4096) return false;
+                var a = Args{};
+                a.add(x.ptr);
+                a.add(p.w.ptr);
+                a.add(parts.ptr);
+                a.add(da);
+                a.add(vocab_off);
+                try launch(k.bf16_lmhead_argmax_r1, .{ .grid = .{ .x = 128 }, .block = .{ .x = 256 } }, s, &a);
+                try tp_k.Ops.argmaxPartsToPairs(&k.tp, s, parts, local_pairs, 1, 128);
+                return true;
+            },
+            .exl3 => return false,
+        }
     }
 };

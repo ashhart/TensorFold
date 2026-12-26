@@ -1,6 +1,7 @@
-//! Opt-in, bounded normalization of quoted JSON values under direct schema types.
+//! Opt-in, bounded normalization of quoted JSON values under direct, union, combinator and local-ref schemas.
 const std = @import("std");
 const json = @import("json");
+const tool_kinds = @import("tool_kinds.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 const Error = Allocator.Error || error{Limit};
@@ -12,7 +13,7 @@ pub fn enabled(function: Value) bool {
 }
 
 pub fn normalize(a: Allocator, value: Value, schema: Value) Allocator.Error!Value {
-    var pass = Pass{ .a = a };
+    var pass = Pass{ .a = a, .root = schema };
     return pass.walk(value, schema, 0) catch |e| switch (e) {
         error.Limit => value,
         error.OutOfMemory => error.OutOfMemory,
@@ -21,30 +22,159 @@ pub fn normalize(a: Allocator, value: Value, schema: Value) Allocator.Error!Valu
 
 /// Property `value` under its `schema`, normalized only where `normalize` would reach it from the tool's `root`.
 pub fn member(a: Allocator, value: Value, root: Value, schema: Value) Allocator.Error!Value {
-    const kind = admits(root) orelse return value;
-    const properties = root.get("properties") orelse return value;
-    if (!std.mem.eql(u8, kind, "object") or properties != .object) return value;
-    var pass = Pass{ .a = a, .nodes = 1 };
+    const admitted = (try admits(a, root, root)) orelse return value;
+    if (!admitted.acceptsObject()) return value;
+    _ = (try objectProperties(a, root, admitted.target, root, 0)) orelse return value;
+    var pass = Pass{ .a = a, .root = root, .nodes = 1 };
     return pass.walk(value, schema, 1) catch |e| switch (e) {
         error.Limit => value,
         error.OutOfMemory => error.OutOfMemory,
     };
 }
 
-/// The one direct type ("object" if absent); null for refs, combinators, enums, type lists and tuples.
-fn admits(schema: Value) ?[]const u8 {
-    if (schema != .object) return null;
-    for ([_][]const u8{ "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else", "enum", "const", "prefixItems", "additionalItems" }) |key|
-        if (schema.has(key)) return null;
-    if (schema.get("items")) |items| {
-        if (items == .array) return null;
+const Admitted = struct {
+    kinds: ?tool_kinds.Kinds,
+    target: Value,
+
+    fn acceptsObject(self: Admitted) bool {
+        if (self.kinds) |k| return k.contains(.object);
+        return self.target == .object and self.target.has("properties");
     }
-    const kind = schema.get("type") orelse return "object";
-    return if (kind == .string) kind.string else null;
+
+    fn acceptsArray(self: Admitted) bool {
+        return if (self.kinds) |k| k.contains(.array) else false;
+    }
+};
+
+fn hasForbidden(schema: Value) bool {
+    if (schema != .object) return true;
+    for ([_][]const u8{ "not", "if", "then", "else", "prefixItems", "additionalItems" }) |key|
+        if (schema.has(key)) return true;
+    if (schema.get("items")) |items| if (items == .array) return true;
+    return false;
+}
+
+fn hasForbiddenTree(a: Allocator, schema: Value, root: Value, depth: usize, steps: *usize) Allocator.Error!bool {
+    if (depth > 16 or steps.* >= 256) return true;
+    steps.* += 1;
+    if (hasForbidden(schema)) return true;
+    const target = if (schema.has("$ref"))
+        (try tool_kinds.resolved(a, schema, root)) orelse return true
+    else
+        schema;
+    if (hasForbidden(target)) return true;
+    const nodes = if (schema.has("$ref")) [_]Value{ schema, target } else [_]Value{ schema, .null };
+    for (nodes) |node| {
+        if (node != .object) continue;
+        for ([_][]const u8{ "oneOf", "anyOf", "allOf" }) |key| {
+            const branches = node.get(key) orelse continue;
+            if (branches != .array) return true;
+            for (branches.array) |branch| {
+                if (try hasForbiddenTree(a, branch, root, depth + 1, steps)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Admitted JSON kinds for `schema` (with local refs and combiners resolved); null for refused schemas.
+fn admits(a: Allocator, schema: Value, root: Value) Allocator.Error!?Admitted {
+    var steps: usize = 0;
+    if (try hasForbiddenTree(a, schema, root, 0, &steps)) return null;
+    const target = if (schema.has("$ref"))
+        (try tool_kinds.resolved(a, schema, root)) orelse return null
+    else
+        schema;
+    const kinds = try tool_kinds.schemaKinds(a, schema, root);
+    if (kinds == null) {
+        if (schema.has("type") or schema.has("oneOf") or schema.has("anyOf") or schema.has("allOf")) return null;
+        if (target.has("type") or target.has("oneOf") or target.has("anyOf") or target.has("allOf")) return null;
+    }
+    return .{ .kinds = kinds, .target = target };
+}
+
+fn couldMatchKind(kinds: tool_kinds.Kinds, text: []const u8) bool {
+    if (text.len == 0) return false;
+    return switch (text[0]) {
+        'n' => kinds.contains(.null) and std.mem.eql(u8, text, "null"),
+        't' => kinds.contains(.boolean) and std.mem.eql(u8, text, "true"),
+        'f' => kinds.contains(.boolean) and std.mem.eql(u8, text, "false"),
+        '{' => kinds.contains(.object),
+        '[' => kinds.contains(.array),
+        '-', '0'...'9' => kinds.contains(.integer) or kinds.contains(.number),
+        else => false,
+    };
+}
+
+fn objectProperties(a: Allocator, schema: Value, target: Value, root: Value, depth: usize) Allocator.Error!?Value {
+    if (depth > 16) return null;
+    if (schema.get("properties")) |props| if (props == .object) return props;
+    if (target.get("properties")) |props| if (props == .object) return props;
+    const nodes = if (schema.has("$ref")) [_]Value{ schema, target } else [_]Value{ schema, .null };
+    for (nodes) |node| {
+        if (node != .object) continue;
+        for ([_][]const u8{ "oneOf", "anyOf", "allOf" }) |key| {
+            const branches = node.get(key) orelse continue;
+            if (branches != .array) continue;
+            const is_all = std.mem.eql(u8, key, "allOf");
+            var found: ?Value = null;
+            var obj_branches: usize = 0;
+            for (branches.array) |branch| {
+                const sub = (try admits(a, branch, root)) orelse continue;
+                const props = if (sub.acceptsObject()) try objectProperties(a, branch, sub.target, root, depth + 1) else null;
+                if (is_all) {
+                    if (props) |p| {
+                        if (found != null) return null;
+                        found = p;
+                    }
+                } else if (sub.acceptsObject()) {
+                    obj_branches += 1;
+                    if (obj_branches > 1) return null;
+                    found = props;
+                }
+            }
+            if (found) |p| return p;
+        }
+    }
+    return null;
+}
+
+fn arrayItems(a: Allocator, schema: Value, target: Value, root: Value, depth: usize) Allocator.Error!?Value {
+    if (depth > 16) return null;
+    if (schema.get("items")) |items| if (items == .object) return items;
+    if (target.get("items")) |items| if (items == .object) return items;
+    const nodes = if (schema.has("$ref")) [_]Value{ schema, target } else [_]Value{ schema, .null };
+    for (nodes) |node| {
+        if (node != .object) continue;
+        for ([_][]const u8{ "oneOf", "anyOf", "allOf" }) |key| {
+            const branches = node.get(key) orelse continue;
+            if (branches != .array) continue;
+            const is_all = std.mem.eql(u8, key, "allOf");
+            var found: ?Value = null;
+            var arr_branches: usize = 0;
+            for (branches.array) |branch| {
+                const sub = (try admits(a, branch, root)) orelse continue;
+                const items = if (sub.acceptsArray()) try arrayItems(a, branch, sub.target, root, depth + 1) else null;
+                if (is_all) {
+                    if (items) |it| {
+                        if (found != null) return null;
+                        found = it;
+                    }
+                } else if (sub.acceptsArray()) {
+                    arr_branches += 1;
+                    if (arr_branches > 1) return null;
+                    found = items;
+                }
+            }
+            if (found) |it| return it;
+        }
+    }
+    return null;
 }
 
 const Pass = struct {
     a: Allocator,
+    root: Value,
     nodes: usize = 0,
     bytes: usize = 0,
 
@@ -55,17 +185,16 @@ const Pass = struct {
 
     fn walk(p: *Pass, original: Value, schema: Value, depth: usize) Error!Value {
         try p.tick(depth);
-        const type_name = admits(schema) orelse return original;
-        const kind = schema.get("type");
+        const admitted = (try admits(p.a, schema, p.root)) orelse return original;
         var value = original;
-        if (value == .string and !std.mem.eql(u8, type_name, "string")) {
+        if (value == .string) {
+            const kinds = admitted.kinds orelse return original;
+            if (!tool_kinds.takesJson(kinds) or !couldMatchKind(kinds, value.string)) return original;
             value = (try p.quoted(value.string, depth)) orelse return original;
-            const matches = if (std.mem.eql(u8, type_name, "integer")) value == .int else if (std.mem.eql(u8, type_name, "number")) value == .int or value == .float else if (std.mem.eql(u8, type_name, "boolean")) value == .bool else if (std.mem.eql(u8, type_name, "null")) value == .null else if (std.mem.eql(u8, type_name, "array")) value == .array else if (std.mem.eql(u8, type_name, "object")) value == .object else false;
-            if (!matches or kind == null) return original;
+            if (!tool_kinds.accepts(kinds, value)) return original;
         }
-        if (value == .object and std.mem.eql(u8, type_name, "object")) {
-            const properties = schema.get("properties") orelse return value;
-            if (properties != .object) return value;
+        if (value == .object and admitted.acceptsObject()) {
+            const properties = (try objectProperties(p.a, schema, admitted.target, p.root, 0)) orelse return value;
             if (value.object.count() > 4096 - p.nodes) return error.Limit;
             const out = try json.newObject(p.a);
             for (value.object.keys(), value.object.values()) |key, item| {
@@ -74,9 +203,8 @@ const Pass = struct {
             }
             return .{ .object = out };
         }
-        if (value == .array and std.mem.eql(u8, type_name, "array")) {
-            const items = schema.get("items") orelse return value;
-            if (items != .object) return value;
+        if (value == .array and admitted.acceptsArray()) {
+            const items = (try arrayItems(p.a, schema, admitted.target, p.root, 0)) orelse return value;
             if (value.array.len > 4096 - p.nodes) return error.Limit;
             const out = try p.a.alloc(Value, value.array.len);
             for (value.array, out) |item, *v| v.* = try p.walk(item, items, depth + 1);

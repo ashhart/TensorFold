@@ -2,22 +2,23 @@
 // NemoChonk Gated Delta Product (num_householder = 3, 24 heads, K=128, V=64, conv=4) on CUDA SM12.1. Paths: 1.
 #include "nc_common.cuh"
 
-static constexpr uint32_t H_NUM = 24;
 static constexpr uint32_t DK = 128;
 static constexpr uint32_t DV = 64;
 static constexpr uint32_t NH = 3;
 static constexpr uint32_t TAPS = 4;
 static constexpr uint32_t HEAD_CH = DK + NH * DK + NH * DV; // 704
 static constexpr uint32_t Q_OFF = 0;
-static constexpr uint32_t K_OFF = H_NUM * DK;               // 3072
-static constexpr uint32_t V_OFF = K_OFF + H_NUM * NH * DK;  // 12288
-static constexpr uint32_t G_OFF = V_OFF + H_NUM * NH * DV;  // 16896
-static constexpr uint32_t D_OFF = G_OFF + H_NUM * DV;       // 18432 (decay [24])
-static constexpr uint32_t B_OFF = D_OFF + H_NUM;            // 18456 (beta [72])
-static constexpr uint32_t QKVG_STRIDE = B_OFF + H_NUM * NH; // 18528
 static constexpr uint32_t SEG_COMMIT = 1;
 static constexpr uint32_t SEG_TREE = 2;
 static constexpr float Q_SCALE = 0.08838834764831845f;      // 128^-0.5
+
+#define H_NUM (a.h_num)
+#define K_OFF (a.h_num * DK)
+#define V_OFF (a.h_num * (DK + NH * DK))
+#define G_OFF (a.h_num * (DK + NH * DK + NH * DV))
+#define D_OFF (a.h_num * (DK + NH * DK + NH * DV + DV))
+#define B_OFF (a.h_num * (DK + NH * DK + NH * DV + DV + 1u))
+#define QKVG_STRIDE (a.h_num * (DK + NH * DK + NH * DV + DV + 1u + NH))
 
 static constexpr uint32_t C_TOK = 21u;
 static constexpr uint32_t C_STEP = 64u;
@@ -38,6 +39,7 @@ struct GdpSeg {
 struct GdpArgs {
   uint32_t log_rows;
   float eps;
+  uint32_t h_num;
 };
 
 struct GdpState {
@@ -65,6 +67,7 @@ struct GdpChunkArgs {
   uint32_t nc;
   uint32_t slot;
   float eps;
+  uint32_t h_num;
   uint64_t off_q;
   uint64_t off_k;
   uint64_t off_v;
@@ -82,11 +85,6 @@ struct GdpChunkArgs {
 // Helper: pack 2 bfloat16 from two float values into a uint32_t.
 __device__ __forceinline__ uint32_t nc_pack_bf2(float a, float b) {
   const __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
-  return *reinterpret_cast<const uint32_t*>(&v);
-}
-
-__device__ __forceinline__ uint32_t nc_pack_bf2_raw(__nv_bfloat16 a, __nv_bfloat16 b) {
-  const __nv_bfloat162 v = __halves2bfloat162(a, b);
   return *reinterpret_cast<const uint32_t*>(&v);
 }
 

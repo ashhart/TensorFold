@@ -15,8 +15,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Each extra slot saved conv window and projection rows (one block), spare end state, and keeps.
         pub const Extra = struct {
             block: cuda.DeviceBuffer,
-            /// Slot j's window end state; swapped with the sequence's state linear_n + j when a window is kept whole.
-            spare: []cuda.DeviceBuffer,
+            /// Slot j's window end state when the pending-row log is off; swapped with seq.state on whole accept.
+            spare: ?[]cuda.DeviceBuffer = null,
             /// Slot j is sequence state linear_n + j: pass-major, core DeltaNet layers (Loop.linearOffset).
             slots: []Slot,
             /// [passes - 1]: each extra pass Keep with core DeltaNet layers set; draft Keep.loop is this.
@@ -34,10 +34,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return std.mem.alignForward(usize, parts.late_rows * parts.late_row_bytes, 256);
             }
 
-            /// Device bytes `init` takes for `lp` at draft layout (0 without adapter); `late` adds logs.
+            /// Device bytes `init` takes for `lp` at draft layout (0 without adapter); `late` swaps spares for logs.
             pub fn bytes(lp: ?*const Loop, layout: anytype, late: bool) usize {
                 const l = lp orelse return 0;
-                return l.slots.linear * (slotBytes(layout) + layout.state + if (late) logBytes() else 0);
+                return l.slots.linear * (slotBytes(layout) + if (late) logBytes() else layout.state);
             }
 
             /// `ctl`: the draft's pending-row control word (its log's first bytes) when it keeps rows late; 0: no logs.
@@ -57,11 +57,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 @memset(keeps, .{});
                 var block = try cuda.DeviceBuffer.alloc(driver, @max(1, n * slotBytes(layout)));
                 errdefer block.free();
-                const spare = try gpa.alloc(cuda.DeviceBuffer, n);
-                errdefer gpa.free(spare);
-                var made: usize = 0;
-                errdefer for (spare[0..made]) |*b| b.free();
-                while (made < n) : (made += 1) spare[made] = try cuda.DeviceBuffer.alloc(driver, layout.state);
+                var spare: ?[]cuda.DeviceBuffer = null;
+                if (ctl == 0) {
+                    const sp = try gpa.alloc(cuda.DeviceBuffer, n);
+                    errdefer gpa.free(sp);
+                    var made: usize = 0;
+                    errdefer for (sp[0..made]) |*b| b.free();
+                    while (made < n) : (made += 1) sp[made] = try cuda.DeviceBuffer.alloc(driver, layout.state);
+                    spare = sp;
+                }
+                errdefer if (spare) |sp| {
+                    for (sp) |*b| b.free();
+                    gpa.free(sp);
+                };
                 try block.fill8(0, stream.handle);
                 var log: ?cuda.DeviceBuffer = if (ctl != 0) try cuda.DeviceBuffer.alloc(driver, @max(1, n * logBytes())) else null;
                 errdefer if (log) |*b| b.free();
@@ -79,14 +87,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return x;
             }
 
-            /// Each slot's window end state into its spare.
+            /// Each slot's window end state: 0 with a log (ReplaySSM), else its spare.
             fn aim(x: *Extra) void {
-                for (x.slots, x.spare) |sl, b| x.keeps[sl.pass - 1].layers[sl.layer].state_out = b.ptr;
+                for (x.slots, 0..) |sl, i| {
+                    x.keeps[sl.pass - 1].layers[sl.layer].state_out = if (x.log != null) 0 else x.spare.?[i].ptr;
+                }
             }
 
-            /// A window kept whole: the slots' end states become the sequence's (Draft.settle's swap for linear_n on).
+            /// A window kept whole: logged slots stay pending (ReplaySSM); else swap spares.
             pub fn settle(x: *Extra, seq: anytype) void {
-                for (seq.state[wt.linear_n..][0..x.spare.len], x.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
+                if (x.log != null) return;
+                const sp = x.spare orelse return;
+                for (seq.state[wt.linear_n..][0..sp.len], sp) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
                 x.aim();
             }
 
@@ -98,9 +110,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn deinit(x: *Extra, gpa: std.mem.Allocator) void {
                 if (x.log) |*b| b.free();
-                for (x.spare) |*b| b.free();
+                if (x.spare) |sp| {
+                    for (sp) |*b| b.free();
+                    gpa.free(sp);
+                }
                 x.block.free();
-                gpa.free(x.spare);
                 gpa.free(x.keeps);
                 gpa.free(x.slots);
             }

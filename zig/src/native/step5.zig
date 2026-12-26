@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
 const cache_room = api.cache_room;
 const metal_admit = @import("metal_admit.zig");
+const lane_host = api.lane_host_setup;
 const verifySharedFlag = @import("step5_verify_flag.zig").verifySharedFlag;
 
 const Host = struct {
@@ -68,10 +69,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "--vision: this Step-5 checkpoint has no image tower (tools/step5_fp8_to_mlx.py --only-vision adds it)";
         return null;
     }
-    var ram: u64 = 0;
-    var len: usize = @sizeOf(u64);
-    if (@import("sys").sysctlByName("hw.memsize", &ram, &len, null, 0) != 0) ram = 0;
-    const text: ?[]const u8 = if (std.c.getenv("STEP5_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const ram = lane_host.hostRamBytes();
+    const text = @import("sys").environment.rawText("STEP5_LOAD_LIMIT_GB");
     const c = &model.config; // the decode window's and the prompt chunk's buffers, scores sized for the longest context
     const scratch: u64 = s5.state.scratchBytes(c, c.context, s5.state.window_rows) + s5.state.scratchBytes(c, c.context, s5.state.prompt_rows);
     const budget = s5.budget.caches(ram, model.device.maxWorkingSet(), text, model.checkpoint.residentBytes() + scratch) catch {
@@ -112,23 +111,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         vis = .{ .ctx = h, .prepare = prepareImage, .image_token = h.markers[1], .markers = &h.markers, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .image_share = v.image_share, .explain = s5.image.decoderProblem };
     }
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = served, .context_window = @intCast(window), .prefill_step = s5.state.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true, .vision = vis });
+    // the MTP head keys row at-1 with token at; prompt chunks change arithmetic with their rows
     h.cache = null;
-    h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-    if (h.cache_cap > 0) {
-        const M = s5.backend.Metal;
-        // the MTP head keys row at-1 with token at; prompt chunks change arithmetic with their rows
-        const rules: api.prompt_cache.Rules = .{ .lookahead = @intFromBool(model.config.mtp > 0), .planned = true, .grid = s5.state.prompt_rows, .min_prompt = 0 };
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
-        h.host.cache = &h.cache.?;
-        h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
-    }
+    h.cache_cap = lane_host.cacheCap(o.prompt_cache_gib, budget);
+    lane_host.attachPromptCache(Host, h, gpa, budget, .{ .lookahead = @intFromBool(model.config.mtp > 0), .planned = true, .grid = s5.state.prompt_rows, .min_prompt = 0 });
     errdefer if (h.cache) |*store| store.deinit();
     try s5.residency.hold(h);
     errdefer s5.residency.drop(h);
-    h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
-    try h.host.start();
-    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+    return try lane_host.start(h, Host.close);
 }
 
 /// Info.vision's prepare: an image's bytes to the tower's pieces (families/step5/image.zig), on the HTTP thread.

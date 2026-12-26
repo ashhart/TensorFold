@@ -46,8 +46,16 @@ const MockC = struct {
                 d.copy_count += 1;
                 return 0;
             }
+            pub fn cuMemcpy2DAsync_v2(_: @This(), _: *const abi.Memcpy2D, stream_ptr: usize) c_int {
+                const d: *Driver = @ptrFromInt(stream_ptr);
+                d.copy_count += 1;
+                return 0;
+            }
         };
         pub fn check(_: *const @This(), _: c_int, _: []const u8) !void {}
+    };
+    pub const abi = struct {
+        pub const Memcpy2D = struct { src: u64, src_pitch: usize, dst: u64, dst_pitch: usize, width: usize, height: usize };
     };
     pub const Context = struct {
         d: *const Driver,
@@ -436,6 +444,26 @@ test "Qwen4 CUDA wide prefill: GPU slices HC/pointwise ops past 128 rows and lau
     try t.expectEqual(@as(u64, 0x80000000 + 128 * 2), drv.launches[0].u64_args[2]);
     try t.expectEqual(@as(u64, 512), drv.launches[0].u64_args[3]);
     try t.expectEqual(@as(c_int, 256), drv.launches[0].i32_args[0]);
+
+    // copyPacked must validate rows, column bounds, kind, and spans before using copyCols.
+    drv.launch_count = 0;
+    drv.copy_count = 0;
+    try g.copyPacked(packed_out, 128, mixed);
+    try t.expectEqual(@as(usize, 1), drv.launch_count);
+    drv.launch_count = 0;
+    try t.expectError(error.Qwen4ProjectionShape, g.copyPacked(try packed_out.subRows(0, 3), 128, mixed));
+    try t.expectError(error.Qwen4ProjectionShape, g.copyPacked(packed_out, 257, mixed));
+    var f32_in = mixed;
+    f32_in.kind = .f32;
+    try t.expectError(error.Qwen4ProjectionShape, g.copyPacked(packed_out, 128, f32_in));
+    var short_in = mixed;
+    short_in.buffer.len -= 2;
+    try t.expectError(error.Qwen4StateRange, g.copyPacked(packed_out, 128, short_in));
+    var short_out = packed_out;
+    short_out.buffer.len -= 2;
+    try t.expectError(error.Qwen4StateRange, g.copyPacked(short_out, 128, mixed));
+    try t.expectEqual(@as(usize, 0), drv.launch_count);
+    try t.expectEqual(@as(usize, 0), drv.copy_count);
 
     g.copy_cols = null;
     drv.launch_count = 0;

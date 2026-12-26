@@ -37,6 +37,17 @@ This installs rank zero's `tensorfold-dsv41` and the follower tool `tf-dsv41`. T
 `TF_DSV41_ASSETS/{rope.bin,engram-token-map.bin,aot/}`. Compile-only targets use inert synthetic images and
 cannot produce a serving qualification receipt. Keep generated images and compiler caches outside source control.
 
+The start-up inputs can be flags instead of variables, which `--confidential` needs since it refuses every `TF_*`
+variable. One rank on one GPU:
+
+```sh
+tensorfold-dsv41 serve PACK --confidential --tp 1 --experimental deepseek \
+  --dsv41-assets ASSETS --dsv41-engram-dir ENGRAM --api-key-file KEYS --prompt-cache-gib 0
+```
+
+Without `--confidential`, two hosts run `--tp 2 --rank 0` and `--tp 2 --rank 1` with the same `--master`,
+`--master-port` and `--rank-secret FILE`; rank 1 loads its share and follows rank 0 like `tf-dsv41 follow`.
+
 
 ## Repeat-divergence diagnostics
 

@@ -38,24 +38,11 @@ inline bfloat4 nc_load_bf4(device const bfloat* p) {
   return bfloat4(as_type<bfloat>(u.x), as_type<bfloat>(u.y), as_type<bfloat>(u.z), as_type<bfloat>(u.w));
 }
 
-// Two OCP E2M1 FP4 codes of a byte as half2 scaled by 2^-14 (low nibble first = even index).
-inline float2 nc_fp4_pair(uint b) {
-  const uint mags = ((b & 0x77u) * 0x00200200u) & 0x0E000E00u;
-  const uint signs = ((b & 0x88u) * 0x01001000u) & 0x80008000u;
-  return float2(as_type<half2>(mags | signs));
-}
-
-// UE8M0 scale 2^(e-127) * 2^14 undoing nc_fp4_pair 2^-14 factor.
+// UE8M0 scale 2^(e-127) * 2^14, undoing the 2^-14 factor of an E2M1 code placed in half bits.
 inline float nc_e8m0_fp4(uchar e) {
   if (e == 255u) return NAN;
   if (e == 0u) return as_type<float>(14u << 23) * as_type<float>(0x00400000u);
   return as_type<float>((uint(e) + 14u) << 23);
-}
-
-// UE8M0 scale 2^(e-127) as float32.
-inline float nc_e8m0(uchar e) {
-  if (e == 255u) return NAN;
-  return as_type<float>(e == 0u ? 0x00400000u : uint(e) << 23);
 }
 
 inline float nc_tree8(float v) {

@@ -58,12 +58,17 @@ class CiScopeTests(unittest.TestCase):
             "tools/ci_local.py",
             "tools/perf_receipt.py",
             "tools/pr_check.py",
+            "tools/pr_check_exact.py",
+            "tools/pr_check_lexer.py",
+            "tools/pr_check_pins.py",
             "tools/receipt_prompts.json",
             "tools/test_ci_local.py",
             "tools/test_ci_scope.py",
             "tools/test_ci_workflow_conditions.py",
             "tools/test_perf_receipt.py",
             "tools/test_pr_check.py",
+            "tools/test_zero_lossy_bypasses.py",
+            "tools/test_zero_lossy_gate.py",
         )
         for path in paths:
             with self.subTest(path=path):
@@ -129,6 +134,43 @@ class CiScopeTests(unittest.TestCase):
             paths = ci_scope.changed_paths(d, "main")
             self.assertEqual(paths, ["docs/helper.zig", "zig/helper.zig"])
             self.assertTrue(ci_scope.classify(paths)["zig"])
+
+    def test_metal_and_release_paths_scopes_trigger_strictly_on_matching_paths(self):
+        for path in (
+            "zig/kernels/metal/core/exl3_ozaki_moe.metal",
+            "zig/runtime_sources/completion.zig",
+            "zig/build/metal_prompt_sources.zig",
+            "zig/metal_runtime_inventory.zig",
+        ):
+            with self.subTest(metal=path):
+                scopes = ci_scope.classify([path])
+                self.assertTrue(scopes["metal"])
+                self.assertFalse(scopes["release_paths"])
+        for path in ("zig/build/check_release_paths.zig", "zig/build/release_paths_step.zig"):
+            with self.subTest(release_paths=path):
+                scopes = ci_scope.classify([path])
+                self.assertTrue(scopes["release_paths"])
+                self.assertFalse(scopes["metal"])
+        for path in ("docs/ci.md", "zig/src/core/root.zig", "tools/bench_suite.py"):
+            with self.subTest(unrelated=path):
+                scopes = ci_scope.classify([path])
+                self.assertFalse(scopes["metal"])
+                self.assertFalse(scopes["release_paths"])
+
+    def test_benchmark_support_tools_trigger_bench_scope(self):
+        for path in (
+            "tools/adaptive_protocol.py",
+            "tools/bulk_http.py",
+            "tools/bulk_json.py",
+            "tools/cache_pool.py",
+            "tools/conformance_lifecycle.py",
+            "tools/leaderboard_verify.py",
+            "tools/quality_suite.py",
+            "tools/conformance_profiles/example.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(ci_scope.classify([path])["bench"])
+
 
 if __name__ == "__main__":
     unittest.main()

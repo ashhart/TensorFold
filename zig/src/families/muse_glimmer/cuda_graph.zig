@@ -14,6 +14,7 @@ pub const Key = struct {
     combined_draft: bool = false,
     is_tree: bool = false,
     kv_only_final_layer: bool = false,
+    prompt: bool = false,
 };
 
 const Entry = struct {

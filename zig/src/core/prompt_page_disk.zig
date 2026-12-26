@@ -3,6 +3,7 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const radix = @import("prompt_radix.zig");
 const chain = @import("rows_chain.zig");
+const names_ = @import("prompt_page_names.zig");
 const work = @import("page_disk_worker.zig");
 const manifest = @import("page_disk_manifest.zig");
 const clock = @import("rows_io.zig");
@@ -18,10 +19,34 @@ pub const Codec = struct {
     state_blank: ?*const fn (*anyopaque, u32, u64) anyerror!pc.Saved = null,
     write_state: ?*const fn (*anyopaque, pc.Saved, u64, []const u8) anyerror!void = null,
     state_finish: ?*const fn (*anyopaque, pc.Saved) anyerror!void = null,
+
+    /// Whether these calls cover what the store keeps: its states where it has any, and pages it can take in.
+    pub fn serves(c: Codec, s: *const radix.Store) !void {
+        if (s.legacy and (c.state_size == null or c.read_state == null or c.state_blank == null or c.write_state == null or c.state_finish == null)) return error.PageDiskStateCodec;
+        if (c.page_bytes == 0 or s.tree.pages.vtable.hold == null) return error.PageDiskPageCodec;
+    }
 };
-pub const Identity = struct { checkpoint: Name, profile: Name };
+pub const Identity = names_.Identity;
 pub const Counts = struct { restored: u64 = 0, no_page: u64 = 0, key_mismatch: u64 = 0, budget: u64 = 0, corrupt: u64 = 0, io: u64 = 0 };
 const Pending = struct { node: *radix.Node, key: []u32, starts: []u32, q: radix.Query };
+/// A cut the worker read, its files' sums already checked.
+const Loaded = struct {
+    at: u32,
+    bundle: *const work.Bundle,
+
+    pub fn state(l: Loaded) []const u8 {
+        return l.bundle.state.bytes[0..l.bundle.state.len];
+    }
+    pub fn pages(l: Loaded) usize {
+        return l.bundle.pages.len;
+    }
+    pub fn size(l: Loaded, i: usize) u64 {
+        return l.bundle.pages[i].len;
+    }
+    pub fn page(l: Loaded, i: usize) ![]const u8 {
+        return l.bundle.pages[i].bytes[0..l.bundle.pages[i].len];
+    }
+};
 pub const Tier = struct {
     store: *radix.Store,
     codec: Codec,
@@ -36,8 +61,7 @@ pub const Tier = struct {
 
     pub fn open(s: *radix.Store, root: []const u8, identity: Identity, codec: Codec, limits: work.fs.Limits) !*Tier {
         if (s.disk != null) return error.PageDiskAlreadyAttached;
-        if (s.legacy and (codec.state_size == null or codec.read_state == null or codec.state_blank == null or codec.write_state == null or codec.state_finish == null)) return error.PageDiskStateCodec;
-        if (codec.page_bytes == 0 or s.tree.pages.vtable.hold == null) return error.PageDiskPageCodec;
+        try codec.serves(s);
         const t = try s.tree.gpa.create(Tier);
         errdefer s.tree.gpa.destroy(t);
         var sha = std.crypto.hash.sha2.Sha256.init(.{});
@@ -52,23 +76,17 @@ pub const Tier = struct {
         return t;
     }
     fn keying(t: *const Tier, q: radix.Query) chain.Keying {
-        var sha = std.crypto.hash.sha2.Sha256.init(.{});
-        sha.update("radix-page-context-v1");
-        sha.update(&t.identity.checkpoint);
-        sha.update(&t.identity.profile);
-        const values = [_]u64{ q.namespace, @intFromBool(q.salt != null), q.salt orelse 0, q.frame, t.store.tree.per, t.codec.page_bytes, t.store.rules.grid };
-        sha.update(std.mem.sliceAsBytes(&values));
-        return .{ .identity = 0, .context = sha.finalResult(), .block = @intCast(t.store.rules.page), .lookahead = t.store.rules.lookahead, .planned = t.store.rules.planned, .grid = t.store.rules.grid };
+        return names_.keying(t.store, t.identity, t.codec.page_bytes, q);
     }
     fn allowed(t: *Tier, q: radix.Query) bool {
-        if (q.key.len != q.prompt_len or q.images.len != 0 or q.frame != 0) {
+        if (!names_.whole(q)) {
             t.counts.key_mismatch += 1;
             return false;
         }
         return true;
     }
     fn stateName(t: *const Tier, q: radix.Query, at: u32) Name {
-        return chain.state(t.keying(q), q.key[0 .. at + t.store.rules.lookahead], &.{}, q.starts, at);
+        return names_.cut(t.store, t.keying(q), q, at);
     }
     pub fn requestName(t: *const Tier, q: radix.Query) Name {
         return chain.state(t.keying(q), q.key, &.{}, q.starts, q.prompt_len);
@@ -188,16 +206,10 @@ pub const Tier = struct {
             }
             off += len;
         }
-        const size = @sizeOf(manifest.Header) + e.parts.len * @sizeOf(manifest.Part);
+        const size = manifest.size(e.parts.len);
         if (!t.worker.fits(size + names.items.len * @sizeOf(manifest.Ref))) return error.StagingBusy;
-        const payload = try a.alloc(u8, size);
+        const payload = try manifest.encode(a, ids.items.len, saved, e.shared, e.parts);
         errdefer a.free(payload);
-        const h: manifest.Header = .{ .prefix = @intCast(ids.items.len), .parts = @intCast(e.parts.len), .saved = saved, .shared = @intFromBool(e.shared) };
-        @memcpy(payload[0..@sizeOf(manifest.Header)], std.mem.asBytes(&h));
-        for (e.parts, 0..) |part, i| {
-            const d: manifest.Part = .{ .base = part.base, .count = @intCast(part.ids.len), .bytes = part.bytes };
-            @memcpy(payload[@sizeOf(manifest.Header) + i * @sizeOf(manifest.Part) ..][0..@sizeOf(manifest.Part)], std.mem.asBytes(&d));
-        }
         const meta = try a.dupe(u8, std.mem.sliceAsBytes(names.items));
         errdefer a.free(meta);
         try t.enqueue(name, .state, node.end, payload, meta);
@@ -213,8 +225,7 @@ pub const Tier = struct {
         const page_ = rules.page;
         var at = (q.prompt_len - @max(1, rules.lookahead)) / page_ * page_;
         while (at > from) : (at -= page_) {
-            const aligned = if (!rules.planned) true else if (q.starts.len > 0) std.mem.indexOfScalar(u32, q.starts, @intCast(at)) != null else at % rules.grid == 0;
-            if (!aligned) continue;
+            if (!names_.resumes(t.store, q, @intCast(at))) continue;
             candidates.append(a, .{ .name = t.stateName(q, @intCast(at)), .at = @intCast(at), .pages = at / page_ * t.store.tree.per }) catch return;
         }
         if (candidates.items.len == 0) return;
@@ -260,81 +271,7 @@ pub const Tier = struct {
         t.counts.restored += 1;
     }
     fn hydrate(t: *Tier, q: radix.Query, j: *work.Job) !void {
-        const s = t.store;
-        const tree = &s.tree;
-        const b = &j.bundle.?;
-        const n = j.at / s.rules.page * tree.per;
-        if (b.state.len < @sizeOf(manifest.Header)) return error.Corrupt;
-        const header = std.mem.bytesToValue(manifest.Header, b.state.bytes[0..@sizeOf(manifest.Header)]);
-        const saved_pages = header.saved / t.codec.page_bytes + @intFromBool(header.saved % t.codec.page_bytes != 0);
-        if (saved_pages > b.pages.len) return error.Corrupt;
-        const data_pages = b.pages.len - saved_pages;
-        const view = try manifest.parse(tree.gpa, b.state.bytes[0..b.state.len], n, s.decl.specs.len, s.legacy, data_pages, tree.pages.bytes);
-        defer tree.gpa.free(view.descriptors);
-        for (b.pages[0..data_pages]) |bytes| if (bytes.len != t.codec.page_bytes) return error.Corrupt;
-        for (view.descriptors, s.decl.specs, 0..) |d, spec, g| {
-            if (spec.make == .copied) {
-                const expected = s.decl.hooks.?.vtable.bytes(s.decl.hooks.?.ptr, @intCast(g), j.at);
-                if (d.base != 0 or d.bytes != expected) return error.Corrupt;
-            } else if (d.bytes != 0 or spec.rows == 0 or @as(u64, d.base) * spec.rows > j.at) return error.Corrupt;
-        }
-        if (if (s.find(q)) |f| f.at() >= j.at else false) return;
-        const k: radix.Key = .{ .tokens = q.key, .images = q.images, .ns = .{ .namespace = q.namespace, .salt = q.salt, .frame = q.frame } };
-        var prefix: std.ArrayList(u32) = .empty;
-        defer prefix.deinit(tree.gpa);
-        if (tree.deepestPage(k, j.at, s.resumableForDisk(q))) |hit| try tree.takeTo(hit, &prefix);
-        const reused = prefix.items.len;
-        defer for (prefix.items[0..reused]) |id| tree.pages.vtable.release(tree.pages.ptr, id);
-        if (!s.diskRoom(q)) return error.Budget;
-        const fresh = try tree.gpa.alloc(u32, data_pages - reused);
-        defer tree.gpa.free(fresh);
-        if (!tree.pages.vtable.hold.?(tree.pages.ptr, fresh)) return error.Budget;
-        var adopted_parts = false;
-        defer for (fresh, 0..) |id, i| {
-            if (!adopted_parts or i < n - reused) tree.pages.vtable.release(tree.pages.ptr, id);
-        };
-        for (fresh, b.pages[reused..data_pages]) |id, bytes| try t.codec.write_page(t.codec.ctx, id, bytes.bytes[0..bytes.len]);
-        try prefix.appendSlice(tree.gpa, fresh[0 .. n - reused]);
-        var saved: ?pc.Saved = if (s.legacy) try t.codec.state_blank.?(t.codec.ctx, j.at, header.saved) else null;
-        errdefer if (saved) |v| tree.family.vtable.drop(tree.family.ptr, v);
-        if (saved) |sv| {
-            var off: u64 = 0;
-            for (b.pages[data_pages..]) |bytes| {
-                if (bytes.len != @min(t.codec.page_bytes, header.saved - off)) return error.Corrupt;
-                try t.codec.write_state.?(t.codec.ctx, sv, off, bytes.bytes[0..bytes.len]);
-                off += bytes.len;
-            }
-            try t.codec.state_finish.?(t.codec.ctx, sv);
-        }
-        const last = try tree.gpa.dupe(u32, q.key);
-        errdefer tree.gpa.free(last);
-        const ps = try tree.gpa.alloc(radix.Parts.Part, view.descriptors.len);
-        errdefer tree.gpa.free(ps);
-        var done: usize = 0;
-        errdefer for (ps[0..done]) |part| tree.gpa.free(part.ids);
-        var index: usize = n;
-        for (ps, view.descriptors) |*p, d| {
-            p.* = .{ .base = d.base, .ids = try tree.gpa.dupe(u32, fresh[index - reused ..][0..d.count]), .bytes = d.bytes };
-            index += d.count;
-            done += 1;
-        }
-        try tree.holds.reserve(tree.gpa, index - n);
-        const path = try tree.gpa.alloc(u32, n);
-        defer tree.gpa.free(path);
-        var key = k;
-        key.tokens = q.key[0 .. j.at + s.rules.lookahead];
-        const node = try tree.insert(key, prefix.items, path);
-        if (node.entry != null) return error.PageDiskExisting;
-        if (s.page_only) {
-            tree.gpa.free(last);
-            tree.gpa.free(ps);
-            return;
-        }
-        for (fresh[n - reused ..]) |id| tree.holds.adoptHeldAssumeCapacity(id);
-        node.entry = .{ .saved = saved, .parts = ps, .bytes = if (s.legacy) tree.family.vtable.bytes(tree.family.ptr, j.at) else 0, .born = q.prompt_len, .used = tree.clock, .last = last, .shared = view.header.shared != 0 };
-        saved = null;
-        adopted_parts = true;
-        tree.snaps += 1;
+        try @import("prompt_page_hydrate.zig").into(t.store, t.codec, q, Loaded{ .at = j.at, .bundle = &j.bundle.? });
     }
     fn miss(t: *Tier, why: work.fs.Reason) void {
         switch (why) {

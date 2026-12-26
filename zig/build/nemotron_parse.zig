@@ -20,4 +20,22 @@ pub fn hostTests(b: *std.Build, all: *std.Build.Step) void {
     run.has_side_effects = true; // optional checkpoint data is outside the source tree
     all.dependOn(&run.step);
     b.step("test-nemotron-parse-host", "Parse config, tensor schema and image preparation without GPU work").dependOn(&run.step);
+    encDecTests(b, all);
+}
+
+/// v1.2/2.0 (transformers #51220): config and processor admission, tensor map and float64 forward.
+fn encDecTests(b: *std.Build, all: *std.Build.Step) void {
+    const target = b.graph.host;
+    const mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/nemotron_parse/encdec_test.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "config_fields", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/config_fields.zig"), .target = target }) },
+            .{ .name = "safetensors", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = target, .link_libc = true }) },
+            .{ .name = "act_ref", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/act_ref.zig"), .target = target }) },
+        },
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = mod }));
+    all.dependOn(&run.step);
+    b.step("test-nemotron-parse-encdec-host", "Parse v1.2/2.0 config, tensor map and float64 forward, no GPU").dependOn(&run.step);
 }

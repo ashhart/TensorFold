@@ -319,7 +319,7 @@ pub const Runner = struct {
         try r.stream.wait(p.join);
     }
 
-    fn dropForks(r: *Runner) void {
+    pub fn dropForks(r: *Runner) void {
         if (r.l2pf) |p| p.open = false;
         if (r.br) |b| b.open = false;
         if (r.dfr) |d| d.open = false;

@@ -215,6 +215,76 @@ test "an EXL3 pack parses with its declared codebook, an unknown one is refused;
     try t.expect(config.glob("a*b*c", "a.b.x.c") and !config.glob("a*b*c", "a.c"));
 }
 
+test "bailing_moe_v3_vl unwraps text_config, inherits quantization_config, and defaults num_shared_experts to 1" {
+    const vl_json =
+        \\{
+        \\  "model_type": "bailing_moe_v3_vl",
+        \\  "architectures": ["BailingMoeV3VLForConditionalGeneration"],
+        \\  "tie_word_embeddings": false,
+        \\  "text_config": {
+        \\    "model_type": "bailing_hybrid",
+        \\    "num_hidden_layers": 72,
+        \\    "hidden_size": 4096,
+        \\    "intermediate_size": 10240,
+        \\    "eos_token_id": 156895,
+        \\    "first_k_dense_replace": 4,
+        \\    "moe_intermediate_size": 1280,
+        \\    "moe_shared_expert_intermediate_size": 1280,
+        \\    "num_experts_per_tok": 8,
+        \\    "num_attention_heads": 64,
+        \\    "num_key_value_heads": 64,
+        \\    "q_lora_rank": 1536,
+        \\    "kv_lora_rank": 512,
+        \\    "qk_nope_head_dim": 128,
+        \\    "qk_rope_head_dim": 64,
+        \\    "v_head_dim": 128,
+        \\    "num_experts": 512,
+        \\    "rope_theta": 6000000,
+        \\    "rms_norm_eps": 1e-6,
+        \\    "head_dim": 128,
+        \\    "vocab_size": 157184,
+        \\    "moe_router_enable_expert_bias": true,
+        \\    "routed_scaling_factor": 2.5,
+        \\    "n_group": 8,
+        \\    "topk_group": 4,
+        \\    "score_function": "sigmoid",
+        \\    "layer_group_size": 8,
+        \\    "short_conv_kernel_size": 4,
+        \\    "gated_attention_proj_granularity_type": "head_wise",
+        \\    "no_kda_lora": true,
+        \\    "use_kda_lora": false,
+        \\    "kda_safe_gate": true,
+        \\    "kda_lower_bound": -5,
+        \\    "norm_topk_prob": true
+        \\  },
+        \\  "quantization_config": {
+        \\    "quant_method": "exl3",
+        \\    "codebook": "mcg"
+        \\  }
+        \\}
+    ;
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, vl_json, &why);
+    try t.expectEqual(@as(u32, 72), c.layers);
+    try t.expectEqual(@as(u32, 4096), c.hidden);
+    try t.expectEqual(@as(u32, 1280), c.shared_inter);
+    try t.expectEqual(@as(u32, 512), c.experts);
+    try t.expectEqual(config.Quant.exl3, c.quant);
+    try t.expectEqual(@as(?config.Codebook, .mcg), c.codebook);
+    try t.expectEqual(@as(u32, 0), c.plain_n);
+    try t.expect(!c.tie);
+
+    const tied = try std.mem.replaceOwned(u8, t.allocator, vl_json, "\"tie_word_embeddings\": false", "\"tie_word_embeddings\": true");
+    defer t.allocator.free(tied);
+    try t.expectError(error.TiedHead, config.parse(t.allocator, tied, &why));
+
+    const bad_type = try std.mem.replaceOwned(u8, t.allocator, vl_json, "\"model_type\": \"bailing_hybrid\"", "\"model_type\": \"other\"");
+    defer t.allocator.free(bad_type);
+    try t.expectError(error.NotLing, config.parse(t.allocator, bad_type, &why));
+
+    try t.expectError(error.NotLing, config.parse(t.allocator, "{\"model_type\":\"bailing_moe_v3_vl\",\"architectures\":[\"BailingMoeV3VLForConditionalGeneration\"]}", &why));
+}
+
 const synth = @import("synth.zig");
 
 /// The tiny config (synth.zig, FP8) with `key` set to `value` (JSON text) and `also`'s pair, parsed.
@@ -334,4 +404,42 @@ test "Ling admission refuses invalid norm arithmetic before loading weights" {
 test "Ling admission refuses overflowing layer and shared expert sizes" {
     try refused("\"num_hidden_layers\": 72", "\"num_hidden_layers\": 4294967295", error.TooManyLayers, "layers");
     try refused("\"num_shared_experts\": 1", "\"num_shared_experts\": 4294967295", error.Width, "shared expert");
+}
+
+const real32 = @embedFile("fixtures/config_3_2.json");
+
+test "Ling-3.2-flash's config.json parses to Ling-3.1's text model inside its vision wrapper" {
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, real32, &why);
+    const old = try load();
+    inline for (.{ "hidden", "layers", "vocab", "group", "dense_layers", "dense_inter", "kda_heads", "kda_dim", "experts", "topk", "n_group", "topk_group", "moe_inter", "shared_inter", "q_lora", "kv_lora", "rope_dim", "rope_theta", "rope_style", "routed_scale", "tie" }) |f|
+        try t.expectEqual(@field(old, f), @field(c, f));
+    // the SwiGLU clamp covers layers 64-71 for both expert kinds (3.1 clamps routed experts from 65)
+    for (0..72) |i| {
+        const want: f32 = if (i >= 64) 10 else 0;
+        try t.expectEqual(want, c.expert_limit[i]);
+        try t.expectEqual(want, c.shared_limit[i]);
+    }
+    try t.expectEqual(@as(u32, 1280), c.shared_inter);
+    try t.expectEqual(config.Quant.fp8_block128, c.quant); // beside text_config, not inside it
+    try t.expect(!c.mtp_given and old.mtp_given);
+}
+
+test "fixtures/config_3_2.json is inclusionAI/Ling-3.2-flash's at e3042e5f, byte for byte" {
+    var h: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(real32, &h, .{});
+    try t.expectEqualStrings("89928926dad988661c68cb24cf4b5e4e5090fc00ca11449d76afa6892e4d62cf", &std.fmt.bytesToHex(h, .lower));
+}
+
+test "Ling-3.2's mrope_section must cover the rope's 32 column pairs, huge sections included" {
+    const huge = "[9223372036854775807, 9223372036854775807, 34]";
+    for ([_][]const u8{ "[8, 12, 11]", "[8, 24]", "[-8, 28, 12]", "[33, 0, 0]", huge, "32" }) |x| {
+        const line = try std.fmt.allocPrint(t.allocator, "\"mrope_section\": {s}", .{x});
+        defer t.allocator.free(line);
+        const bad = try std.mem.replaceOwned(u8, t.allocator, real32, "\"mrope_section\": [8, 12, 12]", line);
+        defer t.allocator.free(bad);
+        try t.expect(!std.mem.eql(u8, bad, real32));
+        var why: config.Why = .{};
+        try t.expectError(error.RopeScaling, config.parse(t.allocator, bad, &why));
+    }
 }

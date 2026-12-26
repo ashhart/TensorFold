@@ -11,7 +11,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 PROFILE = TOOLS / "conformance_profiles" / "qwen35-cuda.json"
 PROFILES = TOOLS / "conformance_profiles"
-REAL_CONFORMANCE = TOOLS.parent / "docs" / "receipts" / "glm53-cuda-f3bed06e" / "records" / "conformance.json"
+REAL_CONFORMANCE = Path(__file__).resolve().parent / "fixtures" / "evidence" / "glm53-conformance.json"
 OLD_CONCURRENT = Path(__file__).resolve().parent / "fixtures" / "receipt-concurrent-857b11bb8.json"
 META = {"family": "qwen3_5", "backend": "cuda", "checkpoint": "Org/Model@rev", "switch": "TF_QWEN_KV_PAGES=256"}
 GATES = ("drafted == plain", "repeat == first", "concurrent == solo", "resumed == fresh")

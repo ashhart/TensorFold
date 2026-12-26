@@ -3,6 +3,7 @@ const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
+const exl3_weights = @import("exl3_weights.zig");
 
 pub const Attention = enum { target, draft };
 
@@ -10,6 +11,7 @@ pub const Loaded = struct {
     config: std.json.Parsed(config.Model),
     checkpoint: core.Checkpoint,
     bits: u8,
+    experts: weights.ExpertFormat,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, directory: []const u8) !Loaded {
         const config_path = try std.fs.path.join(a, &.{ directory, "config.json" });
@@ -23,9 +25,10 @@ pub const Loaded = struct {
             return error.UnsupportedHy4Affine;
         var checkpoint = try core.Checkpoint.openModel(a, io, directory);
         errdefer checkpoint.close();
+        const experts = try expertFormat(&checkpoint, parsed.value.text_config);
         var validation: Validation = .{ .checkpoint = &checkpoint };
-        try weights.check(&validation, parsed.value, q.bits);
-        return .{ .config = parsed, .checkpoint = checkpoint, .bits = q.bits };
+        try weights.check(&validation, parsed.value, q.bits, experts);
+        return .{ .config = parsed, .checkpoint = checkpoint, .bits = q.bits, .experts = experts };
     }
 
     pub fn close(self: *Loaded) void {
@@ -70,6 +73,13 @@ pub const Loaded = struct {
         return result;
     }
 };
+
+/// The first routed layer's first expert decides for the model; a layer stored the other way fails as it is read.
+fn expertFormat(source: anytype, t: config.Text) !weights.ExpertFormat {
+    const layer = std.mem.indexOfScalar(config.FeedForward, t.mlp_layer_types, .sparse) orelse return .affine;
+    var name: [80]u8 = undefined;
+    return if (exl3_weights.hasLinear(source, try std.fmt.bufPrint(&name, "model.layers.{d}.mlp.experts.0.gate_proj", .{layer}))) .exl3 else .affine;
+}
 
 const Validation = struct {
     checkpoint: *core.Checkpoint,

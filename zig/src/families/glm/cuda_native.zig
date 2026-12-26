@@ -54,7 +54,7 @@ pub const Options = struct {
     drafter: ?[]const u8 = null, // --drafter: DFlash2's folder (the same on every rank; needs drafts on)
     drafter_bits: u8 = 4, // --drafter-bits: 4 (default) or 0 (bf16)
     mtp_confidence: ?f64 = null, // --mtp-confidence: rank 0's lanes stop an MTP chain where its chance falls under it
-    learn_conversations: bool = false, // --learn-conversations: refused with TF_GLM_REQUEST_STARTS=1 (cuda_env)
+    learn_conversations: bool = false, // --learn-conversations: with TF_GLM_REQUEST_STARTS=1, whole-state tier only
     rank: u32 = 0, // the launch's, resolved from --tp/--rank and TF_GLM_* (native/cuda_launch.zig)
     tp: u32 = 1,
     master: ?[]const u8 = null,
@@ -284,7 +284,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.progress.enter(.weights);
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, &own.group.lib, own.group.comm, p.rank, p.world, .{ .capacity = cap, .mtp = o.drafts, .settings = set, .vision = o.vision, .drafter = o.drafter != null, .owner = &own.group });
     errdefer own.e.deinit();
-    if (a.share != 0 and own.e.settings.pages and std.mem.eql(u8, @import("core").profile.value(.stable, .TF_KV_PAGE_DISK) orelse "", "1"))
+    if (a.share != 0 and own.e.settings.pages and @import("core").profile.pageTier())
         try @import("cuda_page_disk.zig").capture(own.e, a.kernels);
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's
         var problem: []const u8 = "";
@@ -375,12 +375,12 @@ fn finishRank(a: OpenArgs) !Loaded {
         cuda.memory_receipt.emit(@intCast(p.rank), .cleanup_end, false);
         std.process.exit(0);
     }
-    // Rank 0 reads: PROMPT_STEPS=0 whole, PROMPT_MANY=1 short one pass, MULTI_FILL=1 resumed too, SHARED=0 alone.
+    // Rank 0: PROMPT_STEPS=0 whole, PROMPT_MANY=1 one pass, MULTI_FILL (default on, =0 off) resumed too, SHARED=0 alone
     const steps = try @import("sys").environment.value(bool, "TF_GLM_PROMPT_STEPS", ranks.environment("TF_GLM_PROMPT_STEPS"), true);
     const shared = try @import("sys").environment.value(bool, "TF_GLM_SHARED", ranks.environment("TF_GLM_SHARED"), true);
     own.link.lead(cuda.tp_watch.open(), p.world); // the other ranks begin asleep (follow): the first step wakes them
     if (own.e.local.len > 0 and o.mtp_confidence != null) return error.SharesOneRankEach; // chances need every share's
-    own.lanes = .{ .x = .{ .e = own.e, .link = &own.link }, .whole = !steps, .steps = try @import("cuda_lanes_fill.zig").fromEnv(own.share > 0), .alone = !shared or own.e.local.len > 0, .mtp_confidence = o.mtp_confidence };
+    own.lanes = .{ .x = .{ .e = own.e, .link = &own.link }, .whole = !steps, .steps = try @import("cuda_lanes_fill.zig").fromEnv(own.share > 0, own.e.m.tiled, own.e.local.len), .alone = !shared or own.e.local.len > 0, .mtp_confidence = o.mtp_confidence };
     const extra: u64 = (if (o.drafter != null) dflash.ring_bytes else 0) + if (own.e.images) |v| v.streamBytes() else @as(usize, 0);
     own.layout = if (set.pages) try pages_mod.layout(gpa, own.e, extra) else null;
     if (own.share > 0) if (own.layout) |*l| { // TF_KV_SHARE: the plan counts each kept state's slot
@@ -448,12 +448,9 @@ pub fn snap_reuses(ptr: *anyopaque, at: u32) bool {
     return snap_spare(ptr) >= snap_bytes(ptr, at);
 }
 
-/// The radix entry owns these actual prefix pages even when its canonical path names different ones.
-pub fn snap_reclaimable(ptr: *anyopaque, saved: *anyopaque) bool {
-    const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    const k: *engine.Kept = @ptrCast(@alignCast(saved));
-    return @import("cuda_snapshot_refs.zig").reclaimable(e, k.id);
-}
+/// TF_KV_SHARE: the pool pages a kept state holds itself, and whether it may give them back (cuda_share.zig).
+pub const snap_pool_pages = share_mod.statePages;
+pub const snap_reclaimable = share_mod.stateReclaimable;
 
 /// The prompt pass stands at `at` (a mark at a chunk start): copy the state there under a new id, with its cuts below.
 pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
@@ -542,13 +539,13 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.RendezvousDisagree => "NCCL_COMM_ID differs from --master:--master-port: give one of them, or equal values",
         error.MasterTooLong => "--master: too long for NCCL's root address (host:port in 320 bytes); give rank 0's address",
         error.RankMismatch => "the ranks' settings differ (each rank's log names the one): start them alike",
-        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash BF16 on exactly two tiled ranks; unset it for replicated weights, other models, TFQ3, full GLM or TF_GLM_MM=0",
+        error.UnsupportedDsaColumns => "TF_GLM_DSA_COLUMNS=1 needs GLM-5.3-Flash on exactly two tiled ranks or full GLM on exactly three; unset it for replicated weights, other models or rank counts, TFQ3 or TF_GLM_MM=0",
         error.Fp8OnPages => "--kv-cache fp8 keeps a window per stream: unset TF_KV_PAGES, or set it to auto or off",
         error.BadKvPages => "TF_KV_PAGES: give auto, on (or 1, all) or off (or 0)",
         error.PoolTooSmall => "this request's prompt needs more KV pages than the whole pool holds, even with every other stream done: shorten the prompt or lower --context to give the pool more room",
         error.BadKvShare => "TF_KV_SHARE: give how many states the prompt store over the KV pages keeps, or 0 or unset for off",
         error.GlmKvShareMoved => "TF_GLM_KV_SHARE is now TF_KV_SHARE, the prompt store every family on the KV pool shares: set that instead",
-        error.GlmRequestStartsWithLearnConversations => "TF_GLM_REQUEST_STARTS=1 cannot be used with --learn-conversations: unset request starts or serve without it",
+        error.GlmRequestStartsWithPageDisk => "TF_GLM_REQUEST_STARTS=1 with --learn-conversations needs the whole-state disk tier: the paged tier (TF_KV_SHARE) does not keep the cuts digest yet; unset TF_KV_SHARE or request starts",
         error.GlmShareNeedsPages => "TF_KV_SHARE keeps prompts as KV pool pages: set TF_KV_PAGES=on as well",
         error.GlmShareTooMany => std.fmt.comptimePrint("TF_KV_SHARE keeps at most {d} states: set {d} or fewer", .{ kv.most_snaps, kv.most_snaps }),
         error.BadCopyPolicy => "TF_GLM_COPIES: expected 0 or 1 for verified root/context copies",

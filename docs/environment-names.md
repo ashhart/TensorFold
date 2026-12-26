@@ -5,6 +5,8 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 
 `TF_DSV41_FORESPARK` uses a strict `0`/`1` contract in the DeepSeek draft-settings reader. Unset is off; blank, padded and word values are refused. Its joint-round scope is described in [Environment validation](environment.md).
 
+`TF_ERNIE55_BATCH_FFN` defaults to `1` for supported two-rank DSpark verification. Set `0` on both ranks to disable it. See [Environment validation](environment.md) for the hardware and weight requirements.
+
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
@@ -75,6 +77,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
   block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
   activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
+- `TF_FLASHNEXT_PLE_NF4` (`1`): Flash Next on CUDA caches the FP8 n-gram table shards as packed NF4 rows beside
+  the model and serves gathers from them; the NF4 rows are lossy against the FP8 table, so tokens can change.
 
 - `TF_NEMOCHONK_MOE_COMPACT` (`1`): experimental Metal expert compaction changes W2 reductions and may change tokens.
   Unset is off. See [the compaction scope and pending device checks](recipes/nemochonk-compaction.md).
@@ -222,6 +226,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `STEP5_LOAD_LIMIT_GB` | release, tool, test | other |
 | `TEMP` | release, tool, test | writes |
 | `TENSORFOLD_AOTRITON` | release, tool, test | loads |
+| `TENSORFOLD_ADMISSION_SPF` | release, tool, test | other |
 | `TENSORFOLD_API_KEY` | release, tool, test | other |
 | `TENSORFOLD_BENCHMARK_TOKEN` | release, tool, test | other |
 | `TENSORFOLD_CHECKPOINT_SHA256` | release, tool, test | other |
@@ -287,7 +292,6 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_TOOL_GRAMMAR` | release, tool, test | other |
 | `TENSORFOLD_TOOL_ID_KEY_FILE` | release, tool, test | loads |
 | `TENSORFOLD_UNIFIED_HOST_COUNTS` | release, tool, test | other |
-| `TENSORFOLD_VIDEO_TOKENS` | release, tool, test | other |
 | `TENSORFOLD_WEB_NO_PROMPT` | release, tool, test | other |
 | `TENSORFOLD_WIRE` | release, tool, test | other |
 | `TENSORFOLD_XPU_MTP` | tool, test | other |
@@ -412,6 +416,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DSPARK_BLOCK` | tool, test | other |
 | `TF_DSV41_EMBED_MMAP` | tool, test | other |
 | `TF_DSV41_ENGRAM_AIO` | tool, test | other |
+| `TF_DSV41_CHUNK_SOLO` | tool, test | other |
 | `TF_DSV41_ENGRAM_CACHE` | tool, test | other |
 | `TF_DSV41_ENGRAM_DIR` | tool, test | loads |
 | `TF_DSV41_ENGRAM_GATE` | tool, test | other |
@@ -426,6 +431,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_VERIFY` | tool, test | other |
 | `TF_DSV41_ENGRAM_WAIT_S` | tool, test | other |
 | `TF_DSV41_ENGRAM_WARM` | tool, test | other |
+| `TF_DSV41_EXL3_EXACT` | release, tool, test | other |
 | `TF_DSV41_EXL3_REGLEAN` | tool, test | other |
 | `TF_DSV41_EXPERT_TOPP` | tool, test | other |
 | `TF_DSV41_EX_STACKS` | tool, test | other |
@@ -472,6 +478,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_KV_CHECK_POOL_TOKENS` | tool | other |
 | `TF_DSV41_KV_CHECK_TOPP` | tool | other |
 | `TF_DSV41_KV_NORM_STORE` | tool, test | other |
+| `TF_DSV41_KV_PLAN_PREVIEW` | tool, test | other |
 | `TF_DSV41_KV_SKIP_CLEAN_SYNC` | tool, test | other |
 | `TF_DSV41_KV_SPLIT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_COMPACT` | tool, test | other |

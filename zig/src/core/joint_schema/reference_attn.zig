@@ -16,13 +16,18 @@ pub fn mha(c: Ctx, m: tensors.Attention, q: []const f64, nq: usize, kv: []const 
     const scale = 1 / @sqrt(@as(f64, @floatFromInt(dh)));
     for (0..nq) |i| for (0..heads) |hh| {
         const qi = qp[i * W + hh * dh ..][0..dh];
+        const o = ctx[i * W + hh * dh ..][0..dh];
+        // The device reduction order applies to Clef-2's 64-wide heads.
+        if (dh == 64) if (c.device_math) |ops| {
+            ops.attention(qi, kp[hh * dh ..], vp[hh * dh ..], W, s, o);
+            continue;
+        };
         for (s, 0..) |*x, j| {
             var d: f64 = 0;
             for (qi, kp[j * W + hh * dh ..][0..dh]) |a, b| d += a * b;
             x.* = d * scale;
         }
         ref.softmax(s);
-        const o = ctx[i * W + hh * dh ..][0..dh];
         @memset(o, 0);
         for (s, 0..) |p, j| for (o, vp[j * W + hh * dh ..][0..dh]) |*x, v| {
             x.* += p * v;

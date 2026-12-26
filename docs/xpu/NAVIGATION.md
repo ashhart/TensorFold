@@ -8,8 +8,8 @@ figures, and this guide does not repeat them.
 The port serves one model, Qwen3.8-27B (`model_type` `qwen3_5`: 48 Gated DeltaNet (GDN) layers and 16 attention
 layers, the pattern being "every fourth layer is attention"), straight over **Level Zero** (loaded with `dlopen`, no
 C header, no SYCL, no PyTorch). All GPU code is OpenCL C compiled offline by `ocloc`, plus GEMMs generated as ISA by
-nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and contract are in the tree too (section
-1), but its open refuses until its engine lands.
+nGEN, and is embedded in the executables. Inkling 2 Mini is served too, with its DSpark drafter and pictures
+(section 1).
 
 ## 1. Where things are
 
@@ -27,23 +27,25 @@ nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and
 | [`zig/src/xpu/qwen27_main.zig`](../../zig/src/xpu/qwen27_main.zig) | The `xpu-qwen27` test and profiling executable. |
 | [`zig/src/native/xpu.zig`](../../zig/src/native/xpu.zig) | The server's entry point for the XPU engine (`open`), the lane host's setup and the prompt cache's hooks. |
 | [`zig/src/native/xpu_lanes.zig`](../../zig/src/native/xpu_lanes.zig) | The **lane host** backend (`--parallel N`): slots, shared rounds, lone driver, structured output. |
-| [`zig/kernels/xpu/inkling2/attention.cl`](../../zig/kernels/xpu/inkling2/attention.cl), `attention_body.h`, `attention_common.h` | Inkling 2 Mini's attention (not served yet): `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq` (DPAS chunk partials), `ink2_merge` (ordered fold, sink, gate) and `ink2_attn_pf` (a prompt's chunks folded in registers, one launch), `attention_fold.h`. |
+| [`zig/kernels/xpu/inkling2/attention.cl`](../../zig/kernels/xpu/inkling2/attention.cl), `attention_body.h`, `attention_common.h` | Inkling 2 Mini's attention: `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq` (DPAS chunk partials), `ink2_merge` (ordered fold, sink, gate) and `ink2_attn_pf` (a prompt's chunks folded in registers, one launch), `attention_fold.h`. |
 | [`zig/src/families/inkling2/xpu_attention.zig`](../../zig/src/families/inkling2/xpu_attention.zig), `xpu_attention_test.zig` | The launch plan of those kernels (segments, tiles, chunks, partial windows) over a device, and its host tests with a stand-in launcher. |
-| [`zig/src/families/inkling2/xpu.zig`](../../zig/src/families/inkling2/xpu.zig), [`zig/src/native/xpu_inkling2.zig`](../../zig/src/native/xpu_inkling2.zig) | The Inkling 2 Mini row of the lane host's table: it names the model and refuses to open until the engine lands. |
+| [`zig/src/families/inkling2/xpu.zig`](../../zig/src/families/inkling2/xpu.zig), [`zig/src/native/xpu_inkling2.zig`](../../zig/src/native/xpu_inkling2.zig) | The Inkling 2 Mini row of the lane host's table: the open's refusals by flag and by config.json, then the engine's own lane host (`xpu_inkling2_host.zig`) when the build has the kernels. |
 | [`zig/tests/xpu/contract_inkling2_{rows,prep,fill,dev}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_{upstream,controls}.cl` | The attention's kernel contract on the card: float64 and frozen-baseline comparisons, the planted controls, and their inputs. |
-| [`zig/kernels/xpu/inkling2/glue.cl`](../../zig/kernels/xpu/inkling2/glue.cl), `glue_{common,mix,conv,pick,dense,proj}.h` | Inkling 2 Mini's glue (not served yet), one image: `ink2_embed`, `ink2_mix`, `ink2_mix_norm`, `ink2_conv`, `ink2_conv_keep`, `ink2_topk`, `ink2_softcap`, `ink2_top1`, `ink2_dense` (router scores), `ink2_proj` (rows up to 32). |
+| [`zig/kernels/xpu/inkling2/glue.cl`](../../zig/kernels/xpu/inkling2/glue.cl), `glue_{common,mix,conv,pick,dense,proj}.h` | Inkling 2 Mini's glue, one image: `ink2_embed`, `ink2_mix`, `ink2_mix_norm`, `ink2_conv`, `ink2_conv_keep`, `ink2_topk`, `ink2_softcap`, `ink2_top1`, `ink2_dense` (router scores), `ink2_proj` (rows up to 32). |
 | [`zig/src/families/inkling2/xpu_weights.zig`](../../zig/src/families/inkling2/xpu_weights.zig), [`zig/tests/xpu/inkling2_weights_smoke.zig`](../../zig/tests/xpu/inkling2_weights_smoke.zig) | Inkling 2 Mini's text weights on a card: the loader CUDA and HIP share over one 256-aligned device arena, each layer's attention projections joined in the order `ink2_proj` reads them with the tile tables, the opener that skips the vision tower unless asked not to, and a load check (`tf-inkling2-weights-xpu`). |
+| [`zig/src/families/inkling2/xpu_forward.zig`](../../zig/src/families/inkling2/xpu_forward.zig), `xpu_forward_scratch.zig`, `xpu_forward_test.zig` | Inkling 2 Mini's forward on a card: the 48 visits in `loop_engine.zig`'s order over the glue, loop and attention plans, one launch list per visit; the routed experts come in through `Experts`, which `xpu_experts_run.zig` fills; checked over a recording device |
 | [`zig/tools/xpu/ink_proj_prompt.hpp`](../../zig/tools/xpu/ink_proj_prompt.hpp), `ink_proj_ngen.cpp`, [`zig/src/families/inkling2/xpu_proj_prompt.zig`](../../zig/src/families/inkling2/xpu_proj_prompt.zig) | Inkling 2 Mini's prompt projections, `ink2_proj_p` (nGEN, any number of rows), its generator with three planted-fault builds for the contract, and its launch plan. |
 | [`zig/src/families/inkling2/xpu_glue.zig`](../../zig/src/families/inkling2/xpu_glue.zig), `xpu_proj.zig`, and their `_test.zig` | The launch plan of those kernels (geometry of the two builds, mix, conv pairs and windows, head groups, projection tiles) over a device, and its host tests with a stand-in launcher. |
 | [`zig/tests/xpu/contract_inkling2_glue{,_case,_rows,_conv,_pick,_proj,_projp}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_glue_{upstream,controls}.cl` | The glue's kernel contract on the card: host models (exact where the card's arithmetic is), the frozen baseline kernels, each op's other path, the planted faults. |
-| [`zig/kernels/xpu/inkling2/loop.cl`](../../zig/kernels/xpu/inkling2/loop.cl) | Inkling 2 Mini's loop (not served yet): `ink2_gate_down`, `ink2_gate_out` and `ink2_gate_out_p` (the rank-64 gates), `ink2_message` (the cross-pass message). |
+| [`zig/kernels/xpu/inkling2/loop.cl`](../../zig/kernels/xpu/inkling2/loop.cl) | Inkling 2 Mini's loop: `ink2_gate_down`, `ink2_gate_out` and `ink2_gate_out_p` (the rank-64 gates), `ink2_message` (the cross-pass message). |
 | [`zig/src/families/inkling2/xpu_loop.zig`](../../zig/src/families/inkling2/xpu_loop.zig), `xpu_loop_test.zig` | The launch plan of the loop's kernels and its host tests with a stand-in launcher. |
 | [`zig/tests/xpu/contract_inkling2_loop{,_case,_gates,_msg}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_loop_{upstream,controls}.cl` | The loop's kernel contract on the card: host models, the frozen baseline kernels, each op's other path, the planted faults. |
-| [`zig/src/families/inkling2/xpu_state.zig`](../../zig/src/families/inkling2/xpu_state.zig), `xpu_state_shape.zig`, `xpu_snapshot.zig`, `xpu_state_test.zig` | Inkling 2 Mini's stream state (not served yet): the pool of slots (KV rings of every visit from `loop.CacheLayout`, the four bf16 conv states, the conv log), the per-key-head snapshot copy, and their host tests on Mini and Mini-tiny with a stand-in device. |
+| [`zig/src/families/inkling2/xpu_state.zig`](../../zig/src/families/inkling2/xpu_state.zig), `xpu_state_shape.zig`, `xpu_snapshot.zig`, `xpu_state_test.zig` | Inkling 2 Mini's stream state: the pool of slots (KV rings of every visit from `loop.CacheLayout`, the four bf16 conv states, the conv log), the per-key-head snapshot copy, and their host tests on Mini and Mini-tiny with a stand-in device. |
 | [`zig/tests/xpu/inkling2_state_check.zig`](../../zig/tests/xpu/inkling2_state_check.zig) | `tf-inkling2-state-check`: Mini's state on a card, a snapshot restored byte for byte with a planted fault the check must find. |
-| [`zig/kernels/xpu/inkling2/dspark.cl`](../../zig/kernels/xpu/inkling2/dspark.cl) | Inkling 2 Mini's DSpark drafter (not served yet): the eleven small kernels around ink2_proj's GEMMs (`dsp_mix`, `dsp_addnorm`, `dsp_embed`, `dsp_prep`, `dsp_attn`, `dsp_merge`, `dsp_silu`, `dsp_rnn_in`, `dsp_gates`, `dsp_step_a`, `dsp_step_b`). |
+| [`zig/kernels/xpu/inkling2/dspark.cl`](../../zig/kernels/xpu/inkling2/dspark.cl) | Inkling 2 Mini's DSpark drafter: the eleven small kernels around ink2_proj's GEMMs (`dsp_mix`, `dsp_addnorm`, `dsp_embed`, `dsp_prep`, `dsp_attn`, `dsp_merge`, `dsp_silu`, `dsp_rnn_in`, `dsp_gates`, `dsp_step_a`, `dsp_step_b`). |
 | [`zig/src/families/inkling2/xpu_dspark.zig`](../../zig/src/families/inkling2/xpu_dspark.zig), `xpu_dspark_test.zig` | The drafter's geometry from the config's draft head, slot and context sizes, the launch order of an absorb and a draft, the launch plan of the kernels and its host tests with a stand-in launcher. |
 | [`zig/tests/xpu/contract_inkling2_dspark{,_case,_norms,_attn,_head}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_dspark_{upstream,controls}.cl` | The drafter kernels' contract on the card: host models, the frozen baseline kernels, rows apart, the planted faults. |
+| [`zig/src/families/inkling2/xpu_logrow.zig`](../../zig/src/families/inkling2/xpu_logrow.zig), `xpu_mask.zig`, [`zig/tests/xpu/inkling2_logprobs_run.zig`](../../zig/tests/xpu/inkling2_logprobs_run.zig) | Inkling 2 logprob rows, decision scores, packed decisions and masked draws from the card's capped f32 logits rows (XPU-LOGROW), served through the lane backend; `tf-inkling2-logprobs-xpu` checks them on a card. |
 | [`zig/src/core/contract/xe2_dpas.zig`](../../zig/src/core/contract/xe2_dpas.zig), `xe2_dpas_cases.zig`, [`zig/tests/xpu/xe2_dpas_check.zig`](../../zig/tests/xpu/xe2_dpas_check.zig), `zig/kernels/xpu/xe2_dpas.cl` | The Xe2 DPAS arithmetic as a host model, its corpus, and the checker that runs the card's DPAS against it. |
 | [`zig/kernels/xpu/qwen27/*.cl`](../../zig/kernels/xpu/qwen27) | OpenCL C kernels (section 5); `glue.cl` includes `glue_attn.cl` and `glue_quant.cl`. |
 | [`zig/tools/xpu/w4_ngen.cpp`](../../zig/tools/xpu/w4_ngen.cpp), `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs (section 8). |
@@ -219,9 +221,10 @@ kernels and every split produce the same bits. This is what lets `verify`, `veri
 
 ## 6. The server hosts
 
-`native/xpu.zig` is what `tensorfold-native serve` calls. `open` refuses any `model_type` other than `qwen3_5`,
-takes `--context` (32 768 when not given), builds the `Runner` and serves it through the core's lane host for any
-`--parallel` value (the core removed its serial host in 1.0.9).
+`native/xpu.zig` is what `tensorfold-native serve` calls. For `qwen3_5`, `open` takes `--context` (32 768 when not
+given), builds the `Runner` and serves it through the core's lane host for any `--parallel` value (the core removed its
+serial host in 1.0.9). The other families open through their own files (the lane host's table in `xpu_nem.zig`, Inkling
+2 Mini's row among them) and any other `model_type` is refused.
 
 **Lane host (`--parallel N`).** `openLanes` creates `Lanes` (`xpu_lanes.zig`) as the backend of the core's lane
 host (`engine_api.LaneHost`, [`core/lane_host.zig`](../../zig/src/core/lane_host.zig)). The number of slots is

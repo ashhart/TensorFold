@@ -4,8 +4,8 @@ import argparse
 import base64
 from datetime import datetime, timezone
 import hashlib
-import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -37,7 +37,17 @@ IPV4 = re.compile(r"(?<![\d.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\d.])")
 
 def canonical_json(obj):
     """Serialize obj deterministically with sorted keys and compact separators."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
+
+
+def _refuse_constant(name):
+    """parse_constant hook: standard JSON has no NaN or Infinity, so a file holding one is refused."""
+    raise ValueError(f"non-finite JSON constant {name}")
+
+
+def load_json(path):
+    """Read a JSON file, refusing the NaN, Infinity and -Infinity constants."""
+    return json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_refuse_constant)
 
 
 def sha256_bytes(data):
@@ -73,16 +83,19 @@ def receipt_digest(receipt):
     return sha256_bytes(canonical_json(body))
 
 
+def _leaks_ipv4(raw):
+    """True for a non-loopback dotted quad; one with a zero-padded octet counts only in a private range."""
+    o = [int(part) for part in raw.split(".")]
+    private = o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or o[:2] in ([192, 168], [169, 254])
+    return max(o) <= 255 and o != [127, 0, 0, 1] and (private or ".".join(map(str, o)) == raw)
+
+
 def has_private_text(text):
     """Detect home-directory paths or non-loopback IPv4 literals in serialized receipt text."""
     if HOME_PATH.search(text):
         return "receipt contains a home-directory path"
     for match in IPV4.finditer(text):
-        try:
-            addr = ipaddress.IPv4Address(match.group(0))
-        except ipaddress.AddressValueError:
-            continue
-        if str(addr) != "127.0.0.1":
+        if _leaks_ipv4(match.group(0)):
             return "receipt contains a non-loopback IPv4 address"
     return ""
 
@@ -193,6 +206,13 @@ def _abba_order(pairs):
     return order
 
 
+def _summary(base, head):
+    """The summary a receipt states for its rounds: mean rates, gain and base-vs-base noise, to 3 places."""
+    mb, mh, low = sum(base) / len(base), sum(head) / len(head), min(base)
+    vals = (mb, mh, ((mh - mb) / max(mb, 1e-9)) * 100.0, ((max(base) - low) / max(low, 1e-9)) * 100.0)
+    return {k: round(v, 3) for k, v in zip(("mean_base_tok_s", "mean_head_tok_s", "gain_pct", "base_noise_pct"), vals)}
+
+
 def build_receipt(args):
     """Run warm-up, planted negative control, and mirrored ABBA rounds and return a canonical receipt."""
     pack, pack_sha = load_pack(args.pack)
@@ -259,12 +279,6 @@ def build_receipt(args):
                                        "token_sha256", "output_sha256", "tok_s", "ttft_s")},
             "token_equal": bool(b["token_sha256"] and b["token_sha256"] == h["token_sha256"]),
         }
-    base_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "base"]
-    head_rates = [r["agg_tok_s"] for r in rounds if r["arm"] == "head"]
-    noise_pct = round(((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0, 3)
-    mean_base = sum(base_rates) / len(base_rates)
-    mean_head = sum(head_rates) / len(head_rates)
-    gain_pct = round(((mean_head - mean_base) / max(mean_base, 1e-9)) * 100.0, 3)
     receipt = {
         "schema": SCHEMA,
         "pack_id": pack["pack_id"],
@@ -285,8 +299,7 @@ def build_receipt(args):
         "draft_check": draft_check,
         "order": order,
         "rounds": rounds,
-        "summary": {"mean_base_tok_s": round(mean_base, 3), "mean_head_tok_s": round(mean_head, 3),
-                    "gain_pct": gain_pct, "base_noise_pct": noise_pct},
+        "summary": _summary(*([r["agg_tok_s"] for r in rounds if r["arm"] == arm] for arm in ("base", "head"))),
         "prompts": prompt_pairs,
         "exactness_sha256": exactness_digest(prompt_pairs),
     }
@@ -376,7 +389,10 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     errors = []
     if receipt.get("schema") != SCHEMA:
         errors.append(f"unsupported schema {receipt.get('schema')!r}; expected {SCHEMA}")
-    raw_text = json.dumps(receipt, sort_keys=True)
+    try:
+        raw_text = json.dumps(receipt, sort_keys=True, allow_nan=False)
+    except ValueError:
+        return ["receipt holds a non-finite number (NaN or Infinity)"], {"golden_checked": False, "signed": False}
     if leak := has_private_text(raw_text):
         errors.append(leak)
     pack, expected_pack_sha = load_pack(pack_path)
@@ -410,18 +426,18 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
             continue
         b, h = entry.get("base") or {}, entry.get("head") or {}
         bsha, hsha = str(b.get("token_sha256", "")), str(h.get("token_sha256", ""))
-        if not (b.get("complete") and h.get("complete") and (b.get("tokens") or 0) > 0 and (h.get("tokens") or 0) > 0):
+        done = b.get("complete") is True and h.get("complete") is True
+        if not (done and (b.get("tokens") or 0) > 0 and (h.get("tokens") or 0) > 0):
             errors.append(f"prompt {pid!r} incomplete or empty")
         if not (SHA64.fullmatch(bsha) and SHA64.fullmatch(hsha) and bsha == hsha):
             errors.append(f"prompt {pid!r} token_sha256 mismatch between base and head")
     all_prompts_present = all(isinstance(prompts.get(pid), dict) for pid in expected_ids)
     if all_prompts_present and receipt.get("exactness_sha256") != exactness_digest(prompts):
         errors.append("exactness_sha256 does not match prompt token_sha256 entries")
-    draft_check = receipt.get("draft_check")
-    if draft_check is not None and not draft_check.get("equal"):
+    dp = dc.get("plain_token_sha256") if isinstance(dc := receipt.get("draft_check"), dict) else None
+    if dc is not None and not (isinstance(dp, str) and SHA64.fullmatch(dp) and dp == dc.get("draft_token_sha256") and dc.get("equal") is True):
         errors.append("draft_check failed: drafted tokens differed from plain")
-    order = receipt.get("order") or []
-    rounds = receipt.get("rounds") or []
+    order, rounds, s = receipt.get("order") or [], receipt.get("rounds") or [], receipt.get("summary")
     if len(order) < 4 or len(order) % 4 != 0 or order != _abba_order(len(order) // 4):
         errors.append("round order must be mirrored ABBA (['base', 'head', 'head', 'base'] repeated)")
     elif len(rounds) != len(order) or [r.get("arm") for r in rounds] != order:
@@ -429,9 +445,12 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
     else:
         base_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "base"]
         head_rates = [float(r["agg_tok_s"]) for r in rounds if r["arm"] == "head"]
-        if any(x <= 0 for x in base_rates + head_rates):
-            errors.append("all round agg_tok_s measurements must be positive")
+        if not all(math.isfinite(x) and x > 0 for x in base_rates + head_rates):
+            errors.append("all round agg_tok_s measurements must be finite and positive")
         else:
+            want = _summary(base_rates, head_rates)
+            if not isinstance(s, dict) or any(isinstance(s.get(k), bool) or s.get(k) != v for k, v in want.items()):
+                errors.append("summary does not match the rounds' agg_tok_s measurements")
             noise_pct = ((max(base_rates) - min(base_rates)) / max(min(base_rates), 1e-9)) * 100.0
             gain_pct = ((sum(head_rates) / len(head_rates) - sum(base_rates) / len(base_rates))
                         / (sum(base_rates) / len(base_rates))) * 100.0
@@ -542,8 +561,12 @@ def main(argv=None):
         Path(args.out).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         print(format_markdown(receipt))
         return 0
+    try:
+        receipt = load_json(args.receipt)
+    except ValueError as err:
+        print(f"ERROR: {args.receipt}: {err}", file=sys.stderr)
+        return 1
     if args.cmd == "verify":
-        receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
         golden = None
         if args.golden_json:
             golden = json.loads(Path(args.golden_json).read_text(encoding="utf-8"))
@@ -562,7 +585,6 @@ def main(argv=None):
         print(f"PASS perf-receipt {receipt['receipt_sha256'][:16]} "
               f"(golden={'yes' if meta['golden_checked'] else 'no'}, signed={'yes' if meta['signed'] else 'no'})")
         return 0
-    receipt = json.loads(Path(args.receipt).read_text(encoding="utf-8"))
     errors, _ = verify_receipt(receipt, require_speedup=False)
     if errors:
         for err in errors:

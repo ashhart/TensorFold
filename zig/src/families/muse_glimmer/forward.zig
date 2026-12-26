@@ -9,6 +9,10 @@ const State = @import("state.zig").State;
 const round = @import("round.zig");
 const dflash2 = @import("dflash2.zig");
 const vision = @import("vision.zig");
+const gpu_plan = @import("gpu_plan.zig");
+
+/// The layer-boundary command-buffer seam of one target pass.
+pub const Seam = gpu_plan.Seam(mtl.Queue);
 
 pub const VisSpan = struct {
     pos: u32,
@@ -32,7 +36,21 @@ pub const Options = struct {
     vis: ?VisOverride = null,
     /// Optional EXL3 GPU dispatcher (required whenever `m.has_exl3` is true).
     exl3_gpu: ?*const exl3.Gpu = null,
+    /// Optional seam that ends the command buffer between layers once its core-scaled FLOP budget is spent.
+    seam: ?*Seam = null,
 };
+
+/// True when a non-final untapped single-slot non-tree prefill chunk can stop after final-layer KV writes.
+pub inline fn skipFinalLayerPostKv(
+    single_slot: bool,
+    is_tree: bool,
+    is_last_layer: bool,
+    tapped: bool,
+    rows: u32,
+    logits_rows: u32,
+) bool {
+    return single_slot and !is_tree and is_last_layer and !tapped and rows > 0 and (logits_rows == 0);
+}
 
 inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
@@ -59,9 +77,10 @@ pub fn encode(
     k: *const kernels.Kernels,
     st: *const State,
     sc: *const round.Scratch,
-    e: mtl.ComputeEncoder,
+    e_in: mtl.ComputeEncoder,
     opt: Options,
 ) void {
+    var e = e_in;
     const c = m.c;
     const rows = sc.rows;
     const H = c.hidden;
@@ -130,15 +149,41 @@ pub fn encode(
         const kv_stride: u32 = if (is_full) st.limits.max_ctx else st.limits.ring_size;
         const ring_mask: u32 = if (is_full) 0 else (st.limits.ring_size - 1);
         const window: u32 = if (is_full) 0 else c.sliding_window;
+        const tapped = if (opt.drafter) |dr| dr.c.tapIndexOf(li) != null else false;
+        const skip_post_kv = skipFinalLayerPostKv(sc.single_slot, sc.is_tree, li + 1 == m.layers.len, tapped, rows, opt.logits_rows);
 
-        // Fused Q, K, V, Gate projections from sc.x (BF16 roofline fused kernel vs EXL3 group dispatch)
+        // Fused Q, K, V, Gate projections from sc.x (skip unused Q/Gate on non-final untapped last-layer chunks).
         if (!m.has_exl3) {
-            k.qkvg(e, sc.ref("x"), lay.q_proj.bf16, lay.k_proj.bf16, lay.v_proj.bf16, lay.gate_proj.bf16, sc.ref("q"), sc.ref("k"), sc.ref("v"), sc.ref("g"), .{
-                .K = H,
-                .Q = Q,
-                .KV = KV,
-                .rows = rows,
-            });
+            if (skip_post_kv and rows > 32) {
+                k.dense(e, sc.ref("x"), lay.k_proj.bf16, sc.ref("k"), false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+                k.dense(e, sc.ref("x"), lay.v_proj.bf16, sc.ref("v"), false, .{ .K = H, .N = KV, .rows = rows, .x_stride = H, .y_stride = KV });
+            } else {
+                k.qkvg(e, sc.ref("x"), lay.q_proj.bf16, lay.k_proj.bf16, lay.v_proj.bf16, lay.gate_proj.bf16, sc.ref("q"), sc.ref("k"), sc.ref("v"), sc.ref("g"), .{
+                    .K = H,
+                    .Q = Q,
+                    .KV = KV,
+                    .rows = rows,
+                });
+            }
+        } else if (skip_post_kv) {
+            const ex = opt.exl3_gpu.?;
+            const all_nax = ex.nax != null and
+                lay.q_proj == .exl3 and lay.q_proj.exl3.nax != null and
+                lay.k_proj == .exl3 and lay.k_proj.exl3.nax != null and
+                lay.v_proj == .exl3 and lay.v_proj.exl3.nax != null and
+                lay.gate_proj == .exl3 and lay.gate_proj.exl3.nax != null;
+            const max_r: u32 = if (all_nax) exl3_fuse.prefill_fuse.qkvgBaseRows(c, ex.scratch.length(), lay.shared_qkvg_suh) else rows;
+            var done: u32 = 0;
+            while (done < rows) {
+                const take = @min(rows - done, max_r);
+                const kv_only = [_]exl3.GroupItem{
+                    .{ .lin = lay.k_proj, .y = sc.ref("k").at(@as(usize, done) * KV * 2), .n = KV, .y_stride = KV },
+                    .{ .lin = lay.v_proj, .y = sc.ref("v").at(@as(usize, done) * KV * 2), .n = KV, .y_stride = KV },
+                };
+                ex.encodeGroup(k, e, sc.ref("x").at(@as(usize, done) * H * 2), &kv_only, take, H, H, lay.shared_qkvg_suh);
+                if (done + take < rows) sync(e);
+                done += take;
+            }
         } else {
             const qkvg = [_]exl3.GroupItem{
                 .{ .lin = lay.q_proj, .y = sc.ref("q"), .n = Q, .y_stride = Q },
@@ -150,7 +195,7 @@ pub fn encode(
         }
         sync(e);
         // QK-norm + qk_scale on Q + RoPE (when theta > 0) + KV cache store
-        k.qkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("mrows"), .{
+        const qk_args = kernels.QkRopeArgs{
             .rows = rows,
             .n_heads = c.n_heads,
             .n_kv = c.n_kv,
@@ -160,11 +205,35 @@ pub fn encode(
             .eps = c.rms_norm_eps,
             .qk_scale = c.qk_scale_factor,
             .theta = c.rope_theta[li],
-        });
+        };
+        if (sc.is_tree) {
+            k.treeQkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("tree_meta"), qk_args);
+        } else {
+            k.qkNormRopeKv(e, sc.ref("q"), sc.ref("k"), sc.ref("v"), k_cache, v_cache, sc.ref("mrows"), qk_args);
+        }
         sync(e);
+        if (skip_post_kv) {
+            if (opt.seam) |s| e = s.after(li, e);
+            break;
+        }
 
-        // Attention + fused sigmoid gate: NAX prefill (>16 rows single-slot), else position-invariant Split-K NAX.
-        if (sc.single_slot and rows > 16) {
+        // Attention + fused sigmoid gate: tree decode, NAX prefill (>16 rows single-slot), or Split-K NAX decode.
+        if (sc.is_tree) {
+            std.debug.assert(rows <= round.logits_rows_max);
+            const splits: u32 = if (is_full) round.max_splits else 4;
+            k.treeAttnDecode(e, sc.ref("q"), k_cache, v_cache, sc.ref("tree_meta"), sc.ref("g"), sc.ref("attn_out"), sc.ref("part_o"), sc.ref("part_m"), sc.ref("part_l"), .{
+                .rows = rows,
+                .n_heads = c.n_heads,
+                .n_kv = c.n_kv,
+                .head_dim = c.head_dim,
+                .kv_stride_slot = kv_stride,
+                .ring_mask = ring_mask,
+                .window = window,
+                .splits = splits,
+                .sm_scale = sm_scale,
+                .base_pos = sc.base_pos,
+            });
+        } else if (sc.single_slot and rows > 16) {
             k.attnPrefill(e, sc.ref("q"), k_cache, v_cache, sc.ref("mrows"), sc.ref("g"), sc.ref("attn_out"), .{
                 .rows = rows,
                 .n_heads = c.n_heads,
@@ -177,6 +246,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else if (!m.has_exl3 and k.attn_decode_nax_split != null and c.n_heads == c.n_kv * 16 and c.head_dim == 128) {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 8;
             var row_off: usize = 0;
             for (sc.segs[0..sc.seg_count]) |seg| {
@@ -217,6 +287,7 @@ pub fn encode(
                 .sm_scale = sm_scale,
             });
         } else {
+            std.debug.assert(rows <= round.logits_rows_max);
             const splits: u32 = if (is_full) round.max_splits else 4;
             k.attnDecode(
                 e,
@@ -333,6 +404,7 @@ pub fn encode(
                 }
             }
         }
+        if (opt.seam) |s| e = s.after(li, e);
     }
 
     // 2b + 3. Final plain RMSNorm (if not fused) + LM head + softcap/argmax overlapped with DFlash-2 update.
@@ -383,6 +455,6 @@ pub fn encode(
         }
     }
     if (opt.drafter) |dr| {
-        dr.encodeContextKv(k, e, sc.ref("mrows"), rows);
+        dr.encodeContextKv(k, e, if (sc.is_tree) sc.ref("tree_meta") else sc.ref("mrows"), rows, sc.is_tree);
     }
 }

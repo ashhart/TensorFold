@@ -38,7 +38,7 @@ pub const Config = struct {
     loop_stop: bool = false,
     tool_think_close: bool = false,
     usage_spec: bool = false, // --usage-spec: usage.spec counters when a reply drafted
-    responses_strict: bool = false, // --tool-think-close: a required or named call closes thinking in time
+    responses_strict: bool = false, // --responses-strict: a required or named call closes thinking in time
     keep_warm_s: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     /// Seconds of idle past the last request before the engine closes; the next request reloads it (0: never).
     idle_unload_s: i64 = 0,
@@ -100,6 +100,10 @@ pub const Config = struct {
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
     /// --confidential-keep-seconds: the most a request's ``keep_seconds`` may ask (0: the field is refused).
     confidential_keep_seconds: u32 = 0,
+    /// --dsv41-assets, --dsv41-engram-dir and --experimental (cli_dsv41.zig): the engine's start-up inputs as flags
+    dsv41_assets: ?[]const u8 = null,
+    dsv41_engram_dir: ?[]const u8 = null,
+    experimental: ?[]const u8 = null,
     timeouts: http_conn.Timeouts = .{},
     max_connections: u32 = @import("http_admission.zig").default_limit,
     /// --max-connections-per-address, --trusted-proxy: one address's share from three quarters full.

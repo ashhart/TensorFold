@@ -39,19 +39,35 @@ test "glm request starts: shared KV accepts the existing opt-in at startup" {
     try glm_env.requestStartsAlone(false);
 }
 
-test "glm request starts: --learn-conversations refuses at startup before any rank opens, by name" {
+test "glm request starts: --learn-conversations starts beside the switch, past the startup check" {
     var saved = try Saved.take();
     defer saved.restore();
     try put("TF_GLM_REQUEST_STARTS", "1");
     try put("TF_KV_SHARE", null);
+    try glm_env.requestStartsAlone(true); // the switch on with --learn-conversations: no refusal
     var ctx: cuda.Context = undefined;
     const o: native.Options = .{ .context = 8192, .drafts = false, .learn_conversations = true };
-    try t.expectError(error.GlmRequestStartsWithLearnConversations, native.open(t.allocator, t.io, &ctx, "missing-request-starts-checkpoint", null, o));
-    const reason = native.explain(null, error.GlmRequestStartsWithLearnConversations) orelse return error.MissingNamedRefusal;
-    try t.expect(std.mem.indexOf(u8, reason, "TF_GLM_REQUEST_STARTS=1") != null);
-    try t.expect(std.mem.indexOf(u8, reason, "--learn-conversations") != null);
+    if (native.open(t.allocator, t.io, &ctx, "missing-request-starts-checkpoint", null, o)) |_| {
+        return error.OpenedWithoutACheckpoint; // a host test has no device: the open stops at the load
+    } else |err| try t.expect(err != error.GlmRequestStartsWithLearnConversations); // the check above let it through
     try put("TF_GLM_REQUEST_STARTS", null);
     try glm_env.requestStartsAlone(true); // the switch off: --learn-conversations starts as today
+}
+
+test "glm request starts: --learn-conversations with the paged tier refuses by name; the whole-state tier starts" {
+    var saved = try Saved.take();
+    defer saved.restore();
+    try put("TF_GLM_REQUEST_STARTS", "1");
+    try put("TF_KV_SHARE", "1");
+    try t.expectError(error.GlmRequestStartsWithPageDisk, glm_env.requestStartsAlone(true));
+    const reason = native.explain(null, error.GlmRequestStartsWithPageDisk) orelse return error.MissingNamedRefusal;
+    try t.expect(std.mem.indexOf(u8, reason, "TF_GLM_REQUEST_STARTS=1") != null);
+    try t.expect(std.mem.indexOf(u8, reason, "TF_KV_SHARE") != null);
+    try put("TF_KV_SHARE", null); // the whole-state tier: the lever's combination starts
+    try glm_env.requestStartsAlone(true);
+    try glm_env.requestStartsAlone(false); // request starts with TF_KV_SHARE alone stay upstream's acceptance
+    try put("TF_KV_SHARE", "1");
+    try glm_env.requestStartsAlone(false);
 }
 
 test "glm request starts: shared counts keep the opt-in; malformed sharing still fails its own parser" {

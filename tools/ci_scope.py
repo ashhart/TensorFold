@@ -5,7 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-ALL_SCOPES = ("zig", "pytest", "bench", "comfyui", "app", "web", "pack_compare", "runtime_release")
+ALL_SCOPES = (
+    "zig", "pytest", "bench", "comfyui", "app", "web", "pack_compare", "runtime_release",
+    "metal", "release_paths",
+)
 DOC_ONLY_ROOT = {
     "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md",
     "RUNBOOK.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", ".dockerignore", ".gitattributes", ".gitignore",
@@ -17,6 +20,16 @@ ZIG_SENSITIVE_TOOLS_TESTS = (
     "tools/tests/fixtures/proposal-vocab-",
 )
 EVIDENCE_DOCS = {"docs/optimization-ledger.md", "docs/recipes/lfm3-native.md", "docs/known-issues.md"}
+BENCH_SUPPORT_TOOLS = {
+    "tools/adaptive_protocol.py",
+    "tools/bulk_http.py",
+    "tools/bulk_json.py",
+    "tools/cache_pool.py",
+    "tools/conformance.py",
+    "tools/conformance_lifecycle.py",
+    "tools/leaderboard_verify.py",
+    "tools/quality_suite.py",
+}
 NON_ZIG_WORKFLOWS = {
     ".github/workflows/app.yml",
     ".github/workflows/container-release.yml",
@@ -34,6 +47,9 @@ NON_ZIG_TOOLS = {
     "tools/ci_local.py",
     "tools/perf_receipt.py",
     "tools/pr_check.py",
+    "tools/pr_check_exact.py",
+    "tools/pr_check_lexer.py",
+    "tools/pr_check_pins.py",
     "tools/receipt_prompts.json",
     "tools/test_ci_container_docs.py",
     "tools/test_ci_local.py",
@@ -42,6 +58,8 @@ NON_ZIG_TOOLS = {
     "tools/test_ci_workflow_conditions.py",
     "tools/test_perf_receipt.py",
     "tools/test_pr_check.py",
+    "tools/test_zero_lossy_bypasses.py",
+    "tools/test_zero_lossy_gate.py",
     "tools/verify_perf_golden.py",
 }
 NON_ZIG_GITHUB = {".github/FUNDING.yml", ".github/pull_request_template.md",
@@ -89,6 +107,26 @@ def _is_non_pytest_path(path):
     return False
 
 
+def _is_metal_compile_path(path):
+    """Return True when a changed path affects macOS Metal runtime shader compilation."""
+    if path.endswith(".metal"):
+        return True
+    if path.startswith(("zig/kernels/metal/", "zig/runtime_sources/", "zig/metal_runtime_",
+                        "zig/lfm2_recording_metal.zig", "tools/zig/metal_")):
+        return True
+    return path.startswith("zig/build/") and "metal" in Path(path).name.lower()
+
+
+def _is_release_paths_path(path):
+    """Return True when a changed path affects check-release-paths across platforms."""
+    return path.startswith((
+        "zig/build/release_paths",
+        "zig/build/check_release_paths",
+        "zig/build/cuda_release_paths",
+        "zig/build/cuda_release_flags",
+    ))
+
+
 def classify(paths):
     """Map changed repository-relative paths to CI scopes, failing open on empty or unknown changes."""
     cleaned = [p.strip().removeprefix("./") for p in paths if p and p.strip()]
@@ -103,9 +141,13 @@ def classify(paths):
         if not _is_non_pytest_path(path):
             scopes["pytest"] = True
         if (path.startswith(("tools/bench", "tools/tests/", "tools/evidence_", "tools/quality_receipt/",
-                             "docs/receipts/"))
-                or path in EVIDENCE_DOCS or path == "tools/conformance.py"):
+                             "tools/conformance_profiles/", "docs/receipts/"))
+                or path in EVIDENCE_DOCS or path in BENCH_SUPPORT_TOOLS):
             scopes["bench"] = True
+        if _is_metal_compile_path(path):
+            scopes["metal"] = True
+        if _is_release_paths_path(path):
+            scopes["release_paths"] = True
         if path.startswith("tools/comfyui_runtime/"):
             scopes["comfyui"] = True
         if path.startswith("app/") or path in ("README.md", ".github/workflows/app.yml"):

@@ -32,6 +32,7 @@ const recall = @import("recall_routes.zig");
 const imprint = @import("imprint_routes.zig");
 const flush = @import("cache_flush.zig");
 const handover_routes = @import("handover_routes.zig");
+const session_routes = @import("session_routes.zig");
 const slide_forget = @import("slide_forget.zig");
 const media_jobs = @import("media_job_routes.zig");
 const voice_routes = @import("drama_voice_routes.zig");
@@ -190,6 +191,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/myelin/receipts")) return myelin_routes.receipts(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/graph")) return myelin_routes.graph(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/export-pckg")) return myelin_routes.exportPckg(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/hive/status")) return myelin_routes.hiveStatus(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/hive/landscape")) return myelin_routes.hiveLandscape(srv, conn, a);
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
     if (std.mem.eql(u8, route, "/v1/slide/graph")) {
@@ -257,6 +260,8 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/myelin/profile")) return myelin_routes.profile(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/graph/inspect")) return myelin_routes.inspectGraph(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/graph/fuse")) return myelin_routes.fuseGraph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/hive/sync")) return myelin_routes.hiveSync(srv, conn, a);
+    if (session_routes.match(route)) |op| return session_routes.post(srv, conn, a, op);
     // --allow-switch: an admin action outside admission, refused nowhere else when the flag is off (404)
     if (hasSwitchRoute(srv) and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
         const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {

@@ -9,7 +9,7 @@ const pc = api.prompt_cache;
 const disk = @import("hy4_disk.zig");
 const cache_fit = @import("cache_fit.zig");
 const default_context: u32 = 131072;
-const most_context: u32 = 262144;
+const most_context = hy4.cache_slots.most_context;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -93,8 +93,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = try std.fmt.allocPrint(a, "--context {d}: the native Hy4-flash engine serves 4,096 to {d} tokens", .{ asked, most_context });
         return null;
     }
-    // caches hold the window, a verify window past it, rounded to whole 512-slot pages
-    const capacity: u32 = @intCast(((@as(u64, @intCast(asked)) + hy4.max_window + 511) / 512) * 512);
+    const capacity = hy4.cache_slots.of(@intCast(asked));
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity }) catch |err| {

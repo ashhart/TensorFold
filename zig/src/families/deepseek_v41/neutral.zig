@@ -1,6 +1,11 @@
 //! The family's backend-neutral host files as one module, for a backend package built beside them (metal/).
+pub const non_bos_guard = @import("non_bos_guard.zig");
 pub const config = @import("config.zig");
 pub const pack = @import("pack.zig");
+pub const plan = @import("plan.zig");
+pub const ssd_expert_manifest = @import("ssd_expert_manifest.zig");
+pub const ssd_expert_pack = @import("ssd_expert_pack.zig");
+pub const ssd_expert_reader = @import("ssd_expert_reader.zig");
 pub const projection = @import("projection.zig");
 pub const names = @import("names.zig");
 pub const engram_hash = @import("engram_hash.zig");
@@ -21,6 +26,8 @@ pub const handoff_fp4 = @import("handoff/fp4.zig");
 pub const dspark = @import("draft/dspark.zig");
 /// The lanes' contract with a backend (Target, Pass) and the served engine over one (serve_lanes.Model).
 pub const iface = @import("draft/iface.zig");
+/// The draft trees' settings (TF_DSV41_TREE / _DUP_MS / _ROWS), as serve_lanes reads them at open.
+pub const tree = @import("draft/tree.zig");
 pub const serve_lanes = @import("serve_lanes.zig");
 pub const calib_env = @import("draft/calib_env.zig");
 pub const calib_lanes = @import("calib_lanes.zig");

@@ -24,6 +24,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_Q35_CAPTURE` | release, tool, test | other |
 | `TF_Q35_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q35_DFLASH_CONTEXT_HOLD` | release, tool, test | other |
+| `TF_Q35_DFLASH_DIRECT_ABSORB` | release, tool, test | other |
 | `TF_Q35_DFLASH_TRACE` | release, tool, test | writes-content |
 | `TF_Q35_GROUP_PROJ` | release, tool, test | other |
 | `TF_Q35_SKIP_XS` | release, tool, test | other |
@@ -50,6 +51,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN35_CPU_TRACE` | tool, test | logs |
 | `TF_QWEN35_CPU_WINDOWS` | tool, test | other |
 | `TF_QWEN35_CUDA_ANCHOR` | release, tool, test | other |
+| `TF_QWEN35_CUDA_FORK_PREFILL` | release, tool, test | other |
 | `TF_QWEN35_CUDA_INLINE` | release, tool, test | other |
 | `TF_QWEN35_CUDA_NVFP4_PREFILL_V2` | release, tool, test | other |
 | `TF_QWEN35_CUDA_TAIL` | release, tool, test | other |
@@ -64,16 +66,22 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
+| `TF_QWEN4_DFLASH_PRICES_MS` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_SHARED_2` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ROUTER` | release, tool, test | other |
+| `TF_QWEN4_HC_CACHE` | release, tool, test | other |
+| `TF_QWEN4_HC_INT8` | release, tool, test | other |
+| `TF_QWEN4_INT8_DENSE` | release, tool, test | other |
+| `TF_QWEN4_INT8_MOE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_QWEN4_PLE_HOST_MIB` | release, tool, test | other |
 | `TF_Q4_ROWPAR_QKN` | release, tool, test | other |
 | `TF_QWEN4_METAL_GPU_SAMPLE_VERIFY` | release, tool, test | other |
+| `TF_QWEN4_METAL_PACKED_WIDE` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_MTP_GPU_CHAIN` | release, tool, test | other |
 | `TF_QWEN4_PREFILL_INVARIANT` | release, tool, test | other |
@@ -85,6 +93,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_SSD_SPARSE_STATE` | release, tool, test | other |
 | `TF_QWEN4_TFP6_PREFILL_ROWS` | release, tool, test | other |
 | `TF_QWEN4_TFP6_TIGHT_TILES` | release, tool, test | other |
+| `TF_QWEN4_WIDE_PREFILL` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
@@ -110,7 +119,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
-| `TF_QWEN_VISION_TC_ATTN` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
 | `TF_RECALL_MIN_MATCH` | release, tool, test | other |
 | `TF_RECALL_SHORT_MAX` | release, tool, test | other |
@@ -123,6 +131,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_ROUND_PROFILE` | release, tool, test | logs |
 | `TF_SESSIONS_DISK_URING` | tool, test | other |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
+| `TF_SHARED_VERIFY_MEASURED_RATE` | release, tool, test | other |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
 | `TF_SLIDE_EDIT` | release, tool, test | other |
@@ -221,6 +230,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_WO_MLX8_TILED` | release, tool, test | other |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
+| `TF_XPU_B70_FLASH_ATTN` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_LFM3_KV_GROW` | tool, test | other |

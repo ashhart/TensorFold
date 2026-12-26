@@ -365,6 +365,45 @@ test "agent loop wiring: real LaneHost cancel, timeout, and failed join retain z
     try t.expectEqual(@as(usize, 0), tracker.leaderCount());
 }
 
+test "agent loop wiring: the tracker does not attach a waiter to a different filling request" {
+    var tracker: wiring.InflightPrefixTracker = .{};
+    defer tracker.deinit();
+    const rev: [32]u8 = @splat(7);
+    const prompt: []const u32 = &.{ 1, 2, 3, 4 };
+    const first = tracker.registerOrJoin(t.allocator, 10, 100, 101, rev, prompt, 42).?;
+    // An independently filling request may still have the same prefix key after a wait timed out.
+    try t.expectEqual(null, tracker.registerOrJoin(t.allocator, 20, 200, 201, rev, prompt, 42));
+    try t.expectEqual(null, tracker.registerOrJoin(t.allocator, 10, 200, 201, rev, prompt, 42));
+    try t.expectEqual(@as(usize, 1), tracker.activeJobs());
+    tracker.detachWaiter(first);
+    try t.expectEqual(@as(usize, 0), tracker.activeJobs());
+    const second = tracker.registerOrJoin(t.allocator, 20, 200, 201, rev, prompt, 42).?;
+    tracker.detachWaiter(second);
+    try t.expectEqual(@as(usize, 0), tracker.activeJobs());
+}
+
+test "agent loop wiring: detaching a stale ticket preserves other waiters and later fills" {
+    var tracker: wiring.InflightPrefixTracker = .{};
+    defer tracker.deinit();
+    const rev: [32]u8 = @splat(7);
+    const prompt: []const u32 = &.{ 1, 2, 3, 4 };
+    const first = tracker.registerOrJoin(t.allocator, 10, 100, 101, rev, prompt, 42).?;
+    const sibling = tracker.registerOrJoin(t.allocator, 10, 100, 102, rev, prompt, 42).?;
+    tracker.detachWaiter(first);
+    tracker.detachWaiter(first);
+    try t.expectEqual(@as(usize, 1), tracker.activeJobs());
+    tracker.detachWaiter(sibling);
+    try t.expectEqual(@as(usize, 0), tracker.activeJobs());
+
+    const next = tracker.registerOrJoin(t.allocator, 10, 100, 101, rev, prompt, 42).?;
+    try t.expect(first.job_id != next.job_id);
+    tracker.detachWaiter(first);
+    try t.expectEqual(@as(usize, 1), tracker.activeJobs());
+    tracker.detachWaiter(next);
+    try t.expectEqual(@as(usize, 0), tracker.activeJobs());
+    try t.expectEqual(@as(usize, 0), tracker.leaderCount());
+}
+
 test "agent loop wiring: preempt provenance captures committed cache_len, rejects mismatches in readmit, and drives resumeEdited" {
     const gpa = t.allocator;
     var stub: SwapStub = .{ .fake = .{ .gpa = gpa }, .free_pages = 32 };
@@ -470,7 +509,7 @@ test "agent loop wiring: preempt provenance captures committed cache_len, reject
     try t.expectEqual(@as(usize, 1), eng.preempt.paused.items.len);
 }
 
-test "agent loop wiring: opt-in SPF prioritizes short tool turn, bounds quantum, and prevents starvation" {
+test "agent loop wiring: opted-in SPF ages only actual lane admissions" {
     const gpa = t.allocator;
     var fake: lanes.fake.Fake = .{ .gpa = gpa };
     defer fake.deinit();
@@ -486,6 +525,14 @@ test "agent loop wiring: opt-in SPF prioritizes short tool turn, bounds quantum,
         .info_ = .{ .name = "spf-test", .lanes = 2 },
     };
     defer h.queued.deinit(gpa);
+    defer h.admitted.deinit(gpa);
+    try admit_mod.configureSpf(&h, false);
+    try t.expect(!h.share.balance.spf_enabled);
+    core_eng.backend.chunk_invariant = false;
+    try t.expectError(error.ShortestPrefillUnsupported, admit_mod.configureSpf(&h, true));
+    core_eng.backend.chunk_invariant = true;
+    try admit_mod.configureSpf(&h, true);
+    try t.expect(h.share.balance.spf_enabled);
     try h.share.balance.enableSpf(.{
         .parallel_limit = 2,
         .max_prefill_quantum = 512,
@@ -509,19 +556,28 @@ test "agent loop wiring: opt-in SPF prioritizes short tool turn, bounds quantum,
 
     try h.queued.appendSlice(gpa, &.{ &j_long, &j_a, &j_b, &j_c });
 
-    // Pick 1: shortest (64 tokens) wins; long ages to wait_ticks == 1.
-    const p1 = admit_mod.pick(&h).?;
-    try t.expectEqual(@as(api.Id, 2), h.queued.orderedRemove(p1.admit).id);
+    // A readiness probe cannot age waiters or consume the next pick.
+    try t.expectEqual(@as(usize, 1), admit_mod.pick(&h).?.admit);
+    try t.expectEqual(@as(usize, 1), admit_mod.pick(&h).?.admit);
+    try t.expectEqual(@as(u64, 0), j_long.spf_wait_ticks);
+
+    const first = h.takeJob();
+    try t.expectEqual(&j_a, first.job);
     try t.expectEqual(@as(u64, 1), j_long.spf_wait_ticks);
+    try t.expectEqual(&j_a, h.admitted.pop().?);
 
-    // Pick 2: next shortest (96 tokens) wins; long ages to wait_ticks == 2 (starvation ceiling).
-    const p2 = admit_mod.pick(&h).?;
-    try t.expectEqual(@as(api.Id, 3), h.queued.orderedRemove(p2.admit).id);
+    // A cancellation arriving after the loop drained cancels cannot advance aging or take a lane.
+    defer h.cancels.deinit(gpa);
+    try h.cancels.append(gpa, j_c.id);
+    const second = h.takeJob();
+    try t.expectEqual(&j_b, second.job);
     try t.expectEqual(@as(u64, 2), j_long.spf_wait_ticks);
+    try t.expectEqual(@as(u64, 1), j_c.spf_wait_ticks);
+    try t.expectEqual(&j_b, h.admitted.pop().?);
 
-    // Pick 3: starvation ceiling forces long job ahead of remaining shorter job.
-    const p3 = admit_mod.pick(&h).?;
-    try t.expectEqual(@as(api.Id, 1), h.queued.orderedRemove(p3.admit).id);
+    h.cancels.clearRetainingCapacity();
+    const third = h.takeJob();
+    try t.expectEqual(&j_long, third.job);
     try t.expectEqual(@as(u64, 0), j_long.spf_wait_ticks);
 }
 

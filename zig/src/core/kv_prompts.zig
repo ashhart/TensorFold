@@ -170,10 +170,15 @@ pub const Blob = struct {
     }
 };
 
-/// TF_KV_SHARE=n: keep prompts as pool pages and at most n states past them (0, empty or unset: copies, as before).
-pub fn sharing() error{BadKvShare}!usize {
-    const v = @import("profile").given(.TF_KV_SHARE) orelse return 0;
+/// Keep an explicit zero distinct from a missing count for backends with a family default.
+pub fn shareCount() error{BadKvShare}!?usize {
+    const v = @import("profile").given(.TF_KV_SHARE) orelse return null;
     return std.fmt.parseInt(usize, v, 10) catch error.BadKvShare;
+}
+
+/// Opt-in readers keep copies unless TF_KV_SHARE names a positive state count.
+pub fn sharing() error{BadKvShare}!usize {
+    return (try shareCount()) orelse 0;
 }
 
 /// The store's kept rows: each a chunk seam and a page edge, so a resume's seams are a cold pass's (Bolt: 256).
@@ -203,13 +208,16 @@ test "TF_KV_SHARE: unset, empty or whitespace-only text keeps copies, a count ke
         } else _ = env.unsetenv(name);
     }
     _ = env.unsetenv(name);
+    try testing.expect(try shareCount() == null);
     try testing.expectEqual(@as(usize, 0), try sharing());
     for ([_][:0]const u8{ "", " ", "\t", " \t\r\n" }) |v| {
         try testing.expectEqual(@as(c_int, 0), env.setenv(name, v, 1));
+        try testing.expect(try shareCount() == null);
         try testing.expectEqual(@as(usize, 0), try sharing());
     }
     for ([_][:0]const u8{ "0", "16", "007" }, [_]usize{ 0, 16, 7 }) |v, n| {
         try testing.expectEqual(@as(c_int, 0), env.setenv(name, v, 1));
+        try testing.expectEqual(@as(?usize, n), try shareCount());
         try testing.expectEqual(n, try sharing());
     }
     for ([_][:0]const u8{ "on", " 16", "16 ", "-1" }) |v| {

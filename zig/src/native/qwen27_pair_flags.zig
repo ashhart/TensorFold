@@ -34,6 +34,10 @@ pub fn refuseSerial(pair: bool, drafting: bool, serial: bool, why: *[]const u8) 
 pub fn refuseOptions(pair: bool, o: anytype, bound_drafter: bool, why: *[]const u8) !void {
     if (!pair) return;
     _ = bound_drafter; // rank 0 drafts and rank 1 replays; `refuseSerial` keeps the serial loop off a drafted pair
+    if (@hasField(@TypeOf(o), "rope_yarn") and o.rope_yarn != null) {
+        why.* = "--rope-yarn does not run on a pair: serve on one Mac, or without --rope-yarn";
+        return error.PairNoRopeYarn;
+    }
     return refuse(o.cache_gib != null, o.learn != null, o.vision != null or o.images != null, why);
 }
 

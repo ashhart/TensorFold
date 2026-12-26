@@ -3,79 +3,21 @@ const std = @import("std");
 const mtl = @import("metal");
 const store = @import("store.zig");
 const exl3_fuse_mod = @import("exl3_fuse.zig");
+const tree_k = @import("tree_kernels.zig");
+
+pub const TreeAttnArgs = tree_k.TreeAttnArgs;
+pub const TreeCompactArgs = tree_k.TreeCompactArgs;
 
 pub const Ref = store.Ref;
 
-pub const QkvgArgs = extern struct {
-    K: u32,
-    Q: u32,
-    KV: u32,
-    rows: u32,
-};
-
-pub const DenseArgs = extern struct {
-    K: u32,
-    N: u32,
-    rows: u32,
-    x_stride: u32,
-    y_stride: u32,
-};
-
-pub const NormArgs = extern struct {
-    D: u32,
-    rows: u32,
-    x_stride: u32,
-    y_stride: u32,
-    eps: f32,
-};
-
-pub const RowMeta = extern struct {
-    slot: u32,
-    pos: u32,
-};
-
-pub const QkRopeArgs = extern struct {
-    rows: u32,
-    n_heads: u32,
-    n_kv: u32,
-    head_dim: u32,
-    kv_stride_slot: u32,
-    ring_mask: u32,
-    eps: f32,
-    qk_scale: f32,
-    theta: f32,
-};
-
-pub const AttnArgs = extern struct {
-    rows: u32,
-    n_heads: u32,
-    n_kv: u32,
-    head_dim: u32,
-    kv_stride_slot: u32,
-    ring_mask: u32,
-    window: u32,
-    splits: u32,
-    sm_scale: f32,
-};
-
-pub const FusedNormArgs = extern struct {
-    D: u32,
-    rows: u32,
-    x_stride: u32,
-    y_stride: u32,
-    post_eps: f32,
-    pre_eps: f32,
-    ntaps: u32,
-    tap_idx: u32,
-    pre_is_gemma: u32,
-};
-
-pub const SoftcapArgs = extern struct {
-    vocab: u32,
-    rows: u32,
-    out_mult: f32,
-    softcap: f32,
-};
+pub const QkvgArgs = extern struct { K: u32, Q: u32, KV: u32, rows: u32 };
+pub const DenseArgs = extern struct { K: u32, N: u32, rows: u32, x_stride: u32, y_stride: u32 };
+pub const NormArgs = extern struct { D: u32, rows: u32, x_stride: u32, y_stride: u32, eps: f32 };
+pub const RowMeta = extern struct { slot: u32, pos: u32 };
+pub const QkRopeArgs = extern struct { rows: u32, n_heads: u32, n_kv: u32, head_dim: u32, kv_stride_slot: u32, ring_mask: u32, eps: f32, qk_scale: f32, theta: f32 };
+pub const AttnArgs = extern struct { rows: u32, n_heads: u32, n_kv: u32, head_dim: u32, kv_stride_slot: u32, ring_mask: u32, window: u32, splits: u32, sm_scale: f32 };
+pub const FusedNormArgs = extern struct { D: u32, rows: u32, x_stride: u32, y_stride: u32, post_eps: f32, pre_eps: f32, ntaps: u32, tap_idx: u32, pre_is_gemma: u32 };
+pub const SoftcapArgs = extern struct { vocab: u32, rows: u32, out_mult: f32, softcap: f32 };
 
 fn ceilDiv(a: u32, b: u32) u32 {
     return (a + b - 1) / b;
@@ -120,6 +62,7 @@ pub const Kernels = struct {
     attn_reduce: mtl.Pipeline,
     attn_prefill: mtl.Pipeline,
     attn_prefill_nax: ?mtl.Pipeline = null,
+    tree: tree_k.Pipelines,
     exl3_fuse: ?exl3_fuse_mod.Pipelines = null,
 
     fn pipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
@@ -183,6 +126,7 @@ pub const Kernels = struct {
         k.attn_reduce = try pipe(dev, lib, "mg_attn_reduce");
         k.attn_prefill = try pipe(dev, lib, "mg_attn_prefill");
         k.attn_prefill_nax = if (use_nax) optPipe(dev, lib, "mg_attn_prefill_nax") else null;
+        k.tree = try tree_k.Pipelines.init(dev, lib);
         k.exl3_fuse = exl3_fuse_mod.Pipelines.init(dev, lib) catch null;
         return k;
     }
@@ -226,10 +170,12 @@ pub const Kernels = struct {
         k.attn_reduce.deinit();
         k.attn_prefill.deinit();
         if (k.attn_prefill_nax) |p| p.deinit();
+        k.tree.deinit();
         if (k.exl3_fuse) |*p| p.deinit();
     }
 
     pub fn dense(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, a: DenseArgs) void {
+        if (w.q4k) |q| return q.dense(e, x, w, y, f32_out, a);
         e.setBuffer(x.buf, x.off, 0);
         e.setBuffer(w.buf, w.off, 1);
         e.setBuffer(y.buf, y.off, 2);
@@ -310,6 +256,7 @@ pub const Kernels = struct {
         yg: Ref,
         a: QkvgArgs,
     ) void {
+        if (wq.q4k) |q| return q.qkvg(e, x, wq, wk, wv, wg, yq, yk, yv, yg, a);
         if (a.rows <= 32 and (a.K & 255) == 0 and (a.Q & 15) == 0 and (a.KV & 15) == 0) {
             if (k.nax_ks8_qkvg) |p| {
                 e.setPipeline(p);
@@ -344,6 +291,7 @@ pub const Kernels = struct {
         fallback_up: Ref,
         a: DenseArgs,
     ) void {
+        if (w_gate.q4k) |q| return q.gateUpSwiglu(k, e, x, w_gate, w_up, act, fallback_gate, fallback_up, a);
         // Large prefill (rows >= 128): fused 128x128 NAX (~114 TF/s, 1x X read, 0 DRAM intermediates).
         if (a.rows >= 128) {
             if (k.nax_128x128_gu_swiglu) |p| {
@@ -536,6 +484,10 @@ pub const Kernels = struct {
     }
 
     pub fn attnDecode(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, mrows: Ref, gate: Ref, out: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: AttnArgs) void {
+        if (a.splits > 1) {
+            const need_o: usize = @as(usize, a.rows) * a.n_heads * a.splits * a.head_dim * 4;
+            std.debug.assert(need_o <= part_o.buf.length() - part_o.off);
+        }
         e.setPipeline(k.attn_decode_split);
         e.setBuffer(q.buf, q.off, 0);
         e.setBuffer(k_cache.buf, k_cache.off, 1);
@@ -586,5 +538,17 @@ pub const Kernels = struct {
         e.setBuffer(tokens.buf, tokens.off, 1);
         e.setValue(a, 2);
         e.dispatchGroups(mtl.Size.of(a.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    pub fn treeQkNormRopeKv(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_in: Ref, v_in: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, a: QkRopeArgs) void {
+        k.tree.qkNormRopeKv(e, q, k_in, v_in, k_cache, v_cache, tm, a);
+    }
+
+    pub fn treeAttnDecode(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, k_cache: Ref, v_cache: Ref, tm: Ref, gate: Ref, out: Ref, part_o: Ref, part_m: Ref, part_l: Ref, a: TreeAttnArgs) void {
+        k.tree.attnDecode(k.attn_reduce, e, q, k_cache, v_cache, tm, gate, out, part_o, part_m, part_l, a);
+    }
+
+    pub fn treeCompactKv(k: *const Kernels, e: mtl.ComputeEncoder, k_cache: Ref, v_cache: Ref, a: TreeCompactArgs) void {
+        k.tree.compactKv(e, k_cache, v_cache, a);
     }
 };

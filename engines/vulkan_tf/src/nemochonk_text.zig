@@ -265,7 +265,6 @@ pub const NemochonkTokenizer = struct {
                 try out.append(a, EOS_ID);
             } else if (std.mem.eql(u8, role, "tool")) {
                 try self.appendSeg(a, &out, "[TOOL_RESULTS]", true);
-                try self.appendSeg(a, &out, "[TOOL_CONTENT]", true);
                 try self.appendSeg(a, &out, txt.items, false);
                 try self.appendSeg(a, &out, "[/TOOL_RESULTS]", true);
             } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {
@@ -543,4 +542,48 @@ test "parseOneMistralToolCall preserves literal [TOOL_CALLS] inside JSON string 
     try std.testing.expectEqualStrings("read", res.call.name);
     try std.testing.expectEqualStrings("{\"path\":\"a[TOOL_CALLS]b\"}", res.call.args_json);
     try std.testing.expectEqual(tag_in_str.len, res.consumed);
+}
+
+test "encodeChatRequest omits [TOOL_CONTENT] in Tekken v15 tool results" {
+    const a = std.testing.allocator;
+    var nt = try testTekken(a);
+    defer nt.deinit();
+
+    const body =
+        \\{"messages":[
+        \\{"role":"user","content":"Check both"},
+        \\{"role":"assistant","tool_calls":[
+        \\{"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+        \\{"id":"b","type":"function","function":{"name":"grep","arguments":"{}"}}
+        \\]},
+        \\{"role":"tool","tool_call_id":"a","content":"one"},
+        \\{"role":"tool","tool_call_id":"b","content":"two"}
+        \\]}
+    ;
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{});
+    defer parsed.deinit();
+
+    const ids = try nt.encodeChatRequest(a, parsed.value.object, true);
+    defer a.free(ids);
+
+    const tool_res: u32 = 8;
+    const tool_content: u32 = 9;
+    const tool_res_end: u32 = 10;
+    try std.testing.expectEqualStrings("[TOOL_RESULTS]", nt.tok.specials[tool_res].str);
+    try std.testing.expectEqualStrings("[TOOL_CONTENT]", nt.tok.specials[tool_content].str);
+    try std.testing.expectEqualStrings("[/TOOL_RESULTS]", nt.tok.specials[tool_res_end].str);
+    try std.testing.expect(std.mem.indexOfScalar(u32, ids, tool_content) == null);
+    const one = try nt.encodePlain(a, "one");
+    defer a.free(one);
+    const two = try nt.encodePlain(a, "two");
+    defer a.free(two);
+    var suffix: std.ArrayList(u32) = .empty;
+    defer suffix.deinit(a);
+    try suffix.append(a, tool_res);
+    try suffix.appendSlice(a, one);
+    try suffix.append(a, tool_res_end);
+    try suffix.append(a, tool_res);
+    try suffix.appendSlice(a, two);
+    try suffix.append(a, tool_res_end);
+    try std.testing.expect(std.mem.endsWith(u32, ids, suffix.items));
 }

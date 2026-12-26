@@ -13,7 +13,7 @@ const MAX_FINDINGS = 600
 const AI_ATTRIBUTION_RE = /^(?:co-authored-by|signed-off-by):\s*(?:.*(?:claude|clawed|codex|openai|anthropic|cursor|windsurf|copilot|zcode|z code|ai assistant).*)$/gim
 const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
 const ABSOLUTE_PATH_RE = /(?:\/Users\/[A-Za-z0-9._-]+|\/Volumes\/[A-Za-z0-9._ -]+|\/home\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)/g
-const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/g
+const PRIVATE_IP_RE = /\b(?:0?10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.0?(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/g
 const PRIVATE_KEY_RE = /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g
 const ENV_SECRET_RE = /\b([A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*([:=])\s*['"]?([^'"\s#,;)}\]]{8,})/gi
 const SECRET_PATTERNS: Array<{ re: RegExp; label: string; severity: GitHygieneSeverity }> = [

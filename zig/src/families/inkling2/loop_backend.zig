@@ -3,9 +3,11 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const engine = @import("loop_engine.zig");
+const round = @import("loop_round.zig");
 const ops = @import("ops.zig");
 const draw = @import("loop_draw.zig");
 const dspark = @import("dspark.zig");
+const cuda_vision = @import("cuda_vision.zig");
 
 const Model = engine.Model;
 const Kernels = engine.Kernels;
@@ -28,6 +30,16 @@ const Lane = struct {
     rule: u64,
     sampled: bool = false,
     first: ?LogRow = null, // the first token's logprob row, with `logprobs`
+    encoded: ?cuda_vision.Encoded = null,
+
+    /// Frees the encoded rows once `s` has drained: a queued splice may still be reading them.
+    fn clearImages(l: *Lane, s: cuda.Stream) void {
+        if (l.encoded) |*e| {
+            if (e.buf != null) s.synchronize() catch {};
+            e.deinit();
+        }
+        l.encoded = null;
+    }
 };
 
 /// The bytes a slot's lane buffers ask for: a vocabulary row of last logits and a sampling rule.
@@ -60,6 +72,7 @@ pub const Backend = struct {
     held: usize = 0, // slots with buffers
     copy_drafts: bool = true, // CLI --drafts / --no-drafts toggle for core lanes.SuffixLookup prompt copies
     sink: ?be.FeatureSink = null,
+    vision: ?*cuda_vision.Vision = null,
 
     const be = lanes.backend;
 
@@ -99,7 +112,12 @@ pub const Backend = struct {
     }
 
     pub fn deinit(b: *Backend) void {
-        for (&b.lanes_) |*x| if (x.*) |*l| l.rows.deinit(b.gpa);
+        for (&b.lanes_) |*x| {
+            if (x.*) |*l| {
+                l.clearImages(b.s);
+                l.rows.deinit(b.gpa);
+            }
+        }
         for (b.slot[0..b.held]) |*pair| for (pair) |*x| x.free();
         if (b.bits) |*bits| bits.free();
         b.words.free();
@@ -213,11 +231,14 @@ pub const Backend = struct {
         const prompt = s.prompt();
         if (prompt.len == 0) return error.EmptyPrompt;
         if (prompt.len > b.m.context or s.max_new > b.m.context - prompt.len) return error.PastContext;
-        if (b.slotOf(s) == null) {
+        const claimed = b.slotOf(s) == null;
+        if (claimed) {
             const i = b.freeSlot() orelse return error.NoFreeSlot;
             b.lanes_[i] = .{ .last = b.slot[i][0].ptr, .rule = b.slot[i][1].ptr };
             b.streams[i] = s;
         }
+        // Callers attach their errdefer release only after opening() returns: undo a new claim here.
+        errdefer if (claimed) release(b, s);
         const l = try b.laneOf(s);
         l.sampled = false;
         l.first = null;
@@ -228,6 +249,11 @@ pub const Backend = struct {
         l.len = 0;
         try b.m.reset(b.s);
         const at = b.resumeSaved(s);
+        l.clearImages(b.s);
+        if (s.images.len > 0) {
+            const vis = b.vision orelse return error.Inkling2LoopTextOnly;
+            l.encoded = try vis.encodeStream(b.s, s.images, prompt.len, at);
+        }
         l.len = at;
         l.fill = at;
         s.fill_at.store(@intCast(at), .monotonic);
@@ -246,7 +272,16 @@ pub const Backend = struct {
             if (mark > at and mark < end) end = mark;
         }
         const done = end == prompt.len;
-        try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
+        if (l.encoded) |*enc| {
+            if (enc.view()) |im| {
+                const chain = [_]round.Chain{.{ .slot = b.m.slot, .p0 = at, .tokens = prompt[at..end] }};
+                try round.forwardWithImages(b.m, b.k, b.s, &chain, end - at - 1, @intFromBool(done), false, im);
+            } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
+            if (done) {
+                try b.s.synchronize(); // the last chunk read them
+                l.clearImages(b.s);
+            }
+        } else try b.m.forward(b.k, b.s, prompt[at..end], at, end - at - 1, @intFromBool(done), false);
         l.base = at;
         l.tap_rows = end - at;
         l.tap_row0 = 0;
@@ -285,6 +320,7 @@ pub const Backend = struct {
     const vtable: be.Backend.VTable = .{
         .prefill = prefill,
         .prefill_step = prefillStep,
+        .prefill_whole_images = true,
         .first = first,
         .first_masked = firstMasked,
         .queue = queue,
@@ -497,7 +533,10 @@ pub const Backend = struct {
     fn release(ptr: *anyopaque, s: *lanes.Stream) void {
         const b = self(ptr);
         const i = b.slotOf(s) orelse return;
-        if (b.lanes_[i]) |*l| l.rows.deinit(b.gpa);
+        if (b.lanes_[i]) |*l| {
+            l.clearImages(b.s);
+            l.rows.deinit(b.gpa);
+        }
         b.lanes_[i] = null;
         b.streams[i] = null;
     }

@@ -343,7 +343,7 @@ test "Qwen share faults: multimodal prefix reuse, replacement/removal miss, unke
     const key_a = try t.allocator.dupe(u32, w.next);
     defer t.allocator.free(key_a);
     for (0..16) |i| key_a[4200 + i] = 0x8000_0000 | @as(u32, @intCast(0x100 + i));
-    const r_b = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a});
+    const r_b = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a}, &.{});
     defer w.x.gpa.free(r_b.plan.marks);
     try t.expectEqual(@as(u32, 4096), r_b.plan.from);
     w.seed(r_b.cache.state.ptr, key_a[0..8960]);
@@ -354,7 +354,7 @@ test "Qwen share faults: multimodal prefix reuse, replacement/removal miss, unke
     try settled(w.p);
 
     // Scenario (c): retained Image A resumes the full multimodal state at 8960 with exact recurrent bytes.
-    const r_c = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a});
+    const r_c = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_a}, &.{});
     defer w.x.gpa.free(r_c.plan.marks);
     try t.expectEqual(@as(u32, 8960), r_c.plan.from);
     try t.expectEqualSlices(u8, state_a, D.bytes(r_c.cache.state.ptr, w.e.g.stateBytes()));
@@ -362,21 +362,21 @@ test "Qwen share faults: multimodal prefix reuse, replacement/removal miss, unke
     try settled(w.p);
 
     // Scenario (d1): replacing Image A -> Image B (even under compact-key collision) rejects 8960, resumes 4096.
-    const r_d1 = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_b});
+    const r_d1 = try w.x.openImages(key_a, 16, 9100, &.{}, null, &.{img_b}, &.{});
     defer w.x.gpa.free(r_d1.plan.marks);
     try t.expectEqual(@as(u32, 4096), r_d1.plan.from);
     try t.expect(w.p.close(r_d1.cache));
     try settled(w.p);
 
     // Scenario (d2): removing the image rejects 8960 and resumes only the pre-image text prefix at 4096.
-    const r_d2 = try w.x.openImages(w.next, 16, 9100, &.{}, null, &.{});
+    const r_d2 = try w.x.openImages(w.next, 16, 9100, &.{}, null, &.{}, &.{});
     defer w.x.gpa.free(r_d2.plan.marks);
     try t.expectEqual(@as(u32, 4096), r_d2.plan.from);
     try t.expect(w.p.close(r_d2.cache));
     try settled(w.p);
 
     // Scenario (e): cache_salt isolates multimodal shared entries.
-    const r_salt = try w.x.openImages(key_a, 16, 9100, &.{}, 0xCAFE, &.{img_a});
+    const r_salt = try w.x.openImages(key_a, 16, 9100, &.{}, 0xCAFE, &.{img_a}, &.{});
     defer w.x.gpa.free(r_salt.plan.marks);
     try t.expectEqual(@as(u32, 0), r_salt.plan.from);
     try t.expect(w.p.close(r_salt.cache));

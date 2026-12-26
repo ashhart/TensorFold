@@ -4,6 +4,8 @@ import argparse
 import base64
 import hashlib
 import json
+from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -35,7 +37,7 @@ def check_reference(url, support):
                  "criteria": {"warehouse": "Stock and packing", "carrier": "Transport and delivery",
                               "payments": "Payments or refunds"}},
     }
-    # Pinned BF16 reference in docs/receipts/clef2-gb10. Preserve state key order.
+    # Pinned BF16 reference from the clef2-gb10 receipt (git history: docs/receipts/clef2-gb10). Preserve state key order.
     cases = [
         ("I think the last charge might be wrong. The app also showed an error, but checkout seems to work now.",
          313, [0.196397960, 0.284055650, 0.519546390]),
@@ -93,6 +95,7 @@ def prefill_check(url, route, invoice):
         digest.update(json.dumps(reply, sort_keys=True, allow_nan=False).encode())
         print(f"{tokens} input tokens in {elapsed:.3f}s including the decision head", flush=True)
     print(f"Clef-2 response SHA-256 {digest.hexdigest()}")
+    return digest.hexdigest()
 
 
 def solid_png(rgb):
@@ -117,15 +120,27 @@ def color_clip(reverse):
                 "! vp8enc deadline=1 threads=1 keyframe-max-dist=1 min-quantizer=0 max-quantizer=1 "
                 "! webmmux ! fdsink fd=1")
     # Seekable output lets the muxer write the duration and frame index.
-    with tempfile.TemporaryFile() as out:
-        subprocess.run(pipeline.split(), input=pixels, stdout=out, timeout=30, check=True)
-        out.seek(0)
-        clip = out.read()
+    if shutil.which("gst-launch-1.0"):
+        with tempfile.TemporaryFile() as out:
+            subprocess.run(pipeline.split(), input=pixels, stdout=out, timeout=30, check=True)
+            out.seek(0)
+            clip = out.read()
+    else:
+        # Use the same raw frames, time base and keyframe spacing on Macs with FFmpeg.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "clip.webm"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                            "-s", "64x64", "-r", "2", "-i", "pipe:0", "-c:v", "libvpx", "-g", "1",
+                            "-threads", "1", "-qmin", "0", "-qmax", "1", "-b:v", "1M", str(path)],
+                           input=pixels, timeout=30, check=True)
+            clip = path.read_bytes()
     return "data:video/webm;base64," + base64.b64encode(clip).decode("ascii")
 
 
-def check_vision(url, route, model, video):
+def check_vision(url, route, model, video, cuda_parity=False, strict_cuda=False):
     """Hold text constant while changing the visual evidence. Compare to BF16 at 0fe0dd34."""
+    replies = []
+
     def record(subject, colors, **media):
         question = "What is the " + ("" if subject == "image" else "final ") + "background color?"
         return dict(model=model, state=f"Inspect the {subject}.", raw=True, questions={
@@ -147,18 +162,23 @@ def check_vision(url, route, model, video):
         print(f"{tokens} tokens, {answer}, maximum probability shift {shift:.9g}", flush=True)
         if shift > 0.005:
             raise ValueError("Color probability outside the proposed fixture tolerance")
+        replies.append(reply)
         return reply
 
     red, blue = solid_png((255, 0, 0)), solid_png((0, 0, 255))
     colors = ("blue", "red")
     plain = record("image", colors)
     one = dict(plain, images=[red])
-    text_reply = check(plain, 129, "blue", 0.695689678)
+    # Ordered FP32 accumulation changes the text control. Keep the stock
+    # reference and all eight media bounds independent of the strict digest.
+    text_reply = check(plain, 129, "blue", 0.7057850360870361 if strict_cuda else 0.695689678)
+    if strict_cuda:
+        print("Text control shift from publisher BF16:", abs(text_reply["raw"]["color"]["probs"][0] - 0.695689678))
     red_reply = check(one, 196, "red", 0.998266935)
     check(dict(plain, images=[blue]), 196, "blue", 0.997674048)
     check(record("images", colors, images=[red, blue]), 263, "blue", 0.998034298)
     check(record("images", colors, images=[blue, red]), 263, "red", 0.998055220)
-    if video:
+    if video or cuda_parity or strict_cuda:
         for reverse, answer, alone, mixed in [(False, "white", 0.995027363, 0.996442378),
                                                (True, "black", 0.997088253, 0.996443212)]:
             body = record("video", ("black", "white"), videos=[color_clip(reverse)])
@@ -171,10 +191,19 @@ def check_vision(url, route, model, video):
         post(url, route, dict(plain, **extra), 400)
     if post(url, route, one, 200) != red_reply or post(url, route, plain, 200) != text_reply:
         raise ValueError("Color response changed after switching inputs")
+    if cuda_parity or strict_cuda:
+        # GB10 BF16 at 0a2500466, 8192 tokens, one lane, no drafts.
+        # Include the text control followed by all eight visual replies in request order.
+        checksum = hashlib.sha256(json.dumps(replies, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        print(f"Clef-2 text and visual response SHA-256 {checksum}")
+        if strict_cuda and checksum != "5a3a77b3f97dee333574956a082d3cade40e7dd90b404377e5b3ae47f99d15f0":
+            raise ValueError("Responses differ from the ordered FP32 CUDA controls")
+        if cuda_parity and checksum != "f4d1b769a1b9e730fbca30ff464a0bc8e92f3b2c4cded53b0b11ca52b2f12eea":
+            raise ValueError("Responses differ from the BF16 CUDA text and visual controls")
     print("Clef-2 visual controls, refusals and exact replay passed.")
 
 
-def run(url, reference=False, prefill=False, vision=False, video=False):
+def run(url, reference=False, prefill=False, vision=False, video=False, cuda_parity=False, strict_cuda=False):
     model = "Cloudflare/clef-2"
     route = "/v1/systemone"
     invoice = {
@@ -224,10 +253,14 @@ def run(url, reference=False, prefill=False, vision=False, video=False):
     if post(url, route, invoice, 200) != response:
         raise ValueError("Invoice changed after a different request and three refusals")
     print("Clef-2 text smoke passed with five decisions, three refusals and exact replay.")
-    if vision or video:
-        check_vision(url, route, model, video)
+    if vision or video or cuda_parity or strict_cuda:
+        check_vision(url, route, model, video, cuda_parity, strict_cuda)
     if prefill:
-        prefill_check(url, route, invoice)
+        checksum = prefill_check(url, route, invoice)
+        if strict_cuda and checksum != "22147c3a49ab753ebae8236934a6156c9a824af59fd6734e44ab1ebe76cc4de5":
+            raise ValueError("Chunk boundary responses differ from the ordered FP32 CUDA controls")
+        if cuda_parity and checksum != "1a4ae00e91e652cbc83fde25f33f1006c7c6879c727d265f32aad872514c9cdc":
+            raise ValueError("Chunk boundary responses differ from the BF16 CUDA controls")
     return check_reference(url, outage["questions"]) if reference else 0
 
 
@@ -241,6 +274,12 @@ if __name__ == "__main__":
     parser.add_argument("--check-vision", action="store_true",
                         help="check two synthetic images and a text control on a BF16 --vision service")
     parser.add_argument("--check-video", action="store_true",
-                        help="also test reversed and mixed clips using gst-launch-1.0, VP8 and WebM")
+                        help="also test reversed and mixed VP8 WebM clips using GStreamer or FFmpeg")
+    parity = parser.add_mutually_exclusive_group()
+    parity.add_argument("--check-cuda-vision", action="store_true",
+                        help="require exact GB10 BF16 text, image and video hashes, plus boundaries with --prefill")
+    parity.add_argument("--check-strict-cuda-vision", action="store_true",
+                        help="compare to the ordered FP32 CUDA diagnostic in docs/clef2/metal.md, including --prefill if set")
     args = parser.parse_args()
-    raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video))
+    raise SystemExit(run(args.url, args.check_reference, args.prefill, args.check_vision, args.check_video,
+                         args.check_cuda_vision, args.check_strict_cuda_vision))

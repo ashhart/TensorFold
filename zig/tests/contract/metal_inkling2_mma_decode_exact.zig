@@ -6,6 +6,7 @@ const host = @import("tensorfold").inkling2_metal_host.experts;
 const plan = @import("tensorfold").inkling2_metal_host.experts_plan;
 const controls = @import("metal_inkling2_mma_controls.zig");
 const rig_ = @import("rig.zig");
+const agrees = @import("metal_inkling2_decode_exact.zig").agrees;
 const label = "metal inkling2 mma MXFP8 decoder";
 
 fn exact(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, control: bool) !bool {
@@ -49,7 +50,7 @@ fn exact(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, control: bo
         for (0..256) |scale| for (0..256) |code| {
             const bits = std.mem.readInt(u16, bytes[2 * (256 * scale + code) ..][0..2], .little);
             const want: u16 = @truncate(@as(u32, @bitCast(plan.mxWeight(@intCast(code), @intCast(scale)))) >> 16);
-            if (bits != want) equal = false;
+            if (bits != want or !agrees(@intCast(code), @intCast(scale), bits)) equal = false;
         };
     }
     return equal;

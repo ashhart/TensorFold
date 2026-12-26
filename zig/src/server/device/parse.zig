@@ -26,6 +26,11 @@ pub fn macos(a: Allocator, arch: []const u8, sysctl: []const u8) !Machine {
 
 /// One PCI function from /sys/bus/pci/devices/SLOT: its class, vendor and device files, and amdgpu's VRAM size.
 pub const Pci = struct { slot: []const u8, class: []const u8, vendor: []const u8, device: []const u8, vram: []const u8 = "" };
+
+/// The PCI signal-processing controller class, used by the XDNA2 NPU.
+pub fn signalProcessingClass(class: []const u8) bool {
+    return eql(trimHex(class), "118000");
+}
 /// /proc/driver/nvidia/gpus/SLOT/information.
 pub const NvidiaInfo = struct { slot: []const u8, text: []const u8 };
 
@@ -61,8 +66,12 @@ pub fn linux(a: Allocator, arch: []const u8, t: LinuxTexts) !Machine {
     var gpus: std.ArrayList(Gpu) = .empty;
     var amd: usize = 0;
     for (t.pci) |d| {
-        // display controllers only (class 0x03xxxx): VGA, 3D (a data-center card) and other display
         const class = std.mem.trim(u8, d.class, " \r\n");
+        if (signalProcessingClass(class) and eql(trimHex(d.vendor), "1022") and std.ascii.eqlIgnoreCase(trimHex(d.device), "17f0")) {
+            m.xdna2_npus += 1;
+            continue;
+        }
+        // Display controllers (class 0x03xxxx): VGA, 3D (a data-center card) and other display.
         if (!std.mem.startsWith(u8, class, "0x03")) continue;
         const vendor = machine.vendorOf(d.vendor);
         if (vendor == .other or vendor == .apple) continue;

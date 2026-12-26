@@ -32,7 +32,7 @@ const max_lanes = gdn_lanes.gdn_lanes_max;
 
 /// A lane's DeltaNet: in place (decode), kept for a rollback (a state copy), or with pending rows (a log too).
 const Mode = enum { plain, keep, late };
-const Cfg = struct { mode: Mode = .plain, rows: usize = 0, row0: usize = 0, first: usize = 0, pending: usize = 0, slot: usize = 0 };
+const Cfg = struct { mode: Mode = .plain, rows: usize = 0, row0: usize = 0, first: usize = 0, pending: usize = 0, slot: usize = 0, keep_off: usize = 0 };
 
 fn noSums(_: c.Shape) usize {
     return 0;
@@ -202,7 +202,14 @@ pub const Lanes = struct {
                         }
                         self.len = @max(self.len, 16);
                     },
-                    .front => self.len = m * (2 * k_row + v_row + g_row) + self.lateCount() * log_len,
+                    .front => {
+                        self.len = m * (2 * k_row + v_row + g_row) + self.lateCount() * log_len;
+                        for (self.cfg[0..nl]) |*x| {
+                            if (x.mode != .late) continue;
+                            x.keep_off = self.len;
+                            self.len += x.rows * conv_c * 2 + hist;
+                        }
+                    },
                     .shift => {
                         self.len = nl * hist;
                         self.fresh_at = 0;
@@ -279,11 +286,14 @@ pub const Lanes = struct {
                     if (x.mode == .late) {
                         l.log = late_at + x.slot * log_len;
                         l.ctl = ctl;
+                        l.keep_proj = o + x.keep_off;
+                        l.keep_hist = o + x.keep_off + x.rows * conv_c * 2;
                     }
                 },
                 .chain => {
                     l.state = o + self.fresh_at + i * state_len;
-                    if (x.mode != .plain) l.state_out = o + self.fresh_at + (self.shape.rows + x.slot) * state_len;
+                    const null_late = x.mode == .late and self.lateSlot(i) % 2 == 0;
+                    if (x.mode != .plain and !null_late) l.state_out = o + self.fresh_at + (self.shape.rows + x.slot) * state_len;
                     if (x.mode == .late) {
                         l.log = self.ins[4] + self.lateSlot(i) * log_len;
                         l.ctl = ctl;
@@ -369,6 +379,8 @@ pub const Lanes = struct {
                         a.add(l.log);
                         a.add(l.ctl);
                         a.add(cint(lr));
+                        a.add(l.keep_proj);
+                        a.add(l.keep_hist);
                     } else for ([_]u64{ o + m * k_row + r0 * k_row, o + 2 * m * k_row + r0 * v_row, o + m * (2 * k_row + v_row) + r0 * g_row }) |v| a.add(v);
                     try cuda.launch.launch(if (l.log != 0) self.f.front_log else self.f.front, .{ .grid = .{ .x = @intCast(x.rows), .y = nk + nv }, .block = .{ .x = 256 } }, self.rig.s, &a);
                 },

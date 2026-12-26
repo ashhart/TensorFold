@@ -7,6 +7,8 @@ fn Rules(comptime Rule: type) type {
     return struct {
         const all = [_]Rule{
             .{ .name = "TF_EXL3_DISP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs EXL3 dispatch and barrier totals; default 0)" },
+            .{ .name = "TF_INK2_KV_SPLICE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables opt-in Inkling 2 Mini zero-RoPE delete-only copy-on-write KV splice; default 0)" },
+            .{ .name = "TF_INK2_KV_SPLICE_ZERO", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 routes exact prefix hits through copy-on-write 0-length hole KV splice for parity testing; default 0)" },
             .{ .name = "TF_INK_AUTO_DRAFTER", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 auto-loads a bundled Inkling 2 Mini drafter/ or dflash2/ DFlash2 sidecar when --drafter is omitted; default 1)" },
             .{ .name = "TF_INK_DF2_CHANCES", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 records DFlash2 draft token probabilities; default 0)" },
             .{ .name = "TF_INK_DF2_CONF_LOG", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs DFlash2 confidence; default 0)" },
@@ -28,6 +30,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_INK_STAGE_MS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 splits pass stages into separate command buffers for stagems logging; default 0)" },
             .{ .name = "TF_INK_STAGE_MS_PREFILL", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0)" },
             .{ .name = "TF_INK_TAIL_HASH", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs prefill tail hidden hash; default 0)" },
+            .{ .name = "TF_INKLING2_PACK_VRAM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 packs permanent CUDA Inkling 2 Mini boot and reserved buffers via cuda.pack.Pack VMM or cuMemAlloc fallback; default 0)" },
             .{ .name = "TF_INKLING2_PROMPT_ROWS", .scope = .cuda, .kind = .u32, .min = 2048, .max = 8192, .forms = "integer 2048..8192 (CUDA Inkling 2 Mini prompt pass-row cap for 32 GB GPUs, 64-aligned; default 8192)" },
             .{ .name = "TF_INKLING2_SLIDING_V2", .scope = .cuda, .kind = .u32, .min = 0, .max = 2, .forms = "0, 1 or 2 (0 keeps default tf_ink2_attn; 1 enables 4-warp collaborative 64-key split-KV sliding decode; 2 enables 4-warp collaborative 256-key sliding decode; default 0)" },
             .{ .name = "TF_INKLING2_UNIT_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 takes Inkling 2 Mini's prompt projections, sliding-layer prompt attention, routed experts, depth mix and logits on the M5 opt-in kernels; default 0 keeps main's kernels)" },

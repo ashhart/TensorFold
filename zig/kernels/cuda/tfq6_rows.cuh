@@ -147,7 +147,7 @@ __device__ void tfq6_decode_a16_rows_impl(
 
 // A16 Split-K decode of 2-8 rows/block (grid=(N>>7, split_k, groups)): matches tf_tfq6_decode_a16 per row.
 #define DEFINE_TFQ6_ROWS_KERNEL(R) \
-extern "C" __global__ __launch_bounds__(256, 3) void tf_tfq6_decode_a16_rows_r##R( \
+extern "C" __global__ __launch_bounds__(256, 2) void tf_tfq6_decode_a16_rows_r##R( \
     const uint32_t* words, const uint16_t* scales, const uint16_t* su, const uint16_t* sv, \
     const void* x, void* out, float* partials, uint32_t N, uint32_t C, uint32_t orig_N, uint32_t orig_C, \
     uint32_t ldx, uint32_t ldo, uint32_t split_k, uint32_t in_f32, uint32_t out_f32, uint32_t rows, uint32_t per_block \

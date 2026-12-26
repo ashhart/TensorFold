@@ -11,6 +11,7 @@ const tool_json_cut = @import("tool_json_cut.zig");
 const tool_minimax = @import("tool_minimax.zig");
 const tool_json_close = @import("tool_json_close.zig");
 const tool_glm_stream = @import("tool_glm_stream.zig");
+const xml = @import("tool_xml_stream.zig");
 const tool_params = @import("tool_params.zig");
 const tool_policy = @import("tool_policy.zig");
 const tool_specs = @import("tool_specs.zig");
@@ -20,39 +21,6 @@ const Allocator = std.mem.Allocator;
 pub const TextFilter = tool_policy.TextFilter;
 pub const Policy = tool_policy.Policy;
 const space = reply_text.isSpaceByte;
-/// ``\s*<TAG=([^>\n]+)>\n?`` at the start of ``rest``: the name and the bytes matched.
-fn opening(rest: []const u8, tag: []const u8, scanned: *usize) ?struct { name: []const u8, len: usize, newline: bool } {
-    const previous = scanned.*;
-    scanned.* = 0;
-    var i: usize = 0;
-    while (i < rest.len and space(rest[i])) i += 1;
-    if (!std.mem.startsWith(u8, rest[i..], tag)) return null;
-    i += tag.len;
-    const start = i;
-    i = @max(i, @min(previous, rest.len));
-    while (i < rest.len and rest[i] != '>' and rest[i] != '\n') i += 1;
-    if (i >= rest.len) scanned.* = i;
-    if (i == start or i >= rest.len or rest[i] != '>') return null;
-    const name = rest[start..i];
-    i += 1;
-    const newline = i < rest.len and rest[i] == '\n';
-    return .{ .name = name, .len = i + @intFromBool(newline), .newline = newline };
-}
-/// ``\s*TEXT`` at the start of ``rest``: bytes matched.
-fn closing(rest: []const u8, text: []const u8) ?usize {
-    var i: usize = 0;
-    while (i < rest.len and space(rest[i])) i += 1;
-    return if (std.mem.startsWith(u8, rest[i..], text)) i + text.len else null;
-}
-/// ``rest`` after spaces is empty, a tag's prefix, or a ``<parameter=`` tag whose name is still arriving.
-fn moreTag(rest: []const u8) bool {
-    var i: usize = 0;
-    while (i < rest.len and space(rest[i])) i += 1;
-    const tail = rest[i..];
-    if (tail.len == 0) return true;
-    if (std.mem.startsWith(u8, "</function>", tail) or std.mem.startsWith(u8, "<parameter=", tail)) return true;
-    return std.mem.startsWith(u8, tail, "<parameter=") and std.mem.indexOfAny(u8, tail[11..], ">\n") == null;
-}
 /// Streams XML, GLM and DSML argument deltas, else whole envelopes at their closers, matching the final parser.
 pub const Streamer = struct {
     a: Allocator,
@@ -70,6 +38,7 @@ pub const Streamer = struct {
     held: usize = 0, // trailing value bytes retained in the reply
     streamed: bool = false,
     opening_scanned: usize = 0, // relative bytes of an incomplete XML name already examined
+    xml_value: xml.Value = .{ .at = 0 }, // the open XML value's end, read once from where the last feed stopped
     searched: usize = 0, // the answer is only ever extended, so prose already searched holds no opener
     tools: []const Value,
     dsml_start: ?usize = null,
@@ -79,6 +48,7 @@ pub const Streamer = struct {
     buffered_start: usize = 0,
     buffered_close: []const u8 = "",
     glm: tool_glm_stream.Glm = .{},
+    minimax: tool_minimax.Memo = .{}, // the open MiniMax block, read on from where the last feed stopped
     dsml: tool_dsml_stream.Dsml = .{},
     json_closer: tool_json_close.Closer = .{ .at = 0 },
     code: reply_code.Scanner = .{},
@@ -237,7 +207,7 @@ pub const Streamer = struct {
                     }
                 },
                 .call => {
-                    if (opening(rest, "<function=", &s.opening_scanned)) |m| {
+                    if (xml.opening(rest, "<function=", &s.opening_scanned)) |m| {
                         const lower = try std.ascii.allocLowerString(s.a, reply_text.pyStrip(m.name));
                         const name = s.known.get(lower) orelse {
                             s.buffered_close = "</tool_call>";
@@ -277,7 +247,7 @@ pub const Streamer = struct {
                 .buffered => {
                     const tail = s.buffered_close;
                     const json_envelope = std.mem.eql(u8, tail, "</tool_call>");
-                    const found: ?usize = if (json_envelope) s.json_closer.next(text) else blk: {
+                    const found: ?usize = if (json_envelope) s.json_closer.next(text, s.finished) else blk: {
                         const from = @max(s.pos, s.dsml_searched -| (tail.len - 1));
                         break :blk std.ascii.findIgnoreCasePos(text, from, tail);
                     };
@@ -292,19 +262,18 @@ pub const Streamer = struct {
                     if (parsed.calls) |calls| try s.emitCalls(calls, out);
                 },
                 .minimax => {
-                    if (s.buffered_start > text.len or !std.mem.startsWith(u8, text[s.buffered_start..], tool_minimax.open)) {
-                        s.pos = @min(s.buffered_start, text.len);
-                        s.searched = s.pos;
-                        s.code.jumpTo(s.pos);
-                        s.state = .outside;
-                        continue;
-                    }
-                    const end = std.mem.indexOfPos(u8, text, s.buffered_start + tool_minimax.open.len, tool_minimax.close) orelse return;
-                    s.pos = end + tool_minimax.close.len;
+                    const kept = s.buffered_start <= text.len and std.mem.startsWith(u8, text[s.buffered_start..], tool_minimax.open);
+                    // read as tool_minimax.dsml reads it; rewritten since, or refused, read on past its own text
+                    const read: tool_minimax.Read = if (kept) try s.minimax.read(s.a, text, s.buffered_start, &s.schemas) else .{ .refused = s.buffered_start };
+                    if (read == .more) return;
+                    s.pos = @min(if (read == .done) read.done.end else read.refused, text.len);
                     s.searched = s.pos;
                     s.state = .outside;
-                    const converted = try tool_minimax.dsml(s.a, text[s.buffered_start..s.pos], s.tools);
-                    const parsed = try tool_parse.parse(s.a, converted, s.tools, null);
+                    if (read == .refused) {
+                        s.code.jumpTo(s.pos);
+                        continue;
+                    }
+                    const parsed = try tool_parse.parse(s.a, read.done.dsml, s.tools, null);
                     if (parsed.calls) |calls| try s.emitCalls(calls, out);
                 },
                 .function => {
@@ -312,7 +281,7 @@ pub const Streamer = struct {
                     while (s.pos < text.len and space(text[s.pos])) s.pos += 1;
                     if (s.pos != before) s.opening_scanned = 0;
                     const between = text[s.pos..];
-                    if (opening(between, "<parameter=", &s.opening_scanned)) |m| {
+                    if (xml.opening(between, "<parameter=", &s.opening_scanned)) |m| {
                         const key = reply_text.pyStrip(m.name);
                         s.value_schema = try tool_params.schemaOf(&s.schemas, s.current, key, s.a);
                         s.typed = try typedSchema(s.a, s.value_schema);
@@ -321,18 +290,19 @@ pub const Streamer = struct {
                         try out.append(s.a, try s.args(try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, if (s.typed) ":" else ":\"" })));
                         s.args_open = true;
                         s.pos += m.len;
+                        s.xml_value = .init(s.pos, m.name);
                         s.state = .value;
                         s.lead = !m.newline;
                         s.held = 0;
                         continue;
                     }
-                    if (closing(between, "</function>")) |n| {
+                    if (xml.closing(between, "</function>")) |n| {
                         try out.append(s.a, try s.args(if (s.args_open) "}" else "{}"));
                         s.pos += n;
                         s.state = .closing;
                         continue;
                     }
-                    if (moreTag(between)) return;
+                    if (xml.moreTag(between, s.opening_scanned != 0)) return;
                     // the parser rejects this envelope: its rest is text, and the next call can still stream
                     if (s.args_open) {
                         try out.append(s.a, try s.args("}"));
@@ -343,8 +313,14 @@ pub const Streamer = struct {
                 },
                 .value => {
                     const tail = "</parameter>";
-                    const end = reply_text.findTag(rest, 0, tail);
-                    const chunk = if (end) |e| rest[0..e] else rest[0..trimTail(rest, tail.len)];
+                    const seen = s.xml_value.read(text, s.finished and !s.cutting);
+                    const end: ?usize = switch (seen) {
+                        .more => null,
+                        .closed, .ended => |at| at - s.pos,
+                    };
+                    // the bytes from a stray closer on wait for the value's end: value text, or past the envelope
+                    const open_len = if (s.xml_value.stray) |at| at - s.pos else trimTail(rest, tail.len);
+                    const chunk = if (end) |e| rest[0..e] else rest[0..open_len];
                     const held_from = s.pos - s.held;
                     s.pos += chunk.len;
                     var piece = text[held_from..s.pos];
@@ -374,11 +350,19 @@ pub const Streamer = struct {
                         const v = try tool_params.decode(s.a, s.buffer.items, s.value_schema, true);
                         try out.append(s.a, try s.args(try json.stringify(s.a, v, .{ .ascii = false, .compact = true })));
                     } else try out.append(s.a, try s.args("\""));
+                    if (seen == .ended) {
+                        // the whole reply ends the envelope at its stray closer, so the next call can still stream
+                        try out.append(s.a, try s.args("}"));
+                        s.args_open = false;
+                        s.pos += "</tool_call>".len;
+                        s.state = .outside;
+                        continue;
+                    }
                     s.pos += tail.len;
                     s.state = .function;
                 },
                 .closing => {
-                    if (closing(rest, "</tool_call>")) |n| {
+                    if (xml.closing(rest, "</tool_call>")) |n| {
                         s.pos += n;
                         s.state = .outside;
                         continue;
@@ -413,7 +397,7 @@ pub const Streamer = struct {
     /// One GLM state-machine step: whether ``feed`` goes on with the state the step left.
     fn glmStep(s: *Streamer, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!bool {
         if (!s.cutting and tool_glm_stream.candidate(s.glm, text)) {
-            const end = tool_glm_stream.complete(&s.glm, text) orelse return false;
+            const end = tool_glm_stream.complete(&s.glm, text, s.finished) orelse return false;
             const parsed = try tool_parse.parse(s.a, text[s.buffered_start..end], s.tools, null);
             if (parsed.calls != null) {
                 const before = out.items.len;
@@ -597,4 +581,5 @@ const wrap = @import("tool_parse.zig").wrapCalls;
 test {
     _ = @import("tool_stream_test.zig");
     _ = @import("tool_stream_scale_test.zig");
+    _ = @import("tool_xml_stream.zig");
 }

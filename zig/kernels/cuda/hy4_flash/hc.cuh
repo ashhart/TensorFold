@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../common/reduce.cuh"
+#include "parts.cuh"
 #include <cuda_bf16.h>
 
 namespace hy4_hc {
@@ -9,11 +10,7 @@ constexpr int kStreams = 4;
 constexpr int kThreads = 256;
 constexpr int kWarps = kThreads / 32;
 
-__device__ __forceinline__ float bf(unsigned short bits) { return __uint_as_float((unsigned)bits << 16); }
-
-__device__ __forceinline__ unsigned short round_bf(float v) { return __bfloat16_as_ushort(__float2bfloat16_rn(v)); }
-
-__device__ __forceinline__ float round_bf_f(float v) { return bf(round_bf(v)); }
+using hy4s::bf, hy4s::round_bf, hy4s::round_bf_f;
 
 // Row sums over the block via xor halving and warp fold; BF16=true plants reduced-precision sums.
 template <int N, bool BF16>

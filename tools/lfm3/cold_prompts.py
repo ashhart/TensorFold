@@ -4,7 +4,7 @@ import hashlib
 import json
 import pathlib
 
-SHA256 = pathlib.Path(__file__).resolve().parents[2] / "docs/receipts/lfm3/cold-prompt-sha256.json"
+SHA256 = pathlib.Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "evidence" / "cold-prompt-sha256.json"
 LENGTHS = (2048, 8192, 32768, 65536)
 PREFIX = "A public benchmark fixture. Explain this sequence.\n"
 # The chat template's header and the prefix render to 13 tokens, the trailer to 7, each repeated word to token 23018.

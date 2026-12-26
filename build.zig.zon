@@ -1,9 +1,17 @@
 .{
     .name = .tensorfold,
-    .version = "1.4.8",
+    .version = "1.4.10",
     .fingerprint = 0xb6dc5a482d53980a, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{
+        // Optional companion package (ashhart/tf-myelin): fetched ONLY on explicit `-Dmyelin=true`
+        // without `-Dmyelin-path=<dir>`. Update URL and hash when ashhart/tf-myelin is tagged.
+        .tf_myelin = .{
+            .url = "https://github.com/ashhart/tf-myelin/archive/refs/tags/v0.2.0.tar.gz",
+            .hash = "tf_myelin-0.2.0-axsIMGz7JQCbtMSIPy1Sock4bUvsselS6BDcU_Npprhs",
+            .lazy = true,
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

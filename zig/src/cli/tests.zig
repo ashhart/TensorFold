@@ -9,6 +9,7 @@ test {
     _ = @import("info_qwen4.zig");
     _ = @import("info_row_signs.zig");
     _ = @import("info_tfq.zig");
+    _ = @import("info_utq.zig");
     _ = @import("fitq_info_test.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
@@ -24,6 +25,7 @@ test {
     _ = @import("pull_tfq5_test.zig");
     _ = @import("rm.zig");
     _ = @import("rm_test.zig");
+    _ = @import("delta_test.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_encode.zig");
     _ = @import("tfq3_test.zig");
@@ -38,6 +40,7 @@ test {
     _ = @import("dsv41_handoff.zig");
     _ = @import("refusal_hints.zig");
     _ = @import("doctor.zig");
+    _ = @import("doctor_golden10_test.zig"); // needs `core`, which the doctor-only test roots lack
     _ = @import("update_test.zig");
     _ = @import("cluster_wizard_test.zig");
     _ = @import("refusal_hints_test.zig");

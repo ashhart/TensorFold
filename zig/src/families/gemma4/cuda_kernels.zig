@@ -23,11 +23,14 @@ pub const Kernels = struct {
     ple: @import("cuda_ple.zig").PleRows,
     /// gemma4_moe.cu + experts/experts_pack: 26B-A4B MoE and Wave 3 fused head + argmax.
     moe: moe.MoeKernels,
+    /// window_vonly.cu, loaded by cuda_native only under TF_GEMMA4_V_ONLY=1.
+    vo: ?cuda.window_vonly.VOnly = null,
 
     pub fn load(ctx: *const cuda.Context) !Kernels {
         const d = ctx.d;
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var k: Kernels = undefined;
+        k.vo = null;
         const kk = cuda.kernels;
         const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.sample, kk.tree_round, kk.affine8, kk.affine_prefill };
         var loaded: usize = 0;
@@ -68,6 +71,7 @@ pub const Kernels = struct {
 
     pub fn deinit(k: *Kernels) void {
         k.moe.unload();
+        if (k.vo) |*v| v.unload();
         k.ple.unload();
         k.act.unload();
         k.win.unload();

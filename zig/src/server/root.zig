@@ -105,8 +105,14 @@ test {
     _ = @import("reply_text.zig");
     _ = @import("reply_stops.zig");
     _ = @import("reply_incremental_test.zig");
+    _ = @import("fast_sse/detok_test.zig");
+    _ = @import("fast_sse/frame_test.zig");
+    _ = @import("fast_sse/stream_test.zig");
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");
+    _ = @import("recipient_grammar_test.zig");
+    _ = @import("recipient_logprobs_test.zig");
+    _ = @import("muse_schema_test.zig");
     _ = @import("tool_parse.zig");
     _ = @import("tool_protocol_security_test.zig");
     _ = @import("tool_parse_bounds_test.zig");
@@ -115,6 +121,7 @@ test {
     _ = @import("tool_mistral.zig");
     _ = @import("tool_lfm2_stream_test.zig");
     _ = @import("tool_minimax.zig");
+    _ = @import("tool_minimax_route_test.zig");
     _ = @import("tool_stream.zig");
     _ = @import("tool_params.zig");
     _ = @import("tool_grammar.zig");
@@ -143,6 +150,7 @@ test {
     _ = @import("moe_topk_cli_test.zig");
     _ = @import("cli_spill_age_test.zig");
     _ = @import("cli_gpu_flags.zig");
+    _ = @import("cli_dsv41.zig");
     _ = @import("cli_profile_test.zig");
     _ = @import("compact_at_cli_test.zig");
     _ = @import("handover_cli_test.zig");
@@ -209,6 +217,7 @@ test {
     _ = @import("clef_systemone_test.zig");
     _ = @import("memory_routes.zig");
     _ = @import("process_memory.zig");
+    _ = @import("process_energy.zig");
     _ = @import("process_resident.zig");
     _ = @import("log.zig");
     _ = @import("log_test.zig");
@@ -256,6 +265,7 @@ test {
     _ = @import("tool_json_cut_routes_test.zig");
     _ = @import("tool_glm_stream_test.zig");
     _ = @import("tool_glm_commit_test.zig");
+    _ = @import("tool_span_close_test.zig");
     _ = @import("tool_glm_messages_test.zig");
     _ = @import("tool_dsml_stream_test.zig");
     _ = @import("tool_dsml_reply_test.zig");
@@ -287,6 +297,7 @@ test {
     _ = @import("tool_prose_code_http_test.zig");
     _ = @import("compact.zig");
     _ = @import("compact_test.zig");
+    _ = @import("rewind_cuts_test.zig");
     _ = @import("private_files_test.zig");
     _ = @import("compact_auto_test.zig");
     _ = @import("request_log.zig");
@@ -357,7 +368,8 @@ test {
     _ = @import("cli_slide_drift_test.zig");
     _ = @import("cli_variant_test.zig");
     _ = @import("myelin_test.zig");
-    _ = @import("myelin_route_test.zig");
+    _ = @import("myelin_hive_route_test.zig");
+    _ = @import("myelin_hive_console_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");
@@ -568,4 +580,5 @@ test {
     _ = @import("images_edits_test.zig");
     _ = @import("oecp_test.zig");
     _ = @import("server_gpa.zig");
+    _ = @import("gguf_serve_test.zig");
 }

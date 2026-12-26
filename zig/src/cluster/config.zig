@@ -491,8 +491,11 @@ fn checkModel(c: Config, m: Model, probs: *Problems) void {
         for (m.prefill) |p| for (m.decode) |d| if (std.mem.eql(u8, p, d)) probs.add("models.{s}: {s} is both a prefill and a decode node", .{ m.id, p });
         for (m.prefill) |p| if (c.find(p) == null) probs.add("models.{s}.prefill: \"{s}\" is not a node", .{ m.id, p });
         for (m.decode) |p| if (c.find(p) == null) probs.add("models.{s}.decode: \"{s}\" is not a node", .{ m.id, p });
+        checkUniqueRanks(m.id, "prefill", m.prefill, probs);
+        checkUniqueRanks(m.id, "decode", m.decode, probs);
         return;
     }
+    checkUniqueRanks(m.id, "nodes", members, probs);
     if (m.prefill.len > 0 or m.decode.len > 0) probs.add("models.{s}: prefill and decode lists need \"mode\": \"disaggregated\"", .{m.id});
     if (l.tensor > 0 and l.pipeline > 0 and l.tensor * l.pipeline != n) probs.add("models.{s}.parallel: tensor {d} x pipeline {d} must equal its {d} nodes", .{ m.id, l.tensor, l.pipeline, n });
     if (l.tensor > 0 and n % l.tensor != 0) probs.add("models.{s}.parallel.tensor: {d} does not divide its {d} nodes", .{ m.id, l.tensor, n });
@@ -508,6 +511,18 @@ fn checkModel(c: Config, m: Model, probs: *Problems) void {
             const b_idx = c.find(x) orelse continue;
             if (c.nodes[a_idx].backend == c.nodes[b_idx].backend) continue;
             probs.add("models.{s}: {s} ({s}) and {s} ({s}) share a tensor-parallel group; Metal and CUDA kernels give different bits, so put each backend in its own pipeline stage or use \"mode\": \"disaggregated\"", .{ m.id, group[0], @tagName(c.nodes[a_idx].backend), x, @tagName(c.nodes[b_idx].backend) });
+        }
+    }
+}
+
+/// Rank numbers follow the declared node names, independent of their host addresses.
+fn checkUniqueRanks(model_id: []const u8, field: []const u8, rank_names: []const []const u8, probs: *Problems) void {
+    for (rank_names, 0..) |name, i| {
+        for (rank_names[0..i]) |earlier| {
+            if (std.mem.eql(u8, name, earlier)) {
+                probs.add("models.{s}.{s}: node \"{s}\" is listed more than once", .{ model_id, field, name });
+                break;
+            }
         }
     }
 }

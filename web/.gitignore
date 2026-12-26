@@ -7,3 +7,5 @@ __pycache__/
 ui/node_modules/
 *.egg-info/
 ui/tsconfig.tsbuildinfo
+pocket/*.gguf
+pocket/*.gguf.part

@@ -270,34 +270,37 @@ tf_mg_q4_gate_up_swiglu_m64(const uint16_t* __restrict__ x,
     }
 }
 
-// 4-warp BM=64 x BN=64 fused Q+K+V+Gate prefill kernel (16 KiB SMEM, 0-spill).
+// 4-warp BM=64 x BN=64 fused Q+K+V+Gate prefill/split-K kernel (16 KiB SMEM, 0-spill, 0-ULP vs qkvg_mma).
 extern "C" __global__ void __launch_bounds__(128)
 tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
                   const uint32_t* __restrict__ wq, const uint32_t* __restrict__ soq, uint16_t* __restrict__ oq, int Nq,
                   const uint32_t* __restrict__ wk, const uint32_t* __restrict__ sok, uint16_t* __restrict__ ok, int Nk,
                   const uint32_t* __restrict__ wv, const uint32_t* __restrict__ sov, uint16_t* __restrict__ ov, int Nv,
                   const uint32_t* __restrict__ wg, const uint32_t* __restrict__ sog, uint16_t* __restrict__ og, int Ng,
-                  int M, int K) {
+                  float* __restrict__ sk_buf, int M, int K, int splits) {
     __shared__ uint16_t s_x[2][64][64];
     const int bq = (Nq + 63) >> 6;
     const int bk = (Nk + 63) >> 6;
     const int bv = (Nv + 63) >> 6;
     int by = static_cast<int>(blockIdx.y);
+    const int sp = static_cast<int>(blockIdx.z);
+    const int n_tot = Nq + Nk + Nv + Ng;
     const uint32_t* w_mma = wq;
     const uint32_t* w_so = soq;
     uint16_t* out = oq;
     int N = Nq;
+    int col_off = 0;
     if (by >= bq) {
         by -= bq;
         if (by < bk) {
-            w_mma = wk; w_so = sok; out = ok; N = Nk;
+            w_mma = wk; w_so = sok; out = ok; N = Nk; col_off = Nq;
         } else {
             by -= bk;
             if (by < bv) {
-                w_mma = wv; w_so = sov; out = ov; N = Nv;
+                w_mma = wv; w_so = sov; out = ov; N = Nv; col_off = Nq + Nk;
             } else {
                 by -= bv;
-                w_mma = wg; w_so = sog; out = og; N = Ng;
+                w_mma = wg; w_so = sog; out = og; N = Ng; col_off = Nq + Nk + Nv;
             }
         }
     }
@@ -312,6 +315,9 @@ tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
     const int n1 = n_tile1 * 8;
     const int n_tiles = (N + 7) >> 3;
     const int n_groups = K >> 8;
+    const int grp0 = (sp * n_groups) / splits;
+    const int grp1 = ((sp + 1) * n_groups) / splits;
+    if (grp0 >= grp1) return;
 
     float d0[4][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f},
                       {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
@@ -319,24 +325,25 @@ tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
                       {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
 
     const uint4* w_v4 = reinterpret_cast<const uint4*>(w_mma);
-    mg_q4::cp_x_m64_k64(s_x[0], x, m_base, M, K, 0);
-    uint32_t so0_c = (n0 < N) ? __ldg(w_so + n_tile0 * 8 + g) : 0u;
-    uint32_t so1_c = (n1 < N) ? __ldg(w_so + n_tile1 * 8 + g) : 0u;
-    uint4 w0_c = (n0 < N) ? __ldg(w_v4 + n_tile0 * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
-    uint4 w1_c = (n1 < N) ? __ldg(w_v4 + n_tile1 * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    const int64_t gbase0 = static_cast<int64_t>(grp0) * n_tiles;
+    mg_q4::cp_x_m64_k64(s_x[0], x, m_base, M, K, grp0 << 8);
+    uint32_t so0_c = (n0 < N) ? __ldg(w_so + (gbase0 + n_tile0) * 8 + g) : 0u;
+    uint32_t so1_c = (n1 < N) ? __ldg(w_so + (gbase0 + n_tile1) * 8 + g) : 0u;
+    uint4 w0_c = (n0 < N) ? __ldg(w_v4 + (gbase0 + n_tile0) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
+    uint4 w1_c = (n1 < N) ? __ldg(w_v4 + (gbase0 + n_tile1) * 64 + lane) : make_uint4(0u, 0u, 0u, 0u);
     tf_common::cp_wait<0>();
     __syncthreads();
 
     int stage = 0;
-    const int total_chunks = n_groups * 4;
+    const int total_chunks = (grp1 - grp0) * 4;
     for (int ci = 0; ci < total_chunks; ++ci) {
         if (ci + 1 < total_chunks) {
-            mg_q4::cp_x_m64_k64(s_x[stage ^ 1], x, m_base, M, K, (ci + 1) * 64);
+            mg_q4::cp_x_m64_k64(s_x[stage ^ 1], x, m_base, M, K, (grp0 << 8) + (ci + 1) * 64);
         }
         uint4 w0_n = w0_c, w1_n = w1_c;
         uint32_t so0_n = so0_c, so1_n = so1_c;
         if ((ci & 1) == 1 && ci + 1 < total_chunks) {
-            const int ngrp = (ci + 1) >> 2;
+            const int ngrp = grp0 + ((ci + 1) >> 2);
             const int nhalf = ((ci + 1) >> 1) & 1;
             const int64_t ngb = static_cast<int64_t>(ngrp) * n_tiles;
             if (n0 < N) w0_n = __ldg(w_v4 + (ngb + n_tile0) * 64 + nhalf * 32 + lane);
@@ -383,12 +390,18 @@ tf_mg_q4_qkvg_m64(const uint16_t* __restrict__ x,
         stage ^= 1;
     }
 
+    void* dst = (splits == 1)
+                    ? static_cast<void*>(out)
+                    : static_cast<void*>(sk_buf + static_cast<int64_t>(sp) * static_cast<int64_t>(M) * n_tot);
+    const int dst_f32 = (splits == 1) ? 0 : 1;
+    const int dst_N = (splits == 1) ? N : n_tot;
+    const int dst_col = (splits == 1) ? 0 : col_off;
     if (n0 < N) {
 #pragma unroll
-        for (int tm = 0; tm < 4; ++tm) mg_q4::store_mma_tile(out, 0, M, N, m_base + tm * 16, n0, g, t, d0[tm][0], d0[tm][1], d0[tm][2], d0[tm][3]);
+        for (int tm = 0; tm < 4; ++tm) mg_q4::store_mma_tile(dst, dst_f32, M, dst_N, m_base + tm * 16, dst_col + n0, g, t, d0[tm][0], d0[tm][1], d0[tm][2], d0[tm][3]);
     }
     if (n1 < N) {
 #pragma unroll
-        for (int tm = 0; tm < 4; ++tm) mg_q4::store_mma_tile(out, 0, M, N, m_base + tm * 16, n1, g, t, d1[tm][0], d1[tm][1], d1[tm][2], d1[tm][3]);
+        for (int tm = 0; tm < 4; ++tm) mg_q4::store_mma_tile(dst, dst_f32, M, dst_N, m_base + tm * 16, dst_col + n1, g, t, d1[tm][0], d1[tm][1], d1[tm][2], d1[tm][3]);
     }
 }

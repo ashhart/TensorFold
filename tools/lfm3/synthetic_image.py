@@ -2,7 +2,8 @@
 """Generate the synthetic LFM3-VL image fixture and its token fixture, and check both against their pinned identities.
 
 Every pixel comes from integer formulas in this file and the PNG is written with stored (uncompressed) deflate blocks, so
-the bytes do not depend on a zlib build. Nothing here is third-party content; see docs/receipts/lfm3/synthetic-image-fixture.json.
+the bytes do not depend on a zlib build. The committed PNG is a 6x-downsampled 50 x 34 view kept small in the checkout, so the
+pins are the 1/36 of the raster that file carries. Nothing here is third-party content; see tools/tests/fixtures/evidence/.
 """
 import argparse
 import hashlib
@@ -17,10 +18,12 @@ import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "docs/receipts/lfm3/synthetic-image-fixture.json"
-PNG = ROOT / "docs/receipts/lfm3/synthetic-image-input.png"
-PHOTO_RECEIPT = ROOT / "docs/receipts/lfm3/real-image-fp64.json"
+FIXTURES = ROOT / "tools" / "tests" / "fixtures" / "evidence"
+MANIFEST = FIXTURES / "synthetic-image-fixture.json"
+PNG = FIXTURES / "synthetic-image-input.png"
+PHOTO_RECEIPT = FIXTURES / "real-image-fp64.json"
 WIDTH, HEIGHT = 300, 200
+PNG_STEP = 6  # The committed PNG samples every sixth row and column of the generator raster.
 IMAGE_ROWS = 70  # a 14 x 20 patch grid after the processor's 65,536-pixel floor, merged 2 x 2
 ANSWER = "The image contains a circle."
 PHOTO_ANSWER = "The image contains a cat."
@@ -140,25 +143,39 @@ def rgb() -> bytes:
     return bytes(c for y in range(HEIGHT) for x in range(WIDTH) for c in pixel(x, y))
 
 
+def sampled() -> bytes:
+    """The raster every sixth row and column, row by row, three bytes a pixel."""
+    return bytes(c for y in range(0, HEIGHT, PNG_STEP) for x in range(0, WIDTH, PNG_STEP) for c in pixel(x, y))
+
+
 def chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def stored_zlib(data: bytes) -> bytes:
-    """A zlib stream of stored blocks: byte-identical on every platform."""
-    out = bytearray(b"\x78\x01")
+def _stored_blocks(data: bytes) -> bytes:
+    """Stored deflate blocks with Adler-32 appended: the payload a zlib wrapper carries."""
+    out = bytearray()
     for at in range(0, max(len(data), 1), 65535):
         block = data[at:at + 65535]
         out += struct.pack("<BHH", int(at + 65535 >= len(data)), len(block), len(block) ^ 0xFFFF) + block
     return bytes(out) + struct.pack(">I", zlib.adler32(data))
 
 
+def stored_zlib(data: bytes) -> bytes:
+    """A zlib stream of stored blocks: byte-identical on every platform."""
+    return b"\x78\x01" + _stored_blocks(data)
+
+
 def png() -> bytes:
-    """8-bit RGB, no interlace, filter 0 on every row."""
-    raster = rgb()
-    stride = WIDTH * 3
-    rows = b"".join(b"\x00" + raster[y * stride:(y + 1) * stride] for y in range(HEIGHT))
-    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+    """The committed 50 x 34 PNG: every sixth row and column of the raster, filter 0, stored deflate blocks."""
+    return png_of(sampled(), len(range(0, WIDTH, PNG_STEP)), len(range(0, HEIGHT, PNG_STEP)))
+
+
+def png_of(raster: bytes, width: int, height: int) -> bytes:
+    """A filter-0 PNG of one RGB raster, held as a committed fixture so it costs stored deflate bytes, not a zlib build."""
+    stride = width * 3
+    rows = b"".join(b"\x00" + raster[y * stride:(y + 1) * stride] for y in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", stored_zlib(rows)) + chunk(b"IEND", b"")
 
 

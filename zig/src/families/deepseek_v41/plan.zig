@@ -562,3 +562,39 @@ test "TF_DSV41_FLOAT_LINEAR leaves a dense projection with rotation scales refus
         try testing.expectError(error.UnsupportedDenseProjection, b.group(spec.proj, prefix, spec.split, spec.k, spec.n));
     }
 }
+
+test "TF_DSV41_FLOAT_LINEAR plans a dense F16 or BF16 engram.wkv as a native; off, it is refused as before" {
+    const a = testing.allocator;
+    const c: Config = .{};
+    const prefix = "layers.14.engram.wkv";
+    var spec: names.GroupSpec = undefined;
+    for ((try names.blockGroups(&c, 14, 0, 1, false)).items()) |s| if (s.proj == .engram_wkv) {
+        spec = s;
+    };
+    // off: F16 and BF16 alike reach the trellis loader, which wants rotation scales; F32 is no dense class at all
+    const Case = struct { dtype: []const u8, size: u64, rows: u32, off: anyerror, on: ?anyerror };
+    for ([_]Case{
+        .{ .dtype = "F16", .size = 2, .rows = spec.n, .off = error.MissingTensor, .on = null },
+        .{ .dtype = "BF16", .size = 2, .rows = spec.n, .off = error.MissingTensor, .on = null },
+        .{ .dtype = "F32", .size = 4, .rows = spec.n, .off = error.UnsupportedProjection, .on = error.UnexpectedTensor },
+        .{ .dtype = "F16", .size = 2, .rows = spec.n / 2, .off = error.MissingTensor, .on = error.UnexpectedTensor },
+    }) |case| {
+        var p = Pack.init(a);
+        defer p.deinit();
+        const bytes = case.size * case.rows * spec.k;
+        const json = "{{\"{s}.weight\":{{\"dtype\":\"{s}\",\"shape\":[{d},{d}],\"data_offsets\":[0,{d}]}}}}";
+        const header = try std.fmt.allocPrint(a, json, .{ prefix, case.dtype, case.rows, spec.k, bytes });
+        defer a.free(header);
+        try p.addHeader("float.safetensors", header, bytes);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var off: Builder = .{ .a = arena.allocator(), .c = &c, .pack = &p, .o = .{ .rank = 0, .world = 1 } };
+        try testing.expect(try off.plainSpec(spec, 14, prefix) == null);
+        try testing.expectError(case.off, off.group(spec.proj, prefix, spec.split, spec.k, spec.n));
+        var on: Builder = .{ .a = arena.allocator(), .c = &c, .pack = &p, .o = .{ .rank = 0, .world = 1, .float_linear = true } };
+        const native = (try on.plainSpec(spec, 14, prefix)) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("engram.wkv.weight", native.suffix);
+        const planned = on.native(prefix ++ ".weight", native);
+        if (case.on) |refused| try testing.expectError(refused, planned) else try testing.expectEqual(bytes, (try planned).bytes);
+    }
+}

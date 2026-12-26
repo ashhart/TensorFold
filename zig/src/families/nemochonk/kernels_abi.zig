@@ -122,8 +122,8 @@ pub const seg_commit: u32 = 1;
 pub const GdpArgs = extern struct {
     log_rows: u32,
     eps: f32,
-    h_num: u32 = 24,
-    decay_lower_bound: f32 = -1e30,
+    h_num: u32,
+    decay_lower_bound: f32,
 };
 
 pub const GdpState = extern struct {
@@ -181,6 +181,17 @@ pub const DsaArgs = extern struct {
     n_heads: u32 = 16,
     ix_heads: u32 = 4,
     ix_w_scale: f32 = 0.04419417382415922,
+};
+
+pub const DsaTopkPartArgs = extern struct {
+    rows: u32,
+    slot_keys: u32,
+    topk: u32,
+    row_base: u32 = 0,
+    scores_stride: u32 = 0,
+    parts: u32,
+    pass: u32 = 0,
+    _pad: u32 = 0,
 };
 
 /// A 2D projection weight in exact native BF16 (16B-aligned Private+Untracked GPU buffer).

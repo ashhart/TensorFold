@@ -89,6 +89,8 @@ const reading = [_][]const u8{
     "/v1/myelin/receipts",
     "/v1/myelin/graph",
     "/v1/myelin/export-pckg",
+    "/v1/myelin/hive/status",
+    "/v1/myelin/hive/landscape",
     "/v1/benchmark/manifest",
     "/api/show",
     "/v1/execution/witness",
@@ -97,16 +99,17 @@ const reading = [_][]const u8{
     "/v1/oecp/stats",
 };
 const inferring = [_][]const u8{
-    "/chat/completions",    "/v1/chat/completions",    "/completions",               "/v1/completions",
-    "/messages",            "/v1/messages",            "/messages/count_tokens",     "/v1/messages/count_tokens",
-    "/responses",           "/v1/responses",           "/tokenize",                  "/v1/tokenize",
-    "/detokenize",          "/v1/detokenize",          "/v1/audio/speech",           "/v1/audio/edit",
-    "/v1/audio/edit/align", "/v1/embeddings",          "/v1/images/generations",     "/decisions",
-    "/v1/decisions",        "/systemone",              "/v1/systemone",              "/rerank",
-    "/v1/rerank",           "/ocr",                    "/v1/ocr",                    "/v2/rerank",
-    "/score",               "/v1/score",               "/api/chat",                  "/api/generate",
-    "/api/embed",           "/api/embeddings",         "/api/show",                  "/apply-template",
-    "/v1/apply-template",   "/responses/input_tokens", "/v1/responses/input_tokens",
+    "/chat/completions",    "/v1/chat/completions", "/completions",            "/v1/completions",
+    "/messages",            "/v1/messages",         "/messages/count_tokens",  "/v1/messages/count_tokens",
+    "/responses",           "/v1/responses",        "/tokenize",               "/v1/tokenize",
+    "/detokenize",          "/v1/detokenize",       "/v1/audio/speech",        "/v1/audio/edit",
+    "/v1/audio/edit/align", "/v1/embeddings",       "/v1/images/generations",  "/decisions",
+    "/v1/decisions",        "/systemone",           "/v1/systemone",           "/rerank",
+    "/v1/rerank",           "/ocr",                 "/v1/ocr",                 "/v2/rerank",
+    "/score",               "/v1/score",            "/api/chat",               "/api/generate",
+    "/api/embed",           "/api/embeddings",      "/api/show",               "/v1/sessions/freeze",
+    "/v1/sessions/thaw",    "/v1/sessions/fork",    "/v1/sessions/control",    "/v1/sessions/verify",
+    "/apply-template",      "/v1/apply-template",   "/responses/input_tokens", "/v1/responses/input_tokens",
 } ++ [_][]const u8{ "/chat/completions/render", "/v1/chat/completions/render" };
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.

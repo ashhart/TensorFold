@@ -1,5 +1,6 @@
 # Text files check out with LF on every platform: tests embed fixtures and compare their bytes.
 * text=auto eol=lf
+*.bin binary
 
 # Pure-engine source archives: omit CI, historical receipts, test suites, and test fixtures from git archive / GitHub release tarballs.
 # Note: zig/src/**/*_test.zig and engines/*/src/*_test.zig stay in source archives until Phase B decouples their Zig 0.17 AstGen @import edges.
@@ -40,3 +41,7 @@ app/mobile/**/androidTest/ export-ignore
 web/**/*_test.go export-ignore
 web/**/*.test.* export-ignore
 web/**/__tests__/ export-ignore
+
+zig/src/core/utq/luts.bin binary
+zig/tests/fixtures/utq_v1/luts.bin binary
+zig/tests/fixtures/utq_v1/**/*.safetensors binary

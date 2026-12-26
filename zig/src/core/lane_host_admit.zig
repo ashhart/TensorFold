@@ -10,7 +10,7 @@ const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
 const warm = @import("lane_host_warm.zig");
 const Wait = @import("wait_reason.zig").Wait;
-const wiring = @import("agent_loop/runtime_wiring.zig");
+const spf = @import("agent_loop/shortest_prefill.zig");
 
 /// Strict input limits cap waiting jobs before the queue's insertion allocation.
 pub fn queueFull(count: usize) bool {
@@ -98,40 +98,70 @@ pub fn holds(h: *LaneHost) bool {
     return h.queued.items.len > 0;
 }
 
-fn chooseSpfAt(h: *LaneHost) ?usize {
-    const alone = if (ledger.priced(h)) !ledger.outstanding(h) else h.core.activeCount() == 0;
-    const room: Wait = if (ledger.priced(h)) .ledger_bytes else .pool_room;
-    var cands: std.ArrayList(wiring.QueuedCandidate) = .empty;
-    defer cands.deinit(h.gpa);
+/// SPF is opt-in on the ordinary row-invariant lane path.
+pub fn configureSpf(h: *LaneHost, enabled: bool) !void {
+    if (!enabled) return;
+    if (h.rounds != null or !h.core.backend.chunk_invariant) return error.ShortestPrefillUnsupported;
+    if (@import("lane_host_mem_governor.zig").state(h) != null) return error.ShortestPrefillWithMemoryGovernor;
+    try h.share.balance.enableSpf(.{});
+}
+
+fn spfCancelled(h: *const LaneHost, job: *const Job) bool {
+    return @import("lane_host_end.zig").cancelPending(h, job.id);
+}
+
+fn isSpfForeground(h: *const LaneHost, job: *const Job, now: i96) bool {
+    return !job.request.background or (h.priority_age_ns > 0 and now - job.submitted >= h.priority_age_ns);
+}
+
+fn chooseSpfAt(h: *LaneHost, now: i96) ?usize {
+    const priced = ledger.priced(h);
+    const alone = if (priced) !ledger.outstanding(h) else h.admitted.items.len == 0 and h.core.activeCount() == 0;
+    const room: Wait = if (priced) .ledger_bytes else .pool_room;
+    const cfg = h.share.balance.spf_cfg;
+    var chosen: ?usize = null;
+    var best: spf.Rank = undefined;
+    var best_foreground = false;
+    var oldest_blocked: ?spf.Rank = null;
     for (h.queued.items, 0..) |j, i| {
+        if (spfCancelled(h, j)) continue;
         if (passedFor(h, j)) |w| {
             j.wait_reason = w;
             continue;
         }
-        if (!alone and (h.info_.admit != null or ledger.priced(h)) and !fits(h, j)) {
+        const tokens: u32 = @intCast(@min(j.request.prompt.len, std.math.maxInt(u32)));
+        const rank = spf.Rank.queued(cfg, tokens, j.spf_wait_ticks, j.id);
+        if (!alone and (h.info_.admit != null or priced) and !fits(h, j)) {
             j.wait_reason = room;
+            if (rank.starving and (oldest_blocked == null or rank.beats(oldest_blocked.?))) oldest_blocked = rank;
             continue;
         }
-        cands.append(h.gpa, .{
-            .queue_index = i,
-            .request_id = j.id,
-            .prompt_tokens = @intCast(@min(j.request.prompt.len, std.math.maxInt(u32))),
-            .wait_ticks = j.spf_wait_ticks,
-        }) catch return i;
+        j.wait_reason = .engine_busy;
+        const fg = isSpfForeground(h, j, now);
+        if (chosen == null or (if (!rank.starving and !best.starving and fg != best_foreground) fg else rank.beats(best))) {
+            chosen = i;
+            best = rank;
+            best_foreground = fg;
+        }
     }
-    if (cands.items.len == 0) return null;
-    const limit = @max(@as(usize, 1), @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes));
-    const chosen = wiring.pickShortestPrefill(h.gpa, h.share.balance.spf_cfg, limit, cands.items) orelse return null;
-    for (cands.items) |c| {
-        const job = h.queued.items[c.queue_index];
-        job.spf_wait_ticks = if (c.queue_index == chosen) 0 else job.spf_wait_ticks +| 1;
+    const at = chosen orelse return null;
+    // Once the highest-priority aged job needs room, let active jobs end without refilling their lanes.
+    if (oldest_blocked) |blocked| if (blocked.beats(best)) return null;
+    return at;
+}
+
+/// Wait ticks measure granted lanes, so a speculative pick, refused request, or failed promise never advances them.
+pub fn admittedSpf(h: *LaneHost, admitted: *Job) void {
+    if (!h.share.balance.spf_enabled) return;
+    for (h.queued.items) |job| {
+        if (job != admitted and !spfCancelled(h, job) and !passed(h, job)) job.spf_wait_ticks +|= 1;
     }
-    return chosen;
+    admitted.spf_wait_ticks = 0;
 }
 
 /// The head, or one behind a head that waits for pool room, passing over prefix and read waiters.
 fn chooseAt(h: *LaneHost, now: i96) ?usize {
-    if (h.share.balance.spf_enabled) return chooseSpfAt(h);
+    if (h.share.balance.spf_enabled) return chooseSpfAt(h, now);
     const ordinary = for (h.queued.items, 0..) |j, i| {
         j.wait_reason = passedFor(h, j) orelse break i;
     } else return null;
@@ -359,4 +389,115 @@ test "priority aging: a foreground head behind a steady stream of aged backgroun
     } else 0;
     // the two that came before it, then the head itself: never any of those that came after
     try std.testing.expectEqual(@as(usize, 3), admitted);
+}
+
+test "shortest prefill: repeated small backfills leave room for an aged large prompt" {
+    const t = std.testing;
+    const a = t.allocator;
+    const Request = @import("engine_api.zig").Request;
+    var cfg = try lanes.Config.init(a, .{}, 1, 0);
+    defer cfg.deinit(a);
+    var core: lanes.Engine = undefined;
+    core.cfg = &cfg;
+    core.live = .empty;
+    defer core.live.deinit(a);
+    var h = LaneHost.init(a, t.io, &core, .{ .lanes = 2 });
+    defer h.queued.deinit(a);
+    try h.share.balance.enableSpf(.{ .max_wait_ticks = 3, .aging_tokens_per_tick = 0 });
+
+    const Pool = struct {
+        free: u32 = 33,
+
+        fn fits(ctx: *anyopaque, prompt: u32, reply: u32) bool {
+            const pool: *@This() = @ptrCast(@alignCast(ctx));
+            return prompt + reply <= pool.free;
+        }
+    };
+    var pool: Pool = .{};
+    h.info_.admit = .{ .ctx = &pool, .fits = Pool.fits };
+    var running: lanes.Stream = undefined;
+    running.finished = false;
+    try core.live.append(a, &running);
+    const large_tokens: [64]u32 = @splat(7);
+    const small_tokens: [32]u32 = @splat(8);
+    const large: Request = .{ .prompt = &large_tokens, .max_tokens = 1 };
+    const small: Request = .{ .prompt = &small_tokens, .max_tokens = 1 };
+    var large_job = testJob(&h, &large, 0);
+    var small_job = testJob(&h, &small, 0);
+    var held_job = testJob(&h, &large, 0);
+    small_job.id = 2;
+    held_job.id = 3;
+    held_job.spf_wait_ticks = 10;
+    held_job.prefix.leader = &small_job;
+    try h.queued.appendSlice(a, &.{ &large_job, &small_job, &held_job });
+
+    // At each opening, admitting another small request keeps the other slot using pool space.
+    for (1..4) |age| {
+        try t.expectEqual(@as(?usize, 1), chooseAt(&h, 0));
+        try t.expectEqual(@as(u64, age - 1), large_job.spf_wait_ticks);
+        admittedSpf(&h, &small_job);
+        try t.expectEqual(@as(u64, age), large_job.spf_wait_ticks);
+    }
+    for (0..5) |_| {
+        try t.expectEqual(@as(?usize, null), chooseAt(&h, 0));
+        try t.expectEqual(@as(u64, 3), large_job.spf_wait_ticks);
+        try t.expectEqual(Wait.pool_room, large_job.wait_reason);
+        try t.expectEqual(Wait.prefix_cut, held_job.wait_reason);
+        try t.expectEqual(@as(u64, 10), held_job.spf_wait_ticks);
+    }
+
+    // An even older request that fits still gets its turn before the pool reserve.
+    small_job.spf_wait_ticks = 4;
+    try t.expectEqual(@as(?usize, 1), chooseAt(&h, 0));
+    admittedSpf(&h, &small_job);
+    try t.expectEqual(@as(?usize, null), chooseAt(&h, 0));
+
+    running.finished = true;
+    pool.free = 66;
+    try t.expectEqual(@as(?usize, 0), chooseAt(&h, 0));
+    admittedSpf(&h, &large_job);
+    try t.expectEqual(@as(u64, 0), large_job.spf_wait_ticks);
+}
+
+test "shortest prefill: OOM cancel_overflow and cancel_all_on_oom skip admission and wait aging" {
+    const t = std.testing;
+    const a = t.allocator;
+    const Request = @import("engine_api.zig").Request;
+    var cfg = try lanes.Config.init(a, .{}, 1, 0);
+    defer cfg.deinit(a);
+    var core: lanes.Engine = undefined;
+    core.cfg = &cfg;
+    core.live = .empty;
+    defer core.live.deinit(a);
+    var h = LaneHost.init(a, t.io, &core, .{ .lanes = 2 });
+    defer h.queued.deinit(a);
+    try h.share.balance.enableSpf(.{});
+
+    const long_tokens: [64]u32 = @splat(1);
+    const short_tokens: [8]u32 = @splat(2);
+    const long_req: Request = .{ .prompt = &long_tokens, .max_tokens = 1 };
+    const short_req: Request = .{ .prompt = &short_tokens, .max_tokens = 1 };
+    var long_job = testJob(&h, &long_req, 0);
+    var short_job = testJob(&h, &short_req, 0);
+    long_job.id = 10;
+    short_job.id = 11;
+    try h.queued.appendSlice(a, &.{ &long_job, &short_job });
+
+    // Without pending cancels, SPF picks the shorter job at index 1.
+    try t.expectEqual(@as(?usize, 1), chooseAt(&h, 0));
+
+    // Inline cancel_overflow (h.cancels empty): SPF skips the short job and does not age it.
+    h.cancel_overflow[0] = short_job.id;
+    h.cancel_overflow_len = 1;
+    try t.expectEqual(@as(?usize, 0), chooseAt(&h, 0));
+    admittedSpf(&h, &long_job);
+    try t.expectEqual(@as(u64, 0), short_job.spf_wait_ticks);
+
+    // Latched cancel_all_on_oom (cancels and overflow empty): SPF admits nothing and ages nothing.
+    h.cancel_overflow_len = 0;
+    h.cancel_all_on_oom = true;
+    try t.expectEqual(@as(?usize, null), chooseAt(&h, 0));
+    admittedSpf(&h, &long_job);
+    try t.expectEqual(@as(u64, 0), short_job.spf_wait_ticks);
+    try t.expectEqual(@as(u64, 0), long_job.spf_wait_ticks);
 }

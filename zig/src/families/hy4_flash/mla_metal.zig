@@ -16,6 +16,8 @@ pub const Nax = struct {
     attend_split: mtl.Pipeline,
     combine: mtl.Pipeline,
     attend: mtl.Pipeline,
+    /// Each row's own key list, a row a threadgroup (loadLists); null keeps the row kernels the affine packs serve.
+    lists: ?mtl.Pipeline = null,
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device) !Nax {
         const text = try @import("../../core/lane_projection.zig").frags.source(device, a, sources.hy4_flash_mla_nax);
@@ -33,7 +35,24 @@ pub const Nax = struct {
         return .{ .absorb = absorb, .expand = expand, .attend_split = attend_split, .combine = combine, .attend = try mtl.Pipeline.init(device, lib, "tf_hy4_attend_nax", false) };
     }
 
+    pub fn loadLists(self: *Nax, a: std.mem.Allocator, device: mtl.Device) !void {
+        const text = try @import("../../core/lane_projection.zig").frags.source(device, a, sources.hy4_flash_mla_lists_nax);
+        defer a.free(text);
+        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        self.lists = try mtl.Pipeline.init(device, lib, "tf_hy4_attend_lists_nax", false);
+    }
+
+    fn attendLists(self: Nax, e: mtl.ComputeEncoder, b: Attention.Buffers, shape: attention.Shape) void {
+        e.setPipeline(self.lists.?);
+        for ([_]Ref{ b.query, b.cache, b.slots, b.counts, b.sinks, b.output }, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
+        const args = extern struct { rows: u32, heads: u32, key_stride: u32, scale: f32 }{ .rows = shape.rows, .heads = shape.heads, .key_stride = shape.key_stride, .scale = attention.score_scale };
+        e.setValue(args, 6);
+        e.dispatchGroups(mtl.Size.of((shape.heads + 15) / 16, shape.rows, 1), mtl.Size.of(128, 1, 1));
+    }
+
     pub fn deinit(self: Nax) void {
+        if (self.lists) |p| p.deinit();
         self.absorb.deinit();
         self.expand.deinit();
         self.attend_split.deinit();
@@ -340,9 +359,12 @@ pub fn forward(project: Projections, attend: Attention, e: mtl.ComputeEncoder, b
         rest.slots = rowsPast(b.attention.slots, k * shape.key_stride * 4);
         rest.counts = rowsPast(b.attention.counts, k * 4);
         rest.output = rowsPast(b.attention.output, k * shape.heads * weights.latent * 2);
-        try attend.attend(e, rest, try attention.Shape.init(shape.rows - k, shape.heads, shape.key_stride));
+        const after = try attention.Shape.init(shape.rows - k, shape.heads, shape.key_stride);
+        if (n.lists != null) n.attendLists(e, rest, after) else try attend.attend(e, rest, after);
     } else if (project.nax) |n| if (b.attention.ranges) |r| {
         n.flash(e, b.attention, r, shape);
+    } else if (n.lists != null) {
+        n.attendLists(e, b.attention, shape);
     } else try attend.attend(e, b.attention, shape) else try attend.attend(e, b.attention, shape);
     e.barrier();
     if (shape.heads > 64) return error.BadHy4GateShape;

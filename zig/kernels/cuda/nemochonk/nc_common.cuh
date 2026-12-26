@@ -103,14 +103,6 @@ __device__ __forceinline__ float nc_tree8(float v) {
   return v;
 }
 
-__device__ __forceinline__ float nc_tree16(float v) {
-  v += __shfl_xor_sync(0xFFFFFFFFu, v, 1);
-  v += __shfl_xor_sync(0xFFFFFFFFu, v, 2);
-  v += __shfl_xor_sync(0xFFFFFFFFu, v, 4);
-  v += __shfl_xor_sync(0xFFFFFFFFu, v, 8);
-  return v;
-}
-
 __device__ __forceinline__ uint32_t nc_warp_excl_scan_u32(uint32_t x, uint32_t lane) {
   uint32_t v = x;
 #pragma unroll
@@ -260,13 +252,6 @@ __device__ __forceinline__ void nc_ldmatrix_x4_trans(
   uint32_t r[4];
   qmm_frag::ldmatrix4t(r, smem_ptr);
   r0 = r[0]; r1 = r[1]; r2 = r[2]; r3 = r[3];
-}
-
-__device__ __forceinline__ void nc_ldmatrix_x2_trans(
-    uint32_t& r0, uint32_t& r1, const void* smem_ptr) {
-  uint32_t r[2];
-  qmm_frag::ldmatrix2t(r, smem_ptr);
-  r0 = r[0]; r1 = r[1];
 }
 
 // Bank-conflict-free 16-byte chunk swizzle indices for 64-bf16 (128B) and 32-bf16 (64B) rows.

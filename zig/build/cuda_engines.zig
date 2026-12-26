@@ -25,6 +25,9 @@ pub fn glmCudaShared(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     // full GLM-5.3's shape, parsed as the Metal family parses it
     const dsa_config = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm_dsa/config.zig"), .target = target, .optimize = optimize });
     m.addImport("glm_dsa_config", dsa_config);
+    // GLM-5.4's looped MLA image (cuda_loop_kernels.zig), outside the pinned cuda/kernels.zig
+    m.addImport("kernel_options", cuda.import_table.get("kernel_options").?);
+    if (cuda.import_table.get("fatbin_glm_loop_mla")) |img| m.addImport("fatbin_glm_loop_mla", img) else m.addAnonymousImport("fatbin_glm_loop_mla", .{ .root_source_file = b.addWriteFiles().add("glm_loop_mla.fatbin", "") });
     return m;
 }
 
@@ -110,6 +113,7 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const api = qwen35.import_table.get("engine_api").?; // family()'s, so the server and qwen3_5 share one
     const canon = canonModule(b, target, optimize);
     const qwen4 = @import("qwen4.zig").module(b, target, optimize, core);
+    @import("qwen_contract.zig").q4wide(b, qwen4, cuda);
     const dense = @import("cuda_dense.zig").module(b, target, optimize, cuda, core, lanes, qwen4.import_table.get("qwen27_dflash").?);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);

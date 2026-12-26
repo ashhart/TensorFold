@@ -7,9 +7,7 @@ pub const dim = 128;
 /// The exact rule, or one planted fault: Q not rounded, heads summed last to first, ties to the higher ID, bf16 keys.
 pub const Rule = enum { exact, q_unrounded, heads_reversed, higher_id, bf16_keys };
 
-fn bf(x: u16) f32 {
-    return @bitCast(@as(u32, x) << 16);
-}
+const bf = @import("bf16_round").value;
 
 /// Keys a row at `pos` scores: positions sink .. pos - local, at most `ld`.
 pub fn count(pos: usize, sink: usize, local: usize, ld: usize) usize {

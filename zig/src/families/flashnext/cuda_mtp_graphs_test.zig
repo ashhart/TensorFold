@@ -97,6 +97,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             out: Buf = .{ .ptr = 0x2000_0000 },
             dlogits: Buf = .{ .ptr = 0x2100_0000 },
             saved: Buf = .{ .ptr = 0x2200_0000 },
+            saved_tail: u64 = 0x2200_1000,
+            saved_nrow: u64 = 0x2200_2000,
             keep: parts.Keep = .{},
         };
 
@@ -349,7 +351,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var gen = q;
             gen.gen += 1;
             try expectMoved(base, wg.RollbackKey.init(&gen, &d, 2, &s));
-            const drafts: [4]Draft = .{ .{ .gen = 2, .keep = d.keep }, .{ .saved = .{ .ptr = 0x2200_0100 }, .keep = d.keep }, kept(d, 0x8000_0100, 0x8100_0000), kept(d, 0x8000_0000, 0x8100_0100) };
+            const drafts: [6]Draft = .{
+                .{ .gen = 2, .keep = d.keep },
+                .{ .saved = .{ .ptr = 0x2200_0100 }, .keep = d.keep },
+                .{ .saved_tail = 0x2200_1100, .keep = d.keep },
+                .{ .saved_nrow = 0x2200_2100, .keep = d.keep },
+                kept(d, 0x8000_0100, 0x8100_0000),
+                kept(d, 0x8000_0000, 0x8100_0100),
+            };
             for (&drafts) |*x| try expectMoved(base, wg.RollbackKey.init(&q, x, 2, &s));
             var other_s = s;
             other_s.h += 0x100;
@@ -436,6 +445,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // Second call simulates Cache.fail running the same Piece eagerly after capture mutated pp.rows to 1.
             try one.run();
             try t.expectEqual(@as(usize, 3), pp.attn_rows);
+        }
+
+        test "a grouped head's lane carries its draft's page table" {
+            var d: @import("cuda_mtp.zig").NS(S).Draft = undefined;
+            d.pg = .{ .pt = 0x7000, .ps = 4096, .ptok = 256 };
+            d.len = 300;
+            d.cap = 1024;
+            const l = @import("cuda_mtp_ops.zig").NS(S).headLane(&d, 3, 0);
+            try t.expectEqual(d.pg, l.seq.pg);
+            try t.expectEqual(@as(usize, 300), l.pos);
+            try t.expectEqual(@as(usize, 3), l.rows);
         }
     };
 }

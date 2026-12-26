@@ -33,7 +33,7 @@ pub const Index = struct {
 
 /// One DSA layer on a rank of `heads` heads: proj, norms, q_b, kv_b per head as wk/wv, o, indexer; shapes from config.
 pub const Layer = struct {
-    proj: projection.Proj, // [q_a | kv_a], q_b and o as the checkpoint stores them: bf16, block FP8 or the MTP's MXFP8
+    proj: projection.Proj, // [q_a | kv_a], q_b and o as the checkpoint stores them: bf16, block FP8 or MXFP8
     proj_columns: ?shard.Span = null,
     q_norm: u64,
     kv_norm: u64,
@@ -151,6 +151,11 @@ pub fn sparseRows(l: Layer, host_pos: usize, rows: usize) bool {
     return host_pos + rows - 1 >= l.dense_limit;
 }
 
+/// Rows of a call at host_pos that attend densely (the dense kernel's row count): those before dense_limit.
+pub fn denseRows(l: Layer, host_pos: usize, rows: usize) usize {
+    return if (host_pos < l.dense_limit) @min(rows, l.dense_limit - host_pos) else 0;
+}
+
 /// The default-off shared-window preparation, source-compatible with the old set-only call.
 pub fn prepare(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_stride: usize, rows: usize, qi: bool) !void {
     return prepareProfile(set, stream, l, s, x, x_stride, rows, qi, null);
@@ -180,28 +185,41 @@ fn gatherColumns(x: Columns, stream: cuda.Stream, src: u64, dst: u64, count: usi
     try x.lib.check(x.lib.api.ncclAllGather(src, dst, count, .bf16, x.comm, stream.handle), "ncclAllGather");
 }
 
-/// Rank-major [world][rows][local] bf16 blocks into full row-major [rows][full].
-pub fn unpackColumns(set: glue.Set, stream: cuda.Stream, stage: u64, out: u64, local: usize, full: usize, rows: usize, world: usize) !void {
-    if (world == 0 or full % world != 0 or full / world != local) return error.BadDsaColumnShard;
+/// The columns every rank sends: the widest share's (rank 0's), so one all-gather carries uneven ones.
+fn sentColumns(full: usize, world: usize) !usize {
+    return (try shard.Share.outputColumns(full, 0, world)).len();
+}
+
+/// `rank`'s gathered block: its byte in the stage, its byte in a full row, and the bytes of one of its rows.
+fn gatheredAt(full: usize, rows: usize, world: usize, rank: usize) !struct { from: usize, to: usize, bytes: usize } {
+    const span = try shard.Share.outputColumns(full, rank, world);
+    return .{ .from = rank * rows * try sentColumns(full, world) * 2, .to = span.lo * 2, .bytes = span.len() * 2 };
+}
+
+/// Rank-major bf16 blocks of `rows` sentColumns rows, each rank's rows at its own width, into row-major [rows][full].
+pub fn unpackColumns(set: glue.Set, stream: cuda.Stream, stage: u64, out: u64, full: usize, rows: usize, world: usize) !void {
     const f = set.copy_rows orelse return error.FormatNotLoaded;
     for (0..world) |rank| {
+        const g = try gatheredAt(full, rows, world, rank);
         var a: cuda.Args = .{};
-        a.add(stage + rank * rows * local * 2);
-        a.add(@as(c_longlong, @intCast(local * 2)));
-        a.add(out + rank * local * 2);
+        a.add(stage + g.from);
+        a.add(@as(c_longlong, @intCast(g.bytes)));
+        a.add(out + g.to);
         a.add(@as(c_longlong, @intCast(full * 2)));
         a.add(@as(c_int, @intCast(rows)));
-        a.add(@as(c_int, @intCast(local * 2)));
-        try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast((rows * local * 2 + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+        a.add(@as(c_int, @intCast(g.bytes)));
+        try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast((rows * g.bytes + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
     }
 }
 
 fn columnMatmul(set: glue.Set, stream: cuda.Stream, w: projection.Proj, x: u64, x_stride: usize, out: u64, stage: u64, part: u64, rows: usize, full: usize, k: usize, columns: ActiveColumns) !void {
-    const local = columns.span.len();
-    const dst = if (rows == 1) out + columns.span.lo * 2 else out;
-    try projection.matmul(set, stream, w, x, x_stride, dst, part, rows, local, k, false);
-    try gatherColumns(columns.exchange, stream, dst, if (rows == 1) out else stage, rows * local);
-    if (rows > 1) try unpackColumns(set, stream, stage, out, local, full, rows, columns.exchange.world);
+    const world = columns.exchange.world;
+    const sent = try sentColumns(full, world);
+    const in_place = rows == 1 and sent * world == full; // one row's equal shares land where they belong
+    const dst = if (in_place) out + columns.span.lo * 2 else out;
+    try projection.matmul(set, stream, w, x, x_stride, dst, part, rows, columns.span.len(), k, false);
+    try gatherColumns(columns.exchange, stream, dst, if (in_place) out else stage, rows * sent);
+    if (!in_place) try unpackColumns(set, stream, stage, out, full, rows, world);
 }
 
 /// Keys-only commits keep KV and index keys; compact KV uses the same tiled K reduction.
@@ -210,9 +228,9 @@ fn prepareMode(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
     const ix = l.index;
     const pc = try activeColumns(l.proj_columns, exchange, width);
     const qc = if (!keys_only and qi and ix.own) try activeColumns(ix.qb_columns, exchange, ix.heads * ix.d) else null;
-    if (pc != null and l.proj != .bf16) return error.BadDsaColumnShard;
+    if (pc != null and l.proj != .bf16 and l.proj != .mxfp8) return error.BadDsaColumnShard;
     if (qc != null and ix.qb != .bf16) return error.BadDsaColumnShard;
-    if (rows > 1 and (pc != null or qc != null) and set.copy_rows == null) return error.FormatNotLoaded;
+    if ((rows > 1 or l.rope != 0) and (pc != null or qc != null) and set.copy_rows == null) return error.FormatNotLoaded;
     if (rows > 1 and qc != null and (l.rope != 0 or ix.apart or ix.geom.rope != 0)) return error.BadDsaColumnShard;
     var stamp = prof.span(profile, stream, .replicated_qakva);
     const compact = keys_only and compactKv(set, l);
@@ -271,7 +289,7 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     const t, const tk = try tables(l, c);
     const scale = l.scale();
     if (host_pos < l.dense_limit) {
-        const dense_rows = @min(rows, l.dense_limit - host_pos);
+        const dense_rows = denseRows(l, host_pos, rows);
         const stamp = prof.span(k.prof, stream, .mla);
         var dc = c;
         if (c.pks != 0) if (kv_host.active) |*g| { // host rows: the visible ones, in order, into the slots
@@ -424,10 +442,37 @@ pub fn columnsFor(exchange: anytype, rank: usize, world: usize) ?Columns {
 /// One segment's cache writes from row `r0` after `prepare` ran across a shared batch.
 pub fn writeKeysAt(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r0: usize, rows: usize, pos: u64) !void {
     var v = s;
-    v.lat += r0 * l.lw * 2;
+    v.dp += r0 * (l.q_lora + l.row()) * 2; // a roped row's key columns are read here
+    v.lat += r0 * l.row() * 2;
     v.ikr += r0 * (l.index.d + l.index.heads) * 2;
     v.igr += r0 * l.index.d * 4;
     try writeKeys(k, stream, l, c, v, rows, pos);
+}
+
+test "GLM DSA column transport: gathered blocks unpack to whole rows, uneven shares padded to the widest" {
+    for ([_][3]usize{ .{ 2048, 2, 3 }, .{ 2624, 3, 1 }, .{ 2624, 3, 5 }, .{ 4096, 2, 2 } }) |shape| {
+        const full, const world, const rows = shape;
+        const most = (try shard.Share.outputColumns(full, 0, world)).len();
+        const a = std.testing.allocator;
+        const stage = try a.alloc(u8, world * rows * most * 2);
+        defer a.free(stage);
+        @memset(stage, 0xff);
+        const out = try a.alloc(u8, rows * full * 2);
+        defer a.free(out);
+        @memset(out, 0xee);
+        for (0..world) |rank| {
+            const span = try shard.Share.outputColumns(full, rank, world);
+            for (0..rows * span.len()) |i| { // a rank sends its rows at its own width
+                const v: u16 = @intCast((i / span.len() * full + span.lo + i % span.len()) % 0xfe00);
+                std.mem.writeInt(u16, stage[(rank * rows * most + i) * 2 ..][0..2], v, .little);
+            }
+        }
+        for (0..world) |rank| {
+            const g = try gatheredAt(full, rows, world, rank);
+            for (0..rows) |r| @memcpy(out[g.to + r * full * 2 ..][0..g.bytes], stage[g.from + r * g.bytes ..][0..g.bytes]);
+        }
+        for (0..rows * full) |i| try std.testing.expectEqual(@as(u16, @intCast(i % 0xfe00)), std.mem.readInt(u16, out[i * 2 ..][0..2], .little));
+    }
 }
 
 test "GLM DSA column transport: missing exchange and malformed span or world refuse before any launch" {

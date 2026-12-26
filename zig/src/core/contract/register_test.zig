@@ -141,3 +141,74 @@ test "uocr probe ownership: initialization and either list failure release the o
         try std.testing.expectEqual(failing.allocations, failing.deallocations);
     }
 }
+
+const MultiSuite = struct {
+    a: std.mem.Allocator,
+    probes: std.ArrayList(*OwnedProbe) = .empty,
+
+    fn create(a: std.mem.Allocator, kernels: *std.ArrayList(gates.Kernel), deinits: *usize) !*MultiSuite {
+        const base_len = kernels.items.len;
+        const s = try a.create(MultiSuite);
+        s.* = .{ .a = a };
+        errdefer s.destroy();
+        errdefer kernels.shrinkRetainingCapacity(base_len);
+        for (0..2) |_| {
+            const p = try a.create(OwnedProbe);
+            errdefer a.destroy(p);
+            p.* = try OwnedProbe.init(a, deinits);
+            errdefer p.deinit();
+            try register(a, &s.probes, kernels, p, p.kernel());
+        }
+        return s;
+    }
+
+    fn destroy(s: *MultiSuite) void {
+        for (s.probes.items) |p| {
+            p.deinit();
+            s.a.destroy(p);
+        }
+        s.probes.deinit(s.a);
+        s.a.destroy(s);
+    }
+};
+
+test "register: suite rollback restores prefix and frees each probe once on second-probe failure" {
+    var sentinel_ctx: u8 = 0x3c;
+    const sentinel = gates.Kernel{ .spec = undefined, .ctx = &sentinel_ctx, .vt = undefined };
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const a = failing.allocator();
+        var kernels: std.ArrayList(gates.Kernel) = .empty;
+        var deinits: usize = 0;
+        var ok = false;
+        {
+            try kernels.ensureTotalCapacityPrecise(a, 2); // 1 sentinel + 1 slot -> growth on probe #2
+            defer kernels.deinit(a);
+            kernels.appendAssumeCapacity(sentinel);
+            const pre_allocs = failing.allocations;
+            failing.fail_index = pre_allocs + fail_index;
+            failing.resize_fail_index = 0;
+            const result = MultiSuite.create(a, &kernels, &deinits);
+            if (result) |s| {
+                defer s.destroy();
+                try std.testing.expectEqual(@as(usize, 3), kernels.items.len);
+                try std.testing.expectEqual(@as(*anyopaque, &sentinel_ctx), kernels.items[0].ctx);
+                ok = true;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expect(failing.has_induced_failure);
+                try std.testing.expectEqual(@as(usize, 1), kernels.items.len);
+                try std.testing.expectEqual(@as(*anyopaque, &sentinel_ctx), kernels.items[0].ctx);
+                try std.testing.expect(deinits <= 2);
+            }
+        }
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        try std.testing.expectEqual(failing.allocations, failing.deallocations);
+        if (ok) {
+            try std.testing.expectEqual(@as(usize, 2), deinits);
+            break;
+        }
+    }
+    try std.testing.expect(fail_index >= 5);
+}

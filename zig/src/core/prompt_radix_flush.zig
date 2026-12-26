@@ -3,6 +3,7 @@ const tree = @import("prompt_radix_tree.zig");
 const Node = tree.Node;
 const Found = tree.Found;
 const Store = @import("prompt_radix.zig").Store;
+const forks = @import("kv_fork/forks.zig");
 
 /// What a `clear` dropped: the states and the bytes of their pages and snapshots.
 pub const Cleared = struct { states: usize, bytes: u64 };
@@ -19,6 +20,9 @@ pub fn canFlush(s: *const Store, count: u32) bool {
 /// A flush keeps the newest complete states and every prefix page they need; called only between passes.
 pub fn flush(s: *Store, count: u32) error{UnsupportedRetain}!Cleared {
     if (!canFlush(s, count)) return error.UnsupportedRetain;
+    forks.loseAll(s); // a flush drops what forks pin too: their requests are refused by name
+    if (s.disk) |d| d.pressure(); // a cut that still waits for a tier pins a node this flush may drop
+    if (s.shm) |x| x.clear();
     const before: Cleared = .{ .states = s.tree.snaps, .bytes = s.tree.held() };
     retain(&s.tree, count);
     s.shared_keys.clearRetainingCapacity();

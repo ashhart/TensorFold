@@ -52,7 +52,7 @@ pub const NemochonkText = struct {
     }
 
     pub fn text(t: *NemochonkText) mt.Text {
-        return .{ .ctx = t, .vtable = &.{
+        return .{ .raw = @import("fast_sse/source.zig").Source.tekken(&t.tok), .ctx = t, .vtable = &.{
             .format = .template,
             .encode = encode,
             .encode_plain = plain,
@@ -466,7 +466,6 @@ pub const NemochonkText = struct {
                 try appendSeg(&segs, a, "</s>", true, false);
             } else if (std.mem.eql(u8, role, "tool")) {
                 try appendSeg(&segs, a, "[TOOL_RESULTS]", true, false);
-                try appendSeg(&segs, a, "[TOOL_CONTENT]", true, false);
                 try appendContent(&segs, a, m.object.get("content"), options.images, problem);
                 try appendSeg(&segs, a, "[/TOOL_RESULTS]", true, false);
             } else if (std.mem.eql(u8, role, "system") or std.mem.eql(u8, role, "developer")) {

@@ -215,6 +215,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("test-qwen35-hip-host", "Qwen HIP family CPU tests with inert kernels").dependOn(&family_host.step);
     b.step("test-qwen35-hip-faults-host", "Qwen HIP page-reference rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.family, .filters = &.{"Qwen HIP page faults:"} })).step);
     b.step("test-flashnext-qsa-default-host", "Receiving main QSA fallback before scratch or candidate dispatch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"QSA default:"} })).step);
+    b.step("test-flashnext-hip-head-screen-host", "Real graph choice, poisoned logits and screened draw ownership").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"head screen graph:"} })).step);
+    b.step("test-flashnext-screen-state-host", "Actual head screen graph selection, local state and draw ownership without rank sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{ "head screen graph:", "a round's graph", "a state copied through", "a slot is reused", "Request.screenK" } })).step);
     const flashnext_host = b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext }));
     test_step.dependOn(&flashnext_host.step);
     b.step("test-flashnext-admission-hip-host", "Flash Next format and capacity admission without devices or loopback").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"admission:"} })).step);
@@ -240,6 +242,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const draft_tree_host = b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{ "treeFn and chancesFn", "fixedStepMs", "context.stage honors max_depth", "Draft.treeNodesFor" } }));
     draft_tree_host.has_side_effects = true;
     b.step("test-hip-draft-tree-host", "HIP DFlash2 tree callbacks, depth and strict control parsing without devices").dependOn(&draft_tree_host.step);
+    const pages_step = b.step("test-hip-draft-pages-host", "HIP DFlash2 64-row absorb pages keep one tile family, Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ host.serve, engineModules(b, b.graph.host, .safe, stub_kernels, null).serve }) |m|
+        pages_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 absorb pages:"} })).step);
     const parse_host = b.addRunArtifact(b.addTest(.{ .root_module = host.parse }));
     test_step.dependOn(&parse_host.step);
     b.step("test-nemotron-parse-prefill-host", "Parse cancelled-prefill prefix retention without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse, .filters = &.{"Parse cancelled prefill"} })).step);
@@ -488,41 +493,8 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     };
 }
 pub const server = hip_tools.server;
-/// A group's source and whether it compiles with IEEE arithmetic (`strict`: -O2 -fno-fast-math, IEEE denormals).
-const Source = struct { path: []const u8, strict: bool = false };
 /// The model-free kernels' source groups, in zig/src/hip/kernels.zig's Group order.
-const groups = [_]Source{
-    .{ .path = "ops/ops.hip" },
-    .{ .path = "ops/act.hip" },
-    .{ .path = "attention/attention.hip" },
-    .{ .path = "recurrence/gated_delta.hip" },
-    .{ .path = "attention/prefill.hip" },
-    .{ .path = "decode/decode.hip" },
-    .{ .path = "decode/plan.hip" },
-    .{ .path = "tiles/dot2_tiles.hip" },
-    .{ .path = "tiles/dot2.hip" },
-    .{ .path = "flashnext/flashnext.hip" },
-    .{ .path = "recurrence/mamba.hip" },
-    .{ .path = "glm_ocr/pointwise.hip" },
-    .{ .path = "joint_schema/joint_schema.hip" },
-    .{ .path = "lighton_ocr.hip", .strict = true },
-    .{ .path = "qwen_vision.hip", .strict = true },
-    .{ .path = "draft/draft.hip" },
-    .{ .path = "exl3/exl3.hip" },
-    .{ .path = "decode/plan_rows.hip" },
-    .{ .path = "inkling2/attention.hip", .strict = true },
-    .{ .path = "deepseek_v41/topk512.hip" },
-    .{ .path = "inkling2/loop.hip", .strict = true },
-    .{ .path = "inkling2/experts.hip", .strict = true },
-    .{ .path = "inkling2/dense.hip", .strict = true },
-    .{ .path = "inkling2/logits.hip", .strict = true },
-    .{ .path = "inkling2/conv.hip", .strict = true },
-    .{ .path = "quant/tfq6_moe.hip", .strict = true },
-    .{ .path = "inkling2/norms.hip", .strict = true },
-    .{ .path = "deepseek_v41/route.hip", .strict = true },
-    .{ .path = "tiles/affine_pair.hip" },
-    .{ .path = "tiles/affine_slim.hip" },
-};
+const groups = @import("hip_groups.zig").groups;
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
 /// The flags of the kernels' first build: no contraction, wave32 on RDNA, C++20.

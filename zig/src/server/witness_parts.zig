@@ -62,6 +62,22 @@ pub const Text = struct {
         t.arena = .init(gpa);
         errdefer t.arena.deinit();
         const a = t.arena.allocator();
+        if (@import("core").gguf.admit.isGgufPath(dir)) {
+            const n: usize = 1 + @intFromBool(override != null);
+            const labels = try a.alloc([]const u8, n);
+            const paths = try a.alloc([]const u8, n);
+            labels[0] = "checkpoint.gguf";
+            paths[0] = try a.dupe(u8, dir);
+            if (override) |path| {
+                labels[1] = "--chat-template";
+                paths[1] = try a.dupe(u8, path);
+            }
+            t.labels = labels;
+            t.paths = paths;
+            t.keys = try a.alloc(?Key, n);
+            for (paths, t.keys) |path, *k| k.* = try keyOf(io, path);
+            return t;
+        }
         const release = try @import("qwen4_release_assets.zig").witnessFiles(a, io, dir);
         const extra = if (release != null) release.?.labels.len else 0;
         const n = text_files.len + extra + @intFromBool(override != null);
@@ -140,6 +156,12 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
         field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.confidential_keep_seconds})); // #6460: the keep bound binds too
     }
     if (config.clamp_max_tokens) field(&h, "clamp_max_tokens"); // only when on, so every digest without it stays the same
+    // start-up inputs named by flag, each only when given; the environment part never sees them (#10687)
+    const named = [_]struct { []const u8, ?[]const u8 }{ .{ "--dsv41-assets", config.dsv41_assets }, .{ "--dsv41-engram-dir", config.dsv41_engram_dir }, .{ "--experimental", config.experimental } };
+    for (named) |n| if (n[1]) |v| {
+        field(&h, n[0]);
+        field(&h, v);
+    };
     return h.finalResult();
 }
 

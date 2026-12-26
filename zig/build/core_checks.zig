@@ -201,14 +201,31 @@ pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step:
 
 /// Host tests for `tensorfold verify` exactness seal CLI, comparison engine, and loopback HTTP transport.
 pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
     const verify_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cli/verify_test.zig"),
         .target = target,
         .optimize = .Debug,
         .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
     }) }));
     const step = b.step("test-verify-host", "Bit-exactness seal CLI, diff localization, tamper checks and HTTP");
     step.dependOn(&verify_tests.step);
+    test_step.dependOn(step);
+}
+
+/// Host tests for `tensorfold prove`: Ed25519 parity receipts over verify seals, Merkle leaves, tamper classes.
+pub fn proveHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
+    const prove_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/prove_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    }) }));
+    const step = b.step("test-prove-host", "Signed parity receipts: Merkle leaves, claims, Ed25519, tamper classes and CLI");
+    step.dependOn(&prove_tests.step);
     test_step.dependOn(step);
 }
 

@@ -67,7 +67,8 @@ pub fn encodeEmbed(p: *const Pipelines, e: mtl.ComputeEncoder, codes: Ref, scale
     e.setBuffer(scales.buf, scales.off, 1);
     e.setBuffer(emb.buf, emb.off, 2);
     e.setValue(args(c), 3);
-    e.dispatchThreads(mtl.Size.of(c.cols * head, c.rows, 1), mtl.Size.of(32, 1, 1));
+    const w16 = c.cols * (head / 16);
+    e.dispatchGroups(mtl.Size.of((w16 + 255) / 256, c.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// emb [rows][K] bf16 -> y [rows][K] bf16 as act_quant (32-value blocks, E8M0 scale) leaves it; y may be emb.
@@ -77,7 +78,8 @@ pub fn encodeAq(p: *const Pipelines, e: mtl.ComputeEncoder, emb: Ref, y: Ref, c:
     e.setBuffer(emb.buf, emb.off, 0);
     e.setBuffer(y.buf, y.off, 1);
     e.setValue(args(c), 2);
-    e.dispatchThreads(mtl.Size.of(c.cols * 8, c.rows, 1), mtl.Size.of(32, 1, 1));
+    const k8 = c.cols * (head / 8);
+    e.dispatchGroups(mtl.Size.of((k8 + 255) / 256, c.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// xq [rows][K] (after `encodeAq`), W [n][K] E4M3, S [n/32][K/32] E8M0 -> kv [rows][n] bf16 by fp8_rows.
@@ -115,7 +117,7 @@ pub fn encodeGate(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, kv: Ref, q
     e.setBuffer(mask.buf, mask.off, 4);
     e.setBuffer(gate.buf, gate.off, 5);
     e.setValue(args(c), 6);
-    e.dispatchGroups(mtl.Size.of(c.rows * hc, 1, 1), mtl.Size.of(32, 1, 1));
+    e.dispatchGroups(mtl.Size.of((c.rows * hc + 7) / 8, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// y = bf16(x + gate * value); y may be x (each element is read, then written, by one thread).
@@ -127,7 +129,8 @@ pub fn encodeAdd(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, kv: Ref, ga
     e.setBuffer(gate.buf, gate.off, 2);
     e.setBuffer(y.buf, y.off, 3);
     e.setValue(args(c), 4);
-    e.dispatchThreads(mtl.Size.of(hc * c.dim, c.rows, 1), mtl.Size.of(32, 1, 1));
+    const d4 = c.dim / 4;
+    e.dispatchGroups(mtl.Size.of((d4 + 255) / 256, c.rows, 1), mtl.Size.of(256, 1, 1));
 }
 
 fn align16(n: usize) usize {

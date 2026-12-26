@@ -372,3 +372,13 @@ test "Metal FITQ: every source entry buffer ABI and threadgroup ceiling is regis
     try equal(@as(u16, 0x8000), o.bf16(-0.0));
     try equal(@as(u16, 0x7FC1), o.bf16(@bitCast(@as(u32, 0x7F810001))));
 }
+
+test "Metal FITQ: plan refuses FITQ 2.0 plain8 and packed records explicitly" {
+    var shape: @FieldType(fitq.Record, "shape") = @splat(1);
+    shape[0] = 16;
+    shape[1] = 16;
+    const p8_v2: fitq.Record = .{ .name = "m.plain8", .kind = .plain8, .layer = 0, .role = "core", .rank = 2, .shape = shape, .s_row_f32 = true };
+    const fq4_v2: fitq.Record = .{ .name = "m.fq4", .kind = .@"packed", .layer = 0, .role = "core", .rank = 2, .shape = shape, .code2 = .fq4, .s_row_f32 = true, .input_major = true, .unit = 0.125 };
+    try std.testing.expectError(error.UnsupportedFitqVersion, p.record(&p8_v2, &.{}, 1));
+    try std.testing.expectError(error.UnsupportedFitqVersion, p.record(&fq4_v2, &.{}, 1));
+}

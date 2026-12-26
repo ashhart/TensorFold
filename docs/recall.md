@@ -50,7 +50,7 @@ In memory each chunk takes 8 MiB from its first id, so even a short record takes
 
 With Recall enabled, set `TF_RECALL_MIN_MATCH=8` to also propose continuations after matches of 8–15 token IDs. The default minimum is 16. The copy window takes a unique best match or requires a strict majority of equally long matches to agree on the next two IDs. Each short match band tracks its own acceptance and backs off after misses. The target model verifies each proposed continuation.
 
-`TF_RECALL_SHORT_MAX` defaults to 8. Matches of 12–15 IDs can supply up to this many draft tokens, and matches of 8–11 IDs can supply up to half as many, with a minimum of two. The server accepts integer minimum lengths from 8 to 64 and caps from 2 to 15. `GET /v1/recall` exposes the active settings and short-tier proposal and acceptance counts. [Single-stream DGX Spark benchmark](receipts/short-recall-spark/README.md)
+`TF_RECALL_SHORT_MAX` defaults to 8. Matches of 12–15 IDs can supply up to this many draft tokens, and matches of 8–11 IDs can supply up to half as many, with a minimum of two. The server accepts integer minimum lengths from 8 to 64 and caps from 2 to 15. `GET /v1/recall` exposes the active settings and short-tier proposal and acceptance counts. The single-stream DGX Spark benchmark is the archived [receipt](receipts/README.md) `short-recall-spark`.
 
 ## Which engines read it
 

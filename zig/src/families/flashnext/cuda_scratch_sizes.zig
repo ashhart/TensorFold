@@ -43,12 +43,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const head_rows_one: usize = 32;
 
         /// head_local rows, lane K-slice reduce, expert slots, widest shared expert, kept rows, EXL3 scratch, TP world.
-        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, keep_rows: usize = 0, exl3: bool = false, tp: usize = 1 };
+        pub const Sizes = struct { head_rows: usize = head_rows_one, lane_reduce: bool = true, slots: usize = wt.slots, shared: usize = wt.moe_w, tail: usize = 0, keep_rows: usize = 0, exl3: bool = false, exl3_prompt: bool = false, tp: usize = 1 };
 
         pub const extraMoeRows = @import("cuda_scratch_sizes.zig").extraMoeRows;
 
+        /// True when every layer has EXL3 experts eligible for exl3_prompt (n >= 64 skips split-K and moe_act).
+        pub fn allExl3Prompt(has_exl3: bool, layers: anytype) bool {
+            if (!has_exl3 or layers.len == 0) return false;
+            const prompt = cuda.exl3_experts.prompt;
+            for (layers) |lw| {
+                const native = lw.native_experts orelse return false;
+                const el = native.exl3 orelse return false;
+                if (!prompt.eligible(el.layer)) return false;
+            }
+            return true;
+        }
+
         /// Device bytes of fused EXL3 routed-expert scratch for `cap` rows and `slot_n` slots.
-        pub fn exl3Bytes(cap: usize, slot_n: usize) usize {
+        pub fn exl3Bytes(cap: usize, slot_n: usize, prompt_ok: bool) usize {
             const shape: cuda.exl3_experts.Layer = .{
                 .gate = 0,
                 .up = 0,
@@ -66,13 +78,26 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .dims = wt.dims,
                 .width = wt.moe_w,
                 .codebook = .mul1,
+                .uniform_k2 = 8,
+                .uniform_k2_gu = 8,
+                .uniform_k2_d = 8,
             };
+            if (prompt_ok and cap >= 64) {
+                const pb = cuda.exl3_experts.prompt.bytes(shape, cap, slot_n) catch unreachable;
+                const fb = cuda.exl3_experts.fusedBytes(shape, @min(cap, 63), slot_n) catch unreachable;
+                return @max(pb, fb);
+            }
             return cuda.exl3_experts.fusedBytes(shape, cap, slot_n) catch unreachable;
         }
 
         /// moe_act's bytes for `cap` rows of `slot_n` slots: their bf16 pairs, and never under one TFQ5 grouped row.
         pub fn moeActBytes(cap: usize, slot_n: usize) usize {
             return @max(cap * slot_n * wt.moe_w * 2, (slot_n - 1) * cuda.tfq5_prompt.pairFloats(wt.moe_w) * 4);
+        }
+
+        /// Trimmed moe_act bytes when every EXL3 layer routes n >= 64 through exl3_prompt.
+        pub fn moeActBytesFor(cap: usize, slot_n: usize, prompt_ok: bool) usize {
+            return moeActBytes(if (prompt_ok) @min(cap, 64) else cap, slot_n);
         }
 
         /// hc_part's rows of (low + 4) floats: hc_sk slices of each kept row.
@@ -129,11 +154,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             n += state.fused_rows * (wt.index_idw + 2) * 4 + lanes_bytes + gdn_lanes_bytes + ple_lanes_bytes + tap_lanes_bytes;
             n += cap * (wt.experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (wt.experts_n + 1) * 4 + pairs * 4;
             n += cap * z.shared * 6 + cap * wt.dims * 4;
-            n += moeActBytes(cap, z.slots) + (if (z.exl3) exl3Bytes(cap, z.slots) else 0) + (pairs + @This().extraMoeRows(z.tp) * z.slots) * wt.dims * 4 + cap * wt.dims * 2;
+            n += moeActBytesFor(cap, z.slots, z.exl3_prompt) + (if (z.exl3) exl3Bytes(cap, z.slots, z.exl3_prompt) else 0) + (pairs + @This().extraMoeRows(z.tp) * z.slots) * wt.dims * 4 + cap * wt.dims * 2;
             n += cap * wt.dims * 2 + cap * (wt.dims / 32) * 4 + cap * wt.wide * 2 + cap * wt.dims * 2 + 4 * cap * wt.dims * 4;
             n += cap * wt.wide * 2 * 2 + cap * streams * 4 + wt.vocab * 2 + z.head_rows * wt.vocab + wt.half * 4 + 4096;
             n += (cap + @This().extraMoeRows(z.tp)) * wt.dims * 4 + cap * state.pocket_stride * 4;
             n += cap * wt.out_k * 4 + cap * wt.dims * 6;
+            n += cap * z.tail * 2;
             return n;
         }
 

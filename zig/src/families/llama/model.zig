@@ -14,8 +14,8 @@ const affine_mm = @import("../../core/affine_mm.zig");
 const weights = @import("weights.zig");
 const contracts = @import("contracts.zig");
 
-pub const glue_names = [_][:0]const u8{ "ll_embed", "ll_norm", "ll_add", "ll_add_norm", "ll_prep", "ll_silu_gu", "ll_decode_vec", "ll_merge_vec", "ll_argmax", "ll_matvec_1", "ll_matvec_1_o2", "ll_matvec_1_o4", "ll_matvec_1_o8", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32", "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32", "ll_q4_dequant", "ll_add_qkv_bias", "ll_embed_affine" };
-pub const Glue = enum { embed, norm, add, add_norm, prep, silu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_1_o2, matvec_1_o4, matvec_1_o8, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32, q4_matvec_1, q4_matvec_2, q4_matvec_4, q4_matvec_8, q4_matvec_16, q4_matvec_32, q4_dequant, add_qkv_bias, embed_affine };
+pub const glue_names = [_][:0]const u8{ "ll_embed", "ll_norm", "ll_add", "ll_add_norm", "ll_prep", "ll_silu_gu", "ll_decode_vec", "ll_merge_vec", "ll_argmax", "ll_matvec_1", "ll_matvec_1_o2", "ll_matvec_1_o4", "ll_matvec_1_o8", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_16_o2", "ll_matvec_32", "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32", "ll_q4_dequant", "ll_add_qkv_bias", "ll_embed_affine" };
+pub const Glue = enum { embed, norm, add, add_norm, prep, silu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_1_o2, matvec_1_o4, matvec_1_o8, matvec_2, matvec_4, matvec_8, matvec_16, matvec_16_o2, matvec_32, q4_matvec_1, q4_matvec_2, q4_matvec_4, q4_matvec_8, q4_matvec_16, q4_matvec_32, q4_dequant, add_qkv_bias, embed_affine };
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
@@ -96,30 +96,17 @@ pub const Model = struct {
         {
             const src = try contracts.glueSource(gpa);
             defer gpa.free(src);
-            const lib = try mtl.Library.fromSource(m.device, src, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
-            defer lib.deinit();
-            var made: usize = 0;
-            errdefer for (m.glue[0..made]) |p| p.deinit();
-            for (glue_names, 0..) |n, i| {
-                m.glue[i] = try mtl.Pipeline.init(m.device, lib, n, false);
-                made += 1;
-            }
+            try mtl.Pipeline.fromSourceAll(m.device, src, mtl.CompileOptions.mlxPrecise(), glue_names, &m.glue);
         }
         errdefer for (m.glue) |p| p.deinit();
         m.prompt_attn = null;
         if (!config.row_prompts) {
             const src = try contracts.attentionSourceHeads(m.device, gpa, m.config.heads, m.config.kv_heads);
             defer gpa.free(src);
-            const lib = try mtl.Library.fromSource(m.device, src, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.prompt_attn = try mtl.Pipeline.init(m.device, lib, "ll_prompt_attention", false);
+            m.prompt_attn = try mtl.Pipeline.fromSource(m.device, src, mtl.CompileOptions.mlx(), "ll_prompt_attention");
         }
         errdefer if (m.prompt_attn) |p| p.deinit();
-        {
-            const lib = try mtl.Library.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx());
-            defer lib.deinit();
-            m.sample_full = try mtl.Pipeline.init(m.device, lib, "tf_sample_full", false);
-        }
+        m.sample_full = try mtl.Pipeline.fromSource(m.device, ks.nemotron_sample, mtl.CompileOptions.mlx(), "tf_sample_full");
         errdefer m.sample_full.deinit();
         m.gemm = null;
         if (!config.row_prompts) {

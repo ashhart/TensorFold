@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const store = @import("store.zig");
 const st_bridge = @import("core_bridge").safetensors;
 const cfg = @import("dflash2_config.zig");
+const state_mod = @import("state.zig");
 const exl3_w = @import("exl3_weights.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
 
@@ -22,8 +23,9 @@ const DfTensorEntry = struct {
 };
 
 pub const LoadedWeights = struct {
-    map: mtl.MappedFile,
-    weight_buf: mtl.Buffer,
+    map: ?mtl.MappedFile = null,
+    weight_buf: ?mtl.Buffer = null,
+    small_buf: ?mtl.Buffer = null,
     fc: Ref,
     hidden_norm: Ref,
     norm: Ref,
@@ -34,8 +36,9 @@ pub const LoadedWeights = struct {
 
     pub fn deinit(self: *LoadedWeights, gpa: std.mem.Allocator) void {
         gpa.free(self.layers);
-        self.weight_buf.deinit();
-        self.map.deinit();
+        if (self.small_buf) |b| b.deinit();
+        if (self.weight_buf) |b| b.deinit();
+        if (self.map) |*m| m.deinit();
     }
 };
 
@@ -87,6 +90,7 @@ pub fn loadWeights(
     errdefer weight_buf.deinit();
 
     const bytes = map.bytes[0..map.size];
+    store.adviseSequential(bytes);
     if (bytes.len < 8) return error.BadSafetensors;
     const hlen = try st_bridge.headerSize(std.mem.readInt(u64, bytes[0..8], .little), bytes.len);
     const data_off = 8 + hlen;
@@ -268,7 +272,150 @@ pub fn packQ8(
             try exl3_dflash.packExl3LmHead(device, queue, pipes.q4_quant.?, em, V, H, out.lmh_wp.?, out.lmh_sp.?);
         },
     }
+    // Compact live BF16 tensors (norms/codebooks/conv + prefill fc/k/v) and unmap the full drafter file.
+    try compactLiveBf16(device, c, loaded);
     return out;
+}
+
+fn compactLiveBf16(device: mtl.Device, c: DConfig, loaded: *LoadedWeights) !void {
+    const map = loaded.map orelse return;
+    const wb = loaded.weight_buf orelse return;
+    const mb = map.bytes;
+    const align_b: usize = 256;
+    const H: usize = c.hidden;
+    const KV: usize = c.kvDim();
+    const V: usize = c.vocab;
+    const cb_bytes: usize = V * c.sel_rank * 2;
+    const norm_bytes: usize = H * 2;
+    const qk_norm_bytes: usize = @as(usize, c.head_dim) * 2;
+    const conv_base_bytes: usize = 2 * @as(usize, c.conv_k) * H * 2;
+    const fc_bytes: usize = H * (@as(usize, c.ntaps) * H) * 2;
+    const kv_proj_bytes: usize = KV * H * 2;
+
+    const addSz = struct {
+        fn go(cur: *usize, n: usize) usize {
+            const off = std.mem.alignForward(usize, cur.*, align_b);
+            cur.* = off + n;
+            return off;
+        }
+    }.go;
+
+    var total: usize = 0;
+    _ = addSz(&total, norm_bytes); // hidden_norm
+    _ = addSz(&total, norm_bytes); // norm
+    _ = addSz(&total, cb_bytes); // pred_cb
+    _ = addSz(&total, cb_bytes); // succ_cb
+    _ = addSz(&total, fc_bytes); // fc (>16-row prefill)
+    for (0..loaded.layers.len) |_| {
+        _ = addSz(&total, norm_bytes); // in_norm
+        _ = addSz(&total, norm_bytes); // post_norm
+        _ = addSz(&total, qk_norm_bytes); // q_norm
+        _ = addSz(&total, qk_norm_bytes); // k_norm
+        _ = addSz(&total, conv_base_bytes); // aconv_base
+        _ = addSz(&total, conv_base_bytes); // mconv_base
+        _ = addSz(&total, kv_proj_bytes); // k_proj (>16-row prefill)
+        _ = addSz(&total, kv_proj_bytes); // v_proj (>16-row prefill)
+    }
+
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const small = try device.buffer(total, opts);
+    errdefer small.deinit();
+    const dst = small.contents();
+    var cur: usize = 0;
+    const copyRef = struct {
+        fn go(src_bytes: []const u8, out_ptr: [*]u8, buf: mtl.Buffer, off_cur: *usize, r: *Ref, n: usize) void {
+            const off = std.mem.alignForward(usize, off_cur.*, align_b);
+            @memcpy(out_ptr[off .. off + n], src_bytes[r.off .. r.off + n]);
+            r.* = .{ .buf = buf, .off = off };
+            off_cur.* = off + n;
+        }
+    }.go;
+
+    copyRef(mb, dst, small, &cur, &loaded.hidden_norm, norm_bytes);
+    copyRef(mb, dst, small, &cur, &loaded.norm, norm_bytes);
+    copyRef(mb, dst, small, &cur, &loaded.pred_cb, cb_bytes);
+    copyRef(mb, dst, small, &cur, &loaded.succ_cb, cb_bytes);
+    copyRef(mb, dst, small, &cur, &loaded.fc, fc_bytes);
+    const dead = Ref{ .buf = small, .off = 0 };
+    loaded.sel_proj = dead;
+    for (loaded.layers) |*lay| {
+        copyRef(mb, dst, small, &cur, &lay.in_norm, norm_bytes);
+        copyRef(mb, dst, small, &cur, &lay.post_norm, norm_bytes);
+        copyRef(mb, dst, small, &cur, &lay.q_norm, qk_norm_bytes);
+        copyRef(mb, dst, small, &cur, &lay.k_norm, qk_norm_bytes);
+        copyRef(mb, dst, small, &cur, &lay.aconv_base, conv_base_bytes);
+        copyRef(mb, dst, small, &cur, &lay.mconv_base, conv_base_bytes);
+        copyRef(mb, dst, small, &cur, &lay.k_proj, kv_proj_bytes);
+        copyRef(mb, dst, small, &cur, &lay.v_proj, kv_proj_bytes);
+        lay.q_proj = dead;
+        lay.o_proj = dead;
+        lay.mlp_gate = dead;
+        lay.mlp_up = dead;
+        lay.mlp_down = dead;
+        lay.aconv_proj = dead;
+        lay.mconv_proj = dead;
+    }
+
+    store.evictMmapPages(mb);
+    wb.deinit();
+    map.deinit();
+    loaded.weight_buf = null;
+    loaded.map = null;
+    loaded.small_buf = small;
+}
+
+pub fn growKvBuffers(
+    a: std.mem.Allocator,
+    device: mtl.Device,
+    kc: []mtl.Buffer,
+    vc: []mtl.Buffer,
+    old_slots: u32,
+    new_slots: u32,
+    ring_size: u32,
+    kv_row: usize,
+    streams: []const state_mod.StreamState,
+    resident: ?mtl.ResidencySet,
+) !void {
+    const slot_bytes: usize = @as(usize, ring_size) * kv_row;
+    const want_bytes: usize = @as(usize, new_slots) * slot_bytes;
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+    const allocOne = struct {
+        fn one(dev: mtl.Device, ob: mtl.Buffer, os: u32, sb: usize, wb: usize, ss: []const state_mod.StreamState) !mtl.Buffer {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const nb = try dev.buffer(wb, opts);
+            const old_b = ob.slice(u8, @as(usize, os) * sb);
+            const new_b = nb.slice(u8, wb);
+            for (0..os) |s| {
+                if (s < ss.len and ss[s].pos == 0) continue;
+                const base = s * sb;
+                @memcpy(new_b[base .. base + sb], old_b[base .. base + sb]);
+            }
+            return nb;
+        }
+    }.one;
+    const tmp = try a.alloc(mtl.Buffer, kc.len * 2);
+    defer a.free(tmp);
+    var built: usize = 0;
+    errdefer for (0..built) |i| tmp[i].deinit();
+    for (kc, vc) |kb, vb| {
+        tmp[built] = try allocOne(device, kb, old_slots, slot_bytes, want_bytes, streams);
+        built += 1;
+        tmp[built] = try allocOne(device, vb, old_slots, slot_bytes, want_bytes, streams);
+        built += 1;
+    }
+    var idx: usize = 0;
+    for (kc, vc) |*kb, *vb| {
+        const ok = kb.*;
+        kb.* = tmp[idx];
+        idx += 1;
+        state_mod.State.swapResidency(resident, ok, kb.*);
+        const ov = vb.*;
+        vb.* = tmp[idx];
+        idx += 1;
+        state_mod.State.swapResidency(resident, ov, vb.*);
+    }
+    if (resident) |r| r.requestResidency();
 }
 
 pub const DfScratch = struct {
@@ -297,6 +444,7 @@ pub const DfScratch = struct {
     ui: mtl.Buffer,
     sg_h: mtl.Buffer,
     out_drafts: mtl.Buffer,
+    edge_probs: mtl.Buffer,
 
     pub fn init(device: mtl.Device, c: DConfig, max_rows: u32, logits_stride: u32) !DfScratch {
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -361,6 +509,8 @@ pub const DfScratch = struct {
         errdefer sg_h.deinit();
         const out_drafts = try device.buffer(B1 * 4, opts);
         errdefer out_drafts.deinit();
+        const edge_probs = try device.buffer(B1 * cfg.topk_k * cfg.topk_k * 4, opts);
+        errdefer edge_probs.deinit();
 
         return .{
             .taps_buf = taps_buf,
@@ -388,20 +538,23 @@ pub const DfScratch = struct {
             .ui = ui,
             .sg_h = sg_h,
             .out_drafts = out_drafts,
+            .edge_probs = edge_probs,
         };
     }
 
     pub fn appendBuffers(sc: *const DfScratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.taps_buf, sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
-            sc.x,        sc.h,       sc.dyn,     sc.c16,    sc.q,
-            sc.a_out,    sc.part_o,  sc.part_m,  sc.part_l, sc.o,
-            sc.mlp_gate, sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
-            sc.p1_i,     sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
+            sc.taps_buf,   sc.ctx_raw, sc.ctx,     sc.k_tmp,  sc.v_tmp,
+            sc.x,          sc.h,       sc.dyn,     sc.c16,    sc.q,
+            sc.a_out,      sc.part_o,  sc.part_m,  sc.part_l, sc.o,
+            sc.mlp_gate,   sc.mlp_up,  sc.mlp_act, sc.logits, sc.p1_v,
+            sc.p1_i,       sc.uv,      sc.ui,      sc.sg_h,   sc.out_drafts,
+            sc.edge_probs,
         });
     }
 
     pub fn deinit(sc: *DfScratch) void {
+        sc.edge_probs.deinit();
         sc.out_drafts.deinit();
         sc.sg_h.deinit();
         sc.ui.deinit();

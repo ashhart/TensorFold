@@ -29,13 +29,14 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const qwen4 = @import("qwen4").family;
     const tfp6 = std.mem.eql(u8, o.model_type, "qwen4_exp") and qwen4.cuda_tfq6_pack.marked(io, o.dir);
     const qwen4_exl3 = qwen4.exl3_checkpoint.matches(a, io, o.dir, o.model_type) and !isFlashNextRoutedExl3(a, io, o.dir);
+    const qwen4_utq = qwen4.utq_serve.matches(a, io, o.dir, o.model_type);
     const tfq5 = qwen4.moe_quant.matches(a, io, o.dir, o.model_type);
     // a TFQ5 pack with MLX dense layers goes to Flash Next on a -Dflashnext-qwen4-moe build, which reads both
     const flashnext = tfq5 and @import("cuda").kernels.flashnext_qwen4_moe and qwen4.moe_quant.mlxDense(a, io, o.dir);
     const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
     const safetensors = sf != .none and !(@import("cuda").kernels.flashnext_qwen4_moe and sf == .nvfp4);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        tfp6 or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
+        tfp6 or qwen4_exl3 or qwen4_utq or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
 }
 
 /// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
@@ -45,8 +46,12 @@ pub fn isSpecial(a: Allocator, io: std.Io, o: api.Open) bool {
         @import("nemotron_decision.zig").claims(a, io, o);
 }
 
-/// Drama's, ZONOS3's, Qwen4's and LFM2's own engines, by the model type each serves.
+/// Drama's, ZONOS3's, Qwen4's and LFM2's own engines by model type, and the types known and not served yet.
 pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !Answer {
+    if (@import("core").unserved.why(o.model_type)) |why| {
+        problem.* = why;
+        return .{ .opened = null };
+    }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return .{ .opened = try @import("drama_open.zig").open(a, gpa, io, o, problem) };
     if (std.mem.eql(u8, o.model_type, "zonos3")) return .{ .opened = try @import("zonos_open.zig").open(a, gpa, io, o, problem) };
     if (isQwen4(gpa, io, o))
@@ -64,6 +69,10 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
 /// A family that names its `ranks` (--tp) opens only at them; another family of its model_type takes the rest.
 pub fn ranked(comptime F: type, o: api.Open) bool {
     return !@hasDecl(F, "ranks") or o.tp == F.ranks;
+}
+
+test {
+    _ = @import("nemotron_decision.zig");
 }
 
 test "a family that names its ranks opens only at them; one that names none at any" {

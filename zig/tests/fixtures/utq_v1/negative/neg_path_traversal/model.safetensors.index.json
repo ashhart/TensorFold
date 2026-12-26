@@ -1,0 +1,12 @@
+{
+  "metadata": {
+    "total_size": 17808,
+    "packaging_mode": "overlay",
+    "utq_quantized_shards_only": true
+  },
+  "weight_map": {
+    "proj.trellis": "model-utq-L000.safetensors",
+    "proj.scales": "model-utq-L000.safetensors",
+    "proj.signs": "model-utq-L000.safetensors"
+  }
+}

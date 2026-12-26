@@ -1,9 +1,11 @@
 """Unit tests and planted negative controls for tools/perf_receipt.py."""
 from pathlib import Path
+import hashlib
 import io
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import os
 import unittest
@@ -11,6 +13,14 @@ import perf_receipt as pr
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
+
+
+def rounds_summary(base, head):
+    """The summary block the generator writes for these round rates, computed here on its own."""
+    mean_base, mean_head = sum(base) / len(base), sum(head) / len(head)
+    return {"mean_base_tok_s": round(mean_base, 3), "mean_head_tok_s": round(mean_head, 3),
+            "gain_pct": round(((mean_head - mean_base) / max(mean_base, 1e-9)) * 100.0, 3),
+            "base_noise_pct": round(((max(base) - min(base)) / max(min(base), 1e-9)) * 100.0, 3)}
 
 
 def make_valid_receipt(base_rates=(100.0, 100.4), head_rates=(106.0, 106.5)):
@@ -50,7 +60,7 @@ def make_valid_receipt(base_rates=(100.0, 100.4), head_rates=(106.0, 106.5)):
                         "draft_token_sha256": f"{1:064x}", "equal": True},
         "order": order,
         "rounds": rounds,
-        "summary": {"mean_base_tok_s": 100.2, "mean_head_tok_s": 106.25, "gain_pct": 6.038, "base_noise_pct": 0.4},
+        "summary": rounds_summary(base_rates, head_rates),
         "prompts": prompts,
         "exactness_sha256": pr.exactness_digest(prompts),
     }
@@ -136,12 +146,55 @@ class PerfReceiptTests(unittest.TestCase):
         errors2, _ = pr.verify_receipt(rec2)
         self.assertTrue(any("mirrored ABBA" in e for e in errors2))
 
+    def test_non_finite_round_rate_fails(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(repr(bad)):
+                rec = make_valid_receipt()
+                rec["rounds"][1]["agg_tok_s"] = bad
+                errors, _ = pr.verify_receipt(rec)
+                self.assertTrue(any("non-finite" in e for e in errors), errors)
+                self.assertRaises(ValueError, pr.receipt_digest, rec)
+        for text in ("nan", "inf"):
+            with self.subTest(text):
+                rec = make_valid_receipt()
+                rec["rounds"][1]["agg_tok_s"] = text
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertTrue(any("finite and positive" in e for e in errors), errors)
+
+    def test_receipt_file_with_a_non_finite_number_fails_verify(self):
+        rec = make_valid_receipt()
+        del rec["receipt_sha256"]
+        nan, inf = float("nan"), float("inf")
+        cases = ((106.5, "106.5", 0), (nan, "NaN", 1), (inf, "Infinity", 1), (inf, "1e999", 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            for rate, literal, want in cases:
+                with self.subTest(literal):
+                    rec["rounds"][2]["agg_tok_s"] = rate
+                    body = json.dumps(rec, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    forged = dict(rec, receipt_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest())
+                    path.write_text(json.dumps(forged).replace("Infinity", literal), encoding="utf-8")
+                    run = subprocess.run([sys.executable, str(Path(pr.__file__)), "verify", str(path)],
+                                         capture_output=True, text=True, check=False)
+                    self.assertEqual(run.returncode, want, run.stdout + run.stderr)
+                    self.assertNotIn("Traceback", run.stderr)
+
     def test_private_home_path_and_non_loopback_ip_rejected(self):
         rec = make_valid_receipt()
         rec["claim"] = "Tested from " + "/" + "Users" + "/alice on " + ".".join(("198", "51", "100", "4"))
         rec["receipt_sha256"] = pr.receipt_digest(rec)
         errors, _ = pr.verify_receipt(rec)
         self.assertTrue(any("home-directory" in e for e in errors))
+
+    def test_ipv4_with_a_zero_padded_octet_is_still_a_private_address(self):
+        cases = ((("192", "168", "1", "7"), True), (("192", "168", "001", "7"), True), (("10", "0", "0", "05"), True),
+                 (("172", "016", "4", "9"), True), (("169", "254", "01", "1"), True), (("8", "8", "8", "8"), True),
+                 (("13", "3", "1", "008"), False), (("127", "0", "0", "1"), False), (("999", "1", "1", "1"), False))
+        for octets, private in cases:
+            with self.subTest(octets):
+                leak = pr.has_private_text("measured against " + ".".join(octets))
+                self.assertEqual("IPv4" in leak, private)
 
     @unittest.skipUnless(shutil.which("openssl"), "openssl required for Ed25519 signing test")
     def test_skipped_logprobs_prompt_verifies(self):
@@ -179,6 +232,85 @@ class PerfReceiptTests(unittest.TestCase):
         rec["receipt_sha256"] = pr.receipt_digest(rec)
         errors, _ = pr.verify_receipt(rec)
         self.assertTrue(any("skipped on the" in e and "arm only" in e for e in errors))
+
+    def test_prompt_complete_flag_must_be_the_boolean_true(self):
+        for arm in ("base", "head"):
+            for value, passes in ((True, True), (False, False), ("false", False), ("no", False), (1, False)):
+                with self.subTest(arm=arm, value=value):
+                    rec = make_valid_receipt()
+                    rec["prompts"]["prose_greedy"][arm]["complete"] = value
+                    rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+                    rec["receipt_sha256"] = pr.receipt_digest(rec)
+                    errors, _ = pr.verify_receipt(rec)
+                    self.assertEqual(not any("incomplete or empty" in e for e in errors), passes, errors)
+
+    def test_draft_check_equal_flag_must_be_the_boolean_true(self):
+        for value, passes in ((True, True), (False, False), ("false", False), ("no", False), (1, False)):
+            with self.subTest(value=value):
+                rec = make_valid_receipt()
+                rec["draft_check"]["equal"] = value
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertEqual(not any("draft_check failed" in e for e in errors), passes, errors)
+
+    def test_draft_check_needs_two_equal_token_hashes(self):
+        same, other = f"{1:064x}", f"{2:064x}"
+        cases = (
+            ("as generated", {"plain_token_sha256": same, "draft_token_sha256": same, "equal": True}, True),
+            ("no draft run", None, True),
+            ("hashes differ", {"plain_token_sha256": same, "draft_token_sha256": other, "equal": True}, False),
+            ("draft hash missing", {"plain_token_sha256": same, "equal": True}, False),
+            ("both hashes missing", {"equal": True}, False),
+            ("not hashes", {"plain_token_sha256": "x", "draft_token_sha256": "x", "equal": True}, False),
+            ("empty hashes", {"plain_token_sha256": "", "draft_token_sha256": "", "equal": True}, False),
+            ("hashes are numbers", {"plain_token_sha256": 10 ** 63, "draft_token_sha256": 10 ** 63, "equal": True}, False),
+            ("not an object", "yes", False),
+            ("a list", [True], False),
+        )
+        for label, draft_check, passes in cases:
+            with self.subTest(label):
+                rec = make_valid_receipt()
+                rec["draft_check"] = draft_check
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertEqual(not any("draft_check failed" in e for e in errors), passes, errors)
+
+    def test_summary_must_match_the_rounds(self):
+        cases = (("as generated", {}, True), ("gain", {"gain_pct": 500.0}, False),
+                 ("mean base", {"mean_base_tok_s": 20.0}, False), ("mean head", {"mean_head_tok_s": 999.0}, False),
+                 ("noise", {"base_noise_pct": 0.0}, False), ("gain as text", {"gain_pct": "6.038"}, False),
+                 ("missing", None, False), ("not an object", [], False), ("extra field", {"note": "kept"}, True))
+        for name, change, passes in cases:
+            with self.subTest(name):
+                rec = make_valid_receipt()
+                if isinstance(change, dict):
+                    rec["summary"].update(change)
+                elif change is None:
+                    del rec["summary"]
+                else:
+                    rec["summary"] = change
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                errors, _ = pr.verify_receipt(rec)
+                self.assertEqual(not any("summary does not match" in e for e in errors), passes, errors)
+                self.assertEqual(errors == [], passes, errors)
+
+    def test_summary_bool_is_not_a_number(self):
+        for field, value, passes in (("base_noise_pct", 0.0, True), ("base_noise_pct", False, False),
+                                     ("gain_pct", 1.0, True), ("gain_pct", True, False), ("mean_base_tok_s", 100, True)):
+            with self.subTest(field=field, value=value):
+                rec = make_valid_receipt(base_rates=(100.0, 100.0), head_rates=(101.0, 101.0))
+                self.assertEqual(rec["summary"][field], value)
+                rec["summary"][field] = value
+                rec["receipt_sha256"] = pr.receipt_digest(rec)
+                self.assertEqual(pr.verify_receipt(rec)[0] == [], passes)
+
+    def test_summary_is_checked_when_no_speedup_is_required(self):
+        rec = make_valid_receipt(head_rates=(100.1, 100.3))
+        self.assertEqual(pr.verify_receipt(rec, require_speedup=False)[0], [])
+        rec["summary"]["gain_pct"] = 12.0
+        rec["receipt_sha256"] = pr.receipt_digest(rec)
+        errors, _ = pr.verify_receipt(rec, require_speedup=False)
+        self.assertEqual(errors, ["summary does not match the rounds' agg_tok_s measurements"])
 
     def test_unchanged_full_receipt_still_verifies(self):
         rec = make_valid_receipt()

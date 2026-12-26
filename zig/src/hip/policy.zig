@@ -51,6 +51,8 @@ pub const Policy = struct {
     gfx12_wmma: bool = false,
     /// Flash Next BF16 WMMA indexer scores (TF_HIP_IDX_WMMA=1): faster on gfx11/gfx12, not exact, off by default.
     idx_wmma: bool = false,
+    /// Certified-lossless LM-head screen (TF_HIP_HEAD_SCREEN=1 or head_screen=on): opt-in, default off.
+    head_screen: bool = false,
     /// Set from the serve flags, not keys: rank 0's travel to the other ranks.
     mtp: Mtp = .{},
     /// Snapshots the radix prompt cache keeps (`--checkpoint-slots`).
@@ -132,6 +134,8 @@ pub const Policy = struct {
             p.fill_rows = std.fmt.parseInt(u32, value, 10) catch return error.BadValue;
         } else if (eql(u8, key, "graph_fail")) {
             p.graph_fail = std.fmt.parseInt(i32, value, 10) catch return error.BadValue;
+        } else if (eql(u8, key, "head_screen")) {
+            p.head_screen = if (eql(u8, value, "on")) true else if (eql(u8, value, "off")) false else return error.BadValue;
         } else if (eql(u8, key, "rccl_lib")) {
             try p.rccl_lib.set(value);
         } else if (eql(u8, key, "kv_pages")) {
@@ -155,6 +159,7 @@ pub const Policy = struct {
         if (p.idx_wmma) try w.writeAll(",idx_wmma=1");
         if (p.kv_pages != .auto) try w.print(",kv_pages={t}", .{p.kv_pages});
         if (p.kv != .device) try w.print(",kv={t}", .{p.kv});
+        if (p.head_screen) try w.writeAll(",head_screen=on");
         if (p.graph_fail >= 0) try w.print(",graph_fail={d}", .{p.graph_fail});
         if (p.rccl_lib.slice()) |path| try w.print(",rccl_lib={s}", .{path});
         try w.print("; mtp drafts {d} under {d}, {d} snapshots", .{ p.mtp.drafts, p.mtp.confidence, p.slots });
@@ -166,9 +171,9 @@ pub const Policy = struct {
     pub fn words(p: Policy) [word_count]u32 {
         const conf: u64 = @bitCast(p.mtp.confidence);
         const pack = [_]u32{
-            @backingInt(p.matrix),    @backingInt(p.attention), @backingInt(p.kernels), @backingInt(p.graphs),
-            @backingInt(p.stream),    @backingInt(p.gemm),      @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
-            @intFromBool(p.idx_wmma),
+            @backingInt(p.matrix),    @backingInt(p.attention),    @backingInt(p.kernels), @backingInt(p.graphs),
+            @backingInt(p.stream),    @backingInt(p.gemm),         @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
+            @intFromBool(p.idx_wmma), @intFromBool(p.head_screen),
         };
         var nibbles: [2]u32 = .{ 0, 0 };
         for (pack, 0..) |v, i| nibbles[i / 8] |= v << @intCast(4 * (i % 8));
@@ -178,7 +183,7 @@ pub const Policy = struct {
     /// `local` with every field rank 0 sent; a rank keeps its own graph fault and library path.
     pub fn fromWords(w: [word_count]u32, local: Policy) Policy {
         var p = local;
-        var vals: [9]u32 = undefined;
+        var vals: [10]u32 = undefined;
         for (&vals, 0..) |*v, i| v.* = (w[i / 8] >> @intCast(4 * (i % 8))) & 0xf;
         p.matrix = @fromBackingInt(@intCast(vals[0]));
         p.attention = @fromBackingInt(@intCast(vals[1]));
@@ -189,6 +194,7 @@ pub const Policy = struct {
         p.fuse = @fromBackingInt(@intCast(vals[6]));
         p.gfx12_wmma = vals[7] != 0;
         p.idx_wmma = vals[8] != 0;
+        p.head_screen = vals[9] != 0;
         p.mtp = .{ .drafts = @truncate(w[1] >> 24), .confidence = @bitCast(@as(u64, w[3]) | @as(u64, w[4]) << 32) };
         p.prefill_step = w[2];
         p.slots = w[5];
@@ -248,6 +254,10 @@ pub const Policy = struct {
             notes.add("TF_HIP_IDX_WMMA={s}; ", .{text});
             p.idx_wmma = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
         };
+        if (env.get("TF_HIP_HEAD_SCREEN")) |text| {
+            notes.add("TF_HIP_HEAD_SCREEN={s}; ", .{text});
+            p.head_screen = if (std.mem.eql(u8, text, "1")) true else if (std.mem.eql(u8, text, "0")) false else return error.BadValue;
+        }
         return p;
     }
 };
@@ -365,4 +375,25 @@ test "kv parses device and host, keeping default device formatting unchanged" {
     const host_text = try std.fmt.bufPrint(&host_buf, "{f}", .{p});
     try std.testing.expect(std.mem.indexOf(u8, host_text, ",kv=host") != null);
     try std.testing.expectError(error.BadValue, p.apply("kv=nvme"));
+}
+
+test "TF_HIP_HEAD_SCREEN and head_screen=on opt into exact LM-head screening, off by default" {
+    var notes: Policy.Notes = .{};
+    try std.testing.expect(!(try Policy.resolve("", .none, &notes)).head_screen);
+    try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "" }} }, &notes));
+    try std.testing.expect(!(try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "0" }} }, &notes)).head_screen);
+    const env_on = try Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "1" }} }, &notes);
+    try std.testing.expect(env_on.head_screen);
+    try std.testing.expectEqual(true, Policy.fromWords(env_on.words(), .{}).head_screen);
+    try std.testing.expectEqual(false, Policy.fromWords((Policy{}).words(), .{}).head_screen);
+    var p: Policy = .{};
+    try p.apply("head_screen=on");
+    try std.testing.expect(p.head_screen);
+    var buf: [256]u8 = undefined;
+    const text = try std.fmt.bufPrint(&buf, "{f}", .{p});
+    try std.testing.expect(std.mem.indexOf(u8, text, ",head_screen=on") != null);
+    try p.apply("head_screen=off");
+    try std.testing.expect(!p.head_screen);
+    try std.testing.expectError(error.BadValue, p.apply("head_screen=maybe"));
+    try std.testing.expectError(error.BadValue, Policy.resolve("", .{ .vars = &.{.{ "TF_HIP_HEAD_SCREEN", "on" }} }, &notes));
 }

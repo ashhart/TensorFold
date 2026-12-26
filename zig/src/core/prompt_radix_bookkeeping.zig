@@ -18,4 +18,5 @@ pub fn report(s: anytype, prompt: usize, from: u32, kept: u64) void {
     const t = &s.tree;
     std.log.info("prompt cache: {d} tokens, resumed at {d}, kept {d}; {d} states and {d} pages ({d} MiB) of {d} states and {d} pages (hits {d}, misses {d}, evicted {d}, refused {d}, failed {d})", .{ prompt, from, kept, t.snaps, t.heldPages(), t.held() >> 20, s.limits.snaps, s.limits.pages, t.counts.hits, t.counts.misses, t.counts.evicted, t.counts.refused, t.counts.failed });
     if (s.disk) |d| std.log.info("prompt cache disk pages: restored {d}, no page {d}, key mismatch {d}, budget {d}, corrupt {d}, I/O {d}", .{ d.counts.restored, d.counts.no_page, d.counts.key_mismatch, d.counts.budget, d.counts.corrupt, d.counts.io });
+    if (s.shm) |x| std.log.info("prompt cache shared pages: restored {d}, published {d}, already shared {d}, no room {d}, failed {d}; {d} MiB in this process's segment", .{ x.counts.restored, x.counts.published, x.counts.known, x.counts.room, x.counts.failed, x.publisher.held >> 20 });
 }

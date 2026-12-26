@@ -234,6 +234,12 @@ pub const CommandBuffer = struct {
     pub fn release(self: CommandBuffer) void {
         if (self.slot() == null) objc.release(self.id);
     }
+
+    /// Abandon an uncommitted command buffer without submitting it (ends Metal 4 slot and clears unsent).
+    pub fn discard(self: CommandBuffer) void {
+        if (self.slot()) |s| return s.abandon(self.use);
+        objc.release(self.id);
+    }
 };
 
 /// Copies between buffers on the GPU.

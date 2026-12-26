@@ -163,7 +163,7 @@ test "Inkling 2 CUDA vision: pictures sit inside the prompt in order, without ov
     try t.expectError(error.Inkling2VisionTooLarge, vc.placement(p, &.{ .{ .at = 0, .tokens = 9 }, .{ .at = 9, .tokens = 8 } }, 40));
 }
 
-test "Inkling 2 CUDA vision: the contract's tower is vision.zig's, and Mini's CUDA open still refuses images first" {
+test "Inkling 2 CUDA vision: the contract's tower is vision.zig's, and Mini's CUDA open wires it under --vision" {
     const tower_src = @embedFile("vision.zig");
     const tw = vc.tower;
     inline for (.{ .{ "width", tw.width }, .{ "heads", tw.heads }, .{ "depth", tw.depth }, .{ "mlp_inter", tw.width * tw.mlp_ratio } }) |f| {
@@ -171,9 +171,8 @@ test "Inkling 2 CUDA vision: the contract's tower is vision.zig's, and Mini's CU
         try t.expect(std.mem.indexOf(u8, tower_src, line) != null);
     }
     const open_src = @embedFile("cuda_native.zig");
-    const refuse = std.mem.indexOf(u8, open_src, "if (o.vision != null) return error.Inkling2LoopTextOnly;") orelse return error.MissingRefusal;
-    const read = std.mem.indexOf(u8, open_src, "readFileAlloc(") orelse return error.MissingRead;
-    try t.expect(refuse < read);
-    try t.expect(std.mem.indexOf(u8, open_src, "cuda_vision_contract") == null);
+    try t.expect(std.mem.indexOf(u8, open_src, "if (o.vision != null) return error.Inkling2LoopTextOnly;") == null);
+    try t.expect(std.mem.indexOf(u8, open_src, "cuda_vision_contract") != null);
+    try t.expect(std.mem.indexOf(u8, open_src, "cuda_vision.zig") != null);
     try t.expect(std.mem.indexOf(u8, open_src, "try ck.skip(\"model.visual.\");") != null);
 }

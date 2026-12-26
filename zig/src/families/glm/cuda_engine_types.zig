@@ -33,6 +33,7 @@ pub const Snap = struct {
     mtp_len: usize,
     cur: []u1,
     bases: [2]usize,
+    below: u64 = 0, // cuda_prompt_cuts.below of the chunk starts below pos, carried through the disk image
     shared: usize = 0,
     drafter_from: ?i64 = null,
     shared_ids: []u32 = &.{}, // actual full pages produced with this snapshot's chunk schedule

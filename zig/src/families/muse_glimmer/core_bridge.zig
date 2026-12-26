@@ -1,5 +1,6 @@
 //! Core bridge: safetensors, picture, and EXL3 modules imported cleanly from core.
 const core = @import("core");
+pub const gguf = core.gguf;
 pub const safetensors = core.safetensors;
 pub const picture = core.picture;
 pub const exl3_format = core.exl3_format;

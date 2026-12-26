@@ -319,6 +319,52 @@ pub fn call(o: kr.Ops, ex: kr.ex.Ops, tfq6_moe: ?*const dk.Kernels.Tfq6Moe, func
         }, @intCast(a.shape[0]), 1, @intCast(w2.shape[0]), .served);
         return true;
     }
+    if (is(func, "gateup_ssd")) {
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "codes", "scales", "row_ptrs", "wts", "pair_tok", "offs", "active", "nactive", "out", "out_scales", "held", "n", "k", "off_w1", "off_s1", "off_w3", "off_s3" } };
+        const a = try c.tensor(0);
+        const sa = try c.tensor(1);
+        const wts = try c.tensor(3);
+        try ex.gateUp(.{
+            .x = a.ptr,
+            .x_ld = a.stride[0],
+            .xs = sa.ptr,
+            .xs_ld = sa.stride[0],
+            .w1 = @intCast(try c.int(13)),
+            .s1 = @intCast(try c.int(14)),
+            .w3 = @intCast(try c.int(15)),
+            .s3 = @intCast(try c.int(16)),
+            .wts = wts.ptr,
+            .pair_tok = try c.ptr(4),
+            .offs = try c.ptr(5),
+            .active = try c.ptr(6),
+            .nactive = try c.ptr(7),
+            .codes = try c.ptr(8),
+            .scales = try c.ptr(9),
+            .n = @intCast(try c.int(11)),
+            .k = @intCast(try c.int(12)),
+            .topk = try cols(wts),
+            .row_ptrs = try c.ptr(2),
+        }, @intCast(a.shape[0]), @intCast(try c.int(10)), .served);
+        return true;
+    }
+    if (is(func, "down_ssd")) {
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "codes", "scales", "row_ptrs", "offs", "active", "nactive", "part", "held", "n", "k", "off_w2", "off_s2" } };
+        const a = try c.tensor(0);
+        try ex.down(.{
+            .x = a.ptr,
+            .xs = try c.ptr(1),
+            .w2 = @intCast(try c.int(10)),
+            .s2 = @intCast(try c.int(11)),
+            .offs = try c.ptr(3),
+            .active = try c.ptr(4),
+            .nactive = try c.ptr(5),
+            .part = try c.ptr(6),
+            .n = @intCast(try c.int(8)),
+            .k = @intCast(try c.int(9)),
+            .row_ptrs = try c.ptr(2),
+        }, @intCast(a.shape[0]), 1, @intCast(try c.int(7)), .served);
+        return true;
+    }
     if (is(func, "swiglu")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "gate", "up", "codes", "scales" } };
         const g = try c.tensor(0);

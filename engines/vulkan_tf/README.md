@@ -29,6 +29,7 @@ python3 tests/test_suite.py --unit-only
 ```
 
 The sparse-KV test skips unless `VULKAN_TF_TEST_PAGED_KV=1` enables its device check.
+The router NaN test skips its device check unless `VULKAN_TF_TEST_ROUTERS=1` is set; Mesa's lavapipe is enough to run it.
 
 On discrete GPUs the Inkling 2 MoE bucket sort runs as 2 dispatches (`ink2_moe_bucket_par_scatter_meta`) instead of the 3 that unified-memory devices keep. The host tests check its bucket order on the CPU against the 3-dispatch path and pin its SPIR-V slots and stores; only `vulkan_tf bench` (section 9b) runs both kernels on a device and fails when their outputs differ, so run it on a discrete GPU after changing either path.
 
@@ -122,5 +123,7 @@ Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts
 
 
 See [Inkling memory errors and effort hints](docs/memory-and-effort.md) for load-budget diagnostics, warm-cache failures, KV growth and request effort precedence.
+
+The library also exports the `tensorfold_*` functions of [`include/tensorfold.h`](../../include/tensorfold.h), shared with `mlx_tf`; the [Python, JavaScript, Rust, Swift and C bindings](../../bindings/README.md) use them.
 
 Non-editable Python SDK installs do not search the current working directory for the shared library or CLI binary; set `VULKAN_TF_LIB` and `VULKAN_TF_BIN` when loading binaries outside the package tree.

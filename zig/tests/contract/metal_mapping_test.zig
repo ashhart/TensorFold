@@ -215,7 +215,7 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
             base_count += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 65), nax_count);
+    try std.testing.expectEqual(@as(usize, 81), nax_count);
     try std.testing.expectEqual(@as(usize, 41), q8_count);
     try std.testing.expectEqual(@as(usize, 55), base_count);
     try std.testing.expectEqual(@as(usize, 1), df_nax_count);
@@ -306,6 +306,64 @@ test "Metal launch map: both EXL3 one-pass walk kernels are mapped on M3 and M5"
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
+test "Metal launch map: the three EXL3 multi-row walk kernels are mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 row tf_exl3_matmul_rows_walk")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 1024), d.threads);
+        try std.testing.expectEqual(@as(u32, 1024), d.reserved);
+        try std.testing.expectEqual(@as(u32, 4096), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}
+
+test "Metal launch map: Ozaki-II dense and B2 MoE launches are M5-only and small-row launches are Metal 3.2" {
+    var dense_count: usize = 0;
+    var small_count: usize = 0;
+    var moe_count: usize = 0;
+    var moe_small_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki dense ")) {
+            dense_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki small ")) {
+            small_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki moe small ")) {
+            moe_small_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 exl3 ozaki moe ")) {
+            moe_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 24), dense_count);
+    try std.testing.expectEqual(@as(usize, 26), small_count);
+    try std.testing.expectEqual(@as(usize, 14), moe_count);
+    try std.testing.expectEqual(@as(usize, 9), moe_small_count);
+}
+
 test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only and mapped" {
     var count: usize = 0;
     for (registry.all_metal) |d| {
@@ -318,6 +376,37 @@ test "Metal launch map: the opt-in EXL3 TensorOps prefill launches are M5-only a
         try std.testing.expect(launches.supported(.{ .units = true }, d));
     }
     try std.testing.expectEqual(@as(usize, 49), count);
+}
+
+test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the tensor-unit nine M5-only" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 exact ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        const units = std.mem.startsWith(u8, d.name, "dsv41 exl3 exact units ");
+        try std.testing.expectEqual(!units, d.offline);
+        try std.testing.expectEqual(!units, launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 11), count);
+}
+
+test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 128), d.threads);
+        try std.testing.expectEqual(@as(u32, 128), d.reserved);
+        try std.testing.expectEqual(@as(u32, 8320), d.tg_memory);
+        try std.testing.expect(!d.offline);
+        try std.testing.expect(!launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
 }
 
 test "Metal launch map: gguf row projection launches resolve on every Metal GPU" {
@@ -383,4 +472,56 @@ test "Metal launch map: NemoChonk fast wide-residual launches map and support M1
         count += 1;
     }
     try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "Metal launch map: NemoChonk GDP fast decode launch maps and supports M1-M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk gdp ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 512), d.threads);
+        try std.testing.expectEqual(@as(u32, 512), d.reserved);
+        try std.testing.expectEqual(@as(u32, 6784), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "Metal launch map: NemoChonk DSA long launches support M1-M5" {
+    var long_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "metal nemochonk dsa long ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        long_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 8), long_count);
+}
+
+test "Metal launch map: NemoChonk EXL3 launches map (7 Metal 3 M1-M5 + 48 Metal 4 NAX M5-only)" {
+    var m3_count: usize = 0;
+    var nax_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "nemochonk exl3 ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(d.threads, d.reserved);
+        if (std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ")) {
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            nax_count += 1;
+        } else {
+            try std.testing.expect(d.offline);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            m3_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 7), m3_count);
+    try std.testing.expectEqual(@as(usize, 48), nax_count);
 }

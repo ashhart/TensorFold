@@ -27,11 +27,11 @@ Go from zero to a running local model wired into your coding agent in two steps.
 brew install ashhart/tensorfold/tensorfold
 ```
 
-**macOS & Linux (`curl` verified v1.4.8 release archive + `PATH` setup):**
+**macOS & Linux (`curl` verified v1.4.10 release archive + `PATH` setup):**
 
 ```sh
 sh -c 'set -e
-V=1.4.8
+V=1.4.10
 OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m); case "$OS:$ARCH" in darwin:arm64) P=macos-arm64;; linux:aarch64|linux:arm64) P=linux-aarch64;; linux:x86_64) P=linux-x86_64;; *) echo "Unsupported platform" >&2; exit 1;; esac; U="https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"; curl -fLO "$U" && curl -fLO "$U.sha256" && (sha256sum -c "tensorfold-$V-$P.tar.gz.sha256" || shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256") && tar -xzf "tensorfold-$V-$P.tar.gz" && mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"'
 export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -88,6 +88,7 @@ for curl requests, persistent serving details, and build-from-source options.
   Cortheon mode, every serve flag, the Mac app and TensorFold Starlight.
 - [Supported models](docs/supported-models.md): which checkpoints run on which machines, models on disk and model discovery.
 - [Living Weights (experimental)](docs/living-weights.md): teach a running model new facts in its own weights.
+- [Model deltas](docs/model-deltas.md): update a model folder from a small pack of what changed with `tensorfold delta`, checked by SHA-256.
 - [Control vectors](docs/control-vectors.md): steer Qwen3.8-27B on Metal with `--glp FILE` and `--glp-alpha ALPHA`, the vector file's format and how one is brought.
 - [Installation runbook](RUNBOOK.md): macOS, CUDA and AMD ROCm/HIP installation, paired Metal serving and troubleshooting.
 - [Windows](docs/WINDOWS.md), [TensorFold Web](docs/web.md) and [the Mac app](app/README.md).

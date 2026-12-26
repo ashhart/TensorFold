@@ -163,7 +163,7 @@ inline void xdec_up_multi(device const bfloat* X, XdecExpertPtrs w, device const
   if (sg < RP) xdec_quant_row32(sm_v + sg * 32u, act + ulong(first + sg) * a.N + n0, lane);
 }
 
-// Lean 256-thread (32 cols/TG, 512 B TGSM -> max occupancy!) gate+up+SwiGLU+act_quant (defers count>=5 when rows>16).
+// Lean 256-thread (32 cols/TG, 512 B TGSM) gate+up+SwiGLU+act_quant (defers count>=5 when rows>16).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_dsv41_xdec_up(
     device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
@@ -276,7 +276,7 @@ inline void xdec_up_nax_body(device const bfloat* X, XdecExpertPtrs w, device co
   }
 }
 
-// Proven 128-thread (4-SG) double-buffered BK=64 NAX (8x32x64 for count<=8, 16x32x64 for count>8 -> 1 weight pass!).
+// 128-thread (4-SG) double-buffered BK=64 NAX (8x32x64 for count<=8, 16x32x64 for count>8: 1 weight pass).
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_xdec_up_nax(
     device const bfloat* X [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],
@@ -406,7 +406,7 @@ inline void xdec_dn_nax_body(device const bfloat* act, XdecExpertPtrs w, device 
   }
 }
 
-// 128-thread (4-SG) direct-device act double-buffered BK=64 NAX (8x32x64 for count<=8, 16x32x64 for count>8, 8 KiB).
+// 128-thread (4-SG) direct-device act, double-buffered BK=64 NAX (8x32x64 if count<=8, else 16x32x64; 8 KiB).
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_xdec_down_nax(
     device const bfloat* act [[buffer(0)]], device const XdecExpertPtrs* table [[buffer(1)]],
     device const uint* slots [[buffer(2)]], device const uint* nslots [[buffer(3)]],

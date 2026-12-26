@@ -9,6 +9,7 @@ pub const window_price = @import("window_price.zig");
 pub const lone_costs = @import("lone_costs.zig");
 pub const accept = @import("accept.zig");
 pub const proposer = @import("proposer.zig");
+pub const tail_pattern = @import("tail_pattern.zig");
 pub const copy_index = @import("copy_index.zig"); // dormant indexed verbatim-suffix copy drafter
 pub const json_copy = @import("json_copy.zig");
 pub const recall = @import("recall.zig");
@@ -28,6 +29,7 @@ pub const cost_rule = @import("cost_rule.zig");
 pub const gpu_rule = @import("gpu_rule.zig");
 pub const gpu_full = @import("gpu_full.zig");
 pub const depth = @import("depth.zig");
+pub const entropy_depth = @import("entropy_depth.zig");
 pub const hold_price = @import("hold_price.zig");
 pub const mtp_policy = @import("mtp_policy.zig");
 pub const trim = @import("trim.zig");
@@ -90,6 +92,7 @@ test {
     _ = @import("logprob.zig");
     _ = @import("suffix_inactive_test.zig");
     _ = @import("suffix_skip_test.zig");
+    _ = @import("tail_pattern_test.zig");
     _ = @import("adaptive_flags_test.zig");
     _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
@@ -97,8 +100,10 @@ test {
     _ = @import("stage_rounds_test.zig");
     _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
+    _ = @import("multilane_spec_test.zig");
     _ = @import("deep_chain_test.zig");
     _ = @import("shared_heads_test.zig");
+    _ = @import("shared_verify.zig");
     _ = @import("shared_trees_test.zig");
     _ = @import("late_draft_test.zig");
     _ = @import("long_loop.zig");
@@ -107,6 +112,7 @@ test {
     _ = @import("loop_stop_test.zig");
     _ = @import("handover_test.zig");
     _ = @import("forced_drain_test.zig");
+    _ = @import("forced_room_test.zig");
     _ = @import("open_first_test.zig");
     _ = @import("open_trace_test.zig");
     _ = @import("recorder_test.zig");
@@ -126,6 +132,8 @@ test {
     _ = @import("indexed_copy_test.zig");
     _ = @import("suffix_vote_test.zig");
     _ = @import("adaptive_depth_test.zig");
+    _ = @import("entropy_depth_test.zig");
+    _ = @import("entropy_depth_caps_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
     _ = @import("path_b_admit_test.zig");

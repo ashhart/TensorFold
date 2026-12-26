@@ -7,6 +7,7 @@ const tp = fmt.tfq_tp;
 const m5 = @import("exlr8_metal").tfq5;
 const mixed_check = @import("tfq5_metal_mixed_check.zig");
 const rows_check = @import("tfq5_metal_rows_check.zig");
+const grouped_check = @import("tfq5_metal_grouped_check.zig");
 const ex_op = @import("exlr8_metal").projection;
 const ex_pr = @import("exlr8_metal").prompt;
 
@@ -545,5 +546,6 @@ pub fn main() !void {
     try checkMetalTpParity(gpa, device, queue, &pipes, lut_buf, &pw);
     try mixed_check.checkMixedRowblkParity(gpa, device, queue, &pipes, lut_buf, &pw);
     try mixed_check.checkMoeParity(gpa, device, queue, lut_buf, &pw);
+    try grouped_check.checkGroupedParity(gpa, device, queue, lut_buf);
     try benchVsExlr8(gpa, device, queue, &pipes, lut_buf);
 }

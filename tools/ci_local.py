@@ -2,7 +2,6 @@
 """Run TensorFold CI checks locally with parity to GitHub Actions (fast, changed, full, or GPU)."""
 import argparse
 from dataclasses import dataclass
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -76,20 +75,20 @@ def detect_os(override=None):
     return "linux"
 
 
+def _leaks_ipv4(raw):
+    """True for a non-loopback dotted quad; one with a zero-padded octet counts only in a private range."""
+    o = [int(part) for part in raw.split(".")]
+    private = o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or o[:2] in ([192, 168], [169, 254])
+    return max(o) <= 255 and o != [127, 0, 0, 1] and (private or ".".join(map(str, o)) == raw)
+
+
 def redact_text(text):
     """Strip local home paths, hostnames and non-loopback IPv4 addresses before publishing a receipt."""
     out = HOME_PATH.sub("<home>", text)
     host = socket.gethostname()
     if host and len(host) >= 3 and host.lower() not in ("localhost", "runner"):
         out = out.replace(host, "<host>")
-    def _mask_ip(match):
-        raw = match.group(0)
-        try:
-            addr = ipaddress.IPv4Address(raw)
-        except ipaddress.AddressValueError:
-            return raw
-        return raw if str(addr) == "127.0.0.1" else "<ip>"
-    return IPV4.sub(_mask_ip, out)
+    return IPV4.sub(lambda match: "<ip>" if _leaks_ipv4(match.group(0)) else match.group(0), out)
 
 
 def _merge_base(root, base):
@@ -122,6 +121,8 @@ def fast_steps(root, zig_bin, base=None, pr=None):
     if mb:
         steps.append(Step("git-diff-check", ("git", "diff", "--check", mb)))
     steps.extend([
+        Step("doc-links", (py, "tools/doc_links.py")),
+        Step("doc-links-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_doc_links.py", "-v")),
         Step("cuda-common-check", (py, "tools/zig/cuda_common_check.py")),
         Step("cuda-fragment-check", (py, "tools/zig/cuda_fragment_check.py")),
         Step("cuda-common-tests", (py, "-m", "unittest", "discover", "-s", "tools/zig", "-p", "cuda_common_check_test.py", "-v")),
@@ -129,6 +130,7 @@ def fast_steps(root, zig_bin, base=None, pr=None):
              optional_reason="" if (Path("/bin/true").exists() and Path("/bin/false").exists())
              else "requires Linux /bin/true and /bin/false"),
         Step("pr-check-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_pr_check.py", "-v")),
+        Step("zero-lossy-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_zero_lossy_*.py", "-v")),
         Step("ci-tool-tests", (py, "-m", "unittest", "discover", "-s", "tools", "-p", "test_ci_*.py", "-v")),
         Step("zig-fmt", (zig_bin or "zig", "fmt", "--check", "build.zig", "zig"), needs_zig=True),
         Step("portable-names", (zig_bin or "zig", "test", "zig/tests/portable_names.zig"), needs_zig=True),

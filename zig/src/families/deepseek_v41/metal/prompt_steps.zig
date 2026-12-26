@@ -23,7 +23,7 @@ pub fn begin(ptr: *anyopaque, slot: u32, ids: []const u32) anyerror!iface.Target
     };
     // the profile (TF_DSV41_PROMPT_PROF) counts every prompt's encoder chunks from here to this one's `finish`
     const pr = &t.pr.?;
-    pr.prof = .{ .t0 = prompt.now() };
+    pr.prof = prompt.Prof.begin(prompt.Prof.ozOf(t.promptEnv().p.x3));
     s.began = pr.prof.t0;
     s.mark = t.stats.launches;
     s.filling = true;
@@ -42,6 +42,7 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
     if (start > s.resumed) t.stats.most_between = @max(t.stats.most_between, t.stats.launches - s.mark);
     // the shorter states `prefill` keeps as the prompt passes them (Target.keepPoints), kept as the pieces pass them
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end and k <= end) try t.keepAt(s, k);
+    updateChunk(t, slot);
     t.pr.?.encode(t.promptEnv(), &s.kv, &s.tail, s.hist.items, @intCast(end)) catch |e| return t.fail(e);
     t.stats.pieces += 1;
     s.mark = t.stats.launches;
@@ -60,12 +61,13 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     }
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end) try t.keepAt(s, k);
     const env = t.promptEnv();
+    updateChunk(t, slot);
     const pr = &t.pr.?;
     pr.encode(env, &s.kv, &s.tail, s.hist.items, n) catch |e| return t.fail(e);
     const td = prompt.now();
     pr.finish(env, &s.kv, &s.tail) catch |e| return t.fail(e);
     pr.prof.dec_ns = prompt.now() - td;
-    pr.report(env.c, n - s.resumed, prompt.now() - s.began);
+    pr.report(env.c, prompt.Prof.ozOf(env.p.x3), n - s.resumed, prompt.now() - s.began);
     s.filling = false;
     return t.endPrompt(s, null, smp, draw);
 }
@@ -97,4 +99,53 @@ pub fn abandon(t: *Target, s: *Slot, slot: u32) void {
     s.hit_on = false;
     s.whole = false;
     t.stats.abandoned += 1;
+}
+
+/// Widen active chunk rows to `solo_chunk` while `slot` runs alone; narrow back when any other slot is active.
+pub fn updateChunk(t: *Target, slot: u32) void {
+    const pr = &(t.pr orelse return);
+    const o = t.opt.prompt;
+    var solo = true;
+    for (t.slots, 0..) |*s, i| if (i != slot and (s.live or s.filling)) {
+        solo = false;
+        break;
+    };
+    pr.active_chunk = if (solo and o.solo_chunk > o.chunk) o.solo_chunk else o.chunk;
+}
+
+test "dsv41 solo chunk: scheduler updates the owned runner for live and filling peers" {
+    const testing = std.testing;
+    var slots: [2]Slot = undefined;
+    for (&slots) |*s| {
+        s.live = false;
+        s.filling = false;
+    }
+    slots[0].filling = true;
+    var t: Target = undefined;
+    t.slots = &slots;
+    t.opt = .{ .slots = 2, .limit = 16384, .prompt = .{ .chunk = 4096, .solo_chunk = 8192 } };
+    t.pr = .{ .o = t.opt.prompt, .max_chunk = 8192, .active_chunk = 4096, .d = 0, .s = undefined, .b = undefined };
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 8192), t.pr.?.active_chunk);
+    slots[1].filling = true;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    slots[1].filling = false;
+    slots[1].live = true;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    slots[1].live = false;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 8192), t.pr.?.active_chunk);
+    for ([_]u32{ 0, 4096 }) |solo| {
+        t.opt.prompt.solo_chunk = solo;
+        updateChunk(&t, 0);
+        try testing.expectEqual(@as(u32, 4096), t.pr.?.active_chunk);
+    }
+    t.opt.prompt.chunk = 16384;
+    t.opt.prompt.solo_chunk = 8192;
+    updateChunk(&t, 0);
+    try testing.expectEqual(@as(u32, 16384), t.pr.?.active_chunk);
+    t.pr = null;
+    updateChunk(&t, 0);
 }

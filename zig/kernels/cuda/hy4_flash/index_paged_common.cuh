@@ -9,6 +9,7 @@
 #include "common/cp_async.cuh"
 #include "common/glue_math.cuh"
 #include "common/reduce.cuh"
+#include "parts.cuh"
 
 namespace tf_hy4_idx {
 
@@ -28,8 +29,7 @@ constexpr int kPoolPersistSmem = (64 * kDim + 2 * 128 * 16 + 2 * 32) * sizeof(fl
 
 __host__ __device__ __forceinline__ int mrope_plane(int i) { return (i < 30 && (i % 3) != 0) ? i % 3 : 0; }
 
-__device__ __forceinline__ float bf_lo(uint32_t w) { return __uint_as_float(w << 16); }
-__device__ __forceinline__ float bf_hi(uint32_t w) { return __uint_as_float(w & 0xFFFF0000u); }
+using hy4s::bf_lo, hy4s::bf_hi;
 
 __device__ __forceinline__ uint32_t bf_pack(float lo, float hi) {
     return static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(lo))) |
@@ -72,10 +72,7 @@ __device__ __forceinline__ void bump(const T* p) {
     }
 }
 
-__device__ __forceinline__ void rope_pair(float x0, float x1, float c, float s, float& y0, float& y1) {
-    y0 = __fadd_rn(__fmul_rn(x0, c), __fmul_rn(-x1, s));
-    y1 = __fadd_rn(__fmul_rn(x1, c), __fmul_rn(x0, s));
-}
+using hy4s::rope_pair;
 
 template <int F>
 __device__ __forceinline__ void rope_table_body(float2* __restrict__ CS, int first, int npos,

@@ -387,3 +387,197 @@ test "A7 MoE fused tf_moe_select_route and routerBf16 C=64 match reference bit-f
     defer gpa.free(l1);
     try std.testing.expectEqualSlices(u32, l1, l64);
 }
+
+test "A11 PLE anchored batched conv with padded bucket slots matches per-stream shift+conv bit-for-bit" {
+    const t = try Rig.open(1 << 24);
+    defer t.close();
+    const st = t.stream.handle;
+    const active: usize = 5;
+    const bucket: usize = 8;
+    const max_w: usize = 16;
+    const width: usize = 1024;
+    const taps: usize = 4;
+    const dilation: usize = 4;
+    const tail_rows: usize = dilation * (taps - 1);
+    const counts = [_]i32{ 1, 3, 1, 5, 2, 0, 0, 0 };
+    const prev_ns = [_]i32{ 0, 2, 4, 0, 3, 0, 0, 0 };
+    var firsts: [bucket]i32 = @splat(0);
+    var total_rows: usize = 0;
+    for (0..active) |i| {
+        firsts[i] = @intCast(total_rows);
+        total_rows += @intCast(counts[i]);
+    }
+    var prev_idx: [bucket * max_w]i32 = @splat(0);
+    for (0..active) |i| {
+        for (0..max_w) |k| prev_idx[i * max_w + k] = @intCast((k * 2) % max_w);
+    }
+    var rng: rig.Rng = .{ .state = 0xA110B16 };
+
+    const cin_rows = tail_rows + max_w;
+    const h_cins = try randBf16(&rng, active * cin_rows * width, 1.0);
+    defer gpa.free(h_cins);
+    const h_tails = try randBf16(&rng, active * tail_rows * width, 1.0);
+    defer gpa.free(h_tails);
+    const h_cur = try randBf16(&rng, total_rows * width, 1.0);
+    defer gpa.free(h_cur);
+    const h_w = try randF32(&rng, width * taps, 0.0, 0.5);
+    defer gpa.free(h_w);
+    const h_gated = try randBf16(&rng, total_rows * width, 1.0);
+    defer gpa.free(h_gated);
+    const h_h = try randBf16(&rng, total_rows * width, 1.0);
+    defer gpa.free(h_h);
+
+    var d_ca = try t.upload(h_cins);
+    defer d_ca.free();
+    var d_cb = try t.upload(h_cins);
+    defer d_cb.free();
+    var d_ta = try t.upload(h_tails);
+    defer d_ta.free();
+    var d_tb = try t.upload(h_tails);
+    defer d_tb.free();
+    var d_cur = try t.upload(h_cur);
+    defer d_cur.free();
+    var d_w = try t.upload(h_w);
+    defer d_w.free();
+    var d_gated = try t.upload(h_gated);
+    defer d_gated.free();
+    var d_h = try t.upload(h_h);
+    defer d_h.free();
+    var d_first = try t.upload(&firsts);
+    defer d_first.free();
+    var d_count = try t.upload(&counts);
+    defer d_count.free();
+    var d_prev_n = try t.upload(&prev_ns);
+    defer d_prev_n.free();
+    var d_prev_idx = try t.upload(&prev_idx);
+    defer d_prev_idx.free();
+
+    var cin_ptrs: [bucket]u64 = @splat(0);
+    var tail_ptrs: [bucket]u64 = @splat(0);
+    const cin_bytes = cin_rows * width * 2;
+    const tail_bytes = tail_rows * width * 2;
+    for (0..active) |i| {
+        cin_ptrs[i] = d_ca.base() + i * cin_bytes;
+        tail_ptrs[i] = d_ta.base() + i * tail_bytes;
+    }
+    var d_cptrs = try t.upload(&cin_ptrs);
+    defer d_cptrs.free();
+    var d_tptrs = try t.upload(&tail_ptrs);
+    defer d_tptrs.free();
+
+    var d_out_a = try t.alloc(total_rows * width * 2);
+    defer d_out_a.free();
+    var d_out_b = try t.alloc(total_rows * width * 2);
+    defer d_out_b.free();
+
+    // Path A: single bucketed launch (with 3 zero-padded null-pointer slots)
+    try fnx_dec.pleConvAnchorBatchBf16(
+        &t.on,
+        d_cptrs.base(),
+        d_tptrs.base(),
+        d_first.base(),
+        d_count.base(),
+        d_prev_n.base(),
+        d_prev_idx.base(),
+        ptr(?*const anyopaque, d_cur),
+        ptr(?[*]const f32, d_w),
+        ptr(?*const anyopaque, d_gated),
+        ptr(?*const anyopaque, d_h),
+        ptr(?*anyopaque, d_out_a),
+        bucket,
+        max_w,
+        width,
+        taps,
+        dilation,
+        st,
+    );
+
+    // Path B: per-stream fn_ple_shift + copy cur + fn_ple_conv + single-row tail commit
+    const row_bytes = width * 2;
+    for (0..active) |i| {
+        const cin_b = d_cb.base() + i * cin_bytes;
+        const tail_b = d_tb.base() + i * tail_bytes;
+        const r0: usize = @intCast(firsts[i]);
+        const cnt: usize = @intCast(counts[i]);
+        try fnx_dec.pleShift(&t.on, cin_b, tail_b, d_prev_n.base(), d_prev_idx.base(), @intCast(i), max_w, tail_rows, (width * 2) / 4, 0, st);
+        try hip.raw.copy(.{ .r = &t.r, .ptr = @ptrFromInt(cin_b + tail_bytes), .len = cnt * row_bytes }, 0, d_cur.base() + r0 * row_bytes, cnt * row_bytes, st);
+        try t.on.fn_ple_conv(@ptrFromInt(cin_b), ptr(?[*]const f32, d_w), @ptrFromInt(d_gated.base() + r0 * row_bytes), @ptrFromInt(d_h.base() + r0 * row_bytes), @ptrFromInt(d_out_b.base() + r0 * row_bytes), 2, @intCast(cnt), width, taps, dilation, st);
+        if (cnt == 1) try hip.raw.copy(.{ .r = &t.r, .ptr = @ptrFromInt(tail_b), .len = tail_bytes }, 0, cin_b + row_bytes, tail_bytes, st);
+    }
+    try t.stream.synchronize();
+
+    const oa = try rig.download(u16, d_out_a);
+    defer gpa.free(oa);
+    const ob = try rig.download(u16, d_out_b);
+    defer gpa.free(ob);
+    try std.testing.expectEqualSlices(u16, ob, oa);
+
+    const ta = try rig.download(u16, d_ta);
+    defer gpa.free(ta);
+    const tb = try rig.download(u16, d_tb);
+    defer gpa.free(tb);
+    try std.testing.expectEqualSlices(u16, tb, ta);
+}
+
+test "A11 sparse_lanes8_batch_bf16 matches per-stream fn_sparse_attention bit-for-bit" {
+    const t = try Rig.open(1 << 25);
+    defer t.close();
+    const st = t.stream.handle;
+    const C: usize = 8;
+    const heads: usize = 16;
+    const kvh: usize = 2;
+    const hd: usize = 256;
+    const cap: usize = 64;
+    const parts: usize = 16;
+    const key_stride: usize = 64;
+    var rng: rig.Rng = .{ .state = 0xA115A8 };
+
+    const h_q = try randF32(&rng, C * heads * hd, 0.0, 0.5);
+    defer gpa.free(h_q);
+    var d_q = try t.upload(h_q);
+    defer d_q.free();
+
+    var ka: [C]DeviceBuffer = undefined;
+    var va: [C]DeviceBuffer = undefined;
+    var slots: [C]fnx_dec.FnSparseSlot = undefined;
+    var ends: [C]i32 = undefined;
+    for (0..C) |i| {
+        const hk = try randBf16(&rng, kvh * cap * hd, 0.5);
+        defer gpa.free(hk);
+        const hv = try randBf16(&rng, kvh * cap * hd, 0.5);
+        defer gpa.free(hv);
+        ka[i] = try t.upload(hk);
+        va[i] = try t.upload(hv);
+        slots[i] = .{ .kv_k = ka[i].base(), .kv_v = va[i].base(), .raw = 0, .pooled = 0, .cap = cap, .raw_cap = cap };
+        ends[i] = @intCast(17 + i * 5);
+    }
+    defer for (0..C) |i| {
+        ka[i].free();
+        va[i].free();
+    };
+    var d_slots = try t.upload(&slots);
+    defer d_slots.free();
+    var d_ends = try t.upload(&ends);
+    defer d_ends.free();
+    var d_po = try t.alloc(C * heads * parts * hd * 4);
+    defer d_po.free();
+    var d_pm = try t.alloc(C * heads * parts * 2 * 4);
+    defer d_pm.free();
+    var d_out_a = try t.alloc(C * heads * hd * 4);
+    defer d_out_a.free();
+    var d_out_b = try t.alloc(C * heads * hd * 4);
+    defer d_out_b.free();
+
+    const scale: f32 = @floatCast(1.0 / std.math.sqrt(@as(f64, @floatFromInt(hd))));
+    try fnx_dec.sparseAttentionLanesBatchBf16(&t.on, ptr(?[*]const f32, d_q), d_slots.base(), null, key_stride, ptr(?[*]const i32, d_ends), null, ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), ptr(?[*]f32, d_out_a), C, heads, kvh, hd, scale, parts, st);
+    for (0..C) |i| {
+        try t.on.fn_sparse_attention(@ptrFromInt(d_q.base() + i * heads * hd * 4), @ptrFromInt(ka[i].base()), @ptrFromInt(va[i].base()), 2, null, key_stride, @ptrFromInt(d_ends.base() + i * 4), null, ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), @ptrFromInt(d_out_b.base() + i * heads * hd * 4), 1, heads, kvh, hd, cap, scale, parts, st);
+    }
+    try t.stream.synchronize();
+
+    const oa = try rig.download(u32, d_out_a);
+    defer gpa.free(oa);
+    const ob = try rig.download(u32, d_out_b);
+    defer gpa.free(ob);
+    try std.testing.expectEqualSlices(u32, ob, oa);
+}

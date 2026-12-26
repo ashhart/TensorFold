@@ -16,7 +16,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const family = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes } } });
-    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/cpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "qwen35_cpu", .module = family } } });
+    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/cpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "qwen35_cpu", .module = family } } });
     audit(engines);
     return .{ .core = core, .lanes = lanes, .api = api, .family = family, .engines = engines, .tokenizer = tokenizer, .living = living };
 }

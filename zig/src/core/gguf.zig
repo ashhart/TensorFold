@@ -10,8 +10,21 @@ pub const TensorKind = tensor.Kind;
 pub const Tensor = tensor.Tensor;
 pub const views = @import("gguf_views.zig");
 pub const affine = @import("gguf_repack.zig");
+pub const admit = @import("gguf_admit.zig");
+pub const dequant = @import("gguf_dequant.zig");
+pub const loader = @import("gguf_loader.zig");
+pub const tokenizer_codec = @import("gguf_tokenizer.zig");
 pub const Entry = struct { key: []const u8, value: Value };
 pub const UnsupportedTensor = meta.UnsupportedTensor;
+/// Owned copy of unsupported-tensor diagnostics that survives closing a mapped GGUF file.
+pub const FileUnsupported = struct {
+    buf: [160]u8 = undefined,
+    len: usize = 0,
+    kind: u32 = 0,
+    pub fn toBorrowed(u: *const FileUnsupported) UnsupportedTensor {
+        return .{ .name = u.buf[0..u.len], .kind = u.kind };
+    }
+};
 
 const Header = struct { tensors: usize, metadata: usize, data: usize, alignment: usize };
 fn prefix(c: *meta.Cursor) !Header {
@@ -150,13 +163,27 @@ pub const File = struct {
     document: Document,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, limits: Limits) !File {
+        return openDiagnosed(gpa, io, path, limits, null);
+    }
+    /// Opens a mapped GGUF v3 file, copying unsupported-tensor details before unmapping on error.
+    pub fn openDiagnosed(gpa: std.mem.Allocator, io: std.Io, path: []const u8, limits: Limits, unsupported: ?*FileUnsupported) !File {
+        if (unsupported) |u| u.* = .{};
         const file = try std.Io.Dir.cwd().openFile(io, path, .{});
         errdefer file.close(io);
         const len = std.math.cast(usize, try file.length(io)) orelse return error.GgufFileTooLarge;
         if (len < 24) return error.TruncatedInput;
         var map = try std.Io.File.MemoryMap.create(io, file, .{ .len = len, .protection = .{ .read = true, .write = false }, .populate = false });
         errdefer map.destroy(io);
-        var doc = try Document.parse(gpa, map.memory, limits);
+        var raw: UnsupportedTensor = .{};
+        var doc = Document.parseDiagnosed(gpa, map.memory, limits, &raw) catch |err| {
+            if (unsupported) |dst| {
+                const n = @min(raw.name.len, dst.buf.len);
+                @memcpy(dst.buf[0..n], raw.name[0..n]);
+                dst.len = n;
+                dst.kind = raw.kind;
+            }
+            return err;
+        };
         errdefer doc.deinit();
         if (try file.length(io) != len) return error.GgufFileChanged;
         return .{ .file = file, .map = map, .document = doc };
@@ -171,5 +198,9 @@ pub const File = struct {
 
 test {
     _ = @import("gguf_test.zig");
+    _ = @import("gguf_admit_test.zig");
+    _ = @import("gguf_admit_window_test.zig");
+    _ = @import("gguf_dequant_test.zig");
+    _ = @import("gguf_tokenizer_test.zig");
     _ = affine;
 }

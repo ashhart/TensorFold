@@ -1,4 +1,5 @@
 #pragma once
+#include "common/image_parts.cuh"
 namespace tf_qi_fp4 {
 
 typedef __nv_bfloat16 bf16;
@@ -7,21 +8,8 @@ __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2b
 __device__ __forceinline__ float ld(const bf16* p) { return __bfloat162float(*p); }
 
 using tf_common::warp_sum;
-
-__device__ __forceinline__ float warp_max(float v) {
-    for (int offset = 16; offset > 0; offset >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, offset));
-    return v;
-}
-
-__device__ __forceinline__ uint8_t pack_e2m1x2(float even_v, float odd_v) {
-    uint32_t out;
-    asm("{\n\t"
-        ".reg .b8 tmp;\n\t"
-        "cvt.rn.satfinite.e2m1x2.f32 tmp, %2, %1;\n\t"
-        "cvt.u32.u8 %0, tmp;\n\t"
-        "}" : "=r"(out) : "f"(even_v), "f"(odd_v));
-    return static_cast<uint8_t>(out);
-}
+using tf_image_parts::warp_max;
+using tf_image_parts::pack_e2m1x2;
 
 }  // namespace tf_qi_fp4
 

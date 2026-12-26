@@ -30,9 +30,11 @@ pub const Switch = enum {
     TF_QWEN_STARTS_MERGE,
     TF_GLM_REQUEST_STARTS,
     TF_KV_SHARE,
+    TF_KV_PAGE_SHM,
     TF_KV_PAGE_DISK,
     TF_FLASHNEXT_KV_PAGES,
     TF_FLASHNEXT_KV_PAGES_ALL,
+    TF_FLASHNEXT_STATE_PAGES,
     TF_FLASHNEXT_PENALTIES,
     TF_FLASHNEXT_LOOP_GRAPHS,
     TF_FLASHNEXT_LOOP_LATE,
@@ -236,10 +238,12 @@ pub const entries = [_]Entry{
     .{ .id = .TF_QWEN_BYTEHINGE_EMBED, .families = qwen, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Pack the dense Qwen3.8-27B NVFP4 device embedding losslessly by row", .evidence = "#6073; default off; the loader verifies every packed row against the checkpoint on the GPU" },
     .{ .id = .TF_QWEN_KV_SHARE, .families = qwen, .class = .identical, .effect = "Keep prompt pages and bounded recurrent snapshots", .evidence = "#1357" },
     .{ .id = .TF_QWEN_KV_HOST, .families = qwen, .class = .identical, .syntax = .one, .effect = "Keep KV pages in mapped host memory; one stream, state runs on the device", .evidence = "#2637" },
+    .{ .id = .TF_KV_PAGE_SHM, .families = glm, .backend = "cuda", .class = .identical, .effect = "GiB of prompt pages under TF_KV_SHARE that this process shows to the machine's other servers in shared memory", .evidence = "Default off pending device replay; test-shm-prefix-host and test-page-shared-host" },
     .{ .id = .TF_KV_PAGE_DISK, .families = glm, .backend = "cuda", .class = .identical, .syntax = .one, .effect = "Opt into exact per-page disk persistence under TF_KV_SHARE", .evidence = "Default off pending device replay; checked page and recurrence bytes" },
     .{ .id = .TF_KV_SHARE, .families = &.{ "gemma4", "gemma4_unified", "kolibri1", "spark2_5", "glm5_next", "glm_moe_dsa", "dory", "hy_v4_flash", "qwen4_exp" }, .class = .identical, .effect = "Keep prompt states over the core KV pool", .evidence = "#1657" },
     .{ .id = .TF_FLASHNEXT_KV_PAGES, .families = flash, .class = .experimental, .effect = "KV pool page size; no profile qualifies it yet", .evidence = "#1660" },
     .{ .id = .TF_FLASHNEXT_KV_PAGES_ALL, .families = flash, .class = .debug, .syntax = .one, .effect = "Put every stream on pool pages for checks", .evidence = "#1660" },
+    .{ .id = .TF_FLASHNEXT_STATE_PAGES, .families = flash, .class = .identical, .syntax = .one, .effect = "Pool lanes keep states and draft buffers as pieces on any pages, no run", .evidence = "#2444" },
     .{ .id = .TF_FLASHNEXT_PENALTIES, .families = flash, .class = .identical, .report_values = &.{"0"}, .effect = "Presence and frequency penalties on the CUDA lanes by default; exact 0 refuses a nonzero penalty as before", .evidence = "Zero penalties stage and launch nothing; host fixtures in test-flashnext-cuda-penalties-host" },
     .{ .id = .TF_FLASHNEXT_LOOP_GRAPHS, .families = flash, .backend = "cuda", .class = .identical, .report_values = &.{"0"}, .effect = "--loop-adapter at two passes or more: verify, shared-window and rollback windows as CUDA graphs; exact 0 runs them eagerly", .evidence = "Keys add the adapter's scratch and each extra pass's Keep; host fixtures in test-flashnext-loop-graphs-host" },
     .{ .id = .TF_FLASHNEXT_LOOP_LATE, .families = flash, .backend = "cuda", .class = .identical, .report_values = &.{"0"}, .effect = "--loop-adapter at two passes or more: each extra DeltaNet slot keeps a pending-row log; exact 0 replays a partial keep", .evidence = "One GPU only; host fixtures in test-flashnext-loop-graphs-host" },
@@ -300,7 +304,7 @@ pub const entries = [_]Entry{
     .{ .id = .FLASHNEXT_NO_LONE, .families = &.{"qwen4_exp"}, .backend = "metal", .class = .debug, .syntax = .present, .effect = "Present: keep the lone-stream lane off", .evidence = "scheduling probe; serving output unchanged" },
     .{ .id = .FLASHNEXT_NO_RESIDENCY, .families = &.{"qwen4_exp"}, .backend = "metal", .class = .debug, .syntax = .present, .effect = "Present: skip holding the model's memory resident", .evidence = "residency probe; serving output unchanged" },
     .{ .id = .TF_QWEN4_FAST_PROJ, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 runs the vectorized weight-only projections; unset keeps the plain ones", .evidence = "documented bit-for-bit arithmetic order on Metal and CUDA" },
-    .{ .id = .TF_QWEN4_FAST_PROJ, .families = &.{ "qwen4_moe", "qwen4_moe_text" }, .backend = "cuda", .class = .identical, .syntax = .auto, .report_values = &.{ "0", "1" }, .effect = "When unset, auto selects the fast path only for aligned BF16 K>=512 projections at M=1 or target verification M=2..16 on qualified GB10 FP8 Qwen4-35B-A3B runs with fast symbols available. Exact 0 forces scalar projections. Exact 1 requires the fast path in strict mode", .evidence = "documented bit-for-bit arithmetic order on CUDA" },
+    .{ .id = .TF_QWEN4_FAST_PROJ, .families = &.{ "qwen4_moe", "qwen4_moe_text" }, .backend = "cuda", .class = .identical, .syntax = .auto, .report_values = &.{ "0", "1" }, .effect = "When unset, auto selects the fast path for Qwen4 UTQ checkpoints and for aligned BF16 K>=512 projections at M=1 or target verification M=2..16 on qualified GB10 FP8 Qwen4-35B-A3B runs with fast symbols available. Exact 0 forces scalar projections. Exact 1 requires the fast path in strict mode", .evidence = "documented bit-for-bit arithmetic order on CUDA" },
     .{ .id = .TF_QWEN4_FUSED_ARGMAX, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 fuses the BF16 LM head with exact greedy argmax; unset keeps the separate launches", .evidence = "documented exact argmax; full logits never written" },
     .{ .id = .TF_QWEN4_LAZY_MAPS, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 maps each checkpoint tensor on first use; unset maps every shard whole (iOS defaults on)", .evidence = "mapping strategy only; documented same rows, weights and tokens" },
     .{ .id = .TF_MTP_TREES, .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .class = .identical, .syntax = .one, .report_values = &.{"1"}, .effect = "Only exact 1 drafts as a verified tree instead of one chain; unset keeps chains", .evidence = "every drafted token still verifies against the target" },
@@ -371,6 +375,11 @@ pub fn resolve(profile: Profile, id: Switch, environment: ?[:0]const u8) ?[:0]co
 /// The only served profile is stable; no global setting or environment mutation is needed to select it.
 pub inline fn get(comptime id: Switch) ?[:0]const u8 {
     return value(.stable, id);
+}
+
+/// Whether GLM's paged prompt store has a tier, in files or shared memory: both name pages by checkpoint content.
+pub fn pageTier() bool {
+    return std.mem.eql(u8, get(.TF_KV_PAGE_DISK) orelse "", "1") or (std.fmt.parseInt(u16, given(.TF_KV_PAGE_SHM) orelse "0", 10) catch 0) > 0;
 }
 
 /// `get` for a reader that parses the text: empty or whitespace-only text reads as unset (`docs/environment.md`).

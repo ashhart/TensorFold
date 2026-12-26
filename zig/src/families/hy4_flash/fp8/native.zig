@@ -17,7 +17,7 @@ const cvis = @import("vision.zig");
 const kp = core.kv_prompts;
 
 pub const model_type = "hy_v4_flash";
-pub const formats: []const []const u8 = &.{"fp8-block128"};
+pub const formats: []const []const u8 = &.{ "fp8-block128", "modelopt-nvfp4" };
 pub const default_context: i64 = 32768;
 pub const default_image_tokens: u32 = 4224;
 pub const max_segments: u32 = 1;

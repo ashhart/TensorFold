@@ -10,7 +10,7 @@ const reply_text = @import("reply_text.zig");
 const tool_parse = @import("tool_parse.zig");
 const Conn = @import("http_conn.zig").Conn;
 
-const muse_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|eom|>", "<|eot|>" };
+pub const muse_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|eom|>", "<|eot|>" };
 const harmony_markers = [_][]const u8{ "<|start|>", "<|message|>", "<|channel|>", "<|end|>", "<|return|>", "<|call|>" };
 const muse_eos = [_]u32{303}; // <|eot|>
 const harmony_eos = [_]u32{304}; // <|return|>
@@ -25,14 +25,16 @@ const all_bytes = blk: {
 /// Bytes as tokens and each marker of the format as one token from 300; every prompt renders as `prompt`.
 pub const Text = struct {
     harmony: bool = false,
+    eom_ends: bool = false, // `<|eom|>` is one of the model's end tokens too
+    named: []const []const u8 = &muse_markers, // the tokens from 300 on
     prompt: []const u8 = "prompt<|start|>assistant", // rendered after `effort=E;`, the effort the template heard
 
-    fn text(t: *@This()) model_text.Text {
+    pub fn text(t: *@This()) model_text.Text {
         return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
     }
 
     fn markers(t: *const Text) []const []const u8 {
-        return if (t.harmony) &harmony_markers else &muse_markers;
+        return if (t.harmony) &harmony_markers else t.named;
     }
 
     fn piece(t: *const Text, id: u32) []const u8 {
@@ -83,7 +85,7 @@ pub const Text = struct {
 
     fn eosIds(ctx: *anyopaque) []const u32 {
         const t: *Text = @ptrCast(@alignCast(ctx));
-        return if (t.harmony) &harmony_eos else &muse_eos;
+        return if (t.harmony) &harmony_eos else if (t.eom_ends) &.{ 302, 303 } else &muse_eos;
     }
 
     fn render(ctx: *anyopaque, a: std.mem.Allocator, _: json.Value, o: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {
@@ -150,7 +152,7 @@ pub const Shown = struct {
     effort: [8]u8 = undefined,
     effort_len: usize = 0,
 
-    fn out(s: *Shown) openai.Out {
+    pub fn out(s: *Shown) openai.Out {
         return .{ .ctx = s, .vt = &.{ .open = open, .event = event, .reply = reply } };
     }
 
@@ -411,6 +413,11 @@ test "recipient replies: a streamed read goes on from the last call and equals a
             const got = try done.split(a, reply, end);
             try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
             try std.testing.expectEqualStrings(want.answer, got.answer);
+            try std.testing.expect(done.st.parts.items.len > 0);
+            for (done.st.parts.items) |p| { // the reply's own bytes, so never a call written over
+                const shown = if (p.thought) got.reasoning else got.answer;
+                try std.testing.expectEqualStrings(shown[p.at..][0 .. p.end - p.start], reply[p.start..p.end]);
+            }
         }
     };
 }

@@ -37,14 +37,20 @@ test "environment: every strict reader refuses bad text before opening a model, 
 }
 
 const valid_cases = @import("environment_valid_cases.zig").valid;
-const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_active_kv.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
+const valid = @import("environment_peer_fabric_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_active_kv.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_hip_head_valid.zig").cases(@TypeOf(valid_cases[0])) ++ valid_cases ++ @import("environment_qwen35_fork_prefill_valid.zig").cases(@TypeOf(valid_cases[0])) ++ @import("environment_qwen35_head_pair_valid.zig").cases(@TypeOf(valid_cases[0])) ++ [_]@TypeOf(valid_cases[0]){
+    .{ .name = "TENSORFOLD_ADMISSION_SPF", .raw = "0", .n = 0 },
+    .{ .name = "TENSORFOLD_ADMISSION_SPF", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_FORK_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_GRAMMAR_HISTORY", .raw = "1", .n = 1 },
     .{ .name = "TF_GEMMA4_SHARED_GRAMMAR", .raw = "1", .n = 1 },
+    .{ .name = "TF_GEMMA4_V_ONLY", .raw = "0", .n = 0 },
+    .{ .name = "TF_GEMMA4_V_ONLY", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN35_CUDA_TAIL", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "wide", .n = 1 },
     .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "auto", .n = 2 },
+    .{ .name = "TF_EXL3_PREFILL_OZAKI", .raw = "0", .n = 0 },
+    .{ .name = "TF_EXL3_PREFILL_OZAKI", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_GEMMA_CACHE_POOL", .raw = "/tmp/tf-cache", .n = 0 },
 };
 
@@ -234,11 +240,11 @@ test "environment: inactive carveout size and disabled trees are still ignored" 
     try t.expect(std.mem.indexOf(u8, why, "TF_CUDA_CARVEOUT_MIB=\"bad-size\"") != null);
 }
 
-test "environment: video refusal describes the token budget without advertising a storage maximum" {
-    const why = try e.describe(a, "TENSORFOLD_VIDEO_TOKENS", "bad-value");
+test "environment: unbounded u64 refusal describes the form without advertising a storage maximum" {
+    const why = try e.describe(a, "TF_GLM_DFLASH2_LOG", "bad-value");
     defer a.free(why);
     try t.expectEqualStrings(
-        "TENSORFOLD_VIDEO_TOKENS=\"bad-value\": expected a nonnegative whole video-token budget (default 16384; unsigned 64-bit count)",
+        "TF_GLM_DFLASH2_LOG=\"bad-value\": expected a whole unsigned 64-bit round count (0 logs no drafts)",
         why,
     );
     try t.expect(std.mem.indexOf(u8, why, "18446744073709551615") == null);
@@ -304,6 +310,19 @@ test "environment: LFM2's and LFM3's page switches are exact 0 or 1, refused by 
     }
 }
 
+test "environment: TF_FLASHNEXT_STATE_PAGES is exact 0 or 1, refused when Flash Next loads, before any device work" {
+    const name = "TF_FLASHNEXT_STATE_PAGES";
+    for ([_][]const u8{ "off", "false", "no", "on", "true", "yes", "2", " 0", "1 ", "01" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .flashnext = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+        try t.expect((try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .cuda = true })) == null);
+    }
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(try e.value(bool, name, "1", false));
+}
+
 test "environment: real settings are finite, keep their lower bound and optional cap, and read as floats" {
     try t.expectEqual(@as(f64, 3.25), try e.value(f64, "TF_DSV41_GRAPH_FLOOR_GIB", "3.25", 0));
     try t.expectEqual(@as(f64, 0), try e.value(f64, "TF_DSV41_GRAPH_FLOOR_GIB", "0", 1));
@@ -340,7 +359,7 @@ const Alias = struct {
     pub fn get(v: Alias, name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TENSORFOLD_TOOL_GRAMMAR")) return v.canonical;
         if (std.mem.eql(u8, name, "TF_DSV41_TOOL_GRAMMAR")) return "bad";
-        return if (std.mem.eql(u8, name, "TENSORFOLD_VIDEO_TOKENS")) v.video else null;
+        return if (std.mem.eql(u8, name, "TENSORFOLD_RESTORE_PREFETCH")) v.video else null;
     }
 };
 

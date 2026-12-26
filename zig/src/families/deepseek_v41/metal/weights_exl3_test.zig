@@ -103,6 +103,38 @@ test "an EXL3 layer's groups place at the config's shapes, widths and codebooks,
     const bytes = try a.alloc(u8, l.size);
     try l.fill(testing.io, bytes);
     try x3w.checkMarkers(p, bytes);
+    // the table says it has no mul1 only when every gate, up and down of every expert has none
+    for (p.experts) |*e| for (e) |*g| {
+        g.book = .mcg;
+    };
+    try testing.expect(x3w.noMul1(p));
+    for (0..3) |v| {
+        p.experts[p.experts.len - 1][v].book = .mul1;
+        try testing.expect(!x3w.noMul1(p));
+        p.experts[p.experts.len - 1][v].book = .inst3;
+        try testing.expect(x3w.noMul1(p));
+    }
+    // and it is halves-5 mcg only when every gate, up and down of every expert is
+    for (p.experts) |*e| for (e) |*g| {
+        g.book = .mcg;
+        g.halves = 5;
+    };
+    var full: [3]x3w.Descriptor = @splat(std.mem.zeroes(x3w.Descriptor));
+    try testing.expect(x3w.allH5Mcg(p, &full));
+    for (0..3) |v| {
+        const g = &p.experts[p.experts.len - 1][v];
+        g.halves = 6;
+        try testing.expect(!x3w.allH5Mcg(p, &full));
+        g.halves = 5;
+        g.book = .mul1;
+        try testing.expect(!x3w.allH5Mcg(p, &full));
+        g.book = .mcg;
+        try testing.expect(x3w.allH5Mcg(p, &full));
+        // nor a table with an expert narrower than the layer: the one-width kernels take full-width experts alone
+        full[v].reserved = 16;
+        try testing.expect(!x3w.allH5Mcg(p, &full));
+        full[v].reserved = 0;
+    }
 }
 
 test "an EXL3 group is the trellis where the pack also keeps a dense sibling" {

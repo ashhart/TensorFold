@@ -24,7 +24,8 @@ test "inkling2 prefill 1024: serving reads the flag with default 0, allocates 10
     try std.testing.expect(std.mem.indexOf(u8, prefill, "256") == null);
     const native = @embedFile("native/inkling2.zig");
     try once(native, ".prefill_step = h.metal.prefill_rows,");
-    try once(native, ".grid = h.metal.prefill_rows,");
+    try once(native, "kv.rules(h.metal.prefill_rows, ");
+    try once(@embedFile("native/inkling2_kv_splice.zig"), ".grid = grid,");
     const projection = @embedFile("families/inkling2/metal/forward_projection.zig");
     try once(projection, "rows > 0 and rows <= 32) {");
     try once(projection, "rows == 0 or rows > 32) return false;");

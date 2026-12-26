@@ -4,13 +4,13 @@ const limits = @import("limits.zig");
 pub const compiler = @embedFile("measurements/gfx942-compiler.txt");
 pub const measured = @embedFile("measurements/gfx942-clang24.tsv");
 pub const compiler_sha256 = "c8afd5470294b9ad1146739d9f9773e390a56dc32a0ef86cf7b5cc689b9f612f";
-pub const source_sha256 = "62c0d9f4a0c3d2a130d99557838fa10966c1a37c85be33475117a6164a61b2c4";
+pub const source_sha256 = "3ef9062c7f5b5543c668f0e51f2f5fd5abbbf83f20c98fa066e892fa50199269";
 pub const Row = struct { symbol: []const u8, usage: limits.HipUsage, agprs: u32 };
 pub const rows = parse();
 
-fn parse() [884]Row {
+fn parse() [955]Row {
     @setEvalBranchQuota(2_000_000);
-    var result: [884]Row = undefined;
+    var result: [955]Row = undefined;
     var count: usize = 0;
     var lines = std.mem.splitScalar(u8, measured, '\n');
     while (lines.next()) |line| {
@@ -51,7 +51,7 @@ pub fn find(symbol: []const u8) ?*const Row {
 
 pub fn validate() !void {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 884), rows.len);
+    try t.expectEqual(@as(usize, 955), rows.len);
     try t.expect(std.mem.indexOf(u8, compiler, "bdc35841c97ff51400273b91d7bc05c96e19c2d9") != null);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(measured, &hash, .{});
@@ -68,12 +68,12 @@ pub fn validate() !void {
             try t.expectEqual(@as(u32, 256), row.usage.vgprs - row.agprs);
         }
     }
-    try t.expectEqual(@as(usize, 143), accumulator_rows);
+    try t.expectEqual(@as(usize, 155), accumulator_rows);
     try t.expectEqual(@as(u32, 256), find("tf_ctl_bounded").?.usage.bound);
     try t.expectEqual(@as(u32, 40960), find("tf_ctl_big_lds").?.usage.lds);
 }
 
-/// These compiler-emitted trap bodies are unreachable through gfx942’s no-WMMA capability row.
+/// These compiler-emitted trap bodies are unreachable through gfx942's no-WMMA / non-gfx12 capability row.
 pub const unserved = [_][]const u8{
     affine_traps[0].symbol,
     affine_traps[1].symbol,
@@ -94,6 +94,47 @@ pub const unserved = [_][]const u8{
     "tf_fn_sparse_vreg1_gate_bf16",
     "tf_fn_sparse_vreg1_gate_batch_f16",
     "tf_fn_sparse_vreg1_gate_batch_bf16",
+    "tf_exl3_head_screen_pack",
+    "tf_exl3_head_screen_m1",
+    "tf_exl3_head_screen_m4",
+    "tf_exl3_head_screen_m8",
+    "tf_exl3_head_screen_w12",
+    "tf_exl3_head_screen_w12_m32",
+    "tf_exl3_head_screen_pick",
+    "tf_exl3_head_screen_mark",
+    "tf_exl3_head_screen_refine_m1",
+    "tf_exl3_head_screen_refine_m4",
+    "tf_exl3_head_screen_refine_m8",
+    "tf_exl3_head_screen_refine_m16",
+    "tf_exl3_head_screen_refine_m32",
+    "tf_exl3_head_screen_argmax",
+    "tf_exl3_hc_down_gates_w12f_bf16",
+    "tf_exl3_hc_down_gates_w12f_f16",
+    "tf_exl3_hc_down_gates_w12p_f16",
+    "tf_exl3_hc_up_mix_rot_w12p_f16",
+    "tf_exl3_m24_dense_f16_k12",
+    "tf_exl3_m24_dense_f16_k8",
+    "tf_exl3_m24_mm16_f16_group",
+    "tf_exl3_m24_mm16_f16_group_m32",
+    "tf_exl3_m24_mm16_f16_k12",
+    "tf_exl3_m24_mm16_f16_k8",
+    "tf_exl3_m24_mm16_f16_m32_k12",
+    "tf_exl3_m24_mm16_f16_m32_k8",
+    "tf_exl3_m24_mm16_f16_pr_group_m32",
+    "tf_exl3_m24_mm16_f16_pr_group_m64",
+    "tf_exl3_m24_mm16_f16_pr_m32_k12",
+    "tf_exl3_m24_mm16_f16_pr_m32_k8",
+    "tf_exl3_m24_mm16_f16_pr_m64_k12",
+    "tf_exl3_m24_mm16_f16_pr_m64_k8",
+    "tf_exl3_m24_mm16_list_k12",
+    "tf_exl3_m24_mm16_list_k8",
+    "tf_exl3_m24_moe_dn_f16_k12",
+    "tf_exl3_m24_moe_dn_f16_k8",
+    "tf_exl3_m24_moe_gu_f16_k12",
+    "tf_exl3_m24_moe_gu_f16_k8",
+    "tf_exl3_m24_prepack_f16_nb_group_k12",
+    "tf_exl3_m24_prepack_f16_nb_group_k8",
+    "tf_exl3_m24_rot_f16_group",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

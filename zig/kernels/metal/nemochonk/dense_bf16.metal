@@ -128,111 +128,7 @@ template <int RB>
       device const bfloat*, device const bfloat*, device float*, device bfloat*, constant GateDownArgs&, uint, uint, uint);
 NC_BF16_GD(1) NC_BF16_GD(2) NC_BF16_GD(3) NC_BF16_GD(4) NC_BF16_GD(5)
 
-// 2. BIT-EXACT FUSED BF16 wo/w2 + wide_write EPILOGUE & INLINE-NORMED PROLOGUE (0 extra dispatches!)
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_bf16_u4_gemv_r1_wide(
-    device const bfloat* X [[buffer(0)]],
-    device const bfloat* W [[buffer(1)]],
-    device const bfloat* extra_update [[buffer(2)]],
-    device bfloat* streams [[buffer(3)]],
-    device bfloat* m1_out [[buffer(4)]],
-    device bfloat* m2_out [[buffer(5)]],
-    device atomic_uint* ss_out [[buffer(6)]], // [ss1, ss2] zeroed before dispatch
-    device const float* wide_sc [[buffer(7)]],
-    constant DenseArgs& a [[buffer(8)]], // clamp_scale > 0 signals has_extra; y_stride > 0 signals has_read2
-    uint tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float sg_ss1[4], sg_ss2[4];
-  const uint n = tg * 4u + sg;
-  const uint blocks = a.K >> 3;
-  float u = 0.0f;
-  if (n < a.N) {
-    device const uint4* xp = reinterpret_cast<device const uint4*>(X);
-    device const uint4* wr = reinterpret_cast<device const uint4*>(W + ulong(n) * a.K);
-    float acc = 0.0f;
-    for (uint b = lane; b < blocks; b += 32u) {
-      const uint4 xv = xp[b], wv = wr[b];
-      acc += dot(nc_bf16x4(xv.xy), nc_bf16x4(wv.xy)) + dot(nc_bf16x4(xv.zw), nc_bf16x4(wv.zw));
-    }
-    u = float(bfloat(simd_sum(acc)));
-  }
-  const bool has_extra = (a.clamp_scale > 0.0f);
-  const bool has_read2 = (a.y_stride != 0u);
-  if (lane == 0u) {
-    float s1_sq = 0.0f, s2_sq = 0.0f;
-    if (n < a.N) {
-      if (has_extra) u = float(bfloat(u + float(extra_update[n])));
-      const uint D = a.N;
-      const float s0 = float(bfloat(fma(u, wide_sc[0], float(streams[0u * D + n]) * wide_sc[3])));
-      const float s1 = float(bfloat(fma(u, wide_sc[1], float(streams[1u * D + n]) * wide_sc[4])));
-      const float s2 = float(bfloat(fma(u, wide_sc[2], float(streams[2u * D + n]) * wide_sc[5])));
-      streams[0u * D + n] = bfloat(s0);
-      streams[1u * D + n] = bfloat(s1);
-      streams[2u * D + n] = bfloat(s2);
-      const float m1 = float(bfloat(fma(wide_sc[8], s2, fma(wide_sc[7], s1, wide_sc[6] * s0))));
-      m1_out[n] = bfloat(m1);
-      s1_sq = m1 * m1;
-      if (has_read2) {
-        const float m2 = float(bfloat(fma(wide_sc[11], s2, fma(wide_sc[10], s1, wide_sc[9] * s0))));
-        m2_out[n] = bfloat(m2);
-        s2_sq = m2 * m2;
-      }
-    }
-    sg_ss1[sg] = s1_sq;
-    sg_ss2[sg] = s2_sq;
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0u && lane == 0u) {
-    auto fadd = [&](uint idx, float v) {
-      uint expected = atomic_load_explicit(&ss_out[idx], memory_order_relaxed);
-      while (!atomic_compare_exchange_weak_explicit(
-          &ss_out[idx], &expected, as_type<uint>(as_type<float>(expected) + v),
-          memory_order_relaxed, memory_order_relaxed)) {}
-    };
-    fadd(0u, (sg_ss1[0] + sg_ss1[1]) + (sg_ss1[2] + sg_ss1[3]));
-    if (has_read2) fadd(1u, (sg_ss2[0] + sg_ss2[1]) + (sg_ss2[2] + sg_ss2[3]));
-  }
-}
-
-// Inline-normed BF16 r=1 GEMV (reads un-normed m1 + norm_w + atomic ss -> 100% bit-exact, 0 wide_read dispatch).
-[[kernel, max_total_threads_per_threadgroup(128)]] void nc_bf16_u4_gemv_r1_normed(
-    device const bfloat* M1 [[buffer(0)]],
-    device const bfloat* NW [[buffer(1)]],
-    device const float* SS [[buffer(2)]],
-    device const bfloat* W [[buffer(3)]],
-    device bfloat* Y [[buffer(4)]],
-    constant DenseArgs& a [[buffer(5)]],
-    uint tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-  const uint n0 = (tg * 4u + sg) * 2u;
-  if (n0 >= a.N) return;
-  const uint blocks = a.K >> 3;
-  const float rstd = rsqrt(SS[0] / float(a.K) + 1e-5f);
-  device const uint4* xp = reinterpret_cast<device const uint4*>(M1);
-  device const uint4* np = reinterpret_cast<device const uint4*>(NW);
-  device const uint4* wr0 = reinterpret_cast<device const uint4*>(W + ulong(n0) * a.K);
-  device const uint4* wr1 = reinterpret_cast<device const uint4*>(W + ulong(min(n0 + 1u, a.N - 1u)) * a.K);
-  float a0 = 0.0f, a1 = 0.0f;
-  for (uint b = lane; b < blocks; b += 32u) {
-    const uint4 xv = xp[b], nv = np[b];
-    const float4 m0 = nc_bf16x4(xv.xy) * rstd * nc_bf16x4(nv.xy);
-    const float4 m1 = nc_bf16x4(xv.zw) * rstd * nc_bf16x4(nv.zw);
-    const float4 x0 = float4(float(bfloat(m0.x)), float(bfloat(m0.y)), float(bfloat(m0.z)), float(bfloat(m0.w)));
-    const float4 x1 = float4(float(bfloat(m1.x)), float(bfloat(m1.y)), float(bfloat(m1.z)), float(bfloat(m1.w)));
-    const uint4 wv0 = wr0[b], wv1 = wr1[b];
-    a0 += dot(x0, nc_bf16x4(wv0.xy)) + dot(x1, nc_bf16x4(wv0.zw));
-    a1 += dot(x0, nc_bf16x4(wv1.xy)) + dot(x1, nc_bf16x4(wv1.zw));
-  }
-  float v0 = simd_sum(a0), v1 = simd_sum(a1);
-  if (lane == 0u) {
-    if (a.clamp_scale > 0.0f) { v0 = nc_clamped_relu2(v0, a.clamp_scale); v1 = nc_clamped_relu2(v1, a.clamp_scale); }
-    Y[n0] = bfloat(v0);
-    if (n0 + 1u < a.N) Y[n0 + 1u] = bfloat(v1);
-  }
-}
-
-// 3. FUSED EXACT BF16 LMHEAD + ARGMAX (r=1..5): 2048-TG NC=2 -> 987-994 GB/s on Apple Silicon!
+// 2. FUSED EXACT BF16 LMHEAD + ARGMAX (r=1..5): 2048-TG NC=2 -> 987-994 GB/s on Apple Silicon!
 template <int RB>
 [[kernel, max_total_threads_per_threadgroup(128)]] void nc_bf16_u4_lmhead_argmax(
     device const bfloat* X [[buffer(0)]],
@@ -304,7 +200,7 @@ template <int RB>
       device const bfloat*, device const bfloat*, device uint2*, constant DenseArgs&, uint, uint, uint, uint);
 NC_BF16_AM(1) NC_BF16_AM(2) NC_BF16_AM(3) NC_BF16_AM(4) NC_BF16_AM(5)
 
-// 4. EXACT BF16 DRAFT HEAD SHORTLIST (V_short=32768/65536) + TOP-4 (id, prob) FOR TREE EXPANSION!
+// 3. EXACT BF16 DRAFT HEAD SHORTLIST (V_short=32768/65536) + TOP-4 (id, prob) FOR TREE EXPANSION!
 inline void nc_top4_insert(float v, uint tok, thread float (&bv)[4], thread uint (&bi)[4]) {
   if (v > bv[3]) {
     if (v > bv[0]) {

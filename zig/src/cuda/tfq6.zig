@@ -15,6 +15,7 @@ pub const moe_plan = @import("tfq6_moe_plan.zig");
 
 /// The plan kernels of tfq6_moe_plan.cuh.
 pub const PlanFns = struct { plan: Function, gu: Function, down: Function };
+pub const moe_width = @import("tfq6_moe_width.zig");
 
 pub const MoeLayer = moe_rt.MoeLayer;
 pub const OwnedMoeLayer = moe_rt.OwnedMoeLayer;
@@ -230,6 +231,7 @@ pub const Kernels = struct {
     moe_down_a8_32: Function,
     moe_down_a8_64: Function,
     moe_a8_xq: Function,
+    moe_prompt32: ?moe_rt.tile.Functions = null,
     x_i8: ?DeviceBuffer = null,
     x_i8_elems: usize = 0,
     x_sc: ?DeviceBuffer = null,

@@ -58,15 +58,15 @@ pub fn fwht(v: *[128]f32) void {
     }
 }
 
-/// SwiGLU in mode 0, 1 or 2: bfloat-rounded inputs, the clamp, silu, and two more bfloat roundings.
+/// SwiGLU in mode 0, 1 or 2: bfloat-rounded inputs, the clamp (NaN passes), silu, and two more bfloat roundings.
 pub fn glu(g: f32, u: f32, lim: f32, mode: u32) f32 {
     @setFloatMode(.strict);
     var gv = rb(g);
     var uv = rb(u);
     if (mode != 1 and lim > 0.0) {
         const fl = if (mode == 2) lim else rb(lim);
-        gv = @min(gv, fl);
-        uv = @min(@max(uv, -fl), fl);
+        if (gv > fl) gv = fl;
+        uv = if (uv > fl) fl else if (uv < -fl) -fl else uv;
     }
     const s = rb(gv / (1.0 + expF(-gv)));
     return rb(s * uv);

@@ -235,3 +235,43 @@ test "the release's names are the ones the release stores" {
     const r2 = try names.releaseBlocks(&c, 2, true);
     for (r2.items()) |s| try testing.expect(s.proj != .engram_embed and s.proj != .engram_wkv);
 }
+
+test "a dense F16 projection is admitted as a BF16 one is; other dtypes and ranks are refused" {
+    const a = testing.allocator;
+    inline for (.{ "BF16", "F16" }) |dtype| {
+        var p = try packOf(a, &.{
+            .{ .name = "t.weight", .dtype = dtype, .shape = &.{ 128, 256 } },
+            .{ .name = "t.trellis", .dtype = "I16", .shape = &.{ 16, 8, 32 } },
+            .{ .name = "t.suh", .dtype = "F16", .shape = &.{256} },
+            .{ .name = "t.svh", .dtype = "F16", .shape = &.{128} },
+            .{ .name = "d.weight", .dtype = dtype, .shape = &.{ 128, 256 } },
+            .{ .name = "d.suh", .dtype = "F16", .shape = &.{256} },
+            .{ .name = "d.svh", .dtype = "F16", .shape = &.{128} },
+            .{ .name = "bare.weight", .dtype = dtype, .shape = &.{ 128, 256 } },
+            .{ .name = "cube.weight", .dtype = dtype, .shape = &.{ 2, 128, 256 } },
+            .{ .name = "row.weight", .dtype = dtype, .shape = &.{256} },
+        });
+        defer p.deinit();
+        const d = try projection.read(&p, "d");
+        try testing.expect(d == .dense and d.dense.weight.dtype == (comptime @import("pack.zig").DType.parse(dtype).?));
+        try testing.expect(d.dense.k == 256 and d.dense.n == 128 and d.dense.scales.format == .f16);
+        try testing.expectEqual(p.get("d.svh").?, d.dense.scales.output);
+        // CUDA's trellis image runs no dense matrix: refused by name; a trellis beside one is still what it reads
+        try testing.expectError(error.UnsupportedDenseProjection, d.cudaGroup());
+        try testing.expect(try projection.read(&p, "t") == .dense);
+        try testing.expectEqual(@as(u32, 4), (try projection.cudaGroup(&p, "t")).k2());
+        // without rotation scales it is missing them, as BF16 is; a matrix is rank 2
+        try testing.expectError(error.MissingTensor, projection.read(&p, "bare"));
+        try testing.expectError(error.UnsupportedProjection, projection.read(&p, "cube"));
+        try testing.expectError(error.UnsupportedProjection, projection.read(&p, "row"));
+    }
+    inline for (.{ "F32", "I16" }) |dtype| {
+        var q = try packOf(a, &.{
+            .{ .name = "d.weight", .dtype = dtype, .shape = &.{ 128, 256 } },
+            .{ .name = "d.suh", .dtype = "F16", .shape = &.{256} },
+            .{ .name = "d.svh", .dtype = "F16", .shape = &.{128} },
+        });
+        defer q.deinit();
+        try testing.expectError(error.UnsupportedProjection, projection.read(&q, "d"));
+    }
+}

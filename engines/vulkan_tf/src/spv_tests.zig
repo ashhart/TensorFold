@@ -151,3 +151,96 @@ test "spv builder emits NonPrivatePointer on PSB, workgroup, and native bf16 coo
     try std.testing.expectEqual(@as(u32, 2), coop_loads);
     try std.testing.expectEqual(@as(u32, 1), coop_stores);
 }
+
+test "spv decorate and memberDecorate emit arbitrary operand runs without a staging cap" {
+    const a = std.testing.allocator;
+    var extra_buf: [8]u32 = undefined;
+    for (&extra_buf, 0..) |*w, i| w.* = 0x100 + @as(u32, @intCast(i));
+
+    var b = Builder.init(a, 1, 1, 1);
+    defer b.deinit();
+
+    const len_count = extra_buf.len + 1;
+    for (0..len_count) |n| b.decorate(42, 7, extra_buf[0..n]);
+    for (0..len_count) |n| b.memberDecorate(43, 1, 8, extra_buf[0..n]);
+
+    const words = b.annotations.items;
+    var pos: usize = 0;
+    for (0..len_count) |n| {
+        try std.testing.expect(pos + 3 + n <= words.len);
+        try std.testing.expectEqual(@as(u16, @intCast(3 + n)), @as(u16, @truncate(words[pos] >> 16)));
+        try std.testing.expectEqual(Op.decorate, @as(u16, @truncate(words[pos])));
+        try std.testing.expectEqual(@as(u32, 42), words[pos + 1]);
+        try std.testing.expectEqual(@as(u32, 7), words[pos + 2]);
+        try std.testing.expectEqualSlices(u32, extra_buf[0..n], words[pos + 3 .. pos + 3 + n]);
+        pos += 3 + n;
+    }
+    for (0..len_count) |n| {
+        try std.testing.expect(pos + 3 + n <= words.len);
+        try std.testing.expectEqual(@as(u16, @intCast(4 + n)), @as(u16, @truncate(words[pos] >> 16)));
+        try std.testing.expectEqual(Op.member_decorate, @as(u16, @truncate(words[pos])));
+        try std.testing.expectEqual(@as(u32, 43), words[pos + 1]);
+        try std.testing.expectEqual(@as(u32, 1), words[pos + 2]);
+        try std.testing.expectEqual(@as(u32, 8), words[pos + 3]);
+        try std.testing.expectEqualSlices(u32, extra_buf[0..n], words[pos + 4 .. pos + 4 + n]);
+        pos += 4 + n;
+    }
+    try std.testing.expectEqual(words.len, pos);
+}
+
+test "spv decorate and memberDecorate refuse operand runs past the u16 word count" {
+    const a = std.testing.allocator;
+    const too_many = try a.alloc(u32, std.math.maxInt(u16));
+    defer a.free(too_many);
+    @memset(too_many, 0);
+
+    var b = Builder.init(a, 1, 1, 1);
+    defer b.deinit();
+    b.decorate(1, 2, too_many);
+    try std.testing.expect(b.oom);
+    try std.testing.expectEqual(@as(usize, 0), b.annotations.items.len);
+    try std.testing.expectError(error.OutOfMemory, b.finish());
+
+    var c = Builder.init(a, 1, 1, 1);
+    defer c.deinit();
+    c.memberDecorate(1, 0, 2, too_many);
+    try std.testing.expect(c.oom);
+    try std.testing.expectEqual(@as(usize, 0), c.annotations.items.len);
+
+    var d = Builder.init(a, 1, 1, 1);
+    defer d.deinit();
+    _ = d.extInst(1, 2, too_many);
+    try std.testing.expect(d.oom);
+    try std.testing.expectEqual(@as(usize, 0), d.body.items.len);
+}
+
+test "spv extInst and composite helpers emit operand runs past their old staging caps" {
+    const a = std.testing.allocator;
+    var b = Builder.init(a, 1, 1, 1);
+    defer b.deinit();
+
+    const args = [_]u32{ 11, 12, 13, 14, 15, 16, 17 };
+    const ext_id = b.extInst(21, 22, &args);
+    try std.testing.expectEqual(@as(usize, 12), b.body.items.len);
+    try std.testing.expectEqual(@as(u16, 12), @as(u16, @truncate(b.body.items[0] >> 16)));
+    try std.testing.expectEqual(Op.ext_inst, @as(u16, @truncate(b.body.items[0])));
+    try std.testing.expectEqualSlices(u32, &.{ 21, ext_id, b.glsl_ext_id, 22 }, b.body.items[1..5]);
+    try std.testing.expectEqualSlices(u32, &args, b.body.items[5..12]);
+
+    const elems = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const cc_id = b.compositeConstruct(31, &elems);
+    const cc = b.body.items[12..];
+    try std.testing.expectEqual(@as(usize, 20), cc.len);
+    try std.testing.expectEqual(@as(u16, 20), @as(u16, @truncate(cc[0] >> 16)));
+    try std.testing.expectEqual(Op.composite_construct, @as(u16, @truncate(cc[0])));
+    try std.testing.expectEqualSlices(u32, &.{ 31, cc_id }, cc[1..3]);
+    try std.testing.expectEqualSlices(u32, &elems, cc[3..20]);
+
+    const k_id = b.constComposite(32, &elems);
+    const kg = b.types_globals.items;
+    try std.testing.expectEqual(@as(usize, 20), kg.len);
+    try std.testing.expectEqual(@as(u16, 20), @as(u16, @truncate(kg[0] >> 16)));
+    try std.testing.expectEqual(Op.constant_composite, @as(u16, @truncate(kg[0])));
+    try std.testing.expectEqualSlices(u32, &.{ 32, k_id }, kg[1..3]);
+    try std.testing.expectEqualSlices(u32, &elems, kg[3..20]);
+}

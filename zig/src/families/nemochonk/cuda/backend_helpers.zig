@@ -42,6 +42,23 @@ pub fn greedy(values: []const f32) u32 {
     return id;
 }
 
+pub fn drawToken(a: std.mem.Allocator, values: []f32, s: *lanes.Stream, logits_f32: ?[]const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
+    const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
+    if (is_greedy and mask.len == 0) {
+        if (gpu_argmax) |tok| return tok;
+        return greedy(logits_f32.?);
+    }
+    @memcpy(values, logits_f32.?);
+    if (mask.len > 0) {
+        for (values, 0..) |*out, i| {
+            if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
+        }
+    }
+    if (s.sampling) |sample| if (sample.temperature > 0)
+        return lanes.gpu_full.sample(a, values, sample, @intCast(pos), null);
+    return greedy(values);
+}
+
 pub fn windowPosition(state: *State, slot: u32, record: Slot, kept: u32) void {
     state.streams[slot].pos = record.start;
     state.advance(slot, @intCast(record.verified), false, kept);
@@ -118,6 +135,29 @@ pub fn modelFacts(streams: u32, logits_rows_max: u32, max_rows: usize, use_mtp: 
         f.draft_prior = &mtp_prior;
     }
     return f;
+}
+
+pub fn restoreSlotSnap(m: anytype, s: *lanes.Stream, slot: *Slot, idx: u32, snap_ptr: *anyopaque) void {
+    const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(snap_ptr));
+    const tp_mod = @import("tp.zig");
+    const df2_ok = if (m.on_restore) |cb| if (cb.func(cb.ctx, s, snap)) |_| true else |_| false else true;
+    const synced = df2_ok and if (m.sync.notifySnapRestore(m.k, idx, snap)) |_| true else |_| false;
+    if (synced) {
+        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
+            slot.last_argmax = snap.last_argmax;
+            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
+            slot.held_count = 0;
+        } else |_| {
+            if (m.on_release) |cb| cb.func(cb.ctx, s);
+            m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.reset), .slot = idx }, &.{}) catch {};
+            m.state.reset(idx, m.stream.handle) catch {};
+            m.stream.synchronize() catch {};
+            s.reuse_failed = true;
+        }
+    } else {
+        if (df2_ok) if (m.on_release) |cb| cb.func(cb.ctx, s);
+        s.reuse_failed = true;
+    }
 }
 
 test "nemochonk cuda facts bound shared batch rows to logits_rows_max and disable shared trees" {

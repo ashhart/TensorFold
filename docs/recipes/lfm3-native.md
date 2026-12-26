@@ -103,7 +103,8 @@ The header inspections used these revisions:
 
 ## Qualification and remaining gate
 
-Detailed counts, hashes, numerical evidence and reproducible requests are in the [receipts](../receipts/lfm3/README.md).
+Detailed counts, hashes, numerical evidence and reproducible requests are in the archived
+[receipts](../receipts/README.md) under `lfm3`.
 
 Recorded receipts do not qualify a different source revision; each candidate needs its own exact-head gate.
 
@@ -152,16 +153,15 @@ tier until long-context fidelity against the reference is measured and judged. T
 
 ### Evidence ledger
 
-The [receipts README](../receipts/lfm3/README.md#qualification-ledger) links here. Each row says what ran,
-on what, and what it showed; links locate files, not necessarily the measured commit. Rows for
+Each row says what ran, on what, and what it showed; links locate files, not necessarily the measured commit. Rows for
 [#1502](https://github.com/ashhart/TensorFold/pull/1502) are added once that PR lands and its files are on main.
 
 | Cell / evidence | What ran, on what | What it showed |
 |---|---|---|
-| Extracted text4/6/8 correctness, [receipt](https://github.com/ashhart/TensorFold/blob/32505ce8dcbb1de73e3b22fc5849bbd74c8916d8/docs/receipts/lfm3/final-extracted-text.json) | text4/6/8 served, cancellation and focused-state checks on one M4 Pro (48 GiB, macOS 26.5.1), source `73bc567c039b7471ad621fa249b69801f1d86de5`, pinned checkpoint revisions | 120 served and 18 cancellation checks passed; 15 focused-state checks passed; logit-bridge bytes equal the combined build. No performance measured; no long-context transfer claim. |
+| Extracted text4/6/8 correctness, [receipt](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/lfm3/final-extracted-text.json) | text4/6/8 served, cancellation and focused-state checks on one M4 Pro (48 GiB, macOS 26.5.1), source `73bc567c039b7471ad621fa249b69801f1d86de5`, pinned checkpoint revisions | 120 served and 18 cancellation checks passed; 15 focused-state checks passed; logit-bridge bytes equal the combined build. No performance measured; no long-context transfer claim. |
 | Text4 runtime, [M5 maintainer check](https://github.com/ashhart/TensorFold/pull/1514#issuecomment-6658620362) | text4 on M5 Ultra, candidate `a19bb6845`; checkpoint revision, RAM and full invocation not recorded in the comment | Two runs: 0/20 prompt rows differ, 12/12 concurrent replies equal solo, solo equals draft-disabled, thinking on/off. Runtime exactness only, not an FP32/BF16 fidelity verdict. |
 | Text4 runtime, [M3 Ultra maintainer check](https://github.com/ashhart/TensorFold/pull/1514#issuecomment-6673067861) | text4 on M3 Ultra, candidate `a19bb6845`; same missing fields | 160/160 exact comparisons, 120 replies finished; 2k/8k prefill 2043/1508 tok/s, decode 133.5/138.6 tok/s. This host's observation, not every Apple chip or width. |
-| Default text/reference performance, [receipt](https://github.com/ashhart/TensorFold/blob/32505ce8dcbb1de73e3b22fc5849bbd74c8916d8/docs/receipts/lfm3/m5-text-slice-vs-mlx.json) | text4/6/8 on M5 Ultra, row-projection route, cache off, greedy max 128, context 70000, three timed runs after warm-up; measured commit and environment not recorded in the artifact | At 2k/8k, text4 client TTFT 0.85/4.61 s versus 0.095/0.350 s for mlx-vlm; contextual decode 169/165 versus 334/317 tok/s. The default route stays slower; the gap remains documented. |
+| Default text/reference performance, [receipt](https://github.com/ashhart/TensorFold/blob/7b0a0971abb87116ce26ee764c0b53e48f1358b5/docs/receipts/lfm3/m5-text-slice-vs-mlx.json) | text4/6/8 on M5 Ultra, row-projection route, cache off, greedy max 128, context 70000, three timed runs after warm-up; measured commit and environment not recorded in the artifact | At 2k/8k, text4 client TTFT 0.85/4.61 s versus 0.095/0.350 s for mlx-vlm; contextual decode 169/165 versus 334/317 tok/s. The default route stays slower; the gap remains documented. |
 | CUDA lanes, [#1508](https://github.com/ashhart/TensorFold/pull/1508), [#1634](https://github.com/ashhart/TensorFold/pull/1634) | separate owner-maintained backend/hardware cells | Kept out of this Metal ledger; no CUDA verdict is inferred from Metal results. |
 
 ## Stepped prefill

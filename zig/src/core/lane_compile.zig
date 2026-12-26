@@ -3,7 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const lane = @import("lane_projection.zig");
 
-/// A Myelin schedule (lane_projection_myelin.zig); main's kernels compile at the default.
+/// A lane compile schedule; main's kernels compile at the default.
 pub const Schedule = struct { row_mult: u8 = 1, tile_mult: u8 = 1, sg_m: u8 = 1 };
 /// Where a failed compile's Metal error text goes; null logs it as main does.
 pub const Capture = struct { buf: []u8, len: *usize };

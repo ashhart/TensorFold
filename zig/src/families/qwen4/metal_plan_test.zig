@@ -312,3 +312,29 @@ test "plan: prompt rows: only last-only Metal and CUDA passes take wide windows;
     const short: RowsEngine(.metal) = .{ .o = .{ .capacity = 100, .prefill_window = 256, .budget = 0 }, .gpu = .{ .last_only = true } };
     try t.expectEqual(@as(usize, 100), rows(short));
 }
+
+test "plan: UTQ inventory selects wide prefill on Metal 3 and Metal 4 and charges UTQ scratch" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const utq: plan.Inventory = .{ .weights = 16 << 30, .utq = true };
+    const s16 = try @import("utq_serve.zig").scratchBytes(&c, 16);
+    const s8192 = try @import("utq_serve.zig").scratchBytes(&c, 8192);
+    try t.expectEqual(utq.weights + s16, try utq.at(&c, 16));
+    try t.expectEqual(utq.weights + s8192, try utq.at(&c, 8192));
+    try t.expect(s8192 > s16);
+    const available: u64 = @as(u64, 128) << 30;
+    const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+    var m4 = base;
+    m4.metal4 = true;
+    const m3_fit = try plan.fit(&c, utq, base, available, &p);
+    try t.expectEqual(@as(usize, 8192), m3_fit.plan.rows);
+    const m4_fit = try plan.fit(&c, utq, m4, available, &p);
+    try t.expectEqual(@as(usize, 8192), m4_fit.plan.rows);
+    const min_utq: plan.Inventory = .{ .weights = 10 << 30, .utq = true };
+    const min_fit = try plan.fit(&c, min_utq, base, @as(u64, 15) << 30, &p);
+    try t.expectEqual(@as(usize, 16), min_fit.plan.rows);
+    const exact16 = min_fit.plan.device + min_fit.draw;
+    try t.expectError(error.Qwen4PathDoesNotFit, plan.fit(&c, min_utq, base, exact16 - 1, &p));
+}

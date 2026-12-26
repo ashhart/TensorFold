@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const config = @import("config.zig");
 const kernels = @import("kernels.zig");
+const tree = @import("dflash2_tree.zig");
 const State = @import("state.zig").State;
 
 pub const max_splits: u32 = 16;
@@ -21,8 +22,11 @@ pub const Scratch = struct {
     single_slot: bool = true,
     seg_count: u32 = 0,
     segs: [8]Segment = @splat(.{ .slot = 0, .rows = 0 }),
+    is_tree: bool = false,
+    base_pos: u32 = 0,
     ids: mtl.Buffer,
     mrows: mtl.Buffer,
+    tree_meta: mtl.Buffer,
     h: mtl.Buffer,
     x: mtl.Buffer,
     q: mtl.Buffer,
@@ -61,6 +65,8 @@ pub const Scratch = struct {
         errdefer ids.deinit();
         const mrows = try device.buffer(R * @sizeOf(kernels.RowMeta), opts);
         errdefer mrows.deinit();
+        const tree_meta = try device.buffer(tree.max_width * @sizeOf(tree.TreeRowMeta), opts);
+        errdefer tree_meta.deinit();
         const h = try device.buffer(R * H * 2, opts);
         errdefer h.deinit();
         const x = try device.buffer(R * H * 2, opts);
@@ -84,7 +90,7 @@ pub const Scratch = struct {
         const mlp_act = try device.buffer(R * I * 2, opts);
         errdefer mlp_act.deinit();
 
-        const part_rows: usize = @max(R, logits_rows_max);
+        const part_rows: usize = logits_rows_max;
         const part_slots: usize = part_rows * c.n_heads * max_splits;
         const part_o = try device.buffer(part_slots * c.head_dim * 4, opts);
         errdefer part_o.deinit();
@@ -103,6 +109,7 @@ pub const Scratch = struct {
             .logits_stride = @intCast(V),
             .ids = ids,
             .mrows = mrows,
+            .tree_meta = tree_meta,
             .h = h,
             .x = x,
             .q = q,
@@ -126,6 +133,7 @@ pub const Scratch = struct {
         var total: u32 = 0;
         for (segments) |seg| total += seg.rows;
         if (total == 0 or total > sc.max_rows or ids_in.len != total) return error.InvalidBatch;
+        if (segments.len > 1 and total > logits_rows_max) return error.InvalidBatch;
 
         @memcpy(sc.ids.slice(u32, total), ids_in);
         const mr = sc.mrows.slice(kernels.RowMeta, total);
@@ -146,21 +154,46 @@ pub const Scratch = struct {
         sc.single_slot = (segments.len == 1);
         sc.seg_count = @intCast(segments.len);
         for (segments, 0..) |seg, si| sc.segs[si] = seg;
+        sc.is_tree = false;
+        sc.base_pos = 0;
+    }
+
+    pub fn loadTree(sc: *Scratch, st: *const State, slot: u32, ids_in: []const u32, tm: *const tree.TreeMeta) !void {
+        const total = tm.rows;
+        if (total == 0 or total > tree.max_width or total > sc.max_rows or ids_in.len != total) return error.InvalidBatch;
+        if (tm.base_pos + total > st.limits.max_ctx) return error.ContextFull;
+        @memcpy(sc.ids.slice(u32, total), ids_in);
+        const dst = sc.tree_meta.slice(tree.TreeRowMeta, total);
+        for (0..total) |r| {
+            dst[r] = .{
+                .slot = slot,
+                .rope_pos = tm.base_pos + tm.depths[r],
+                .cache_pos = tm.base_pos + @as(u32, @intCast(r)),
+                .anc_mask = tm.anc_mask[r],
+            };
+        }
+        sc.rows = total;
+        sc.max_pos = tm.base_pos + tm.max_depth;
+        sc.single_slot = true;
+        sc.seg_count = 1;
+        sc.segs[0] = .{ .slot = slot, .rows = total };
+        sc.is_tree = true;
+        sc.base_pos = tm.base_pos;
     }
 
     pub fn buffers(sc: *const Scratch, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         try out.appendSlice(a, &.{
-            sc.ids,      sc.mrows,  sc.h,        sc.x,
-            sc.q,        sc.k,      sc.v,        sc.g,
-            sc.attn_out, sc.o,      sc.mlp_gate, sc.mlp_up,
-            sc.mlp_act,  sc.part_o, sc.part_m,   sc.part_l,
-            sc.logits,   sc.tokens,
+            sc.ids,    sc.mrows,    sc.tree_meta, sc.h,       sc.x,
+            sc.q,      sc.k,        sc.v,         sc.g,       sc.attn_out,
+            sc.o,      sc.mlp_gate, sc.mlp_up,    sc.mlp_act, sc.part_o,
+            sc.part_m, sc.part_l,   sc.logits,    sc.tokens,
         });
     }
 
     pub fn deinit(sc: *Scratch) void {
         sc.ids.deinit();
         sc.mrows.deinit();
+        sc.tree_meta.deinit();
         sc.h.deinit();
         sc.x.deinit();
         sc.q.deinit();
@@ -179,3 +212,31 @@ pub const Scratch = struct {
         sc.tokens.deinit();
     }
 };
+
+test "Scratch sizes part_o to logits_rows_max and rejects multi-slot batches over 128" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    defer dev.deinit();
+    const c = config.Config{
+        .layers = 2,
+        .hidden = 128,
+        .intermediate = 128,
+        .n_heads = 4,
+        .n_kv = 2,
+        .head_dim = 128,
+        .vocab = 128,
+        .full_count = 1,
+        .sliding_count = 1,
+    };
+    var sc = try Scratch.init(dev, &c, 2048);
+    defer sc.deinit();
+    const want_part_o: usize = @as(usize, logits_rows_max) * c.n_heads * max_splits * c.head_dim * 4;
+    try std.testing.expectEqual(want_part_o, sc.part_o.length());
+
+    var st = try State.init(std.testing.allocator, dev, c, .{ .slots = 2, .max_ctx = 256, .ring_size = 256 });
+    defer st.deinit();
+    var ids: [logits_rows_max + 1]u32 = @splat(0);
+    try std.testing.expectError(error.InvalidBatch, sc.load(&st, &.{
+        .{ .slot = 0, .rows = 65 },
+        .{ .slot = 1, .rows = 64 },
+    }, &ids));
+}

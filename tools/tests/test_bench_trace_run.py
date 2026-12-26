@@ -72,6 +72,22 @@ class TraceRunGuardTests(unittest.TestCase):
         self.assertTrue(row["complete"])
         self.assertEqual(row["tokens"], 1)
 
+    def test_tool_only_reply_retains_verified_token_and_output_evidence(self):
+        call = {"index": 0, "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        frames = [
+            {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            {"choices": [], "usage": {"completion_tokens": 8}, "tensorfold": {"token_sha256": "a" * 64}},
+        ]
+        lines = [b"data: " + bulk_json.dumps(frame) + b"\n" for frame in frames] + [b"data: [DONE]\n"]
+        row = trace_run.request(StubClient(lines=lines), 0, sample_item(), 0.0, 0.0)
+        self.assertTrue(row["complete"])
+        self.assertEqual(row["token_sha256"], "a" * 64)
+        self.assertEqual(row["tool_calls"], 1)
+        self.assertEqual(row["finish_reasons"], ["tool_calls"])
+        self.assertRegex(row["output_sha256"], "^[0-9a-f]{64}$")
+        self.assertRegex(row["tool_sha256"], "^[0-9a-f]{64}$")
+
     def test_huge_token_count_does_not_fail_request_with_overflow_error(self):
         lines = [
             b"data: " + bulk_json.dumps({"choices": [{"index": 0, "delta": {"content": "a"}}]}) + b"\n",

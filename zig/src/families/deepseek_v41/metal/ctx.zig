@@ -10,6 +10,8 @@ const weights = @import("weights.zig");
 
 pub const Ref = pipelines.glue.Ref;
 const fp8 = pipelines.fp8;
+/// decode's EXL3 projections go through TF_DSV41_EXL3_EXACT's dispatch: the lane itself when the switch is off
+const x3_dense = pipelines.exl3.exact_dense;
 
 /// One slot's rows of a launch: its state, first position and row count; rows follow in order from row `r0`.
 pub const Seg = struct { slot: *const kv.Slot, p0: u32, r0: u32, n: u32 };
@@ -27,6 +29,11 @@ pub const Ctx = struct {
     segs: []const Seg = &.{},
     /// first row of this context inside the launch's buffers (nonzero only in a segment's context of `parts`)
     r0: u32 = 0,
+
+    /// Whether TF_DSV41_EXL3_EXACT's lane takes the wave `items` whole at this launch's rows (never with it off).
+    pub fn x3Takes(x: *const Ctx, items: []const Wave) bool {
+        return if (x.p.x3) |*q| x3_dense.takes(q, items, x.rows, x.s.x3) else false;
+    }
 
     /// Total rows of the launch.
     pub fn total(x: *const Ctx) u32 {
@@ -74,13 +81,13 @@ pub const Ctx = struct {
     /// An EXL3 pack's linear `m` of the launch's rows: x [rows][k] bf16 to y [rows][n] (bf16 or fp32).
     pub fn x3Proj(x: *const Ctx, e: mtl.ComputeEncoder, m: weights.X3Matrix, in: Ref, out: Ref, f32_out: bool) !void {
         const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
-        try pipelines.exl3.proj(p, e, m, in, out, x.rows, f32_out, x.s.x3);
+        try x3_dense.proj(p, e, m, in, out, x.rows, f32_out, x.s.x3);
     }
 
     /// `x3Proj` inside a wave the caller closes with a barrier: EXL3 launches overlap, FP8 projections keep their path.
     pub fn x3ProjWave(x: *const Ctx, e: mtl.ComputeEncoder, m: weights.X3Matrix, in: Ref, out: Ref, f32_out: bool) !void {
         const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
-        try pipelines.exl3.projWave(p, e, m, in, out, x.rows, f32_out, x.s.x3);
+        try x3_dense.projWave(p, e, m, in, out, x.rows, f32_out, x.s.x3);
     }
 
     /// `lin` for a wave the caller closes with a barrier.
@@ -95,7 +102,7 @@ pub const Ctx = struct {
     /// A wave of one to eight EXL3 projections: every sums launch back to back, one barrier, every rotate_out.
     pub fn x3ProjWaveBatch(x: *const Ctx, e: mtl.ComputeEncoder, items: []const Wave, trail_barrier: bool) !void {
         const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
-        try pipelines.exl3.projWaveBatch(p, e, items, x.rows, x.s.x3, trail_barrier);
+        try x3_dense.projWaveBatch(p, e, items, x.rows, x.s.x3, trail_barrier);
     }
 
     /// `proj` over a batch of same-shape launches in one dispatch; the kernel by row count, a row's bits the same.
@@ -110,6 +117,13 @@ pub const Ctx = struct {
         const tc: t.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
         if (t.takes(tc, b.n)) return t.encode(&x.p.tile, e, cv(t.Ref, in), cv(t.Ref, w.w), cv(t.Ref, w.s), cv(t.Ref, out), tc, .{ .n = b.n, .xs = b.xs, .ws = b.ws, .ss = b.ss, .ys = b.ys });
         try fp8.encodeWhole(&x.p.fp8, e, cv(fp8.Ref, in), cv(fp8.Ref, w.w), cv(fp8.Ref, w.s), cv(fp8.Ref, out), call, b);
+    }
+
+    /// Two same-K FP8 projections on one input, each by `proj`: dual kernels' trees vary by row count (#11182).
+    pub fn projDual(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w1: weights.Fp8, out1: Ref, w2: weights.Fp8, out2: Ref) !void {
+        if (w1.n == 0 or w1.k == 0 or w2.n == 0 or w2.k == 0) return error.UnwiredExl3Projection;
+        try x.proj(e, in, w1, out1, false);
+        try x.proj(e, in, w2, out2, false);
     }
 
     /// The row records of a compress ratio (1 or 2) at Meta index `base`.

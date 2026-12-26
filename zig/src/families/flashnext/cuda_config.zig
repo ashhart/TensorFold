@@ -10,9 +10,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const widths = @import("cuda_widths.zig").NS(S);
         const h = @import("cuda_config_helpers.zig");
         const rope_mod = @import("cuda_config_rope.zig").NS(S);
+        const family = @import("cuda_config_gptq_family.zig").NS(S);
 
         /// One config field and the value the kernels and buffers assume.
-        const Want = struct { name: []const u8, value: i64 };
+        pub const Want = struct { name: []const u8, value: i64 };
 
         /// The text config's shapes the CUDA path's constants hold.
         const shapes = [_]Want{
@@ -86,7 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return widths.select(int(text, "num_experts_per_tok"), int(text, "shared_expert_intermediate_size"), int(text, learned_key) orelse 0);
         }
 
-        fn geometry(text: std.json.ObjectMap) ?[]const u8 {
+        pub fn geometry(text: std.json.ObjectMap) ?[]const u8 {
             // a folder Living Weights taught widens the shared expert by its pocket
             const learned = int(text, learned_key) orelse 0;
             if (!widths.learnedOk(learned)) return learned_key;
@@ -100,11 +101,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const Mode = enum { affine, modelopt, tfq3, fp8, exl3 };
 
-        fn exl3Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
+        pub fn exl3Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
             return @import("cuda_exl3.zig").NS(S).mismatch(quant) orelse geometry(text);
         }
 
-        fn tfq3Mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
+        pub fn tfq3Mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
             if (quant) |q| {
                 const bits = int(q, "bits") orelse return "quantization.bits";
                 if (bits != 4 and bits != 8) return "quantization.bits";
@@ -270,27 +271,26 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const parsed = try parse(gpa, io, dir);
             defer parsed.deinit();
             const root = parsed.value.object;
-            const text = textOf(root);
-            const quant = if (root.get("quantization")) |v| (if (v == .object) v.object else null) else null;
             const is_tfq3 = @import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir);
-            const qc = object(root, "quantization_config");
-            const qcfg = qc orelse object(text, "quantization_config");
-            const is_exl3 = if (qcfg) |q| holds(q.get("quant_method") orelse .null, .{ .word = "exl3" }) else false;
-            const selected: Mode = if (is_tfq3) .tfq3 else if (is_exl3) .exl3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
-            var field = switch (selected) {
-                .tfq3 => tfq3Mismatch(text, quant),
-                .exl3 => exl3Mismatch(text, qcfg.?),
-                .affine => mismatch(text, quant),
-                .modelopt => if (qc) |q| modeloptMismatch(text, q) else "quantization",
-                .fp8 => if (qc) |q| fp8Mismatch(text, q) else "quantization",
-            };
-            if (field == null) if (given(root, "tie_word_embeddings")) |v| if (!holds(v, .{ .flag = false })) {
-                field = "tie_word_embeddings";
-            };
-            if (field == null) return .{ .mode = selected, .widths = widthsOf(text).widths };
-            std.log.err("flashnext: config.json's {s} differs from the supported Flash Next CUDA layout", .{field.?});
-            return error.UnsupportedCheckpoint;
+            var v: Verdict = .{ .mode = .modelopt };
+            try judge(gpa, root, is_tfq3, &v);
+            if (v.name()) |field| {
+                const layout = "differs from the supported Flash Next CUDA layout";
+                // a unit test asserts on the refusal, so it logs as a warning there (a logged error fails the test)
+                const log = if (@import("builtin").is_test) std.log.warn else std.log.err;
+                if (v.why.len > 0) {
+                    log("flashnext: config.json's {s} " ++ layout ++ ": {s}", .{ field, v.why.text() });
+                } else {
+                    log("flashnext: config.json's {s} " ++ layout, .{field});
+                }
+                return error.UnsupportedCheckpoint;
+            }
+            return .{ .mode = v.mode, .widths = widthsOf(textOf(root)).widths };
         }
+
+        pub const Verdict = family.Verdict;
+        pub const judge = family.judge;
+        pub const probes = family.probes;
 
         /// The routing and shared widths `dir`/config.json selects; else refused by name.
         pub fn widthsIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !widths.Widths {
@@ -318,12 +318,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return parsed;
         }
 
-        fn textOf(root: std.json.ObjectMap) std.json.ObjectMap {
+        pub fn textOf(root: std.json.ObjectMap) std.json.ObjectMap {
             return if (root.get("text_config")) |v| (if (v == .object) v.object else root) else root;
         }
 
         /// The served config's text fields, as the checked-in checkpoint has them.
-        fn served(gpa: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
+        pub fn served(gpa: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
             for (shapes) |w| try text.put(gpa, w.name, .{ .integer = w.value });
             try text.put(gpa, "num_experts_per_tok", .{ .integer = @intCast(widths.default.top_k) });
             try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = @intCast(widths.default.shared) });
@@ -545,6 +545,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test {
             _ = @import("cuda_widths.zig").NS(S);
             _ = @import("cuda_config_test.zig").NS(S);
+            _ = @import("cuda_config_gptq_test.zig").NS(S);
+            _ = @import("cuda_config_gptq_census_test.zig").NS(S);
         }
     };
 }

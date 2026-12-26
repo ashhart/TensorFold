@@ -45,7 +45,7 @@ const Fake = struct {
         }
         b.left = 0;
     }
-    pub fn wait(r: *Fake, bi: u32) !void {
+    pub fn wait(r: *Fake, bi: u32, _: []const u32) !void {
         try r.drain(bi);
         if (r.batches.items[bi].failed) return error.EngramReadFailed;
     }

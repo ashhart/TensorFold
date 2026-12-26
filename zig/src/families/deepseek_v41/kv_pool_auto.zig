@@ -216,8 +216,16 @@ pub const ResolveCtx = struct {
     workspace: u64,
     carve: ?*cuda.Carveout,
     inplace: bool,
+    plan_growth_gib: ?f64 = null,
     staged: bool,
 };
+
+/// Boot growth before the auto pool: the opt-in plan preview if given, else measured constants plus slot terms.
+pub fn growthGib(plan_growth_gib: ?f64, inplace: bool, slots: u32) f64 {
+    const extra_slots = @as(f64, @floatFromInt((slots -| 1) * budget.slot_bytes)) / budget.GiB +
+        (if (slots > 1) @as(f64, 0.25) else 0.0);
+    return plan_growth_gib orelse ((if (inplace) inplace_growth_gib else default_growth_gib) + extra_slots);
+}
 
 /// Resolves paged KV pool options: explicit override, explicit off (=0), or auto-sized lossless split pool.
 pub fn resolve(r: ResolveCtx) !?kvs.Options {
@@ -229,9 +237,7 @@ pub fn resolve(r: ResolveCtx) !?kvs.Options {
             if (r.staged) return null;
             var layout = try kv.Layout.fromConfig(r.cfg, .{ .split = a.split and r.world > 1 });
             const per = budget.tokenBytes(layout.pool(), r.world);
-            const extra_slots = @as(f64, @floatFromInt((r.slots -| 1) * budget.slot_bytes)) / budget.GiB +
-                (if (r.slots > 1) @as(f64, 0.25) else 0.0);
-            const growth = (if (r.inplace) inplace_growth_gib else default_growth_gib) + extra_slots;
+            const growth = growthGib(r.plan_growth_gib, r.inplace, r.slots);
             const local = try localAutoTokens(r, a.split, per, growth);
             const agreed = try agreeMin(r.plan, local);
             if (agreed == 0) {
@@ -292,6 +298,9 @@ pub fn bootSetup(
     const required_ws = !pf.state(&m.f).k4_opportunistic;
     var ws: u64 = if (o.own_prefill and required_ws) try pf.workspaceBytes(&m.f, @intCast(m.f.opts.prefill_rows)) else 0;
     ws = @import("forward_prefill_cone.zig").bootWorkspace(&m.f, ws);
+    const choice = try parsePoolEnv(@intCast(limit), world);
+    const preview = choice == .auto and !staged;
+    const growth = if (preview) try @import("kv_plan_growth.zig").optIn(m, o, ex_on, fi_on, lazy_on, choice.auto.split) else null;
     const pool = try resolve(.{
         .plan = &m.session.plan,
         .ctx = &m.ctx,
@@ -304,6 +313,7 @@ pub fn bootSetup(
         .workspace = ws,
         .carve = m.carve,
         .inplace = ex_on and fi_on,
+        .plan_growth_gib = growth,
         .staged = staged,
     });
     if (pool) |ko_| {

@@ -129,6 +129,9 @@ pub const Rerank = struct { yes: u32, no: u32 };
 pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
 pub const DraftKv = lanes.config.DraftKv;
 
+/// A family's rewind policy: an internal server setting, never published as a /v1/models capability.
+pub const RewindCuts = enum { enabled, disabled };
+
 /// What the engine serves, fixed once it has loaded.
 pub const Info = struct {
     mem_governor_budget: if (@import("mem_governor_config.zig").available) u64 else struct {} = if (@import("mem_governor_config.zig").available) 0 else .{},
@@ -195,6 +198,8 @@ pub const Info = struct {
     cuda_pool_after_warmup: ?CudaPoolSizing = null,
     /// A prompt-only request (max_tokens 0) keeps its end state: the server prefills each reply for the next turn.
     warm_turns: bool = false,
+    /// Family rewind policy, effective only with prompt_cache; preserved while adapters construct their cache.
+    rewind_cuts: RewindCuts = .enabled,
     /// Where grammar requests keep prompt states: shared, or their own (the server then skips their warm passes).
     structured_states: enum { shared, own } = .shared,
     /// The engine decodes plain whatever a request asks: no drafter loaded, or this chip is faster plain.
@@ -253,6 +258,11 @@ pub const Info = struct {
         out.loop_guard = true;
         out.answer_limit = true;
         return out;
+    }
+
+    /// A rewind mark needs both the family's policy and an advertised prompt cache.
+    pub fn effectiveRewindCuts(i: Info) bool {
+        return i.prompt_cache and i.rewind_cuts == .enabled;
     }
 };
 
@@ -498,10 +508,16 @@ pub const cache_salt_key = @import("cache_salt_key.zig");
 pub const rows_peak_allocator = @import("rows_peak_allocator.zig");
 /// The same for a paged cache over the backend's own KV pages (prompt_radix.zig).
 pub const prompt_radix = @import("prompt_radix.zig");
+/// Copy-on-write forks of that cache's states, and the HTTP contract that names them (kv_fork/README.md).
+pub const kv_fork = @import("kv_fork/root.zig");
 /// Decoded prompt rows as canonical spans, for a cache keyed by arithmetic that made each row (cache_modes.zig).
 pub const cache_modes = @import("cache_modes.zig");
 /// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
 pub const cache_room = @import("cache_room.zig");
+/// Shared lane-host startup helpers: host RAM query, prompt-cache wiring, and start.
+pub const lane_host_setup = @import("lane_host_setup.zig");
+/// Shared image and video preparation adapters bridging family processors to `engine_api`.
+pub const vision_bridge = @import("vision_bridge.zig");
 
 /// Learned prompt-cache states on disk (prompt_imprint.zig), and when a shared cut goes there (prompt_learn.zig).
 pub const prompt_imprint = @import("prompt_imprint.zig");
@@ -527,5 +543,8 @@ test {
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
+    _ = lane_host_setup;
+    _ = vision_bridge;
+    _ = kv_fork;
     _ = @import("rows_header_test.zig");
 }

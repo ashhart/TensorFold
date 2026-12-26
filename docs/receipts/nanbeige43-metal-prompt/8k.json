@@ -1,0 +1,36 @@
+{
+  "ids_sha256": "1cf2766737cf0a9a9e788e77a357a1a4352c85d7c40ff37a8c38ce627de7134d",
+  "runs": [
+    {
+      "arm": "A",
+      "tokens": 8000,
+      "ms": 139566,
+      "sha256": "a825d5b7ff924044edcea7145c78cc89fe48076499e1e8cb96aef60e6dd6f74c"
+    },
+    {
+      "arm": "B",
+      "tokens": 8000,
+      "ms": 131704,
+      "sha256": "a825d5b7ff924044edcea7145c78cc89fe48076499e1e8cb96aef60e6dd6f74c"
+    },
+    {
+      "arm": "B",
+      "tokens": 8000,
+      "ms": 131660,
+      "sha256": "a825d5b7ff924044edcea7145c78cc89fe48076499e1e8cb96aef60e6dd6f74c"
+    },
+    {
+      "arm": "A",
+      "tokens": 8000,
+      "ms": 139490,
+      "sha256": "a825d5b7ff924044edcea7145c78cc89fe48076499e1e8cb96aef60e6dd6f74c"
+    }
+  ],
+  "summary": {
+    "base_ms": 139528.0,
+    "head_ms": 131682.0,
+    "paired_change_pct": -5.623241374068938,
+    "slower": 0,
+    "pairs": 2
+  }
+}

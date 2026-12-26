@@ -25,6 +25,7 @@ pub fn add(b: *std.Build) void {
         names.append(b.allocator, '\n') catch @panic("OOM");
     }
     _ = files.addCopyFile(b.path("zig/kernels/cuda/qmmf_body.cuh"), "qmmf_body.cuh"); // qmmf's weight-first prologue
+    _ = files.addCopyFile(b.path("zig/kernels/cuda/common/kda.cuh"), "kda.cuh"); // the bodies glm_kda.cu's entries call
     _ = files.add("files.txt", names.items);
     const root = files.addCopyFile(b.path("zig/tests/glm_pdl_scan.zig"), "main.zig");
     _ = files.addCopyFile(b.path("zig/tests/pdl_kernel_scan.zig"), "pdl_kernel_scan.zig");

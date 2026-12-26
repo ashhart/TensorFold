@@ -52,9 +52,12 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_WIN_PROF` | tool, test | logs |
 | `TF_DSV41_X3LD_EPI` | tool, test | other |
 | `TF_EDIT_CACHE` | release, tool, test | other |
+| `TF_ENTROPY_DRAFT_GOV` | release, tool, test | other |
+| `TF_ERNIE55_BATCH_FFN` | release, tool, test | other |
 | `TF_ERNIE55_CONFIDENCE` | release, tool, test | other |
 | `TF_ERNIE55_DRAFT_HALVES` | release, tool, test | other |
 | `TF_ERNIE55_HEAD_HALVES` | release, tool, test | other |
+| `TF_ERNIE55_L2PF` | release, tool, test | other |
 | `TF_ERNIE55_PDL` | release, tool, test | other |
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
@@ -62,6 +65,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
 | `TF_EXL3_METAL_SMALL_M` | release, tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
+| `TF_EXL3_PREFILL_OZAKI` | tool, test | other |
 | `TF_EXL3_PREFILL_TENSOROPS` | tool, test | other |
 | `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXPERIMENTAL` | release, tool, test | other |
@@ -114,6 +118,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_PDL` | release, tool, test | other |
 | `TF_FLASHNEXT_PENALTIES` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
+| `TF_FLASHNEXT_PLE_NF4` | release, tool, test | writes |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
@@ -131,6 +136,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
+| `TF_FLASHNEXT_STATE_PAGES` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
 | `TF_FLASHNEXT_TEMPERATURE` | release, tool, test | other |
 | `TF_FLASHNEXT_TFQ3_MMA` | release, tool, test | other |
@@ -157,6 +163,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GEMMA4_FUSE_ROWS` | release, tool, test | other |
 | `TF_GEMMA4_GRAMMAR_HISTORY` | release, tool | other |
 | `TF_GEMMA4_SHARED_GRAMMAR` | release, tool | other |
+| `TF_GEMMA4_V_ONLY` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
@@ -246,7 +253,9 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HIP_ASYNC_PLE` | tool, test | other |
 | `TF_HIP_GFX12_WMMA` | tool, test | other |
+| `TF_HIP_HEAD_SCREEN` | tool, test | other |
 | `TF_HIP_IDX_WMMA` | tool, test | other |
 | `TF_HOLD_PROFILE` | release, tool, test | logs |
 | `TF_HY4_COPIES` | release, tool, test | other |
@@ -269,6 +278,8 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_IMPRINT_MIN_TURNS` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
+| `TF_INK2_KV_SPLICE` | release, tool, test | other |
+| `TF_INK2_KV_SPLICE_ZERO` | release, tool, test | other |
 | `TF_INK2_PREFILL_1024` | release, tool, test | other |
 | `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
@@ -278,6 +289,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
 | `TF_INKLING2_FEWER_LAUNCHES` | release, tool, test | other |
 | `TF_INKLING2_METAL_SERIAL` | release, tool, test | other |
+| `TF_INKLING2_PACK_VRAM` | release, tool, test | other |
 | `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_PROMPT_ROWS` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
@@ -307,6 +319,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_KOLIBRI_COPIES` | release, tool, test | other |
 | `TF_KV_PAGES` | release, tool, test | other |
 | `TF_KV_PAGE_DISK` | release, tool, test | other |
+| `TF_KV_PAGE_SHM` | release, tool, test | other |
 | `TF_KV_POISON` | release, tool, test | other |
 | `TF_KV_SHARE` | release, tool, test | other |
 | `TF_LANE_TRACE` | release, tool, test | writes |
@@ -314,7 +327,6 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_LFM3_METAL_WARM_TURNS` | release, tool, test | other |
 | `TF_LFM3_PARALLEL_REPAIR` | release, tool, test | other |
 | `TF_LILICORR_DEVICE` | release, tool, test | other |
-| `TF_LILICORR_DRAFTER` | release, tool, test | loads |
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LING_AVX2` | tool, test | other |
 | `TF_LING_SME2` | tool, test | other |
@@ -352,6 +364,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOCHONK_MTP` | release, tool, test | other |
 | `TF_NEMOCHONK_PRIVATE_EXPERTS` | release, tool, test | other |
 | `TF_NEMOCHONK_SHORTLIST` | test | other |
+| `TF_NEMOCHONK_TP_GRAPHS` | test | other |
 | `TF_NEMOTRON_HEAD_FP8` | release, tool, test | other |
 | `TF_NEMOTRON_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_NEMOTRON_RANK` | release, tool, test | other |
@@ -362,6 +375,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
+| `TF_PACKED_PREFILL` | release, tool, test | other |
 | `TF_PLE_READAHEAD` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PREFILL_AHEAD` | release, tool, test | other |

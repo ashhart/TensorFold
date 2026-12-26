@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const host = @import("dsv41");
 const pipelines = @import("pipelines.zig");
 const Mode = pipelines.Mode;
+const exact_dense = pipelines.exl3.exact_dense;
 const model_weights = @import("model_weights.zig");
 const dspark = @import("dspark.zig");
 const rope = @import("rope.zig");
@@ -30,7 +31,7 @@ const Allocator = std.mem.Allocator;
 /// The drafts of a pass after a window that verified the checkpoint's whole block (TF_DSV41_DSPARK_BLOCK's default).
 pub const default_block = 7;
 
-/// K slices for one-row EXL3 projections when TF_EXL3_ROW_SPLIT_K is unset: the exact split-K walk.
+/// K slices for unrouted EXL3 projections of 1 to 16 rows when TF_EXL3_ROW_SPLIT_K is unset: the split-K walk.
 pub const default_split_k: u32 = 16;
 
 /// The files a boot reads beside the shards: the Engram token map (here or under TF_DSV41_ASSETS).
@@ -97,6 +98,7 @@ pub const Boot = struct {
 
     /// The checkpoint in `dir` loaded and served by a `serve.Metal` (the caller's `serve_lanes.Served` closes it).
     pub fn open(a: Allocator, io: std.Io, dir: []const u8, o: Options) !*serve.Metal {
+        const non_bos_guard = try host.non_bos_guard.parse(environment.rawText("TF_DS_NON_BOS_GUARD"));
         try environment.checkScope(.dsv41, environment.Process{});
         const b = try a.create(Boot);
         errdefer a.destroy(b);
@@ -109,6 +111,7 @@ pub const Boot = struct {
         b.vw = null;
         b.c = try Config.readBound(a, io, dir, o.bound, o.small);
         const c = &b.c;
+        try host.non_bos_guard.geometry(non_bos_guard, c.layers, c.experts);
         const tail = o.stage_link != null;
         if (tail) try host.stage_range.validate(c);
         const first_layer: u32 = if (tail) host.stage_range.ranges[2].first else 0;
@@ -138,9 +141,12 @@ pub const Boot = struct {
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", default_split_k);
         const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
+        const prefill_ozaki = try environment.read(bool, "TF_EXL3_PREFILL_OZAKI", prefill_tensorops == .off);
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
-        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .nax_turbo = o.nax_turbo });
+        const exl3_exact_on = try environment.read(bool, "TF_DSV41_EXL3_EXACT", false);
+        if (exl3_exact_on and c.format != .exl3) std.log.warn("dsv41 metal: TF_DSV41_EXL3_EXACT=1 does nothing for a {s} pack", .{@tagName(c.format)});
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128, .split_k = row_split_k, .prefill_tensorops = prefill_tensorops, .prefill_ozaki = prefill_ozaki, .exl3_reglean = exl3_reglean, .fast_decode = fast_decode_on, .exl3_exact = exl3_exact_on, .nax_turbo = o.nax_turbo });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
@@ -148,9 +154,13 @@ pub const Boot = struct {
         if (has_tfq6) try b.p.enableTfq6(b.device);
         b.w = try model_weights.Model.loadRangeWith(a, io, b.device, b.queue, &pack, c, first_layer, null, has_tfq6);
         errdefer b.w.deinit();
+        // TF_DSV41_EXL3_EXACT: the tensor-unit copies are made before the pool is sized, so `fits` counts them
+        if (b.p.x3) |*xp| try exact_dense.repackModel(a, b.device, xp, b.w.layers, b.w.top.head_x3, if (b.w.resident) |*r| r.follow() else null, "backbone");
         if (ps) |x| try fits(b.device, c, x, slots);
         if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
         errdefer if (b.ds) |*w| w.deinit();
+        // the drafter's copies follow its weights, which main also loads after `fits`: that check holds neither
+        if (b.ds) |*d| if (b.p.x3) |*xp| try exact_dense.repackModel(a, b.device, xp, d.stages, d.main_proj_x3, null, "drafter");
         if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
         b.tables = try rope.Tables.init(b.device, c, rope.tablePositions(limit, c));
@@ -158,7 +168,8 @@ pub const Boot = struct {
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
         if (has_tfq6) try b.s.initTfq6(b.device, c);
-        const lookup = if (tail) null else try b.engram(io, dir, &pack, o);
+        const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
+        const lookup = if (tail) null else try b.engram(io, dir, &pack, o, kv_reserve);
         errdefer b.closeEngram();
         const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
             std.log.info("dsv41 metal: connecting disaggregated MCDMA RoCE front stage via {s}", .{link_path});
@@ -175,11 +186,16 @@ pub const Boot = struct {
         const replay = try @import("prefill_mode.zig").read();
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
+        // as serve_lanes reads them for a pass with DSpark (the only one with a chain to select beside)
+        const trees = o.drafts and b.ds != null and (try host.tree.Settings.fromEnv()).siblings > 0;
+        const solo_chunk = try environment.read(u32, "TF_DSV41_CHUNK_SOLO", 0);
         const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
-        const kv_reserve = estimatedKvBytes(c, slots, limit, ps);
         const cache_bytes = resolveCacheBytes(tail, o.cache_bytes, b.device.allocated() +| kv_reserve, b.device.maxWorkingSet());
         if (o.bound) |bn| try bn.referenced();
-        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .prompt = .{ .chunk = if (b.p.xnax != null and (mtl.ResidencySet.totalRam() orelse 0) >= 384 << 30 and limit >= 8192) 8192 else 4096, .replay = replay }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = cache_bytes, .engram_ram_bytes = if (b.st_rows) |sr| sr.totalRamBytes() else null, .prompt = blk: {
+            const pc = defaultPromptChunk(b.p.xnax != null, mtl.ResidencySet.totalRam() orelse 0, limit);
+            break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .solo_chunk = solo_chunk, .replay = replay };
+        }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .trees = trees, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
         return served;
     }
@@ -263,7 +279,7 @@ pub const Boot = struct {
     }
 
     /// Engram hashes and packed or direct safetensors row shards; null without Engram layers.
-    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options) !?forward.Lookup {
+    fn engram(b: *Boot, io: std.Io, dir: []const u8, pack: *const host.pack.Pack, o: Options, kv_reserve: u64) !?forward.Lookup {
         const c = &b.c;
         if (c.engram_layers.len == 0) return null;
         const plan = try selectEngramSource(b.a, io, dir, pack, c.engram_layers.items(), o.engram_dir, c.engram_table_dir.items());
@@ -279,11 +295,15 @@ pub const Boot = struct {
         switch (plan) {
             .safetensors => {
                 const total_ram = mtl.ResidencySet.totalRam() orelse 0;
-                const scale_budget: usize = if (total_ram >= 384 << 30) 8 << 30 else 0;
-                const default_cap: u32 = if (total_ram >= 384 << 30) 16_777_216 else 4_194_304;
-                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", default_cap);
-                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget });
-                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, scale RAM budget {d} GiB)", .{ b.st_rows.?.cacheSlots(), scale_budget >> 30 });
+                const ram = engramRamDefaults(total_ram);
+                const scale_budget: usize = ram.scale_budget;
+                // the row caches hold a 256th of RAM at most, shared by the layers (520 bytes a slot); no RAM: no cap
+                const cache_budget: ?u64 = if (total_ram > 0) total_ram / 256 else null;
+                // the first Engram layer's whole table mapped and paged in, only on Macs with the RAM to spare
+                const pin_budget = eng_st.resolvePinBudget(total_ram, b.device.allocated(), kv_reserve);
+                const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", ram.cache_slots);
+                b.st_rows = try eng_st.SafetensorsRows.open(b.a, pack, b.eng.layer_ids, .{ .cache_slots = cap, .max_ram_scale_bytes = scale_budget, .max_ram_cache_bytes = cache_budget, .max_ram_pin_bytes = pin_budget });
+                std.log.info("dsv41 metal: Engram rows streamed directly from safetensors shards ({d} records a layer cached, cache RAM budget {d} MiB a layer, scale RAM budget {d} GiB, first layer pinned: {s})", .{ b.st_rows.?.cacheSlots(), (cache_budget orelse 0) / @as(u64, b.eng.layer_ids.len) >> 20, scale_budget >> 30, if (b.st_rows.?.isPinned(0)) "yes" else "no" });
                 return .{ .a = b.a, .host = &b.eng, .source = b.st_rows.?.source(), .stats = &b.st_rows.?.stats };
             },
             .packed_rows => |rd| {
@@ -485,8 +505,30 @@ test "engram map (TF_DSV41_ENGRAM_DIR) alone resolves the map and restores both 
     };
 }
 
+/// Engram safetensors defaults by RAM: 8 GiB of scales preloaded from 192 GiB, and each layer's row cache slots.
+pub fn engramRamDefaults(total_ram: u64) struct { scale_budget: usize, cache_slots: u32 } {
+    const gib: u64 = 1 << 30;
+    if (total_ram >= 384 * gib) return .{ .scale_budget = 8 << 30, .cache_slots = 16_777_216 };
+    if (total_ram >= 192 * gib) return .{ .scale_budget = 8 << 30, .cache_slots = 8_388_608 };
+    return .{ .scale_budget = 0, .cache_slots = 4_194_304 };
+}
+
+test "dsv41 metal Engram RAM defaults: scales preload from 192 GiB, row slots by RAM within the cache's clamp" {
+    const gib: u64 = 1 << 30;
+    for ([_]u64{ 0, 64 * gib, 191 * gib, 192 * gib, 256 * gib, 383 * gib, 384 * gib, 512 * gib }, [_]u64{ 0, 0, 0, 8, 8, 8, 8, 8 }, [_]u32{
+        4_194_304, 4_194_304, 4_194_304, 8_388_608, 8_388_608, 8_388_608, 16_777_216, 16_777_216,
+    }) |ram, scales_gib, slots| {
+        const d = engramRamDefaults(ram);
+        try std.testing.expectEqual(scales_gib * gib, d.scale_budget);
+        try std.testing.expectEqual(slots, d.cache_slots);
+        try std.testing.expect(d.cache_slots <= eng_st.max_cache_slots and std.math.isPowerOfTwo(d.cache_slots));
+    }
+}
+
 pub const default_cache_min: u64 = 4 << 30;
 pub const default_cache_max: u64 = 16 << 30;
+/// From a 440 GiB working set the auto-sized prompt cache may reach 32 GiB.
+pub const large_cache_max: u64 = 32 << 30;
 pub const cache_margin: u64 = 2 << 30;
 
 /// Prompt-cache budget: tails hold 0, explicit values pass through, null auto-sizes safely.
@@ -496,13 +538,19 @@ pub fn resolveCacheBytes(tail: bool, asked: ?u64, used: u64, working_set: u64) u
     if (working_set == 0) return default_cache_min;
     const room = working_set -| used -| cache_margin;
     if (room == 0) return 0;
-    return @min(room, @min(default_cache_max, @max(default_cache_min, room / 2)));
+    const cap_max: u64 = if (working_set >= 440 << 30) large_cache_max else default_cache_max;
+    return @min(room, @min(cap_max, @max(default_cache_min, room / 2)));
 }
 
 test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 and tails opt out" {
     const gib: u64 = 1 << 30;
     // Large Mac (384 GiB working set, 210 GiB used): auto-sized cap reaches 16 GiB.
     try std.testing.expectEqual(16 * gib, resolveCacheBytes(false, null, 210 * gib, 384 * gib));
+    // 440 GiB working set and up: 32 GiB at most (half the room below it); 439 GiB keeps 16 GiB.
+    try std.testing.expectEqual(32 * gib, resolveCacheBytes(false, null, 210 * gib, 440 * gib));
+    try std.testing.expectEqual(16 * gib, resolveCacheBytes(false, null, 210 * gib, 439 * gib));
+    try std.testing.expectEqual(20 * gib, resolveCacheBytes(false, null, 398 * gib, 440 * gib));
+    try std.testing.expectEqual(32 * gib, resolveCacheBytes(false, null, 210 * gib, 512 * gib));
     // Mid Mac (230 GiB working set, 210 GiB used -> 18 GiB room): half room = 9 GiB.
     try std.testing.expectEqual(9 * gib, resolveCacheBytes(false, null, 210 * gib, 230 * gib));
     // Tight Mac (230 GiB working set, 226 GiB used -> 2 GiB room): clamps to 2 GiB instead of hardcoding 4 GiB.
@@ -516,4 +564,22 @@ test "dsv41 metal prompt cache: default auto-sizes safely from working set, 0 an
     try std.testing.expectEqual(24 * gib, resolveCacheBytes(false, 24 * gib, 210 * gib, 384 * gib));
     try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, null, 50 * gib, 384 * gib));
     try std.testing.expectEqual(@as(u64, 0), resolveCacheBytes(true, 8 * gib, 50 * gib, 384 * gib));
+}
+
+/// Prompt chunk and Engram segment policy: 8192 rows on 384+ GiB NAX Macs if the limit allows, else 4096; seg 30.
+pub fn defaultPromptChunk(has_xnax: bool, total_ram: u64, limit: u32) struct { chunk: u32, seg: u32 } {
+    // #11577: 805796615's chunks and first runs, since the prompt kernels pick their tiles by row count
+    if (has_xnax and total_ram >= 384 << 30 and limit >= 8192) return .{ .chunk = 8192, .seg = 30 };
+    return .{ .chunk = 4096, .seg = 30 };
+}
+
+test "dsv41 metal prompt chunk: 805796615's 8192 on 384+ GiB NAX Macs, 4096 otherwise, seg 30 always" {
+    const gib: u64 = 1 << 30;
+    try std.testing.expectEqual(@as(u32, 8192), defaultPromptChunk(true, 512 * gib, 262144).chunk);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 512 * gib, 16384).seg);
+    try std.testing.expectEqual(@as(u32, 8192), defaultPromptChunk(true, 384 * gib, 8192).chunk);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 384 * gib, 8192).seg);
+    try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(true, 384 * gib, 4096).chunk);
+    try std.testing.expectEqual(@as(u32, 30), defaultPromptChunk(true, 256 * gib, 262144).seg);
+    try std.testing.expectEqual(@as(u32, 4096), defaultPromptChunk(false, 512 * gib, 262144).chunk);
 }
