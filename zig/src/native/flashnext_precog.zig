@@ -57,7 +57,9 @@ pub fn finishErr(cap: Capture, mode: Mode, cancelled: bool) ?anyerror {
 /// Prepare `plan` for external splice or native capture without polluting TensorFold's shared prompt cache.
 pub fn prepare(h: *Host, job: *Job, a: std.mem.Allocator, frame: u32, cap_marks: *[1]u32, plan: *pc.Plan) !void {
     if (h.eng.r.tp != null) return error.PrecogUnsupportedTP;
+    if (h.external != null) return error.PrecogUnsupportedDrafter;
     const r = job.request;
+    if (r.images.len > 0 or r.audios.len > 0) return error.PrecogUnsupportedMedia;
     if (r.handoff != null) return error.PrecogHandoffConflict;
     const ext = r.external_splice;
     if (ext.splice_name.len > 0) {
