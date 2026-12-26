@@ -229,6 +229,39 @@ and output finiteness. Run all four shapes on the device, then compare the saved
 against the FP64 reference.
 [Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-query-and-key-normalization-and-rope)
 
+### Hexagon Gemma 4 E4B SwiGLU feed-forward
+
+The layer 0 fixture computes `silu(gate) * up` over the E4B intermediate width of 10,240. The exponent of
+`-gate` is the binary32 nearest to that power, with ties to even, computed without a libm call: a double-double
+head and 26 Taylor terms, then a decision against the exact midpoint of the two neighbouring binary32 values.
+Each of the three remaining steps rounds separately: adding one, dividing the gate by that sum, and multiplying
+by `up`. A NaN result is returned as `0x7fc00000`.
+
+`zig build test-hexagon-exp32-host` checks the shared exponential against `(float)exp((double)x)` on 6,000,000
+samples over the whole binary32 range, plus hand cases at both ends and one planted one-bit fault.
+`zig build test-hexagon-swiglu-host` checks the operator byte for byte against an independent reference that
+rounds each step once to binary32, on 15 counts from 0 to 10,240, 36 non-finite gate and up pairs and four
+planted faults: the wrong exponent sign, a tanh activation, a dropped `up` factor and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-swiglu-feed-forward)
+
+### Hexagon Gemma 4 E4B grouped-query causal attention
+
+The layer 0 fixture runs 8 query heads over 2 key and value heads of width 256, four query heads to each
+grouped head. Queries hold `rows * 8 * 256` words and each cache three token-major rows of two 256-wide heads.
+The query rows are the last causal positions of the cache, so a single row sees all three keys and the second
+of two rows sees two. A score is the ordered dot product of one query head and its grouped key head, each
+product and addition rounded to binary32, times `1/16`. The softmax subtracts the row maximum, exponentiates
+with the shared 0-ulp binary32 exponential and sums in ascending key order; a NaN score wins the row maximum,
+so a non-finite score reaches every weight in its row. Each output starts at positive zero and adds
+`weight * value` in rising key order, then returns the canonical NaN for any NaN.
+
+`zig build test-hexagon-gqa-attn-host` checks both kernels byte for byte against an independent reference that
+rounds each step once, at 19 shapes from 1 to 512 cached keys, repeats each kernel and checks the output
+guards. Eight rows carry an infinity or a NaN in a key and in a value at the last cached position. Five planted
+faults per shape must be refused: the causal mask, the weight order, the softmax maximum, the grouped head map
+and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-grouped-query-causal-attention)
+
 ## Adding a kernel
 
 1. Write its test type in `zig/tests/contract/` (Metal), `zig/tests/cuda/contract_*.zig` (CUDA),
