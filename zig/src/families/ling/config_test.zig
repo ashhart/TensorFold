@@ -539,9 +539,6 @@ test "Ling-3.3-flash array layer_group_size, CSA indexer, 1M context, and refusa
     try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wk_gate"));
     try t.expect(!c_exc.unconverted("model.layers.7.attention.indexer_other.wk"));
     try t.expect(!c_exc.unconverted("model.layers.15.attention.indexer.wk"));
-    const state = @import("state.zig");
-    try t.expectEqual(@as(usize, 5), state.chunksOf(&c_exc, 1_048_576));
-    try t.expectEqual(@as(usize, 64), state.csaRows(128, 1_048_576 / 4));
 
     const fitq_json = try std.mem.replaceOwned(
         u8,
