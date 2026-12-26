@@ -36,8 +36,8 @@ pub const Options = struct {
 
 /// Rank 0's word on its request (cancelled or not), asked before each chunk.
 pub const Cancel = struct { ptr: ?*anyopaque, check: *const fn (?*anyopaque) bool };
-/// One stream's window of a shared verify: its slot, its ids, and its drawn tokens.
-pub const Part = struct { slot: u32, ids: []const u32, out: []u32 };
+/// One stream's window of a shared verify: its slot, its ids, optional grammar mask pointer, and its drawn tokens.
+pub const Part = struct { slot: u32, ids: []const u32, out: []u32, bits: u64 = 0 };
 /// A kept prompt state as the prompt cache holds it: its id and position.
 pub const Kept = struct { id: u64, at: u32 };
 /// Where a prompt pass resumes: kept state `id` at `at`.
@@ -47,10 +47,11 @@ pub const Marks = struct { at: []const u32, ctx: *anyopaque, call: *const fn (ct
 /// One chunk's outcome: where the pass stands, and the first token once the prompt is done.
 pub const Step = struct { at: usize, first: ?u32 };
 
-/// A stream's sequence: the layers' caches, optional DSpark KV ring, and its sampling rule.
+/// A stream's sequence: the layers' caches, optional DSpark KV ring, last prompt logits, and its sampling rule.
 pub const Seq = struct {
     st: fw.State,
     ds: ?dspark_mod.SeqState = null,
+    prompt_logits: cuda.DeviceBuffer, // last prefill row [vocab] bf16, for masked first-token redraws
     sampling: ?Sampling = null, // null: greedy
 };
 
@@ -198,7 +199,11 @@ pub const Engine = struct {
         if (e.seqs.items[slot] == null) {
             const q = try e.gpa.create(Seq);
             errdefer e.gpa.destroy(q);
-            q.* = .{ .st = try fw.State.init(e.gpa, e.d, &e.g, e.capacity) };
+            q.* = .{
+                .st = try fw.State.init(e.gpa, e.d, &e.g, e.capacity),
+                .prompt_logits = try cuda.DeviceBuffer.alloc(e.d, e.c.vocab * 2),
+            };
+            errdefer q.prompt_logits.free();
             errdefer q.st.deinit();
             if (e.dspark) |ds| q.ds = try dspark_mod.SeqState.init(e.d, &ds.c);
             e.seqs.items[slot] = q;
@@ -265,15 +270,16 @@ pub const Engine = struct {
     fn dropSeq(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
         if (q.ds) |*ds| ds.deinit();
+        q.prompt_logits.free();
         q.st.deinit();
         e.gpa.destroy(q);
         e.seqs.items[slot] = null;
     }
 
-    /// Bytes one more stream's sequence takes: its arena plus optional DSpark ring and vision rows.
+    /// Bytes one more stream's sequence takes: its arena, saved prompt logits, plus optional DSpark and vision.
     pub fn seqBytes(e: *const Engine) u64 {
         const q = e.seqs.items[0].?;
-        return q.st.arena.buf.len + (if (q.ds) |d| d.arena.len else 0) + (if (e.images) |v| v.streamBytes() else 0);
+        return q.st.arena.buf.len + q.prompt_logits.len + (if (q.ds) |d| d.arena.len else 0) + (if (e.images) |v| v.streamBytes() else 0);
     }
 
     /// The committed length: the pending token sits here, a window's row r draws position pos + 1 + r.
@@ -393,6 +399,7 @@ pub const Engine = struct {
         var first: ?u32 = null;
         if (stop == len) {
             try f.logitsOf(rows - 1, 1);
+            try e.copy(e.cur.prompt_logits.ptr, e.bp.logits, e.c.vocab * 2);
             var t: [1]u32 = undefined;
             try e.draw(e.bp.logits, 1, len, &t);
             first = t[0];
@@ -402,15 +409,27 @@ pub const Engine = struct {
         return .{ .at = stop, .first = first };
     }
 
+    /// First token redrawn from the saved final prompt logits row under grammar bitmask `bits`.
+    pub fn redrawFirst(e: *Engine, len: usize, bits: u64) !u32 {
+        var t: [1]u32 = .{0};
+        try e.drawMasked(e.cur.prompt_logits.ptr, 1, len, bits, &t);
+        return t[0];
+    }
+
     /// Verify window: `ids` (pending token, then drafts) at committed pos; `out[r]` drawn at pos + 1 + r.
     pub fn verify(e: *Engine, ids: []const u32, out: []u32) !void {
+        return e.verifyMasked(ids, 0, out);
+    }
+
+    /// Verify window with optional per-row grammar bitmask `bits` (0 for unmasked).
+    pub fn verifyMasked(e: *Engine, ids: []const u32, bits: u64, out: []u32) !void {
         if (ids.len == 0 or ids.len > window_rows) return error.WindowTooWide;
         try e.send(.verify, .{ .kind = 0 }, ids);
         var f = e.forward(&e.bd);
         if (e.dspark) |ds| f.taps = .{ .layers = ds.c.tapIds(), .dst = e.cur.ds.?.win_taps };
         const at = e.cur.st.pos;
         try steps.run(e.graphs, f, &.{.{ .st = &e.cur.st, .row0 = 0, .rows = ids.len }}, @ptrCast(ids));
-        try e.draw(e.bd.logits, ids.len, at + 1, out);
+        try e.drawMasked(e.bd.logits, ids.len, at + 1, bits, out);
     }
 
     /// Several streams' windows in one forward, each stream's rows on its own sequence.
@@ -451,7 +470,7 @@ pub const Engine = struct {
         }
         for (parts, segs[0..parts.len]) |p, sg| {
             try e.bind(p.slot);
-            try e.draw(e.bs.logits + sg.row0 * e.c.vocab * 2, sg.rows, sg.st.pos + 1, p.out);
+            try e.drawMasked(e.bs.logits + sg.row0 * e.c.vocab * 2, sg.rows, sg.st.pos + 1, p.bits, p.out);
         }
     }
 
@@ -482,6 +501,21 @@ pub const Engine = struct {
             const span = [_]glm.shard.Span{.{ .lo = 0, .hi = e.c.vocab }};
             return e.smp.draw(e.stream, .local, &span, &.{.{ .rank = 0, .logits = logits }}, rows, first, sampler.rule(s), out);
         }
+        return e.drawGreedy(logits, rows, out);
+    }
+
+    /// `rows` logits rows under optional per-row grammar bitmask `bits` (0 keeps the unmasked draw path).
+    pub fn drawMasked(e: *Engine, logits: u64, rows: usize, first: u64, bits: u64, out: []u32) !void {
+        if (bits == 0) return e.draw(logits, rows, first, out);
+        if (rows == 0 or rows > e.smp.rows or out.len < rows) return error.WindowTooWide;
+        const V: usize = e.c.vocab;
+        try e.copy(e.smp.full.ptr, logits, rows * V * 2);
+        try e.smp.mask(e.stream, rows, bits, (V + 31) / 32);
+        if (e.cur.sampling) |s| return e.smp.drawFull(e.stream, rows, first, sampler.rule(s), out);
+        return e.drawGreedy(e.smp.full.ptr, rows, out);
+    }
+
+    fn drawGreedy(e: *Engine, logits: u64, rows: usize, out: []u32) !void {
         const V: usize = e.c.vocab;
         for (0..rows) |r| {
             var a: cuda.Args = .{};
