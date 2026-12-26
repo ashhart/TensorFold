@@ -55,8 +55,11 @@ test "BPE reuses bounded word scratch without retaining symbols or merge candida
     var ctx = steps.Context{ .a = bounded, .matcher = .{ .a = bounded } };
     var output: [64]u32 = undefined;
     var ids: std.ArrayList(u32) = .initBuffer(&output);
-    try t.model.tokenize(&ctx, &t.vocab, "b" ** 48, &ids);
-    try std.testing.expectEqualSlices(u32, &([_]u32{5} ++ [_]u32{2} ** 47), ids.items);
+    const long_word: [48]u8 = @splat('b');
+    var long_ids: [48]u32 = @splat(2);
+    long_ids[0] = 5;
+    try t.model.tokenize(&ctx, &t.vocab, &long_word, &ids);
+    try std.testing.expectEqualSlices(u32, &long_ids, ids.items);
     ids.clearRetainingCapacity();
 
     for (0..512) |_| {
