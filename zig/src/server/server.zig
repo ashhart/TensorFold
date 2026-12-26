@@ -228,7 +228,7 @@ pub const Server = struct {
         // Inkling 2's template has no enable_thinking: its off is reasoning_effort "none" (effort level 0)
         if (@import("chat_inkling2.zig").enabled(srv)) srv.off_effort = "none";
         // MiniMax-M3's template decides on its own; thinking off closes the block in the prompt (prompt.zig)
-        srv.thinking_switch = minimax or std.mem.indexOf(u8, source, "enable_thinking") != null or
+        srv.thinking_switch = text.hy4_no_think or minimax or std.mem.indexOf(u8, source, "enable_thinking") != null or
             std.mem.indexOf(u8, source, "thinking_mode") != null;
         srv.late_system = try lateSystem(a, text);
         srv.needs_user_after_tool = needsUserAfterTool(source);

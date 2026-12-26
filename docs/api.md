@@ -1254,11 +1254,17 @@ precedence. A request without an effort gets `--reasoning-effort` when the serve
 the template renders its own default, as vLLM and mlx-lm render it (Qwen3.8's is `xhigh`, which adds an instruction
 to the system prompt; `medium` adds none). Both backends render the same prompt for the same request.
 Effort support depends on the checkpoint's template, and effort does not set a
-token budget. With thinking off, native passes the template only an effort the request itself names (its
+token budget. With thinking off, native normally passes the template only an effort the request itself names (its
 `reasoning_effort`, other than `none`); `--reasoning-effort` never reaches a thinking-off prompt, and with no named
 effort it passes none, as before. So a GLM-5.3 request can send `reasoning_effort: "high"` beside
 `chat_template_kwargs.enable_thinking: false` (or `thinking: false`) to render `Reasoning Effort: High` instead of the
 template's Max head; Qwen3.8's template reads the effort only while thinking, so its thinking-off prompt is unchanged.
+
+Hy4 templates that use `no_think` for their off switch require that value even when the request
+names an effort. For example, `reasoning_effort: "high"` with `chat_template_kwargs.enable_thinking: false`
+renders `no_think`, as does `reasoning_effort: "none"`. Both replies report `tensorfold.reasoning_effort: "no_think"`.
+Use `none` in requests. The `supported_efforts` list in `/v1/models` describes request values.
+
 On the native server `auto` as `reasoning_effort`, as `chat_template_kwargs.reasoning_effort` or as `reasoning.effort`
 (on chat or Responses requests) names no effort: the request is served exactly as one without it, so a top-level `auto` lets the
 kwargs' effort (and then `reasoning.effort`) apply and otherwise `--reasoning-effort` or the template's default does.
@@ -2130,7 +2136,9 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+For Hy4.1 Flash these request values are `high` and `none`. The template spells the latter `no_think` in the rendered prompt and reply metadata.
+`capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server
