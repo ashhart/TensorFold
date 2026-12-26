@@ -416,10 +416,11 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
         break :blk try a.dupe(u8, name);
     };
     const snapshot = if (opened.snapshot) |s| try a.dupe(u8, s) else null;
+    const dir = try a.dupe(u8, dir_path); // before the arena is copied out: a block added later would be lost
 
     return .{
         .arena = arena,
-        .dir = try a.dupe(u8, dir_path),
+        .dir = dir,
         .weights_path = weights_path,
         .file_bytes = opened.file_bytes,
         .weights_sha256 = opened.weights_sha256,
