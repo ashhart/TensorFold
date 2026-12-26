@@ -121,4 +121,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const kv8_step = b.step("test-flashnext-kv8-contract-host", "Flash Next qwen4_moe's opt-in e4m3 cache: layout, codec, estimate, refusals");
     kv8_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv8 })).step);
     all.dependOn(kv8_step);
+    const precog_splice = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"precog_splice:"} }));
+    b.step("test-flashnext-precog-splice-host", "PCKV v1 header, shape, size, flags, path confinement and refusal checks without a GPU").dependOn(&precog_splice.step);
+    all.dependOn(&precog_splice.step);
 }

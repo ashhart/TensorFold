@@ -93,18 +93,23 @@ pub fn open(h: *LaneHost, job: *Job) bool {
             job.key[0] = 0x8000_0000 | @as(u32, @truncate(std.hash.Wyhash.hash(f, std.mem.asBytes(&job.key[0])) & 0x7fff_ffff));
         }
     };
-    const ext_splice = r.external_splice.splice_path.len > 0;
-    const ext_capture = !ext_splice and r.external_splice.capture_path.len > 0 and r.external_splice.capture_cnt > 0;
-    if (!memory_active and !ext_capture and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and (h.handoff.keep_remote or !@import("lane_remote.zig").wins(h, job))) reuse = kept(h, job);
-    if (ext_splice) {
-        reuse.marks = &.{};
-        reuse.spliced = true;
+    const ext_splice = r.external_splice.splice_name.len > 0;
+    const ext_capture = !ext_splice and r.external_splice.capture_name.len > 0 and r.external_splice.capture_cnt > 0;
+    const ext_active = ext_splice or ext_capture;
+    if (ext_active and r.handoff != null) return !h.drop(job, "PrecogHandoffConflict");
+    if (!memory_active and !ext_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and (h.handoff.keep_remote or !@import("lane_remote.zig").wins(h, job))) reuse = kept(h, job);
+    if (ext_active) {
+        reuse = .{ .spliced = ext_splice };
     }
-    if (!memory_active) @import("lane_remote.zig").use(h, job, &reuse);
-    const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
-    const cap_end: u32 = if (ext_capture) r.external_splice.capture_begin +| r.external_splice.capture_cnt else 0;
-    const ext_cap_cut = ext_capture and !handoff and cap_end > 0 and cap_end < effective_prompt.len;
-    if (ext_cap_cut) job.cut = .{cap_end};
+    if (!memory_active and !ext_active) @import("lane_remote.zig").use(h, job, &reuse);
+    const handoff = !memory_active and !ext_active and @import("lane_export.zig").exporting(h, job, &reuse);
+    var ext_cap_cut = false;
+    if (ext_capture) {
+        const cap_end: u64 = @as(u64, r.external_splice.capture_begin) + r.external_splice.capture_cnt;
+        if (cap_end == 0 or cap_end >= effective_prompt.len) return !h.drop(job, "PrecogCaptureRange");
+        job.cut = .{@intCast(cap_end)};
+        ext_cap_cut = true;
+    }
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
     } else {
@@ -256,6 +261,7 @@ fn scopedLookup(h: *LaneHost, job: *Job, store: *pc.Store) !pc.Lookup {
 
 /// A lent state gone at the job's first call: looked up again as at admission, with its fill and load hint.
 pub fn lookAgain(h: *LaneHost, job: *Job) void {
+    if (job.request.external_splice.active()) return;
     job.dropMaterialized();
     h.gpa.free(job.marks);
     job.marks = &.{};

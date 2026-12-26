@@ -470,7 +470,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     request.prompt_logprobs = input.promptRows();
     if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);
     request.return_progress = fields_mod.flag(f, "return_progress") orelse false;
-    @import("precog_param.zig").apply(f, &request);
+    try @import("precog_param.zig").apply(srv.config.precog_dir, srv.info.external_splice == .supported, cx, f, &request);
     if (try engine_refusal.of(srv.engine, cx, &request)) |message| return cx.refuse(message);
     const deadline: ?i96 = if (f.get("deadline_s")) |v| blk: {
         const s = (if (v == .bool) null else v.float64()) orelse return cx.refuse("deadline_s must be a number of seconds");

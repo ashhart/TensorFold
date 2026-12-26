@@ -48,6 +48,7 @@ test "execution witness: each flag outside the first path names itself, and the 
         .{ .flag = "--learn", .argv = &.{ "--learn-dir", "/tmp/kept" } },
         .{ .flag = "--compact-at", .argv = &.{ "--compact-at", "auto" } },
         .{ .flag = "--compact-memory", .argv = &.{ "--compact-memory", "/tmp/notes" } },
+        .{ .flag = "--precog-dir", .argv = &.{ "--precog-dir", "/tmp/pckv" } },
         .{ .flag = "--cortheon", .argv = &.{"--cortheon"} },
         .{ .flag = "--recall", .argv = &.{"--recall"} },
         .{ .flag = "--drafter", .argv = &.{ "--drafter", "/tmp/drafter" } },

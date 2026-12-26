@@ -369,3 +369,38 @@ test "prompt_cache reply keep: same-turn pre-reply anchor survives eviction ahea
     defer r_drift.deinit();
     try t.expectEqual(@as(u32, 5), r_drift.cached);
 }
+
+test "prompt_cache reply keep: external_splice skips shared prompt-cache keeps and refuses bad capture range" {
+    const rig = try Rig.open(t.allocator, false, false, true);
+    try rig.host.start();
+    defer rig.close(t.allocator);
+    const p = [_]u32{ 11, 12, 13, 14, 15, 16, 17, 18 };
+    // Spliced request runs and replies without populating any mark or reply-end cache entry.
+    var rs = try rig.turn(1, &.{
+        .prompt = &p,
+        .history_len = 4,
+        .max_tokens = 4,
+        .external_splice = .{ .dir = "/tmp", .splice_name = "sample.pckv" },
+    });
+    defer rs.deinit();
+    try t.expectEqual(@as(?api.Reason, .length), rs.done);
+    try t.expectEqual(@as(usize, 0), rig.store.entries.items.len);
+    // Valid capture request also skips shared prompt-cache keeps.
+    var rc = try rig.turn(2, &.{
+        .prompt = &p,
+        .history_len = 4,
+        .max_tokens = 4,
+        .external_splice = .{ .dir = "/tmp", .capture_name = "cap.pckv", .capture_begin = 1, .capture_cnt = 4 },
+    });
+    defer rc.deinit();
+    try t.expectEqual(@as(?api.Reason, .length), rc.done);
+    try t.expectEqual(@as(usize, 0), rig.store.entries.items.len);
+    // Out-of-range capture fails consistently with PrecogCaptureRange instead of silently succeeding.
+    var rbad = try rig.turn(3, &.{
+        .prompt = &p,
+        .max_tokens = 4,
+        .external_splice = .{ .dir = "/tmp", .capture_name = "cap.pckv", .capture_begin = 4, .capture_cnt = 4 },
+    });
+    defer rbad.deinit();
+    try t.expectEqual(@as(?api.Reason, .failed), rbad.done);
+}
