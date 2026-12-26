@@ -43,6 +43,10 @@ pub fn submit(a: std.mem.Allocator, id: api.Id, request: *const api.Request, sin
         .think_budget = request.think_budget,
         .think_close = request.think_close,
         .think_end = if (request.think_end) |end| end else -1,
+        .think_prefix = request.think_prefix,
+        .answer_max = request.answer_max,
+        .loop_guard = request.loop_guard,
+        .loop_stop = request.loop_stop,
         .grammar = if (request.structure != null) &grammar else null,
     });
     defer stream.deinit(a);
@@ -70,5 +74,7 @@ pub fn submit(a: std.mem.Allocator, id: api.Id, request: *const api.Request, sin
         if (landed > 0) sink.event(sink.ctx, id, &.{ .tokens = stream.emitted()[before..] });
         if (scripted) start += landed;
     }
-    sink.event(sink.ctx, id, &.{ .finished = .{ .reason = if (stream.reason == .stop) .stop else .length } });
+    const reason: api.Reason = if (stream.reason == .stop) .stop else .length;
+    const stats: api.Stats = .{ .loop_period = stream.loop_period };
+    sink.event(sink.ctx, id, &.{ .finished = .{ .reason = reason, .stats = stats } });
 }

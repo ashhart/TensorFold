@@ -58,6 +58,30 @@ pub fn placeAfter(lead: []const u8) Place {
     return if (kindOf(lead[0..m]) == .reasoning) .thought else .text;
 }
 
+/// `placeAfter` for a chat's rendered `prompt`.
+pub fn placeOf(a: Allocator, text: anytype, prompt: []const u32) Allocator.Error!Place {
+    return placeAfter((try Reading.of(a, text, prompt, &.{}, true)).lead);
+}
+
+/// What ends a thought early: the tokens the engine writes, the one that ends it, and the header it opened with.
+pub const Close = struct { tokens: []const u32 = &.{}, end: ?u32 = null, header: []const u32 = &.{} };
+
+/// `<|eom|><|start|>assistant`: the model writes the next header. None where `<|eom|>` ends the whole reply.
+pub fn thoughtClose(a: Allocator, text: anytype, eos: []const u32) !Close {
+    const end = text.tokenId(ends[0]) orelse return .{};
+    const next = text.tokenId(start) orelse return .{};
+    const open = text.tokenId(message) orelse return .{};
+    if (std.mem.indexOfScalar(u32, eos, end) != null) return .{};
+    const role = try text.encode(a, "assistant", false);
+    const to_self = try text.encode(a, " to=self", false);
+    if (role.len == 0 or to_self.len == 0) return .{};
+    return .{
+        .tokens = try std.mem.concat(a, u32, &.{ &.{ end, next }, role }),
+        .end = end,
+        .header = try std.mem.concat(a, u32, &.{ to_self, &.{open} }),
+    };
+}
+
 /// The template's attribute escapes (`esc_attr`) undone.
 fn unescape(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
     if (std.mem.indexOfScalar(u8, s, '&') == null) return s;

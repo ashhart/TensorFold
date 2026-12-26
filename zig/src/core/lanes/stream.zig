@@ -124,6 +124,7 @@ pub const Spec = struct {
     think_budget: u32 = 0,
     think_close: []const u32 = &.{},
     think_end: i64 = -1,
+    think_prefix: []const u32 = &.{}, // the header a thought opens with (api.Request.think_prefix)
     think_open: ?bool = null, // null: open when a budget is set (the server's rule)
     answer_max: u32 = 0, // reply tokens after `think_end` at most, within `max_new` (0: `max_new` alone)
     loop_guard: bool = false,
@@ -165,6 +166,7 @@ pub const Stream = struct {
     think_budget: u32,
     think_close: []const u32,
     think_end: i64,
+    think_prefix: []const u32 = &.{},
     think_open: bool,
     initial_think_open: bool = false,
     answer_max: u32,
@@ -282,6 +284,7 @@ pub const Stream = struct {
             .think_budget = spec.think_budget,
             .think_close = spec.think_close,
             .think_end = spec.think_end,
+            .think_prefix = spec.think_prefix,
             .think_open = init_think_open,
             .initial_think_open = init_think_open,
             .answer_max = spec.answer_max,
@@ -439,7 +442,11 @@ pub const Stream = struct {
         if (!s.budgetActive()) return null;
         const done = s.emitted().len;
         for (tokens, 0..) |t, i| {
-            if (done + i + 1 >= s.think_budget) return i;
+            if (done + i < s.think_prefix.len) {
+                if (long_loop.prefixMiss(s.think_prefix, done + i, t)) return null;
+                continue;
+            }
+            if (done + i + 1 >= s.think_prefix.len +| s.think_budget) return i;
             if (@as(i64, t) == s.think_end) return null;
         }
         return null;
@@ -447,12 +454,12 @@ pub const Stream = struct {
 
     /// The thinking budget's cut falls within the next `rows` tokens.
     pub fn budgetWithin(s: *const Stream, rows: usize) bool {
-        return s.budgetActive() and s.emitted().len + rows >= s.think_budget;
+        return s.budgetActive() and s.emitted().len + rows >= s.think_prefix.len +| s.think_budget;
     }
 
     /// Python `think_cut([-1]) == 0`: the next position is the budget's cut.
     pub fn cutsNext(s: *const Stream) bool {
-        return s.budgetActive() and s.emitted().len + 1 >= s.think_budget;
+        return s.budgetActive() and s.emitted().len + 1 >= s.think_prefix.len +| s.think_budget;
     }
 
     /// Begin the thinking budget's close: its first token now, the rest forced after it.
@@ -467,7 +474,8 @@ pub const Stream = struct {
     /// Tokens a round may commit before the length limit or the thinking budget's cut.
     pub fn draftRoom(s: *const Stream) i64 {
         var room = s.budgetLeft();
-        if (s.budgetActive()) room = @min(room, @as(i64, s.think_budget) - @as(i64, @intCast(s.emitted().len)));
+        const cut: i64 = @intCast(s.think_prefix.len +| s.think_budget);
+        if (s.budgetActive()) room = @min(room, cut - @as(i64, @intCast(s.emitted().len)));
         return room;
     }
 
@@ -521,6 +529,10 @@ pub const Stream = struct {
                     s.answer_from = s.emitted().len;
                     s.answer_long_loop.reset();
                 }
+            }
+            if (long_loop.prefixMiss(s.think_prefix, s.emitted().len - 1, t)) {
+                s.think_open = false;
+                if (s.answer_from == null) s.answer_from = 0;
             }
             if (s.grammar) |g| {
                 if (g.finished() and !s.isEos(t)) { // the grammar's stop token ends the reply (eos ignored or not)
