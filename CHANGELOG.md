@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal EXL3: add 0-ULP Metal 3.2 pre-encoded small-row, LM-head, h8 DSpark, and 32-col coalesced MoE Ozaki decode/verify kernels decoupled from TF_EXL3_PREFILL_TENSOROPS (#11889). Thanks to @EugeneClaw.
+
 - Wire lossless `.tfsnap` GPU lane hibernation (`E-Snapshot` with fail-closed contract/key checks) and `--learn` persistence into NemoChonk CUDA serving lanes (#11874)
 
 - Metal: add explicit thread address-space qualifiers to Ozaki MoE MSL reference parameters for macOS 26 compatibility (#11899)
