@@ -1,5 +1,6 @@
 pub const profile = @import("profile.zig");
 pub const controller = @import("controller.zig");
+pub const telemetry = @import("telemetry.zig");
 pub const elasticity = @import("elasticity.zig");
 
 pub const BackendKind = profile.BackendKind;
@@ -21,6 +22,8 @@ pub const decodePersisted = profile.decodePersisted;
 pub const ControllerSnapshot = controller.ControllerSnapshot;
 pub const AutoServeController = controller.AutoServeController;
 pub const scoreWindow = controller.scoreWindow;
+pub const latencyKnown = telemetry.latencyKnown;
+pub const promotable = telemetry.promotable;
 pub const ElasticityError = elasticity.ElasticityError;
 pub const ElasticityConfig = elasticity.ElasticityConfig;
 pub const ElasticitySample = elasticity.ElasticitySample;
@@ -35,4 +38,5 @@ pub const taperedClimbRatioBps = elasticity.taperedClimbRatioBps;
 test {
     _ = @import("auto_serve_tuner_test.zig");
     _ = @import("elasticity_test.zig");
+    _ = @import("auto_serve_tuner_evidence_test.zig");
 }
