@@ -13,6 +13,46 @@ const Store = sessions.Store;
 const Bounded = sessions.store.Bounded;
 const Blob = sessions.disk.Blob;
 
+test "piece_end, snapshot_point and the fair share as plan.py / sessions.py / batchplan.py" {
+    try testing.expectEqual(@as(u64, 300), sched.pieceEnd(0, 300, 2048, 16));
+    try testing.expectEqual(@as(u64, 2048), sched.pieceEnd(0, 9000, 2048, 16));
+    try testing.expectEqual(@as(u64, 2032), sched.pieceEnd(5, 9000, 2040, 16));
+    try testing.expectEqual(@as(u64, 16), sched.pieceEnd(3, 9000, 4, 16)); // at least one grid step
+    try testing.expectEqual(@as(u64, 10), sched.pieceEnd(3, 10, 4, 16));
+    try testing.expectEqual(@as(u64, 9488), sched.snapshotPoint(9500));
+    try testing.expectEqual(@as(u64, 0), sched.snapshotPoint(1));
+    var f: sched.Fairness = .{};
+    try testing.expect(f.allow(true));
+    f.after(0.25, 0.0625, true);
+    try testing.expect(!f.allow(true) and f.allow(false));
+    f.after(0, 0.0625, true);
+    f.after(0, 0.0625, true);
+    f.after(0, 0.0625, true);
+    try testing.expect(f.allow(true));
+}
+
+test "adaptive prefill pricing preserves byte boundaries across row steps" {
+    const adapt: sched.Adapt = .{};
+    const price: sched.PriceKnobs = .{ .other_gib = 0.125, .budget_mib = 384 };
+    const left = [_][2]u64{ .{ 12000, 4096 }, .{ 44000, 32000 }, .{ 1025, 1024 } };
+    var buf: [16]u64 = undefined;
+    try testing.expectEqualSlices(u64, &.{ 2048, 1024, 512 }, adapt.steps(2048, &buf));
+
+    // Price each candidate independently, including the hysteresis cost above the current step.
+    for ([_]u64{ 2048, 1024 }) |rows| {
+        var need = sched.prefillPrice(price, rows + 1, 0, rows).once;
+        for (left) |prompt| need += sched.prefillPrice(price, prompt[0], prompt[1], rows).index;
+        for ([_]?u64{ null, rows / 2 }) |current| {
+            const keep: i64 = @intFromFloat((adapt.gib + if (current != null) adapt.up_gib else 0) * sched.GiB);
+            try testing.expectEqual(rows, adapt.choose(price, 2048, keep + need, &left, current));
+            try testing.expectEqual(rows / 2, adapt.choose(price, 2048, keep + need - 1, &left, current));
+        }
+    }
+    const floor: i64 = @intFromFloat(adapt.gib * sched.GiB);
+    try testing.expectEqual(@as(u64, 2048), adapt.choose(price, 2048, floor, &.{}, null));
+    try testing.expectEqual(@as(u64, 2048), adapt.choose(.{ .on = false }, 2048, floor, &left, null));
+}
+
 const golden_json = @embedFile("sched_golden.json");
 
 const SettingsIn = struct { rows: u64, short: u64, share: f64, long_prompt: u64, concurrent: u64, session_min: u64, adapt_gib: f64, adapt_up_gib: f64, adapt_min: u64, floor_gib: f64, hard_gib: f64, refuse_s: f64, cache_keep_gib: f64, index_budget_mib: u64 };
