@@ -32,6 +32,11 @@ pub fn readSeal(a: Allocator, raw: []const u8, why: *[]const u8) SealError!seal.
         .baseline_logit_sha256 = jc.baseline_logit_sha256,
         .candidate_logit_sha256 = jc.candidate_logit_sha256,
         .cached_tokens = jc.cached_tokens,
+        .unproven = jc.unproven,
+        .fresh_cached_tokens = jc.fresh_cached_tokens,
+        .drafted_tokens = jc.drafted_tokens,
+        .accepted_tokens = jc.accepted_tokens,
+        .overlap_ns = jc.overlap_ns,
     };
     var r: seal.SealReceipt = .{
         .schema_version = jr.schema_version,
