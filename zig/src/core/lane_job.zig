@@ -29,6 +29,7 @@ pub const Job = struct {
     progress_rows: u32 = 0, // the most prompt rows a progress event has shown (return_progress requests)
     submitted: i96 = 0,
     admitted_ns: ?i96 = null, // first admission only, retained if a background pass later yields
+    served_ns: ?i96 = null, // its last token delivery while auto-serve samples (under the host mutex)
     fill_wait: usize = 0, // chunk choices it has waited since admission or its last chunk
     fill_lent_ns: f64 = 0, // decode time its prompt has lent replies (TENSORFOLD_PREFILL_ORDER=srpt)
     began: i96 = 0,
@@ -96,7 +97,10 @@ pub const Job = struct {
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
     pub fn noteAdmission(job: *Job) void {
         job.wait_reason = .engine_busy;
-        if (job.admitted_ns == null) job.admitted_ns = std.Io.Clock.awake.now(job.host.io).toNanoseconds();
+        if (job.admitted_ns != null) return;
+        const at = std.Io.Clock.awake.now(job.host.io).toNanoseconds();
+        job.admitted_ns = at;
+        if (job.host.auto_serve.mode != .off) job.host.auto_serve.lat.admitted(job, at); // under the host mutex
     }
 
     /// The words the cache names this request's states by.

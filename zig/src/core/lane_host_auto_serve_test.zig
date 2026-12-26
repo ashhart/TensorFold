@@ -10,6 +10,7 @@ const t = std.testing;
 
 test {
     _ = @import("lane_edit_copy_test.zig");
+    _ = @import("lane_host_auto_serve_latency_test.zig");
 }
 
 const gib: u64 = 1024 * 1024 * 1024;
@@ -45,6 +46,11 @@ fn withHost(comptime body: fn (*host.LaneHost) anyerror!void) !void {
         h.stop();
     }
     try body(&h);
+}
+
+/// A window whose errors were counted (none) and whose replies were checked exact.
+fn checked(latency_ms: u32) gov_bridge.CanaryMetrics {
+    return .{ .p95_latency_ms = latency_ms, .error_count = 0, .exact = .ok };
 }
 
 const FakeRunner = struct {
@@ -101,7 +107,7 @@ test "auto_serve_tuner wiring: shadow mode records controller probes without mut
         fn run(h: *host.LaneHost) !void {
             h.share.tokens = 512;
             try h.auto_serve.enable(.shadow, testProfile(), .{}, h.share.tokens);
-            const dec = (try h.auto_serve.observe(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 220, .p95_tpot_ms = 12, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 })).?;
+            const dec = (try h.auto_serve.observe(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 220, .p95_tpot_ms = 12, .tpot_samples = 64, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 })).?;
             try t.expectEqual(tuner.ActionKind.probe_started, dec.action);
             try t.expectEqual(@as(u64, 1), h.auto_serve.observations);
             try t.expectEqual(@as(u64, 0), h.auto_serve.applied_changes);
@@ -115,7 +121,7 @@ test "auto_serve_tuner wiring: canary mode probes prefill_chunk and rolls back o
         fn run(h: *host.LaneHost) !void {
             h.share.tokens = 512;
             try h.auto_serve.enable(.canary, testProfile(), .{}, h.share.tokens);
-            const probe = (try h.auto_serve.observe(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 220, .p95_tpot_ms = 12, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2, .prefill_cap_used = true })).?;
+            const probe = (try h.auto_serve.observe(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 220, .p95_tpot_ms = 12, .tpot_samples = 64, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2, .prefill_cap_used = true })).?;
             try t.expectEqual(tuner.ActionKind.probe_started, probe.action);
             try t.expectEqual(tuner.KnobKind.prefill_chunk, probe.probed_knob.?);
             try t.expectEqual(probe.active_knobs.prefill_chunk_tokens, h.share.tokens);
@@ -140,6 +146,7 @@ test "auto_serve_tuner wiring: canary actually serves the baseline for A2" {
                 .prefill_tok_per_s = 1800,
                 .p95_ttft_ms = 220,
                 .p95_tpot_ms = 12,
+                .tpot_samples = 64,
                 .prefill_cap_used = true,
             };
             var candidate = baseline;
@@ -212,6 +219,7 @@ test "auto_serve_tuner wiring: canary config requires a real FCFS cap and learns
                 .p95_tpot_ms = 12,
                 .p95_ttft_ms = 200,
                 .queue_wait_ms = 120,
+                .tpot_samples = 64,
             };
             const idle = (try h.auto_serve.observe(h, no_cap)).?;
             try t.expectEqual(tuner.ActionKind.steady, idle.action);
@@ -268,26 +276,26 @@ test "core/autotune governor wiring: single-knob canary commits wins and auto-ro
             };
             _ = try h.auto_serve.gov.runGovernor(fake.runner(), .mixed, &cands, .{ .warmup_steps = 1, .measured_steps = 3, .min_gain_bps = 150 });
 
-            const s1 = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 100 });
+            const s1 = h.auto_serve.gov.stepCanary(h, .mixed, checked(100));
             try t.expectEqual(gov_bridge.StepAction.canary_started, s1.action);
             try t.expectEqual(gov_bridge.KnobChoice.prefill_chunk, s1.knob.?);
             try t.expectEqual(@as(u32, 1024), h.share.tokens);
             try t.expectEqual(@as(u32, 4), h.core.rule.most_drafts);
 
             // Two clean windows commit prefill_chunk=1024 as the new verified baseline.
-            const s2 = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 85 });
+            const s2 = h.auto_serve.gov.stepCanary(h, .mixed, checked(85));
             try t.expectEqual(gov_bridge.StepAction.canary_observing, s2.action);
-            const s3 = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 82 });
+            const s3 = h.auto_serve.gov.stepCanary(h, .mixed, checked(82));
             try t.expectEqual(gov_bridge.StepAction.canary_committed, s3.action);
             try t.expectEqual(@as(u64, 1), h.auto_serve.gov.canary_commits);
 
             // 2. Next canary tries the second knob (draft_depth=6) alone, then regresses on latency + exactness!
-            const d1 = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 82 });
+            const d1 = h.auto_serve.gov.stepCanary(h, .mixed, checked(82));
             try t.expectEqual(gov_bridge.StepAction.canary_started, d1.action);
             try t.expectEqual(gov_bridge.KnobChoice.draft_depth, d1.knob.?);
             try t.expectEqual(@as(u32, 6), h.core.rule.most_drafts);
 
-            const d_rb = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 210, .error_count = 1, .exact_ok = false });
+            const d_rb = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 210, .error_count = 1, .exact = .failed });
             try t.expectEqual(gov_bridge.StepAction.canary_rolled_back, d_rb.action);
             try t.expectEqual(@as(u32, 1024), h.share.tokens);
             try t.expectEqual(@as(u32, 4), h.core.rule.most_drafts);
@@ -295,7 +303,7 @@ test "core/autotune governor wiring: single-knob canary commits wins and auto-ro
             try t.expect(h.auto_serve.gov.exactness_blacklists >= 1);
 
             // Blacklisted candidate must never re-enter canary.
-            const d_after = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 80 });
+            const d_after = h.auto_serve.gov.stepCanary(h, .mixed, checked(80));
             try t.expectEqual(gov_bridge.StepAction.inactive, d_after.action);
         }
     }.run);
@@ -318,15 +326,58 @@ test "core/autotune governor hardening: value-moved State stays safe and owns pr
             try t.expect(h.auto_serve.gov.ownsPrefillKnob(.mixed));
 
             // observeWithHealth lets governor own h.share.tokens without AutoServeController overwriting it.
-            _ = try h.auto_serve.observeWithHealth(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 80, .p95_tpot_ms = 12, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 }, 0, true);
+            _ = try h.auto_serve.observeWithHealth(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 80, .p95_tpot_ms = 12, .tpot_samples = 64, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 }, .ok);
             try t.expectEqual(@as(u32, 1024), h.share.tokens);
             try t.expectEqual(@as(u64, 0), h.auto_serve.applied_changes);
 
-            // Real exact_ok=false health signal must immediately roll back and blacklist the active canary.
-            _ = try h.auto_serve.observeWithHealth(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 80, .p95_tpot_ms = 12, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 }, 0, false);
+            // A checked token mismatch must immediately roll back and blacklist the active canary.
+            _ = try h.auto_serve.observeWithHealth(h, .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 80, .p95_tpot_ms = 12, .tpot_samples = 64, .vram_used_bytes = 20 * gib, .vram_pressure_bps = 3200, .active_streams = 2 }, .failed);
             try t.expectEqual(@as(u32, 2048), h.share.tokens);
             try t.expectEqual(@as(u64, 1), h.auto_serve.gov.canary_rollbacks);
             try t.expect(h.auto_serve.gov.exactness_blacklists >= 1);
+        }
+    }.run);
+}
+
+test "core/autotune governor wiring: unchecked health never starts or keeps a canary" {
+    try withHost(struct {
+        fn run(h: *host.LaneHost) !void {
+            h.share.tokens = 2048;
+            h.core.rule.most_drafts = 4;
+            try h.auto_serve.gov.enable(.canary, 2048, 4, 7);
+            var fake = FakeRunner{ .fast_chunk = .c1024, .fast_depth = 99 };
+            const cands = [_]autotune.CandidateConfig{
+                .{ .prefill_chunk = .c1024, .domain = .mixed, .draft_depth = .{ .value = 4 }, .dispatch = .default, .concurrency = 1 },
+            };
+            _ = try h.auto_serve.gov.runGovernor(fake.runner(), .mixed, &cands, .{ .warmup_steps = 1, .measured_steps = 3, .min_gain_bps = 150 });
+
+            // The defaults are "not checked": no zero-error, exact window is assumed.
+            for ([_]gov_bridge.CanaryMetrics{ .{ .p95_latency_ms = 90 }, .{ .p95_latency_ms = 90, .exact = .ok }, .{ .p95_latency_ms = 90, .error_count = 0 } }) |m| {
+                const r = h.auto_serve.gov.stepCanary(h, .mixed, m);
+                try t.expectEqual(gov_bridge.StepAction.refused_unverified, r.action);
+                try t.expectEqual(@as(u32, 2048), h.share.tokens);
+            }
+            try t.expectEqual(@as(u64, 3), h.auto_serve.gov.unverified_refusals);
+            try t.expectEqual(@as(u64, 0), h.auto_serve.gov.canary_starts);
+
+            // A started canary meets an unchecked window: the baseline returns, the candidate is not blacklisted.
+            try t.expectEqual(gov_bridge.StepAction.canary_started, h.auto_serve.gov.stepCanary(h, .mixed, checked(90)).action);
+            try t.expectEqual(@as(u32, 1024), h.share.tokens);
+            const back = h.auto_serve.gov.stepCanary(h, .mixed, .{ .p95_latency_ms = 90, .error_count = 0 });
+            try t.expectEqual(gov_bridge.StepAction.canary_rolled_back, back.action);
+            try t.expectEqual(@as(u32, 2048), h.share.tokens);
+            try t.expectEqual(@as(u64, 0), h.auto_serve.gov.exactness_blacklists);
+            try t.expectEqual(gov_bridge.StepAction.canary_started, h.auto_serve.gov.stepCanary(h, .mixed, checked(90)).action);
+
+            // The live path (`observe`) has no token check, so its windows never start the governor's canary.
+            h.share.tokens = 2048;
+            try h.auto_serve.enable(.canary, testProfile(), .{}, 2048);
+            _ = try h.auto_serve.gov.runGovernor(fake.runner(), .mixed, &cands, .{ .warmup_steps = 1, .measured_steps = 3, .min_gain_bps = 150 });
+            const w: tuner.TelemetryWindow = .{ .decode_tok_per_s = 120, .prefill_tok_per_s = 1800, .p95_ttft_ms = 80, .p95_tpot_ms = 12, .tpot_samples = 64 };
+            _ = try h.auto_serve.observe(h, w);
+            try t.expectEqual(@as(u32, 2048), h.share.tokens);
+            try t.expectEqual(@as(u64, 0), h.auto_serve.gov.canary_starts);
+            try t.expectEqual(@as(u64, 1), h.auto_serve.gov.unverified_refusals);
         }
     }.run);
 }

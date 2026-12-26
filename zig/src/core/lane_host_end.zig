@@ -145,6 +145,7 @@ fn sendAccum(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) void {
         if (job.stream.logprobs != null) LaneHost.emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
         LaneHost.emit(job, .{ .tokens = emitted[job.delivered..] });
         status.traceDecoded(h, job, emitted.len);
+        if (h.auto_serve.mode != .off) @import("lane_host_latency.zig").noteDelivered(h, job, emitted.len - job.delivered);
         total.* += emitted.len - job.delivered;
         if (job.delivered == 0) firsts.* += 1;
         job.delivered = emitted.len;
