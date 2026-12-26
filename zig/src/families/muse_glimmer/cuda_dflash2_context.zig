@@ -2,6 +2,7 @@
 const cuda = @import("cuda");
 
 const df2 = @import("cuda_dflash2.zig");
+const PlanKey = @import("cuda_linear.zig").PlanKey;
 
 /// Project tapped target residuals -> hidden_norm -> 5-layer K/V into DFlash-2 ring cache.
 pub fn encodeContextUpdate(dr: anytype, s: cuda.Stream, slot: u32, rows: u32, pos_dev: u64) !void {
@@ -22,6 +23,7 @@ pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u3
             return;
         }
         if (dr.ctx_graphs.shouldCapture(key)) {
+            try prepareContextPlans(dr, rows);
             const captured: ?*df2.CtxGraphEntry = blk: {
                 cuda.graph.beginCapture(s, .relaxed) catch |err| {
                     if (err == error.GraphNotPermitted) {
@@ -57,6 +59,25 @@ pub fn encodeContextUpdateAt(dr: anytype, s: cuda.Stream, slot: u32, row_off: u3
         }
     }
     try encodeContextUpdateBody(dr, s, slot, row_off, rows, rows, pos_at);
+}
+
+/// cuBLASLt picks an algorithm on a plan's first use, which stream capture rejects, so BF16 plans are made first.
+fn prepareContextPlans(dr: anytype, rows: u32) !void {
+    const c = dr.c;
+    var keys: [2]PlanKey = undefined;
+    var n: usize = 0;
+    if (dr.fc == .bf16) {
+        keys[n] = .{ .rows = rows, .out_dim = c.hidden, .in_dim = c.ntaps * c.hidden, .out_f32 = false };
+        n += 1;
+    }
+    for (dr.layers) |*ly| {
+        if (ly.k_proj == .bf16 or ly.v_proj == .bf16) {
+            keys[n] = .{ .rows = rows, .out_dim = c.kvDim(), .in_dim = c.hidden, .out_f32 = false };
+            n += 1;
+            break;
+        }
+    }
+    if (n > 0) try dr.lin.prepare(keys[0..n]);
 }
 
 /// A trimmed suffix keeps the projection dispatch of the untrimmed prefill chunk; do not cache it as decode.
