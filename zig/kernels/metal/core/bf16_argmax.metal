@@ -2,11 +2,12 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// The better of two (value, id) candidates: NaN first (lower id among NaNs), then the larger value, then the lower id.
-inline bool tf_bf16_argmax_better(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
-  return a > b || (a == b && ia < ib);
+// Order-preserving key: NaN (0x10000) > +inf (0xff80) > +0/-0 (0x8000) > -inf (0x007f) > empty (0).
+inline uint tf_bf16_argmax_key(ushort raw) {
+  const uint mag = raw & 0x7fffu;
+  if (mag > 0x7f80u) return 0x10000u;
+  if (mag == 0u) return 0x8000u;
+  return (raw & 0x8000u) != 0u ? (~uint(raw) & 0xffffu) : (uint(raw) | 0x8000u);
 }
 
 // Kernel NAME: logits [vocab] bf16 to its argmax in ids[0], one threadgroup of 1024.
@@ -14,28 +15,47 @@ inline bool tf_bf16_argmax_better(float a, uint ia, float b, uint ib) {
   [[kernel]] void NAME(const device bfloat* logits [[buffer(0)]], device uint* ids [[buffer(1)]],                  \
       constant uint& vocab [[buffer(2)]], uint t [[thread_position_in_threadgroup]],                               \
       uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {                       \
-    threadgroup float vals[32];                                                                                    \
+    threadgroup uint keys[32];                                                                                     \
     threadgroup uint idxs[32];                                                                                     \
-    float best = -INFINITY;                                                                                        \
+    const device ushort* raw = (const device ushort*)logits;                                                       \
+    uint best_key = 0u;                                                                                            \
     uint at = 0xffffffffu;                                                                                         \
-    for (uint i = t; i < vocab; i += 1024) {                                                                       \
-      const float v = float(logits[i]);                                                                            \
-      if (tf_bf16_argmax_better(v, i, best, at)) { best = v; at = i; }                                             \
+    const ulong addr = ulong(raw);                                                                                 \
+    const uint align_rem = uint(((8u - (addr & 7u)) & 7u) >> 1);                                                   \
+    const uint vbegin = min(align_rem, vocab);                                                                     \
+    const uint vend = vbegin + ((vocab - vbegin) & ~3u);                                                           \
+    if (t < vbegin) {                                                                                              \
+      const uint k = tf_bf16_argmax_key(raw[t]);                                                                   \
+      if (k > best_key) { best_key = k; at = t; }                                                                  \
     }                                                                                                              \
-    for (ushort d = 16; d > 0; d >>= 1) {                                                                          \
-      const float ov = simd_shuffle_xor(best, d);                                                                  \
-      const uint oi = simd_shuffle_xor(at, d);                                                                     \
-      if (tf_bf16_argmax_better(ov, oi, best, at)) { best = ov; at = oi; }                                         \
+    const device ushort4* vptr = (const device ushort4*)(raw + vbegin);                                            \
+    const uint vcount = (vend - vbegin) >> 2;                                                                      \
+    for (uint vi = t; vi < vcount; vi += 1024u) {                                                                  \
+      const ushort4 v = vptr[vi];                                                                                  \
+      const uint k0 = tf_bf16_argmax_key(v.x);                                                                     \
+      const uint k1 = tf_bf16_argmax_key(v.y);                                                                     \
+      const uint k2 = tf_bf16_argmax_key(v.z);                                                                     \
+      const uint k3 = tf_bf16_argmax_key(v.w);                                                                     \
+      if (max(max(k0, k1), max(k2, k3)) <= best_key) continue;                                                     \
+      const uint base = vbegin + (vi << 2);                                                                        \
+      if (k0 > best_key) { best_key = k0; at = base; }                                                             \
+      if (k1 > best_key) { best_key = k1; at = base + 1u; }                                                        \
+      if (k2 > best_key) { best_key = k2; at = base + 2u; }                                                        \
+      if (k3 > best_key) { best_key = k3; at = base + 3u; }                                                        \
+      if (best_key == 0x10000u) break;                                                                             \
     }                                                                                                              \
-    if (lane == 0) { vals[sg] = best; idxs[sg] = at; }                                                             \
+    if (vend + t < vocab) {                                                                                        \
+      const uint k = tf_bf16_argmax_key(raw[vend + t]);                                                            \
+      if (k > best_key) { best_key = k; at = vend + t; }                                                           \
+    }                                                                                                              \
+    const uint sk = simd_max(best_key);                                                                            \
+    const uint si = simd_min(best_key == sk ? at : 0xffffffffu);                                                   \
+    if (lane == 0u) { keys[sg] = sk; idxs[sg] = si; }                                                              \
     threadgroup_barrier(mem_flags::mem_threadgroup);                                                               \
-    if (sg != 0) return;                                                                                           \
-    best = vals[lane];                                                                                             \
-    at = idxs[lane];                                                                                               \
-    for (ushort d = 16; d > 0; d >>= 1) {                                                                          \
-      const float ov = simd_shuffle_xor(best, d);                                                                  \
-      const uint oi = simd_shuffle_xor(at, d);                                                                     \
-      if (tf_bf16_argmax_better(ov, oi, best, at)) { best = ov; at = oi; }                                         \
-    }                                                                                                              \
-    if (lane == 0) ids[0] = at;                                                                                    \
+    if (sg != 0u) return;                                                                                          \
+    const uint lk = keys[lane];                                                                                    \
+    const uint li = idxs[lane];                                                                                    \
+    const uint gk = simd_max(lk);                                                                                  \
+    const uint gi = simd_min(lk == gk ? li : 0xffffffffu);                                                         \
+    if (lane == 0u) ids[0] = gi;                                                                                   \
   }
