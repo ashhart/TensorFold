@@ -328,6 +328,23 @@ test "dsv41 exl3 walk waves device: a batch on the exact lane gives the bytes of
         }
         try testing.expect(waves > 0);
     }
+    if (!r.device.tensorUnits()) return;
+    // with TensorOps prefill loaded, walkWave takes 1..15 rows and yields to TensorOps from min_rows
+    for ([_]lane.Mode{ .twosum, .turbo }) |mode| {
+        var p = try Pipelines.loadWith(a, r.device, &r.c, .{ .exl3_fast = true, .split_k = 16, .prefill_tensorops = mode });
+        defer p.deinit();
+        try testing.expect(p.x3.?.tensorops != null);
+        for (1..lane.wave_max_rows + 1) |raw| {
+            const rows: u32 = @intCast(raw);
+            var sw: Sweep = .{ .r = r, .p = &p, .alt = alt, .rows = rows };
+            try sw.run();
+            std.debug.print("{s} dsv41 exl3 walk waves (tensorops {s}): {d} rows, {d} waves, {d} of {d} stages differ from one projection at a time\n", .{ if (sw.differ == 0) "PASS" else "FAIL", @tagName(mode), rows, sw.waves, sw.differ, sw.stages });
+            try testing.expectEqual(@as(usize, 0), sw.differ);
+            if (rows < lane.x3_to.min_rows) {
+                try testing.expect(sw.waves > 0);
+            } else try testing.expectEqual(@as(usize, 0), sw.waves);
+        }
+    }
 }
 
 test "dsv41 exl3 exact device: with TF_DSV41_EXL3_EXACT on, the launches its lane does not take give main's bytes" {
