@@ -75,6 +75,8 @@ const MockEngine = struct {
 
         const content = try a.dupe(u8, content_str);
         const cached: u64 = if (std.mem.eql(u8, req.check_tag, "resumed_warm")) 128 else 0;
+        // batch lanes each decode 900ns inside one shared 1000ns window: overlap is shown
+        const batched = std.mem.eql(u8, req.check_tag, "concurrent_batch");
         var logit_sha: ?[64]u8 = null;
         if (req.logprobs) {
             const tag = [_]u8{ logit_byte, @intCast(seed & 0xff) };
@@ -91,8 +93,13 @@ const MockEngine = struct {
             .prompt_tokens = 160,
             .completion_tokens = count,
             .cached_tokens = cached,
+            .finish_reason = "length",
             .drafts_enabled = req.draft orelse false,
             .drafted_tokens = if (req.draft == true) count else 0,
+            .accepted_tokens = if (req.draft == true) count else 0,
+            .decode_ns = if (batched) 900 else null,
+            .sent_ns = if (batched) 0 else null,
+            .received_ns = if (batched) 1000 else null,
         };
     }
 };
@@ -345,247 +352,10 @@ test "verify reads a crafted seal whose diff counts sum past 2^64 without overfl
     try std.testing.expectEqual(seal.VerifySealStatus.verdict_inconsistent, res.status);
 }
 
-const fixture_pair = "\"token\":\"exact\",\"logprob\":-0.125";
-const fixture_row = "{{" ++ fixture_pair ++ ",\"top_logprobs\":[{{" ++ fixture_pair ++ "}}]}}";
-
-const LoopbackServer = struct {
-    server: std.Io.net.Server,
-    io: std.Io,
-    threaded: *std.Io.Threaded,
-    stop: std.atomic.Value(bool) = .init(false),
-    reject_cache_salt: bool = false,
-    drift_draft: bool = false,
-    disable_drafts: bool = false,
-    expected_auth: []const u8 = "Bearer test-secret-key",
-    saw_auth: std.atomic.Value(bool) = .init(false),
-    requests: std.atomic.Value(u32) = .init(0),
-    thread: ?std.Thread = null,
-
-    fn start(reject_cache_salt: bool, drift_draft: bool) !*LoopbackServer {
-        const a = std.heap.page_allocator;
-        const threaded = try a.create(std.Io.Threaded);
-        threaded.* = std.Io.Threaded.init(a, .{});
-        const io = threaded.io();
-        const loopback: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        const srv = try loopback.listen(io, .{});
-        const self = try a.create(LoopbackServer);
-        self.* = .{
-            .server = srv,
-            .io = io,
-            .threaded = threaded,
-            .reject_cache_salt = reject_cache_salt,
-            .drift_draft = drift_draft,
-        };
-        self.thread = try std.Thread.spawn(.{}, acceptLoop, .{self});
-        return self;
-    }
-
-    fn port(self: *const LoopbackServer) u16 {
-        return self.server.socket.address.getPort();
-    }
-
-    fn shutdown(self: *LoopbackServer) void {
-        self.stop.store(true, .release);
-        const addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port()) };
-        if (addr.connect(self.io, .{ .mode = .stream })) |conn| conn.close(self.io) else |_| {}
-        if (self.thread) |t| t.join();
-        self.server.deinit(self.io);
-        self.threaded.deinit();
-        std.heap.page_allocator.destroy(self.threaded);
-        std.heap.page_allocator.destroy(self);
-    }
-
-    fn acceptLoop(self: *LoopbackServer) void {
-        var workers: [32]std.Thread = undefined;
-        var count: usize = 0;
-        defer for (workers[0..count]) |w| w.join();
-        while (!self.stop.load(.acquire)) {
-            const stream = self.server.accept(self.io) catch return;
-            if (self.stop.load(.acquire)) {
-                stream.close(self.io);
-                return;
-            }
-            if (count < workers.len) {
-                workers[count] = std.Thread.spawn(.{}, handleConn, .{ self, stream }) catch {
-                    stream.close(self.io);
-                    continue;
-                };
-                count += 1;
-            } else {
-                handleConn(self, stream);
-            }
-        }
-    }
-
-    fn handleConn(self: *LoopbackServer, stream: std.Io.net.Stream) void {
-        defer stream.close(self.io);
-        var buf: [16 << 10]u8 = undefined;
-        var r = stream.reader(self.io, &buf);
-        const head = r.interface.takeDelimiterInclusive('\n') catch return;
-        _ = head;
-        var content_len: usize = 0;
-        while (true) {
-            const line = r.interface.takeDelimiterInclusive('\n') catch return;
-            const trimmed = std.mem.trimEnd(u8, line, "\r\n");
-            if (trimmed.len == 0) break;
-            if (std.ascii.startsWithIgnoreCase(trimmed, "content-length:")) {
-                const v = std.mem.trim(u8, trimmed["content-length:".len..], " \t");
-                content_len = std.fmt.parseInt(usize, v, 10) catch 0;
-            } else if (std.ascii.startsWithIgnoreCase(trimmed, "authorization:")) {
-                const v = std.mem.trim(u8, trimmed["authorization:".len..], " \t");
-                if (std.mem.eql(u8, v, self.expected_auth)) self.saw_auth.store(true, .release);
-            }
-        }
-        var body_buf: [16 << 10]u8 = undefined;
-        const body = if (content_len > 0 and content_len <= body_buf.len) blk: {
-            r.interface.readSliceAll(body_buf[0..content_len]) catch return;
-            break :blk body_buf[0..content_len];
-        } else "";
-
-        _ = self.requests.fetchAdd(1, .acq_rel);
-
-        var out_buf: [4096]u8 = undefined;
-        var w = stream.writer(self.io, &out_buf);
-        if (self.reject_cache_salt and std.mem.indexOf(u8, body, "\"cache_salt\"") != null) {
-            const err_body = "{\"error\":{\"message\":\"cache_salt is not supported by backend\"}}";
-            w.interface.print(
-                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n" ++
-                    "Content-Length: {d}\r\nConnection: close\r\n\r\n{s}",
-                .{ err_body.len, err_body },
-            ) catch return;
-            w.interface.flush() catch {};
-            return;
-        }
-
-        const is_draft = std.mem.indexOf(u8, body, "\"draft\":true") != null;
-        const active_draft = is_draft and !self.disable_drafts;
-        const ids = if (self.drift_draft and active_draft) [_]u32{ 11, 22, 999, 44 } else [_]u32{ 11, 22, 33, 44 };
-        const sha = seal.tokenIdsSha256Hex(&ids);
-        var json_buf: [2048]u8 = undefined;
-        const drafted_n: u64 = if (active_draft) 4 else 0;
-        const rounds_n: u64 = if (active_draft) 2 else 0;
-        const resp_body = std.fmt.bufPrint(
-            &json_buf,
-            "{{\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"exact reply\"}}," ++
-                "\"logprobs\":{{\"content\":[" ++ fixture_row ++ "," ++ fixture_row ++ "," ++ fixture_row ++ "," ++
-                fixture_row ++ "]}}}}]," ++
-                "\"usage\":{{\"prompt_tokens\":32,\"completion_tokens\":4," ++
-                "\"prompt_tokens_details\":{{\"cached_tokens\":16}}}},\"tensorfold\":{{\"token_ids\":[{d}," ++
-                "{d},{d},{d}],\"token_sha256\":\"{s}\",\"token_sha\":\"{s}\",\"drafts\":{s}}}," ++
-                "\"speculative\":{{\"rounds\":{d},\"drafted\":{d},\"accepted\":{d}}}}}",
-            .{
-                ids[0],
-                ids[1],
-                ids[2],
-                ids[3],
-                &sha,
-                sha[0..12],
-                if (active_draft) "true" else "false",
-                rounds_n,
-                drafted_n,
-                drafted_n,
-            },
-        ) catch return;
-
-        w.interface.print(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}",
-            .{ resp_body.len, resp_body },
-        ) catch return;
-        w.interface.flush() catch {};
-    }
-};
-
-test "verify runs end-to-end over loopback HTTP, writes seal file, and catches drafted HTTP drift" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const out_path = try std.fs.path.join(a, &.{ dir_path, "http-seal.json" });
-
-    // Passing HTTP server with UnsupportedCacheSalt fallback exercised automatically.
-    const srv_ok = try LoopbackServer.start(true, false);
-    defer srv_ok.shutdown();
-    const url_ok = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv_ok.port()});
-
-    var env: std.process.Environ.Map = .init(a);
-    defer env.deinit();
-    try env.put("TENSORFOLD_API_KEY", "test-secret-key");
-
-    var out: std.Io.Writer.Allocating = .init(a);
-    var err_w: std.Io.Writer.Allocating = .init(a);
-    const rc_ok = try verify.run(a, io, &out.writer, &err_w.writer, &env, &.{
-        "--url",
-        url_ok,
-        "--model",
-        "http-demo",
-        "--max-tokens",
-        "4",
-        "--concurrency",
-        "4",
-        "--logprobs",
-        "--out",
-        out_path,
-        "--json",
-    });
-    try std.testing.expectEqual(@as(u8, 0), rc_ok);
-    try std.testing.expect(srv_ok.saw_auth.load(.acquire));
-    try std.testing.expect(srv_ok.requests.load(.acquire) >= 14);
-
-    // Offline --check-seal verifies the written JSON receipt file.
-    var check_out: std.Io.Writer.Allocating = .init(a);
-    var check_err: std.Io.Writer.Allocating = .init(a);
-    const rc_seal = try verify.run(a, io, &check_out.writer, &check_err.writer, &env, &.{ "--check-seal", out_path });
-    try std.testing.expectEqual(@as(u8, 0), rc_seal);
-    try std.testing.expect(std.mem.indexOf(u8, check_out.written(), "Seal: VALID (verdict: PASS)") != null);
-
-    // Drifting HTTP server catches drafted_equals_plain mismatch at token index 2 and returns exit code 1.
-    const srv_bad = try LoopbackServer.start(false, true);
-    defer srv_bad.shutdown();
-    const url_bad = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv_bad.port()});
-    var bad_out: std.Io.Writer.Allocating = .init(a);
-    var bad_err: std.Io.Writer.Allocating = .init(a);
-    const rc_bad = try verify.run(a, io, &bad_out.writer, &bad_err.writer, &env, &.{
-        "--url",
-        url_bad,
-        "--model",
-        "http-demo",
-        "--checks",
-        "drafted",
-        "--max-tokens",
-        "4",
-    });
-    try std.testing.expectEqual(@as(u8, 1), rc_bad);
-    try std.testing.expect(std.mem.indexOf(u8, bad_out.written(), "[FAIL] drafted_equals_plain") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bad_out.written(), "at index 2 (expected 33, got 999)") != null);
-
-    // Server with --no-drafts returns identical tokens with drafts=false and drafted=0: must fail closed.
-    const srv_nodraft = try LoopbackServer.start(false, false);
-    defer srv_nodraft.shutdown();
-    srv_nodraft.disable_drafts = true;
-    const url_nodraft = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv_nodraft.port()});
-    var nd_out: std.Io.Writer.Allocating = .init(a);
-    var nd_err: std.Io.Writer.Allocating = .init(a);
-    const rc_nd = try verify.run(a, io, &nd_out.writer, &nd_err.writer, &env, &.{
-        "--url",
-        url_nodraft,
-        "--model",
-        "http-demo",
-        "--checks",
-        "drafted",
-        "--max-tokens",
-        "4",
-    });
-    try std.testing.expectEqual(@as(u8, 1), rc_nd);
-    try std.testing.expect(std.mem.indexOf(u8, nd_out.written(), "[FAIL] drafted_equals_plain") != null);
-    try std.testing.expect(std.mem.indexOf(u8, nd_out.written(), "server has drafting disabled") != null);
-}
-
 test {
     _ = @import("verify_evidence_test.zig");
+    _ = @import("verify_coverage_test.zig");
+    _ = @import("verify_http_test.zig");
     _ = @import("verify_audit_test.zig");
     _ = @import("verify_kl_pack_test.zig");
 }
