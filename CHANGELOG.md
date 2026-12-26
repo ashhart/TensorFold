@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Hy4 Flash (Metal)**: Add bit-exact EXL3 routed experts and NAX list attention kernels on Metal (#11954).
+
 - **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
 
 - **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
