@@ -307,7 +307,6 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
         return error.InvalidForwardPosition;
     }
     const pos = cache.len;
-    const first: usize = if (cfg.sliding_window) |window| (pos + 1) -| window else 0;
     try m.loaded.embeddingRow(token_id, s.x);
 
     const heads: usize = cfg.heads;
@@ -317,6 +316,7 @@ pub fn stepToken(m: *const Model, cache: *KvCache, s: *Scratch, token_id: u32, c
     const inv_sqrt_hd = 1.0 / @sqrt(@as(f64, @floatFromInt(hd)));
 
     for (m.layers, 0..) |layer, l| {
+        const first = cfg.firstKey(l, pos);
         rmsNorm(s.x, layer.attn_norm, cfg.rms_norm_eps, s.xn);
         try layer.wq.project(s.xn, s.q);
         try layer.wk.project(s.xn, s.k);
