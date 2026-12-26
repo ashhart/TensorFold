@@ -118,6 +118,23 @@ tensorfold start --check && tensorfold start
 You can also inspect hardware support (`tensorfold device`), list cached checkpoints (`tensorfold models`), check memory
 fit (`tensorfold fit MODEL`), or serve a specific checkpoint explicitly (`tensorfold serve MODEL --name local-model`).
 
+### Check this machine against the Golden-10
+
+`tensorfold doctor --golden10` reads this machine (no network) and judges ten flagship model and backend pairs with
+the same audited fit engine as `fit --recommend`: fits, tight, OOM risk, or another backend. Pairs whose
+sizes are not audited yet say `not_audited` instead of a guess; `tensorfold fit DIR` prices such a checkpoint from
+its own files. Other audited models that fit are listed as experimental.
+
+```sh
+tensorfold doctor --golden10 --receipt golden10.json --snapshot session.tfsnap
+tensorfold doctor --check-receipt golden10.json
+```
+
+`--receipt` writes a local JSON receipt and never overwrites a file. It holds the SHA-256 of its body, the rows,
+this run's measured time and peak memory, and `not_measured` wherever nothing was measured. `--snapshot` checks a
+frozen [agent session](agent-hibernation.md) without a model: its checksum, a thaw, a refreeze to the same state
+hash and a fork linked to it. `--json` prints the same receipt.
+
 ## Connect a coding agent
 
 In **Terminal 2**, ensure `$HOME/.local/bin` is on `PATH` (for archive installs unless added to your shell profile),
