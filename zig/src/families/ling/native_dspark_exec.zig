@@ -41,18 +41,28 @@ pub fn commitAndWait(d: *Drafter, cb: mtl.CommandBuffer) !void {
     }
 }
 
+pub fn validateTapRange(tap_count: usize, want_taps: usize, tap_ring: usize, taps_start: u64, taps_end: u64, keep_from: u64, end_pos: u64) !void {
+    if (tap_count == 0 or tap_count != want_taps or tap_ring == 0) return error.LingFeatureRows;
+    if (keep_from >= end_pos or keep_from < taps_start or end_pos > taps_end) return error.LingFeatureRows;
+    if (taps_end - keep_from > tap_ring) return error.LingFeatureRows;
+}
+
 /// Absorb target hidden taps [from_pos, end_pos) into the 3-layer MLA KV ring.
 pub fn runAbsorbRange(d: *Drafter, slot: u32, lane: *io_mod.Lane, from_pos: u64, end_pos: u64) !void {
     if (from_pos >= end_pos) return;
     const c = &d.c;
+    if (slot >= d.m.slots.len) return error.LingFeatureRows;
     const sl = &d.m.slots[slot];
     const taps_buf = sl.taps orelse return error.LingFeatureRows;
     const row_bytes: usize = c.tapWidth() * 2;
     const tap_ring: usize = d.m.tap_ring_rows;
-    const taps_src = taps_buf.slice(u8, tap_ring * row_bytes);
 
     // Keep at most c.ring() newest rows (older rows are outside the SWA window).
     const keep_from = @max(from_pos, end_pos -| c.ring());
+    try validateTapRange(d.m.tap_count, c.tap_count, tap_ring, sl.taps_start, sl.taps_end, keep_from, end_pos);
+    _ = try d.m.tapRow(slot, keep_from);
+    _ = try d.m.tapRow(slot, end_pos - 1);
+    const taps_src = taps_buf.slice(u8, tap_ring * row_bytes);
     const total_n: usize = @intCast(end_pos - keep_from);
     const ang_all = d.buf("angles_abs").slice(f32, @as(usize, c.ring()) * c.qk_rope);
     for (0..total_n) |i| {
@@ -68,7 +78,7 @@ pub fn runAbsorbRange(d: *Drafter, slot: u32, lane: *io_mod.Lane, from_pos: u64,
         const n_u32: u32 = @intCast(n);
         const at_pos: u64 = keep_from + off;
         const tap_dst = d.buf("tap_in").slice(u8, n * row_bytes);
-        const r0: usize = @intCast(at_pos % tap_ring);
+        const r0 = try d.m.tapRow(slot, at_pos);
         const first: usize = @min(n, tap_ring - r0);
         @memcpy(tap_dst[0 .. first * row_bytes], taps_src[r0 * row_bytes ..][0 .. first * row_bytes]);
         if (n > first) {
@@ -442,4 +452,16 @@ pub fn warm(d: *Drafter) !void {
     std.log.info("ling-dspark: calibrated block={d:.2}ms target(1={d:.2}ms, {d}={d:.2}ms)", .{
         ms, d.window_costs[0].ms, limit, d.window_costs[limit - 1].ms,
     });
+}
+
+test "DSpark validateTapRange enforces [taps_start, taps_end) and ring retention bounds" {
+    const t = std.testing;
+    try validateTapRange(3, 3, 2048, 100, 200, 100, 200);
+    try validateTapRange(3, 3, 2048, 0, 3000, 952, 3000);
+    try t.expectError(error.LingFeatureRows, validateTapRange(0, 3, 2048, 100, 200, 100, 200));
+    try t.expectError(error.LingFeatureRows, validateTapRange(2, 3, 2048, 100, 200, 100, 200));
+    try t.expectError(error.LingFeatureRows, validateTapRange(3, 3, 0, 100, 200, 100, 200));
+    try t.expectError(error.LingFeatureRows, validateTapRange(3, 3, 2048, 100, 200, 99, 200));
+    try t.expectError(error.LingFeatureRows, validateTapRange(3, 3, 2048, 100, 200, 100, 201));
+    try t.expectError(error.LingFeatureRows, validateTapRange(3, 3, 2048, 0, 3000, 951, 3000));
 }

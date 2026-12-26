@@ -149,7 +149,6 @@ pub const Drafter = struct {
         // Pin all drafter weights, scratch, and rings in one dedicated residency set.
         const total_bufs = d.allocs.items.len + d.s_made + d.lanes_made * c.layers;
         const res = try m.device.residencySet(total_bufs);
-        errdefer res.deinit();
         for (d.allocs.items) |b| res.add(b);
         for (d.s[0..d.s_made]) |b| res.add(b);
         for (d.lanes[0..d.lanes_made]) |*l| {
@@ -159,7 +158,6 @@ pub const Drafter = struct {
         res.requestResidency();
         m.queue.addResidencySet(res);
         d.resident = res;
-        m.addKeepaliveSet(res);
 
         // Enable target hidden-state tap capture for target_layer_ids (e.g. [55, 63, 71]).
         try m.enableTapsWithReach(c.tapIds(), d.pipe(.tap), c.window + c.block, d.snap_rows);
@@ -173,6 +171,7 @@ pub const Drafter = struct {
         }
 
         try exec.warm(d);
+        m.addKeepaliveSet(res);
         std.log.info("ling-dspark: loaded {d}L MLA+MoE({d}E top-{d}) block={d} window={d} snap_rows={d} taps={any} conf={} block_ms={d:.2} step_ms={d:.3}", .{
             d.c.layers, d.c.experts, d.c.topk, d.c.block, d.c.window, d.snap_rows, d.c.tapIds(), d.has_conf, d.step_ms * @as(f64, @floatFromInt(d.c.depth())), d.step_ms,
         });
@@ -347,6 +346,43 @@ pub const Drafter = struct {
         if (holds.len > 0) try exec.runHoldBatch(d, holds);
     }
 
+    pub const RingPlan = struct {
+        keep: usize,
+        row_bytes: usize,
+        r0: usize,
+        first: usize,
+        data_len: usize,
+    };
+
+    pub fn ringPlan(c: *const dc.Config, from: u64, end: u64, layers: u32, kvw: u32, expected_len: ?usize) !RingPlan {
+        if (layers != c.layers or kvw != c.kvWidth() or end <= from) return error.LingSnapshotShape;
+        const keep: usize = @intCast(end - from);
+        const ring: usize = c.ring();
+        if (keep > ring) return error.LingSnapshotShape;
+        const row_bytes: usize = @as(usize, kvw) * 2;
+        const data_len: usize = @as(usize, layers) * keep * row_bytes;
+        if (expected_len) |want| if (want != data_len) return error.LingSnapshotShape;
+        const r0: usize = @intCast(from % ring);
+        return .{ .keep = keep, .row_bytes = row_bytes, .r0 = r0, .first = @min(keep, ring - r0), .data_len = data_len };
+    }
+
+    pub fn encodeRingCopy(plan: RingPlan, layers: u32, rings: anytype, snap_buf: anytype, bl: anytype, comptime to_snap: bool) void {
+        var snap_off: usize = 0;
+        const first_bytes = plan.first * plan.row_bytes;
+        const tail_bytes = (plan.keep - plan.first) * plan.row_bytes;
+        const ring_off = plan.r0 * plan.row_bytes;
+        for (0..layers) |li| {
+            if (to_snap) {
+                bl.copy(rings[li], ring_off, snap_buf, snap_off, first_bytes);
+                if (tail_bytes > 0) bl.copy(rings[li], 0, snap_buf, snap_off + first_bytes, tail_bytes);
+            } else {
+                bl.copy(snap_buf, snap_off, rings[li], ring_off, first_bytes);
+                if (tail_bytes > 0) bl.copy(snap_buf, snap_off + first_bytes, rings[li], 0, tail_bytes);
+            }
+            snap_off += plan.keep * plan.row_bytes;
+        }
+    }
+
     fn snapBoundFn(ptr: *anyopaque, at: u32) u64 {
         const d = cast(ptr);
         const keep: u64 = @min(at, d.snap_rows);
@@ -382,51 +418,28 @@ pub const Drafter = struct {
         }
         const save_from = @max(want_from, lane.from);
         if (lane.end != at_u64 or lane.end <= save_from) return null;
-        const keep: usize = @intCast(lane.end - save_from);
-        const row_bytes: usize = c.kvWidth() * 2;
-        const ring: usize = c.ring();
-        const data_len: usize = @as(usize, c.layers) * keep * row_bytes;
-        const out_buf = try d.m.device.buffer(@max(data_len, 16), mtl.ResourceOptions.private);
+        const plan = try ringPlan(c, save_from, at_u64, c.layers, c.kvWidth(), null);
+        const out_buf = try d.m.device.buffer(@max(plan.data_len, 16), mtl.ResourceOptions.private);
         errdefer out_buf.deinit();
-        const r0: usize = @intCast(save_from % ring);
-        const first: usize = @min(keep, ring - r0);
         const cb = d.m.queue.commandBuffer();
         const bl = cb.blit();
-        var dst_off: usize = 0;
-        for (0..c.layers) |li| {
-            bl.copy(lane.ring[li], r0 * row_bytes, out_buf, dst_off, first * row_bytes);
-            if (keep > first) bl.copy(lane.ring[li], 0, out_buf, dst_off + first * row_bytes, (keep - first) * row_bytes);
-            dst_off += keep * row_bytes;
-        }
+        encodeRingCopy(plan, c.layers, &lane.ring, out_buf, bl, true);
         bl.end();
         try exec.commitAndWait(d, cb);
-        return .{ .buf = out_buf, .data_len = data_len, .from = save_from, .end = at_u64, .layers = c.layers, .kvw = c.kvWidth() };
+        return .{ .buf = out_buf, .data_len = plan.data_len, .from = save_from, .end = at_u64, .layers = c.layers, .kvw = c.kvWidth() };
     }
 
     fn snapRestoreFn(ptr: *anyopaque, slot: u32, stream: *lanes.Stream, dk: snapshot.DraftKvSnap) !void {
         const d = cast(ptr);
         const c = &d.c;
-        if (slot >= d.lanes_made or dk.layers != c.layers or dk.kvw != c.kvWidth() or dk.end < dk.from) {
-            return error.LingSnapshotShape;
-        }
+        if (slot >= d.lanes_made) return error.LingSnapshotShape;
+        const plan = try ringPlan(c, dk.from, dk.end, dk.layers, dk.kvw, dk.data_len);
         const lane = &d.lanes[slot];
-        const keep: usize = @intCast(dk.end - dk.from);
-        const row_bytes: usize = @as(usize, dk.kvw) * 2;
-        if (keep == 0 or @as(usize, c.layers) * keep * row_bytes != dk.data_len) return error.LingSnapshotShape;
-        const ring: usize = c.ring();
-        if (keep > ring) return error.LingSnapshotShape;
-        const r0: usize = @intCast(dk.from % ring);
-        const first: usize = @min(keep, ring - r0);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = d.m.queue.commandBuffer();
         const bl = cb.blit();
-        var src_off: usize = 0;
-        for (0..c.layers) |li| {
-            bl.copy(dk.buf, src_off, lane.ring[li], r0 * row_bytes, first * row_bytes);
-            if (keep > first) bl.copy(dk.buf, src_off + first * row_bytes, lane.ring[li], 0, (keep - first) * row_bytes);
-            src_off += keep * row_bytes;
-        }
+        encodeRingCopy(plan, c.layers, &lane.ring, dk.buf, bl, false);
         bl.end();
         try exec.commitAndWait(d, cb);
         lane.from = dk.from;
@@ -487,4 +500,57 @@ test "DSpark Drafter.facts keeps confidence_floor null when unset and preserves 
     try t.expectEqual(@as(?f64, 0.5), d.drafter().facts().confidence_floor);
     d.confidence_floor = 0.0;
     try t.expectEqual(@as(?f64, 0.0), d.drafter().facts().confidence_floor);
+}
+
+test "DSpark ring snapshot save and restore preserve contiguous and wrap-around spans and refuse bad shapes" {
+    const t = std.testing;
+    const c: dc.Config = .{ .layers = 3, .kv_lora = 4, .qk_rope = 4, .window = 12, .block = 4 };
+    const ring: usize = c.ring();
+    const row_bytes: usize = c.kvWidth() * 2;
+    const FakeBlit = struct {
+        pub fn copy(_: @This(), src: []u8, src_off: usize, dst: []u8, dst_off: usize, len: usize) void {
+            @memcpy(dst[dst_off..][0..len], src[src_off..][0..len]);
+        }
+    };
+    var rings: [3][]u8 = undefined;
+    var restored: [3][]u8 = undefined;
+    for (0..3) |li| {
+        rings[li] = try t.allocator.alloc(u8, ring * row_bytes);
+        restored[li] = try t.allocator.alloc(u8, ring * row_bytes);
+        for (rings[li], 0..) |*b, idx| b.* = @truncate((li + 1) * 53 + idx * 7);
+    }
+    defer for (0..3) |li| {
+        t.allocator.free(rings[li]);
+        t.allocator.free(restored[li]);
+    };
+
+    // Contiguous [10, 42) and wrap-around [ring - 5, ring + 11) round-trip bit-identically.
+    for ([_][2]u64{ .{ 10, 42 }, .{ ring - 5, ring + 11 } }) |span| {
+        const plan = try Drafter.ringPlan(&c, span[0], span[1], c.layers, c.kvWidth(), null);
+        const snap = try t.allocator.alloc(u8, plan.data_len);
+        defer t.allocator.free(snap);
+        Drafter.encodeRingCopy(plan, c.layers, &rings, snap, FakeBlit{}, true);
+        for (0..3) |li| @memset(restored[li], 0xA5);
+        const rplan = try Drafter.ringPlan(&c, span[0], span[1], c.layers, c.kvWidth(), snap.len);
+        Drafter.encodeRingCopy(rplan, c.layers, &restored, snap, FakeBlit{}, false);
+        for (0..3) |li| {
+            for (0..plan.keep) |k| {
+                const slot = @as(usize, @intCast((span[0] + k) % ring));
+                try t.expectEqualSlices(u8, rings[li][slot * row_bytes ..][0..row_bytes], restored[li][slot * row_bytes ..][0..row_bytes]);
+            }
+        }
+    }
+
+    // Reject wrong layer count, wrong kv width, empty/reversed range, mismatched byte length, and oversized span.
+    const valid = try Drafter.ringPlan(&c, 0, 8, c.layers, c.kvWidth(), null);
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 0, 8, c.layers + 1, c.kvWidth(), valid.data_len));
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 0, 8, c.layers, c.kvWidth() + 2, valid.data_len));
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 8, 8, c.layers, c.kvWidth(), 0));
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 9, 8, c.layers, c.kvWidth(), valid.data_len));
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 0, 8, c.layers, c.kvWidth(), valid.data_len - 1));
+    try t.expectError(error.LingSnapshotShape, Drafter.ringPlan(&c, 0, ring + 1, c.layers, c.kvWidth(), null));
+
+    var d: Drafter = .{ .a = t.allocator, .m = undefined, .c = c, .snap_rows = 10 };
+    try t.expectEqual(@as(u64, 3 * 6 * row_bytes), Drafter.snapBoundFn(&d, 6));
+    try t.expectEqual(@as(u64, 3 * 10 * row_bytes), Drafter.snapBoundFn(&d, 99));
 }

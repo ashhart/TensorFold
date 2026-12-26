@@ -270,4 +270,29 @@ test "reject malformed or mismatched DSpark config" {
         \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"num_hidden_layers":3,"target_layer_ids":[55,63,71],"block_size":5,"mask_token_id":156894,"markov_rank":128,"num_experts":128,"num_experts_per_tok":4}}
     ;
     try std.testing.expectError(error.UnsupportedDSpark, parse(a, bad_rank, &target));
+
+    const bad_hidden =
+        \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"hidden_size":2048,"num_hidden_layers":3,"target_layer_ids":[55,63,71],"block_size":5,"mask_token_id":156894,"markov_rank":256,"num_experts":128,"num_experts_per_tok":4}}
+    ;
+    try std.testing.expectError(error.DraftForAnotherTarget, parse(a, bad_hidden, &target));
+
+    const bad_vocab =
+        \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"vocab_size":128000,"num_hidden_layers":3,"target_layer_ids":[55,63,71],"block_size":5,"mask_token_id":10,"markov_rank":256,"num_experts":128,"num_experts_per_tok":4}}
+    ;
+    try std.testing.expectError(error.DraftForAnotherTarget, parse(a, bad_vocab, &target));
+
+    const bad_target_layers =
+        \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"num_target_layers":64,"num_hidden_layers":3,"target_layer_ids":[55,63,71],"block_size":5,"mask_token_id":156894,"markov_rank":256,"num_experts":128,"num_experts_per_tok":4}}
+    ;
+    try std.testing.expectError(error.DraftForAnotherTarget, parse(a, bad_target_layers, &target));
+
+    const dup_taps =
+        \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"num_hidden_layers":3,"target_layer_ids":[55,55,71],"block_size":5,"mask_token_id":156894,"markov_rank":256,"num_experts":128,"num_experts_per_tok":4}}
+    ;
+    try std.testing.expectError(error.BadDSparkConfig, parse(a, dup_taps, &target));
+
+    const quant_ds =
+        \\{"dspark_config":{"architectures":["LingV3ForCausalLMDSparkMLA"],"quantization_config":{"quant_method":"fp8"},"num_hidden_layers":3,"target_layer_ids":[55,63,71],"block_size":5,"mask_token_id":156894,"markov_rank":256,"num_experts":128,"num_experts_per_tok":4}}
+    ;
+    try std.testing.expectError(error.UnsupportedDSpark, parse(a, quant_ds, &target));
 }
