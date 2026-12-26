@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12083` **Qwen4 speculative decode tests:** Add host regression coverage verifying bit-exact DFlash2 and copy-proposer drafts across `K`, `1 + K`, and `2 + K` prompt lengths and chunked `1 + K` prefill cuts.
+
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
 
 - **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.

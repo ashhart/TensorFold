@@ -165,6 +165,7 @@ test {
     _ = @import("exlr8_test.zig");
     _ = @import("dflash2_test.zig");
     _ = @import("dflash2_lanes_test.zig");
+    _ = @import("spec_prompt_len_test.zig");
     _ = @import("dflash2_fixes_test.zig");
     _ = @import("dflash2_shared2_test.zig");
     _ = @import("metal_gpu_nobarrier_test.zig");
