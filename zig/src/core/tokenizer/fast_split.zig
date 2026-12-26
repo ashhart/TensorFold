@@ -28,6 +28,29 @@ const Flags = packed struct(u8) {
     _pad: u2 = 0,
 };
 
+const AsciiClass = enum(u8) { lower, upper, digit, space, hws, newline, punct };
+
+const ascii_class: [128]AsciiClass = blk: {
+    var tbl: [128]AsciiClass = undefined;
+    for (0..128) |b| {
+        tbl[b] = if (b >= 'a' and b <= 'z')
+            .lower
+        else if (b >= 'A' and b <= 'Z')
+            .upper
+        else if (b >= '0' and b <= '9')
+            .digit
+        else if (b == ' ')
+            .space
+        else if (b == '\r' or b == '\n')
+            .newline
+        else if (b >= 9 and b <= 13)
+            .hws
+        else
+            .punct;
+    }
+    break :blk tbl;
+};
+
 const ascii_table: [128]Flags = blk: {
     var tbl: [128]Flags = undefined;
     for (0..128) |b| {
@@ -68,78 +91,63 @@ inline fn classify(s: []const u8, i: usize) CharInfo {
     };
 }
 
-inline fn isS(cp: u21) bool {
-    return cp == 's' or cp == 'S' or cp == 0x017F;
+inline fn isAsciiLower(b: u8) bool {
+    return (b -% 'a') < 26;
 }
 
-inline fn asciiEqLower(b: u8, lower: u8) bool {
-    return b == lower or b == lower - ('a' - 'A');
+inline fn isAsciiUpper(b: u8) bool {
+    return (b -% 'A') < 26;
+}
+
+inline fn isAsciiDigit(b: u8) bool {
+    return (b -% '0') < 10;
 }
 
 /// Case-insensitive `(?i:'s|'t|'re|'ve|'m|'ll|'d)?` matching regex.zig (`unicode.asciiCaseVariants`).
-fn matchContraction(s: []const u8, at: usize) usize {
+inline fn matchContraction(s: []const u8, at: usize) usize {
     if (at + 1 >= s.len or s[at] != '\'') return 0;
-    const d = unicode.decodeAt(s, at + 1);
-    if (isS(d.cp)) return 1 + d.len;
     const b = s[at + 1];
-    if (b >= 0x80) return 0;
-    if (asciiEqLower(b, 't') or asciiEqLower(b, 'm') or asciiEqLower(b, 'd')) return 2;
-    if (at + 2 >= s.len) return 0;
-    const c = s[at + 2];
-    if ((asciiEqLower(b, 'r') and asciiEqLower(c, 'e')) or
-        (asciiEqLower(b, 'v') and asciiEqLower(c, 'e')) or
-        (asciiEqLower(b, 'l') and asciiEqLower(c, 'l'))) return 3;
-    return 0;
-}
-
-/// Branch 1: `[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(contraction)?`.
-fn tryBranch1At(s: []const u8, p1: usize) ?usize {
-    var i = p1;
-    var last_tail: ?usize = null;
-    while (i < s.len) {
-        const ch = classify(s, i);
-        if (!ch.f.head) break;
-        if (ch.f.tail) last_tail = i;
-        i += ch.len;
-    }
-    var end: usize = i;
-    if (i < s.len and classify(s, i).f.tail) {
-        while (end < s.len) {
-            const ch = classify(s, end);
-            if (!ch.f.tail) break;
-            end += ch.len;
+    if (b < 0x80) {
+        const bl = b | 0x20;
+        if (bl == 's' or bl == 't' or bl == 'm' or bl == 'd') return 2;
+        if (at + 2 < s.len) {
+            const cl = s[at + 2] | 0x20;
+            if ((bl == 'r' and cl == 'e') or (bl == 'v' and cl == 'e') or (bl == 'l' and cl == 'l')) return 3;
         }
-    } else if (last_tail) |lt| {
-        // Backtrack greedy head-class across Lu/Lt chars so `+` captures the last shared Lm/Lo/M char.
-        end = lt + unicode.decodeAt(s, lt).len;
-    } else return null;
-    return end + matchContraction(s, end);
+        return 0;
+    }
+    const d = unicode.decodeAt(s, at + 1);
+    return if (d.cp == 0x017F) 1 + d.len else 0;
 }
 
-/// Branch 2: `[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(contraction)?`.
-fn tryBranch2At(s: []const u8, p1: usize) ?usize {
+const WordMatch = struct { branch1: ?usize = null, branch2: ?usize = null };
+
+/// Single-pass UTF-8 matcher for Branch 1 (`head* tail+`) and Branch 2 (`head+ tail*`) starting at `p1`.
+fn scanWordAt(s: []const u8, p1: usize) WordMatch {
     var i = p1;
-    var count: usize = 0;
-    while (i < s.len) : (count += 1) {
-        const ch = classify(s, i);
-        if (!ch.f.head) break;
-        i += ch.len;
-    }
-    if (count == 0) return null;
+    var had_head = false;
+    var last_tail_end: ?usize = null;
     while (i < s.len) {
         const ch = classify(s, i);
-        if (!ch.f.tail) break;
+        if (!ch.f.head) {
+            if (ch.f.tail) {
+                var end = i + ch.len;
+                while (end < s.len) {
+                    const t = classify(s, end);
+                    if (!t.f.tail) break;
+                    end += t.len;
+                }
+                return .{ .branch1 = end + matchContraction(s, end) };
+            }
+            break;
+        }
+        had_head = true;
         i += ch.len;
+        if (ch.f.tail) last_tail_end = i;
     }
-    return i + matchContraction(s, i);
-}
-
-/// Optional prefix `[^\r\n\p{L}\p{N}]?` (greedy: try consuming first, then empty).
-fn tryWord(s: []const u8, pos: usize, comptime tryAt: fn ([]const u8, usize) ?usize) ?usize {
-    const ch = classify(s, pos);
-    const can_prefix = !ch.f.newline and !ch.f.letter and !ch.f.number;
-    if (can_prefix) if (tryAt(s, pos + ch.len)) |end| return end;
-    return tryAt(s, pos);
+    if (last_tail_end) |lt_end| return .{ .branch1 = lt_end + matchContraction(s, lt_end) };
+    if (had_head) return .{ .branch2 = i + matchContraction(s, i) };
+    return .{};
 }
 
 /// Next match span `[start, end]` starting at `pos.*` for `kind`, advancing `pos.*` to `end`; null at EOF.
@@ -149,19 +157,230 @@ pub fn next(kind: Kind, s: []const u8, pos: *usize) ?[2]usize {
     };
 }
 
+inline fn scanTailFrom(s: []const u8, start_i: usize) usize {
+    var i = start_i;
+    while (i < s.len and isAsciiLower(s[i])) : (i += 1) {}
+    if (i < s.len and s[i] >= 0x80) {
+        while (i < s.len) {
+            const ch = classify(s, i);
+            if (!ch.f.tail) break;
+            i += ch.len;
+        }
+    }
+    return i + matchContraction(s, i);
+}
+
+inline fn scanPunctFrom(s: []const u8, start_i: usize) usize {
+    var i = start_i;
+    while (i < s.len and s[i] < 0x80 and ascii_class[s[i]] == .punct) : (i += 1) {}
+    if (i < s.len and s[i] >= 0x80) {
+        while (i < s.len) {
+            const ch = classify(s, i);
+            if (ch.f.space or ch.f.letter or ch.f.number) break;
+            i += ch.len;
+        }
+    }
+    while (i < s.len and (s[i] == '\r' or s[i] == '\n' or s[i] == '/')) : (i += 1) {}
+    return i;
+}
+
+inline fn scanSpace(s: []const u8, start: usize) usize {
+    var end = start + 1;
+    var last_rn_end: ?usize = if (s[start] == '\r' or s[start] == '\n') end else null;
+    var prev_start = start;
+    if (last_rn_end == null) {
+        while (end < s.len and s[end] == ' ') : (end += 1) {}
+        if (end > start + 1) prev_start = end - 1;
+    }
+    while (end < s.len) {
+        const b = s[end];
+        if (b < 0x80) {
+            const k = ascii_class[b];
+            if (k == .space or k == .hws) {
+                prev_start = end;
+                end += 1;
+            } else if (k == .newline) {
+                prev_start = end;
+                end += 1;
+                last_rn_end = end;
+            } else break;
+        } else {
+            const ch = classify(s, end);
+            if (!ch.f.space) break;
+            prev_start = end;
+            end += ch.len;
+            if (ch.f.newline) last_rn_end = end;
+        }
+    }
+    if (last_rn_end) |rn| return rn;
+    return if (end < s.len and prev_start > start) prev_start else end;
+}
+
+inline fn scanUpperAscii(s: []const u8, start: usize, word_start: usize, pos: *usize) ?[2]usize {
+    var i = word_start + 1;
+    while (i < s.len and isAsciiUpper(s[i])) : (i += 1) {}
+    if (i < s.len and s[i] >= 0x80) return nextO200kUtf8(s, pos);
+    const end = scanTailFrom(s, i);
+    pos.* = end;
+    return .{ start, end };
+}
+
 fn nextO200k(s: []const u8, pos: *usize) ?[2]usize {
+    const start = pos.*;
+    if (start >= s.len) return null;
+    const b0 = s[start];
+    if (b0 >= 0x80) return nextO200kUtf8(s, pos);
+    switch (ascii_class[b0]) {
+        .lower => {
+            const end = scanTailFrom(s, start + 1);
+            pos.* = end;
+            return .{ start, end };
+        },
+        .upper => return scanUpperAscii(s, start, start, pos),
+        .digit => {
+            var end = start + 1;
+            if (end < s.len) {
+                if (s[end] < 0x80) {
+                    if (isAsciiDigit(s[end])) {
+                        end += 1;
+                        if (end < s.len) {
+                            if (s[end] < 0x80) {
+                                if (isAsciiDigit(s[end])) end += 1;
+                            } else {
+                                const ch = classify(s, end);
+                                if (ch.f.number) end += ch.len;
+                            }
+                        }
+                    }
+                } else {
+                    const ch1 = classify(s, end);
+                    if (ch1.f.number) {
+                        end += ch1.len;
+                        if (end < s.len) {
+                            const ch2 = classify(s, end);
+                            if (ch2.f.number) end += ch2.len;
+                        }
+                    }
+                }
+            }
+            pos.* = end;
+            return .{ start, end };
+        },
+        .newline => {
+            const end = scanSpace(s, start);
+            pos.* = end;
+            return .{ start, end };
+        },
+        .space => {
+            if (start + 1 >= s.len) {
+                pos.* = start + 1;
+                return .{ start, start + 1 };
+            }
+            const b1 = s[start + 1];
+            if (b1 >= 0x80) return nextO200kUtf8(s, pos);
+            switch (ascii_class[b1]) {
+                .lower => {
+                    const end = scanTailFrom(s, start + 2);
+                    pos.* = end;
+                    return .{ start, end };
+                },
+                .upper => return scanUpperAscii(s, start, start + 1, pos),
+                .punct => {
+                    const end = scanPunctFrom(s, start + 2);
+                    pos.* = end;
+                    return .{ start, end };
+                },
+                .digit => {
+                    pos.* = start + 1;
+                    return .{ start, start + 1 };
+                },
+                .space, .hws, .newline => {
+                    const end = scanSpace(s, start);
+                    pos.* = end;
+                    return .{ start, end };
+                },
+            }
+        },
+        .hws => {
+            if (start + 1 >= s.len) {
+                pos.* = start + 1;
+                return .{ start, start + 1 };
+            }
+            const b1 = s[start + 1];
+            if (b1 >= 0x80) return nextO200kUtf8(s, pos);
+            switch (ascii_class[b1]) {
+                .lower => {
+                    const end = scanTailFrom(s, start + 2);
+                    pos.* = end;
+                    return .{ start, end };
+                },
+                .upper => return scanUpperAscii(s, start, start + 1, pos),
+                .digit, .punct => {
+                    pos.* = start + 1;
+                    return .{ start, start + 1 };
+                },
+                .space, .hws, .newline => {
+                    const end = scanSpace(s, start);
+                    pos.* = end;
+                    return .{ start, end };
+                },
+            }
+        },
+        .punct => {
+            if (start + 1 < s.len) {
+                const b1 = s[start + 1];
+                if (b1 >= 0x80) return nextO200kUtf8(s, pos);
+                if (ascii_class[b1] == .lower) {
+                    const end = scanTailFrom(s, start + 2);
+                    pos.* = end;
+                    return .{ start, end };
+                }
+                if (ascii_class[b1] == .upper) return scanUpperAscii(s, start, start + 1, pos);
+            }
+            const end = scanPunctFrom(s, start + 1);
+            pos.* = end;
+            return .{ start, end };
+        },
+    }
+}
+
+fn nextO200kUtf8(s: []const u8, pos: *usize) ?[2]usize {
     const start = pos.*;
     if (start >= s.len) return null;
     const ch0 = classify(s, start);
 
     // Branches 1 and 2: letters/marks with optional non-letter/number/newline prefix and contraction.
-    if (tryWord(s, start, tryBranch1At)) |end| {
-        pos.* = end;
-        return .{ start, end };
-    }
-    if (tryWord(s, start, tryBranch2At)) |end| {
-        pos.* = end;
-        return .{ start, end };
+    const can_prefix = !ch0.f.newline and !ch0.f.letter and !ch0.f.number;
+    if (can_prefix) {
+        const pref = if (start + ch0.len < s.len) scanWordAt(s, start + ch0.len) else WordMatch{};
+        if (pref.branch1) |end| {
+            pos.* = end;
+            return .{ start, end };
+        }
+        if (ch0.f.head or ch0.f.tail) {
+            const bare = scanWordAt(s, start);
+            if (bare.branch1) |end| {
+                pos.* = end;
+                return .{ start, end };
+            }
+            if (pref.branch2) |end| {
+                pos.* = end;
+                return .{ start, end };
+            }
+            if (bare.branch2) |end| {
+                pos.* = end;
+                return .{ start, end };
+            }
+        } else if (pref.branch2) |end| {
+            pos.* = end;
+            return .{ start, end };
+        }
+    } else if (ch0.f.head or ch0.f.tail) {
+        const bare = scanWordAt(s, start);
+        if (bare.branch1 orelse bare.branch2) |end| {
+            pos.* = end;
+            return .{ start, end };
+        }
     }
 
     // Branch 3: `\p{N}{1,3}`.
@@ -178,20 +397,19 @@ fn nextO200k(s: []const u8, pos: *usize) ?[2]usize {
     }
 
     // Branch 4: ` ?[^\s\p{L}\p{N}]+[\r\n/]*`.
-    const p4_start = if (ch0.cp == ' ') start + 1 else start;
-    if (p4_start < s.len) {
-        const c4 = classify(s, p4_start);
-        if (!c4.f.space and !c4.f.letter and !c4.f.number) {
-            var end = p4_start + c4.len;
-            while (end < s.len) {
-                const ch = classify(s, end);
-                if (ch.f.space or ch.f.letter or ch.f.number) break;
-                end += ch.len;
+    if (ch0.cp == ' ') {
+        if (start + 1 < s.len) {
+            const c4 = classify(s, start + 1);
+            if (!c4.f.space and !c4.f.letter and !c4.f.number) {
+                const end = scanPunctFrom(s, start + 1 + c4.len);
+                pos.* = end;
+                return .{ start, end };
             }
-            while (end < s.len and (s[end] == '\r' or s[end] == '\n' or s[end] == '/')) end += 1;
-            pos.* = end;
-            return .{ start, end };
         }
+    } else if (!ch0.f.space and !ch0.f.letter and !ch0.f.number) {
+        const end = scanPunctFrom(s, start + ch0.len);
+        pos.* = end;
+        return .{ start, end };
     }
 
     // Branches 5, 6, 7: `\s*[\r\n]+ | \s+(?!\S) | \s+`.
@@ -280,6 +498,8 @@ test "fast_split matches regex.zig across edge cases and 20k fuzzed strings" {
         "cafe\u{0301} あいうA \u{0301}b \u{0301} A\u{3042}B \u{0661}\u{0662}\u{0663}\u{0664}",
         " ! ? \r\n/// !a !A !1 ! ",
         "\"Hello\" (world) [1234] \t\n\n  \n ",
+        "HTTP API's A\u{0301}B  \u{00A0}x !🚀\r\n/ \tfoo \tBAR \t123 \t! a'\u{017F} 1\u{0661}2\u{0662} \r\n\t \n ",
+        "a b\u{0301}c A B\u{0301}C _a _A _\u{0301} !a !A !\u{00A0}  \u{00A0}  ! ",
     };
     for (fixed) |s| try checkParity(a, &compiled, &m, s);
 
