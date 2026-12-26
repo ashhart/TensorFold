@@ -26,7 +26,6 @@ pub fn hostTest(b: *std.Build, parent: *std.Build.Step) void {
         }),
         .filters = &.{"bf16 round host:"},
     }));
-    run.has_side_effects = true;
     b.step("test-bf16-round-host", "Verify shared BF16 rounding helper inlining and symbols without a GPU").dependOn(&run.step);
     parent.dependOn(&run.step);
 }
