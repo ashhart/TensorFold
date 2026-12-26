@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(wav): dispatch on sample format once per clip during WAV parsing (credit @joshuaswarren)
+
 - core(gguf): fast-path string array scanning during GGUF metadata parsing (credit @joshuaswarren)
 
 - core(quant): vectorize compressed-tensors `pack_quantized` INT4/INT8 BF16 expansion (credit @joshuaswarren)
