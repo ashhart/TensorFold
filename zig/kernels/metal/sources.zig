@@ -116,6 +116,8 @@ pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.me
 pub const core_exl3_small_m = core_exl3_rows ++ @embedFile("core/exl3_small_m.metal");
 /// Optional split-K walk library; never compiled by the default row or gate/up loader.
 pub const core_exl3_walk = core_exl3_projection ++ @embedFile("core/exl3_row_walk.metal") ++ @embedFile("core/exl3_rows_walk.metal");
+/// Shared NaN-quieting round-to-nearest-even FP32 -> BF16 bits helper (core/bf16_round.metal).
+const core_bf16_round = @embedFile("core/bf16_round.metal");
 /// Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE (16-col W=8 and 128-col), SGMM, and fused MoE epilogues.
 pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_dense.metal") ++
@@ -124,9 +126,9 @@ pub const core_exl3_fast = @embedFile("core/exl3_fast_common.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe_rows.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_moe128.metal") ++
     "\n" ++ @embedFile("core/exl3_fast_sgmm.metal") ++
-    "\n" ++ @embedFile("core/exl3_fast_epilogue.metal");
+    "\n" ++ inlined(@embedFile("core/exl3_fast_epilogue.metal"), "bf16_round.metal", core_bf16_round);
 /// Opt-in compensated TwoSum mul1 SWAR decode for one to eight rows, separate from default libraries.
-pub const core_exl3_fast_decode = @embedFile("core/exl3_fast_decode.metal");
+pub const core_exl3_fast_decode = inlined(@embedFile("core/exl3_fast_decode.metal"), "bf16_round.metal", core_bf16_round);
 /// Native EXL3 quantizer Metal kernels (FWHT, factored 65,536-state Viterbi, LDLQ update).
 pub const exl3_quant = @import("exl3_quant/sources.zig");
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");

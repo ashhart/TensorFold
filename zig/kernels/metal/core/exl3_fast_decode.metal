@@ -1,6 +1,7 @@
 // Compensated-TwoSum mul1 SWAR decode: one 16-column tile a threadgroup, eight K-slices a simdgroup. Standalone.
 #include <metal_stdlib>
 using namespace metal;
+#include "bf16_round.metal"
 
 #ifndef TF_FAST_DECODE_CTL
 #define TF_FAST_DECODE_CTL 0
@@ -277,12 +278,6 @@ union TfDecOutStage1 { half x_rot[2 * 8 * 1 * 128]; float2 red_buf[2 * 1 * 128];
 union TfDecOutStage2 { half x_rot[2 * 8 * 2 * 128]; float2 red_buf[2 * 2 * 128]; };
 union TfDecOutStage4 { half x_rot[2 * 8 * 4 * 128]; float2 red_buf[2 * 4 * 128]; };
 
-inline ushort tf_dec_round_bf16(float x) {
-  const uint u = as_type<uint>(x);
-  if ((u & 0x7fffffffu) > 0x7f800000u) return ushort((u >> 16u) | 0x40u);
-  return ushort((u + 0x7fffu + ((u >> 16u) & 1u)) >> 16u);
-}
-
 // One 128-column tile: K slices stage and walk their blocks, merge, then a simdgroup a row applies rotate_out.
 template <uint R, uint H, bool Aligned4>
 inline void tf_dec_out_body(const device ushort* x, const device ushort* su, const device uchar* trellis,
@@ -381,7 +376,7 @@ inline void tf_dec_out_body(const device ushort* x, const device ushort* su, con
       if (a.has_bias != 0u) out += float(bias[col]);
       const ulong at = ulong(row0 + sg) * a.y_stride + col;
       if (a.output_f32 != 0u) reinterpret_cast<device float*>(y)[at] = out;
-      else reinterpret_cast<device ushort*>(y)[at] = tf_dec_round_bf16(out);
+      else reinterpret_cast<device ushort*>(y)[at] = tf_round_bf16(out);
     }
   }
 }
