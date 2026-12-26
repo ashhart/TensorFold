@@ -48,6 +48,7 @@ pub fn begin(b: anytype, stream: *lanes.Stream, preferred: ?usize) !fill.State {
     }
     if (stream.external_splice.active()) {
         if (b.e.r.tp != null) return error.PrecogUnsupportedTP;
+        if (stream.images.len > 0 or stream.audios.len > 0) return error.PrecogUnsupportedMedia;
         s.m.reset();
         stream.cached = 0;
         if (stream.external_splice.splice_name.len > 0) {

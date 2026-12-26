@@ -4,6 +4,7 @@ test {
     _ = @import("src/families/flashnext/session_binding.zig");
     _ = @import("src/families/flashnext/single_session_test.zig");
     _ = @import("src/families/flashnext/precog_splice.zig");
+    _ = @import("src/families/flashnext/precog_splice_test.zig");
 }
 
 test {
