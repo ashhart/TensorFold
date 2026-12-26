@@ -9,6 +9,7 @@ const segments = @import("../../core/segments.zig");
 const slots = @import("slots.zig");
 const marks = @import("marks.zig");
 const snap = @import("snapshot.zig");
+const precog = @import("precog_splice.zig");
 const sample = @import("batch_sample.zig");
 
 const Images = struct {
@@ -44,6 +45,17 @@ pub fn begin(b: anytype, stream: *lanes.Stream, preferred: ?usize) !fill.State {
             try snap.restore(b.e, state);
             stream.cached = @intCast(state.at);
         } else stream.reuse_failed = true;
+    }
+    if (stream.external_splice.splice_path.len > 0) {
+        const hdr = try precog.readHeader(stream.external_splice.splice_path);
+        const prefix_cached: usize = if (stream.cached <= hdr.begin) stream.cached else 0;
+        const spliced_from = try precog.applySplice(b.e, prompt, stream.external_splice.splice_path, prefix_cached);
+        stream.cached = @intCast(spliced_from);
+        stream.reuse.at = @intCast(spliced_from);
+        stream.reuse.spliced = true;
+    } else if (stream.external_splice.capture_path.len > 0 and stream.external_splice.capture_cnt > 0) {
+        s.m.reset();
+        stream.cached = 0;
     }
     var owner: ?*Images = null;
     if (stream.images.len > 0) {
@@ -106,6 +118,10 @@ pub fn chunk(b: anytype, stream: *lanes.Stream, i: usize, at: u32, n: u32) !void
         const span = try fill.piece(at, n, call.parts, k, prompt.len);
         if (s.m.has_mtp) try p.mtpKeys(&s.m, span.start, prompt[span.start + 1 ..][0..span.head_rows], p.last);
         if (span.final) Session.copy(p.last.at((span.rows - 1) * wide * 2), s.last, wide * 2);
+    }
+    if (stream.external_splice.capture_path.len > 0 and stream.external_splice.capture_cnt > 0) {
+        const cap_end = @as(usize, stream.external_splice.capture_begin) + stream.external_splice.capture_cnt;
+        if (end == cap_end) try precog.captureAtMark(b.e, stream.external_splice.capture_path, stream.external_splice.capture_begin, stream.external_splice.capture_cnt, stream.external_splice.capture_flags);
     }
     for (inside[0..n_in], 0..) |row, j| { // each passed mark kept from its slot (snapshot.save reads e.passed)
         const seg = marks.markSeg(ps[0..call.parts], n, row);

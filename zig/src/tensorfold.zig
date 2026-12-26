@@ -155,6 +155,7 @@ pub const flashnext_batch_sample = @import("families/flashnext/batch_sample.zig"
 pub const flashnext_engine = @import("families/flashnext/engine.zig");
 pub const flashnext_config = @import("families/flashnext/config.zig");
 pub const flashnext_snapshot = @import("families/flashnext/snapshot.zig");
+pub const flashnext_precog_splice = @import("families/flashnext/precog_splice.zig");
 pub const flashnext_session = @import("families/flashnext/session.zig");
 pub const flashnext_batch_forward = @import("families/flashnext/batch_forward.zig");
 pub const flashnext_backend = @import("families/flashnext/backend.zig");
