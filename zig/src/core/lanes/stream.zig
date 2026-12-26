@@ -107,13 +107,7 @@ pub const Image = struct {
 pub const Audio = struct { samples: []const f32, at: u32, tokens: u32, hash: u64 = 0 };
 
 /// Request-local external BF16 KV/state splice and exact-state capture controls.
-pub const ExternalSplice = struct {
-    splice_path: []const u8 = "",
-    capture_path: []const u8 = "",
-    capture_begin: u32 = 0,
-    capture_cnt: u32 = 0,
-    capture_flags: u32 = 0,
-};
+pub const ExternalSplice = @import("external_splice.zig").ExternalSplice;
 
 pub const Spec = struct {
     id: []const u8,

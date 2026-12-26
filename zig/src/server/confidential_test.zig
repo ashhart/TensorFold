@@ -60,6 +60,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ .flag = "--slide", .argv = &.{"--slide"} },
         .{ .flag = "--slide", .argv = &.{ "--slide-graph", "/tmp/graph" } },
         .{ .flag = "--compact-memory", .argv = &.{ "--compact-memory", "/tmp/notes" } },
+        .{ .flag = "--precog-dir", .argv = &.{ "--precog-dir", "/tmp/pckv" } },
         .{ .flag = "--cortheon", .argv = &.{"--cortheon"} },
         .{ .flag = "--vision-urls", .argv = &.{ "--vision", "--vision-urls" } },
         .{ .flag = "--vision-pdf", .argv = &.{ "--vision", "--vision-pdf" } },

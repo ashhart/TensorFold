@@ -45,6 +45,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--spill-gib", (args.spill_gib orelse 0) > 0 },
         .{ "--spill-max-age", args.spill_max_age_days != 7 },
         .{ "--compact-memory", args.compact_memory != null },
+        .{ "--precog-dir", args.precog_dir != null }, // reads and writes request state files on disk
         .{ "--fsr-route-trace", args.fsr_trace != null },
         .{ "--cortheon", args.cortheon },
         .{ "--tp", args.tp > 1 }, // prompt token ids go to the other ranks

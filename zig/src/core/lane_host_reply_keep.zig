@@ -123,7 +123,7 @@ pub fn pinReplyHistory(store: *const pc.Store, entry: *const pc.Entry, history: 
 /// Save exact reply-end state on clean finish after speculative rollback settles and before slot release.
 pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
     if (!h.keep_reply or !s.finished or (s.reason != .stop and s.reason != .length)) return;
-    if (s.memory_active or s.promptOnly() or s.untaught or s.emitted().len == 0) return;
+    if (s.memory_active or s.external_splice.active() or s.promptOnly() or s.untaught or s.emitted().len == 0) return;
     const job = findJob(h, s) orelse return;
     job.reported();
     const store = job.promptStore() orelse return;

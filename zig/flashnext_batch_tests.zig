@@ -3,6 +3,7 @@ test {
     _ = @import("src/families/flashnext/backend.zig");
     _ = @import("src/families/flashnext/session_binding.zig");
     _ = @import("src/families/flashnext/single_session_test.zig");
+    _ = @import("src/families/flashnext/precog_splice.zig");
 }
 
 test {
