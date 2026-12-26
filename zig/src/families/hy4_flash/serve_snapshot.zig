@@ -24,6 +24,7 @@ pub fn spec(self: *const serve.Metal) format.Spec {
         .capacity = self.capacity,
         .vocab = self.vocab,
         .draft_width = self.draft.width,
+        .drafts = self.draft.drafts(),
     };
 }
 
