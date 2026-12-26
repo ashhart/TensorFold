@@ -118,3 +118,130 @@ test "DFlash context: real projection dispatch and surviving bytes match the ori
     try t.expectEqual(@as(u16, 0x3400), @import("cuda_ref.zig").f32ToBf16(Probe.dot(1, 4)));
     try t.expectError(error.BadWindow, dr.encodeContextPrefillAt(stream, 1, 4, 2, 5, @intFromPtr(&p.positions)));
 }
+
+var lt_probe: *Probe = undefined;
+var lt_heuristic: @FieldType(cuda.cublaslt.Api, "cublasLtMatmulAlgoGetHeuristic") = undefined;
+var lt_plans: usize = 0;
+
+/// Real cuBLASLt fails algorithm selection inside stream capture; the fake does the same.
+fn heuristicOutsideCapture(
+    h: cuda.cublaslt.Handle,
+    d: cuda.cublaslt.MatmulDesc,
+    a: cuda.cublaslt.Layout,
+    b: cuda.cublaslt.Layout,
+    c: cuda.cublaslt.Layout,
+    o: cuda.cublaslt.Layout,
+    p: cuda.cublaslt.Preference,
+    n: c_int,
+    out: [*]cuda.cublaslt.Heuristic,
+    found: *c_int,
+) callconv(.c) cuda.cublaslt.Status {
+    if (lt_probe.capturing) return 14;
+    lt_plans += 1;
+    return lt_heuristic(h, d, a, b, c, o, p, n, out, found);
+}
+
+fn matmulNoop(
+    _: cuda.cublaslt.Handle,
+    _: cuda.cublaslt.MatmulDesc,
+    _: ?*const anyopaque,
+    _: cuda.abi.DevicePtr,
+    _: cuda.cublaslt.Layout,
+    _: cuda.abi.DevicePtr,
+    _: cuda.cublaslt.Layout,
+    _: ?*const anyopaque,
+    _: cuda.abi.DevicePtr,
+    _: cuda.cublaslt.Layout,
+    _: cuda.abi.DevicePtr,
+    _: cuda.cublaslt.Layout,
+    _: ?*const cuda.cublaslt.Algo,
+    _: cuda.abi.DevicePtr,
+    _: usize,
+    _: cuda.abi.Stream,
+) callconv(.c) cuda.cublaslt.Status {
+    return 0;
+}
+
+test "DFlash context: a BF16 projection plans before the small-row update is captured" {
+    try captureWithPlans(0, false);
+}
+
+test "DFlash context: a nearly full plan cache keeps every BF16 plan the capture needs" {
+    try captureWithPlans(@import("cuda_linear.zig").max_cached_plans - 1, true);
+}
+
+/// `fill` other shapes are cached first; `kv_bf16` adds a second shape to make before capture.
+fn captureWithPlans(fill: u32, kv_bf16: bool) !void {
+    lt_plans = 0;
+    var p: Probe = .{};
+    p.init();
+    p.raw = @splat(0);
+    lt_probe = &p;
+    const fake = try @import("cuda_fake_lt_test.zig").FakeCublas.init(t.allocator);
+    defer fake.deinit();
+    lt_heuristic = fake.lib.api.cublasLtMatmulAlgoGetHeuristic;
+    fake.lib.api.cublasLtMatmulAlgoGetHeuristic = heuristicOutsideCapture;
+    fake.lib.api.cublasLtMatmul = matmulNoop;
+    var lin: @import("cuda_linear.zig").LinearRunner = .{
+        .gpa = t.allocator,
+        .lt = &fake.lib,
+        .handle = try cuda.cublaslt.createHandle(&fake.lib),
+        .dtype = .bf16,
+        .workspace = .{ .d = &p.drv, .ptr = 0x200000, .len = 4096, .borrowed = true },
+    };
+    defer {
+        var it = lin.plans.valueIterator();
+        while (it.next()) |g| g.deinit();
+        lin.plans.deinit(t.allocator);
+        _ = fake.lib.api.cublasLtDestroy(lin.handle);
+    }
+    var ops: kernels.Ops = undefined;
+    ops.rmsnorm = p.function(.norm);
+    var helpers: q4.Q4Ops = undefined;
+    helpers.qkvg_m64 = p.function(.qkvg_m64);
+    helpers.qkvg_mma = p.function(.qkvg);
+    helpers.qkvg_splitk_reduce = p.function(.qkvg_reduce);
+    var dr: dflash.Drafter = undefined;
+    dr.base_ops = &ops;
+    dr.q4_ops = &helpers;
+    dr.lin = &lin;
+    dr.df_ops.qk_norm_rope_kv = p.function(.ring);
+    dr.c = .{ .hidden = Probe.hidden, .ntaps = 1, .n_heads = 1, .n_kv = 1 };
+    dr.taps_buf = Probe.taps_base;
+    dr.ctx_raw = 10;
+    dr.ctx = 20;
+    dr.k_tmp = 30;
+    dr.v_tmp = 40;
+    dr.q = 50;
+    dr.hidden_norm = 60;
+    dr.splitk_buf = 70;
+    dr.fc = .{ .bf16 = 0x300000 };
+    var layers: [1]std.meta.Elem(@FieldType(dflash.Drafter, "layers")) = undefined;
+    layers[0].k_proj = if (kv_bf16) .{ .bf16 = 0x310000 } else .{ .q4 = .{} };
+    layers[0].v_proj = if (kv_bf16) .{ .bf16 = 0x320000 } else .{ .q4 = .{} };
+    layers[0].q_norm = 80;
+    layers[0].k_norm = 90;
+    dr.layers = &layers;
+    var kc = [_]u64{100};
+    var vc = [_]u64{110};
+    dr.kc = &kc;
+    dr.vc = &vc;
+    dr.ring_size = Probe.chunk;
+    dr.ctx_graphs = .{};
+    defer {
+        dr.ctx_graphs.deinit();
+        t.expectEqual(@as(usize, 0), p.live_graphs) catch @panic("context graph leaked");
+    }
+    const stream: cuda.Stream = .{ .d = &p.drv, .handle = null };
+    for (0..fill) |i| try lin.prepare(&.{.{ .rows = 100 + @as(u32, @intCast(i)), .out_dim = 8, .in_dim = 8, .out_f32 = false }});
+    for (p.positions[0..4], 0..) |*pos, r| pos.* = @intCast(r);
+    for (0..2) |_| {
+        p.nsel = 0;
+        try dr.encodeContextUpdateAt(stream, 1, 0, 4, @intFromPtr(&p.positions));
+        // Each call writes the ring once: the first through the new graph, the second as its replay.
+        try t.expectEqual(probe.Id.ring, p.selections[p.nsel - 1].id);
+    }
+    try t.expectEqual(@as(usize, fill) + @as(usize, if (kv_bf16) 2 else 1), lt_plans);
+    try t.expectEqual(@as(u64, 1), dr.ctx_graphs.captures);
+    try t.expectEqual(@as(u64, 1), dr.ctx_graphs.replays);
+}
