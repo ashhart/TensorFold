@@ -1,6 +1,7 @@
 // Spark2.5's glue at the reference's rounding points (its PyTorch code in bf16): an fp32 residual, fp32 norms and rope.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/rms_norm.metal"
 
 struct sp_args { uint rows, width, heads, bits, group; float eps; };
 
@@ -9,13 +10,7 @@ TF_AFFINE_EMBED(sp_embed, sp_args)
 // A row's RMS norm as the reference takes it: out = bf16(w * (x * rsqrt(mean(x^2) + eps))), all in fp32.
 inline void sp_norm_row(const device float* x, const device bfloat* w, constant sp_args& a, device bfloat* out,
     float sum, uint t, uint n, threadgroup float* part) {
-  sum = simd_sum(sum);
-  if (t % 32 == 0) part[t / 32] = sum;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float total = 0.0f;
-  for (uint s = 0; s < n / 32; ++s) total += part[s];
-  const float inv = precise::rsqrt(total / float(a.width) + a.eps);
-  for (uint i = t; i < a.width; i += n) out[i] = bfloat(float(w[i]) * (x[i] * inv));
+  tf_rms_norm_row_sum<TF_RMS_FP32_MUL>(x, w, a.width, a.eps, out, sum, t, n, part);
 }
 
 // The residual's rows normed by w into out (bf16).

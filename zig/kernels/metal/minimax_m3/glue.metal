@@ -1,6 +1,7 @@
 // MiniMax-M3.1-Flash's glue at transformers' rounding points (modeling_minimax_m3_vl.py, bf16 activations).
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/rms_norm.metal"
 
 struct mm_args { uint rows, width, heads, dim, pos, stride, bits, group; float eps, alpha, limit, scale; };
 
@@ -9,15 +10,7 @@ TF_AFFINE_EMBED(mm_embed, mm_args)
 // Gemma's rms norm of fp32 values: bf16(x * rsqrt(mean(x^2) + eps) * (1 + w)), one rounding.
 inline void mm_norm_row(const device float* x, const device bfloat* w, uint width, float eps, device bfloat* out,
     uint t, uint n, threadgroup float* part) {
-  float sum = 0.0f;
-  for (uint i = t; i < width; i += n) sum = fma(x[i], x[i], sum);
-  sum = simd_sum(sum);
-  if (t % 32 == 0) part[t / 32] = sum;
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  float total = 0.0f;
-  for (uint s = 0; s < n / 32; ++s) total += part[s];
-  const float inv = precise::rsqrt(total / float(width) + eps);
-  for (uint i = t; i < width; i += n) out[i] = bfloat(x[i] * inv * (1.0f + float(w[i])));
+  tf_rms_norm_row<TF_RMS_GEMMA_ONE_PLUS>(x, w, width, eps, out, t, n, part);
 }
 
 [[kernel]] void mm_norm(const device float* R [[buffer(0)]], const device bfloat* w [[buffer(1)]],
