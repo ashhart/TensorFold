@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Lossless Draft Depth Governor:** Wired miss-aware entropy-fork speculative draft depth governor across `core` and `lanes` while preserving exact `0.0000 KL` target verification.
+
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
 
 - Metal: add explicit thread address-space qualifiers to Ozaki MoE MSL reference parameters for macOS 26 compatibility (#11899)
