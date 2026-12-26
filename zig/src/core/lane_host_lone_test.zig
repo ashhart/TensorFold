@@ -148,6 +148,7 @@ fn serveDriver(request: *const Request, resumes: bool, images: bool, plain: bool
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
     var lone: Lone = .{ .be = target.backend() };
     host.lone = .{ .ctx = &lone, .run = Lone.run, .resumes = resumes, .images = images, .plain = plain };
+    host.lone.?.min_budget = 4;
     try host.start();
     defer host.stop();
     var box: Box = .{};
@@ -184,6 +185,13 @@ test "a penalized stream stays in the lane core: no lone driver takes presence o
     const runs = try serve(&.{ .prompt = &prompt, .max_tokens = 24, .penalties = .{ .presence = 1.5, .frequency = 0.5 } }, true);
     try std.testing.expectEqual(@as(u32, 0), runs.opened);
     try std.testing.expectEqual(@as(u32, 0), runs.resumed);
+}
+
+test "a guarded stream whose thought opens with a header stays in the lane core" {
+    var request: Request = .{ .prompt = &prompt, .max_tokens = 24, .think_end = 98, .loop_guard = true };
+    try std.testing.expectEqual(@as(u32, 1), (try serve(&request, true)).opened);
+    request.think_prefix = &.{98};
+    try std.testing.expectEqual(@as(u32, 0), (try serve(&request, true)).opened);
 }
 
 test "a lone driver that takes plain streams opens one with drafts off" {

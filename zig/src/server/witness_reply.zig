@@ -42,6 +42,7 @@ fn resolvedOf(a: Allocator, r: *const api.Request, stops: []const []const u8) Al
     try o.put(a, "think_budget", try json.intValue(a, r.think_budget));
     try o.put(a, "think_close", try idsOf(a, r.think_close));
     try o.put(a, "think_end", if (r.think_end) |e| try json.intValue(a, e) else .null);
+    if (r.think_prefix.len > 0) try o.put(a, "think_prefix", try idsOf(a, r.think_prefix));
     try o.put(a, "answer_max", try json.intValue(a, r.answer_max));
     try o.put(a, "loop_guard", .{ .bool = r.loop_guard });
     try o.put(a, "loop_stop", .{ .bool = r.loop_stop });

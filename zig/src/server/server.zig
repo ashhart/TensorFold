@@ -97,6 +97,7 @@ pub const Server = struct {
     eos: []const u32 = &.{},
     think_close: []const u32 = &.{},
     think_close_end: ?u32 = null,
+    think_prefix: []const u32 = &.{}, // the header a recipient model opens a thought with
     /// Template's empty system turn prefix (`<|im_start|>system\n<|im_end|>\n`), stripped when Folded Memory fires.
     empty_system_prefix: []const u32 = &.{},
     metrics: metrics.Metrics,
@@ -236,22 +237,7 @@ pub const Server = struct {
             const template_images = templateImages(srv);
             if (!template_images) log.line("warning: --vision: the chat template writes no image placeholder for an image part, so image requests will fail; serve with --chat-template naming a template that has an image path", .{});
         }
-        // Inkling 2's forced budget close ends the thought message and opens the model's text channel.
-        if (@import("chat_inkling2.zig").enabled(srv)) {
-            const end = text.tokenId("<|end_message|>");
-            const message = text.tokenId("<|message_model|>");
-            const content = text.tokenId("<|content_text|>");
-            if (end != null and message != null and content != null) {
-                srv.think_close = try a.dupe(u32, &.{ end.?, message.?, content.? });
-                srv.think_close_end = end;
-            } else srv.info.thinking_budget = false;
-            // a thought written as a message has no such close: forced, it is text, or breaks a grammar's value
-        } else if (if (srv.recipients) null else text.tokenId(if (minimax) reply_text.mm_markers.close else if (mistral_think) reply_text.mistral_markers.close else "</think>")) |end| {
-            const lead = try text.encode(a, "\n", false);
-            const trail = try text.encode(a, "\n\n", false);
-            srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });
-            srv.think_close_end = end;
-        }
+        try @import("tool_think.zig").setClose(srv, a, @import("chat_inkling2.zig").enabled(srv));
         // the header a memory prompt strips, encoded only where the engine serves learning
         if (srv.info.folded_memory) srv.empty_system_prefix = text.encode(a, "<|im_start|>system\n<|im_end|>\n", false) catch &.{};
         srv.info.thinking_applicable = srv.close_id != null;
