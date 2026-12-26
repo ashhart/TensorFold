@@ -232,6 +232,7 @@ const SynthOpts = struct {
     tamper_shard_byte: bool = false,
     tamper_tensor_sha: bool = false,
     bad_config_qc: bool = false,
+    source_config: ?[]const u8 = null, // the model's own config.json, as the converter records it
     write_competing_v1: bool = false,
 };
 
@@ -328,10 +329,12 @@ fn writeSynthV2(a: std.mem.Allocator, io: std.Io, tmp: std.testing.TmpDir, sub: 
     _ = std.fmt.bufPrint(&whex, "{x}", .{wdig}) catch unreachable;
     if (opt.tamper_weights_sha) whex[0] = if (whex[0] == 'a') 'b' else 'a';
 
+    const model = if (opt.source_config) |c| try std.fmt.allocPrint(a, "\"model\":{{\"config_sha256\":\"{s}\",\"model_type\":\"test_v2\"}},", .{shaHexSlices(&.{c})}) else "";
+    const files = if (opt.source_config != null) try std.fmt.allocPrint(a, ",\"source_files\":{{\"config.json\":{{\"bytes\":{d},\"sha256\":\"{s}\"}}}}", .{ cfg_text.len, shaHexSlices(&.{cfg_text}) }) else "";
     const unsigned = try std.fmt.allocPrint(
         a,
-        "{{\"format\":\"FITQ\",\"meta\":{{\"names\":{{\"embedding\":\"e\",\"experts\":\"x\",\"head\":\"h\",\"layers\":\"l\"}},\"partial\":null,\"shards\":{s},\"signature\":\"{s}\",\"snapshot\":\"2.0-dev\",\"tensor_sha256\":{s},\"weights_sha256\":\"{s}\"}},\"tensors\":{s},\"tile_order\":\"{s}\",\"version\":2}}",
-        .{ shards_json.items, zeros64, tsha.items, whex, tensors.items, opt.tile_order },
+        "{{\"format\":\"FITQ\",\"meta\":{{{s}\"names\":{{\"embedding\":\"e\",\"experts\":\"x\",\"head\":\"h\",\"layers\":\"l\"}},\"partial\":null,\"shards\":{s},\"signature\":\"{s}\",\"snapshot\":\"2.0-dev\"{s},\"tensor_sha256\":{s},\"weights_sha256\":\"{s}\"}},\"tensors\":{s},\"tile_order\":\"{s}\",\"version\":2}}",
+        .{ model, shards_json.items, zeros64, files, tsha.items, whex, tensors.items, opt.tile_order },
     );
     const signed = try signManifest(a, unsigned);
     if (opt.tamper_sig) {
@@ -565,4 +568,26 @@ test "FITQ 2.0 golden: checked-in mixed16 fixture verifies manifest, shard align
             for (rot, back) |want, got| try t.expectApproxEqAbs(want, @as(f32, @floatCast(got)), 1e-5);
         }
     }
+}
+
+test "FITQ 2.0 folder: config.json as the converter publishes it opens, and drafters pair with the original's digest" {
+    const io = t.io;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const original = "{\"model_type\":\"test_v2\"}";
+    const built = try writeSynthV2(a, io, tmp, "published", .{ .source_config = original });
+    var why: fitq.Why = .{};
+    var info = (try fitq.folder.detectModel(t.allocator, io, built.dir, .{ .why = &why })).?;
+    defer info.deinit();
+    var want: [32]u8 = undefined;
+    Sha256.hash(original, &want, .{});
+    try t.expectEqualSlices(u8, &want, &info.config_sha256);
+
+    // Planted control: another config.json is refused, with or without the sibling file check.
+    try tmp.dir.writeFile(io, .{ .sub_path = "published/config.json", .data = "{\"model_type\":\"test_v2\",\"quantization_config\":{\"manifest\":\"fitq_manifest.json\",\"quant_method\":\"fitq\",\"version\":\"2.0\"}}" });
+    for ([_]bool{ true, false }) |check|
+        try t.expectError(error.SourceFileMismatch, fitq.folder.detectModel(t.allocator, io, built.dir, .{ .check_source_files = check, .why = &why }));
 }
