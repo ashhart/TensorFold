@@ -83,6 +83,10 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .url = "http://127.0.0.1:9" } } },
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .link = "en7" } } },
         .{ "--mcdma-produce", .{ .confidential = true, .remote_prefill = .{ .produce = "en7" } } },
+        .{ "--myelin", .{ .confidential = true, .myelin = true } },
+        .{ "--myelin-day0", .{ .confidential = true, .myelin_day0 = true } },
+        .{ "--myelin-cache-dir", .{ .confidential = true, .myelin_cache_dir = "/tmp/myelin-cache" } },
+        .{ "--allow-myelin-install", .{ .confidential = true, .allow_myelin_install = true } },
     };
     for (sent) |c| {
         try t.expectEqualStrings(c[0], confidential.kept(c[1]).?);
