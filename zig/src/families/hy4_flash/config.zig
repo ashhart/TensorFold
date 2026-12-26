@@ -172,7 +172,9 @@ pub const Model = struct {
             .dfly21 => {
                 const block = self.dfly_block_size orelse return error.BadDraftGeometry;
                 const slots = self.dfly_logit_correction_num_slots orelse return error.BadDraftGeometry;
-                if (block < 2 or slots < block - 1 or (self.dfly_logit_correction_rank orelse 0) == 0 or
+                const rank = self.dfly_logit_correction_rank orelse 0;
+                // a draft frame holds the correction's rows in hidden_size columns
+                if (block < 2 or slots < block - 1 or rank == 0 or rank > self.text_config.hidden_size or
                     self.dfly_logit_correction_intermediate_size == 0) return error.BadDraftGeometry;
                 return block - 1;
             },
@@ -366,6 +368,12 @@ test "Hy4 config takes DFly2.1 whole and refuses a mix of the two drafters" {
     const short = try std.mem.replaceOwned(u8, a, whole, "_num_slots\": 7", "_num_slots\": 6");
     defer a.free(short);
     try std.testing.expectError(error.BadDraftGeometry, parse(a, short));
+    var wide: [64]u8 = undefined;
+    const past = try std.fmt.bufPrint(&wide, "correction_rank\": {d}", .{m.value.text_config.hidden_size + 1});
+    const overrun = try std.mem.replaceOwned(u8, a, whole, "correction_rank\": 128", past);
+    defer a.free(overrun);
+    try std.testing.expect(!std.mem.eql(u8, whole, overrun));
+    try std.testing.expectError(error.BadDraftGeometry, parse(a, overrun));
     // Hy4.1-flash's config has no speculative_config; DFly2 still needs it for its block.
     const without = try std.mem.replaceOwned(u8, a, whole, "\"speculative_config\"", "\"other_config\"");
     defer a.free(without);

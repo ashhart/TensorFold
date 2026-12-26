@@ -462,13 +462,13 @@ fn releaseAndDiskScatterLifecycle() !void {
 }
 
 /// A pass that held every draft is saved and restored; one more than the drafter makes is refused.
-fn fullDraftsLifecycle(first: u32) !void {
+fn fullDraftsLifecycle(first: u32, most: u32) !void {
     const at: u32 = 4;
     var f: LifecycleFixture = undefined;
     try f.init(std.testing.allocator);
     defer f.deinit();
     f.metal.draft.first = first;
-    const most = f.metal.draft.drafts();
+    try std.testing.expectEqual(most, f.metal.draft.drafts()); // of the fixture's two slots
     try f.stand(&.{ 10, 20, 30, 40, 50 });
     f.cache.held[0..2].* = .{ 77, 78 };
     f.cache.nheld = most;
@@ -485,7 +485,8 @@ fn fullDraftsLifecycle(first: u32) !void {
 
 test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly2 and DFly2.1" {
     if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
-    for ([_]u32{ 1, 0 }) |first| try fullDraftsLifecycle(first);
+    try fullDraftsLifecycle(1, 1);
+    try fullDraftsLifecycle(0, 2);
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
