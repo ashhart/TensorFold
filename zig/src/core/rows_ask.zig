@@ -16,6 +16,7 @@ pub const Op = enum {
     scope_drop,
     export_state, // the scope's longest state matching the prompt, written into a bundle
     import_state, // a bundle's state read into the scope's store
+    park_one, // a session's own RAM states expire between rounds; a disk tier keeps them (prompt_park.zig)
 
     pub fn quiescent(op: Op) bool {
         return op == .flush or op == .forget_one;
@@ -97,6 +98,7 @@ pub const Ask = struct {
                 a.freed = r.forgetAll();
             },
             .forget_one => return @import("prompt_forget.zig").answer(a, s),
+            .park_one => return @import("prompt_park.zig").answer(a, s),
             .flush => return flush(a, s),
         }
         a.out = rows.read.resumable(s, a.prompt, starts, spans);
@@ -110,6 +112,10 @@ pub const Ask = struct {
         defer a.done.store(true, .release);
         if (a.op == .forget_one) {
             @import("prompt_forget.zig").answerShared(a, s);
+            return true;
+        }
+        if (a.op == .park_one) {
+            a.failed = error.ParkUnsupported; // pool pages have no disk tier: nothing parks
             return true;
         }
         if (a.op == .flush) {
