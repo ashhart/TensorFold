@@ -358,8 +358,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
                 const last = cut.stop == ids.len;
                 const next = ids[cut.stop..@min(ids.len, cut.stop + rows)];
-                // A regular single-lane pass already has a decoded-row lookahead owner. Only paths
-                // without that cross-step window need the lane's separate exact-ID cache.
+                // Reuse the inner lookahead on ordinary lanes; otherwise keep one lane-owned cache.
                 const decoded_owner = self.engine.ngram.prepared_rows and self.engine.loop == null and self.dflash == null and self.ranks == null;
                 var prepared_step = try l.prepared_ple.beginStep(self.engine.ngram.hash, l.seq.history[0..], ids[at..cut.stop]);
                 var ahead = if (decoded_owner) @as(@import("cuda_ple_ahead.zig").NS(S).Ahead, .{}) else self.engine.ngram.warmAsyncWithPrepared(ids, cut.stop, @min(ids.len, cut.stop + rows), if (self.engine.ngram.prepared_rows) prepared_step.aheadRows() else null);

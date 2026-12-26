@@ -109,8 +109,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
 
-            /// Keep the matching suffix of a consumed window in the existing gather's buffers.
-            /// A missing suffix is gathered by the same Ngram.rows worker, without repeating its prefix.
+            /// Keep a matching suffix in existing gather buffers; gather only missing rows.
             pub fn start(a: *Next, gpa: std.mem.Allocator, ngram: *const ple.Ngram, history: []const i64, next: []const u32) void {
                 if (next.len == 0) return;
                 a.join();
