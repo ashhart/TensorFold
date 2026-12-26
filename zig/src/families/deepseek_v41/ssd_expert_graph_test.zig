@@ -268,6 +268,15 @@ test "dsv41 ssd graph: planSegments splits SSD boundaries and refuses boundary i
         .{ .triton = false, .name = "branch_join", .join = true, .args = &.{} },
     };
     try t.expectError(error.SsdBoundaryInsideBranch, ssd_graph.planSegments(t.allocator, &bad));
+
+    // Combined join + fork closes the prior branch and opens a new one before the SSD boundary.
+    const join_then_fork = [_]calls.Call{
+        .{ .triton = false, .name = "branch_open", .fork = true, .args = &.{} },
+        .{ .triton = false, .name = "branch_handoff", .join = true, .fork = true, .args = &.{} },
+        .{ .triton = false, .name = "glue.ssd_ensure", .glue = true, .args = &.{} },
+        .{ .triton = false, .name = "branch_close", .join = true, .args = &.{} },
+    };
+    try t.expectError(error.SsdBoundaryInsideBranch, ssd_graph.planSegments(t.allocator, &join_then_fork));
 }
 
 test "dsv41 ssd graph: EXL3 piecewise graph replays across continuous LRU evictions without recapture" {

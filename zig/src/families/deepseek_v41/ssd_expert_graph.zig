@@ -43,8 +43,8 @@ pub fn planSegments(allocator: std.mem.Allocator, cs: []const calls.Call) !Plan 
     var branch_open = false;
     var seg_start: usize = 0;
     for (cs, 0..) |*c, i| {
-        if (c.fork) branch_open = true;
         if (c.join) branch_open = false;
+        if (c.fork) branch_open = true;
         if (isSsdBoundary(c)) {
             if (branch_open) return error.SsdBoundaryInsideBranch;
             try segs.append(allocator, .{ .start = seg_start, .end = i });
@@ -68,7 +68,7 @@ pub const Stats = struct {
     glue_runs: u64 = 0,
 };
 
-/// Generic piecewise graph engine plugging into `cuda.graph_cache.Cache(Key)` with zero re-capture across evictions.
+/// Piecewise graph engine for `cuda.graph_cache.Cache(Key)` with zero re-capture across evictions.
 pub fn EngineFor(comptime Backend: type) type {
     return struct {
         const Self = @This();
