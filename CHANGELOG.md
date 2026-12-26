@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#11921` **Ling (Metal):** Add lossless BF16/FP8 Metal 3/4 NAX engine with CSA indexer, vision support, and EP=2 TB5 RDMA exact half-split handshake (thanks `@cantkow`).
+
 - **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
 
 - **HIP Serving**: Skip full-vocabulary penalty sweeps for short replies (`<= V/16`) with exact per-token deduplication (#12031).
