@@ -97,6 +97,7 @@ test {
     _ = @import("tool_parse_work_test.zig");
     _ = @import("tool_span_close_test.zig");
     _ = @import("tool_value_closers_test.zig");
+    _ = @import("tool_quoted_openers_test.zig");
 }
 
 test "a call the end token left open closes when it parses whole" {
