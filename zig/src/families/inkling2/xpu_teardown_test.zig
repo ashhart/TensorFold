@@ -25,6 +25,9 @@ var next_handle: usize = 0x1000;
 var picture: usize = 0; // the encoder's last picture rows
 var drain_fails_after_splice = false;
 var live: usize = 0;
+var copies_fail: usize = 0; // the next copies the driver refuses
+var fills_after_copy: usize = 0; // fills refused once a copy was
+var fills_fail: usize = 0;
 
 fn note(e: Event) void {
     events.append(std.heap.c_allocator, e) catch @panic("OOM");
@@ -67,6 +70,11 @@ fn memFree(_: ze.H, p: ?*anyopaque) callconv(.c) u32 {
 }
 
 fn appendCopy(_: ze.H, _: ?*anyopaque, src: ?*const anyopaque, _: usize, _: ze.H, _: u32, _: ?[*]ze.H) callconv(.c) u32 {
+    if (copies_fail > 0) {
+        copies_fail -= 1;
+        fills_fail = fills_after_copy;
+        return 0x70000001;
+    }
     if (picture != 0 and @intFromPtr(src) == picture) {
         note(.splice);
         sync_fails = drain_fails_after_splice;
@@ -83,7 +91,9 @@ fn appendLaunch(_: ze.H, _: ze.H, _: *const ze.GroupCount, _: ze.H, _: u32, _: ?
 }
 
 fn appendFill(_: ze.H, _: ?*anyopaque, _: *const anyopaque, _: usize, _: usize, _: ze.H, _: u32, _: ?[*]ze.H) callconv(.c) u32 {
-    return 0;
+    if (fills_fail == 0) return 0;
+    fills_fail -= 1;
+    return 0x70000001;
 }
 
 fn hostSync(_: ze.H, _: u64) callconv(.c) u32 {
@@ -138,6 +148,9 @@ fn reset() void {
     sync_fails = false;
     drain_fails_after_splice = false;
     picture = 0;
+    copies_fail = 0;
+    fills_after_copy = 0;
+    fills_fail = 0;
 }
 
 /// Gives every weight under `v` a non-null address nothing reads, and the tile count the dispatchers check.
@@ -356,5 +369,38 @@ test "inkling2 xpu teardown: a release and a shutdown drain before they free a s
         } else x.b.backend().vtable.release(&x.b, &x.s);
         try expectDrainedBeforePictureFree();
         try t.expectEqual(Event.sync, events.items[before]);
+    }
+}
+
+/// A failed restore over the fixture: 1 fill failing after the copy fails the reset too, 0 lets it zero the slot.
+fn resumeAfterFailedRestore(fills: usize) !void {
+    var x: Served = undefined;
+    reset();
+    try x.init(16);
+    defer x.deinit();
+    x.f.o.pool.used[1] = true; // slot 1 holds the saved first 8 tokens
+    var saved: @import("xpu_backend.zig").Saved = .{ .snap = .{ .slot = 1, .at = 8 } };
+    x.s.reuse = .{ .saved = &saved, .at = 8 };
+    copies_fail = 1; // the restore stops at its first copy, the slot part-written
+    fills_after_copy = fills;
+    if (fills == 1) {
+        try t.expectError(error.ZeFailed, x.prefill());
+        try t.expect(x.b.slotOfStream(&x.s) == null and !x.f.o.pool.used[0]);
+    } else {
+        try x.prefill(); // the prompt runs from 0 over zeroed state
+        try t.expect(x.s.reuse_failed and x.s.cached == 0);
+        x.b.backend().vtable.release(&x.b, &x.s);
+    }
+}
+
+test "inkling2 xpu teardown: a failed resume re-zeroes its slot, and a failed re-zero refuses and frees the slot" {
+    for ([_]usize{ 0, 1 }) |fills| {
+        // in a child: the refused copy and fill are logged as errors, which fail any test that logs them
+        const pid = std.c.fork();
+        try t.expect(pid >= 0);
+        if (pid == 0) std.c._exit(if (resumeAfterFailedRestore(fills)) 0 else |_| 1);
+        var status: c_int = 0;
+        try t.expectEqual(pid, std.c.waitpid(pid, &status, 0));
+        try t.expectEqual(@as(c_int, 0), status);
     }
 }
