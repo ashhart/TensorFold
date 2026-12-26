@@ -206,3 +206,37 @@ test "Qwen4 requested head rows: last and interior windows equal all-row logits 
     try t.expectEqual(used, f.e.scratch.used);
     try t.expect(slot.state.phase != .poisoned);
 }
+test "Qwen4 frames: native numeric one-row CUDA lanes flip parity in place and equal copied windows word for word" {
+    var f = try Fixture.open();
+    defer f.deinit();
+    const e = f.e;
+    const left = try e.lease();
+    const right = try e.lease();
+    const tokens = f.doc.value.tokens;
+    const v = e.c.vocab;
+    const baseline = try f.run(left, tokens);
+    try e.keep(left, tokens.len);
+    try left.state.reset();
+    try right.state.reset();
+    for (0..3) |r| {
+        try t.expectEqualSlices(u16, baseline[r * v ..][0..v], try f.run(left, tokens[r..][0..1]));
+        try e.keep(left, 1);
+        try t.expectEqual(@as(u1, @intCast((r + 1) % 2)), left.state.parityBit());
+    }
+    try t.expectEqualSlices(u16, baseline[3 * v ..][0 .. 2 * v], try f.run(left, tokens[3..5]));
+    try e.keep(left, 1);
+    try t.expectEqual(@as(u1, 0), left.state.parityBit());
+    _ = try f.run(left, tokens[4..5]);
+    try left.state.abort();
+    try t.expectEqual(@as(u1, 0), left.state.parityBit());
+    var p: cfg.Problem = .{};
+    for (4..tokens.len) |r| {
+        const shared = try f.arena.allocator().alloc(u16, 2 * v);
+        try e.forward(&.{ .{ .state = &left.state, .tokens = tokens[r..][0..1] }, .{ .state = &right.state, .tokens = tokens[r - 4 ..][0..1] } }, Capture{ .out = shared }, &p);
+        try t.expectEqualSlices(u16, baseline[r * v ..][0..v], shared[0..v]);
+        try t.expectEqualSlices(u16, baseline[(r - 4) * v ..][0..v], shared[v..]);
+        try e.keep(left, 1);
+        try e.keep(right, 1);
+    }
+    try t.expectEqual(@as(u1, @intCast((tokens.len - 4) % 2)), right.state.parityBit());
+}
