@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core (prompt cache)**: add opt-in cross-process shared-memory prompt-cache table and seqlock (`TF_KV_PAGE_SHM`) for exact multi-process prefix lookup.
+
 - **DeepSeek-V4.1 CUDA (TP=3 TFQ)**: support serving DeepSeek-V4.1 TFQ checkpoints across three tensor-parallel ranks with exact 128-column expert width slicing and optional omitted Engram tables.
 
 - Wire lossless `.tfsnap` GPU lane hibernation (`E-Snapshot` with fail-closed contract/key checks) and `--learn` persistence into NemoChonk CUDA serving lanes (#11874)
