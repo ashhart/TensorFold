@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen27 Metal: use precise sine and cosine on Metal YaRN RoPE (Fixes #11479) (#12035).
+
 - Tokenizer: index Tekken specials, add ASCII splitter fast paths, and pack vocab slab (#12021).
 
 - Tokenizer: replace Unigram hash-map trie with compact CSR trie and stack lattice (#12014).
