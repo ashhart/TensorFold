@@ -6,6 +6,7 @@ const config = @import("config.zig");
 
 const Quant = config.Quant;
 const cuts = @import("weights_cut.zig");
+const cuda_fitq2 = @import("cuda_fitq2.zig");
 const Span = cuts.Span;
 const Tensor = core.checkpoint.Tensor;
 
@@ -15,8 +16,8 @@ pub const Proj = cuda.qlinear.Weight;
 /// Gate, up and down: the dense MLP, the shared expert, and one bf16 routed expert.
 pub const Mlp = struct { gate: Proj, up: Proj, down: Proj };
 
-/// Routed experts: the grouped kernels' layout (exl3), or bf16 lane weights (no grouped bf16 kernel).
-pub const Routed = union(enum) { grouped: cuda.experts.Layer, lanes: []Mlp };
+/// Routed experts: grouped kernels (exl3/fp8), bf16 lanes, or FITQ 2.0 expert-partitioned kernels.
+pub const Routed = union(enum) { grouped: cuda.experts.Layer, lanes: []Mlp, fitq2: cuda_fitq2.Layer };
 
 /// One upload, by the checkpoint name it came from (tests find small tensors by it).
 pub const Named = struct { name: []u8, ptr: u64, len: usize };
@@ -142,9 +143,9 @@ pub const Reader = struct {
     pub fn linear(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
         if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
         return switch (r.c.format(module)) {
-            .bf16 => r.bf16(module, n, k),
+            .bf16, .fitq2 => r.bf16(module, n, k),
             .fp8_block128 => if (r.ck.has(try r.name(module, "weight_scale_inv"))) r.fp8Linear(module, n, k) else r.bf16(module, n, k),
-            .nvfp4, .fitq2 => error.LingFormat,
+            .nvfp4 => error.LingFormat,
             // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 or fp8 weights
             .exl3 => if (r.ck.has(try r.name(module, "trellis")))
                 .{ .exl3 = try r.exl3Linear(module, n, k) }
@@ -325,7 +326,10 @@ pub const Reader = struct {
     }
 
     /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span.
-    pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span) !Routed {
+    pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span, rank: u32, world: u32) !Routed {
+        if (r.c.quant == .fitq2 and r.ck.fitq != null) {
+            return .{ .fitq2 = try cuda_fitq2.loadLayer(r, i, count, width, dims, limit, rank, world) };
+        }
         const names = @import("names.zig");
         var b: [192]u8 = undefined;
         var pb: [224]u8 = undefined;
