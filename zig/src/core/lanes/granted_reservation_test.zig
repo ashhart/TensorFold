@@ -7,7 +7,7 @@ const t = std.testing;
 const a = t.allocator;
 const Cost = lanes.config.Cost;
 
-const Options = struct { batch_rows: u32 = 32, plain_guard: bool = false, hold_ms: ?f64 = null, legacy: bool = false };
+const Options = struct { batch_rows: u32 = 32, plain_guard: bool = false, hold_ms: ?f64 = null, legacy: bool = false, keep_probes: bool = false };
 
 /// A shared round's head streams with chosen last grants and cached chances; a row costs 9 + width ms, overhead 8 ms.
 const Setup = struct {
@@ -25,7 +25,7 @@ const Setup = struct {
 
     fn init(s: *Setup, o: Options, n: usize) !void {
         for (&s.costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 9 + @as(f64, @floatFromInt(w)) };
-        var m: lanes.Model = .{ .exact_width = 16, .drafts = 7, .mtp = true, .speculate = true, .speculate_early = false, .allocate_shared_drafts = true, .window_costs = &s.costs, .hidden_rows = true, .batch_rows = o.batch_rows, .max_streams = 4, .plain_guard = o.plain_guard, .draft_streams = true };
+        var m: lanes.Model = .{ .exact_width = 16, .drafts = 7, .mtp = true, .speculate = true, .speculate_early = false, .allocate_shared_drafts = true, .window_costs = &s.costs, .hidden_rows = true, .batch_rows = o.batch_rows, .max_streams = 4, .plain_guard = o.plain_guard, .draft_streams = true, .keep_probes = o.keep_probes };
         if (o.legacy) {
             m.limit_shared_drafts = true;
             m.mtp_step_ms = 0.5;
@@ -161,6 +161,61 @@ test "a historical zero grant consumes one probe tick per round at the configure
     }
 }
 
+test "keep_probes: a due probe after a grant of none keeps its drafts whatever its old chances price" {
+    const Case = struct {
+        chance: f64 = 0.01,
+        hold_ms: ?f64 = 1000,
+        plain_guard: bool = true,
+        keep: bool = true,
+        probes: bool = true,
+    };
+    const cases = [_]Case{
+        .{ .chance = 0.9 },
+        .{},
+        .{ .hold_ms = null }, // a drafter without hold costs, as ERNIE 5.5's
+        .{ .keep = false, .probes = false },
+        .{ .hold_ms = null, .plain_guard = false, .probes = false }, // without its wait no probe is ever due
+    };
+    for (cases) |c| {
+        var s: Setup = .{};
+        try s.init(.{ .plain_guard = c.plain_guard, .hold_ms = c.hold_ms, .keep_probes = c.keep }, 1);
+        defer s.deinit();
+        s.e.rule.k.depth_probe_every = 5;
+        s.history(0, 0, false, null);
+        try s.chain(0, &.{}, c.chance);
+        for (1..17) |round| { // five rounds' wait, then ten after a probe that was granted none
+            const probe: i64 = if (c.probes and (round == 5 or round == 15)) 2 else 0;
+            try t.expectEqualSlices(i64, &.{probe}, try s.budgets());
+        }
+    }
+}
+
+test "keep_probes: a stream granted some drafts, or never granted, is priced as without it" {
+    for ([_]bool{ false, true }) |keep| {
+        var s: Setup = .{};
+        try s.init(.{ .plain_guard = true, .keep_probes = keep }, 2);
+        defer s.deinit();
+        s.history(0, 3, false, null);
+        for (0..2) |i| try s.chain(i, &.{}, 0.01);
+        for (0..12) |_| try t.expectEqualSlices(i64, &.{ 0, 0 }, try s.budgets());
+    }
+}
+
+test "keep_probes: probes due in one round share the rows of one draft pass" {
+    var s: Setup = .{};
+    try s.init(.{ .batch_rows = 2, .plain_guard = true, .keep_probes = true }, 3);
+    defer s.deinit();
+    s.e.rule.k.depth_probe_every = 5;
+    for (0..3) |i| {
+        s.history(i, 0, false, null);
+        try s.chain(i, &.{}, 0.01);
+    }
+    for (1..6) |round| {
+        const probe: i64 = if (round == 5) 1 else 0;
+        try t.expectEqualSlices(i64, &.{ probe, probe, probe }, try s.budgets());
+    }
+}
+
 test "the shared hold's cap is cut over the depths reserved now" {
     var s: Setup = .{};
     try s.init(.{ .batch_rows = 8 }, 3); // three blocks of the deepest stream's three drafts would not fit eight rows
@@ -206,6 +261,18 @@ test "a stateful copy proposer is asked once a round, and its copy takes the rou
         try t.expectEqual(@as(usize, 1), ask.calls);
         try t.expectEqual(@as(i64, 0), out[0]);
     }
+}
+
+test "keep_probes: a copy ahead takes the round of a due probe" {
+    var s: Setup = .{};
+    try s.init(.{ .plain_guard = true, .keep_probes = true }, 1);
+    defer s.deinit();
+    s.e.rule.k.depth_probe_every = 1;
+    s.history(0, 0, false, null);
+    var ask: Ask = .{};
+    s.streams[0].proposer = .{ .ptr = &ask, .vtable = &.{ .propose = propose, .last_match = match, .priced = true } };
+    try t.expectEqualSlices(i64, &.{0}, try s.budgets());
+    try t.expectEqual(@as(usize, 1), ask.calls);
 }
 
 /// The drafter of drafted_test, pricing every held chain by 0.9 a draft and holding each hold to the grant's bound.

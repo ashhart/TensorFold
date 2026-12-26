@@ -80,6 +80,9 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     }
     if (limits) |l| {
         if (e.cfg.granted_depth) {
+            if (e.rule.k.keep_probes and e.rule.plain_guard) for (l.who, heads, out) |w, i, *budget| if (neural[i] and w.granted == 0) {
+                budget.* = @intCast(probs[i].len);
+            };
             try payReserved(e, l.who, probs, heads, sampled, bucket, out);
         } else if (e.rule.k.hold_costs.len > 0) try payPass(e, l.who, probs, heads, sampled, out);
     }
@@ -143,7 +146,7 @@ pub fn markTrimmed(who: depth.Who, kept: usize, offered: usize) void {
     for (kept..end) |j| st.seen[j] = st.depth_rounds;
 }
 
-/// Price only reserved holds; a historical zero-grant probe survives only if it received fresh rows.
+/// Price only reserved holds; a zero-grant probe survives if it received fresh rows, or by `keep_probes`.
 fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: []const usize, sampled: bool, bucket: u8, out: []i64) !void {
     depth.Rule.capPass(out, e.rule.batch_rows);
     if (e.rule.k.hold_costs.len == 0) return;
