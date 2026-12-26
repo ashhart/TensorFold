@@ -269,8 +269,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 old_ids = rows.remainingIdCount();
                 const available = @min(rows.remainingTokens().len, tokens.len - from);
                 if (available > 0) {
-                    // Keep the longest exact prefix even when a later candidate token diverges.
-                    // `matchingPrefix` already rejects a changed hash identity or starting history.
+                    // Keep the longest exact prefix; matchingPrefix validates hash and starting history.
                     reused = rows.matchingPrefix(g.hash, before[0..history_len], tokens[from .. from + available]);
                 }
                 if (reused > 0) {
@@ -428,9 +427,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{};
             }
             if (workerActive(g)) {
-                // Engine.forward may run under a serving-lane owner; it borrows that scheduling window.
-                // Do not join the outer worker or hash/copy an overlapping nested window. The next gather
-                // falls back to its normal exact hash path if no prepared window covers these rows.
+                // Nested Engine.forward borrows the lane window; uncovered rows use the original exact gather.
                 return .{};
             }
             const p = plan(g, tokens, from, to, existing);
@@ -446,8 +443,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .discarded_ids = p.discarded_ids,
             };
             const worker = makeWorker(g, tokens, from, p, existing) catch {
-                // Allocation failure keeps the cached prefix and hints only the missing suffix. The next gather
-                // computes exact IDs through the unchanged gather path because this fallback owns no row buffer.
+                // Allocation failure keeps the prefix; the original gather computes the missing suffix.
                 var fallback = warmAsyncPlain(g, tokens, from + p.reused_tokens, to);
                 fallback.preserve_existing = retained > 0;
                 fallback.retained_tokens = p.reused_tokens;

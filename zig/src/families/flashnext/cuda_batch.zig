@@ -506,8 +506,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (!self.prepared and !self.staged) try s.ready();
                     const emb = s.hostEmb(n);
                     const xs = s.hostXs(n);
-                    // The existing decoded-row lookahead owns eligible lone prompt passes. Otherwise
-                    // the lane may supply prepared IDs to the existing gather; shared passes gather exactly as before.
+                    // Only lone prompts use prepared IDs; shared passes keep the original gather.
                     var gather: Gather = .{ .ngram = self.m.ngram, .history = self.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = self.io, .lanes = self.lanes, .prepared_ple = if (self.lanes.len == 0) self.seq.prepared_ple else null };
                     const own = !self.prepared and !self.staged and self.lanes.len == 0 and self.m.loop == null;
                     const ahead = if (self.ahead) |a| own and (a.covers(self.seq.history[0..], ids) or (self.m.ngram.prepared_rows and a.matchingPrefix(self.seq.history[0..], ids) > 0)) else false;

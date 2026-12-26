@@ -8,8 +8,7 @@ pub fn Module(comptime Hash: type, comptime max_n: usize, comptime lastIds: anyt
             hash: Hash,
             /// Owned so the cache remains valid across scheduler yields and stream resume.
             tokens: []u32,
-            /// The first not-yet-consumed row in this owned window.
-            /// Consumed prefixes are dropped by slicing the owned view; no row payload moves.
+            /// First unconsumed row in this owned window; slicing drops consumed prefixes.
             offset: usize = 0,
             history_before: [max_n]i64 = undefined,
             history_after: [max_n]i64 = undefined,
@@ -81,8 +80,7 @@ pub fn Module(comptime Hash: type, comptime max_n: usize, comptime lastIds: anyt
 
             pub const CopyBytes = struct { tokens: usize = 0, ids: usize = 0 };
 
-            /// Append newly hashed rows. Reclaim the consumed front only when there is insufficient
-            /// tail room, so storage is bounded by the largest live window rather than prompt length.
+            /// Append new rows; reclaim the consumed front only when tail capacity is insufficient.
             pub fn appendSuffix(p: *PreparedRows, suffix: *PreparedRows, keep: usize, copied: *CopyBytes) !void {
                 if (p.offset > p.tokens.len or keep > p.tokens.len - p.offset or suffix.offset != 0 or
                     !eqlHash(p.hash, suffix.hash)) return error.UnexpectedTensor;

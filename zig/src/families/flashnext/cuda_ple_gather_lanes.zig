@@ -113,8 +113,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const a = std.testing.allocator;
         const io = std.testing.io;
         const base = "layers.1.ple.ple_embedding.ngram_embedding";
-        // The served checkpoint has four PLE heads, so each table row is a
-        // quarter of the full embedding width.
+        // PLE table rows contain one quarter of the full embedding width.
         const fixture_ple_dim = dims;
         const fixture_row_width = fixture_ple_dim / 4;
         const config = std.fmt.comptimePrint(
