@@ -5,6 +5,7 @@ const tool_params = @import("tool_params.zig");
 const tool_kinds = @import("tool_kinds.zig");
 const tool_schema = @import("tool_schema.zig");
 const reply_text = @import("reply_text.zig");
+const closers = @import("tool_closers.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -35,7 +36,9 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
             },
             .outside => {},
         }
-        const e = reply_text.findTag(text, at + open.len, close) orelse {
+        // a call list's closer is the first outside its strings (one inside a string is text); prose's the first
+        const listed = std.mem.startsWith(u8, std.mem.trimStart(u8, text[at + open.len ..], " \t\r\n"), "[");
+        const e = (if (listed) closers.found(closers.pastQuotes(text, at + open.len, close, finished)) else reply_text.findTag(text, at + open.len, close)) orelse {
             if (!finished) { // the stream's parser resumes where it stopped: it must meet the calls so far as DSML
                 end = at;
                 const early = try calls(a, text[at + open.len ..], &schemas);

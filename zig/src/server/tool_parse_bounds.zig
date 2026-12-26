@@ -2,6 +2,7 @@
 const std = @import("std");
 const reply_code = @import("reply_code.zig");
 const tool_closers = @import("tool_closers.zig");
+const tool_json_close = @import("tool_json_close.zig");
 
 fn findCI(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
@@ -87,4 +88,21 @@ pub fn nsOpenedBefore(text: []const u8, from: usize, closer: usize, code: *reply
         at = s + 1;
     }
     return null;
+}
+
+/// Gemma 4's ``<tool_call|>`` from `from`, outside its ``<|"|>`` strings: a closer a string holds is its text.
+pub fn gemmaClose(text: []const u8, from: usize, final: bool) tool_closers.Past {
+    return tool_closers.pastValues(text, from, "<tool_call|>", "<|\"|>", "<|\"|>", final);
+}
+
+/// Whether the payload from `at` leads with JSON, as ``tool_json_close.Closer`` decides it.
+pub fn jsonLed(text: []const u8, at: usize) bool {
+    const lead = std.mem.trimStart(u8, text[@min(at, text.len)..], " \t\r\n");
+    return lead.len > 0 and (lead[0] == '{' or lead[0] == '[');
+}
+
+/// Closer of the JSON-led namespaced envelope `<NAME:tool_call>` at `s` (NAME ending at `j`), outside its strings.
+pub fn nsJsonClose(a: std.mem.Allocator, text: []const u8, s: usize, j: usize) std.mem.Allocator.Error!?usize {
+    var c: tool_json_close.Closer = .{ .at = j + 11, .tag = try std.mem.concat(a, u8, &.{ "</", text[s + 1 .. j + 11] }), .spans = false };
+    return c.next(text, true);
 }
