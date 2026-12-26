@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add native Zig session receipt-chain verifier (`tensorfold session verify-chain`) with fail-closed Ed25519 `--pubkey` enforcement and bounded JSON nesting (#11841, @bikepresentball)
+
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
 
 - **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
