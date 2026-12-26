@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: add exact sm_121 BF16 dense prompt projection tiles (`tf_q4wide_bf16_64`, `_32`, `_tiny`) reusing shared panels across 8x4 products (2.2x cold 2K prefill under `TF_QWEN4_WIDE_PREFILL=1`) (#8311).
+
 - **Tools (benchmark tests)**: use `signal.raise_signal(signal.SIGTERM)` in `tools/tests/test_bench_agent_traces.py` so Windows runs the Python SIGTERM cleanup handler instead of terminating the test runner.
 
 - Tools: add fail-closed HIP and XPU static kernel safety gate (tools/zig/hip_xpu_safety_check.py) covering device-0 hardcodes, single-device static caches, int32 global index wraps, and lossy fast math (#11932).
