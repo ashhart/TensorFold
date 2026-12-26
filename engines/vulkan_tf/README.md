@@ -53,6 +53,7 @@ Set `VULKAN_TF_INK2_PREFILL_CHUNK` to `4096` or `8192` to benchmark larger chunk
 The default is `2048`.
 On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF_NATIVE_BF16=1` sends BF16 projections and BF16 drafter heads through the native BF16 GEMM.
 Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
+An Intel integrated GPU that still runs SIMD8 (before Xe2) has no matrix engine, so cooperative matrices its driver reports are left off and the SIMD kernels run, as on a device without them; `VULKAN_TF_INTEL_IGPU_COOPMAT=1` keeps them. Every other device is unchanged.
 `VULKAN_TF_GDN_CHUNK_SCAN=1` runs the Gated DeltaNet prefill recurrence over 16-row prefetched chunks with the default scan's per-row arithmetic; any other value keeps the default scan.
 
 The server refuses a request that a web page on another origin makes (403), and on a loopback address it also refuses a request whose `Host` does not name this machine, so a page the user visits can neither drive the model nor read its replies. Replies carry no `Access-Control-Allow-Origin` header unless `VULKAN_TF_CORS_ORIGIN` names one origin to allow, exactly as a browser sends it, for example `VULKAN_TF_CORS_ORIGIN=http://localhost:3000`. Clients that are not browsers, such as curl and the OpenAI SDKs, send no `Origin` and are served as before.
