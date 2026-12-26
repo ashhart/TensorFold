@@ -54,6 +54,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
 
+- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
+
 - **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
 
 - perf(server): decode streamed BPE tokens in one pass and write OpenAI SSE text chunks from kept frames without hot-path allocations (#11784).
@@ -379,8 +381,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA graph cache: retry graph capture with bounded exponential backoff after transient failures instead of permanently disabling graphs (#11378).
 
 - Add pure-Zig native GGUF CPU serving with fail-closed RoPE/metadata admission, native GGUF tokenizer provenance, and explicit GPU refusal (#10996).
-
-- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
 
 - CUDA attention: share tensor-core fold helpers while preserving attention arithmetic (#11376).
 
