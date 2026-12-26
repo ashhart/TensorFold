@@ -33,7 +33,23 @@ pub const State = struct {
         };
     }
 
+    /// Formats cumulative SSD expert cache stats for shutdown logs and device receipts.
+    pub fn formatStats(stats: ssd_rt.CumulativeStats, buf: []u8) ![]const u8 {
+        const read_mib = @as(f64, @floatFromInt(stats.bytes_read)) / (1024.0 * 1024.0);
+        return std.fmt.bufPrint(
+            buf,
+            "ensures={d}, hits={d}, misses={d}, evictions={d}, read_mib={d:.1}",
+            .{ stats.ensure_calls, stats.hits, stats.misses, stats.evictions, read_mib },
+        );
+    }
+
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
+        if (!quiet) {
+            var sb: [160]u8 = undefined;
+            if (formatStats(self.runtime.stats, &sb)) |line| {
+                log.info("dsv41 ssd_experts: stats ({s})", .{line});
+            } else |_| {}
+        }
         self.releaseAfterSync();
         self.ids_host.deinit(gpa);
         self.runtime.deinit();
