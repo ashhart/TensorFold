@@ -5,6 +5,7 @@ const fwd = @import("xpu_forward.zig");
 const glue = @import("xpu_glue.zig");
 const attention = @import("xpu_attention.zig");
 const state = @import("xpu_state.zig");
+const kept = @import("xpu_kept_states.zig");
 const dsr = @import("xpu_dspark_run.zig");
 const dsp = @import("xpu_dspark.zig");
 const logrow = @import("xpu_logrow.zig");
@@ -28,7 +29,7 @@ pub const Encoder = struct {
 };
 
 /// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
-pub const Saved = struct { snap: state.Snap };
+pub const Saved = kept.Saved;
 
 /// Dev as the forward takes it (with its `Pool`); `Loaded` the weights `xpu_weights` made.
 pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
@@ -202,28 +203,6 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             b.drawn[h % token_ring] = token;
             b.next += 1;
             return h;
-        }
-
-        fn resumeSaved(b: *Self, s: *lanes.Stream, slot: u32) !u32 {
-            const saved = s.reuse.saved orelse return 0;
-            const k: *const Saved = @ptrCast(@alignCast(saved));
-            if (k.snap.at != s.reuse.at or k.snap.at == 0 or k.snap.at >= s.prompt().len) {
-                s.reuse_failed = true;
-                return 0;
-            }
-            b.p.pool.restore(k.snap, slot) catch {
-                try b.p.pool.reset(slot);
-                s.reuse_failed = true;
-                return 0;
-            };
-            if (b.p.drafter) |d| d.copy(k.snap.slot, slot, k.snap.at) catch {
-                try b.p.pool.reset(slot);
-                d.reset(slot);
-                s.reuse_failed = true;
-                return 0;
-            };
-            s.cached = k.snap.at;
-            return k.snap.at;
         }
 
         fn opening(b: *Self, s: *lanes.Stream) !*Lane {
@@ -548,53 +527,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             .reports_fill = true,
         };
 
-        /// The stream's slot at `at` tokens, kept in a free slot for a later prompt.
-        pub fn saveState(b: *Self, owner: ?*anyopaque, at: u32) !*Saved {
-            const s: *const lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-            const l = try b.laneOf(s);
-            if ((l.fill orelse l.len) != at) return error.NotAtMark;
-            if (b.p.streams != 0 and b.keptStates() + b.p.streams + 1 >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
-            const saved = try b.gpa.create(Saved);
-            errdefer b.gpa.destroy(saved);
-            const slot = b.slotOf(s).?;
-            saved.* = .{ .snap = try b.p.pool.save(slot, at) };
-            errdefer b.p.pool.drop(saved.snap);
-            if (b.p.drafter) |d| try d.copy(slot, saved.snap.slot, at);
-            return saved;
-        }
-
-        /// A kept state onto the owner's slot at its position (the prompt cache's restore before a prompt runs).
-        pub fn restoreState(b: *Self, owner: ?*anyopaque, saved: *const Saved) !void {
-            const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-            const l = try b.laneOf(s);
-            const slot = b.slotOf(s).?;
-            try b.p.pool.restore(saved.snap, slot);
-            if (b.p.drafter) |d| try d.copy(saved.snap.slot, slot, saved.snap.at);
-            l.len = saved.snap.at;
-            if (l.fill != null) {
-                l.fill = saved.snap.at;
-                s.fill_at.store(saved.snap.at, .monotonic);
-            }
-        }
-
-        /// What a kept state takes on the card: a whole pool slot, whatever its position.
-        pub fn snapBytes(b: *const Self, _: u32) u64 {
-            return b.p.pool.shape.slotBytes() + if (b.p.drafter) |d| d.g.slotBytes(d.st.cap) else 0;
-        }
-
-        /// Kept states the pool holds now: the slots no stream owns and no one has free.
-        pub fn keptStates(b: *const Self) u32 {
-            var n: u32 = 0;
-            for (b.p.pool.used[0..b.p.pool.nslots], 0..) |u, i| if (u and b.streams[i] == null) {
-                n += 1;
-            };
-            return n;
-        }
-
-        pub fn dropState(b: *Self, saved: *Saved) void {
-            if (b.p.drafter) |d| d.reset(saved.snap.slot);
-            b.p.pool.drop(saved.snap);
-            b.gpa.destroy(saved);
-        }
+        const K = kept.Kept(Self);
+        const resumeSaved = K.resumeSaved;
+        pub const saveState = K.saveState;
+        pub const restoreState = K.restoreState;
+        pub const snapBytes = K.snapBytes;
+        pub const keptStates = K.keptStates;
+        pub const dropState = K.dropState;
     };
 }
