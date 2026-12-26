@@ -2,9 +2,13 @@
 #include "../nax.h"
 using namespace tfp;
 
-// Defines: TF_PROMPT_ATTENTION, DH, NQ, G, KVH, SCALE; WINDOW/RING unless TF_RUNTIME_WINDOW; optional TF_SINKS.
+// Defines: TF_PROMPT_ATTENTION, DH, NQ, G, KVH, SCALE; TF_SINKS, TF_RUNTIME_WINDOW, TF_BLOCK_BITMAP, TF_HEAD_MAJOR.
 
+#ifdef TF_HEAD_MAJOR
+constant constexpr int LD = DH;
+#else
 constant constexpr int LD = KVH * DH;
+#endif
 constant constexpr float kMasked = -3.402823466e+38f;
 constant constexpr float kLog2e = 1.44269504089f;
 
@@ -75,16 +79,33 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
                                     const device bfloat* V [[buffer(2)]], device bfloat* O [[buffer(3)]],
 #ifdef TF_RUNTIME_WINDOW
                                     constant int4& P [[buffer(4)]],
+#elif defined(TF_HEAD_MAJOR)
+                                    constant int3& P [[buffer(4)]],
 #else
                                     constant int2& P [[buffer(4)]],
 #endif
 #ifdef TF_SINKS
                                     const device bfloat* SINKS [[buffer(5)]],
+#elif defined(TF_BLOCK_BITMAP)
+                                    const device uint* SEL [[buffer(5)]],
+#elif defined(TF_HEAD_MAJOR)
+                                    const device int* HI [[buffer(5)]],
 #endif
                                     uint sg [[simdgroup_index_in_threadgroup]],
                                     uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
+#ifdef TF_BLOCK_BITMAP
+  static_assert(G == 16, "a 16-row fragment is one row's query heads");
+  const int R = P.x, p0 = P.y;
+  const int kv = int(tg.y);
+  const int r0 = int(tg.x) * (RT / G);
+  const int t_rows = min(RT / G, R - r0); // positions in the tile
+  const int qs = NQ * DH;
+  const device bfloat* q = Q + r0 * qs + kv * G * DH;
+#else
 #ifdef TF_RUNTIME_WINDOW
   const int R = P.x, p0 = P.y, window = P.z, ring = P.w;
+#elif defined(TF_HEAD_MAJOR)
+  const int R = P.x, p0 = P.y, cap = P.z;
 #else
   const int R = P.x, p0 = P.y;
 #endif
@@ -93,8 +114,14 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
   const int q_rows = min(RT, R - r0);
   const int qs = NQ * DH;
   const device bfloat* q = Q + r0 * qs + qh * DH;
+#endif
+#ifdef TF_HEAD_MAJOR
+  const device bfloat* kc = K + long(kv) * cap * DH;
+  const device bfloat* vc = V + long(kv) * cap * DH + int(sg) * 64;
+#else
   const device bfloat* kc = K + kv * DH;
   const device bfloat* vc = V + kv * DH + int(sg) * 64;
+#endif
   const short2 home = frag_home(ushort(lane));
   threadgroup PT pt[RT * PP];
   threadgroup float rowmax[NS][RT];
@@ -102,11 +129,32 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
   TF_UNROLL
   for (short i = 0; i < 8; i++) acc[i] = frag<float>(0);
   float top[4] = {kMasked, kMasked, kMasked, kMasked}, total[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#ifdef TF_BLOCK_BITMAP
+  const int first_pos = p0 + r0, last_pos = p0 + r0 + t_rows - 1; // the tile's last key
+  const device uint* sel = SEL + long(r0) * KVH * WORDS + kv * WORDS;
+#elif defined(TF_HEAD_MAJOR)
+  const int first_pos = p0 + r0, last_pos = WINDOW ? HI[r0 + q_rows - 1] : p0 + r0 + q_rows - 1; // the tile's last key
+#else
   const int first_pos = p0 + r0, last_pos = p0 + r0 + q_rows - 1; // the tile's last key
+#endif
 #ifdef TF_RUNTIME_WINDOW
   for (int kb = max(0, first_pos - (window - 1)) / BKT; kb <= last_pos / BKT; kb++) {
     const int kpos = kb * BKT + int(sg) * KS;
     const device bfloat* kblk = kc + long(kpos % ring) * LD;
+#elif defined(TF_BLOCK_BITMAP)
+  for (int kb = 0; kb <= last_pos / BKT; kb++) {
+    const int ib = kb * BKT / 128; // the index block of these keys
+    bool any = false;
+    for (int r = 0; r < t_rows; r++) any = any || ((sel[long(r) * KVH * WORDS + ib / 32] >> (ib % 32)) & 1u);
+    if (!any) continue; // uniform across the threadgroup: every thread reads the same words
+    bool kept[4];
+    TF_UNROLL
+    for (short j = 0; j < 4; j++) {
+      const int rl = (home.y + 8 * j) / G;
+      kept[j] = rl < t_rows && ((sel[long(rl) * KVH * WORDS + ib / 32] >> (ib % 32)) & 1u);
+    }
+    const int kpos = kb * BKT + int(sg) * KS;
+    const device bfloat* kblk = kc + long(kpos) * LD;
 #else
   const int lo = WINDOW ? max(0, first_pos - WINDOW + 1) : 0;
   for (int kb = lo / BKT; kb <= last_pos / BKT; kb++) {
@@ -122,7 +170,11 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
       const frag<bfloat> k1 = blk<true>(kblk, LD, 16, 16 * d, home);
       TF_UNROLL
       for (short h = 0; h < 2; h++) { // rows past q_rows read inside the chunk's buffer; their outputs stay unwritten
+#ifdef TF_BLOCK_BITMAP
+        const frag<bfloat> qf = blk<false>(q + h * qs, DH, 0, 16 * d, home);
+#else
         const frag<bfloat> qf = blk<false>(q, qs, 16 * h, 16 * d, home);
+#endif
         mma_16x32<false, true>(s[2 * h], s[2 * h + 1], qf, k0, k1);
       }
     }
@@ -130,13 +182,24 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
     for (short i = 0; i < 4; i++) {
       TF_UNROLL
       for (short e = 0; e < 8; e++) {
+#ifdef TF_BLOCK_BITMAP
+        const int local = 16 * (i >> 1) + home.y + (e >> 2) * 8, row = first_pos + local / G;
+        const int col = kpos + 16 * (i & 1) + home.x + TF_COL(e);
+        const bool out = !kept[2 * (i >> 1) + (e >> 2)] || col > row;
+        s[i][e] = out ? kMasked : s[i][e] * (SCALE * kLog2e);
+#else
         const int local = 16 * (i >> 1) + home.y + (e >> 2) * 8, row = first_pos + local;
         const int col = kpos + 16 * (i & 1) + home.x + TF_COL(e);
 #ifdef TF_RUNTIME_WINDOW
         s[i][e] = col > row || col < row - (window - 1) ? kMasked : s[i][e] * (SCALE * kLog2e);
+#elif defined(TF_HEAD_MAJOR)
+        const int hi = WINDOW && local < q_rows ? HI[r0 + local] : row;
+        const bool out = col > hi || (WINDOW && col <= row - WINDOW);
+        s[i][e] = out ? kMasked : s[i][e] * kLog2e;
 #else
         const bool out = col > row || (WINDOW && col < row - WINDOW + 1);
         s[i][e] = out ? kMasked : s[i][e] * (SCALE * kLog2e);
+#endif
 #endif
       }
     }
@@ -186,6 +249,8 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
         const int valid = min(16, last_pos + 1 - kp); // a value row never written would poison the tile as 0 x NaN
 #ifdef TF_RUNTIME_WINDOW
         const device bfloat* vblk = vc + long(kp % ring) * LD;
+#elif defined(TF_BLOCK_BITMAP)
+        const device bfloat* vblk = vc + long(kp) * LD;
 #else
         const device bfloat* vblk = vc + long(RING ? kp % RING : kp) * LD;
 #endif
@@ -227,8 +292,22 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
     float t = 0.0f;
 #endif
     for (int u = 0; u < NS; u++) t += rowmax[u][home.y + 8 * j];
+#ifdef TF_HEAD_MAJOR
+    inv[j] = t > 0.0f ? 1.0f / t : 0.0f;
+#else
     inv[j] = 1.0f / t;
+#endif
   }
+#ifdef TF_BLOCK_BITMAP
+  device bfloat* o = O + r0 * qs + kv * G * DH + int(sg) * 64;
+  TF_UNROLL
+  for (short i = 0; i < 8; i++) {
+    TF_UNROLL
+    for (short e = 0; e < 8; e++) acc[i][e] = acc[i][e] * inv[2 * (i >> 2) + (e >> 2)];
+    const int h = i >> 2;
+    if (h < t_rows) frag_put_in(acc[i], o + h * qs, DH, 0, 16 * (i & 3), home, 16, 64);
+  }
+#else
   device bfloat* o = O + r0 * qs + qh * DH + int(sg) * 64;
   TF_UNROLL
   for (short i = 0; i < 8; i++) {
@@ -236,4 +315,5 @@ inline void prob_put(threadgroup PT* pt, int r, int c, short2 home, thread const
     for (short e = 0; e < 8; e++) acc[i][e] = acc[i][e] * inv[2 * (i >> 2) + (e >> 2)];
     frag_put_in(acc[i], o, qs, 16 * (i >> 2), 16 * (i & 3), home, q_rows, 64);
   }
+#endif
 }

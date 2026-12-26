@@ -44,7 +44,7 @@ pub const gemma4_glue = @embedFile("gemma4/glue.metal");
 /// Gemma 4 decode glue as the reg lane kernel's prologues and epilogue (families/gemma4/weights.zig).
 pub const gemma4_fused = @embedFile("gemma4/fused.metal");
 /// Gemma 4 prompt attention on the tensor units (families/gemma4/kernels.zig).
-pub const gemma4_prompt_attention = @embedFile("gemma4/prompt_attention.metal");
+pub const gemma4_prompt_attention = "#define TF_PROMPT_ATTENTION gemma_prompt_attention\n#define TF_HEAD_MAJOR 1\n" ++ prompt_attention_nax ++ "\n" ++ @embedFile("gemma4/prompt_attention.metal");
 /// The u32 copy kernels' macros (core/copy_u32.metal), ahead of the glue that instantiates them.
 pub const core_copy_u32 = @embedFile("core/copy_u32.metal");
 pub const lbf11_pack = @embedFile("core/lbf11_common.h") ++ @embedFile("core/lbf11_pack.metal");
@@ -377,7 +377,7 @@ const core_rms_norm = @embedFile("core/rms_norm.metal");
 /// MiniMax-M3 glue at transformers' roundings: norms, rotation, SwiGLU-OAI, router, indexer and attention.
 pub const minimax_m3_glue = core_affine_embed ++ @embedFile("core/bf16_argmax.metal") ++ inlined(@embedFile("minimax_m3/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3's prompt attention on the tensor units over each row's kept index blocks.
-pub const minimax_m3_attention_nax = @embedFile("minimax_m3/attention_nax.metal");
+pub const minimax_m3_attention_nax = "#define TF_PROMPT_ATTENTION mm_prompt_attention\n#define TF_BLOCK_BITMAP 1\n" ++ prompt_attention_nax;
 /// MiniMax-M3 DSpark drafter: norms, q/k into context rings, block attention, Markov chain and taps.
 pub const minimax_m3_dspark = inlined(@embedFile("minimax_m3/dspark.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3 decode experts, after core_row_projection: sums expert by expert, each weight read once.
