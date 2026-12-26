@@ -13,6 +13,15 @@ const ring = 1024;
 /// The widest verify window: the pending token and 15 drafts (copies from the prompt's own text).
 pub const max_rows = engine.window_rows;
 
+const dspark_prior = [_]f64{ 0.90, 0.82, 0.74, 0.65, 0.56, 0.48, 0.40, 0.32 };
+const dspark_window_costs = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 35.0 },
+    .{ .width = 2, .ms = 36.0 },
+    .{ .width = 3, .ms = 37.0 },
+    .{ .width = 4, .ms = 38.0 },
+    .{ .width = 5, .ms = 39.0 },
+};
+
 /// A stream's place: its sequence's slot, the rows its last verify left uncommitted, held drafts, fill pos.
 const Lane = struct {
     slot: u32,
@@ -65,16 +74,29 @@ pub const Lanes = struct {
         const head = ds != null;
         const depth: u32 = if (ds) |d| d.c.depth() else 0;
         const has_conf = if (ds) |d| d.w.has_conf else false;
+        return modelFacts(head, depth, has_conf, self.mtp_confidence);
+    }
+
+    pub fn modelFacts(head: bool, depth: u32, has_conf: bool, mtp_confidence: ?f64) lanes.Model {
         return .{
             .exact_width = max_rows,
             .gpu_tokens = false,
             .mtp = head,
             .speculate = head,
             .speculate_early = false,
+            .fixed_draft_block = head,
+            .shared_heads = false,
+            .copy_first = head,
             .drafts = depth,
+            .draft_prior = if (head) dspark_prior[0..@min(depth, dspark_prior.len)] else &.{},
             .draft_streams = head,
-            .mtp_step_ms = if (head) 1.5 else 0,
-            .draft_confidence = if (head and has_conf) self.mtp_confidence else null,
+            .mtp_step_ms = if (head) 0.5 else 0,
+            .draft_probabilities = head and has_conf,
+            .draft_confidence = if (head and has_conf) mtp_confidence else null,
+            .draft_slack = depth,
+            .window_costs = if (head) &dspark_window_costs else &.{},
+            .window_costs_lone = head,
+            .lone_verify_costs = head,
             .hidden_rows = true,
             .batch_rows = engine.shared_rows,
             .max_streams = engine.max_shared,
@@ -365,4 +387,23 @@ pub fn slotCheck(gpa: std.mem.Allocator) !void {
 
 test "a new stream takes the lowest free slot, a known one keeps its own, a released one's goes to the next" {
     try slotCheck(std.testing.allocator);
+}
+
+test "DSpark lane facts keep shared_heads off without shared prices and expose lone window costs" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |head| {
+        const depth: u32 = if (head) 4 else 0;
+        var cfg = try lanes.Config.init(gpa, Lanes.modelFacts(head, depth, head, null), max_rows, max_rows - 1);
+        defer cfg.deinit(gpa);
+        try cfg.checkSharedPrices();
+        try std.testing.expect(!cfg.shared_heads);
+        try std.testing.expect(cfg.shared_costs.empty());
+        try std.testing.expectEqual(head, cfg.family_mtp);
+        try std.testing.expectEqual(head, cfg.k.fixed_draft_block);
+        try std.testing.expectEqual(depth, cfg.most_drafts);
+        if (head) {
+            try std.testing.expect(cfg.verifyCosts(1).get(5) != null);
+            try std.testing.expect(cfg.node_probabilities);
+        }
+    }
 }
