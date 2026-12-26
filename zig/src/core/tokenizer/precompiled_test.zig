@@ -118,3 +118,75 @@ test "base64 charsmap text decodes, and bad text is refused" {
     try std.testing.expectEqualSlices(u8, blob, decoded);
     try std.testing.expectError(error.InvalidTokenizer, precompiled.Map.decodeBase64(a, "!!!!"));
 }
+
+test "table-accelerated Map.apply preserves bulk ASCII, multi-byte hits, NUL, and invalid UTF-8" {
+    const a = std.testing.allocator;
+    const entries = [_]fixture.Entry{
+        .{ .key = "Ａ", .text = "A" },
+        .{ .key = "\u{3000}", .text = " " },
+        .{ .key = "ﬀ", .text = "ff" },
+    };
+    const blob = try fixture.buildMap(a, &entries);
+    defer a.free(blob);
+    const map = try precompiled.Map.parse(blob);
+    const pad = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const input = pad ++ " Ａ \u{3000} ﬀ hello\x00world \x80 日本語";
+    const out = try map.apply(a, input);
+    defer a.free(out);
+    try std.testing.expectEqualStrings(
+        pad ++ " A   ff hello\x00world \u{fffd} 日本語",
+        out,
+    );
+}
+
+test "SentencePiece.apply preserves all flag combinations and trailing metaspace edge cases" {
+    const a = std.testing.allocator;
+    const entries = [_]fixture.Entry{ .{ .key = "Ａ", .text = "A" }, .{ .key = "\u{3000}", .text = " " } };
+    const blob = try fixture.buildMap(a, &entries);
+    defer a.free(blob);
+    const map = try precompiled.Map.parse(blob);
+
+    const trailing = precompiled.SentencePiece{ .map = map };
+    const t_out = try trailing.apply(a, "  hello▁  world   ");
+    defer a.free(t_out);
+    try std.testing.expectEqualStrings("▁hello▁▁world", t_out);
+
+    const no_dummy = precompiled.SentencePiece{ .map = map, .add_dummy_prefix = false };
+    const nd_out = try no_dummy.apply(a, "  hello   world  ");
+    defer a.free(nd_out);
+    try std.testing.expectEqualStrings("hello▁world", nd_out);
+
+    const all_spaces_kept = precompiled.SentencePiece{ .map = map, .remove_extra_whitespaces = false };
+    const sp_out = try all_spaces_kept.apply(a, "  ");
+    defer a.free(sp_out);
+    try std.testing.expectEqualStrings("▁▁▁", sp_out);
+
+    const plain_raw = precompiled.SentencePiece{
+        .add_dummy_prefix = false,
+        .remove_extra_whitespaces = false,
+        .escape_whitespaces = false,
+    };
+    const pr_out = try plain_raw.apply(a, "  a  b  ");
+    defer a.free(pr_out);
+    try std.testing.expectEqualStrings("  a  b  ", pr_out);
+}
+
+test "Map.apply and SentencePiece.apply leak nothing on allocation failure" {
+    const a = std.testing.allocator;
+    const entries = [_]fixture.Entry{ .{ .key = "Ａ", .text = "A" }, .{ .key = "\u{3000}", .text = " " } };
+    const blob = try fixture.buildMap(a, &entries);
+    defer a.free(blob);
+    const map = try precompiled.Map.parse(blob);
+    const spec = precompiled.SentencePiece{ .map = map };
+    const sample = "   hello world a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h Ａ \u{3000} test   ";
+
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = i });
+        const fa = failing.allocator();
+        if (spec.apply(fa, sample)) |out| fa.free(out) else |err| if (!failing.has_induced_failure) return err;
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(i >= 2);
+}
