@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12011` **GGUF parser:** Retain validated metadata descriptors across index construction to avoid re-parsing the prefix (thanks `@joshuaswarren`).
+
 - **Core:** add pure-Zig SiOQ-DynaMoE Soft-LRU, SIQPROF2, SIQKVMN1, and env rules. Thanks to @gilby.
 
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
