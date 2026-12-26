@@ -37,7 +37,7 @@ const iface = @import("draft/iface.zig");
 const kv_auto = @import("kv_pool_auto.zig");
 const cuda_stage = @import("cuda_stage.zig");
 const stage = @import("stage_range.zig");
-/// The files `boot` opens under TF_DSV41_ASSETS, and the refusal that names them when it is unset (serve_engine.zig).
+/// Boot assets and their missing-setting diagnostic (serve_engine.zig).
 pub const asset_names = struct {
     pub const rope = "rope.bin";
     pub const token_map = "engram-token-map.bin";
@@ -48,7 +48,7 @@ pub const Options = struct {
     drafts: bool = true,
     /// rows a prefill window takes (the decode buckets the plan sizes for) when the prompt runs as decode windows
     prefill_rows: u32 = 16,
-    /// the prompt through the forward's own prefill (2,048-row segments) instead: TF_DSV41_OWN_PREFILL (default on)
+    /// TF_DSV41_OWN_PREFILL: use the forward's prompt prefill (default on).
     own_prefill: bool = true,
     /// the backbone layers to load and run (null: all; a gate runs a reference's prefix, e.g. 0-24)
     layers: ?[]const u32 = null,
@@ -61,10 +61,10 @@ pub const Options = struct {
     stage_rank: ?stage.Rank = null,
     /// TP=1 or TP=2 front stage (layers 0..31 + embedding, CED prefill + graphed decode) feeding a Metal tail
     front_stage: bool = false,
-    place: ?@import("rank_place.zig").Place = null, // serve's rank flags (null: TF_TP_WORLD, RANK, MASTER and PORT)
+    place: ?@import("rank_place.zig").Place = null, // Rank flags; null reads the TP environment.
 };
 pub const frontStageEnv = cuda_stage.frontStageEnv;
-/// TF_DSV41_LAYERS=<lo>-<hi>: load and run only that backbone prefix (a reference prefix's model; null: every layer)
+/// TF_DSV41_LAYERS=<lo>-<hi>: load a backbone prefix; null loads every layer.
 pub fn layersEnv(gpa: std.mem.Allocator) !?[]const u32 {
     const lo, const hi = (try @import("sys").environment.range("TF_DSV41_LAYERS", @import("sys").environment.rawText("TF_DSV41_LAYERS"))) orelse return null;
     const ls = try gpa.alloc(u32, @as(usize, hi) - lo + 1);
@@ -124,7 +124,7 @@ pub const Model = struct {
     slot_pass: ?*dspark_slots.SlotPass = null,
     /// the keyed sampler, every rank with TF_DSV41_SAMPLING=1 (requests with T > 0; followers run its gathers)
     sampler: ?*samp.GpuSampler = null,
-    /// structured output's masks, every rank (rank 0 stages each pick's grammar rows; followers mask what it sends)
+    /// Every rank's grammar masks; rank zero stages each pick's rows for followers.
     grammar: ?*gg.Masks = null,
     /// TF_DSV41_L2PF (l2pf.zig): the filled prefetch tables and the runner's side stream
     l2pf: ?*l2pf_mod.L2pf = null,
@@ -144,7 +144,7 @@ pub const Model = struct {
         try @import("env_validate.zig").startup();
         try @import("env_validate.zig").modelAdmission();
         const m = try gpa.create(Model);
-        m.* = .{ .gpa = undefined, .io = undefined, .arena = undefined, .tcfg = undefined, .driver = undefined, .ctx = undefined, .stream = undefined, .kernels = undefined, .session = undefined, .benchmark_group = undefined, .cfg = undefined, .pack = undefined, .pl = undefined, .weights = undefined, .aot = undefined, .widths = undefined, .runner = undefined, .f = undefined, .host = undefined, .lbuf = undefined, .gt = undefined, .progress = undefined }; // its defaults: create applies none
+        m.* = .{ .gpa = undefined, .io = undefined, .arena = undefined, .tcfg = undefined, .driver = undefined, .ctx = undefined, .stream = undefined, .kernels = undefined, .session = undefined, .benchmark_group = undefined, .cfg = undefined, .pack = undefined, .pl = undefined, .weights = undefined, .aot = undefined, .widths = undefined, .runner = undefined, .f = undefined, .host = undefined, .lbuf = undefined, .gt = undefined, .progress = undefined };
         var keep_owner = false;
         errdefer if (keep_owner) retain(m) else gpa.destroy(m);
         m.gpa = gpa;
@@ -173,7 +173,7 @@ pub const Model = struct {
         const a = m.arena.allocator();
         const cwd = std.Io.Dir.cwd();
         m.tcfg = if (o.place) |p| try p.config() else try tp.Config.fromEnv();
-        // TF_DSV41_PREFILL: replay and cone join the TP agreement (a mixed pair hangs); full leaves the digest default
+        // Replay and cone join the TP agreement; full retains the default digest.
         const pk = @import("serve_knobs.zig");
         const prefill_mode = try @import("serve_knobs.zig").prefillModeFor(&pk.env, o.own_prefill, try pk.promptTail(&pk.env), try pk.pf4k(&pk.env), try pk.pfTbo(&pk.env), cuda_stage.isStaged(o));
         m.tcfg.family_settings = switch (prefill_mode) {
@@ -186,7 +186,7 @@ pub const Model = struct {
             else
                 try std.fmt.allocPrint(a, "{s};TF_DSV41_INDEX_TP_SHARD=0", .{m.tcfg.family_settings});
         }
-        // TF_DS_NON_BOS_GUARD: the guard travels with the family settings so the engine sees the same switch
+        m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
@@ -213,7 +213,7 @@ pub const Model = struct {
             m.supervisor.?.stop();
             m.supervisor = null;
         }
-        // TF_DSV41_ARENA: every device buffer from here on (weights, forms, roles, scratch) carved from large chunks
+        // TF_DSV41_ARENA: subsequent weights, forms, roles and scratch use large chunks.
         m.dev_arena = try @import("dev_arena.zig").install(gpa, &m.ctx, m.tcfg.rank);
         // a failure from here to serving: every rank down with its reason, the session closed before `m` is freed
         m.boot(gpa, io, pack_dir, assets, o) catch |err| {
@@ -276,7 +276,7 @@ pub const Model = struct {
         var t_upload: i96 = 0;
         const t_load = std.Io.Clock.awake.now(io).toNanoseconds();
         const readers = try @import("core").checkpoint_read_ahead.readers();
-        // O_DIRECT bypasses page cache, so buffered read-ahead only wastes NVMe bandwidth when direct IO is active.
+        // O_DIRECT bypasses page cache, so skip buffered read-ahead under direct IO.
         const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
         const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
         if (cache) |*c| @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
@@ -351,7 +351,7 @@ pub const Model = struct {
         try @import("aot_trace.zig").attach(gpa, io, &m.aot, @import("aot_trace.zig").pathFromEnv());
         m.widths = try gate_forward.widths(a, &m.weights, &m.pl);
         m.runner = .{ .gpa = gpa, .d = &m.driver, .stream = m.stream, .kernels = &m.kernels, .triton = &m.aot, .weights = &m.weights };
-        // TF_DSV41_PROFILE=<file>: the served engine's eager windows and prefill segments timed, JSON written at close
+        // TF_DSV41_PROFILE=<file>: time eager windows and prefill; write JSON at close.
         m.runner.prof = if (try @import("profile.zig").Profile.fromEnv(gpa, &m.driver)) |p| p.timer() else null;
         const topp = try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null);
         // TF_DSV41_R1=1, or the eight separate R1 knobs (the knob reader's r1)
@@ -364,7 +364,7 @@ pub const Model = struct {
         const env_ctx = try contextEnv();
         try kv_auto.bootSetup(m, gpa, io, assets, asset_names.rope, env_ctx, o, ex_on, fi_on, lazy_on, world, comm, &tr);
         try cuda_stage.validateRuntime(o, m.slots, m.f.opts.limit, m.f.kv != null);
-        // the buffer plan: every window up to the prefill rows (a verify window is at most a block + 1), DSpark's too
+        // Plan windows through the prefill size, including verification and DSpark.
         var buckets: [64]u32 = undefined;
         const nb = @max(o.prefill_rows, m.cfg.dspark_block + 1);
         for (buckets[0..nb], 0..) |*b, i| b.* = @intCast(i + 1);
@@ -400,7 +400,7 @@ pub const Model = struct {
             try m.f.upload(m.runner.addressOf(role).?, bytes);
         }
         tr.step("forms", cuda.usage(false));
-        // TF_DSV41_L2PF: the prefetch tables from the bound weights and forms (the expert tables above), every rank
+        // TF_DSV41_L2PF: build each rank's prefetch tables from its bound weights and forms.
         m.l2pf = try l2pf_mod.install(gpa, &m.f, &m.weights);
         // no size cap: a 1M limit + 2,048 rows is 538 MB
         const want: usize = @intCast(m.f.opts.rope_rows * 64 * 4);
@@ -439,13 +439,13 @@ pub const Model = struct {
             b.sess = x;
         };
         if (slot_drafts) m.slot_pass = try dspark_slots.SlotPass.init(gpa, &m.f, m.pass.?, m.rows.?, m.slots, group);
-        // the prompt's prefilled tail's taps (CED's decoder replay, or the last segment) to the pass the lanes drive
+        // Pass the prefilled tail's taps to the lanes (CED decoder replay or the last segment).
         m.gt.pass = m.draftPass();
         // full mode: a restored entry's drafter rings start the pass's context where a restore does
         if (m.sessions) |x| x.ds_set = .{ .ctx = m, .set = setDsValid, .get = getDsValid };
         m.gt.ingest_window = m.cfg.window;
         tr.step("drafts and rows", cuda.usage(false));
-        // TF_DSV41_SAMPLING=1: keyed sampling (T > 0) on every rank; off: such requests are refused (error.Sampling)
+        // TF_DSV41_SAMPLING=1: keyed sampling on every rank; off refuses T > 0 requests.
         m.sampler = if (!cuda_stage.isStaged(o) and (try samp.enabled())) try samp.GpuSampler.init(gpa, &m.f) else null;
         m.gt.sampler = m.sampler;
         m.grammar = if (!cuda_stage.isStaged(o)) try gg.Masks.init(gpa, &m.f) else null;
@@ -488,7 +488,7 @@ pub const Model = struct {
         };
     }
 
-    /// TF_DSV41_PREFILL_PIECES=1: prompts prefilled in pieces between decode rounds (default off; ranks must agree).
+    /// TF_DSV41_PREFILL_PIECES=1: prefill between decode rounds; default off, ranks must agree.
     pub fn piecesEnv() !bool {
         return @import("sys").environment.read(bool, "TF_DSV41_PREFILL_PIECES", false);
     }
