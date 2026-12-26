@@ -96,6 +96,31 @@ test "CUDA vision load admission accepts Mini tower and refuses text-only checkp
     try t.expectError(error.Inkling2VisionTextOnly, loop.validateLoad(&c, 1, true));
 }
 
+test "CUDA vision admission bytes scale with the requested image-token budget" {
+    const native = @import("cuda_native.zig");
+    const vis = @import("vision.zig");
+    const a = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = @import("config_test.zig").mini });
+    const hdr =
+        \\{"model.visual.cls":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}
+    ;
+    var file: [8 + hdr.len + 4]u8 = @splat(0);
+    std.mem.writeInt(u64, file[0..8], hdr.len, .little);
+    @memcpy(file[8..][0..hdr.len], hdr);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "vision.safetensors", .data = &file });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(dir);
+    const small = try native.visionBytes(a, t.io, dir, 0, 1, 1024);
+    const large = try native.visionBytes(a, t.io, dir, 0, 1, 4096);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const c = try miniConfig(arena.allocator());
+    try t.expectEqual(vis.scratchBytes(c.vision, 4096) - vis.scratchBytes(c.vision, 1024), large - small);
+    try t.expect(large > small);
+}
+
 test {
     _ = @import("cuda_vision_lifecycle_test.zig");
 }
