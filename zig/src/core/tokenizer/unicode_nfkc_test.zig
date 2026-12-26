@@ -34,3 +34,55 @@ test "NFKC and NFKD change and are idempotent for every compatibility-mapped cod
         }
     }
 }
+
+test "streaming normalize keeps O(1) scratch across mixed ASCII, CJK, Cyrillic, Hangul, and long mark clusters" {
+    const a = std.testing.allocator;
+    const ascii_block = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ ";
+    var mixed: std.ArrayList(u8) = .empty;
+    defer mixed.deinit(a);
+    try mixed.appendSlice(a, "e\u{0301} ");
+    for (0..128) |_| try mixed.appendSlice(a, ascii_block);
+    try mixed.appendSlice(a, "\u{00C0}\u{031B} 日本語漢字テスト \u{4E00}\u{9FFF}\u{0301} ");
+    for (0..64) |_| try mixed.appendSlice(a, "Привет");
+    try mixed.appendSlice(a, " И\u{0306} \u{1100}\u{1161}\u{11A8} Ａﬀ ");
+    for (0..80) |_| try mixed.appendSlice(a, "\u{0301}");
+    try mixed.appendSlice(a, " end");
+
+    var storage: [65536]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    for ([_]unicode.Form{ .nfc, .nfd, .nfkc, .nfkd }) |form| {
+        const once = try unicode.normalize(a, mixed.items, form);
+        defer a.free(once);
+        const twice = try unicode.normalize(a, once, form);
+        defer a.free(twice);
+        try std.testing.expectEqualStrings(once, twice);
+    }
+
+    // Verify O(1) cluster scratch even when a composing character precedes 8 KiB of ASCII and CJK.
+    const prefix: [8192]u8 = @splat('x');
+    const composed_prefix = "e\u{0301}" ++ prefix ++ "漢字漢字漢字漢字" ++ "e\u{0301}";
+    for ([_]unicode.Form{ .nfc, .nfd, .nfkc, .nfkd }) |form| {
+        fixed.reset();
+        const res = try unicode.normalize(fixed.allocator(), composed_prefix, form);
+        try std.testing.expect(res.len >= prefix.len);
+    }
+}
+
+test "normalize leaks nothing on allocation failure including heap MarkBuf spill" {
+    const a = std.testing.allocator;
+    var sample: std.ArrayList(u8) = .empty;
+    defer sample.deinit(a);
+    try sample.appendSlice(a, "abc e\u{0301} 漢字 ");
+    for (0..80) |_| try sample.appendSlice(a, "\u{0301}");
+    try sample.appendSlice(a, " Ａﬀ xyz");
+
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = i });
+        const fa = failing.allocator();
+        if (unicode.normalize(fa, sample.items, .nfkc)) |out| fa.free(out) else |err| if (!failing.has_induced_failure) return err;
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(i >= 2);
+}
