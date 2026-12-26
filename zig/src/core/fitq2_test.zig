@@ -585,6 +585,12 @@ test "FITQ 2.0 folder: config.json as the converter publishes it opens, and draf
     var want: [32]u8 = undefined;
     Sha256.hash(original, &want, .{});
     try t.expectEqualSlices(u8, &want, &info.config_sha256);
+    var path = built.dir;
+    for (0..200) |_| { // a longer path moves where the arena grows: no block of it may be lost
+        path = try std.mem.concat(a, u8, &.{ path, "/." });
+        var again = (try fitq.folder.detectModel(t.allocator, io, path, .{ .why = &why })).?;
+        again.deinit();
+    }
 
     // Planted control: another config.json is refused, with or without the sibling file check.
     try tmp.dir.writeFile(io, .{ .sub_path = "published/config.json", .data = "{\"model_type\":\"test_v2\",\"quantization_config\":{\"manifest\":\"fitq_manifest.json\",\"quant_method\":\"fitq\",\"version\":\"2.0\"}}" });
