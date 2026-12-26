@@ -370,7 +370,7 @@ pub const ComputeEncoder = struct {
         objc.msg(void, self.id, "memoryBarrierWithScope:", .{types.BarrierScope.buffers});
     }
 
-    /// While on, dispatches must be independent and may run together; both edges are barriers. Metal 3 keeps its order.
+    /// While on, independent dispatches may overlap between barriers; Metal 3 keeps its order.
     pub fn overlap(self: ComputeEncoder, on: bool) void {
         const s = self.slot() orelse return self.barrier();
         s.held = false;
