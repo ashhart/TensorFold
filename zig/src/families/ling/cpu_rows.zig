@@ -61,28 +61,37 @@ fn weights8(comptime W: type, p: [*]align(1) const W) @Vector(8, f32) {
 }
 fn projectRangeTyped(comptime W: type, bytes: [*]const u8, x: []const f32, y: []f32, rows: usize, width: usize, outputs: usize, rounded: bool, lo: usize, hi: usize) void {
     const weights: [*]align(1) const W = @ptrCast(bytes);
-    const vector_end = width & ~@as(usize, 7);
-    for (0..rows) |r| {
-        const input = x.ptr + r * width;
-        const output = y.ptr + r * outputs;
-        for (lo..hi) |n| {
-            const row = weights + n * width;
-            var sum: @Vector(8, f32) = @splat(0);
-            var i: usize = 0;
-            // i cannot wrap: vector_end is within the validated row, rounded down to 8.
-            while (i < vector_end) : (i +%= 8) {
-                const w = weights8(W, row + i);
-                const a: @Vector(8, f32) = @as(*align(1) const [8]f32, @ptrCast(input + i)).*;
-                sum = @mulAdd(@Vector(8, f32), a, w, sum);
-            }
-            var acc: f32 = @reduce(.Add, sum);
-            while (i < width) : (i += 1) {
-                const bits = nativeLittle(W, row[i]);
-                const v: f32 = if (W == u16) rounding.value(bits) else @bitCast(bits);
-                acc = @mulAdd(f32, input[i], v, acc);
-            }
-            output[n] = if (rounded) round(acc) else acc;
+    var r: usize = 0;
+    inline for (.{ 4, 2, 1 }) |batch| {
+        while (rows - r >= batch) : (r += batch) {
+            projectTile(W, batch, weights, x.ptr + r * width, y.ptr + r * outputs, width, outputs, rounded, lo, hi);
         }
+    }
+}
+
+fn projectTile(comptime W: type, comptime batch: usize, weights: [*]align(1) const W, x: [*]const f32, y: [*]f32, width: usize, outputs: usize, rounded: bool, lo: usize, hi: usize) void {
+    const V = @Vector(8, f32);
+    const vector_end = width & ~@as(usize, 7);
+    for (lo..hi) |n| {
+        const row = weights + n * width;
+        var sums: [batch]V = @splat(@splat(0));
+        // Load and widen each weight once for the tile without changing any dot's accumulation order.
+        var i: usize = 0;
+        while (i < vector_end) : (i +%= 8) {
+            const w = weights8(W, row + i);
+            inline for (0..batch) |r| {
+                const a: V = @as(*align(1) const [8]f32, @ptrCast(x + r * width + i)).*;
+                sums[r] = @mulAdd(V, a, w, sums[r]);
+            }
+        }
+        var tail: [batch]f32 = undefined;
+        inline for (0..batch) |r| tail[r] = @reduce(.Add, sums[r]);
+        while (i < width) : (i += 1) {
+            const bits = nativeLittle(W, row[i]);
+            const v: f32 = if (W == u16) rounding.value(bits) else @bitCast(bits);
+            inline for (0..batch) |r| tail[r] = @mulAdd(f32, x[r * width + i], v, tail[r]);
+        }
+        inline for (0..batch) |r| y[r * outputs + n] = if (rounded) round(tail[r]) else tail[r];
     }
 }
 
@@ -140,4 +149,38 @@ test "unaligned F32 vector loads preserve exact payload bits" {
     for (bits, 0..) |v, i| std.mem.writeInt(u32, bytes[1 + i * 4 ..][0..4], v, .little);
     const got: [8]f32 = weights8(u32, @ptrCast(bytes[1..].ptr));
     for (got, bits) |v, want| try std.testing.expectEqual(want, @as(u32, @bitCast(v)));
+}
+
+test "dense tiles preserve the single-row arithmetic and output range" {
+    const width = 37;
+    const outputs = 11;
+    var rng = std.Random.DefaultPrng.init(0xde20d581);
+    const random = rng.random();
+    var x: [8 * width]f32 = undefined;
+    for (&x) |*v| v.* = random.float(f32) - 0.5;
+    x[4] = -0.0;
+    inline for (.{ u16, u32 }) |W| {
+        var raw: [1 + outputs * width * @sizeOf(W)]u8 = undefined;
+        for (0..outputs * width) |i| {
+            const v = random.float(f32) - 0.5;
+            const bits: u32 = @bitCast(v);
+            const encoded: W = if (W == u16) @truncate(bits >> 16) else bits;
+            std.mem.writeInt(W, raw[1 + i * @sizeOf(W) ..][0..@sizeOf(W)], encoded, .little);
+        }
+        const t: Tensor = .{
+            .dtype = if (W == u16) .bf16 else .f32,
+            .rank = 2,
+            .shape = .{ outputs, width, 1, 1, 1 },
+            .bytes = raw[1..],
+        };
+        for ([_]bool{ false, true }) |rounded| {
+            var want: [8 * outputs]f32 = @splat(1234);
+            for (0..8) |r| projectRange(t, x[r * width ..][0..width], want[r * outputs ..][0..outputs], 1, width, outputs, rounded, 1, outputs - 1);
+            for (2..9) |count| {
+                var got: [8 * outputs]f32 = @splat(1234);
+                projectRange(t, x[0 .. count * width], got[0 .. count * outputs], count, width, outputs, rounded, 1, outputs - 1);
+                try std.testing.expectEqualSlices(u8, std.mem.asBytes(&want)[0 .. count * outputs * 4], std.mem.asBytes(&got)[0 .. count * outputs * 4]);
+            }
+        }
+    }
 }
