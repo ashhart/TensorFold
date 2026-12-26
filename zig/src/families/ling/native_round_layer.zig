@@ -447,11 +447,22 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
         },
         .moe => |*m| {
             const beside = Beside.of(k, g, sc, m, rows_n, lim.shared);
-            if (m.shared) |sh| if (beside == null) {
+            if (m.shared) |sh| if (beside == null and m.routed != .exl3) {
                 linearProjRows(k, g, sc, e, sc.ref("dact"), sh.down, sc.ref("sh"), rows_n, c.shared_inter, H, c.shared_inter, H, false);
                 e.barrier();
             };
             switch (m.routed) {
+                .exl3 => |ex| {
+                    const ex_sc = sc.exl3ScratchRows(c, rows_n);
+                    k.exl3.prep(e, xin, ex.slab, .{ .buf = ex.gate }, .{ .buf = ex.up }, ex.nax_cb, sc.ref("tids"), ex_sc, rows_n, H, c.moe_inter, c.experts, c.topk, m.shared != null, lim.routed);
+                    if (m.shared) |sh| {
+                        linearProjRows(k, g, sc, e, sc.ref("dact"), sh.down, sc.ref("sh"), rows_n, c.shared_inter, H, c.shared_inter, H, false);
+                    }
+                    k.exl3.body(e, .{ .buf = ex.gate }, .{ .buf = ex.up }, .{ .buf = ex.down }, ex.nax_cb, sc.ref("tids"), sc.ref("tw"), sc.ref("sh"), sc.ref("delta"), ex_sc, rows_n, H, c.moe_inter, c.experts, c.topk, m.shared != null, lim.routed);
+                },
+                .fitq2 => |fq| {
+                    k.fitq2.encode(e, xin, fq, sc.ref("tids"), sc.ref("tw"), sc.ref("sh"), sc.ref("delta"), sc.fitq2ScratchRows(c, rows_n), rows_n, H, c.moe_inter, c.experts, c.topk, m.shared != null, lim.routed);
+                },
                 .bf16 => |bf| {
                     e.useResource(bf.slab, mtl.ResourceUsage.read);
                     k.bf16Moe(e, xin, .{ .buf = bf.desc }, sc.ref("tids"), sc.ref("tw"), sc.ref("bf16_act"), sc.ref("sh"), sc.ref("delta"), .{
