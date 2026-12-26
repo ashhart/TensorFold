@@ -399,10 +399,12 @@ pub const Metal = struct {
     }
 
     pub fn draw(m: *Metal, s: *lanes.Stream, logits_f32: []const f32, gpu_argmax: ?u32, pos: u64, mask: []const u32) !u32 {
-        const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
-        if (is_greedy and mask.len == 0) {
+        if (backend_tree.isGreedySampling(s.sampling) and mask.len == 0) {
             if (gpu_argmax) |tok| return tok;
             return greedy(logits_f32);
+        }
+        if (backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, pos)) {
+            return backend_tree.drawSingleGpu(m, s, logits_f32, pos, mask);
         }
         @memcpy(m.values, logits_f32);
         if (mask.len > 0) {
@@ -411,7 +413,7 @@ pub const Metal = struct {
             }
         }
         if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
+            return lanes.gpu_full.sample(m.a, m.values, sample, @truncate(pos), null);
         return greedy(m.values);
     }
 
@@ -494,10 +496,7 @@ pub const Metal = struct {
             .value => |id| id,
             .handle => |h| try read(ptr, h),
         };
-        try m.runTarget(&.{.{ .slot = slot, .rows = 1 }}, &.{token}, 1, null);
-        m.storeLast(slot, 0);
-        m.state.advance(slot, 1);
-        return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
+        return m.answer(try backend_tree.queueOneGpu(m, s, slot, token, pos));
     }
 
     pub fn readHandle(m: *Metal, handle: u64) !u32 {

@@ -539,3 +539,10 @@ pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);
+const mg_tree_sample_hdr = blk: {
+    const raw = inlined(@embedFile("muse_glimmer/mg_tree_sample.h"), "mg_common.h", mg_common_hdr);
+    const pragma = "#pragma once\n";
+    break :blk if (std.mem.indexOf(u8, raw, pragma)) |at| raw[0..at] ++ raw[at + pragma.len ..] else raw;
+};
+pub const muse_glimmer_tree_sample = inlined(@embedFile("muse_glimmer/mg_tree_sample.metal"), "mg_tree_sample.h", mg_tree_sample_hdr);
+pub const muse_glimmer_tree_topk = inlined(@embedFile("muse_glimmer/mg_tree_topk.metal"), "mg_tree_sample.h", mg_tree_sample_hdr);

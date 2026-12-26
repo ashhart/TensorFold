@@ -18,4 +18,6 @@ test {
     _ = @import("snapshot_test.zig");
     _ = @import("dflash2_tree_test.zig");
     _ = @import("gpu_plan_test.zig");
+    _ = @import("tree_sample_test.zig");
+    _ = @import("tree_sample_e2e_test.zig");
 }

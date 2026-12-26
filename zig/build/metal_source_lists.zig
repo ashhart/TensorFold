@@ -74,7 +74,7 @@ pub const glm_loop_kernels = [_][]const u8{
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
 pub const muse_glimmer_dir = "zig/kernels/metal/muse_glimmer";
-pub const muse_glimmer_headers = [_][]const u8{"mg_common.h"};
+pub const muse_glimmer_headers = [_][]const u8{ "mg_common.h", "mg_tree_sample.h" };
 pub const muse_glimmer_kernels = [_][]const u8{
     "mg_dense.metal",
     "mg_dense_fused.metal",
@@ -88,6 +88,8 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_vision.metal",
     "mg_exl3_fuse.metal",
     "mg_tree.metal",
+    "mg_tree_sample.metal",
+    "mg_tree_topk.metal",
 };
 
 /// Packed Nemotron kernels for compilers refusing uint4b_format (one AOT unit and its templates).
