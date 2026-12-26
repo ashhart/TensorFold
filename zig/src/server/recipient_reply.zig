@@ -18,7 +18,7 @@ const ends = [_][]const u8{ "<|eom|>", "<|eot|>" };
 const closers = ends ++ [_][]const u8{start};
 const block = "<atem:function_calls>";
 const block_close = "</atem:function_calls>";
-const invoke = "<atem:invoke name=\"";
+const invoke_open = "<atem:invoke";
 const invoke_close = "</atem:invoke>";
 const parameter = "<atem:parameter name=\"";
 const parameter_close = "</atem:parameter>";
@@ -157,28 +157,73 @@ fn extractInline(a: Allocator, tail: []const u8, has_prose_before: bool, tools: 
     return if (found_call) out.items else null;
 }
 
+/// Next `<atem:invoke` opening tag followed by whitespace or `>`; null: none.
+fn findInvoke(text: []const u8, from: usize) ?usize {
+    var p = from;
+    while (findTag(text, p, invoke_open)) |s| {
+        const next = s + invoke_open.len;
+        if (next >= text.len) return s;
+        const c = text[next];
+        if (c == ' ' or c == '\t' or c == '\r' or c == '\n' or c == '>') return s;
+        p = next;
+    }
+    return null;
+}
+
+/// Offered `name="..."` from the last attribute inside `<atem:invoke ...>`, tolerating stuttered prefixes.
+fn invokeTagName(a: Allocator, tag_inner: []const u8, tools: []const Value) Allocator.Error!?[]const u8 {
+    const attr = "name=\"";
+    const at = std.mem.lastIndexOf(u8, tag_inner, attr) orelse return null;
+    const val_start = at + attr.len;
+    const val_end = std.mem.indexOfScalarPos(u8, tag_inner, val_start, '"') orelse return null;
+    return offered(a, try unescape(a, tag_inner[val_start..val_end]), tools);
+}
+
 /// A call message as the `<tool_call>` markup tool_parse reads, a cut one left open; null: keep the model's text.
 pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []const Value, end: End) Allocator.Error!?[]const u8 {
     if (tools.len == 0 or end == .stopped) return null; // no tools offered, or a stop string inside the call
     const cut = end == .cut;
     const lead = reply_text.pyLstrip(body);
-    if (!std.mem.startsWith(u8, lead, block) and !(cut and std.mem.startsWith(u8, block, lead))) return null;
+    const has_open = std.mem.startsWith(u8, lead, block) or
+        (recipient.len > 0 and std.mem.startsWith(u8, lead, invoke_open));
+    const cut_open = cut and (std.mem.startsWith(u8, block, lead) or
+        (recipient.len > 0 and std.mem.startsWith(u8, invoke_open, lead)));
+    if (!has_open and !cut_open) return null;
     var out: std.ArrayList(u8) = .empty;
     var pos: usize = 0;
-    while (findTag(body, pos, invoke)) |s| {
-        const q = std.mem.indexOfPos(u8, body, s + invoke.len, "\">") orelse break; // its name is still being written
-        const name = (try offered(a, try unescape(a, body[s + invoke.len .. q]), tools)) orelse return null;
-        const close = tool_closers.found(tool_closers.pastValues(body, q, invoke_close, parameter, parameter_close, !cut));
+    while (findInvoke(body, pos)) |s| {
+        const inner_start = s + invoke_open.len;
+        // Its tag is still being written unless another tag starts before '>'.
+        const gt = std.mem.indexOfScalarPos(u8, body, inner_start, '>') orelse {
+            if (std.mem.indexOfScalarPos(u8, body, inner_start, '<') != null) return null;
+            break;
+        };
+        const tag_inner = body[inner_start..gt];
+        if (std.mem.indexOfScalar(u8, tag_inner, '<') != null) return null;
+        const close = tool_closers.found(tool_closers.pastValues(
+            body,
+            gt + 1,
+            invoke_close,
+            parameter,
+            parameter_close,
+            !cut,
+        ));
         const stop = close orelse body.len;
+        const name = (try invokeTagName(a, tag_inner, tools)) orelse blk: {
+            if (std.mem.indexOf(u8, tag_inner, "name=\"") != null) return null;
+            const fallback = (try offered(a, recipient, tools)) orelse return null;
+            if (findTag(body[0..stop], gt + 1, parameter) == null) return null;
+            break :blk fallback;
+        };
         if (out.items.len > 0) try out.append(a, '\n');
         // a value Qwen's XML cannot hold
-        if (!cut and std.ascii.findIgnoreCase(body[q..stop], "</parameter>") != null) {
-            try out.appendSlice(a, try jsonCall(a, name, body[0..stop], q + 2, tools));
+        if (!cut and std.ascii.findIgnoreCase(body[gt + 1 .. stop], "</parameter>") != null) {
+            try out.appendSlice(a, try jsonCall(a, name, body[0..stop], gt + 1, tools));
             pos = if (close) |c| c + invoke_close.len else stop;
             continue;
         }
         try out.print(a, "<tool_call>\n<function={s}>\n", .{name});
-        var p = q + 2;
+        var p = gt + 1;
         while (findTag(body[0..stop], p, parameter)) |ps| {
             const pq = std.mem.indexOfPos(u8, body[0..stop], ps + parameter.len, "\">") orelse break; // a cut name
             const pe = std.mem.indexOfPos(u8, body[0..stop], pq + 2, parameter_close);
@@ -191,7 +236,8 @@ pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []con
         if (close == null and cut) return out.items; // cut between its parameters
         try out.appendSlice(a, "</function>\n");
         pos = if (close) |c| c + invoke_close.len else stop;
-        if (cut and findTag(body, pos, invoke) == null and findTag(body, pos, block_close) == null) return out.items; // block open
+        // block open
+        if (cut and findInvoke(body, pos) == null and findTag(body, pos, block_close) == null) return out.items;
         try out.appendSlice(a, "</tool_call>");
     }
     if (out.items.len == 0 and cut and findTag(body, 0, block_close) == null) { // cut before its invoke names it
