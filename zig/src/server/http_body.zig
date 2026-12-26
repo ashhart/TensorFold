@@ -33,15 +33,17 @@ fn strip(s: []const u8) []const u8 {
     return s[start..end];
 }
 
+fn limitMessage(a: Allocator, max: usize) Allocator.Error![]const u8 {
+    if (max % (1024 * 1024) == 0)
+        return std.fmt.allocPrint(a, "request body exceeds the {d} MiB limit", .{max / (1024 * 1024)});
+    if (max % 1024 == 0)
+        return std.fmt.allocPrint(a, "request body exceeds the {d} KiB limit", .{max / 1024});
+    return std.fmt.allocPrint(a, "request body exceeds the {d} bytes limit", .{max});
+}
+
 /// Reads one body without consuming the next request on the connection.
 pub fn read(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
     errdefer c.close = true;
-    const too_big = if (max % (1024 * 1024) == 0)
-        try std.fmt.allocPrint(a, "request body exceeds the {d} MiB limit", .{max / (1024 * 1024)})
-    else if (max % 1024 == 0)
-        try std.fmt.allocPrint(a, "request body exceeds the {d} KiB limit", .{max / 1024})
-    else
-        try std.fmt.allocPrint(a, "request body exceeds the {d} bytes limit", .{max});
     var transfers = false;
     var lengths = false;
     for (c.headers) |h| {
@@ -64,7 +66,7 @@ pub fn read(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
             return refuse(c, "unsupported request Transfer-Encoding; expected chunked over HTTP/1.1");
         c.budget.body(c.nowMs(), c.timeouts.request);
         defer c.budget = .{};
-        return chunks(c, a, max, too_big);
+        return chunks(c, a, max);
     }
     if (!lengths) return .{ .ok = "" };
     var size: ?u64 = null;
@@ -80,7 +82,7 @@ pub fn read(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
             size = n;
         }
     }
-    if (size.? > max) return refuse(c, too_big);
+    if (size.? > max) return refuse(c, try limitMessage(a, max));
     c.budget.body(c.nowMs(), c.timeouts.request);
     c.budget.declared(size.?, c.timeouts.request);
     defer c.budget = .{};
@@ -101,7 +103,7 @@ fn metaLine(c: *Conn, a: Allocator) Allocator.Error!?[]const u8 {
     return data[0 .. data.len - 2];
 }
 
-fn chunks(c: *Conn, a: Allocator, max: usize, too_big: []const u8) Allocator.Error!Body {
+fn chunks(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
     var body: std.ArrayList(u8) = .empty;
     var framing: usize = 0;
     while (true) {
@@ -113,7 +115,7 @@ fn chunks(c: *Conn, a: Allocator, max: usize, too_big: []const u8) Allocator.Err
         if (size_text.len == 0) return refuse(c, "invalid chunk size");
         for (size_text) |ch| if (!std.ascii.isHex(ch)) return refuse(c, "invalid chunk size");
         const size = std.fmt.parseInt(u64, size_text, 16) catch std.math.maxInt(u64);
-        if (size > max or body.items.len + size > max) return refuse(c, too_big);
+        if (size > max or body.items.len + size > max) return refuse(c, try limitMessage(a, max));
         if (size == 0) {
             while (true) {
                 const trailer = try metaLine(c, a) orelse return refuse(c, "invalid or oversized chunked request framing");
