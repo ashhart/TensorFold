@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon HTP: added exact exp32, SwiGLU, and GQA attention kernels with host tests (#12006).
+
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
 
 - Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
