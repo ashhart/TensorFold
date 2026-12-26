@@ -147,6 +147,16 @@ pub const Store = struct {
         const flight = s.flight orelse return false;
         return std.mem.eql(u8, &flight, &name) and s.ready == null;
     }
+    /// Whether any staged blob, queued write, or in-flight spill I/O is still pending.
+    pub fn hasPending(s: *Store) bool {
+        if (s.staged.load(.acquire) > 0) return true;
+        if (s.disabled.load(.acquire)) return false;
+        if (!s.mutex.tryLock()) return true;
+        defer s.mutex.unlock();
+        if (s.flight != null or s.wanted != null or s.ready != null) return true;
+        for (s.queue) |slot| if (slot != null) return true;
+        return false;
+    }
     /// Cancelled or admitted waiters release their ready buffer without any filesystem operation.
     pub fn sweep(s: *Store, ctx: anytype, comptime named: fn (@TypeOf(ctx), data.Name) bool) void {
         if (!s.mutex.tryLock()) return;
