@@ -97,7 +97,7 @@ pub const Lanes = struct {
     }
     pub fn backend(x: *Lanes) be.Backend {
         const pieces = x.target.pieces();
-        if (pieces and x.opts.steps) return .{ .ptr = x, .vtable = &vtable_steps, .chunk_invariant = true };
+        if (pieces and x.opts.steps) return .{ .ptr = x, .vtable = if (x.target.vtable.prompt_rows != null) &vtable_steps_rows else &vtable_steps, .chunk_invariant = true };
         if (x.target.vtable.prompt_rows != null) return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces_rows else &vtable_rows };
         return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces else &vtable };
     }
@@ -122,6 +122,7 @@ pub const Lanes = struct {
     };
     const vtable_rows: be.Backend.VTable = withRows(vtable);
     const vtable_pieces_rows: be.Backend.VTable = withRows(vtable_pieces);
+    const vtable_steps_rows: be.Backend.VTable = withRows(vtable_steps); // their prompts whole (lane_steps.zig)
     fn withRows(v: be.Backend.VTable) be.Backend.VTable {
         var out = v;
         out.prompt_rows = true;
@@ -174,7 +175,7 @@ pub const Lanes = struct {
     }
 
     const ingest = @import("lane_ingest.zig").ingest;
-    fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
+    pub fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
         if (x.streams.get(s) != null) return error.StreamLive;
         if (@import("warm_turns.zig").isWarmPass(s)) return @import("warm_turns.zig").prefill(x, s, &x.warm_stats);
