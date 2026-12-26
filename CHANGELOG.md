@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(json): scan ASCII and plain JSON string runs in 16-byte SIMD blocks during parsing (credit @joshuaswarren)
+
 - server(json): scan plain JSON string bytes in 16-byte SIMD blocks during serialization (credit @joshuaswarren)
 
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
