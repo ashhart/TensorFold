@@ -174,38 +174,94 @@ fn jsonFloatBits(val: ?std.json.Value) ?u64 {
     return @bitCast(f);
 }
 
-fn logprobPair(h: *Sha256, v: std.json.Value) CallError!void {
-    if (v != .object) return error.MissingLogprobEvidence;
-    const tok = v.object.get("token") orelse return error.MissingLogprobEvidence;
-    if (tok != .string) return error.MissingLogprobEvidence;
-    const bits = jsonFloatBits(v.object.get("logprob")) orelse return error.MissingLogprobEvidence;
-    var buf: [8]u8 = undefined;
-    std.mem.writeInt(u64, &buf, tok.string.len, .little);
-    h.update(&buf);
-    h.update(tok.string);
-    std.mem.writeInt(u64, &buf, bits, .little);
-    h.update(&buf);
+/// A non-negative integer member, null when absent or null; any other value refuses the reply.
+fn optCount(o: std.json.ObjectMap, key: []const u8) CallError!?u64 {
+    const v = o.get(key) orelse return null;
+    return switch (v) {
+        .null => null,
+        .integer => |n| if (n >= 0) @intCast(n) else error.InvalidResponse,
+        else => error.InvalidResponse,
+    };
 }
 
-/// Digest of the exposed logprob values, one row per token in order; a missing, extra or malformed row refuses.
-fn logprobDigest(rows: []const std.json.Value, tokens: u64, top: ?u8, server: ?[64]u8) CallError![64]u8 {
+fn putTagged(h: *Sha256, tag: u8, bytes: []const u8) void {
+    var buf: [9]u8 = undefined;
+    buf[0] = tag;
+    std.mem.writeInt(u64, buf[1..9], bytes.len, .little);
+    h.update(&buf);
+    h.update(bytes);
+}
+
+fn putU64(h: *Sha256, tag: u8, val: u64) void {
+    var buf: [8]u8 = undefined;
+    std.mem.writeInt(u64, &buf, val, .little);
+    putTagged(h, tag, &buf);
+}
+
+/// An entry's bytes and token ID where given, rank, logprob bits, then its text; with neither, `unverified`.
+fn logprobEntry(h: *Sha256, v: std.json.Value, rank: u64, unverified: *u64) CallError!void {
+    if (v != .object) return error.MissingLogprobEvidence;
+    const o = v.object;
+    const tok = o.get("token") orelse return error.MissingLogprobEvidence;
+    if (tok != .string) return error.MissingLogprobEvidence;
+    const bits = jsonFloatBits(o.get("logprob")) orelse return error.MissingLogprobEvidence;
+    var identified = false;
+    switch (o.get("bytes") orelse @as(std.json.Value, .null)) {
+        .null => putTagged(h, 'b', ""),
+        .array => |list| {
+            for (list.items) |item| {
+                if (item != .integer or item.integer < 0 or item.integer > 255) return error.MissingLogprobEvidence;
+            }
+            putTagged(h, 'B', "");
+            putU64(h, 'n', list.items.len);
+            for (list.items) |item| h.update(&.{@as(u8, @intCast(item.integer))});
+            identified = true;
+        },
+        else => return error.MissingLogprobEvidence,
+    }
+    const id = optCount(o, "token_id") catch return error.MissingLogprobEvidence;
+    if (id) |n| {
+        if (n > std.math.maxInt(u32)) return error.MissingLogprobEvidence;
+        putU64(h, 'I', n);
+        identified = true;
+    } else putTagged(h, 'i', "");
+    putU64(h, 'R', rank);
+    putU64(h, 'L', bits);
+    putTagged(h, 'T', tok.string);
+    if (!identified) unverified.* += 1;
+}
+
+pub const LogprobDigest = struct { sha256: [64]u8, unverified: u64 };
+
+/// Versioned digest of the exposed logprobs, a row per token in order; a missing, extra or malformed row refuses.
+pub fn logprobDigest(rows: []const std.json.Value, tokens: u64, top: ?u8, server: ?[64]u8) CallError!LogprobDigest {
     if (rows.len != tokens) return error.MissingLogprobEvidence;
     var h = Sha256.init(.{});
-    h.update("tensorfold-logprobs-v2");
+    h.update("tensorfold-logprobs-v3");
     h.update(if (server) |*d| d else "-");
-    var buf: [8]u8 = undefined;
-    std.mem.writeInt(u64, &buf, rows.len, .little);
-    h.update(&buf);
+    var unverified: u64 = 0;
+    putU64(&h, 'N', rows.len);
     for (rows) |row| {
-        try logprobPair(&h, row);
+        try logprobEntry(&h, row, 0, &unverified);
         const n = top orelse continue;
         const alts = row.object.get("top_logprobs") orelse return error.MissingLogprobEvidence;
         if (alts != .array or alts.array.items.len > n) return error.MissingLogprobEvidence;
-        std.mem.writeInt(u64, &buf, alts.array.items.len, .little);
-        h.update(&buf);
-        for (alts.array.items) |alt| try logprobPair(&h, alt);
+        putU64(&h, 'A', alts.array.items.len);
+        for (alts.array.items, 1..) |alt, rank| try logprobEntry(&h, alt, rank, &unverified);
     }
-    return std.fmt.bytesToHex(h.finalResult(), .lower);
+    return .{ .sha256 = std.fmt.bytesToHex(h.finalResult(), .lower), .unverified = unverified };
+}
+
+/// The server's decode seconds as nanoseconds; anything but a finite, non-negative number is no evidence.
+fn decodeNs(val: ?std.json.Value) ?u64 {
+    const v = val orelse return null;
+    const secs: f64 = switch (v) {
+        .float => |x| x,
+        .integer => |n| @floatFromInt(n),
+        else => return null,
+    };
+    if (!(secs >= 0 and secs < 1e9)) return null;
+    return @intFromFloat(secs * std.time.ns_per_s);
 }
 
 /// Parses a `/v1/chat/completions` reply; refuses one without complete token evidence or the logprobs `want` names.
@@ -231,6 +287,12 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
     const content = try a.dupe(u8, content_raw);
     errdefer a.free(content);
     const content_sha = seal.sha256Hex(content);
+    const finish_reason: ?[]const u8 = if (choice_obj.get("finish_reason")) |fv| switch (fv) {
+        .string => |text| try a.dupe(u8, text),
+        .null => null,
+        else => return error.InvalidResponse,
+    } else null;
+    errdefer if (finish_reason) |f| a.free(f);
 
     var token_ids_list: std.ArrayList(u32) = .empty;
     errdefer token_ids_list.deinit(a);
@@ -240,6 +302,8 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
     var logit_sha: ?[64]u8 = null;
     var drafts_enabled: ?bool = null;
     var drafted_tokens: ?u64 = null;
+    var accepted_tokens: ?u64 = null;
+    var decode_ns: ?u64 = null;
 
     if (root.get("tensorfold")) |tf_val| {
         if (tf_val == .object) {
@@ -269,6 +333,7 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
                 if (v != .bool) return error.InvalidResponse;
                 drafts_enabled = v.bool;
             }
+            decode_ns = decodeNs(tf_obj.get("seconds"));
         }
     }
 
@@ -278,18 +343,22 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
             if (v != .integer or v.integer < 0) return error.InvalidResponse;
             drafted_tokens = @intCast(v.integer);
         }
+        if (spec_val.object.get("accepted")) |v| {
+            if (v != .integer or v.integer < 0) return error.InvalidResponse;
+            accepted_tokens = @intCast(v.integer);
+        }
     }
 
     var reported_tokens: ?u64 = null;
     var prompt_tokens: u64 = 0;
-    var cached_tokens: u64 = 0;
+    var cached_tokens: ?u64 = null;
     if (root.get("usage")) |u_val| {
         if (u_val == .object) {
             const uo = u_val.object;
             prompt_tokens = jsonU64(uo.get("prompt_tokens"));
             reported_tokens = try usageCount(uo.get("completion_tokens"));
             if (uo.get("prompt_tokens_details")) |d_val| {
-                if (d_val == .object) cached_tokens = jsonU64(d_val.object.get("cached_tokens"));
+                if (d_val == .object) cached_tokens = try optCount(d_val.object, "cached_tokens");
             }
         }
     }
@@ -321,12 +390,15 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
         evidence = .canonical_hash;
     } else return error.MissingTokenEvidence;
 
+    var logprob_unverified: u64 = 0;
     if (want.logprobs) {
         const lp_val = choice_obj.get("logprobs") orelse return error.MissingLogprobEvidence;
         if (lp_val != .object) return error.MissingLogprobEvidence;
         const rows = lp_val.object.get("content") orelse return error.MissingLogprobEvidence;
         if (rows != .array or rows.array.items.len == 0) return error.MissingLogprobEvidence;
-        logit_sha = try logprobDigest(rows.array.items, completion_tokens, want.top_logprobs, logit_sha);
+        const got = try logprobDigest(rows.array.items, completion_tokens, want.top_logprobs, logit_sha);
+        logit_sha = got.sha256;
+        logprob_unverified = got.unverified;
     }
 
     return .{
@@ -339,8 +411,12 @@ pub fn parseCompletionResponse(a: Allocator, body: []const u8, want: Want) CallE
         .prompt_tokens = prompt_tokens,
         .completion_tokens = completion_tokens,
         .cached_tokens = cached_tokens,
+        .finish_reason = finish_reason,
         .drafts_enabled = drafts_enabled,
         .drafted_tokens = drafted_tokens,
+        .accepted_tokens = accepted_tokens,
+        .decode_ns = decode_ns,
+        .logprob_unverified = logprob_unverified,
     };
 }
 
@@ -458,6 +534,11 @@ pub const HttpResponder = struct {
             .auth = auth_header,
             .want = .of(req),
         };
-        return exchangeBounded(self.io, &x, self.timeout_s);
+        // the reply's whole server-side life falls inside this window, which bounds its decode time
+        const sent = now(self.io);
+        var reply = try exchangeBounded(self.io, &x, self.timeout_s);
+        reply.sent_ns = @intCast(@max(0, sent));
+        reply.received_ns = @intCast(@max(0, now(self.io)));
+        return reply;
     }
 };
