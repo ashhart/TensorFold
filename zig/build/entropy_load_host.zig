@@ -1,7 +1,7 @@
 //! test-entropy-weight-load-host: coded MXFP4 and FP8 groups through the shared Checkpoint and Metal loaders.
 const std = @import("std");
 
-/// Debug and ReleaseSafe each run the core's `entropy load:` tests and the Metal loader's on host memory buffers.
+/// Debug and ReleaseSafe run the core's `entropy load:` tests, and off Windows the Metal loader's on host memory.
 pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
     const step = b.step("test-entropy-weight-load-host", "Entropy-coded MXFP4/FP8 weights through the shared loaders: exact bytes, refusals");
     const target = b.graph.host;
@@ -11,6 +11,8 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
         core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
         core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = mode, .link_libc = true }));
         step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{"entropy load:"} })).step);
+        // The Metal loader is Mac-only: its views use POSIX mmap/munmap, which a Windows test cannot link.
+        if (target.result.os.tag == .windows) continue;
         const metal = b.createModule(.{ .root_source_file = b.path("zig/entropy_load_host_metal.zig"), .target = target, .optimize = mode });
         const root = b.createModule(.{ .root_source_file = b.path("zig/entropy_load_host_test.zig"), .target = target, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} });
         // checkpoint_metal.zig reaches safetensors and the shard file cache through `core`
