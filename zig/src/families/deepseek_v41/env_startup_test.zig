@@ -157,6 +157,7 @@ test "DeepSeek strict env: actual flag readers keep defaults, zero, one and name
         .{ .name = "TF_DSV41_KV_SPLIT_DEDUP", .default = false, .read = @import("kv").split.dedupOn },
         .{ .name = "TF_DSV41_KV_SPLIT_EARLY", .default = false, .read = @import("kv").split.earlyOn },
         .{ .name = "TF_DSV41_KV_SPLIT_HISTORY", .default = true, .read = @import("kv").split.historyOn },
+        .{ .name = "TF_DSV41_KV_PLAN_PREVIEW", .default = false, .read = @import("kv_plan_growth.zig").enabled },
     };
     for (cases) |c| {
         _ = env.unsetenv(c.name);
