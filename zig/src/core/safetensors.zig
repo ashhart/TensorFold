@@ -85,86 +85,11 @@ pub const ParseOptions = struct {
     unsupported: enum { refuse, omit } = .refuse,
 };
 
+const header_parser = @import("safetensors_header.zig");
+
 /// `parseHeaderPrefixes` with the unsupported layouts' refusal a choice; every entry kept is checked the same way.
 pub fn parseHeaderOptions(arena: std.mem.Allocator, json: []const u8, data_len: usize, options: ParseOptions) !Header {
-    const object = try parseHeaderObject(arena, json);
-    return parseEntries(arena, object, data_len, options);
-}
-
-fn parseHeaderObject(arena: std.mem.Allocator, json: []const u8) !std.json.ObjectMap {
-    if (json.len > max_header_bytes) return error.BadSafetensors;
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
-    if (parsed != .object) return error.BadSafetensors;
-    return parsed.object;
-}
-
-fn parseEntries(arena: std.mem.Allocator, object: std.json.ObjectMap, data_len: usize, options: ParseOptions) !Header {
-    var out: Header = .empty;
-    var it = object.iterator();
-    while (it.next()) |kv| {
-        if (std.mem.eql(u8, kv.key_ptr.*, "__metadata__")) continue;
-        if (options.prefixes.len > 0) {
-            for (options.prefixes) |p| {
-                if (std.mem.startsWith(u8, kv.key_ptr.*, p)) break;
-            } else continue;
-        }
-        if (kv.value_ptr.* != .object) return error.BadSafetensors;
-        const o = kv.value_ptr.object;
-        const dtype = DType.parse(str(o.get("dtype")) orelse return error.BadSafetensors) orelse {
-            if (options.unsupported == .omit) continue;
-            return error.UnsupportedDType;
-        };
-        const shape = list(o.get("shape")) orelse return error.BadSafetensors;
-        if (shape.len > max_rank) {
-            if (options.unsupported == .omit) continue;
-            return error.RankTooHigh;
-        }
-        var e: Entry = .{ .dtype = dtype, .rank = @intCast(shape.len), .shape = @splat(1), .begin = 0, .end = 0 };
-        var n: usize = dtype.size();
-        for (shape, 0..) |d, i| {
-            e.shape[i] = uint(d) orelse return error.BadSafetensors;
-            n = std.math.mul(usize, n, e.shape[i]) catch return error.BadSafetensors;
-        }
-        const offs = list(o.get("data_offsets")) orelse return error.BadSafetensors;
-        if (offs.len != 2) return error.BadSafetensors;
-        e.begin = uint(offs[0]) orelse return error.BadSafetensors;
-        e.end = uint(offs[1]) orelse return error.BadSafetensors;
-        if (e.end < e.begin or e.end - e.begin != n or e.end > data_len) return error.BadSafetensors;
-        try out.put(arena, kv.key_ptr.*, e);
-    }
-    const ranges = try arena.dupe(Entry, out.values());
-    defer arena.free(ranges);
-    std.mem.sort(Entry, ranges, {}, struct {
-        fn less(_: void, a: Entry, b: Entry) bool {
-            return a.begin < b.begin;
-        }
-    }.less);
-    var end: usize = 0;
-    for (ranges) |e| {
-        if (e.begin == e.end) continue;
-        if (e.begin < end) return error.OverlappingTensors;
-        end = e.end;
-    }
-    return out;
-}
-
-fn str(v: ?std.json.Value) ?[]const u8 {
-    const x = v orelse return null;
-    return if (x == .string) x.string else null;
-}
-
-fn list(v: ?std.json.Value) ?[]const std.json.Value {
-    const x = v orelse return null;
-    return if (x == .array) x.array.items else null;
-}
-
-/// A non-negative JSON integer, as `zig/src/cluster/checkpoint.zig` reads one; one past i64 arrives as a number string.
-fn uint(v: std.json.Value) ?usize {
-    return switch (v) {
-        .integer => |i| std.math.cast(usize, i),
-        .number_string => |s| std.fmt.parseInt(usize, s, 10) catch null,
-        else => null,
-    };
+    return (try header_parser.parse(arena, json, data_len, options, false)).names;
 }
 
 /// One tensor's bytes in a mapped file (they live as long as the file).
@@ -208,13 +133,12 @@ pub const Metadata = struct {
         errdefer arena.deinit();
         const text = try arena.allocator().alloc(u8, header_len);
         if (try file.readPositionalAll(io, text, 8) != text.len) return error.BadSafetensors;
-        const object = try parseHeaderObject(arena.allocator(), text);
-        const names = try parseEntries(arena.allocator(), object, size - 8 - header_len, .{});
+        const parsed = try header_parser.parse(arena.allocator(), text, size - 8 - header_len, .{}, true);
         // the length the ranges were checked against must still hold once the header is read
         if (try file.length(io) != size) return error.BadSafetensors;
         return .{
-            .names = names,
-            .user_metadata = object.get("__metadata__"),
+            .names = parsed.names,
+            .user_metadata = parsed.user_metadata,
             .data = 8 + header_len,
             .file_size = size,
             .arena = arena,
@@ -587,6 +511,7 @@ test "text namespace filtering skips rank-six vision metadata without hiding inv
 }
 
 test {
+    _ = @import("safetensors_header_test.zig");
     _ = @import("safetensors_security_test.zig");
     _ = @import("safetensors_copied_test.zig");
     _ = @import("safetensors_lazy_test.zig");
