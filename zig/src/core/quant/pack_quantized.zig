@@ -1,5 +1,6 @@
 //! compressed-tensors pack-quantized integer weights: config schemes, stored tensors, their exact BF16 values.
 const std = @import("std");
+const builtin = @import("builtin");
 const modelopt = @import("../modelopt.zig");
 const bf16_round = @import("bf16_round");
 const DType = @import("types.zig").DType;
@@ -8,6 +9,7 @@ const object = modelopt.object;
 const text = modelopt.text;
 const int = modelopt.int;
 const matching = @import("pack_quantized_match.zig");
+const expand_fast = @import("pack_quantized_expand.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -313,6 +315,12 @@ pub fn expand(h: Host, out: []u16) error{BadLength}!void {
 /// `expand` with `plant`'s fault: test controls only.
 pub fn expandPlanted(h: Host, comptime plant: Plant, out: []u16) error{BadLength}!void {
     if (out.len != h.n * h.k) return error.BadLength;
+    if (plant == .none and comptime builtin.cpu.arch.endian() == .little) {
+        if (h.scheme.bits == 4 or h.scheme.bits == 8) {
+            expand_fast.expand(h.scheme.bits, h.scheme.group, h.scheme.symmetric, h.n, h.k, h.codes, h.scales, h.zeros, out);
+            return;
+        }
+    }
     const per = h.scheme.per();
     const groups = h.k / h.scheme.group;
     const words = h.scheme.group / per;
@@ -331,4 +339,5 @@ pub fn expandPlanted(h: Host, comptime plant: Plant, out: []u16) error{BadLength
 test {
     _ = @import("pack_quantized_test.zig");
     _ = matching;
+    _ = expand_fast;
 }
