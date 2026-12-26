@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer (CUDA): make the BF16 assistant's cuBLASLt plans before capturing the DFlash-2 context update, so small-row updates capture and replay instead of failing algorithm selection inside the capture (#12089). Thanks to @vonalbert-b.
+
 - perf(dsv41): reuse `prefillPrice` index growth priced at `full` across smaller adaptive prefill steps (#12097). Thanks to @joshuaswarren.
 
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
