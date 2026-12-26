@@ -56,6 +56,7 @@ pub const pocket = @import("pocket.zig");
 pub const calib = @import("calib.zig");
 pub const exl3_lane = @import("exl3_lane.zig");
 pub const exl3_exact_dense = @import("exl3_exact_dense.zig");
+pub const exl3_round_dense = @import("exl3_round_dense.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const moe_exl3 = @import("moe_exl3.zig");
@@ -82,6 +83,7 @@ test {
     _ = @import("index_i8_cases_test.zig");
     _ = @import("xnax_unpack_test.zig");
     _ = @import("moe_order_test.zig");
+    _ = @import("exl3_lane_test.zig");
     _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;
