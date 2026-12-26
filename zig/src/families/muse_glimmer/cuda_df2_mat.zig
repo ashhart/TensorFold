@@ -64,7 +64,7 @@ pub const Loader = struct {
     pub fn load(l: Loader, prefix: []const u8, n: usize, k: usize) !MatRef {
         if (l.q4) |st| return .{ .q4 = try st.loadMat(l.gpa, l.buffers, l.bytes, l.ck, prefix, n, k) };
         const sink: nv.Sink = .{ .gpa = l.gpa, .d = l.d, .buffers = l.buffers, .bytes = l.bytes };
-        if (l.nv) |st| return .{ .nv = try st.load(sink, l.ck, prefix, n, k) };
+        if (l.nv) |st| return .{ .nv = try st.load(sink, l.ck, prefix, n, k, .{}) };
         var nb: [256]u8 = undefined;
         const t = try l.ck.expect(try std.fmt.bufPrint(&nb, "{s}.weight", .{prefix}), .bf16, &.{ n, k });
         return .{ .bf16 = try sink.upload(t.bytes) };

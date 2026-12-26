@@ -28,6 +28,7 @@ pub const Ops = struct {
         const embed_fn = try mod.function("tf_mg_embed_nvfp4");
         var lane = try cuda.qmmf.Lane.load(ctx.d, (try ctx.capability()) / 10);
         errdefer lane.unload();
+        try lane.loadPrompt(ctx.d);
         var prompt = try cuda.nvfp4.Prompt.load(ctx.d);
         errdefer prompt.unload();
         const pack = try cuda.modelopt.Packer.load(ctx.d);
@@ -136,16 +137,48 @@ pub const Sink = struct {
     }
 };
 
+/// The part of an [n, k] projection a rank packs: rows [row0, row0 + rows), inputs [col0, col0 + cols) (null: all).
+pub const Cut = struct { row0: usize = 0, rows: ?usize = null, col0: usize = 0, cols: ?usize = null };
+
+/// Rank `tp.rank`'s cut of module `which` (ModuleNames.suffixes order) at --tp: heads, MLP rows, o and down inputs.
+pub fn cutOf(full: *const Config, tp: cfg_mod.Tp, which: usize) Cut {
+    if (tp.world == 1) return .{};
+    const w: usize = tp.world;
+    const r: usize = tp.rank;
+    const q = full.heads * full.head_dim / w;
+    const i = full.intermediate / w;
+    const kv_rows = @max(1, full.kv_heads / w) * full.head_dim;
+    const kv0 = tp.kvHead0(full.kv_heads) * full.head_dim;
+    return switch (which) {
+        0, 3 => .{ .row0 = r * q, .rows = q },
+        1, 2 => .{ .row0 = kv0, .rows = kv_rows },
+        4 => .{ .col0 = r * q, .cols = q },
+        5, 6 => .{ .row0 = r * i, .rows = i },
+        else => .{ .col0 = r * i, .cols = i },
+    };
+}
+
+/// K slices a TP shard pins so lane sums match single-rank (null: unsharded; UnsupportedTp if splitK != world).
+pub fn shardSplitK(full_n: usize, full_k: usize, rows: usize, cols: usize) error{UnsupportedTp}!?u32 {
+    if (rows == full_n and cols == full_k) return null;
+    const full_sk = cuda.qmmf.splitK(full_n, full_k);
+    if (cols == full_k) return full_sk;
+    if (cols == 0 or cols > full_k or full_k % cols != 0) return error.UnsupportedTp;
+    const world: u32 = @intCast(full_k / cols);
+    return if (full_sk == world) 1 else error.UnsupportedTp;
+}
+
 /// Packs NVFP4 projections strip by strip through one reusable staging buffer.
 pub const Stage = struct {
+    gpa: std.mem.Allocator,
     ops: *const Ops,
     s: cuda.Stream,
     buf: DeviceBuffer,
     max_k: usize,
 
-    pub fn init(d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, max_k: usize) !Stage {
+    pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, max_k: usize) !Stage {
         const buf = try DeviceBuffer.alloc(d, strip_rows * (max_k / 2 + max_k / cfg_mod.nvfp4_group_size));
-        return .{ .ops = ops, .s = s, .buf = buf, .max_k = max_k };
+        return .{ .gpa = gpa, .ops = ops, .s = s, .buf = buf, .max_k = max_k };
     }
 
     pub fn deinit(st: *Stage) void {
@@ -153,36 +186,51 @@ pub const Stage = struct {
         st.* = undefined;
     }
 
-    /// `module` read as NVFP4 [n, k] (input_scale, if stored, read and unused: activations stay BF16) and packed.
-    pub fn load(st: *Stage, sink: Sink, ck: *core.Checkpoint, module: []const u8, n: usize, k: usize) !Proj {
-        if (k == 0 or k > st.max_k or k % cfg_mod.nvfp4_lane_inputs != 0) return error.InvalidShape;
+    /// `module` read as NVFP4 [n, k] (input_scale, if stored, read and unused: activations stay BF16), `cut` packed.
+    pub fn load(st: *Stage, sink: Sink, ck: *core.Checkpoint, module: []const u8, n: usize, k: usize, cut: Cut) !Proj {
         const p = try part.read(ck, module, .{ .kind = .nvfp4, .n = n, .k = k, .positive = true });
         const blocks = p.blocks orelse return error.UnexpectedTensor;
-        const npad = cuda.nvfp4.padded(n);
-        const words = try sink.alloc(npad * (k / 2));
-        const tiles = try sink.alloc(npad * (k / cfg_mod.nvfp4_group_size));
-        const cb = k / 2;
-        const sb = k / cfg_mod.nvfp4_group_size;
+        const rows = cut.rows orelse n;
+        const cols = cut.cols orelse k;
+        const g = cfg_mod.nvfp4_lane_inputs;
+        if (cols == 0 or cols > st.max_k or cols % g != 0 or cut.col0 % g != 0 or cut.col0 + cols > k or cut.row0 + rows > n) return error.InvalidShape;
+        const sk = try shardSplitK(n, k, rows, cols);
+        const npad = cuda.nvfp4.padded(rows);
+        const words = try sink.alloc(npad * (cols / 2));
+        const tiles = try sink.alloc(npad * (cols / cfg_mod.nvfp4_group_size));
+        const cb = cols / 2;
+        const sb = cols / cfg_mod.nvfp4_group_size;
         var r0: usize = 0;
-        while (r0 < n) : (r0 += strip_rows) {
-            const take = @min(strip_rows, n - r0);
-            try st.buf.upload(0, p.weight.bytes[r0 * cb ..][0 .. take * cb]);
-            try st.buf.upload(take * cb, blocks.bytes[r0 * sb ..][0 .. take * sb]);
-            const tile = (r0 / 64) * (k / 64);
-            try st.ops.pack.fp4Lane(st.s, st.buf.ptr, st.buf.ptr + take * cb, words + tile * 2048, tiles + tile * 256, take, k);
+        while (r0 < rows) : (r0 += strip_rows) {
+            const take = @min(strip_rows, rows - r0);
+            try st.stageRows(p.weight.bytes, k / 2, cut.row0 + r0, take, cut.col0 / 2, cb, 0);
+            try st.stageRows(blocks.bytes, k / cfg_mod.nvfp4_group_size, cut.row0 + r0, take, cut.col0 / cfg_mod.nvfp4_group_size, sb, take * cb);
+            const tile = (r0 / 64) * (cols / 64);
+            try st.ops.pack.fp4Lane(st.s, st.buf.ptr, st.buf.ptr + take * cb, words + tile * 2048, tiles + tile * 256, take, cols);
             try st.s.synchronize();
         }
-        return .{ .nvfp4 = cuda.nvfp4.weight(words, tiles, p.scale, n, k) };
+        var w = cuda.nvfp4.weight(words, tiles, p.scale, rows, cols);
+        if (sk) |pinned_sk| w = try cuda.qmmf.pinned(w, pinned_sk);
+        return .{ .nvfp4 = w };
+    }
+
+    /// Rows [row0, row0 + rows) of a [*, pitch]-byte tensor, bytes [col0, col0 + width) of each, to the stage at `at`.
+    fn stageRows(st: *Stage, bytes: []const u8, pitch: usize, row0: usize, rows: usize, col0: usize, width: usize, at: usize) !void {
+        if (col0 == 0 and width == pitch) return st.buf.upload(at, bytes[row0 * pitch ..][0 .. rows * width]);
+        const tmp = try st.gpa.alloc(u8, rows * width);
+        defer st.gpa.free(tmp);
+        for (0..rows) |r| @memcpy(tmp[r * width ..][0..width], bytes[(row0 + r) * pitch + col0 ..][0..width]);
+        try st.buf.upload(at, tmp);
     }
 };
 
 /// Load the NVFP4 text weights: raw embed table, final norm, packed lm_head, then each layer's norms and projections.
-pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, cfg: *const Config, ck: *core.Checkpoint) !Nvfp4Weights {
+pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: *const Ops, cfg: *const Config, tp: cfg_mod.Tp, ck: *core.Checkpoint) !Nvfp4Weights {
     var w: Nvfp4Weights = .{ .gpa = gpa };
     errdefer w.deinit();
     const sink: Sink = .{ .gpa = gpa, .d = d, .buffers = &w.buffers, .bytes = &w.device_bytes };
     const h = cfg.hidden;
-    var stage = try Stage.init(d, s, ops, @max(@max(h, cfg.intermediate), cfg.heads * cfg.head_dim));
+    var stage = try Stage.init(gpa, d, s, ops, @max(@max(h, cfg.intermediate), cfg.heads * cfg.head_dim));
     defer stage.deinit();
     var names = ModuleNames.init(cfg);
     var nb: [256]u8 = undefined;
@@ -193,7 +241,10 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: 
     w.embed = .{ .codes = try sink.upload(ep.weight.bytes), .scales = try sink.upload(blocks.bytes), .scale2 = ep.scale };
     w.final_norm = try sink.upload((try ck.expect(try std.fmt.bufPrint(&nb, "{s}norm.weight", .{pfx}), .bf16, &.{h})).bytes);
     const hm = names.next().?;
-    w.lm_head = try stage.load(sink, ck, hm.name(&names.buf), hm.n, hm.k);
+    // the lm_head lives on rank 0, which alone emits logits and drafts; the others mark its tensors read
+    if (tp.rank == 0) w.lm_head = try stage.load(sink, ck, hm.name(&names.buf), hm.n, hm.k, .{}) else {
+        _ = try part.read(ck, hm.name(&names.buf), .{ .kind = .nvfp4, .n = hm.n, .k = hm.k, .positive = true });
+    }
     w.layers = try gpa.alloc(Layer, cfg.layers);
     @memset(w.layers, .{});
     for (w.layers, 0..) |*ly, li| {
@@ -205,7 +256,7 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, ops: 
         const projs = [_]*Proj{ &ly.q_proj, &ly.k_proj, &ly.v_proj, &ly.gate_proj, &ly.o_proj, &ly.mlp_gate_proj, &ly.mlp_up_proj, &ly.mlp_down_proj };
         for (projs) |dst| {
             const m = names.next().?;
-            dst.* = try stage.load(sink, ck, m.name(&names.buf), m.n, m.k);
+            dst.* = try stage.load(sink, ck, m.name(&names.buf), m.n, m.k, cutOf(cfg, tp, m.which));
         }
     }
     return w;

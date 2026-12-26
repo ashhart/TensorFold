@@ -210,7 +210,7 @@ pub const Drafter = struct {
 
         var q4_stage: ?q4_mod.RepackStage = if (c.quant == .fractional_q4) try q4_mod.RepackStage.init(d, s, q4_ops, 4096, max_k) else null;
         defer if (q4_stage) |*st| st.deinit();
-        var nv_stage: ?nv.Stage = if (c.quant == .modelopt_nvfp4) try nv.Stage.init(d, s, nv_ops orelse return error.BuiltWithoutKernels, max_k) else null;
+        var nv_stage: ?nv.Stage = if (c.quant == .modelopt_nvfp4) try nv.Stage.init(gpa, d, s, nv_ops orelse return error.BuiltWithoutKernels, max_k) else null;
         defer if (nv_stage) |*st| st.deinit();
         const ld: mat.Loader = .{
             .gpa = gpa,

@@ -30,7 +30,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []con
     var stream = try cuda.Stream.init(d, false);
     defer stream.deinit();
 
-    var wts = try mg.weights.loadEx(gpa, io, d, stream, &q4_ops, null, dir, false);
+    var wts = try mg.weights.loadEx(gpa, io, d, stream, &q4_ops, null, .{}, dir, false);
     defer wts.deinit();
     if (wts.q4 == null) return error.ExpectedQ4Checkpoint;
     const vocab = wts.config.vocab;
