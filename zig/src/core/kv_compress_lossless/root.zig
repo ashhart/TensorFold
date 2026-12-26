@@ -34,4 +34,5 @@ pub const readBundleEntry = bundle.readBundleEntry;
 test {
     _ = @import("kv_compress_lossless_test.zig");
     _ = @import("kv_compress_lossless_v2_test.zig");
+    _ = @import("exp_pack_fast_test.zig");
 }
