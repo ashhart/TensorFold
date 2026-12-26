@@ -6,6 +6,7 @@ const fill = @import("lane_host_fill.zig");
 const host = @import("lane_host.zig");
 const tuner = @import("auto_serve_tuner/root.zig");
 const governor = @import("lane_host_governor.zig");
+const latency = @import("lane_host_latency.zig");
 
 const LaneHost = host.LaneHost;
 
@@ -21,6 +22,9 @@ pub const State = struct {
     applied_changes: u64 = 0,
     rollbacks_applied: u64 = 0,
     cap_at_ns: ?i96 = null,
+    lat: latency.Recorder = .{}, // per-stream queue, TTFT and inter-token samples (under the host mutex)
+    failures_seen: u64 = 0, // failed requests and stall episodes already reported in a window
+    last_window: ?tuner.TelemetryWindow = null, // the last live sample, for logs and tests
 
     /// Initialize controller in shadow or canary mode using explicit hardware profile and SLO rails.
     pub fn enable(self: *State, mode: api.AutoServeMode, hw: tuner.HardwareProfile, rails: tuner.SloRails, baseline_tokens: u32) !void {
@@ -42,6 +46,9 @@ pub const State = struct {
         ctrl.active = ctrl.baseline;
         ctrl.best_knobs = ctrl.baseline;
         ctrl.candidate = ctrl.baseline;
+        self.lat = .{}; // cleared before `mode` turns sampling on
+        self.failures_seen = 0;
+        self.last_window = null;
         self.mode = mode;
         self.controller = ctrl;
         self.baseline_tokens = clamped;
@@ -54,18 +61,17 @@ pub const State = struct {
         self.cap_at_ns = null;
     }
 
-    /// Feed one window: shadow logs proposals only; canary enforces single-owner control over `h.share.tokens`.
+    /// Feed one window (errors in `w`); live replies are never token-checked, so exactness is `unknown`.
     pub fn observe(self: *State, h: *LaneHost, w: tuner.TelemetryWindow) !?tuner.StepDecision {
-        return self.observeWithHealth(h, w, 0, true);
+        return self.observeWithHealth(h, w, .unknown);
     }
 
-    /// Feed one window with explicit error count and exactness health for the closed-loop governor.
+    /// Feed one window with the caller's exactness evidence; shadow logs only, canary owns `h.share.tokens`.
     pub fn observeWithHealth(
         self: *State,
         h: *LaneHost,
         w: tuner.TelemetryWindow,
-        error_count: u32,
-        exact_ok: bool,
+        exact: governor.Evidence,
     ) !?tuner.StepDecision {
         if (self.mode == .off) return null;
         const ctrl = if (self.controller) |*controller| controller else return null;
@@ -102,11 +108,12 @@ pub const State = struct {
                 });
             }
         }
-        const effective_errors = error_count + @as(u32, if (decision.action == .emergency_backoff) 1 else 0);
+        const effective_errors = w.error_count +| @as(u32, if (decision.action == .emergency_backoff) 1 else 0);
+        // A window short of inter-token samples has no latency verdict, so it gives no health verdict either.
         const rep = self.gov.stepCanary(h, .mixed, .{
             .p95_latency_ms = w.p95_ttft_ms + w.p95_tpot_ms,
-            .error_count = effective_errors,
-            .exact_ok = exact_ok,
+            .error_count = if (tuner.latencyKnown(w, ctrl.rails)) effective_errors else null,
+            .exact = exact,
             .vram_pressure_bps = w.vram_pressure_bps,
         });
         if (rep.action == .canary_rolled_back) self.rollbacks_applied += 1;
@@ -120,6 +127,7 @@ pub const State = struct {
         if (self.last_sample_ns != 0 and now - self.last_sample_ns < self.sample_interval_ns) return;
         self.last_sample_ns = now;
         const w = sampleWindow(h, now);
+        self.last_window = w;
         self.cap_at_ns = null;
         _ = self.observe(h, w) catch {};
     }
@@ -140,40 +148,43 @@ fn clampChunk(tokens: u32) u32 {
     return std.math.clamp(tokens, lo, hi);
 }
 
+/// The live window: the host's lists copied under its mutex, then memory and the engine-thread state unlocked.
 fn sampleWindow(h: *LaneHost, now: i96) tuner.TelemetryWindow {
-    const window_ns: i96 = 2 * std.time.ns_per_s;
-    var dec_toks: u64 = 0;
-    for (h.decoded.items) |m| if (m.at >= now - window_ns) {
-        dec_toks += m.tokens;
-    };
-    const dec_tps: u32 = @intCast(@min(dec_toks / 2, std.math.maxInt(u32)));
-    const prefill_tps: u32 = if (now - h.st.prefill_at <= window_ns and h.st.prefill_rate > 0)
-        @intFromFloat(@min(h.st.prefill_rate, 1e9))
-    else
-        0;
-    const active: u32 = @intCast(@max(1, h.admitted.items.len));
-    const p95_tpot_ms: u32 = if (dec_tps > 0) @max(1, 1000 / dec_tps) else 25;
-    const p95_ttft_ms: u32 = if (prefill_tps > 0) @max(10, (h.share.tokens * 1000) / prefill_tps) else 100;
-    var vram_used: u64 = 0;
-    var pressure_bps: u16 = 0;
+    const taken = latency.take(h, now);
+    var w = windowOf(taken, now);
+    const unhealthy = h.stall.unhealthy.load(.acquire) or (if (h.health) |source| !source.read(source.ctx) else false);
+    const failures = taken.failures + (h.stall.count() orelse 0);
+    const fresh = failures -| h.auto_serve.failures_seen + @intFromBool(unhealthy); // unhealthy: one a window
+    w.error_count = @intCast(@min(fresh, std.math.maxInt(u32)));
+    h.auto_serve.failures_seen = failures;
     if (h.memory) |src| if (src.read(src.ctx, false)) |mem| {
-        vram_used = mem.active;
+        w.vram_used_bytes = mem.active;
         if (mem.limit) |lim| if (lim > 0) {
             const pct = (@as(u128, mem.active) * 10000) / @as(u128, lim);
-            pressure_bps = @intCast(@min(pct, 10000));
+            w.vram_pressure_bps = @intCast(@min(pct, 10000));
         };
     };
+    w.mixed_traffic = h.filling.items.len > 0 and h.core.activeCount() > 0;
+    w.prefill_cap_used = h.auto_serve.capUsedAt(now, latency.window_ns);
+    return w;
+}
+
+/// The window's rates and latencies from one copy: aggregate tokens/s is throughput, never a stream's latency.
+pub fn windowOf(t: latency.Taken, now: i96) tuner.TelemetryWindow {
+    const seconds: u64 = @intCast(@divTrunc(latency.window_ns, std.time.ns_per_s));
+    const prefill_tps: u32 = if (now - t.prefill_at <= latency.window_ns and t.prefill_rate > 0)
+        @intFromFloat(@min(t.prefill_rate, 1e9))
+    else
+        0;
     return .{
-        .decode_tok_per_s = dec_tps,
+        .decode_tok_per_s = @intCast(@min(t.decoded_tokens / seconds, std.math.maxInt(u32))),
         .prefill_tok_per_s = prefill_tps,
-        .p95_ttft_ms = p95_ttft_ms,
-        .p95_tpot_ms = p95_tpot_ms,
-        .queue_wait_ms = @intCast(@min(h.queued.items.len * 20, 5000)),
-        .vram_used_bytes = vram_used,
-        .vram_pressure_bps = pressure_bps,
-        .active_streams = active,
-        .mixed_traffic = h.filling.items.len > 0 and h.core.activeCount() > 0,
-        .prefill_cap_used = h.auto_serve.capUsedAt(now, window_ns),
+        .p95_ttft_ms = t.lat.p95_ttft_ms,
+        .p95_tpot_ms = t.lat.p95_tpot_ms,
+        .tpot_samples = t.lat.tpot_samples,
+        .stalled_streams = t.lat.stalled,
+        .queue_wait_ms = @min(t.lat.p95_queue_ms, 5000),
+        .active_streams = @intCast(@max(1, t.admitted)),
     };
 }
 
