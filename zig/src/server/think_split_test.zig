@@ -367,8 +367,13 @@ test "Mistral direct calls skip thinking with optional leading whitespace, while
     const non_mistral = try reply_text.splitThinkingAt(a, ws_calls, true, reply_text.think_markers, .pending, null);
     try std.testing.expectEqualStrings("", non_mistral.answer);
     try std.testing.expectEqualStrings(ws_calls, non_mistral.reasoning);
-    const hidden = try reply_text.splitThinkingAt(a, "[THINK]" ++ calls_text, true, reply_text.mistral_markers, .pending, null);
-    try std.testing.expectEqualStrings("", hidden.answer);
+    try std.testing.expect(!reply_text.directMistralCall(reply_text.mistral_markers, "[THINK]" ++ calls_text));
+    const hidden_stream = try reply_text.splitThinkingAt(a, "[THINK]" ++ calls_text, false, reply_text.mistral_markers, .pending, null);
+    try std.testing.expectEqualStrings("", hidden_stream.answer);
+    const unclosed = try reply_text.splitThinkingAt(a, "[THINK]" ++ calls_text, true, reply_text.mistral_markers, .pending, null);
+    try std.testing.expect(unclosed.unclosed_tools);
+    try std.testing.expectEqualStrings("", unclosed.reasoning);
+    try std.testing.expectEqualStrings(calls_text, unclosed.answer);
     const closed = try reply_text.splitThinking(a, "[THINK]" ++ calls_text ++ "[/THINK]ok", true, reply_text.mistral_markers);
     try std.testing.expectEqualStrings("ok", closed.answer);
 
