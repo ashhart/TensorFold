@@ -8,6 +8,7 @@ const routing = @import("route.zig");
 pub const proj = @import("weights_proj.zig");
 pub const cuts = @import("weights_cut.zig");
 pub const size = @import("weights_size.zig");
+pub const tfq = @import("weights_tfq.zig");
 
 const Config = config.Config;
 const Role = names.Role;
@@ -67,6 +68,7 @@ pub const Options = struct {
     experts: ?usize = null, // the first n routed experts of each MoE layer only (tests on a partial checkpoint)
     rank: u32 = 0, // a TP rank of `world`: heads, widths and the head's vocabulary cut (weights_cut)
     world: u32 = 1,
+    pack: ?struct { io: std.Io, dir: []const u8 } = null, // where a TFQ6 config's shards are
 };
 
 pub const Weights = struct {
@@ -176,8 +178,11 @@ const Loader = struct {
         const qkv_name = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.qkv_proj", .{i});
         const qkv = if (L.opts.world == 1) try L.r.linear(qkv_name, 3 * n, d) else try cuts.linear(&L.r, qkv_name, 3 * n, d, .{ .out = &sp });
         const w = switch (qkv) {
-            .exl3 => |x| x,
-            else => return error.UnexpectedTensor, // a bf16 pack keeps q, k and v apart (the other path)
+            .ql => |q| switch (q) {
+                .exl3 => |x| x,
+                else => return error.UnexpectedTensor, // a bf16 pack keeps q, k and v apart (the other path)
+            },
+            .tfq => return error.UnexpectedTensor,
         };
         const conv = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.conv1d.weight", .{i});
         const t = try L.r.ck.get(conv);
@@ -186,9 +191,9 @@ const Loader = struct {
             return error.UnexpectedTensor;
         }
         if (L.opts.world > 1) return .{
-            .q = .{ .exl3 = try w.columns(0, @intCast(h)) },
-            .k = .{ .exl3 = try w.columns(@intCast(h), @intCast(h)) },
-            .v = .{ .exl3 = try w.columns(@intCast(2 * h), @intCast(h)) },
+            .q = .{ .ql = .{ .exl3 = try w.columns(0, @intCast(h)) } },
+            .k = .{ .ql = .{ .exl3 = try w.columns(@intCast(h), @intCast(h)) } },
+            .v = .{ .ql = .{ .exl3 = try w.columns(@intCast(2 * h), @intCast(h)) } },
             .b = try L.cutLin(i, .kda_b, true),
             .f = try L.cutLin(i, .kda_f, true),
             .g = try L.cutLin(i, .kda_g, true),
@@ -202,9 +207,9 @@ const Loader = struct {
         defer host.deinit(L.r.gpa);
         try proj.append(L.r.gpa, &host, t, .f32);
         return .{
-            .q = .{ .exl3 = try w.columns(0, @intCast(n)) },
-            .k = .{ .exl3 = try w.columns(@intCast(n), @intCast(n)) },
-            .v = .{ .exl3 = try w.columns(@intCast(2 * n), @intCast(n)) },
+            .q = .{ .ql = .{ .exl3 = try w.columns(0, @intCast(n)) } },
+            .k = .{ .ql = .{ .exl3 = try w.columns(@intCast(n), @intCast(n)) } },
+            .v = .{ .ql = .{ .exl3 = try w.columns(@intCast(2 * n), @intCast(n)) } },
             .b = try L.lin(i, .kda_b),
             .f = try L.lin(i, .kda_f),
             .g = try L.lin(i, .kda_g),
@@ -237,7 +242,9 @@ const Loader = struct {
         const c = L.c;
         const route = try L.module(i, .router);
         var rb: [128]u8 = undefined;
-        const plain_router = if (c.quant == .exl3) !L.r.ck.has(try std.fmt.bufPrint(&rb, "{s}.trellis", .{route})) else c.format(route) == .bf16;
+        const trellis = try std.fmt.bufPrint(&rb, "{s}.trellis", .{route});
+        // a TFQ6 pack keeps every router as a residual; small() refuses one that is not bf16 or fp32
+        const plain_router = if (c.tfq6) true else if (c.quant == .exl3) !L.r.ck.has(trellis) else c.format(route) == .bf16;
         if (!plain_router) {
             std.log.err("{s} is {t}: the routing kernels read a bf16 router", .{ route, c.format(route) });
             return error.QuantizedRouter;
@@ -290,7 +297,7 @@ pub fn routerBias(r: *proj.Reader, i: u32) !u64 {
 
 /// Load backbone `layers` from `ck` in stored format (blocking `stream`); FP8 and NVFP4 are refused.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, pack: *const cuda.modelopt.Packer, ck: *core.Checkpoint, c: Config, layers: []const u32, opts: Options) !Weights {
-    if (c.quant == .fp8_block128 or c.quant == .nvfp4) {
+    if (!c.tfq6 and (c.quant == .fp8_block128 or c.quant == .nvfp4)) {
         std.log.err("a {t} checkpoint: Ling on CUDA loads EXL3 packs (and bf16 for checks); FP8 and NVFP4 are not loaded yet", .{c.quant});
         return error.LingFormat;
     }
@@ -303,6 +310,10 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, 
     var w: Weights = .{ .config = rc, .rank = opts.rank, .world = opts.world, .store = .{ .gpa = gpa, .d = d } };
     const full = c; // the loader reads the file's shapes; the forward runs the rank's
     var L: Loader = .{ .r = .{ .gpa = gpa, .stream = stream, .pack = pack, .ck = ck, .c = &full, .store = &w.store }, .c = &full, .opts = opts };
+    const where = if (c.tfq6) opts.pack orelse return error.NoTfq6Pack else null;
+    var pk: ?tfq.Pack = if (where) |p| try tfq.Pack.open(gpa, p.io, p.dir) else null;
+    defer if (pk) |*p| p.deinit();
+    if (pk) |*p| L.r.tfq = p;
     errdefer w.store.drop(L.r.settled()); // the packers' outputs freed only once nothing queued writes them
     const out = try gpa.alloc(Layer, layers.len);
     errdefer gpa.free(out);
@@ -310,6 +321,7 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, 
         if (i >= c.layers) return error.BadLayer;
         l.* = try L.layer(i);
         ck.release(); // a layer's pages out of the cache before the next: the GPU shares this memory
+        if (pk) |*p| p.release();
     }
     w.layers = out;
     if (!opts.globals) return w;
@@ -342,7 +354,39 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     const cwd = std.Io.Dir.cwd();
     const json = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     const hf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "hf_quant_config.json" }), a, .limited(1 << 22)) catch null;
-    const c = try config.parseWith(gpa, json, hf, why);
+    var c = try config.parseWith(gpa, json, hf, why);
+    c.tfq6 = cuda.tfq6.hasDense(gpa, io, dir); // its config.json is the source's: the shards decide
     try kdaGeometry(&c, why);
-    return .{ .ck = try core.Checkpoint.openModel(gpa, io, dir), .c = c };
+    var ck = try core.Checkpoint.openModel(gpa, io, dir);
+    if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
+    return .{ .ck = ck, .c = c };
+}
+
+/// MTP layers a config that names none leaves out (Ling-3.2-flash ships one): 1 when layer `layers` has enorm.
+pub fn mtpLayers(ck: *const core.Checkpoint, layers: u32) u32 {
+    if (layers >= config.max_layers) return 0; // the per-layer tables hold no more
+    var b: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&b, "model.layers.{d}.enorm.weight", .{layers}) catch return 0;
+    return @intFromBool(ck.has(name));
+}
+
+test "the MTP layer a config leaves out is found by its enorm, within the layer tables" {
+    const io = std.testing.io;
+    for ([_][2]u32{ .{ 2, 1 }, .{ config.max_layers - 1, 1 }, .{ config.max_layers, 0 } }) |x| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const head = try std.fmt.allocPrint(std.testing.allocator, "{{\"model.layers.{d}.enorm.weight\":{{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}}}", .{x[0]});
+        defer std.testing.allocator.free(head);
+        var len: [8]u8 = undefined;
+        std.mem.writeInt(u64, &len, head.len, .little);
+        const file = try std.mem.concat(std.testing.allocator, u8, &.{ &len, head, "\x00\x00\x00\x00" });
+        defer std.testing.allocator.free(file);
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = file });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+        defer std.testing.allocator.free(dir);
+        var ck = try core.Checkpoint.openModel(std.testing.allocator, io, dir);
+        defer ck.close();
+        try std.testing.expectEqual(x[1], mtpLayers(&ck, x[0]));
+        try std.testing.expectEqual(@as(u32, 0), mtpLayers(&ck, x[0] - 1));
+    }
 }

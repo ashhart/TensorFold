@@ -108,7 +108,11 @@ pub fn reference(a: std.mem.Allocator, m: Mat, x: []const u16, rows: usize) !str
 }
 
 /// The view's tag is the format the config gives the module.
-fn tagged(w: W.Proj, f: Quant) bool {
+fn tagged(p: W.Proj, f: Quant) bool {
+    const w = switch (p) {
+        .ql => |q| q,
+        .tfq => return false,
+    };
     return switch (w) {
         .bf16 => f == .bf16,
         .fp8g => f == .fp8_block128,
@@ -118,10 +122,11 @@ fn tagged(w: W.Proj, f: Quant) bool {
 }
 
 /// One projection: its tag, then decode and prompt rows against the file's float64 product.
-pub fn linear(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, c: *const Config, module: []const u8, w: W.Proj, rows: usize) !void {
-    const n = w.outputs();
-    const k = w.inputs();
-    try check.expect(tagged(w, c.format(module)), "{s}: loaded as {s}, the config says {t}", .{ module, @tagName(w), c.format(module) });
+pub fn linear(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, c: *const Config, module: []const u8, p: W.Proj, rows: usize) !void {
+    const n = p.outputs();
+    const k = p.inputs();
+    try check.expect(tagged(p, c.format(module)), "{s}: loaded as {s}, the config says {t}", .{ module, @tagName(p), c.format(module) });
+    const w = p.ql;
     const m = try Mat.read(ck, c, module, n, k);
     const x = try r.bfs(rows * k, 1.0);
     const ref = try reference(r.a, m, x, rows);
@@ -288,6 +293,7 @@ pub fn layers(r: *Rig, kit: *const Kit, ck: *core.Checkpoint, w: *const W.Weight
                 for ([_]Role{ .expert_gate, .expert_up, .expert_down }, [_]W.Proj{ m.gate, m.up, m.down }) |role, p| try linear(r, kit, ck, c, try ling.names.moduleName(&b, l.index, role, @intCast(e)), p, 3);
                 np += 3;
             },
+            .tfq6 => return error.Tfq6NotChecked,
         };
         ns += try smalls(r, ck, c, l);
     }

@@ -9,14 +9,31 @@ const cuts = @import("weights_cut.zig");
 const Span = cuts.Span;
 const Tensor = core.checkpoint.Tensor;
 
-/// One projection in the format its checkpoint stores: a lane matmul view (bf16) or main's EXL3 arm.
-pub const Proj = cuda.qlinear.Weight;
+/// One projection in the format its checkpoint stores: main's qlinear (bf16 lanes, EXL3), or a TFQ6 matrix.
+pub const Proj = union(enum) {
+    ql: cuda.qlinear.Weight,
+    tfq: cuda.tfq6.DenseWeight,
+
+    pub fn outputs(p: Proj) usize {
+        return switch (p) {
+            .ql => |w| w.outputs(),
+            .tfq => |w| w.effN(),
+        };
+    }
+
+    pub fn inputs(p: Proj) usize {
+        return switch (p) {
+            .ql => |w| w.inputs(),
+            .tfq => |w| w.effK(),
+        };
+    }
+};
 
 /// Gate, up and down: the dense MLP, the shared expert, and one bf16 routed expert.
 pub const Mlp = struct { gate: Proj, up: Proj, down: Proj };
 
-/// Routed experts: the grouped kernels' layout (exl3), or bf16 lane weights (no grouped bf16 kernel).
-pub const Routed = union(enum) { grouped: cuda.experts.Layer, lanes: []Mlp };
+/// Routed experts: the grouped kernels' layout (exl3), bf16 lane weights (no grouped bf16 kernel), or TFQ6's.
+pub const Routed = union(enum) { grouped: cuda.experts.Layer, lanes: []Mlp, tfq6: cuda.tfq6.MoeLayer };
 
 /// One upload, by the checkpoint name it came from (tests find small tensors by it).
 pub const Named = struct { name: []u8, ptr: u64, len: usize };
@@ -125,6 +142,7 @@ pub const Reader = struct {
     ck: *core.Checkpoint,
     c: *const config.Config,
     store: *Store,
+    tfq: ?*@import("weights_tfq.zig").Pack = null, // a TFQ6 pack's shards: linears found there load from them
     queued: bool = false, // an upload or packer launch not yet drained
     buf: [256]u8 = undefined,
 
@@ -141,12 +159,26 @@ pub const Reader = struct {
     /// Load linear `module` [n, k] in its configured format; mismatched tensor format or shape is refused.
     pub fn linear(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
         if (k % cuda.qmmf.group != 0) return error.UnexpectedTensor;
+        if (r.tfq) |p| return try @import("weights_tfq.zig").linear(r, p, module, n, k, .{}) orelse r.outside(module, n, k);
         return switch (r.c.format(module)) {
             .bf16 => r.bf16(module, n, k),
             .fp8_block128, .nvfp4 => error.LingFormat, // weights.load refuses these checkpoints first
             // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 weights
-            .exl3 => if (r.ck.has(try r.name(module, "trellis"))) .{ .exl3 = try r.exl3Linear(module, n, k) } else r.bf16(module, n, k),
+            .exl3 => if (r.ck.has(try r.name(module, "trellis"))) .{ .ql = .{ .exl3 = try r.exl3Linear(module, n, k) } } else r.bf16(module, n, k),
         };
+    }
+
+    /// A linear the TFQ6 pack leaves out, from its plain bf16 weight; the source's FP8 is refused by name.
+    fn outside(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
+        try r.notFp8(module);
+        return r.bf16(module, n, k);
+    }
+
+    /// An FP8 weight times its fp32 scale does not fit bf16: a pack that leaves one out is refused, not rounded.
+    pub fn notFp8(r: *Reader, module: []const u8) !void {
+        if ((try r.ck.get(try r.name(module, "weight"))).dtype != .f8_e4m3) return;
+        std.log.warn("{s}: the TFQ6 pack leaves it in FP8, which Ling does not load; re-encode the pack with it", .{module});
+        return error.Tfq6MissingLinear;
     }
 
     /// One EXL3 group as exl3_load admits it: trellis int16 [k/16][n/16][16 bits], fp16 suh [k], svh [n].
@@ -244,7 +276,7 @@ pub const Reader = struct {
         r.queued = true;
         try r.pack.bf16Lane(r.stream, src.ptr, out, n, k);
         try r.drain();
-        return .{ .bf16 = cuda.modelopt.bf16Weight(out, n, k) };
+        return .{ .ql = .{ .bf16 = cuda.modelopt.bf16Weight(out, n, k) } };
     }
 
     /// Gate, up [width, dims] and down [dims, width] under `prefix` (`prefix`gate_proj and so on).
@@ -290,6 +322,7 @@ pub const Reader = struct {
     /// Layer i routed experts 0..count [width, dims], one format; `cut` is TP rank width span (EXL3 only).
     pub fn experts(r: *Reader, i: u32, count: usize, width: usize, dims: usize, limit: f32, cut: ?Span) !Routed {
         const names = @import("names.zig");
+        if (r.tfq) |p| return .{ .tfq6 = try @import("weights_tfq.zig").experts(r, p, i, count, width, dims, cut) };
         var b: [192]u8 = undefined;
         const f = r.c.format(try names.moduleName(&b, i, .expert_gate, 0));
         for (0..count) |e| for ([_]names.Role{ .expert_gate, .expert_up, .expert_down }) |role| {
