@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `picture`: hoist per-row filter dispatch in the native PNG decoder (#12075, @joshuaswarren)
+
 - `lanes`: reuse packed prompt-lookup chain arrays and rehash head table in place on growth (#12074, @joshuaswarren)
 
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
