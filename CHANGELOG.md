@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: parallel EXL3 form builds, pipelined layer upload, and opt-in KV growth preview (#12019).
+
 - quality_receipt: refuse Unix sockets cleanly where Python has no AF_UNIX (#12026).
 
 - CI: fixed Windows `bench_paired` flags/stat parity, Python 3.11 IPv6 bracket URL validation, and raised `benchmark-clients` timeout to 15m (#12016).
