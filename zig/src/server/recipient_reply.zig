@@ -5,6 +5,8 @@ const json = @import("json");
 const reply_code = @import("reply_code.zig");
 const reply_text = @import("reply_text.zig");
 const tool_specs = @import("tool_specs.zig");
+const tool_params = @import("tool_params.zig");
+const tool_closers = @import("tool_closers.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 const Split = reply_text.Split;
@@ -135,7 +137,7 @@ fn extractInline(a: Allocator, tail: []const u8, has_prose_before: bool, tools: 
             try out.appendSlice(a, between);
             has_prose = true;
         }
-        const close = findTag(tail, s + block.len, block_close);
+        const close = tool_closers.found(tool_closers.pastValues(tail, s + block.len, block_close, parameter, parameter_close, true));
         const block_end = if (close) |c| c + block_close.len else tail.len;
         const slice = tail[s..block_end];
         if (try calls(a, slice, "", tools, as)) |tc| {
@@ -166,9 +168,15 @@ pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []con
     while (findTag(body, pos, invoke)) |s| {
         const q = std.mem.indexOfPos(u8, body, s + invoke.len, "\">") orelse break; // its name is still being written
         const name = (try offered(a, try unescape(a, body[s + invoke.len .. q]), tools)) orelse return null;
-        const close = std.mem.indexOfPos(u8, body, q, invoke_close);
+        const close = tool_closers.found(tool_closers.pastValues(body, q, invoke_close, parameter, parameter_close, !cut));
         const stop = close orelse body.len;
         if (out.items.len > 0) try out.append(a, '\n');
+        // a value Qwen's XML cannot hold
+        if (!cut and std.ascii.findIgnoreCase(body[q..stop], "</parameter>") != null) {
+            try out.appendSlice(a, try jsonCall(a, name, body[0..stop], q + 2, tools));
+            pos = if (close) |c| c + invoke_close.len else stop;
+            continue;
+        }
         try out.print(a, "<tool_call>\n<function={s}>\n", .{name});
         var p = q + 2;
         while (findTag(body[0..stop], p, parameter)) |ps| {
@@ -191,6 +199,22 @@ pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []con
         return try std.fmt.allocPrint(a, "<tool_call>\n<function={s}>\n", .{name});
     }
     return if (out.items.len > 0) out.items else null;
+}
+
+/// One invoke as a JSON envelope, its values decoded by schema as tool_parse decodes the XML form's.
+fn jsonCall(a: Allocator, name: []const u8, body: []const u8, from: usize, tools: []const Value) Allocator.Error![]const u8 {
+    const schemas = try tool_params.schemas(a, tools);
+    const arguments = try json.newObject(a);
+    var p = from;
+    while (findTag(body, p, parameter)) |ps| {
+        const pq = std.mem.indexOfPos(u8, body, ps + parameter.len, "\">") orelse break;
+        const pe = std.mem.indexOfPos(u8, body, pq + 2, parameter_close) orelse body.len;
+        const key = reply_text.pyStrip(try unescape(a, body[ps + parameter.len .. pq]));
+        try arguments.put(a, key, try tool_params.decode(a, body[pq + 2 .. pe], try tool_params.schemaOf(&schemas, name, key, a), true));
+        p = @min(pe + parameter_close.len, body.len);
+    }
+    const object = try json.stringify(a, .{ .object = arguments }, .{ .ascii = false });
+    return std.fmt.allocPrint(a, "<tool_call>\n{{\"name\": {s}, \"arguments\": {s}}}\n</tool_call>", .{ try json.quote(a, name, .{ .ascii = false }), object });
 }
 
 /// The open message of a reply being read: its kind, recipient and body start, how far it was scanned and sent.

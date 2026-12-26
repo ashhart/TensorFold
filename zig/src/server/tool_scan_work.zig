@@ -25,6 +25,7 @@ pub fn find(text: []const u8, from: usize, tag: []const u8, ci: bool) ?usize {
 }
 
 pub fn scalar(text: []const u8, from: usize, byte: u8) ?usize {
+    if (from > text.len) return null; // a stream's rewritten text can end before where its last search stopped
     const at = std.mem.indexOfScalarPos(u8, text, from, byte);
     if (testing) add(if (at) |i| i - from + 1 else text.len - from);
     return at;

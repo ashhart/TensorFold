@@ -64,6 +64,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
     var closers: tool_closers.Closers = .{ .text = text };
     var no_tc = false;
     var no_gemma = false;
+    var no_ns_json = false; // as no_tc: a JSON-led namespaced payload that never closed outside its strings
     while (@import("tool_scan_work.zig").scalar(text, pos, '<')) |s| {
         if (code.check(text, s, true) == .skip) {
             pos = code.skip_end;
@@ -71,6 +72,8 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
         }
         const env: ?Envelope = blk: {
             if (tool_dsml.openedBy(text[s..])) |sp| {
+                // prose names it
+                if (tool_dsml.named(text, .{ .at = s, .spelling = sp }, s, true) == true) break :blk null;
                 const e = tool_dsml.blockEnd(text, .{ .at = s, .spelling = sp });
                 const end = e orelse text.len;
                 break :blk .{ .start = s, .end = end, .payload = text[s..end], .complete = e != null };
@@ -86,7 +89,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
                 no_tc = true;
             }
             if (!no_gemma and std.mem.startsWith(u8, text[s..], "<|tool_call>")) {
-                if (find(text, "<tool_call|>", s + 12)) |e| {
+                if (tool_closers.found(bounds.gemmaClose(text, s + 12, true))) |e| {
                     if (bounds.openedBefore(text, s + 12, e, "<|tool_call>", false, &code)) |n| {
                         break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
                     }
@@ -99,7 +102,11 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             j += 1;
             while (j < text.len and tool_closers.nameByte(text[j])) j += 1;
             if (!std.ascii.startsWithIgnoreCase(text[j..], ":tool_call>")) break :blk null;
-            const e = (try closers.next(a, text[s + 1 .. j], j + 11)) orelse break :blk null;
+            const json_led = bounds.jsonLed(text, j + 11);
+            const e = (if (!json_led) try closers.next(a, text[s + 1 .. j], j + 11) else if (no_ns_json) null else try bounds.nsJsonClose(a, text, s, j)) orelse {
+                no_ns_json = no_ns_json or json_led;
+                break :blk null;
+            };
             if (bounds.nsOpenedBefore(text, j + 11, e, &code)) |n| {
                 break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
             }
@@ -244,7 +251,7 @@ pub fn openCall(text: []const u8) ?usize {
                 pos = code.skip_end;
                 continue;
             }
-            pos = tool_dsml.blockEnd(text, outer) orelse return null;
+            pos = if (tool_dsml.named(text, outer, outer.at, true) == true) outer.at + outer.spelling.open.len else tool_dsml.blockEnd(text, outer) orelse return null;
             code.jumpTo(pos);
             continue;
         };

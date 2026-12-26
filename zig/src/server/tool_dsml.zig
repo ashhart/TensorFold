@@ -4,6 +4,7 @@ const json = @import("json");
 const reply_text = @import("reply_text.zig");
 const Value = json.Value;
 const tool_params = @import("tool_params.zig");
+const tool_closers = @import("tool_closers.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{ Invalid, OutOfMemory };
@@ -66,9 +67,25 @@ pub fn findOpen(text: []const u8, from: usize) ?Opener {
     return first;
 }
 
-/// Where the block ``o`` opens ends, past its own spelling's closer; null while it is not closed.
+/// Where the block ``o`` opens ends, past its spelling's closer outside its values; null while it is not closed.
 pub fn blockEnd(text: []const u8, o: Opener) ?usize {
-    return (find(text, o.spelling.close, o.at + o.spelling.open.len) orelse return null) + o.spelling.close.len;
+    const sp = o.spelling;
+    const past = tool_closers.pastValues(text, o.at + sp.open.len, sp.close, sp.param_open, sp.param_close, true);
+    return if (past == .at) past.at + sp.close.len else null;
+}
+
+/// Prose naming a block: no invoke after ``o``, an opener before its closer (or none once ``final``); null: wait.
+pub fn named(text: []const u8, o: Opener, from: usize, final: bool) ?bool {
+    var i = o.at + o.spelling.open.len;
+    while (i < text.len and reply_text.spaceAt(text, i) > 0) i += reply_text.spaceAt(text, i);
+    const lead = text[i..];
+    if (std.mem.startsWith(u8, lead, o.spelling.invoke_open)) return false;
+    if (!final and std.mem.startsWith(u8, o.spelling.invoke_open, lead)) return null; // it may still become one
+    const at = @max(from, o.at + o.spelling.open.len);
+    const next = findOpen(text, at);
+    const close = find(text, o.spelling.close, at);
+    if (next) |n| return close == null or n.at < close.?;
+    return if (close != null) false else if (final) true else null;
 }
 
 /// The spelling whose block opener ``text`` starts with.
@@ -141,7 +158,8 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
         const name_start = s + sp.invoke_open.len;
         const q = std.mem.indexOfScalarPos(u8, block, name_start, '"') orelse continue;
         if (!std.mem.startsWith(u8, block[q..], "\">")) continue;
-        const e = find(block, sp.invoke_close, q + 2) orelse continue;
+        const past = tool_closers.pastValues(block, q + 2, sp.invoke_close, sp.param_open, sp.param_close, true);
+        const e = if (past == .at) past.at else continue;
         if (!allSpace(block[at..s])) return error.Invalid;
         at = e + sp.invoke_close.len;
         pos = at;
