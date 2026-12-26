@@ -290,8 +290,8 @@ pub fn routerBias(r: *proj.Reader, i: u32) !u64 {
 
 /// Load backbone `layers` from `ck` in stored format (blocking `stream`); FP8 and NVFP4 are refused.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, pack: *const cuda.modelopt.Packer, ck: *core.Checkpoint, c: Config, layers: []const u32, opts: Options) !Weights {
-    if (c.quant == .fp8_block128 or c.quant == .nvfp4) {
-        std.log.err("a {t} checkpoint: Ling on CUDA loads EXL3 packs (and bf16 for checks); FP8 and NVFP4 are not loaded yet", .{c.quant});
+    if (c.quant == .fp8_block128 or c.quant == .nvfp4 or c.quant == .fitq2) {
+        std.log.err("a {t} checkpoint: Ling on CUDA loads EXL3 packs (and bf16 for checks); FP8, NVFP4, and FITQ2 are not loaded yet", .{c.quant});
         return error.LingFormat;
     }
     var why: config.Why = .{};
