@@ -21,4 +21,5 @@ test {
     std.testing.refAllDecls(round_layer);
     std.testing.refAllDecls(rdma_moe);
     std.testing.refAllDecls(dspark);
+    std.testing.refAllDecls(@import("native_dspark_exec.zig"));
 }

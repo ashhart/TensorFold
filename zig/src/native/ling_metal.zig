@@ -111,8 +111,14 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.device) |id| if (id != 0) return "Ling: this native adapter serves the default Metal device only";
     if (o.kv8 or o.prompt_int8) return "Ling: this adapter retains bf16 activations and the exact latent cache";
     if (o.precision) |p| if (p != .full) return "Ling: --precision checkpoint is unsupported; use full";
-    if (o.mtp_confidence) |cf| if (!std.math.isFinite(cf) or cf < 0.0 or cf > 1.0) return "Ling: --mtp-confidence must be between 0 and 1";
-    if (o.mtp_drafts) |d| if (d > family.backend.window - 1) return "Ling: --mtp-drafts must be between 0 and 15";
+    if (o.mtp_confidence) |cf| {
+        if (o.drafter == null) return "Ling: --mtp-confidence requires --drafter";
+        if (!std.math.isFinite(cf) or cf < 0.0 or cf > 1.0) return "Ling: --mtp-confidence must be between 0 and 1";
+    }
+    if (o.mtp_drafts) |d| {
+        if (o.drafter != null) return "Ling: --mtp-drafts cannot be combined with --drafter";
+        if (d > family.backend.window - 1) return "Ling: --mtp-drafts must be between 0 and 15";
+    }
     if (o.slide or o.learn != null or o.learn_conversations or o.recall or o.record != null or o.spill != .off) return "Ling: learned states and on-disk prompt states are not implemented";
     if (o.loops != null) return "Ling: --loops is for a looped model, not this fixed-layer graph";
     if (o.policy.len != 0) return "Ling: --policy is unsupported";
@@ -132,6 +138,28 @@ pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.O
         if (problem.*.len == 0) problem.* = words(null, err) orelse
             try std.fmt.allocPrint(a, "Ling: this native Metal adapter cannot open the checkpoint ({s})", .{@errorName(err)});
         return null;
+    };
+}
+
+fn validateDrafterConfig(a: A, io: std.Io, draft_dir: []const u8, target: *const family.config.Config, problem: *[]const u8) !void {
+    const dcfg_path = try std.fs.path.join(a, &.{ draft_dir, "config.json" });
+    defer a.free(dcfg_path);
+    const dcfg_bytes = std.Io.Dir.cwd().readFileAlloc(io, dcfg_path, a, .limited(8 << 20)) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        problem.* = try std.fmt.allocPrint(a, "Ling: could not read drafter config.json at {s} ({s})", .{ dcfg_path, @errorName(err) });
+        return err;
+    };
+    defer a.free(dcfg_bytes);
+    if (!family.dspark_config.isDSparkConfig(a, dcfg_bytes)) {
+        problem.* = "Ling: only official Ling-3.3 DSpark drafters (LingV3ForCausalLMDSparkMLA) are supported";
+        return error.UnsupportedDrafter;
+    }
+    _ = family.dspark_config.parse(a, dcfg_bytes, target) catch |err| {
+        problem.* = switch (err) {
+            error.DraftForAnotherTarget => "Ling DSpark: drafter targets a different model geometry",
+            else => "Ling DSpark: unsupported drafter config.json",
+        };
+        return err;
     };
 }
 
@@ -160,6 +188,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         problem.* = try std.fmt.allocPrint(a, "Ling: --context {d} exceeds window {d} (pass --rope-yarn for extended context)", .{ capacity, max_cap });
         return error.LingContextLimit;
     }
+    const use_drafter = o.drafter != null and o.drafts;
+    if (use_drafter) try validateDrafterConfig(a, io, o.drafter.?, &c, problem);
     const streams = o.lanes;
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else 2 * GiB;
     const prefill_rows = family.backend.configuredPrefillRows();
@@ -226,7 +256,6 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     if (o.vision) |vo| {
         h.vision = try LingVision.open(gpa, io, gpu.device, gpu.queue, o.dir, h.graph.?.c.hidden, streams, h.graph.?.c.hasCsaIndexer(), vo, problem);
     }
-    const use_drafter = o.drafter != null and o.drafts;
     const mtp_drafts: u32 = if (use_drafter or h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
     h.metal = try M.initOpts(gpa, &h.graph.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity), prefill_rows, false, yarn_factor, mtp_drafts);
     const m = h.metal.?;
@@ -236,14 +265,6 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     var active_backend = m.backend();
     if (use_drafter) {
         const draft_dir = o.drafter.?;
-        const dcfg_path = try std.fs.path.join(a, &.{ draft_dir, "config.json" });
-        defer a.free(dcfg_path);
-        const dcfg_bytes = std.Io.Dir.cwd().readFileAlloc(io, dcfg_path, a, .limited(8 << 20)) catch &[_]u8{};
-        defer if (dcfg_bytes.len > 0) a.free(dcfg_bytes);
-        if (dcfg_bytes.len == 0 or !family.dspark_config.isDSparkConfig(a, dcfg_bytes)) {
-            problem.* = "Ling: only official Ling-3.3 DSpark drafters (LingV3ForCausalLMDSparkMLA) are supported";
-            return error.UnsupportedDrafter;
-        }
         h.drafter_name = try gpa.dupe(u8, o.drafter_name orelse std.fs.path.basename(draft_dir));
         h.dspark = try family.dspark.Drafter.load(gpa, io, m, draft_dir, o.mtp_confidence, problem);
         h.wrap = try lanes.drafted.Drafted.init(gpa, active_backend, h.dspark.?.drafter());
@@ -296,4 +317,61 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.LingSnapshotPrefix => "Ling: cached prompt state does not match this prompt or engine",
         else => null,
     };
+}
+
+test "Metal capabilities: Ling refuses invalid MTP/drafter flags and surfaces drafter config errors" {
+    const t = std.testing;
+    // --mtp-confidence requires --drafter and valid [0, 1] range.
+    try t.expectEqualStrings("Ling: --mtp-confidence requires --drafter", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .mtp_confidence = 0.5 }).?);
+    try t.expect(refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_confidence = 0.5 }) == null);
+    try t.expect(refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_confidence = 0.0 }) == null);
+    try t.expect(refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_confidence = 1.0 }) == null);
+    try t.expectEqualStrings("Ling: --mtp-confidence must be between 0 and 1", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_confidence = 1.1 }).?);
+    try t.expectEqualStrings("Ling: --mtp-confidence must be between 0 and 1", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_confidence = std.math.nan(f64) }).?);
+
+    // --mtp-drafts cannot be combined with --drafter, and stays in [0, 15] without --drafter.
+    try t.expectEqualStrings("Ling: --mtp-drafts cannot be combined with --drafter", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_drafts = 3 }).?);
+    try t.expectEqualStrings("Ling: --mtp-drafts cannot be combined with --drafter", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .drafter = "d", .mtp_drafts = 0 }).?);
+    try t.expect(refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .mtp_drafts = 3 }) == null);
+    try t.expectEqualStrings("Ling: --mtp-drafts must be between 0 and 15", refusal(.{ .dir = "m", .model_type = "bailing_hybrid", .mtp_drafts = 16 }).?);
+
+    // open/inner validates drafter config.json before GPU init and surfaces actual read errors.
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const target_json =
+        \\{"model_type":"bailing_hybrid","architectures":["BailingMoeV3ForCausalLM"],"tie_word_embeddings":false,
+        \\"num_hidden_layers":72,"hidden_size":4096,"intermediate_size":10240,"eos_token_id":156895,"first_k_dense_replace":4,
+        \\"moe_intermediate_size":1280,"moe_shared_expert_intermediate_size":1280,"num_experts_per_tok":8,"num_attention_heads":64,
+        \\"num_key_value_heads":64,"q_lora_rank":1536,"kv_lora_rank":512,"qk_nope_head_dim":128,"qk_rope_head_dim":64,"v_head_dim":128,
+        \\"num_experts":512,"rope_theta":20000000,"rms_norm_eps":1e-6,"head_dim":128,"vocab_size":157184,"moe_router_enable_expert_bias":true,
+        \\"routed_scaling_factor":2.5,"n_group":8,"topk_group":4,"score_function":"sigmoid","layer_group_size":8,"short_conv_kernel_size":4,
+        \\"gated_attention_proj_granularity_type":"head_wise","no_kda_lora":true,"use_kda_lora":false,"kda_safe_gate":true,"kda_lower_bound":-5,"norm_topk_prob":true}
+    ;
+    try tmp.dir.createDirPath(io, "target");
+    try tmp.dir.createDirPath(io, "bad_non_dspark");
+    try tmp.dir.createDirPath(io, "bad_geom");
+    try tmp.dir.writeFile(io, .{ .sub_path = "target/config.json", .data = target_json });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad_non_dspark/config.json", .data = "{\"model_type\":\"qwen3\"}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad_geom/config.json", .data = "{\"dspark_config\":{\"architectures\":[\"LingV3ForCausalLMDSparkMLA\"],\"hidden_size\":2048,\"num_hidden_layers\":3,\"target_layer_ids\":[55,63,71],\"block_size\":5,\"mask_token_id\":156894,\"markov_rank\":256,\"num_experts\":128,\"num_experts_per_tok\":4}}" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const target_dir = try std.fs.path.join(a, &.{ root, "target" });
+    const missing_dir = try std.fs.path.join(a, &.{ root, "no_such_drafter" });
+    const non_ds_dir = try std.fs.path.join(a, &.{ root, "bad_non_dspark" });
+    const bad_geom_dir = try std.fs.path.join(a, &.{ root, "bad_geom" });
+
+    var why: []const u8 = "";
+    try t.expect((try open(a, t.allocator, io, .{ .dir = target_dir, .model_type = "bailing_hybrid", .drafter = missing_dir }, &why)) == null);
+    try t.expect(std.mem.indexOf(u8, why, "FileNotFound") != null);
+
+    why = "";
+    try t.expect((try open(a, t.allocator, io, .{ .dir = target_dir, .model_type = "bailing_hybrid", .drafter = non_ds_dir }, &why)) == null);
+    try t.expectEqualStrings("Ling: only official Ling-3.3 DSpark drafters (LingV3ForCausalLMDSparkMLA) are supported", why);
+
+    why = "";
+    try t.expect((try open(a, t.allocator, io, .{ .dir = target_dir, .model_type = "bailing_hybrid", .drafter = bad_geom_dir }, &why)) == null);
+    try t.expectEqualStrings("Ling DSpark: drafter targets a different model geometry", why);
 }
