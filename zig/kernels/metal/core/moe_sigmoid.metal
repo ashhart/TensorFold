@@ -58,9 +58,12 @@ inline uint tf_moe_kept(const device float* lg, const device float* bias, consta
   device float* w = weight + (size_t)r * slots;
   const uint kept = tf_moe_kept(lg, bias, a), groups = a.groups <= 1 ? 1u : a.groups, gs = a.experts / groups;
   float total = 0.0f;
-  if (a.topk <= 16) {
-    uint best_id[16];
-    float best_key[16];
+  bool fast = a.topk <= 16;
+  uint best_id[16];
+  float best_key[16];
+  if (fast) {
+    // A NaN key sorts into no place (it beats nothing and is beaten by nothing): the row reruns the scan below
+    bool nan_seen = false;
     for (uint s = 0; s < a.topk; ++s) { best_id[s] = a.experts; best_key[s] = -INFINITY; }
     const uint last = a.topk - 1;
     for (uint g = 0; g < groups; ++g) {
@@ -68,6 +71,7 @@ inline uint tf_moe_kept(const device float* lg, const device float* bias, consta
       const uint end = (g + 1) * gs;
       for (uint e = g * gs; e < end; ++e) {
         const float v = tf_moe_choice(lg, bias, e, a.score);
+        nan_seen = nan_seen || isnan(v);
         if (best_id[last] != a.experts && !(TF_CTL == 1 ? v >= best_key[last] : v > best_key[last])) continue;
         uint pos = last;
         while (pos > 0 && (best_id[pos - 1] == a.experts || (TF_CTL == 1 ? v >= best_key[pos - 1] : v > best_key[pos - 1]))) {
@@ -79,6 +83,9 @@ inline uint tf_moe_kept(const device float* lg, const device float* bias, consta
         best_key[pos] = v;
       }
     }
+    fast = !nan_seen;
+  }
+  if (fast) {
     for (uint s = 0; s < a.topk; ++s) {
       const uint best = best_id[s];
       pick[s] = best;
