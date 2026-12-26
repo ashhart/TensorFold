@@ -85,11 +85,15 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     const root = try f.object(doc.value, "config.json", p);
     const text = if (root.get("text_config")) |v| try f.object(v, "text_config", p) else root;
     const tag = root.get("model_type") orelse return p.reject("model_type");
-    const moe = f.word(tag, "qwen4_moe") or f.word(tag, "qwen4_moe_text");
+    const moe = f.word(tag, "qwen4_moe") or f.word(tag, "qwen4_moe_text") or f.word(tag, "qwen4_exp") or f.word(tag, "qwen4_exp_text");
     if (!moe and !f.word(tag, "qwen4") and !f.word(tag, "qwen4_text")) return p.reject("model_type");
     if (root.get("text_config") != null) {
         const t = text.get("model_type") orelse return p.reject("text_config.model_type");
-        if (!f.word(t, if (moe) "qwen4_moe_text" else "qwen4_text")) return p.reject("text_config.model_type");
+        if (moe) {
+            if (!f.word(t, "qwen4_moe_text") and !f.word(t, "qwen4_exp_text")) return p.reject("text_config.model_type");
+        } else {
+            if (!f.word(t, "qwen4_text")) return p.reject("text_config.model_type");
+        }
     }
     // Official Qwen4 checkpoints carry a vision tower; text serving never reads it, like the reference text model.
     const wrapped = root.get("text_config") != null;
@@ -128,11 +132,17 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     const router_fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
     const intermediate = try f.int(text, if (moe) "moe_intermediate_size" else "intermediate_size", p);
     if (moe) {
-        // Both routed kernels implement eight normalized choices from 256 experts.
+        // Routed kernels admit 256/8/512 (Qwen4-35B-A3B) and 512/10/640 (Qwen3.8-Flash-Next 180B).
         const dims = @import("moe_geometry.zig");
-        if (try f.int(text, "num_experts", p) != dims.experts) return p.reject("num_experts");
-        if (try f.int(text, "num_experts_per_tok", p) != dims.top) return p.reject("num_experts_per_tok");
-        if (intermediate != dims.intermediate) return p.reject("moe_intermediate_size");
+        const n_exp = try f.int(text, "num_experts", p);
+        const top_k = try f.int(text, "num_experts_per_tok", p);
+        const ok_35b = n_exp == dims.experts and top_k == dims.top and intermediate == dims.intermediate;
+        const ok_180b = n_exp == 512 and top_k == 10 and intermediate == 640;
+        if (!ok_35b and !ok_180b) {
+            if (n_exp != dims.experts and n_exp != 512) return p.reject("num_experts");
+            if (top_k != dims.top and top_k != 10) return p.reject("num_experts_per_tok");
+            return p.reject("moe_intermediate_size");
+        }
         if (try f.int(text, "shared_expert_intermediate_size", p) != intermediate) return p.reject("shared_expert_intermediate_size");
         try f.fixed(text, "norm_topk_prob", .{ .bool = true }, p);
     } else {

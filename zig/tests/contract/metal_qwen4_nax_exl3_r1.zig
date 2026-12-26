@@ -32,6 +32,7 @@ const R1Mode = enum { mcg, mul1, mul1_8bpw, bad_shared };
 pub const count_max = std.enums.values(R1Mode).len;
 const exl3_r1_shapes = [_]spec.Shape{
     .{ .rows = 1, .n = 256, .k = 512 },
+    .{ .rows = 1, .n = 640, .k = 512 },
 };
 const MoeBaseArgs = extern struct { rows: u32, hidden: u32, num_experts: u32, top_k: u32, moe_inter: u32, has_shared: u32 };
 
@@ -90,6 +91,7 @@ pub const Case = struct {
         c.rig.reset();
         c.ref_rig.reset();
         c.shape = s;
+        c.top_k = if (s.n == 640) 10 else 8;
         const hidden = s.k;
         const inter = s.n;
         const ne = c.top_k;

@@ -78,6 +78,7 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
+            try admission.checkBackendExl3(G.kind, b, &e.c, p);
             if (o.loops) |req| if (req < 1 or req > @import("loop4hc_config.zig").max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
             var discovered = try loop_w.discover(a, io, dir, e.c.root);
             defer if (discovered) |*d| d.deinit(a);

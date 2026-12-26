@@ -78,13 +78,10 @@ pub fn idleBoundary(q: anytype, wait_ms: u64, purge: bool) !void {
     defer q.unlock();
     const signaled = objc.msg(u64, q.event, "signaledValue", .{});
     try checkIdleBoundary(q.unsent, q.tick, true, signaled, q.failures.load(.acquire), q.reported);
-    if (purge and (q.dropped.items.len > 0 or q.set_dirty)) {
-        for (q.dropped.items) |id| objc.msg(void, q.set, "removeAllocation:", .{id});
+    if (purge and (q.dropped.items.len > 0 or q.residency.isDirty())) {
+        for (q.dropped.items) |d| q.residency.remove(d.id, d.part, d.len);
         q.dropped.clearRetainingCapacity();
-        objc.msg(void, q.set, "commit", .{});
-        if (q.set_grew) objc.msg(void, q.set, "requestResidency", .{});
-        q.set_dirty = false;
-        q.set_grew = false;
+        q.residency.commitDirty();
     }
 }
 

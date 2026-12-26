@@ -406,7 +406,7 @@ pub fn routedFused(
         ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
         return true;
     }
-    if (x.rows == 1 and g.c.experts <= 256) {
+    if (x.rows == 1 and g.c.experts <= 512) {
         fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
         fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
         ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
