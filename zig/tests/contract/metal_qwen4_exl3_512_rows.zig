@@ -11,13 +11,13 @@ const spec = ct.spec;
 const ExpertDesc = r1_cases.ExpertDesc;
 const MoeNax = family.metal_exl3_nax.Experts(mtl);
 
-const Mode = enum { production, unfused_gu, bad_route_512, bad_p32_splitk };
+const Mode = enum { production, unfused_gu, bad_route_512, bad_p32_splitk, bad_p64_splitk };
 pub const count_max = std.enums.values(Mode).len;
 const hidden_dim: usize = 2560;
 const inter_dim: usize = 640;
 const num_experts: usize = 512;
 const top_k: usize = 10;
-const max_rows: usize = 64;
+const max_rows: usize = 1037;
 const pool_experts: usize = 8;
 const shapes_512 = [_]spec.Shape{
     .{ .rows = 1, .n = inter_dim, .k = hidden_dim },
@@ -27,7 +27,35 @@ const shapes_512 = [_]spec.Shape{
     .{ .rows = 16, .n = inter_dim, .k = hidden_dim },
     .{ .rows = 32, .n = inter_dim, .k = hidden_dim },
     .{ .rows = 64, .n = inter_dim, .k = hidden_dim },
+    .{ .rows = 1024, .n = inter_dim, .k = hidden_dim },
+    .{ .rows = 1037, .n = inter_dim, .k = hidden_dim },
 };
+
+const BiasSlice = struct { start: usize, count: usize, base: usize };
+const p32_bias = [_]BiasSlice{
+    .{ .start = 0, .count = 24, .base = 0 },
+    .{ .start = 24, .count = 32, .base = 1 },
+};
+const p64_bias = [_]BiasSlice{
+    .{ .start = 0, .count = 20, .base = 0 },
+    .{ .start = 20, .count = 40, .base = 1 },
+    .{ .start = 60, .count = 56, .base = 2 },
+    .{ .start = 116, .count = 128, .base = 3 },
+};
+
+fn applySharedTop10Bias(logits_h: []u16, rows: usize, slices: []const BiasSlice, rng: std.Random) void {
+    for (0..rows) |r| {
+        for (slices) |sl| for (0..top_k) |k| {
+            logits_h[r * num_experts + sl.base + k * 51] = spec.toBf16(-12.0);
+        };
+    }
+    for (slices) |sl| {
+        for (sl.start..sl.start + sl.count) |r| for (0..top_k) |k| {
+            const v: f32 = 12.0 + @as(f32, @floatFromInt(k)) * 0.25 + rng.float(f32) * 0.1;
+            logits_h[r * num_experts + sl.base + k * 51] = spec.toBf16(v);
+        };
+    }
+}
 
 fn depthZero(_: spec.Shape) usize {
     return 0;
@@ -91,6 +119,17 @@ pub const Case = struct {
         c.rig.reset();
         c.shape = s;
         const rows = s.rows;
+        if (rows > c.moe.max_rows) {
+            var sc_cfg: family.Config = undefined;
+            sc_cfg.hidden = hidden_dim;
+            sc_cfg.intermediate = inter_dim;
+            sc_cfg.experts = num_experts;
+            sc_cfg.top_k = top_k;
+            const next = try c.rig.device.buffer(try family.metal_exl3_nax.scratchBytes(&sc_cfg, rows), mtl.ResourceOptions.shared);
+            c.moe.scratch.deinit();
+            c.moe.scratch = next;
+            c.moe.max_rows = rows;
+        }
         const tile_b: usize = 8 * 16;
         const gu_tb = (hidden_dim / 16) * (inter_dim / 16) * tile_b;
         const dn_tb = (inter_dim / 16) * (hidden_dim / 16) * tile_b;
@@ -173,6 +212,10 @@ pub const Case = struct {
         if (fill == .nonfinite) {
             x_h[0] = spec.toBf16(std.math.nan(f32));
             logits_h[if (rows > 1) num_experts + 300 else 300] = spec.toBf16(std.math.nan(f32));
+        } else if (rows == 64) {
+            applySharedTop10Bias(logits_h, rows, &p32_bias, rng);
+        } else if (rows == 1037) {
+            applySharedTop10Bias(logits_h, rows, &p64_bias, rng);
         }
         c.x_r = try c.rig.input(std.mem.sliceAsBytes(x_h));
         c.logits_r = try c.rig.input(std.mem.sliceAsBytes(logits_h));
@@ -195,29 +238,38 @@ pub const Case = struct {
         cfg.top_k = top_k;
         const Gpu = struct { c: *const family.Config };
         var gpu: Gpu = .{ .c = &cfg };
-        const pass = c.rig.begin();
-        const e = pass.e;
-        const xt = Tensor{ .buffer = c.x_r.buf, .offset = c.x_r.off, .rows = rows, .width = hidden_dim };
-        const lt = Tensor{ .buffer = c.logits_r.buf, .offset = c.logits_r.off, .rows = rows, .width = num_experts };
-        const pt = Tensor{ .buffer = c.picks_r.buf, .offset = c.picks_r.off, .rows = rows, .width = top_k };
-        const wt = Tensor{ .buffer = c.wt_r.buf, .offset = c.wt_r.off, .rows = rows, .width = top_k };
-        const sgt = Tensor{ .buffer = c.sg_r.buf, .offset = c.sg_r.off, .rows = rows, .width = 1 };
-        const sht = Tensor{ .buffer = c.sh_r.buf, .offset = c.sh_r.off, .rows = rows, .width = hidden_dim };
-        const yb = Tensor{ .buffer = c.y_batch.buf, .offset = c.y_batch.off, .rows = rows, .width = hidden_dim };
-        c.moe.encodeRouteAndPreMatmul(e, &gpu, 0, xt, lt, pt, wt);
-        c.moe.encodeMatmulsAndCombine(e, &gpu, 0, xt, sgt, sht, pt, wt, yb);
-        for (0..rows) |r| {
-            const xr = Tensor{ .buffer = c.x_r.buf, .offset = c.x_r.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
-            const lr = Tensor{ .buffer = c.logits_r.buf, .offset = c.logits_r.off + r * num_experts * 2, .rows = 1, .width = num_experts };
-            const pr = Tensor{ .buffer = c.picks_r.buf, .offset = c.picks_r.off, .rows = 1, .width = top_k };
-            const wr = Tensor{ .buffer = c.wt_r.buf, .offset = c.wt_r.off, .rows = 1, .width = top_k };
-            const sgr = Tensor{ .buffer = c.sg_r.buf, .offset = c.sg_r.off + r * 2, .rows = 1, .width = 1 };
-            const shr = Tensor{ .buffer = c.sh_r.buf, .offset = c.sh_r.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
-            const yr = Tensor{ .buffer = c.y_solo.buf, .offset = c.y_solo.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
-            c.moe.encodeRouteAndPreMatmul(e, &gpu, 0, xr, lr, pr, wr);
-            c.moe.encodeMatmulsAndCombine(e, &gpu, 0, xr, sgr, shr, pr, wr, yr);
+        {
+            const pass = c.rig.begin();
+            const e = pass.e;
+            const xt = Tensor{ .buffer = c.x_r.buf, .offset = c.x_r.off, .rows = rows, .width = hidden_dim };
+            const lt = Tensor{ .buffer = c.logits_r.buf, .offset = c.logits_r.off, .rows = rows, .width = num_experts };
+            const pt = Tensor{ .buffer = c.picks_r.buf, .offset = c.picks_r.off, .rows = rows, .width = top_k };
+            const wt = Tensor{ .buffer = c.wt_r.buf, .offset = c.wt_r.off, .rows = rows, .width = top_k };
+            const sgt = Tensor{ .buffer = c.sg_r.buf, .offset = c.sg_r.off, .rows = rows, .width = 1 };
+            const sht = Tensor{ .buffer = c.sh_r.buf, .offset = c.sh_r.off, .rows = rows, .width = hidden_dim };
+            const yb = Tensor{ .buffer = c.y_batch.buf, .offset = c.y_batch.off, .rows = rows, .width = hidden_dim };
+            c.moe.encodeRouteAndPreMatmul(e, &gpu, 0, xt, lt, pt, wt);
+            c.moe.encodeMatmulsAndCombine(e, &gpu, 0, xt, sgt, sht, pt, wt, yb);
+            try c.rig.finish(pass);
         }
-        try c.rig.finish(pass);
+        var base: usize = 0;
+        while (base < rows) : (base += 64) {
+            const end = @min(base + 64, rows);
+            const pass = c.rig.begin();
+            const e = pass.e;
+            for (base..end) |r| {
+                const xr = Tensor{ .buffer = c.x_r.buf, .offset = c.x_r.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
+                const lr = Tensor{ .buffer = c.logits_r.buf, .offset = c.logits_r.off + r * num_experts * 2, .rows = 1, .width = num_experts };
+                const pr = Tensor{ .buffer = c.picks_r.buf, .offset = c.picks_r.off, .rows = 1, .width = top_k };
+                const wr = Tensor{ .buffer = c.wt_r.buf, .offset = c.wt_r.off, .rows = 1, .width = top_k };
+                const sgr = Tensor{ .buffer = c.sg_r.buf, .offset = c.sg_r.off + r * 2, .rows = 1, .width = 1 };
+                const shr = Tensor{ .buffer = c.sh_r.buf, .offset = c.sh_r.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
+                const yr = Tensor{ .buffer = c.y_solo.buf, .offset = c.y_solo.off + r * hidden_dim * 2, .rows = 1, .width = hidden_dim };
+                c.moe.encodeRouteAndPreMatmul(e, &gpu, 0, xr, lr, pr, wr);
+                c.moe.encodeMatmulsAndCombine(e, &gpu, 0, xr, sgr, shr, pr, wr, yr);
+            }
+            try c.rig.finish(pass);
+        }
     }
 
     pub fn count(c: *Case) usize {
@@ -255,7 +307,7 @@ pub const Case = struct {
             },
             .ctx = c,
             .vt = vt,
-            .control = if (c.mode == .bad_route_512 or c.mode == .bad_p32_splitk) .shapes else null,
+            .control = if (c.mode == .bad_route_512 or c.mode == .bad_p32_splitk or c.mode == .bad_p64_splitk) .shapes else null,
         };
     }
 };
@@ -291,7 +343,12 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
                 .bad_p32_splitk => blk: {
                     const needle = "uint seg = 0u, seg_end = k_tiles / SK;";
                     if (std.mem.indexOf(u8, base_nax, needle) == null) return error.Qwen4ContractSourceChanged;
-                    break :blk try std.mem.replaceOwned(u8, a, base_nax, needle, "uint seg = 0u, seg_end = k_tiles;");
+                    break :blk try std.mem.replaceOwned(u8, a, base_nax, needle, "uint seg = 0u, seg_end = IS_P64 ? (k_tiles / SK) : k_tiles;");
+                },
+                .bad_p64_splitk => blk: {
+                    const needle = "uint seg = 0u, seg_end = k_tiles / SK;";
+                    if (std.mem.indexOf(u8, base_nax, needle) == null) return error.Qwen4ContractSourceChanged;
+                    break :blk try std.mem.replaceOwned(u8, a, base_nax, needle, "uint seg = 0u, seg_end = IS_P64 ? k_tiles : (k_tiles / SK);");
                 },
             };
             defer a.free(nax_src);
@@ -306,7 +363,7 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
             sc_cfg.intermediate = inter_dim;
             sc_cfg.experts = num_experts;
             sc_cfg.top_k = top_k;
-            const scratch = try device.buffer(try family.metal_exl3_nax.scratchBytes(&sc_cfg, max_rows), mtl.ResourceOptions.shared);
+            const scratch = try device.buffer(try family.metal_exl3_nax.scratchBytes(&sc_cfg, 1), mtl.ResourceOptions.shared);
             errdefer scratch.deinit();
             const r1_cnt = try device.buffer(512, mtl.ResourceOptions.shared);
             errdefer r1_cnt.deinit();
@@ -326,7 +383,7 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
                     .nax = nax,
                     .scratch = scratch,
                     .r1_cnt = r1_cnt,
-                    .max_rows = max_rows,
+                    .max_rows = 1,
                 },
                 .mode = mode,
             };
