@@ -2,50 +2,21 @@
 const std = @import("std");
 const api = @import("engine_api");
 const slide_memory = @import("slide_memory.zig");
+const graph = @import("slide_graph.zig");
 const Server = @import("server.zig").Server;
 const TestText = @import("stream_preflight_test.zig").TestText;
+const support = @import("slide_delete_test_support.zig");
+const Script = support.Script;
+const foldedServer = support.foldedServer;
+const foldedAt = support.foldedAt;
+const Bench = support.Bench;
+const Pair = support.Pair;
+const Capture = support.Capture;
+const learn = support.learn;
+const learned = support.learned;
+const supersede = support.supersede;
+const recovery = @import("slide_graph_recovery.zig");
 const t = std.testing;
-
-/// An engine whose memory ops all succeed and find no conflict; it serves no generation.
-const Script = struct {
-    ops: u32 = 0,
-    tags: [32]std.meta.Tag(api.MemoryOp) = undefined, // each op in order, the first 32
-    unstaged_teach: u32 = 0,
-    published_parent: ?u32 = null,
-    replacement_count: usize = 0,
-    published_replace_ids: [32]u32 = @splat(0),
-    published_supersede: ?u32 = null,
-    conflict_id: u32 = 0,
-    gate_ids: [1024]u32 = @splat(0),
-    gate_len: usize = 0,
-    fn engine(s: *@This()) api.Engine {
-        return .{ .ctx = s, .vtable = &.{ .info = info, .submit = undefined, .cancel = undefined, .status = undefined, .memory = undefined, .memory_op = op } };
-    }
-    fn info(_: *anyopaque) api.Info {
-        return .{ .context_window = 4096 };
-    }
-    fn op(ctx: *anyopaque, o: *const api.MemoryOp) api.MemoryResult {
-        const s: *@This() = @ptrCast(@alignCast(ctx));
-        if (s.ops < s.tags.len) s.tags[s.ops] = std.meta.activeTag(o.*);
-        if (o.* == .teach_chunk and !o.teach_chunk.staged) s.unstaged_teach += 1;
-        if (o.* == .teach_chunk and o.teach_chunk.is_small_fact) {
-            s.gate_len = o.teach_chunk.gate_ids.len;
-            @memcpy(s.gate_ids[0..s.gate_len], o.teach_chunk.gate_ids);
-        }
-        if (o.* == .publish_parent) {
-            s.published_parent = o.publish_parent.parent_id;
-            s.replacement_count = o.publish_parent.replace_ids.len;
-            @memcpy(s.published_replace_ids[0..s.replacement_count], o.publish_parent.replace_ids);
-            s.published_supersede = o.publish_parent.superseded_id;
-        }
-        s.ops += 1;
-        if (o.* == .find_conflicts and s.conflict_id != 0) return .{
-            .conflict_ids = .{ s.conflict_id, 0, 0, 0 },
-            .conflict_count = 1,
-        };
-        return .{ .units = 1, .affected = 1 };
-    }
-};
 
 test "folded memory: a saved lesson records no recall verdict, because no recall check ran" {
     const env = @import("sys").env;
@@ -126,31 +97,6 @@ test "Learning persistence: an atomic publish failure does not issue compensatin
     };
     try t.expectEqual(@as(usize, 1), publishes);
     try t.expectEqual(@as(usize, 0), compensating_ops);
-}
-
-const Capture = struct {
-    bytes: std.ArrayList(u8) = .empty,
-    fn write(ctx: *anyopaque, bytes: []const u8) error{Closed}!void {
-        const c: *@This() = @ptrCast(@alignCast(ctx));
-        c.bytes.appendSlice(t.allocator, bytes) catch return error.Closed;
-    }
-};
-
-fn foldedServer(script: *Script, text: *TestText) !*Server {
-    const srv = try Server.init(t.allocator, t.io, script.engine(), text.text(), .{
-        .served_name = "m",
-        .model_ids = &.{"m"},
-        .enable_thinking = false,
-        .use_drafts = false,
-    }, null);
-    srv.info.folded_memory = true;
-    return srv;
-}
-
-fn learned(srv: *Server, text: []const u8) u32 {
-    const id = srv.slide.add(text, "chat", 1);
-    srv.slide.mark(id, .learned);
-    return id;
 }
 
 test "fact usage: folded deletion refuses pins before any single or batch engine mutation" {
@@ -265,4 +211,370 @@ test "fact usage: folded consolidation excludes pinned facts and their text" {
     for (script.gate_ids[0..script.gate_len], gate_text[0..script.gate_len]) |id, *byte| byte.* = @intCast(id);
     try t.expect(std.mem.indexOf(u8, gate_text[0..script.gate_len], "PINNED-SECRET-417") == null);
     try t.expect(srv.slide.find(pinned).?.state == .learned);
+}
+
+test "folded delete: a superseded fact returns to the graph when its superseding fact is deleted" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const path = try std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
+    defer t.allocator.free(path);
+    var p: Pair = undefined;
+    {
+        var b: Bench = .{};
+        try b.start(path);
+        defer b.stop();
+        p = try supersede(b.srv, &b.script, "The old access code is ORBIT-417.", "The new access code is ORBIT-418.");
+        try t.expectEqual(graph.State.replaced, b.srv.slide.find(p.old).?.state);
+        try t.expectEqual(@as(usize, 0), b.srv.slide.find(p.old).?.neurons.len);
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        try b.delete(p.new, "stale");
+        try t.expectEqual(@as(u32, 1), b.script.forget_ops);
+        try t.expect(std.mem.indexOf(u8, b.wire.capture.bytes.items, "event: forgot") != null);
+        const nf = b.srv.slide.find(p.new).?;
+        try t.expect(nf.state == .deleted and nf.deleted > 0 and nf.neurons.len == 0 and std.mem.eql(u8, nf.message, "stale"));
+        const of = b.srv.slide.find(p.old).?;
+        try t.expectEqual(graph.State.learned, of.state);
+        try t.expectEqual(@as(usize, 1), of.neurons.len);
+        try t.expect(of.neurons[0].layer == 0 and of.neurons[0].neuron == @as(u16, @intCast(p.old & 0xffff)) and of.neurons[0].key == .reply);
+        try t.expect(std.mem.indexOf(u8, of.message, "restored") != null);
+    }
+    var g = graph.Graph.init(t.allocator, t.io, path);
+    defer g.deinit();
+    try t.expectEqual(graph.State.learned, g.find(p.old).?.state);
+    try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
+    try t.expectEqual(@as(usize, 1), g.find(p.old).?.neurons.len);
+}
+
+test "folded delete: a restored fact can be pinned and then consolidated" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const p = try supersede(b.srv, &b.script, "The old access code is ORBIT-417.", "The new access code is ORBIT-418.");
+    const other = learned(b.srv, "ordinary small fact one");
+    b.script.restored_for = p.new;
+    b.script.restored_ids[0] = p.old;
+    b.script.restored_count = 1;
+    try b.delete(p.new, "stale");
+    const a = b.a();
+    const pin_path = try std.fmt.allocPrint(a, "/v1/slide/facts/{d}/pin", .{p.old});
+    var pin = try b.wire.conn(a, "POST", pin_path, "{\"pinned\":true}");
+    @import("routes.zig").dispatch(b.srv, &pin, a);
+    try t.expect(std.mem.indexOf(u8, b.wire.capture.bytes.items, "200 OK") != null);
+    try t.expect(b.srv.slide.find(p.old).?.pinned);
+    var unpin = try b.wire.conn(a, "POST", pin_path, "{\"pinned\":false}");
+    @import("routes.zig").dispatch(b.srv, &unpin, a);
+    try t.expect(!b.srv.slide.find(p.old).?.pinned);
+    const body = "{\"compact_small_facts\":true,\"prune_superseded\":false,\"compact_policies\":false}";
+    var con = try b.wire.conn(a, "POST", "/v1/slide/consolidate", body);
+    slide_memory.consolidate(b.srv, &con, a);
+    try t.expectEqual(@as(usize, 2), b.script.replacement_count);
+    const replaced = b.script.published_replace_ids[0..b.script.replacement_count];
+    try t.expect(std.mem.indexOfScalar(u32, replaced, p.old) != null);
+    try t.expect(std.mem.indexOfScalar(u32, replaced, other) != null);
+    try t.expect(std.mem.indexOfScalar(u32, replaced, p.new) == null);
+}
+
+test "folded delete: deleting one fact restores every parent it revived with a fresh marker" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const first = learned(b.srv, "first superseded fact");
+    b.srv.slide.mark(first, .replaced);
+    const second = learned(b.srv, "second superseded fact");
+    b.srv.slide.mark(second, .replaced);
+    const killer = learned(b.srv, "the fact that superseded both");
+    b.script.restored_for = killer;
+    b.script.restored_ids[0] = first;
+    b.script.restored_ids[1] = second;
+    b.script.restored_count = 2;
+    try b.delete(killer, "stale");
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(killer).?.state);
+    for ([_]u32{ first, second }) |id| {
+        const f = b.srv.slide.find(id).?;
+        try t.expectEqual(graph.State.learned, f.state);
+        try t.expect(f.neurons.len == 1 and f.neurons[0].neuron == @as(u16, @intCast(id & 0xffff)) and f.neurons[0].layer == 0 and f.neurons[0].key == .reply);
+    }
+}
+
+test "folded delete: a supersession chain revives one link at a time" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const a_id = try learn(b.srv, &b.script, "The code is ORBIT-417.", .{});
+    b.script.conflict_id = a_id;
+    const b_id = try learn(b.srv, &b.script, "The code is ORBIT-418.", .{ .is_update = true });
+    b.script.conflict_id = b_id;
+    const c_id = try learn(b.srv, &b.script, "The code is ORBIT-419.", .{ .is_update = true });
+    b.script.conflict_id = 0;
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(a_id).?.state);
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(b_id).?.state);
+    b.script.restored_for = c_id;
+    b.script.restored_ids[0] = b_id;
+    b.script.restored_count = 1;
+    try b.delete(c_id, "stale");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(b_id).?.state);
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(a_id).?.state);
+    b.script.restored_for = b_id;
+    b.script.restored_ids[0] = a_id;
+    try b.delete(b_id, "stale");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(a_id).?.state);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(b_id).?.state);
+}
+
+test "folded delete: both batch delete orders leave every selected fact deleted" {
+    for ([_]bool{ true, false }) |new_first| {
+        var b: Bench = .{};
+        try b.start(null);
+        defer b.stop();
+        const p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
+        b.script.restored_for = p.new;
+        b.script.restored_ids[0] = p.old;
+        b.script.restored_count = 1;
+        const ids = if (new_first) [_]u32{ p.new, p.old } else [_]u32{ p.old, p.new };
+        try b.deleteMany(&ids, "batch");
+        try t.expectEqual(@as(u32, 2), b.script.forget_ops);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.old).?.state);
+        try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
+    }
+}
+
+test "folded delete: a missing target still restores the parents its removal revived" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const old = learned(b.srv, "The old code is ORBIT-417.");
+    b.srv.slide.mark(old, .replaced);
+    b.script.restored_for = 42;
+    b.script.restored_ids[0] = old;
+    b.script.restored_count = 1;
+    try b.delete(42, "missing");
+    try t.expect(b.srv.slide.find(42) == null);
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(old).?.state);
+    const ids = [_]u32{ 99, 42 };
+    try b.deleteMany(&ids, "missing");
+    try t.expect(b.srv.slide.find(99) == null);
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(old).?.state);
+}
+
+test "folded delete: a deliberately deleted fact is never resurrected by a later restore report" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
+    b.script.restored_for = p.new;
+    b.script.restored_ids[0] = p.old;
+    b.script.restored_count = 1;
+    b.script.always_restore = true;
+    try b.delete(p.old, "explicit");
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.old).?.state);
+    try b.delete(p.new, "stale");
+    const of = b.srv.slide.find(p.old).?;
+    try t.expectEqual(graph.State.deleted, of.state);
+    try t.expectEqual(@as(usize, 0), of.neurons.len);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(p.new).?.state);
+}
+
+test "folded delete: a failed durable forget leaves the graph untouched" {
+    var b: Bench = .{};
+    try b.start(null);
+    defer b.stop();
+    const p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
+    b.script.restored_for = p.new;
+    b.script.restored_ids[0] = p.old;
+    b.script.restored_count = 1;
+    b.script.forget_error = "injected durable write failure";
+    try b.delete(p.new, "stale");
+    try t.expectEqual(@as(u32, 1), b.script.forget_ops);
+    try t.expect(std.mem.indexOf(u8, b.wire.capture.bytes.items, "injected durable write failure") != null);
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(p.old).?.state);
+}
+
+test "folded delete: a failed graph write rolls back, keeps a durable pending record, and retries after reopening both stores" {
+    for ([_]graph.Graph.Fault{ .write, .rename }) |fault| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+        defer t.allocator.free(dir);
+        const path = try std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
+        defer t.allocator.free(path);
+        var p: Pair = undefined;
+        {
+            var b: Bench = .{};
+            try b.start(path);
+            defer b.stop();
+            p = try supersede(b.srv, &b.script, "The old code is ORBIT-417.", "The new code is ORBIT-418.");
+            b.script.restored_for = p.new;
+            b.script.restored_ids[0] = p.old;
+            b.script.restored_count = 1;
+            b.script.bankAdd(p.old, 1, 0);
+            b.script.bankAdd(p.new, 1, 1);
+            b.srv.slide.fault = fault;
+            try b.delete(p.new, "stale");
+            try t.expectEqual(@as(u32, 1), b.script.forget_ops);
+            try t.expect(std.mem.indexOf(u8, b.wire.capture.bytes.items, "\"deleted\": false") != null);
+            try t.expectEqual(graph.State.learned, b.srv.slide.find(p.new).?.state);
+            try t.expectEqual(graph.State.replaced, b.srv.slide.find(p.old).?.state);
+            {
+                var g = graph.Graph.init(t.allocator, t.io, path);
+                defer g.deinit();
+                try t.expectEqual(graph.State.learned, g.find(p.new).?.state);
+                try t.expectEqual(graph.State.replaced, g.find(p.old).?.state);
+            }
+            try tmp.dir.access(t.io, "graph.json.restore-pending", .{});
+            var arena = std.heap.ArenaAllocator.init(t.allocator);
+            defer arena.deinit();
+            const pending = try recovery.load(arena.allocator(), t.io, path);
+            try t.expectEqual(@as(usize, 1), pending.items.len);
+            try t.expectEqual(p.new, pending.items[0].target);
+            try t.expectEqual(@as(usize, 1), pending.items[0].restored.len);
+            try t.expectEqual(p.old, pending.items[0].restored[0].id);
+        }
+        // reopen both stores: graph from disk, bank state as persisted by the committed memory forget
+        var b2: Bench = .{};
+        try b2.start(path);
+        defer b2.stop();
+        b2.script.bankAdd(p.old, 1, 1);
+        try b2.delete(p.new, "stale");
+        try t.expect(std.mem.indexOf(u8, b2.wire.capture.bytes.items, "\"deleted\": true") != null);
+        try t.expectEqual(graph.State.deleted, b2.srv.slide.find(p.new).?.state);
+        try t.expectEqual(graph.State.learned, b2.srv.slide.find(p.old).?.state);
+        try t.expectEqual(@as(usize, 1), b2.srv.slide.find(p.old).?.neurons.len);
+        try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+        {
+            var g = graph.Graph.init(t.allocator, t.io, path);
+            defer g.deinit();
+            try t.expectEqual(graph.State.deleted, g.find(p.new).?.state);
+            try t.expectEqual(graph.State.learned, g.find(p.old).?.state);
+            try t.expectEqual(@as(usize, 1), g.find(p.old).?.neurons.len);
+        }
+    }
+}
+
+test "folded delete: pending recovery restores only bank parents still present, fully active and replaced" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const path = try std.fs.path.join(t.allocator, &.{ dir, "graph.json" });
+    defer t.allocator.free(path);
+    var b: Bench = .{};
+    try b.start(path);
+    defer b.stop();
+    const full = learned(b.srv, "superseded and still fully active in the bank");
+    b.srv.slide.mark(full, .replaced);
+    const missing = learned(b.srv, "superseded and now missing from the bank");
+    b.srv.slide.mark(missing, .replaced);
+    const partial = learned(b.srv, "superseded and not fully active in the bank");
+    b.srv.slide.mark(partial, .replaced);
+    const deleted = learned(b.srv, "superseded and then deleted on purpose");
+    b.srv.slide.mark(deleted, .deleted);
+    const killer = learned(b.srv, "the fact superseding the four");
+    b.script.restored_for = killer;
+    for ([_]u32{ full, missing, partial, deleted }, 0..) |id, i| {
+        b.script.restored_ids[i] = id;
+    }
+    b.script.restored_count = 4;
+    b.script.bankAdd(full, 1, 1);
+    b.script.bankAdd(missing, 1, 1);
+    b.script.bankAdd(partial, 2, 1);
+    b.script.bankAdd(deleted, 1, 1);
+    b.script.bankAdd(killer, 1, 1);
+    b.srv.slide.fault = .write;
+    try b.delete(killer, "stale");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(killer).?.state);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const pending = try recovery.load(arena.allocator(), t.io, path);
+    try t.expectEqual(@as(usize, 1), pending.items.len);
+    try t.expectEqual(@as(usize, 4), pending.items[0].restored.len);
+    // the fake bank reflects the committed forget: killer is gone; make a parent missing and another partial
+    b.script.bankRemove(missing);
+    b.script.bankAdd(partial, 2, 1);
+    b.srv.slide.fault = .none;
+    try b.delete(killer, "stale");
+    try t.expect(std.mem.indexOf(u8, b.wire.capture.bytes.items, "\"deleted\": true") != null);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(killer).?.state);
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(full).?.state);
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(missing).?.state);
+    try t.expectEqual(graph.State.replaced, b.srv.slide.find(partial).?.state);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(deleted).?.state);
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+    {
+        var g = graph.Graph.init(t.allocator, t.io, path);
+        defer g.deinit();
+        try t.expectEqual(graph.State.learned, g.find(full).?.state);
+        try t.expectEqual(graph.State.replaced, g.find(missing).?.state);
+        try t.expectEqual(graph.State.replaced, g.find(partial).?.state);
+        try t.expectEqual(graph.State.deleted, g.find(deleted).?.state);
+    }
+}
+
+test "folded delete: legacy pending records without target_state still reconcile a replaced middle target" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try support.tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var b: Bench = .{};
+    try b.start(path);
+    defer b.stop();
+    const old = try learn(b.srv, &b.script, "Legacy old code ORBIT-417.", .{});
+    b.script.conflict_id = old;
+    const middle = try learn(b.srv, &b.script, "Legacy middle code ORBIT-418.", .{ .is_update = true });
+    b.script.conflict_id = middle;
+    const newest = try learn(b.srv, &b.script, "Legacy newest code ORBIT-419.", .{ .is_update = true });
+    b.script.conflict_id = 0;
+    const victim = learned(b.srv, "legacy unrelated cleanup fact");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const facts = try b.srv.slide.snapshot(alloc);
+    try recovery.append(alloc, t.io, path, .{
+        .target = middle,
+        .target_fp = recovery.fingerprintFor(facts, middle),
+        .restored = try alloc.dupe(recovery.RestoredRef, &.{.{ .id = old, .fp = recovery.fingerprintFor(facts, old) }}),
+        .reason = "legacy pending",
+    });
+    try t.expectEqual(@as(?graph.State, null), (try recovery.load(alloc, t.io, path)).items[0].target_state);
+    b.script.bankAdd(old, 1, 1);
+    try b.delete(victim, "cleanup");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(old).?.state);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(middle).?.state);
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(newest).?.state);
+    try t.expectEqual(graph.State.deleted, b.srv.slide.find(victim).?.state);
+}
+
+test "folded delete: pin checks preserve a live fact whose identity changed" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try support.tempGraphPath(&tmp);
+    defer t.allocator.free(path);
+    var b: Bench = .{};
+    try b.start(path);
+    defer b.stop();
+    const live = learned(b.srv, "live fact after identity change");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const facts = try b.srv.slide.snapshot(a);
+    var changed = recovery.fingerprintFor(facts, live);
+    changed.hash ^= 1;
+    try recovery.append(a, t.io, path, .{ .target = live, .target_fp = changed, .reason = "old identity" });
+    const allowed = try b.pin(live, true);
+    try t.expect(std.mem.indexOf(u8, allowed, "200 OK") != null);
+    try t.expect(b.srv.slide.find(live).?.pinned);
+    const victim = learned(b.srv, "unrelated cleanup after identity change");
+    b.script.bankAdd(victim, 1, 1);
+    try b.delete(victim, "cleanup");
+    try t.expectEqual(graph.State.learned, b.srv.slide.find(live).?.state);
+    try t.expect(b.srv.slide.find(live).?.pinned);
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "graph.json.restore-pending", .{}));
+}
+
+test {
+    _ = @import("slide_folded_delete_test.zig");
 }

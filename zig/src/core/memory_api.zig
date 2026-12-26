@@ -6,6 +6,27 @@ pub const SnapHandle = struct {
     at: u32,
 };
 
+/// Called once with the complete distinct revived parent IDs, before any bank mutation or persistence.
+pub const BeforeCommit = struct {
+    ctx: *anyopaque,
+    persist: *const fn (ctx: *anyopaque, parent_id: u32, restored_ids: []const u32) anyerror!void,
+};
+
+/// Request-owned report for a detailed CPU-only forget. `ids` uses `gpa` and stays owned by the request.
+pub const ForgetDetail = struct {
+    gpa: std.mem.Allocator,
+    ids: std.ArrayList(u32) = .empty,
+    removed: u32 = 0,
+    restored_total: u32 = 0, // distinct revived parents, equal to ids.items.len when consistent
+    published: bool = false, // the state change reached the published store, even when err reports a sync failure
+    err: ?[]const u8 = null,
+
+    pub fn deinit(self: *ForgetDetail) void {
+        self.ids.deinit(self.gpa);
+        self.ids = .empty;
+    }
+};
+
 pub const MemoryOp = union(enum) {
     /// Ensure calibration & shared prefix are compiled using tokenizer-encoded calibration texts and framing.
     init: struct {
@@ -49,6 +70,14 @@ pub const MemoryOp = union(enum) {
     save,
     /// Remove all units belonging to `parent_id`, restore any unit superseded by it, and persist delta/compaction.
     forget_parent: u32,
+    /// CPU-only detailed forget: prepares complete distinct revived parent IDs in request-owned `detail.ids` precommit.
+    forget_parent_detailed: struct {
+        parent_id: u32,
+        detail: *ForgetDetail,
+        before_commit: ?BeforeCommit = null,
+    },
+    /// CPU-only lookup: `parent_units` counts all bank units of `parent_id` (staged included); active units only.
+    parent_active: u32,
     /// Remove all units and delete `<model_dir>/living-weights.safetensors` + `.delta`.
     clear_all,
     /// Query current unit count, cluster count, pending deltas, and saved bytes.
@@ -65,6 +94,8 @@ pub const MemoryResult = struct {
     deltas: u32 = 0,
     conflict_ids: [4]u32 = .{ 0, 0, 0, 0 },
     conflict_count: u8 = 0,
+    parent_units: u32 = 0, // for parent_active: units of the parent still in the bank, staged included
+    parent_active_units: u32 = 0, // for parent_active: units of the parent that are fully active
     version: u64 = 0, // the published memory version after the op
     err: ?[]const u8 = null,
 };

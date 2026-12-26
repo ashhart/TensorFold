@@ -460,74 +460,9 @@ pub fn inflightStatus(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.sendJson(200, body);
 }
 
-/// Exact atomic deletion of one fact (standing policy, or all chunks+digest of a whole document) by parent ID.
-pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []const u8) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget a learned fact", false)) return;
-    if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
-    defer srv.teacher.learning.unlock(srv.io);
-
-    const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
-    var found_fact: ?slide_graph.Fact = null;
-    for (facts) |f| if (f.id == id) {
-        found_fact = f;
-        break;
-    };
-
-    sse.open(conn) catch return;
-    var out: slide.Out = .{ .conn = conn, .a = a };
-    if (found_fact) |f| {
-        out.event("fact", .{ .id = id, .text = f.text, .state = @tagName(f.state) });
-        if (f.pinned) {
-            out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
-            sse.done(conn) catch {};
-            return;
-        }
-    } else {
-        out.event("fact", .{ .id = id, .text = "", .state = "unknown" });
-    }
-    const res = srv.engine.memoryOp(&.{ .forget_parent = id });
-    if (res.err) |msg| {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = if (found_fact) |f| @tagName(f.state) else "unknown", .message = msg });
-        sse.done(conn) catch {};
-        return;
-    }
-
-    if (found_fact != null) {
-        srv.slide.remove(id, slide.now(srv), reason) catch {};
-    }
-    const msg = std.fmt.allocPrint(a, "deleted: removed {d} folded memory unit{s} cleanly (bit-exact revert)", .{ res.affected, if (res.affected == 1) "" else "s" }) catch "deleted";
-    log.line("slide(v5): fact {d} {s}", .{ id, msg });
-    out.event("forgot", .{ .id = id, .deleted = res.affected > 0, .state = "deleted", .neurons = res.affected, .message = msg });
-    sse.done(conn) catch {};
-}
-
-/// Exact atomic deletion of multiple fact IDs.
-pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, reason: []const u8) void {
-    if (!@import("keyless_local.zig").authorizeAdmin(srv, conn, a, "forget learned facts", false)) return;
-    if (!srv.teacher.learning.tryLock()) return slide.refuse(conn, a, 503, "a learn or delete request is running: send yours when it ends");
-    defer srv.teacher.learning.unlock(srv.io);
-
-    sse.open(conn) catch return;
-    var out: slide.Out = .{ .conn = conn, .a = a };
-    const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
-    for (ids) |id| for (facts) |f| if (f.id == id and f.pinned) {
-        out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
-        sse.done(conn) catch {};
-        return;
-    };
-    var total_removed: u32 = 0;
-    for (ids) |id| {
-        const res = srv.engine.memoryOp(&.{ .forget_parent = id });
-        if (res.err) |msg| {
-            out.event("forgot", .{ .id = id, .deleted = false, .state = "learned", .message = msg });
-            continue;
-        }
-        total_removed += res.affected;
-        srv.slide.remove(id, slide.now(srv), reason) catch {};
-        out.event("forgot", .{ .id = id, .selected = @as(u32, @intCast(ids.len)), .deleted = true, .state = "deleted", .total_neurons = total_removed, .message = "deleted from folded memory weights" });
-    }
-    sse.done(conn) catch {};
-}
+const folded_delete = @import("slide_folded_delete.zig");
+pub const forgetOne = folded_delete.forgetOne;
+pub const forgetMany = folded_delete.forgetMany;
 
 /// Clears every taught memory unit and removes `living-weights.safetensors`: the error when its files stay.
 pub fn clearAll(srv: *Server) ?[]const u8 {

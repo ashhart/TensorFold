@@ -181,6 +181,7 @@ pub const Holder = struct {
                 };
             },
             .forget_parent => |pid| {
+                if (pid == 0) return .{ .err = "InvalidParentId" };
                 // durable first: on a failed write the bank is unchanged and the error is the result
                 const removed = b.forgetDurable(pid) catch |e| {
                     return .{ .err = @errorName(e) };
@@ -191,6 +192,58 @@ pub const Holder = struct {
                     .bytes = b.last_bytes,
                     .deltas = b.pending_deltas,
                     .clusters = @intCast(b.cluster_index.n_clusters),
+                };
+            },
+            .forget_parent_detailed => |x| {
+                const d = x.detail;
+                d.err = null;
+                d.removed = 0;
+                d.restored_total = 0;
+                d.published = false;
+                d.ids.clearRetainingCapacity();
+                if (x.parent_id == 0) {
+                    d.err = "InvalidParentId";
+                    return .{ .err = d.err };
+                }
+                var out: mem.bank.ForgetOutcome = .{};
+                const hook: ?mem.bank.Precommit = if (x.before_commit) |bc| .{ .ctx = bc.ctx, .persist = bc.persist } else null;
+                b.forgetDurableDetailed(x.parent_id, d.gpa, &d.ids, &out, hook) catch |e| {
+                    d.removed = out.removed;
+                    d.restored_total = out.restored_total;
+                    d.published = out.published;
+                    d.err = @errorName(e);
+                    return .{
+                        .err = d.err,
+                        .units = b.activeUnitCount(),
+                        .affected = out.removed,
+                        .bytes = b.last_bytes,
+                        .deltas = b.pending_deltas,
+                        .clusters = @intCast(b.cluster_index.n_clusters),
+                        .version = b.version,
+                    };
+                };
+                d.removed = out.removed;
+                d.restored_total = out.restored_total;
+                d.published = out.published;
+                return .{
+                    .units = b.activeUnitCount(),
+                    .affected = out.removed,
+                    .bytes = b.last_bytes,
+                    .deltas = b.pending_deltas,
+                    .clusters = @intCast(b.cluster_index.n_clusters),
+                    .version = b.version,
+                };
+            },
+            .parent_active => |pid| {
+                const s = b.parentState(pid);
+                return .{
+                    .units = b.activeUnitCount(),
+                    .parent_units = s.units,
+                    .parent_active_units = s.active,
+                    .bytes = b.last_bytes,
+                    .deltas = b.pending_deltas,
+                    .clusters = @intCast(b.cluster_index.n_clusters),
+                    .version = b.version,
                 };
             },
             .clear_all => {

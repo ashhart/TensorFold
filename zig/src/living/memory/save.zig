@@ -5,6 +5,9 @@ const store = @import("store.zig");
 const types = @import("types.zig");
 const unit_store = @import("unit_store.zig");
 const Bank = @import("bank.zig").Bank;
+const ForgetOutcome = @import("bank.zig").ForgetOutcome;
+const Precommit = @import("bank.zig").Precommit;
+const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Unit = types.Unit;
 const appendUnitTensors = unit_store.appendUnitTensors;
@@ -97,32 +100,83 @@ fn persistTombstoneWithSync(self: *Bank, op: store.DeltaOp, pid_a: u32, pid_b: u
 }
 
 pub fn forgetDurable(self: *Bank, parent_id: u32) !u32 {
-    return forgetDurableWithSync(self, parent_id, store.syncParent);
+    if (parent_id == 0) return 0;
+    var out: ForgetOutcome = .{};
+    try forgetDurableInternal(self, parent_id, store.syncParent, null, null, &out, null);
+    return out.removed;
 }
 
-fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, []const u8) anyerror!void) !u32 {
+/// Fills request-owned `ids` precommit, passes them to `before_commit`, and reports sync errors after publication.
+pub fn forgetDurableDetailed(
+    self: *Bank,
+    parent_id: u32,
+    gpa: Allocator,
+    ids: *std.ArrayList(u32),
+    out: *ForgetOutcome,
+    before_commit: ?Precommit,
+    sync_dir: *const fn (Io, []const u8) anyerror!void,
+) !void {
+    return forgetDurableInternal(self, parent_id, sync_dir, gpa, ids, out, before_commit);
+}
+
+fn forgetDurableInternal(
+    self: *Bank,
+    parent_id: u32,
+    sync_dir: *const fn (Io, []const u8) anyerror!void,
+    gpa: ?Allocator,
+    ids: ?*std.ArrayList(u32),
+    out: *ForgetOutcome,
+    before_commit: ?Precommit,
+) !void {
+    out.* = .{};
+    if (ids) |list| list.clearRetainingCapacity();
+    if (parent_id == 0) return error.InvalidParentId;
     var taken_n: usize = 0;
     var revived_n: usize = 0;
     for (self.units.items) |u| {
         if (u.parent_id == parent_id) taken_n += 1 else if (u.gate.superseded_by == parent_id) revived_n += 1;
     }
-    if (taken_n == 0 and revived_n == 0) return 0;
+    if (taken_n == 0 and revived_n == 0) {
+        out.published = true;
+        return;
+    }
+    if (ids) |list| {
+        self.collectRevivedParents(parent_id, gpa.?, list) catch |e| {
+            out.published = false;
+            return e;
+        };
+        out.restored_total = @intCast(list.items.len);
+    }
+    errdefer if (!out.published) {
+        if (ids) |list| list.clearRetainingCapacity();
+        out.restored_total = 0;
+    };
     if (self.calibrated and self.base_saved and self.pending_deltas < 16 and self.unflushed_from == self.units.items.len and self.skill_rec.len == 0) {
+        if (before_commit) |hook| hook.persist(hook.ctx, parent_id, if (ids) |list| list.items else &.{}) catch |e| {
+            out.published = false;
+            return e;
+        };
         var committed = false;
         var commit_error: ?anyerror = null;
         _ = persistTombstoneWithSync(self, .forget_parent, parent_id, 0, sync_dir, &committed) catch |e| {
             if (!committed) return e;
             commit_error = e;
         };
-        const removed = self.forgetParent(parent_id);
+        const removed = self.forgetUnits(parent_id);
+        out.removed = removed;
+        out.published = true;
         if (commit_error) |e| return e;
-        return removed;
+        return;
     }
     const Taken = struct { at: usize, unit: Unit };
     const taken = try self.gpa.alloc(Taken, taken_n);
     defer self.gpa.free(taken);
     const revived = try self.gpa.alloc(u32, revived_n);
     defer self.gpa.free(revived);
+    if (before_commit) |hook| hook.persist(hook.ctx, parent_id, if (ids) |list| list.items else &.{}) catch |e| {
+        out.published = false;
+        return e;
+    };
     const old_version = self.version;
     const old_policy_count = self.skill_policy_count;
     const old_unflushed = self.unflushed_from;
@@ -185,8 +239,9 @@ fn forgetDurableWithSync(self: *Bank, parent_id: u32, sync_dir: *const fn (Io, [
         if (skill.len > 0) self.gpa.free(skill);
     }
     self.rebuildBridges() catch {};
+    out.removed = @intCast(taken_n);
+    out.published = true;
     if (commit_error) |e| return e;
-    return @intCast(taken_n);
 }
 
 /// Marks a replacement only when its tombstone or compacted base is durable; pre-publication errors restore every flag.
