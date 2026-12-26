@@ -45,11 +45,15 @@ pub const Stops = struct {
 
     /// Suffix bytes a stream must hold: the longest tail that could still grow into a stop.
     fn tailHeld(s: Stops, text: []const u8) usize {
+        if (text.len == 0) return 0;
+        const last = text[text.len - 1];
         var held: usize = 0;
         for (s.strings) |stop| {
-            var size: usize = 1;
-            while (size < stop.len and size <= text.len) : (size += 1) {
-                if (std.mem.endsWith(u8, text, stop[0..size])) held = @max(held, size);
+            var size = @min(stop.len -| 1, text.len);
+            while (size > held) : (size -= 1) {
+                if (stop[size - 1] != last or !std.mem.endsWith(u8, text, stop[0..size])) continue;
+                held = size;
+                break;
             }
         }
         return held;
