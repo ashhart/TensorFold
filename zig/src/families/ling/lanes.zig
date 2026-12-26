@@ -1,5 +1,6 @@
 //! Ling-3.1-flash's CUDA lane backend (as GLM's cuda_lanes.zig, one process): a slot per stream, shared verify.
 const std = @import("std");
+const cuda = @import("cuda");
 const lanes = @import("lanes");
 const engine = @import("engine.zig");
 const dc = @import("native_dspark_config.zig");
@@ -41,9 +42,27 @@ pub const Lanes = struct {
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
+    bits: ?cuda.HostBuffer = null, // grammar mask words (shared_rows rows), device-read on first use
+    bits_dev: u64 = 0,
 
     pub fn deinit(self: *Lanes) void {
+        if (self.bits) |*b| b.free();
         self.lanes.deinit(self.e.gpa);
+    }
+
+    /// A window's grammar rows (rows of the vocabulary's words) at row `row` of the bits, device-read; 0 for none.
+    pub fn putBits(self: *Lanes, row: usize, rows: usize, masks: []const u32) !u64 {
+        if (masks.len == 0) return 0;
+        const words = (self.e.c.vocab + 31) / 32;
+        if (masks.len != rows * words or row + rows > engine.shared_rows) return error.InvalidGrammarMasks;
+        if (self.bits == null) {
+            var buf = try cuda.HostBuffer.allocMapped(self.e.d, engine.shared_rows * words * 4);
+            errdefer buf.free();
+            self.bits_dev = try buf.device();
+            self.bits = buf;
+        }
+        @memcpy(self.bits.?.slice(u32)[row * words ..][0..masks.len], masks);
+        return self.bits_dev + row * words * 4;
     }
 
     pub fn backend(self: *Lanes) be.Backend {
@@ -53,6 +72,7 @@ pub const Lanes = struct {
     const whole_vt: be.Backend.VTable = .{
         .prefill = prefillFn,
         .first = firstFn,
+        .first_masked = firstMaskedFn,
         .queue = queueFn,
         .read = readFn,
         .verify = verifyFn,
@@ -234,6 +254,17 @@ pub const Lanes = struct {
         return l.first orelse error.NoFirstToken;
     }
 
+    /// The first token drawn again among `mask`'s allowed tokens (prefill drew it unmasked); a fresh handle to it.
+    fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
+        const self = of(ptr);
+        if (position != s.prompt_len) return error.PositionMismatch;
+        const l = self.lanes.getPtr(s) orelse return error.UnknownStream;
+        const bits = try self.putBits(0, 1, mask);
+        if (bits == 0) return error.InvalidGrammarMasks;
+        try self.e.bind(l.slot);
+        return self.take(try self.e.redrawFirst(@intCast(position), bits));
+    }
+
     fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
         _ = ptr;
         _ = s;
@@ -270,7 +301,8 @@ pub const Lanes = struct {
             const l = try self.bind(w.stream, null);
             var ids: [max_rows]u32 = undefined;
             const got = try self.windowIds(l, w, &ids);
-            try self.e.verify(got, o.sampled[0..got.len]);
+            const bits = try self.putBits(0, got.len, w.masks);
+            try self.e.verifyMasked(got, bits, o.sampled[0..got.len]);
             @memcpy(o.drafts[0 .. got.len - 1], got[1..]);
             l.pending_rows = got.len;
         }
@@ -282,10 +314,13 @@ pub const Lanes = struct {
         var parts: [engine.max_shared]engine.Part = undefined;
         var ids: [engine.max_shared][max_rows]u32 = undefined;
         var lane: [engine.max_shared]*Lane = undefined;
+        var row: usize = 0;
         for (windows, out[0..windows.len], 0..) |w, o, k| {
             lane[k] = try self.bind(w.stream, null);
             const got = try self.windowIds(lane[k], w, &ids[k]);
-            parts[k] = .{ .slot = lane[k].slot, .ids = got, .out = o.sampled[0..got.len] };
+            const bits = try self.putBits(row, got.len, w.masks);
+            parts[k] = .{ .slot = lane[k].slot, .ids = got, .out = o.sampled[0..got.len], .bits = bits };
+            row += got.len;
         }
         try self.e.verifyShared(parts[0..windows.len]);
         self.shared += 1;
@@ -406,4 +441,16 @@ test "DSpark lane facts keep shared_heads off without shared prices and expose l
             try std.testing.expect(cfg.node_probabilities);
         }
     }
+}
+
+test "structured grammar hooks expose first_masked and reject malformed mask slices fail-closed" {
+    var e: Engine = undefined;
+    e.c.vocab = 64;
+    var ll: Lanes = .{ .e = &e };
+    try std.testing.expect(ll.backend().vtable.first_masked != null);
+    try std.testing.expectEqual(@as(u64, 0), try ll.putBits(0, 1, &.{}));
+    const short = [_]u32{1};
+    try std.testing.expectError(error.InvalidGrammarMasks, ll.putBits(0, 1, &short));
+    const ok = [_]u32{ 1, 2 };
+    try std.testing.expectError(error.InvalidGrammarMasks, ll.putBits(engine.shared_rows, 1, &ok));
 }
