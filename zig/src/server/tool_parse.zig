@@ -64,7 +64,6 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
     var closers: tool_closers.Closers = .{ .text = text };
     var no_tc = false;
     var no_gemma = false;
-    var no_ns_json = false; // as no_tc: a JSON-led namespaced payload that never closed outside its strings
     while (@import("tool_scan_work.zig").scalar(text, pos, '<')) |s| {
         if (code.check(text, s, true) == .skip) {
             pos = code.skip_end;
@@ -81,7 +80,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             if (!no_tc and std.ascii.startsWithIgnoreCase(text[s..], "<tool_call>")) {
                 if (tool_json_close.find(text, s + 11)) |e| {
                     // the closer a nearer opener claims belongs to it: this one never closed (#6031)
-                    if (bounds.openedBefore(text, s + 11, e, "<tool_call>", true, &code)) |n| {
+                    if (bounds.openedBefore(text, s + 11, e, "<tool_call>", true, .json, &code)) |n| {
                         break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
                     }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 11 .. e]) };
@@ -90,7 +89,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             }
             if (!no_gemma and std.mem.startsWith(u8, text[s..], "<|tool_call>")) {
                 if (tool_closers.found(bounds.gemmaClose(text, s + 12, true))) |e| {
-                    if (bounds.openedBefore(text, s + 12, e, "<|tool_call>", false, &code)) |n| {
+                    if (bounds.openedBefore(text, s + 12, e, "<|tool_call>", false, .gemma, &code)) |n| {
                         break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
                     }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 12 .. e]) };
@@ -102,11 +101,9 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             j += 1;
             while (j < text.len and tool_closers.nameByte(text[j])) j += 1;
             if (!std.ascii.startsWithIgnoreCase(text[j..], ":tool_call>")) break :blk null;
-            const json_led = bounds.jsonLed(text, j + 11);
-            const e = (if (!json_led) try closers.next(a, text[s + 1 .. j], j + 11) else if (no_ns_json) null else try bounds.nsJsonClose(a, text, s, j)) orelse {
-                no_ns_json = no_ns_json or json_led;
-                break :blk null;
-            };
+            // each opener reads to its own namespace's closer: an earlier one that never closed rules out no other
+            const raw = try closers.next(a, text[s + 1 .. j], j + 11);
+            const e = (if (raw == null or !bounds.jsonLed(text, j + 11)) raw else try bounds.nsJsonClose(a, text, s, j)) orelse break :blk null;
             if (bounds.nsOpenedBefore(text, j + 11, e, &code)) |n| {
                 break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
             }
@@ -261,7 +258,7 @@ pub fn openCall(text: []const u8) ?usize {
         }
         const e = tool_json_close.find(text, s + 11);
         // a nearer opener claims the closer (or the tail when none): this opener is its text (#6031)
-        if (bounds.openedBefore(text, s + 11, e orelse text.len, "<tool_call>", true, &code)) |n| {
+        if (bounds.openedBefore(text, s + 11, e orelse text.len, "<tool_call>", true, .json, &code)) |n| {
             pos = n;
             code.jumpTo(pos);
             continue;
