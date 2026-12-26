@@ -155,6 +155,7 @@ test {
     _ = @import("lone_backoff_test.zig");
     _ = @import("fill_test.zig");
     _ = @import("fill_trim_test.zig");
+    _ = @import("fill_suffix_equiv_test.zig");
     _ = @import("fair_turns_test.zig");
     _ = @import("outgrown_test.zig");
     _ = @import("preempt_test.zig");
