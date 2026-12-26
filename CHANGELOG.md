@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **FITQ**: Accept FITQ 2.0 `config.json` files verified against `source_files` while preserving the original `config_sha256` for drafter pairing (#11944).
+
 - **Core (Linux)**: Scope digest-cache records by stable local filesystem identity via `f_fsid` across supported filesystems (#11876).
 
 - **Serve:** Book in-flight fills' shared prompt blocks on the prefix_tree_cow ledger (`TENSORFOLD_PREFIX_TREE`). Thanks to @joshuaswarren.
