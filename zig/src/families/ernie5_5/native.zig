@@ -28,6 +28,8 @@ pub const window_rows: u32 = model.window_rows;
 /// --drafter names the checkpoint's folder: its bundled DSpark draft (model.mtp.*), as Inkling 2's (#5346).
 pub const takes_drafter = true;
 pub const explains_open = true;
+/// The chat template never drops an older turn's reasoning: a prompt's history stays the next one's exact prefix.
+pub const snap_history_prefix = true;
 
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 
