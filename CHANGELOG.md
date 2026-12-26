@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GGUF metadata: borrowed fixed-width numeric arrays in O(1) for faster parsing (#12000).
+
 - Tokenizer: reused general BPE scratch buffers across pieces to cut arena growth (#11999).
 
 - **FITQ**: Accept FITQ 2.0 `config.json` files verified against `source_files` while preserving the original `config_sha256` for drafter pairing (#11944).
