@@ -1,6 +1,7 @@
 //! The unchanged rot_combine and glue hc_post Metal bodies against the fused rot_combpost, compiled as host C++.
 const std = @import("std");
 
+const bf16_round = @embedFile("../kernels/metal/core/bf16_round.metal");
 const epilogue = @embedFile("../kernels/metal/core/exl3_fast_epilogue.metal");
 const common = @embedFile("../kernels/metal/core/exl3_fast_common.metal");
 const glue = @embedFile("../kernels/metal/deepseek_v41/glue_tmp.metal");
@@ -53,6 +54,7 @@ pub fn generate(a: std.mem.Allocator, variant: []const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     try out.writer.writeAll("#include \"exl3_combpost_support.h\"\nnamespace {\n");
     try out.writer.writeAll(try translate(a, try span(common, "struct TfExl3FastArgs {", "// Bit-exact register-only mul1 decode")));
+    try out.writer.writeAll(try translate(a, bf16_round));
     try out.writer.writeAll(try translate(a, try span(epilogue, "inline float tf_fast_bf(ushort x)", "inline float tf_fast_clip(")));
     try out.writer.writeAll(try translate(a, try span(epilogue, "struct TfExl3RotCombine {", "[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_rot_combine(")));
     try out.writer.print("namespace rc {{\n{s}}}\n", .{try translate(a, try kernel(epilogue, "[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_rot_combine("))});
