@@ -1,0 +1,189 @@
+-- Formal model of zig/src/server/auth_scope.zig across all 32 Scopes bitmasks, 5 method classes, and 8 route classes.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌
+from native.Bool use all_below, eqb, eqb-eq-true_iff, of_all_below
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌, ◌||◌
+from std.Path use refl, sym, ◌≡◌
+
+-- 5-bit Scopes mask layout matching zig/src/server/auth_scope.zig `Scopes`:
+-- bit 0 = inference (1), bit 1 = read (2), bit 2 = admin (4), bit 3 = switching (8), bit 4 = listed (16).
+pub has_infer : ℕ → Bool
+has_infer m = eqb (m % 2) 1
+
+pub has_read : ℕ → Bool
+has_read m = eqb ((m / 2) % 2) 1
+
+pub has_admin : ℕ → Bool
+has_admin m = eqb ((m / 4) % 2) 1
+
+pub has_switch : ℕ → Bool
+has_switch m = eqb ((m / 8) % 2) 1
+
+pub has_listed : ℕ → Bool
+has_listed m = eqb ((m / 16) % 2) 1
+
+pub empty_mask : ℕ
+empty_mask = 0
+
+pub full_mask : ℕ
+full_mask = 4
+
+pub infer_only_mask : ℕ
+infer_only_mask = 17
+
+pub read_only_mask : ℕ
+read_only_mask = 18
+
+pub admin_listed_mask : ℕ
+admin_listed_mask = 20
+
+pub switch_only_mask : ℕ
+switch_only_mask = 24
+
+-- Method codes: 0=GET, 1=POST, 2=DELETE, 3=PUT, 4=OTHER.
+-- Route classes: 0=/v1/switch, 1=listing/modelId, 2=reading, 3=inferring, 4=/v1/images/jobs/*, 5=rerank_put, 6=video, 7=private.
+pub may_switch : ℕ → Bool
+may_switch m = has_listed m && (has_admin m || has_switch m)
+
+pub allows_upgrade : ℕ → Bool
+allows_upgrade m = has_admin m || has_infer m
+
+pub allows : ℕ → ℕ → ℕ → Bool
+allows m method route =
+    cond (eqb route 0) (eqb method 1 && may_switch m) (
+    cond (has_admin m) true (
+    cond (eqb route 4) (
+        cond (eqb method 0) (has_infer m || has_read m) (
+        cond (eqb method 2) false (
+        cond (eqb method 1) (has_infer m) false))) (
+    cond (eqb method 0) (
+        cond (eqb route 1) (has_infer m || has_read m) (
+        cond (eqb route 6) (has_infer m) (
+        cond (eqb route 2) (has_read m) false))) (
+    cond (eqb method 2) (eqb route 6 && has_infer m) (
+    cond (eqb method 1) (has_infer m && (eqb route 3 || eqb route 5 || eqb route 6)) (
+    cond (eqb method 3) (has_infer m && eqb route 5) false))))))
+
+-- responseDenial(scopes, confidential, body): true iff request is denied.
+pub response_denied : ℕ → Bool → Bool → Bool → Bool → Bool
+response_denied m confidential is_object has_prev_id store_is_false =
+    cond ((has_admin m && not confidential) || not is_object) false (
+    cond has_prev_id true (not store_is_false))
+
+-- witnessDenial(scopes, body): true iff execution_witness=true is denied.
+pub witness_denied : ℕ → Bool → Bool → Bool
+witness_denied m is_object asks_witness =
+    cond (has_admin m || has_read m || not is_object) false asks_witness
+
+-- Theorem 1: Default-deny — empty scope denies EVERY method (< 5) on EVERY route class (< 8).
+pub empty_scope_default_deny : (method route : ℕ) → method < 5 → route < 8 → allows empty_mask method route ≡ false
+unfolding allows empty_mask has_admin has_infer has_listed has_read has_switch may_switch
+empty_scope_default_deny method route hm hr =
+    let row_ok : all_below 8 (λ r. eqb_false (allows empty_mask method r)) ≡ true =
+        of_all_below 5 (λ m. all_below 8 (λ r. eqb_false (allows empty_mask m r))) refl method hm in
+    from_eqb_false (allows empty_mask method route)
+        (of_all_below 8 (λ r. eqb_false (allows empty_mask method r)) row_ok route hr)
+  where
+    eqb_false : Bool → Bool
+    eqb_false false = true
+    eqb_false true = false
+
+    from_eqb_false : (b : Bool) → eqb_false b ≡ true → b ≡ false
+    from_eqb_false false _ = refl
+    from_eqb_false true h = absurd (true≢false (sym h))
+
+-- Theorem 2: Unscoped wildcard (`full`, admin=true, listed=false) can NEVER switch on ANY method (< 5).
+pub unscoped_full_cannot_switch : (method : ℕ) → method < 5 → (may_switch full_mask ≡ false) × (allows full_mask method 0 ≡ false)
+unfolding allows full_mask has_listed may_switch
+unscoped_full_cannot_switch method hm = (refl, from_eqb_false (allows full_mask method 0) (of_all_below 5 (λ k. eqb_false (allows full_mask k 0)) refl method hm))
+  where
+    eqb_false : Bool → Bool
+    eqb_false false = true
+    eqb_false true = false
+
+    from_eqb_false : (b : Bool) → eqb_false b ≡ true → b ≡ false
+    from_eqb_false false _ = refl
+    from_eqb_false true h = absurd (true≢false (sym h))
+
+-- Theorem 3: Across ALL 32 scope masks, any unlisted mask (listed=false) is denied switching.
+pub unlisted_never_switches : (m : ℕ) → m < 32 → has_listed m ≡ false → may_switch m ≡ false
+unfolding may_switch
+unlisted_never_switches m _ h = rw h refl
+
+-- Theorem 4: [switch]-only key is isolated strictly to POST /v1/switch and cannot open WebSocket upgrades.
+pub switch_only_isolated : (method route : ℕ) → method < 5 → route < 8 →
+    (allows_upgrade switch_only_mask ≡ false) ×
+    (allows switch_only_mask method route ≡ true → (method ≡ 1) × (route ≡ 0))
+unfolding allows allows_upgrade has_admin has_infer has_listed has_read has_switch may_switch switch_only_mask
+switch_only_isolated method route hm hr = (refl, check)
+  where
+    prop : ℕ → ℕ → Bool
+    prop k r = not (allows switch_only_mask k r) || (eqb k 1 && eqb r 0)
+
+    check : allows switch_only_mask method route ≡ true → (method ≡ 1) × (route ≡ 0)
+    check hall =
+        let row_ok : all_below 8 (λ r. prop method r) ≡ true =
+            of_all_below 5 (λ k. all_below 8 (λ r. prop k r)) refl method hm in
+        let cell : prop method route ≡ true = of_all_below 8 (λ r. prop method r) row_ok route hr in
+        let both : (eqb method 1 && eqb route 0) ≡ true = extract (allows switch_only_mask method route) (eqb method 1 && eqb route 0) hall cell in
+        ((eqb-eq-true_iff method 1).0 (and_left (eqb method 1) (eqb route 0) both),
+         (eqb-eq-true_iff route 0).0 (and_right (eqb method 1) (eqb route 0) both))
+      where
+        extract : (a b : Bool) → a ≡ true → (not a || b) ≡ true → b ≡ true
+        extract true b _ hb = hb
+        extract false b ha _ = absurd (true≢false (sym ha))
+
+        and_left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+        and_left true _ _ = refl
+        and_left false _ h = absurd (true≢false (sym h))
+
+        and_right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+        and_right true true _ = refl
+        and_right true false h = absurd (true≢false (sym h))
+        and_right false _ h = absurd (true≢false (sym h))
+
+-- Theorem 5: [read]-only key cannot POST, DELETE, PUT on ANY route class (< 8), nor upgrade WebSockets.
+pub read_only_no_writes : (route : ℕ) → route < 8 →
+    (allows read_only_mask 1 route ≡ false) ×
+    (allows read_only_mask 2 route ≡ false) ×
+    (allows read_only_mask 3 route ≡ false) ×
+    (allows_upgrade read_only_mask ≡ false)
+unfolding allows allows_upgrade has_admin has_infer has_listed has_read has_switch may_switch read_only_mask
+read_only_no_writes route hr =
+    (from_eqb_false (allows read_only_mask 1 route) (of_all_below 8 (λ r. eqb_false (allows read_only_mask 1 r)) refl route hr),
+     from_eqb_false (allows read_only_mask 2 route) (of_all_below 8 (λ r. eqb_false (allows read_only_mask 2 r)) refl route hr),
+     from_eqb_false (allows read_only_mask 3 route) (of_all_below 8 (λ r. eqb_false (allows read_only_mask 3 r)) refl route hr),
+     refl)
+  where
+    eqb_false : Bool → Bool
+    eqb_false false = true
+    eqb_false true = false
+
+    from_eqb_false : (b : Bool) → eqb_false b ≡ true → b ≡ false
+    from_eqb_false false _ = refl
+    from_eqb_false true h = absurd (true≢false (sym h))
+
+-- Theorem 6: [inference]-only key cannot read telemetry, DELETE image jobs, switch models, or request execution_witness.
+pub infer_only_non_escalation :
+    (allows infer_only_mask 0 2 ≡ false) ×
+    (allows infer_only_mask 2 4 ≡ false) ×
+    (allows infer_only_mask 1 0 ≡ false) ×
+    (allows infer_only_mask 0 7 ≡ false) ×
+    (witness_denied infer_only_mask true true ≡ true)
+unfolding allows has_admin has_infer has_listed has_read has_switch infer_only_mask may_switch witness_denied
+infer_only_non_escalation = (refl, refl, refl, refl, refl)
+
+-- Theorem 7: Confidentiality dominates admin across ALL 32 scope masks — stateful Responses are always denied.
+pub confidential_dominates_all_masks : (m : ℕ) → m < 32 →
+    (response_denied m true true true false ≡ true) ×
+    (response_denied m true true false false ≡ true)
+unfolding has_admin response_denied
+confidential_dominates_all_masks m hm =
+    (of_all_below 32 (λ k. response_denied k true true true false) refl m hm,
+     of_all_below 32 (λ k. response_denied k true true false false) refl m hm)
+
+-- Theorem 8: Across ALL 32 scope masks, non-admin keys are denied stateful Responses (history or storage).
+pub non_admin_requires_stateless : (m : ℕ) → has_admin m ≡ false →
+    (response_denied m false true true false ≡ true) ×
+    (response_denied m false true false false ≡ true)
+unfolding response_denied
+non_admin_requires_stateless m hna = (rw hna refl, rw hna refl)
