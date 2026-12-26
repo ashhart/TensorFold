@@ -14,8 +14,8 @@ release notes identify the change.
   store's on a GB10 (153 against 130 ms at 3K tokens). Each state's sliding caches take 12 pool pages (168 MiB at two loops).
 - Bienenelfe-1 (Kolibri-1) on CUDA with `TF_KV_SHARE=n` falls back to whole 512-token pages if the admitted cache
   cannot hold a prefix page and the worst-case tail and sliding rings for each requested state. The startup line
-  names this budget fallback. In this mode a turn can prefill up to 511 extra rows. Neither mode reuses a shared start
-  shorter than a page, such as a chat template and a one-line system prompt (51 tokens). On a GB10, cold 2K chat
+  names this budget fallback; sharing by default sizes its states to fit and never takes it. In this mode a turn can
+  prefill up to 511 extra rows. Neither mode reuses a shared start shorter than a page, such as a chat template and a one-line system prompt (51 tokens). On a GB10, cold 2K chat
   prompts take 0.61 s to the first token with exact tails and 0.73 s in the fallback, against 0.60 s for the copy
   store. Tokens are the same.
 - Qwen3.5-2B with a JSON schema: on an integer field it wants to write as a decimal, the 2B can keep adding digits until
