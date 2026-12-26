@@ -105,6 +105,7 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 - **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
 
 - **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
+- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
 
 - Remove 17 dead, unreferenced Bucket-D host prototype modules (`-5,834` LOC) and ratchet `BASELINE_UNWIRED_ISLANDS` from `131` down to `114` (#11879)
 
