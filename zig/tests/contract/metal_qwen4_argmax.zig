@@ -25,11 +25,11 @@ fn sourceFor(a: std.mem.Allocator, control: Control) ![]u8 {
     return switch (control) {
         .production => a.dupe(u8, base),
         .bad_nan => blk: {
-            const needle = "if (isnan(v.x) || isnan(v.y) || isnan(v.z) || isnan(v.w)) {";
+            const needle = "if (q4_nan(w.x) || q4_nan(w.y) || q4_nan(w.z) || q4_nan(w.w)) {";
             if (std.mem.indexOf(u8, base, needle) == null) return error.Qwen4ContractSourceChanged;
             const s1 = try std.mem.replaceOwned(u8, a, base, needle, "if (false) {");
             defer a.free(s1);
-            const needle2 = "if (isnan(s)) {";
+            const needle2 = "if (q4_nan(s)) {";
             if (std.mem.indexOf(u8, s1, needle2) == null) return error.Qwen4ContractSourceChanged;
             break :blk try std.mem.replaceOwned(u8, a, s1, needle2, "if (false) {");
         },
