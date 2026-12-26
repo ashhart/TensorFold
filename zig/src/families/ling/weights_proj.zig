@@ -144,7 +144,7 @@ pub const Reader = struct {
         return switch (r.c.format(module)) {
             .bf16 => r.bf16(module, n, k),
             .fp8_block128 => if (r.ck.has(try r.name(module, "weight_scale_inv"))) r.fp8Linear(module, n, k) else r.bf16(module, n, k),
-            .nvfp4 => error.LingFormat,
+            .nvfp4, .fitq2 => error.LingFormat,
             // EXL3 packs keep unquantized tensors (b_proj, kv_b_proj, head gate) as bf16 or fp8 weights
             .exl3 => if (r.ck.has(try r.name(module, "trellis")))
                 .{ .exl3 = try r.exl3Linear(module, n, k) }
@@ -364,7 +364,7 @@ pub const Reader = struct {
                 return .{ .lanes = lanes };
             },
             .fp8_block128 => return .{ .grouped = try r.fp8Experts(i, count, width, dims, limit, cut) },
-            .nvfp4 => return error.LingFormat,
+            .nvfp4, .fitq2 => return error.LingFormat,
             .exl3 => return .{ .grouped = try r.exl3Experts(i, count, width, dims, limit, cut) },
         }
     }
