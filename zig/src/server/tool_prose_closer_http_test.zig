@@ -12,10 +12,10 @@ const t = std.testing;
 
 const D = "\u{ff5c}DSML\u{ff5c}";
 const mm = "]<]minimax[>[";
-const lookup = "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}}}]";
+pub const lookup = "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}}}]";
 
 /// A reply's content and calls, from its chat JSON or the SSE deltas joined.
-const Got = struct {
+pub const Got = struct {
     a: Allocator,
     content: std.ArrayList(u8) = .empty,
     names: std.ArrayList([]const u8) = .empty,
@@ -57,14 +57,15 @@ const Got = struct {
     }
 
     /// The calls as ``name{arguments};`` each.
-    fn digest(g: *Got) ![]const u8 {
+    pub fn digest(g: *Got) ![]const u8 {
         var o: std.ArrayList(u8) = .empty;
         for (g.names.items, g.args.items) |n, x| try o.print(g.a, "{s}{s};", .{ n, x.items });
         return o.items;
     }
 };
 
-const Case = struct { text: []const u8, want: []const u8 = "lookup{\"q\":\"x\"};", ernie: bool = false, marker: []const u8 = "", content: bool = true };
+/// A reply, the calls it makes and how it is sent; `max_tokens` cuts it (null: room for all of it).
+pub const Case = struct { text: []const u8, want: []const u8 = "lookup{\"q\":\"x\"};", ernie: bool = false, marker: []const u8 = "", content: bool = true, max_tokens: ?usize = null };
 
 var marker_name: []const u8 = "";
 
@@ -73,10 +74,10 @@ fn markerId(_: *anyopaque, p: []const u8) ?u32 {
 }
 
 /// How a reply is sent: whole, or streamed in one round, a char a round, or `bytes` bytes a round.
-const Round = union(enum) { whole, batched, char, bytes: usize };
+pub const Round = union(enum) { whole, batched, char, bytes: usize };
 
 /// One reply through the chat route, sent as `round` says.
-fn send(a: Allocator, c: Case, round: Round) !Got {
+pub fn send(a: Allocator, c: Case, round: Round) !Got {
     var tokenizer: pre.TestText = .{};
     const tokens = try pre.TestText.encode(undefined, a, c.text, false);
     const stride: usize = if (round == .bytes) round.bytes else 0;
@@ -95,7 +96,7 @@ fn send(a: Allocator, c: Case, round: Round) !Got {
     try body.put(a, "messages", (try json.parse(a, "[{\"role\":\"user\",\"content\":\"x\"}]")).ok);
     try body.put(a, "tools", (try json.parse(a, lookup)).ok);
     try body.put(a, "stream", .{ .bool = round != .whole });
-    try body.put(a, "max_tokens", try json.intValue(a, c.text.len + 8));
+    try body.put(a, "max_tokens", try json.intValue(a, c.max_tokens orelse c.text.len + 8));
     var got: Got = .{ .a = a };
     var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
     openai.run(srv, a, got.out(), .{ .conn = &conn }, true, .{ .object = body });
