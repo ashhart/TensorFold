@@ -51,12 +51,14 @@ pub fn addTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     b.installArtifact(worker_exe);
     b.step("tf-ling-worker", "Ling-3.3 Rank-1 Thunderbolt 5 RDMA EP=2 FP8 MoE worker").dependOn(&b.addInstallArtifact(worker_exe, .{}).step);
 
-    const guard_mod = b.createModule(.{
-        .root_source_file = b.path("zig/src/families/ling/native_kernels_types.zig"),
+    b.step("test-ling-metal-host", "Lossless Ling Metal host-side refusal, LRU, RDMA, and layout unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ling })).step);
+
+    const exact_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/ling/exactness_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "metal", .module = metal }},
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling", .module = ling } },
     });
-    b.step("test-ling-metal-host", "Lossless Ling Metal host-side refusal and layout unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = guard_mod })).step);
+    b.step("test-ling-metal-exactness", "Live Metal GPU 0-ULP exactness suite for lossless Ling-3.3 (Metal 3 and Metal 4 NAX)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exact_mod })).step);
 }

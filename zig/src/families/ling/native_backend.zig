@@ -105,8 +105,8 @@ pub const Metal = struct {
         errdefer state.deinit();
         const eff_batch: u32 = std.math.clamp(batch_rows, 32, max_gpu_rows);
         const logits_rows: u32 = if (full_logits) eff_batch else @max(streams * window, 32);
-        const partial_rows: u32 = if (k.mla_nax_v2 != null or k.mla_nax != null) logits_rows else eff_batch;
-        const need_part: bool = !(graph.row_major_bf16 and k.bf16_nax != null);
+        const partial_rows: u32 = eff_batch;
+        const need_part: bool = false;
         var scratch = try round.Scratch.initOpts(device, &c, eff_batch, logits_rows, partial_rows, need_part);
         errdefer scratch.deinit();
         scratch.yarn_factor = yarn_factor;

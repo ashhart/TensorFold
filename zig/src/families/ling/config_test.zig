@@ -539,4 +539,11 @@ test "Ling-3.3-flash array layer_group_size, CSA indexer, 1M context, and refusa
     try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wk_gate"));
     try t.expect(!c_exc.unconverted("model.layers.7.attention.indexer_other.wk"));
     try t.expect(!c_exc.unconverted("model.layers.15.attention.indexer.wk"));
+
+    // CUDA backend must fail closed on Ling-3.3 CSA / explicit layer_group_size configs while accepting Ling-3.1.
+    var cuda_why: config.Why = .{};
+    try t.expectError(error.LingCsaUnsupported, c.checkCudaSupported(&cuda_why));
+    try t.expect(std.mem.indexOf(u8, cuda_why.text(), "CUDA") != null);
+    const l31 = try load();
+    try l31.checkCudaSupported(&cuda_why);
 }

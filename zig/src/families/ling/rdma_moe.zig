@@ -12,16 +12,49 @@ pub const magic_req: u32 = 0x4C475230;
 pub const magic_resp: u32 = 0x4C475231;
 pub const magic_bye: u32 = 0x4C475246;
 const magic_wire: u32 = 0x4C475150;
+const magic_meta: u32 = 0x4C474D54;
 const ready_bytes: [4]u8 = .{ 0x52, 0x44, 0x59, 0x21 };
+const handshake_timeout_ms: u64 = 15_000;
 
 pub const flag_ep: u32 = 1 << 0;
-pub const rdma_chunk_rows: u32 = 512;
+pub const rdma_chunk_rows: u32 = 256;
 
-// 512x4096x2B payload < 7 MiB; rx_ring_bytes / 4096 = 3584 <= 4095 QP receive slots.
+// 256x4096x4B FP32 payload = 4 MiB < 7 MiB; rx_ring_bytes / 4096 = 3584 <= 4095 QP receive slots.
 const rx_ring_bytes: usize = 14 << 20;
 const stage_bytes: usize = 7 << 20;
 const tx_bytes: usize = 7 << 20;
 const total_rdma_mem: usize = rx_ring_bytes + stage_bytes + tx_bytes;
+
+pub const EpMeta = extern struct {
+    magic: u32 = magic_meta,
+    version: u32 = 1,
+    layers: u32,
+    dense_layers: u32,
+    hidden: u32,
+    moe_inter: u32,
+    experts: u32,
+    topk: u32,
+    expert_lo: u32,
+    expert_hi: u32,
+    config_hash: [32]u8,
+
+    comptime {
+        if (@sizeOf(EpMeta) != 72) @compileError("EpMeta ABI size mismatch");
+    }
+};
+
+/// Verify Rank 0 and Rank 1 agree on model geometry, config hash, and disjoint full expert coverage.
+pub fn validateEpPair(rank0: EpMeta, rank1: EpMeta) !void {
+    if (rank0.magic != magic_meta or rank1.magic != magic_meta) return error.BadRdmaHandshake;
+    if (rank0.version != 1 or rank1.version != 1) return error.BadRdmaHandshake;
+    if (rank0.layers != rank1.layers or rank0.dense_layers != rank1.dense_layers) return error.BadRdmaHandshake;
+    if (rank0.hidden != rank1.hidden or rank0.moe_inter != rank1.moe_inter) return error.BadRdmaHandshake;
+    if (rank0.experts != rank1.experts or rank0.topk != rank1.topk) return error.BadRdmaHandshake;
+    if (!std.mem.eql(u8, &rank0.config_hash, &rank1.config_hash)) return error.BadRdmaHandshake;
+    if (rank0.experts < 2 or rank0.expert_lo != 0 or rank0.expert_hi == 0) return error.BadRdmaHandshake;
+    if (rank0.expert_hi != rank1.expert_lo or rank1.expert_hi != rank0.experts) return error.BadRdmaHandshake;
+    if (rank0.expert_hi > 512 or (rank1.expert_hi - rank1.expert_lo) > 512) return error.BadRdmaHandshake;
+}
 
 pub const RdmaConfig = struct {
     device: []const u8 = "rdma_en3",
@@ -133,20 +166,51 @@ pub fn recvSealed(fd: posix.fd_t, seal: *auth.seal.Seal, dst: []u8) !void {
     _ = seal.take(dst);
 }
 
+fn waitFd(fd: posix.fd_t, events: i16, deadline_ns: u64) !void {
+    while (true) {
+        const now = nowNs();
+        if (now >= deadline_ns) return error.TcpTimeout;
+        const rem_ms: c_int = @intCast(@min(@as(u64, std.math.maxInt(c_int)), (deadline_ns - now + std.time.ns_per_ms - 1) / std.time.ns_per_ms));
+        var pfd = [1]posix.pollfd{.{ .fd = fd, .events = events, .revents = 0 }};
+        const rc = std.c.poll(&pfd, 1, rem_ms);
+        if (rc == 0) return error.TcpTimeout;
+        if (rc < 0) {
+            if (posix.errno(rc) == .INTR) continue;
+            return error.TcpClosed;
+        }
+        if ((pfd[0].revents & (posix.POLL.ERR | posix.POLL.NVAL)) != 0) return error.TcpClosed;
+        if ((pfd[0].revents & (events | posix.POLL.HUP)) != 0) return;
+    }
+}
+
 fn readExactFd(fd: posix.fd_t, dst: []u8) !void {
+    const deadline = nowNs() + handshake_timeout_ms * std.time.ns_per_ms;
     var off: usize = 0;
     while (off < dst.len) {
+        try waitFd(fd, posix.POLL.IN, deadline);
         const n = std.c.read(fd, dst.ptr + off, dst.len - off);
-        if (n <= 0) return error.TcpClosed;
+        if (n < 0) {
+            const e = posix.errno(n);
+            if (e == .INTR or e == .AGAIN) continue;
+            return error.TcpClosed;
+        }
+        if (n == 0) return error.TcpClosed;
         off += @intCast(n);
     }
 }
 
 fn writeExactFd(fd: posix.fd_t, src: []const u8) !void {
+    const deadline = nowNs() + handshake_timeout_ms * std.time.ns_per_ms;
     var off: usize = 0;
     while (off < src.len) {
+        try waitFd(fd, posix.POLL.OUT, deadline);
         const n = std.c.write(fd, src.ptr + off, src.len - off);
-        if (n <= 0) return error.TcpClosed;
+        if (n < 0) {
+            const e = posix.errno(n);
+            if (e == .INTR or e == .AGAIN) continue;
+            return error.TcpClosed;
+        }
+        if (n == 0) return error.TcpClosed;
         off += @intCast(n);
     }
 }
@@ -175,8 +239,23 @@ pub fn connectTcp(ip: []const u8, port: u16) !posix.fd_t {
     const fd = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
     errdefer _ = std.c.close(fd);
+    const flags = std.c.fcntl(fd, posix.F.GETFL);
+    if (flags < 0) return error.ConnectFailed;
+    const nonblock: c_int = @bitCast(@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+    if (std.c.fcntl(fd, posix.F.SETFL, flags | nonblock) < 0) return error.ConnectFailed;
+    defer _ = std.c.fcntl(fd, posix.F.SETFL, flags);
     var sa = makeSockaddr(addr_bytes, port);
-    if (std.c.connect(fd, @ptrCast(&sa), @sizeOf(posix.sockaddr.in)) != 0) return error.ConnectFailed;
+    const rc = std.c.connect(fd, @ptrCast(&sa), @sizeOf(posix.sockaddr.in));
+    if (rc != 0) {
+        if (posix.errno(rc) != .INPROGRESS) return error.ConnectFailed;
+        const deadline = nowNs() + handshake_timeout_ms * std.time.ns_per_ms;
+        waitFd(fd, posix.POLL.OUT, deadline) catch return error.ConnectFailed;
+        var err_code: c_int = 0;
+        var size: posix.socklen_t = @sizeOf(c_int);
+        if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, @ptrCast(&err_code), &size) != 0 or err_code != 0) {
+            return error.ConnectFailed;
+        }
+    }
     return fd;
 }
 
@@ -197,7 +276,12 @@ fn mappedMem() ![]align(vl.page) u8 {
     return posix.mmap(null, total_rdma_mem, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
 }
 
-fn handshakeRdma(fd: posix.fd_t, seal: *auth.seal.Seal, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, mem: []align(vl.page) u8, peer: *vl.Peer) !void {
+fn handshakeRdma(fd: posix.fd_t, seal: *auth.seal.Seal, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, mem: []align(vl.page) u8, peer: *vl.Peer, my_meta: EpMeta, is_rank0: bool) !void {
+    try sendSealed(fd, seal, std.mem.asBytes(&my_meta));
+    var peer_meta: EpMeta = undefined;
+    try recvSealed(fd, seal, std.mem.asBytes(&peer_meta));
+    try validateEpPair(if (is_rank0) my_meta else peer_meta, if (is_rank0) peer_meta else my_meta);
+
     peer.* = .{ .ep = try vqp.Endpoint.open(v, dev, kind, 4095, gid) };
     errdefer peer.ep.close();
 
@@ -241,7 +325,7 @@ pub const Client = struct {
     seq: u32 = 0,
     calls: u64 = 0,
 
-    pub fn connect(gpa: std.mem.Allocator, cfg: RdmaConfig, hidden: u32, topk: u32) !*Client {
+    pub fn connect(gpa: std.mem.Allocator, cfg: RdmaConfig, my_meta: EpMeta) !*Client {
         const secret = try loadSecret(cfg.secret_file);
         const c = try gpa.create(Client);
         errdefer gpa.destroy(c);
@@ -254,8 +338,8 @@ pub const Client = struct {
         errdefer gpa.free(c.send_buf);
         c.expert_split = cfg.expert_split;
         c.ep_mode = cfg.ep_mode;
-        c.hidden = hidden;
-        c.topk = topk;
+        c.hidden = my_meta.hidden;
+        c.topk = my_meta.topk;
         c.seq = 0;
         c.calls = 0;
 
@@ -263,7 +347,7 @@ pub const Client = struct {
         errdefer _ = std.c.close(fd);
         const session = try authClient(fd, &secret);
         var seal = auth.seal.Seal.init(&session, true);
-        try handshakeRdma(fd, &seal, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer);
+        try handshakeRdma(fd, &seal, &c.v, cfg.device, cfg.kind, cfg.gid, c.mem, &c.peer, my_meta, true);
         c.tcp_fd = fd;
         return c;
     }
@@ -333,7 +417,7 @@ pub const WorkerConn = struct {
     tcp_fd: posix.fd_t,
     gpa: std.mem.Allocator,
 
-    pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, secret: *const auth.Secret, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8) !*WorkerConn {
+    pub fn accept(gpa: std.mem.Allocator, listen_fd: posix.fd_t, secret: *const auth.Secret, v: *const Verbs, dev: []const u8, kind: vqp.Kind, gid: u8, my_meta: EpMeta) !*WorkerConn {
         const fd = std.c.accept(listen_fd, null, null);
         if (fd < 0) return error.AcceptFailed;
         errdefer _ = std.c.close(fd);
@@ -346,7 +430,7 @@ pub const WorkerConn = struct {
         errdefer posix.munmap(w.mem);
         w.send_buf = try gpa.alloc(u8, tx_bytes - 64);
         errdefer gpa.free(w.send_buf);
-        try handshakeRdma(fd, &seal, v, dev, kind, gid, w.mem, &w.peer);
+        try handshakeRdma(fd, &seal, v, dev, kind, gid, w.mem, &w.peer, my_meta, false);
         w.tcp_fd = fd;
         return w;
     }
@@ -376,3 +460,46 @@ pub const WorkerConn = struct {
         try w.peer.send(w.send_buf[0..total]);
     }
 };
+
+test "validateEpPair accepts matching complementary split and rejects mismatches" {
+    const h0: [32]u8 = @splat(0x5A);
+    const r0: EpMeta = .{
+        .layers = 80,
+        .dense_layers = 4,
+        .hidden = 4096,
+        .moe_inter = 1280,
+        .experts = 512,
+        .topk = 8,
+        .expert_lo = 0,
+        .expert_hi = 256,
+        .config_hash = h0,
+    };
+    const r1: EpMeta = .{
+        .layers = 80,
+        .dense_layers = 4,
+        .hidden = 4096,
+        .moe_inter = 1280,
+        .experts = 512,
+        .topk = 8,
+        .expert_lo = 256,
+        .expert_hi = 512,
+        .config_hash = h0,
+    };
+    try validateEpPair(r0, r1);
+
+    var bad_hash = r1;
+    bad_hash.config_hash[0] ^= 1;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, bad_hash));
+
+    var gap = r1;
+    gap.expert_lo = 257;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, gap));
+
+    var overlap = r1;
+    overlap.expert_lo = 255;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, overlap));
+
+    var bad_geom = r1;
+    bad_geom.layers = 72;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, bad_geom));
+}

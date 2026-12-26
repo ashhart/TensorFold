@@ -343,6 +343,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     const json = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(64 << 20));
     const hf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "hf_quant_config.json" }), a, .limited(1 << 22)) catch null;
     var c = try config.parseWith(gpa, json, hf, why);
+    try c.checkCudaSupported(why);
     try kdaGeometry(&c, why);
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);

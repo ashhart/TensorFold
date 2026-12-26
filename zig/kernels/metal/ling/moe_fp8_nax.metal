@@ -1,4 +1,4 @@
-// Native Official Lossless FP8 (E4M3FN, 128x128 block scale_inv) Routed MoE for Ling-3.3-flash. Supports EP=...
+// Lossless FP8 E4M3FN block-128 MoE for Ling-3.3-flash (Metal 3 + Metal 4 NAX, bit-exact EP=2 FP32 merge).
 #include <metal_stdlib>
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 #include <metal_tensor>
@@ -17,14 +17,15 @@ struct LingFp8ExpertDesc {
 
 struct LingFp8MoeArgs {
     uint rows;
-    uint hidden;       // 4096 (multiple of 128)
-    uint inter;        // 1280 (multiple of 128)
-    uint num_experts;  // 512
-    uint expert_lo;    // 0 (or 256 on Rank 1)
-    uint expert_hi;    // 512 (or 256 on Rank 0)
-    uint top_k;        // 8
-    uint has_shared;   // 1 on Rank 0, 0 on Rank 1
-    float limit;       // SwiGLU clamp (0 = none, 10.0 on L64..L71)
+    uint hidden;
+    uint inter;
+    uint num_experts;
+    uint expert_lo;
+    uint expert_hi;
+    uint top_k;
+    uint has_shared;
+    float limit;
+    uint ep_mid;
 };
 
 struct LingFp8Tile {
@@ -34,7 +35,7 @@ struct LingFp8Tile {
     uint pad;
 };
 
-// Exact IEEE E4M3FN -> float decode (matches block_rows.metal and PyTorch float8_e4m3fn).
+// Exact IEEE E4M3FN -> float decode (every finite E4M3FN value is also exact in bfloat16).
 inline float ling_e4m3(uint code) {
     const float v = float(as_type<half>(ushort((code & 0x7Fu) << 7u))) * 256.0f;
     if ((code & 0x7Fu) == 0x7Fu) return NAN;
@@ -60,7 +61,7 @@ inline float4 ling_bf16x4(uint2 packed) {
     );
 }
 
-// Decode FP8 block-128 fused gate + up + SwiGLU(limit) for rows * top_k slots. Grid = (inter / 8, rows * top...
+// Metal 3 FP8 block-128 gate + up + clamped SwiGLU. Grid = ((inter + 7) / 8, rows * top_k, 1), TG = (256, 1, 1).
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_gu(
     const device bfloat* x [[buffer(0)]],
     const device LingFp8ExpertDesc* descs [[buffer(1)]],
@@ -119,18 +120,18 @@ inline float4 ling_bf16x4(uint2 packed) {
     }
 }
 
-// Decode FP8 block-128 down projection + weighted sum over local active experts + optional shared. Grid = (h...
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_down(
-    const device bfloat* act [[buffer(0)]],
-    const device LingFp8ExpertDesc* descs [[buffer(1)]],
-    const device uint* tids [[buffer(2)]],
-    const device float* tw [[buffer(3)]],
-    const device bfloat* sh [[buffer(4)]],
-    device bfloat* delta [[buffer(5)]],
-    constant LingFp8MoeArgs& a [[buffer(6)]],
-    uint2 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]
+template <typename OutT>
+inline void ling_fp8_moe_down_impl(
+    const device bfloat* act,
+    const device LingFp8ExpertDesc* descs,
+    const device uint* tids,
+    const device float* tw,
+    const device bfloat* sh,
+    device OutT* delta,
+    constant LingFp8MoeArgs& a,
+    uint2 tg,
+    uint sg,
+    uint lane
 ) {
     const uint row = tg.y;
     const uint n = tg.x * 8u + sg;
@@ -138,7 +139,9 @@ inline float4 ling_bf16x4(uint2 packed) {
 
     const uint kb = a.inter >> 7u;
     const uint nb = n >> 7u;
-    float out_sum = 0.0f;
+    const uint mid = (a.ep_mid != 0u) ? a.ep_mid : (a.num_experts >> 1u);
+    float lo_sum = 0.0f;
+    float hi_sum = 0.0f;
 
     for (uint tk = 0u; tk < a.top_k; ++tk) {
         const uint slot = row * a.top_k + tk;
@@ -160,28 +163,67 @@ inline float4 ling_bf16x4(uint2 packed) {
             acc = fma(simd_sum(p), ds_row[b], acc);
         }
         if (lane == 0u) {
-            out_sum = fma(float(bfloat(acc)), tw[slot], out_sum);
+            const float term = float(bfloat(acc)) * tw[slot];
+            if (ex < mid) lo_sum += term;
+            else hi_sum += term;
         }
     }
 
     if (lane == 0u) {
-        if (a.has_shared != 0u) out_sum += float(sh[ulong(row) * a.hidden + n]);
-        delta[ulong(row) * a.hidden + n] = bfloat(out_sum);
+        const float routed = lo_sum + hi_sum;
+        const float total = (a.has_shared != 0u) ? (float(sh[ulong(row) * a.hidden + n]) + routed) : routed;
+        delta[ulong(row) * a.hidden + n] = OutT(total);
     }
 }
 
-// Elementwise BF16 add: dst[i] = bfloat(float(dst[i]) + float(src[i])) for EP=2 RDMA merge.
-[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_add_bf16(
-    device bfloat* dst [[buffer(0)]],
-    const device bfloat* src [[buffer(1)]],
-    constant uint& count [[buffer(2)]],
-    uint gid [[thread_position_in_grid]]
+// Metal 3 FP8 block-128 down projection + split-invariant FP32 reduction -> BF16.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_down(
+    const device bfloat* act [[buffer(0)]],
+    const device LingFp8ExpertDesc* descs [[buffer(1)]],
+    const device uint* tids [[buffer(2)]],
+    const device float* tw [[buffer(3)]],
+    const device bfloat* sh [[buffer(4)]],
+    device bfloat* delta [[buffer(5)]],
+    constant LingFp8MoeArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
-    if (gid >= count) return;
-    dst[gid] = bfloat(float(dst[gid]) + float(src[gid]));
+    ling_fp8_moe_down_impl<bfloat>(act, descs, tids, tw, sh, delta, a, tg, sg, lane);
 }
 
-// Group local expert slots [expert_lo, expert_hi) into 16-row tiles for Metal 4 NAX prefill MoE. Grid = (1,...
+// Metal 3 FP8 block-128 down projection -> FP32 partial sum for single-round EP=2 RDMA merge.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_down_f32(
+    const device bfloat* act [[buffer(0)]],
+    const device LingFp8ExpertDesc* descs [[buffer(1)]],
+    const device uint* tids [[buffer(2)]],
+    const device float* tw [[buffer(3)]],
+    const device bfloat* sh [[buffer(4)]],
+    device float* delta [[buffer(5)]],
+    constant LingFp8MoeArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    ling_fp8_moe_down_impl<float>(act, descs, tids, tw, sh, delta, a, tg, sg, lane);
+}
+
+// Single-round EP=2 merge: out[i] = bfloat(shared[i] + (local_f32[i] + remote_f32[i])).
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_ep_merge(
+    const device float* local_f32 [[buffer(0)]],
+    const device float* remote_f32 [[buffer(1)]],
+    const device bfloat* shared [[buffer(2)]],
+    device bfloat* out [[buffer(3)]],
+    constant uint2& args [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= args.x) return;
+    const float routed = local_f32[gid] + remote_f32[gid];
+    const float total = (args.y != 0u) ? (float(shared[gid]) + routed) : routed;
+    out[gid] = bfloat(total);
+}
+
+// Group local expert slots [expert_lo, expert_hi) into 16-row tiles for Metal 4 NAX MoE.
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_plan(
     const device uint* tids [[buffer(0)]],
     device LingFp8Tile* tiles [[buffer(1)]],
@@ -225,7 +267,6 @@ inline float4 ling_bf16x4(uint2 packed) {
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Deterministic order by slot index so members are ascending per expert.
     if (tid == 0u) {
         for (uint s = 0u; s < total_slots; ++s) {
             const uint ex = tids[s];
@@ -239,7 +280,7 @@ inline float4 ling_bf16x4(uint2 packed) {
 
 #if defined(__METAL_VERSION__) && (__METAL_VERSION__ >= 400)
 
-// Metal 4 NAX FP8 block-128 prefill gate+up+SwiGLU over 16-row expert tiles. Grid = (inter / 64, max_tiles,...
+// Metal 4 NAX FP8 block-128 gate+up+SwiGLU with lossless E4M3->BF16 and exact FP32 per-128-block scaling.
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_fp8_moe_gu_nax(
     const device bfloat* x [[buffer(0)]],
     const device LingFp8ExpertDesc* descs [[buffer(1)]],
@@ -258,9 +299,9 @@ inline float4 ling_bf16x4(uint2 packed) {
     if (n_base >= a.inter) return;
     const LingFp8ExpertDesc d = descs[tl.expert - a.expert_lo];
 
-    threadgroup bfloat x_tile[16u * 32u];     // [16, 32]
-    threadgroup bfloat g_tile[64u * 32u];     // [64, 32]
-    threadgroup bfloat u_tile[64u * 32u];     // [64, 32]
+    threadgroup bfloat x_tile[16u * 32u];
+    threadgroup bfloat g_tile[64u * 32u];
+    threadgroup bfloat u_tile[64u * 32u];
     threadgroup uint slot_ids[16];
 
     const uint tid = sg * 32u + lane;
@@ -275,6 +316,8 @@ inline float4 ling_bf16x4(uint2 packed) {
     tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tBu(u_tile + sg * 16u * 32u, extents<int32_t, 32, 16>());
     auto cG = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tBg), float>();
     auto cU = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tBu), float>();
+    auto bG = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tBg), float>();
+    auto bU = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tBu), float>();
     #pragma clang loop unroll(full)
     for (ushort e = 0u; e < cG.get_capacity(); ++e) { cG[e] = 0.0f; cU[e] = 0.0f; }
 
@@ -285,41 +328,48 @@ inline float4 ling_bf16x4(uint2 packed) {
     const device float* gs_row = (const device float*)d.gate_s + ulong(nb) * kb;
     const device float* us_row = (const device float*)d.up_s + ulong(nb) * kb;
 
-    for (uint k0 = 0u; k0 < a.hidden; k0 += 32u) {
-        const uint blk_k = k0 >> 7u;
-        const float gs = gs_row[blk_k];
-        const float us = us_row[blk_k];
+    for (uint bk = 0u; bk < kb; ++bk) {
+        const float gs = gs_row[bk];
+        const float us = us_row[bk];
+        #pragma clang loop unroll(full)
+        for (ushort e = 0u; e < bG.get_capacity(); ++e) { bG[e] = 0.0f; bU[e] = 0.0f; }
 
-        // Load x_tile [16, 32]: 128 threads x 4 bf16 = 512 elems.
-        const uint xr_i = tid >> 3u;
-        const uint xc_i = (tid & 7u) * 4u;
-        if (xr_i < tl.count) {
-            const uint row = slot_ids[xr_i] / a.top_k;
-            *(threadgroup uint2*)(x_tile + xr_i * 32u + xc_i) = *(const device uint2*)(x + ulong(row) * a.hidden + k0 + xc_i);
-        } else {
-            *(threadgroup uint2*)(x_tile + xr_i * 32u + xc_i) = uint2(0u, 0u);
+        for (uint sk = 0u; sk < 128u; sk += 32u) {
+            const uint k0 = bk * 128u + sk;
+            const uint xr_i = tid >> 3u;
+            const uint xc_i = (tid & 7u) * 4u;
+            if (xr_i < tl.count) {
+                const uint row = slot_ids[xr_i] / a.top_k;
+                *(threadgroup uint2*)(x_tile + xr_i * 32u + xc_i) = *(const device uint2*)(x + ulong(row) * a.hidden + k0 + xc_i);
+            } else {
+                *(threadgroup uint2*)(x_tile + xr_i * 32u + xc_i) = uint2(0u, 0u);
+            }
+
+            for (uint p = 0u; p < 4u; ++p) {
+                const uint idx4 = p * 128u + tid;
+                const uint nr = idx4 >> 3u;
+                const uint nc = (idx4 & 7u) * 4u;
+                const float4 gv = ling_e4m3x4(*(const device uint*)(gw_base + ulong(nr) * a.hidden + k0 + nc));
+                const float4 uv = ling_e4m3x4(*(const device uint*)(uw_base + ulong(nr) * a.hidden + k0 + nc));
+                threadgroup bfloat* gd = g_tile + nr * 32u + nc;
+                threadgroup bfloat* ud = u_tile + nr * 32u + nc;
+                gd[0] = bfloat(gv.x); gd[1] = bfloat(gv.y); gd[2] = bfloat(gv.z); gd[3] = bfloat(gv.w);
+                ud[0] = bfloat(uv.x); ud[1] = bfloat(uv.y); ud[2] = bfloat(uv.z); ud[3] = bfloat(uv.w);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            op.run(tA, tBg, bG);
+            op.run(tA, tBu, bU);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
-        // Unpack g_tile and u_tile [64, 32]: 128 threads x 16 elems (4 passes of 4 elems).
-        for (uint p = 0u; p < 4u; ++p) {
-            const uint idx4 = p * 128u + tid;
-            const uint nr = idx4 >> 3u;
-            const uint nc = (idx4 & 7u) * 4u;
-            const float4 gv = ling_e4m3x4(*(const device uint*)(gw_base + ulong(nr) * a.hidden + k0 + nc)) * gs;
-            const float4 uv = ling_e4m3x4(*(const device uint*)(uw_base + ulong(nr) * a.hidden + k0 + nc)) * us;
-            threadgroup bfloat* gd = g_tile + nr * 32u + nc;
-            threadgroup bfloat* ud = u_tile + nr * 32u + nc;
-            gd[0] = bfloat(gv.x); gd[1] = bfloat(gv.y); gd[2] = bfloat(gv.z); gd[3] = bfloat(gv.w);
-            ud[0] = bfloat(uv.x); ud[1] = bfloat(uv.y); ud[2] = bfloat(uv.z); ud[3] = bfloat(uv.w);
+        #pragma clang loop unroll(full)
+        for (ushort e = 0u; e < cG.get_capacity(); ++e) {
+            cG[e] = fma(bG[e], gs, cG[e]);
+            cU[e] = fma(bU[e], us, cU[e]);
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        op.run(tA, tBg, cG);
-        op.run(tA, tBu, cU);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // Apply clamped SwiGLU directly from cooperative accumulators and scatter to act.
     #pragma clang loop unroll(full)
     for (ushort i = 0u; i < cG.get_capacity(); ++i) {
         if (cG.is_valid_element(i)) {
@@ -341,7 +391,7 @@ inline float4 ling_bf16x4(uint2 packed) {
     }
 }
 
-// Metal 4 NAX FP8 block-128 prefill down projection over 16-row expert tiles into slot_out [rows*topk, hidde...
+// Metal 4 NAX FP8 block-128 down projection with lossless E4M3->BF16 and exact FP32 per-128-block scaling.
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_fp8_moe_down_nax(
     const device bfloat* act [[buffer(0)]],
     const device LingFp8ExpertDesc* descs [[buffer(1)]],
@@ -374,6 +424,7 @@ inline float4 ling_bf16x4(uint2 packed) {
     tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tA(a_tile, extents<int32_t, 32, 16>());
     tensor<threadgroup bfloat, extents<int32_t, 32, 16>, tensor_inline> tB(w_tile + sg * 16u * 32u, extents<int32_t, 32, 16>());
     auto cY = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>();
+    auto bY = op.template get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>();
     #pragma clang loop unroll(full)
     for (ushort e = 0u; e < cY.get_capacity(); ++e) cY[e] = 0.0f;
 
@@ -382,28 +433,37 @@ inline float4 ling_bf16x4(uint2 packed) {
     const device uchar* dw_base = (const device uchar*)d.down_w + ulong(n_base) * a.inter;
     const device float* ds_row = (const device float*)d.down_s + ulong(nb) * kb;
 
-    for (uint k0 = 0u; k0 < a.inter; k0 += 32u) {
-        const float ds = ds_row[k0 >> 7u];
-        const uint ar_i = tid >> 3u;
-        const uint ac_i = (tid & 7u) * 4u;
-        if (ar_i < tl.count) {
-            *(threadgroup uint2*)(a_tile + ar_i * 32u + ac_i) = *(const device uint2*)(act + ulong(slot_ids[ar_i]) * a.inter + k0 + ac_i);
-        } else {
-            *(threadgroup uint2*)(a_tile + ar_i * 32u + ac_i) = uint2(0u, 0u);
+    for (uint bk = 0u; bk < kb; ++bk) {
+        const float ds = ds_row[bk];
+        #pragma clang loop unroll(full)
+        for (ushort e = 0u; e < bY.get_capacity(); ++e) bY[e] = 0.0f;
+
+        for (uint sk = 0u; sk < 128u; sk += 32u) {
+            const uint k0 = bk * 128u + sk;
+            const uint ar_i = tid >> 3u;
+            const uint ac_i = (tid & 7u) * 4u;
+            if (ar_i < tl.count) {
+                *(threadgroup uint2*)(a_tile + ar_i * 32u + ac_i) = *(const device uint2*)(act + ulong(slot_ids[ar_i]) * a.inter + k0 + ac_i);
+            } else {
+                *(threadgroup uint2*)(a_tile + ar_i * 32u + ac_i) = uint2(0u, 0u);
+            }
+
+            for (uint p = 0u; p < 4u; ++p) {
+                const uint idx4 = p * 128u + tid;
+                const uint nr = idx4 >> 3u;
+                const uint nc = (idx4 & 7u) * 4u;
+                const float4 dv = ling_e4m3x4(*(const device uint*)(dw_base + ulong(nr) * a.inter + k0 + nc));
+                threadgroup bfloat* wd = w_tile + nr * 32u + nc;
+                wd[0] = bfloat(dv.x); wd[1] = bfloat(dv.y); wd[2] = bfloat(dv.z); wd[3] = bfloat(dv.w);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            op.run(tA, tB, bY);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
-        for (uint p = 0u; p < 4u; ++p) {
-            const uint idx4 = p * 128u + tid;
-            const uint nr = idx4 >> 3u;
-            const uint nc = (idx4 & 7u) * 4u;
-            const float4 dv = ling_e4m3x4(*(const device uint*)(dw_base + ulong(nr) * a.inter + k0 + nc)) * ds;
-            threadgroup bfloat* wd = w_tile + nr * 32u + nc;
-            wd[0] = bfloat(dv.x); wd[1] = bfloat(dv.y); wd[2] = bfloat(dv.z); wd[3] = bfloat(dv.w);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        op.run(tA, tB, cY);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma clang loop unroll(full)
+        for (ushort e = 0u; e < cY.get_capacity(); ++e) cY[e] = fma(bY[e], ds, cY[e]);
     }
 
     #pragma clang loop unroll(full)
@@ -421,7 +481,35 @@ inline float4 ling_bf16x4(uint2 packed) {
 
 #endif
 
-// Weighted reduction of slot_out [rows*topk, hidden] for local experts [expert_lo, expert_hi) + optional sha...
+template <typename OutT>
+inline void ling_fp8_moe_reduce_impl(
+    const device bfloat* slot_out,
+    const device uint* tids,
+    const device float* tw,
+    const device bfloat* sh,
+    device OutT* delta,
+    constant LingFp8MoeArgs& a,
+    uint2 gid
+) {
+    const uint n = gid.x, row = gid.y;
+    if (n >= a.hidden || row >= a.rows) return;
+    const uint mid = (a.ep_mid != 0u) ? a.ep_mid : (a.num_experts >> 1u);
+    float lo_sum = 0.0f;
+    float hi_sum = 0.0f;
+    for (uint tk = 0u; tk < a.top_k; ++tk) {
+        const uint slot = row * a.top_k + tk;
+        const uint ex = tids[slot];
+        if (ex < a.expert_lo || ex >= a.expert_hi) continue;
+        const float term = float(slot_out[ulong(slot) * a.hidden + n]) * tw[slot];
+        if (ex < mid) lo_sum += term;
+        else hi_sum += term;
+    }
+    const float routed = lo_sum + hi_sum;
+    const float total = (a.has_shared != 0u) ? (float(sh[ulong(row) * a.hidden + n]) + routed) : routed;
+    delta[ulong(row) * a.hidden + n] = OutT(total);
+}
+
+// Weighted split-invariant FP32 reduction of slot_out -> BF16.
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_reduce(
     const device bfloat* slot_out [[buffer(0)]],
     const device uint* tids [[buffer(1)]],
@@ -431,14 +519,18 @@ inline float4 ling_bf16x4(uint2 packed) {
     constant LingFp8MoeArgs& a [[buffer(5)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    const uint n = gid.x, row = gid.y;
-    if (n >= a.hidden || row >= a.rows) return;
-    float sum = (a.has_shared != 0u) ? float(sh[ulong(row) * a.hidden + n]) : 0.0f;
-    for (uint tk = 0u; tk < a.top_k; ++tk) {
-        const uint slot = row * a.top_k + tk;
-        const uint ex = tids[slot];
-        if (ex < a.expert_lo || ex >= a.expert_hi) continue;
-        sum = fma(float(slot_out[ulong(slot) * a.hidden + n]), tw[slot], sum);
-    }
-    delta[ulong(row) * a.hidden + n] = bfloat(sum);
+    ling_fp8_moe_reduce_impl<bfloat>(slot_out, tids, tw, sh, delta, a, gid);
+}
+
+// Weighted split-invariant FP32 reduction of slot_out -> FP32 partial sum for single-round EP=2 RDMA merge.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_fp8_moe_reduce_f32(
+    const device bfloat* slot_out [[buffer(0)]],
+    const device uint* tids [[buffer(1)]],
+    const device float* tw [[buffer(2)]],
+    const device bfloat* sh [[buffer(3)]],
+    device float* delta [[buffer(4)]],
+    constant LingFp8MoeArgs& a [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    ling_fp8_moe_reduce_impl<float>(slot_out, tids, tw, sh, delta, a, gid);
 }

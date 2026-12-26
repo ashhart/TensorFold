@@ -180,7 +180,20 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             problem.* = "Ling: --speed-up expert_split must satisfy 1 <= expert_split < num_experts (<= 512 per rank)";
             return error.BadRdmaConfig;
         }
-        rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, c.hidden, c.topk);
+        var cfg_hash: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &cfg_hash, .{});
+        const ep_meta: family.rdma_moe.EpMeta = .{
+            .layers = c.layers,
+            .dense_layers = c.dense_layers,
+            .hidden = c.hidden,
+            .moe_inter = c.moe_inter,
+            .experts = c.experts,
+            .topk = c.topk,
+            .expert_lo = 0,
+            .expert_hi = rcfg.expert_split,
+            .config_hash = cfg_hash,
+        };
+        rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, ep_meta);
         expert_hi = rcfg.expert_split;
         std.log.info("ling: connected EP=2 TB5 RDMA peer {s}:{d} on {s} (Rank 0 experts [0..{d}))", .{ rcfg.peer_ip, rcfg.port, rcfg.device, expert_hi });
     }

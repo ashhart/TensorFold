@@ -54,10 +54,6 @@ struct LingProjArgs {
     }
 }
 
-// Group-64 Symmetric INT8 (Q8: 8.5 bpw, char4 + float scale)
-
-// Quantize row-major BF16 [N, K] into group-64 symmetric int8 + FP32 scale.
-
 // Fast Row-Major BF16 Decode/Verify GEMV & K-Split (BF16 and F32 output)
 
 inline float ling_bf16_dot8(uint4 wv, float4 x0, float4 x1) {
@@ -209,5 +205,3 @@ LING_BF16_KSPLIT_KERNEL(tf_ling_bf16_ksplit_f32_r2, float, 2u)
 LING_BF16_KSPLIT_KERNEL(tf_ling_bf16_ksplit_f32_r4, float, 4u)
 LING_BF16_KSPLIT_KERNEL(tf_ling_bf16_ksplit_f32_r8, float, 8u)
 LING_BF16_KSPLIT_KERNEL(tf_ling_bf16_ksplit_f32_r16, float, 16u)
-
-// Group-64 Affine INT4 (Q4_g64: 4.5 bpw, uint=8 nibbles + half2(scale, min))

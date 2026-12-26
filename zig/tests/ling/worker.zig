@@ -72,9 +72,26 @@ pub fn main(init: std.process.Init) !void {
     defer k.deinit();
 
     const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+    const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+    defer gpa.free(cfg_path);
+    const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(16 << 20));
+    defer gpa.free(cfg_bytes);
+    var cfg_hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(cfg_bytes, &cfg_hash, .{});
     var experts = try ling.graph.Graph.loadWorkerExperts(gpa, io, device, dir, expert_lo, expert_hi);
     defer experts.deinit();
     const c = experts.c;
+    const ep_meta: ling.rdma_moe.EpMeta = .{
+        .layers = c.layers,
+        .dense_layers = c.dense_layers,
+        .hidden = c.hidden,
+        .moe_inter = c.moe_inter,
+        .experts = c.experts,
+        .topk = c.topk,
+        .expert_lo = expert_lo,
+        .expert_hi = expert_hi,
+        .config_hash = cfg_hash,
+    };
 
     const opt = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const P: usize = @as(usize, max_rows) * c.topk;
@@ -86,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
     defer tw_buf.deinit();
     const act_buf = try device.buffer(P * c.moe_inter * 2, opt);
     defer act_buf.deinit();
-    const out_buf = try device.buffer(@as(usize, max_rows) * c.hidden * 2, opt);
+    const out_buf = try device.buffer(@as(usize, max_rows) * c.hidden * 4, opt);
     defer out_buf.deinit();
     const dummy_sh = try device.buffer(16, opt);
     defer dummy_sh.deinit();
@@ -140,7 +157,7 @@ pub fn main(init: std.process.Init) !void {
 
     while (true) {
         std.debug.print("ling worker: waiting for Rank 0 on {s}:{d}...\n", .{ bind_ip, port });
-        var conn = ling.rdma_moe.WorkerConn.accept(gpa, lfd, &secret, &v, dev, .uc, gid) catch |err| {
+        var conn = ling.rdma_moe.WorkerConn.accept(gpa, lfd, &secret, &v, dev, .uc, gid, ep_meta) catch |err| {
             std.debug.print("ling worker: accept/handshake failed: {s}\n", .{@errorName(err)});
             continue;
         };
@@ -194,6 +211,7 @@ pub fn main(init: std.process.Init) !void {
             const pick_bytes = pick_n * 4;
             const wts_bytes = pick_n * 4;
             const x_bytes = @as(usize, hdr.rows) * c.hidden * 2;
+            const out_bytes = @as(usize, hdr.rows) * c.hidden * 4;
             if (msg.len != @sizeOf(ling.rdma_moe.ReqHdr) + pick_bytes + wts_bytes + x_bytes) {
                 std.debug.print("ling worker: bad payload len={d}\n", .{msg.len});
                 break;
@@ -216,7 +234,7 @@ pub fn main(init: std.process.Init) !void {
                 break;
             }
             if (!any_local) {
-                @memset(out_buf.contents()[0..x_bytes], 0);
+                @memset(out_buf.contents()[0..out_bytes], 0);
             } else {
                 @memcpy(tw_buf.contents()[0..wts_bytes], msg[p0 + pick_bytes ..][0..wts_bytes]);
                 @memcpy(x_buf.contents()[0..x_bytes], msg[p0 + pick_bytes + wts_bytes ..][0..x_bytes]);
@@ -256,7 +274,9 @@ pub fn main(init: std.process.Init) !void {
                         .top_k = c.topk,
                         .has_shared = 0,
                         .limit = c.layerLimits(hdr.layer).routed,
+                        .ep_mid = fp8.expert_lo,
                     },
+                    true,
                 );
                 enc.end();
                 cb.commit();
@@ -267,7 +287,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
 
-            conn.sendResp(hdr.seq, hdr.layer, hdr.rows, out_buf.contents()[0..x_bytes]) catch |err| {
+            conn.sendResp(hdr.seq, hdr.layer, hdr.rows, out_buf.contents()[0..out_bytes]) catch |err| {
                 std.debug.print("ling worker: sendResp error ({s})\n", .{@errorName(err)});
                 break;
             };

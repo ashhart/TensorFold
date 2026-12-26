@@ -1,18 +1,16 @@
-//! Self-contained runtime-compiled Metal kernel sources for lossless Ling-3.1/3.2/3.3.
+//! Runtime-compiled Metal kernel sources for lossless Ling-3.1/3.2/3.3 (re-exports ling/sources.zig).
 const std = @import("std");
+const ling = @import("ling/sources.zig");
 
-pub const route = @embedFile("ling/route.metal");
-pub const mla = @embedFile("ling/mla.metal");
-pub const ops = @embedFile("ling/ops.metal");
-pub const bf16_proj = @embedFile("ling/bf16_proj.metal");
-pub const bf16_nax = @embedFile("ling/bf16_nax.metal");
-pub const mla_nax_prefill = @embedFile("ling/mla_nax_prefill.metal");
-pub const mla_nax_decode = @embedFile("ling/mla_nax_decode.metal");
-pub const mla_nax_proj = @embedFile("ling/mla_nax_proj.metal");
-pub const kda_chunk_nax = @embedFile("ling/kda_chunk_nax.metal");
-pub const csa_indexer = @embedFile("ling/csa_indexer.metal");
-pub const moe_fp8_nax = @embedFile("ling/moe_fp8_nax.metal");
-pub const ling_kda = @embedFile("ling/kda.metal");
+pub const route = ling.route;
+pub const mla = ling.mla;
+pub const ops = ling.ops;
+pub const bf16_proj = ling.bf16_proj;
+pub const bf16_nax = ling.bf16_nax;
+pub const mla_nax_proj = ling.mla_nax_proj;
+pub const csa_indexer = ling.csa_indexer;
+pub const moe_fp8_nax = ling.moe_fp8_nax;
+pub const ling_kda = ling.ling_kda;
 pub const nemotron_sample = @embedFile("nemotron/nemotron_sample.metal");
 
 pub const core_fp4_e8m0 = @embedFile("core/fp4_e8m0.h");

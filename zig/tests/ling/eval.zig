@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
     defer queue.deinit();
     var k = try ling.kernels.Kernels.init(a, device, metal4);
     defer k.deinit();
-    std.debug.print("ling-eval: device={s} bf16_nax={any} mla_nax={any}\n", .{ device.name(), k.bf16_nax != null, k.mla_nax != null });
+    std.debug.print("ling-eval: device={s} bf16_nax={any} mla_qlat_nax={any}\n", .{ device.name(), k.bf16_nax != null, k.mla_qlat_nax != null });
 
     var t0 = std.Io.Timestamp.now(io, .awake);
     var graph = try ling.graph.Graph.load(a, io, device, queue, &k, dir);

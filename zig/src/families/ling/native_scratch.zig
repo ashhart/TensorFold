@@ -92,7 +92,7 @@ pub const Scratch = struct {
     nseg: u32 = 0,
     min_pos: u32 = 0,
     max_pos: u32 = 0,
-    row_pos: [16]u32 = @splat(0),
+    row_pos: [1024]u32 = @splat(0),
     csa_scores_floats: u32 = 0,
     kda_fast_prefill: bool = false,
     yarn_factor: f64 = 1.0,
@@ -105,6 +105,7 @@ pub const Scratch = struct {
     x: mtl.Buffer,
     xin: mtl.Buffer,
     delta: mtl.Buffer,
+    rdma_local: mtl.Buffer,
     rdma_remote: mtl.Buffer,
     proj: mtl.Buffer,
     f: mtl.Buffer,
@@ -161,9 +162,7 @@ pub const Scratch = struct {
         const fp8_moe_bytes = align16(fp8_max_tiles * @sizeOf(kernels.Fp8Tile)) + align16(P * 4) + 16 + align16(P * H * 2) + 256;
         const kda_pf_bytes = align16(R * W * 4) * 5 + align16(R * c.kda_heads * 4) + 256;
         const kda_dec_bytes = align16(R * W * 4) * 3 + align16(R * 3 * W * 2) + align16(R * 9 * W * 2) + 256;
-        const kda_chunk_bytes = kernels.Kernels.kdaChunkLayout(@intCast(R), c.kda_heads).total_bytes + 256;
-        const mla_qpack_bytes = align16(R * heads * (c.kv_lora + c.rope_dim) * 2) + 256;
-        const work_bytes = @max(@max(fp8_moe_bytes, mla_qpack_bytes), @max(@max(kda_pf_bytes, kda_dec_bytes), kda_chunk_bytes));
+        const work_bytes = @max(fp8_moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
 
         const has_csa = c.hasCsaIndexer();
         const idx_h: usize = if (has_csa) c.index_n_heads else 0;
@@ -191,7 +190,8 @@ pub const Scratch = struct {
             .{ "x", R * H * 2 },
             .{ "xin", R * H * 2 },
             .{ "delta", R * H * 2 },
-            .{ "rdma_remote", if (c.quant == .fp8_block128) R * H * 2 else 16 },
+            .{ "rdma_local", if (c.quant == .fp8_block128) R * H * 4 else 16 },
+            .{ "rdma_remote", if (c.quant == .fp8_block128) R * H * 4 else 16 },
             .{ "proj", R * 3 * W * 2 },
             .{ "f", R * W * 2 },
             .{ "braw", R * c.kda_heads * 2 },
@@ -203,7 +203,7 @@ pub const Scratch = struct {
             .{ "kv", R * (c.kv_lora + c.rope_dim) * 2 },
             .{ "mgate", R * heads * 2 },
             .{ "qlat", R * heads * c.kv_lora * 4 },
-            .{ "partial", @max(PR * kernels.mla_splits, @as(usize, 64) * kernels.mla_splits_v2) * heads * (c.kv_lora + 2) * 4 },
+            .{ "partial", PR * kernels.mla_splits * heads * (c.kv_lora + 2) * 4 },
             .{ "olat", R * heads * c.kv_lora * 4 },
             .{ "csa_wk", if (has_csa) R * idx_d * 2 else 16 },
             .{ "csa_wkg", if (has_csa) R * idx_d * 2 else 16 },
@@ -363,7 +363,7 @@ pub const Scratch = struct {
         s.nseg = @intCast(segs.len);
         s.min_pos = if (min_pos == std.math.maxInt(u32)) 0 else min_pos;
         s.max_pos = max_pos;
-        s.kda_fast_prefill = (segs.len == 1 and rows >= 16 and segs[0].commit and state.streams[segs[0].slot].kept == 0);
+        s.kda_fast_prefill = (segs.len == 1 and rows >= 3 and segs[0].commit and state.streams[segs[0].slot].kept == 0);
     }
 
     pub fn mlaScale(s: *const Scratch, c: *const Config) f32 {
