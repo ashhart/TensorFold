@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
+
 - perf(vulkan_tf): SIMD LBF11 codec and slice-by-8 CRC32 (1.70x-3.80x) (#12140). Thanks to @joshuaswarren.
 
 - Flash Next: pack lane scale pairs with a 4x4 vector transpose and tile lane weights in cache-sized strips, writing all-tiled runs straight into the output with unchanged packed bytes (#12154). Thanks to @joshuaswarren.
