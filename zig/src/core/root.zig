@@ -226,6 +226,7 @@ test {
     _ = act_ref;
     _ = geglu_erf;
     _ = bf16_round;
+    _ = @import("bf16_affine4_formal_test.zig");
     _ = joint_schema;
     _ = embed_ref;
     _ = contract;
