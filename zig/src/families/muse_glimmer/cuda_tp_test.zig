@@ -5,6 +5,7 @@ const cfg_mod = @import("cuda_config.zig");
 const layout = @import("cuda_layout.zig");
 const nv = @import("cuda_nvfp4.zig");
 const nv_fwd = @import("cuda_nvfp4_forward.zig");
+const native = @import("cuda_native.zig");
 const tp = @import("cuda_tp.zig");
 const t = std.testing;
 
@@ -30,38 +31,41 @@ fn glimmer(quant: cfg_mod.Quant) cfg_mod.Config {
     return c;
 }
 
-test "muse_glimmer tp: ranks hold 1/W of the heads and MLP rows; two KV heads repeat across four ranks" {
+test "muse_glimmer tp: rank 0 and rank 1 hold half the heads, one KV head and half the MLP rows" {
     const full = glimmer(.modelopt_nvfp4);
-    const two = try full.local(.{ .rank = 1, .world = 2 });
-    try t.expectEqual(@as(usize, 16), two.heads);
-    try t.expectEqual(@as(usize, 1), two.kv_heads);
-    try t.expectEqual(@as(usize, 9984), two.intermediate);
-    try t.expectEqual(@as(usize, 6656), two.hidden);
-    try t.expectEqual(@as(usize, 1), two.tp.kvHead0(full.kv_heads));
-    for ([_]u32{ 0, 1, 2, 3 }, [_]usize{ 0, 0, 1, 1 }) |r, kv0| {
-        const four = try full.local(.{ .rank = r, .world = 4 });
-        try t.expectEqual(@as(usize, 8), four.heads);
-        try t.expectEqual(@as(usize, 1), four.kv_heads);
-        try t.expectEqual(@as(usize, 4992), four.intermediate);
-        try t.expectEqual(kv0, four.tp.kvHead0(full.kv_heads));
+    for ([_]u32{ 0, 1 }) |r| {
+        const two = try full.local(.{ .rank = r, .world = 2 });
+        try t.expectEqual(@as(usize, 16), two.heads);
+        try t.expectEqual(@as(usize, 1), two.kv_heads);
+        try t.expectEqual(@as(usize, 9984), two.intermediate);
+        try t.expectEqual(@as(usize, 6656), two.hidden);
+        try t.expectEqual(@as(usize, r), two.tp.kvHead0(full.kv_heads));
     }
+    var wide = full;
+    wide.hidden = 8704; // past 8192: reduceRanks has no register-row cap, and splitK stays 2
+    try t.expectEqual(@as(usize, 8704), (try wide.local(.{ .rank = 0, .world = 2 })).hidden);
     const one = try full.local(.{});
     try t.expectEqual(full.heads, one.heads);
 }
 
-test "muse_glimmer tp: worlds other than 1, 2 and 4, ranks past the world, and BF16 or fractional_q4 are refused" {
+test "muse_glimmer tp: worlds other than 1 and 2, non-NVFP4, misaligned widths and splitK != world are refused" {
     const full = glimmer(.modelopt_nvfp4);
+    try t.expectError(error.UnsupportedTp, full.local(.{ .rank = 1, .world = 1 }));
     try t.expectError(error.UnsupportedTp, full.local(.{ .rank = 0, .world = 3 }));
+    try t.expectError(error.UnsupportedTp, full.local(.{ .rank = 0, .world = 4 }));
     try t.expectError(error.UnsupportedTp, full.local(.{ .rank = 2, .world = 2 }));
     try t.expectError(error.UnsupportedTp, full.local(.{ .rank = 0, .world = 8 }));
     try t.expectError(error.TpNeedsNvfp4, glimmer(.none).local(.{ .rank = 0, .world = 2 }));
-    try t.expectError(error.TpNeedsNvfp4, glimmer(.fractional_q4).local(.{ .rank = 1, .world = 4 }));
-    var wide = full;
-    wide.hidden = 8448 + 64; // past the fused post-norm's register row
-    try t.expectError(error.UnsupportedTp, wide.local(.{ .rank = 0, .world = 2 }));
+    try t.expectError(error.TpNeedsNvfp4, glimmer(.fractional_q4).local(.{ .rank = 1, .world = 2 }));
+    var sk1 = full;
+    sk1.hidden = 12288; // splitK(12288, 4096) == 1 != 2
+    try t.expectError(error.UnsupportedTp, sk1.local(.{ .rank = 0, .world = 2 }));
+    var sk4 = full;
+    sk4.hidden = 4096; // splitK(4096, 4096) == 4 != 2
+    try t.expectError(error.UnsupportedTp, sk4.local(.{ .rank = 0, .world = 2 }));
     var odd = full;
     odd.intermediate = 19968 + 64; // a rank's MLP rows would not be whole lane groups
-    try t.expectError(error.UnsupportedTp, odd.local(.{ .rank = 0, .world = 4 }));
+    try t.expectError(error.UnsupportedTp, odd.local(.{ .rank = 0, .world = 2 }));
 }
 
 test "muse_glimmer tp: each rank packs its heads, its KV head, its MLP rows and its o and down inputs" {
@@ -69,20 +73,20 @@ test "muse_glimmer tp: each rank packs its heads, its KV head, its MLP rows and 
     const r1 = nv.cutOf(&full, .{ .rank = 1, .world = 2 }, 0);
     try t.expectEqual(@as(usize, 2048), r1.row0);
     try t.expectEqual(@as(?usize, 2048), r1.rows);
-    const k3 = nv.cutOf(&full, .{ .rank = 3, .world = 4 }, 1);
-    try t.expectEqual(@as(usize, 128), k3.row0);
-    try t.expectEqual(@as(?usize, 128), k3.rows);
-    const k1 = nv.cutOf(&full, .{ .rank = 1, .world = 4 }, 2);
-    try t.expectEqual(@as(usize, 0), k1.row0);
-    const o2 = nv.cutOf(&full, .{ .rank = 2, .world = 4 }, 4);
-    try t.expectEqual(@as(usize, 2048), o2.col0);
-    try t.expectEqual(@as(?usize, 1024), o2.cols);
-    try t.expectEqual(@as(?usize, null), o2.rows);
-    const up = nv.cutOf(&full, .{ .rank = 1, .world = 4 }, 6);
-    try t.expectEqual(@as(usize, 4992), up.row0);
-    const down = nv.cutOf(&full, .{ .rank = 3, .world = 4 }, 7);
-    try t.expectEqual(@as(usize, 3 * 4992), down.col0);
-    try t.expectEqual(@as(?usize, 4992), down.cols);
+    const k0 = nv.cutOf(&full, .{ .rank = 0, .world = 2 }, 1);
+    try t.expectEqual(@as(usize, 0), k0.row0);
+    try t.expectEqual(@as(?usize, 128), k0.rows);
+    const k1 = nv.cutOf(&full, .{ .rank = 1, .world = 2 }, 2);
+    try t.expectEqual(@as(usize, 128), k1.row0);
+    const o1 = nv.cutOf(&full, .{ .rank = 1, .world = 2 }, 4);
+    try t.expectEqual(@as(usize, 2048), o1.col0);
+    try t.expectEqual(@as(?usize, 2048), o1.cols);
+    try t.expectEqual(@as(?usize, null), o1.rows);
+    const up = nv.cutOf(&full, .{ .rank = 1, .world = 2 }, 6);
+    try t.expectEqual(@as(usize, 9984), up.row0);
+    const down = nv.cutOf(&full, .{ .rank = 1, .world = 2 }, 7);
+    try t.expectEqual(@as(usize, 9984), down.col0);
+    try t.expectEqual(@as(?usize, 9984), down.cols);
     const whole = nv.cutOf(&full, .{}, 7);
     try t.expectEqual(@as(?usize, null), whole.cols);
 }
@@ -144,7 +148,7 @@ test "muse_glimmer tp: a forward step's header carries the pass options so every
     try t.expect(@sizeOf(tp.Header) + 1024 * 4 + tp.max_chains * @sizeOf(tp.ChainWire) <= tp.frame_bytes);
 }
 
-test "muse_glimmer tp: shardSplitK pins TP2 and TP4 shards to single-rank's K-slice tree" {
+test "muse_glimmer tp: shardSplitK pins TP2 shards to single-rank slices and refuses splitK != world" {
     const full = glimmer(.modelopt_nvfp4);
     const q = full.heads * full.head_dim;
     const kv = full.kv_heads * full.head_dim;
@@ -153,19 +157,26 @@ test "muse_glimmer tp: shardSplitK pins TP2 and TP4 shards to single-rank's K-sl
     const shapes = [_][2]usize{ .{ q, h }, .{ kv, h }, .{ kv, h }, .{ q, h }, .{ h, q }, .{ inter, h }, .{ inter, h }, .{ h, inter } };
     const want_sk = [_]u32{ 4, 8, 8, 4, 1, 1, 1, 1 };
     for (shapes, 0..) |nk, which| {
-        try t.expectEqual(@as(?u32, null), nv.shardSplitK(nk[0], nk[1], nk[0], nk[1]));
-        for ([_]u32{ 2, 4 }) |world| {
-            const cut = nv.cutOf(&full, .{ .rank = 0, .world = world }, which);
-            const rows = cut.rows orelse nk[0];
-            const cols = cut.cols orelse nk[1];
-            const sk = nv.shardSplitK(nk[0], nk[1], rows, cols).?;
-            try t.expectEqual(want_sk[which], sk);
-            const w = cuda.nvfp4.weight(0, 0, 1.0, rows, cols);
-            const pinned = try cuda.qmmf.pinned(w, sk);
-            try t.expectEqual(sk, cuda.qmmf.slices(pinned));
-        }
+        try t.expectEqual(@as(?u32, null), try nv.shardSplitK(nk[0], nk[1], nk[0], nk[1]));
+        const cut = nv.cutOf(&full, .{ .rank = 0, .world = 2 }, which);
+        const rows = cut.rows orelse nk[0];
+        const cols = cut.cols orelse nk[1];
+        const sk = (try nv.shardSplitK(nk[0], nk[1], rows, cols)).?;
+        try t.expectEqual(want_sk[which], sk);
+        const w = cuda.nvfp4.weight(0, 0, 1.0, rows, cols);
+        const pinned = try cuda.qmmf.pinned(w, sk);
+        try t.expectEqual(sk, cuda.qmmf.slices(pinned));
     }
-    try t.expectEqual(@as(?u32, null), nv.shardSplitK(128, 0, 128, 64));
+    try t.expectError(error.UnsupportedTp, nv.shardSplitK(h, q, h, q / 4));
+    try t.expectError(error.UnsupportedTp, nv.shardSplitK(h, inter, h, inter / 4));
+    try t.expectError(error.UnsupportedTp, nv.shardSplitK(128, 4096, 128, 2048));
+    try t.expectError(error.UnsupportedTp, nv.shardSplitK(128, 0, 128, 64));
+}
+
+test "muse_glimmer tp: rendezvous errors have user-facing explanations" {
+    for ([_]anyerror{ error.NoCommId, error.RendezvousDisagree, error.MasterTooLong, error.RankNeverSentId, error.RankNeverReady }) |err| {
+        try t.expect(native.explain(null, err) != null);
+    }
 }
 
 test "muse_glimmer tp: post-norm dispatch matches single-rank and aligns rank 0 and rank 1 via tap_mask" {
@@ -213,14 +224,16 @@ fn unpackedScale(scales: [*]const u8, row: usize, col: usize, kg: usize) u8 {
 }
 
 const FakeNvfp4Drv = struct {
-    const Kind = enum(usize) { qmmf_bf16 = 1, qmmf_f32 = 2, reduce_bf16 = 3, reduce_f32 = 4, prompt_bf16 = 5, prompt_f32 = 6 };
+    const Kind = enum(usize) { qmmf_bf16 = 1, qmmf_f32 = 2, reduce_bf16 = 3, reduce_f32 = 4, prompt_bf16 = 5, prompt_f32 = 6, qmmf_prompt_bf16 = 7, qmmf_prompt_f32 = 8 };
     drv: cuda.Driver = undefined,
     var reduce_f32_calls: usize = 0;
     var ex_calls: usize = 0;
+    var prompt_quant_calls: usize = 0;
 
     fn init(self: *FakeNvfp4Drv) void {
         reduce_f32_calls = 0;
         ex_calls = 0;
+        prompt_quant_calls = 0;
         self.drv = undefined;
         self.drv.func_name = null;
         self.drv.api.cuCtxGetCurrent = cuCtxGetCurrent;
@@ -243,6 +256,11 @@ const FakeNvfp4Drv = struct {
             .reduce = .{ self.fnOf(.reduce_bf16), self.fnOf(.reduce_f32) },
             .half = undefined,
             .half_below = 0,
+            .prompt_quant = .{
+                .{ .{ self.fnOf(.qmmf_prompt_bf16), self.fnOf(.qmmf_prompt_bf16) }, .{ self.fnOf(.qmmf_prompt_f32), self.fnOf(.qmmf_prompt_f32) } },
+                .{ .{ self.fnOf(.qmmf_prompt_bf16), self.fnOf(.qmmf_prompt_bf16) }, .{ self.fnOf(.qmmf_prompt_f32), self.fnOf(.qmmf_prompt_f32) } },
+            },
+            .prompt_sms = 4,
             .clusters = clusters,
         };
         o.lane.fns[0] = @splat(self.fnOf(.qmmf_bf16));
@@ -308,9 +326,10 @@ const FakeNvfp4Drv = struct {
                     if (kind == .reduce_f32) @as([*]f32, @ptrFromInt(out_addr))[i] = acc else @as([*]u16, @ptrFromInt(out_addr))[i] = f32ToBf16Rn(acc);
                 }
             },
-            .qmmf_bf16, .qmmf_f32, .prompt_bf16, .prompt_f32 => {
-                const is_qmmf = kind == .qmmf_bf16 or kind == .qmmf_f32;
-                const is_f32 = kind == .qmmf_f32 or kind == .prompt_f32;
+            .qmmf_bf16, .qmmf_f32, .qmmf_prompt_bf16, .qmmf_prompt_f32, .prompt_bf16, .prompt_f32 => {
+                if (kind == .qmmf_prompt_bf16 or kind == .qmmf_prompt_f32) prompt_quant_calls += 1;
+                const is_qmmf = kind == .qmmf_bf16 or kind == .qmmf_f32 or kind == .qmmf_prompt_bf16 or kind == .qmmf_prompt_f32;
+                const is_f32 = kind == .qmmf_f32 or kind == .qmmf_prompt_f32 or kind == .prompt_f32;
                 const x: [*]const u16 = @ptrFromInt(@as(usize, @intCast(arg(u64, p, 0))));
                 const codes: [*]const u32 = @ptrFromInt(@as(usize, @intCast(arg(u64, p, 1))));
                 const scales: [*]const u8 = @ptrFromInt(@as(usize, @intCast(arg(u64, p, 2))));
@@ -362,7 +381,7 @@ const FakeNvfp4Drv = struct {
     }
 };
 
-fn packWitnessWeight(gpa: std.mem.Allocator, full_n: usize, full_k: usize, n: usize, k: usize, scale: f32) !struct { words: []u32, scales: []u8, w: cuda.qlinear.Weight } {
+fn packWitnessWeight(gpa: std.mem.Allocator, full_n: usize, full_k: usize, n: usize, k: usize, scale: f32, force_sk: ?u32) !struct { words: []u32, scales: []u8, w: cuda.qlinear.Weight } {
     const raw_codes = try gpa.alloc(u8, n * k / 2);
     defer gpa.free(raw_codes);
     @memset(raw_codes, 0x22); // E2M1 code 2 (1.0) in both nibbles
@@ -377,7 +396,8 @@ fn packWitnessWeight(gpa: std.mem.Allocator, full_n: usize, full_k: usize, n: us
     cuda.nvfp4.packWords(words, raw_codes, n, k);
     cuda.nvfp4.packScales(scales, raw_scales, n, k);
     var qw = cuda.nvfp4.weight(@intFromPtr(words.ptr), @intFromPtr(scales.ptr), scale, n, k);
-    if (nv.shardSplitK(full_n, full_k, n, k)) |sk| qw = try cuda.qmmf.pinned(qw, sk);
+    const sk = if (force_sk) |p| p else try nv.shardSplitK(full_n, full_k, n, k);
+    if (sk) |p| qw = try cuda.qmmf.pinned(qw, p);
     return .{ .words = words, .scales = scales, .w = .{ .nvfp4 = qw } };
 }
 
@@ -386,81 +406,152 @@ test "muse_glimmer tp: rank partials stay unscaled until post-gather reduction, 
     drv.init();
     const s: cuda.Stream = .{ .d = &drv.drv, .handle = null };
     const n: usize = 128;
+    const k: usize = 1024;
+    const half_k = k / 2;
     const rows: usize = 2;
     const global_scale: f32 = 3.0;
-    // Cover sk=1 (k=1024 -> 512) and sk=4 (k=4096 -> 2048) per shard across rows=2 and both cluster modes.
-    for ([_]usize{ 1024, 4096 }) |k| {
-        const half_k = k / 2;
-        const full_w = try packWitnessWeight(t.allocator, n, k, n, k, global_scale);
-        defer t.allocator.free(full_w.words);
-        defer t.allocator.free(full_w.scales);
-        const shard_w = try packWitnessWeight(t.allocator, n, k, n, half_k, global_scale);
-        defer t.allocator.free(shard_w.words);
-        defer t.allocator.free(shard_w.scales);
-        const x_full = try t.allocator.alloc(u16, rows * k);
-        defer t.allocator.free(x_full);
-        @memset(x_full, 0);
-        // Row 0: +1, +2^-23 on rank 0 and -1 on rank 1 (0x34c0 vs buggy 0x3500); row 1: negated (-0x34c0 = 0xb4c0).
-        x_full[0] = 0x3f80;
-        x_full[16] = 0x3400;
-        x_full[half_k] = 0xbf80;
-        x_full[k + 0] = 0xbf80;
-        x_full[k + 16] = 0xb400;
-        x_full[k + half_k] = 0x3f80;
-        const x_r0 = try t.allocator.alloc(u16, rows * half_k);
-        defer t.allocator.free(x_r0);
-        const x_r1 = try t.allocator.alloc(u16, rows * half_k);
-        defer t.allocator.free(x_r1);
-        for (0..rows) |r| {
-            @memcpy(x_r0[r * half_k ..][0..half_k], x_full[r * k ..][0..half_k]);
-            @memcpy(x_r1[r * half_k ..][0..half_k], x_full[r * k + half_k ..][0..half_k]);
-        }
-        var part: [8 * rows * n]f32 = undefined;
-        var single_out: [rows * n]u16 = undefined;
-        var gather: [2 * rows * n]f32 = undefined;
-        var tp_out: [rows * n]u16 = undefined;
-        for ([_]bool{ false, true }) |clusters| {
-            const ops = drv.ops(clusters);
-            for ([_]bool{ false, true }) |prompt_pass| {
-                const in_full: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_full.ptr), .part = @intFromPtr(&part) };
-                if (prompt_pass) try ops.linear().prompt(s, full_w.w, in_full, @intFromPtr(&single_out), rows) else try ops.linear().decode(s, full_w.w, in_full, @intFromPtr(&single_out), rows);
-                const s0 = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r0.ptr), @intFromPtr(&part), @intFromPtr(&gather[0]), rows, prompt_pass);
-                const s1 = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r1.ptr), @intFromPtr(&part), @intFromPtr(&gather[rows * n]), rows, prompt_pass);
-                try t.expectEqual(global_scale, s0);
-                try t.expectEqual(global_scale, s1);
-                try t.expectEqual(@as(u32, 0x3f800001), @as(u32, @bitCast(gather[0])));
-                try t.expectEqual(@as(u32, 0xbf800000), @as(u32, @bitCast(gather[rows * n])));
-                try t.expectEqual(@as(u32, 0xbf800001), @as(u32, @bitCast(gather[n])));
-                try t.expectEqual(@as(u32, 0x3f800000), @as(u32, @bitCast(gather[rows * n + n])));
-                try nv_fwd.reduceRanks(s, &ops, @intFromPtr(&gather), @intFromPtr(&tp_out), rows * n, 2, s0);
-                for (0..n) |i| {
-                    try t.expectEqual(@as(u16, 0x34c0), single_out[i]);
-                    try t.expectEqual(single_out[i], tp_out[i]);
-                    try t.expectEqual(@as(u16, 0xb4c0), single_out[n + i]);
-                    try t.expectEqual(single_out[n + i], tp_out[n + i]);
-                }
-                // Contrast: scaling each rank's partial before combining reproduces the 64-ULP drift (0x3500 / 0xb500).
-                const in0: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_r0.ptr), .part = @intFromPtr(&part) };
-                const in1: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_r1.ptr), .part = @intFromPtr(&part) };
-                if (prompt_pass) {
-                    try ops.linear().promptF32(s, shard_w.w, in0, @intFromPtr(&gather[0]), rows);
-                    try ops.linear().promptF32(s, shard_w.w, in1, @intFromPtr(&gather[rows * n]), rows);
-                } else {
-                    try ops.linear().decodeF32(s, shard_w.w, in0, @intFromPtr(&gather[0]), rows);
-                    try ops.linear().decodeF32(s, shard_w.w, in1, @intFromPtr(&gather[rows * n]), rows);
-                }
-                try nv_fwd.reduceRanks(s, &ops, @intFromPtr(&gather), @intFromPtr(&tp_out), rows * n, 2, 1.0);
-                try t.expectEqual(@as(u16, 0x3500), tp_out[0]);
-                try t.expectEqual(@as(u16, 0xb500), tp_out[n]);
-            }
-        }
+    const full_w = try packWitnessWeight(t.allocator, n, k, n, k, global_scale, null);
+    defer t.allocator.free(full_w.words);
+    defer t.allocator.free(full_w.scales);
+    const shard_w = try packWitnessWeight(t.allocator, n, k, n, half_k, global_scale, null);
+    defer t.allocator.free(shard_w.words);
+    defer t.allocator.free(shard_w.scales);
+    const x_full = try t.allocator.alloc(u16, rows * k);
+    defer t.allocator.free(x_full);
+    @memset(x_full, 0);
+    // Row 0: +1, +2^-23 on rank 0 and -1 on rank 1 (0x34c0 vs buggy 0x3500); row 1: negated (-0x34c0 = 0xb4c0).
+    x_full[0] = 0x3f80;
+    x_full[16] = 0x3400;
+    x_full[half_k] = 0xbf80;
+    x_full[k + 0] = 0xbf80;
+    x_full[k + 16] = 0xb400;
+    x_full[k + half_k] = 0x3f80;
+    const x_r0 = try t.allocator.alloc(u16, rows * half_k);
+    defer t.allocator.free(x_r0);
+    const x_r1 = try t.allocator.alloc(u16, rows * half_k);
+    defer t.allocator.free(x_r1);
+    for (0..rows) |r| {
+        @memcpy(x_r0[r * half_k ..][0..half_k], x_full[r * k ..][0..half_k]);
+        @memcpy(x_r1[r * half_k ..][0..half_k], x_full[r * k + half_k ..][0..half_k]);
     }
-    try t.expect(FakeNvfp4Drv.reduce_f32_calls > 0);
+    var part: [8 * rows * n]f32 = undefined;
+    var single_out: [rows * n]u16 = undefined;
+    var gather: [2 * rows * n]f32 = undefined;
+    var tp_out: [rows * n]u16 = undefined;
+    for ([_]bool{ false, true }) |clusters| {
+        const ops = drv.ops(clusters);
+        const in_full: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_full.ptr), .part = @intFromPtr(&part) };
+        try ops.linear().decode(s, full_w.w, in_full, @intFromPtr(&single_out), rows);
+        const s0 = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r0.ptr), @intFromPtr(&part), @intFromPtr(&gather[0]), rows);
+        const s1 = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r1.ptr), @intFromPtr(&part), @intFromPtr(&gather[rows * n]), rows);
+        try t.expectEqual(global_scale, s0);
+        try t.expectEqual(global_scale, s1);
+        try t.expectEqual(@as(u32, 0x3f800001), @as(u32, @bitCast(gather[0])));
+        try t.expectEqual(@as(u32, 0xbf800000), @as(u32, @bitCast(gather[rows * n])));
+        try t.expectEqual(@as(u32, 0xbf800001), @as(u32, @bitCast(gather[n])));
+        try t.expectEqual(@as(u32, 0x3f800000), @as(u32, @bitCast(gather[rows * n + n])));
+        try nv_fwd.reduceRanks(s, &ops, @intFromPtr(&gather), @intFromPtr(&tp_out), rows * n, 2, s0);
+        for (0..n) |i| {
+            try t.expectEqual(@as(u16, 0x34c0), single_out[i]);
+            try t.expectEqual(single_out[i], tp_out[i]);
+            try t.expectEqual(@as(u16, 0xb4c0), single_out[n + i]);
+            try t.expectEqual(single_out[n + i], tp_out[n + i]);
+        }
+        // Contrast: scaling each rank's partial before combining reproduces the 64-ULP drift (0x3500 / 0xb500).
+        const in0: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_r0.ptr), .part = @intFromPtr(&part) };
+        const in1: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_r1.ptr), .part = @intFromPtr(&part) };
+        try ops.linear().decodeF32(s, shard_w.w, in0, @intFromPtr(&gather[0]), rows);
+        try ops.linear().decodeF32(s, shard_w.w, in1, @intFromPtr(&gather[rows * n]), rows);
+        try nv_fwd.reduceRanks(s, &ops, @intFromPtr(&gather), @intFromPtr(&tp_out), rows * n, 2, 1.0);
+        try t.expectEqual(@as(u16, 0x3500), tp_out[0]);
+        try t.expectEqual(@as(u16, 0xb500), tp_out[n]);
+    }
     try t.expect(FakeNvfp4Drv.ex_calls > 0);
     const ops = drv.ops(false);
     const dummy = cuda.nvfp4.weight(0, 0, global_scale, n, 64);
-    try t.expectError(error.UnsupportedDtype, nv_fwd.rankPartial(s, &ops, .{ .bf16 = dummy }, 0, 0, 0, 1, false));
-    try t.expectEqual(global_scale, try nv_fwd.rankPartial(s, &ops, .{ .nvfp4 = dummy }, 0, 0, 0, 0, false));
+    try t.expectError(error.UnsupportedDtype, nv_fwd.rankPartial(s, &ops, .{ .bf16 = dummy }, 0, 0, 0, 1));
+    try t.expectEqual(global_scale, try nv_fwd.rankPartial(s, &ops, .{ .nvfp4 = dummy }, 0, 0, 0, 0));
     try t.expectError(error.UnsupportedTp, nv_fwd.reduceRanks(s, &ops, 0, 0, n, 0, global_scale));
     try nv_fwd.reduceRanks(s, &ops, 0, 0, 0, 2, global_scale);
+}
+
+fn randomAssocMismatches(gpa: std.mem.Allocator, drv: *const FakeNvfp4Drv, clusters: bool, n: usize, k: usize, rows: usize, use_prompt: bool, force_sk: ?u32) !struct { f32_diff: usize, bf16_diff: usize } {
+    const half = k / 2;
+    const full_w = try packWitnessWeight(gpa, n, k, n, k, 3.0, null);
+    defer gpa.free(full_w.words);
+    defer gpa.free(full_w.scales);
+    const shard_w = try packWitnessWeight(gpa, n, k, n, half, 3.0, force_sk);
+    defer gpa.free(shard_w.words);
+    defer gpa.free(shard_w.scales);
+    const x_full = try gpa.alloc(u16, rows * k);
+    defer gpa.free(x_full);
+    const x_r0 = try gpa.alloc(u16, rows * half);
+    defer gpa.free(x_r0);
+    const x_r1 = try gpa.alloc(u16, rows * half);
+    defer gpa.free(x_r1);
+    var prng = std.Random.DefaultPrng.init(0x5eed_1226);
+    const rnd = prng.random();
+    for (0..rows * k) |i| {
+        const e: u32 = 127 - @as(u32, @intCast(rnd.uintLessThan(u8, 21)));
+        x_full[i] = @intCast((if (rnd.boolean()) @as(u32, 0x8000) else 0) | (e << 7) | (rnd.int(u32) & 0x7f));
+    }
+    for (0..rows) |r| {
+        @memcpy(x_r0[r * half ..][0..half], x_full[r * k ..][0..half]);
+        @memcpy(x_r1[r * half ..][0..half], x_full[r * k + half ..][0..half]);
+    }
+    const part = try gpa.alloc(f32, 8 * rows * n);
+    defer gpa.free(part);
+    const single_f32 = try gpa.alloc(f32, rows * n);
+    defer gpa.free(single_f32);
+    const single_bf16 = try gpa.alloc(u16, rows * n);
+    defer gpa.free(single_bf16);
+    const gather = try gpa.alloc(f32, 2 * rows * n);
+    defer gpa.free(gather);
+    const tp_bf16 = try gpa.alloc(u16, rows * n);
+    defer gpa.free(tp_bf16);
+    const s: cuda.Stream = .{ .d = @constCast(&drv.drv), .handle = null };
+    const ops = drv.ops(clusters);
+    const in_full: cuda.qlinear.Rows = .{ .x = @intFromPtr(x_full.ptr), .part = @intFromPtr(part.ptr) };
+    var scale: f32 = 3.0;
+    if (use_prompt) {
+        try ops.linear().promptF32(s, full_w.w, in_full, @intFromPtr(single_f32.ptr), rows);
+        try ops.linear().prompt(s, full_w.w, in_full, @intFromPtr(single_bf16.ptr), rows);
+        var unscaled = shard_w.w.nvfp4;
+        unscaled.scale = 1.0;
+        try ops.linear().promptF32(s, .{ .nvfp4 = unscaled }, .{ .x = @intFromPtr(x_r0.ptr), .part = @intFromPtr(part.ptr) }, @intFromPtr(gather.ptr), rows);
+        try ops.linear().promptF32(s, .{ .nvfp4 = unscaled }, .{ .x = @intFromPtr(x_r1.ptr), .part = @intFromPtr(part.ptr) }, @intFromPtr(&gather[rows * n]), rows);
+    } else {
+        try ops.linear().decodeF32(s, full_w.w, in_full, @intFromPtr(single_f32.ptr), rows);
+        try ops.linear().decode(s, full_w.w, in_full, @intFromPtr(single_bf16.ptr), rows);
+        scale = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r0.ptr), @intFromPtr(part.ptr), @intFromPtr(gather.ptr), @intCast(rows));
+        _ = try nv_fwd.rankPartial(s, &ops, shard_w.w, @intFromPtr(x_r1.ptr), @intFromPtr(part.ptr), @intFromPtr(&gather[rows * n]), @intCast(rows));
+    }
+    try nv_fwd.reduceRanks(s, &ops, @intFromPtr(gather.ptr), @intFromPtr(tp_bf16.ptr), rows * n, 2, scale);
+    var f32_diff: usize = 0;
+    var bf16_diff: usize = 0;
+    for (0..rows * n) |i| {
+        const sum: f32 = (gather[i] + gather[rows * n + i]) * scale;
+        if (@as(u32, @bitCast(sum)) != @as(u32, @bitCast(single_f32[i]))) f32_diff += 1;
+        if (tp_bf16[i] != single_bf16[i]) bf16_diff += 1;
+    }
+    return .{ .f32_diff = f32_diff, .bf16_diff = bf16_diff };
+}
+
+test "muse_glimmer tp: random-data witness matches FP32 sums on admitted lane path and catches reassociation" {
+    var drv: FakeNvfp4Drv = .{};
+    drv.init();
+    for ([_]bool{ false, true }) |clusters| {
+        for ([_]usize{ 64, 256, 512 }) |rows| {
+            const ok = try randomAssocMismatches(t.allocator, &drv, clusters, 128, 1024, rows, false, null);
+            try t.expectEqual(@as(usize, 0), ok.f32_diff);
+            try t.expectEqual(@as(usize, 0), ok.bf16_diff);
+        }
+    }
+    try t.expect(FakeNvfp4Drv.reduce_f32_calls > 0);
+    try t.expect(FakeNvfp4Drv.prompt_quant_calls > 0);
+    // Negative controls: single-chain prompt GEMM split across ranks and splitK=8 != world=2 both reassociate.
+    const bad_prompt = try randomAssocMismatches(t.allocator, &drv, false, 128, 1024, 64, true, null);
+    try t.expect(bad_prompt.f32_diff > 0);
+    const bad_splitk = try randomAssocMismatches(t.allocator, &drv, false, 128, 4096, 64, false, 4);
+    try t.expect(bad_splitk.f32_diff > 0);
 }

@@ -1,4 +1,4 @@
-//! Muse-Glimmer NVFP4 at --tp 2|4: rank 0 broadcasts each forward and snapshot step on NCCL; the others replay it.
+//! Muse-Glimmer NVFP4 at --tp 2: rank 0 broadcasts each forward and snapshot step on NCCL; rank 1 replays it.
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");

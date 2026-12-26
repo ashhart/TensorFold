@@ -15,13 +15,15 @@ const Proj = cuda.qlinear.Weight;
 /// The engine's NVFP4 state: kernels, lane partials (decode rounds up to `rows`), row ids, and at --tp the ranks' sums.
 pub const Nv = struct { ops: ?*const nv.Ops = null, part: u64 = 0, rows: usize = 0, iota: u64 = 0, tp: ?*tp.Link = null, gather: u64 = 0, tap_mask: u64 = 0 };
 
-/// Lane slice partials the widest decode round (at most `rows`, capped at the logit rows) takes over every projection.
-fn partBytes(ops: *const nv.Ops, nw: *const nv.Nvfp4Weights, head: bool, rows: usize) usize {
+/// Lane slice partials the widest decode round (`rows`) and prompt lane calls (up to `fused_rows - 1`) take.
+fn partBytes(ops: *const nv.Ops, nw: *const nv.Nvfp4Weights, head: bool, rows: usize, max_batch_rows: usize) usize {
     var part: usize = if (head) ops.partBytes(rows, nw.lm_head) else 0;
     const ly = nw.layers[0];
-    for ([_]Proj{ ly.q_proj, ly.k_proj, ly.v_proj, ly.gate_proj, ly.o_proj, ly.mlp_gate_proj, ly.mlp_up_proj, ly.mlp_down_proj }) |w| {
+    for ([_]Proj{ ly.q_proj, ly.k_proj, ly.v_proj, ly.gate_proj, ly.mlp_gate_proj, ly.mlp_up_proj }) |w| {
         part = @max(part, ops.partBytes(rows, w));
     }
+    const lane_rows = @min(max_batch_rows, @max(rows, cuda.qmmf.fused_rows - 1));
+    for ([_]Proj{ ly.o_proj, ly.mlp_down_proj }) |w| part = @max(part, ops.partBytes(lane_rows, w));
     return part;
 }
 
@@ -30,7 +32,7 @@ pub fn scratchBytes(ops: *const nv.Ops, w: *const wts.Weights, max_batch_rows: u
     const nw = &(w.nvfp4 orelse return 0);
     const cfg = &w.config;
     const sums: u64 = if (cfg.tp.world > 1) @as(u64, cfg.tp.world) * max_batch_rows * cfg.hidden * @sizeOf(f32) else 0;
-    return partBytes(ops, nw, cfg.tp.rank == 0, @min(max_batch_rows, layout.max_logit_rows)) + max_batch_rows * @sizeOf(u32) + sums;
+    return partBytes(ops, nw, cfg.tp.rank == 0, @min(max_batch_rows, layout.max_logit_rows), max_batch_rows) + max_batch_rows * @sizeOf(u32) + sums;
 }
 
 /// Allocate the lane's slice partials for the engine's widest decode round, the row ids, and the ranks' sums at --tp.
@@ -40,7 +42,7 @@ pub fn attach(e: *Engine, ops: *const nv.Ops, link: ?*tp.Link) !void {
     if ((link != null) != (cfg.tp.world > 1)) return error.UnsupportedTp;
     if (link != null and e.q4_ops == null) return error.BuiltWithoutKernels;
     e.nv.rows = @min(e.max_batch_rows, e.max_logit_rows);
-    e.nv.part = try e.allocBuf(partBytes(ops, nw, cfg.tp.rank == 0, e.nv.rows));
+    e.nv.part = try e.allocBuf(partBytes(ops, nw, cfg.tp.rank == 0, e.nv.rows, e.max_batch_rows));
     if (link) |l| e.nv.gather = try e.allocBuf(l.world() * e.max_batch_rows * cfg.hidden * @sizeOf(f32));
     e.nv.tp = link;
     const iota = try e.gpa.alloc(u32, e.max_batch_rows);
@@ -57,8 +59,13 @@ fn proj(e: *const Engine, ops: *const nv.Ops, w: Proj, x: u64, out: u64, rows: u
     return ops.linear().decode(e.s, w, in, out, rows);
 }
 
-/// This rank's unscaled FP32 partial for `w` (scale 1.0); returns the global scale to apply once after gather.
-pub fn rankPartial(s: cuda.Stream, ops: *const nv.Ops, w: Proj, x: u64, part: u64, out: u64, rows: u32, prompt_pass: bool) !f32 {
+/// Row-sharded projections always use the lane so --tp 1 and --tp 2 share split-K slices on prompt and decode.
+pub fn laneProj(e: *const Engine, ops: *const nv.Ops, w: Proj, x: u64, out: u64, rows: u32) !void {
+    return ops.linear().decode(e.s, w, .{ .x = x, .part = e.nv.part }, out, rows);
+}
+
+/// This rank's unscaled FP32 lane partial for `w` (scale 1.0); returns the global scale applied after gather.
+pub fn rankPartial(s: cuda.Stream, ops: *const nv.Ops, w: Proj, x: u64, part: u64, out: u64, rows: u32) !f32 {
     const q = switch (w) {
         .nvfp4 => |q| q,
         else => return error.UnsupportedDtype,
@@ -66,8 +73,7 @@ pub fn rankPartial(s: cuda.Stream, ops: *const nv.Ops, w: Proj, x: u64, part: u6
     if (rows == 0) return q.scale;
     var unscaled = q;
     unscaled.scale = 1.0;
-    const in: cuda.qlinear.Rows = .{ .x = x, .part = part };
-    if (prompt_pass) try ops.linear().promptF32(s, .{ .nvfp4 = unscaled }, in, out, rows) else try ops.linear().decodeF32(s, .{ .nvfp4 = unscaled }, in, out, rows);
+    try ops.linear().decodeF32(s, .{ .nvfp4 = unscaled }, .{ .x = x, .part = part }, out, rows);
     return q.scale;
 }
 
@@ -93,7 +99,7 @@ fn rankedProj(e: *const Engine, ops: *const nv.Ops, t: *tp.Link, w: Proj, x: u64
     if (rows == 0) return;
     const n: u64 = @as(u64, rows) * e.w.config.hidden;
     const mine = e.nv.gather + t.rank() * n * @sizeOf(f32);
-    const scale = try rankPartial(e.s, ops, w, x, e.nv.part, mine, rows, e.prompt_pass);
+    const scale = try rankPartial(e.s, ops, w, x, e.nv.part, mine, rows);
     try t.group.allGather(e.s, mine, e.nv.gather, n * @sizeOf(f32));
     try reduceRanks(e.s, ops, e.nv.gather, out, n, @intCast(t.world()), scale);
 }
@@ -131,14 +137,7 @@ pub fn stepped(e: *Engine, t: *tp.Link, chains: []const Chain, total_rows: usize
     };
 }
 
-/// forwardChains over prompt rows: NVFP4 takes its prompt GEMM, so a row's bits never depend on the chunk cut.
-pub fn forwardPrompt(e: *Engine, chains: []const Chain, emit_from: usize, emit_count: usize) !void {
-    e.prompt_pass = true;
-    defer e.prompt_pass = false;
-    return e.forwardChains(chains, emit_from, emit_count);
-}
-
-/// One batched NVFP4 pass over `chains`: prompt rows by the prompt GEMM, decode and verify rows by the lane.
+/// One batched NVFP4 pass over `chains`: prompt GEMM on column-sharded ops, lane on decode and row-sharded ops.
 pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
     const ops = e.nv.ops orelse return error.BuiltWithoutKernels;
     const nw = &(e.w.nvfp4 orelse return error.UnsupportedDtype);
@@ -185,13 +184,13 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
             off += c_rows;
         }
 
-        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows) else try proj(e, ops, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows);
+        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows) else try laneProj(e, ops, ly.o_proj, e.sc.attn_out, e.sc.sublayer, rows);
         try e.ops.launchPostNormResidual(e.s, rows, e.sc.residual, e.sc.sublayer, ly.post_attention_layernorm, ly.pre_feedforward_layernorm, e.sc.normed, h, post_eps, rms_eps, true, dt);
         const gu = [_]Proj{ ly.mlp_gate_proj, ly.mlp_up_proj };
         try projMany(e, ops, &gu, e.sc.normed, &.{ e.sc.mlp_gate, e.sc.mlp_up }, rows);
         try e.ops.launchSwiglu(e.s, e.sc.mlp_gate, e.sc.mlp_up, e.sc.mlp_act, @as(u64, total_rows) * inter, dt);
         const next_w = if (is_last) nw.final_norm else nw.layers[li + 1].input_layernorm;
-        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows) else try proj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
+        if (e.nv.tp) |t| try rankedProj(e, ops, t, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows) else try laneProj(e, ops, ly.mlp_down_proj, e.sc.mlp_act, e.sc.sublayer, rows);
         const cv_ptr: u64 = if (e.cvec) |cv| cv.dirPtr(li) else 0;
         const cv_scale: f32 = if (e.cvec) |cv| cv.scale else 0.0;
         var tap_ptr: u64 = 0;

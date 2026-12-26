@@ -119,7 +119,9 @@ fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
 /// Each safetensors file in name order: its size, header and 64 sampled 4 KiB blocks of tensor bytes.
 fn weightsDigest(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    var it = (try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true })).iterate();
+    var opened = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer opened.close(io);
+    var it = opened.iterate();
     while (try it.next(io)) |e| if (std.mem.endsWith(u8, e.name, ".safetensors")) try names.append(a, try a.dupe(u8, e.name));
     std.mem.sort([]const u8, names.items, {}, struct {
         fn less(_: void, x: []const u8, y: []const u8) bool {

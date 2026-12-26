@@ -302,8 +302,6 @@ pub const Engine = struct {
         try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
-    pub const forwardPrompt = nv_fwd.forwardPrompt;
-
     fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};
         try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);

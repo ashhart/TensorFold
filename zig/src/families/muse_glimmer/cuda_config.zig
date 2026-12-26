@@ -1,5 +1,6 @@
 //! Muse-Glimmer-1.5-30B CUDA text configuration parser and hybrid geometry validator.
 const std = @import("std");
+const cuda = @import("cuda");
 
 pub const model_type = "muse_glimmer";
 pub const text_type = "muse_glimmer_text";
@@ -84,16 +85,16 @@ pub const Config = struct {
     has_vision_config: bool = false,
     tp: Tp = .{},
 
-    /// Rank `tp.rank`'s share at --tp 2 or 4 (NVFP4 only): its query heads, KV heads (repeated past two) and MLP rows.
+    /// Rank `tp.rank`'s share at --tp 2 (NVFP4 only): its query heads, KV head and MLP rows, with matching split-K.
     pub fn local(c: *const Config, tp: Tp) !Config {
+        if (tp.rank >= tp.world) return error.UnsupportedTp;
         if (tp.world == 1) return c.*;
-        if ((tp.world != 2 and tp.world != 4) or tp.rank >= tp.world) return error.UnsupportedTp;
+        if (tp.world != 2) return error.UnsupportedTp;
         if (c.quant != .modelopt_nvfp4) return error.TpNeedsNvfp4;
         const w: usize = tp.world;
-        if (c.heads % w != 0 or (c.kv_heads % w != 0 and w % c.kv_heads != 0)) return error.UnsupportedTp;
+        if (c.heads % w != 0 or c.kv_heads == 0 or (c.kv_heads % w != 0 and w % c.kv_heads != 0)) return error.UnsupportedTp;
         if (c.intermediate % (w * nvfp4_lane_inputs) != 0 or (c.heads / w * c.head_dim) % nvfp4_lane_inputs != 0) return error.UnsupportedTp;
-        // tf_mg_post_norm_residual_fused's fast register path holds a row of up to 2048 float4s (hidden <= 8192)
-        if (c.hidden % 4 != 0 or c.hidden / 4 > 2048) return error.UnsupportedTp;
+        if (cuda.qmmf.splitK(c.hidden, c.heads * c.head_dim) != tp.world or cuda.qmmf.splitK(c.hidden, c.intermediate) != tp.world) return error.UnsupportedTp;
         var l = c.*;
         l.heads = c.heads / w;
         l.kv_heads = @max(1, c.kv_heads / w);

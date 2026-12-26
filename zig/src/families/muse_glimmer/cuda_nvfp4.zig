@@ -28,6 +28,7 @@ pub const Ops = struct {
         const embed_fn = try mod.function("tf_mg_embed_nvfp4");
         var lane = try cuda.qmmf.Lane.load(ctx.d, (try ctx.capability()) / 10);
         errdefer lane.unload();
+        try lane.loadPrompt(ctx.d);
         var prompt = try cuda.nvfp4.Prompt.load(ctx.d);
         errdefer prompt.unload();
         const pack = try cuda.modelopt.Packer.load(ctx.d);
@@ -157,14 +158,14 @@ pub fn cutOf(full: *const Config, tp: cfg_mod.Tp, which: usize) Cut {
     };
 }
 
-/// K slices a TP shard pins so decode sums match single-rank (null: unsharded).
-pub fn shardSplitK(full_n: usize, full_k: usize, rows: usize, cols: usize) ?u32 {
+/// K slices a TP shard pins so lane sums match single-rank (null: unsharded; UnsupportedTp if splitK != world).
+pub fn shardSplitK(full_n: usize, full_k: usize, rows: usize, cols: usize) error{UnsupportedTp}!?u32 {
     if (rows == full_n and cols == full_k) return null;
     const full_sk = cuda.qmmf.splitK(full_n, full_k);
     if (cols == full_k) return full_sk;
-    if (cols == 0 or cols > full_k or full_k % cols != 0) return null;
+    if (cols == 0 or cols > full_k or full_k % cols != 0) return error.UnsupportedTp;
     const world: u32 = @intCast(full_k / cols);
-    return if (full_sk >= world and full_sk % world == 0) full_sk / world else 1;
+    return if (full_sk == world) 1 else error.UnsupportedTp;
 }
 
 /// Packs NVFP4 projections strip by strip through one reusable staging buffer.
@@ -193,6 +194,7 @@ pub const Stage = struct {
         const cols = cut.cols orelse k;
         const g = cfg_mod.nvfp4_lane_inputs;
         if (cols == 0 or cols > st.max_k or cols % g != 0 or cut.col0 % g != 0 or cut.col0 + cols > k or cut.row0 + rows > n) return error.InvalidShape;
+        const sk = try shardSplitK(n, k, rows, cols);
         const npad = cuda.nvfp4.padded(rows);
         const words = try sink.alloc(npad * (cols / 2));
         const tiles = try sink.alloc(npad * (cols / cfg_mod.nvfp4_group_size));
@@ -208,7 +210,7 @@ pub const Stage = struct {
             try st.s.synchronize();
         }
         var w = cuda.nvfp4.weight(words, tiles, p.scale, rows, cols);
-        if (shardSplitK(n, k, rows, cols)) |sk| w = try cuda.qmmf.pinned(w, sk);
+        if (sk) |pinned_sk| w = try cuda.qmmf.pinned(w, pinned_sk);
         return .{ .nvfp4 = w };
     }
 
