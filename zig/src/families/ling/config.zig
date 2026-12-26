@@ -113,6 +113,14 @@ pub const Config = struct {
         return if (c.index_compress_ratio > 1) c.index_topk / c.index_compress_ratio else 0;
     }
 
+    /// Refuse Ling-3.3 CSA and array-schedule configs on CUDA until CUDA CSA support lands.
+    pub fn checkCudaSupported(c: *const Config, why: *Why) !void {
+        if (c.hasCsaIndexer() or c.has_layer_kinds) {
+            why.set("Ling-3.3 CSA sparse attention and explicit layer_group_size arrays are not supported on CUDA yet", .{});
+            return error.LingCsaUnsupported;
+        }
+    }
+
     /// Layer i has routed experts (the MTP layers always do); the first dense_layers run a dense MLP.
     pub fn isMoe(c: *const Config, i: u32) bool {
         return i >= c.dense_layers;

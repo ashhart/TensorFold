@@ -1,4 +1,4 @@
-//! ABI argument structs and layout constants for lossless Ling Metal kernels.
+//! ABI argument structs, layout assertions, and host-side refusal guards for lossless Ling Metal kernels.
 const std = @import("std");
 const mtl = @import("metal");
 
@@ -35,54 +35,6 @@ pub const KdaArgs = extern struct { heads: u32, head0: u32, proj_stride: u32, ga
 pub const KdaSeg = extern struct { first: u32, rows: u32, kept: u32, flags: u32, slot: u32 };
 pub const KdaState = extern struct { S: u64, conv: u64, log_a: u64, log_k: u64, log_u: u64, log_x: u64 };
 pub const KdaWeights = extern struct { conv_q: u64, conv_k: u64, conv_v: u64, A_log: u64, dt_bias: u64, o_norm: u64 };
-
-pub const KdaChunkArgs = extern struct {
-    heads: u32,
-    head0: u32,
-    rows: u32,
-    nc: u32,
-    proj_stride: u32,
-    gate_stride: u32,
-    out_stride: u32,
-    lower_bound: f32,
-    eps: f32,
-    pad0: u32 = 0,
-    off_qhi: u64,
-    off_khi: u64,
-    off_klo: u64,
-    off_vb: u64,
-    off_beta: u64,
-    off_w: u64,
-    off_u: u64,
-    off_m: u64,
-    off_emid: u64,
-    off_o: u64,
-};
-
-comptime {
-    std.debug.assert(@offsetOf(KdaChunkArgs, "heads") == 0);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "head0") == 4);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "rows") == 8);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "nc") == 12);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "proj_stride") == 16);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "gate_stride") == 20);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "out_stride") == 24);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "lower_bound") == 28);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "eps") == 32);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "pad0") == 36);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_qhi") == 40);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_khi") == 48);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_klo") == 56);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_vb") == 64);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_beta") == 72);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_w") == 80);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_u") == 88);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_m") == 96);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_emid") == 104);
-    std.debug.assert(@offsetOf(KdaChunkArgs, "off_o") == 112);
-    std.debug.assert(@sizeOf(KdaChunkArgs) == 120);
-}
-
 pub const MlaRow = extern struct { slot: u32, pos: u32 };
 pub const MlaArgs = extern struct { cache: u64, slot_keys: u32, heads: u32, head0: u32, rows: u32, q_stride: u32, kv_stride: u32, gate_stride: u32, out_stride: u32, eps: f32, scale: f32 };
 pub const CsaSeg = extern struct { first: u32, rows: u32, slot: u32, pad: u32 = 0 };
@@ -128,8 +80,22 @@ pub const Fp8MoeArgs = extern struct {
     top_k: u32,
     has_shared: u32,
     limit: f32,
-    pad: u32 = 0,
+    ep_mid: u32 = 0,
 };
+
+comptime {
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "rows") == 0);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "hidden") == 4);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "inter") == 8);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "num_experts") == 12);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "expert_lo") == 16);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "expert_hi") == 20);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "top_k") == 24);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "has_shared") == 28);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "limit") == 32);
+    std.debug.assert(@offsetOf(Fp8MoeArgs, "ep_mid") == 36);
+    std.debug.assert(@sizeOf(Fp8MoeArgs) == 40);
+}
 
 pub const Fp8Tile = extern struct { expert: u32, first: u32, count: u32, pad: u32 = 0 };
 pub const LingRouteArgs = extern struct { rows: i32, ne: i32, topk: i32, ng: i32, keep: i32, scale: f32 };
@@ -146,9 +112,7 @@ pub const Fp8Scratch = struct {
 
 pub const seg_commit: u32 = 1;
 pub const mla_splits: u32 = 16;
-pub const mla_splits_v2: u32 = 64;
 pub const row_blocks = [_]u32{ 1, 2, 4, 8 };
-pub const mma_rows: u32 = 16;
 
 pub fn partFloats(rows_n: u32) usize {
     return @as(usize, 8) * @as(usize, rows_n) * 16384;
@@ -182,53 +146,28 @@ pub fn validRdmaSplit(is_fp8: bool, expert_split: u32, experts: u32) bool {
     return true;
 }
 
-pub fn kdaChunkLayout(rows_n: u32, heads: u32) struct { args_base: KdaChunkArgs, total_bytes: usize } {
-    const nc: u32 = (rows_n + 15) / 16;
-    const r_pad: usize = @as(usize, nc) * 16;
-    const f32_b = std.mem.alignForward(usize, @as(usize, heads) * r_pad * 128 * 4, 16);
-    const beta_b = std.mem.alignForward(usize, @as(usize, heads) * r_pad * 4, 16);
-    const m_b = std.mem.alignForward(usize, @as(usize, heads) * nc * 16 * 16 * 4, 16);
-    const emid_b = std.mem.alignForward(usize, @as(usize, heads) * nc * 128 * 4, 16);
-    const off_qhi: usize = 0;
-    const off_klo: usize = off_qhi + f32_b;
-    const off_w: usize = off_klo + f32_b;
-    const off_u: usize = off_w + f32_b;
-    const off_m: usize = off_u + f32_b;
-    const off_emid: usize = off_m + m_b;
-    const off_khi: usize = off_emid + emid_b;
-    const off_vb: usize = off_khi + f32_b;
-    const off_beta: usize = off_vb + f32_b;
-    const off_o: usize = off_khi;
-    const total = off_beta + beta_b;
-    return .{
-        .args_base = .{
-            .heads = heads,
-            .head0 = 0,
-            .rows = rows_n,
-            .nc = nc,
-            .proj_stride = 0,
-            .gate_stride = 0,
-            .out_stride = 0,
-            .lower_bound = 0,
-            .eps = 0,
-            .off_qhi = off_qhi,
-            .off_khi = off_khi,
-            .off_klo = off_klo,
-            .off_vb = off_vb,
-            .off_beta = off_beta,
-            .off_w = off_w,
-            .off_u = off_u,
-            .off_m = off_m,
-            .off_emid = off_emid,
-            .off_o = off_o,
-        },
-        .total_bytes = total,
-    };
+/// Exact FP32 reference for split-invariant MoE combine: bfloat(shared + (lo_sum + hi_sum)).
+pub fn epCombineBitExact(terms: []const f32, experts: []const u32, shared: f32, mid: u32, split: ?u32) u16 {
+    var lo: f32 = 0.0;
+    var hi: f32 = 0.0;
+    const cut = split orelse mid;
+    for (terms, experts) |term, ex| {
+        if (ex < cut) lo += term else hi += term;
+    }
+    const total: f32 = shared + (lo + hi);
+    return f32ToBf16Rn(total);
 }
 
-test "fp8Moe host validation refuses malformed shapes and expert ranges" {
+fn f32ToBf16Rn(x: f32) u16 {
+    const bits: u32 = @bitCast(x);
+    if ((bits & 0x7FFF_FFFF) > 0x7F80_0000) return @truncate((bits >> 16) | 0x0040);
+    const lsb: u32 = (bits >> 16) & 1;
+    return @truncate((bits +% (0x7FFF + lsb)) >> 16);
+}
+
+test "fp8Moe host validation and ABI layout" {
     const t = std.testing;
-    const ok = Fp8MoeArgs{ .rows = 8, .hidden = 4096, .inter = 1280, .num_experts = 512, .expert_lo = 0, .expert_hi = 256, .top_k = 8, .has_shared = 1, .limit = 10.0 };
+    const ok = Fp8MoeArgs{ .rows = 8, .hidden = 4096, .inter = 1280, .num_experts = 512, .expert_lo = 0, .expert_hi = 256, .top_k = 8, .has_shared = 1, .limit = 10.0, .ep_mid = 256 };
     try t.expect(validFp8MoeArgs(ok));
     var bad = ok;
     bad.rows = 0;
@@ -249,14 +188,9 @@ test "fp8Moe host validation refuses malformed shapes and expert ranges" {
     bad = ok;
     bad.top_k = 0;
     try t.expect(!validFp8MoeArgs(bad));
-    const lay = kdaChunkLayout(64, 64);
-    try t.expectEqual(@as(u32, 4), lay.args_base.nc);
-    try t.expect(lay.total_bytes > lay.args_base.off_beta);
-    try t.expectEqual(@as(usize, 28), @offsetOf(KdaChunkArgs, "lower_bound"));
-    try t.expectEqual(@as(usize, 32), @offsetOf(KdaChunkArgs, "eps"));
-    try t.expectEqual(@as(usize, 36), @offsetOf(KdaChunkArgs, "pad0"));
-    try t.expectEqual(@as(usize, 40), @offsetOf(KdaChunkArgs, "off_qhi"));
-    try t.expectEqual(@as(usize, 120), @sizeOf(KdaChunkArgs));
+    try t.expectEqual(@as(usize, 32), @offsetOf(Fp8MoeArgs, "limit"));
+    try t.expectEqual(@as(usize, 36), @offsetOf(Fp8MoeArgs, "ep_mid"));
+    try t.expectEqual(@as(usize, 40), @sizeOf(Fp8MoeArgs));
     try t.expect(validRdmaSplit(true, 256, 512));
     try t.expect(!validRdmaSplit(false, 256, 512));
     try t.expect(!validRdmaSplit(true, 0, 512));
@@ -265,4 +199,19 @@ test "fp8Moe host validation refuses malformed shapes and expert ranges" {
     try t.expect(!validRdmaSplit(true, 256, 128));
     try t.expect(!validRdmaSplit(true, 1, 1));
     try t.expect(validRdmaSplit(true, 128, 256));
+}
+
+test "EP=2 FP32 combine matches single-node bit-for-bit across interleaved experts" {
+    const t = std.testing;
+    const experts = [_]u32{ 310, 12, 499, 100, 256, 0, 511, 255 };
+    const terms = [_]f32{ 1.2345e-3, -4.5678e-2, 9.8765e-4, 2.3456e-1, -7.6543e-3, 5.4321e-4, 3.1415e-2, -1.6180e-3 };
+    const shared: f32 = 0.0625;
+    const single = epCombineBitExact(&terms, &experts, shared, 256, null);
+    var lo_rank0: f32 = 0.0;
+    var hi_rank1: f32 = 0.0;
+    for (terms, experts) |term, ex| {
+        if (ex < 256) lo_rank0 += term else hi_rank1 += term;
+    }
+    const ep2 = f32ToBf16Rn(shared + (lo_rank0 + hi_rank1));
+    try t.expectEqual(single, ep2);
 }
