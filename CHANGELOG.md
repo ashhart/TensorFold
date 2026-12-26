@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `muse_glimmer`: score the Metal DFlash-2 assistant with its own logit scale and softcap and rank coupled drafts at the request temperature (#12056, +51.3% decode)
+
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
 
 - **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
