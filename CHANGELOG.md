@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Core:** add pure-Zig SiOQ-DynaMoE Soft-LRU, SIQPROF2, SIQKVMN1, and env rules. Thanks to @gilby.
+
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
 
 - **Prompt Cache**: Batch up to 16 text-only page prefix comparisons per `std.mem.eql` call in radix lookup (#12030).
