@@ -177,6 +177,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (thinking.clear) |c| try sampling.put(cx.a, "clear_thinking", .{ .bool = c });
     if (body.get("chat_template_kwargs")) |k| if (k.get("hidden_tools")) |h| if (h == .array) try sampling.put(cx.a, "hidden_tools", h);
     input.fields = .{ .object = sampling };
+    input.session_id = @import("session_park_live.zig").sessionOf(body);
     input.explicit_off = client_thinking and !(thinking.enable orelse true);
     if (body.get("handover")) |hv| input.scope = try @import("handover_routes.zig").scopeOf(srv, cx, hv);
     const streamed = if (body.get("stream")) |s| s.truthy() else false;
