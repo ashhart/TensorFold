@@ -312,7 +312,8 @@ pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave
 pub const wave_max_rows = 16;
 /// A wave no fast kernel takes, its stages side by side on the exact lane in `proj`'s bytes; false: not taken.
 pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !bool {
-    if (p.tensorops != null or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
+    // tensorops cannot take fewer than 16 rows so the independent walks can share barriers
+    if ((p.tensorops != null and rows >= 16) or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
     var v: [x3_wave.max_items]x3_wave.Item = undefined;
     for (items, 0..) |it, i| {
         if (p.fast_decode != null and x3_fd.eligible(it.m, rows) and it.m.n % 128 == 0) return false;
