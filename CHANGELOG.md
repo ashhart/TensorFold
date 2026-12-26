@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: serve Qwen4-35B-A3B NVFP4 on a single sm_70 GPU, bit-exact and batch-invariant (#7660). Thanks to @jkyamog.
+
 - `#12060` **Grammar continuation:** Compact and check token history in a single pass with exact slice parity (thanks `@joshuaswarren`).
 
 - `#12057` **Tekken grammar tokenizer:** Stream grammar JSON directly with a comptime ByteLevel escape table instead of building an intermediate tree (thanks `@joshuaswarren`).
