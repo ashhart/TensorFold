@@ -153,6 +153,7 @@ pub const Server = struct {
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
     image_cache: ?*@import("image_cache.zig").Cache = null, // --vision-image-cache-mib's prepared images; null when the flag is off
+    session_park: @import("session_park.zig").Registry = .{}, // TF_SESSION_AUTO_PARK_MS turn-boundary records
     hive: if (@import("myelin_build_options").enabled) ?*@import("tf_myelin_server").HiveRuntime else void = if (@import("myelin_build_options").enabled) null else {}, // the live Hive landscape the /v1/myelin/hive endpoints serve
     pub fn media(srv: *const Server) @import("messages.zig").Media { // late system role, think markers, efforts, the forced close
         return @import("input_types.zig").media(srv);
@@ -294,15 +295,14 @@ pub const Server = struct {
         if (srv.cortheon) |c| c.deinit();
         srv.prompt_memo.deinit();
         if (srv.image_cache) |c| c.destroy();
+        @import("session_park_live.zig").deinit(srv); // queued asks keep the engine's own reference
         srv.gpa.destroy(srv);
     }
-
     /// The effort the template hears: the request's name, or this server's default.
     pub fn effortFor(srv: *const Server, explicit: ?[]const u8) ?[]const u8 {
         const e = explicit orelse srv.config.reasoning_effort orelse (if (srv.text.vtable.format == .kimi) "max" else return null);
         return fields.coerceEffort(e, srv.effort_levels);
     }
-
     /// The defaults a request starts from: --instruct-sampling's set for a thinking-off chat that samples under it.
     pub fn samplingDefaults(srv: *const Server, instruct: bool, f: Value) ?Value {
         const defaults = srv.config.default_sampling;

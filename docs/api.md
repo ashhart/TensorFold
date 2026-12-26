@@ -2390,6 +2390,29 @@ or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
 carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: POST `/v1/imprint/forget`, DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
+## Session auto-park
+
+`TF_SESSION_AUTO_PARK_MS=N` (default 0: off) lets an agent's idle turns give their memory back. A chat or completion
+request may name its conversation with `"session_id": "..."` (1 to 128 bytes; any other value is ignored, as is the
+field while the feature is off). When such a request ends a turn, with finish `tool_calls` (the agent now runs its
+tools) or `stop`, the session waits at that turn boundary. Once it has waited N milliseconds, or at once while the
+prompt cache holds new states back for memory pressure (`prompt_cache_hold_reason` in `/memory`), the server parks it:
+the prompt states on its own token path leave RAM the way an expiry does, so a disk tier (`--learn-conversations`,
+`--spill-gib`) keeps them, while states up to where another kept conversation branches off stay. The check runs when
+the next request, `/metrics` or `/memory` arrives.
+
+The session's next turn passes a fail-closed check before anything is restored: the parked record is sealed with the
+served model, the engine's KV layout and a checksum, and its prompt must begin with exactly the tokens the parked turn
+had, under the same cache salt. Then the server asks the engine to read the parked state back from disk, as
+`POST /v1/imprint/load` does. Any mismatch, or no state on disk, and the turn prefills what it needs from the prompt.
+Either way the request the engine runs is the one it would have run without parking, and its reply is the same.
+
+`/metrics` adds `tensorfold:session_auto_parked_total`, `tensorfold:session_auto_resumed_total`,
+`tensorfold:session_auto_recomputed_total`, `tensorfold:session_active_parked_sessions`,
+`tensorfold:session_parked_bytes` (RAM bytes the parks of the sessions parked now released) and
+`tensorfold:session_idle_sessions`; `/memory` adds the same counts as its `session_park` object, with `idle_ms`. While
+the feature is off neither shows them.
+
 ## The Responses API
 
 `tensorfold serve MODEL --responses-strict` enables the stricter Responses policy. It is off by default and applies to
