@@ -522,3 +522,24 @@ test "prompt_cache_compress: async sliced NVMe write and background prefetch res
     try t.expect(f.restored_ok);
     try t.expectEqual(@as(u64, 1), pf.counts.used);
 }
+
+test "prompt_cache_compress: auto dtype encodes the 16-bit winner once when the fp32 trial loses" {
+    const a = t.allocator;
+    const size = 64 * 1024;
+    const raw = try a.alloc(u8, size);
+    defer a.free(raw);
+    var rng: Rng = .{ .state = 0x5eed_c0de };
+    // Mixing uniform words into a bf16 band puts the 16-bit arm in the 85..100% band: fp32 trial fires and loses.
+    for (0..size / 2) |i| {
+        const w: u16 = if (rng.next() % 3 == 0) @truncate(rng.next()) else 0x3d00 | @as(u16, @truncate(rng.next()));
+        std.mem.writeInt(u16, raw[2 * i ..][0..2], w, .little);
+    }
+    comp.page_encodes = 0;
+    const encoded = (try comp.encodeCompressed(a, raw, .auto)).?;
+    defer a.free(encoded);
+    try t.expectEqual(@as(usize, 3), comp.page_encodes);
+    const decoded = try a.alloc(u8, size);
+    defer a.free(decoded);
+    try t.expectEqual(size, try comp.decodeInto(encoded, decoded));
+    try t.expectEqualSlices(u8, raw, decoded);
+}
