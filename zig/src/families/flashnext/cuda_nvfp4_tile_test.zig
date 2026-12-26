@@ -66,6 +66,7 @@ test "K32 family dispatch: flag off, decode and up-only fallback keep the actual
     try t.expectEqual(@as(u32, 256), Mock.threads);
     try t.expectEqual(@as(u32, 41984), Mock.shared);
     // decode, 5 blocks on 256 warps: half (fns[6]) at 3 items, classic at 30 (one wave), waves (fns[4]) at 60
+    k.nvfp4.row1 = .{};
     for ([_]usize{ 3, 30, 60 }, [_]usize{ 7, 1, 5 }) |items, id| {
         try tile.run(&k, 16, s, .up, .{ .x = 10, .stride = 256, .slots = 3 }, layer, plan, 110, items, 5);
         try t.expectEqual(id, Mock.selected);
@@ -73,6 +74,12 @@ test "K32 family dispatch: flag off, decode and up-only fallback keep the actual
         try t.expectEqual(@as(u32, 128), Mock.threads);
         try t.expectEqual(@as(u32, 0), Mock.shared);
     }
+    // run uses sm_70 quarter-unit entries across pt == 16 decode/verify passes when loaded.
+    k.nvfp4.row1 = .{ .fns = .{ Mock.function(&driver, 51), Mock.function(&driver, 52) }, .resident = .{ 64, 64 } };
+    try tile.run(&k, 16, s, .up, .{ .x = 10, .stride = 256, .slots = 3 }, layer, plan, 110, 3, 5);
+    try t.expectEqual(@as(usize, 51), Mock.selected);
+    try tile.run(&k, 16, s, .down_f32, .{ .x = 10, .stride = 160 }, layer, plan, 110, 3, 5);
+    try t.expectEqual(@as(usize, 52), Mock.selected);
 }
 
 test "FACT_ROWS 128 alone widens prompt plan items; legacy thresholds and decode stay unchanged" {

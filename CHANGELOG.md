@@ -4,6 +4,18 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: serve Qwen4-35B-A3B NVFP4 on a single sm_70 GPU, bit-exact and batch-invariant (#7660). Thanks to @jkyamog.
+
+- `#12060` **Grammar continuation:** Compact and check token history in a single pass with exact slice parity (thanks `@joshuaswarren`).
+
+- `#12057` **Tekken grammar tokenizer:** Stream grammar JSON directly with a comptime ByteLevel escape table instead of building an intermediate tree (thanks `@joshuaswarren`).
+
+- `#12024` **Tokenizer precompiled charsmap:** Bulk-copy unmatched ASCII spans in `precompiled.Map` and `SentencePiece` normalizer with byte-exact parity (thanks `@joshuaswarren`).
+
+- `#12011` **GGUF parser:** Retain validated metadata descriptors across index construction to avoid re-parsing the prefix (thanks `@joshuaswarren`).
+
+- **Core:** add pure-Zig SiOQ-DynaMoE Soft-LRU, SIQPROF2, SIQKVMN1, and env rules. Thanks to @gilby.
+
 - metal: share NaN-quieting round-to-even BF16 helper across EXL3 and Loop4-HC (#11971). Thanks to @jsarv32.
 
 - **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
