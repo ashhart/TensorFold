@@ -79,6 +79,55 @@ kernel void tfq6_block_quant(
     if (lane == 0u) XSC[gid.y * (k >> 7) + bc] = sc;
 }
 
+inline uint tfq6_block_ih4(uint x, uint m0, uint m1) {
+    constexpr uint M = 0x0F0F0F0Fu;
+    const uint A = x * m0, B = tfq6_ror18_7(x) * m1;
+    return (A & M) + ((A >> 4) & M) + (B & M) + ((B >> 4) & M);
+}
+// Four 18-bit states spaced six bits apart share a 36-bit window. The shift is always 4, 12, 20 or 28.
+inline void tfq6_block_row9(const device uint* tile, uint r, thread char4& w0, thread char4& w1, thread char4& w2, thread char4& w3) {
+    constexpr uint M1 = 0x01010101u;
+    const uint b0 = 20u + 24u * r, widx = b0 >> 5, off = b0 & 31u;
+    const uint t0 = (widx == 0u) ? TFQ6_SEED : tile[widx - 1u], t1 = tile[widx];
+    const uint hi = (t0 << off) | (t1 >> (32u - off));
+    const uint x3 = ((hi << 4) | ((t1 << off) >> 28)) & TFQ6_MASK;
+    const uint s0 = tfq6_block_ih4(hi >> 14, TFQ6_M0[0], TFQ6_M1[0]);
+    const uint s1 = tfq6_block_ih4((hi >> 8) & TFQ6_MASK, TFQ6_M0[1], TFQ6_M1[1]);
+    const uint s2 = tfq6_block_ih4((hi >> 2) & TFQ6_MASK, TFQ6_M0[2], TFQ6_M1[2]);
+    const uint s3 = tfq6_block_ih4(x3, TFQ6_M0[3], TFQ6_M1[3]);
+    const uint wi = 12u + (r >> 1), sh = (r & 1u) * 4u;
+    const uint a0 = tile[wi] >> sh, a1 = tile[wi + 8u] >> sh, a2 = tile[wi + 16u] >> sh;
+    const uint f0 = (a0 & M1) | ((a1 & M1) << 1) | ((a2 & M1) << 2);
+    const uint f1 = ((a0 >> 1) & M1) | (((a1 >> 1) & M1) << 1) | (((a2 >> 1) & M1) << 2);
+    const uint f2 = ((a0 >> 2) & M1) | (((a1 >> 2) & M1) << 1) | (((a2 >> 2) & M1) << 2);
+    const uint f3 = ((a0 >> 3) & M1) | (((a1 >> 3) & M1) << 1) | (((a2 >> 3) & M1) << 2);
+    w0 = as_type<char4>((s0 * 3u + f0 * 10u + 0x03030303u) ^ 0x80808080u);
+    w1 = as_type<char4>((s1 * 3u + f1 * 10u + 0x03030303u) ^ 0x80808080u);
+    w2 = as_type<char4>((s2 * 3u + f2 * 10u + 0x03030303u) ^ 0x80808080u);
+    w3 = as_type<char4>((s3 * 3u + f3 * 10u + 0x03030303u) ^ 0x80808080u);
+}
+
+// One unit per job needs no bucket walk. Each thread keeps the two eight-weight FMAs in tile order.
+template <uint R>
+inline float tfq6_block_dot_one(const device uint* block, const device float4* x, uint sg, ushort lane) {
+    float sum = 0.0f;
+    #pragma clang loop unroll_count(2)
+    for (uint t = 0u; t < 8u; ++t) {
+        const device uint* tile = block + (8u * t + sg) * (4u * R);
+        char4 w0, w1, w2, w3;
+        if (R == 9u) {
+            tfq6_block_row9(tile, uint(lane) >> 1, w0, w1, w2, w3);
+        } else {
+            tfq6_decode_lane8<R>(tile, R, lane, w0, w1);
+            tfq6_decode_lane8<R>(tile, R, ushort(lane + 1u), w2, w3);
+        }
+        const device float4* xp = x + 4u * t;
+        sum = tfq6_fma8_exact(w0, w1, xp[0], xp[1], sum);
+        sum = tfq6_fma8_exact(w2, w3, xp[2], xp[3], sum);
+    }
+    return sum;
+}
+
 // A 128x128 block's exact int8 dots, a thread per output row; groups (k / 128, n / 128, jobs * projections) of 128.
 [[max_total_threads_per_threadgroup(128)]]
 kernel void tfq6_block_dot(
@@ -125,6 +174,19 @@ kernel void tfq6_block_dot(
     const device uint* W_rb = W + desc.word_off + ulong(rb) * n_bc * (64ul * 4ul * ulong(r2));
     const ulong blk = ulong(bc) * (64ul * ulong(tw));
     const uint sg = uint(tid) >> 4, r = uint(tid) & 15u;
+    // Avoid the token buckets and the 16 accumulator array on a decode step.
+    if (P.rows == 1u && P.tiles == 0u && r2 >= 3u && r2 <= 12u) {
+        const device float4* xp = XQ + ((ulong(gid.z) * k + bc * 128u) >> 2);
+        float sum = 0.0f;
+        #define TFQ6_ONE(R) case R: sum = tfq6_block_dot_one<R>(W_rb + blk, xp, sg, ushort(2u * r)); break;
+        switch (r2) {
+            TFQ6_ONE(3u) TFQ6_ONE(4u) TFQ6_ONE(5u) TFQ6_ONE(6u)
+            TFQ6_ONE(7u) TFQ6_ONE(8u) TFQ6_ONE(9u) TFQ6_ONE(10u) TFQ6_ONE(11u) TFQ6_ONE(12u)
+        }
+        #undef TFQ6_ONE
+        DOT[(ulong(gid.z) * n + rb * 128u + uint(tid)) * n_bc + bc] = sum;
+        return;
+    }
     uint unit[TFQ6_MOE_TILE_BM];
     float acc[TFQ6_MOE_TILE_BM];
     for (uint m = 0u; m < TFQ6_MOE_TILE_BM; ++m) {
