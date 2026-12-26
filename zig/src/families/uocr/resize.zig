@@ -42,49 +42,89 @@ fn bicubicTaps(a: std.mem.Allocator, n_in: usize, n_out: usize) ![]Taps {
     return out;
 }
 
-/// One output's fp32 sum over its taps, left to right, each tap after the first fused: `at(j)` reads input j.
-fn tapSum(t: Taps, at: anytype) f32 {
-    var s = at.get(t.lo) * t.w[0];
-    for (t.w[1..], t.lo + 1..) |w, j| s = @mulAdd(f32, at.get(j), w, s);
-    return s;
+const lanes = std.simd.suggestVectorLength(f32) orelse 1;
+const FloatVec = @Vector(lanes, f32);
+const BitsVec = @Vector(lanes, u32);
+
+fn scalarValue(v: anytype) f32 {
+    return if (@TypeOf(v) == u16) widen(v) else v;
 }
 
-/// Rows [n_in^2, ch] bf16 shrunk to fp32 [n_out^2, ch] by the bicubic taps, along each row first, then down columns.
-pub fn bicubicGrid32(gpa: std.mem.Allocator, src: []const u16, n_in: usize, n_out: usize, ch: usize, out: []f32) !void {
+fn vectorValues(src: anytype) FloatVec {
+    if (@TypeOf(src[0]) == f32) return src[0..lanes].*;
+    const halves: @Vector(lanes, u16) = src[0..lanes].*;
+    return @bitCast(@as(BitsVec, halves) << @splat(16));
+}
+
+fn scalarChannels(src: anytype, step: usize, weights: []const f32, out: anytype) void {
+    for (out, 0..) |*dst, c| {
+        var sum = scalarValue(src[c]) * weights[0];
+        for (weights[1..], 1..) |w, j| sum = @mulAdd(f32, scalarValue(src[j * step + c]), w, sum);
+        dst.* = if (@TypeOf(dst.*) == f32) sum else bf16(sum);
+    }
+}
+
+fn storeFinite(out: anytype, sum: FloatVec, bits: BitsVec) void {
+    if (@TypeOf(out[0]) == f32) {
+        out[0..lanes].* = sum;
+    } else {
+        const even = (bits >> @splat(16)) & @as(BitsVec, @splat(1));
+        const rounded: @Vector(lanes, u16) = @truncate((bits +% @as(BitsVec, @splat(0x7fff)) +% even) >> @splat(16));
+        out[0..lanes].* = rounded;
+    }
+}
+
+/// A lane owns one channel; all lanes keep the scalar tap order and the fused steps.
+fn tapChannels(src: anytype, step: usize, t: Taps, out: anytype) void {
+    const first = src[t.lo * step ..];
+    var c: usize = 0;
+    if (lanes > 1) while (c + lanes <= out.len) : (c += lanes) {
+        var sum = vectorValues(first[c..]) * @as(FloatVec, @splat(t.w[0]));
+        for (t.w[1..], 1..) |w, j| sum = @mulAdd(FloatVec, vectorValues(first[j * step + c ..]), @splat(w), sum);
+        const bits: BitsVec = @bitCast(sum);
+        const exponent = bits & @as(BitsVec, @splat(0x7f800000));
+        if (@reduce(.Or, exponent == @as(BitsVec, @splat(0x7f800000)))) {
+            scalarChannels(first[c..], step, t.w, out[c..][0..lanes]);
+        } else {
+            storeFinite(out[c..], sum, bits);
+        }
+    };
+    scalarChannels(first[c..], step, t.w, out[c..]);
+}
+
+fn gridInto(gpa: std.mem.Allocator, src: []const u16, n_in: usize, n_out: usize, ch: usize, out: anytype) !void {
     std.debug.assert(src.len == n_in * n_in * ch and out.len == n_out * n_out * ch);
+    if (out.len == 0) return;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const taps = try bicubicTaps(a, n_in, n_out);
-    const mid = try a.alloc(f32, n_in * n_out * ch);
-    const Src = struct {
-        rows: []const u16,
-        step: usize,
-        fn get(r: @This(), j: usize) f32 {
-            return widen(r.rows[j * r.step]);
-        }
-    };
-    const Mid = struct {
-        rows: []const f32,
-        step: usize,
-        fn get(r: @This(), j: usize) f32 {
-            return r.rows[j * r.step];
-        }
-    };
-    for (0..n_in) |y| for (taps, 0..) |t, x| for (0..ch) |c| {
-        mid[(y * n_out + x) * ch + c] = tapSum(t, Src{ .rows = src[y * n_in * ch + c ..], .step = ch });
-    };
-    for (taps, 0..) |t, y| for (0..n_out) |x| for (0..ch) |c| {
-        out[(y * n_out + x) * ch + c] = tapSum(t, Mid{ .rows = mid[x * ch + c ..], .step = n_out * ch });
-    };
+    const s = @intFromPtr(src.ptr);
+    const d = @intFromPtr(out.ptr);
+    const alias = if (s <= d) d - s < std.mem.sliceAsBytes(src).len else s - d < std.mem.sliceAsBytes(out).len;
+    // Keep a small stripe in scratch, except when the whole source must be read before an overlapping write.
+    const stripe = if (alias) n_out else @min(n_out, 4);
+    const mid = try a.alloc(f32, n_in * stripe * ch);
+    var x0: usize = 0;
+    while (x0 < n_out) : (x0 += stripe) {
+        const width = @min(stripe, n_out - x0);
+        for (0..n_in) |y| for (taps[x0..][0..width], 0..) |t, x| {
+            tapChannels(src[y * n_in * ch ..], ch, t, mid[(y * width + x) * ch ..][0..ch]);
+        };
+        for (taps, 0..) |t, y| for (0..width) |x| {
+            tapChannels(mid[x * ch ..], width * ch, t, out[(y * n_out + x0 + x) * ch ..][0..ch]);
+        };
+    }
+}
+
+/// Rows [n_in^2, ch] bf16 shrunk to fp32 [n_out^2, ch] by the bicubic taps, along each row first, then down columns.
+pub fn bicubicGrid32(gpa: std.mem.Allocator, src: []const u16, n_in: usize, n_out: usize, ch: usize, out: []f32) !void {
+    try gridInto(gpa, src, n_in, n_out, ch, out);
 }
 
 /// bicubicGrid32, each value then rounded to bf16 (the tables the encoder adds).
 pub fn bicubicGrid(gpa: std.mem.Allocator, src: []const u16, n_in: usize, n_out: usize, ch: usize, out: []u16) !void {
-    const wide = try gpa.alloc(f32, out.len);
-    defer gpa.free(wide);
-    try bicubicGrid32(gpa, src, n_in, n_out, ch, wide);
-    for (out, wide) |*o, v| o.* = bf16(v);
+    try gridInto(gpa, src, n_in, n_out, ch, out);
 }
 
 /// Rows [n_in, ch] bf16 resized linearly to fp32 [n_out, ch]: output i at max(fma(scale, i + 0.5, -0.5), 0), fused.
@@ -146,4 +186,31 @@ test "uocr: the tile resizes give the release's fp32 bits (outputs of its resize
     var half: [5 * 5 * 2]u16 = undefined;
     try bicubicGrid(a, &grid, 9, 5, 2, &half);
     for (half, got) |h, v| try std.testing.expectEqual(bf16(v), h);
+}
+
+test "uocr: bicubic vector batches and the channel tail preserve scalar fp32 bits" {
+    const n_in = 9;
+    const n_out = 5;
+    const ch = 2 * lanes + 3;
+    var input: [n_in * n_in * ch]u16 = undefined;
+    for (&input, 0..) |*v, i| v.* = probe(i * 331 + i / ch);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const taps = try bicubicTaps(arena.allocator(), n_in, n_out);
+    var mid: [n_in * n_out * ch]f32 = undefined;
+    var want: [n_out * n_out * ch]f32 = undefined;
+    for (0..n_in) |y| for (taps, 0..) |t, x| {
+        scalarChannels(input[(y * n_in + t.lo) * ch ..], ch, t.w, mid[(y * n_out + x) * ch ..][0..ch]);
+    };
+    for (taps, 0..) |t, y| for (0..n_out) |x| {
+        scalarChannels(mid[(t.lo * n_out + x) * ch ..], n_out * ch, t.w, want[(y * n_out + x) * ch ..][0..ch]);
+    };
+    var got: [want.len]f32 = undefined;
+    try bicubicGrid32(std.testing.allocator, &input, n_in, n_out, ch, &got);
+    try std.testing.expectEqualSlices(u32, std.mem.bytesAsSlice(u32, std.mem.asBytes(&want)), std.mem.bytesAsSlice(u32, std.mem.asBytes(&got)));
+    var half: [want.len]u16 = undefined;
+    try bicubicGrid(std.testing.allocator, &input, n_in, n_out, ch, &half);
+    for (want, half) |f, h| try std.testing.expectEqual(bf16(f), h);
+    try bicubicGrid(std.testing.allocator, &input, n_in, n_out, ch, input[0..half.len]);
+    try std.testing.expectEqualSlices(u16, &half, input[0..half.len]);
 }
