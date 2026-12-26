@@ -8,7 +8,7 @@ const Constants = @import("depth.zig").Constants;
 pub const Cost = alloc.Cost;
 
 /// A shared forward's streams when neither the backend nor its host names a count (and the floor when the host does).
-pub const legacy_streams: u32 = 32;
+pub const legacy_streams: u32 = 64;
 
 pub const SharedPricePolicy = enum { require_table, flashnext_cuda_mtp };
 
@@ -64,7 +64,7 @@ pub const Model = struct {
     plain_share: bool = false, // width-one streams may share a forward without a wider per-stream window
     hidden_rows: bool = false, // the backend runs several streams' windows in one forward
     batch_rows: u32 = 0, // a shared forward's rows at most (0: 32)
-    max_streams: u32 = 0, // a shared forward's streams at most (0: 32, or the host's count by Config.streamsAtOnce)
+    max_streams: u32 = 0, // a shared forward's streams at most (0: 64, or the host's count by Config.streamsAtOnce)
     shared_costs: []const Cost = &.{}, // shared forwards' ms by total rows (timed at load)
     draft_probabilities: bool = false, // the head gives each drafted node's chance of landing
     granted_depth: bool = false, // with draft_probabilities: every stream drafts its last grant plus a slack
@@ -309,10 +309,10 @@ pub const Config = struct {
         c.lane_costs.deinit(gpa);
     }
 
-    /// A shared forward's streams: the backend's count, else the host's admitted streams within its rows (32 at least).
+    /// Shared-forward streams: backend count, else admitted streams within batch_rows (64 at least).
     pub fn streamsAtOnce(c: *const Config, admitted: u32) u32 {
         if (!c.host_streams) return c.batch_streams;
-        return @max(c.batch_streams, @min(admitted, c.batch_rows)); // up to 32 streams round as before
+        return @max(c.batch_streams, @min(admitted, c.batch_rows)); // up to 64 streams round together
     }
 
     /// Shared heads need measured prices unless the loader explicitly selects the untimed CUDA MTP profile.
