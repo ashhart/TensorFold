@@ -16,6 +16,7 @@ pub const Context = struct {
     raw_bytes: bool = false,
     spans: std.ArrayList(Span) = .empty,
     hits: std.ArrayList([2]usize) = .empty,
+    bpe: @import("model.zig").Model.BpeScratch = .{},
 };
 
 pub const Span = struct { start: usize, end: usize, matched: bool };
