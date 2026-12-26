@@ -170,3 +170,82 @@ test "decode turns Metaspace markers into spaces and strips the dummy prefix" {
     try u.decode(a, &.{ 1, 2 }, &out, .{ .strip_leading_space = false });
     try std.testing.expectEqualStrings(" Hello world", out.items);
 }
+
+test "duplicate matchable pieces keep the lowest id and empty pieces are skipped" {
+    const a = std.testing.allocator;
+    var match: [5]bool = undefined;
+    const pieces = [_][]const u8{ "<unk>", "", "ab", "ab", "a" };
+    var u = try build(a, &pieces, &.{ 0, -0.1, -1.0, -0.5, -2.0 }, all(true, &match), .{ .unk_id = 0 });
+    defer u.deinit(a);
+    try expectIds(&u, a, "ab", &.{2});
+    try expectIds(&u, a, "a", &.{4});
+}
+
+test "high-degree trie nodes resolve edges past the linear-scan threshold" {
+    const a = std.testing.allocator;
+    var pieces: [29][]const u8 = undefined;
+    var scores: [29]f64 = undefined;
+    var match: [29]bool = undefined;
+    var storage: [26][2]u8 = undefined;
+    pieces[0] = "<unk>";
+    scores[0] = 0;
+    match[0] = false;
+    pieces[1] = "p";
+    scores[1] = -5.0;
+    match[1] = true;
+    for (0..26) |i| {
+        storage[i] = .{ 'p', @intCast('a' + i) };
+        pieces[2 + i] = &storage[i];
+        scores[2 + i] = -1.0;
+        match[2 + i] = true;
+    }
+    pieces[28] = "z";
+    scores[28] = -2.0;
+    match[28] = true;
+    var u = try build(a, &pieces, &scores, &match, .{ .unk_id = 0 });
+    defer u.deinit(a);
+    try expectIds(&u, a, "pa", &.{2});
+    try expectIds(&u, a, "pm", &.{14});
+    try expectIds(&u, a, "pz", &.{27});
+    try expectIds(&u, a, "p0p~p!", &.{ 1, 0, 1, 0, 1, 0 });
+}
+
+test "long multi-byte inputs past the stack lattice threshold match repeated encoding" {
+    const a = std.testing.allocator;
+    var match: [4]bool = undefined;
+    const pieces = [_][]const u8{ "<unk>", "▁hi", "你好", "!" };
+    var u = try build(a, &pieces, &.{ 0, -1.0, -1.5, -0.5 }, all(true, &match), .{ .unk_id = 0 });
+    defer u.deinit(a);
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(a);
+    var want: std.ArrayList(u32) = .empty;
+    defer want.deinit(a);
+    for (0..80) |_| {
+        try long.appendSlice(a, "▁hi你好!");
+        try want.appendSlice(a, &.{ 1, 2, 3 });
+    }
+    try std.testing.expect(long.items.len > 512);
+    try expectIds(&u, a, long.items, want.items);
+}
+
+test "create and encode leak nothing on allocation failure" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ "<unk>", "a", "ab", "abc", "bc" };
+    const scores = [_]f64{ 0, -1.0, -1.5, -2.0, -1.2 };
+    const match = [_]bool{ false, true, true, true, true };
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = i });
+        const fa = failing.allocator();
+        if (build(fa, &pieces, &scores, &match, .{ .unk_id = 0 })) |built| {
+            var u = built;
+            defer u.deinit(fa);
+            var ids: std.ArrayList(u32) = .empty;
+            defer ids.deinit(fa);
+            u.encode(fa, "abcab", &ids) catch |err| if (!failing.has_induced_failure) return err;
+        } else |err| if (!failing.has_induced_failure) return err;
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(i > 3);
+}
