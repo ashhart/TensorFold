@@ -52,6 +52,50 @@ test "GGUF: every metadata type and borrowed arrays, including embedded zero tok
     try t.expectError(error.MissingArchitecture, doc.config());
 }
 
+test "GGUF: metadata prefix reuse keeps entries, suffix validation and tensor positions" {
+    var b = Fixture.init(1, 68);
+    b.array("early", .string, 2);
+    b.string("a\x00b");
+    b.string("second");
+    var last_key: usize = undefined;
+    for (0..65) |i| {
+        var buf: [4]u8 = undefined;
+        const key = try std.fmt.bufPrint(&buf, "k{d:0>3}", .{i});
+        last_key = b.len + @sizeOf(u64);
+        b.kv(key, .{ .uint32 = @intCast(i) });
+    }
+    const late_kind = b.len + @sizeOf(u64) + "late".len;
+    b.array("late", .string, 1);
+    b.string("suffix");
+    b.kv("general.alignment", .{ .uint32 = 64 });
+    b.tensor("weight", &.{1}, .f32, 0);
+    b.finish(64, 4);
+
+    {
+        var doc = try parse(&b);
+        defer doc.deinit();
+        try t.expectEqual(@as(usize, 68), doc.metadata.len);
+        try t.expectEqualStrings("a\x00b", (try doc.get("early").?.array.at(0)).string);
+        try t.expectEqualStrings("second", (try doc.get("early").?.array.at(1)).string);
+        for (0..65) |i| {
+            var buf: [4]u8 = undefined;
+            const key = try std.fmt.bufPrint(&buf, "k{d:0>3}", .{i});
+            try t.expectEqualStrings(key, doc.metadata[i + 1].key);
+            try t.expectEqual(@as(u32, @intCast(i)), doc.get(key).?.uint32);
+        }
+        try t.expectEqualStrings("suffix", (try doc.get("late").?.array.at(0)).string);
+        try t.expectEqual(@as(usize, 64), doc.alignment);
+        try t.expectEqualSlices(u8, b.slice()[b.len - 4 ..], doc.getTensor("weight").?.bytes);
+    }
+
+    @memcpy(b.bytes[last_key..][0..4], "k000");
+    try refused(&b, error.DuplicateMetadataKey);
+    b.set(u32, late_kind, 99);
+    var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    try t.expectError(error.UnknownMetadataType, g.Document.parse(failing.allocator(), b.slice(), .{}));
+    try t.expect(!failing.has_induced_failure);
+}
+
 test "GGUF: architecture scoped config, dimensions, rope, norm and complete tokenizer views" {
     var b = Fixture.init(0, 28);
     b.kv("general.architecture", .{ .string = "test" });
