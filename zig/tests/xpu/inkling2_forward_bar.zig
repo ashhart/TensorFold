@@ -70,6 +70,7 @@ pub fn Rig(comptime F: type, comptime S: type, comptime L: type) type {
     return struct {
         gpa: std.mem.Allocator,
         stream: @import("xpu").Stream,
+        ctx: *const @import("xpu").Context,
         loaded: L,
         k: *const F.Kernels,
         x: *const r.forward.Scratch,
@@ -130,7 +131,7 @@ fn verdict(name: []const u8, h: usize, a: *const Out, b: *const Out) bool {
 
 /// The residual stream before visit `v` of a one-window run, against the reference's `hidden_visit{v}_in`.
 pub fn trace(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
-    const F = r.forward.Forward(@import("inkling2_forward_dev.zig"));
+    const F = r.forward.Forward(r.dev);
     const gpa = rg.gpa;
     const n = ids.len;
     const h: usize = rg.hidden;
@@ -168,8 +169,107 @@ pub fn trace(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: 
     }
 }
 
+/// A prompt's four tap planes, row by row on the host, in windows of `size` rows (G4's source).
+fn tapsOf(rg: anytype, a: []const u32, size: u32, base: u64, plane: usize, out: [4][]u8) !void {
+    const F = r.forward.Forward(r.dev);
+    const h: usize = rg.hidden;
+    try rg.pool.reset(0);
+    var off: usize = 0;
+    while (off < a.len) {
+        const n: u32 = @intCast(@min(@as(usize, size), a.len - off));
+        const chain = [_]r.forward.Chain{.{ .slot = 0, .p0 = @intCast(off), .tokens = a[off..][0..n] }};
+        const tp: r.forward.Taps = .{ .base = base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 } };
+        try F.run(rg.k, rg.stream, rg.loaded, rg.state, rg.x, rg.ex, &chain, .{ .taps = tp });
+        try rg.stream.synchronize();
+        for (0..4) |t| try rg.stream.copy(out[t][off * h * 2 ..].ptr, @ptrFromInt(base + t * plane), n * h * 2);
+        try rg.stream.synchronize();
+        off += n;
+    }
+}
+
+/// G4: the four taps of every prompt row against the reference's dumps (rms relative error), and windows = steps.
+pub fn taps(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
+    const gpa = rg.gpa;
+    const n = ids.len;
+    const h: usize = rg.hidden;
+    const plane: usize = 64 * h * 2;
+    const dev = try @import("xpu").DeviceBuffer.alloc(rg.ctx, 4 * plane);
+    var buf = dev;
+    defer buf.free();
+    const a = try gpa.alloc(u32, n);
+    defer gpa.free(a);
+    for (a, ids) |*x, v| x.* = @intCast(v);
+    var win: [4][]u8 = undefined;
+    var one: [4][]u8 = undefined;
+    for (&win, &one) |*w, *o| {
+        w.* = try gpa.alloc(u8, n * h * 2);
+        o.* = try gpa.alloc(u8, n * h * 2);
+    }
+    defer for (win, one) |w, o| {
+        gpa.free(w);
+        gpa.free(o);
+    };
+    try tapsOf(rg, a, 64, @intFromPtr(buf.ptr), plane, win);
+    try tapsOf(rg, a, 1, @intFromPtr(buf.ptr), plane, one);
+    const names = [4][]const u8{ "hidden_visit05_in.npy", "hidden_visit23_in.npy", "hidden_visit41_in.npy", "hidden_final_norm_out.npy" };
+    var same = true;
+    for (0..4) |t| {
+        const want = try npyF32(gpa, io, ref, prompt, names[t]);
+        defer gpa.free(want);
+        var num: f64 = 0;
+        var den: f64 = 0;
+        var worst: f64 = 0;
+        for (0..n) |row| {
+            var rn: f64 = 0;
+            var rd: f64 = 0;
+            for (0..h) |c| {
+                const got: f32 = @bitCast(@as(u32, std.mem.readInt(u16, win[t][(row * h + c) * 2 ..][0..2], .little)) << 16);
+                const d: f64 = got - want[row * h + c];
+                rn += d * d;
+                rd += @as(f64, want[row * h + c]) * want[row * h + c];
+            }
+            num += rn;
+            den += rd;
+            if (rd > 0) worst = @max(worst, @sqrt(rn / rd));
+        }
+        const eq = std.mem.eql(u8, win[t], one[t]);
+        same = same and eq;
+        std.debug.print("G4 {s} tap {d}: rms relative error {d:.4}, worst row {d:.4}; windows of 64 = steps of 1: {s}\n", .{ prompt, t, @sqrt(num / den), worst, if (eq) "byte-identical" else "DIFFER" });
+    }
+    if (!same) return error.TapsDiffer;
+    // OPEN-1: each of our taps against every dump there is; the tap's own must be clearly the closest
+    const all = [_][]const u8{ "hidden_visit00_in.npy", "hidden_visit05_in.npy", "hidden_visit06_in.npy", "hidden_visit17_in.npy", "hidden_visit18_in.npy", "hidden_visit23_in.npy", "hidden_visit41_in.npy", "hidden_visit47_in.npy", "hidden_final_norm_out.npy" };
+    var placed = true;
+    for (0..4) |t| {
+        std.debug.print("G4 {s} our tap {d} against:", .{ prompt, t });
+        var own: f64 = std.math.inf(f64);
+        var other: f64 = std.math.inf(f64);
+        for (all) |nm| {
+            const want = npyF32(gpa, io, ref, prompt, nm) catch continue;
+            defer gpa.free(want);
+            var num: f64 = 0;
+            var den: f64 = 0;
+            for (0..n * h) |i| {
+                const got: f32 = @bitCast(@as(u32, std.mem.readInt(u16, win[t][2 * i ..][0..2], .little)) << 16);
+                const d: f64 = got - want[i];
+                num += d * d;
+                den += @as(f64, want[i]) * want[i];
+            }
+            const err = @sqrt(num / den);
+            if (std.mem.eql(u8, nm, names[t])) own = err else other = @min(other, err);
+            std.debug.print(" {s} {d:.3}", .{ nm["hidden_".len .. nm.len - 4], err });
+        }
+        std.debug.print("\n", .{});
+        if (!(own < other)) {
+            std.debug.print("G4 {s} our tap {d}: its own dump {d:.3} is not the strictly closest ({d:.3})\n", .{ prompt, t, own, other });
+            placed = false;
+        }
+    }
+    if (!placed) return error.TapPlacement;
+}
+
 pub fn run(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
-    const F = r.forward.Forward(@import("inkling2_forward_dev.zig"));
+    const F = r.forward.Forward(r.dev);
     const gpa = rg.gpa;
     const n = ids.len;
     const h: usize = rg.hidden;

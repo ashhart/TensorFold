@@ -27,6 +27,12 @@ pub const Stream = struct {
         try d.check(d.api.zeCommandListHostSynchronize(self.list, @import("std").math.maxInt(u64)), "zeCommandListHostSynchronize");
     }
 
+    /// True once everything queued has finished; on false the queued work may still run, so keep its buffers.
+    pub fn drained(self: Stream) bool {
+        const max = @import("std").math.maxInt(u64);
+        return self.ctx.d.api.zeCommandListHostSynchronize(self.list, max) == 0;
+    }
+
     /// Queues a copy; host memory must stay valid until the next synchronize.
     pub fn copy(self: Stream, dst: ?*anyopaque, src: ?*const anyopaque, n: usize) Error!void {
         if (n == 0) return;

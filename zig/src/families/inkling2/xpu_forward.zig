@@ -7,6 +7,7 @@ const loop = @import("xpu_loop.zig");
 const proj = glue.proj;
 const prompt_proj = @import("xpu_proj_prompt.zig");
 const sc = @import("xpu_forward_scratch.zig");
+const experts_max_rows = @import("xpu_experts.zig").max_rows;
 
 pub const Ptr = glue.Ptr;
 pub const Scratch = sc.Scratch;
@@ -31,10 +32,17 @@ pub const State = struct {
 pub const Experts = struct {
     ctx: *anyopaque,
     run: *const fn (ctx: *anyopaque, layer: u32, x: Ptr, pick: Ptr, rows: u32, eo: Ptr) anyerror!void,
+    decode_rows: u32, // calls of up to this many rows run with no host round trip, so a graph may capture them
 };
 
+/// A picture's rows (BF16 on the card) that replace the call's embedded rows from `row`.
+pub const ImageRows = struct { row: u32, rows: u32, ptr: Ptr };
+
+/// A draft head's tap rows: a slot's four planes (`flat`: one chain's, from `base`); `chains` bit i: chain i.
+pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32 = std.math.maxInt(u32), flat: bool = false };
+
 /// Logits of `heads` rows from `head0` (none: the final mix alone); `stop` > 0 leaves the stream before visit stop - 1.
-pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0 };
+pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0, images: []const ImageRows = &.{}, taps: ?Taps = null };
 
 fn p(a: u64) Ptr {
     return @ptrFromInt(a);
@@ -111,8 +119,21 @@ pub fn Forward(comptime Dev: type) type {
             return .{ .rows = rows, .streams = @intCast(chains.len), .tiles = @intCast(n_tiles), .last_pos = last, .prompt = prompt, .max_rows = widest };
         }
 
+        /// Tap `tap` of each wanted chain: its rows of `src` (rows of `h` bf16) into the slot's plane.
+        fn capture(s: Dev.Stream, tp: Taps, chains: []const Chain, src: Ptr, tap: usize, h: usize) !void {
+            var row: usize = 0;
+            for (chains, 0..) |ch, i| {
+                const n = ch.tokens.len;
+                defer row += n;
+                if (tp.chains >> @intCast(i) & 1 == 0) continue;
+                if (n > tp.rows) return error.Inkling2Taps;
+                const dst = tp.base + ((if (tp.flat) 0 else @as(usize, ch.slot) * 4) + tap) * tp.plane;
+                try Dev.copy(s, p(dst), glue.at(src, row * h * 2), n * h * 2);
+            }
+        }
+
         /// One weight over the rows: the decode projection up to `glue.proj_rows` rows, else the prompt one.
-        fn project(k: *const Kernels, s: Dev.Stream, w: glue.Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const proj.Run) !void {
+        pub fn project(k: *const Kernels, s: Dev.Stream, w: glue.Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const proj.Run) !void {
             if (rows <= glue.proj_rows) return G.project(&k.glue, s, w, x, out, cols, rows);
             const pk = if (k.prompt) |*pp| pp else return error.Inkling2PromptKernels;
             return pk.project(s, w, x, out, cols, rows, runs);
@@ -120,19 +141,70 @@ pub fn Forward(comptime Dev: type) type {
 
         /// The 48 visits and the final mix over the chains' rows (`loaded`: `Xpu.Loaded`); `head` asks for logits.
         pub fn run(k: *const Kernels, s: Dev.Stream, loaded: anytype, state: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head) !void {
+            if (comptime @hasDecl(Dev, "replay")) try Dev.replay.healthy();
             var recorded = state.*;
             if (!head.record) recorded.log = null;
             const st = &recorded;
+            const f = try stage(s, loaded.text.c.text, k.attn[1].geometry, st, x, chains);
+            if (comptime @hasDecl(Dev, "replay")) if (replayKey(st, head, f, chains, ex)) |key| {
+                if (try Dev.replay.play(s, key)) return;
+                if (Dev.replay.record(s, key)) {
+                    body(k, s, loaded, st, x, ex, chains, head, f) catch |e| {
+                        Dev.replay.drop(s);
+                        return e;
+                    };
+                    if (try Dev.replay.finish(s)) return;
+                }
+            };
+            return body(k, s, loaded, st, x, ex, chains, head, f);
+        }
+
+        /// A key fixes the call's launches: decode windows the grouped experts take with no readback, no pictures.
+        fn replayKey(st: *const State, head: Head, f: Frame, chains: []const Chain, ex: Experts) ?Dev.replay.Key {
+            if (f.prompt or f.rows > @min(experts_max_rows, ex.decode_rows)) return null;
+            if (head.images.len != 0 or head.stop != 0) return null;
+            var taps: ?Dev.replay.Taps = null;
+            if (head.taps) |tp| {
+                if (tp.flat) return null;
+                var t: Dev.replay.Taps = .{ .base = tp.base, .plane = tp.plane, .rows = tp.rows, .visits = tp.visits, .chains = tp.chains, .slots = @splat(0), .lens = @splat(0) };
+                for (chains, 0..) |ch, i| {
+                    t.slots[i] = @intCast(ch.slot);
+                    t.lens[i] = @intCast(ch.tokens.len);
+                }
+                taps = t;
+            }
+            const last = @as(usize, f.last_pos) + 1;
+            return .{
+                .taps = taps,
+                .rows = f.rows,
+                .streams = f.streams,
+                .tiles = f.tiles,
+                .max_rows = f.max_rows,
+                .heads = head.heads,
+                .head0 = head.head0,
+                .record = head.record,
+                .global_stride = attention.slotsFor(st.global, last),
+                .sliding_stride = attention.slotsFor(st.sliding, last),
+            };
+        }
+
+        fn body(k: *const Kernels, s: Dev.Stream, loaded: anytype, st: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head, f: Frame) !void {
             const w = &loaded.text;
             const c = w.c.text;
             const g = k.glue.geometry;
             const lp = c.loop orelse return error.Inkling2LoopRequired;
-            const f = try stage(s, c, k.attn[1].geometry, st, x, chains);
             const rows = f.rows;
             const h: usize = g.hidden;
             const rb = @as(usize, rows) * h * 2;
             const fb = @as(usize, rows) * h * 4;
             try G.embed(&k.glue, s, rows, x.ids, p(w.embed), p(w.embed_norm), x.partial[0], c.eps);
+            if (head.images.len > 0) {
+                if (chains.len != 1) return error.Inkling2ImageRows;
+                for (head.images) |im| {
+                    if (!imageFits(im.row, im.rows, rows)) return error.Inkling2ImageRows;
+                    try Dev.copy(s, @ptrFromInt(@intFromPtr(x.partial[0]) + @as(usize, im.row) * h * 2), im.ptr, @as(usize, im.rows) * h * 2);
+                }
+            }
             var cur: usize = 0;
             var n_blocks: u32 = 0;
             var core_bounds: u32 = 0;
@@ -148,6 +220,7 @@ pub fn Forward(comptime Dev: type) type {
                     try Dev.copy(s, partial, x.prelude, rb);
                     n_blocks = 1;
                 }
+                if (head.taps) |tp| for (tp.visits, 0..) |tv, tap| if (tv == vi) try capture(s, tp, chains, partial, tap, h);
                 if (head.stop != 0 and vi + 1 == head.stop) break;
                 const messages = visit.hasMessages();
                 if (messages and visit.layer == lp.core_start) try L.message(&k.loop, s, .{
@@ -175,7 +248,7 @@ pub fn Forward(comptime Dev: type) type {
                 const sep = global or messages;
                 if (messages) {
                     try G.mix(&k.glue, s, .{ .rows = rows, .blocks = n_blocks, .states = x.blocks, .p16 = partial, .query = query, .queries = nq, .h = x.raw, .norm_w = p(norms[0]), .norm_stride = norm_stride, .rinv = x.rinv });
-                    for (0..3) |role| try gate(k, s, lw, x, rows, role, msg, mrinv, if (global) role else 0, global);
+                    try gates3(k, s, lw, x, rows, msg, mrinv, global);
                     try G.mix(&k.glue, s, .{ .rows = rows, .blocks = 0, .states = null, .p32 = x.hp, .queries = 3, .norm_w = p(norms[0]), .norm_stride = norm_stride, .out = x.xn });
                 } else {
                     try G.mix(&k.glue, s, .{
@@ -290,7 +363,7 @@ pub fn Forward(comptime Dev: type) type {
                 }
             }
             if (head.stop != 0) return Dev.copy(s, x.hidden, x.partial[cur], rb);
-            if (head.heads == 0) return;
+            if (head.heads == 0 and head.taps == null) return;
             const norm: u64 = w.norm;
             try G.mix(&k.glue, s, .{
                 .rows = rows,
@@ -304,6 +377,8 @@ pub fn Forward(comptime Dev: type) type {
                 .norm_stride = 0,
                 .out = x.hidden,
             });
+            if (head.taps) |tp| try capture(s, tp, chains, x.hidden, 3, h);
+            if (head.heads == 0) return;
             const unembed: glue.Weight = .{ .w = p(w.unembed), .tiles = p(loaded.head_tiles), .n_tiles = g.vocab / 16 };
             try G.head(&k.glue, s, .{
                 .rows = head.heads,
@@ -334,6 +409,45 @@ pub fn Forward(comptime Dev: type) type {
         fn convLog(st: *const State, g: glue.Geometry, visit: u32, kind: u32) Ptr {
             if (st.log == null) return null;
             return at(st.log, g.logOffset(visit, kind, st.slots));
+        }
+
+        /// The attention, key and value gates as one down and one output launch when their weights are adjacent.
+        fn gates3(k: *const Kernels, s: Dev.Stream, lw: anytype, x: *const Scratch, rows: u32, msg: Ptr, mrinv: Ptr, stacked: bool) !void {
+            const g = k.loop.geometry;
+            const ctl = lw.controllers;
+            const down_gate = g.downBytes() / loop.per_layer;
+            const up_gate = g.upBytes() / loop.per_layer;
+            for (1..3) |r| {
+                if (ctl[r].down != ctl[0].down + r * down_gate or ctl[r].forget != ctl[0].forget + r * up_gate or ctl[r].gain != ctl[0].gain + r * up_gate) {
+                    for (0..3) |role| try gate(k, s, lw, x, rows, role, msg, mrinv, if (stacked) role else 0, stacked);
+                    return;
+                }
+            }
+            try L.gateDown(&k.loop, s, .{
+                .rows = rows,
+                .gates = 3,
+                .g0 = 0,
+                .h = x.raw,
+                .h_stride = if (stacked) @as(i64, rows) * g.hidden else 0,
+                .rh = x.rinv,
+                .rh_stride = if (stacked) @as(i64, rows) else 0,
+                .m = msg,
+                .rm = mrinv,
+                .d = p(ctl[0].down),
+                .gout = x.gout,
+            });
+            try L.gateUp(&k.loop, s, .{
+                .rows = rows,
+                .gates = 3,
+                .g0 = 0,
+                .gin = x.gout,
+                .forget = p(ctl[0].forget),
+                .gain = p(ctl[0].gain),
+                .h = x.raw,
+                .h_stride = if (stacked) @as(i64, rows) * g.hidden else 0,
+                .m = msg,
+                .out = x.hp,
+            });
         }
 
         /// One message gate (attention, key, value or mlp) over the raw mixed rows: down, then its output into `hp`.
@@ -402,4 +516,9 @@ pub fn Forward(comptime Dev: type) type {
 
         pub const Images = struct { glue: []const u8, loop: []const u8, attention: [2][]const u8, proj_p: []const u8 };
     };
+}
+
+/// A picture's `n` rows from `row` lie within a chunk of `rows`, compared without the sum (which may wrap in u32).
+pub fn imageFits(row: u32, n: u32, rows: u32) bool {
+    return n != 0 and row <= rows and n <= rows - row;
 }
