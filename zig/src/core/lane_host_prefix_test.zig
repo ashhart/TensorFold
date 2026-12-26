@@ -119,6 +119,7 @@ const Exports = struct {
 
 const Setup = struct {
     discover: bool = false,
+    discover_raw_grid: bool = false,
     private: bool = false,
     slots: usize = 64,
     wait_ms: ?u32 = null, // null: the default bound
@@ -189,6 +190,7 @@ fn fanout(su: Setup, out: *Run) !void {
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 8, .decode_share = su.decode_share });
     host.cache = &store;
     host.prefix.discover = su.discover;
+    host.prefix.discover_raw_grid = su.discover_raw_grid;
     host.prefix.tree_enabled = su.tree;
     store.most = su.slots;
     if (su.wait_ms) |ms| host.prefix.ns = @as(i96, ms) * std.time.ns_per_ms;
@@ -431,6 +433,23 @@ test "prefix fork: respect separate owners, disabled waits and empty slot budget
         try std.testing.expectEqual(0, r.waits);
         try std.testing.expectEqualSlices(?u32, &.{ 0, 0, 0, 0, 0 }, r.cached[0..5]);
     }
+}
+
+test "prefix fork: the raw grid shares an existing cut and bypasses explicit chunk starts" {
+    var cold: Run = .{};
+    defer cold.deinit();
+    try fanout(.{ .requests = 2, .shared = 0 }, &cold);
+    var grid: Run = .{};
+    defer grid.deinit();
+    try fanout(.{ .requests = 2, .shared = 0, .discover_raw_grid = true }, &grid);
+    try std.testing.expectEqualSlices(?u32, &.{ 0, cut }, grid.cached[0..2]);
+    try std.testing.expectEqual(1, grid.waits);
+    for (0..2) |i| try std.testing.expectEqualSlices(u32, cold.boxes[i].tokens.items, grid.boxes[i].tokens.items);
+    var starts: Run = .{};
+    defer starts.deinit();
+    try fanout(.{ .requests = 2, .shared = 0, .discover_raw_grid = true, .twin = 1, .twin_chunks = &.{512} }, &starts);
+    try std.testing.expectEqualSlices(?u32, &.{ 0, 0 }, starts.cached[0..2]);
+    try std.testing.expectEqual(0, starts.waits);
 }
 
 test "prefix fork: cancelling a producer does not strand its waiter" {
