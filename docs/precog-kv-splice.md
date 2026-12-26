@@ -4,11 +4,13 @@ TensorFold's single-Mac Flash Next Metal backend (`Qwen3.8-Flash-Next` / `Qwen4-
 
 ## Operator Opt-In & Security Boundaries
 
-- **Explicit server opt-in:** Disabled by default. Start `tensorfold serve` with `--precog-dir DIR` to enable request-local splice/capture confined to a single operator-chosen directory.
-- **Engine & mode gating:** Supported only on single-Mac Flash Next Metal engines (`--tp 1`, no `--speed-up`). Passing `--precog-dir` to unsupported engines is refused at startup; sending `precog_*` fields when disabled or unsupported returns HTTP `400`.
+- **Explicit server opt-in:** Disabled by default. Start `tensorfold serve` with `--precog-dir DIR` to enable request-local splice/capture confined to a single operator-chosen directory. Startup verifies that `DIR` exists and opens as an accessible directory.
+- **Engine & mode gating:** Supported only on single-Mac Flash Next Metal engines (`--tp 1`, no `--speed-up`, no external `--drafter`). Passing `--precog-dir` to unsupported engines is refused at startup; sending `precog_*` fields when disabled or unsupported returns HTTP `400`.
+- **Text-only requests:** Requests with image, video, or audio inputs are refused with HTTP `400` (`PrecogUnsupportedMedia`), because external splice resumes past prefill before vision-tower rows are bound.
 - **Confidential & witness exclusion:** `--precog-dir` is refused under `--confidential` and excluded from `--execution-witness`.
-- **Basename-only confinement & safe POSIX opens:** Request fields accept basename-only filenames (rejecting `/`, `\`, `..`, `.`, NULs, and names > 255 bytes). Files are opened relative to `--precog-dir` via `openat` with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, verified as regular files (`S_ISREG`) via `fstat`/`statx`, and truncated via `ftruncate` only after verification.
+- **Basename-only confinement & safe POSIX opens:** Request fields accept basename-only filenames (rejecting `/`, `\`, `..`, `.`, NULs, and names > 255 bytes). Files are opened relative to `--precog-dir` via `openat` with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, verified as regular files (`S_ISREG`) via `fstat`/`statx`, and truncated via `ftruncate` only after verification. Captures may overwrite existing regular files inside `--precog-dir`; symlinks, FIFOs, and directories are refused without modification.
 - **No shared prompt-cache pollution:** Spliced and captured requests skip shared prompt-cache keeps across both single-lane (`flashnext_host.zig`) and multi-lane batch (`lane_stream.zig` / `lane_host_reply_keep.zig` / `lane_job.zig`) paths.
+- **Batch splice prefix note:** On the multi-lane batch path, `[0, begin)` prefills synchronously inside `prefill_metal.begin`; keep `begin` small (e.g. `0` or a short system prefix) when sharing a multi-lane server.
 
 ## Strict Exactness & Refusal Contract
 

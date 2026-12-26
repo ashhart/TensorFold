@@ -147,6 +147,7 @@ fn readFull(fd: platform.c.fd_t, dst: []u8) !void {
     while (done < dst.len) {
         const chunk = @min(dst.len - done, 1 << 28);
         const n = platform.c.read(fd, dst.ptr + done, chunk);
+        if (n < 0 and platform.c.errno(n) == .INTR) continue;
         if (n <= 0) return error.PrecogSpliceRead;
         done += @intCast(n);
     }
@@ -157,6 +158,7 @@ fn writeFull(fd: platform.c.fd_t, src: []const u8) !void {
     while (done < src.len) {
         const chunk = @min(src.len - done, 1 << 28);
         const n = platform.c.write(fd, src.ptr + done, chunk);
+        if (n < 0 and platform.c.errno(n) == .INTR) continue;
         if (n <= 0) return error.PrecogSpliceWrite;
         done += @intCast(n);
     }
@@ -390,19 +392,23 @@ pub fn applySplice(
     } else if (at == 0) {
         m.reset();
     }
-    while (at < begin) {
-        const call = e.chunkCall(begin - at);
-        const ps = [2]*fz.Prompt{ e.pr, e.pr2 };
-        _ = try fz.Prompt.chunkMarked(ps[0..call.parts], m, e.gpa, prompt[at .. at + call.rows], &.{});
-        if (m.has_mtp) {
-            const segments = @import("../../core/segments.zig");
-            for (ps[0..call.parts], 0..) |p, k| {
-                const s = at + segments.start(call.rows, call.parts, k);
-                const n = segments.rows(call.rows, call.parts, k);
-                if (s + n < prompt.len) try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + n], p.last);
+    if (at < begin) {
+        if (comptime @hasDecl(mtl, "flashnext_recording")) {
+            return error.PrecogSpliceBounds;
+        } else while (at < begin) {
+            const call = e.chunkCall(begin - at);
+            const ps = [2]*fz.Prompt{ e.pr, e.pr2 };
+            _ = try fz.Prompt.chunkMarked(ps[0..call.parts], m, e.gpa, prompt[at .. at + call.rows], &.{});
+            if (m.has_mtp) {
+                const segments = @import("../../core/segments.zig");
+                for (ps[0..call.parts], 0..) |p, k| {
+                    const s = at + segments.start(call.rows, call.parts, k);
+                    const n = segments.rows(call.rows, call.parts, k);
+                    if (s + n < prompt.len) try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + n], p.last);
+                }
             }
+            at += call.rows;
         }
-        at += call.rows;
     }
 
     for (m.activeLayers()) |*L| if (!L.linear) {
@@ -427,7 +433,12 @@ pub fn applySplice(
     try readFull(opened.fd, m.ple.cin.b.contents()[m.ple.cin.off .. m.ple.cin.off + tail]);
 
     var extra: [1]u8 = undefined;
-    if (platform.c.read(opened.fd, &extra, 1) != 0) return error.PrecogSizeMismatch;
+    while (true) {
+        const n = platform.c.read(opened.fd, &extra, 1);
+        if (n < 0 and platform.c.errno(n) == .INTR) continue;
+        if (n != 0) return error.PrecogSizeMismatch;
+        break;
+    }
 
     m.pos = end;
     if (end >= 2) {
