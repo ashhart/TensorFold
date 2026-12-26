@@ -4,7 +4,11 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "common/reduce.cuh"
+
 namespace ling_dspark {
+
+using tf_common::warp_sum;
 
 struct PickPair {
   float val;
@@ -12,12 +16,6 @@ struct PickPair {
 };
 
 __device__ __forceinline__ float bf(__nv_bfloat16 x) { return __bfloat162float(x); }
-
-__device__ __forceinline__ float warp_sum(float v) {
-#pragma unroll
-  for (int o = 16; o >= 1; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-  return v;
-}
 
 __device__ __forceinline__ bool better(float v, int id, float bv, int bi) {
   return (v > bv) || (v == bv && id < bi);
