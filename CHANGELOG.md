@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal EXL3: add 0-ULP Metal 3.2 pre-encoded small-row, LM-head, h8 DSpark, and 32-col coalesced MoE Ozaki decode/verify kernels decoupled from TF_EXL3_PREFILL_TENSOROPS (#11889). Thanks to @EugeneClaw.
+
 - perf(dsv41): reuse `prefillPrice` index growth priced at `full` across smaller adaptive prefill steps (#12097). Thanks to @joshuaswarren.
 
 - vulkan_tf: leave emulated cooperative matrices off by default on pre-Xe2 Intel iGPUs
