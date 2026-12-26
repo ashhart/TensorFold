@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(json): write token-ID JSON in `ids_json.write` two decimal digits at a time into one preallocated buffer, byte-identical output (#12088). Thanks to @joshuaswarren.
+
 - perf(tfdelta): vectorize byte/bit-plane transposes, cache-line tiling, and zero-run scans, byte-identical output (#12087). Thanks to @joshuaswarren.
 
 - perf(nvfp4): decode mapped PLE rows in vector groups, bit-exact with `Table.gather` (#12086). Thanks to @joshuaswarren.
