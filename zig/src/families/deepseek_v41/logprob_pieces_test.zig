@@ -108,16 +108,44 @@ test "DeepSeek logprobs: a prompt-row pass fills the first reply row from the sa
     }
 }
 
-test "DeepSeek prompt rows: steps and the phase wrapper do not advertise them, whole prompts do" {
+test "DeepSeek prompt rows: whole prompts and steps advertise a target's rows; the phase wrapper does not" {
     var target: Target = .{};
     var pass: @import("draft/drive.zig").NoDraft = .{};
     var prices = try @import("draft/costs.zig").defaults(a, 64);
     defer prices.deinit(a);
-    for ([_]bool{ false, true }) |steps| {
-        const x = try @import("draft/lanes.zig").Lanes.init(a, target.rowsTarget(), pass.pass(), prices, .{ .shape = .{}, .slots = 1, .steps = steps });
+    for ([_]bool{ false, true }) |steps| for ([_]bool{ false, true }) |rows| {
+        const tgt = if (rows) target.rowsTarget() else target.target();
+        const x = try @import("draft/lanes.zig").Lanes.init(a, tgt, pass.pass(), prices, .{ .shape = .{}, .slots = 1, .steps = steps });
         defer x.deinit();
-        try std.testing.expectEqual(!steps, x.backend().vtable.prompt_rows);
-    }
+        try std.testing.expectEqual(rows, x.backend().vtable.prompt_rows);
+        try std.testing.expectEqual(steps, x.backend().vtable.prefill_step != null);
+    };
     var timed: @import("phases_timed.zig").TimedTarget = .{ .inner = target.rowsTarget(), .p = undefined, .gpa = a, .io = std.testing.io };
     try std.testing.expect(timed.target().vtable.prompt_rows == null);
+}
+
+test "DeepSeek prompt rows: under steps a prompt asking for them runs whole in one step, others step (#11854)" {
+    var target: Target = .{};
+    var pass: @import("draft/drive.zig").NoDraft = .{};
+    var prices = try @import("draft/costs.zig").defaults(a, 64);
+    defer prices.deinit(a);
+    const x = try @import("draft/lanes.zig").Lanes.init(a, target.rowsTarget(), pass.pass(), prices, .{ .shape = .{}, .slots = 1, .steps = true, .step_rows = 1 });
+    defer x.deinit();
+    const b = x.backend();
+    const step = b.vtable.prefill_step.?;
+    // one-row steps: the scored prompt still opens in its first call, every row scored (Target.finish refuses)
+    var scored = try lanes.Stream.init(a, .{ .id = "scored", .prompt = &.{ 3, 2, 1, 4 }, .max_new = 2, .prompt_logprobs = 5 });
+    defer scored.deinit(a);
+    try std.testing.expect(try step(b.ptr, &scored, 1));
+    try std.testing.expectEqual(@as(usize, 3), scored.prompt_rows.items.len);
+    for (scored.prompt_rows.items, [_]u32{ 2, 1, 4 }) |row, id| try std.testing.expectEqual(id, row.token);
+    try std.testing.expectEqual(@as(u64, 4), scored.fill_at.load(.monotonic));
+    b.vtable.release(b.ptr, &scored);
+    // the same prompt without rows asked: a piece a call
+    var plain = try lanes.Stream.init(a, .{ .id = "plain", .prompt = &.{ 3, 2, 1, 4 }, .max_new = 2 });
+    defer plain.deinit(a);
+    try std.testing.expect(!try step(b.ptr, &plain, 1));
+    try std.testing.expectEqual(@as(u64, 1), plain.fill_at.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 0), plain.prompt_rows.items.len);
+    b.vtable.release(b.ptr, &plain);
 }
