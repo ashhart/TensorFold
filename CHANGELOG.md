@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: index Tekken specials, add ASCII splitter fast paths, and pack vocab slab (#12021).
+
 - Tokenizer: replace Unigram hash-map trie with compact CSR trie and stack lattice (#12014).
 
 - Checkpoint: skip redundant shard-header pass when bindings cover every tensor (#12012).
