@@ -8,8 +8,7 @@ const hy4 = tf.hy4_flash;
 const pc = api.prompt_cache;
 const disk = @import("hy4_disk.zig");
 const cache_fit = @import("cache_fit.zig");
-const default_context: u32 = 131072;
-const most_context = hy4.cache_slots.most_context;
+const contextFor = @import("hy4_context.zig").contextFor;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -88,12 +87,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "Hy4-flash's disk conversation states need --learn-dir (or --spill-gib's store): serve with a disk directory or without --learn-conversations";
         return null;
     }
-    const asked: i64 = o.context orelse default_context;
-    if (asked < 4096 or asked > most_context) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d}: the native Hy4-flash engine serves 4,096 to {d} tokens", .{ asked, most_context });
-        return null;
-    }
-    const capacity = hy4.cache_slots.of(@intCast(asked));
+    const asked = try contextFor(a, io, o, problem) orelse return null;
+    const capacity = hy4.cache_slots.of(asked);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity }) catch |err| {
@@ -101,7 +96,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     };
     errdefer metal.deinit();
-    std.log.info("hy4: {d}-token window, {d:.1} GiB of caches a stream", .{ asked, @as(f64, @floatFromInt(metal.cacheBytes(capacity))) / (1 << 30) });
+    const stream_bytes = metal.cacheBytes(capacity) + metal.scores.length();
+    std.log.info("hy4: {d}-token window, {d:.1} GiB of caches and index scores a stream", .{ asked, @as(f64, @floatFromInt(stream_bytes)) / (1 << 30) });
     try metal.warm();
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -113,7 +109,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = @intCast(asked), .prefill_step = hy4.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = hy4.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true });
     var why: []const u8 = "";
     const plan = cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, metal.device.maxWorkingSet() -| metal.device.allocated() -| cache_fit.MARGIN, 0, a, &why, "") catch |err| {
         if (err == error.CacheOverCap) problem.* = why;
@@ -132,7 +128,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
             problem.* = "Hy4-flash's disk conversation states need a nonzero --prompt-cache-gib beside their disk store";
             return null;
         };
-        try disk.attach(metal, io, a, o, o.learn.?, store, @intCast(asked));
+        try disk.attach(metal, io, a, o, o.learn.?, store, asked);
     }
     // weights, scratch and the kept caches in one residency set: idle GPU pages otherwise cost seconds to come back
     var list: std.ArrayList(mtl.Buffer) = .empty;
@@ -188,8 +184,9 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.record.deinit();
     }
 
+    /// Every word names its layer and its own place in the buffer, so no two rows are alike.
     fn paint(buffer: mtl.Buffer, salt: u8) void {
-        for (buffer.contents()[0..buffer.length()], 0..) |*byte, i| byte.* = salt +% @as(u8, @truncate(i));
+        for (buffer.slice(u32, buffer.length() / 4), 0..) |*word, i| word.* = @as(u32, salt) << 24 | @as(u32, @intCast(i));
     }
 
     fn paintCache(self: *Self) void {
@@ -523,6 +520,7 @@ fn slidingWindowLifecycle() !void {
     const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
     const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
     try std.testing.expectEqualSlices(u8, old[base * row .. at * row], new[0 .. (at - base) * row]);
+    @memset(new[(at - base) * row ..], 0xa5); // the move leaves old rows behind; reading them must show
 
     // a saved state is the same bytes either way, and comes back with its rows at slot 0
     const expected = try hy4.snapshot.save(&control.metal, control.cache, at);
@@ -530,9 +528,12 @@ fn slidingWindowLifecycle() !void {
     const saved = try hy4.snapshot.save(&moved.metal, moved.cache, at);
     defer hy4.snapshot.drop(&moved.metal, saved);
     try std.testing.expectEqualSlices(u8, expected.buf.contents()[0..expected.bytes], saved.buf.contents()[0..saved.bytes]);
+    const tail = hy4.snapshot_layout.tailStart(at);
+    const l = try hy4.snapshot_layout.layout(hy4.snapshot.spec(&moved.metal), at);
+    try std.testing.expect(moved.cache.base != 0 and tail > moved.cache.base);
+    try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], saved.buf.contents()[l.metadata..][0..l.tail]);
     moved.scramble();
     try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
-    const tail = hy4.snapshot_layout.tailStart(at);
     try std.testing.expectEqual(tail, moved.cache.base);
     try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], new[0 .. (at - tail) * row]);
 
@@ -560,4 +561,8 @@ test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk
         return;
     }
     return error.SkipZigTest;
+}
+
+test {
+    _ = @import("hy4_context.zig");
 }
