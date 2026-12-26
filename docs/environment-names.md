@@ -480,6 +480,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_KV_CHECK_POOL_TOKENS` | tool | other |
 | `TF_DSV41_KV_CHECK_TOPP` | tool | other |
 | `TF_DSV41_KV_NORM_STORE` | tool, test | other |
+| `TF_DSV41_KV_PLAN_PREVIEW` | tool, test | other |
 | `TF_DSV41_KV_SKIP_CLEAN_SYNC` | tool, test | other |
 | `TF_DSV41_KV_SPLIT` | tool, test | other |
 | `TF_DSV41_KV_SPLIT_COMPACT` | tool, test | other |

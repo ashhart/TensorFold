@@ -40,6 +40,7 @@ test {
     _ = @import("dsv41_handoff.zig");
     _ = @import("refusal_hints.zig");
     _ = @import("doctor.zig");
+    _ = @import("doctor_golden10_test.zig"); // needs `core`, which the doctor-only test roots lack
     _ = @import("update_test.zig");
     _ = @import("cluster_wizard_test.zig");
     _ = @import("refusal_hints_test.zig");

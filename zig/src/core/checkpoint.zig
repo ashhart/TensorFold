@@ -10,6 +10,7 @@ const fitq = @import("fitq.zig");
 
 pub const cache = @import("checkpoint_cache.zig");
 pub const coded = @import("checkpoint_coded.zig");
+pub const entropy = @import("checkpoint_entropy.zig");
 pub const fitq_model = @import("checkpoint_fitq.zig");
 pub const direct = @import("checkpoint_direct.zig");
 pub const Tensor = st.Tensor;
@@ -52,6 +53,8 @@ pub const Checkpoint = struct {
     copies: ?*const std.StringHashMapUnmanaged([]const u8) = null,
     /// DFloat11 groups answered under their members' weight names (`coded.attach`); null: every name is a header's.
     coded: ?*coded.Coded = null,
+    /// Entropy-coded MXFP4 and FP8 groups (checkpoint_entropy), attached by every opener; null: none in the files.
+    entropy: ?*entropy.Entropy = null,
     /// A FITQ model's records (`checkpoint_fitq.open`), coded ones included; `get` answers the `exact` ones.
     fitq: ?fitq.Index = null,
 
@@ -82,6 +85,7 @@ pub const Checkpoint = struct {
             ck.files.appendAssumeCapacity(f);
             try bound.verifyShardBytes(i, f.map.memory);
         }
+        try entropy.attach(&ck, 0);
         if (bound.stampedIndex()) |text| try @import("checkpoint_bindings.zig").validateText(scratch, text, names, ck.files.items, &.{});
         try bound.referenced();
         return ck;
@@ -101,6 +105,7 @@ pub const Checkpoint = struct {
         try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
         for (plan.paths) |p| ck.files.appendAssumeCapacity(try st.File.openPrefixes(gpa, io, p, prefixes));
         try plan.bind(ck.files.items, prefixes);
+        try entropy.attach(&ck, 0);
         return ck;
     }
 
@@ -118,6 +123,7 @@ pub const Checkpoint = struct {
             ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
         }
         try plan.bind(ck.files.items, &.{});
+        try entropy.attach(&ck, 0);
         return ck;
     }
 
@@ -141,6 +147,7 @@ pub const Checkpoint = struct {
         var buf: [320]u8 = undefined;
         const name = try self.scoped(&buf, short);
         for (self.files.items) |*f| if (try f.readAt(self.io, name, from, dest)) return;
+        if (self.entropy) |e| if (e.holds(name)) return entropy.refuseRange(name);
         std.log.err("checkpoint has no tensor {s}", .{name});
         return error.MissingTensor;
     }
@@ -153,6 +160,7 @@ pub const Checkpoint = struct {
             try self.used.put(self.gpa, f.names.getKey(name).?, {});
             return loc;
         };
+        if (self.entropy) |e| if (e.holds(name)) return entropy.refuseRange(name);
         std.log.err("checkpoint has no tensor {s}", .{name});
         return error.MissingTensor;
     }
@@ -164,10 +172,12 @@ pub const Checkpoint = struct {
         defer self.gpa.free(path);
         try self.files.ensureUnusedCapacity(self.gpa, 1);
         self.files.appendAssumeCapacity(try st.File.open(self.gpa, self.io, path));
+        try entropy.attach(self, self.files.items.len - 1);
     }
 
     pub fn close(self: *Checkpoint) void {
         if (self.coded) |c| c.deinit(self.gpa);
+        if (self.entropy) |e| e.deinit(self.gpa);
         for (self.files.items) |*f| f.close(self.io);
         self.files.deinit(self.gpa);
         self.used.deinit(self.gpa);
@@ -180,7 +190,7 @@ pub const Checkpoint = struct {
         return self.find(try self.scoped(&buf, short), null);
     }
 
-    /// The tensor a header names `name` (the full name), marked as used; null when no file holds it.
+    /// The tensor a header names `name` (the full name), or an entropy-coded group's, marked as used; else null.
     pub fn stored(self: *Checkpoint, name: []const u8) !?Tensor {
         for (self.files.items) |*f| if (f.names.getEntry(name)) |kv| {
             const key = kv.key_ptr.*;
@@ -194,7 +204,7 @@ pub const Checkpoint = struct {
                 return t;
             }
         };
-        return null;
+        return if (self.entropy) |e| e.get(self, name) else null;
     }
 
     /// A header's tensor, else a coded one in `shape` (its loader's shape for the name without one).
@@ -221,6 +231,7 @@ pub const Checkpoint = struct {
         var buf: [320]u8 = undefined;
         const name = self.scoped(&buf, short) catch return false;
         for (self.files.items) |*f| if (f.names.contains(name)) return true;
+        if (self.entropy) |e| if (e.holds(name)) return true;
         return if (self.coded) |c| c.names.contains(name) else false;
     }
 

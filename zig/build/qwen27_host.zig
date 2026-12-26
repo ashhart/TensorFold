@@ -16,6 +16,12 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
     const mixed = b.createModule(.{ .root_source_file = b.path("zig/qwen27_mixed_host.zig"), .target = b.graph.host, .imports = &.{.{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) }} });
     mixed.addImport("core", mixed);
     b.step("test-qwen27-mixed-host", "The production attention projection stage has no slice dispatch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mixed, .filters = &.{"qwen27 mixed:"} })).step);
+    const yarn_precise = b.step("test-qwen27-yarn-precise-host", "Qwen27 Metal YaRN RoPE's precise sine and cosine, plain RoPE's main calls, Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen27_yarn_precise_host.zig"), .target = b.graph.host, .optimize = mode }) }));
+        yarn_precise.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
     const loop_cfg = b.createModule(.{ .root_source_file = b.path("zig/sensenova_loop_config_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     loop_cfg.addImport("core", loop_cfg);
     const loop_cfg_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_cfg, .filters = &.{"SenseNova loop config table:"} }));

@@ -26,11 +26,15 @@ const Dev = struct {
     var launches: std.ArrayList(Launch) = .empty;
     var copies: usize = 0;
     var puts: std.ArrayList(usize) = .empty;
+    const Move = struct { dst: usize, src: usize, n: usize, after: usize }; // `after`: launches before the copy
+    var moves: [4096]Move = undefined;
+    var n_moves: usize = 0;
 
     fn reset() void {
         made = 0;
         launches.clearRetainingCapacity();
         puts.clearRetainingCapacity();
+        n_moves = 0;
         copies = 0;
     }
 
@@ -48,8 +52,10 @@ const Dev = struct {
     pub fn dispatch(kern: Kernel, _: Stream, grid: [3]u32, _: anytype) !void {
         try launches.append(t.allocator, .{ .name = names[kern.id], .grid = grid });
     }
-    pub fn copy(_: Stream, _: ?*anyopaque, _: ?*anyopaque, _: usize) !void {
+    pub fn copy(_: Stream, dst: ?*anyopaque, src: ?*anyopaque, n: usize) !void {
         copies += 1;
+        moves[n_moves] = .{ .dst = @intFromPtr(dst), .src = @intFromPtr(src), .n = n, .after = launches.items.len };
+        n_moves += 1;
     }
     pub fn put(_: Stream, _: ?*anyopaque, bytes: []const u8) !void {
         try puts.append(t.allocator, bytes.len);
@@ -293,6 +299,74 @@ test "inkling2 xpu forward: refusals" {
 
 const c_vocab: u32 = 201024;
 
+const window_base: usize = 1 << 50;
+const plane: usize = 64 * 2304 * 2;
+
+/// The copies into the taps' planes, in order.
+fn tapMoves(a: std.mem.Allocator) ![]Dev.Move {
+    var out: std.ArrayList(Dev.Move) = .empty;
+    for (Dev.moves[0..Dev.n_moves]) |m| if (m.dst >= window_base and m.dst < window_base + 8 * 4 * plane) try out.append(a, m);
+    return out.items;
+}
+
+test "inkling2 xpu forward: the taps are each wanted chain's rows before visits 5, 23 and 41 and after the final norm" {
+    const f = try Fixture.init(4, 4096);
+    defer f.deinit();
+    f.st.slots = 3;
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const h: usize = 2304;
+    const taps: fwd.Taps = .{ .base = window_base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 } };
+    const chains = [_]fwd.Chain{ .{ .slot = 2, .p0 = 7, .tokens = &.{ 5, 6, 7 } }, .{ .slot = 0, .p0 = 3, .tokens = &.{9} } };
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .heads = 4, .record = true, .taps = taps });
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const m = try tapMoves(arena.allocator());
+    try t.expectEqual(@as(usize, 8), m.len); // four taps of two chains, a tap at a time
+    for (0..4) |tap| {
+        try t.expectEqual(window_base + (2 * 4 + tap) * plane, m[2 * tap].dst);
+        try t.expectEqual(@as(usize, 3 * h * 2), m[2 * tap].n);
+        try t.expectEqual(window_base + (0 * 4 + tap) * plane, m[2 * tap + 1].dst);
+        try t.expectEqual(@as(usize, h * 2), m[2 * tap + 1].n);
+        try t.expectEqual(m[2 * tap].src + 3 * h * 2, m[2 * tap + 1].src); // chain 2's row follows chain 1's
+    }
+    // the visits are in order, the last tap after every visit's work and the first three at their visits
+    try t.expect(m[0].after < m[2].after and m[2].after < m[4].after and m[4].after < m[6].after);
+    // the last tap is the final mix's output: the head's launches (projection, soft cap, top1) come after it
+    try t.expectEqual(Dev.launches.items.len, m[6].after + 3);
+}
+
+test "inkling2 xpu forward: unwanted chains leave no tap, no taps leave no copy, and a prompt chunk's taps need the final mix" {
+    const f = try Fixture.init(64, 4096);
+    defer f.deinit();
+    f.st.slots = 2;
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    var tokens: [60]u32 = undefined;
+    for (&tokens, 0..) |*tk, i| tk.* = @intCast(i);
+    const chains = [_]fwd.Chain{.{ .slot = 1, .p0 = 0, .tokens = &tokens }};
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{});
+    try t.expectEqual(@as(usize, 0), (try tapMoves(arena.allocator())).len);
+    const finals = count("ink2_mix_norm");
+    Dev.reset();
+    const taps: fwd.Taps = .{ .base = window_base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 } };
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .taps = taps });
+    const m = try tapMoves(arena.allocator());
+    try t.expectEqual(@as(usize, 4), m.len);
+    try t.expectEqual(window_base + (4 + 3) * plane, m[3].dst);
+    try t.expectEqual(@as(usize, 60 * 2304 * 2), m[3].n);
+    try t.expectEqual(finals + 1, count("ink2_mix_norm")); // the final mix ran for taps alone, and no head
+    try t.expectEqual(@as(usize, 0), count("ink2_softcap"));
+    Dev.reset();
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .taps = .{ .base = window_base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 }, .chains = 0 } });
+    try t.expectEqual(@as(usize, 0), (try tapMoves(arena.allocator())).len);
+    try t.expectError(error.Inkling2Taps, F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .taps = .{ .base = window_base, .plane = plane, .rows = 32, .visits = .{ 5, 23, 41 } } }));
+}
+
 test {
     _ = loop;
     _ = glue;
@@ -338,4 +412,14 @@ test "inkling2 xpu forward: the state's view gives each visit its rings and conv
     try t.expectEqual(@as(usize, shape.ringBytes(0) / 2), o.state.slot_elems[1]);
     try t.expectEqual(@as(u32, 2), o.state.slots);
     try t.expect(o.state.log != null);
+}
+
+test "inkling2 xpu forward: a picture's rows fit the chunk, an overflowing row and count do not wrap past the check" {
+    try std.testing.expect(fwd.imageFits(0, 64, 64));
+    try std.testing.expect(fwd.imageFits(58, 6, 64));
+    try std.testing.expect(!fwd.imageFits(59, 6, 64));
+    try std.testing.expect(!fwd.imageFits(3, 0, 64));
+    // 0xFFFF_FFF0 + 0x20 wraps to 0x10 in u32: the sum would pass, the difference refuses
+    try std.testing.expect(!fwd.imageFits(0xFFFF_FFF0, 0x20, 64));
+    try std.testing.expect(!fwd.imageFits(8, std.math.maxInt(u32), 64));
 }

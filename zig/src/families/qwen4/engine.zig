@@ -359,7 +359,7 @@ pub fn Engine(comptime G: type) type {
             }
             const cuda_prompt = G.kind == .cuda and try cuda_prefill.lastOnly(e, items, selection, is_prefill, p);
             const last_only = cuda_prompt or (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
-            var batch: Batch = .{ .items = items, .last_only = last_only };
+            var batch: Batch = .{ .items = items, .last_only = last_only, .in_place = G.kind == .cuda };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
             const head_rows = try selection.range(count);
@@ -531,7 +531,7 @@ pub fn Engine(comptime G: type) type {
         pub fn forwardGreedy(e: *Self, items: []const Segment, out_buffer: B.Buffer, out_offset: usize, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             if (!e.canFusedArgmax()) return error.Qwen4FusedArgmaxUnavailable;
-            var batch: Batch = .{ .items = items };
+            var batch: Batch = .{ .items = items, .in_place = G.kind == .cuda };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
             for (items) |item| {

@@ -194,3 +194,48 @@ order, stored as little-endian FP32:
 
 The first four arrays expand the BF16 words read from the cache without
 loss. The diagnostic covers consecutive slots within one device call.
+
+### Gemma 4 E4B layer 0 SwiGLU feed-forward
+
+`zig build test-hexagon-swiglu-host` checks `silu(gate) * up` byte for byte
+against an independent reference that rounds each step once to binary32, and
+`zig build test-hexagon-exp32-host` checks the shared exponential against
+`exp` rounded once. On the board, supply the two gate and up rows from the
+same pinned GGUF. Both hold 10,240 little-endian FP32 words.
+
+```sh
+./tf-hexagon-contract ./libtf-scale-transport.so --swiglu gate.f32le up.f32le 0 1 serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --swiglu gate.f32le up.f32le 1 1 grouped.f32le
+cmp serial.f32le grouped.f32le
+```
+
+The arguments select the variant (0 serial, 1 grouped), the repetitions
+(1 to 32) and the output. Both kernels compute the exponent of `-gate` in
+binary32, add one, divide the gate by that sum and multiply by `up`. The
+grouped form issues the same four operations in groups of four with the same
+rounding. Compare the two variants bit for bit and each against the reference.
+`test-hexagon-swiglu-host` also covers the empty count, the four-element group
+boundaries, 36 non-finite gate and up pairs and four planted faults.
+
+### Gemma 4 E4B layer 0 grouped-query causal attention
+
+`zig build test-hexagon-gqa-attn-host` checks the 8 query heads over the 2
+key and value heads byte for byte against an independent once-rounded
+reference at 19 shapes from 1 to 512 cached keys, and refuses five planted
+faults per shape. On the board, pass the query rows and the cached key and
+value rows.
+
+```sh
+./tf-hexagon-contract ./libtf-scale-transport.so --gqa-attn q.f32le k.f32le v.f32le 2 0 1 serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --gqa-attn q.f32le k.f32le v.f32le 2 1 1 grouped.f32le
+cmp serial.f32le grouped.f32le
+```
+
+The arguments select the row count (1 or 2), the variant, the repetitions
+(1 to 32) and the output. Queries hold `rows * 8 * 256` words and each cache
+holds three token-major rows of two 256-wide heads. The last `rows` cached
+positions are the query rows: a single row sees all three keys and the second
+of two rows sees two. Each score is the ordered dot product of one query head
+and its grouped key head, scaled by `1/16`. The softmax subtracts the row
+maximum, exponentiates in binary32 and sums in ascending key order, and each
+output adds `weight * value` in that same order.

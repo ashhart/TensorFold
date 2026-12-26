@@ -280,29 +280,9 @@ pub const Model = struct {
         const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
         const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
         if (cache) |*c| @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
-        for (m.pl.layers, 0..) |*l, i| {
-            var reading: @import("core").checkpoint_read_ahead.Scope = .{};
-            defer reading.deinit();
-            var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .skip_routed_trellis = ssd_state != null and ssd_state.?.hasLayer(l.index), .readers = stage_readers };
-            defer b.deinit();
-            var tag_buf: [16]u8 = undefined;
-            const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{i});
-            if (cache) |*c| @import("prepared_read.zig").warmStep(c, i, m.pl.layers.len);
-            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-            var schema: named.Builder = .{ .gpa = gpa, .io = io, .pack = &m.pack, .metadata_only = true };
-            defer schema.deinit();
-            if (cache != null) try schema.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
-            if (cache == null or !try cache.?.get(&b, tag, schema.out.items)) {
-                reading = try @import("cuda_load_prefetch.zig").begin(gpa, io, &m.pack, &m.cfg, l.index, prefetch_readers);
-                try b.layer(l, m.cfg.o_groups, m.tcfg.rank, world);
-                _ = try reading.check();
-                if (cache) |*c| c.put(&b, tag) catch |e| if (!quiet) std.log.warn("dsv41 prepared: {s} not written ({t})", .{ tag, e });
-            }
-            const t1 = std.Io.Clock.awake.now(io).toNanoseconds();
-            try m.weights.upload(&m.driver, &b);
-            t_build += t1 - t0;
-            t_upload += std.Io.Clock.awake.now(io).toNanoseconds() - t1;
-        }
+        const layer_timing = try @import("layer_load.zig").run(m, gpa, io, &cache, ssd_state, stage_readers, prefetch_readers, world);
+        t_build += layer_timing.build_ns;
+        t_upload += layer_timing.upload_ns;
         {
             const embed_mapped = if (prepared_boot == null) try @import("embed_mmap.zig").tryMap(&m.weights, &m.ctx, &m.pack, &m.pl) else false;
             var top_buf: [8]plan.NativePlan = undefined;
@@ -368,17 +348,12 @@ pub const Model = struct {
         var buckets: [64]u32 = undefined;
         const nb = @max(o.prefill_rows, m.cfg.dspark_block + 1);
         for (buckets[0..nb], 0..) |*b, i| b.* = @intCast(i + 1);
-        var bp = try m.f.plan(buckets[0..nb]);
-        // the pass ingests a prompt's prefilled tail in one call (the drafter's window) with the own prefill
-        const ingest_rows: u32 = if (o.own_prefill) @max(nb, m.cfg.window) else nb;
-        if (o.drafts) try dspark_gpu.GpuPass.plan(m.f.arena.allocator(), &m.f, &bp, ingest_rows);
-        if (o.own_prefill) try m.f.planPrefill(&bp, @intCast(m.f.opts.prefill_rows));
-        const rows_cap = try batch.capFromEnv();
-        if (m.slots > 1) try batch.Batch.plan(&m.f, &bp, m.slots, rows_cap);
-        // TF_DSV41_SLOT_DRAFTS=1: DSpark over every live slot (off: drafts are refused with several slots)
-        const slot_drafts = o.drafts and m.slots > 1 and (try dspark_rows.enabled());
-        const group = if (slot_drafts) try dspark_rows.groupFromEnv(m.cfg.dspark_block) else 1;
-        if (slot_drafts) try dspark_slots.SlotPass.plan(m.f.arena.allocator(), &m.f, &bp, m.slots, group);
+        const built = try @import("boot_plan.zig").make(&m.f, buckets[0..nb], m.slots, o);
+        var bp = built.bp;
+        const ingest_rows = built.ingest_rows;
+        const rows_cap = built.rows_cap;
+        const slot_drafts = built.slot_drafts;
+        const group = built.group;
         if (m.f.kv) |k| try k.bind(&m.runner, &bp);
         if (lazy_on) if (bp.sizes.fetchOrderedRemove(longpf.lazy_role)) |kv| {
             pf.state(&m.f).long.lazy = .{ .bytes = kv.value };
@@ -392,11 +367,10 @@ pub const Model = struct {
         try m.runner.bind(&bp);
         tr.step("buffer plan", cuda.usage(false));
         const src: forms.Source = .{ .d = &m.driver, .weights = &m.weights, .plan = &m.pl, .ssd_runtime = if (m.f.ssd_experts) |s| &s.runtime else null };
-        for (bp.sizes.keys()) |role| {
-            if (buffers.scopeOf(role) != .persistent) continue;
-            var ra = std.heap.ArenaAllocator.init(gpa);
-            defer ra.deinit();
-            const bytes = (try forms.build(ra.allocator(), &src, role)) orelse continue;
+        var built_forms = @import("forms_parallel.zig").Batches.init(gpa, &src, &bp);
+        defer built_forms.deinit();
+        while (try built_forms.next()) |form| {
+            const role, const bytes = form;
             try m.f.upload(m.runner.addressOf(role).?, bytes);
         }
         tr.step("forms", cuda.usage(false));

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 /// checkpoint_metal.zig's `core`: gemma4/weights.zig's `later` pulls that file's tests in.
 pub const safetensors = @import("src/core/safetensors.zig");
 pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
+pub const entropy_weight_load = @import("src/core/entropy_weight_load.zig");
 const weights = @import("src/families/gemma4/weights.zig");
 const cfg = @import("src/families/gemma4/config.zig");
 test "packed pair second publication failure releases every buffer once" {

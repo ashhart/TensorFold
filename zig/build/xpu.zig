@@ -252,7 +252,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const nem = nemotronModules(b, target, optimize, ocloc, device, dpas, ze_mod, core, lanes);
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
-    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu", .module = nem.xpu }, .{ .name = "nemotron_xpu", .module = nem.nemotron }, .{ .name = "lfm3_xpu", .module = lfm3Module(b, target, optimize, nem.xpu) }, .{ .name = "nanbeige43_xpu", .module = nb.module(b, target, optimize, nem.xpu) }, .{ .name = "inkling2_xpu", .module = inkling2_xpu.module(b, target, optimize) } } });
+    const ink2 = inkling2_xpu.module(b, target, optimize);
+    const engines = b.createModule(.{ .root_source_file = b.path("zig/src/native/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = lanes }, .{ .name = "xpu", .module = nem.xpu }, .{ .name = "nemotron_xpu", .module = nem.nemotron }, .{ .name = "lfm3_xpu", .module = lfm3Module(b, target, optimize, nem.xpu) }, .{ .name = "nanbeige43_xpu", .module = nb.module(b, target, optimize, nem.xpu) }, .{ .name = "inkling2_xpu", .module = ink2 } } });
     // the Qwen3.8-27B runner and Gemma 4 E4B (DPAS, nGEN) only with DPAS: a Gen12LP server serves Nemotron and LFM3
     const engine_options = b.addOptions();
     engine_options.addOption(bool, "qwen27", dpas);
@@ -303,6 +304,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const with_contract = b.option(bool, "xpu-contract", "Build the XPU kernel contract's limits audit (needs ocloc for the objects)") orelse false;
     const images = b.option([]const u8, "xpu-images", "A directory of zebins made with xpu-kernel-contract-objects: glue, tp, decode, contract_attn_upstream, contract_merge_upstream, contract_controls, contract_gate_controls (.bin)");
     if (with_contract) xpu_contract.steps(b, target, optimize, ocloc, device, images, ngen_include);
+    if (dpas) inkling2_xpu.engine(ink2, core, nem.xpu, lanes, xpu_contract.serving(b, ocloc, device, ngen_include));
+    engine_options.addOption(bool, "inkling2", dpas);
     if (with_contract) inkling2_xpu.smoke(b, target, optimize);
 }
 /// One SPIR-V image: the .cl in zig/kernels/xpu (`src`, else `name`) and its ocloc options (dot/matrix kernels: CL3.0).
@@ -391,20 +394,16 @@ pub fn kernelNamed(name: []const u8) Kernel {
     for (kernels) |k| if (std.mem.eql(u8, k.name, name)) return k;
     @panic("kernelNamed: no such XPU image");
 }
-
 /// Whether ocloc's `device` has DPAS (XMX): not Gen12LP (Tiger Lake, Rocket Lake, Alder Lake, DG1).
 fn hasDpas(device: []const u8) bool {
     for ([_][]const u8{ "tgllp", "rkl", "adl", "dg1", "gen12lp" }) |p| if (std.mem.startsWith(u8, device, p)) return false;
     return true;
 }
-
 pub const lfm3Module = @import("xpu_lfm3.zig").module;
-
 /// The standalone op and model tests, each its own program `tf-xpu-<name>-test` (step `xpu-tests`).
 const test_programs = [_][]const u8{
     "panic", "nem_rows", "nem_prefill", "nem_gen", "nem_mtp", "nem_kl", "nem_norm_bench", "nem_mv_bench", "nem_slot", "nem_format", "nem_seam", "nem_attn_dec", "nem_fp64", "memory", "lfm3_conv", "lfm3_rope", "lfm3_attn", "lfm3_norm", "lfm3_fwd", "lfm3_bench", "lfm3_rows", "lfm3_streams", "lfm3_chunks", "lfm3_pgemm", "qwen3_asr_ops",
 };
-
 /// `-Dxpu` (Linux): Nemotron's SPIR-V images, `tensorfold-xpu` and `tf-xpu-test`; needs ocloc, not nvcc or CUDA.
 fn nemotronSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: Modules, cl: Ocloc) void {
     const enabled = b.option(bool, "xpu", "Build Nemotron on the Intel GPU into the install step (needs ocloc)") orelse false;
@@ -431,7 +430,6 @@ fn nemotronSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
     @import("xpu_qwen3_asr_contract.zig").program(b, target, optimize, xpu, mods.core, tests_step, cl);
     nb.deviceTests(b, target, optimize, xpu, mods.core, tests_step, cl);
 }
-
 /// How the SPIR-V images are built: the compiler, its device and whether DPAS fallbacks are off.
 pub const Ocloc = struct { ocloc: []const u8, device: []const u8, dpas: bool };
 /// Host unit tests of the Intel GPU runtime, the Nemotron family on it and its CLI (no GPU, no ocloc), on any host.
@@ -460,11 +458,12 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     sources.addImport("gemma4_xpu", gemma_native);
     sources.addImport("lfm3_xpu", lfm3Module(b, b.graph.host, .debug, xpu));
     sources.addImport("nanbeige43_xpu", nb.module(b, b.graph.host, .debug, xpu));
-    sources.addImport("inkling2_xpu", inkling2_xpu.module(b, b.graph.host, .debug));
+    inkling2_xpu.hostSources(b, sources, step, core, xpu, lanes);
     // the host test checks every family's admission, so it builds with both DPAS engines
     const source_options = b.addOptions();
     source_options.addOption(bool, "qwen27", true);
     source_options.addOption(bool, "gemma4", true);
+    source_options.addOption(bool, "inkling2", false);
     sources.addOptions("xpu_engine_options", source_options);
     const source_tests = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"draft sources:"} }));
     // unknown-model inventory, the LFM3 and Flash Next refusals and slide admission reach the POSIX loader: not Windows
@@ -476,6 +475,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         while (imports.next()) |entry| no_dpas.addImport(entry.key_ptr.*, entry.value_ptr.*);
         const no_dpas_options = b.addOptions();
         no_dpas_options.addOption(bool, "qwen27", false);
+        no_dpas_options.addOption(bool, "inkling2", false);
         no_dpas_options.addOption(bool, "gemma4", false);
         no_dpas.addOptions("xpu_engine_options", no_dpas_options);
         inventory.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = no_dpas, .filters = &.{"capability audit: XPU unknown-model"} })).step);
@@ -493,7 +493,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     if (host.result.os.tag != .windows) nb.hostTests(b, step, sources, xpu);
     if (host.result.os.tag != .windows) {
         const inkling2_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"inkling2 refusal:"} }));
-        b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name until its engine exists, without devices").dependOn(&inkling2_refusal.step);
+        b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name in a build without its engine, without devices").dependOn(&inkling2_refusal.step);
         step.dependOn(&inkling2_refusal.step);
     }
     // Gemma 4's int4 GEMM launches through Runner.gemm on a recording Level Zero table: main's arguments, a null bias

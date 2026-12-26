@@ -173,6 +173,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_launch_records.zig").records ++
     @import("glm_tap_records.zig").records ++
     @import("core_blocks_records.zig").records ++
+    @import("utq_metal_records.zig").records ++
     @import("exl3_nax_records.zig").records ++
     @import("exl3_nax_int8_records.zig").records ++
     @import("muse_glimmer_exl3_records.zig").records ++
@@ -348,4 +349,5 @@ test {
     _ = @import("nemochonk_dsa_topk_cuda_records.zig");
     _ = @import("nemochonk_vision_cuda_records.zig");
     _ = @import("muse_glimmer_cuda_records.zig");
+    _ = @import("utq_metal_records.zig");
 }

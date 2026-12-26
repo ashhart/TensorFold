@@ -38,6 +38,13 @@ rms_runtime=$("$HEXAGON_CC" -mv75 -G0 -fPIC -print-file-name=libgcc.a)
 "$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
     -Wall -Wextra -Werror -c "$kernel/qk_rope_kernel.c" -o qk_rope_kernel.o
 "$HEXAGON_CC" -mv75 -O2 -fPIC -Wall -Wextra -Werror -I"$kernel" -c "$provider/kv_cache.c" -o kv_cache.o
+"$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
+    -Wall -Wextra -Werror -c "$kernel/exp32_kernel.c" -o exp32_kernel.o
+"$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
+    -Wall -Wextra -Werror -c "$kernel/swiglu_kernel.c" -o swiglu_kernel.o
+"$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
+    -Wall -Wextra -Werror -c "$kernel/gqa_attn_kernel.c" -o gqa_attn_kernel.o
+"$HEXAGON_CC" -mv75 -O2 -fPIC -Wall -Wextra -Werror -I"$kernel" -c "$provider/block_ops.c" -o block_ops.o
 "$HEXAGON_CC" -mv75 -O2 -fPIC -Wall -Wextra -Werror \
     -I"$kernel" -I. -I"$include" -I"$include/stddef" \
     -c "$provider/contract_call.c" -o contract_call.o
@@ -47,6 +54,7 @@ rms_runtime=$("$HEXAGON_CC" -mv75 -G0 -fPIC -print-file-name=libgcc.a)
 "$HEXAGON_CC" -mv75 -O2 -fPIC -I. -I"$include" -I"$include/stddef" \
     -c "tf_scale_contract_rpc_skel.c" -o skel.o
 "$HEXAGON_CC" -mv75 -fPIC -shared -nostdlib -o libtf_scale_contract_rpc_skel.so \
-    dsp.o contract_call.o kernel.o rms_kernel.o qproj_kernel.o qk_rope_kernel.o kv_cache.o skel.o "$rms_runtime" -lc
+    dsp.o contract_call.o kernel.o rms_kernel.o qproj_kernel.o qk_rope_kernel.o kv_cache.o \
+    exp32_kernel.o swiglu_kernel.o gqa_attn_kernel.o block_ops.o skel.o "$rms_runtime" -lc
 
 cp libtf-scale-transport.so libtf_scale_contract_rpc_skel.so "$out/"

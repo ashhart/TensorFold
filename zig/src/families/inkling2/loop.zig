@@ -5,7 +5,7 @@ const plan_ = @import("plan.zig");
 
 pub fn validateLoad(c: *const config.Config, rank: usize, images: bool) !void {
     if (rank != 1) return error.Inkling2LoopOneRankOnly;
-    if (images) return error.Inkling2LoopTextOnly;
+    if (images and !c.has_vision) return error.Inkling2VisionTextOnly;
     if (c.quant != .modelopt_nvfp4) return error.UnsupportedQuant;
     const lp = c.text.loop orelse return error.Inkling2LoopRequired;
     if (lp.gate_rank != 64) return error.UnsupportedLoopGateRank;
@@ -128,14 +128,16 @@ test "Mini has 48 independent KV and convolution slots and a whole-state snapsho
     try std.testing.expectEqual(@as(u64, 79_872), layout.at(0).conv_bytes);
 }
 
-test "Mini loop load is one-rank text-only with rank-64 gated controllers" {
+test "Mini loop load is one-rank with rank-64 gated controllers and checks vision tower when requested" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var why: config.Why = .{};
-    const c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
+    var c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
     try validateLoad(&c, 1, false);
+    try validateLoad(&c, 1, true);
     try std.testing.expectError(error.Inkling2LoopOneRankOnly, validateLoad(&c, 2, false));
-    try std.testing.expectError(error.Inkling2LoopTextOnly, validateLoad(&c, 1, true));
+    c.has_vision = false;
+    try std.testing.expectError(error.Inkling2VisionTextOnly, validateLoad(&c, 1, true));
 }
 
 test "pass two resets and only completed passes with a successor capture message banks" {

@@ -16,11 +16,7 @@ pub fn open(conn: *Conn) error{Closed}!void {
 
 /// ``data: {json}`` and a blank line, sent at once.
 pub fn data(conn: *Conn, _: Allocator, payload: json.Value) error{Closed}!void {
-    var frame = std.heap.ArenaAllocator.init(conn.gpa);
-    defer frame.deinit();
-    const a = frame.allocator();
-    const text = json.stringify(a, try fixed(conn, a, payload), .{}) catch return error.Closed;
-    return conn.writeAll(std.mem.concat(a, u8, &.{ "data: ", text, "\n\n" }) catch return error.Closed);
+    return send(conn, null, payload);
 }
 
 /// An SSE comment line, which clients skip: it keeps a stream alive while nothing else is sent.
@@ -34,15 +30,48 @@ pub fn done(conn: *Conn) error{Closed}!void {
 
 /// ``event: KIND`` then its data line (Responses and Messages events).
 pub fn event(conn: *Conn, _: Allocator, kind: []const u8, payload: json.Value) error{Closed}!void {
+    return send(conn, kind, payload);
+}
+
+fn send(conn: *Conn, kind: ?[]const u8, payload: json.Value) error{Closed}!void {
     var frame = std.heap.ArenaAllocator.init(conn.gpa);
     defer frame.deinit();
     const a = frame.allocator();
-    const text = json.stringify(a, try fixed(conn, a, payload), .{}) catch return error.Closed;
-    return conn.writeAll(std.fmt.allocPrint(a, "event: {s}\ndata: {s}\n\n", .{ kind, text }) catch return error.Closed);
+    const value = try fixed(conn, a, payload);
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    writeFrame(&bytes.writer, kind, value) catch return error.Closed;
+    return conn.writeAll(bytes.written());
+}
+
+/// Append a complete SSE frame without materializing the JSON separately.
+pub fn writeFrame(w: *std.Io.Writer, kind: ?[]const u8, payload: json.Value) std.Io.Writer.Error!void {
+    if (kind) |name| {
+        try w.writeAll("event: ");
+        try w.writeAll(name);
+        try w.writeByte('\n');
+    }
+    try w.writeAll("data: ");
+    try json.write(w, payload, .{});
+    try w.writeAll("\n\n");
 }
 
 /// Under --confidential, an error event's fixed parts and the request id (confidential_output.zig); others as given.
 fn fixed(conn: *Conn, a: Allocator, payload: json.Value) error{Closed}!json.Value {
     var buf: [32]u8 = undefined;
     return output.event(a, payload, output.requestId(conn, &buf)) catch error.Closed;
+}
+
+test "SSE frame bytes: plain and typed events preserve the JSON wire format" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const payload = (try json.parseText(a, "{\"text\":\"token\\n\\\"☃🚀\",\"index\":0}")).ok;
+    const body = "data: {\"text\": \"token\\n\\\"\\u2603\\ud83d\\ude80\", \"index\": 0}\n\n";
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try writeFrame(&w, null, payload);
+    try std.testing.expectEqualStrings(body, w.buffered());
+    w = .fixed(&buf);
+    try writeFrame(&w, "response.output_text.delta", payload);
+    try std.testing.expectEqualStrings("event: response.output_text.delta\n" ++ body, w.buffered());
 }

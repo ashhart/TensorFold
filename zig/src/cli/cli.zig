@@ -76,12 +76,13 @@ const usage =
     \\       tensorfold prove keygen|sign|verify ...   (Ed25519 parity receipts from verify seals; prove --help)
     \\       tensorfold bench [--url URL] [--suite NAME] [--concurrency LIST] [--prompt-tokens LIST] [--max-tokens N] [--out PATH] [--markdown PATH] [--json]
     \\       tensorfold doctor [--json] [--port PORT] [--cache-dir DIR] [--spill-dir DIR]
+    \\       tensorfold doctor --golden10 [--json] [--receipt PATH] [--snapshot FILE.tfsnap]   (local fit and proof receipt)
     \\       tensorfold update [--check] [--version VER] [--allow-prerelease] [--base-url URL] [--json]
     \\       tensorfold cluster init [--name NAME] [--host HOST] [--iface IFACE] [--port PORT] [--transport auto|usb4|rdma|tcp] [--ttl SEC] [--state-file PATH] [--listen] [--json]
     \\       tensorfold cluster join <token-or-uri> [--iface IFACE] [--state-file PATH] [--dry-run] [--json]
     \\       tensorfold cluster status [--state-file PATH] [--json]
     \\       tensorfold settings hive <status|contribute|fetch|sync|off|interval|help> [--json]
-    \\       tensorfold session <freeze|thaw|fork|resume|control|verify> [flags]
+    \\       tensorfold session <freeze|thaw|fork|resume|control|verify|bench> [flags]
     \\
 ;
 
