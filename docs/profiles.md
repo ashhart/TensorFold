@@ -48,13 +48,15 @@ Coverage includes:
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
-  On CUDA, only Spark2.5 (`spark2_5`) shares whole prompt pages by default, provided there is no usable
-  automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line gives
-  the prefix page and state limits or the reason for using copies.
+  On CUDA, Spark2.5 (`spark2_5`) and Kolibri-1 (`kolibri1`) share prompt pages by default, provided there is
+  no usable automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line
+  gives the prefix page and state limits or the reason for using copies.
   Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
   setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
-  A smaller `--checkpoint-slots` caps the count. Sharing remains opt-in for Kolibri-1 (`kolibri1`) and
-  Kolibri 1.1 (`kolibri1_1`), whose variable-size index blocks need a separate budget calculation.
+  A smaller `--checkpoint-slots` caps the count. Kolibri-1 prices each state's worst-case exact tail (sliding
+  rings and the last partial page, at most five pages), so its turns resume at the saved row, and the startup
+  line says `share by default with exact tails`. Sharing remains opt-in for Kolibri 1.1 (`kolibri1_1`), whose
+  variable-size index blocks have no tail bound.
 
   Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. The startup
   line reports `automatic SSD spill (#3619)` when the server chooses that path. Shared pages

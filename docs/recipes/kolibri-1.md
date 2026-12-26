@@ -58,7 +58,10 @@ rounds run eager. Both give a row the same bits.
   for n such states within the admitted cache and uses the remaining whole pages for prefixes. Startup reports
   `TF_KV_SHARE exact tails` when at least one prefix page fits after that reservation. Otherwise it reports
   `TF_KV_SHARE whole pages (cache budget too small for exact tails)` and keeps the existing page-edge behavior.
-  Unset or zero keeps the copy store. Kolibri 1.1 keeps its existing cache policy.
+  Zero keeps the copy store. Unset shares by default on a paged load with an enabled cache: the store takes the
+  copy budget, reserves a worst-case tail for each of up to 64 states (`--checkpoint-slots` caps it) and reports
+  `TF_KV_SHARE share by default with exact tails (P prefix pages, S states)`, or names why it keeps copies.
+  `--prompt-cache-gib 0` and plain `--confidential` retain nothing. Kolibri 1.1 keeps its existing cache policy.
 - Drafts: the lane core's copy drafts verify in windows of up to 16 rows. `--drafter DIR` adds the EAGLE-3 drafter
   (below); a request for the model's own draft head is refused by name, as it has none.
 - Refused at load: other quantizations, `norm_topk_prob`, other layer kinds, a config with a vision tower, shapes the
