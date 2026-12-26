@@ -120,10 +120,16 @@ pub fn routed(g: anytype, layer: usize, router: anytype, shared_router: anytype,
     if (shape == .wide) return false;
     const c = g.c;
     const enc = try g.encoder();
+    enc.overlap(true);
+    errdefer enc.overlap(false);
     try u.fused.encodeMulti(enc, &slots, ref(x), u.lut(), x.width, x.rows, 1, shape, null);
     // One expert per row: any pick clamps to it.
     const one: W.launch.moe.Shape = .{ .experts = 1, .top_k = 1, .hidden = c.hidden, .inter = c.intermediate };
     try u.moe.gateUpRows(enc, own, one, .{ .x = ref(x), .picks = ref(picks), .acts = ref(shared_act), .out = ref(shared), .lut = u.lut() }, x.rows);
+    enc.overlap(false);
+    // `forward` ends this span after routing; a rotated projection stays ordered.
+    enc.overlap(W.launch.dense.Shape.pick(x.rows, c.hidden / 32) == .narrow);
+    errdefer enc.overlap(false);
     try g.project(d.down, shared_act, shared);
     const own_rows = struct {
         fn at(buffer: anytype, offset: usize, rows: usize, width: usize) @TypeOf(x) {

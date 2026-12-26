@@ -389,9 +389,33 @@ pub fn Placed(comptime B: type) type {
             if (self.packedTable(name)) return (try self.packedRow(name, id, len, &.{})).part.bytes;
             return (try self.tensor(name, "weight")).bytes;
         }
+        /// An NF4 table's mapped shards, found once.
+        fn utqTable(self: *Self, name: []const u8, width: usize) !utq_serve.CachedUtqPle {
+            if (comptime !supports_utq) return error.UnsupportedUtqBackend;
+            if (self.utq_ple_cache.get(name)) |held| return held;
+            const first = try self.tensor(name, "shard_0.weight");
+            if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] == 0 or (try std.math.mul(usize, first.shape[1], 2)) != width) return error.Qwen4MoeTableShardShape;
+            const mem = self.storage.allocator();
+            const cs, const ss = .{ try mem.alloc([]const u8, self.c.ngram_parts), try mem.alloc([]const u8, self.c.ngram_parts) };
+            var buf: [96]u8 = undefined;
+            for (0..self.c.ngram_parts) |s| {
+                cs[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{s}))).bytes;
+                ss[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight_scale", .{s}))).bytes;
+            }
+            const entry: utq_serve.CachedUtqPle = .{ .code_shards = cs, .scale_shards = ss, .rows_per_shard = first.shape[0], .cols = width };
+            try self.utq_ple_cache.put(mem, try mem.dupe(u8, name), entry);
+            return entry;
+        }
+        /// The two mapped ranges (codes, scales) an NF4 row reads, for page advice; null for every other table.
+        pub fn rowPair(self: *Self, name: []const u8, id: usize, len: usize) !?[2][]const u8 {
+            if (self.reader.lazy or !self.packedTable(name) or self.reader.stats.packed_ple != .utq_nf4_gs64) return null;
+            return try utq_serve.rowParts(try self.utqTable(name, len), id);
+        }
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;
+            if (!self.reader.lazy and self.packedTable(name) and self.reader.stats.packed_ple == .utq_nf4_gs64)
+                return utq_serve.lookupUtqNf4Batch(try self.utqTable(name, width), ids_all[0 .. rows * heads], out[0 .. rows * heads * width]);
             if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and self.reader.stats.packed_ple != .utq_nf4_gs64 and !self.reader.lazy) {
                 try self.lookup(name, ids_all[0], out[0..width], problem);
                 const cached = self.ple_cache.get(name) orelse return error.Qwen4MoeTableShardShape;
@@ -426,26 +450,8 @@ pub fn Placed(comptime B: type) type {
             const scratch: []u8 = heap orelse &small;
             if (self.packedTable(name)) {
                 if (self.reader.stats.packed_ple == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
-                if (self.reader.stats.packed_ple == .utq_nf4_gs64) {
-                    if (comptime !supports_utq) return error.UnsupportedUtqBackend;
-                    const cached = self.utq_ple_cache.get(name) orelse blk: {
-                        const first = try self.tensor(name, "shard_0.weight");
-                        if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] == 0) return error.Qwen4MoeTableShardShape;
-                        const cols = try std.math.mul(usize, first.shape[1], 2);
-                        const mem = self.storage.allocator();
-                        const cs = try mem.alloc([]const u8, self.c.ngram_parts);
-                        const ss = try mem.alloc([]const u8, self.c.ngram_parts);
-                        var buf: [96]u8 = undefined;
-                        for (0..self.c.ngram_parts) |s| {
-                            cs[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{s}))).bytes;
-                            ss[s] = (try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight_scale", .{s}))).bytes;
-                        }
-                        const entry: utq_serve.CachedUtqPle = .{ .code_shards = cs, .scale_shards = ss, .rows_per_shard = first.shape[0], .cols = cols };
-                        try self.utq_ple_cache.put(mem, try mem.dupe(u8, name), entry);
-                        break :blk entry;
-                    };
-                    return utq_serve.lookupUtqNf4Row(cached, id, out);
-                }
+                if (self.reader.stats.packed_ple == .utq_nf4_gs64)
+                    return utq_serve.lookupUtqNf4Row(try self.utqTable(name, out.len), id, out);
                 if (self.reader.lazy) {
                     // A lazy checkpoint keeps no shard mapped for the table cache to name: the one row is read.
                     const at = try self.packedRow(name, id, out.len, scratch);
