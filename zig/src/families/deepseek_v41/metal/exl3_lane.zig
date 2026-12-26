@@ -323,8 +323,8 @@ pub fn projWaveBatch(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave
 pub const wave_max_rows = 16;
 /// A wave no fast kernel takes, its stages side by side on the exact lane in `proj`'s bytes; false: not taken.
 pub fn walkWave(p: *const Pipes, e: mtl.ComputeEncoder, items: []const Wave, rows: u32, scratch: Ref, trail_barrier: bool) !bool {
-    // tensorops cannot take fewer than 16 rows so the independent walks can share barriers
-    if ((p.tensorops != null and rows >= 16) or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
+    // tensorops cannot take fewer than min_rows rows so the independent walks can share barriers
+    if ((p.tensorops != null and rows >= x3_to.min_rows) or rows > wave_max_rows or items.len > x3_wave.max_items) return false;
     var v: [x3_wave.max_items]x3_wave.Item = undefined;
     for (items, 0..) |it, i| {
         if (p.fast_decode != null and x3_fd.eligible(it.m, rows) and it.m.n % 128 == 0) return false;
@@ -339,7 +339,7 @@ pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in
     if (p.tensorops) |*to| {
         if (p.tensorops_moe) |*moe| {
             const rs: x3.Rows = .{ .count = rows, .x_stride = w1.k, .y_stride = w1.n };
-            if (rows >= 16 and x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
+            if (rows >= x3_to.min_rows and x3_to.supports(w1, rows, rs) and x3_to.supports(w3, rows, rs)) {
                 _ = try x3_to.encodeDense(to, e, w1, view(in), view(y), rs);
                 _ = try x3_to.encodeDense(to, e, w3, view(in), view(yq), rs);
                 e.barrier();
