@@ -85,6 +85,7 @@ test "Flash Next strict env: every switch keeps exactly 0 and 1 and refuses the 
 test "Flash Next strict env: the dense split, head shard and fused read-out switches keep their own defaults, blank as unset" {
     const Switch = struct { name: [:0]const u8, default: bool };
     for ([_]Switch{
+        .{ .name = "TF_FLASHNEXT_PREFILL_PROFILE", .default = false },
         .{ .name = "TF_FLASHNEXT_SPLIT_DENSE", .default = true },
         .{ .name = "TF_FLASHNEXT_SHARD_HEAD", .default = false },
         .{ .name = "TF_FLASHNEXT_READOUT_FUSED", .default = true },

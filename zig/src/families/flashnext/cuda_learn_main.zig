@@ -170,7 +170,7 @@ pub fn main(init: std.process.Init) !u8 {
     const l0 = now(io);
     var e = try prompt.Engine.init(gpa, io, &driver, &stream, args[1]);
     defer e.deinit();
-    _ = try e.reserve(train.pack_rows);
+    _ = try e.reserveFor(train.pack_rows, .training);
     const l1 = now(io);
     const t = try Trainer.init(gpa, io, e, tri);
     defer t.deinit();

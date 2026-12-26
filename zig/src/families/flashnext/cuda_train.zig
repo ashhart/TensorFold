@@ -97,7 +97,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     t.seq = try e.newSeq(max_rows);
                     errdefer t.seq.deinit(gpa);
                     e.keep_rows = pack_rows; // a target pass keeps every layer's read-out from keep_low up: hc_sk slices a row
-                    _ = try e.reserve(pack_rows);
+                    _ = try e.reserveFor(pack_rows, .training);
                     const t0 = std.Io.Clock.awake.now(io);
                     t.b = try buf.Buffers.init(gpa, io, e);
                     errdefer t.b.deinit();

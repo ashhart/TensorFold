@@ -12,6 +12,7 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
         e: *E,
         d: *D,
         buffer: B.Buffer,
+        state_buffer: B.Buffer = undefined,
         const Capture = struct {
             gate: *Self,
             pub fn encode(c: @This(), _: *G, x: E.Tensor, items: []const E.Segment) !void {
@@ -50,6 +51,32 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
         pub fn slice(s: *const Self, out: Output, start: usize, end: usize) Output {
             return .{ .logits = out.logits[start * s.e.c.vocab .. end * s.e.c.vocab], .picks = out.picks[start..end] };
         }
+        fn snapshotFixedState(s: *Self, state: *const E.State) ![]u8 {
+            const bytes = try std.heap.page_allocator.alloc(u8, state.layout.state_bytes);
+            errdefer std.heap.page_allocator.free(bytes);
+            try s.e.backend.copy(s.state_buffer, 0, state.buffer, state.layout.kv_bytes, state.layout.state_bytes);
+            try s.e.backend.drain();
+            try read(s.e.backend, s.state_buffer, bytes);
+            return bytes;
+        }
+        fn equalComponent(name: []const u8, layer: usize, component: []const u8, range: anytype, expected: []const u8, actual: []const u8) !void {
+            if (range.offset > expected.len or range.bytes > expected.len - range.offset or
+                range.offset > actual.len or range.bytes > actual.len - range.offset) return error.Qwen4FixedStateRange;
+            const want = expected[range.offset..][0..range.bytes];
+            const got = actual[range.offset..][0..range.bytes];
+            if (std.mem.eql(u8, want, got)) return;
+            std.debug.print("FAIL qwen4 fixed state {s} layer={d} component={s} bytes={d}\n", .{ name, layer, component, range.bytes });
+            return error.Qwen4FixedStateMismatch;
+        }
+        fn equalFixedState(name: []const u8, state: *const E.State, expected: []const u8, actual: []const u8) !void {
+            if (expected.len != state.layout.state_bytes or actual.len != state.layout.state_bytes) return error.Qwen4FixedStateShape;
+            for (state.layout.layers[0..state.layout.count], 0..) |layer, i| {
+                try equalComponent(name, i, "convolution", layer.conv, expected, actual);
+                try equalComponent(name, i, "recurrent", layer.recurrent, expected, actual);
+                try equalComponent(name, i, "PLE", layer.ple, expected, actual);
+            }
+            if (fixture.say == .all) std.debug.print("PASS qwen4 fixed state {s}: exact convolution, recurrent and PLE bytes\n", .{name});
+        }
         pub fn runAll(a: std.mem.Allocator, io: std.Io, b: *B, loader: anytype, d: *D) !void {
             var arena: std.heap.ArenaAllocator = .init(a);
             defer arena.deinit();
@@ -73,16 +100,27 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
             const ids = doc.value.tokens;
             const left = try e.lease();
             const right = try e.lease();
+            const state_buffer = try e.backend.allocate(left.state.layout.state_bytes);
+            var state_buffer_released = false;
+            defer if (!state_buffer_released) {
+                if (b.drain()) |_| b.release(state_buffer) else |_| {}
+            };
+            s.state_buffer = state_buffer;
             const baseline = try s.one(left, ids);
             try fixture.oracle(doc.value, baseline.logits, baseline.picks);
             try e.keep(left, ids.len);
             if (fixture.say == .all) std.debug.print("PASS qwen4 binary64: {d} logits and {d} GPU token picks\n", .{
                 baseline.logits.len, baseline.picks.len,
             });
+            const baseline_fixed_state = try s.snapshotFixedState(&left.state);
+            defer std.heap.page_allocator.free(baseline_fixed_state);
             for (0..5) |_| {
                 try left.state.reset();
                 try equal("repeat", baseline, try s.one(left, ids));
                 try e.keep(left, ids.len);
+                const repeated_state = try s.snapshotFixedState(&left.state);
+                defer std.heap.page_allocator.free(repeated_state);
+                try equalFixedState("repeat", &left.state, baseline_fixed_state, repeated_state);
             }
             for (1..ids.len) |cut| {
                 try left.state.reset();
@@ -91,6 +129,9 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
                 try equal("prompt cut prefix", s.slice(baseline, 0, cut), first);
                 try equal("prompt cut suffix", s.slice(baseline, cut, ids.len), try s.one(left, ids[cut..]));
                 try e.keep(left, ids.len - cut);
+                const cut_state = try s.snapshotFixedState(&left.state);
+                defer std.heap.page_allocator.free(cut_state);
+                try equalFixedState("prompt cut", &left.state, baseline_fixed_state, cut_state);
                 try left.state.reset();
                 _ = try s.one(left, ids[0..cut]);
                 try e.keep(left, cut);
@@ -101,6 +142,9 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
                 try saved.restore(&right.state, @splat(17));
                 try equal("resumed suffix", s.slice(baseline, cut, ids.len), try s.one(right, ids[cut..]));
                 try e.keep(right, ids.len - cut);
+                const resumed_state = try s.snapshotFixedState(&right.state);
+                defer std.heap.page_allocator.free(resumed_state);
+                try equalFixedState("resumed suffix", &right.state, baseline_fixed_state, resumed_state);
             }
             if (fixture.say == .all) std.debug.print(
                 "PASS qwen4 prompt cuts and resumed == fresh: {d} cuts, every logit and token\n",
@@ -110,6 +154,8 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
             try right.state.reset();
             const other_baseline = try s.one(right, &other);
             try e.keep(right, other.len);
+            const other_fixed_state = try s.snapshotFixedState(&right.state);
+            defer std.heap.page_allocator.free(other_fixed_state);
             try left.state.reset();
             try right.state.reset();
             for (0..ids.len) |r| {
@@ -119,6 +165,12 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
                 try e.keep(left, 1);
                 try e.keep(right, 1);
             }
+            const concurrent_left_state = try s.snapshotFixedState(&left.state);
+            defer std.heap.page_allocator.free(concurrent_left_state);
+            const concurrent_right_state = try s.snapshotFixedState(&right.state);
+            defer std.heap.page_allocator.free(concurrent_right_state);
+            try equalFixedState("concurrent single rows left", &left.state, baseline_fixed_state, concurrent_left_state);
+            try equalFixedState("concurrent single rows right", &right.state, other_fixed_state, concurrent_right_state);
             try left.state.reset();
             try right.state.reset();
             const paired = try s.run(&.{ .{ .state = &left.state, .tokens = ids }, .{ .state = &right.state, .tokens = &other } });
@@ -126,6 +178,12 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
             try equal("concurrent packed right", other_baseline, s.slice(paired, ids.len, ids.len + other.len));
             try e.keep(left, ids.len);
             try e.keep(right, other.len);
+            const packed_left_state = try s.snapshotFixedState(&left.state);
+            defer std.heap.page_allocator.free(packed_left_state);
+            const packed_right_state = try s.snapshotFixedState(&right.state);
+            defer std.heap.page_allocator.free(packed_right_state);
+            try equalFixedState("concurrent packed left", &left.state, baseline_fixed_state, packed_left_state);
+            try equalFixedState("concurrent packed right", &right.state, other_fixed_state, packed_right_state);
             if (fixture.say == .all) std.debug.print(
                 "PASS qwen4 concurrent == solo: unequal histories, single rows and packed prompts\n",
                 .{},
@@ -136,16 +194,24 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
                 try e.keep(left, accepted);
                 try equal("partial acceptance", s.slice(baseline, accepted, ids.len), try s.one(left, ids[accepted..]));
                 try e.keep(left, ids.len - accepted);
+                const accepted_state = try s.snapshotFixedState(&left.state);
+                defer std.heap.page_allocator.free(accepted_state);
+                try equalFixedState("partial acceptance", &left.state, baseline_fixed_state, accepted_state);
             }
             try left.state.reset();
             _ = try s.one(left, ids[0..7]);
             try left.state.abort();
             try equal("abort retry", baseline, try s.one(left, ids));
             try e.keep(left, ids.len);
+            const abort_state = try s.snapshotFixedState(&left.state);
+            defer std.heap.page_allocator.free(abort_state);
+            try equalFixedState("abort retry", &left.state, baseline_fixed_state, abort_state);
             try e.release(left);
             try e.release(right);
             try @import("device_lanes.zig").run(E, D, L, a, io, e, d, ids);
             try b.drain();
+            b.release(state_buffer);
+            state_buffer_released = true;
             b.release(buffer);
             released = true;
             try e.close();

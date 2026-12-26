@@ -13,6 +13,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const attn_n = wt.attn_n;
         const index_dim = wt.index_dim;
         const max_tokens = wt.window;
+        const page_run_alignment = 256;
 
         /// One DeltaNet layer's conv window: the last taps - 1 rows of the heads' conv channels, bf16.
         pub fn convBytes(h: Heads) usize {
@@ -24,9 +25,47 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return h.nv * gdn.dk * gdn.dv * 4;
         }
 
+        /// All live DeltaNet recurrence matrices on one stream, including optional loop-overlay slots.
+        pub fn gdnStateBytes(h: Heads, extra_linear_slots: usize) usize {
+            return (linear_n + extra_linear_slots) * stateBytes(h);
+        }
+
+        /// All live DeltaNet conv histories on one stream, including optional loop-overlay slots.
+        pub fn gdnConvBytes(h: Heads, extra_linear_slots: usize) usize {
+            return (linear_n + extra_linear_slots) * convBytes(h);
+        }
+
+        /// Logical fixed-state bytes in each additional DeltaNet loop slot.
+        pub fn gdnLinearSlotBytes(h: Heads, slots: usize) usize {
+            return slots * (convBytes(h) + stateBytes(h));
+        }
+
+        /// One stream's PLE tail, independent of prompt length.
+        pub fn pleTailBytes() usize {
+            return wt.ple_tail_n * wt.wide * 2;
+        }
+
+        /// Fixed target-model state on one stream: DeltaNet matrices and conv histories plus the PLE tail.
+        pub fn fixedTargetStateBytes(h: Heads, extra_linear_slots: usize) usize {
+            return gdnStateBytes(h, extra_linear_slots) + gdnConvBytes(h, extra_linear_slots) + pleTailBytes();
+        }
+
+        /// One stream's fixed target state as laid out in a paged run; each region is aligned independently.
+        pub fn fixedTargetStatePageRunBytes(h: Heads) usize {
+            const conv = std.mem.alignForward(usize, convBytes(h), page_run_alignment);
+            const state = std.mem.alignForward(usize, stateBytes(h), page_run_alignment);
+            const tail = std.mem.alignForward(usize, pleTailBytes(), page_run_alignment);
+            return linear_n * (conv + state) + tail;
+        }
+
         /// One attention layer's keys (or values) for `cap` positions of the heads' KV heads.
         pub fn kvBytes(cap: usize, h: Heads) usize {
             return cap * h.kvRow();
+        }
+
+        /// One loop-adapter attention slot's keys, values, indexer keys and pooled blocks.
+        pub fn attentionSlotBytes(cap: usize, h: Heads) usize {
+            return 2 * kvBytes(cap, h) + indexBytes(cap) + pooledBytes(cap);
         }
 
         /// One attention layer's indexer keys for `cap` positions: whole on every rank.
@@ -41,13 +80,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Every attention layer's contiguous caches for `cap` positions: keys, values, indexer keys and pooled blocks.
         fn attnBytes(cap: usize, h: Heads) usize {
-            return attn_n * (2 * kvBytes(cap, h) + indexBytes(cap) + pooledBytes(cap));
+            return attn_n * attentionSlotBytes(cap, h);
         }
 
         /// Device bytes `Engine.newSeq(cap)` allocates.
         pub fn seqBytes(cap: usize, h: Heads) usize {
-            const linear = linear_n * (convBytes(h) + stateBytes(h));
-            return linear + attnBytes(cap, h) + wt.ple_tail_n * wt.wide * 2;
+            return fixedTargetStateBytes(h, 0) + attnBytes(cap, h);
         }
 
         /// Contiguous storage or the page diagnostic's rounded arena and table, with every live allocation priced.
@@ -57,7 +95,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // the pages hold the whole layer's KV rows (cuda_pages.zig): a rank's half heads take none
             if (!h.eql(.full)) return error.FlashNextPagesUnsupported;
             const p = try pages.checkedLayout(cap, tokens);
-            return std.math.add(usize, seqBytes(cap, h) - attnBytes(cap, h), p.total) catch error.BadFlashNextPageTest;
+            return std.math.add(usize, fixedTargetStateBytes(h, 0), p.total) catch error.BadFlashNextPageTest;
         }
 
         test "a sequence's device bytes grow by the twelve attention layers' keys, values, indexer keys and pooled blocks" {
@@ -66,6 +104,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(per_token, seqBytes(6, h) - seqBytes(5, h));
                 try std.testing.expectEqual(per_token + attn_n * index_dim * 2, seqBytes(5, h) - seqBytes(4, h));
                 try std.testing.expect(seqBytes(max_tokens, h) > max_tokens * per_token);
+            }
+        }
+
+        test "fixed target state accounts for matrices, conv histories, PLE tail and loop slots" {
+            const h = Heads.full;
+            const base_matrices = gdnStateBytes(h, 0);
+            const base_conv = gdnConvBytes(h, 0);
+            const tail = pleTailBytes();
+            try std.testing.expectEqual(linear_n * stateBytes(h), base_matrices);
+            try std.testing.expectEqual(linear_n * convBytes(h), base_conv);
+            try std.testing.expectEqual(wt.ple_tail_n * wt.wide * 2, tail);
+            try std.testing.expectEqual(base_matrices + base_conv + tail, fixedTargetStateBytes(h, 0));
+            try std.testing.expectEqual(stateBytes(h) + convBytes(h), fixedTargetStateBytes(h, 1) - fixedTargetStateBytes(h, 0));
+            try std.testing.expectEqual(gdnLinearSlotBytes(h, 1), fixedTargetStateBytes(h, 1) - fixedTargetStateBytes(h, 0));
+            if (flashnext_geom.isQwen4Moe(S)) {
+                try std.testing.expectEqual(@as(usize, 62_914_560), base_matrices);
+                try std.testing.expectEqual(@as(usize, 2_097_152), stateBytes(h));
             }
         }
 

@@ -94,6 +94,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const st = try c.gpa.create(snap.Snap);
                     errdefer c.gpa.destroy(st);
                     st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytes(at, head, .full)), .at = at, .history = .{ 0, 0 }, .head = head };
+                    c.engine.prefill_memory.noteDirectSnapshotAllocation(st.buf.len);
                     return st;
                 }
 

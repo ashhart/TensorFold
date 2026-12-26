@@ -164,6 +164,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - CLI: add `tensorfold prove` (`keygen`, `sign`, `verify`) Ed25519 parity receipts over verify seals and saturating diff totals (#11818).
 
+- Flash Next Qwen4 CUDA: report actual prefill scratch high-water, execution profile and pool memory accounting (#6553, #10933)
+
 - KV Fork & GLM: fix lookahead prefix fork pinning (`400 kv_fork_mismatch`) and report exact GLM held pool pages (#11816).
 
 - Docs: align `docs/releases/1.4.10.md`, `docs/agent-hibernation.md`, and `docs/session-receipts.md` with `v1.4.10` runtime scope (#11824).
