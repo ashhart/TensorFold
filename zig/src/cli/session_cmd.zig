@@ -1,9 +1,10 @@
-//! `tensorfold session <freeze|thaw|fork|resume|control|verify>`: exact `.tfsnap` agent hibernation CLI.
+//! `tensorfold session <freeze|thaw|fork|resume|control|verify|bench>`: exact `.tfsnap` agent hibernation CLI.
 const std = @import("std");
 const core = @import("core");
 const hib = core.agent_hibernate;
 const sub_mod = @import("session_fork_cmd.zig");
 const resume_mod = @import("session_resume_cmd.zig");
+const bench_cmd = @import("session_bench_cmd.zig");
 const Allocator = std.mem.Allocator;
 
 pub const usage =
@@ -21,6 +22,9 @@ pub const usage =
     \\       tensorfold session control --model FILE.gguf (--prompt TEXT | --tokens CSV) --prefix N --steps M
     \\              [--extra-prompt TEXT | --extra-tokens CSV] [--temperature F] [--seed N] [--top-k N] [--top-p F]
     \\       tensorfold session verify --receipt FILE.json [--tfsnap FILE.tfsnap] [--pubkey HEX]
+    \\       tensorfold session bench --model FILE.gguf [--prompt TEXT | --tokens CSV] [--steps N] [--rounds K]
+    \\              [--disk-read-mib-s F] [--gpu-cost-per-hr F] [--ram-cost-per-gb-hr F] [--retain-hours F]
+    \\              [--temperature F --seed N --top-k N] [--snapshot FILE.tfsnap] [--keep-snapshot] [--json]
     \\
 ;
 
@@ -36,6 +40,7 @@ pub fn run(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     if (std.mem.eql(u8, sub, "resume")) return resume_mod.runResume(gpa, io, out, err, args[1..]);
     if (std.mem.eql(u8, sub, "control")) return sub_mod.runControl(gpa, io, out, err, args[1..]);
     if (std.mem.eql(u8, sub, "verify")) return sub_mod.runVerify(gpa, io, out, err, args[1..]);
+    if (std.mem.eql(u8, sub, "bench")) return bench_cmd.run(gpa, io, out, err, args[1..]);
     try err.print("tensorfold session: unknown subcommand '{s}'\n{s}", .{ sub, usage });
     return 2;
 }

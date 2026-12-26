@@ -455,3 +455,81 @@ test {
 test {
     _ = @import("doctor_golden10_test.zig");
 }
+
+test "session bench: dispatched from `tensorfold session`, parses every flag and refuses bad input before loading" {
+    const session_cmd = @import("session_cmd.zig");
+    const bench_cmd = @import("session_bench_cmd.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try session_cmd.run(a, io, &out.writer, &err.writer, &.{"--help"}));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "session bench --model FILE.gguf") != null);
+
+    const full = (try bench_cmd.parseArgs(&err.writer, &.{
+        "--model",           "m.gguf", "--steps",              "7",             "--rounds", "5",        "--disk-read-mib-s", "512.5",
+        "--gpu-cost-per-hr", "3.25",   "--ram-cost-per-gb-hr", "0.01",          "--json",   "--tokens", "1,2",               "--retain-hours",
+        "4",                 "--seed", "9",                    "--temperature", "0.7",
+    })).?;
+    try std.testing.expectEqualStrings("m.gguf", full.model_path.?);
+    try std.testing.expectEqual(@as(u32, 7), full.steps);
+    try std.testing.expectEqual(@as(u32, 5), full.rounds);
+    try std.testing.expectEqual(@as(f64, 512.5), full.prices.disk_read_mib_s);
+    try std.testing.expectEqual(@as(f64, 3.25), full.prices.gpu_cost_per_hr);
+    try std.testing.expectEqual(@as(f64, 0.01), full.prices.ram_cost_per_gb_hr);
+    try std.testing.expectEqual(@as(f64, 4), full.prices.retain_hours);
+    try std.testing.expect(full.json and full.sampling.enabled and full.sampling.seed == 9);
+
+    const refusals = [_][]const []const u8{
+        &.{"bench"},
+        &.{ "bench", "--model", "m.gguf", "--rounds", "0" },
+        &.{ "bench", "--model", "m.gguf", "--rounds", "65" },
+        &.{ "bench", "--model", "m.gguf", "--steps", "0" },
+        &.{ "bench", "--model", "m.gguf", "--gpu-cost-per-hr", "nan" },
+        &.{ "bench", "--model", "m.gguf", "--ram-cost-per-gb-hr", "-1" },
+        &.{ "bench", "--model", "m.gguf", "--disk-read-mib-s", "0" },
+        &.{ "bench", "--model", "m.gguf", "--frobnicate" },
+        &.{ "bench", "--model" },
+    };
+    for (refusals) |args| {
+        err.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(u8, 2), try session_cmd.run(a, io, &out.writer, &err.writer, args));
+        try std.testing.expect(std.mem.startsWith(u8, err.written(), "tensorfold session bench: "));
+    }
+    err.clearRetainingCapacity();
+    const missing = &.{ "bench", "--model", "no-such-model-for-bench.gguf", "--rounds", "1" };
+    try std.testing.expectEqual(@as(u8, 1), try session_cmd.run(a, io, &out.writer, &err.writer, missing));
+}
+
+test "session bench: exit 1 when a round diverges, and an existing --snapshot refused before the model loads" {
+    const bench_cmd = @import("session_bench_cmd.zig");
+    const hib = @import("core").agent_hibernate;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var r: hib.bench.Round = .{ .control_hash = @splat(3), .snapshot_hash = @splat(3), .recompute_hash = @splat(3), .freeze_s = 0.001, .write_s = 0.001, .read_s = 0.001, .thaw_s = 0.001, .restore_s = 0.002, .recompute_s = 0.01, .compressed_bytes = 10, .uncompressed_bytes = 40 };
+    const o: hib.bench.Options = .{ .prompt_tokens = &.{1}, .snapshot_path = "unused.tfsnap" };
+    for ([_]bool{ false, true }) |diverged| {
+        if (diverged) r.snapshot_hash[0] ^= 1;
+        var rep = try hib.bench.summarize(gpa, o, try gpa.dupe(hib.bench.Round, &.{ r, r }));
+        defer rep.deinit();
+        try std.testing.expectEqual(@as(u8, @intFromBool(diverged)), bench_cmd.exitCode(&rep));
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "mine.tfsnap", .data = "user data" });
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = try std.fs.path.join(a, &.{ std.testing.TmpDir.parent_dir_path, &tmp.sub_path, "mine.tfsnap" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err: std.Io.Writer.Allocating = .init(a);
+    for ([_]bool{ false, true }) |keep| {
+        err.clearRetainingCapacity();
+        const args: []const []const u8 = if (keep) &.{ "--model", "no-such.gguf", "--snapshot", path, "--keep-snapshot" } else &.{ "--model", "no-such.gguf", "--snapshot", path };
+        try std.testing.expectEqual(@as(u8, 1), try bench_cmd.run(gpa, io, &out.writer, &err.writer, args));
+        try std.testing.expect(std.mem.indexOf(u8, err.written(), "already exists") != null);
+    }
+    try std.testing.expectEqualStrings("user data", try tmp.dir.readFileAlloc(io, "mine.tfsnap", a, .unlimited));
+}
