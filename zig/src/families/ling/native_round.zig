@@ -251,15 +251,18 @@ pub fn runWithRemoteMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const S
             e_moe.end();
         }
         moe_cb.commit();
-        try rc.recvResp(seq0, li, c0_rows, rem_bytes[0 .. @as(usize, c0_rows) * H * 2]);
-        var r0: u32 = c0_rows;
-        while (r0 < rows_n) {
-            const cn: u32 = @min(rows_n - r0, chunk_cap);
-            const p0 = @as(usize, r0) * topk;
-            const b0 = @as(usize, r0) * H * 2;
-            const seq = try rc.sendReq(li, cn, rdma_moe.flag_ep, tids_all[p0..][0 .. @as(usize, cn) * topk], tw_all[p0..][0 .. @as(usize, cn) * topk], xin_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
-            try rc.recvResp(seq, li, cn, rem_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
-            r0 += cn;
+        {
+            errdefer moe_cb.wait();
+            try rc.recvResp(seq0, li, c0_rows, rem_bytes[0 .. @as(usize, c0_rows) * H * 2]);
+            var r0: u32 = c0_rows;
+            while (r0 < rows_n) {
+                const cn: u32 = @min(rows_n - r0, chunk_cap);
+                const p0 = @as(usize, r0) * topk;
+                const b0 = @as(usize, r0) * H * 2;
+                const seq = try rc.sendReq(li, cn, rdma_moe.flag_ep, tids_all[p0..][0 .. @as(usize, cn) * topk], tw_all[p0..][0 .. @as(usize, cn) * topk], xin_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
+                try rc.recvResp(seq, li, cn, rem_bytes[b0..][0 .. @as(usize, cn) * H * 2]);
+                r0 += cn;
+            }
         }
         moe_cb.wait();
         if (moe_cb.failure() != null) return error.LingGpuFailed;

@@ -170,13 +170,37 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     errdefer if (rdma_client) |rc| rc.deinit();
     var expert_hi: u32 = 0;
     if (o.speed_up) |su_path| {
+        if (c.quant != .fp8_block128) {
+            problem.* = "Ling: --speed-up EP=2 RDMA requires an FP8 block-128 checkpoint";
+            return error.UnsupportedQuant;
+        }
         const su_bytes = try std.Io.Dir.cwd().readFileAlloc(io, su_path, a, .limited(64 << 10));
         const rcfg = try family.rdma_moe.parseSpeedUpJson(a, su_bytes);
+        if (!family.kernels.validRdmaSplit(c.quant == .fp8_block128, rcfg.expert_split, c.experts)) {
+            problem.* = "Ling: --speed-up expert_split must satisfy 1 <= expert_split < num_experts (<= 512 per rank)";
+            return error.BadRdmaConfig;
+        }
         rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, c.hidden, c.topk);
         expert_hi = rcfg.expert_split;
         std.log.info("ling: connected EP=2 TB5 RDMA peer {s}:{d} on {s} (Rank 0 experts [0..{d}))", .{ rcfg.peer_ip, rcfg.port, rcfg.device, expert_hi });
     }
     h.graph = try family.graph.Graph.loadWithRange(gpa, io, gpu.device, gpu.queue, &gpu.k, o.dir, 0, expert_hi);
+    if (rdma_client != null) {
+        for (h.graph.?.layers) |layer| {
+            if (layer.mlp == .moe) {
+                switch (layer.mlp.moe.routed) {
+                    .fp8 => |fp8| if (fp8.expert_lo != 0 or fp8.expert_hi != expert_hi) {
+                        problem.* = "Ling: --speed-up EP=2 RDMA expert range mismatch";
+                        return error.BadRdmaConfig;
+                    },
+                    .bf16 => {
+                        problem.* = "Ling: --speed-up EP=2 RDMA requires FP8 routed experts on every MoE layer";
+                        return error.UnsupportedQuant;
+                    },
+                }
+            }
+        }
+    }
     h.graph.?.remote_moe = rdma_client;
     rdma_client = null;
     if (o.vision) |vo| {
