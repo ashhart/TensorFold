@@ -69,8 +69,14 @@ pub fn held(p: *const Pool, id: usize) bool {
 
 /// Whether any page of [start, start + k) carries a token.
 pub fn anyHeld(p: *const Pool, start: usize, k: usize) bool {
-    if (p.retired.marked.items.len == 0) return false;
-    for (start..start + k) |i| if (p.retired.token(i) != 0) return true;
+    const r = &p.retired;
+    if (r.marked.items.len < k) {
+        for (r.marked.items, r.tokens.items) |id, reader| {
+            if (reader != 0 and id >= start and id - start < k) return true;
+        }
+    } else {
+        for (start..start + k) |i| if (r.token(i) != 0) return true;
+    }
     return false;
 }
 
@@ -149,6 +155,23 @@ pub fn forget(p: *Pool, l: *const Lease) void {
         keep += 1;
     };
     r.credits.shrinkRetainingCapacity(keep);
+}
+
+test "retired range probes match page lookup for sparse and dense marks" {
+    var p: Pool = undefined;
+    p.retired = .{ .settled = 7 };
+    const a = std.testing.allocator;
+    defer p.retired.deinit(a);
+    for ([_]u32{ 7, 12, 21, 22, 31 }, [_]u64{ 9, 0, 2, 7, 15 }) |id, reader| {
+        try p.retired.slots.put(a, id, p.retired.marked.items.len);
+        try p.retired.marked.append(a, id);
+        try p.retired.tokens.append(a, reader);
+    }
+    for (0..35) |start| for (0..36 - start) |len| {
+        var expected = false;
+        for (start..start + len) |id| expected = expected or p.retired.token(id) != 0;
+        try std.testing.expectEqual(expected, anyHeld(&p, start, len));
+    };
 }
 
 test {
