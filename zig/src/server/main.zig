@@ -86,7 +86,7 @@ pub fn main(init: std.process.Init) !u8 {
     // help and a bare run lead with what this machine runs: the saved profile, or a quick scan with no driver
     if (argv.len == 2 and (std.mem.eql(u8, argv[1], "--help") or std.mem.eql(u8, argv[1], "-h") or std.mem.eql(u8, argv[1], "help"))) {
         try std.Io.File.stdout().writeStreamingAll(io, device_cli.summary(init));
-        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
+        try std.Io.File.stdout().writeStreamingAll(io, "usage: tensorfold-native --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | image <build|inspect|verify> [flags] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n" ++ usage_line ++ @import("vision_limits_cli.zig").help_text);
         return 0;
     }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "device")) return device_cli.main(init, argv[2..]);
@@ -144,7 +144,7 @@ pub fn main(init: std.process.Init) !u8 {
     // a chat with a running server works on every platform; chat_cli.zig refuses its own serve child on Windows
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "chat")) return chat_cli.main(init, argv[2..]);
     if (argv.len < 2 or !std.mem.eql(u8, argv[1], "serve")) {
-        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
+        std.debug.print("{s}usage: tensorfold-native capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | delta diff|apply [flags] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | image <build|inspect|verify> [flags] | verify --model MODEL [flags] | bench [--url URL] [flags] | slide rollback FOLDER | slide {{pin|unpin}} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | fit MODEL [--json] | benchmark MODEL [flags] | chat [MODEL] [flags] | settings hive <status|contribute|fetch|sync|off> | mcp\n", .{if (argv.len < 2) device_cli.summary(init) else ""});
         return 2;
     }
     const started = std.Io.Clock.awake.now(io).toNanoseconds();
@@ -208,7 +208,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
     if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
-    const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse blk: {
+    const resolved = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse blk: {
         if (!canAutoPull(args)) return fail(problem);
         log.line("{s} not in local cache — pulling from Hugging Face...", .{args.model});
         var pull_out_buf: [16 << 10]u8 = undefined;
@@ -224,6 +224,19 @@ pub fn main(init: std.process.Init) !u8 {
         problem = "";
         break :blk try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
     };
+    const tfimage_loader = @import("tfimage_loader.zig");
+    var tfimage_mount: ?tfimage_loader.Mount = null;
+    defer if (tfimage_mount) |*m| m.deinit(io);
+    var dir = resolved;
+    if (tfimage_loader.isTfimage(resolved)) {
+        if (args.slide) return fail("--slide learns into a checkpoint directory; single-file .tfimage checkpoints are read-only");
+        var key_slot: [1]tfimage_loader.Ed25519.PublicKey = undefined;
+        const trust = try tfimage_loader.loadTrust(a, io, args.image_pubkey, &key_slot, &problem) orelse return fail(problem);
+        tfimage_mount = try tfimage_loader.Mount.open(gpa, a, io, resolved, trust, tfimage_loader.defaultStageRoot(init.environ_map), &problem) orelse return fail(problem);
+        const id_hex = std.fmt.bytesToHex(tfimage_mount.?.image_id, .lower);
+        log.line("tfimage verified: {s} (id {s})", .{ tfimage_mount.?.model_name, id_hex[0..16] });
+        dir = tfimage_mount.?.serve_path;
+    }
     if (!engines.servesFamily("deepseek_v41")) {
         if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args)) |rc| return rc;
     }
@@ -251,14 +264,15 @@ pub fn main(init: std.process.Init) !u8 {
     if (device_cli.serveRefusal(a, io, init.environ_map, if (comptime @import("builtin").os.tag == .macos) "" else model_type)) |why| return fail(why);
     // model folder held while this process reads it, so a rollback refuses it: exclusive with --slide, else shared
     const is_gguf = @import("gguf_refusal.zig").isGguf(dir);
+    const readonly_single = is_gguf or tfimage_mount != null;
     if (is_gguf and args.slide) return fail("--slide learns into a checkpoint directory; single-file GGUF checkpoints are read-only");
     var unheld: []const u8 = "";
-    const held = if (is_gguf) null else api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
+    const held = if (readonly_single) null else api.originals.serving(a, dir, args.slide, &unheld) catch |e| switch (e) {
         error.OutOfMemory => |x| return x,
         else => return fail(unheld),
     };
     defer if (held) |h| h.release();
-    if (!is_gguf and held == null) log.line("{s}", .{unheld});
+    if (!readonly_single and held == null) log.line("{s}", .{unheld});
     // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
     const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
     if (args.rank > 0 or stage_follower) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
@@ -300,7 +314,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (record) |r| r.close(); // after the engine below has stopped reading it
     var closer: Closer = .{ .opened = up.engine };
     defer closer.deinit();
-    const served = hub.servedName(args.name, args.model, dir);
+    const served = if (args.name.len > 0) args.name else if (tfimage_mount) |m| m.model_name else hub.servedName(args.name, args.model, dir);
     problem = "";
     record = recall_open.open(gpa, io, a, args, up.text, served, &problem) catch |e| {
         return if (problem.len > 0) fail(problem) else e;
@@ -436,6 +450,10 @@ fn maybeHandoffDsv41(
 fn modelType(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) ![]const u8 {
     if (@import("gguf_refusal.zig").isGguf(dir)) {
         return (try @import("gguf_refusal.zig").modelType(a, io, dir, problem)) orelse error.InvalidGguf;
+    }
+    if (@import("tfimage_loader.zig").isTfimage(dir)) {
+        const raw = (try @import("tfimage_loader.zig").modelType(a, io, dir, problem)) orelse return error.InvalidTfimage;
+        return @import("checkpoint_config").canonicalModelType(raw);
     }
     const bytes = (try @import("checkpoint_config").read(a, io, dir, problem)) orelse {
         if (@import("checkpoint_config").isMistralLarge5Dir(io, dir)) return "mistral_large5";
