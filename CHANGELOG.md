@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- glm cuda: routed experts from TFQ v6 shards beside the safetensors, cut by width to the rank (#11815). Thanks to @Bizuayeu.
+
 muse_glimmer: import gpu_plan test through family module to fix test-muse-glimmer compile (#11993)
 
 - fix(exl3): guard host-only NaN handling in EXL3 test path (#11859) (#11980). Thanks to @joshuaswarren.
