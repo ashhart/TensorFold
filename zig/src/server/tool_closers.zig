@@ -38,3 +38,43 @@ pub const Closers = struct {
         return if (seen.passed < seen.at.items.len) seen.at.items[seen.passed] else null;
     }
 };
+
+/// Where a closer search past value spans ended: at the closer, inside a value still open, or with no closer.
+pub const Past = union(enum) { at: usize, open, none };
+
+/// The first `closer` from `from` outside `open`..`close` values; one left open waits, or if `final` is read past.
+pub fn pastValues(text: []const u8, from: usize, closer: []const u8, open: []const u8, close: []const u8, final: bool) Past {
+    var pos = @min(from, text.len);
+    var c = std.mem.indexOfPos(u8, text, pos, closer);
+    while (std.mem.indexOfPos(u8, text, pos, open)) |v| {
+        if (c != null and c.? < v) break;
+        const e = std.mem.indexOfPos(u8, text, v + open.len, close) orelse
+            return if (!final) .open else if (c) |at| .{ .at = at } else .none;
+        pos = e + close.len;
+        if (c != null and c.? < pos) c = std.mem.indexOfPos(u8, text, pos, closer);
+    }
+    return if (c) |at| .{ .at = at } else .none;
+}
+
+/// The closer's start, when the search found one.
+pub fn found(p: Past) ?usize {
+    return if (p == .at) p.at else null;
+}
+
+/// The first `closer` from `from` outside quoted strings; one left open waits, or if `final` is read past.
+pub fn pastQuotes(text: []const u8, from: usize, closer: []const u8, final: bool) Past {
+    var i = @min(from, text.len);
+    var quote: u8 = 0;
+    var opened: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (quote != 0) {
+            if (text[i] == '\\') i += 1 else if (text[i] == quote) quote = 0;
+        } else if (text[i] == '"' or text[i] == '\'') {
+            quote = text[i];
+            opened = i;
+        } else if (std.mem.startsWith(u8, text[i..], closer)) return .{ .at = i };
+    }
+    if (quote == 0) return .none;
+    if (!final) return .open;
+    return if (std.mem.indexOfPos(u8, text, opened, closer)) |at| .{ .at = at } else .none;
+}
