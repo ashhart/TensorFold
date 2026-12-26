@@ -330,7 +330,7 @@ const Loader = struct {
         return .{
             .router = try L.small(i, .router, .bf16),
             .bias = if (c.expert_bias) try routerBias(&L.r, i) else 0,
-            .routed = try L.r.experts(i, count, x[0], x[1], lim.routed, L.share(x[0])),
+            .routed = try L.r.experts(i, count, x[0], x[1], lim.routed, L.share(x[0]), L.opts.rank, L.opts.world),
             .shared = if (c.shared_inter > 0) try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.shared_experts.", .{i}), .shared_gate) else null,
             .experts = count,
             .shared_limit = lim.shared,
@@ -371,8 +371,8 @@ pub fn routerBias(r: *proj.Reader, i: u32) !u64 {
 
 /// Load backbone `layers` from `ck` in stored format (blocking `stream`); NVFP4 is refused.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, pack: *const cuda.modelopt.Packer, ck: *core.Checkpoint, c: Config, layers: []const u32, opts: Options) !Weights {
-    if (c.quant == .nvfp4 or c.quant == .fitq2) {
-        std.log.err("a {t} checkpoint: Ling on CUDA loads bf16, FP8 block-128 and EXL3 packs; NVFP4 and FITQ2 are not loaded yet", .{c.quant});
+    if (c.quant == .nvfp4) {
+        std.log.err("a {t} checkpoint: Ling on CUDA loads bf16, FP8 block-128, EXL3 and FITQ 2.0 packs; NVFP4 is not loaded yet", .{c.quant});
         return error.LingFormat;
     }
     var why: config.Why = .{};
@@ -431,8 +431,20 @@ pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *con
 pub const Opened = struct { ck: core.Checkpoint, c: Config };
 
 /// Open checkpoint shards for an already-parsed Config and populate `mtp` when omitted in config.json.
-pub fn openModel(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, parsed: Config) !Opened {
+pub fn openModel(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, parsed: Config, why: *config.Why) !Opened {
     var c = parsed;
+    if (c.quant == .fitq2) {
+        var fwhy: core.fitq.Why = .{};
+        var ck = core.fitq.v2.openCheckpoint(core.Checkpoint, gpa, io, dir, .{
+            .why = &fwhy,
+            .verify_payload = false,
+        }) catch |err| {
+            why.set("FITQ 2.0 checkpoint: {s}", .{fwhy.text()});
+            return err;
+        };
+        if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
+        return .{ .ck = ck, .c = c };
+    }
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
     return .{ .ck = ck, .c = c };
@@ -440,7 +452,7 @@ pub fn openModel(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, parsed: Co
 
 /// load() from a checkpoint directory: config.json (and hf_quant_config.json, if any) read there too.
 pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Why) !Opened {
-    return openModel(gpa, io, dir, try readConfig(gpa, io, dir, why));
+    return openModel(gpa, io, dir, try readConfig(gpa, io, dir, why), why);
 }
 
 pub const AbsorbedWkcWvc = struct { wk: u64, wv: u64 };
