@@ -539,4 +539,22 @@ test "Ling-3.3-flash array layer_group_size, CSA indexer, 1M context, and refusa
     try t.expect(c_exc.unconverted("model.layers.7.attention.indexer.wk_gate"));
     try t.expect(!c_exc.unconverted("model.layers.7.attention.indexer_other.wk"));
     try t.expect(!c_exc.unconverted("model.layers.15.attention.indexer.wk"));
+    const state = @import("state.zig");
+    try t.expectEqual(@as(usize, 5), state.chunksOf(&c_exc, 1_048_576));
+    try t.expectEqual(@as(usize, 64), state.csaRows(128, 1_048_576 / 4));
+
+    const fitq_json = try std.mem.replaceOwned(
+        u8,
+        t.allocator,
+        l33_json,
+        "\"quantization_config\": {\n    \"quant_method\": \"fp8\",\n    \"fmt\": \"e4m3\",\n    \"activation_scheme\": \"dynamic\",\n    \"weight_block_size\": [128, 128],\n    \"modules_to_not_convert\": [\"lm_head\", \"model.word_embeddings\"]\n  }",
+        "\"quantization_config\": {\"quant_method\": \"fitq\", \"manifest\": \"fitq_manifest.json\", \"tile_order\": \"input_major\"}",
+    );
+    defer t.allocator.free(fitq_json);
+    const c_fq = try config.parse(t.allocator, fitq_json, &why);
+    try t.expectEqual(config.Quant.fitq2, c_fq.quant);
+
+    const bad_to = try std.mem.replaceOwned(u8, t.allocator, fitq_json, "\"input_major\"", "\"output_major\"");
+    defer t.allocator.free(bad_to);
+    try t.expectError(error.Quant, config.parse(t.allocator, bad_to, &why));
 }

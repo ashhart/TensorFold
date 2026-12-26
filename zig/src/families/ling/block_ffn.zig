@@ -39,6 +39,10 @@ pub fn moe(o: Ops, b: *const state.Buffers, e: weights.Moe, g: *const graph.Grap
     switch (e.routed) {
         .grouped => |l| try grouped(o, b, l, rows, slots, E),
         .lanes => |ls| for (ls, 0..) |x, j| try mlp(o, b, x, b.normed, D, rows, lim.routed, b.ey + j * rows * D * 2),
+        .fitq2 => |fq| {
+            if (e.shared) |s| try mlp(o, b, s, b.normed, D, rows, e.shared_limit, b.sh);
+            return @import("cuda_fitq2.zig").forward(o, fq, b.fq2, b.normed, b.pick, b.wts, b.ey, if (e.shared != null) b.sh else 0, b.y, rows, top, slots);
+        },
     }
     if (e.shared) |s| try mlp(o, b, s, b.normed, D, rows, e.shared_limit, b.sh);
     var a: cuda.Args = .{};

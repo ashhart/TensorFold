@@ -1,4 +1,4 @@
-//! Quantization config parsing for Ling checkpoints (FP8 block-128, ModelOpt NVFP4, EXL3).
+//! Quantization config parsing for Ling checkpoints (FP8 block-128, ModelOpt NVFP4, EXL3, FITQ 2.0).
 const std = @import("std");
 const config = @import("config.zig");
 
@@ -89,8 +89,21 @@ pub fn parse(o: std.json.ObjectMap, fallback: ?std.json.ObjectMap, c: *Config, w
     if (std.mem.eql(u8, method, "fp8")) return fp8Block(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "modelopt")) return modelopt(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "exl3")) return exl3(q, c, why);
-    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4 or EXL3", .{if (method.len > 0) method else "without quant_method"});
+    if (std.ascii.eqlIgnoreCase(method, "fitq") or std.ascii.eqlIgnoreCase(method, "fitq2")) return fitq2(q, c, why);
+    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4, EXL3 or FITQ 2.0", .{if (method.len > 0) method else "without quant_method"});
     return error.Quant;
+}
+
+fn fitq2(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
+    if (text(q, "manifest")) |mf| if (!std.mem.eql(u8, mf, "fitq_manifest.json")) {
+        why.set("FITQ manifest {s}: expected fitq_manifest.json", .{mf});
+        return error.Quant;
+    };
+    if (text(q, "tile_order")) |to| if (!std.mem.eql(u8, to, "input_major")) {
+        why.set("FITQ tile_order {s}: expected input_major", .{to});
+        return error.Quant;
+    };
+    c.quant = .fitq2;
 }
 
 fn exl3(q: std.json.ObjectMap, c: *Config, why: *Why) !void {

@@ -11,7 +11,8 @@ const vision_mod = @import("cuda_vision.zig");
 
 pub const model_type = "bailing_hybrid";
 pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
-pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3", "fitq" };
+pub const takes_drafter = true;
 pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
@@ -76,6 +77,20 @@ pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32,
     _ = world;
     const p = tp.place(tp.env) catch return vision_mod.Images.weightBytes(a, io, dir, rank);
     return vision_mod.Images.weightBytes(a, io, dir, p.rank);
+}
+
+/// Device bytes the DSpark drafter takes on this rank (0 when drafting is off or no --drafter dir).
+pub fn drafterWeightBytes(a: std.mem.Allocator, io: std.Io, o: anytype) !u64 {
+    if (!o.drafts) return 0;
+    const ddir = o.drafter orelse return 0;
+    const p = tp.place(tp.env) catch tp.Place{ .rank = 0, .world = 1 };
+    const cfg_path = try std.fs.path.join(a, &.{ o.dir, "config.json" });
+    defer a.free(cfg_path);
+    const json = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, a, .limited(64 << 20));
+    defer a.free(json);
+    var why: @import("config.zig").Why = .{};
+    const tc = try @import("config.zig").parse(a, json, &why);
+    return @import("cuda_dspark_weights.zig").rankBytes(a, io, ddir, &tc, p.world);
 }
 
 /// What this build serves: contexts within the native window (no YaRN, no split latent cache past it).
@@ -251,8 +266,9 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
 /// The server's words for this family's refusals.
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
-        error.Quant => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: the log names what config.json has",
-        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: NVFP4 checkpoints are not loaded yet",
+        error.Quant => "Ling on CUDA reads bf16, FP8 block-128, EXL3 and FITQ 2.0 packs: the log names what config.json has",
+        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128, EXL3 and FITQ 2.0 packs: NVFP4 checkpoints are not loaded yet",
+        error.BadFitqShape, error.UnknownFitqCode, error.MissingFitq => "Ling on CUDA FITQ 2.0 checkpoint has an unsupported code, rotation, or shape",
         error.LingContext => "Ling on CUDA serves up to the checkpoint's max_position_embeddings (up to 1,048,576): lower --context",
         error.NoDraftHead => "Ling on CUDA has no draft head loaded: pass --drafter <dspark-dir> or draft from prompt copies",
         error.BadDSparkConfig, error.UnsupportedDSpark => "Ling on CUDA --drafter takes a BF16 LingV3ForCausalLMDSparkMLA checkpoint",
@@ -265,7 +281,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.NoRank => "Ling at TP over hosts: set TF_LING_RANK and TF_LING_WORLD (1 or 2) on every host, or neither for one GPU",
         error.TpWorld => "Ling on CUDA runs on one GPU or two ranks: set TF_LING_WORLD to 1 or 2",
         error.NoCommId => "Ling's ranks meet over NCCL: with TF_LING_WORLD 2, set NCCL_COMM_ID to rank 0's address:port on every host",
-        error.TpFormat => "TP=2 reads bf16, FP8 block-128 or EXL3 packs (their 128-wide blocks are the cuts): serve NVFP4 on one GPU",
+        error.TpFormat => "TP=2 reads bf16, FP8 block-128, EXL3 or FITQ 2.0 packs: serve NVFP4 on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
         error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
         else => null,

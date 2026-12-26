@@ -158,6 +158,7 @@ pub fn run(gpu: check.Gpu, dir: []const u8) !void {
             try expertsOrder(&r, &kit, &o.ck, &w.config, last, l);
         },
         .lanes => std.debug.print("RESULT {t}: routed experts run as lanes, through the glue checked above\n", .{o.c.quant}),
+        .fitq2 => std.debug.print("RESULT {t}: routed experts run through ling_fitq2 (checked by ling-fitq2)\n", .{o.c.quant}),
     }
     check.pass("ling-clamp {t}: min(silu(g), L) * clip(u, -L, L) within float64 bounds (worst {d:.3}), GLM's order beside it", .{ o.c.quant, r.worst });
 }

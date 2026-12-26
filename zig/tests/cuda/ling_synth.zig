@@ -76,6 +76,7 @@ const Out = struct {
                 .fp8_block128 => o.add(name, .f8_e4m3, &.{ n, k }, try o.codes(n * k, .e4m3)),
                 .nvfp4 => o.add(name, .u8, &.{ n, k / 2 }, try o.codes(n * k / 2, .any)),
                 .exl3 => error.Exl3Synth, // exllamav3 writes EXL3 packs
+                .fitq2 => error.Fitq2Synth, // fitq2 converter writes FITQ 2.0 packs
             };
             const tail = name[module.len + 1 ..];
             if (std.mem.eql(u8, tail, "weight_scale_inv")) return o.add(name, .f32, &.{ (n + 127) / 128, k / 128 }, try o.f32s((n + 127) / 128 * (k / 128), s / 4, s / 2));

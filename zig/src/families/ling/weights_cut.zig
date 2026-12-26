@@ -32,20 +32,21 @@ pub fn even(total: usize, rank: usize, world: usize) Span {
 pub fn rankConfig(c: config.Config, world: u32, why: *config.Why) !config.Config {
     if (world == 1) return c;
     if (c.quant == .nvfp4) {
-        why.set("TP over {d} ranks reads bf16, FP8 block-128 or EXL3 packs only", .{world});
+        why.set("TP over {d} ranks reads bf16, FP8 block-128, EXL3 or FITQ 2.0 packs only", .{world});
         return error.TpFormat;
     }
     var r = c;
     r.kda_heads = c.kda_heads / world;
     r.mla_heads = c.mla_heads / world;
     r.dense_inter = c.dense_inter / world;
-    r.moe_inter = c.moe_inter / world;
+    // FITQ 2.0 shards routed experts by expert range [e_lo, e_hi) keeping full moe_inter per local expert.
+    r.moe_inter = if (c.quant == .fitq2) c.moe_inter else c.moe_inter / world;
     r.shared_inter = c.shared_inter / world;
     const parts = [_]struct { []const u8, u32, u32, u32 }{
         .{ "KDA heads x 128", c.kda_heads * c.kda_dim, r.kda_heads * c.kda_dim, 1 },
         .{ "MLA heads x qk", c.mla_heads * c.qkDim(), r.mla_heads * c.qkDim(), 1 },
         .{ "intermediate_size", c.dense_inter, r.dense_inter, @intFromBool(c.dense_layers > 0) },
-        .{ "moe_intermediate_size", c.moe_inter, r.moe_inter, 1 },
+        .{ "moe_intermediate_size", c.moe_inter, r.moe_inter, @intFromBool(c.quant != .fitq2) },
         .{ "the shared expert's width", c.shared_inter, r.shared_inter, @intFromBool(c.shared_inter > 0) },
         .{ "vocab_size", c.vocab, c.vocab / world, 1 },
     };
@@ -53,6 +54,10 @@ pub fn rankConfig(c: config.Config, world: u32, why: *config.Why) !config.Config
         why.set("{s} {d} does not split into {d} shares of whole 128-wide blocks", .{ p[0], p[1], world });
         return error.TpShape;
     };
+    if (c.quant == .fitq2 and (c.experts % world != 0 or c.moe_inter % 128 != 0 or c.moe_inter == 0)) {
+        why.set("FITQ 2.0 TP={d} requires experts ({d}) divisible by {d} and 128-aligned moe_intermediate_size ({d})", .{ world, c.experts, world, c.moe_inter });
+        return error.TpShape;
+    }
     if (c.kda_heads % world != 0 or c.mla_heads % world != 0) {
         why.set("{d} KDA and {d} MLA heads do not split over {d} ranks", .{ c.kda_heads, c.mla_heads, world });
         return error.TpShape;
@@ -250,16 +255,20 @@ test "a TP=2 config halves heads and widths on whole 128-wide blocks; nvfp4 and 
     var c = try config.parse(std.testing.allocator, @embedFile("fixtures/config.json"), &why);
     c.quant = .nvfp4;
     try std.testing.expectError(error.TpFormat, rankConfig(c, 2, &why));
-    for ([_]config.Quant{ .bf16, .fp8_block128, .exl3 }) |q| {
+    for ([_]config.Quant{ .bf16, .fp8_block128, .exl3, .fitq2 }) |q| {
         c.quant = q;
         const r = try rankConfig(c, 2, &why);
         try std.testing.expectEqual(@as(u32, 32), r.kda_heads);
         try std.testing.expectEqual(@as(u32, 32), r.mla_heads);
-        try std.testing.expectEqual(@as(u32, 640), r.moe_inter);
+        try std.testing.expectEqual(@as(u32, if (q == .fitq2) 1280 else 640), r.moe_inter);
         try std.testing.expectEqual(@as(u32, 5120), r.dense_inter);
         try std.testing.expectEqual(c.vocab, r.vocab); // the head's half is the loader's; logits stay whole
     }
     try std.testing.expectEqual(Span{ .lo = 78592, .hi = 157184 }, even(c.vocab, 1, 2));
+    c.quant = .exl3;
     c.moe_inter = 128;
+    try std.testing.expectError(error.TpShape, rankConfig(c, 2, &why));
+    c.quant = .fitq2;
+    c.experts = 511;
     try std.testing.expectError(error.TpShape, rankConfig(c, 2, &why));
 }

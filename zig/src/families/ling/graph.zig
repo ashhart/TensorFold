@@ -36,6 +36,15 @@ pub const Modules = struct {
     dspark_conf: cuda.Function,
     mrope: cuda.Function,
     splice_rows: cuda.Function,
+    fq2_rot_in: cuda.Function,
+    fq2_pack: cuda.Function,
+    fq2_gu_c7: cuda.Function,
+    fq2_gu_any: cuda.Function,
+    fq2_gu_epi: cuda.Function,
+    fq2_dn_c7: cuda.Function,
+    fq2_dn_any: cuda.Function,
+    fq2_dn_epi: cuda.Function,
+    fq2_combine: cuda.Function,
     fp8_experts: cuda.experts.Fp8Experts,
     bf16_experts: cuda.experts.Bf16Experts,
     x3: *Exl3,
@@ -77,6 +86,15 @@ pub const Modules = struct {
         m.dspark_conf = try m.mods[4].function("tf_ling_dspark_conf");
         m.mrope = try m.mods[4].function("tf_ling_mrope");
         m.splice_rows = try m.mods[4].function("tf_ling_splice_rows");
+        m.fq2_rot_in = try m.mods[4].function("tf_ling_fitq2_rot_in");
+        m.fq2_pack = try m.mods[4].function("tf_ling_fitq2_moe_pack");
+        m.fq2_gu_c7 = try m.mods[4].function("tf_ling_fitq2_moe_gu_c7");
+        m.fq2_gu_any = try m.mods[4].function("tf_ling_fitq2_moe_gu_any");
+        m.fq2_gu_epi = try m.mods[4].function("tf_ling_fitq2_moe_gu_epilogue");
+        m.fq2_dn_c7 = try m.mods[4].function("tf_ling_fitq2_moe_dn_c7");
+        m.fq2_dn_any = try m.mods[4].function("tf_ling_fitq2_moe_dn_any");
+        m.fq2_dn_epi = try m.mods[4].function("tf_ling_fitq2_moe_dn_epilogue");
+        m.fq2_combine = try m.mods[4].function("tf_ling_fitq2_combine");
         m.ling = try ops.Kernels.load(d);
         errdefer m.ling.unload();
         m.lane = try cuda.qmmf.Lane.load(d, @intCast(try ctx.attribute(.compute_capability_major)));

@@ -18,8 +18,8 @@ pub const Limits = struct { routed: f32, shared: f32, dense: f32 };
 /// MLA's rope pairs: rope_interleave true is exllamav3's RopeStyle.GPTJ (adjacent pairs), false NeoX (halves).
 pub const RopeStyle = enum { gptj, neox };
 
-/// Linear format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, or EXL3 (trellis on main's shared kernels).
-pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3 };
+/// Linear format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, EXL3, or FITQ 2.0.
+pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3, fitq2 };
 /// An EXL3 pack's codebook, as its quantization_config names it (cuda.exl3.Codebook's tags).
 pub const Codebook = enum { mul1, mcg, inst3 };
 

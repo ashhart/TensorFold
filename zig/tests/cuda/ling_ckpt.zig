@@ -21,18 +21,18 @@ fn fits(c: *const Config, name: []const u8, t: names.Tensor, want: names.Dims, x
             const k = nk[1];
             if (t.role == .embed) return x.is(.bf16, &nk);
             const f = c.format(name[0 .. name.len - tail.len - 1]);
-            if (t.role == .router) return (f == .bf16 or f == .exl3) and small and x.is(x.dtype, &nk);
+            if (t.role == .router) return (f == .bf16 or f == .exl3 or f == .fitq2) and small and x.is(x.dtype, &nk);
             if (!t.scale) return switch (f) {
                 .bf16 => x.is(.bf16, &nk),
                 .fp8_block128 => x.is(.f8_e4m3, &nk) and k % 128 == 0,
                 .nvfp4 => x.is(.u8, &.{ n, k / 2 }) and k % 16 == 0,
                 .exl3 => !grouped(t.role) and (x.is(.f16, &nk) or x.is(.bf16, &nk)), // plain where the loader allows
+                .fitq2 => !grouped(t.role) and x.is(.bf16, &nk),
             };
             return switch (f) {
-                .bf16 => false,
+                .bf16, .exl3, .fitq2 => false,
                 .fp8_block128 => x.is(.f32, &.{ (n + 127) / 128, k / 128 }),
                 .nvfp4 => if (std.mem.eql(u8, tail, "weight_scale")) x.is(.f8_e4m3, &.{ n, k / 16 }) else x.dtype == .f32 and x.numel() == 1,
-                .exl3 => false,
             };
         },
     }

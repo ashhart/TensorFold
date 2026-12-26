@@ -17,6 +17,7 @@ pub const usage =
     \\  ling-size-check <dir> <rank> <world>   a rank's loaded weight buffers against the admission census
     \\  ling-exl3-clamp <dir> [layer]   an EXL3 MoE layer's grouped gate-up in Ling's clamp order vs float64
     \\  ling-exl3-2p5             synthetic 2.5 bpw (halves=5) mul1 & mcg dense + grouped MoE parity (TP=1 & TP=2)
+    \\  ling-fitq2                synthetic FITQ 2.0 (fq2p5 + plain8 + limit=10) routed MoE parity (TP=1 & TP=2)
     \\  ling-dspark-load <target-cfg.json> <dspark-dir> [rank world]   smoke-load real DSpark checkpoint on GPU
     \\  ling-tp <dir> <out> [--layers a,b] [--steps N] [--prompt N] [--capacity N] [--resume M] [--window W] [--ids F]
     \\                            greedy rows at TP=1, or TP=2 over TF_LING_RANK/WORLD
@@ -61,6 +62,8 @@ pub fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !bool {
         try @import("ling_exl3_clamp.zig").run(gpu, rest);
     } else if (eq(u8, cmd, "ling-exl3-2p5")) {
         try @import("ling_exl3_2p5.zig").run(gpu);
+    } else if (eq(u8, cmd, "ling-fitq2")) {
+        try @import("ling_fitq2.zig").run(gpu);
     } else if (eq(u8, cmd, "ling-dspark-load")) {
         try @import("ling_exl3_2p5.zig").runDsparkLoad(gpu, rest);
     } else if (eq(u8, cmd, "ling-tp")) {
