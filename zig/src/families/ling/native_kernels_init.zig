@@ -182,7 +182,7 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
             k.mla_uv_nax = mtl.Pipeline.initOptional(device, lib_mr, "tf_ling_mla_uv_nax", false) catch null;
             k.mla_uv_nax_ks4 = mtl.Pipeline.initOptional(device, lib_mr, "tf_ling_mla_uv_nax_ks4", false) catch null;
         } else |_| {}
-        if (mtl.Library.fromSource(device, sources.kda_chunk_nax, mtl.CompileOptions.mlx())) |lib_knax| {
+        if (mtl.Library.fromSourceNoLog(device, sources.kda_chunk_nax, mtl.CompileOptions.mlx())) |lib_knax| {
             defer lib_knax.deinit();
             k.kda_chunk_prep = mtl.Pipeline.initOptional(device, lib_knax, "tf_ling_kda_chunk_prep", false) catch null;
             k.kda_chunk_wy = mtl.Pipeline.initOptional(device, lib_knax, "tf_ling_kda_chunk_wy", false) catch null;

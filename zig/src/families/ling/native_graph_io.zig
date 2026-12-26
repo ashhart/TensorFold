@@ -337,7 +337,7 @@ pub fn loadBf16Layer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, 
 }
 
 pub fn loadFp8Layer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, r: *Reader, c: *const Config, layer: usize, expert_lo: u32, expert_hi: u32) !Fp8Experts {
-    if (expert_lo > expert_hi or expert_hi > c.experts) return error.BadTensorShape;
+    if (expert_lo > expert_hi or expert_hi > c.experts or expert_hi - expert_lo > 512) return error.BadTensorShape;
     const local_n: usize = expert_hi - expert_lo;
     if (local_n == 0) {
         return .{ .slab = try allocBuf(owned, gpa, device, 16), .desc = try allocBuf(owned, gpa, device, 16), .expert_lo = expert_lo, .expert_hi = expert_hi };

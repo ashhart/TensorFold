@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) {
         std.debug.print(
-            "usage: tf-ling-worker <model_dir> [--dev rdma_en3] [--bind 0.0.0.0] [--port 29541] [--expert-lo 256] [--expert-hi 512] [--gid 1] [--rank-secret FILE]\n",
+            "usage: tf-ling-worker <model_dir> [--dev rdma_en3] [--bind 127.0.0.1] [--port 29541] [--expert-lo 256] [--expert-hi 512] [--gid 1] [--rank-secret FILE]\n",
             .{},
         );
         return;
@@ -24,7 +24,7 @@ pub fn main(init: std.process.Init) !void {
 
     const dir = args[1];
     var dev: []const u8 = "rdma_en3";
-    var bind_ip: []const u8 = "0.0.0.0";
+    var bind_ip: []const u8 = "127.0.0.1";
     var secret_file: ?[]const u8 = null;
     var port: u16 = 29541;
     var expert_lo: u32 = 256;

@@ -107,14 +107,15 @@ inline float4 ling_bf16x4(uint2 packed) {
     }
 
     if (lane == 0u) {
-        float g = float(bfloat(g_acc));
+        const float g = float(bfloat(g_acc));
         float u = float(bfloat(u_acc));
-        g = g / (1.0f + precise::exp(-g));
+        const float e = precise::exp(-abs(g));
+        float silu = float(bfloat((g < 0.0f ? g * e : g) / (1.0f + e)));
         if (a.limit > 0.0f) {
-            g = min(g, a.limit);
+            silu = min(silu, a.limit);
             u = clamp(u, -a.limit, a.limit);
         }
-        act[ulong(slot) * a.inter + n] = bfloat(g * u);
+        act[ulong(slot) * a.inter + n] = bfloat(silu * u);
     }
 }
 
@@ -326,14 +327,15 @@ inline float4 ling_bf16x4(uint2 packed) {
             const uint r = uint(idx[1]);
             const uint c = sg * 16u + uint(idx[0]);
             if (r < tl.count) {
-                float g = float(bfloat(cG[i]));
+                const float g = float(bfloat(cG[i]));
                 float u = float(bfloat(cU[i]));
-                g = g / (1.0f + precise::exp(-g));
+                const float e = precise::exp(-abs(g));
+                float silu = float(bfloat((g < 0.0f ? g * e : g) / (1.0f + e)));
                 if (a.limit > 0.0f) {
-                    g = min(g, a.limit);
+                    silu = min(silu, a.limit);
                     u = clamp(u, -a.limit, a.limit);
                 }
-                act[ulong(slot_ids[r]) * a.inter + n_base + c] = bfloat(g * u);
+                act[ulong(slot_ids[r]) * a.inter + n_base + c] = bfloat(silu * u);
             }
         }
     }

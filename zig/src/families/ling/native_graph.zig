@@ -191,7 +191,10 @@ pub const Graph = struct {
                 .down = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.shared_experts.down_proj", .{li}), c.hidden, c.shared_inter),
             } else null;
             const fp8_probe = try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.experts.0.gate_proj.weight_scale_inv", .{li});
-            const routed: RoutedExperts = if (c.quant == .fp8_block128 and r.contains(fp8_probe))
+            const partial_range = (expert_lo != 0 or expert_hi != c.experts);
+            const has_fp8 = c.quant == .fp8_block128 and r.contains(fp8_probe);
+            if (partial_range and !has_fp8) return error.UnsupportedQuant;
+            const routed: RoutedExperts = if (has_fp8)
                 .{ .fp8 = try io_mod.loadFp8Layer(owned, gpa, device, r, c, li, expert_lo, expert_hi) }
             else
                 .{ .bf16 = try io_mod.loadBf16Layer(owned, gpa, device, queue, k, r, c, li) };
@@ -215,6 +218,10 @@ pub const Graph = struct {
         if (c.quant != .bf16 and c.quant != .fp8_block128) return error.UnsupportedQuant;
         const expert_lo = req_lo;
         const expert_hi = if (req_hi == 0) c.experts else req_hi;
+        if (expert_lo != 0 or expert_hi != c.experts) {
+            if (c.quant != .fp8_block128) return error.UnsupportedQuant;
+            if (expert_lo >= expert_hi or expert_hi > c.experts) return error.BadTensorShape;
+        }
 
         var r = try Reader.open(gpa, io, dir);
         defer r.deinit();
@@ -249,7 +256,8 @@ pub const Graph = struct {
             const hnorm = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.hnorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             const eh_proj = try io_mod.loadLinear(&owned, gpa, device, queue, k, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.eh_proj", .{mi}), c.hidden, 2 * c.hidden);
             const mtp_final = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.final_layernorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
-            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, &c, mi, expert_lo, expert_hi);
+            // MTP executes locally without remote_moe, so always load the full [0, c.experts) range.
+            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, &c, mi, 0, c.experts);
             mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh_proj = eh_proj, .final_norm = mtp_final, .layer = mtp_layer };
             if (c.mtp == 0) c.mtp = 1;
             std.log.info("ling: loaded native MTP layer {d}", .{mi});
@@ -294,8 +302,9 @@ pub const Graph = struct {
         defer gpa.free(cfg_bytes);
         var why: config.Why = .{};
         const c = try config.parse(gpa, cfg_bytes, &why);
+        if (c.quant != .fp8_block128) return error.UnsupportedQuant;
         const eff_hi = if (expert_hi == 0) c.experts else expert_hi;
-        if (expert_lo >= eff_hi or eff_hi > c.experts) return error.BadTensorShape;
+        if (expert_lo >= eff_hi or eff_hi > c.experts or eff_hi - expert_lo > 512) return error.BadTensorShape;
 
         var r = try Reader.open(gpa, io, dir);
         defer r.deinit();

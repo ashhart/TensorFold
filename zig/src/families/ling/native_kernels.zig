@@ -33,6 +33,7 @@ pub const mla_splits = types.mla_splits;
 pub const mla_splits_v2 = types.mla_splits_v2;
 pub const mma_rows = types.mma_rows;
 pub const partFloats = types.partFloats;
+pub const validRdmaSplit = types.validRdmaSplit;
 pub const validFp8MoeArgs = types.validFp8MoeArgs;
 
 pub const Kernels = struct {
