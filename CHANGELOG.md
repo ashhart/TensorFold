@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen27 Metal: use precise sine and cosine on Metal YaRN RoPE (Fixes #11479) (#12035).
+
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
 
 - **Metal (`core`)**: Share the bit-exact split-K attention merge helper across Qwen3.5 and Gemma 4 (#11957).
