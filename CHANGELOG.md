@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
+
 - **Prompt Cache**: Batch up to 16 text-only page prefix comparisons per `std.mem.eql` call in radix lookup (#12030).
 
 - **CLI & Server (`tfimage`)**: Wire `tensorfold image` build/inspect/verify CLI commands and live `serve` `.tfimage` checkpoint loading (#11983).
