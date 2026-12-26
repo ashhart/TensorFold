@@ -21,13 +21,12 @@ pub const Plan = struct {
             error.FileNotFound => null,
             else => return err,
         };
-        var map: ?std.json.ObjectMap = null;
-        if (text) |t| map = try st.index.weightMap(try std.json.parseFromSliceLeaky(std.json.Value, a, t, .{}));
-        const names = if (map) |m| try indexed(a, m) else try listed(a, io, dir);
+        const index = if (text) |t| try indexed(a, try std.json.parseFromSliceLeaky(std.json.Value, a, t, .{})) else null;
+        const names = if (index) |ix| ix.names else try listed(a, io, dir);
         if (names.len == 0) return error.NoSafetensors;
         const paths = try a.alloc([:0]const u8, names.len);
         for (names, paths) |name, *p| p.* = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ dir, name }, 0);
-        return .{ .arena = arena, .names = names, .paths = paths, .map = map };
+        return .{ .arena = arena, .names = names, .paths = paths, .map = if (index) |ix| ix.map else null };
     }
 
     /// Refuses `files` (one per path, opened with `prefixes`) unless each selected tensor sits in its named shard.
@@ -42,13 +41,28 @@ pub const Plan = struct {
     }
 };
 
-/// The shards `map` names, each once, in byte order.
-fn indexed(a: std.mem.Allocator, map: std.json.ObjectMap) ![]const []const u8 {
+const Index = struct { map: std.json.ObjectMap, names: []const []const u8 };
+
+/// Validate each shard once and preserve the original tensor map for binding.
+fn indexed(a: std.mem.Allocator, root: std.json.Value) !Index {
+    if (root != .object) return error.BadIndex;
+    const map = root.object.get("weight_map") orelse return error.BadIndex;
+    if (map != .object) return error.BadIndex;
     var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
-    for (map.values()) |shard| try seen.put(a, shard.string, {});
+    var previous: ?[]const u8 = null;
+    for (map.object.values()) |value| {
+        if (value != .string) return error.BadIndex;
+        const name = value.string;
+        if (previous) |last| if (std.mem.eql(u8, last, name)) continue;
+        if (!seen.contains(name)) {
+            if (!st.index.shardName(name)) return error.BadIndex;
+            try seen.put(a, name, {});
+        }
+        previous = name;
+    }
     const names = try a.dupe([]const u8, seen.keys());
     std.mem.sort([]const u8, names, {}, lessThan);
-    return names;
+    return .{ .map = map.object, .names = names };
 }
 
 /// The model*.safetensors directly in `dir`, in byte order: the shards of a folder without an index.
@@ -68,4 +82,38 @@ pub fn listed(a: std.mem.Allocator, io: Io, dir: []const u8) ![]const []const u8
 
 fn lessThan(_: void, x: []const u8, y: []const u8) bool {
     return std.mem.order(u8, x, y) == .lt;
+}
+
+test "checkpoint admission: shard discovery deduplicates decoded names without skipping validation" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const index_name = "model.safetensors.index.json";
+    const text =
+        \\{"weight_map":{"z":"sub/model.safetensors","a":"b.safetensors","y":"sub/model.safetensors",
+        \\ "x":"\u0062.safetensors","b":"b.safetensors"}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = index_name, .data = text });
+    var plan = try Plan.read(a, io, dir);
+    defer plan.deinit();
+    try std.testing.expectEqual(@as(usize, 2), plan.names.len);
+    try std.testing.expectEqualStrings("b.safetensors", plan.names[0]);
+    try std.testing.expectEqualStrings("sub/model.safetensors", plan.names[1]);
+    const map = plan.map.?;
+    try std.testing.expectEqual(@as(usize, 5), map.count());
+    try std.testing.expectEqualStrings("z", map.keys()[0]);
+    try std.testing.expectEqualStrings("b.safetensors", map.get("x").?.string);
+    try std.testing.expectEqualStrings("sub/model.safetensors", map.get("y").?.string);
+
+    for ([_][]const u8{
+        "{\"weight_map\":{\"a\":\"b.safetensors\",\"b\":\"b.safetensors\",\"c\":\"\"}}",
+        "{\"weight_map\":{\"a\":\"b.safetensors\",\"b\":\"b.safetensors\",\"c\":\"sub/../b.safetensors\"}}",
+        "{\"weight_map\":{\"a\":\"b.safetensors\",\"b\":\"b.safetensors\",\"c\":0}}",
+    }) |bad| {
+        try tmp.dir.writeFile(io, .{ .sub_path = index_name, .data = bad });
+        try std.testing.expectError(error.BadIndex, Plan.read(a, io, dir));
+    }
 }
