@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#12024` **Tokenizer precompiled charsmap:** Bulk-copy unmatched ASCII spans in `precompiled.Map` and `SentencePiece` normalizer with byte-exact parity (thanks `@joshuaswarren`).
+
 - Metal decode: vectorized bf16 argmax scan with integer-key simdgroup reduction (#11998).
 
 - **Prompt Cache**: Batch up to 16 text-only page prefix comparisons per `std.mem.eql` call in radix lookup (#12030).
