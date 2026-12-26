@@ -14,12 +14,6 @@ fn worse(x: *const Entry, y: *const Entry) bool {
     return x.used < y.used;
 }
 
-/// Whether `k` repeats every word `n` and its parents hold, with their images and namespace: one conversation.
-fn extends(n: *const Node, k: Key) bool {
-    const parent = n.parent orelse return true;
-    return Tree.repeats(n, k) and extends(parent, k); // its words, images and namespace: the same conversation
-}
-
 /// Whether a later prompt kept a state below `n`.
 pub fn superseded(n: *const Node, born: u32) bool {
     for (n.kids.items) |k| {
@@ -53,37 +47,36 @@ fn repeats(tl: tree_mod.Tail, at: usize, words: []const u32, images: []const tre
     return tree_mod.sameImages(images, tl.images, at, at + tl.key.len);
 }
 
-/// Each state of `n` in order, its end's entry first, then its tails.
-fn each(n: *Node, ctx: anytype, comptime f: fn (@TypeOf(ctx), Found) void) void {
-    if (n.entry != null) f(ctx, .{ .node = n });
-    for (0..n.tails.items.len) |i| f(ctx, .{ .node = n, .tail = i });
-}
-
 const Pick = struct {
     k: Key,
     moved: ?Found = null,
     oldest: ?Found = null,
 
-    fn consider(p: *Pick, f: Found) void {
+    fn consider(p: *Pick, f: Found, prefix_matches: bool) void {
         const e = f.entry();
         const prompt = p.k.tokens;
-        const along = if (e.tail) |tl| tl.matches(f.node.end, p.k) else true; // a tail: its own words too
-        // a state its conversation moved past goes first; a shared cut or a branch point only as the least valuable
-        const gone = !e.shared and !e.branched and ((prompt.len > e.born and prompt.len > f.at() and along and extends(f.node, p.k)) or supersededAt(f, e.born));
+        // A shared cut or branch point can only be evicted by the fallback ranking.
+        const gone = !e.shared and !e.branched and
+            ((prefix_matches and prompt.len > e.born and prompt.len > f.at() and
+                (if (e.tail) |tl| tl.matches(f.node.end, p.k) else true)) or supersededAt(f, e.born));
         if (gone and (p.moved == null or e.used < p.moved.?.entry().used)) p.moved = f;
         if (p.oldest == null or worse(e, p.oldest.?.entry())) p.oldest = f;
     }
 };
 
-fn pick(n: *Node, p: *Pick, skip: ?*Node) void {
-    if (n != skip and n.pins == 0) each(n, p, Pick.consider);
-    for (n.kids.items) |kid| pick(kid, p, skip);
+// Carry the parent's match down so every edge is checked at most once.
+fn pick(n: *Node, p: *Pick, skip: ?*Node, prefix_matches: bool) void {
+    if (n != skip and n.pins == 0) {
+        if (n.entry != null) p.consider(.{ .node = n }, prefix_matches);
+        for (0..n.tails.items.len) |i| p.consider(.{ .node = n, .tail = i }, prefix_matches);
+    }
+    for (n.kids.items) |kid| pick(kid, p, skip, prefix_matches and Tree.repeats(kid, p.k));
 }
 
 /// The state to free first, never at `skip`: one a later prompt extends (no branch point), oldest first; else worst.
 pub fn victim(t: *const Tree, k: Key, skip: ?*Node) ?Found {
     var p: Pick = .{ .k = k };
-    pick(t.root, &p, skip);
+    pick(t.root, &p, skip, true);
     return p.moved orelse p.oldest;
 }
 
@@ -107,7 +100,10 @@ const Parts = struct {
 };
 
 fn pickParts(n: *Node, p: *Parts) void {
-    if (n.pins == 0) each(n, p, Parts.consider);
+    if (n.pins == 0) {
+        if (n.entry != null) p.consider(.{ .node = n });
+        for (0..n.tails.items.len) |i| p.consider(.{ .node = n, .tail = i });
+    }
     for (n.kids.items) |k| pickParts(k, p);
 }
 
@@ -116,4 +112,27 @@ pub fn partVictim(t: *const Tree) ?Found {
     var p: Parts = .{ .t = t };
     pickParts(t.root, &p);
     return p.best;
+}
+
+test "a matching leaf must repeat its ancestors even when they cannot be evicted" {
+    const a = std.testing.allocator;
+    var root: Node = .{ .parent = null, .end = 0, .tokens = &.{}, .pages = &.{} };
+    defer root.kids.deinit(a);
+    var words = [_]u32{ 10, 20, 30, 40 };
+    var left: Node = .{ .parent = &root, .end = 1, .tokens = words[0..1], .pages = &.{}, .pins = 1 };
+    defer left.kids.deinit(a);
+    var right: Node = .{ .parent = &root, .end = 1, .tokens = words[1..2], .pages = &.{} };
+    defer right.kids.deinit(a);
+    const entry: Entry = .{ .saved = null, .bytes = 0, .born = 2, .used = 2, .last = &.{}, .shared = false };
+    var left_leaf: Node = .{ .parent = &left, .end = 2, .tokens = words[2..3], .pages = &.{}, .entry = entry };
+    var right_leaf: Node = .{ .parent = &right, .end = 2, .tokens = words[2..3], .pages = &.{}, .entry = entry };
+    right_leaf.entry.?.used = 1;
+    try root.kids.appendSlice(a, &.{ &right, &left });
+    try left.kids.append(a, &left_leaf);
+    try right.kids.append(a, &right_leaf);
+    const tree: Tree = .{ .gpa = a, .family = undefined, .pages = undefined, .page = 1, .ahead = 0, .root = &root };
+
+    try std.testing.expectEqual(&left_leaf, victim(&tree, .{ .tokens = &.{ 10, 30, 40 } }, null).?.node);
+    try std.testing.expectEqual(&right_leaf, victim(&tree, .{ .tokens = &.{ 20, 30, 40 } }, null).?.node);
+    try std.testing.expectEqual(&right_leaf, victim(&tree, .{ .tokens = &.{ 10, 30, 40 } }, &left_leaf).?.node);
 }
