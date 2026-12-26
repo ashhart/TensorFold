@@ -157,7 +157,7 @@ def compare(ref, got, streams, tokens):
 def prefix_equal(solo, many, tokens):
     """Stream 0 of a many-stream file against a one-stream run of the same prompt."""
     need = 4 * tokens
-    return tokens > 0 and len(solo) >= need and len(many) >= need and solo[:need] == many[:need]
+    return tokens > 0 and len(solo) == need and len(many) >= need and solo[:need] == many[:need]
 
 
 def verdicts(checks_):
@@ -357,7 +357,7 @@ def cells(r, a):
                 if got[key]["ok"]:
                     runs[key].append(got[key]["summary"]["tok_s"])
             ref = got["whole_a"]["_data"]
-            same = same and all(g["_data"] == ref for g in got.values() if g["ok"])
+            same = same and all(g["ok"] and g["_data"] == ref for g in got.values())
         row = {"streams": s, "tokens_equal_across_arms": same}
         for key, vals in runs.items():
             row[key] = statistics.median(vals) if vals else None
@@ -425,7 +425,8 @@ def main(argv=None):
           if receipt["cells"] else "(cells skipped)", ""]
     (r.out / "receipt.md").write_text("\n".join(md))
     print("\n".join(md))
-    return 0 if receipt["checks"]["pass"] else 1
+    cells_ok = all(row["tokens_equal_across_arms"] for row in receipt["cells"])
+    return 0 if receipt["checks"]["pass"] and cells_ok else 1
 
 
 if __name__ == "__main__":

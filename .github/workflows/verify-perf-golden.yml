@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/receipts"
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n perf-receipt-bundle -D "$RUNNER_TEMP/receipts" || true
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n perf-receipt-bundle -D "$RUNNER_TEMP/receipts"
       - name: Verify receipts against secret golden token_sha256 map and publish commit status
         env:
           GH_TOKEN: ${{ github.token }}

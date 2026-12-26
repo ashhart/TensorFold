@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tarfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -158,6 +159,37 @@ class ArchiveTests(unittest.TestCase):
             return path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
         with mock.patch.object(Path, "write_text", windows_text):
             self.assertEqual(canonical, self.pack(platform).read_bytes())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "legacy package.sh fixture runs on Linux")
+    def test_legacy_package_hashes_nested_manifests(self):
+        args = self.args("macos-arm64-mlx_tf")
+        runtime = self.source / "RUNTIME.md"
+        runtime.write_text("synthetic runtime fixture\n")
+        overlay = self.root / "overlay"
+        (overlay / "nested").mkdir(parents=True)
+        (overlay / "nested" / "SHA256SUMS").write_text("nested manifest\n")
+        (overlay / "SHA256SUMS").write_text("root overlay manifest\n")
+        subprocess.run([
+            "sh", str(ROOT / "tools/release/package.sh"), args.version, args.platform, str(args.binary),
+            str(self.source / "LICENSE"), str(self.source / "NOTICE"), str(runtime),
+            str(self.source / "LICENSES"), str(self.source / "THIRD_PARTY_NOTICES.md"), str(self.output),
+            "--path-checker=" + str(self.checker), "--build-root=" + str(ROOT), "--overlay=" + str(overlay),
+        ], check=True, capture_output=True, text=True)
+        archive = self.output / "tensorfold-1.3.10-macos-arm64-mlx_tf.tar.gz"
+        with tarfile.open(archive, "r:gz") as source:
+            manifest = source.extractfile("tensorfold-1.3.10-macos-arm64-mlx_tf/SHA256SUMS")
+            assert manifest is not None
+            sums = manifest.read().decode()
+        self.assertIn("./nested/SHA256SUMS", sums)
+        self.assertNotIn("./SHA256SUMS\n", sums)
+
+    def test_archive_size_is_checked_before_reading(self):
+        archive = self.pack("windows-x86_64-vulkan")
+        with mock.patch.object(release, "MAX_TOTAL_BYTES", 1), mock.patch.object(
+                Path, "read_bytes", side_effect=AssertionError("archive was read before its size check")) as read:
+            with self.assertRaisesRegex(ValueError, "size budget"):
+                release.unpack_checked(archive, "1.3.10", "windows-x86_64-vulkan", self.root / "too-large", companion=False)
+        read.assert_not_called()
 
     def test_archive_and_internal_checksum_controls(self):
         platform = "windows-x86_64-vulkan"

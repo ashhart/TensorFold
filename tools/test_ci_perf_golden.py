@@ -127,6 +127,8 @@ class PerfGoldenGateTests(unittest.TestCase):
         golden_raw = (ROOT / ".github/workflows/verify-perf-golden.yml").read_text()
         self.assertIn("tools/verify_perf_golden.py", golden_raw)
         self.assertNotIn("pull/$pr_num", golden_raw)
+        download = next(line for line in golden_raw.splitlines() if "gh run download" in line)
+        self.assertNotIn("|| true", download)
         if yaml is not None:
             golden_wf = yaml.safe_load(golden_raw)
             golden_runs = "\n".join(str(s.get("run", "")) for s in golden_wf["jobs"]["golden-check"]["steps"])
