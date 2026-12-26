@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(kv): use canonical 12-bit LUTs, 64-bit bit buffers, and SIMD BF16 in `kv_exp_pack` (credit @joshuaswarren)
+
 - core(tokenizer): add fused class-run VM op, ASCII start-set pruning, and inline stack in regex engine (credit @joshuaswarren)
 
 - `#12029` **Unicode normalization:** Stream normalization by stable runs with stack-backed cluster scratch and exact parity across all four forms (thanks `@joshuaswarren`).
