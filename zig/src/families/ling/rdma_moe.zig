@@ -25,9 +25,12 @@ const stage_bytes: usize = 7 << 20;
 const tx_bytes: usize = 7 << 20;
 const total_rdma_mem: usize = rx_ring_bytes + stage_bytes + tx_bytes;
 
+pub const fp8_path_simd: u32 = 0;
+pub const fp8_path_nax: u32 = 1;
+
 pub const EpMeta = extern struct {
     magic: u32 = magic_meta,
-    version: u32 = 1,
+    version: u32 = 2,
     layers: u32,
     dense_layers: u32,
     hidden: u32,
@@ -36,23 +39,26 @@ pub const EpMeta = extern struct {
     topk: u32,
     expert_lo: u32,
     expert_hi: u32,
+    fp8_path: u32,
     config_hash: [32]u8,
 
     comptime {
-        if (@sizeOf(EpMeta) != 72) @compileError("EpMeta ABI size mismatch");
+        if (@sizeOf(EpMeta) != 76) @compileError("EpMeta ABI size mismatch");
     }
 };
 
-/// Verify Rank 0 and Rank 1 agree on model geometry, config hash, and disjoint full expert coverage.
+/// Verify Rank 0 and Rank 1 agree on geometry, config hash, FP8 path, and exact half expert split.
 pub fn validateEpPair(rank0: EpMeta, rank1: EpMeta) !void {
     if (rank0.magic != magic_meta or rank1.magic != magic_meta) return error.BadRdmaHandshake;
-    if (rank0.version != 1 or rank1.version != 1) return error.BadRdmaHandshake;
+    if (rank0.version != 2 or rank1.version != 2) return error.BadRdmaHandshake;
     if (rank0.layers != rank1.layers or rank0.dense_layers != rank1.dense_layers) return error.BadRdmaHandshake;
     if (rank0.hidden != rank1.hidden or rank0.moe_inter != rank1.moe_inter) return error.BadRdmaHandshake;
     if (rank0.experts != rank1.experts or rank0.topk != rank1.topk) return error.BadRdmaHandshake;
+    if (rank0.fp8_path != fp8_path_simd and rank0.fp8_path != fp8_path_nax) return error.BadRdmaHandshake;
+    if (rank0.fp8_path != rank1.fp8_path) return error.BadRdmaHandshake;
     if (!std.mem.eql(u8, &rank0.config_hash, &rank1.config_hash)) return error.BadRdmaHandshake;
-    if (rank0.experts < 2 or rank0.expert_lo != 0 or rank0.expert_hi == 0) return error.BadRdmaHandshake;
-    if (rank0.expert_hi != rank1.expert_lo or rank1.expert_hi != rank0.experts) return error.BadRdmaHandshake;
+    if (rank0.experts < 2 or rank0.expert_lo != 0 or rank0.expert_hi != rank0.experts / 2) return error.BadRdmaHandshake;
+    if (rank1.expert_lo != rank0.expert_hi or rank1.expert_hi != rank0.experts) return error.BadRdmaHandshake;
     if (rank0.expert_hi > 512 or (rank1.expert_hi - rank1.expert_lo) > 512) return error.BadRdmaHandshake;
 }
 
@@ -461,7 +467,7 @@ pub const WorkerConn = struct {
     }
 };
 
-test "validateEpPair accepts matching complementary split and rejects mismatches" {
+test "validateEpPair accepts matching half split and FP8 path and rejects mismatches" {
     const h0: [32]u8 = @splat(0x5A);
     const r0: EpMeta = .{
         .layers = 80,
@@ -472,6 +478,7 @@ test "validateEpPair accepts matching complementary split and rejects mismatches
         .topk = 8,
         .expert_lo = 0,
         .expert_hi = 256,
+        .fp8_path = fp8_path_nax,
         .config_hash = h0,
     };
     const r1: EpMeta = .{
@@ -483,9 +490,36 @@ test "validateEpPair accepts matching complementary split and rejects mismatches
         .topk = 8,
         .expert_lo = 256,
         .expert_hi = 512,
+        .fp8_path = fp8_path_nax,
         .config_hash = h0,
     };
     try validateEpPair(r0, r1);
+
+    var r0_simd = r0;
+    var r1_simd = r1;
+    r0_simd.fp8_path = fp8_path_simd;
+    r1_simd.fp8_path = fp8_path_simd;
+    try validateEpPair(r0_simd, r1_simd);
+
+    // Reject Metal 4 NAX + Metal 3 SIMD mismatch and unknown path values.
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, r1_simd));
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0_simd, r1));
+    var bad_path0 = r0;
+    var bad_path1 = r1;
+    bad_path0.fp8_path = 2;
+    bad_path1.fp8_path = 2;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(bad_path0, bad_path1));
+
+    // Reject complementary but non-half split ([0..200) + [200..512)).
+    var non_half0 = r0;
+    var non_half1 = r1;
+    non_half0.expert_hi = 200;
+    non_half1.expert_lo = 200;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(non_half0, non_half1));
+
+    var bad_ver = r1;
+    bad_ver.version = 1;
+    try std.testing.expectError(error.BadRdmaHandshake, validateEpPair(r0, bad_ver));
 
     var bad_hash = r1;
     bad_hash.config_hash[0] ^= 1;

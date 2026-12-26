@@ -92,7 +92,6 @@ pub const Scratch = struct {
     nseg: u32 = 0,
     min_pos: u32 = 0,
     max_pos: u32 = 0,
-    row_pos: [1024]u32 = @splat(0),
     csa_scores_floats: u32 = 0,
     kda_fast_prefill: bool = false,
     yarn_factor: f64 = 1.0,
@@ -176,7 +175,6 @@ pub const Scratch = struct {
         s.nseg = 0;
         s.min_pos = 0;
         s.max_pos = 0;
-        s.row_pos = @splat(0);
         s.csa_scores_floats = csa_scores_floats;
         s.kda_fast_prefill = false;
         s.yarn_factor = 1.0;
@@ -312,7 +310,6 @@ pub const Scratch = struct {
             if (pos < min_pos) min_pos = pos;
             if (pos > max_pos) max_pos = pos;
             const row_idx = row_off + @as(u32, @intCast(r));
-            if (row_idx < s.row_pos.len) s.row_pos[row_idx] = pos;
             mr[row_idx] = .{ .slot = sl, .pos = pos };
             const vis = if (sl < visions.len) visions[sl] else SlotVision{};
             const p3 = slotPos3(vis, state.streams[sl].mrope_delta, pos);
@@ -352,7 +349,6 @@ pub const Scratch = struct {
                 if (pos < min_pos) min_pos = pos;
                 if (pos > max_pos) max_pos = pos;
                 const row_idx = first + @as(u32, @intCast(r));
-                if (row_idx < s.row_pos.len) s.row_pos[row_idx] = pos;
                 mr[row_idx] = .{ .slot = g.slot, .pos = pos };
                 const p3 = slotPos3(vis, st.mrope_delta, pos);
                 writeRowAngles(ang, row_idx, state.cfg.rope_dim, state.cfg.mrope_section, &inv_freqs, p3);
