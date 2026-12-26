@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
+
 - Remove 17 dead, unreferenced Bucket-D host prototype modules (`-5,834` LOC) and ratchet `BASELINE_UNWIRED_ISLANDS` from `131` down to `114` (#11879)
 
 - **Core**: Compute `tier_hud` mean TTFT from `u192` quotient and remainder to avoid `> u128` float libcall aborts on `linux-aarch64` (#11869).
