@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 CUDA (TP=3 TFQ)**: support serving DeepSeek-V4.1 TFQ checkpoints across three tensor-parallel ranks with exact 128-column expert width slicing and optional omitted Engram tables.
+
 - Wire lossless `.tfsnap` GPU lane hibernation (`E-Snapshot` with fail-closed contract/key checks) and `--learn` persistence into NemoChonk CUDA serving lanes (#11874)
 
 - Qwen4 CUDA: add exact sm_121 BF16 dense prompt projection tiles (`tf_q4wide_bf16_64`, `_32`, `_tiny`) reusing shared panels across 8x4 products (2.2x cold 2K prefill under `TF_QWEN4_WIDE_PREFILL=1`) (#8311).
