@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Nemotron 3.5 Decision CUDA: add ModelOpt mixed-precision NVFP4/FP8 checkpoint serving with fused norm/SiLU activation quantizers, strict `--precision` checks, and startup probe (#10180).
+
 - Metal: add explicit thread address-space qualifiers to Ozaki MoE MSL reference parameters for macOS 26 compatibility (#11899)
 
 - **XPU**: Add an opt-in exact Xe2/Arc B70 flash-attention decode path behind `TF_XPU_B70_FLASH_ATTN` (#11894).
