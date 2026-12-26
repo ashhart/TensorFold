@@ -7,6 +7,7 @@ pub const gguf_runner = @import("gguf_runner.zig");
 pub const lane_snapshot = @import("lane_snapshot.zig");
 pub const gate = @import("gate.zig");
 pub const admission = @import("admission.zig");
+pub const bench = @import("bench.zig");
 
 pub const KvLayout = format.KvLayout;
 pub const BackendKind = format.BackendKind;
@@ -46,4 +47,5 @@ test {
     _ = @import("lane_snapshot_test.zig");
     _ = @import("gate.zig");
     _ = @import("gate_test.zig");
+    _ = @import("bench_test.zig");
 }

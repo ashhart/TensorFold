@@ -82,7 +82,7 @@ const usage =
     \\       tensorfold cluster join <token-or-uri> [--iface IFACE] [--state-file PATH] [--dry-run] [--json]
     \\       tensorfold cluster status [--state-file PATH] [--json]
     \\       tensorfold settings hive <status|contribute|fetch|sync|off|interval|help> [--json]
-    \\       tensorfold session <freeze|thaw|fork|resume|control|verify> [flags]
+    \\       tensorfold session <freeze|thaw|fork|resume|control|verify|bench> [flags]
     \\
 ;
 
