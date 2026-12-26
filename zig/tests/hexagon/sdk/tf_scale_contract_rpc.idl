@@ -13,4 +13,9 @@ interface tf_scale_contract_rpc : remote_handle64 {
                      in long repetitions, rout unsigned long long cycles);
     long run_kv_cache(in sequence<float> keys, in sequence<float> values, rout sequence<float> output,
                       in long variant, rout unsigned long long cycles);
+    long run_swiglu(in sequence<float> gate, in sequence<float> up, rout sequence<float> output,
+                    in long variant, in long repetitions, rout unsigned long long cycles);
+    long run_gqa_attn(in sequence<float> query, in sequence<float> key, in sequence<float> value,
+                      rout sequence<float> output, in long rows, in long variant, in long repetitions,
+                      rout unsigned long long cycles);
 };

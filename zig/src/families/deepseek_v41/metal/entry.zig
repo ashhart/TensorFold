@@ -32,20 +32,20 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = try std.fmt.allocPrint(a, "this build serves deepseek_v41 checkpoints only, not {s}", .{o.model_type});
         return null;
     }
-    // --decode-share above 0 asks for replies beside prompts (prompts in steps); a malformed setting is refused by name
-    const steps = serve_lanes.stepsFor(o.decode_share) catch |e| {
-        problem.* = switch (e) {
-            error.BadDecodeShare => try std.fmt.allocPrint(a, "--decode-share {d}: expected a share from 0 to under 1", .{o.decode_share.?}),
-            else => try env.describe(a, "TF_DSV41_PREFILL_PIECES", env.Process.get(.{}, "TF_DSV41_PREFILL_PIECES") orelse ""),
-        };
-        return null;
-    };
     const stage_link = try env.path("TF_DSV41_STAGE_LINK", env.Process.get(.{}, "TF_DSV41_STAGE_LINK"));
     // TF_DSV41_CONTEXT/SLOTS are the tool/test spelling; explicit flags win and a stage link owns one slot.
     const env_context = if (o.context == null) try env.read(?u64, "TF_DSV41_CONTEXT", null) else null;
     const env_slots = if (stage_link == null and !o.lanes_fixed) try env.read(?u32, "TF_DSV41_SLOTS", null) else null;
     if (env_slots) |n| if (n != o.lanes) std.log.info("dsv41 metal: TF_DSV41_SLOTS={d} overrides --parallel {d}", .{ n, o.lanes });
     const slots: u32 = resolveSlots(stage_link != null, o.lanes_fixed, o.lanes, env_slots);
+    // prompts in steps with --decode-share above 0 or another slot (serve_lanes.stepsFor); bad settings refused
+    const steps = serve_lanes.stepsFor(o.decode_share, slots) catch |e| {
+        problem.* = switch (e) {
+            error.BadDecodeShare => try std.fmt.allocPrint(a, "--decode-share {d}: expected a share from 0 to under 1", .{o.decode_share.?}),
+            else => try env.describe(a, "TF_DSV41_PREFILL_PIECES", env.Process.get(.{}, "TF_DSV41_PREFILL_PIECES") orelse ""),
+        };
+        return null;
+    };
     const context: ?u64 = if (o.context) |c| @intCast(@max(c, 1)) else env_context;
     const opts: pkg.boot.Options = .{
         .slots = slots,

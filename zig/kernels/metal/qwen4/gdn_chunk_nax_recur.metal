@@ -38,7 +38,7 @@
     // Load FP32 H_sub = S^T into registers once (SG sg owns DK rows [sg*32 .. sg*32+31], DV cols [v0..v0+31]).
     const uint dk0 = sg * 32u;
     const device float* Sh = S + ulong(hv) * DV * DK;
-    auto load_h = [&](decltype(h0)& hh, uint dkb) {
+    auto load_h = [&](thread decltype(h0)& hh, uint dkb) {
         const uint k_a = dkb + uint(h.y), k_b = k_a + 8u;
         const uint v_a = v0 + uint(h.x), v_b = v_a + 16u;
         #pragma unroll
@@ -52,7 +52,7 @@
     load_h(h0, dk0);
     load_h(h1, dk0 + 16u);
 
-    auto load_tg_r = [&](decltype(right)& dst_r, const threadgroup bfloat* base, uint k0) {
+    auto load_tg_r = [&](thread decltype(right)& dst_r, const threadgroup bfloat* base, uint k0) {
         const threadgroup bfloat* q0 = base + (k0 + uint(h.y)) * LD + uint(h.x);
         const threadgroup bfloat* q1 = q0 + 16u;
         const bfloat4 a0 = *(const threadgroup bfloat4*)q0;
@@ -64,7 +64,7 @@
         dst_r[8] = b0[0]; dst_r[9] = b0[1]; dst_r[10] = b0[2]; dst_r[11] = b0[3];
         dst_r[12] = b1[0]; dst_r[13] = b1[1]; dst_r[14] = b1[2]; dst_r[15] = b1[3];
     };
-    auto load_dev_l = [&](decltype(left)& dst_l, const device bfloat* mat, uint ld, uint r0, uint k0) {
+    auto load_dev_l = [&](thread decltype(left)& dst_l, const device bfloat* mat, uint ld, uint r0, uint k0) {
         const device bfloat* p0 = mat + ulong(r0 + uint(h.y)) * ld + k0 + uint(h.x);
         const bfloat4 v0b = *(const device bfloat4*)p0;
         const bfloat4 v1b = *(const device bfloat4*)(p0 + 8u * ld);
@@ -75,7 +75,7 @@
     const uint r_sg = sg * 16u;
     for (uint ch = 0u; ch < a.nc; ++ch) {
         // Stage current H_sub into TG bfloat Hb[128][LD].
-        auto stage_h = [&](const decltype(h0)& hh, uint dkb) {
+        auto stage_h = [&](const thread decltype(h0)& hh, uint dkb) {
             threadgroup bfloat* qa = Hb + (dkb + uint(h.y)) * LD + uint(h.x);
             threadgroup bfloat* qb = qa + 8u * LD;
             *(threadgroup bfloat4*)qa = bfloat4(bfloat(hh[0]), bfloat(hh[1]), bfloat(hh[2]), bfloat(hh[3]));
@@ -161,7 +161,7 @@
 
     // Store final FP32 state transposed back to SO[hv, dv, dk] (slot 0, last_only).
     device float* SOh = SO + ulong(hv) * DV * DK;
-    auto store_h = [&](const decltype(h0)& hh, uint dkb) {
+    auto store_h = [&](const thread decltype(h0)& hh, uint dkb) {
         const uint k_a = dkb + uint(h.y), k_b = k_a + 8u;
         const uint v_a = v0 + uint(h.x), v_b = v_a + 16u;
         #pragma unroll

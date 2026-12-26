@@ -1,7 +1,6 @@
-//! One feed-forward pass over a prompt chunk or the concatenated rows of verify windows.
+//! One feed-forward pass over a prompt chunk or the concatenated rows of verify windows. A split chunk: its own rows.
 const Model = @import("model.zig").Model;
 const forward = @import("forward.zig");
-const hca_local = @import("hca_local.zig");
 const moe_local = @import("moe_local.zig");
 const Plan = @import("hca_rows.zig").Plan;
 const L2pf = @import("l2pf.zig").L2pf;
@@ -13,9 +12,7 @@ pub fn run(m: *const Model, k: forward.Kernels, li: usize, n: usize, local: ?Pla
         .dense => |*f| if (!m.split) {
             try forward.denseFfn(k, s, c, f, m.fb, m.h, m.x, n);
         } else if (local) |p| {
-            const peer = m.peer.?;
-            try moe_local.dense(k, s, c, f, m.fr[peer.rank], m.sb, m.h, m.x, p);
-            try hca_local.gather(peer.comm, s.handle, m.x, p);
+            try moe_local.dense(k, s, c, f, m.fr[m.peer.?.rank], m.sb, m.h, m.x, p);
         } else {
             for (m.fr, 0..) |r, i| if (m.mine(i)) try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
             if (ahead) |p| try p.fork(s, li, .c);
@@ -31,8 +28,7 @@ pub fn run(m: *const Model, k: forward.Kernels, li: usize, n: usize, local: ?Pla
                 const wire: moe_local.Wire = .{ .rank = peer.rank, .world = peer.comm.world(), .rows = p.slot, .total = n, .latent = c.moe.latent };
                 try moe_local.parts(x, s, c, f, m.mb, wire);
                 try moe_local.trade(peer.comm, s.handle, m.mb.halves, wire);
-                try moe_local.finish(k, x, s, c, f, m.mb, m.h, m.x, p);
-                return hca_local.gather(peer.comm, s.handle, m.x, p);
+                return moe_local.finish(k, x, s, c, f, m.mb, m.h, m.x, p);
             }
             for (0..2) |i| if (m.mine(i)) try forward.moeRank(k, x, s, c, f, m.mb, i, n);
             if (ahead) |p| try p.fork(s, li, .c);

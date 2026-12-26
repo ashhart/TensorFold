@@ -47,4 +47,5 @@ test {
     _ = vision_kernels;
     _ = vision;
     _ = @import("vision_refusal_test.zig");
+    _ = @import("expert_buckets_test.zig");
 }

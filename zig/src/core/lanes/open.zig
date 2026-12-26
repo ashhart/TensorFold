@@ -171,6 +171,7 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
     }
     var first_row: [1]LogRow = undefined;
     if (s.logprobs != null) first_row[0] = (try e.backend.firstRow(s)).forToken(value);
+    if ((e.cfg.k.entropy_depth or s.entropy_gov != null) and s.logprobs != null) @import("entropy_depth.zig").observeRows(e, s, &first_row);
     _ = try s.commit(e.gpa, &.{value}, if (s.logprobs != null) &first_row else &.{});
     s.pending = value;
     if (s.finished) {
@@ -191,10 +192,7 @@ pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
         e.cfg.k.fixed_draft_block and !e.cfg.node_probabilities and !e.cfg.opening_costs.empty())
         who.first_costs = &e.cfg.opening_costs;
     who.draft_room -= 1; // the first token, committed right after this depth is read, takes one of the room
-    const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
-    // joins a shared round: its cap, unless every lane drafts one fixed depth (Model.lane_depth)
-    const capped = e.cfg.shared_mtp_cap > 0 and e.cfg.k.lane_depth == 0 and e.live.items.len > 0;
-    return @intCast(if (capped) @min(d, e.cfg.shared_mtp_cap) else d);
+    return @import("entropy_depth.zig").governFirst(e, s, &who, reach == .head and e.cfg.node_probabilities);
 }
 
 /// Whether the backend can run a prompt pass a chunk at a time between rounds (`fillStream`).

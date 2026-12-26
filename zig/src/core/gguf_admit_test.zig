@@ -104,6 +104,9 @@ pub const DenseSpec = struct {
     rope_factor: ?g.Value = null,
     sliding_window: ?g.Value = null,
     sliding_pattern: ?g.Value = null,
+    /// attention.sliding_window_pattern as an array of `pattern_kind` (boolean or uint32 items).
+    pattern_items: ?[]const u32 = null,
+    pattern_kind: g.MetadataKind = .boolean,
     split_count: ?u32 = null,
     tok_model: []const u8 = "gpt2",
     chat_template: ?[]const u8 = null,
@@ -220,7 +223,7 @@ pub fn buildDenseGguf(gpa: std.mem.Allocator, spec: DenseSpec) ![]u8 {
     if (spec.rope_scaling != null) n_kv += 1;
     if (spec.rope_factor != null) n_kv += 1;
     if (spec.sliding_window != null) n_kv += 1;
-    if (spec.sliding_pattern != null) n_kv += 1;
+    if (spec.sliding_pattern != null or spec.pattern_items != null) n_kv += 1;
     if (spec.split_count != null) n_kv += 1;
     if (spec.chat_template != null) n_kv += 1;
     var b = try Builder.init(gpa, descs.items.len, n_kv);
@@ -254,6 +257,10 @@ pub fn buildDenseGguf(gpa: std.mem.Allocator, spec: DenseSpec) ![]u8 {
                 else => unreachable,
             }
         }
+    }
+    if (spec.pattern_items) |items| {
+        try b.kvArrayHeader(try std.fmt.allocPrint(a, "{s}.attention.sliding_window_pattern", .{spec.arch}), spec.pattern_kind, items.len);
+        for (items) |v| if (spec.pattern_kind == .boolean) try b.int(u8, @intCast(v)) else try b.int(u32, v);
     }
     if (spec.split_count) |sc| try b.kvU32("split.count", sc);
     if (spec.chat_template) |ct| try b.kvString("tokenizer.chat_template", ct);

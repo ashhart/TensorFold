@@ -47,8 +47,9 @@ pub const Key = struct {
     }
 };
 
-/// A local APFS volume's UUID outlives st_dev renumbering; null without one or an openable root, else probe errors.
+/// A local volume's stable identity outlives st_dev renumbering; null without one, else probe errors.
 pub fn volume(file: std.Io.File) !?[16]u8 {
+    if (builtin.os.tag == .linux) return linuxVolume(file);
     if (builtin.os.tag != .macos) return null;
     const mac = struct {
         const Statfs = extern struct {
@@ -96,4 +97,54 @@ pub fn volume(file: std.Io.File) !?[16]u8 {
     if (reply.returned[1] & mac.uuid == 0) return null;
     if (reply.len < @sizeOf(mac.Reply)) return error.DigestVolumeFailed;
     return if (std.mem.allEqual(u8, &reply.uuid, 0)) null else reply.uuid;
+}
+
+/// Linux `statfs` has word-wide fields on 64-bit x86_64 and aarch64; other Linux targets keep the device key.
+pub const linux_statfs = builtin.os.tag == .linux and @sizeOf(usize) == 8 and
+    (builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .aarch64);
+
+const LinuxStatfs = extern struct {
+    kind: isize,
+    bsize: isize,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    fsid: [2]i32,
+    namelen: isize,
+    frsize: isize,
+    flags: isize,
+    spare: [4]isize,
+};
+
+/// A local Linux file system's `f_fsid`, which Btrfs varies by subvolume; null elsewhere keeps the device key.
+fn linuxVolume(file: std.Io.File) !?[16]u8 {
+    if (comptime !linux_statfs) return null;
+    comptime std.debug.assert(@sizeOf(LinuxStatfs) == 120 and @offsetOf(LinuxStatfs, "fsid") == 56);
+    var fs: LinuxStatfs = undefined;
+    const linux = std.os.linux;
+    const fd = @as(usize, @bitCast(@as(isize, file.handle)));
+    if (linux.errno(linux.syscall2(.fstatfs, fd, @intFromPtr(&fs))) != .SUCCESS)
+        return error.DigestVolumeFailed;
+    return linuxIdentity(@bitCast(@as(isize, fs.kind)), fs.fsid);
+}
+
+/// Persistent local file systems whose `f_fsid` comes from a UUID or dataset, not a device number or a server.
+pub fn linuxIdentity(kind: u64, fsid: [2]i32) ?[16]u8 {
+    const local = [_]u64{
+        0xef53, // ext2, ext3 and ext4
+        0x9123683e, // btrfs, whose f_fsid also separates subvolumes that share inode numbers
+        0x2fc12fc1, // zfs
+        0x52654973, // reiserfs
+        0x3153464a, // jfs
+        0x24051905, // ubifs
+    };
+    if (std.mem.indexOfScalar(u64, &local, kind) == null) return null;
+    if (fsid[0] == 0 and fsid[1] == 0) return null;
+    var id: [16]u8 = @splat(0);
+    std.mem.writeInt(u64, id[0..8], kind, .little);
+    std.mem.writeInt(i32, id[8..12], fsid[0], .little);
+    std.mem.writeInt(i32, id[12..16], fsid[1], .little);
+    return id;
 }

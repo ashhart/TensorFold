@@ -57,3 +57,19 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     test_step.dependOn(&lifecycle_run.step);
     b.step("test-hy4-metal-lifecycle-host", "Hy4-flash reply snapshots and failure cleanup with recording Metal buffers").dependOn(&lifecycle_run.step);
 }
+
+/// The EXL3 routed experts on this Mac's GPU, from a test root holding only the core files they read.
+pub fn metalTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module) void {
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+    const root = b.createModule(.{
+        .root_source_file = b.path("zig/src/hy4_exl3_metal_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    root.addImport("core", root);
+    root.addImport("bf16_round", b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_round.zig") }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "Hy4 EXL3 experts", "Hy4 lists:" } }));
+    b.step("test-hy4-exl3-metal", "Hy4-flash's EXL3 routed experts on the GPU against their float64 decode").dependOn(&run.step);
+}

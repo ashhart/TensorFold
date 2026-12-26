@@ -104,10 +104,13 @@ pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
 pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
+pub const exl3_layout = @import("core/exl3_layout.zig");
 pub const exl3_fast_dispatch = @import("core/exl3_fast_dispatch.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exl3_projection_wave = @import("core/exl3_projection_wave.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
+/// The Metal `utq.v1` launchers and shard store Qwen4's UTQ checkpoints serve from.
+pub const utq_metal = @import("metal/utq/utq.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");
@@ -258,6 +261,7 @@ pub const geglu_erf = @import("core/geglu_erf.zig");
 /// Entropy-coded MXFP4 and FP8 weights: the host coder, and the Metal kernels that decode them in registers.
 pub const entropy_weight = @import("core/entropy_weight.zig");
 pub const entropy_weight_metal = @import("core/entropy_weight_metal.zig");
+pub const entropy_weight_load = @import("core/entropy_weight_load.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.

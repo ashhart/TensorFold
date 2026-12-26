@@ -2,6 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const config = @import("config.zig");
+const weights = @import("weights.zig");
 const checkpoint = @import("loader.zig");
 const ranks = @import("rank_weights.zig");
 const mla = @import("mla_weights.zig");
@@ -9,6 +10,7 @@ const ihc = @import("ihc.zig");
 const engram = @import("engram.zig");
 const engram_rows = @import("engram_rows.zig");
 const rope = @import("rope.zig");
+const exl3 = @import("exl3_weights.zig");
 
 const Tensor = core.checkpoint_host.Tensor;
 const Affine = core.quant.mlx.Host;
@@ -101,12 +103,28 @@ pub const Index = struct {
     }
 };
 
+/// A layer's routed experts as the checkpoint stores them; the EXL3 list is the reader's, its bytes the checkpoint's.
+pub const Experts = union(weights.ExpertFormat) {
+    affine: ranks.Experts,
+    exl3: []exl3.Expert,
+
+    fn read(a: Allocator, model: *checkpoint.Loaded, layer: u32, rank: Rank) !Experts {
+        if (model.experts == .affine) return .{ .affine = try ranks.Experts.load(a, model, layer, rank) };
+        if (rank.world != 1) return error.Hy4Exl3NeedsOneRank;
+        const t = model.config.value.text_config;
+        const list = try a.alloc(exl3.Expert, t.n_routed_experts);
+        errdefer a.free(list);
+        for (list, 0..) |*e, i| e.* = try exl3.readExpert(&model.checkpoint, layer, i, t.routed_expert_hidden_size, t.moe_intermediate_size);
+        return .{ .exl3 = list };
+    }
+};
+
 pub const Routed = struct {
     router: Tensor,
     correction: Tensor,
     down: Affine,
     up: Affine,
-    experts: ranks.Experts,
+    experts: Experts,
     shared: Mlp(Affine),
     norm: Tensor,
 };
@@ -138,7 +156,7 @@ pub const Feed = union(enum) {
             .correction = try r.tensor("gate.e_score_correction_bias", .f32, &.{t.n_routed_experts}),
             .down = try r.affine("routed_expert_down_proj", &.{ latent, h }),
             .up = try r.affine("routed_expert_up_proj", &.{ h, latent }),
-            .experts = try ranks.Experts.load(a, model, layer, rank),
+            .experts = try Experts.read(a, model, layer, rank),
             .shared = try affineMlp(shared, h, @as(usize, t.moe_intermediate_size) * t.n_shared_experts),
             .norm = try r.bf16("combine_output_norm.weight", &.{h}),
         } };
@@ -253,6 +271,7 @@ pub const TargetLayer = struct {
     }
 
     pub fn deinit(self: *TargetLayer, a: Allocator) void {
+        if (self.feed == .routed and self.feed.routed.experts == .exl3) a.free(self.feed.routed.experts.exl3);
         self.absorbed.deinit(a);
         self.attention.deinit(a);
         self.* = undefined;

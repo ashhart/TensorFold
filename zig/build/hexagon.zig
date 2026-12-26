@@ -56,6 +56,48 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     b.step("test-hexagon-kv-cache-host", "Check Gemma layer 0 cache prefill and decode without the SDK")
         .dependOn(&b.addRunArtifact(cache_tests).step);
 
+    const exp_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    exp_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    exp_host.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/exp32_kernel.c", "zig/tests/hexagon/test_exp32_kernel.c" },
+        .flags = flags,
+    });
+    exp_host.linkSystemLibrary("m", .{});
+    const exp_tests = b.addExecutable(.{ .name = "tf-hexagon-exp32-host", .root_module = exp_host });
+    b.step("test-hexagon-exp32-host", "Check the 0-ulp binary32 exp used by Hexagon softmax and SwiGLU")
+        .dependOn(&b.addRunArtifact(exp_tests).step);
+
+    const swiglu_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    swiglu_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    swiglu_host.addCSourceFiles(.{
+        .files = &.{
+            "zig/kernels/hexagon/exp32_kernel.c",
+            "zig/kernels/hexagon/swiglu_kernel.c",
+            "zig/tests/hexagon/test_swiglu_kernel.c",
+        },
+        .flags = flags,
+    });
+    swiglu_host.linkSystemLibrary("m", .{});
+    const swiglu_tests = b.addExecutable(.{ .name = "tf-hexagon-swiglu-host", .root_module = swiglu_host });
+    b.step("test-hexagon-swiglu-host", "Check the SwiGLU feed-forward contract and planted faults without the SDK")
+        .dependOn(&b.addRunArtifact(swiglu_tests).step);
+
+    const gqa_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    gqa_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    gqa_host.addIncludePath(b.path("zig/tests/hexagon/sdk"));
+    gqa_host.addCSourceFiles(.{
+        .files = &.{
+            "zig/kernels/hexagon/exp32_kernel.c",
+            "zig/kernels/hexagon/gqa_attn_kernel.c",
+            "zig/tests/hexagon/test_gqa_attn_kernel.c",
+        },
+        .flags = flags,
+    });
+    gqa_host.linkSystemLibrary("m", .{});
+    const gqa_tests = b.addExecutable(.{ .name = "tf-hexagon-gqa-attn-host", .root_module = gqa_host });
+    b.step("test-hexagon-gqa-attn-host", "Check grouped-query causal attention and its planted faults without the SDK")
+        .dependOn(&b.addRunArtifact(gqa_tests).step);
+
     const host_contract = contractModules(b, b.graph.host, .debug);
     host_contract.runner.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.runner.addCSourceFiles(.{

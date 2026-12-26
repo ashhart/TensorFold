@@ -175,6 +175,7 @@ pub const Config = struct {
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
         const adaptive_depth = try @import("sys").environment.read(bool, "TF_ADAPTIVE_DEPTH", false);
+        const entropy_depth = try @import("sys").environment.read(bool, "TF_ENTROPY_DRAFT_GOV", false);
         const measured_shared_verify = try @import("sys").environment.read(bool, "TF_SHARED_VERIFY_MEASURED_RATE", false);
         const edit_cache = try @import("sys").environment.read(bool, "TF_EDIT_CACHE", false);
         const suffix_vote = try @import("sys").environment.read(bool, "TF_SUFFIX_VOTE", false);
@@ -268,12 +269,14 @@ pub const Config = struct {
                 .fixed_draft_block = m.fixed_draft_block,
                 .shared_step_ms = m.shared_step_ms,
                 .adaptive_depth = adaptive_depth,
+                .entropy_depth = entropy_depth,
                 .depth_rate = if (m.depth_rate > 0) m.depth_rate else (Constants{}).depth_rate,
                 .learn_rows = m.learn_row_costs,
                 .draft_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).draft_slack,
                 .grant_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).grant_slack,
                 .short_slack = if (m.draft_slack > 0) m.draft_slack else (Constants{}).short_slack,
-                .copy_first = m.copy_first and !m.context_copies,
+                // A zero cap drops the copy at planning, so keep the drafter's fallback.
+                .copy_first = m.copy_first and !m.context_copies and copy_cap != 0,
                 .floor_rates = m.floor_rates,
                 .hold_costs = m.hold_costs,
                 .absorb_ms = m.absorb_ms,

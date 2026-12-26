@@ -2,6 +2,8 @@
 """Check local contributor changes against their merge base before pushing; never fetch or publish."""
 import argparse
 from collections import Counter
+import functools
+import importlib.util
 import ipaddress
 from pathlib import Path
 import re
@@ -76,6 +78,23 @@ def private_additions(path, lines):
     return found
 
 
+@functools.lru_cache(maxsize=1)
+def _metal_msl3_checker():
+    """Load tools/zig/metal_msl3_check.py directly so top-level zig/ never shadows it."""
+    path = Path(__file__).resolve().parent / 'zig/metal_msl3_check.py'
+    spec = importlib.util.spec_from_file_location('tf_metal_msl3_check', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check_changes
+
+
+def metal_msl3_changes(current, changes):
+    """Unqualified reference types in touched .metal files break Metal 3.1/3.2 and are ERRORs."""
+    if not any(Path(name).suffix == '.metal' for name in changes):
+        return []
+    return _metal_msl3_checker()(current, changes)
+
+
 def change_checks(base_files, current, changes, additions, pr=None, removed=frozenset()):
     """Check touched source, added lossy or fast-math paths, and advisory text/documentation findings."""
     found, served = [], served_tests(current, changes)
@@ -89,6 +108,7 @@ def change_checks(base_files, current, changes, additions, pr=None, removed=froz
             found.append(('WARN', f'{name}: new top-level Markdown file; prefer the existing documentation tree'))
     if isinstance(removed, Moves):
         found.extend(removed.cross_file())
+    found.extend(metal_msl3_changes(current, changes))
     if any(name.startswith('zig/') for name in changes):
         changelog = current.get('CHANGELOG.md', '')
         unreleased = re.search(r'^## Unreleased[^\n]*\n(.*?)(?=^## |\Z)', changelog, re.M | re.S)

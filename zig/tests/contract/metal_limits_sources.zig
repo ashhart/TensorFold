@@ -30,6 +30,14 @@ pub fn core(a: std.mem.Allocator, d: limits.MetalLaunch, comptime assemble: bool
         if (!assemble) return "";
         return try tf.entropy_weight_metal.source(a, 0);
     }
+    if (std.mem.startsWith(u8, d.name, "core utq ")) {
+        if (!assemble) return "";
+        const kernel = d.name["core utq ".len..];
+        if (std.mem.startsWith(u8, kernel, "utq_moe_")) return sources.core_utq_moe;
+        if (std.mem.startsWith(u8, kernel, "utq_int8_") or std.mem.startsWith(u8, kernel, "utq_bf16_")) return sources.core_utq_aux;
+        if (std.mem.startsWith(u8, kernel, "utq_multi_") or std.mem.startsWith(u8, kernel, "utq_hc_")) return sources.core_utq_fused;
+        return sources.core_utq_proj;
+    }
     return null;
 }
 

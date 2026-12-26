@@ -144,6 +144,13 @@ bf16. Seven controls go red at `shapes`: one drops the slot accumulation, one th
 add, one rounds the sum to bf16 before adding the residual, and two flip a bit of the two kernels' bytes at K = 4,096.
 Seeds 15 and 29 at 2 x 8,192 x 256 are pinned, with a control that restores the unqualified `rsqrt` and must differ on
 both (`metal_tfq5_moe_checks.zig`).
+Metal also checks the clean-room `utq.v1` trellis suite (`utq_proj.metal`, `utq_moe.metal`, `utq_aux.metal`,
+`utq_fused.metal`; host `metal_utq_proj.zig`, `metal_utq_kernels_gpu.zig`, `utq_metal_records.zig`): `utq_rot_bf16` and
+`utq_proj_bf16` across all three codebooks (`cb0` at 1.5/3.0 bpw, `cb1` at 4.0/6.0 bpw, `cb2` at 4.0/5.0 bpw) against the
+float64/strided FP32 oracle with three planted controls (dropped NaN in rotation, dropped partial tile, and fp16
+accumulation), plus 0-ULP row-invariance checks across dense (`rows`/`wide`), int8-gs64, BF16, routed MoE (`rows`/`wide`),
+packed multi-output, and fused hyper-connection kernels over 23 tensors and 32 expert slices, with all 19 UTQ pipelines
+checked under Gate 5 for M1-M5 threadgroup and thread limits.
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and

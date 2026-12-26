@@ -4,7 +4,79 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
+- **DeepSeek-V4.1 CUDA**: Add piecewise CUDA graph capture and replay across SSD expert evictions without re-capture (#11690). Thanks to @lxman.
+
+- **HIP Serving**: Skip full-vocabulary penalty sweeps for short replies (`<= V/16`) with exact per-token deduplication (#12031).
+
+- Kolibri-1 CUDA: budgeted private tails with `kv_fork` pool-page tracking (#11676).
+
+- Qwen27 Metal: use precise sine and cosine on Metal YaRN RoPE (Fixes #11479) (#12035).
+
+- Tokenizer: index Tekken specials, add ASCII splitter fast paths, and pack vocab slab (#12021).
+
+- Tokenizer: replace Unigram hash-map trie with compact CSR trie and stack lattice (#12014).
+
+- Checkpoint: skip redundant shard-header pass when bindings cover every tensor (#12012).
+
+- GGUF: append unchanged tokenizer JSON string spans in bulk (#12010).
+
+- GGUF metadata: borrowed fixed-width numeric arrays in O(1) for faster parsing (#12000).
+
+- Tokenizer: reused general BPE scratch buffers across pieces to cut arena growth (#11999).
+
+- **FITQ**: Accept FITQ 2.0 `config.json` files verified against `source_files` while preserving the original `config_sha256` for drafter pairing (#11944).
+
+- Hexagon HTP: added exact exp32, SwiGLU, and GQA attention kernels with host tests (#12006).
+
+- Server: write SSE JSON directly into the frame buffer (#12015).
+
+- CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
+
+- core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
+
+- Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
+
+- DeepSeek-V4.1 CUDA: parallel EXL3 form builds, pipelined layer upload, and opt-in KV growth preview (#12019).
+
+- quality_receipt: refuse Unix sockets cleanly where Python has no AF_UNIX (#12026).
+
+- CI: fixed Windows `bench_paired` flags/stat parity, Python 3.11 IPv6 bracket URL validation, and raised `benchmark-clients` timeout to 15m (#12016).
+
+- **CLI (`doctor`)**: Add `--golden10` exactness and readiness proof doctor with signed receipt checks (#11966).
+
+- ernie5_5: run mHC on each rank's own prompt rows and gather the next input (#11988). Thanks to @Bizuayeu.
+
+- **Server & CLI (`sessions`)**: Add signed agent-hibernation session admission gate for exact park and resume (#11970).
+
+- **Muse Glimmer CUDA Drafter Parity:** Fixed post-norm residual reduction width to match exact 512-thread target reduction so drafted and plain decode agree bit-for-bit (#11758).
+
+- glm cuda: routed experts from TFQ v6 shards beside the safetensors, cut by width to the rank (#11815). Thanks to @Bizuayeu.
+
+muse_glimmer: import gpu_plan test through family module to fix test-muse-glimmer compile (#11993)
+
+- fix(exl3): guard host-only NaN handling in EXL3 test path (#11859) (#11980). Thanks to @joshuaswarren.
+
+- perf(muse_glimmer): skip final untapped layer post-KV work on non-final prefill chunks (#11820). Thanks to @mrv777.
+
+- metal: share explicit-rounding RMS norm helper and DFlash2 norm macros (#11974). Thanks to @jsarv32.
+
+- **Nanbeige**: Add clean-room lossless Nanbeige family support across CPU, CUDA, and XPU (#11981).
+
+- **DeepSeek-V4.1 (CUDA)**: Require TP rank agreement on 15 served launch settings at bootstrap before any collective runs (#11978).
+
+- **Ling-3.2-Flash**: Parse Ling-3.2-Flash config/3D RoPE sections and discover its MTP layer cleanly (#8995).
+
+- **Hy4 Flash (Metal)**: Add bit-exact EXL3 routed experts and NAX list attention kernels on Metal (#11954).
+
+- **Muse Glimmer (HIP/RDNA)**: Add lossless RDNA and DFlash-2 draft support (#11972).
+
+- **Server (`metrics`)**: Expose per-request GPU energy counters in millijoules on CUDA and Metal (#11968).
+
+- **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
+
+- **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
+
+- **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
 
 - Remove 17 dead, unreferenced Bucket-D host prototype modules (`-5,834` LOC) and ratchet `BASELINE_UNWIRED_ISLANDS` from `131` down to `114` (#11879)
 
@@ -46,6 +118,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Wire `core.stream_load` and `stream_load_files` live into `checkpoint_direct.Layers` across 6 direct-loading model families with zero lazy `mmap` and thread-safe `O_DIRECT` fallback (#11845).
 
+- NemoChonk CUDA: launch every planned MXFP4 prefill bucket-2 expert tile by bounding `grid.y` with `min(tiles_stride, floor(2 * pairs / 65))` instead of `pairs / 33` (Refs #11779) (#11878)
+
+- Linux digest cache: key records by a stable local file system identity from `statfs` `f_fsid` instead of the device number, so a Btrfs reboot reuses cached checkpoint digests (#11876)
+
 - Add a reproducible 5-minute exact agent hibernation demo pack (`examples/agent-hibernation/demo.sh`, `docs/agent-hibernation-demo.md`) with synthetic GGUF generator and automated flag/tamper smoke tests (#11832).
 
 - Sessions: spill and restore across ranks by entry identity (key + position), drop a cache entry whose NVMe file the disk refused instead of ending a follower, and count freed pages per residue in `Store.planSpill` (Refs #11862) (#11885)
@@ -58,7 +134,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Eliminate inter-simdgroup threadgroup-memory WAR race in NemoChonk Metal `nc_dsa_kv_ix_write` by splitting `part[8]` into disjoint `part_sum[4]` and `part_var[4]` (#11866)
 
+- nemochonk (CUDA): give each `nc_dsa_kv_ix_write` block reduction its own shared partials, removing a shared-memory WAR race in the indexer-cache write (fixes #11778) (#11873)
+
 - Align MiniMax-M3 streaming tool-call parsing with whole-reply block refusal semantics so refused or truncated blocks emit no partial calls (#11861)
+
+- **Inkling 2 Mini (CUDA)**: serve images with `--vision` by loading the checkpoint's image tower and splicing its BF16 rows into the prompt (refs #7448) (#11868)
 
 - Normalize JSON Schema union type arrays, combinators (`oneOf`/`anyOf`/`allOf`), and local `$ref` tool arguments across JSON and XML calls (#11857)
 
@@ -107,6 +187,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Fix host-dependent ROCm path false positive in `tools/zig_test_graph.py` cwd-read scan (#11785)
 
 - ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
+
+- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
 
 ## 1.4.10
 

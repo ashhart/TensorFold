@@ -349,6 +349,18 @@ fn hasChatTemplate(io: Io, dir: Io.Dir) bool {
     return false;
 }
 
+/// The original config.json's digest; null if `got` is not the file `meta` pins (2.0 pins its own in `source_files`).
+fn sourceConfig(meta: json.Node, got: [32]u8, is_v2: bool) ?[32]u8 {
+    const hex = ((meta.get("model") orelse return got).get("config_sha256") orelse return got).string() orelse return got;
+    if (!isLowerHex64(hex)) return null;
+    const named = payload.digestOf(hex);
+    if (is_v2) if (meta.get("source_files")) |files| if (files.get("config.json")) |pin| {
+        const have = (pin.get("sha256") orelse return null).string() orelse return null;
+        return if (isLowerHex64(have) and std.mem.eql(u8, &payload.digestOf(have), &got)) named else null;
+    };
+    return if (std.mem.eql(u8, &named, &got)) named else null;
+}
+
 /// Discovers and validates a FITQ 1.0 or 2.0 model folder; returns `null` if `dir` is not a FITQ folder.
 pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOptions) !?ModelInfo {
     var d = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return null;
@@ -389,11 +401,9 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
 
     const sf_count = try checkSourceFiles(io, if (opts.check_source_files) dir_path else null, opened.meta, opts.why);
 
+    const config_sha256 = sourceConfig(opened.meta, cfg.sha256, is_v2) orelse
+        return refuse(opts.why, error.SourceFileMismatch, "config.json: sha256 differs from meta.model.config_sha256", .{});
     if (opened.meta.get("model")) |mn| if (mn.object() != null) {
-        if (mn.get("config_sha256")) |cs| if (cs.string()) |hex| {
-            if (!isLowerHex64(hex) or !std.mem.eql(u8, &payload.digestOf(hex), &cfg.sha256))
-                return refuse(opts.why, error.SourceFileMismatch, "config.json: sha256 differs from meta.model.config_sha256", .{});
-        };
         if (mn.get("model_type")) |mt| if (mt.string()) |mtype| {
             if (!std.mem.eql(u8, mtype, cfg.model_type))
                 return refuse(opts.why, error.SourceFileMismatch, "config.json: model_type '{s}' differs from meta.model.model_type '{s}'", .{ cfg.model_type, mtype });
@@ -406,14 +416,15 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
         break :blk try a.dupe(u8, name);
     };
     const snapshot = if (opened.snapshot) |s| try a.dupe(u8, s) else null;
+    const dir = try a.dupe(u8, dir_path); // before the arena is copied out: a block added later would be lost
 
     return .{
         .arena = arena,
-        .dir = try a.dupe(u8, dir_path),
+        .dir = dir,
         .weights_path = weights_path,
         .file_bytes = opened.file_bytes,
         .weights_sha256 = opened.weights_sha256,
-        .config_sha256 = cfg.sha256,
+        .config_sha256 = config_sha256,
         .model_type = cfg.model_type,
         .snapshot = snapshot,
         .default_code = default_code,

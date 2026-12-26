@@ -4,6 +4,7 @@ pub fn Backend(comptime metal: type) type {
         const Self = @This();
         pub const Metal = metal;
         pub const Buffer = metal.Buffer;
+        pub const supports_utq = @hasDecl(metal, "Pipeline") and @hasDecl(@import("core"), "utq_metal");
         device: metal.Device,
         queue: metal.Queue,
         commands: ?*metal.CommandSession = null,

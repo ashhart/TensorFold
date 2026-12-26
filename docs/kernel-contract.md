@@ -229,6 +229,39 @@ and output finiteness. Run all four shapes on the device, then compare the saved
 against the FP64 reference.
 [Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-query-and-key-normalization-and-rope)
 
+### Hexagon Gemma 4 E4B SwiGLU feed-forward
+
+The layer 0 fixture computes `silu(gate) * up` over the E4B intermediate width of 10,240. The exponent of
+`-gate` is the binary32 nearest to that power, with ties to even, computed without a libm call: a double-double
+head and 26 Taylor terms, then a decision against the exact midpoint of the two neighbouring binary32 values.
+Each of the three remaining steps rounds separately: adding one, dividing the gate by that sum, and multiplying
+by `up`. A NaN result is returned as `0x7fc00000`.
+
+`zig build test-hexagon-exp32-host` checks the shared exponential against `(float)exp((double)x)` on 6,000,000
+samples over the whole binary32 range, plus hand cases at both ends and one planted one-bit fault.
+`zig build test-hexagon-swiglu-host` checks the operator byte for byte against an independent reference that
+rounds each step once to binary32, on 15 counts from 0 to 10,240, 36 non-finite gate and up pairs and four
+planted faults: the wrong exponent sign, a tanh activation, a dropped `up` factor and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-swiglu-feed-forward)
+
+### Hexagon Gemma 4 E4B grouped-query causal attention
+
+The layer 0 fixture runs 8 query heads over 2 key and value heads of width 256, four query heads to each
+grouped head. Queries hold `rows * 8 * 256` words and each cache three token-major rows of two 256-wide heads.
+The query rows are the last causal positions of the cache, so a single row sees all three keys and the second
+of two rows sees two. A score is the ordered dot product of one query head and its grouped key head, each
+product and addition rounded to binary32, times `1/16`. The softmax subtracts the row maximum, exponentiates
+with the shared 0-ulp binary32 exponential and sums in ascending key order; a NaN score wins the row maximum,
+so a non-finite score reaches every weight in its row. Each output starts at positive zero and adds
+`weight * value` in rising key order, then returns the canonical NaN for any NaN.
+
+`zig build test-hexagon-gqa-attn-host` checks both kernels byte for byte against an independent reference that
+rounds each step once, at 19 shapes from 1 to 512 cached keys, repeats each kernel and checks the output
+guards. Eight rows carry an infinity or a NaN in a key and in a value at the last cached position. Five planted
+faults per shape must be refused: the causal mask, the weight order, the softmax maximum, the grouped head map
+and a one-bit output error.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-grouped-query-causal-attention)
+
 ## Adding a kernel
 
 1. Write its test type in `zig/tests/contract/` (Metal), `zig/tests/cuda/contract_*.zig` (CUDA),
@@ -278,7 +311,8 @@ Hy4-flash's `tf_hy4_attend_chunks` and `tf_hy4_attend_scored` give NaN for a row
 with a -Inf score, where float64 leaves that key out: the running max is still -Inf there, so the first rescale is
 exp(-Inf - -Inf). Its `tf_hy4_attend_nax` gives NaN for a row whose 32-key tile reads a non-finite value at a key it
 masks (0 x Inf inside the P x V mma), and 0 for a row whose every score is NaN, where float64 gives NaN: Metal's `max`
-drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Each has an entry of its own.
+drops the NaN, so the running max stays -Inf and the kernel's guard weighs every key 0. Its `tf_hy4_attend_lists_nax`
+gives 0 for that row the same way. Each has an entry of its own.
 Hy4-flash's `tf_hy4_route_select_rank` ranks a NaN key 0, since every comparison with it is false, so it races the
 row's best expert for the first pick; the core select it stands beside never picks a NaN key.
 Hy4-flash's `tf_hy4_group_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `max(dot, 0.0f)`.
@@ -934,8 +968,7 @@ log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose sec
 after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
 epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
 rows on the decode kernel (a prompt runs `ink2_proj_p`), a head of more than 64 rows or whose tiles are
-not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
-still refuses Inkling 2.
+not the vocabulary's. The embed does not bound its ids: the engine's open does.
 
 HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
 the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
@@ -1035,7 +1068,7 @@ than its rows), a call with no streams, a prompt over more than one stream, a pr
 partial buffers too small for the call or that cannot hold one prompt tile, and a tile table that is not the rows'. A
 prompt window is at most 24 tiles of 21 rows (504 rows). `Geometry.fromText` and `Kernels.load` refuse any geometry but
 the compiled one (24 query heads, 8 key heads, 1,024 positions): there is no per-geometry build yet. INT8 caches are
-outside it. The engine is not wired: the XPU open still refuses Inkling 2.
+outside it.
 
 On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32 BF16 decode kernels
 (`dense_decode_wave<DotBF16, 1>` for `m = 1` and `dense_decode_wave<DotBF16, 4>` for `2 <= m <= 4`, fp32 and BF16 out,
@@ -1112,8 +1145,8 @@ highest id, the attention chunks folded last to first, and one build with `exp`,
 off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form
 for this module: it has no integer divide of a stride, and no result here has been seen to depend on the launch before
 it; the work before each launch stays as the guard. The plan refuses a checkpoint without a draft head, or one whose
-width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
-is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
+width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2). At the engine
+level, `tf-inkling2-dspark-xpu` checks that drafted tokens equal the undrafted stream's.
 
 Inkling 2's image tower has XPU kernels, one image `inkling2_vision` (`zig/kernels/xpu/inkling2/vision*.h`, launch plan
 `families/inkling2/xpu_vision.zig`, which reads every width, head count and depth from `vision_config`; registrations
@@ -1133,7 +1166,25 @@ controls, one image each, go red: K blocks chained last to first, bf16 by trunca
 last partial read as the first, a score dot walked down the head dimension, the rotary's partner sign, the merger's
 activation left unrounded and the position taps left unrounded. `tf-xpu-vision-run REFDIR PICTURE...` runs the whole
 tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
-engine and its `--vision` admission are not wired.
+Inkling 2 engine serves the tower behind `--vision`.
+
+XPU serves Inkling 2's logprobs and decision scores from the card's capped f32 logits rows without a new kernel
+(`families/inkling2/xpu_logrow.zig`, baseline XPU-LOGROW; checked by `tf-inkling2-logprobs-xpu`, not by the kernel
+contract). A row is the head's capped f32 logits read back and reduced on the host by the lanes' `f32Row`: the maximum
+of the values; the sum in f64 of `exp(x - max)` in id order; `lse = max + ln(sum)` kept in f64; a logprob is
+`f32(f64(x) - lse)`, rounded once; the best ids by raw logit descending, ties to the lower id. (`bf16Row`, the CUDA and
+Metal row, rounds `lse` to f32 first, so its logprobs can differ from these in the last bit; its ids and order do not.)
+A decision's `score` runs the prompt through a free state slot in the prompt's own chunks, then reads the last row: one
+widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The card check compares
+every served row with an independent full sort over the logits of the forward driven directly (the
+best id is the forward's argmax), the tokens with logprobs on and off, four streams with logprobs against their solo
+runs, and the score hook against a direct scoring, also while a stream is live. Structured output is served from the
+same capped f32 row (`xpu_mask.zig`): a masked row's greedy token is the largest allowed logit with ties to the lower
+id, a seeded one the keyed draw among the allowed ids; `first_masked` redraws the prompt's last row (kept under a
+grammar), and a window's rows take their own mask words. The card check runs a grammar-constrained stream against the
+same constraint applied over the forward's rows step by step, four streams with masks against their solo runs, and the
+packed `decide` hook (each branch scored as trunk then branch, no sharing of the trunk) against `score` over the same
+labels, logits bit for bit and the same argmax; a bad decision is refused with its problem before any work.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block

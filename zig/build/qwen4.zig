@@ -16,6 +16,14 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
     family.addImport("qwen27_dflash", b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash_owner.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} }));
     native.addImport("qwen4", family);
 }
+/// Fused UTQ dispatches against the separate kernels of the same engine, on this Mac's GPU.
+pub fn utqFusedGpu(b: *std.Build, target: std.Build.ResolvedTarget, engine: *std.Build.Module) void {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_metal.zig"), .target = target, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "owner", .module = engine }} });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_utq_fused_gpu.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = engine.import_table.get("metal").? } } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    run.has_side_effects = true;
+    b.step("test-qwen4-utq-fused-gpu", "Run live Apple Silicon GPU parity tests for Qwen4's fused UTQ dispatches").dependOn(&run.step);
+}
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_cuda_prefill_host.zig").steps(b, parent);
     const fixture_compile = @import("qwen4_ngram_fixture.zig").steps(b); // checks device EXL3 support

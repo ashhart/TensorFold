@@ -569,6 +569,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mg_exl3.destroy();
     var nc_suites = try @import("metal_nemochonk_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer nc_suites.destroy();
+    const utq_proj = try @import("metal_utq_proj.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer utq_proj.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -588,13 +590,11 @@ pub fn main(init: std.process.Init) !u8 {
         try @import("metal_tfq5_moe_checks.zig").gates(mlx_tf_tfq5_moe, o.seed);
         try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
         t.failed += try nc_suites.checkPost(o.seed);
+        t.failed += try @import("metal_utq_fixtures.zig").run(a, init.io, device, queue, o.only);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
-    var lim: usize = 0;
-    if (o.limits) lim = try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only);
+    const lim: usize = if (o.limits) try @import("metal_limits_all.zig").gate(a, init.io, device, o.offline, o.only) else 0;
     const t2 = std.Io.Clock.awake.now(init.io);
-    const g_ms: i64 = @intCast(@divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms));
-    const l_ms: i64 = @intCast(@divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms));
-    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, g_ms, l_ms });
+    std.debug.print("SUMMARY {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, @divTrunc(t0.durationTo(t1).toNanoseconds(), std.time.ns_per_ms), @divTrunc(t1.durationTo(t2).toNanoseconds(), std.time.ns_per_ms) });
     return if (t.problems() + lim == 0) 0 else 1;
 }

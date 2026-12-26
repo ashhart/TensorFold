@@ -29,6 +29,7 @@ pub const cost_rule = @import("cost_rule.zig");
 pub const gpu_rule = @import("gpu_rule.zig");
 pub const gpu_full = @import("gpu_full.zig");
 pub const depth = @import("depth.zig");
+pub const entropy_depth = @import("entropy_depth.zig");
 pub const hold_price = @import("hold_price.zig");
 pub const mtp_policy = @import("mtp_policy.zig");
 pub const trim = @import("trim.zig");
@@ -131,6 +132,8 @@ test {
     _ = @import("indexed_copy_test.zig");
     _ = @import("suffix_vote_test.zig");
     _ = @import("adaptive_depth_test.zig");
+    _ = @import("entropy_depth_test.zig");
+    _ = @import("entropy_depth_caps_test.zig");
     _ = @import("json_copy_test.zig");
     _ = @import("shared_copy_test.zig");
     _ = @import("path_b_admit_test.zig");

@@ -1,4 +1,4 @@
-//! rot_combpost against rot_combine then glue hc_post: the real Metal bodies on host threads, every output bit.
+//! rot_combpost against rot_combine then glue hc_post: the real Metal bodies on host threads.
 const std = @import("std");
 const builtin = @import("builtin");
 const fast = @import("exl3_proj").exl3_fast;
@@ -97,21 +97,36 @@ const Data = struct {
         switch (s.kind) {
             .random => {},
             .cancel => {
-                // slot order X, small, -X against expert order X, -X, small: only the sorted order keeps `small`
+                // Finite witnesses for expert order, regrouping and contraction.
+                const big = 0x1p26;
+                @memset(d.sums, 0);
+                @memset(d.ids, 0);
+                @memset(d.sv, 0x3c00);
+                @memset(&d.signs, 0);
+                @memset(&d.has_bias, 0);
+                @memset(d.shared, bf(0x1p-7));
+                @memset(d.res, bf(1));
+                @memset(d.post, 0);
+                @memset(d.comb, 0);
                 for (0..s.rows) |row| {
+                    // Slot order loses 1; expert order cancels the large terms first.
                     d.ids[row * s.picks ..][0..3].* = .{ 1, 9, 4 };
-                    for (0..s.n) |col| {
-                        const big = (r.float(f32) + 1) * 0x1p20;
-                        d.sums[(row * s.picks + 0) * s.n + col] = big;
-                        d.sums[(row * s.picks + 1) * s.n + col] = r.float(f32) * 0x1p-3;
-                        d.sums[(row * s.picks + 2) * s.n + col] = -big;
+                    const sums = d.sums[row * s.picks * s.n ..];
+                    @memset(sums[0..s.n], big);
+                    // A constant 1/sqrt(128) rotates to a unit DC component.
+                    @memset(sums[s.n..][0..s.n], 0x1.6a09e6p-4);
+                    @memset(sums[2 * s.n ..][0..s.n], -big);
+                    // Left-associated [X, 1, -X, 1] is 1; pairwise regrouping is 0.
+                    const c = d.comb[row * 16 ..][0..16];
+                    c[0] = big;
+                    c[4] = 1;
+                    c[8] = -big;
+                    c[12] = 1;
+                    if (s.has_shared != 0) {
+                        // (1 + 2^-23) * (1 + 2^-7) minus the rounded product.
+                        d.post[row * 4 + 1] = 0x1.000002p0;
+                        c[1] = -0x1.020002p0;
                     }
-                }
-                for (0..s.rows) |row| for (3..s.picks) |p| @memset(d.sums[(row * s.picks + p) * s.n ..][0..s.n], 0);
-                for ([_]usize{ 1, 4 }) |e| {
-                    @memcpy(d.sv[e * s.n ..][0..s.n], d.sv[0..s.n]);
-                    d.signs[e] = d.signs[0];
-                    d.has_bias[e] = 0;
                 }
             },
             .ties => {
@@ -170,6 +185,27 @@ const shapes = [_]Shape{
 
 const Seen = struct { cases: usize = 0, outputs: usize = 0, nan: usize = 0, ties: usize = 0, controls: [4][2]usize = @splat(@splat(0)) };
 
+fn isBf16Nan(bits: u16) bool {
+    return bits & 0x7fff > 0x7f80;
+}
+
+// Host FP/FMA may select different NaN signs or payloads. Keep all other bits exact.
+fn bf16Mismatch(expected: []const u16, actual: []const u16) ?usize {
+    const len = @min(expected.len, actual.len);
+    for (expected[0..len], actual[0..len], 0..) |x, y, i| {
+        if (x != y and !(isBf16Nan(x) and isBf16Nan(y))) return i;
+    }
+    return if (expected.len == actual.len) null else len;
+}
+
+fn expectBf16Match(expected: []const u16, actual: []const u16) !void {
+    if (bf16Mismatch(expected, actual)) |i| {
+        std.debug.print("bf16 slices differ at index {d}\n", .{i});
+        try t.expectEqual(expected.len, actual.len);
+        try t.expectEqual(expected[i], actual[i]);
+    }
+}
+
 fn run(a: std.mem.Allocator, seen: *Seen, s: Shape, seed: u64, wild: bool) !void {
     var d = try Data.init(a, s, seed, wild);
     defer d.deinit(a);
@@ -186,11 +222,20 @@ fn run(a: std.mem.Allocator, seen: *Seen, s: Shape, seed: u64, wild: bool) !void
         tf_combpost_fused_on(&d.case(s, all[3 + 2 * c].y, all[3 + 2 * c].out), @intCast(c));
     }
     for (0..2) |mode| {
-        try t.expectEqualSlices(u16, all[mode].y, all[2 + mode].y);
-        try t.expectEqualSlices(u16, all[mode].out, all[2 + mode].out);
+        try expectBf16Match(all[mode].y, all[2 + mode].y);
+        try expectBf16Match(all[mode].out, all[2 + mode].out);
+        if (s.kind == .cancel) {
+            const shared: f32 = if (s.has_shared != 0) 0x1p-7 else 0;
+            try t.expectEqual(bf(1 + shared), all[mode].y[0]);
+            try t.expectEqual(bf(shared), all[8 + mode].y[0]);
+            try t.expectEqual(bf(1), all[mode].out[0]);
+            try t.expectEqual(bf(0), all[6 + mode].out[0]);
+        }
         for (1..4) |c| {
             const o = all[2 + 2 * c + mode];
-            if (!std.mem.eql(u16, all[mode].y, o.y) or !std.mem.eql(u16, all[mode].out, o.out)) seen.controls[c][mode] += 1;
+            if (bf16Mismatch(all[mode].y, o.y) != null or bf16Mismatch(all[mode].out, o.out) != null) {
+                seen.controls[c][mode] += 1;
+            }
         }
     }
     seen.cases += 1;
@@ -203,7 +248,15 @@ fn run(a: std.mem.Allocator, seen: *Seen, s: Shape, seed: u64, wild: bool) !void
     };
 }
 
-test "EXL3 combpost: one launch writes the same combine and hc_post bits as the two, under both contraction modes" {
+test "EXL3 combpost: only pairs of NaNs may differ in bits" {
+    try expectBf16Match(&.{ 0xfff8, 0x7fcd, 0x0000, 0x7f80 }, &.{ 0xffea, 0xfff9, 0x0000, 0x7f80 });
+    try t.expectEqual(@as(?usize, 1), bf16Mismatch(&.{ 0x7fc0, 0x0000 }, &.{ 0xffc1, 0x8000 }));
+    try t.expectEqual(@as(?usize, 0), bf16Mismatch(&.{0x7f80}, &.{0xff80}));
+    try t.expectEqual(@as(?usize, 0), bf16Mismatch(&.{0x7fc0}, &.{0x7f80}));
+    try t.expectEqual(@as(?usize, 0), bf16Mismatch(&.{0x3f80}, &.{0x3f81}));
+}
+
+test "EXL3 combpost: one launch matches the two under both contraction modes, bitwise outside NaNs" {
     var seen: Seen = .{};
     for (shapes, 0..) |s, i| for (0..3) |rep| try run(t.allocator, &seen, s, 0x5eed_0000 + i * 16 + rep, rep == 0);
     try t.expectEqual(shapes.len * 3, seen.cases);

@@ -63,6 +63,7 @@ Standalone CLI (`tensorfold-native session`; CPU dense-GQA GGUF checkpoints `lla
 - `tensorfold-native session freeze --model M.gguf --prompt TEXT --steps N --out state.tfsnap [--temperature F --seed S] [--tool-state JSON] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session thaw --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--control-hash HEX] [--receipt r.json] [--key k.key]`
 - `tensorfold-native session fork --model M.gguf --in state.tfsnap --steps M --branch P1 --branch P2 ... [--receipt-prefix dir/b]`
+- `tensorfold-native session resume --model M.gguf --in state.tfsnap --steps M [--extra-prompt TEXT] [--prefill-tps F] [--read-mib-s F] [--decode-mib-s F] [--deadline-ms N] [--json]`
 - `tensorfold-native session control --model M.gguf --prompt TEXT --prefix N --steps M [--extra-prompt TEXT]`
 - `tensorfold-native session verify --receipt r.json [--tfsnap state.tfsnap] [--pubkey HEX]`
 
@@ -71,8 +72,56 @@ via `srv.config.model_dir` in `v1.4.10` — live Metal/CUDA `srv.engine` integra
 - `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write (loopback/admin gated).
 - `POST /v1/sessions/thaw` — verify digests, decompress KV/logits/RNG/tool state, continue decode, return signed receipt.
 - `POST /v1/sessions/fork` — thaw once into shared `CowPagePool`, fork `1..64` branches in `O(1)` page retentions.
+- `POST /v1/sessions/resume`: admission-gated thaw or recompute from the snapshot's stored tokens (loopback/admin gated).
 - `POST /v1/sessions/control` — uninterrupted reference run on the served checkpoint.
 - `POST /v1/sessions/verify` — strict Ed25519 signature verification over receipt JSON.
+
+## Admission gate
+
+`session resume` and `POST /v1/sessions/resume` pick the state route before running:
+- **Manifest match.** The snapshot's model digest, contract digest, backend, KV layout, layer count, KV heads, head dim and vocab size must equal the target's. Any difference refuses the snapshot and recomputes on the target from the tokens stored in the snapshot instead.
+- **Cost.** With no measured rates, a matching snapshot takes the exact thaw route. When all three rates are given (`--prefill-tps`, `--read-mib-s`, `--decode-mib-s`; HTTP `prefill_tps`, `read_mib_s`, `decode_mib_s`), the gate estimates `restore_ms = file_bytes / read + uncompressed_bytes / decode` and `recompute_ms = seq_len / prefill_tokens_per_s`. Recompute wins ties. An optional `deadline_ms` selects recompute when the restore misses it and recompute meets it.
+- **Response.** Both routes report `route` (`snapshot` or `recompute`), `reason`, `restore_ms` and `recompute_ms` when measured, the continuation tokens and text, hashes, and the stored tool state. A recompute rebuilds state from tokens on the target; on the CPU GGUF runner its continuation matches the control run token for token.
+
+## Phase 0 Reuse-Economics Bench (`session bench`)
+
+`tensorfold session bench --model M.gguf [--prompt TEXT | --tokens CSV] [--steps N] [--rounds K]
+[--disk-read-mib-s F] [--gpu-cost-per-hr F] [--ram-cost-per-gb-hr F] [--retain-hours F]
+[--temperature F --seed N --top-k N] [--snapshot FILE.tfsnap] [--keep-snapshot] [--json]` runs `K`
+deterministic rounds (default 3) of three arms on the same checkpoint. Each arm decodes `N` tokens (default 16)
+after a prefix of `N` generated tokens:
+
+- **Control:** one uninterrupted run (prompt prefill, `N` prefix tokens, `N` continuation tokens).
+- **E-Snapshot:** freeze after the prefix, write the `.tfsnap`, read it back, thaw, decode `N` tokens.
+- **R-Recompute:** cold prefill of prompt + prefix tokens, then decode `N` tokens.
+
+A round counts only when `control_hash == snapshot_hash == recompute_hash` (SHA-256 of the continuation token
+IDs) and the control hash matches round 1. Otherwise the command exits `1` and the north star is `0`.
+Timings are medians over the rounds. `freeze` and `thaw` are the runner's own serialize and deserialize times,
+excluding the prompt prefill and prefix decode before the freeze; write, read, restore and recompute are wall
+clock.
+`--temperature F` above 0 with `--seed N` and `--top-k N` runs every arm seeded instead of greedy.
+
+The snapshot goes to `--snapshot PATH` (default `tensorfold-session-bench.tfsnap` in the current directory). The
+bench creates that file exclusively: when the path already exists it refuses with exit `1` before loading the
+model, so it never replaces or removes a file it did not create. It removes its own file at the end unless
+`--keep-snapshot` is given.
+
+The economics (`zig/src/core/agent_hibernate/bench.zig`):
+
+| Symbol | Definition |
+| --- | --- |
+| `decode` | snapshot restore time minus thaw time (the continuation decode both arms share) |
+| `F/S` | recompute time minus `decode`: accelerator seconds to rebuild the prefix |
+| `C/B` | compressed bytes / (`--disk-read-mib-s` × 2^20): seconds to read the snapshot |
+| `d` | retained GB (compressed bytes / 1e9) × `--ram-cost-per-gb-hr`, in $/hr |
+| `e` | `--gpu-cost-per-hr` × (freeze + thaw seconds) / 3600, the one-off snapshot cost in $ |
+| `g/P` | `g` = `--gpu-cost-per-hr`, `P` = recomputes per accelerator-hour = 3600 / `F/S`; `g/P` is $ per recompute |
+| `R` | `(d·T + e) / (g/P)` at `T` = `--retain-hours`; `R < 1` means retaining beats recomputing |
+| `T*` | break-even retention `(g/P − e) / d` hours; `0` if `g/P ≤ e`, unbounded (`null`) if `d = 0` |
+| north star | verified accelerator-seconds saved per GB retained, `(F/S − thaw) / retained GB` |
+
+`snapshot_wins_io` is `C/B + thaw < F/S`. On the host CPU GGUF runner the "accelerator" is the CPU engine.
 
 ## `.tfsnap` v1 Format & Signed Receipt
 

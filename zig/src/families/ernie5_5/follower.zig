@@ -44,6 +44,10 @@ pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session, chain: ?
                 if (!try link.agree(m.s, local == format)) return error.RankIdentityMismatch;
                 m.batch_ffn = true;
             },
+            .taps => |layers| {
+                const ok = if (m.tap(layers)) |_| true else |_| false;
+                if (!try link.agree(m.s, ok)) return error.TapsNotPrepared;
+            },
             .batch => |*b| {
                 var group: [@import("batch.zig").max_windows]*model.Stream = undefined;
                 const live = group[0..b.len];

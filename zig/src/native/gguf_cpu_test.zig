@@ -110,6 +110,11 @@ pub fn writeTestModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filen
 
 /// writeTestModel with the file's attention.sliding_window; null leaves the key out.
 pub fn writeWindowedModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8, arch: []const u8, hidden: u32, kind: gguf.TensorKind, tied: bool, qk_norm: bool, window: ?u32) !void {
+    try writeHybridModel(gpa, io, dir, filename, arch, hidden, kind, tied, qk_norm, window, null);
+}
+
+/// writeWindowedModel with attention.sliding_window_pattern's booleans (two layers); null leaves the key out.
+pub fn writeHybridModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8, arch: []const u8, hidden: u32, kind: gguf.TensorKind, tied: bool, qk_norm: bool, window: ?u32, pattern: ?[2]bool) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -157,7 +162,7 @@ pub fn writeWindowedModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, f
         try push(a, &descs, &cur, try std.fmt.allocPrint(a, "blk.{d}.ffn_down.weight", .{l}), &.{ inter, hidden }, kind);
     }
 
-    var b = try GgufBuilder.init(gpa, descs.items.len, if (window == null) 14 else 15);
+    var b = try GgufBuilder.init(gpa, descs.items.len, 14 + @as(u64, @intFromBool(window != null)) + @intFromBool(pattern != null));
     defer b.deinit();
     try b.kvStr("general.architecture", arch);
     try b.kvU32(try std.fmt.allocPrint(a, "{s}.block_count", .{arch}), layers);
@@ -170,6 +175,10 @@ pub fn writeWindowedModel(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, f
     try b.kvF32(try std.fmt.allocPrint(a, "{s}.rope.freq_base", .{arch}), 10000.0);
     try b.kvF32(try std.fmt.allocPrint(a, "{s}.attention.layer_norm_rms_epsilon", .{arch}), 1e-5);
     if (window) |keys| try b.kvU32(try std.fmt.allocPrint(a, "{s}.attention.sliding_window", .{arch}), keys);
+    if (pattern) |slides| {
+        try b.arrHdr(try std.fmt.allocPrint(a, "{s}.attention.sliding_window_pattern", .{arch}), .boolean, layers);
+        for (slides) |on| try b.int(u8, @intFromBool(on));
+    }
     try b.kvStr("tokenizer.ggml.model", "gpt2");
     try b.kvU32("tokenizer.ggml.bos_token_id", 0);
     try b.kvU32("tokenizer.ggml.eos_token_id", 1);
@@ -390,4 +399,5 @@ test "GGUF CPU engine: fails closed on bad context window, unsupported arch and 
 
 test {
     _ = @import("gguf_cpu_v2_test.zig");
+    _ = @import("gguf_cpu_window_test.zig");
 }

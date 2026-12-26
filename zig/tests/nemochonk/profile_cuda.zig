@@ -359,7 +359,7 @@ pub fn runComponentProfile(
             const up_a = nc.kernels.XpArgs{ .K = c.latent, .N = c.moe_inter, .topk = c.topk, .rows = pf_rows, .clamp_scale = c.clamp_scale };
             const dn_a = nc.kernels.XpArgs{ .K = c.moe_inter, .N = c.latent, .topk = c.topk, .rows = pf_rows, .clamp_scale = 0.0 };
             const sb = @as(usize, sc.tiles_stride) * 16;
-            const max_t = [3]u32{ @min(c.experts, pairs), @min(c.experts, pairs / 17), pairs / 33 };
+            const max_t = nc.layer.bucketMaxTiles(c.experts, pairs, sc.tiles_stride);
             try k.routePlanBuckets(stream, sc.ref("tids"), sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("where"), sc.ref("xp_tiles"), .{ .pairs = pairs, .experts = c.experts, .I = c.moe_inter, .L = c.latent, .b_stride = sc.tiles_stride, .verify_mode = 0 });
             try k.xpGatherX(stream, sc.ref("lat_in"), sc.ref("pairs"), sc.ref("xp_out"), up_a);
             inline for (0..3) |b| try k.xpW1MmaBucket(stream, b, sc.ref("xp_out"), tbl, sc.ref("xp_tiles").at(b * sb), sc.ref("nslots"), null, sc.ref("xp_act"), max_t[b], up_a);

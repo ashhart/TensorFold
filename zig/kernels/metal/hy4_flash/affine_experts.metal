@@ -80,6 +80,22 @@ TF_HY4_EXPERTS(4, down, false, float)
 TF_HY4_EXPERTS(8, up, true, bfloat)
 TF_HY4_EXPERTS(8, down, false, float)
 
+// Gate and up pair rows into the clamped SwiGLU, at affine_expert_rows' roundings; a NaN stays one.
+kernel void tf_hy4_clipped_swiglu(
+    const device bfloat *gates [[buffer(0)]],
+    const device bfloat *ups [[buffer(1)]],
+    device bfloat *out [[buffer(2)]],
+    constant float &limit [[buffer(3)]],
+    uint at [[thread_position_in_grid]]) {
+    float gate = float(gates[at]), value = float(ups[at]);
+    if (limit > 0) {
+        gate = gate != gate ? gate : min(gate, limit);
+        value = value != value ? value : clamp(value, -limit, limit);
+    }
+    const float a = float(bfloat(precise::divide(gate, 1.0f + precise::exp(-gate))));
+    out[at] = bfloat(a * value);
+}
+
 // All expert contributions remain FP32 until the weighted latent sum is ready for the next projection.
 kernel void tf_hy4_routed_sum(
     const device float *parts [[buffer(0)]],

@@ -316,7 +316,7 @@ test "agent_hibernate: synthetic GGUF end-to-end greedy, seeded, and 4-way fork 
     }
 }
 
-fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
+pub fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();

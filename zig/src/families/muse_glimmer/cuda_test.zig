@@ -317,6 +317,7 @@ test "muse_glimmer cuda kernels: fake driver loads all 8 symbols and packs exact
     try t.expectEqual(@as(usize, 10), Rec.call_n);
     try t.expectEqual(@as(c_uint, 4), Rec.calls[0].gx);
     try t.expectEqual(@as(c_uint, 256), Rec.calls[0].bx);
+    try t.expectEqual(@as(c_uint, 512), Rec.calls[3].bx);
     try t.expectEqual(@as(c_uint, 4), Rec.calls[8].gx);
     try t.expectEqual(@as(c_uint, 256), Rec.calls[8].bx);
     try t.expectEqual(@as(c_uint, 8), Rec.calls[9].gx);

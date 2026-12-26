@@ -464,8 +464,12 @@ pub const Ernie = struct {
     /// A drafter's taps from here on (model.tap), before any stream opens: each lane then holds a window of them.
     fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
         const x = self(ptr);
-        if (x.m.taps == null and x.lanes.count() > 0) return error.StreamsOpen;
-        try x.m.tap(taps);
+        if (x.m.taps != null) return x.m.tap(taps);
+        if (x.lanes.count() > 0) return error.StreamsOpen;
+        // the other rank taps its own rows of a split prompt chunk
+        try x.tell(.{ .taps = taps });
+        const got = x.m.tap(taps);
+        if (!try x.agree(if (got) |_| true else |_| false)) return if (got) |_| error.TapsNotPrepared else |e| e;
     }
 
     /// Taps of rows [start, start + count): the lane's window, else the model's of this stream's last prompt call.

@@ -5,6 +5,7 @@ const cf = fields.Family(error.BadLlamaConfig);
 const quant = @import("quant.zig");
 const rope_llama3 = @import("../../core/rope_llama3.zig");
 const looped = @import("looped.zig");
+const swa = @import("../../core/swa_layers.zig");
 
 pub const head_dim = 128;
 pub const max_layers = 128;
@@ -66,7 +67,7 @@ pub const Qualified = struct {
     row_prompts: bool = false, // prompts in decode windows on the row kernels: any Apple GPU, no tensor units
 };
 
-/// The checkpoints the family serves; another `llama` checkpoint is refused until it has been checked the same way.
+/// The checkpoints the family serves; another `llama` checkpoint is refused until checked the same way.
 pub const qualified = [_]Qualified{
     .{ .name = "Nanbeige4.3-33B", .role = .served, .weights = .bf16, .drafted = true, .hidden = 7168, .intermediate = 22016, .layers = 52, .heads = 56, .kv_heads = 8, .vocab = 166912, .theta = 120000000, .context = 524288 },
     .{ .name = "Nanbeige4.3-33B-INT4", .role = .served, .weights = .int4_g32, .drafted = false, .hidden = 7168, .intermediate = 22016, .layers = 52, .heads = 56, .kv_heads = 8, .vocab = 166912, .theta = 120000000, .context = 524288 },
@@ -261,6 +262,13 @@ pub fn eosIds(v: std.json.Value, c: *Config) Error!void {
     }
 }
 
+/// Refuses a window that can hide a key (sliding_window, layer_types): the family's kernels read every key.
+fn everyKey(root: std.json.ObjectMap, c: Config) Error!void {
+    const plan = swa.fromConfig(.of(root), c.layers, c.context) catch |e|
+        return if (e == error.BadSlidingWindow) error.BadLlamaConfig else error.UnsupportedLlamaSlidingWindow;
+    if (plan != null) return error.UnsupportedLlamaSlidingWindow;
+}
+
 /// `o[key]` is JSON null, or absent.
 pub fn isNull(o: std.json.ObjectMap, key: []const u8) bool {
     const v = o.get(key) orelse return true;
@@ -306,6 +314,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     c.context = @intCast(context);
     try eosIds(root.get("eos_token_id") orelse return error.BadLlamaEos, &c);
     if (c.eos_count == 0) return error.BadLlamaEos;
+    try everyKey(root, c);
     return c;
 }
 
@@ -382,6 +391,7 @@ pub fn parseTfq5(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     c.context = @intCast(context);
     try eosIds(root.get("eos_token_id") orelse return error.BadLlamaEos, &c);
     if (c.eos_count == 0) return error.BadLlamaEos;
+    try everyKey(root, c);
     return c;
 }
 

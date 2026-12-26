@@ -14,15 +14,16 @@ pub const Source = struct {
     plan: *const plan.Plan,
     ssd_runtime: ?*const ssd_rt.Runtime = null,
 
-    fn download(s: *const Source, a: std.mem.Allocator, name: []const u8) ![]u8 {
+    pub fn download(s: *const Source, a: std.mem.Allocator, name: []const u8) ![]u8 {
         const t = s.weights.get(name) orelse return error.MissingWeight;
         const host = try a.alloc(u8, t.len);
+        errdefer a.free(host);
         try cuda.DeviceBuffer.download(.{ .d = s.d, .ptr = t.ptr, .len = t.len }, 0, host);
         return host;
     }
 
     /// (K tiles, N tiles, int16 words a tile) of a group's trellis.
-    fn trellis(s: *const Source, w: []const u8) ![3]usize {
+    pub fn trellis(s: *const Source, w: []const u8) ![3]usize {
         var b: [256]u8 = undefined;
         const t = s.weights.get(try std.fmt.bufPrint(&b, "{s}.trellis", .{w})) orelse return error.MissingWeight;
         if (t.rank != 3) return error.NotTrellis;

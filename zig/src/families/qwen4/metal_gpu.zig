@@ -14,6 +14,9 @@ pub fn Gpu(comptime M: type) type {
     const Tfp6 = if (@hasDecl(core, "tfq5_store") and @hasDecl(core, "tfq6_format")) packed_moe.Experts(M) else void;
     const Exlr8 = if (@hasDecl(M, "Pipeline")) @import("metal_exlr8.zig").Experts(M) else void;
     const Exl3 = if (@hasDecl(core, "exl3_projection")) @import("metal_exl3.zig").Weights(M, core.exl3_projection) else void;
+    const Utq = if (@hasDecl(M, "Pipeline") and @hasDecl(core, "utq_metal")) @import("metal_utq_weights.zig").Weights(M, core.utq_metal, core.utq) else void;
+    const utq_ops = @import("metal_utq_ops.zig");
+    const utq_fused = @import("metal_utq_fused.zig");
     const bf16_moe = @import("metal_bf16_moe.zig");
     const Bf16Moe = if (@hasDecl(M, "Pipeline")) bf16_moe.Experts(M) else void;
     const Bf16 = if (@hasDecl(M, "Pipeline")) @import("metal_bf16.zig").Kernels(M) else void;
@@ -64,6 +67,8 @@ pub fn Gpu(comptime M: type) type {
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
+        /// Void when the core lacks the UTQ launchers; UTQ packs then refuse at open.
+        pub const UtqWeights = Utq;
         pub const has_exl3 = Exl3 != void; // false if core lacks exl3_projection; EXL3 packs then refuse at open
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows
         /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
@@ -76,6 +81,7 @@ pub fn Gpu(comptime M: type) type {
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
+        utq: ?Utq = null,
         bf16_moe: ?Bf16Moe = null,
         backend: *B,
         c: *const cfg.Config,
@@ -241,14 +247,11 @@ pub fn Gpu(comptime M: type) type {
             try packed_experts.shared(g, layer, x, acts, out);
         }
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
-            if (Exl3 != void) if (g.exl3) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
-            if (Bf16Moe != void) if (g.bf16_moe) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
-            if (Exlr8 != void) if (g.exlr8) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
-            if (Tfp6 != void) if (g.tfp6) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Utq != void and g.utq != null) return utq_ops.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Exl3 != void) if (g.exl3) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
+            if (Bf16Moe != void) if (g.bf16_moe) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Exlr8 != void) if (g.exlr8) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Tfp6 != void) if (g.tfp6) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Routed == void) return error.Qwen4RoutedLayer;
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
@@ -261,6 +264,7 @@ pub fn Gpu(comptime M: type) type {
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
+            if (Utq != void) if (g.utq) |*u| u.deinit();
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             if (Q8 != void) if (g.q8) |*k| k.deinit();
             g.int8_prefill.deinit();
@@ -327,6 +331,8 @@ pub fn Gpu(comptime M: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (Utq != void) if (utq_ops.takes(g, w)) return utq_ops.project(g, w, x, y);
+            if (w.isUtq()) return error.Qwen4UtqMissing;
             if (Exl3 != void and w.exl3_halves != 0) return fast_ops.projectExl3(g, w, x, y);
             if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
                 fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
@@ -344,11 +350,12 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
-            return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;
+            return if (comptime Bf16 != void) (!w0.isUtq() and !w1.isUtq() and (Utq == void or g.utq == null) and try fast_ops.projectPair(g, w0, w1, x, y0, y1)) else false;
         }
         pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
             if (comptime has_clef) if (try decision.projectPacked(g, matrices, x, out)) return true;
             if (comptime Bf16 == void) return false;
+            if (Utq != void) if (g.utq != null) return utq_ops.projectPacked(g, matrices, x, out);
             if (try fast_ops.projectPacked(g, matrices, x, out)) return true;
             if (!g.packed_wide or g.trace != null or g.bf16 != null or g.q8 != null or x.rows != 1 or out.rows != 1) return false;
             if (x.kind != .bf16 or out.kind != .bf16 or matrices.len < 2 or matrices.len > 4) return false;
@@ -368,23 +375,27 @@ pub fn Gpu(comptime M: type) type {
             return true;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
+            if (Utq != void) if (g.utq != null) return utq_fused.hcFused(g, hc, h, normed, low, mixed, inject_out, eps);
             return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, eps) else false;
         }
         pub fn embedBroadcast(g: *Self, src: Tensor, dst: Tensor, hidden: usize, streams: usize) !bool {
             return if (comptime Bf16 != void) fast_ops.embedBroadcast(g, src, dst, hidden, streams) else false;
         }
         pub fn hcWritebackNorm(g: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_norm: Model.Norm, eps: f32) !bool {
+            if (Utq != void) if (g.utq != null) return utq_fused.hcWritebackNorm(g, h, branch, injection, next_norm, eps);
             return if (comptime Bf16 != void) fast_ops.hcWritebackNorm(g, h, branch, injection, next_norm, eps) else false;
         }
         pub fn hcFusedPreNormed(g: *Self, hc: Model.Hc, rows: usize, low: Tensor, mixed: Tensor, inject_out: ?Tensor) !bool {
+            if (Utq != void) if (g.utq != null) return utq_fused.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out);
             return if (comptime Bf16 != void) fast_ops.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out) else false;
         }
         pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_g: ?Tensor, shared_u: ?Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
+            if (Utq != void) if (g.utq != null) return utq_fused.routed(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y);
             return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y) else false;
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
-            const proj = g.projection orelse return false;
-            return proj.supportsFusedArgmax(w.params);
+            if (w.isUtq() or (Utq != void and g.utq != null)) return false;
+            return if (g.projection) |p| p.supportsFusedArgmax(w.params) else false;
         }
         pub fn projectArgmax(g: *Self, scratch: *Scratch, w: Model.Matrix, x: Tensor, out_buffer: M.Buffer, out_offset: usize) !void {
             var p = w.params;

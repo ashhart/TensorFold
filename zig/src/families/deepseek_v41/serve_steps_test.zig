@@ -36,6 +36,9 @@ const Stepped = struct {
     /// prompt lengths in the order their first choice was drawn
     order: std.ArrayList(usize) = .empty,
     at: [4]?u64 = @splat(null),
+    /// prompts scored whole (`promptRows`), and those of them that ran while another slot's prompt was part-way in
+    scored: std.atomic.Value(u64) = .init(0),
+    beside: u64 = 0,
 
     fn model(x: *Stepped, slots: u32) serve_lanes.Model {
         return .{ .ptr = x, .name = "dsv41-twin-steps", .slots = slots, .limit = 4096, .world = 1, .prefill_step = step_rows, .forward_rows = 16, .shape = x.d.shape, .target = targetFn, .pass = passFn, .calibrate = calibrate, .close = close, .calib = .{ .mode = "default" }, .steps = x.steps, .decode_share = x.decode_share };
@@ -46,7 +49,7 @@ const Stepped = struct {
     }
 
     fn targetFn(ctx: *anyopaque) iface.Target {
-        return .{ .ptr = ctx, .vtable = &.{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .begin = begin, .piece = piece, .finish = finish } };
+        return .{ .ptr = ctx, .vtable = &.{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .begin = begin, .piece = piece, .finish = finish, .prompt_rows = promptRows } };
     }
 
     fn passFn(ctx: *anyopaque) ?iface.Pass {
@@ -73,6 +76,17 @@ const Stepped = struct {
         x.wait(ids.len);
         const c = try twinPrompt(x.inner(), slot, ids, smp, draw);
         try x.order.append(gpa, ids.len);
+        return c;
+    }
+
+    /// The whole prompt on the twin, then its rows (`scoreRows`); a reply's first row is not offered.
+    fn promptRows(p: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(lanes.logprob.Row), first: ?*lanes.logprob.Row, _: u8) anyerror!u32 {
+        if (first != null) return error.LogprobsUnsupported;
+        const x = of(p);
+        _ = x.scored.fetchAdd(1, .monotonic);
+        for (x.at) |at| x.beside += @intFromBool(at != null);
+        const c = try prefill(p, slot, ids, smp, draw);
+        try scoreRows(x.t, slot, ids, k, out);
         return c;
     }
 
@@ -135,6 +149,7 @@ const Stepped = struct {
 const Box = struct {
     mutex: std.Io.Mutex = .init,
     out: std.ArrayList(u32) = .empty,
+    rows: std.ArrayList(lanes.logprob.Row) = .empty,
     done: bool = false,
     reason: ?api.Reason = null,
 
@@ -144,6 +159,7 @@ const Box = struct {
         defer b.mutex.unlock(io);
         switch (e.*) {
             .tokens => |ts| b.out.appendSlice(gpa, ts) catch {},
+            .prompt_logprobs => |rs| b.rows.appendSlice(gpa, rs) catch {},
             .finished => |fin| {
                 b.done = true;
                 b.reason = fin.reason;
@@ -221,6 +237,16 @@ fn twinPrompt(t: iface.Target, slot: u32, ids: []const u32, smp: ?lanes.Sampling
         at += n;
     }
     return c;
+}
+
+/// Prompt rows of a twin slot holding `ids`: position i's logits, those the twin drew from there, rank ids[i + 1].
+fn scoreRows(t: *twin.Twin, slot: u32, ids: []const u32, k: u8, out: *std.ArrayList(lanes.logprob.Row)) !void {
+    var buf: [64]f32 = undefined;
+    const row = buf[0..t.dims.vocab];
+    for (ids[0 .. ids.len - 1], ids[1..], 0..) |id, next, i| {
+        t.logits(t.committedTaps(slot, i) orelse return error.NoRow, id, row);
+        try out.append(gpa, lanes.logprob.rankedF32Row(row, next, k));
+    }
 }
 
 /// The twin's serial greedy reply: the prompt, then one row a step.
@@ -347,20 +373,20 @@ test "serve steps: --decode-share 0.5 alone turns steps on at that share; out of
     defer for (names) |n| {
         _ = env.unsetenv(n);
     };
-    try t.expect(try serve_lanes.stepsFor(0.5));
-    try t.expect(!try serve_lanes.stepsFor(0));
-    try t.expect(!try serve_lanes.stepsFor(null));
-    for ([_]f64{ 1, 1.5, -0.1, std.math.nan(f64) }) |x| try t.expectError(error.BadDecodeShare, serve_lanes.stepsFor(x));
+    try t.expect(try serve_lanes.stepsFor(0.5, 1));
+    try t.expect(!try serve_lanes.stepsFor(0, 1));
+    try t.expect(!try serve_lanes.stepsFor(null, 1));
+    for ([_]f64{ 1, 1.5, -0.1, std.math.nan(f64) }) |x| try t.expectError(error.BadDecodeShare, serve_lanes.stepsFor(x, 1));
     var r: Rig = undefined;
-    try r.openShared(2, try serve_lanes.stepsFor(0.5), 0.5);
+    try r.openShared(2, try serve_lanes.stepsFor(0.5, 2), 0.5);
     defer r.close();
     try t.expectApproxEqAbs(@as(f64, 0.5), r.s.host.share.p, 1e-9);
     try t.expect(r.s.host.decode_cap and r.s.backend.steps);
     // the switch: blank keeps its default, malformed text stops the start (entry.zig names it)
     _ = env.setenv(names[0], " ", 1);
-    try t.expect(!try serve_lanes.stepsFor(null));
+    try t.expect(!try serve_lanes.stepsFor(null, 1));
     _ = env.setenv(names[0], "yes", 1);
-    try t.expectError(error.InvalidEnvironment, serve_lanes.stepsFor(null));
+    try t.expectError(error.InvalidEnvironment, serve_lanes.stepsFor(null, 1));
 }
 
 test "serve steps: TF_DSV41_PREFILL_PIECES, an srpt order or a prompt share turns steps on; nothing set keeps whole" {
@@ -433,4 +459,124 @@ test "serve steps: the prompt share in steps is the flag's, else the env's, else
         try t.expectApproxEqAbs(c.p, r.s.host.share.p, 1e-9);
         try t.expectEqual(c.cap, r.s.host.decode_cap);
     }
+}
+
+test "serve steps: unset, a second slot steps prompts; one slot, PIECES=0 and --decode-share 0 keep them whole (#11854)" {
+    const t = std.testing;
+    const env = @import("sys").env;
+    const names = [_][:0]const u8{ "TF_DSV41_PREFILL_PIECES", "TENSORFOLD_PREFILL_ORDER", "TENSORFOLD_PREFILL_POLICY", "TENSORFOLD_PREFILL_SHARE", "TENSORFOLD_PREFILL_BUDGET" };
+    for (names) |n| _ = env.unsetenv(n);
+    defer for (names) |n| {
+        _ = env.unsetenv(n);
+    };
+    const Row = struct { pieces: ?[:0]const u8, order: ?[:0]const u8 = null, share: ?f64, slots: u32, steps: bool };
+    const rows = [_]Row{
+        .{ .pieces = null, .share = null, .slots = 1, .steps = false },
+        .{ .pieces = null, .share = null, .slots = 2, .steps = true },
+        .{ .pieces = null, .share = null, .slots = 16, .steps = true },
+        .{ .pieces = " ", .share = null, .slots = 16, .steps = true },
+        .{ .pieces = " ", .share = null, .slots = 1, .steps = false },
+        .{ .pieces = "0", .share = null, .slots = 16, .steps = false },
+        .{ .pieces = null, .share = 0, .slots = 16, .steps = false },
+        .{ .pieces = "0", .share = 0.5, .slots = 16, .steps = true },
+        .{ .pieces = null, .share = 0.5, .slots = 1, .steps = true },
+        .{ .pieces = "1", .share = null, .slots = 1, .steps = true },
+        .{ .pieces = "1", .share = 0, .slots = 16, .steps = true },
+        .{ .pieces = "0", .order = "srpt", .share = null, .slots = 1, .steps = true },
+        .{ .pieces = null, .order = "fifo", .share = null, .slots = 1, .steps = false },
+        .{ .pieces = null, .order = "fifo", .share = null, .slots = 4, .steps = true },
+    };
+    for (rows) |row| {
+        if (row.pieces) |v| _ = env.setenv(names[0], v, 1) else _ = env.unsetenv(names[0]);
+        if (row.order) |v| _ = env.setenv(names[1], v, 1) else _ = env.unsetenv(names[1]);
+        try t.expectEqual(row.steps, try serve_lanes.stepsFor(row.share, row.slots));
+    }
+    _ = env.unsetenv(names[1]);
+    _ = env.setenv(names[0], "yes", 1);
+    try t.expectError(error.InvalidEnvironment, serve_lanes.stepsFor(null, 16));
+    _ = env.unsetenv(names[0]);
+    for ([_]f64{ 1, -0.1, std.math.nan(f64) }) |x| try t.expectError(error.BadDecodeShare, serve_lanes.stepsFor(x, 16));
+}
+
+test "serve steps: by default a second long prompt leaves a decoding reply its rounds and both replies == serial (#11854)" {
+    const t = std.testing;
+    const env = @import("sys").env;
+    const names = [_][:0]const u8{ "TF_DSV41_PREFILL_PIECES", "TENSORFOLD_PREFILL_ORDER", "TENSORFOLD_PREFILL_POLICY", "TENSORFOLD_PREFILL_SHARE", "TENSORFOLD_PREFILL_BUDGET" };
+    for (names) |n| _ = env.unsetenv(n);
+    const p0 = try prompt(10, 11);
+    defer gpa.free(p0);
+    const long = try prompt(800, 12);
+    defer gpa.free(long);
+    const w0 = try serial(p0, 300);
+    defer gpa.free(w0);
+    const w1 = try serial(long, 8);
+    defer gpa.free(w1);
+    var one: Rig = undefined;
+    try one.open(1, try serve_lanes.stepsFor(null, 1));
+    try t.expect(!one.s.backend.steps and one.s.host.share.p == 1);
+    one.close();
+    var r: Rig = undefined;
+    try r.open(2, try serve_lanes.stepsFor(null, 2));
+    defer r.close();
+    try t.expect(r.s.backend.steps);
+    try t.expectApproxEqAbs(1 - serve_lanes.steps_decode_share, r.s.host.share.p, 1e-9);
+    r.x.delay_ms = 2;
+    var boxes: [2]Box = @splat(.{});
+    defer for (&boxes) |*b| b.out.deinit(gpa);
+    const reqs = [2]api.Request{ .{ .prompt = p0, .max_tokens = 300, .drafts = false }, .{ .prompt = long, .max_tokens = 8 } };
+    try r.submit(1, &reqs[0], &boxes[0]);
+    try until(&r.x.windows, 1);
+    try r.submit(2, &reqs[1], &boxes[1]);
+    for (&boxes) |*b| try b.wait();
+    try t.expectEqualSlices(u32, w0, boxes[0].out.items);
+    try t.expectEqualSlices(u32, w1, boxes[1].out.items);
+    // 800 rows in 16-row steps and the reply's rounds between them: the reply never waits out the whole fill
+    try t.expect(r.x.pieces.load(.monotonic) >= 49);
+    try t.expect(r.x.between > 0);
+}
+
+test "serve steps: by default a prompt asking for its rows runs whole beside a stepped one; all == serial (#11854)" {
+    const t = std.testing;
+    const env = @import("sys").env;
+    const names = [_][:0]const u8{ "TF_DSV41_PREFILL_PIECES", "TENSORFOLD_PREFILL_ORDER", "TENSORFOLD_PREFILL_POLICY", "TENSORFOLD_PREFILL_SHARE", "TENSORFOLD_PREFILL_BUDGET" };
+    for (names) |n| _ = env.unsetenv(n);
+    const ps = [3][]u32{ try prompt(10, 21), try prompt(800, 22), try prompt(300, 23) };
+    defer for (ps) |p| gpa.free(p);
+    var want: [3][]u32 = undefined;
+    for (&want, ps, [3]usize{ 300, 8, 8 }) |*w, p, n| w.* = try serial(p, n);
+    defer for (want) |w| gpa.free(w);
+    // the scored prompt's rows on a fresh one-slot twin, the prompt whole
+    var rows: std.ArrayList(lanes.logprob.Row) = .empty;
+    defer rows.deinit(gpa);
+    const ref = try twin.Twin.init(gpa, .{}, 1);
+    defer ref.deinit();
+    _ = try twinPrompt(ref.target(), 0, ps[2], null, ps[2].len);
+    try scoreRows(ref, 0, ps[2], 5, &rows);
+    var r: Rig = undefined;
+    try r.open(3, try serve_lanes.stepsFor(null, 3));
+    defer r.close();
+    // steps on by default, and prompt rows (prompt_logprobs, a completion's echo) still served
+    try t.expect(r.s.backend.steps and r.s.core.backend.vtable.prefill_step != null);
+    try t.expect(r.s.host.info_.prompt_logprobs);
+    r.x.delay_ms = 2;
+    var boxes: [3]Box = @splat(.{});
+    defer for (&boxes) |*b| {
+        b.out.deinit(gpa);
+        b.rows.deinit(gpa);
+    };
+    const reqs = [3]api.Request{ .{ .prompt = ps[0], .max_tokens = 300, .drafts = false }, .{ .prompt = ps[1], .max_tokens = 8 }, .{ .prompt = ps[2], .max_tokens = 8, .prompt_logprobs = 5 } };
+    try r.submit(1, &reqs[0], &boxes[0]);
+    try until(&r.x.windows, 1);
+    try r.submit(2, &reqs[1], &boxes[1]);
+    try until(&r.x.pieces, 2); // the long prompt is part-way through its steps when the scored one arrives
+    try r.submit(3, &reqs[2], &boxes[2]);
+    for (&boxes) |*b| try b.wait();
+    for (want, &boxes) |w, *b| try t.expectEqualSlices(u32, w, b.out.items);
+    try t.expectEqual(ps[2].len - 1, boxes[2].rows.items.len);
+    try t.expectEqualDeep(rows.items, boxes[2].rows.items);
+    try t.expect(boxes[0].rows.items.len == 0 and boxes[1].rows.items.len == 0);
+    // one whole scored pass, beside the long prompt's steps; the long prompt left the reply its rounds
+    try t.expectEqual(@as(u64, 1), r.x.scored.load(.monotonic));
+    try t.expect(r.x.beside > 0);
+    try t.expect(r.x.pieces.load(.monotonic) >= 49 and r.x.between > 0);
 }

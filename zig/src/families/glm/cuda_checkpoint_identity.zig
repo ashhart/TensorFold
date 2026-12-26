@@ -43,7 +43,7 @@ fn listSidecars(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![][]u8 {
     var it = d.iterate();
     while (try it.next(io)) |entry| {
         if (entry.kind != .file and entry.kind != .sym_link) continue;
-        if (!std.mem.endsWith(u8, entry.name, ".tffpw") and !std.mem.endsWith(u8, entry.name, ".tffp5")) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".tffpw") and !std.mem.endsWith(u8, entry.name, ".tffp5") and !std.mem.endsWith(u8, entry.name, ".tffp6")) continue;
         const path = try std.fs.path.join(a, &.{ dir, entry.name });
         errdefer a.free(path);
         try paths.append(a, path);
