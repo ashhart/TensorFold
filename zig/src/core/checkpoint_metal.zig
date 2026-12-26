@@ -6,6 +6,7 @@ const st = @import("core").safetensors;
 const file_cache = @import("core").checkpoint_file_cache;
 const loadDirect = platform.environment.loadDirectMetal; // strict: unset or 0 keeps the cached reads
 const Bound = @import("core").checkpoint_identity.Bound;
+const boot = @import("profile").boot_profile;
 
 pub const DType = st.DType;
 
@@ -86,6 +87,8 @@ pub const Checkpoint = struct {
 
     /// As addHandleSplitPrefixes, pinning an immutable SHA-256-verified snapshot of `bound` shard `shard_idx`.
     pub fn addBoundSplitPrefixes(self: *Checkpoint, device: mtl.Device, bound: *const Bound, shard_idx: usize, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         const nocache = try loadDirect(); // refused by name before the shard is opened
         const dup = try bound.dupShard(shard_idx);
         if (nocache) _ = file_cache.bypass(dup.handle); // unaligned edge pages still cache: release stays
@@ -120,6 +123,8 @@ pub const Checkpoint = struct {
     }
 
     fn addFdSplitPrefixes(self: *Checkpoint, device: mtl.Device, fd: platform.c.fd_t, prefix: []const u8, prefixes: []const []const u8, later: ?Later) !void {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         var held = false;
         defer if (!held) {
             file_cache.release(fd);
@@ -227,6 +232,8 @@ pub const Checkpoint = struct {
 
     /// Bytes [from, from + dest.len) of the deferred tensor `name`, from its snapshot or file.
     pub fn read(self: *const Checkpoint, name: []const u8, from: usize, dest: []u8) !void {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         const d = self.deferred.get(name) orelse return error.MissingTensor;
         if (from > d.bytes or dest.len > d.bytes - from) return error.ShortRead;
         const f = self.files.items[d.file];

@@ -51,6 +51,8 @@ pub fn spans(r: anytype, a: std.mem.Allocator, slot: u32, at: u32, list: *std.Ar
 
 /// The pool over `slots` lanes of `capacity` rows each at most; each layer's caches its part of a page.
 pub fn caches(a: std.mem.Allocator, m: *Model, layers: usize, slots: u32, capacity: u32, out: []attn.Cache) !KvPages {
+    const pooling = @import("profile").boot_profile.span(.kv_pool_alloc);
+    defer pooling.end();
     const l = pagedLayout(m.config, layers);
     const pages = @as(usize, slots) * l.pages(capacity);
     const sized = kvp.Pages.bytes(l, slots, pages, capacity);

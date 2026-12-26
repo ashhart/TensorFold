@@ -7,6 +7,7 @@ const index_format = @import("checkpoint_index.zig");
 const Plan = @import("checkpoint_plan.zig").Plan;
 const prefetching = @import("checkpoint_prefetch.zig");
 const fitq = @import("fitq.zig");
+const boot = @import("profile").boot_profile;
 
 pub const cache = @import("checkpoint_cache.zig");
 pub const coded = @import("checkpoint_coded.zig");
@@ -69,6 +70,8 @@ pub const Checkpoint = struct {
     }
     /// Every shard bound by `bound`, mapped through its stamped descriptors without reopening pathnames.
     pub fn openModelBound(gpa: std.mem.Allocator, io: Io, bound: *const @import("checkpoint_identity.zig").Bound) !Checkpoint {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         try bound.referenced();
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -93,6 +96,8 @@ pub const Checkpoint = struct {
 
     /// Every shard of `dir`, mapped, with only names under `prefixes` indexed (an empty list: every name).
     pub fn openModelPrefixes(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefixes: []const []const u8) !Checkpoint {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         try @import("save_guard").check(io, dir);
         var plan = try Plan.read(gpa, io, dir);
         defer plan.deinit();
@@ -106,6 +111,8 @@ pub const Checkpoint = struct {
 
     /// `openModel` with no shard mapped whole: `get` maps one tensor at a time (safetensors.File.openLazy).
     pub fn openModelLazy(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Checkpoint {
+        const mapping = boot.span(.weights_map);
+        defer mapping.end();
         try @import("save_guard").check(io, dir);
         var plan = try Plan.read(gpa, io, dir);
         defer plan.deinit();

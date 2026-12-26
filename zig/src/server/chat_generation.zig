@@ -71,6 +71,7 @@ pub const Generation = struct {
     streamed: reply_text.Shown = .{}, // what content streamed, kept apart from the decode buffer that grows under slices
     streamed_reasoning: reply_text.Shown = .{},
     streaming_done: bool = false,
+    received: i96 = 0, // the request's arrival, which --trace-boot measures the first token from
     wrote_ns: ?i96 = null,
     first_ns: ?i96 = null,
     last_ns: ?i96 = null,
@@ -145,7 +146,7 @@ pub const Generation = struct {
         }
         if (landed == 0) return;
         const arrived = nowNs(g.srv.io);
-        if (g.first_ns == null) g.first_ns = arrived;
+        if (g.first_ns == null) g.first_ns = @import("boot_trace.zig").firstToken(g.received, arrived);
         g.last_ns = arrived;
         const sink = g.sink orelse return;
         if (sink.tokens) |tokens| {
