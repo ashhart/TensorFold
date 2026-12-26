@@ -168,27 +168,25 @@ pub const PackedPrefillBatch = struct {
         const lanes = try gpa.alloc(LaneDescriptor, inputs.len);
         errdefer gpa.free(lanes);
 
-        @memset(tokens, opts.pad_token_id);
-        @memset(positions, 0);
-        @memset(lane_indices, invalid_lane);
-        @memset(kv_offsets, invalid_kv_offset);
+        @memset(tokens[total_tokens..], opts.pad_token_id);
+        @memset(positions[total_tokens..], 0);
+        @memset(lane_indices[total_tokens..], invalid_lane);
+        @memset(kv_offsets[total_tokens..], invalid_kv_offset);
         @memset(sample_mask, 0);
 
         var cursor: u32 = 0;
         for (inputs, 0..) |inp, lane_idx| {
             const len_u32: u32 = @intCast(inp.tokens.len);
             const start = cursor;
-            const lane_u16: u16 = @intCast(lane_idx);
-            for (inp.tokens, 0..) |tok, local| {
-                const local_u32: u32 = @intCast(local);
-                const row = start + local_u32;
-                const pos = inp.pos_offset + local_u32;
-                tokens[row] = tok;
-                positions[row] = pos;
-                lane_indices[row] = lane_u16;
-                kv_offsets[row] = inp.kv_base + @as(u64, pos);
+            const end = start + len_u32;
+            @memcpy(tokens[start..end], inp.tokens);
+            @memset(lane_indices[start..end], @intCast(lane_idx));
+            for (positions[start..end], kv_offsets[start..end], 0..) |*position, *kv_offset, local| {
+                const pos = inp.pos_offset + @as(u32, @intCast(local));
+                position.* = pos;
+                kv_offset.* = inp.kv_base + @as(u64, pos);
             }
-            const sample_row = start + len_u32 - 1;
+            const sample_row = end - 1;
             sample_mask[sample_row] = 1;
             sample_rows[lane_idx] = sample_row;
             lanes[lane_idx] = .{
@@ -203,7 +201,7 @@ pub const PackedPrefillBatch = struct {
                 .sample_row = sample_row,
                 .logit_slot = @intCast(lane_idx),
             };
-            cursor += len_u32;
+            cursor = end;
         }
 
         const batch: PackedPrefillBatch = .{
