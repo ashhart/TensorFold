@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Checkpoint: skip redundant shard-header pass when bindings cover every tensor (#12012).
+
 - GGUF: append unchanged tokenizer JSON string spans in bulk (#12010).
 
 - GGUF metadata: borrowed fixed-width numeric arrays in O(1) for faster parsing (#12000).
