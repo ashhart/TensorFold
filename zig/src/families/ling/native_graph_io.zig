@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const st = @import("safetensors");
 const config = @import("config.zig");
 const kernels = @import("native_kernels.zig");
+const tfq6 = @import("native_tfq6.zig");
 
 const Config = config.Config;
 pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -13,8 +14,12 @@ pub fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
 }
 
-pub const Linear = struct {
+/// A matrix as the rounds take it: BF16, or up to three TFQ6 matrices stacked by rows (KDA's q, k and v).
+pub const Linear = union(enum) {
     bf16: mtl.Buffer,
+    tfq6: Tfq6,
+
+    pub const Tfq6 = struct { parts: [3]tfq6.Matrix, n: u32 };
 };
 
 pub const Bf16Experts = struct {
@@ -78,6 +83,9 @@ pub const Reader = struct {
     files: std.ArrayList(ShardFile) = .empty,
     where: std.StringHashMapUnmanaged(u32) = .empty,
     lru: LruCache = .{},
+    /// A TFQ6 pack's dense shards: a matrix found there is taken from there, the rest from the safetensors.
+    tfq6: ?*tfq6.Dense = null,
+    why: config.Why = .{},
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Reader {
         var r = Reader{ .a = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -260,7 +268,36 @@ fn finalizeLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, dev
     return .{ .bf16 = bf16 };
 }
 
+/// `modules` stacked by rows from the TFQ6 shards, null when they hold none of them; some but not all is refused.
+fn tfq6Stack(r: *Reader, modules: []const []const u8, N: u32, K: u32) !?Linear {
+    const dense = r.tfq6 orelse return null;
+    var parts: Linear.Tfq6 = .{ .parts = undefined, .n = 0 };
+    for (modules) |module| if (try dense.find(module, N, K, &r.why)) |m| {
+        parts.parts[parts.n] = m;
+        parts.n += 1;
+    };
+    if (parts.n == modules.len) return .{ .tfq6 = parts };
+    if (parts.n != 0) {
+        r.why.set("Ling: {s} and the matrices stacked with it must all be TFQ6 or all be in the safetensors", .{modules[0]});
+        return error.IncompleteTfq6Pack;
+    }
+    var buf: [256]u8 = undefined;
+    for (modules) |module| if (!r.contains(try std.fmt.bufPrint(&buf, "{s}.weight", .{module}))) {
+        r.why.set("Ling: the TFQ6 pack is incomplete: {s} is in neither the TFQ6 files nor the safetensors", .{module});
+        return error.IncompleteTfq6Pack;
+    };
+    return null;
+}
+
+/// Refuses `module` as a TFQ6 matrix: the kernels that read it take BF16 only.
+pub fn plainOnly(r: *Reader, module: []const u8, N: u32, K: u32) !void {
+    if (try tfq6Stack(r, &.{module}, N, K) == null) return;
+    r.why.set("Ling: {s} is read as BF16 only; leave it out of the TFQ6 files", .{module});
+    return error.UnsupportedTfq6Module;
+}
+
 pub fn loadLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, module: []const u8, N: u32, K: u32) !Linear {
+    if (try tfq6Stack(r, &.{module}, N, K)) |w| return w;
     const out_bytes = @as(usize, N) * K * 2;
     if (k.bf16_nax != null) {
         const dst = try allocBuf(owned, gpa, device, out_bytes);
@@ -274,6 +311,7 @@ pub fn loadLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, dev
 }
 
 pub fn loadRowMajorLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, module: []const u8, N: u32, K: u32) !mtl.Buffer {
+    try plainOnly(r, module, N, K);
     const dst = try allocBuf(owned, gpa, device, @as(usize, N) * K * 2);
     try fillRowMajorBf16(device, queue, k, r, module, N, K, dst, 0);
     return dst;
@@ -282,6 +320,12 @@ pub fn loadRowMajorLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Alloca
 pub fn loadStackedQkv(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, li: usize, W: u32, H: u32) !Linear {
     const part_bytes = @as(usize, W) * H * 2;
     var pbuf: [192]u8 = undefined;
+    if (r.tfq6 != null) {
+        var names: [3][64]u8 = undefined;
+        var modules: [3][]const u8 = undefined;
+        for ("qkv", &names, &modules) |x, *name, *module| module.* = try std.fmt.bufPrint(name, "model.layers.{d}.attention.{c}_proj", .{ li, x });
+        if (try tfq6Stack(r, &modules, W, H)) |w| return w;
+    }
     if (k.bf16_nax != null) {
         const dst = try allocBuf(owned, gpa, device, part_bytes * 3);
         try fillRowMajorBf16(device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.attention.q_proj", .{li}), W, H, dst, 0);

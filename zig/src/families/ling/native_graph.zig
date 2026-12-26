@@ -1,10 +1,13 @@
-//! Lossless resident Metal weight graph for Ling-3.1/3.2/3.3 (BF16 and native FP8 block-128).
+//! Lossless resident Metal weight graph for Ling-3.1/3.2/3.3 (BF16, native FP8 block-128, and TFQ6 packs).
 const std = @import("std");
 const mtl = @import("metal");
 const config = @import("config.zig");
 const kernels = @import("native_kernels.zig");
 const rdma_moe = @import("rdma_moe.zig");
 const io_mod = @import("native_graph_io.zig");
+const tfq6 = @import("native_tfq6.zig");
+const tfq6_pack = @import("tfq6_pack.zig");
+const tfq6_kernels = @import("native_kernels_tfq6.zig");
 
 const Config = config.Config;
 const Reader = io_mod.Reader;
@@ -58,7 +61,11 @@ pub const DenseWeights = struct {
 pub const RoutedExperts = union(enum) {
     bf16: Bf16Experts,
     fp8: Fp8Experts,
+    tfq6: tfq6.Experts,
 };
+
+/// Where a TFQ6 pack's `moe_LNN.tffp6` files are read from, and the list that keeps them for the graph.
+const Tfq6Routed = struct { io: std.Io, dir: []const u8, kept: *tfq6.Pack };
 
 pub const MoeWeights = struct {
     router: Linear,
@@ -94,6 +101,9 @@ pub const Graph = struct {
     mtp: ?Mtp = null,
     remote_moe: ?*rdma_moe.Client = null,
     owned: std.ArrayList(mtl.Buffer) = .empty,
+    /// A TFQ6 pack's mapped files and pipelines; empty and null for BF16 and FP8 checkpoints.
+    tfq6: tfq6.Pack = .{},
+    tfq6_pipes: ?tfq6_kernels.Pipes = null,
 
     fn loadIndexer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, c: *const Config, li: usize) !IndexerWeights {
         var pbuf: [192]u8 = undefined;
@@ -123,7 +133,7 @@ pub const Graph = struct {
         return .{ .wq_b = wq_b, .wk = wk, .weights_proj = weights_proj, .k_norm_w = k_norm_w, .k_norm_b = k_norm_b, .wk_gate = wk_gate, .wk_gate_ape = wk_gate_ape };
     }
 
-    fn loadLayer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, c: *const Config, li: usize, expert_lo: u32, expert_hi: u32) !Layer {
+    fn loadLayer(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, r: *Reader, c: *const Config, li: usize, expert_lo: u32, expert_hi: u32, packed_experts: ?Tfq6Routed) !Layer {
         const W = c.kda_heads * c.kda_dim;
         var pbuf: [192]u8 = undefined;
         const in_norm = try io_mod.loadRawCopy(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.input_layernorm.weight", .{li}), .bf16, @as(usize, c.hidden) * 2);
@@ -183,6 +193,7 @@ pub const Graph = struct {
             .up = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.up_proj", .{li}), c.dense_inter, c.hidden),
             .down = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.down_proj", .{li}), c.hidden, c.dense_inter),
         } } else blk: {
+            try io_mod.plainOnly(r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.gate", .{li}), c.experts, c.hidden);
             const router = try io_mod.loadLinear(owned, gpa, device, queue, k, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.gate", .{li}), c.experts, c.hidden);
             const bias: ?mtl.Buffer = if (c.expert_bias) try io_mod.loadF32Widened(owned, gpa, device, r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.gate.expert_bias", .{li}), c.experts) else null;
             const shared: ?DenseWeights = if (c.shared_inter > 0) .{
@@ -193,8 +204,15 @@ pub const Graph = struct {
             const fp8_probe = try std.fmt.bufPrint(&pbuf, "model.layers.{d}.mlp.experts.0.gate_proj.weight_scale_inv", .{li});
             const partial_range = (expert_lo != 0 or expert_hi != c.experts);
             const has_fp8 = c.quant == .fp8_block128 and r.contains(fp8_probe);
-            if (partial_range and !has_fp8) return error.UnsupportedQuant;
-            const routed: RoutedExperts = if (has_fp8)
+            const from_tfq6: ?tfq6.Experts = if (packed_experts) |x| try tfq6.loadExperts(gpa, x.io, device, x.dir, c, li, &r.why) else null;
+            if (from_tfq6) |x| {
+                errdefer x.deinit();
+                try packed_experts.?.kept.experts.append(gpa, x);
+            }
+            if (partial_range and (!has_fp8 or from_tfq6 != null)) return error.UnsupportedQuant;
+            const routed: RoutedExperts = if (from_tfq6) |x|
+                .{ .tfq6 = x }
+            else if (has_fp8)
                 .{ .fp8 = try io_mod.loadFp8Layer(owned, gpa, device, r, c, li, expert_lo, expert_hi) }
             else
                 .{ .bf16 = try io_mod.loadBf16Layer(owned, gpa, device, queue, k, r, c, li) };
@@ -209,6 +227,15 @@ pub const Graph = struct {
     }
 
     pub fn loadWithRange(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, dir: []const u8, req_lo: u32, req_hi: u32) !Graph {
+        var why: config.Why = .{};
+        return loadExplained(gpa, io, device, queue, k, dir, req_lo, req_hi, &why) catch |e| {
+            if (why.text().len > 0) std.log.err("{s}", .{why.text()});
+            return e;
+        };
+    }
+
+    /// `loadWithRange` that leaves a sentence in `explain` when a TFQ6 pack is refused.
+    pub fn loadExplained(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, k: *const kernels.Kernels, dir: []const u8, req_lo: u32, req_hi: u32, explain: *config.Why) !Graph {
         const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(cfg_path);
         const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(16 << 20));
@@ -225,6 +252,30 @@ pub const Graph = struct {
 
         var r = try Reader.open(gpa, io, dir);
         defer r.deinit();
+        errdefer if (r.why.text().len > 0) {
+            explain.* = r.why;
+        };
+
+        // A TFQ6 pack keeps the original config.json, so its files tell: the manifest, moe_LNN.tffp6 (MTP too).
+        var pbuf: [192]u8 = undefined;
+        const has_mtp = r.contains(try std.fmt.bufPrint(&pbuf, "model.layers.{d}.enorm.weight", .{c.layers}));
+        const found = try tfq6_pack.detect(io, dir, c.dense_layers, c.layers + @intFromBool(has_mtp), &r.why);
+        var pack: tfq6.Pack = .{};
+        errdefer pack.deinit(gpa);
+        var pipes: ?tfq6_kernels.Pipes = null;
+        errdefer if (pipes) |*p| p.deinit();
+        if (found.any()) {
+            if (expert_lo != 0 or expert_hi != c.experts) {
+                r.why.set("Ling: a TFQ6 pack runs on one Mac; --speed-up needs FP8 routed experts", .{});
+                return error.UnsupportedQuant;
+            }
+            if (found.dense) {
+                pack.dense = try tfq6.Dense.open(gpa, io, device, dir, &r.why);
+                r.tfq6 = &pack.dense;
+            }
+            pipes = try tfq6_kernels.Pipes.load(device);
+        }
+        const packed_experts: ?Tfq6Routed = if (found.any()) .{ .io = io, .dir = dir, .kept = &pack } else null;
 
         var owned: std.ArrayList(mtl.Buffer) = .empty;
         errdefer {
@@ -241,23 +292,21 @@ pub const Graph = struct {
         const layers = try gpa.alloc(Layer, c.layers);
         errdefer gpa.free(layers);
         for (0..c.layers) |li| {
-            layers[li] = try loadLayer(&owned, gpa, device, queue, k, &r, &c, li, expert_lo, expert_hi);
+            layers[li] = try loadLayer(&owned, gpa, device, queue, k, &r, &c, li, expert_lo, expert_hi, packed_experts);
             if (c.layers >= 32 and (li == 0 or (li + 1) % 8 == 0 or li + 1 == c.layers)) {
                 std.log.info("ling: loaded layer {d}/{d}", .{ li + 1, c.layers });
             }
         }
 
         var mtp: ?Mtp = null;
-        var pbuf: [192]u8 = undefined;
-        const probe = try std.fmt.bufPrint(&pbuf, "model.layers.{d}.enorm.weight", .{c.layers});
-        if (r.contains(probe)) {
+        if (has_mtp) {
             const mi: usize = c.layers;
             const enorm = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.enorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             const hnorm = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.hnorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             const eh_proj = try io_mod.loadLinear(&owned, gpa, device, queue, k, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.eh_proj", .{mi}), c.hidden, 2 * c.hidden);
             const mtp_final = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.final_layernorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             // MTP executes locally without remote_moe, so always load the full [0, c.experts) range.
-            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, &c, mi, 0, c.experts);
+            const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, &c, mi, 0, c.experts, packed_experts);
             mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh_proj = eh_proj, .final_norm = mtp_final, .layer = mtp_layer };
             if (c.mtp == 0) c.mtp = 1;
             std.log.info("ling: loaded native MTP layer {d}", .{mi});
@@ -274,7 +323,13 @@ pub const Graph = struct {
             .layers = layers,
             .mtp = mtp,
             .owned = owned,
+            .tfq6 = pack,
+            .tfq6_pipes = pipes,
         };
+    }
+
+    pub fn hasTfq6(g: *const Graph) bool {
+        return g.tfq6_pipes != null;
     }
 
     pub const WorkerExperts = struct {
@@ -334,6 +389,8 @@ pub const Graph = struct {
         if (g.remote_moe) |rc| rc.deinit();
         for (g.owned.items) |b| b.deinit();
         g.owned.deinit(g.gpa);
+        g.tfq6.deinit(g.gpa);
+        if (g.tfq6_pipes) |*p| p.deinit();
         g.gpa.free(g.layers);
     }
 };

@@ -15,7 +15,8 @@ const max_gpu_rows = backend_mod.max_gpu_rows;
 pub fn backend(m: *Metal) be.Backend {
     return .{
         .ptr = m,
-        .chunk_invariant = true,
+        // a TFQ6 pack has no device qualification that every chunk cut gives the same tokens
+        .chunk_invariant = !m.graph.hasTfq6(),
         .vtable = &.{
             .prefill = prefill,
             .prefill_step = step,

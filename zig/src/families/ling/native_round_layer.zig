@@ -1,4 +1,4 @@
-//! Row-invariant per-layer KDA, exact FP32 MLA (+ Ling-3.3 CSA), Dense, and lossless BF16/FP8 MoE encoders.
+//! Row-invariant per-layer KDA, exact FP32 MLA (+ Ling-3.3 CSA), Dense, and BF16, FP8 and TFQ6 MoE encoders.
 const std = @import("std");
 const mtl = @import("metal");
 const kernels = @import("native_kernels.zig");
@@ -7,6 +7,10 @@ const Layer = @import("native_graph.zig").Layer;
 const Linear = @import("native_graph.zig").Linear;
 const State = @import("native_state.zig").State;
 const Scratch = @import("native_scratch.zig").Scratch;
+const DenseWeights = @import("native_graph.zig").DenseWeights;
+const MoeWeights = @import("native_graph.zig").MoeWeights;
+const tfq6_kernels = @import("native_kernels_tfq6.zig");
+const tfq6 = @import("native_tfq6.zig");
 const Ref = kernels.Ref;
 
 pub const SparseRun = struct { start: u32, count: u32, is_sparse: bool };
@@ -19,8 +23,117 @@ pub fn nextSparseRun(mr: []const kernels.MlaRow, from: u32, sparse_thresh: u32) 
     return .{ .start = from, .count = end - from, .is_sparse = is_sp };
 }
 
+/// One matrix product of a step: `K` inputs and `N` outputs a row, rows that far apart in `x` and `y`.
+pub const Proj = struct { x: Ref, w: Linear, y: Ref, K: u32, N: u32, f32_out: bool = false };
+
+fn rotation(p: *const Proj, m: *const tfq6.Matrix) tfq6.Rotations.Key {
+    const signs = if (m.at.su != null) @intFromPtr(m.buf.id) else 0;
+    return .{ .x = @intFromPtr(p.x.buf.id), .x_off = p.x.off, .signs = signs, .su = m.at.su, .c = m.at.c, .orig_c = m.at.orig_c };
+}
+
+/// A step's independent products. TFQ6: rotate into slices of `rot`, barrier, decode side by side, barrier.
+pub fn project(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, rows_n: u32, products: []const Proj) void {
+    const rot = sc.ref("rot");
+    const cap = rot.buf.length();
+    var from: usize = 0;
+    while (from < products.len) {
+        var slices: tfq6.Rotations = .{};
+        var out: usize = 0;
+        var to = from;
+        fit: while (to < products.len) : (to += 1) {
+            const p = &products[to];
+            if (p.w != .tfq6) continue;
+            // a product joins the step whole: its parts are placed on a copy before anything is encoded
+            const parts = p.w.tfq6.parts[0..p.w.tfq6.n];
+            var with = slices;
+            var fresh: [3]?usize = @splat(null);
+            for (parts, fresh[0..parts.len]) |*m, *at| {
+                const slot = with.place(rotation(p, m), rows_n, cap) orelse break :fit;
+                if (slot.fresh) at.* = slot.at;
+            }
+            slices = with;
+            for (parts, fresh[0..parts.len]) |*m, at| {
+                if (at) |off| g.tfq6_pipes.?.rotateInput(e, m, p.x, rot.at(off), rows_n, p.K);
+                out += m.at.r;
+            }
+        }
+        // the scratch holds any one product (widestStep), so a step is cut only between products
+        if (to == from) @panic("ling: the TFQ6 rotation scratch is smaller than one product");
+        if (slices.n > 0) e.barrier();
+        // a step too small to fill the cores splits each tile's blocks between simdgroups, with the same sums
+        const split = slices.splits(rows_n, out, cap);
+        var sums = rot.at(slices.used);
+        for (products[from..to]) |*p| switch (p.w) {
+            .bf16 => linearProjRows(k, g, sc, e, p.x, p.w, p.y, rows_n, p.K, p.N, p.K, p.N, p.f32_out),
+            .tfq6 => |*t| {
+                // the loader keeps FP32-output matrices (the router) out of TFQ6
+                std.debug.assert(!p.f32_out);
+                var col: usize = 0;
+                for (t.parts[0..t.n]) |*m| {
+                    const x = rot.at(slices.place(rotation(p, m), rows_n, cap).?.at);
+                    if (split) g.tfq6_pipes.?.split(e, m, x, sums, rows_n) else g.tfq6_pipes.?.decode(e, m, x, p.y.at(col * 2), rows_n, p.N);
+                    sums = sums.at(@as(usize, rows_n) * m.at.r * 4);
+                    col += m.at.orig_r;
+                }
+            },
+        };
+        if (split) {
+            e.barrier();
+            sums = rot.at(slices.used);
+            for (products[from..to]) |*p| if (p.w == .tfq6) {
+                var col: usize = 0;
+                for (p.w.tfq6.parts[0..p.w.tfq6.n]) |*m| {
+                    g.tfq6_pipes.?.splitOut(e, m, sums, p.y.at(col * 2), rows_n, p.N);
+                    sums = sums.at(@as(usize, rows_n) * m.at.r * 4);
+                    col += m.at.orig_r;
+                }
+            };
+        }
+        if (slices.n > 0) e.barrier();
+        from = to;
+    }
+}
+
+fn stepOf(list: []const ?Linear) tfq6.Rotations.Step {
+    var s: tfq6.Rotations.Step = .{};
+    for (list) |w| if (w != null and w.? == .tfq6) for (w.?.tfq6.parts[0..w.?.tfq6.n]) |m| {
+        s.cols += m.at.c;
+        s.out += m.at.r;
+    };
+    return s;
+}
+
+fn layerWidest(w: *const Layer) tfq6.Rotations.Step {
+    const attn = switch (w.attn) {
+        .kda => |a| stepOf(&.{ a.qkv, a.f, a.b, a.g }),
+        .mla => |a| stepOf(&.{ a.qa orelse a.qb, a.kva, a.g }),
+    };
+    const mlp: ?DenseWeights = switch (w.mlp) {
+        .dense => |d| d,
+        .moe => |m| m.shared,
+    };
+    return attn.widest(if (mlp) |d| stepOf(&.{ d.gate, d.up }) else .{});
+}
+
+/// The widest step `project` runs for this graph, inputs and outputs: sizes the `rot` scratch.
+pub fn widestStep(g: *const Graph) tfq6.Rotations.Step {
+    var most = g.tfq6.dense.widest;
+    for (g.layers) |*w| most = most.widest(layerWidest(w));
+    if (g.mtp) |*m| most = most.widest(layerWidest(&m.layer));
+    return most;
+}
+
+/// The fused BF16 gate/up kernel reads both matrices as BF16 buffers.
+fn bothBf16(d: DenseWeights) bool {
+    return d.gate == .bf16 and d.up == .bf16;
+}
+
 pub fn linearProjRows(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, in: Ref, w: Linear, out: Ref, rows_n: u32, K: u32, N: u32, x_stride: u32, y_stride: u32, f32_out: bool) void {
-    _ = sc;
+    if (w == .tfq6) {
+        // every caller's rows sit K and N apart, as `project` takes them
+        std.debug.assert(x_stride == K and y_stride == N);
+        return project(k, g, sc, e, rows_n, &.{.{ .x = in, .w = w, .y = out, .K = K, .N = N, .f32_out = f32_out }});
+    }
     if (g.row_major_bf16 and k.bf16_nax != null and x_stride == K) {
         k.bf16NaxGemm(e, in, .{ .buf = w.bf16 }, out, f32_out, .{ .rows = rows_n, .n = N, .k = K, .ldy = y_stride });
         return;
@@ -81,9 +194,8 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
     } else undefined;
 
     if (c.q_lora > 0) {
-        linearProjRows(k, g, sc, e, xin, a.qa.?, sc.ref("qa"), rows_n, H, c.q_lora, H, c.q_lora, false);
-        linearProjRows(k, g, sc, e, xin, a.kva, sc.ref("kv"), rows_n, H, kv_w, H, kv_w, false);
-        if (a.g) |gp| linearProjRows(k, g, sc, e, xin, gp, sc.ref("mgate"), rows_n, H, c.mla_heads, H, c.mla_heads, false);
+        const first = [3]Proj{ .{ .x = xin, .w = a.qa.?, .y = sc.ref("qa"), .K = H, .N = c.q_lora }, .{ .x = xin, .w = a.kva, .y = sc.ref("kv"), .K = H, .N = kv_w }, .{ .x = xin, .w = a.g orelse a.kva, .y = sc.ref("mgate"), .K = H, .N = c.mla_heads } };
+        project(k, g, sc, e, rows_n, first[0..if (a.g != null) 3 else 2]);
         if (has_idx) {
             const idx = &a.indexer.?;
             linearProjRows(k, g, sc, e, xin, idx.wk, sc.ref("csa_wk"), rows_n, H, c.index_head_dim, H, c.index_head_dim, false);
@@ -107,9 +219,8 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
         }
         e.barrier();
     } else {
-        linearProjRows(k, g, sc, e, xin, a.qb, sc.ref("q"), rows_n, H, qw, H, qw, false);
-        linearProjRows(k, g, sc, e, xin, a.kva, sc.ref("kv"), rows_n, H, kv_w, H, kv_w, false);
-        if (a.g) |gp| linearProjRows(k, g, sc, e, xin, gp, sc.ref("mgate"), rows_n, H, c.mla_heads, H, c.mla_heads, false);
+        const first = [3]Proj{ .{ .x = xin, .w = a.qb, .y = sc.ref("q"), .K = H, .N = qw }, .{ .x = xin, .w = a.kva, .y = sc.ref("kv"), .K = H, .N = kv_w }, .{ .x = xin, .w = a.g orelse a.kva, .y = sc.ref("mgate"), .K = H, .N = c.mla_heads } };
+        project(k, g, sc, e, rows_n, first[0..if (a.g != null) 3 else 2]);
         if (has_idx) {
             const idx = &a.indexer.?;
             linearProjRows(k, g, sc, e, xin, idx.wk, sc.ref("csa_wk"), rows_n, H, c.index_head_dim, H, c.index_head_dim, false);
@@ -203,10 +314,12 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
     switch (w.attn) {
         .kda => |*a| {
             const W = c.kda_heads * c.kda_dim;
-            linearProjRows(k, g, sc, e, xin, a.qkv, sc.ref("proj"), rows_n, H, 3 * W, H, 3 * W, false);
-            linearProjRows(k, g, sc, e, xin, a.f, sc.ref("f"), rows_n, H, W, H, W, false);
-            linearProjRows(k, g, sc, e, xin, a.b, sc.ref("braw"), rows_n, H, c.kda_heads, H, c.kda_heads, false);
-            linearProjRows(k, g, sc, e, xin, a.g, sc.ref("g2"), rows_n, H, W, H, W, false);
+            project(k, g, sc, e, rows_n, &.{
+                .{ .x = xin, .w = a.qkv, .y = sc.ref("proj"), .K = H, .N = 3 * W },
+                .{ .x = xin, .w = a.f, .y = sc.ref("f"), .K = H, .N = W },
+                .{ .x = xin, .w = a.b, .y = sc.ref("braw"), .K = H, .N = c.kda_heads },
+                .{ .x = xin, .w = a.g, .y = sc.ref("g2"), .K = H, .N = W },
+            });
             e.barrier();
             const kda_a = kernels.KdaArgs{ .heads = c.kda_heads, .head0 = 0, .proj_stride = 3 * W, .gate_stride = W, .out_stride = W, .log_rows = st.limits.log_rows, .lower_bound = c.lower_bound, .eps = c.eps };
             if (sc.kda_fast_prefill) {
@@ -227,14 +340,13 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
     if (w.mlp == .moe) {
         const m = &w.mlp.moe;
         const lim = c.layerLimits(li);
-        const fused_sh = g.row_major_bf16 and k.bf16_nax != null and m.shared != null;
+        const fused_sh = g.row_major_bf16 and k.bf16_nax != null and m.shared != null and bothBf16(m.shared.?);
         linearProjRows(k, g, sc, e, xin, m.router, sc.ref("rlogits"), rows_n, H, c.experts, H, c.experts, true);
         if (m.shared) |sh| {
             if (fused_sh) {
                 k.bf16NaxGuSwiglu(e, xin, .{ .buf = sh.gate.bf16 }, .{ .buf = sh.up.bf16 }, sc.ref("dact"), .{ .rows = rows_n, .n = c.shared_inter, .k = H, .ldy = c.shared_inter, .limit = lim.shared });
             } else {
-                linearProjRows(k, g, sc, e, xin, sh.gate, sc.ref("dgate"), rows_n, H, c.shared_inter, H, c.shared_inter, false);
-                linearProjRows(k, g, sc, e, xin, sh.up, sc.ref("dup"), rows_n, H, c.shared_inter, H, c.shared_inter, false);
+                project(k, g, sc, e, rows_n, &.{ .{ .x = xin, .w = sh.gate, .y = sc.ref("dgate"), .K = H, .N = c.shared_inter }, .{ .x = xin, .w = sh.up, .y = sc.ref("dup"), .K = H, .N = c.shared_inter } });
             }
         }
         e.barrier();
@@ -243,6 +355,17 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
         if (m.shared != null and !fused_sh) k.swigluOp(e, sc.ref("dgate"), sc.ref("dup"), sc.ref("dact"), rows_n * c.shared_inter, lim.shared);
         e.barrier();
     }
+}
+
+/// The shared experts' last product, when a window can run it beside the routed experts.
+fn sharedBeside(m: *const MoeWeights, sc: *const Scratch, rows_n: u32) ?tfq6_kernels.Beside {
+    const sh = m.shared orelse return null;
+    if (m.routed != .tfq6 or sh.down != .tfq6 or sh.down.tfq6.n != 1) return null;
+    const w = &sh.down.tfq6.parts[0];
+    const rot = sc.ref("rot");
+    const inputs: tfq6.Rotations = .{ .keys = @splat(.{ .x = 0, .x_off = 0, .signs = 0, .su = null, .c = w.at.c, .orig_c = w.at.orig_c }), .n = 1, .used = @as(usize, rows_n) * w.at.c * 4 };
+    if (!inputs.splits(rows_n, w.at.r, rot.buf.length())) return null;
+    return .{ .m = w, .x = sc.ref("dact"), .rot = rot, .out = sc.ref("sh") };
 }
 
 pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, li: u32, w: *const Layer, rows_n: u32, ep_f32_out: bool) void {
@@ -254,12 +377,11 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
 
     switch (w.mlp) {
         .dense => |*d| {
-            if (nax_gu_ok) {
+            if (nax_gu_ok and bothBf16(d.*)) {
                 k.bf16NaxGuSwiglu(e, xin, .{ .buf = d.gate.bf16 }, .{ .buf = d.up.bf16 }, sc.ref("dact"), .{ .rows = rows_n, .n = c.dense_inter, .k = H, .ldy = c.dense_inter, .limit = lim.dense });
                 e.barrier();
             } else {
-                linearProjRows(k, g, sc, e, xin, d.gate, sc.ref("dgate"), rows_n, H, c.dense_inter, H, c.dense_inter, false);
-                linearProjRows(k, g, sc, e, xin, d.up, sc.ref("dup"), rows_n, H, c.dense_inter, H, c.dense_inter, false);
+                project(k, g, sc, e, rows_n, &.{ .{ .x = xin, .w = d.gate, .y = sc.ref("dgate"), .K = H, .N = c.dense_inter }, .{ .x = xin, .w = d.up, .y = sc.ref("dup"), .K = H, .N = c.dense_inter } });
                 e.barrier();
                 k.swigluOp(e, sc.ref("dgate"), sc.ref("dup"), sc.ref("dact"), rows_n * c.dense_inter, lim.dense);
                 e.barrier();
@@ -268,10 +390,11 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
             e.barrier();
         },
         .moe => |*m| {
-            if (m.shared) |sh| {
+            const beside = sharedBeside(m, sc, rows_n);
+            if (m.shared) |sh| if (beside == null) {
                 linearProjRows(k, g, sc, e, sc.ref("dact"), sh.down, sc.ref("sh"), rows_n, c.shared_inter, H, c.shared_inter, H, false);
                 e.barrier();
-            }
+            };
             switch (m.routed) {
                 .bf16 => |bf| {
                     e.useResource(bf.slab, mtl.ResourceUsage.read);
@@ -284,6 +407,10 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
                         .has_shared = @intFromBool(m.shared != null),
                         .limit = lim.routed,
                     });
+                },
+                .tfq6 => |*x| {
+                    const call: tfq6_kernels.Call = .{ .rows = rows_n, .hidden = H, .inter = c.moe_inter, .experts = c.experts, .topk = c.topk, .limit = lim.routed, .shared = m.shared != null };
+                    tfq6_kernels.experts(&g.tfq6_pipes.?, e, x, xin, sc.ref("tids"), sc.ref("tw"), sc.ref("sh"), beside, sc.ref("delta"), sc.tfq6ScratchRows(c, rows_n), call);
                 },
                 .fp8 => |fp8| {
                     const out_ref = if (ep_f32_out) sc.ref("rdma_local") else sc.ref("delta");
