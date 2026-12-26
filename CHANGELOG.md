@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer (HIP/RDNA)**: Add lossless RDNA and DFlash-2 draft support (#11972).
+
 - **Server (`metrics`)**: Expose per-request GPU energy counters in millijoules on CUDA and Metal (#11968).
 
 - **GLM (CUDA)**: Shard full GLM `[q_a | kv_a]` output columns across three ranks in BF16 or MXFP8 with pre-allocation mixed-format refusal (#11809).
