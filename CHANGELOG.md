@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: serve Qwen4-35B-A3B NVFP4 on a single sm_70 GPU, bit-exact and batch-invariant (#7660). Thanks to @jkyamog.
+
 - **Core (Linux)**: Scope digest-cache records by stable local filesystem identity via `f_fsid` across supported filesystems (#11876).
 
 - **Muse Glimmer CUDA Drafter Parity:** Fixed post-norm residual reduction width to match exact 512-thread target reduction so drafted and plain decode agree bit-for-bit (#11758).
