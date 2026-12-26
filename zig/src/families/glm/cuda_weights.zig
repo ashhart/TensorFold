@@ -143,7 +143,7 @@ const Loader = struct {
     pub fn formatOne(L: *Loader, ck: *core.Checkpoint, module: []const u8, wants: []const formats.Format) !formats.Format {
         var buf: [224]u8 = undefined;
         const w = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{module}));
-        const scale_name = try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module});
+        const scale_name = try formats.mxfp8.releaseScale(&buf, ck, module) orelse try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module});
         const s: ?Tensor = if (ck.has(scale_name)) try ck.get(scale_name) else null;
         const bases_name = try std.fmt.bufPrint(&buf, "{s}.weight_scale.csf0_bases", .{module});
         const bases: ?Tensor = if (ck.has(bases_name)) try ck.get(bases_name) else null;
@@ -154,7 +154,7 @@ const Loader = struct {
             .csf = ck.has(try std.fmt.bufPrint(&buf, "{s}.weight_scale.csf32_bases", .{module})),
             .csf0 = if (bases) |*b| .{ .bases = formats.metaOf(b), .offsets = formats.metaOf(&offsets.?) } else null,
         };
-        const declared = L.declaredAs(module);
+        const declared: formats.Declared = if (try formats.mxfp8.releaseScale(&buf, ck, module) != null) .{ .mixed = .mxfp8 } else L.declaredAs(module);
         const got = formats.of(declared, stored);
         if (got) |f| {
             for (wants) |want| if (f == want) return f;
@@ -573,7 +573,7 @@ test {
     _ = @import("cuda_proj.zig");
     _ = @import("cuda_fp8pb.zig");
     _ = @import("cuda_mxfp8.zig");
-    _ = @import("cuda_dsa_mxfp8_test.zig");
+    try @import("cuda_dsa_mxfp8_test.zig").releaseNames(Loader);
     _ = @import("cuda_tfq6.zig");
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
