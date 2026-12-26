@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(quant): vectorize compressed-tensors `pack_quantized` INT4/INT8 BF16 expansion (credit @joshuaswarren)
+
 - core(affine4): vectorize BF16 range scan, quantization, and nibble packing (credit @joshuaswarren)
 
 - core(kv): use canonical 12-bit LUTs, 64-bit bit buffers, and SIMD BF16 in `kv_exp_pack` (credit @joshuaswarren)
