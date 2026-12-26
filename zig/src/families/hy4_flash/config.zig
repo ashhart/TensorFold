@@ -131,10 +131,10 @@ pub const Model = struct {
         patch_size: u32,
         spatial_merge_size: u32,
     },
-    speculative_config: struct {
+    speculative_config: ?struct {
         method: []const u8,
         num_speculative_tokens: u32,
-    },
+    } = null,
     dfly_num_hidden_layers: u32,
     dfly_intermediate_size: ?u32 = null,
     dfly_target_index_topk: u32,
@@ -143,6 +143,41 @@ pub const Model = struct {
     dfly_enable_hidden_correction: bool,
     dfly_mask_token_id: u32,
     dfly_mtp_fusion: []const u8,
+    dfly_block_size: ?u32 = null,
+    dfly_enable_logit_correction: bool = false,
+    dfly_logit_correction_rank: ?u32 = null,
+    dfly_logit_correction_intermediate_size: ?u32 = null,
+    dfly_logit_correction_num_slots: ?u32 = null,
+    dfly_sample_from_anchor: bool = false,
+    dfly_has_own_lm_head: bool = false,
+    dfly_confidence_head_with_lc: bool = false,
+
+    /// DFly2 corrects hidden rows and drafts from slot 1; DFly2.1 corrects logits and drafts from slot 0.
+    pub const Drafter = enum { dfly2, dfly21 };
+
+    pub fn drafter(self: Model) !Drafter {
+        const slot0 = std.mem.eql(u8, self.dfly_mtp_fusion, "slot0");
+        if (self.dfly_has_own_lm_head or (!slot0 and !std.mem.eql(u8, self.dfly_mtp_fusion, "fuse012")))
+            return error.BadDraftGeometry;
+        for ([_]bool{ self.dfly_enable_hidden_correction, !self.dfly_enable_logit_correction, !self.dfly_sample_from_anchor }) |old| {
+            if (old != slot0) return error.BadDraftGeometry;
+        }
+        return if (slot0) .dfly2 else .dfly21;
+    }
+
+    /// Tokens a block was trained to propose.
+    pub fn draftTokens(self: Model) !u32 {
+        switch (try self.drafter()) {
+            .dfly2 => return (self.speculative_config orelse return error.BadDraftGeometry).num_speculative_tokens,
+            .dfly21 => {
+                const block = self.dfly_block_size orelse return error.BadDraftGeometry;
+                const slots = self.dfly_logit_correction_num_slots orelse return error.BadDraftGeometry;
+                if (block < 2 or slots < block - 1 or (self.dfly_logit_correction_rank orelse 0) == 0 or
+                    self.dfly_logit_correction_intermediate_size == 0) return error.BadDraftGeometry;
+                return block - 1;
+            },
+        }
+    }
 
     pub fn validate(self: Model) !void {
         if (!std.mem.eql(u8, self.model_type, "hy_v4_flash")) return error.WrongFamily;
@@ -172,9 +207,8 @@ pub const Model = struct {
             _ = try t.engramRows(n);
             previous = n;
         }
-        if (!std.mem.eql(u8, self.speculative_config.method, "dfly") or
-            !std.mem.eql(u8, self.dfly_mtp_fusion, "slot0") or !self.dfly_enable_hidden_correction or
-            self.dfly_num_hidden_layers == 0 or self.speculative_config.num_speculative_tokens == 0 or
+        if (self.speculative_config) |s| if (!std.mem.eql(u8, s.method, "dfly")) return error.BadDraftGeometry;
+        if (try self.draftTokens() == 0 or self.dfly_num_hidden_layers == 0 or
             self.dfly_target_kv_layers.len != self.dfly_num_hidden_layers or
             self.dfly_target_index_layer.len != self.dfly_num_hidden_layers or
             self.dfly_target_index_topk != t.compressed_indexer_candidate_topk or self.dfly_mask_token_id >= t.vocab_size)
@@ -300,7 +334,7 @@ test "released Hy4-flash geometry" {
     try std.testing.expectEqualSlices(u32, &.{ 2, 12, 22, 32 }, t.engram_layer_ids);
     try std.testing.expectEqual(@as(usize, 165008942), try t.engramRows(32));
     try std.testing.expectEqualSlices(u32, &.{ 25, 29, 33, 37, 41 }, m.dfly_target_kv_layers);
-    try std.testing.expectEqual(@as(u32, 5), m.speculative_config.num_speculative_tokens);
+    try std.testing.expectEqual(@as(u32, 5), m.speculative_config.?.num_speculative_tokens);
     try std.testing.expectEqual(@as(u32, 512), t.n_routed_experts);
 }
 
@@ -310,4 +344,34 @@ test "DFly2 fails closed on a sliding index source" {
     var broken = parsed.value;
     broken.dfly_target_index_layer = &.{ 2, 29, 33, 37, 41 };
     try std.testing.expectError(error.BadDraftGeometry, broken.validate());
+}
+
+test "Hy4 config takes DFly2.1 whole and refuses a mix of the two drafters" {
+    const a = std.testing.allocator;
+    const fixture = @embedFile("config_fixture.json");
+    const next =
+        \\"dfly_mtp_fusion": "fuse012", "dfly_block_size": 8, "dfly_enable_logit_correction": true,
+        \\"dfly_logit_correction_rank": 128, "dfly_logit_correction_intermediate_size": 3072,
+        \\"dfly_logit_correction_num_slots": 7, "dfly_sample_from_anchor": true
+    ;
+    const fused = try std.mem.replaceOwned(u8, a, fixture, "\"dfly_mtp_fusion\": \"slot0\"", next);
+    defer a.free(fused);
+    try std.testing.expectError(error.BadDraftGeometry, parse(a, fused));
+    const whole = try std.mem.replaceOwned(u8, a, fused, "\"dfly_enable_hidden_correction\": true", "\"dfly_enable_hidden_correction\": false");
+    defer a.free(whole);
+    const m = try parse(a, whole);
+    defer m.deinit();
+    try std.testing.expectEqual(Model.Drafter.dfly21, try m.value.drafter());
+    try std.testing.expectEqual(@as(u32, 7), try m.value.draftTokens());
+    const short = try std.mem.replaceOwned(u8, a, whole, "_num_slots\": 7", "_num_slots\": 6");
+    defer a.free(short);
+    try std.testing.expectError(error.BadDraftGeometry, parse(a, short));
+    // Hy4.1-flash's config has no speculative_config; DFly2 still needs it for its block.
+    const without = try std.mem.replaceOwned(u8, a, whole, "\"speculative_config\"", "\"other_config\"");
+    defer a.free(without);
+    const bare = try parse(a, without);
+    bare.deinit();
+    const old = try std.mem.replaceOwned(u8, a, fixture, "\"speculative_config\"", "\"other_config\"");
+    defer a.free(old);
+    try std.testing.expectError(error.BadDraftGeometry, parse(a, old));
 }

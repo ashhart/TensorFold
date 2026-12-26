@@ -156,15 +156,20 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
     cache: *hy4.Cache,
 
     fn init(self: *Self, a: std.mem.Allocator) !void {
+        return self.sized(a, 8);
+    }
+
+    fn sized(self: *Self, a: std.mem.Allocator, capacity: u32) !void {
         self.record = .{ .gpa = a };
         errdefer self.record.deinit();
         self.metal = undefined;
         self.metal.gpa = a;
         self.metal.device = self.record.device();
         self.metal.queue = self.record.queue();
-        self.metal.capacity = 8;
+        self.metal.capacity = capacity;
         self.metal.vocab = 8;
         self.metal.draft.width = 2;
+        self.metal.draft.first = 1;
         self.metal.sliding = try a.dupe(bool, &.{ true, false });
         errdefer a.free(self.metal.sliding);
         self.metal.caches = .empty;
@@ -458,6 +463,93 @@ fn releaseAndDiskScatterLifecycle() !void {
     const split_ranges = [_]pc.rows.image.Range{ .{ .off = 0, .len = split }, .{ .off = split, .len = src.bytes - split } };
     try disk.image.scatter(&f.metal, @ptrCast(dst), &split_ranges, src.buf.contents()[0..src.bytes]);
     _ = try hy4.snapshot.decodeHeader(&f.metal, dst);
+}
+
+/// A pass that held every draft is saved and restored; one more than the drafter makes is refused.
+fn fullDraftsLifecycle(first: u32) !void {
+    const at: u32 = 4;
+    var f: LifecycleFixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    f.metal.draft.first = first;
+    const most = f.metal.draft.drafts();
+    try f.stand(&.{ 10, 20, 30, 40, 50 });
+    f.cache.held[0..2].* = .{ 77, 78 };
+    f.cache.nheld = most;
+    const saved = try hy4.snapshot.save(&f.metal, f.cache, at);
+    defer hy4.snapshot.drop(&f.metal, saved);
+    f.cache.nheld = 0;
+    f.cache.held = @splat(0);
+    try hy4.snapshot.restore(&f.metal, f.cache, saved);
+    try std.testing.expectEqual(most, f.cache.nheld);
+    try std.testing.expectEqualSlices(u32, ([_]u32{ 77, 78 })[0..most], f.cache.held[0..most]);
+    f.cache.nheld = most + 1;
+    try std.testing.expectError(error.SnapshotOutOfStep, hy4.snapshot.save(&f.metal, f.cache, at));
+}
+
+test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly2 and DFly2.1" {
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    for ([_]u32{ 1, 0 }) |first| try fullDraftsLifecycle(first);
+}
+
+fn slidingWindowLifecycle() !void {
+    const a = std.testing.allocator;
+    const w = hy4.serve_window;
+    const at: u32 = w.slots - 84;
+    const tokens = try a.alloc(u32, at + 1);
+    defer a.free(tokens);
+    for (tokens, 0..) |*t, i| t.* = @intCast(i % 8);
+    var moved: LifecycleFixture = undefined;
+    try moved.sized(a, w.slots + 1024);
+    defer moved.deinit();
+    try moved.stand(tokens);
+    var control: LifecycleFixture = undefined;
+    try control.sized(a, w.slots + 1024);
+    defer control.deinit();
+    try control.stand(tokens);
+    moved.cache.anchor = 0;
+    control.cache.anchor = 0;
+
+    // the sliding layer (0) is short, the sparse one whole; a chunk that still fits moves nothing
+    try std.testing.expectEqual(@as(usize, w.slots) * hy4.key_width * 2, moved.cache.kv[0].length());
+    try std.testing.expectEqual(@as(usize, w.slots + 1024) * hy4.key_width * 2, moved.cache.kv[1].length());
+    try w.makeRoom(&moved.metal, moved.cache, 84);
+    try std.testing.expectEqual(@as(u32, 0), moved.cache.base);
+    try w.makeRoom(&moved.metal, moved.cache, 512);
+    const base = moved.cache.base;
+    try std.testing.expect(base > 0 and base % 512 == 0 and at + 512 - base <= w.slots);
+    const row = hy4.key_width * 2;
+    const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
+    const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
+    try std.testing.expectEqualSlices(u8, old[base * row .. at * row], new[0 .. (at - base) * row]);
+
+    // a saved state is the same bytes either way, and comes back with its rows at slot 0
+    const expected = try hy4.snapshot.save(&control.metal, control.cache, at);
+    defer hy4.snapshot.drop(&control.metal, expected);
+    const saved = try hy4.snapshot.save(&moved.metal, moved.cache, at);
+    defer hy4.snapshot.drop(&moved.metal, saved);
+    try std.testing.expectEqualSlices(u8, expected.buf.contents()[0..expected.bytes], saved.buf.contents()[0..saved.bytes]);
+    moved.scramble();
+    try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
+    const tail = hy4.snapshot_layout.tailStart(at);
+    try std.testing.expectEqual(tail, moved.cache.base);
+    try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], new[0 .. (at - tail) * row]);
+
+    // cut back within reach it keeps its rows; past them it starts over
+    for ([_]u32{ tail + 511, tail + 510 }, [_]bool{ true, false }) |cut, holds| {
+        const prompt = try a.dupe(u32, tokens[0 .. cut + 1]);
+        defer a.free(prompt);
+        try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
+        var s = try lanes.Stream.init(a, .{ .id = "hy4-cut", .prompt = prompt, .max_new = 1 });
+        defer s.deinit(a);
+        try std.testing.expectEqual(if (holds) cut else 0, hy4.snapshot.prepareCache(&moved.metal, &s, moved.cache, s.prompt()));
+        try std.testing.expectEqual(if (holds) tail else 0, moved.cache.base);
+    }
+}
+
+test "hy4 lifecycle: a sliding layer's short buffer moves, saves and rewinds like the whole history" {
+    if (comptime @hasDecl(mtl, "Record")) return slidingWindowLifecycle();
+    return error.SkipZigTest;
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
