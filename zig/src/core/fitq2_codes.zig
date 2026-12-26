@@ -1,6 +1,7 @@
 //! FITQ 2.0 code table, tile decoder, input-major matrix decode, and FP64 Hadamard unrotation.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Code = enum(u8) {
     fq0p5,
@@ -119,6 +120,13 @@ const specs = [_]Spec{
 pub const K0 = [4]u32{ 0xA4B0A0D3, 0x56A38BFB, 0x67BC822D, 0xED744423 };
 pub const K1 = [4]u32{ 0xCA260199, 0xE0A3BAE7, 0x30541CA5, 0x6764AA37 };
 
+const V4U = @Vector(4, u32);
+const V4F = @Vector(4, f32);
+const V4D = @Vector(4, f64);
+const V4U64 = @Vector(4, u64);
+const V8F = @Vector(8, f32);
+const V8U8 = @Vector(8, u8);
+
 /// True if `text` is a FITQ 1.0 code name (`t2`..`t6`), which is unconditionally illegal in FITQ 2.0.
 pub fn isV1ForbiddenName(text: []const u8) bool {
     const forbidden = [_][]const u8{ "t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6" };
@@ -135,33 +143,74 @@ inline fn wordAt(bytes: []const u8, i: usize) u32 {
     return std.mem.readInt(u32, bytes[4 * i ..][0..4], .little);
 }
 
-inline fn nib(u: u32) u32 {
-    return (u & 0x0F0F0F0F) +% ((u >> 4) & 0x0F0F0F0F);
+inline fn storeU32x4(dst: *[16]u8, v: V4U) void {
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        dst.* = @bitCast(v);
+        return;
+    }
+    const arr: [4]u32 = v;
+    inline for (0..4) |i| std.mem.writeInt(u32, dst[4 * i ..][0..4], arr[i], .little);
 }
 
-inline fn fineWord(wf: []const u8, t: usize, comptime f_bits: u8) u32 {
+inline fn nib4(u: V4U) V4U {
+    const m: V4U = @splat(0x0F0F0F0F);
+    return (u & m) +% ((u >> @as(@Vector(4, u5), @splat(4))) & m);
+}
+
+inline fn stepState(comptime w_c: usize, comptime kS: u8, comptime mask_l: u64, cw: *const [w_c]u32, t: usize) u32 {
+    const e = (t + 1) * @as(usize, kS);
+    const w = (e - 1) >> 5;
+    const prev = if (w == 0) w_c - 1 else w - 1;
+    const shift: u6 = @intCast(32 * (w + 1) - e);
+    return @intCast((((@as(u64, cw[prev]) << 32) | @as(u64, cw[w])) >> shift) & mask_l);
+}
+
+inline fn states4(comptime s: Spec, cw: *const [s.coarseWords()]u32, t: usize) V4U {
+    const w_c = comptime s.coarseWords();
+    const mask_l: u64 = if (s.L == 32) 0xFFFF_FFFF else (@as(u64, 1) << s.L) - 1;
+    if (comptime s.kS == 8 and s.L == 32) {
+        const w = t >> 2;
+        const prev = if (w == 0) w_c - 1 else w - 1;
+        const comb: u64 = (@as(u64, cw[prev]) << 32) | @as(u64, cw[w]);
+        return .{ @truncate(comb >> 24), @truncate(comb >> 16), @truncate(comb >> 8), cw[w] };
+    }
+    return .{
+        stepState(w_c, s.kS, mask_l, cw, t + 0),
+        stepState(w_c, s.kS, mask_l, cw, t + 1),
+        stepState(w_c, s.kS, mask_l, cw, t + 2),
+        stepState(w_c, s.kS, mask_l, cw, t + 3),
+    };
+}
+
+inline fn fineWord4(wf: []const u8, t: usize, comptime f_bits: u8) V4U {
     return switch (f_bits) {
-        0 => 0,
-        1 => (wordAt(wf, t >> 3) >> @intCast(t & 7)) & 0x01010101,
-        2 => (wordAt(wf, t >> 2) >> @intCast(2 * (t & 3))) & 0x03030303,
+        0 => @splat(0),
+        1 => blk: {
+            const w: V4U = @splat(wordAt(wf, t >> 3));
+            const sh: @Vector(4, u5) = if ((t & 4) == 0) .{ 0, 1, 2, 3 } else .{ 4, 5, 6, 7 };
+            break :blk (w >> sh) & @as(V4U, @splat(0x01010101));
+        },
+        2 => (@as(V4U, @splat(wordAt(wf, t >> 2))) >> @as(@Vector(4, u5), .{ 0, 2, 4, 6 })) & @as(V4U, @splat(0x03030303)),
         3 => blk: {
             const g = t >> 3;
-            const s = t & 7;
             const w0 = wordAt(wf, 3 * g);
             const w1 = wordAt(wf, 3 * g + 1);
-            const w2 = if (s >= 4) wordAt(wf, 3 * g + 2) else 0;
-            break :blk switch (s) {
-                0 => w0 & 0x07070707,
-                1 => (w0 >> 3) & 0x07070707,
-                2 => w1 & 0x07070707,
-                3 => (w1 >> 3) & 0x07070707,
-                4 => w2 & 0x07070707,
-                5 => (w2 >> 3) & 0x07070707,
-                6 => ((w0 >> 6) & 0x03030303) | ((w1 >> 4) & 0x04040404),
-                else => ((w1 >> 7) & 0x01010101) | ((w2 >> 5) & 0x06060606),
+            if ((t & 4) == 0) {
+                break :blk V4U{ w0, w0 >> 3, w1, w1 >> 3 } & @as(V4U, @splat(0x07070707));
+            }
+            const w2 = wordAt(wf, 3 * g + 2);
+            break :blk .{
+                w2 & 0x07070707,
+                (w2 >> 3) & 0x07070707,
+                ((w0 >> 6) & 0x03030303) | ((w1 >> 4) & 0x04040404),
+                ((w1 >> 7) & 0x01010101) | ((w2 >> 5) & 0x06060606),
             };
         },
-        4 => (wordAt(wf, t >> 1) >> @intCast(4 * (t & 1))) & 0x0F0F0F0F,
+        4 => blk: {
+            const w0 = wordAt(wf, t >> 1);
+            const w1 = wordAt(wf, (t >> 1) + 1);
+            break :blk V4U{ w0, w0 >> 4, w1, w1 >> 4 } & @as(V4U, @splat(0x0F0F0F0F));
+        },
         else => unreachable,
     };
 }
@@ -177,49 +226,56 @@ fn decodeTileComptime(comptime c: Code, tile_bytes: []const u8, q: *[256]u8) voi
     const s = comptime c.spec();
     const n_steps = comptime s.steps();
     const w_c = comptime s.coarseWords();
-    const mask_l: u64 = if (s.L == 32) 0xFFFF_FFFF else (@as(u64, 1) << s.L) - 1;
     std.debug.assert(tile_bytes.len >= @as(usize, s.W) * 4);
     const wf = tile_bytes[4 * w_c ..];
 
-    for (0..n_steps) |t| {
-        const e = (t + 1) * @as(usize, s.kS);
-        const w = (e - 1) >> 5;
-        const p_w = wordAt(tile_bytes, (w + w_c - 1) % w_c);
-        const c_w = wordAt(tile_bytes, w);
-        const shift: u6 = @intCast(32 * (w + 1) - e);
-        const x: u32 = @intCast((((@as(u64, p_w) << 32) | @as(u64, c_w)) >> shift) & mask_l);
-        const phase = t & 3;
-        const a = x *% K0[phase];
-        const b = x *% K1[phase];
+    var cw: [w_c]u32 = undefined;
+    inline for (0..w_c) |i| cw[i] = wordAt(tile_bytes, i);
+    const k0_v: V4U = K0;
+    const k1_v: V4U = K1;
+    const sc_v: V4U = @splat(s.sc);
+    const delta_v: V4U = @splat(s.delta);
 
+    var t: usize = 0;
+    while (t < n_steps) : (t += 4) {
+        const xv = states4(s, &cw, t);
+        const a = xv *% k0_v;
+        const b = xv *% k1_v;
         switch (comptime s.fam) {
             .q2, .q3, .q4 => {
-                const cv: u32 = switch (comptime s.fam) {
-                    .q2 => nib(a),
-                    .q3 => nib(a) +% (b & 0x0F0F0F0F),
-                    .q4 => nib(a) +% nib(b),
+                const cv: V4U = switch (comptime s.fam) {
+                    .q2 => nib4(a),
+                    .q3 => nib4(a) +% (b & @as(V4U, @splat(0x0F0F0F0F))),
+                    .q4 => nib4(a) +% nib4(b),
                     else => unreachable,
                 };
-                const fv = fineWord(wf, t, s.f_bits);
-                const r = @as(u32, s.sc) *% cv +% @as(u32, s.delta) *% fv;
-                inline for (0..4) |ei| q[4 * t + ei] = @truncate(r >> (8 * ei));
+                const fv = fineWord4(wf, t, s.f_bits);
+                storeU32x4(q[4 * t ..][0..16], sc_v *% cv +% delta_v *% fv);
             },
             .u4_v8, .q2_v8 => {
-                const ws = if (comptime s.fam == .u4_v8)
-                    [2]u32{ a & 0x0F0F0F0F, (a >> 4) & 0x0F0F0F0F }
-                else
-                    [2]u32{ nib(a), nib(b) };
-                inline for (0..2) |qi| {
-                    const r = @as(u32, s.sc) *% ws[qi];
-                    inline for (0..4) |ei| q[8 * t + 4 * qi + ei] = @truncate(r >> (8 * ei));
-                }
+                const w0: V4U = sc_v *% (if (comptime s.fam == .u4_v8) a & @as(V4U, @splat(0x0F0F0F0F)) else nib4(a));
+                const w1: V4U = sc_v *% (if (comptime s.fam == .u4_v8) (a >> @as(@Vector(4, u5), @splat(4))) & @as(V4U, @splat(0x0F0F0F0F)) else nib4(b));
+                storeU32x4(q[8 * t ..][0..16], @shuffle(u32, w0, w1, [4]i32{ 0, -1, 1, -2 }));
+                storeU32x4(q[8 * t + 16 ..][0..16], @shuffle(u32, w0, w1, [4]i32{ 2, -3, 3, -4 }));
             },
             .v16_lin, .v16_tern => {
-                const src = if (comptime s.fam == .v16_tern) a -% ((a >> 1) & 0x55555555) else a;
-                inline for (0..4) |qi| {
-                    const r = @as(u32, s.sc) *% ((src >> (2 * qi)) & 0x03030303);
-                    inline for (0..4) |ei| q[16 * t + 4 * qi + ei] = @truncate(r >> (8 * ei));
-                }
+                const src = if (comptime s.fam == .v16_tern)
+                    a -% ((a >> @as(@Vector(4, u5), @splat(1))) & @as(V4U, @splat(0x55555555)))
+                else
+                    a;
+                const m03: V4U = @splat(0x03030303);
+                const r0 = sc_v *% (src & m03);
+                const r1 = sc_v *% ((src >> @as(@Vector(4, u5), @splat(2))) & m03);
+                const r2 = sc_v *% ((src >> @as(@Vector(4, u5), @splat(4))) & m03);
+                const r3 = sc_v *% ((src >> @as(@Vector(4, u5), @splat(6))) & m03);
+                const a0 = @shuffle(u32, r0, r1, [4]i32{ 0, -1, 1, -2 });
+                const a1 = @shuffle(u32, r0, r1, [4]i32{ 2, -3, 3, -4 });
+                const b0 = @shuffle(u32, r2, r3, [4]i32{ 0, -1, 1, -2 });
+                const b1 = @shuffle(u32, r2, r3, [4]i32{ 2, -3, 3, -4 });
+                storeU32x4(q[16 * t ..][0..16], @shuffle(u32, a0, b0, [4]i32{ 0, 1, -1, -2 }));
+                storeU32x4(q[16 * t + 16 ..][0..16], @shuffle(u32, a0, b0, [4]i32{ 2, 3, -3, -4 }));
+                storeU32x4(q[16 * t + 32 ..][0..16], @shuffle(u32, a1, b1, [4]i32{ 0, 1, -1, -2 }));
+                storeU32x4(q[16 * t + 48 ..][0..16], @shuffle(u32, a1, b1, [4]i32{ 2, 3, -3, -4 }));
             },
         }
     }
@@ -263,6 +319,8 @@ pub fn decodeMatrixRotated(
         const tk = k / 16;
         const tile_bytes = @as(usize, s.W) * 4;
         std.debug.assert(streams_or_u8.len >= tk * tn * tile_bytes);
+        const vcentre: V8F = @splat(s.centre32());
+        const vunit: V8F = @splat(unit);
         var tile: [256]u8 = undefined;
         for (0..tk) |tki| {
             for (0..tn) |tni| {
@@ -270,26 +328,87 @@ pub fn decodeMatrixRotated(
                 decodeTile(code, streams_or_u8[off..][0..tile_bytes], &tile);
                 for (0..16) |r| {
                     const row = 16 * tni + r;
-                    const sr: f32 = @bitCast(wordAt(s_row_f32, row));
+                    const vsr: V8F = @splat(@as(f32, @bitCast(wordAt(s_row_f32, row))));
                     const dst = out_nk[row * k + 16 * tki ..][0..16];
                     const src = tile[16 * r ..][0..16];
-                    for (dst, src) |*o, qv| o.* = weight(s, qv, unit, sr);
+                    const q0: V8F = @floatFromInt(@as(V8U8, src[0..8].*));
+                    const q1: V8F = @floatFromInt(@as(V8U8, src[8..16].*));
+                    dst[0..8].* = ((q0 - vcentre) * vunit) * vsr;
+                    dst[8..16].* = ((q1 - vcentre) * vunit) * vsr;
                 }
             }
         }
     } else {
         std.debug.assert(streams_or_u8.len >= n * k);
+        const v128: V8F = @splat(128.0);
         for (0..n) |row| {
             const sr: f32 = @bitCast(wordAt(s_row_f32, row));
+            const vsr: V8F = @splat(sr);
             const dst = out_nk[row * k ..][0..k];
             const src = streams_or_u8[row * k ..][0..k];
-            for (dst, src) |*o, uv| o.* = plain8Weight(uv, sr);
+            var col: usize = 0;
+            while (col + 8 <= k) : (col += 8) {
+                const uv: V8F = @floatFromInt(@as(V8U8, src[col..][0..8].*));
+                dst[col..][0..8].* = vsr * (uv - v128);
+            }
+            while (col < k) : (col += 1) dst[col] = plain8Weight(src[col], sr);
         }
     }
 }
 
+inline fn xorSign4D(v: V4D, comptime mask: V4U64) V4D {
+    return @bitCast(@as(V4U64, @bitCast(v)) ^ mask);
+}
+
+fn hadamardF64Contiguous(x: []f64, b: usize) void {
+    const sbit: u64 = 0x8000_0000_0000_0000;
+    var i: usize = 0;
+    while (i < b) : (i += 4) {
+        const v: V4D = x[i..][0..4].*;
+        const s1 = @shuffle(f64, v, undefined, [4]i32{ 1, 0, 3, 2 }) + xorSign4D(v, .{ 0, sbit, 0, sbit });
+        x[i..][0..4].* = @shuffle(f64, s1, undefined, [4]i32{ 2, 3, 0, 1 }) + xorSign4D(s1, .{ 0, 0, sbit, sbit });
+    }
+    var h: usize = 4;
+    while (h < b) : (h *= 2) {
+        var blk: usize = 0;
+        while (blk < b) : (blk += 2 * h) {
+            var j: usize = blk;
+            while (j < blk + h) : (j += 4) {
+                const a: V4D = x[j..][0..4].*;
+                const d: V4D = x[j + h ..][0..4].*;
+                x[j..][0..4].* = a + d;
+                x[j + h ..][0..4].* = a - d;
+            }
+        }
+    }
+    const vroot: V4D = @splat(@sqrt(@as(f64, @floatFromInt(b))));
+    i = 0;
+    while (i < b) : (i += 4) x[i..][0..4].* = @as(V4D, x[i..][0..4].*) / vroot;
+}
+
+fn hadamardF64Cols4(x: []f64, b: usize, stride: usize) void {
+    var h: usize = 1;
+    while (h < b) : (h *= 2) {
+        var i: usize = 0;
+        while (i < b) : (i += 2 * h) {
+            for (i..i + h) |j| {
+                const a: V4D = x[j * stride ..][0..4].*;
+                const d: V4D = x[(j + h) * stride ..][0..4].*;
+                x[j * stride ..][0..4].* = a + d;
+                x[(j + h) * stride ..][0..4].* = a - d;
+            }
+        }
+    }
+    const vroot: V4D = @splat(@sqrt(@as(f64, @floatFromInt(b))));
+    for (0..b) |j| x[j * stride ..][0..4].* = @as(V4D, x[j * stride ..][0..4].*) / vroot;
+}
+
 /// Orthonormal Sylvester FWHT on one block of length `b` at element `stride`, in FP64.
 pub fn hadamardF64(x: []f64, b: usize, stride: usize) void {
+    if (stride == 1 and b >= 4 and (b & (b - 1)) == 0) {
+        hadamardF64Contiguous(x, b);
+        return;
+    }
     var h: usize = 1;
     while (h < b) : (h *= 2) {
         var i: usize = 0;
@@ -324,25 +443,154 @@ pub fn decodeMatrixOriginal(
     std.debug.assert(scratch_f64.len >= n * k);
     decodeMatrixRotated(c, streams_or_u8, s_row_f32, n, k, unit, out_nk);
     const x = scratch_f64[0 .. n * k];
-    for (x, out_nk[0 .. n * k]) |*d, s| d.* = s;
+    var idx: usize = 0;
+    while (idx + 4 <= n * k) : (idx += 4) {
+        x[idx..][0..4].* = @as(V4D, @floatCast(@as(V4F, out_nk[idx..][0..4].*)));
+    }
+    while (idx < n * k) : (idx += 1) x[idx] = out_nk[idx];
+
     if (rot_in > 1) {
         for (0..n) |i| {
             const row = x[i * k ..][0..k];
             var j: usize = 0;
             while (j < k) : (j += rot_in) hadamardF64(row[j..], rot_in, 1);
-            for (row, 0..) |*v, col| if (signBit(sign_in_bits, col) == 1) {
-                v.* *= -1.0;
+            var col: usize = 0;
+            while (col + 32 <= k) : (col += 32) {
+                var sw = wordAt(sign_in_bits, col >> 5);
+                if (sw == 0) continue;
+                var bit_i: usize = 0;
+                while (sw != 0) : (sw >>= 1) {
+                    if ((sw & 1) != 0) row[col + bit_i] *= -1.0;
+                    bit_i += 1;
+                }
+            }
+            while (col < k) : (col += 1) if (signBit(sign_in_bits, col) == 1) {
+                row[col] *= -1.0;
             };
         }
     }
     if (rot_out > 1) {
         var i: usize = 0;
         while (i < n) : (i += rot_out) {
-            for (0..k) |col| hadamardF64(x[i * k + col ..], rot_out, k);
+            var col: usize = 0;
+            while (col + 4 <= k) : (col += 4) hadamardF64Cols4(x[i * k + col ..], rot_out, k);
+            while (col < k) : (col += 1) hadamardF64(x[i * k + col ..], rot_out, k);
         }
+        const neg_v: V4D = @splat(-1.0);
         for (0..n) |row| if (signBit(out_signs_bits, row) == 1) {
-            for (x[row * k ..][0..k]) |*v| v.* *= -1.0;
+            const dst_row = x[row * k ..][0..k];
+            var col: usize = 0;
+            while (col + 4 <= k) : (col += 4) dst_row[col..][0..4].* = @as(V4D, dst_row[col..][0..4].*) * neg_v;
+            while (col < k) : (col += 1) dst_row[col] *= -1.0;
         };
     }
-    for (out_nk[0 .. n * k], x) |*o, v| o.* = @floatCast(v);
+    idx = 0;
+    while (idx + 4 <= n * k) : (idx += 4) {
+        out_nk[idx..][0..4].* = @as(V4F, @floatCast(@as(V4D, x[idx..][0..4].*)));
+    }
+    while (idx < n * k) : (idx += 1) out_nk[idx] = @floatCast(x[idx]);
+}
+
+test "FITQ 2.0 SIMD decodeTile and FWHT match scalar reference bit for bit across all 15 codes" {
+    const t = std.testing;
+    var prng = std.Random.DefaultPrng.init(0xF172_2026);
+    var tile_bytes: [48 * 4]u8 = undefined;
+    prng.random().bytes(&tile_bytes);
+    for (std.enums.values(Code)) |code| {
+        const s = code.spec();
+        const n_steps = s.steps();
+        const w_c = s.coarseWords();
+        const mask_l: u64 = if (s.L == 32) 0xFFFF_FFFF else (@as(u64, 1) << @intCast(s.L)) - 1;
+        const wf = tile_bytes[4 * w_c ..];
+        var want: [256]u8 = undefined;
+        for (0..n_steps) |step| {
+            const e = (step + 1) * @as(usize, s.kS);
+            const w = (e - 1) >> 5;
+            const p_w = wordAt(&tile_bytes, (w + w_c - 1) % w_c);
+            const c_w = wordAt(&tile_bytes, w);
+            const shift: u6 = @intCast(32 * (w + 1) - e);
+            const xv: u32 = @intCast((((@as(u64, p_w) << 32) | @as(u64, c_w)) >> shift) & mask_l);
+            const a = xv *% K0[step & 3];
+            const b = xv *% K1[step & 3];
+            const nib_s = struct {
+                fn f(u: u32) u32 {
+                    return (u & 0x0F0F0F0F) +% ((u >> 4) & 0x0F0F0F0F);
+                }
+            }.f;
+            switch (s.fam) {
+                .q2, .q3, .q4 => {
+                    const cv = switch (s.fam) {
+                        .q2 => nib_s(a),
+                        .q3 => nib_s(a) +% (b & 0x0F0F0F0F),
+                        .q4 => nib_s(a) +% nib_s(b),
+                        else => unreachable,
+                    };
+                    const fv: u32 = switch (s.f_bits) {
+                        0 => 0,
+                        1 => (wordAt(wf, step >> 3) >> @intCast(step & 7)) & 0x01010101,
+                        2 => (wordAt(wf, step >> 2) >> @intCast(2 * (step & 3))) & 0x03030303,
+                        3 => blk: {
+                            const gg = step >> 3;
+                            const ss = step & 7;
+                            const w0 = wordAt(wf, 3 * gg);
+                            const w1 = wordAt(wf, 3 * gg + 1);
+                            const w2 = if (ss >= 4) wordAt(wf, 3 * gg + 2) else 0;
+                            break :blk switch (ss) {
+                                0 => w0 & 0x07070707,
+                                1 => (w0 >> 3) & 0x07070707,
+                                2 => w1 & 0x07070707,
+                                3 => (w1 >> 3) & 0x07070707,
+                                4 => w2 & 0x07070707,
+                                5 => (w2 >> 3) & 0x07070707,
+                                6 => ((w0 >> 6) & 0x03030303) | ((w1 >> 4) & 0x04040404),
+                                else => ((w1 >> 7) & 0x01010101) | ((w2 >> 5) & 0x06060606),
+                            };
+                        },
+                        4 => (wordAt(wf, step >> 1) >> @intCast(4 * (step & 1))) & 0x0F0F0F0F,
+                        else => unreachable,
+                    };
+                    const r = @as(u32, s.sc) *% cv +% @as(u32, s.delta) *% fv;
+                    inline for (0..4) |ei| want[4 * step + ei] = @truncate(r >> (8 * ei));
+                },
+                .u4_v8, .q2_v8 => {
+                    const ws = if (s.fam == .u4_v8) [2]u32{ a & 0x0F0F0F0F, (a >> 4) & 0x0F0F0F0F } else [2]u32{ nib_s(a), nib_s(b) };
+                    inline for (0..2) |qi| {
+                        const r = @as(u32, s.sc) *% ws[qi];
+                        inline for (0..4) |ei| want[8 * step + 4 * qi + ei] = @truncate(r >> (8 * ei));
+                    }
+                },
+                .v16_lin, .v16_tern => {
+                    const src = if (s.fam == .v16_tern) a -% ((a >> 1) & 0x55555555) else a;
+                    inline for (0..4) |qi| {
+                        const r = @as(u32, s.sc) *% ((src >> (2 * qi)) & 0x03030303);
+                        inline for (0..4) |ei| want[16 * step + 4 * qi + ei] = @truncate(r >> (8 * ei));
+                    }
+                },
+            }
+        }
+        var got: [256]u8 = undefined;
+        decodeTile(code, tile_bytes[0 .. @as(usize, s.W) * 4], &got);
+        try t.expectEqualSlices(u8, &want, &got);
+    }
+    var a16: [16 * 16]f64 = undefined;
+    for (&a16, 0..) |*v, i| v.* = if (i == 0) -0.0 else if (i == 1) 0.0 else prng.random().floatNorm(f64);
+    var b16 = a16;
+    hadamardF64(&a16, 16, 1);
+    var h: usize = 1;
+    while (h < 16) : (h *= 2) {
+        var i: usize = 0;
+        while (i < 16) : (i += 2 * h) for (i..i + h) |j| {
+            const x0 = b16[j];
+            const x1 = b16[j + h];
+            b16[j] = x0 + x1;
+            b16[j + h] = x0 - x1;
+        };
+    }
+    for (0..16) |j| b16[j] /= @sqrt(@as(f64, 16.0));
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(b16[0..16]), std.mem.sliceAsBytes(a16[0..16]));
+    var col_a = a16;
+    var col_b = a16;
+    hadamardF64Cols4(&col_a, 16, 16);
+    for (0..4) |c| hadamardF64(col_b[c..], 16, 16);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(&col_b), std.mem.sliceAsBytes(&col_a));
 }
