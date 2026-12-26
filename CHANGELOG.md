@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Ling-3.2-Flash**: Parse Ling-3.2-Flash config/3D RoPE sections and discover its MTP layer cleanly (#8995).
+
 - **Hy4 Flash (Metal)**: Add bit-exact EXL3 routed experts and NAX list attention kernels on Metal (#11954).
 
 - **Muse Glimmer (HIP/RDNA)**: Add lossless RDNA and DFlash-2 draft support (#11972).
