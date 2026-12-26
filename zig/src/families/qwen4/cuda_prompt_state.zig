@@ -18,7 +18,7 @@ pub fn specialize(a: std.mem.Allocator, base: []const u8) ![]u8 {
     const named = try edit.once(mem, base, "qwen4_gdn_chain(", "qwen4_gdn_prompt(");
     const signature = try edit.once(mem, named, ", unsigned long long STATE_STRIDE) {", ") {");
     const store =
-        \\        if (state_out != nullptr) {
+        \\        if (state_out != nullptr && (STATE_STRIDE != 0 || r + 1 == rows)) {
         \\#pragma unroll
         \\            for (int j = 0; j < 4; ++j)
         \\#pragma unroll
