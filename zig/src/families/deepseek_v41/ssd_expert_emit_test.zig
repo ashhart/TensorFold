@@ -205,3 +205,15 @@ test "dsv41 ssd emit: release MXFP4 ssd_experts=false is unchanged and true emit
     }
     try t.expect(seen_res_gu);
 }
+
+test "dsv41 ssd emit: formatStats reports cumulative ensures, hits, misses, evictions, and MiB" {
+    var buf: [160]u8 = undefined;
+    const line = try ssd_cuda.State.formatStats(.{
+        .ensure_calls = 480,
+        .hits = 1200,
+        .misses = 640,
+        .evictions = 236,
+        .bytes_read = 640 * 6_635_520,
+    }, &buf);
+    try t.expectEqualStrings("ensures=480, hits=1200, misses=640, evictions=236, read_mib=4050.0", line);
+}
