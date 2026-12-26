@@ -47,27 +47,166 @@ fn bf16(word: u16) f32 {
     return @bitCast(@as(u32, word) << 16);
 }
 
-/// The row of bf16 logits `l` for `pick`: an fp64 normalizer, `count` best ids, ties to the lower id.
-pub fn bf16Row(l: []const u16, pick: u32, count: u8) Row {
+const bf16_lanes = 8;
+
+/// Direct-mapped cache over all 16-bit BF16 patterns: 12-bit slot (sign + low 4 exp + mantissa) and 4-bit tag.
+const Bf16ExpCache = struct {
+    const size = 4096;
+    const empty_tag: u8 = 0xff;
+    tags: [size]u8,
+    vals: [size]f64,
+    misses: usize = 0,
+
+    inline fn lookup(self: *Bf16ExpCache, w: u16, most: f64) f64 {
+        const slot: usize = ((w & 0x8000) >> 4) | (w & 0x07ff);
+        const tag: u8 = @intCast((w >> 11) & 0x0f);
+        if (self.tags[slot] == tag) return self.vals[slot];
+        return self.fill(w, slot, tag, most);
+    }
+
+    noinline fn fill(self: *Bf16ExpCache, w: u16, slot: usize, tag: u8, most: f64) f64 {
+        self.misses += 1;
+        const v = @exp(@as(f64, bf16(w)) - most);
+        self.tags[slot] = tag;
+        self.vals[slot] = v;
+        return v;
+    }
+};
+
+/// Maximum BF16 logit in `l`, matching scalar `@max(most, bf16(w))` across finite, infinite and NaN lanes.
+fn maxBf16(l: []const u16) f64 {
+    var vmax: @Vector(bf16_lanes, f32) = @splat(-std.math.inf(f32));
+    var i: usize = 0;
+    while (i + bf16_lanes <= l.len) : (i += bf16_lanes) {
+        const vw: @Vector(bf16_lanes, u16) = l[i..][0..bf16_lanes].*;
+        const vx: @Vector(bf16_lanes, f32) = @bitCast(@as(@Vector(bf16_lanes, u32), vw) << @splat(16));
+        vmax = @max(vmax, vx);
+    }
     var most: f64 = -std.math.inf(f64);
-    for (l) |w| most = @max(most, bf16(w));
+    const lanes: [bf16_lanes]f32 = vmax;
+    for (lanes) |v| most = @max(most, @as(f64, v));
+    while (i < l.len) : (i += 1) most = @max(most, @as(f64, bf16(l[i])));
+    return most;
+}
+
+/// Scalar-order FP64 sum of `exp(bf16(w) - most)`, memoizing distinct BF16 words and skipping zero-underflow terms.
+fn sumExpBf16(l: []const u16, most: f64) f64 {
+    if (!std.math.isFinite(most) or l.len < 256) {
+        var sum: f64 = 0;
+        for (l) |w| sum += @exp(@as(f64, bf16(w)) - most);
+        return sum;
+    }
+    // Below `skip_f32`, `x - most < -750 < ln(2^-1075)` so `exp` rounds to exact `+0.0`; NaN compares false.
+    const skip_f32: f32 = if (@abs(most) < 262144.0) @floatCast(most - 760.0) else @floatCast(most);
+    const vskip: @Vector(bf16_lanes, f32) = @splat(skip_f32);
+    var cache: Bf16ExpCache = .{ .tags = @splat(Bf16ExpCache.empty_tag), .vals = undefined };
     var sum: f64 = 0;
-    for (l) |w| sum += @exp(@as(f64, bf16(w)) - most);
-    const lse: f32 = @floatCast(most + @log(sum));
-    var r: Row = .{ .token = pick, .logprob = bf16(l[pick]) - lse, .count = max_top };
+    var active: usize = 0;
+    var i: usize = 0;
+    while (i + bf16_lanes <= l.len) : (i += bf16_lanes) {
+        const vw: @Vector(bf16_lanes, u16) = l[i..][0..bf16_lanes].*;
+        const vx: @Vector(bf16_lanes, f32) = @bitCast(@as(@Vector(bf16_lanes, u32), vw) << @splat(16));
+        const under = vx < vskip;
+        if (@reduce(.And, under)) continue;
+        if (!@reduce(.Or, under)) {
+            inline for (0..bf16_lanes) |j| sum += cache.lookup(l[i + j], most);
+            active += bf16_lanes;
+        } else {
+            const under_lanes: [bf16_lanes]bool = under;
+            inline for (0..bf16_lanes) |j| if (!under_lanes[j]) {
+                sum += cache.lookup(l[i + j], most);
+                active += 1;
+            };
+        }
+        // Bail out to direct `@exp` when adversarial inputs thrash the direct-mapped cache.
+        if (active >= 2048 and cache.misses * 4 > active * 3) {
+            i += bf16_lanes;
+            return sumExpBf16Direct(l[i..], most, skip_f32, sum);
+        }
+    }
+    while (i < l.len) : (i += 1) {
+        const w = l[i];
+        if (!(bf16(w) < skip_f32)) sum += cache.lookup(w, most);
+    }
+    return sum;
+}
+
+/// Finish a high-miss BF16 exp sum directly without cache updates while keeping the same underflow skip and order.
+fn sumExpBf16Direct(tail: []const u16, most: f64, skip_f32: f32, init_sum: f64) f64 {
+    const vskip: @Vector(bf16_lanes, f32) = @splat(skip_f32);
+    var sum = init_sum;
+    var i: usize = 0;
+    while (i + bf16_lanes <= tail.len) : (i += bf16_lanes) {
+        const vw: @Vector(bf16_lanes, u16) = tail[i..][0..bf16_lanes].*;
+        const vx: @Vector(bf16_lanes, f32) = @bitCast(@as(@Vector(bf16_lanes, u32), vw) << @splat(16));
+        const under = vx < vskip;
+        if (@reduce(.And, under)) continue;
+        const vals: [bf16_lanes]f32 = vx;
+        const under_lanes: [bf16_lanes]bool = under;
+        inline for (0..bf16_lanes) |j| if (!under_lanes[j]) {
+            sum += @exp(@as(f64, vals[j]) - most);
+        };
+    }
+    while (i < tail.len) : (i += 1) {
+        const x = bf16(tail[i]);
+        if (!(x < skip_f32)) sum += @exp(@as(f64, x) - most);
+    }
+    return sum;
+}
+
+/// Insert one candidate into a full `max_top` table and return the refreshed cutoff `r.logprobs[max_top - 1] + lse`.
+inline fn insertTopBf16(r: *Row, lse: f32, x: f32, id: usize) f32 {
+    var at: usize = max_top - 1;
+    while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
+        r.ids[at] = r.ids[at - 1];
+        r.logprobs[at] = r.logprobs[at - 1];
+    }
+    r.ids[at] = @intCast(id);
+    r.logprobs[at] = x - lse;
+    return r.logprobs[max_top - 1] + lse;
+}
+
+/// Fill the `max_top` best ids and logprobs for `bf16Row`, screening 8-element blocks against the current cutoff.
+fn topBf16(l: []const u16, lse: f32, r: *Row) void {
     var filled: usize = 0;
-    for (l, 0..) |w, id| {
-        const x = bf16(w);
-        if (filled == max_top and x <= r.logprobs[max_top - 1] + lse) continue;
-        var at = @min(filled, max_top - 1);
+    var i: usize = 0;
+    while (i < l.len and filled < max_top) : (i += 1) {
+        const x = bf16(l[i]);
+        var at = filled;
         while (at > 0 and x > r.logprobs[at - 1] + lse) : (at -= 1) {
             r.ids[at] = r.ids[at - 1];
             r.logprobs[at] = r.logprobs[at - 1];
         }
-        r.ids[at] = @intCast(id);
+        r.ids[at] = @intCast(i);
         r.logprobs[at] = x - lse;
-        filled = @min(filled + 1, max_top);
+        filled += 1;
     }
+    if (filled < max_top) return;
+    var cutoff = r.logprobs[max_top - 1] + lse;
+    while (i + bf16_lanes <= l.len) : (i += bf16_lanes) {
+        const vw: @Vector(bf16_lanes, u16) = l[i..][0..bf16_lanes].*;
+        const vx: @Vector(bf16_lanes, f32) = @bitCast(@as(@Vector(bf16_lanes, u32), vw) << @splat(16));
+        if (@reduce(.And, vx <= @as(@Vector(bf16_lanes, f32), @splat(cutoff)))) continue;
+        const vals: [bf16_lanes]f32 = vx;
+        for (vals, 0..) |x, j| {
+            if (x <= cutoff) continue;
+            cutoff = insertTopBf16(r, lse, x, i + j);
+        }
+    }
+    while (i < l.len) : (i += 1) {
+        const x = bf16(l[i]);
+        if (x <= cutoff) continue;
+        cutoff = insertTopBf16(r, lse, x, i);
+    }
+}
+
+/// The row of bf16 logits `l` for `pick`: an fp64 normalizer, `count` best ids, ties to the lower id.
+pub fn bf16Row(l: []const u16, pick: u32, count: u8) Row {
+    const most = maxBf16(l);
+    const sum = sumExpBf16(l, most);
+    const lse: f32 = @floatCast(most + @log(sum));
+    var r: Row = .{ .token = pick, .logprob = bf16(l[pick]) - lse, .count = max_top };
+    topBf16(l, lse, &r);
     r.count = @min(count, max_top);
     return r;
 }
@@ -325,4 +464,73 @@ test "bit oracle: every direct caller vocabulary width" {
     for ([_]usize{ 100352, 120832, 128896, 131072, 150144, 166912, 200064 }, 0..) |width, i| {
         try expectRandomBits(width, @intCast((i * 3) % (max_top + 1)), 0x9e3779b9 ^ @as(u32, @intCast(i + 17)));
     }
+}
+
+test "bit oracle: exp cache slot collisions, bailout, grammar mask and boundary widths" {
+    const gpa = std.testing.allocator;
+    // Boundary widths around the cache threshold (256) and vector width (8).
+    for ([_]usize{ 255, 256, 257, 263, 264, 265, 513 }, 0..) |width, i| {
+        try expectRandomBits(width, 20, 0x51a7b3c9 ^ @as(u32, @intCast(i + 3)));
+    }
+    // Slot collision check: exponents 120 (0x3c00) and 136 (0x4400) share slot 0 with different 4-bit tags.
+    var collided: [512]u16 = undefined;
+    for (&collided, 0..) |*w, i| w.* = if (i % 2 == 0) @as(u16, 0x3c00 | @as(u16, @intCast(i & 0x7f))) else @as(u16, 0x4400 | @as(u16, @intCast(i & 0x7f)));
+    collided[0] = 0x4400;
+    try expectOracleBits(&collided, 20);
+    // Grammar-masked row: mostly -inf with mixed active/NaN lanes at every block offset.
+    var masked: [1031]u16 = @splat(0xff80);
+    for (0..8) |lane| masked[256 + lane * 17 + lane] = @as(u16, 0x4000 | @as(u16, @intCast(lane)));
+    try expectOracleBits(&masked, 20);
+    for (0..8) |lane| {
+        var with_nan = masked;
+        with_nan[320 + lane] = 0x7fc1;
+        try expectOracleBits(&with_nan, 20);
+    }
+    // Adversarial dense negative exponents trigger the high-miss direct fallback mid-row.
+    const dense = try gpa.alloc(u16, 8192);
+    defer gpa.free(dense);
+    var seed: u32 = 0x13572468;
+    for (dense) |*w| {
+        const exp: u16 = @intCast(nextPattern(&seed) % 127);
+        const man: u16 = @intCast(nextPattern(&seed) & 0x7f);
+        w.* = 0x8000 | (exp << 7) | man;
+    }
+    try expectOracleBits(dense, 20);
+}
+
+test "bit oracle: exhaustive 65536 patterns at underflow-cutoff and signed-zero boundaries" {
+    const gpa = std.testing.allocator;
+    const row_buf = try gpa.alloc(u16, 65536);
+    defer gpa.free(row_buf);
+    for ([_]u16{ 0x4880, 0x487f, 0x4881, 0xc880, 0x4800, 0x47ff, 0x7f7f, 0xff7f, 0x0000, 0x8000, 0x4194 }) |target| {
+        const cap = bf16(target);
+        for (row_buf, 0..) |*dst, k| {
+            const w: u16 = @intCast(k);
+            const v = bf16(w);
+            dst.* = if (std.math.isNan(v) or v > cap) target else w;
+        }
+        try expectOracleBits(row_buf, 20);
+    }
+    // Signed-zero maxima across every SIMD lane offset and nonfinite maxima (+inf, -inf, all-NaN).
+    for (0..16) |pos| {
+        var zneg: [272]u16 = @splat(0xff80);
+        zneg[pos] = 0x8000;
+        zneg[pos + 1] = 0x0000;
+        try expectOracleBits(&zneg, 20);
+        var zpos: [272]u16 = @splat(0xff80);
+        zpos[pos] = 0x0000;
+        zpos[pos + 1] = 0x8000;
+        try expectOracleBits(&zpos, 20);
+    }
+    const all_nan: [272]u16 = @splat(0x7fc1);
+    const all_ninf: [272]u16 = @splat(0xff80);
+    var has_pinf: [272]u16 = @splat(0x3f80);
+    has_pinf[131] = 0x7f80;
+    try expectOracleBits(&all_nan, 20);
+    try expectOracleBits(&all_ninf, 20);
+    try expectOracleBits(&has_pinf, 20);
+    // Single peak at 0.0 with tail at -36.0 keeps sub-1e-12 tail mass visible in f32 lse (catches aggressive cutoffs).
+    var tail_mass: [512]u16 = @splat(0xc210);
+    tail_mass[17] = 0x0000;
+    try expectOracleBits(&tail_mass, 20);
 }
