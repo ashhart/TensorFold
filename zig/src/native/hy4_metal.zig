@@ -165,6 +165,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.capacity = 8;
         self.metal.vocab = 8;
         self.metal.draft.width = 2;
+        self.metal.draft.first = 1;
         self.metal.sliding = try a.dupe(bool, &.{ true, false });
         errdefer a.free(self.metal.sliding);
         self.metal.caches = .empty;
@@ -458,6 +459,33 @@ fn releaseAndDiskScatterLifecycle() !void {
     const split_ranges = [_]pc.rows.image.Range{ .{ .off = 0, .len = split }, .{ .off = split, .len = src.bytes - split } };
     try disk.image.scatter(&f.metal, @ptrCast(dst), &split_ranges, src.buf.contents()[0..src.bytes]);
     _ = try hy4.snapshot.decodeHeader(&f.metal, dst);
+}
+
+/// A pass that held every draft is saved and restored; one more than the drafter makes is refused.
+fn fullDraftsLifecycle(first: u32) !void {
+    const at: u32 = 4;
+    var f: LifecycleFixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    f.metal.draft.first = first;
+    const most = f.metal.draft.drafts();
+    try f.stand(&.{ 10, 20, 30, 40, 50 });
+    f.cache.held[0..2].* = .{ 77, 78 };
+    f.cache.nheld = most;
+    const saved = try hy4.snapshot.save(&f.metal, f.cache, at);
+    defer hy4.snapshot.drop(&f.metal, saved);
+    f.cache.nheld = 0;
+    f.cache.held = @splat(0);
+    try hy4.snapshot.restore(&f.metal, f.cache, saved);
+    try std.testing.expectEqual(most, f.cache.nheld);
+    try std.testing.expectEqualSlices(u32, ([_]u32{ 77, 78 })[0..most], f.cache.held[0..most]);
+    f.cache.nheld = most + 1;
+    try std.testing.expectError(error.SnapshotOutOfStep, hy4.snapshot.save(&f.metal, f.cache, at));
+}
+
+test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly2 and DFly2.1" {
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    for ([_]u32{ 1, 0 }) |first| try fullDraftsLifecycle(first);
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
