@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Decode: bit-exact BF16 integer-key argmax across decode backends (Refs #11478) (#12027).
+
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
 
 - Qwen4 (Metal): add clean-room UTQ Metal kernels, shard store, and serving path (#11737)
