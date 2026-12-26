@@ -7,6 +7,7 @@ pub const state = @import("native_state.zig");
 pub const snapshot = @import("native_snapshot.zig");
 pub const graph_io = @import("native_graph_io.zig");
 pub const graph = @import("native_graph.zig");
+pub const round_layer = @import("native_round_layer.zig");
 pub const round = @import("native_round.zig");
 pub const backend = @import("native_backend.zig");
 pub const rdma_moe = @import("rdma_moe.zig");
@@ -15,5 +16,6 @@ test {
     const std = @import("std");
     std.testing.refAllDecls(kernels_types);
     std.testing.refAllDecls(graph_io);
+    std.testing.refAllDecls(round_layer);
     std.testing.refAllDecls(rdma_moe);
 }

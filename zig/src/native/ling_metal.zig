@@ -19,7 +19,7 @@ const Gpu = struct {
         errdefer device.deinit();
         const queue = try device.queue();
         errdefer queue.deinit();
-        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
+        const want_m4 = try family.kernels.wantMetal4(device);
         const k = try family.kernels.Kernels.init(a, device, want_m4);
         return .{ .device = device, .queue = queue, .k = k };
     }
@@ -177,7 +177,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         const su_bytes = try std.Io.Dir.cwd().readFileAlloc(io, su_path, a, .limited(64 << 10));
         const rcfg = try family.rdma_moe.parseSpeedUpJson(a, su_bytes);
         if (!family.kernels.validRdmaSplit(c.quant == .fp8_block128, rcfg.expert_split, c.experts)) {
-            problem.* = "Ling: --speed-up expert_split must satisfy 1 <= expert_split < num_experts (<= 512 per rank)";
+            problem.* = "Ling: --speed-up expert_split must equal num_experts / 2 (<= 512 per rank)";
             return error.BadRdmaConfig;
         }
         var cfg_hash: [32]u8 = undefined;
@@ -191,6 +191,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             .topk = c.topk,
             .expert_lo = 0,
             .expert_hi = rcfg.expert_split,
+            .fp8_path = if (gpu.k.usesFp8Nax()) family.rdma_moe.fp8_path_nax else family.rdma_moe.fp8_path_simd,
             .config_hash = cfg_hash,
         };
         rdma_client = try family.rdma_moe.Client.connect(gpa, rcfg, ep_meta);
