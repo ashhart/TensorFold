@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: write SSE JSON directly into the frame buffer (#12015).
+
 - CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
 
 - core: load entropy-coded MXFP4 and FP8 weights through the shared loaders (#11904)
