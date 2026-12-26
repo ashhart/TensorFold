@@ -297,11 +297,17 @@ fn pixels(a: Allocator, arena: Allocator, h: Header, bits: usize, info: *const I
         const pw, const ph = passSize(h, p);
         if (pw == 0 or ph == 0) continue;
         const stride = (pw * bits + 7) / 8;
+        const packed_rgba = h.color == 6 and h.depth == 8 and p[2] == 1;
         var prev: ?[]const u8 = null;
         for (0..ph) |y| {
             const row = rest[1..][0..stride];
             try unfilter(rest[0], row, prev, @max(1, bits / 8));
-            for (0..pw) |x| widen(h, row, x, info, keys, rgba[((p[1] + y * p[3]) * width + p[0] + x * p[2]) * 4 ..][0..4]);
+            const dst = rgba[((p[1] + y * p[3]) * width + p[0]) * 4 ..];
+            if (packed_rgba) {
+                @memcpy(dst[0..stride], row);
+            } else {
+                for (0..pw) |x| widen(h, row, x, info, keys, dst[x * p[2] * 4 ..][0..4]);
+            }
             prev = row;
             rest = rest[1 + stride ..];
         }
@@ -421,6 +427,25 @@ fn sample(row: []const u8, i: usize, depth: u8) u16 {
 /// An 8- or 16-bit channel as 8 bits: a 16-bit one's high byte.
 fn high(row: []const u8, i: usize, depth: u8) u8 {
     return if (depth == 16) row[2 * i] else row[i];
+}
+
+test "PNG preserves filtered RGBA8 rows and Adam7 scatter order" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const whole_idat = "789c636264626651631297f466d2d62b60b2779eca141cc1c4e0aea18e8eb10a020019220921";
+    const adam7_idat = "789c6362646266619aca141cc1e4cda4adc7c4382138c87b4275cdd4098b9731a931894b1630" ++
+        "d93b3331f405f8813013a3a7b6b69aa7bd83b767706881677ad654cfea7a0001cb1147";
+    var expected_bytes: [60]u8 = undefined;
+    const expected = try std.fmt.hexToBytes(&expected_bytes, "01020304260217194b022b2e70023f4395025358" ++
+        "01492b2b26493f404b4953557049676a95497b7f01905352269067674b907b7c70908f919590a3a6");
+    inline for (.{ whole_idat, adam7_idat }, .{ false, true }) |hex, interlaced| {
+        var compressed: [hex.len / 2]u8 = undefined;
+        const h: Header = .{ .width = 5, .height = 3, .depth = 8, .color = 6, .interlaced = interlaced };
+        const rgba = try pixels(a, arena.allocator(), h, 32, &.{}, try std.fmt.hexToBytes(&compressed, hex));
+        defer a.free(rgba);
+        try std.testing.expectEqualSlices(u8, expected, rgba);
+    }
 }
 
 test "PNG row filters match the scalar predictors at both row boundaries" {
