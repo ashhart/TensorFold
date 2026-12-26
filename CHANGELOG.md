@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI & session: add fail-closed bit-exact `tensorfold session bench` harness (#11992).
+
 - DeepSeek-V4.1 CUDA: parallel EXL3 form builds, pipelined layer upload, and opt-in KV growth preview (#12019).
 
 - quality_receipt: refuse Unix sockets cleanly where Python has no AF_UNIX (#12026).
