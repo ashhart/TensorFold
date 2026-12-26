@@ -121,6 +121,7 @@ pub const Drafted = struct {
             m.draft_confidence = d.confidence_floor;
             m.granted_depth = d.confidence_floor == null;
             m.draft_slack = d.slack;
+            m.keep_probes = d.keep_probes;
         }
         if (d.tree_nodes > 0) {
             // the drafter grows its own trees, best first, and prices their nodes
