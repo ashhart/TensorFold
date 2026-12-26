@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer (HIP/RDNA)**: Add lossless RDNA and DFlash-2 draft support (#11972).
+
 - **DeepSeek-V4.1 (Metal)**: Restore the bit-exact INT8 prompt indexer path with scalar kernel parity (#11960, Fixes #11798).
 
 - **Muse Glimmer (Metal)**: Fuse EXL3 decode glue and 1-pass GQA verify attention with bit-exact reduction order (#11819).
