@@ -1,4 +1,4 @@
-//! Five-SM 13.0 resource receipts leave unmeasured compilers and old one-SM fallback records separate.
+//! Five-SM base receipts and measured CUDA 13.5 Qwen4 overrides stay separate by compiler and SM.
 const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
@@ -23,6 +23,17 @@ fn isHcnGs64Pending(name: []const u8) bool {
 fn qwen4GdnReceipt(name: []const u8) ?[limits.sms.len]limits.Usage {
     for (qwen4_135.records) |r| if (std.mem.eql(u8, r.name, name)) return r.usage;
     return null;
+}
+
+/// Resource-bound upper limit on resident threads; the live SM query checks the block-slot cap.
+fn resourceBoundResidentThreads(launch: limits.CudaLaunch, usage: limits.Usage, sm: limits.Sm) u32 {
+    if (usage.regs == 0 or launch.threads == 0) return 0;
+    const block_registers = limits.blockRegs(usage.regs, launch.threads);
+    const by_registers = sm.regs_sm / block_registers;
+    const by_threads = sm.threads_sm / launch.threads;
+    const shared = usage.static + launch.dynamic;
+    const by_shared = if (shared == 0) by_threads else sm.smem_optin / shared;
+    return @min(by_registers, @min(by_threads, by_shared)) * launch.threads;
 }
 test "Qwen4 CUDA receipts: compiler resources are checked only on measured SMs" {
     const t = std.testing;
@@ -58,14 +69,29 @@ test "Qwen4 CUDA receipts: compiler resources are checked only on measured SMs" 
             continue;
         }
         if (isM1Opt(record.launch.name)) {
-            // The M=1 opt launches carry five-SM 13.3 receipts; earlier and later compilers stay pending.
+            // The M=1 opt launches carry five-SM 13.3 receipts; Qwen4 GDN also has measured 13.5 SM120/121 rows.
             m1_count += 1;
             try t.expect(record.later_pending);
-            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 }, .{ .major = 14, .minor = 0 } }) |version|
+            for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 } }) |version|
                 try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             var fresh = record;
             fresh.usage = registry.usageFor(record, .{ .major = 13, .minor = 3 });
             try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{fresh}, true));
+            if (qwen4GdnReceipt(record.launch.name)) |receipt| {
+                try t.expectEqualDeep(receipt, registry.usageFor(record, .{ .major = 13, .minor = 5 }));
+                try t.expectEqualDeep(receipt, registry.usageFor(record, .{ .major = 14, .minor = 0 }));
+                for (limits.sms[3..5], receipt[3..5]) |sm, usage| {
+                    try t.expectEqual(@as(u32, 0), usage.local); // no local-memory spills
+                    try t.expectEqual(record.launch.threads, usage.bound);
+                    try t.expectEqual(sm.threads_sm, resourceBoundResidentThreads(record.launch, usage, sm));
+                    var text: std.ArrayList(u8) = .empty;
+                    defer text.deinit(a);
+                    try t.expectEqual(@as(usize, 0), try limits.cuda(record.launch, usage, sm, &text, a));
+                }
+            } else {
+                for ([_]?limits.Nvcc{ .{ .major = 13, .minor = 5 }, .{ .major = 14, .minor = 0 } }) |version|
+                    try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
+            }
             continue;
         }
         if (isHcnGs64Pending(record.launch.name)) {
@@ -90,6 +116,7 @@ test "Qwen4 CUDA receipts: compiler resources are checked only on measured SMs" 
             for (receipt[3..5]) |usage| {
                 try t.expect(usage.regs > 0);
                 try t.expectEqual(record.launch.threads, usage.bound);
+                try t.expectEqual(@as(u32, 0), usage.local); // no local-memory spills
             }
             var fresh = record;
             fresh.usage = receipt;
@@ -103,6 +130,7 @@ test "Qwen4 CUDA receipts: compiler resources are checked only on measured SMs" 
                 var text: std.ArrayList(u8) = .empty;
                 defer text.deinit(a);
                 try t.expectEqual(@as(usize, 0), try limits.cuda(record.launch, usage, sm, &text, a));
+                try t.expectEqual(@as(u32, 1024), resourceBoundResidentThreads(record.launch, usage, sm));
             }
             continue;
         }
