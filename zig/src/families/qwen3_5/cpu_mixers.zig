@@ -63,51 +63,80 @@ pub fn gdnPre(in: ConvInput, w: usize, conv_w: []const u16, a: []const u16, b: [
 }
 
 /// The recurrence's dot over 128: 32 lanes of four consecutive fused terms, then the pairwise reduction.
-fn dot128(state: []const f32, x: *const [c.linear_dim]f32) f32 {
-    const V32 = @Vector(32, f32);
-    var lanes: V32 = @splat(0);
+const V32 = @Vector(32, f32);
+
+inline fn dotTerms(x: V32) [4]V8 {
+    var terms: [4]V8 = undefined;
     inline for (0..4) |i| {
-        var s: [32]f32 = undefined;
-        var xv: [32]f32 = undefined;
-        inline for (0..32) |t| {
-            s[t] = state[4 * t + i];
-            xv[t] = x[4 * t + i];
-        }
-        lanes = @mulAdd(V32, s, xv, lanes);
+        const mask = comptime blk: {
+            var indices: [8]i32 = undefined;
+            for (&indices, 0..) |*index, j| index.* = 4 * j + i;
+            break :blk indices;
+        };
+        terms[i] = @shuffle(f32, x, undefined, mask);
     }
-    var v: [32]f32 = lanes;
-    return reduce(&v);
+    return terms;
+}
+
+inline fn dotTile(a: [4]V8, b: [4]V8) f32 {
+    var sum: V8 = @splat(0);
+    inline for (0..4) |i| sum = @mulAdd(V8, a[i], b[i], sum);
+    const p = @shuffle(f32, sum, undefined, [4]i32{ 1, 3, 5, 7 }) +
+        @shuffle(f32, sum, undefined, [4]i32{ 0, 2, 4, 6 });
+    return (p[3] + p[2]) + (p[1] + p[0]);
+}
+
+inline fn stateTile(terms: [4]V8) [32]f32 {
+    const ab = @shuffle(f32, terms[0], terms[1], [16]i32{ 0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8 });
+    const cd = @shuffle(f32, terms[2], terms[3], [16]i32{ 0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8 });
+    return @shuffle(f32, ab, cd, [32]i32{
+        0, 1, -1, -2,  2,  3,  -3,  -4,  4,  5,  -5,  -6,  6,  7,  -7,  -8,
+        8, 9, -9, -10, 10, 11, -11, -12, 12, 13, -13, -14, 14, 15, -15, -16,
+    });
+}
+
+inline fn sumTiles(tiles: [4]f32) f32 {
+    return (tiles[3] + tiles[2]) + (tiles[1] + tiles[0]);
 }
 
 /// The gated delta rule for one head over `rows` tokens on the fp32 state [dv][dk]; row states kept when recording.
 pub fn gdnChain(state: []f32, q: []const u16, kk: []const u16, v: []const u16, g: []const f32, beta: []const u16, rows: usize, head: usize, y: []u16, saved: []f32, record: bool) void {
     const hd = c.linear_dim;
-    var qc: [hd]f32 = undefined;
-    var kc: [hd]f32 = undefined;
+    const tiles = hd / 32;
+    const stride = c.linear_heads * hd;
     for (0..rows) |node| {
-        const stride = c.linear_heads * hd;
-        for (0..hd) |i| {
-            qc[i] = f32of(q[node * stride + head * hd + i]);
-            kc[i] = f32of(kk[node * stride + head * hd + i]);
+        const at = node * stride + head * hd;
+        var q_terms: [tiles][4]V8 = undefined;
+        var k_terms: [tiles][4]V8 = undefined;
+        inline for (0..tiles) |i| {
+            var qt: [32]f32 = undefined;
+            var kt: [32]f32 = undefined;
+            for (&qt, &kt, q[at + i * 32 ..][0..32], kk[at + i * 32 ..][0..32]) |*qf, *kf, qb, kb| {
+                qf.* = f32of(qb);
+                kf.* = f32of(kb);
+            }
+            q_terms[i] = dotTerms(qt);
+            k_terms[i] = dotTerms(kt);
         }
-        const gc = g[node * c.linear_heads + head];
+        const decay: V8 = @splat(g[node * c.linear_heads + head]);
         const bc = f32of(beta[node * c.linear_heads + head]);
         for (0..hd) |dv| {
             const row = state[dv * hd ..][0..hd];
-            const gv: V8 = @splat(gc);
-            inline for (0..hd / 8) |i| {
-                const s: V8 = row[8 * i ..][0..8].*;
-                row[8 * i ..][0..8].* = s * gv;
+            var scaled: [tiles][4]V8 = undefined;
+            var dots: [tiles]f32 = undefined;
+            inline for (0..tiles) |i| {
+                const prev = dotTerms(row[i * 32 ..][0..32].*);
+                inline for (0..4) |j| scaled[i][j] = prev[j] * decay;
+                dots[i] = dotTile(scaled[i], k_terms[i]);
             }
-            const kv_mem = dot128(row, &kc);
-            const delta = (f32of(v[node * stride + head * hd + dv]) - kv_mem) * bc;
-            const dv8: V8 = @splat(delta);
-            inline for (0..hd / 8) |i| {
-                const s: V8 = row[8 * i ..][0..8].*;
-                const kv: V8 = kc[8 * i ..][0..8].*;
-                row[8 * i ..][0..8].* = @mulAdd(V8, kv, dv8, s);
+            const delta: V8 = @splat((f32of(v[at + dv]) - sumTiles(dots)) * bc);
+            inline for (0..tiles) |i| {
+                var next: [4]V8 = undefined;
+                inline for (0..4) |j| next[j] = @mulAdd(V8, k_terms[i][j], delta, scaled[i][j]);
+                row[i * 32 ..][0..32].* = stateTile(next);
+                dots[i] = dotTile(next, q_terms[i]);
             }
-            y[node * stride + head * hd + dv] = bf16of(dot128(row, &qc));
+            y[at + dv] = bf16of(sumTiles(dots));
         }
         if (record) @memcpy(saved[node * c.linear_heads * hd * hd + head * hd * hd ..][0 .. hd * hd], state) else if (node + 1 == rows) @memcpy(saved[head * hd * hd ..][0 .. hd * hd], state);
     }
@@ -224,7 +253,9 @@ test "the recurrence's dot: 32 lanes of four contracted terms, reduced pairwise,
         v.* = f32of(bf16of(rnd.floatNorm(f32)));
         want += @as(f64, s.*) * @as(f64, v.*);
     }
-    const got = dot128(&state, &x);
+    var tiled: [4]f32 = undefined;
+    inline for (0..4) |i| tiled[i] = dotTile(dotTerms(state[i * 32 ..][0..32].*), dotTerms(x[i * 32 ..][0..32].*));
+    const got = sumTiles(tiled);
     try std.testing.expect(@abs(@as(f64, got) - want) <= 1e-4 * (1 + @abs(want)));
     var lanes: [32]f32 = undefined;
     for (&lanes, 0..) |*lane, t| {
