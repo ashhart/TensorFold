@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(nvfp4): decode mapped PLE rows in vector groups, bit-exact with `Table.gather` (#12086). Thanks to @joshuaswarren.
+
 - `exl3`: vectorize and specialize dense3 lanes transposition (#12084, @joshuaswarren)
 
 - `picture`: vectorize BMP BGR row channel shuffle with SIMD (#12081, @joshuaswarren)
