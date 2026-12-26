@@ -188,6 +188,8 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - ernie5_5(cuda): share each layer's feed-forward pass across concurrently verifying DSpark streams at TP=2 behind default-on TF_ERNIE55_BATCH_FFN (#11775). Thanks to @Bizuayeu.
 
+- Metal: keep `tf_moe_select`'s single-pass top-k bit-exact on NaN logits by rerunning the ordered repeated scan for such rows and cover NaN plus `topk > 16` in the core glue contract (#11987).
+
 ## 1.4.10
 
 - fix(fluid): handle signaling NaNs explicitly in channel_mixer_test swallowed helper (#11776).
