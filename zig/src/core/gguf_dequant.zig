@@ -248,12 +248,74 @@ pub fn dotAffineRow(aff: *const g.affine.Affine, row: usize, cols: usize, x: []c
     return @floatCast(acc);
 }
 
+/// Rows projected together, one row a vector lane.
+const batch_rows = 16;
+
+/// Projects `batch_rows` rows; each lane keeps dotAffineRow's operations and order, so the bits are the same.
+fn dotAffineRows(comptime bits: u6, comptime group: usize, aff: *const g.affine.Affine, first: usize, x: []const f32, out: *[batch_rows]f32) void {
+    const Lanes = @Vector(batch_rows, f64);
+    const Codes = @Vector(batch_rows, u32);
+    const mask: Codes = @splat((1 << bits) - 1);
+    const spans = x.len / 32;
+    const stride = spans * bits;
+    const groups = x.len / group;
+    const words = aff.words[first * stride ..][0 .. batch_rows * stride];
+    const scales = aff.scales[first * groups ..][0 .. batch_rows * groups];
+    const biases = aff.biases[first * groups ..][0 .. batch_rows * groups];
+    var acc: Lanes = @splat(0.0);
+    for (0..spans) |span| {
+        var packed_codes: [bits]Codes = undefined;
+        for (&packed_codes, 0..) |*lanes, k| {
+            inline for (0..batch_rows) |r| lanes[r] = words[r * stride + span * bits + k];
+        }
+        const xs = x[span * 32 ..][0..32];
+        inline for (0..32 / group) |part| {
+            var sum_xq: Lanes = @splat(0.0);
+            var sum_x: f64 = 0.0;
+            inline for (part * group..(part + 1) * group) |j| {
+                const word = j * bits / 32;
+                const shift = j * bits % 32;
+                var code = packed_codes[word] >> @splat(shift);
+                if (shift + bits > 32) code |= packed_codes[word + 1] << @splat(32 - shift);
+                const q: @Vector(batch_rows, i32) = @bitCast(code & mask);
+                const xval: f64 = xs[j];
+                sum_xq += @as(Lanes, @splat(xval)) * @as(Lanes, @floatFromInt(q));
+                sum_x += xval;
+            }
+            var s: Lanes = undefined;
+            var b: Lanes = undefined;
+            const gr = span * (32 / group) + part;
+            inline for (0..batch_rows) |r| {
+                s[r] = scales[r * groups + gr];
+                b[r] = biases[r * groups + gr];
+            }
+            acc += s * sum_xq + b * @as(Lanes, @splat(sum_x));
+        }
+    }
+    out.* = @as(@Vector(batch_rows, f32), @floatCast(acc));
+}
+
+/// Projects whole batches of rows and returns how many; the caller projects the rest one by one.
+fn projectAffineBatches(aff: *const g.affine.Affine, rows: usize, x: []const f32, out: []f32) usize {
+    if (x.len % 32 != 0) return 0;
+    const whole = rows - rows % batch_rows;
+    const f = aff.shape.format;
+    inline for (.{ .{ 2, 16 }, .{ 3, 16 }, .{ 4, 32 }, .{ 5, 32 }, .{ 6, 16 }, .{ 8, 32 } }) |shape| {
+        if (f.bits == shape[0] and f.group == shape[1]) {
+            var r: usize = 0;
+            while (r < whole) : (r += batch_rows) dotAffineRows(shape[0], shape[1], aff, r, x, out[r..][0..batch_rows]);
+            return whole;
+        }
+    }
+    return 0;
+}
+
 /// Computes out[r] = dot(W[r, :], x[:]) for repacked affine W[rows, cols].
 pub fn projectAffine(aff: *const g.affine.Affine, rows: usize, cols: usize, x: []const f32, out: []f32) !void {
     if (out.len != rows or x.len != cols or cols == 0) return error.InvalidProjectionShape;
     const total = std.math.mul(usize, rows, cols) catch return error.InvalidProjectionShape;
     if (total != aff.shape.elements) return error.InvalidProjectionShape;
-    for (0..rows) |r| {
+    for (projectAffineBatches(aff, rows, x, out)..rows) |r| {
         out[r] = try dotAffineRow(aff, r, cols, x);
     }
 }
