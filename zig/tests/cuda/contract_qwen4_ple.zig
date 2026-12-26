@@ -69,8 +69,7 @@ const Backend = struct {
     }
 
     fn launchPath(b: *Backend, path: Path, rows: usize, tail_stride: usize, control: common.Control, repeat: u32, last_only: bool) !void {
-        // Each path and repeat starts with clean output payloads. In particular,
-        // the fused launch must not inherit correct bytes from the original.
+        // Each path starts with clean outputs so fused writes cannot inherit original bytes.
         for ([_]usize{ 5, 6, 7, 10, 11 }) |i| try b.buffers[i].fill8(0xff, b.storage.stream.handle);
         try b.storage.copy(b.buffers[1], 0, b.original, 0, b.original.len);
         if (path == .prompt) {
@@ -127,8 +126,7 @@ const Backend = struct {
                 try b.checkWideLastOnly(r);
                 b.wide_checked = true;
             }
-            // Every fused production case independently runs the restored original path, saves device bytes,
-            // runs the fused production path, and compares gated, normalized, residual and saved-history bytes.
+            // Compare restored original and fused writes across all four output views.
             try b.launchPath(.original, f.p.rows, tail, .production, repeat, false);
             try b.storage.drain();
             const selected = b.selectedOutput(f);
@@ -173,8 +171,7 @@ pub const Suite = struct {
         s.* = .{ .stream = stream };
         errdefer s.destroy(a);
         for ([_]Path{ .original, .fused }) |path| for (std.enums.values(common.Part)) |part| {
-            // Fused convolution controls target normalized, residual, and saved-history results. Gate controls
-            // remain qualified through the original gate+convolution harness because the fused kernel shares it.
+            // Original path retains gate controls; fused controls cover the changed output views.
             if (path == .fused and part == .gated) {
                 const case = &s.cases[s.made];
                 case.* = .{ .a = a, .rig = .{ .gpu = gpu, .s = stream }, .backend = .{ .a = a, .path = path, .image = image, .storage = .{ .driver = gpu.d, .stream = stream, .context = gpu.ctx } }, .part = part, .control = .production };

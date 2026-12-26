@@ -976,7 +976,7 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - Add pure-Zig native GGUF CPU serving with fail-closed RoPE/metadata admission, native GGUF tokenizer provenance, and explicit GPU refusal (#10996).
 
-- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership.
+- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
 
 - CUDA attention: share tensor-core fold helpers while preserving attention arithmetic (#11376).
 

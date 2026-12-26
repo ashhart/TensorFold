@@ -110,9 +110,7 @@ extern "C" __global__ void __launch_bounds__(512) qwen4_ple_conv_fused(const __n
     const float rinv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(PSS[r * S + s], fd), eps)));
     const __nv_bfloat16 value = __float2bfloat16_rn(__fmul_rn(__fmul_rn(g, rinv), NC[e]));
     NROW[at] = value;
-    // Row r supplies exactly one frame of each following tail until its value ages out.
-    // Zero stride denotes the existing last-only layout. Address only the final
-    // tail in that case, including short windows that still need incoming frames.
+    // Each row writes its retained tail frames; zero stride keeps only the final tail.
     const int last = static_cast<int>(gridDim.x) - 1;
     const int first_age = TAIL_STRIDE == 0 ? last - r : 0;
     for (int age = first_age; age < nt && r + age <= last; ++age) {
