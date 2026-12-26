@@ -39,21 +39,29 @@ __device__ __forceinline__ bool valid(const Result& r, uint32_t rows) {
 
 using namespace tf_tree_round;
 
+// Integer order of a finite bf16 word: both zeros at 0x8000, every finite key above the 0 sentinel.
+__device__ __forceinline__ uint32_t tf_tree_key(uint32_t u) {
+    return (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u);
+}
+
 // picks[row]: a row's first largest finite bf16 logit, or INVALID and its nonfinite kinds (1 NaN, 2 +inf, 4 -inf).
 extern "C" __global__ void __launch_bounds__(256) tf_round_bf16_argmax(const uint16_t* __restrict__ logits,
                                                                        Pick* __restrict__ picks, uint32_t vocab,
                                                                        uint32_t stride) {
-    __shared__ float values[256];
+    __shared__ uint32_t values[256];
     __shared__ uint32_t ids[256], masks[256];
     const uint32_t row = blockIdx.x, lane = threadIdx.x;
-    float best = -INFINITY;
+    uint32_t best = 0u;
     uint32_t id = INVALID, mask = 0;
     for (uint64_t token = lane; token < vocab; token += 256) {
-        const float value = __uint_as_float(static_cast<uint32_t>(logits[static_cast<uint64_t>(row) * stride + token]) << 16);
-        if (!isfinite(value)) mask |= isnan(value) ? 1u : value > 0 ? 2u : 4u;
-        else if (id == INVALID || value > best || (value == best && token < id)) {
-            best = value;
-            id = static_cast<uint32_t>(token);
+        const uint32_t u = uint32_t(logits[static_cast<uint64_t>(row) * stride + token]);
+        if ((u & 0x7f80u) == 0x7f80u) mask |= (u & 0x7fffu) > 0x7f80u ? 1u : (u & 0x8000u) == 0u ? 2u : 4u;
+        else {
+            const uint32_t value = tf_tree_key(u);
+            if (id == INVALID || value > best || (value == best && token < id)) {
+                best = value;
+                id = static_cast<uint32_t>(token);
+            }
         }
     }
     values[lane] = best;
@@ -62,7 +70,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_round_bf16_argmax(const uin
     __syncthreads();
     for (uint32_t step = 128; step > 0; step >>= 1) {
         if (lane < step) {
-            const float other = values[lane + step];
+            const uint32_t other = values[lane + step];
             const uint32_t other_id = ids[lane + step];
             if (other > values[lane] || (other == values[lane] && other_id < ids[lane])) {
                 values[lane] = other;

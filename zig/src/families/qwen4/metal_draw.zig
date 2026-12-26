@@ -15,24 +15,28 @@ pub const penalty_source =
 ;
 const fast_argmax_src =
     \\
+    \\// bf16 words ordered as integers (#11478): both zeros tie at 0x8000; a NaN poisons its row (0xffffffff)
+    \\inline uint q4_key(uint u) { return (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u); }
+    \\inline bool q4_nan(uint u) { return (u & 0x7fffu) > 0x7f80u; }
     \\[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_argmax_p1(
-    \\    device const bfloat* logits [[buffer(0)]], device float* pv [[buffer(1)]], device uint* pi [[buffer(2)]],
+    \\    device const bfloat* logits [[buffer(0)]], device uint* pv [[buffer(1)]], device uint* pi [[buffer(2)]],
     \\    constant uint2& vc [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
     \\    uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     \\    uint lane [[thread_index_in_simdgroup]]) {
-    \\  threadgroup float vb[8]; threadgroup uint va[8];
+    \\  threadgroup uint vb[8]; threadgroup uint va[8];
     \\  const uint V = vc.x, chunks = vc.y;
     \\  const uint ch_sz = ((V + chunks - 1u) / chunks + 3u) & ~3u;
     \\  const uint beg = tg.x * ch_sz, end = min(beg + ch_sz, V);
-    \\  device const bfloat* x = logits + ulong(tg.y) * V;
+    \\  device const ushort* x = reinterpret_cast<device const ushort*>(logits) + ulong(tg.y) * V;
     \\  const bool aligned4 = (V & 3u) == 0u;
-    \\  float best = -INFINITY; uint at = 0xffffffffu; bool has_nan = false;
+    \\  uint best = 0u; uint at = 0xffffffffu; bool has_nan = false;
     \\  for (uint i = beg + tid * 4u; i < end; i += 1024u) {
     \\    if (aligned4 && i + 3u < end) {
-    \\      const float4 v = float4(*(const device bfloat4*)(x + i));
-    \\      if (isnan(v.x) || isnan(v.y) || isnan(v.z) || isnan(v.w)) {
+    \\      const ushort4 w = *(const device ushort4*)(x + i);
+    \\      if (q4_nan(w.x) || q4_nan(w.y) || q4_nan(w.z) || q4_nan(w.w)) {
     \\        has_nan = true;
     \\      } else if (!has_nan) {
+    \\        const uint4 v = uint4(q4_key(w.x), q4_key(w.y), q4_key(w.z), q4_key(w.w));
     \\        if (v.x > best || (v.x == best && i < at)) { best = v.x; at = i; }
     \\        if (v.y > best || (v.y == best && i + 1u < at)) { best = v.y; at = i + 1u; }
     \\        if (v.z > best || (v.z == best && i + 2u < at)) { best = v.z; at = i + 2u; }
@@ -41,49 +45,49 @@ const fast_argmax_src =
     \\    } else {
     \\      const uint lim = min(i + 4u, end);
     \\      for (uint k = i; k < lim; ++k) {
-    \\        const float s = float(x[k]);
-    \\        if (isnan(s)) {
+    \\        const uint s = x[k];
+    \\        if (q4_nan(s)) {
     \\          has_nan = true;
-    \\        } else if (!has_nan && (s > best || (s == best && k < at))) {
-    \\          best = s; at = k;
+    \\        } else if (!has_nan && (q4_key(s) > best || (q4_key(s) == best && k < at))) {
+    \\          best = q4_key(s); at = k;
     \\        }
     \\      }
     \\    }
     \\  }
-    \\  if (has_nan) { best = NAN; at = 0xffffffffu; }
+    \\  if (has_nan) { best = 0xffffffffu; at = 0xffffffffu; }
     \\  for (ushort o = 16; o > 0; o >>= 1) {
-    \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\    if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
-    \\    else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
+    \\    const uint ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
+    \\    if (ob == 0xffffffffu) { best = 0xffffffffu; at = 0xffffffffu; }
+    \\    else if (best != 0xffffffffu && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\  }
     \\  if (lane == 0u) { vb[sg] = best; va[sg] = at; }
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
     \\  if (sg == 0u && lane < 8u) {
     \\    best = vb[lane]; at = va[lane];
     \\    for (ushort o = 4; o > 0; o >>= 1) {
-    \\      const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\      if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
-    \\      else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
+    \\      const uint ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
+    \\      if (ob == 0xffffffffu) { best = 0xffffffffu; at = 0xffffffffu; }
+    \\      else if (best != 0xffffffffu && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\    }
     \\    if (lane == 0u) { pv[tg.y * chunks + tg.x] = best; pi[tg.y * chunks + tg.x] = at; }
     \\  }
     \\}
     \\[[kernel, max_total_threads_per_threadgroup(32)]] void qwen4_argmax_p2(
-    \\    device const float* pv [[buffer(0)]], device const uint* pi [[buffer(1)]], device uint* out [[buffer(2)]],
+    \\    device const uint* pv [[buffer(0)]], device const uint* pi [[buffer(1)]], device uint* out [[buffer(2)]],
     \\    constant uint& chunks [[buffer(3)]], uint row [[threadgroup_position_in_grid]],
     \\    uint lane [[thread_index_in_simdgroup]]) {
-    \\  float best = -INFINITY; uint at = 0xffffffffu;
+    \\  uint best = 0u; uint at = 0xffffffffu;
     \\  for (uint i = lane; i < chunks; i += 32u) {
-    \\    const float v = pv[row * chunks + i]; const uint id = pi[row * chunks + i];
-    \\    if (isnan(v)) { best = NAN; at = 0xffffffffu; }
-    \\    else if (!isnan(best) && (v > best || (v == best && id < at))) { best = v; at = id; }
+    \\    const uint v = pv[row * chunks + i]; const uint id = pi[row * chunks + i];
+    \\    if (v == 0xffffffffu) { best = 0xffffffffu; at = 0xffffffffu; }
+    \\    else if (best != 0xffffffffu && (v > best || (v == best && id < at))) { best = v; at = id; }
     \\  }
     \\  for (ushort o = 16; o > 0; o >>= 1) {
-    \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\    if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
-    \\    else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
+    \\    const uint ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
+    \\    if (ob == 0xffffffffu) { best = 0xffffffffu; at = 0xffffffffu; }
+    \\    else if (best != 0xffffffffu && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\  }
-    \\  if (lane == 0u) out[row] = isnan(best) ? 0xffffffffu : at;
+    \\  if (lane == 0u) out[row] = best == 0xffffffffu ? 0xffffffffu : at;
     \\}
     \\
 ;
@@ -91,7 +95,8 @@ pub const fast_argmax_source = "#include <metal_stdlib>\nusing namespace metal;\
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
     return switch (index) {
         0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron/nemotron_sample.metal")),
-        1 => std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n", try edit.function(replay, "kernel void fz_argmax("), fast_argmax_src }),
+        // fz_argmax calls the file-scope fz_key, so the library takes both (#11478's integer order)
+        1 => std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n", try edit.function(replay, "inline uint fz_key("), "\n", try edit.function(replay, "kernel void fz_argmax("), fast_argmax_src }),
         2 => a.dupe(u8, @embedFile("../../../kernels/metal/core/grammar_mask.metal")),
         else => error.Qwen4DrawSource,
     };

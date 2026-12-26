@@ -196,16 +196,18 @@ kernel void qwen35_head_norms(
   }
 }
 
+// Integer order of a finite bf16 logit: both zeros 0x8000, every finite key above the 0 sentinel.
 kernel void qwen35_argmax(const device bfloat* logits [[buffer(0)]], device uint* pick [[buffer(1)]],
   constant uint& vocab [[buffer(2)]], uint t [[thread_position_in_threadgroup]]) {
-  threadgroup float scores[1024];
+  threadgroup uint scores[1024];
   threadgroup uint picks[1024], bad[1024];
-  float best = 0.0f;
+  uint best = 0u;
   uint at = 0x80000000u, invalid = 0;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(logits[i]);
-    if (!metal::isfinite(v)) { invalid = 1; continue; }
-    if (at == 0x80000000u || v > best || (v == best && i < at)) { best = v; at = i; }
+    const uint u = uint(reinterpret_cast<const device ushort*>(logits)[i]);
+    if ((u & 0x7f80u) == 0x7f80u) { invalid = 1; continue; }
+    const uint k = (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u);
+    if (at == 0x80000000u || k > best || (k == best && i < at)) { best = k; at = i; }
   }
   scores[t] = best; picks[t] = at; bad[t] = invalid;
   threadgroup_barrier(mem_flags::mem_threadgroup);

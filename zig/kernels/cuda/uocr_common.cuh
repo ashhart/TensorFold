@@ -14,6 +14,10 @@ typedef __nv_bfloat16 bf16;
 
 __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 __device__ __forceinline__ float ld(const bf16* p) { return __bfloat162float(*p); }
+// Integer order of a bf16 logit: a NaN is 0 (never wins), -inf 0x0080, both zeros tie at 0x8000.
+__device__ __forceinline__ unsigned ud_argmax_key(unsigned short u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0u : ((u & 0x8000u) ? (0x10000u - unsigned(u)) : (unsigned(u) ^ 0x8000u));
+}
 __device__ __forceinline__ bf16 to(float x) { return __float2bfloat16_rn(x); }
 __device__ __forceinline__ float clampf(float x, float lo, float hi) { return fminf(fmaxf(x, lo), hi); }
 

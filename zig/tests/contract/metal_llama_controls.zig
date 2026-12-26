@@ -72,7 +72,7 @@ pub const Mutation = enum {
             .silu_swapped => .{ .from = "const float g = float(GU[at]), u = float(GU[at + a.width]);", .to = "const float u = float(GU[at]), g = float(GU[at + a.width]);" },
             .prep_first_position => .{ .from = "const float angle = position * inv[i];", .to = "const float angle = float(a.pos) * inv[i];" },
             .qkv_bias_wrong_sign => .{ .from = "QKV[i] = bfloat(float(QKV[i]) + b);", .to = "QKV[i] = bfloat(float(QKV[i]) - b);" },
-            .argmax_nan_loses => .{ .from = "if (isnan(a)) return !isnan(b) || ia < ib;", .to = "if (isnan(a)) return false;" },
+            .argmax_nan_loses => .{ .from = "(u & 0x7fffu) > 0x7f80u ? 0x10000u", .to = "(u & 0x7fffu) > 0x7f80u ? 0u" },
             .decode_no_rescale => .{ .from = "const float rescale = fast::exp(top - peak);", .to = "const float rescale = 1.0f;" },
             .merge_unscaled_mass => .{ .from = "ls[b] * fast::exp(ms[b] - top) : 0.0f;", .to = "ls[b] : 0.0f;" },
             .matvec_drops_tail => .{ .from = "for (uint i = 8 * lane; i < a.k; i += 256) {", .to = "for (uint i = 8 * lane; i + 256 - 8 * lane <= a.k; i += 256) {" },
