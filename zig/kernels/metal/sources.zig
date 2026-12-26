@@ -370,12 +370,14 @@ pub const core_simd_qmm_bits = @embedFile("core/simd_qmm_bits.metal");
 pub const core_affine_embed = @embedFile("core/affine_embed.metal");
 /// Step-5's glue at StepFun's rounding points: embed, norms, q/k rotation, gate, SwiGLU, residual adds.
 pub const step5_glue = core_affine_embed ++ @embedFile("step5/glue.metal");
+/// Shared threadgroup RMS norm reduction and row scaling with explicit rounding modes (core/rms_norm.metal).
+const core_rms_norm = @embedFile("core/rms_norm.metal");
 /// MiniMax-M3 glue at transformers' roundings: norms, rotation, SwiGLU-OAI, router, indexer and attention.
-pub const minimax_m3_glue = core_affine_embed ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("minimax_m3/glue.metal");
+pub const minimax_m3_glue = core_affine_embed ++ @embedFile("core/bf16_argmax.metal") ++ inlined(@embedFile("minimax_m3/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3's prompt attention on the tensor units over each row's kept index blocks.
 pub const minimax_m3_attention_nax = @embedFile("minimax_m3/attention_nax.metal");
 /// MiniMax-M3 DSpark drafter: norms, q/k into context rings, block attention, Markov chain and taps.
-pub const minimax_m3_dspark = @embedFile("minimax_m3/dspark.metal");
+pub const minimax_m3_dspark = inlined(@embedFile("minimax_m3/dspark.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// MiniMax-M3 decode experts, after core_row_projection: sums expert by expert, each weight read once.
 pub const minimax_m3_experts = @embedFile("minimax_m3/experts.metal");
 /// The DFlash2 drafters' shared RMS norm rows (core/df_norm.metal: macros), ahead of each drafter's file.
@@ -396,7 +398,7 @@ pub const step5_attend_nax = @embedFile("step5/attend_nax.metal");
 /// Step-5's image tower (perception encoder, downsampler convs, projector) on gemm_nax's tensor-unit GEMMs.
 pub const step5_vision = vision_head_glue ++ @embedFile("step5/vision.metal");
 /// Spark2.5 glue at PyTorch roundings: embed, fp32 residuals and norms, rope, head gate and exact GELU.
-pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("spark25/glue.metal");
+pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ inlined(@embedFile("spark25/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// Spark2.5's and Llama's prompt attention on the tensor units (gemma4's prompt kernel; nax.h inlined at load).
 const prompt_attention_nax = @embedFile("core/prompt_attention_nax.metal");
 /// Spark2.5's prompt attention (core/prompt_attention_nax.metal as sp_prompt_attention).
@@ -410,7 +412,7 @@ pub const llama_attention_nax = "#define TF_PROMPT_ATTENTION ll_prompt_attention
 /// Llama's bf16 prompt projections on gemm_nax's tensor-unit GEMM (nax.h inlined at load).
 pub const llama_gemm = gemm_nax ++ @embedFile("llama/gemm.metal");
 /// Ripple's glue at the release's rounding points: embedding, four norms a layer, q/k norm, RoPE, gate, clamp.
-pub const ricursive_glue = @embedFile("ricursive/glue.metal");
+pub const ricursive_glue = inlined(@embedFile("ricursive/glue.metal"), "../core/rms_norm.metal", core_rms_norm);
 /// The NVFP4 release's MLP row kernels and dequantization; its tensor-unit GEMM after gemm_nax.metal.
 pub const ricursive_fp4 = @embedFile("ricursive/fp4.metal");
 pub const ricursive_fp4_gemm = gemm_nax ++ @embedFile("ricursive/fp4_gemm.metal");
