@@ -181,6 +181,7 @@ fn scrape(srv: *Server, out: *std.Io.Writer.Allocating, snap: api.load_ledger.Sn
     if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return false;
     if (srv.switch_state) |sw| model_switch.renderMetric(&out.writer, sw) catch return false;
     @import("load_metrics.zig").renderConnections(&out.writer, srv.open_connections.load(.acquire)) catch return false;
+    @import("session_park_live.zig").render(srv, &out.writer) catch return false;
     return true;
 }
 
