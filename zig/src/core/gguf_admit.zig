@@ -46,6 +46,9 @@ pub const Architecture = enum {
     }
 };
 
+/// Layers a window pattern names, one bit a layer; block_count is bounded by the same 512.
+pub const LayerMask = std.bit_set.StaticBitSet(512);
+
 /// Verified summary of an admitted GGUF v3 checkpoint.
 pub const Admitted = struct {
     architecture: Architecture,
@@ -65,6 +68,8 @@ pub const Admitted = struct {
     rms_norm_eps: f32,
     /// Newest keys a row attends to, itself included; null attends to every key.
     sliding_window: ?u32 = null,
+    /// Layers that read every key although `sliding_window` is set (attention.sliding_window_pattern).
+    full_layers: LayerMask = .empty,
     expert_count: u32 = 0,
     expert_used_count: u32 = 0,
     ssm_conv_kernel: u32 = 0,
@@ -80,6 +85,12 @@ pub const Admitted = struct {
     dense_tensors: usize = 0,
     total_tensor_bytes: u64 = 0,
     quant_mask: u32 = 0,
+
+    /// The first cached key a row at `pos` reads on `layer`.
+    pub fn firstKey(info: Admitted, layer: usize, pos: usize) usize {
+        const window = info.sliding_window orelse return 0;
+        return if (info.full_layers.isSet(layer)) 0 else (pos + 1) -| window;
+    }
 };
 
 pub const Error = error{ OutOfMemory, Refused };
@@ -206,15 +217,28 @@ fn optionalU32(a: Allocator, doc: *const g.Document, arch: []const u8, suffix: [
     return @intCast(n);
 }
 
-/// The keys a row attends to; null when the file sets no window, sets 0, or sets one as long as the context.
-fn slidingWindow(a: Allocator, doc: *const g.Document, arch: []const u8, context: u32, problem: *[]const u8) Error!?u32 {
+/// A window's keys and the layers that read every key despite it.
+const Window = struct { keys: u32, full: LayerMask };
+
+/// The window and its layers; null hides no key: no window, 0, one as long as the context, or no sliding layer.
+fn slidingWindow(a: Allocator, doc: *const g.Document, arch: []const u8, layers: u32, context: u32, problem: *[]const u8) Error!?Window {
     const val = g.views.scoped(doc, arch, "attention.sliding_window") orelse return null;
     const n = val.unsigned() catch
         return refuse(a, problem, "GGUF: metadata '{s}.attention.sliding_window' must be an unsigned integer", .{arch});
     if (n == 0 or n >= context) return null;
-    if (g.views.scoped(doc, arch, "attention.sliding_window_pattern") != null)
-        return refuse(a, problem, "GGUF: unsupported {s}.attention.sliding_window_pattern (only one window shared by every layer is implemented)", .{arch});
-    return @intCast(n);
+    var full: LayerMask = .empty;
+    // llama.cpp writes one boolean a layer, true where the layer slides; with no pattern every layer slides
+    if (g.views.scoped(doc, arch, "attention.sliding_window_pattern")) |p| {
+        if (p != .array or p.array.kind != .boolean or p.array.len != layers)
+            return refuse(a, problem, "GGUF: {s}.attention.sliding_window_pattern must hold {d} booleans, one a layer", .{ arch, layers });
+        var it = p.array.iterator();
+        for (0..layers) |l| {
+            const b = (it.next() catch return refuse(a, problem, "GGUF: corrupt {s}.attention.sliding_window_pattern", .{arch})).?;
+            full.setValue(l, !b.boolean);
+        }
+        if (full.count() == layers) return null;
+    }
+    return .{ .keys = @intCast(n), .full = full };
 }
 
 fn requirePositiveFloat(a: Allocator, doc: *const g.Document, arch: []const u8, suffix: []const u8, problem: *[]const u8) Error!f64 {
@@ -441,7 +465,7 @@ pub fn inspectDocument(a: Allocator, doc: *const g.Document, problem: *[]const u
             return refuse(a, problem, "GGUF: {s}.attention.value_length ({d}) differs from key_length ({d})", .{ arch_str, vl, head_dim });
     }
     const context_length = try requireU32(a, doc, arch_str, "context_length", 16_777_216, problem);
-    const sliding_window = try slidingWindow(a, doc, arch_str, context_length, problem);
+    const window = try slidingWindow(a, doc, arch_str, layers, context_length, problem);
     const rope_dims = (try optionalU32(a, doc, arch_str, "rope.dimension_count", head_dim, problem)) orelse head_dim;
     if (rope_dims % 2 != 0 or rope_dims > head_dim)
         return refuse(a, problem, "GGUF: {s}.rope.dimension_count ({d}) must be even and <= head_dim ({d})", .{ arch_str, rope_dims, head_dim });
@@ -533,7 +557,8 @@ pub fn inspectDocument(a: Allocator, doc: *const g.Document, problem: *[]const u
         .context_length = context_length,
         .rope_freq_base = rope_base,
         .rms_norm_eps = rms_eps,
-        .sliding_window = sliding_window,
+        .sliding_window = if (window) |w| w.keys else null,
+        .full_layers = if (window) |w| w.full else .empty,
         .expert_count = expert_count,
         .expert_used_count = expert_used,
         .ssm_conv_kernel = ssm_conv,

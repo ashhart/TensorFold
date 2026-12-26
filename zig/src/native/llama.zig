@@ -1,4 +1,4 @@
-//! Llama on Metal served by the lane host: one-row rounds, windows of --drafter's or copied drafts, contexts budgeted.
+//! Llama on Metal under the lane host: one-row rounds, windows of --drafter's or copied drafts, budgeted contexts.
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
@@ -179,16 +179,18 @@ fn rowRules(chunk: u32) api.prompt_cache.Rules {
     return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true, .tail = true };
 }
 
-/// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
+/// Why the served model did not load, by name: the GPU, an unqualified geometry or a layout the family lacks.
 fn loadRefusal(a: std.mem.Allocator, err: anyerror) ![]const u8 {
     return switch (err) {
         error.LlamaNeedsTensorUnits => "the native Llama engine needs Metal 4 tensor units (an M5 or later) for its prompt GEMM and attention: this Mac's GPU (M1 to M4) has none",
         error.UnqualifiedLlamaCheckpoint => try std.fmt.allocPrint(a, "the native Llama engine serves only the checkpoints checked against Hugging Face ({s}): this llama checkpoint's geometry is not one of them", .{qualifiedNames(.served)}),
-        error.UnsupportedLlamaSlidingWindow => "this Mistral checkpoint attends through a sliding window (config.json's sliding_window): the native Llama engine attends to every key, so it serves Mistral checkpoints whose sliding_window is null",
+        error.UnsupportedLlamaSlidingWindow => "this checkpoint attends through a sliding window (config.json's sliding_window or layer_types): the native Llama engine attends to every key on every layer, so it serves checkpoints whose sliding_window is null or hides no key",
         error.UnsupportedLlamaTables => "this MLX conversion stores float16 scales and biases: the native Llama engine reads MLX affine weights with bf16 tables as stored, and float16 ones do not narrow to bf16 without loss; serve the bf16 release, or an MLX conversion made in bfloat16",
         error.LlamaHeadNotTied => "config.json ties the head to the embedding table (tie_word_embeddings), but the checkpoint also stores lm_head.weight: one of them is wrong",
         error.NanbeigeRequiresBf16 => "Nanbeige4.3-3B on Metal requires the publisher's BF16 text checkpoint",
         error.BadNanbeigeConfig, error.UnsupportedNanbeigeConfig => "expected the official Nanbeige4.3-3B two-pass config",
+        error.NanbeigeSlidingWindow => "this config's sliding window (sliding_window, layer_types) hides key tokens (Nanbeige4.3-3B) on " ++
+            "Metal attends to every key on every layer",
         else => try std.fmt.allocPrint(a, "the native Llama engine cannot load this checkpoint ({s})", .{@errorName(err)}),
     };
 }
@@ -214,7 +216,7 @@ fn longestWindow(c: *const fl.config.Config, dc: *const fl.config.Config, budget
     return fl.budget.longestWith(c, drafted, (budget -| (pairs - 1)) / pairs, most);
 }
 
-/// --drafter's refusal for a target its drafts were not measured to pay for (Nanbeige4.3-33B-INT4 on the M5 Ultra).
+/// --drafter's refusal for a target its drafts were not measured to pay for (Nanbeige4.3-33B-INT4, M5 Ultra).
 fn undrafted(a: std.mem.Allocator, q: *const fl.config.Qualified) !?[]const u8 {
     if (q.drafted) return null;
     return try std.fmt.allocPrint(a, "--drafter: {s} is served without a drafter: its drafts were measured slower than decoding without them; serve it without --drafter", .{q.name});
@@ -226,7 +228,7 @@ fn quantized(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return c.weights != .bf16;
 }
 
-/// --drafter's directory when drafts are on; one width (bf16 as published), so --drafter-bits is unread, as in Gemma 4.
+/// --drafter's directory when drafts are on; one width (bf16 as published), --drafter-bits unread, as in Gemma 4.
 fn drafterDir(o: api.Open) ?[]const u8 {
     return if (o.drafts) o.drafter else null;
 }
