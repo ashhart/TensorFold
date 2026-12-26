@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on XPU (Intel Arc Pro B70): serves the looped text engine through the lane host (`--parallel`), `--vision`, `--drafter` (DSpark head folded once at load in binary64 via shared `dspark_fold.zig`), `logprobs`, `/v1/decisions`, and structured output masks, with drafted replies equal to plain and capped f32 logits rows (`XPU-LOGROW`) (#8478, refs #5026). Thanks to @Mirrdhyn.
+
 muse_glimmer: import gpu_plan test through family module to fix test-muse-glimmer compile (#11993)
 
 - fix(exl3): guard host-only NaN handling in EXL3 test path (#11859) (#11980). Thanks to @joshuaswarren.
