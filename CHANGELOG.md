@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(prefill): initialize only the padding tail in `PackedPrefillBatch.build` with fused position/kv-offset fills (#12093). Thanks to @joshuaswarren.
+
 - perf(lanes): tile unmasked BF16 greedy row scans in 1024-word SIMD blocks with exact -0 normalization and first-ID tie preservation (#12092). Thanks to @joshuaswarren.
 
 - perf(sampling): apply the host repetition penalty for histories of at most 64 tokens over vocabularies of 65,536 or more through a fixed 128-slot table instead of allocating a vocabulary bitmap, bit-exact (#12090). Thanks to @joshuaswarren.
