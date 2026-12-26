@@ -7,6 +7,7 @@ const Graph = @import("native_graph.zig").Graph;
 const State = @import("native_state.zig").State;
 const scratch_mod = @import("native_scratch.zig");
 const layer_mod = @import("native_round_layer.zig");
+pub const widestStep = layer_mod.widestStep;
 const Ref = kernels.Ref;
 
 pub const Segment = scratch_mod.Segment;

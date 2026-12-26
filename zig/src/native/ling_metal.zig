@@ -1,4 +1,4 @@
-//! Lossless Ling-3.1/3.2/3.3 on Metal through the lane host (BF16 and native FP8 block-128 + EP=2 TB5 RDMA).
+//! Lossless Ling-3.1/3.2/3.3 on Metal through the lane host (BF16, FP8 block-128 + EP=2 TB5 RDMA, TFQ6 packs).
 const std = @import("std");
 const mtl = @import("metal");
 const family = @import("ling");
@@ -40,6 +40,7 @@ const Host = struct {
     dspark: ?*family.dspark.Drafter = null,
     drafter_name: ?[]u8 = null,
     wrap: ?lanes.drafted.Drafted = null,
+    packed_files: ?mtl.resident.Resident = null, // a TFQ6 pack's mapped files, wired between requests
     cache: ?api.prompt_cache.Store = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
@@ -58,6 +59,7 @@ const Host = struct {
         if (h.dspark) |ds| ds.deinit();
         if (h.drafter_name) |n| h.a.free(n);
         if (h.metal) |m| m.deinit();
+        if (h.packed_files) |*r| r.deinit();
         if (h.vision) |v| v.deinitDrained();
         if (h.graph) |*graph| graph.deinit();
         if (h.gpu) |*gpu| gpu.deinit();
@@ -192,7 +194,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     if (use_drafter) try validateDrafterConfig(a, io, o.drafter.?, &c, problem);
     const streams = o.lanes;
     const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * GiB) else 2 * GiB;
-    const prefill_rows = family.backend.configuredPrefillRows();
+    var prefill_rows = family.backend.configuredPrefillRows();
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa };
@@ -234,7 +236,12 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         expert_hi = rcfg.expert_split;
         std.log.info("ling: connected EP=2 TB5 RDMA peer {s}:{d} on {s} (Rank 0 experts [0..{d}))", .{ rcfg.peer_ip, rcfg.port, rcfg.device, expert_hi });
     }
-    h.graph = try family.graph.Graph.loadWithRange(gpa, io, gpu.device, gpu.queue, &gpu.k, o.dir, 0, expert_hi);
+    why = .{};
+    h.graph = family.graph.Graph.loadExplained(gpa, io, gpu.device, gpu.queue, &gpu.k, o.dir, 0, expert_hi, &why) catch |err| {
+        if (why.text().len > 0) problem.* = try a.dupe(u8, why.text());
+        return err;
+    };
+    if (h.graph.?.hasTfq6()) prefill_rows = @min(prefill_rows, family.backend.tfq6_rows);
     if (rdma_client != null) {
         for (h.graph.?.layers) |layer| {
             if (layer.mlp == .moe) {
@@ -243,7 +250,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                         problem.* = "Ling: --speed-up EP=2 RDMA expert range mismatch";
                         return error.BadRdmaConfig;
                     },
-                    .bf16 => {
+                    .bf16, .tfq6 => {
                         problem.* = "Ling: --speed-up EP=2 RDMA requires FP8 routed experts on every MoE layer";
                         return error.UnsupportedQuant;
                     },
@@ -259,6 +266,13 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     const mtp_drafts: u32 = if (use_drafter or h.graph.?.mtp == null or !o.drafts) 0 else if (o.mtp_drafts) |d| @intCast(d) else family.backend.default_mtp_drafts;
     h.metal = try M.initOpts(gpa, &h.graph.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity), prefill_rows, false, yarn_factor, mtp_drafts);
     const m = h.metal.?;
+    if (h.graph.?.hasTfq6()) {
+        var list: std.ArrayList(mtl.Buffer) = .empty;
+        defer list.deinit(gpa);
+        try h.graph.?.tfq6.buffers(&list, gpa);
+        h.packed_files = try mtl.resident.Resident.hold(gpa, io, gpu.device, gpu.queue, list.items, "ling");
+        if (h.packed_files) |*r| for (r.sets()) |set| m.addKeepaliveSet(set);
+    }
     if (h.vision) |v| m.vision_hook = v.hook();
     var facts = m.facts();
     facts.copy_drafts = o.drafts;
@@ -292,7 +306,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .plain_only = !o.drafts,
         .vision = if (h.vision) |v| v.offer() else null,
         .draft_sources = if (use_drafter) .{ .drafter = .{ .kind = "DSpark", .name = h.drafter_name.? } } else .{},
-        .policy = if (h.graph.?.remote_moe != null and use_drafter and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision" else if (h.graph.?.remote_moe != null and use_drafter) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark" else if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (use_drafter and h.vision != null) "Ling Lossless Metal+DSpark+Vision" else if (use_drafter) "Ling Lossless Metal+DSpark" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
+        .policy = if (h.graph.?.hasTfq6()) (if (use_drafter) "Ling TFQ6 Metal+DSpark" else "Ling TFQ6 Metal") else if (h.graph.?.remote_moe != null and use_drafter and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision" else if (h.graph.?.remote_moe != null and use_drafter) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark" else if (h.graph.?.remote_moe != null and h.vision != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision" else if (h.graph.?.remote_moe != null) "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA" else if (use_drafter and h.vision != null) "Ling Lossless Metal+DSpark+Vision" else if (use_drafter) "Ling Lossless Metal+DSpark" else if (m.hasMtp() and h.vision != null) "Ling Lossless Metal+MTP+Vision" else if (m.hasMtp()) "Ling Lossless Metal+MTP" else if (h.vision != null) "Ling Lossless Metal+Vision" else if (gpu.k.bf16_nax != null) "Ling Lossless Metal 4 NAX" else "Ling Lossless Metal",
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
