@@ -113,7 +113,14 @@ pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
 }
 
 /// Tower weights and scratch bytes for --vision admission on rank 0.
-pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
+pub fn visionBytes(
+    a: std.mem.Allocator,
+    io: std.Io,
+    dir: []const u8,
+    rank: u32,
+    world: u32,
+    image_tokens: u32,
+) !u64 {
     if (world != 1 or rank != 0) return error.Inkling2LoopOneRankOnly;
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
@@ -121,7 +128,7 @@ pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32,
     defer a.free(bytes);
     var why: config.Why = .{};
     const c = try config.parse(a, bytes, &why);
-    const plan = (try vc.admit(&c, .{ .image_tokens = default_image_tokens, .max_images = 1 })) orelse return 0;
+    const plan = (try vc.admit(&c, .{ .image_tokens = image_tokens, .max_images = 1 })) orelse return 0;
     return vision.Tower.bytesFor(a, io, dir, c.vision, plan.image_tokens);
 }
 
