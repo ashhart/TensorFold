@@ -289,12 +289,17 @@ pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finishe
                 continue;
             },
         }
-        try out.appendSlice(a, text[pos..start.?]);
         const end = findTag(text, after, o.calls[which][1]) orelse {
-            // a finished reply's envelope that never closed is text, as tool_parse.parse keeps it in the content
+            // a finished reply's unclosed envelope is text, as tool_parse.parse keeps it; DSML's holds the rest
+            if (finished and std.mem.indexOf(u8, o.calls[which][0], "\u{ff5c}DSML\u{ff5c}") == null) {
+                search = after;
+                continue;
+            }
+            try out.appendSlice(a, text[pos..start.?]);
             if (finished) try out.appendSlice(a, text[start.?..]);
             return out.items;
         };
+        try out.appendSlice(a, text[pos..start.?]);
         // Final parsing may retain this envelope, so later prose must not overtake it.
         if (defer_closed) return out.items;
         pos = end + o.calls[which][1].len;
