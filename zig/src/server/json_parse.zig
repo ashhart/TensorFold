@@ -53,15 +53,39 @@ pub fn parseText(a: Allocator, text: []const u8) Allocator.Error!Result {
     return parse(a, text);
 }
 
+const scan_width = 16;
+const ScanBlock = @Vector(scan_width, u8);
+
+fn asciiRun(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= scan_width) : (i += scan_width) {
+        const block: ScanBlock = s[i..][0..scan_width].*;
+        if (@reduce(.Or, block) >= 0x80) break;
+    }
+    while (i < s.len and s[i] < 0x80) : (i += 1) {}
+    return i;
+}
+
+fn stringRun(s: []const u8, start: usize) usize {
+    var i = start;
+    while (s.len - i >= scan_width) : (i += scan_width) {
+        const block: ScanBlock = s[i..][0..scan_width].*;
+        if (@reduce(.Or, (block == @as(ScanBlock, @splat('"'))) |
+            (block == @as(ScanBlock, @splat('\\'))) | (block < @as(ScanBlock, @splat(0x20))))) break;
+    }
+    while (i < s.len and s[i] != '"' and s[i] != '\\' and s[i] >= 0x20) : (i += 1) {}
+    return i;
+}
+
 /// CPython's UnicodeDecodeError text for the first bad sequence, or null when ``s`` decodes.
 fn utf8Error(a: Allocator, s: []const u8, offset: usize) Allocator.Error!?[]const u8 {
     var i: usize = 0;
     while (i < s.len) {
-        const c = s[i];
-        if (c < 0x80) {
-            i += 1;
-            continue;
+        if (s[i] < 0x80) {
+            i = asciiRun(s, i);
+            if (i == s.len) break;
         }
+        const c = s[i];
         const need: usize = if (c >= 0xc2 and c <= 0xdf) 1 else if (c >= 0xe0 and c <= 0xef) 2 else if (c >= 0xf0 and c <= 0xf4) 3 else 0;
         if (need == 0) return try decodeError(a, c, offset + i, offset + i + 1, "invalid start byte");
         var k: usize = 1;
@@ -218,7 +242,7 @@ const Parser = struct {
         var i = begin;
         while (true) {
             const chunk_start = i;
-            while (i < s.len and s[i] != '"' and s[i] != '\\' and s[i] >= 0x20) i += 1;
+            i = stringRun(s, i);
             if (i >= s.len) return p.syntax("Unterminated string starting at", begin - 1);
             if (s[i] < 0x20) return p.syntax("Invalid control character at", i);
             if (s[i] == '"') {
@@ -371,4 +395,77 @@ test "python messages" {
         const r = try parse(a, c[0]);
         try std.testing.expectEqualStrings(c[1], r.err);
     }
+}
+
+test "string scans keep borrow, escapes, and the first delimiter at every block offset" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var buf: [2 * scan_width + 8]u8 = undefined;
+    for (0..2 * scan_width + 1) |n| {
+        _ = arena.reset(.retain_capacity);
+        buf[0] = '"';
+        @memset(buf[1..][0..n], 'x');
+        @memcpy(buf[n + 1 ..][0..6], "é中\"");
+        const plain = try parse(a, buf[0 .. n + 7]);
+        try std.testing.expect(plain == .ok);
+        try std.testing.expectEqualStrings(buf[1 .. n + 6], plain.ok.string);
+        try std.testing.expect(plain.ok.string.ptr == buf[1..].ptr);
+
+        @memcpy(buf[n + 1 ..][0..6], "\\néx\"");
+        const escaped = try parse(a, buf[0 .. n + 7]);
+        try std.testing.expect(escaped == .ok);
+        try std.testing.expectEqualSlices(u8, buf[1 .. n + 1], escaped.ok.string[0..n]);
+        try std.testing.expectEqualStrings("\néx", escaped.ok.string[n..]);
+
+        buf[n + 1] = '\n';
+        const control = try parse(a, buf[0 .. n + 7]);
+        try std.testing.expect(control == .err);
+        const want = try std.fmt.allocPrint(a, "Invalid control character at: line 1 column {d} (char {d})", .{ n + 2, n + 1 });
+        try std.testing.expectEqualStrings(want, control.err);
+
+        buf[n + 1] = 0xff;
+        const invalid = try parse(a, buf[0 .. n + 7]);
+        try std.testing.expect(invalid == .err);
+        const utf8 = try std.fmt.allocPrint(a, "'utf-8' codec can't decode byte 0xff in position {d}: invalid start byte", .{n + 1});
+        try std.testing.expectEqualStrings(utf8, invalid.err);
+    }
+}
+
+test "string scans preserve strict decoded length and visit order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const input = try a.alloc(u8, strict_string_bytes + 3);
+    @memset(input, 'a');
+    input[0] = '"';
+    input[strict_string_bytes + 1] = '"';
+    var p: Parser = .{ .a = a, .s = input[0 .. strict_string_bytes + 2], .strict = true };
+    try std.testing.expectEqual(strict_string_bytes, (try p.decodeString(1)).len);
+    input[strict_string_bytes + 1] = 'a';
+    input[strict_string_bytes + 2] = '"';
+    p.s = input;
+    try std.testing.expectError(error.Syntax, p.decodeString(1));
+    try std.testing.expectEqualStrings(
+        "strict JSON string exceeds 1048576 bytes: line 1 column 1048579 (char 1048578)",
+        p.message,
+    );
+
+    const Recorder = struct {
+        count: usize = 0,
+        seen: [4][]const u8 = undefined,
+        fn visit(ptr: *anyopaque, text: []const u8) Allocator.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (self.count < self.seen.len) self.seen[self.count] = text;
+            self.count += 1;
+        }
+    };
+    var recorder: Recorder = .{};
+    const request = "{\"messages\":\"a long plain string across a block\",\"messages\":\"escaped\\tstring\"}";
+    const result = try scanStrings(a, request, &recorder, Recorder.visit);
+    try std.testing.expect(result == .ok);
+    try std.testing.expectEqual(@as(usize, 4), recorder.count);
+    const want = [_][]const u8{ "messages", "a long plain string across a block", "messages", "escaped\tstring" };
+    for (want, recorder.seen) |expected, actual| try std.testing.expectEqualStrings(expected, actual);
+    try std.testing.expectEqualStrings("escaped\tstring", result.ok.get("messages").?.string);
 }
