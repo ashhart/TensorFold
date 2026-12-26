@@ -6,8 +6,10 @@ const std = @import("std");
 pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
     if (parent) |p| {
         const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/bf16_round.zig"), .target = b.graph.host }) });
-        const step = b.step("test-bf16-round", "fp32 and float64 to bf16, ties to even, against the copies it replaced");
+        const oracle = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/bf16_oracle.zig"), .target = b.graph.host }) });
+        const step = b.step("test-bf16-round", "fp32 and float64 to bf16 against rounding boundaries and replaced copies");
         step.dependOn(&b.addRunArtifact(tests).step);
+        step.dependOn(&b.addRunArtifact(oracle).step);
         p.dependOn(step);
     }
     var seen_steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
