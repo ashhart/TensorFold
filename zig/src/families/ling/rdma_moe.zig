@@ -83,7 +83,7 @@ pub fn parseSpeedUpJson(gpa: std.mem.Allocator, bytes: []const u8) !RdmaConfig {
         cfg.port = @intCast(v.integer);
     }
     if (o.get("expert_split")) |v| {
-        if (v != .integer or v.integer < 1 or v.integer >= 512) return error.BadRdmaConfig;
+        if (v != .integer or v.integer < 1 or v.integer > std.math.maxInt(u32)) return error.BadRdmaConfig;
         cfg.expert_split = @intCast(v.integer);
     }
     if (o.get("gid")) |v| {

@@ -44,9 +44,9 @@ pub const KdaChunkArgs = extern struct {
     proj_stride: u32,
     gate_stride: u32,
     out_stride: u32,
-    pad0: u32 = 0,
     lower_bound: f32,
     eps: f32,
+    pad0: u32 = 0,
     off_qhi: u64,
     off_khi: u64,
     off_klo: u64,
@@ -58,6 +58,30 @@ pub const KdaChunkArgs = extern struct {
     off_emid: u64,
     off_o: u64,
 };
+
+comptime {
+    std.debug.assert(@offsetOf(KdaChunkArgs, "heads") == 0);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "head0") == 4);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "rows") == 8);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "nc") == 12);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "proj_stride") == 16);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "gate_stride") == 20);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "out_stride") == 24);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "lower_bound") == 28);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "eps") == 32);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "pad0") == 36);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_qhi") == 40);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_khi") == 48);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_klo") == 56);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_vb") == 64);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_beta") == 72);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_w") == 80);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_u") == 88);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_m") == 96);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_emid") == 104);
+    std.debug.assert(@offsetOf(KdaChunkArgs, "off_o") == 112);
+    std.debug.assert(@sizeOf(KdaChunkArgs) == 120);
+}
 
 pub const MlaRow = extern struct { slot: u32, pos: u32 };
 pub const MlaArgs = extern struct { cache: u64, slot_keys: u32, heads: u32, head0: u32, rows: u32, q_stride: u32, kv_stride: u32, gate_stride: u32, out_stride: u32, eps: f32, scale: f32 };
@@ -147,6 +171,14 @@ pub fn validFp8MoeArgs(a: Fp8MoeArgs) bool {
     if (a.rows == 0 or a.top_k == 0 or a.hidden == 0 or a.inter == 0) return false;
     if ((a.hidden & 127) != 0 or (a.inter & 127) != 0) return false;
     if (a.expert_hi < a.expert_lo or a.expert_hi > a.num_experts) return false;
+    if (a.expert_hi - a.expert_lo > 512) return false;
+    return true;
+}
+
+pub fn validRdmaSplit(is_fp8: bool, expert_split: u32, experts: u32) bool {
+    if (!is_fp8) return false;
+    if (experts < 2 or expert_split == 0 or expert_split >= experts) return false;
+    if (expert_split > 512 or experts - expert_split > 512) return false;
     return true;
 }
 
@@ -220,4 +252,17 @@ test "fp8Moe host validation refuses malformed shapes and expert ranges" {
     const lay = kdaChunkLayout(64, 64);
     try t.expectEqual(@as(u32, 4), lay.args_base.nc);
     try t.expect(lay.total_bytes > lay.args_base.off_beta);
+    try t.expectEqual(@as(usize, 28), @offsetOf(KdaChunkArgs, "lower_bound"));
+    try t.expectEqual(@as(usize, 32), @offsetOf(KdaChunkArgs, "eps"));
+    try t.expectEqual(@as(usize, 36), @offsetOf(KdaChunkArgs, "pad0"));
+    try t.expectEqual(@as(usize, 40), @offsetOf(KdaChunkArgs, "off_qhi"));
+    try t.expectEqual(@as(usize, 120), @sizeOf(KdaChunkArgs));
+    try t.expect(validRdmaSplit(true, 256, 512));
+    try t.expect(!validRdmaSplit(false, 256, 512));
+    try t.expect(!validRdmaSplit(true, 0, 512));
+    try t.expect(!validRdmaSplit(true, 512, 512));
+    try t.expect(!validRdmaSplit(true, 256, 256));
+    try t.expect(!validRdmaSplit(true, 256, 128));
+    try t.expect(!validRdmaSplit(true, 1, 1));
+    try t.expect(validRdmaSplit(true, 128, 256));
 }
