@@ -68,6 +68,8 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - GLM on CUDA: a prompt chunk's TFQ v6 experts transform and quantize each input once, not once for every 128 outputs; GLM-5.4's prompts are 14 to 16% faster on three GB10s and the output is unchanged (#12232).
 
+- dsv41/tp: enable bit-exact mHC tail, deferred coefficients, and DSpark split attention on `release_fp8`, add slim `KG=8` MXFP4 decode MoE tiles with active-warp `rel_group` launch bounds, and allow chunked four-rank RoCE relay `allGatherV` when `slot_bytes` fits `TF_TP_ROCE_RELAY_MAX_KB` (#12237).
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
