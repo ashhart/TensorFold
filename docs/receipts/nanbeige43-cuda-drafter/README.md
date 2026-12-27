@@ -16,3 +16,5 @@ arms in the order base, head, head, base, twice.
 | base against base | 0.12 % |
 
 Every prompt gives the same tokens in both arms. The log-probability prompt is skipped on both: this family does not serve them.
+The five receipts taken for this change between 2026-12-23 and 2026-12-26, on two GB10s, hold the same token hashes
+(`exactness_sha256` `f9d2b883dcfc80cd`).
