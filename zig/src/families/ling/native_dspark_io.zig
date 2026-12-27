@@ -20,9 +20,10 @@ pub const ds_names = [_][:0]const u8{
     "tf_ling_dspark_mla_merge",
     "tf_ling_dspark_markov_step",
     "tf_ling_dspark_markov_pick",
+    "tf_ling_dspark_markov_row",
 };
 
-pub const DsKernel = enum { tap, kv_write, mla_attend, mla_merge, markov_step, markov_pick };
+pub const DsKernel = enum { tap, kv_write, mla_attend, mla_merge, markov_step, markov_pick, markov_row };
 
 pub const KvArgs = extern struct { rows: u32, pos0: u32, ring_cap: u32, pad: u32 = 0, eps: f32 };
 pub const AttnArgs = extern struct { rows: u32, pos0: u32, heads: u32, hi: u32, window: u32, ring_cap: u32, floor: u32, q_stride: u32, scale: f32 };
@@ -36,6 +37,7 @@ pub const scratch_fields = [_][]const u8{
     "olat",      "y",      "rlog", "tids",    "tw",
     "sg",        "su",     "sact", "sh",      "mact",
     "xin_final", "logits", "best", "best_id", "seq",
+    "row",
 };
 
 pub const LayerW = struct {
@@ -75,6 +77,7 @@ pub const Job = struct {
     pending: u32,
     anchor: u64,
     depth: u32,
+    sampling: ?lanes.Sampling = null,
 };
 
 pub const ShardReader = struct {
@@ -218,6 +221,7 @@ pub fn scratchSizes(c: *const dc.Config, absorb_chunk: u32) [scratch_fields.len]
         n_groups * 4, // best
         n_groups * 4, // best_id
         max_batch * (dc.max_block + 1) * 4, // seq
+        @as(usize, c.vocab) * 4, // row
     };
 }
 
