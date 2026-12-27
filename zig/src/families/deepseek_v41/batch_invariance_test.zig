@@ -464,7 +464,7 @@ test "dsv41 batch invariance: shared drafted rounds cap forwards at 16 rows unde
     try testing.expect(ro.rows and ro.batch_invariant);
     for ([_]u32{ 8, 12, 16, 24, 32, 48, 64 }) |cap| {
         try testing.expectEqual(cap, batch_target.packCap(cap, false));
-        try testing.expectEqual(@min(cap, rowtab.seg_max), batch_target.packCap(cap, ro.batch_invariant));
+        try testing.expectEqual(@min(cap, 16), batch_target.packCap(cap, ro.batch_invariant));
     }
 
     // 4 concurrent streams with long lookup/copy drafts (37 rows total and 24 rows total) never exceed 16 rows.
