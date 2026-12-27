@@ -162,6 +162,7 @@ const row_fields = [_]RowField{
     .{ .call = "_index_k", .place = .grid },
     .{ .call = "_kv_store", .place = .grid },
     .{ .call = "_plain", .place = .grid },
+    .{ .call = "glue.plain_linear", .place = .int, .arg = 3, .optional = true }, // M
     .{ .call = "_pool_norm", .place = .grid },
     .{ .call = "_rms", .place = .grid },
     .{ .call = "_rms2", .place = .grid },

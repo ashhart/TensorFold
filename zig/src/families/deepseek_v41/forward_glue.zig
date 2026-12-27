@@ -145,6 +145,26 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     if (std.mem.eql(u8, step, "kit_weights"))
         return k.kitWeights(try r.tensorAddr(c.args[0].arg.t), try r.tensorAddr(c.args[1].arg.t), numel(c.args[0].arg.t));
     if (std.mem.eql(u8, step, "kit_logits")) return k.kitLogits(try r.tensorAddr(c.args[0].arg.t), numel(c.args[0].arg.t));
+    if (std.mem.eql(u8, step, "plain_linear")) {
+        const wt = c.args[1].arg.t;
+        const w_name = switch (wt.role) {
+            .weight => |name| name,
+            else => return error.BadGlue,
+        };
+        const w_entry = r.weights.get(w_name) orelse return error.MissingWeight;
+        if (w_entry.kind != .bf16 and w_entry.kind != .f16) return error.Unsupported;
+        return k.plainLinear(
+            try r.tensorAddr(c.args[0].arg.t),
+            try r.tensorAddr(wt),
+            try r.tensorAddr(c.args[2].arg.t),
+            @intCast(c.args[3].arg.i),
+            @intCast(c.args[4].arg.i),
+            @intCast(c.args[5].arg.i),
+            c.args[6].arg.i,
+            c.args[7].arg.i,
+            w_entry.kind == .f16,
+        );
+    }
     if (std.mem.eql(u8, step, "ssd_ensure")) return @import("ssd_expert_cuda.zig").glueDecode(f, r, c);
     if (std.mem.eql(u8, step, "ssd_ensure_release")) return @import("ssd_expert_cuda.zig").glueRelease(f, r, c);
     if (std.mem.eql(u8, step, "engram_rows")) {
