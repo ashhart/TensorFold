@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: log cumulative SSD routed-expert cache hits, misses, evictions and MiB read at shutdown (Refs #11213) (#12133). Thanks to @lxman.
+
 - ERNIE 5.5 CUDA: reuse sparse index keys across query heads (`tf_index_scores_r1`) in long-context verify windows (#12162, @Bizuayeu)
 
 dsv41(pack): ignore zeroed compressor.ape and alias markov_head.markov_w1/w2
