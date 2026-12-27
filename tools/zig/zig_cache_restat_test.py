@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,39 @@ pub fn build(b: *std.Build) void {
 # The same steps, but the executable links the C object, so a changed C file reaches all three.
 LINKED = BUILD.replace("    const run = b.addRunArtifact",
                        "    from_zig.root_module.addObject(from_c);\n    const run = b.addRunArtifact")
+# A step writes a large output that a second step reads, so a manifest records that output in o/.
+BLOB_BUILD = """const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const tool = b.addExecutable(.{ .name = "blob", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/blob.zig"),
+        .target = b.graph.host,
+    }) });
+    const make = b.addRunArtifact(tool);
+    make.setName("make blob");
+    make.addArg("make");
+    const blob = make.addOutputFileArg("blob.bin");
+    const check = b.addRunArtifact(tool);
+    check.setName("check blob");
+    check.addFileArg(blob);
+    check.expectExitCode(0);
+    b.getInstallStep().dependOn(&check.step);
+}
+"""
+BLOB_MIB = 64
+BLOB_TOOL = """const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len != 3) return (try std.Io.Dir.cwd().openFile(io, args[1], .{})).close(io);
+    const file = try std.Io.Dir.cwd().createFile(io, args[2], .{});
+    defer file.close(io);
+    const chunk = try init.arena.allocator().alloc(u8, 1 << 20);
+    for (chunk, 0..) |*byte, i| byte.* = @truncate(i *% 31);
+    for (0..MIB) |i| try file.writePositionalAll(io, chunk, i << 20);
+}
+""".replace("MIB", str(BLOB_MIB))
 SOURCES = {
     "src/hello.c": "int hello(void) { return 7; }\n",
     "src/hello.zig": "pub fn main() void {}\n",
@@ -155,6 +189,53 @@ class RestatTests(unittest.TestCase):
         all_cached = {"c": True, "zig": True, "run": True}
         self.assertEqual(self.restat_then_build("--prune"), all_cached, "separate global cache must stay cached under --prune")
         self.assertIn(", 0 pruned", self.restat_line)
+
+    def restat_counts(self, *extra):
+        started = time.perf_counter()
+        line = self.run_zig(self.restat_command + list(extra)).strip().splitlines()[-1]
+        print(f"{line} ({time.perf_counter() - started:.3f}s)")
+        counts = {name: int(found) for found, name in re.findall(r"(\d+) ([a-z]+(?: [a-z]+)*?)(?: with|,|$)", line)}
+        self.assertTrue({"records updated", "changed", "outputs read"} <= counts.keys(), line)
+        return counts
+
+    def blob_steps(self):
+        summary = self.run_zig([self.zig, "build", "--summary", "all"]).splitlines()
+        return {name: " cached" in next(line for line in summary if f"{name} blob" in line) for name in ("make", "check")}
+
+    def test_outputs_are_read_only_when_their_ids_moved(self):
+        (self.root / "build.zig").write_text(BLOB_BUILD, newline="\n")
+        (self.root / "src/blob.zig").write_text(BLOB_TOOL, newline="\n")
+        self.run_zig([self.zig, "build"])
+        blob = next((self.cache / "o").glob("*/blob.bin"))
+        self.assertEqual(blob.stat().st_size, BLOB_MIB << 20)
+        self.restat_counts()
+        unmoved = self.restat_counts("--prune")
+        self.assertEqual((unmoved["outputs read"], unmoved["records updated"], unmoved["pruned"]), (0, 0, 0))
+        self.assertEqual(self.blob_steps(), {"make": True, "check": True}, "an output whose stat matches stays cached")
+        self.restore_cache()
+        restored = self.restat_counts("--prune")
+        self.assertGreaterEqual(restored["outputs read"], 2, "a restored output is read once to prove its bytes")
+        self.assertGreaterEqual(restored["records updated"], 2)
+        self.assertEqual((restored["changed"], restored["pruned"]), (0, 0))
+        self.assertEqual(self.restat_counts()["outputs read"], 0, "its new id was written back")
+        self.assertEqual(self.blob_steps(), {"make": True, "check": True}, "a restored output stays cached")
+        # A build rewrites its runner's o/<hex>/dependencies.zig, so one restat settles ids before each probe.
+        self.restat_counts()
+        data = blob.read_bytes()
+        copy = blob.with_suffix(".copy")
+        copy.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        copy.replace(blob)
+        corrupt = self.restat_counts("--prune")
+        self.assertEqual((corrupt["outputs read"], corrupt["changed"]), (1, 1), "same size, new id, other bytes")
+        self.assertGreaterEqual(corrupt["pruned"], 1)
+        self.assertEqual(self.blob_steps(), {"make": True, "check": False}, "the step that read it reruns")
+        self.restat_counts()
+        with blob.open("ab") as grown:
+            grown.write(b"!")
+        grown = self.restat_counts("--prune")
+        self.assertEqual((grown["outputs read"], grown["changed"]), (0, 1), "a new size misses without a read")
+        self.assertGreaterEqual(grown["pruned"], 1)
+        self.assertEqual(self.blob_steps(), {"make": True, "check": False})
 
 
 if __name__ == "__main__":
