@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal: Muse Glimmer 1.5 greedy grammar-masked draws apply the grammar mask and take the argmax on the GPU inside the command buffer; sampled draws stay on the host and tokens match main (#10964). Thanks to @mrv777.
+
 - GLM CUDA: accept `weight_scale_inv` MXFP8 scales and widen mixed MXFP8 `wk` + bf16 `weights_proj` indexer pairs for GLM-5.4 releases (#12190, @Bizuayeu)
 
 - ERNIE 5.5 at two ranks: rank 1 polls up to 100 ms for rank 0's next call before sleeping, improving decode speed (~1%) and start-to-start steadiness (uses one extra CPU core on rank 1 while decoding; `TF_TP_PLAN_LINK=tcp` restores blocking wait) (#12206). Thanks to @Bizuayeu.
