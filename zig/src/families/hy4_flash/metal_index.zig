@@ -161,7 +161,10 @@ pub const Scratch = struct {
 
 /// A sparse layer's indexer state for one stream, the pass's shared score rows and this layer's key lists.
 pub const Cache = struct {
-    token_keys: Ref, // [capacity][128] BF16
+    token_keys: Ref, // [token_capacity][128] BF16: the stream's last rows, from slot token_base
+    token_slots: Ref, // [rows] i32: each row's place in token_keys
+    token_base: u32, // a multiple of 4
+    token_capacity: u32,
     group_keys: Ref, // [capacity / 4][128] BF16, RoPE'd at each group's first slot
     capacity: u32, // slots (a multiple of 4)
     scores: Ref, // scoreBytes: [rows][score_groups] fp32, then each 32 groups' best; a pass's layers share it
@@ -195,14 +198,14 @@ const GroupArgs = extern struct { first: u32, count: u32, capacity_groups: u32, 
 const RecallShape = extern struct { rows: u32, score_groups: u32, group_budget: u32 };
 
 /// The indexer for the staged rows: `normalized` is the layer's input (the reference's hidden_states)
-pub fn run(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e: mtl.ComputeEncoder, w: *const Weights, normalized: Ref, q_resid: Ref, write_slots: Ref, positions: Ref, table: Ref, r: rope.Parameters, epsilon: f32) !void {
-    encode(p, common, project, e, w, normalized, q_resid, write_slots, positions, table, r, epsilon) catch |err| {
+pub fn run(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e: mtl.ComputeEncoder, w: *const Weights, normalized: Ref, q_resid: Ref, positions: Ref, table: Ref, r: rope.Parameters, epsilon: f32) !void {
+    encode(p, common, project, e, w, normalized, q_resid, positions, table, r, epsilon) catch |err| {
         std.log.err("hy4 indexer: {s}", .{@errorName(err)});
         return err;
     };
 }
 
-fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e: mtl.ComputeEncoder, w: *const Weights, normalized: Ref, q_resid: Ref, write_slots: Ref, positions: Ref, table: Ref, r: rope.Parameters, epsilon: f32) !void {
+fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e: mtl.ComputeEncoder, w: *const Weights, normalized: Ref, q_resid: Ref, positions: Ref, table: Ref, r: rope.Parameters, epsilon: f32) !void {
     const k = p.kernels;
     const s = p.scratch;
     const c = p.cache;
@@ -210,6 +213,10 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     if (rows == 0) return error.BadHy4IndexRows;
     const range = s.groupRange();
     if ((range[0] + range[1]) * 4 > c.capacity) return error.Hy4IndexPastCapacity;
+    // the kernel takes one group number for both buffers, so the group keys are bound from the first one held
+    const held = c.token_base / 4;
+    if (range[0] < held or (range[0] + range[1] - held) * 4 > c.token_capacity) return error.Hy4IndexPastCapacity;
+    const group_keys: Ref = .{ .buffer = c.group_keys.buffer, .offset = c.group_keys.offset + Cache.groupBytes(c.token_base) };
     // the projections, and both rotary tables (positions only)
     try common.linear(e, w.token_keys, normalized, s.keys, rows);
     try common.linear(e, w.head_weights, normalized, s.head_weights, rows);
@@ -221,9 +228,9 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     e.setPipeline(k.keys);
     e.setBuffer(s.keys.buffer, s.keys.offset, 0);
     e.setBuffer(w.token_norm, 0, 1);
-    e.setBuffer(write_slots.buffer, write_slots.offset, 2);
+    e.setBuffer(c.token_slots.buffer, c.token_slots.offset, 2);
     e.setBuffer(c.token_keys.buffer, c.token_keys.offset, 3);
-    e.setValue(KeysArgs{ .rows = rows, .capacity = c.capacity, .epsilon = epsilon }, 4);
+    e.setValue(KeysArgs{ .rows = rows, .capacity = c.token_capacity, .epsilon = epsilon }, 4);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(width, 1, 1));
     const q_rot: Ref = .{ .buffer = s.query.buffer, .offset = s.query.offset + (width - 2 * rope.pairs) * 2 };
     try project.rotate(e, q_rot, table, q_rot, .{ .rows = rows, .heads = heads, .input_stride = width, .output_stride = width });
@@ -235,8 +242,8 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     e.setBuffer(w.gates, 0, 2);
     e.setBuffer(w.bias, 0, 3);
     e.setBuffer(w.norm, 0, 4);
-    e.setBuffer(c.group_keys.buffer, c.group_keys.offset, 5);
-    e.setValue(GroupArgs{ .first = range[0], .count = range[1], .capacity_groups = c.capacity / 4, .epsilon = epsilon }, 6);
+    e.setBuffer(group_keys.buffer, group_keys.offset, 5);
+    e.setValue(GroupArgs{ .first = range[0] - held, .count = range[1], .capacity_groups = c.capacity / 4 - held, .epsilon = epsilon }, 6);
     e.dispatchGroups(mtl.Size.of(range[1], 1, 1), mtl.Size.of(width, 1, 1));
     e.barrier();
     const g_rot: Ref = .{ .buffer = c.group_keys.buffer, .offset = c.group_keys.offset + (@as(usize, range[0]) * width + width - 2 * rope.pairs) * 2 };

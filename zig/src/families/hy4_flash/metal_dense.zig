@@ -526,7 +526,7 @@ pub const Kernels = struct {
         const ix_pass: ?index.Pass = if (cache.index) |p| (if (w.index != null) p else null) else null;
         if (ix_pass) |p| {
             if (p.scratch.rows != rows) return error.Hy4IndexRowsOutOfStep;
-            try index.run(p, self, self.projections, e, &w.index.?, s.normalized, s.query_norm, cache.write_slots, cache.positions, s.rotary, w.rope, w.epsilon);
+            try index.run(p, self, self.projections, e, &w.index.?, s.normalized, s.query_norm, cache.positions, s.rotary, w.rope, w.epsilon);
             e.barrier();
         }
         // past 2,048 keys a sparse layer attends each row's recalled slots
