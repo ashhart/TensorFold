@@ -45,6 +45,9 @@ refuse when they differ. Each rank hashes the release's 128 safetensors files fo
 `TENSORFOLD_CHECKPOINT_SHA256` names the digest instead ([environment](../environment.md)). The served model ID is the
 folder's name, `ernie55` here; `--name` sets another.
 
+Rank 1 polls for rank 0's next model call for up to 100 ms before it sleeps, so it holds one CPU core while a request
+decodes. `TF_TP_PLAN_LINK=tcp` makes it sleep at once; `TF_TP_PLAN_LINK=rdma` polls for `TF_TP_PLAN_SPIN_US`.
+
 With these settings on `main` at `5db64b793e`, the server loaded in 205.3 s and rank 0 reported `weights 80.31 GiB`,
 its DSA rows on 512-position pages (6,912 bytes a token and 183.9 MiB fixed a stream).
 
