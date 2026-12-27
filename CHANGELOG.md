@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
