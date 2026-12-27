@@ -184,7 +184,7 @@ pub const Pipelines = struct {
 /// Fewest rows the tensor path takes.
 pub const min_rows: usize = 16;
 
-/// The tensor path takes an unrouted dense matrix of a served width at min_rows rows or more, its K inside the lane.
+/// The tensor path takes an unrouted dense matrix of served width at >= min_rows rows, K inside the lane.
 pub fn supports(m: x3.Matrix, rows: usize, r: x3.Rows) bool {
     if (rows < min_rows or m.k > max_k or m.k % 128 != 0 or m.n % 128 != 0) return false;
     if (r.grouped or r.routes != null or r.input_ids != null or r.output_ids != null) return false;
