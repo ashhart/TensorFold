@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Serve:** Book in-flight fills' shared prompt blocks on the prefix_tree_cow ledger (`TENSORFOLD_PREFIX_TREE`). Thanks to @joshuaswarren.
+
 - perf(tfdelta): vectorize byte/bit-plane transposes, cache-line tiling, and zero-run scans, byte-identical output (#12087). Thanks to @joshuaswarren.
 
 - perf(nvfp4): decode mapped PLE rows in vector groups, bit-exact with `Table.gather` (#12086). Thanks to @joshuaswarren.
