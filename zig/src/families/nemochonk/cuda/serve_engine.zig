@@ -25,6 +25,7 @@ pub fn chip(_: A) ?[]const u8 {
 pub const RuntimeEnv = struct {
     use_mtp: bool,
     use_shortlist: bool,
+    use_head_screen: bool,
     use_graphs: bool,
     use_tp_graphs: bool,
     roce_kb: usize,
@@ -34,6 +35,7 @@ pub const RuntimeEnv = struct {
         return .{
             .use_mtp = try env.read(bool, "TF_NEMOCHONK_MTP", default_mtp),
             .use_shortlist = try env.read(bool, "TF_NEMOCHONK_SHORTLIST", true),
+            .use_head_screen = try env.read(bool, "TF_NEMOCHONK_HEAD_SCREEN", true),
             .use_graphs = try env.read(bool, "TF_NEMOCHONK_GRAPHS", true),
             .use_tp_graphs = try env.read(bool, "TF_NEMOCHONK_TP_GRAPHS", true),
             .roce_kb = try env.read(usize, "TF_ROCE_MAX_KB", 4096),
@@ -45,6 +47,7 @@ pub const RuntimeEnv = struct {
         return .{
             .use_mtp = try env.value(bool, "TF_NEMOCHONK_MTP", getter.get("TF_NEMOCHONK_MTP"), default_mtp),
             .use_shortlist = try env.value(bool, "TF_NEMOCHONK_SHORTLIST", getter.get("TF_NEMOCHONK_SHORTLIST"), true),
+            .use_head_screen = try env.value(bool, "TF_NEMOCHONK_HEAD_SCREEN", getter.get("TF_NEMOCHONK_HEAD_SCREEN"), true),
             .use_graphs = try env.value(bool, "TF_NEMOCHONK_GRAPHS", getter.get("TF_NEMOCHONK_GRAPHS"), true),
             .use_tp_graphs = try env.value(bool, "TF_NEMOCHONK_TP_GRAPHS", getter.get("TF_NEMOCHONK_TP_GRAPHS"), true),
             .roce_kb = try env.value(usize, "TF_ROCE_MAX_KB", getter.get("TF_ROCE_MAX_KB"), 4096),
@@ -371,6 +374,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
         .streams = streams,
         .use_mtp = use_mtp,
         .use_shortlist = rt.use_shortlist,
+        .use_head_screen = rt.use_head_screen,
         .use_graphs = rt.use_graphs,
         .use_tp_graphs = rt.use_tp_graphs,
         .adaptive_topk = rt.adaptive_topk,
@@ -403,6 +407,7 @@ fn innerWatched(gpa: A, io: std.Io, o: api.Open, c: family.config.Config, capaci
     h.model = try family.weights.Model.load(gpa, io, d, h.stream.?, &h.k.?, c, &sh, .{
         .load_mtp = use_mtp,
         .build_shortlist = rt.use_shortlist and (use_mtp or use_dflash2),
+        .build_head_screen = rt.use_head_screen,
         .rank = rank,
         .world = world,
         .load_vision = load_vis,
