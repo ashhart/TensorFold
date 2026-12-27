@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
+
 - UE8M0 codec: plan, pack and decode scale rows 16 at a time with vectors and lookup tables, and check high-base deltas on the packed bytes; encoded bytes, errors and decoded rows are unchanged (#12138). Thanks to @joshuaswarren.
 
 - server(recipient_reply): thinking budget, thinking reserve and loop guard now act on Muse recipient replies: a thought is closed with `<|eom|><|start|>assistant` and its budget counts from the end of its ` to=self` header; replies that skip the thought, requests under a grammar, and models whose `<|eom|>` ends the reply are left alone (#12175). Thanks to @whes1015.
