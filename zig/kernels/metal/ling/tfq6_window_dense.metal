@@ -89,19 +89,30 @@ inline void ling_window_rows(const device uint* W, const device half* sc, const 
 template <uint ROWS>
 inline void ling_window_blocks(const device uint* W, const device float* X, uint k, uint from, uint to, uint base,
                                uint pass, ushort lane, threadgroup float* sums) {
-  constexpr uint TILES = 2u;
+  // the packed words of the next AHEAD steps are on their way while these are summed; more would spill registers
+  constexpr uint TILES = 2u, AHEAD = ROWS <= 5u ? 2u : 1u;
+  if (from >= to) return;
   const LingWindowLane c = ling_window_lane<12u>(lane);
   const device float* x = X + (lane & 1u) * 8u;
+  LingWindowWords now[AHEAD][TILES];
+  TF_UNROLL for (uint i = 0u; i < AHEAD; ++i) TF_UNROLL for (uint t = 0u; t < TILES; ++t)
+    now[i][t] = ling_window_words(W, ((from * 8u + i) * 8u + t) * 48u, c);
   for (uint bc = from; bc < to; ++bc) {
     float b[TILES][ROWS];
     TF_UNROLL for (uint t = 0u; t < TILES; ++t) TF_UNROLL for (uint m = 0u; m < ROWS; ++m) b[t][m] = 0.0f;
-    TF_UNROLL2 for (uint tc = 0u; tc < 8u; ++tc) {
-      LingWindowEight w[TILES];
-      TF_UNROLL for (uint t = 0u; t < TILES; ++t) w[t] = ling_window_eight<12u>(W, (bc * 64u + tc * 8u + t) * 48u, c);
-      TF_UNROLL for (uint m = 0u; m < ROWS; ++m) {
-        const device float4* v = reinterpret_cast<const device float4*>(x + (m * k + bc * 128u + tc * 16u));
-        const float4 x0 = v[0], x1 = v[1];
-        TF_UNROLL for (uint t = 0u; t < TILES; ++t) b[t][m] = ling_window_dot(w[t], x0, x1, b[t][m]);
+    for (uint tc = 0u; tc < 8u; tc += AHEAD) {
+      LingWindowWords next[AHEAD][TILES];
+      TF_UNROLL for (uint i = 0u; i < AHEAD; ++i) TF_UNROLL for (uint t = 0u; t < TILES; ++t)
+        next[i][t] = ling_window_words(W, (min(bc * 8u + tc + AHEAD + i, to * 8u - 1u) * 8u + t) * 48u, c);
+      TF_UNROLL for (uint i = 0u; i < AHEAD; ++i) {
+        LingWindowEight w[TILES];
+        TF_UNROLL for (uint t = 0u; t < TILES; ++t) w[t] = ling_window_unpack<12u>(now[i][t], c);
+        TF_UNROLL for (uint m = 0u; m < ROWS; ++m) {
+          const device float4* v = reinterpret_cast<const device float4*>(x + (m * k + bc * 128u + (tc + i) * 16u));
+          const float4 x0 = v[0], x1 = v[1];
+          TF_UNROLL for (uint t = 0u; t < TILES; ++t) b[t][m] = ling_window_dot(w[t], x0, x1, b[t][m]);
+        }
+        TF_UNROLL for (uint t = 0u; t < TILES; ++t) now[i][t] = next[i][t];
       }
     }
     TF_UNROLL for (uint m = 0u; m < ROWS; ++m) TF_UNROLL for (uint t = 0u; t < TILES; ++t)
