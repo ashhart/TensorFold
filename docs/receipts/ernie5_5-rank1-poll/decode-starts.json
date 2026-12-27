@@ -275,5 +275,60 @@
     79.89
    ]
   }
- ]
+ ],
+ "with_the_tests": {
+  "head_sha": "af434188f9becc5829bbdcf50689b7e948901d1b",
+  "head_binary_sha256_prefix": "655310d03b5e350d",
+  "what": "the four starts of the receipts: the same measurements as after_cold_prompts, the head built from the commit that adds the host tests",
+  "starts": [
+   {
+    "start": 1,
+    "arm": "base",
+    "fibonacci_raw_tok_s": 19.335,
+    "gpu_chat_no_think_tok_s": 19.396,
+    "four_streams_code_mean_gap_ms": 207.0,
+    "four_streams_chat_mean_gap_ms": 207.19,
+    "startup_verify_window_ms": [
+     56.1,
+     79.43
+    ]
+   },
+   {
+    "start": 2,
+    "arm": "head",
+    "fibonacci_raw_tok_s": 19.711,
+    "gpu_chat_no_think_tok_s": 19.737,
+    "four_streams_code_mean_gap_ms": 203.76,
+    "four_streams_chat_mean_gap_ms": 204.46,
+    "startup_verify_window_ms": [
+     55.86,
+     81.09
+    ]
+   },
+   {
+    "start": 3,
+    "arm": "head",
+    "fibonacci_raw_tok_s": 19.551,
+    "gpu_chat_no_think_tok_s": 19.575,
+    "four_streams_code_mean_gap_ms": 204.8,
+    "four_streams_chat_mean_gap_ms": 205.51,
+    "startup_verify_window_ms": [
+     57.36,
+     79.49
+    ]
+   },
+   {
+    "start": 4,
+    "arm": "base",
+    "fibonacci_raw_tok_s": 19.593,
+    "gpu_chat_no_think_tok_s": 19.639,
+    "four_streams_code_mean_gap_ms": 204.14,
+    "four_streams_chat_mean_gap_ms": 205.1,
+    "startup_verify_window_ms": [
+     56.5,
+     80.85
+    ]
+   }
+  ]
+ }
 }
