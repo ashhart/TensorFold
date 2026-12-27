@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5: a stream whose drafts were all turned down drafts again when its wait ends instead of waiting twice as long without a probe (#12203). Thanks to @Bizuayeu.
+
 - metal: Muse Glimmer 1.5 greedy grammar-masked draws apply the grammar mask and take the argmax on the GPU inside the command buffer; sampled draws stay on the host and tokens match main (#10964). Thanks to @mrv777.
 
 - ERNIE 5.5 at two ranks: rank 1 polls up to 100 ms for rank 0's next call before sleeping, improving decode speed (~1%) and start-to-start steadiness (uses one extra CPU core on rank 1 while decoding; `TF_TP_PLAN_LINK=tcp` restores blocking wait) (#12206). Thanks to @Bizuayeu.
