@@ -154,7 +154,9 @@ pub fn selectFrom(cfg: Config, b: *bootstrap.Bootstrap, ports: []const rv.Port, 
     var lists: [bootstrap.max_ranks][]const [4]u8 = undefined;
     var n_peer: usize = 0;
     var n_list: usize = 0;
-    for (all, 0..) |blob, r| if (r != b.rank) {
+    // a four-rank relay ring is cabled only to its two neighbours: the opposite rank's ports are reached through them
+    const far: ?usize = if (cfg.roce_relay and b.world == 4) (b.rank + 2) % 4 else null;
+    for (all, 0..) |blob, r| if (r != b.rank and r != far) {
         const k = decode(blob, peer[n_peer..]);
         lists[n_list] = peer[n_peer..][0..k];
         n_list += 1;
