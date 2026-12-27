@@ -319,6 +319,17 @@ test "MXFP8 rows widen to bf16 exactly, and a value bf16 cannot hold is refused"
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
 }
 
+test "MXFP8 rows widen each 32-input block by its own scale, a row alone as among others" {
+    const codes: [2 * 64]u8 = @splat(0x38); // 1.0
+    const p: Mxfp8 = .{ .n = 2, .k = 64, .codes = &codes, .scales = &.{ 127, 128, 126, 129 } };
+    const want = [4]u16{ 0x3f80, 0x4000, 0x3f00, 0x4080 }; // 1, 2, 0.5 and 4
+    var out: [2 * 64]u16 = undefined;
+    try bf16Rows(p, 0, 2, &out);
+    for (out, 0..) |v, i| try testing.expectEqual(want[i / 32], v);
+    try bf16Rows(p, 1, 2, out[0..64]);
+    for (out[0..64], 0..) |v, i| try testing.expectEqual(want[2 + i / 32], v);
+}
+
 test "MXFP8 shares reject reversed bounds and overflowing stacked or padded geometry before packing" {
     const max = std.math.maxInt(usize);
     const p: Mxfp8 = .{ .n = max, .k = 64, .codes = &.{}, .scales = &.{} };
