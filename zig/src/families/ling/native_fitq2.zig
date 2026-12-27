@@ -244,6 +244,14 @@ pub const Store = struct {
         return if (validTensorSpan(loc, mem.len, want_bytes)) loc else null;
     }
 
+    /// Page-rounded `bufferNoCopy` span over a verified shard mapping, or null if it cannot be reused directly.
+    pub fn verifiedNoCopySpan(mem: []const u8, has_mmap: bool, page: usize) ?usize {
+        if (mem.len == 0 or page == 0 or !std.math.isPowerOfTwo(page) or (@intFromPtr(mem.ptr) % page) != 0) return null;
+        if ((mem.len % page) == 0) return mem.len;
+        if (!has_mmap) return null;
+        return (std.math.add(usize, mem.len, page - 1) catch return null) & ~(page - 1);
+    }
+
     fn ensureMapped(self: *Store, device: mtl.Device, file_idx: u16) !mtl.Buffer {
         if (file_idx >= self.container.files.len) return error.BadShardIndex;
         if (self.bufs[file_idx]) |b| return b;
@@ -251,8 +259,9 @@ pub const Store = struct {
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
         const page = std.heap.pageSize();
         const mem = f.map.memory;
-        if (mem.len > 0 and (@intFromPtr(mem.ptr) % page) == 0 and (mem.len % page) == 0) {
-            if (device.bufferNoCopy(@constCast(mem.ptr), mem.len, opts)) |buf| {
+        const has_mmap = f.snapshot == null and f.map.section != null;
+        if (verifiedNoCopySpan(mem, has_mmap, page)) |span| {
+            if (device.bufferNoCopy(@constCast(mem.ptr), span, opts)) |buf| {
                 self.bufs[file_idx] = buf;
                 return buf;
             } else |_| {}
@@ -552,4 +561,40 @@ test "FITQ2 Store verifies signed manifest, shard sha256, tile_order, and quanti
         defer gpa.free(d);
         try t.expectError(error.BadTileOrder, Store.openIfPresent(gpa, io, d));
     }
+}
+
+test "FITQ2 ensureMapped reuses non-page-multiple verified mmap without a second mapping" {
+    const t = std.testing;
+    const page: usize = 16384;
+    const aligned: [*]const u8 = @ptrFromInt(page * 4);
+    try t.expectEqual(@as(?usize, null), Store.verifiedNoCopySpan(aligned[0..0], true, page));
+    try t.expectEqual(@as(?usize, null), Store.verifiedNoCopySpan(@as([*]const u8, @ptrFromInt(page * 4 + 8))[0..page], true, page));
+    try t.expectEqual(@as(?usize, page), Store.verifiedNoCopySpan(aligned[0..page], false, page));
+    try t.expectEqual(@as(?usize, null), Store.verifiedNoCopySpan(aligned[0 .. page + 77], false, page));
+    try t.expectEqual(@as(?usize, page * 2), Store.verifiedNoCopySpan(aligned[0 .. page + 77], true, page));
+    try t.expectEqual(@as(?usize, null), Store.verifiedNoCopySpan(aligned[0 .. std.math.maxInt(usize) - 7], true, page));
+    if (comptime builtin.os.tag != .macos) return;
+    const device = mtl.Device.init() catch return;
+    defer device.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const total = std.heap.pageSize() + 77;
+    const raw = try t.allocator.alloc(u8, total);
+    defer t.allocator.free(raw);
+    @memset(raw, 0x5A);
+    std.mem.writeInt(u64, raw[0..8], 2, .little);
+    @memcpy(raw[8..10], "{}");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "odd.safetensors", .data = raw });
+    const path = try tmp.dir.realPathFileAlloc(t.io, "odd.safetensors", t.allocator);
+    defer t.allocator.free(path);
+    const StFile = std.meta.Elem(@TypeOf(@as(fitq2.Container, undefined).files));
+    var files = [_]StFile{try StFile.open(t.allocator, t.io, path)};
+    defer files[0].close(t.io);
+    var bufs = [_]?mtl.Buffer{null};
+    var fallbacks = [_]?mtl.MappedFile{null};
+    var store: Store = .{ .gpa = t.allocator, .io = t.io, .container = .{ .gpa = t.allocator, .files = &files, .head = undefined }, .bufs = &bufs, .fallback_maps = &fallbacks };
+    const buf = try store.ensureMapped(device, 0);
+    defer buf.deinit();
+    try t.expect(fallbacks[0] == null and @intFromPtr(files[0].map.memory.ptr) == @intFromPtr(buf.contents()));
+    try t.expectEqual(std.mem.alignForward(usize, total, std.heap.pageSize()), buf.length());
 }
