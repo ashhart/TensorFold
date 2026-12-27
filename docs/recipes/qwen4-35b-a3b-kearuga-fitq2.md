@@ -1,0 +1,75 @@
+# Qwen4-35B-A3B Kearuga FITQ 2.0 (5.70 bpw) on one CUDA GPU
+
+[0xWhiteMage/Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw](https://huggingface.co/0xWhiteMage/Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw)
+is a clean-base `Qwen4-35B-A3B` quantized with FITQ 2.0 at 5.70 bpw: 20 shards, 63.8 GiB on disk,
+24.82 GiB of text decoder weights (25.64 GiB including vision and MTP) and a 38.15 GiB exact-BF16
+PLE n-gram table that is host-mapped, not copied to the GPU.
+
+This branch adds the FITQ 2.0 reader, verifier and `qwen4_moe` kernels (CUDA and Metal) that serve
+this container through the native engine (`families/qwen4`). The global quant method is inferred from
+the folder's `fitq_manifest.json` and `config.json` (`quantization_config.quant_method == "fitq"`);
+no flag selects it.
+
+## Build
+
+Zig 0.17.0 and a CUDA 13 nvcc are required (`.zig-version`, `zig/build/cuda_compiler.zig`):
+
+```sh
+zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc
+# -> zig-out/native/bin/tensorfold-native
+```
+
+Use the plain `-Dgpu` build. Do **not** add `-Dflashnext-qwen4-moe`: FITQ 2.0 routes only through
+`families/qwen4`, and the `-Dgpu` product set refuses that option.
+
+## Fetch the pack
+
+```sh
+hf download 0xWhiteMage/Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw \
+  --local-dir ./Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw
+```
+
+The folder carries `fitq_manifest.json`, `model-00001..00020-of-00020.safetensors`,
+`model.safetensors.index.json`, `config.json` and the tokenizer files. `python -m fitq.cli verify .`
+reports PASS (33,164 payload hashes; weights SHA-256 `d8685f46…`).
+
+## Serve
+
+```sh
+zig-out/native/bin/tensorfold-native serve ./Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw \
+  --name kearuga-fitq2 \
+  --parallel 1 \
+  --context 8192 \
+  --temperature 0 \
+  --no-drafts
+```
+
+- **Context.** For FITQ 2.0 on CUDA the default context is 8,192 tokens (`qwen4_cuda.zig`). Pass
+  `--context 0` for the trained context, or an explicit value for a larger window.
+- **Drafts.** `--no-drafts` skips the MTP head. MTP weights are refused for FITQ checkpoints
+  (`device_weights.zig`: “FITQ MTP weights”); without the flag the server logs
+  `Qwen4: MTP drafting is off …` and continues with copied drafts. `--no-drafts` keeps the log clean
+  and decode deterministic.
+- **No FITQ-specific environment variable** is required. Optional Qwen4 settings:
+  `TF_QWEN4_FUSED_ARGMAX=1` (fused BF16 LM-head greedy argmax), `TF_QWEN4_PLE_HOST_MIB=N` (cap
+  resident mapped PLE pages), `TF_QWEN4_PROFILE=N` (diagnostics). `TF_QWEN4_LAZY_MAPS=1` is refused
+  for FITQ 2.0.
+- **Tokenizer.** The pack ships its own tokenizer files (`tokenizer_config.json`, `tiktoken.model`,
+  `tokenization_qwen4.py`), so the bundled `qwen4-ultra` assets are not needed. A `-Dgpu` source
+  build does not install them; if you serve a pack without root tokenizer files, copy
+  `tokenizer.json` (SHA-256 `acfb8b5f…83262e`) and `chat_template.jinja`
+  (`33d8fe1c…eb958e0`) into `zig-out/native/share/tensorfold/tokenizers/qwen4-ultra/`.
+
+## Status
+
+- Branch `combined-kearuga-fitq2` (this repository) adds the FITQ 2.0 container reader/verifier, the
+  16-code decoder (`fq0p5`…`fq6`, `plain8`) and the Qwen4 FITQ 2.0 CUDA engine (A8 activations,
+  M=1 graph decode, wide prefill; `fq5p5` across decode, prefill and MoE kernels; `plain8_u1` NW=8
+  prefetch). Host/contract tests: `zig build test-qwen4-cuda-fitq-host`,
+  `zig build test-fitq-cuda-host`.
+- The same branch carries the Metal FITQ 2.0 kernel stack and its contract doc,
+  [metal-fitq2.md](metal-fitq2.md).
+- No published serving-speed measurement is recorded for this pack yet; the recipe above is the
+  configuration prepared for review.
+- Upstream repository: `ashhart/TensorFold`. This recipe lives on a Kearuga branch, not an upstream
+  release.
