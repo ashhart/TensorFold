@@ -80,6 +80,7 @@ pub const Kernels = struct {
     csa_score: mtl.Pipeline,
     csa_topk: mtl.Pipeline,
     mla_sparse_attend: mtl.Pipeline,
+    csa_window: @import("native_csa_window.zig").Pipes,
     fp8_moe_gu: mtl.Pipeline,
     fp8_moe_down: mtl.Pipeline,
     fp8_moe_down_f32: mtl.Pipeline,

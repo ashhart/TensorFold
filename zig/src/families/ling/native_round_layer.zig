@@ -281,7 +281,7 @@ fn encodeMlaAttention(k: *const kernels.Kernels, g: *const Graph, sc: *const Scr
                 }
                 var sp_a = csa_a;
                 sp_a.rows = rc;
-                k.mlaSparseAttend(e, q_sub, qlat_sub, mr_sub, sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), olat_sub, sp_a);
+                k.csa_window.attend(k, e, sc.ref("csa_scores"), sc.csa_scores_floats, q_sub, qlat_sub, mr_sub, sc.ref("csa_top_blocks").at(@as(usize, r0) * c.indexBudget() * 4), sc.ref("csa_top_counts").at(@as(usize, r0) * 4), olat_sub, sp_a);
                 e.barrier();
             } else {
                 var sub_ma = ma;

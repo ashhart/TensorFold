@@ -158,6 +158,11 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     k.csa_score = try tracked.init(device, lib_csa, "tf_ling_csa_score");
     k.csa_topk = try tracked.init(device, lib_csa, "tf_ling_csa_topk");
     k.mla_sparse_attend = try tracked.init(device, lib_csa, "tf_ling_mla_sparse_attend");
+    k.csa_window = .{
+        .scores = try tracked.init(device, lib_csa, "tf_ling_csa_key_scores"),
+        .weights = try tracked.init(device, lib_csa, "tf_ling_csa_key_weights"),
+        .sums = try tracked.init(device, lib_csa, "tf_ling_csa_key_sums"),
+    };
 
     const lib_fp8 = try mtl.Library.fromSource(device, sources.moe_fp8_nax, mtl.CompileOptions.mlx());
     defer lib_fp8.deinit();
@@ -237,5 +242,6 @@ pub fn deinitKernels(k: anytype) void {
         "csa_rope_q",        "csa_score",        "csa_topk",              "mla_sparse_attend",
         "fp8_moe_gu",        "fp8_moe_down",     "fp8_moe_down_f32",      "fp8_ep_merge",
         "fp8_moe_plan",      "fp8_moe_reduce",   "fp8_moe_reduce_f32",    "add_rms_norm",
+        "csa_window",
     }) |f| @field(k, f).deinit();
 }
