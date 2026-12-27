@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const pages = @import("cuda_pages.zig");
+const lane = @import("cuda_cache_lane.zig");
 const E = @import("cuda_engine.zig").Engine;
 const D = cuda.paging_test_device.Device;
 const t = std.testing;
@@ -57,6 +58,39 @@ test "Qwen pieces: no two free pages side by side, a lane still opens on its sta
     while (id < total) : (id += 2) try p.pool.drop(id);
     try t.expectEqual(load, p.pool.census());
     try t.expect(p.pool.idle());
+}
+
+test "Qwen pieces: a one-row window not kept rolls a pool lane's state back from its copy, a piece at a time" {
+    var d = D.driver();
+    var e = engine(&d);
+    defer cuda.completion.drain(&d, e.stream, "the test driver must drain before it leaves");
+    const tokens = 64;
+    const l = pages.layout(&e, 64, tokens, 0, 0, try pages.statePieces(t.allocator, &e, tokens));
+    const p = try pages.Pages.init(t.allocator, &e, l, 64, 0, 1, 2 * l.need(1, 0, pages.window_rows));
+    defer p.deinit();
+    const c = try p.open(1, 0);
+    const n = lane.parts(c, e.g);
+    try t.expectEqual(2 * e.g.deltas(), n);
+    // each part's state and copy bytes its own, so a copy from anywhere but its own copy part leaves a mismatch
+    for (0..n) |i| {
+        @memset(D.bytes(lane.part(c, e.g, i, false).dev, lane.part(c, e.g, i, false).len), @intCast(0x10 + i));
+        @memset(D.bytes(lane.part(c, e.g, i, true).dev, lane.part(c, e.g, i, true).len), @intCast(0x80 + i));
+    }
+    const at = c.len;
+    c.advanced(1, true, true);
+    const before = D.dtods;
+    try c.keep(&e, &.{});
+    try t.expectEqual(n, D.dtods - before);
+    try t.expectEqual(at, c.len);
+    try t.expect(c.last == null);
+    for (0..n) |i| {
+        const s = lane.part(c, e.g, i, false);
+        const k = lane.part(c, e.g, i, true);
+        try t.expect(s.dev != k.dev);
+        for (D.bytes(s.dev, s.len)) |b| try t.expectEqual(@as(u8, @intCast(0x80 + i)), b);
+        for (D.bytes(k.dev, k.len)) |b| try t.expectEqual(@as(u8, @intCast(0x80 + i)), b);
+    }
+    try t.expect(p.close(c));
 }
 
 test "Qwen pieces: a page below the largest state piece is refused by name at load" {
