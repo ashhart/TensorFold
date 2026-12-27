@@ -354,7 +354,7 @@ pub fn build(b: *std.Build) void {
         const admission_empty = b.addWriteFiles().add("admission-compile-only.metallib", "");
         admission_mods.sources.addImport("nemotron_packed_metallib", embedded(b, admission_empty, "nemotron_packed.metallib"));
         @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes, build_options_module);
-        @import("zig/build/muse_glimmer_q4k_host.zig").compileMetal(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes);
+        @import("zig/build/muse_glimmer_myelin_host.zig").compileMetalHosts(b, admission_target, admission_mods, admission_empty, myelin_opt.has_muse_glimmer);
         @import("zig/build/entropy_load_host.zig").compileMetal(b, admission_target, admission_mods.engine);
         @import("zig/build/minimax_forward_host.zig").metalBinding(b, admission_target, admission_mods.engine, test_step);
     }
