@@ -95,7 +95,6 @@ fn workerCopies(indexed: bool) !void {
     defer core.deinit();
     var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 2 });
     host.min_match = 3;
-    try host.start();
     var stopped = false;
     defer if (!stopped) host.stop();
     var prompt: [120]u32 = undefined;
@@ -103,6 +102,7 @@ fn workerCopies(indexed: bool) !void {
     const req: api.Request = .{ .prompt = &prompt, .max_tokens = 80 };
     var boxes: [2]Box = .{ .{}, .{} };
     for (&boxes, 1..) |*b, id| try host.engine().submit(@intCast(id), &req, .{ .ctx = b, .event = Box.event });
+    try host.start(); // both are queued, so their shared rounds end together
     for (&boxes) |*b| try b.wait();
     host.stop();
     stopped = true;
