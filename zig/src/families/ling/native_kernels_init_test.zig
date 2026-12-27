@@ -1,0 +1,121 @@
+//! Counting-fake host ownership tests for Bf16NaxPipes.load and initKernels partial-failure cleanup.
+const std = @import("std");
+const fake = @import("metal");
+const init_mod = @import("native_kernels_init.zig");
+
+const FakeKernels = struct {
+    rows_bf16: [4]fake.Pipeline,
+    rows_f32: [4]fake.Pipeline,
+    interleave: fake.Pipeline,
+    rms_norm: fake.Pipeline,
+    add2: fake.Pipeline,
+    embed: fake.Pipeline,
+    argmax: fake.Pipeline,
+    kda: fake.Pipeline,
+    kda_prefill_prep: fake.Pipeline,
+    kda_prefill_scan: fake.Pipeline,
+    kda_prefill_onorm: fake.Pipeline,
+    kda_vsplit2_scan: fake.Pipeline,
+    kda_dec_onorm: fake.Pipeline,
+    mla_cache: fake.Pipeline,
+    mla_qlat: fake.Pipeline,
+    mla_attend: fake.Pipeline,
+    mla_merge: fake.Pipeline,
+    mla_uv: fake.Pipeline,
+    mla_rope_cache: fake.Pipeline,
+    mla_rope_q: fake.Pipeline,
+    mla_gate_expand: fake.Pipeline,
+    ling_route: fake.Pipeline,
+    swiglu: fake.Pipeline,
+    fp8_dequant: fake.Pipeline,
+    bf16_moe_gu: fake.Pipeline,
+    bf16_moe_down_combine: fake.Pipeline,
+    csa_update_keys: fake.Pipeline,
+    csa_rope_q: fake.Pipeline,
+    csa_score: fake.Pipeline,
+    csa_topk: fake.Pipeline,
+    mla_sparse_attend: fake.Pipeline,
+    fp8_moe_gu: fake.Pipeline,
+    fp8_moe_down: fake.Pipeline,
+    fp8_moe_down_f32: fake.Pipeline,
+    fp8_ep_merge: fake.Pipeline,
+    fp8_moe_plan: fake.Pipeline,
+    fp8_moe_reduce: fake.Pipeline,
+    fp8_moe_reduce_f32: fake.Pipeline,
+    fp8_moe_gu_nax: ?fake.Pipeline = null,
+    fp8_moe_down_nax: ?fake.Pipeline = null,
+    add_rms_norm: fake.Pipeline,
+    bf16_gemv: [5]fake.Pipeline,
+    bf16_ksplit: [5]fake.Pipeline,
+    bf16_gemv_f32: [5]fake.Pipeline,
+    bf16_ksplit_f32: [5]fake.Pipeline,
+    bf16_nax: ?init_mod.Bf16NaxPipes = null,
+    mla_qlat_nax: ?fake.Pipeline = null,
+    sample_full: ?fake.Pipeline = null,
+};
+
+fn expectClean() !void {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 0), fake.live_pools);
+    try t.expectEqual(@as(usize, 0), fake.live_libs);
+    try t.expectEqual(@as(usize, 0), fake.live_pipes);
+    try t.expectEqual(@as(usize, 0), fake.double_frees);
+}
+
+test "Bf16NaxPipes.load releases all previously loaded pipelines on every failure point" {
+    const t = std.testing;
+    fake.reset(false);
+    try t.expect(init_mod.Bf16NaxPipes.load(.{}, true) == null);
+    try expectClean();
+
+    fake.reset(true);
+    try t.expect(init_mod.Bf16NaxPipes.load(.{}, false) == null);
+    try expectClean();
+
+    fake.reset(true);
+    fake.fail_lib_at = 0;
+    try t.expect(init_mod.Bf16NaxPipes.load(.{}, true) == null);
+    try expectClean();
+
+    for (0..4) |k| {
+        fake.reset(true);
+        fake.fail_opt_at = k;
+        try t.expect(init_mod.Bf16NaxPipes.load(.{}, true) == null);
+        try expectClean();
+    }
+
+    fake.reset(true);
+    var pipes = init_mod.Bf16NaxPipes.load(.{}, true).?;
+    try t.expectEqual(@as(usize, 4), fake.live_pipes);
+    pipes.deinit();
+    try expectClean();
+}
+
+test "initKernels releases all previously loaded pipelines on every library or pipeline failure" {
+    const t = std.testing;
+    for ([_]bool{ false, true }) |metal4| {
+        fake.reset(metal4);
+        var full = try init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4);
+        const total_pipes = fake.pipe_calls;
+        const mandatory_libs: usize = 10;
+        try t.expect(total_pipes > 0);
+        try t.expectEqual(@as(usize, 0), fake.live_libs);
+        try t.expectEqual(@as(usize, 0), fake.live_pools);
+        init_mod.deinitKernels(&full);
+        try expectClean();
+
+        for (0..mandatory_libs) |lib_fail| {
+            fake.reset(metal4);
+            fake.fail_lib_at = lib_fail;
+            try t.expectError(error.LibraryFailed, init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4));
+            try expectClean();
+        }
+
+        for (0..total_pipes) |pipe_fail| {
+            fake.reset(metal4);
+            fake.fail_pipe_at = pipe_fail;
+            try t.expectError(error.PipelineFailed, init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4));
+            try expectClean();
+        }
+    }
+}
