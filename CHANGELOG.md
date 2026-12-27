@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GGUF: project dense FP16 weights four rows at a time on the CPU, keeping each row's FP64 column-order sum (#12120). Thanks to @joshuaswarren.
+
 - Prompt Cache: check the last token and splice usability before comparing whole prefixes in snapshot lookup (#12119). Thanks to @joshuaswarren.
 
 - quant: decode block-FP8 e4m3 codes through a 256-entry table in scale-block tiles, bit-identical to the scalar decode (#12118). Thanks to @joshuaswarren.
