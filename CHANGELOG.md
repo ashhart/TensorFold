@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- UE8M0 codec: plan, pack and decode scale rows 16 at a time with vectors and lookup tables, and check high-base deltas on the packed bytes; encoded bytes, errors and decoded rows are unchanged (#12138). Thanks to @joshuaswarren.
+
 - server(recipient_reply): thinking budget, thinking reserve and loop guard now act on Muse recipient replies: a thought is closed with `<|eom|><|start|>assistant` and its budget counts from the end of its ` to=self` header; replies that skip the thought, requests under a grammar, and models whose `<|eom|>` ends the reply are left alone (#12175). Thanks to @whes1015.
 
 - perf(qwen4): opt-in `TF_QWEN4_PLE_POPULATE=1` prefaults the mapped FP8 PLE n-gram table once at Linux CUDA load with `MADV_POPULATE_READ`; rows and tokens are unchanged, and it is refused by name with `TF_QWEN4_PLE_HOST_MIB` or `TF_PLE_READAHEAD=0` (#8441). Thanks to @jschmied.
