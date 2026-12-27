@@ -19,14 +19,15 @@ comptime {
 }
 
 const forms = controls.expert_forms;
+const sets = ref.sets;
 
 fn parts(w: Which) usize {
     return if (w == .gate_up) 8 else 6;
 }
 
-/// The reference's own count of roundings replaces this one, which only has to be no smaller.
-fn depth(s: c.Shape) usize {
-    return 28 + s.k / 128;
+/// Not read: `reference` counts each output's roundings itself, and `bounds` hands its bound on.
+fn depth(_: c.Shape) usize {
+    return 0;
 }
 
 /// rows, n, k: pairs, outputs a pair and inputs a sum. Gate and up are two outputs of one launch.
@@ -42,14 +43,14 @@ pub fn spec(w: Which) c.Spec {
         .sums = .{ .exact = false },
         .tiles = .{ .{ .size = 5 }, block, .{ .size = 1024, .step = 128, .min = 128 } },
         .served = switch (w) {
-            .gate_up => &.{ .{ .rows = 15, .n = 256, .k = 1024 }, .{ .rows = 8, .n = 128, .k = 4096 } },
-            .down => &.{ .{ .rows = 15, .n = 256, .k = 1280 }, .{ .rows = 8, .n = 4096, .k = 1280 } },
+            .gate_up => &.{ .{ .rows = ref.all_runs, .n = 256, .k = 1024 }, .{ .rows = 8, .n = 128, .k = 4096 } },
+            .down => &.{ .{ .rows = ref.all_runs, .n = 256, .k = 1280 }, .{ .rows = 8, .n = 4096, .k = 1280 } },
         },
     };
 }
 
-/// One rate's buffers, and the slots, their number and the output of each set of forms.
-const Bound = struct { words: Ref, scales: Ref, descs: Ref, x: [2]Ref, out: [forms.len]Ref };
+/// One rate's buffers, and the slots, their number and the output of each set of launches.
+const Bound = struct { words: Ref, scales: Ref, descs: Ref, x: [2]Ref, out: [sets.len]Ref };
 
 pub const Probe = struct {
     a: std.mem.Allocator,
@@ -62,8 +63,8 @@ pub const Probe = struct {
     fill: g.Fill = .random,
     in: [ref.rates]ref.Experts = undefined,
     bound: [ref.rates]Bound = undefined,
-    slots: [forms.len]Ref = undefined,
-    nslots: [forms.len]Ref = undefined,
+    slots: [sets.len]Ref = undefined,
+    nslots: [sets.len]Ref = undefined,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, which: Which, control: bool) !Probe {
         const text = try controls.expertText(a, control);
@@ -102,7 +103,7 @@ pub const Probe = struct {
         return if (p.which == .gate_up) 2 else 1;
     }
 
-    /// Output values of one rate and one set of forms.
+    /// Output values of one rate and one set of launches.
     fn one(p: *const Probe) usize {
         return p.sides() * p.shape.rows * p.shape.n;
     }
@@ -119,8 +120,8 @@ pub const Probe = struct {
         p.fill = fill;
         var prng = std.Random.DefaultPrng.init(seed);
         const table = try a.alloc(u32, s.rows * 3);
-        for (ref.most, &p.slots, &p.nslots) |most, *slots, *nslots| {
-            const n = [1]u32{ref.slots(s.rows, most, table)};
+        for (sets, &p.slots, &p.nslots) |set, *slots, *nslots| {
+            const n = [1]u32{ref.slots(s.rows, set.most, table)};
             slots.* = try p.give(table);
             nslots.* = try p.give(&n);
         }
@@ -149,7 +150,7 @@ pub const Probe = struct {
         const pass = p.rig.begin();
         const e = pass.e;
         const threads = mtl.Size.of(32 * parts(p.which), 1, 1);
-        for (&p.bound) |b| for (0..forms.len) |set| for ([_]usize{ 0, set }, 0..) |form, i| {
+        for (&p.bound) |b| for (sets, 0..) |x, set| for ([_]usize{ 0, x.form }, 0..) |form, i| {
             // slots of one pair go to m1 in every set, as in the engine
             if (i == 1 and set == 0) continue;
             e.setPipeline(p.pipes[form]);
@@ -172,15 +173,15 @@ pub const Probe = struct {
     }
 
     pub fn count(p: *Probe) usize {
-        return ref.rates * forms.len * p.one();
+        return ref.rates * sets.len * p.one();
     }
 
     fn eval(p: *Probe, acc: c.Accum, order: g.Order, want: []f64, allow: ?[]f64) !void {
         const n = p.one();
         for (&p.in, 0..) |*x, i| {
-            const at = i * forms.len * n;
+            const at = i * sets.len * n;
             try x.eval(p.a, acc, order, want[at..][0..n], if (allow) |l| l[at..][0..n] else null);
-            for (1..forms.len) |set| {
+            for (1..sets.len) |set| {
                 @memcpy(want[at + set * n ..][0..n], want[at..][0..n]);
                 if (allow) |l| @memcpy(l[at + set * n ..][0..n], l[at..][0..n]);
             }

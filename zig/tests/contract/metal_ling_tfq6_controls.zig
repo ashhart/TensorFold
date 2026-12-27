@@ -1,4 +1,4 @@
-//! Planted controls for Ling's TFQ6 kernels: one source edit a kernel, which gate 3 must report.
+//! Planted controls for Ling's TFQ6 kernels: one source edit a kernel, which gate 3 or 4 must report.
 const std = @import("std");
 const contract = @import("contract");
 const ling = @import("ling_metal");

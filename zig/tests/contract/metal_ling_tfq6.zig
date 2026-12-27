@@ -24,19 +24,8 @@ const one_row = "tfq6_decode_m1_a16_bf16";
 const plan_rule = "ids are integers, so no NaN reaches it; a NaN row's empty picks repeat expert 0, which then takes several slots";
 const swiglu_rule = "Metal's min, max and clamp take the number over a NaN: with a limit a NaN SiLU is the limit; a block still NaN or infinite at the end is stored as -65504 or its infinity's sign of 65504";
 
-fn dense(s: c.Shape) usize {
-    return 64 + s.k / 128 + 12; // a block's 64 terms a lane, the fold, a scale, the lanes' sum and the rotation
-}
-
-fn rotation(_: c.Shape) usize {
-    return 10;
-}
-
-fn weighted(s: c.Shape) usize {
-    return s.k + 1;
-}
-
-fn none(_: c.Shape) usize {
+/// Not read: `reference` counts each output's roundings itself, and `bounds` hands its bound on.
+fn depth(_: c.Shape) usize {
     return 0;
 }
 
@@ -44,12 +33,12 @@ fn none(_: c.Shape) usize {
 pub fn spec(w: Which) c.Spec {
     const block: c.Tile = .{ .size = 128, .step = 64, .min = 64 };
     var s: c.Spec = switch (w) {
-        .rows => .{ .name = "", .accum = .f32, .depth = dense, .out = .bf16, .replaces = one_row, .sums = .{ .exact = false }, .tiles = .{ .{ .size = 8 }, block, .{ .size = 128, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 576, .k = 512 }, .{ .rows = 2, .n = 128, .k = 4096 }, .{ .rows = 33, .n = 576, .k = 1024 } } },
-        .split => .{ .name = "", .accum = .f32, .depth = dense, .out = .bf16, .replaces = one_row, .sums = .{ .exact = false }, .tiles = .{ .{ .size = 8 }, block, .{ .size = 1024, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 576, .k = 512 }, .{ .rows = 8, .n = 128, .k = 4096 }, .{ .rows = 6, .n = 128, .k = 8192 } } },
-        .split_out => .{ .name = "", .accum = .f32, .depth = rotation, .out = .bf16, .tiles = .{ .{}, block, .{} }, .served = &.{ .{ .rows = 8, .n = 576, .k = 128 }, .{ .rows = 1, .n = 1536, .k = 128 } } },
-        .plan => .{ .name = "", .accum = .none, .depth = none, .out = .raw, .nan = .{ .stated = plan_rule }, .tiles = .{ .{ .size = 32 }, .{}, .{ .size = 256, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 8, .k = 512 }, .{ .rows = 1, .n = 8, .k = 512 }, .{ .rows = 3, .n = 8, .k = 512 }, .{ .rows = 64, .n = 8, .k = 512 } } },
-        .swiglu => .{ .name = "", .accum = .f32, .depth = rotation, .out = .f16, .nan = .{ .stated = swiglu_rule }, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = "BF16 steps between its two rotations hide their sums' error; split_out proves the same rotation" }, .tiles = .{ .{}, .{ .size = 128, .step = 128, .min = 128 }, .{} }, .served = &.{ .{ .rows = 8, .n = 1280, .k = 128 }, .{ .rows = 64, .n = 1280, .k = 128 } } },
-        .sum => .{ .name = "", .accum = .f32, .depth = weighted, .out = .bf16, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 4096, .k = 8 }, .{ .rows = 1, .n = 4096, .k = 8 } } },
+        .rows => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .replaces = one_row, .sums = .{ .exact = false }, .tiles = .{ .{ .size = 8 }, block, .{ .size = 128, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 576, .k = 512 }, .{ .rows = 2, .n = 128, .k = 4096 }, .{ .rows = 33, .n = 576, .k = 1024 } } },
+        .split => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .replaces = one_row, .sums = .{ .exact = false }, .tiles = .{ .{ .size = 8 }, block, .{ .size = 1024, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 576, .k = 512 }, .{ .rows = 8, .n = 128, .k = 4096 }, .{ .rows = 6, .n = 128, .k = 8192 } } },
+        .split_out => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .tiles = .{ .{}, block, .{} }, .served = &.{ .{ .rows = 8, .n = 576, .k = 128 }, .{ .rows = 1, .n = 1536, .k = 128 } } },
+        .plan => .{ .name = "", .accum = .none, .depth = depth, .out = .raw, .nan = .{ .stated = plan_rule }, .tiles = .{ .{ .size = 32 }, .{}, .{ .size = 256, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 8, .k = 512 }, .{ .rows = 1, .n = 8, .k = 512 }, .{ .rows = 3, .n = 8, .k = 512 }, .{ .rows = 64, .n = 8, .k = 512 } } },
+        .swiglu => .{ .name = "", .accum = .f32, .depth = depth, .out = .f16, .nan = .{ .stated = swiglu_rule }, .sums = .{ .exact = false }, .tiles = .{ .{}, .{ .size = 128, .step = 128, .min = 128 }, .{} }, .served = &.{ .{ .rows = 8, .n = 1280, .k = 128 }, .{ .rows = 64, .n = 1280, .k = 128 } } },
+        .sum => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 4096, .k = 8 }, .{ .rows = 1, .n = 4096, .k = 8 } } },
     };
     s.name = switch (w) {
         inline else => |x| "metal ling tfq6 " ++ comptime controls.function(x),
@@ -253,7 +242,7 @@ pub const Probe = struct {
         try p.rig.finish(pass);
     }
 
-    /// The shared one-row kernel's bytes, a row a launch, at every rate.
+    /// The shared one-row kernel's bytes, a row a launch, at every rate, held to the float64 products too.
     pub fn replaced(p: *Probe) ![]const u8 {
         const s = p.shape;
         const pass = p.rig.begin();
@@ -266,6 +255,14 @@ pub const Probe = struct {
         try p.rig.finish(pass);
         p.baseline.clearRetainingCapacity();
         for (&p.bound) |b| try p.baseline.appendSlice(p.a, p.rig.bytes(b.base, s.rows * s.n * 2));
+        // equal bits alone would pass a fault that both kernels share
+        const n = p.count();
+        const buf = try p.a.alloc(f64, 2 * n);
+        defer p.a.free(buf);
+        try p.reference(buf[0..n], buf[n..]);
+        for (buf[0..n], buf[n..], 0..) |want, allow, i| {
+            if (!(@abs(c.read(.bf16, p.baseline.items, i) - want) <= allow)) return error.OneRowKernelLeavesFloat64;
+        }
         return p.baseline.items;
     }
 
