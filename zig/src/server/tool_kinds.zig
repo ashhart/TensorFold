@@ -211,6 +211,8 @@ fn resolvePointer(a: Allocator, root: Value, ref: []const u8) Allocator.Error!?V
         switch (current) {
             .object => current = current.object.get(name) orelse return null,
             .array => {
+                if (name.len > 1 and name[0] == '0') return null;
+                for (name) |c| if (!std.ascii.isDigit(c)) return null;
                 const index = std.fmt.parseInt(usize, name, 10) catch return null;
                 if (index >= current.array.len) return null;
                 current = current.array[index];
