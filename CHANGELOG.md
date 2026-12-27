@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+cuda(tfq6): dispatch short A8 narrow-expert windows (2..8 rows, inter <= 1024) one slot per block
+
 - `#11831` **HIP weight loading:** Stage host-to-device weight uploads across all six HIP loaders through a reusable 64 MiB pinned `HostBuffer` with automatic unstaged fallback (thanks `@ruuts`).
 
 - ERNIE 5.5: declare `snap_history_prefix` so a multi-turn thinking chat past half the prompt cache evicts the older turn state instead of stranding prefill at an earlier turn (#12233). Thanks to @Bizuayeu.
