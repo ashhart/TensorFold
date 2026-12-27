@@ -1,4 +1,4 @@
-//! ABBA bench: `zig run bench_fill_suffix.zig -O ReleaseFast -lc -- <len> <iters>` (A = old rescan, asserts equal).
+//! ABBA: `zig run bench_fill_suffix.zig -O ReleaseFast -lc -- <len> <iters> 16 4 32 8 [period]` (0 = random).
 const std = @import("std");
 const fill = @import("src/core/lanes/fill.zig");
 
@@ -32,7 +32,7 @@ fn seenA(have: []const fill.Proposal, next: []const u32) bool {
 fn same(want: []const fill.Proposal, got: []const fill.Proposal) bool {
     if (want.len != got.len) return false;
     for (want, got) |w, g| {
-        if (w.weight != g.weight or !std.mem.eql(u32, w.tokens, g.tokens)) return false;
+        if (w.weight != g.weight or w.recalled != g.recalled or !std.mem.eql(u32, w.tokens, g.tokens)) return false;
     }
     return true;
 }
@@ -53,11 +53,11 @@ pub fn main(init: std.process.Init) !void {
     const shortest: usize = if (args.len > 4) try std.fmt.parseInt(usize, args[4], 10) else 4;
     const span: usize = if (args.len > 5) try std.fmt.parseInt(usize, args[5], 10) else 32;
     const most: usize = if (args.len > 6) try std.fmt.parseInt(usize, args[6], 10) else 8;
+    const period: u32 = if (args.len > 7) try std.fmt.parseInt(u32, args[7], 10) else 0;
 
     var rng = std.Random.DefaultPrng.init(0x51ed274b);
     const ctx = try arena.alloc(u32, len);
-    // a low-vocabulary stream so suffixes actually repeat, like generated replies do
-    for (ctx) |*t| t.* = rng.random().uintLessThan(u32, 23);
+    for (ctx, 0..) |*t, i| t.* = if (period == 0) rng.random().uintLessThan(u32, 23) else @intCast(i % period);
 
     var a_ns: i128 = 0;
     var b_ns: i128 = 0;
@@ -93,7 +93,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     const calls = @as(i128, @intCast(iters * 2));
-    std.debug.print("len={d} iters={d}x2 longest={d} shortest={d} span={d} most={d}\n", .{ len, iters, longest, shortest, span, most });
+    std.debug.print("len={d} iters={d}x2 longest={d} shortest={d} span={d} most={d} period={d}\n", .{ len, iters, longest, shortest, span, most, period });
     std.debug.print("A(rescan)  total {d} us  mean {d} us/call\n", .{ @divTrunc(a_ns, 1000), @divTrunc(a_ns, calls * 1000) });
     std.debug.print("B(single)  total {d} us  mean {d} us/call\n", .{ @divTrunc(b_ns, 1000), @divTrunc(b_ns, calls * 1000) });
     if (a_ns > 0) std.debug.print("B is {d:.2}x A\n", .{@as(f64, @floatFromInt(a_ns)) / @as(f64, @floatFromInt(b_ns))});
