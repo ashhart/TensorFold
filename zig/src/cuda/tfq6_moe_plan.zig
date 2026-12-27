@@ -43,9 +43,10 @@ pub fn planMoeDispatch(l: moe.MoeLayer, take: usize, top_k: u32, act_bytes: usiz
     const smem_need = 2 * (gx_i8_b + gx_sc_b) + act_i8_b + act_sc_b;
     const use_a8_32 = l.prefers_a8 and act_fp32 and can_batch and take >= 17 and (act_i8_b + act_sc_b) <= act_bytes;
     const use_smem_dec = l.prefers_a8 and act_fp32 and take >= 1 and take <= 16 and smem_need <= act_bytes;
+    const apart = take <= apart_rows and l.inter <= apart_inter;
     const kind: MoeDispatchKind = if (l.prefers_a8) blk: {
         if (use_a8_32) break :blk if (smem_need <= act_bytes) .a8_32_pre else .a8_32;
-        if (use_smem_dec) break :blk if (take >= 2 and can_batch) .smem_dedup else .smem_solo;
+        if (use_smem_dec) break :blk if (take >= 2 and can_batch and !apart) .smem_dedup else .smem_solo;
         break :blk if (can_batch) .batch_a8 else .solo;
     } else if (can_batch and take >= 5)
         .batch_a16
@@ -75,6 +76,9 @@ pub fn planMoeDispatch(l: moe.MoeLayer, take: usize, top_k: u32, act_bytes: usiz
 
 /// Slots a plan lists (the planning block's threads).
 pub const max_slots = 512;
+/// An A8 window this short, of experts this narrow, runs a slot a block: sharing costs more than it saves.
+const apart_rows = 8;
+const apart_inter = 1024;
 /// Bytes a group takes in the plan (Tfq6Group).
 const group_bytes = 24;
 
