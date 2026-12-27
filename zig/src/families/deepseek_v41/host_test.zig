@@ -405,3 +405,56 @@ test "cold native headers preserve expert identity across three width classes on
     try testing.expectEqual(@as(usize, 0), r0.leftovers.len);
     try testing.expectEqual(@as(usize, 0), r1.leftovers.len);
 }
+
+test "a synthetic pack: markov_w1/w2 fallback, primary priority, and ignored compressor.ape" {
+    const a = testing.allocator;
+    const c = config.tiny();
+    var len: u64 = 0;
+    const base = try tinyPackLen(a, &c, "", "", &len);
+    defer a.free(base);
+
+    // 1. Alias-only pack (embed/head renamed to markov_w1/w2) + layers.2.attn.compressor.ape
+    const r1 = try std.mem.replaceOwned(u8, a, base, "mtp.1.markov_head.embed.weight", "mtp.1.markov_head.markov_w1.weight");
+    defer a.free(r1);
+    const r2 = try std.mem.replaceOwned(u8, a, r1, "mtp.1.markov_head.head.weight", "mtp.1.markov_head.markov_w2.weight");
+    defer a.free(r2);
+    const ape_bytes: u64 = 2 * 512 * 4;
+    const alias_json = try std.fmt.allocPrint(a, "{s},\"layers.2.attn.compressor.ape\":{{\"dtype\":\"F32\",\"shape\":[2,512],\"data_offsets\":[{d},{d}]}}}}", .{ r2[0 .. r2.len - 1], len, len + ape_bytes });
+    defer a.free(alias_json);
+    var p_alias = Pack.init(a);
+    defer p_alias.deinit();
+    try p_alias.addHeader("model.safetensors", alias_json, std.math.maxInt(u32));
+    var pl_alias = try plan.build(a, &c, &p_alias, .{ .rank = 0, .world = 2 });
+    defer pl_alias.deinit();
+    try testing.expectEqual(@as(usize, 0), pl_alias.leftovers.len);
+    var saw_w1 = false;
+    var saw_w2 = false;
+    for (pl_alias.dspark.?.natives) |n| {
+        if (std.mem.eql(u8, n.name, "mtp.1.markov_head.markov_w1.weight")) saw_w1 = true;
+        if (std.mem.eql(u8, n.name, "mtp.1.markov_head.markov_w2.weight")) saw_w2 = true;
+    }
+    try testing.expect(saw_w1 and saw_w2);
+
+    // 2. Both primary (embed/head) and alias (markov_w1/w2) present: primary must win
+    const mk_bytes: u64 = @as(u64, c.vocab) * c.dspark_markov_rank * 2;
+    const both_json = try std.fmt.allocPrint(
+        a,
+        "{s},\"mtp.1.markov_head.markov_w1.weight\":{{\"dtype\":\"BF16\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}},\"mtp.1.markov_head.markov_w2.weight\":{{\"dtype\":\"BF16\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}}}",
+        .{ base[0 .. base.len - 1], c.vocab, c.dspark_markov_rank, len, len + mk_bytes, c.vocab, c.dspark_markov_rank, len + mk_bytes, len + 2 * mk_bytes },
+    );
+    defer a.free(both_json);
+    var p_both = Pack.init(a);
+    defer p_both.deinit();
+    try p_both.addHeader("model.safetensors", both_json, std.math.maxInt(u32));
+    var pl_both = try plan.build(a, &c, &p_both, .{ .rank = 0, .world = 2 });
+    defer pl_both.deinit();
+    var saw_embed = false;
+    var saw_head = false;
+    for (pl_both.dspark.?.natives) |n| {
+        if (std.mem.eql(u8, n.name, "mtp.1.markov_head.embed.weight")) saw_embed = true;
+        if (std.mem.eql(u8, n.name, "mtp.1.markov_head.head.weight")) saw_head = true;
+        try testing.expect(!std.mem.eql(u8, n.name, "mtp.1.markov_head.markov_w1.weight"));
+        try testing.expect(!std.mem.eql(u8, n.name, "mtp.1.markov_head.markov_w2.weight"));
+    }
+    try testing.expect(saw_embed and saw_head);
+}

@@ -346,7 +346,7 @@ pub const Builder = struct {
         const natives = try b.a.alloc(NativePlan, specs.len);
         for (specs.items(), natives) |s, *v| {
             const stem = s.suffix[0 .. s.suffix.len - ".weight".len];
-            const base = (try b.findDspark(stem, &fb)) orelse {
+            const base = (try b.findDspark(stem, &fb)) orelse (if (names.dsparkAlias(stem)) |a| try b.findDspark(a, &fb) else null) orelse {
                 if (!quiet) log.warn("no mtp block holds {s}", .{stem});
                 return error.MissingTensor;
             };
