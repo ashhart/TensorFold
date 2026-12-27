@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server(recipient_reply): thinking budget, thinking reserve and loop guard now act on Muse recipient replies: a thought is closed with `<|eom|><|start|>assistant` and its budget counts from the end of its ` to=self` header; replies that skip the thought, requests under a grammar, and models whose `<|eom|>` ends the reply are left alone (#12175). Thanks to @whes1015.
+
 - Auto-Serve: measure inter-token latency per stream, snapshot lane latency state under lock, and report unproven governor evidence cleanly (#12165).
 
 - perf(server): avoid duplicate prompt encoding on auto cache lookup (-26.4% to -27.8%) (#12150). Thanks to @joshuaswarren.
