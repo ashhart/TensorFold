@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(server): base64 embedding responses encode the FP32 row directly on little-endian hosts, two 12-bit pair lookups per 3-byte group with no intermediate wire copy; the base64 bytes are unchanged (#12146). Thanks to @joshuaswarren.
+
 - CUDA: Kolibri-1 keeps prompts as shared pool pages by default on paged loads with exact tails so turns resume at the saved row (TF_KV_SHARE=0 restores copies; Kolibri 1.1 stays opt-in) (#12130). Thanks to @jschmied.
 
 - test(server): media-job host tests wait for lease release in 1 ms sleep steps with a 2 s bound matching waitUnloaded instead of Thread.yield loops (#12216). Thanks to @Bizuayeu.
