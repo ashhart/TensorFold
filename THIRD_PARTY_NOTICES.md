@@ -361,8 +361,11 @@ These follow a model's release code or a library's model code for their math, ro
 - `zig/kernels/cuda/ling_glue.cu`: the bf16 rounding points of the residual add and of `moe_infer`'s sum in `modeling_bailing_moe_v3.py` in [inclusionAI/Ling-3.1-flash-1019](https://huggingface.co/inclusionAI/Ling-3.1-flash-1019) at revision `2109a6863fb14361eecc346ef98b3db88b8cdaee`. Copyright Antgroup and The HuggingFace Inc. team, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 - `zig/kernels/cuda/ling_pattn.cuh`: the causal attention of `BailingMoeV3MultiLatentAttention` in the same file, over queries and keys that join their no-RoPE and RoPE parts.
 - `zig/kernels/cuda/ling_act.cu`: the SwiGLU clamp order, min(silu(gate), L) * clamp(up, -L, L), of `exllamav3/architecture/bailing_hybrid.py` in [exllamav3](https://github.com/turboderp-org/exllamav3) at `bd1f519172406a9560bd5c90e61000691bb69a07`; the release's modeling file does not apply the clamp. Copyright Turboderp, MIT License; see [the license text](#mit-license-text).
+- `zig/kernels/metal/gemma4/ple.metal`, `zig/kernels/metal/gemma4/dense.metal`, `zig/src/families/gemma4/forward.zig` (the per-layer-input combine, gate and tail): `encode_per_layer_input` and the Block's per-layer-input step in `gemma/gm/nn/gemma4/_modules.py`, with the projection's `w_scale` as `Einsum` applies it in `gemma/gm/nn/gemma4/_layers.py`, of google-deepmind/gemma, revision 9e1f74131ba9d45e5fe6ae7bb3941d9f2abb39c3.
 
 transformers is Copyright The HuggingFace Team, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
+
+google-deepmind/gemma is Copyright 2026 DeepMind Technologies Limited, Apache License 2.0; see [the license text](LICENSES/Apache-2.0.txt).
 
 ## Image patch preparation
 
