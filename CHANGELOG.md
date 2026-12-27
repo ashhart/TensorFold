@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 at two ranks: rank 1 polls up to 100 ms for rank 0's next call before sleeping, improving decode speed (~1%) and start-to-start steadiness (uses one extra CPU core on rank 1 while decoding; `TF_TP_PLAN_LINK=tcp` restores blocking wait) (#12206). Thanks to @Bizuayeu.
+
 - docs(dsv41/metal): document Zig 0.17.0 + Xcode Metal prerequisites, tested EXL3/Engram download commands, prefill/autoskip behavior, and experimental supported-models entry for 256 GB Metal.
 
 - server: preserve tool argument text for invalid Python integer separators (#12245). Thanks to @amir-ag.
