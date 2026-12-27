@@ -57,7 +57,7 @@ pub fn runWave(
 
     const t2 = self.timeMs();
     for (0..n) |sid| {
-        rngs[sid] = samp_mod.Rng.init(specs[sid].sampling.seed +% sid);
+        rngs[sid] = samp_mod.Rng.init(specs[sid].sampling.seed);
         if (specs[sid].max_tokens == 0) {
             done[sid] = true;
             continue;
