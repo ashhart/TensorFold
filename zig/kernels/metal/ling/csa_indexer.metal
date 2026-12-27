@@ -327,8 +327,8 @@ inline uint ling_csa_float_key(float v) {
     if (tid + 256u < k) out[tid + 256u] = sel[tid + 256u];
 }
 
-// Sparse MLA attention over selected top_blocks (budget * 4 tokens) + trailing incomplete block (< 4 tokens)...
-[[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_mla_sparse_attend(
+// Sparse MLA attention over a row's picked blocks, then trailing keys; the next 8 keys load while 8 are summed.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_mla_sparse_attend(
     const device bfloat* q [[buffer(0)]],            // [rows, q_stride]
     const device float* qlat [[buffer(1)]],          // [rows, heads, 512]
     const device LingCsaRow* mrows [[buffer(2)]],    // [rows]
@@ -340,103 +340,77 @@ inline uint ling_csa_float_key(float v) {
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    constexpr uint LAT = 512u, KEY = 576u, NOPE = 128u, QD = 192u;
-    threadgroup bfloat kbuf[4u * KEY]; // 4,608 B: 4 consecutive keys loaded cooperatively
-
-    const uint row = tg.y;
-    const uint hl = tg.x * 4u + sg;
+    constexpr uint LAT = 512u, KEY = 576u, BLOCK = KEY * 4u, HALF = BLOCK * 2u;
+    threadgroup bfloat kbuf[2u * HALF];
+    const uint row = tg.y, head = tg.x * 8u + sg, tid = sg * 32u + lane;
     if (row >= a.rows) return;
-    const bool live = hl < a.heads;
+    const bool live = head < a.heads;
     const LingCsaRow mr = mrows[row];
-    const uint total_vis = mr.pos + 1u;
-    const uint sel_blks = top_counts[row];
-    const bool sparse = (sel_blks > 0u);
-    const uint n_complete = total_vis / a.ratio;
-    const uint n_blks = sparse ? sel_blks : n_complete;
-    const uint trail_start = n_complete * a.ratio;
-    const uint trail_n = total_vis - trail_start;
-
+    const uint visible = mr.pos + 1u, complete = visible / a.ratio, picked = top_counts[row];
+    const uint blocks = picked > 0u ? picked : complete;
+    const uint count = blocks * 4u + (visible - complete * a.ratio), all = (count + 3u) / 4u;
     const device bfloat* keys = a.mla_cache + ulong(mr.slot) * ulong(a.slot_keys) * KEY;
-    const device uint* row_blks = top_blocks + ulong(row) * a.budget;
+    const device uint* top = top_blocks + ulong(row) * a.budget;
 
     // Each lane holds 16 latent dims (lane*16..lane*16+15) and 2 rope dims (lane*2..lane*2+1).
     float qv[16], o[16];
-    float qr0 = 0.0f, qr1 = 0.0f;
+    float2 qr = 0.0f;
+    for (uint j = 0u; j < 16u; ++j) { qv[j] = 0.0f; o[j] = 0.0f; }
     if (live) {
-        const device float* ql = qlat + (ulong(row) * a.heads + hl) * LAT + lane * 16u;
-        const device bfloat* qr = q + ulong(row) * a.q_stride + hl * QD + NOPE + lane * 2u;
-        for (uint j = 0u; j < 16u; ++j) { qv[j] = ql[j]; o[j] = 0.0f; }
-        qr0 = float(qr[0]);
-        qr1 = float(qr[1]);
-    } else {
-        for (uint j = 0u; j < 16u; ++j) { qv[j] = 0.0f; o[j] = 0.0f; }
+        const device float* ql = qlat + (ulong(row) * a.heads + head) * LAT + lane * 16u;
+        for (uint j = 0u; j < 16u; ++j) qv[j] = ql[j];
+        qr = float2(*(const device bfloat2*)(q + ulong(row) * a.q_stride + head * 192u + 128u + lane * 2u));
     }
 
-    float m_max = -INFINITY;
-    float l_sum = 0.0f;
-    const uint tid = sg * 32u + lane;
-
-    // 1. Process all complete 4-token blocks (either selected top-K or all complete blocks).
-    for (uint bi = 0u; bi < n_blks; ++bi) {
-        const uint blk = sparse ? row_blks[bi] : bi;
-        const ulong base_k = ulong(blk) * 4u * KEY;
-        // 4 * 576 = 2304 bfloat = 576 uint2 (4 bf16 each); 128 threads -> 4.5 iterations.
-        const device uint2* src = (const device uint2*)(keys + base_k);
-        threadgroup uint2* dst = (threadgroup uint2*)kbuf;
-        for (uint u = tid; u < 576u; u += 128u) dst[u] = src[u];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (live) {
-            for (uint t = 0u; t < 4u; ++t) {
-                const threadgroup bfloat* kt = kbuf + t * KEY;
-                const threadgroup bfloat* kl = kt + lane * 16u;
-                float dot = 0.0f;
-                for (uint j = 0u; j < 16u; ++j) dot = fma(qv[j], float(kl[j]), dot);
-                dot = fma(qr0, float(kt[LAT + lane * 2u]), dot);
-                dot = fma(qr1, float(kt[LAT + lane * 2u + 1u]), dot);
-                const float s = simd_sum(dot) * a.mla_scale;
-                const float m_new = max(m_max, s);
-                const float alpha = (m_max == -INFINITY) ? 0.0f : precise::exp(m_max - m_new);
-                const float p = precise::exp(s - m_new);
-                l_sum = fma(l_sum, alpha, p);
-                for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], alpha, p * float(kl[j]));
-                m_max = m_new;
-            }
+    // Two blocks from the `first`th on, 16 bytes a thread at a time; the trailing keys are the last block.
+    auto load = [&](uint first, threadgroup bfloat* to) {
+        if (first >= all) return;
+        const bool two = first + 1u < all;
+        const uint b0 = first == blocks ? complete : (picked > 0u ? top[first] : first);
+        const uint b1 = !two ? b0 : (first + 1u == blocks ? complete : (picked > 0u ? top[first + 1u] : first + 1u));
+        const device uint4* k0 = (const device uint4*)(keys + ulong(b0) * BLOCK);
+        const device uint4* k1 = (const device uint4*)(keys + ulong(b1) * BLOCK);
+        const uint u1 = tid + 256u; // of 288 a block: 0 to 255, 256 to 511, 512 to 575
+        const uint4 v0 = k0[tid], v1 = tid < 32u ? k0[u1] : k1[u1 - 288u];
+        const uint4 v2 = tid < 64u ? k1[tid + 224u] : uint4(0u);
+        ((threadgroup uint4*)to)[tid] = v0;
+        ((threadgroup uint4*)to)[u1] = v1;
+        if (tid < 64u) ((threadgroup uint4*)to)[tid + 512u] = v2;
+    };
+    float m = -INFINITY, l = 0.0f;
+    uint half_at = 0u;
+    load(0u, kbuf);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint first = 0u; first < all; first += 2u) {
+        const threadgroup bfloat* now = kbuf + half_at;
+        half_at ^= HALF;
+        load(first + 2u, kbuf + half_at);
+        const uint n = live ? min(8u, count - first * 4u) : 0u;
+        for (uint t = 0u; t < n; ++t) {
+            const threadgroup bfloat* kt = now + t * KEY;
+            float k[16];
+#pragma clang loop unroll(full)
+            for (uint j = 0u; j < 16u; ++j) k[j] = float(kt[lane * 16u + j]);
+            float dot = 0.0f;
+#pragma clang loop unroll(full)
+            for (uint j = 0u; j < 16u; ++j) dot = fma(qv[j], k[j], dot);
+            const float2 kr = float2(*(const threadgroup bfloat2*)(kt + LAT + lane * 2u));
+            dot = fma(qr.x, kr.x, dot);
+            dot = fma(qr.y, kr.y, dot);
+            const float s = simd_sum(dot) * a.mla_scale;
+            // of the two factors exp(old max - new max) and exp(s - new max) one is always 1
+            const float x = precise::exp(-abs(m - s));
+            const float decay = m == -INFINITY ? 0.0f : (s > m ? x : 1.0f), p = s > m ? 1.0f : x;
+            l = fma(l, decay, p);
+#pragma clang loop unroll(full)
+            for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], decay, p * k[j]);
+            m = max(m, s);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-
-    // 2. Process the trailing incomplete block (0..3 tokens at [trail_start .. total_vis - 1]).
-    if (trail_n > 0u) {
-        const ulong base_k = ulong(trail_start) * KEY;
-        const uint total_u2 = trail_n * (KEY / 4u);
-        const device uint2* src = (const device uint2*)(keys + base_k);
-        threadgroup uint2* dst = (threadgroup uint2*)kbuf;
-        for (uint u = tid; u < total_u2; u += 128u) dst[u] = src[u];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (live) {
-            for (uint t = 0u; t < trail_n; ++t) {
-                const threadgroup bfloat* kt = kbuf + t * KEY;
-                const threadgroup bfloat* kl = kt + lane * 16u;
-                float dot = 0.0f;
-                for (uint j = 0u; j < 16u; ++j) dot = fma(qv[j], float(kl[j]), dot);
-                dot = fma(qr0, float(kt[LAT + lane * 2u]), dot);
-                dot = fma(qr1, float(kt[LAT + lane * 2u + 1u]), dot);
-                const float s = simd_sum(dot) * a.mla_scale;
-                const float m_new = max(m_max, s);
-                const float alpha = (m_max == -INFINITY) ? 0.0f : precise::exp(m_max - m_new);
-                const float p = precise::exp(s - m_new);
-                l_sum = fma(l_sum, alpha, p);
-                for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], alpha, p * float(kl[j]));
-                m_max = m_new;
-            }
-        }
-    }
-
     if (live) {
-        const float inv = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
-        device float* dst = olat + (ulong(row) * a.heads + hl) * LAT + lane * 16u;
+        const float inv = l > 0.0f ? 1.0f / l : 0.0f;
+        device float* dst = olat + (ulong(row) * a.heads + head) * LAT + lane * 16u;
         for (uint j = 0u; j < 16u; ++j) dst[j] = o[j] * inv;
     }
 }
