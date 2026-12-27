@@ -78,7 +78,8 @@ fn windows(m: *Model, widths: []const usize, reverse: bool) !void {
         try m.head(p.offset, p.n, p.half);
         const got = try capture(a, m, p.offset, p.n, p.half);
         try check.sameBytes("batch tap, residual and head", got, refs[i]);
-        if (i > 0) {
+        // Only rank 0 keeps a verify window's taps: the other rank writes a split prompt chunk's rows alone.
+        if (i > 0 and m.mine(0)) {
             const rb = m.taps.?.rowBytes();
             const other = try a.alloc(u8, rb);
             try read(m, m.taps.?.buf, other);
