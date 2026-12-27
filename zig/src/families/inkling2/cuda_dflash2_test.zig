@@ -167,6 +167,10 @@ test "Inkling 2 Mini CUDA wires copy_drafts and drafter copy_first consistently 
     try std.testing.expect(d.drafter().facts().copy_first);
     var ds: @import("cuda_dspark.zig").Drafter = undefined;
     ds.context = 4096;
+    ds.step_ms = 0;
+    ds.n_lone = 0;
+    ds.n_shared = 0;
+    ds.n_hold = 0;
     const ds_facts = ds.drafter().facts();
     try std.testing.expect(ds_facts.copy_first);
     try std.testing.expect(!ds_facts.shared_heads);

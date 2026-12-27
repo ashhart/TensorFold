@@ -9,9 +9,21 @@ const dm = @import("core").draft_metadata;
 const drafter_meta = @import("drafter_metadata.zig");
 const engine = @import("loop_engine.zig");
 
+const sys = @import("sys");
+const round_costs = @import("cuda_round_costs.zig");
+const pack = @import("cuda_pack.zig");
+
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const prior = [_]f64{ 0.55, 0.45, 0.35 };
+/// Verify rows one slot covers a round: its drafts plus the newest row.
+const block_rows = dspark.rows;
+
+fn nowMs() f64 {
+    var ts: sys.c.timespec = undefined;
+    _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &ts);
+    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) * 1e-6;
+}
 
 const Entry = struct {
     context: dspark.Context,
@@ -30,6 +42,14 @@ pub const Drafter = struct {
     weights: dspark.Weights,
     head: dspark.Head,
     entries: std.AutoHashMapUnmanaged(*Stream, *Entry) = .empty,
+    io: std.Io = undefined,
+    step_ms: f64 = 0, // a deeper hold's marginal price per step
+    lone: [block_rows]lanes.config.Cost = undefined, // a lone round's verify forward by rows (one slot)
+    n_lone: usize = 0,
+    shared: [round_costs.widths.len]lanes.config.Cost = undefined, // the target's verify forwards by total rows
+    n_shared: usize = 0, // none timed: shared rounds verify copies
+    hold: [8]lanes.hold_price.HoldCost = undefined, // batched block passes by streams and depth
+    n_hold: usize = 0,
 
     pub fn validateBeforeLoad(
         gpa: std.mem.Allocator,
@@ -78,6 +98,10 @@ pub const Drafter = struct {
         // A Head points at the owners, not the temporary values from load.
         out.head.w = &out.weights;
         out.head.t.lane = &out.lane;
+        out.io = io;
+        try pack.callPaused(Drafter.warm, .{out});
+        try pack.callPaused(Drafter.priceLone, .{out});
+        std.log.info("inkling2 CUDA DSpark: loaded {s} (a draft step {d:.3} ms, {d} lone verify widths)", .{ dir, out.step_ms, out.n_lone });
         return out;
     }
 
@@ -99,6 +123,94 @@ pub const Drafter = struct {
         if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
         if (streams > out.head.po_streams and out.head.po_streams > 0) try out.s.synchronize();
         try out.head.reservePartials(streams);
+        if (streams >= 2 and out.n_shared == 0) try pack.callPaused(Drafter.price, .{ out, streams });
+    }
+
+    /// Block passes at depth 1 and `dspark.depth` on one scratch context, last of three: a step's marginal price.
+    fn warm(out: *Drafter) !void {
+        var ctx = try dspark.Context.init(out.d, out.context);
+        defer ctx.deinit();
+        ctx.end = @min(dspark.absorb_rows, out.context -| dspark.rows); // a span draftMany accepts; values never run anywhere else
+        try out.d.check(out.d.api.cuMemsetD8Async(ctx.newest.ptr, 0, dspark.hidden * 2, out.s.handle), "cuMemsetD8Async");
+        const contexts = [_]*dspark.Context{&ctx};
+        const pending = [_]u32{1};
+        var picks: [dspark.rows]u32 = undefined;
+        var ms1: f64 = 0;
+        var ms7: f64 = 0;
+        for ([_]usize{ 1, dspark.depth }) |dep| {
+            for (0..3) |run| {
+                const started = nowMs();
+                try out.head.draftMany(out.s, &contexts, &pending, dep, &picks);
+                try out.s.synchronize();
+                if (run == 2) {
+                    if (dep == 1) ms1 = nowMs() - started else ms7 = nowMs() - started;
+                }
+            }
+        }
+        out.step_ms = @max(ms7 - ms1, 0.0) / @as(f64, dspark.depth - 1);
+    }
+
+    /// A lone round's verify forward by rows 1 .. block_rows on one slot: the depth rule prices lone depths from it.
+    fn priceLone(out: *Drafter) !void {
+        var timed: [round_costs.widths.len]lanes.config.Cost = undefined;
+        const n = try round_costs.time(@constCast(out.target), out.kernels, out.s, out.io, 1, block_rows, &timed);
+        out.n_lone = round_costs.chainCosts(timed[0..n], round_costs.slotRows(block_rows, out.context), &out.lone);
+    }
+
+    /// Shared rounds' prices once the target holds `streams` slots: forwards and held blocks by count and depth.
+    fn price(out: *Drafter, streams: u32) !void {
+        const n = try round_costs.time(@constCast(out.target), out.kernels, out.s, out.io, streams, block_rows, &out.shared);
+        const span = @min(dspark.local_ring, out.context -| dspark.rows); // a full local window behind the block
+        var counts: [4]usize = undefined;
+        var n_counts: usize = 0;
+        for ([_]usize{ 1, 4, 8, 16 }) |c| if (c == 1 or streams >= c) {
+            counts[n_counts] = c;
+            n_counts += 1;
+        };
+        if (streams > 1 and n_counts == 1) {
+            counts[n_counts] = @min(@as(usize, streams), 16);
+            n_counts += 1;
+        }
+        out.n_hold = 0;
+        for (counts[0..n_counts]) |sc| {
+            for ([_]usize{ 1, dspark.depth }) |dep| {
+                out.hold[out.n_hold] = .{ .streams = @intCast(sc), .depth = @intCast(dep), .ms = try out.holdMs(sc, span, dep) };
+                out.n_hold += 1;
+            }
+        }
+        out.n_shared = n;
+        std.log.info("inkling2 CUDA DSpark: {d} verify widths, {d} held-block prices across {d} stream counts", .{ n, out.n_hold, n_counts });
+    }
+
+    /// One batched draftMany at `depth` over `k` scratch contexts spanning `span` rows, fastest of four.
+    fn holdMs(out: *Drafter, k: usize, span: u64, depth: usize) !f64 {
+        var contexts: [engine.max_slots]*dspark.Context = undefined;
+        var made: usize = 0;
+        defer for (contexts[0..made]) |c| {
+            c.deinit();
+            out.gpa.destroy(c);
+        };
+        for (0..k) |i| {
+            const c = try out.gpa.create(dspark.Context);
+            c.* = dspark.Context.init(out.d, out.context) catch |e| {
+                out.gpa.destroy(c);
+                return e;
+            };
+            c.end = span; // a span draftMany accepts; values never run anywhere else
+            try out.d.check(out.d.api.cuMemsetD8Async(c.newest.ptr, 0, dspark.hidden * 2, out.s.handle), "cuMemsetD8Async");
+            contexts[i] = c;
+            made += 1;
+        }
+        const pending: [engine.max_slots]u32 = @splat(1);
+        var picks: [engine.max_slots * dspark.rows]u32 = undefined;
+        var best = std.math.inf(f64);
+        for (0..4) |run| {
+            const started = nowMs();
+            try out.head.draftMany(out.s, contexts[0..k], pending[0..k], depth, picks[0 .. k * dspark.rows]);
+            try out.s.synchronize();
+            if (run > 0) best = @min(best, nowMs() - started);
+        }
+        return best;
     }
 
     pub fn drafter(out: *Drafter) dr.Drafter {
@@ -129,15 +241,19 @@ pub const Drafter = struct {
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const out = cast(ptr);
         return .{
-            .shared_heads = false,
-            .depth = 2, // longer shared verification windows spend more target work on rejected proposals
-            .step_ms = 0,
+            .shared_heads = out.n_shared > 0,
+            .depth = dspark.depth,
+            .step_ms = out.step_ms,
             .prior = &prior,
             .plain_guard = false,
             .fixed_block = true,
             .batched = true,
             .copy_first = true,
             .copy_match = 12,
+            .limit_shared_drafts = true,
+            .window_costs = out.lone[0..out.n_lone],
+            .shared_costs = out.shared[0..out.n_shared],
+            .hold_costs = out.hold[0..out.n_hold],
             .stream_bytes = streamBytes(out.context),
         };
     }
@@ -235,12 +351,16 @@ test "dspark streamBytes matches one stream's context rings, newest row, and par
     try std.testing.expectEqual(rec.bytes + dspark.Head.partialsPerStream(context), Drafter.streamBytes(context));
 }
 
-test "Mini DSpark startup: unpriced heads draft only lone rounds at one and four streams" {
+test "Mini DSpark startup: an untimed head stays unpriced, a timed one reports costs" {
     const a = std.testing.allocator;
     var target: @import("loop_backend.zig").Backend = undefined;
     target.copy_drafts = true;
     var draft: Drafter = undefined;
     draft.context = 128;
+    draft.step_ms = 0;
+    draft.n_lone = 0;
+    draft.n_shared = 0;
+    draft.n_hold = 0;
     var wrap: lanes.drafted.Drafted = .{ .gpa = a, .target = undefined, .drafter = draft.drafter() };
     defer wrap.deinit();
     for ([_]u32{ 1, 4 }) |streams| {
@@ -257,6 +377,31 @@ test "Mini DSpark startup: unpriced heads draft only lone rounds at one and four
         var invalid = try lanes.Config.init(a, model, engine.window_rows, engine.window_rows - 1);
         defer invalid.deinit(a);
         try std.testing.expectError(error.UnpricedSharedDrafts, invalid.checkSharedPrices());
+    }
+    // A timed head reports its tables: lone rows, shared totals, and a batched hold's price.
+    draft.step_ms = 0.4;
+    draft.lone[0] = .{ .width = 1, .ms = 0.5 };
+    draft.lone[1] = .{ .width = 2, .ms = 0.9 };
+    draft.lone[2] = .{ .width = 3, .ms = 1.3 };
+    draft.n_lone = 3;
+    draft.shared[0] = .{ .width = 1, .ms = 0.5 };
+    draft.shared[1] = .{ .width = 2, .ms = 0.9 };
+    draft.shared[2] = .{ .width = 4, .ms = 1.7 };
+    draft.n_shared = 3;
+    draft.hold[0] = .{ .streams = 1, .depth = 1, .ms = 0.8 };
+    draft.hold[1] = .{ .streams = 4, .depth = dspark.depth, .ms = 1.6 };
+    draft.n_hold = 2;
+    for ([_]u32{ 1, 4 }) |streams| {
+        var model = wrap.facts(target.facts());
+        model.max_streams = streams;
+        try std.testing.expect(model.shared_heads and model.window_costs_lone);
+        try std.testing.expectEqual(@as(usize, 3), model.window_costs.len);
+        try std.testing.expectEqual(@as(usize, 3), model.shared_costs.len);
+        try std.testing.expectEqual(@as(usize, 2), model.hold_costs.len);
+        var config = try lanes.Config.init(a, model, engine.window_rows, engine.window_rows - 1);
+        defer config.deinit(a);
+        try config.checkSharedPrices();
+        try std.testing.expect(config.family_mtp and config.most_drafts > 0);
     }
 }
 
