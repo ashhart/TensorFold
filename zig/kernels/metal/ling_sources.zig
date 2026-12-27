@@ -16,11 +16,11 @@ pub const nemotron_sample = @embedFile("nemotron/nemotron_sample.metal");
 /// The shared dense TFQ6 kernels (input rotation, one-row A16 decoders), then Ling's own multi-row and split ones.
 pub const tfq6_dense = @embedFile("tfq6/tfq6.metal") ++ @embedFile("tfq6/tfq6_part1.metal") ++
     @embedFile("tfq6/tfq6_part2.metal") ++ "\n" ++ ling.tfq6_dense;
-/// The shared TFQ6 routed-expert decoders with Ling's rate choice, plan, SwiGLU and sum. Their block sums are FP32.
+/// The shared TFQ6 routed-expert decoders with FP32 block sums, Ling's rate choice, own steps and window decoders.
 pub const tfq6_moe = ling.tfq6_sums32 ++ "\n" ++
     @embedFile("deepseek_v41/tfq6_common.metal") ++ "\n" ++ ling.tfq6_rate5 ++ "\n" ++
     @embedFile("deepseek_v41/tfq6_dec_1sg.metal") ++ "\n" ++
-    @embedFile("deepseek_v41/tfq6_dec_split.metal") ++ "\n" ++ ling.tfq6_moe;
+    @embedFile("deepseek_v41/tfq6_dec_split.metal") ++ "\n" ++ ling.tfq6_moe ++ "\n" ++ ling.tfq6_window;
 
 pub const core_fp4_e8m0 = @embedFile("core/fp4_e8m0.h");
 pub const kimi_common = @embedFile("kimi/kimi_common.h");
