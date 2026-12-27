@@ -4,8 +4,8 @@ const std = @import("std");
 pub const key_width: usize = 576;
 pub const index_width: usize = 128;
 pub const max_held: usize = 6;
-pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 2 };
-pub const version: u32 = 2;
+pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 3 };
+pub const version: u32 = 3;
 
 /// The first position a sliding layer keeps of `at`: its next row's 511 keys back, on a 512 boundary.
 pub fn tailStart(at: u32) u32 {
@@ -44,7 +44,7 @@ pub const Layout = struct {
     image: usize,
     kv: usize, // a sparse layer's keys: the whole history
     tail: usize, // a sliding layer's
-    token: usize,
+    token: usize, // the index's per-token keys, from the same row as the tail
     group: usize,
 };
 
@@ -64,7 +64,7 @@ pub fn layout(spec: Spec, at: u32) !Layout {
     const metadata = std.mem.alignForward(usize, try add(try add(@sizeOf(Header), history), logits), 4);
     const kv = try mul(at, key_width * @sizeOf(u16));
     const tail = try mul(at - tailStart(at), key_width * @sizeOf(u16));
-    const token = try mul(at, index_width * @sizeOf(u16));
+    const token = try mul(at - tailStart(at), index_width * @sizeOf(u16));
     const group = try mul(at / 4, index_width * @sizeOf(u16)); // only complete groups; the next pass recomputes a partial one
     var image = metadata;
     for (0..spec.layers) |layer| {
@@ -206,6 +206,7 @@ test "kept image: a sliding layer keeps its next row's window, never more than t
         try t.expectEqual(c[1], tailStart(c[0]));
         const l = try layout(spec, c[0]);
         try t.expectEqual(@as(usize, c[0] - c[1]) * 576 * 2, l.tail);
+        try t.expectEqual(@as(usize, c[0] - c[1]) * 128 * 2, l.token);
         try t.expectEqual(l.metadata + l.kv + l.token + l.group + 2 * l.tail, l.image);
         try t.expect(c[0] - c[1] <= 1022 and (c[1] == 0 or c[0] - c[1] >= 511));
     }
