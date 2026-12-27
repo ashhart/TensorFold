@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `picture`: vectorize BMP BGR row channel shuffle with SIMD (#12081, @joshuaswarren)
+
 - `picture`: widen GIF LZW bit buffer to avoid per-code byte refills (#12080, @joshuaswarren)
 
 - server(recipient_reply): recover stuttered, damaged, and bare ATEM invoke openers in recipient replies; openers missing `>` or naming an unoffered last tool stay text (#12036). Thanks to @whes1015.
