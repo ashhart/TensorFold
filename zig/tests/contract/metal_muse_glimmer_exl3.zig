@@ -9,6 +9,7 @@ const mg_tree = @import("metal_muse_glimmer_tree.zig");
 const mg_tree_attn = @import("metal_muse_glimmer_tree_attn.zig");
 const mg_tree_sample = @import("metal_muse_glimmer_tree_sample.zig");
 const mg_attn = @import("metal_muse_glimmer_attn.zig");
+const mg_df_batch = @import("metal_muse_glimmer_dflash2_batch.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -515,6 +516,7 @@ pub const Suite = struct {
     tree_attn: ?*mg_tree_attn.Suite = null,
     tree_sample: ?*mg_tree_sample.Suite = null,
     attn: ?*mg_attn.Suite = null,
+    df_batch: ?*mg_df_batch.Suite = null,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
@@ -532,10 +534,12 @@ pub const Suite = struct {
         s.tree_attn = try mg_tree_attn.Suite.create(a, device, queue, kernels, only);
         s.tree_sample = try mg_tree_sample.Suite.create(a, device, queue, kernels, only);
         s.attn = try mg_attn.Suite.create(a, device, queue, kernels, only);
+        s.df_batch = try mg_df_batch.Suite.create(a, device, queue, kernels, only);
         return s;
     }
 
     pub fn destroy(s: *Suite) void {
+        if (s.df_batch) |db| db.destroy();
         if (s.attn) |at| at.destroy();
         if (s.tree_sample) |ts| ts.destroy();
         if (s.tree_attn) |ta| ta.destroy();

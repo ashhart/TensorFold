@@ -544,3 +544,18 @@ test "Metal launch map: Muse Glimmer NAX prefill attention launches are M5-only 
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectEqual(@as(u32, 8192), slide_tg - full_tg);
 }
+
+test "Metal launch map: Muse Glimmer DFlash-2 batched Q8 NAX launches are M5-only and mapped" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "muse_glimmer exl3 dfq8_nax ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 256), d.threads);
+        try std.testing.expectEqual(@as(u32, 256), d.reserved);
+        try std.testing.expect(!d.offline);
+        try std.testing.expect(!launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 5), count);
+}

@@ -189,7 +189,7 @@ pub const Metal = struct {
 
     pub fn facts(m: *const Metal) lanes.Model {
         const block: ?u32 = if (m.drafter) |dr| dr.c.block_size else null;
-        return exl3_dflash.modelFacts(block, m.model.has_exl3, @intCast(m.slots.len), window, gpu_rows);
+        return dflash2.modelFacts(block, m.model.has_exl3, @intCast(m.slots.len), window, round.logits_rows_max);
     }
 
     const vtable: be.Backend.VTable = .{
