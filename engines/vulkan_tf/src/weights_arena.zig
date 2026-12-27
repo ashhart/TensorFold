@@ -158,6 +158,7 @@ pub const PackContext = struct {
     }
 
     pub fn findCachedQk4(self: *PackContext, canon_key: []const u8, n: usize, k: usize) ?BufferRef {
+        if (canon_key.len == 0) return null;
         const pc = self.cache orelse return null;
         const ct = pc.get(canon_key) orelse return null;
         if (ct.format != pcache.FORMAT_QK4_256 or ct.n != n or ct.k != k) return null;

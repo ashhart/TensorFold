@@ -6,6 +6,71 @@ const model_init = @import("model_init.zig");
 const os = @import("os.zig");
 const st = @import("safetensors.zig");
 const weights = @import("weights.zig");
+const pcache = @import("pack_cache.zig");
+
+test "QK4 cache follows the affine layout, not just the layer name and dimensions" {
+    const a = std.testing.allocator;
+    var arena: weights.WeightArena = .{ .a = a, .ctx = undefined, .slab_cap = 0 };
+    defer arena.ext_shards.deinit(a);
+    var data: [1088]u8 align(64) = @splat(0);
+    try arena.ext_shards.append(a, .{ .base = @intFromPtr(&data), .len = data.len, .buf = .{ .gpu_addr = 0x1000, .len = data.len } });
+    var cache: pcache.PackCache = .{ .a = a, .ctx = undefined, .fingerprint = 0 };
+    defer cache.deinit();
+    const key = "layers.0.feed_forward.gate";
+    try cache.putEntry(key, .{ .ref = .{ .gpu_addr = 0x2000 }, .n = 2, .k = 256, .byte_len = 288 });
+    var pctx: weights.PackContext = .{ .a = a, .ctx = undefined, .cache = &cache, .writer = undefined };
+    var ckpt: st.Checkpoint = .{ .a = a };
+    defer ckpt.tensors.deinit(a);
+
+    const bf = st.Tensor{ .bytes = data[0..1024], .dtype = .bf16, .rank = 2, .shape = .{ 2, 256, 0, 0, 0, 0 } };
+    try ckpt.tensors.put(a, key ++ ".weight", bf);
+    const dense = try weights.loadLinearLayer(&arena, &pctx, &ckpt, "", 0, "feed_forward.gate", 2, 256);
+    try std.testing.expectEqual(.bf16, dense.kind);
+    try std.testing.expectEqual(@as(u64, 0x1000), dense.w.gpu_addr);
+
+    const sb = st.Tensor{ .bytes = data[1024..1040], .dtype = .f16, .rank = 2, .shape = .{ 2, 4, 0, 0, 0, 0 } };
+    const q8 = st.Tensor{ .bytes = data[0..512], .dtype = .u32, .rank = 2, .shape = .{ 2, 64, 0, 0, 0, 0 } };
+    const router = try weights.loadLinearFromTensors(&arena, &pctx, key, q8, sb, sb, 2, 256);
+    try std.testing.expectEqual(.q8, router.kind);
+    try std.testing.expectEqual(@as(u8, 8), router.bits);
+    const q4 = st.Tensor{ .bytes = data[0..256], .dtype = .u32, .rank = 2, .shape = .{ 2, 32, 0, 0, 0, 0 } };
+    const bad = st.Tensor{ .bytes = data[1024..1036], .dtype = .f16, .rank = 2, .shape = .{ 2, 3, 0, 0, 0, 0 } };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadStacked3DExpert(&arena, &pctx, key, q4, bad, bad, 2, 1, 256));
+    try std.testing.expectEqual(@as(usize, 0), pctx.cache_hits);
+
+    const hit = try weights.loadLinearFromTensors(&arena, &pctx, key, q4, sb, sb, 2, 256);
+    try std.testing.expectEqual(.qk4, hit.kind);
+    try std.testing.expectEqual(@as(u64, 0x2000), hit.w.gpu_addr);
+    try std.testing.expectEqual(@as(usize, 1), pctx.cache_hits);
+}
+
+test "QK4 cache checks the last expert before reusing the stack" {
+    const a = std.testing.allocator;
+    var arena: weights.WeightArena = .{ .a = a, .ctx = undefined, .slab_cap = 0 };
+    var cache: pcache.PackCache = .{ .a = a, .ctx = undefined, .fingerprint = 0 };
+    defer cache.deinit();
+    try cache.putEntry("layers.0.feed_forward.experts.w1", .{ .ref = .{ .gpu_addr = 0x2000 }, .n = 2, .k = 256, .byte_len = 288 });
+    var pctx: weights.PackContext = .{ .a = a, .ctx = undefined, .cache = &cache, .writer = undefined };
+    var ckpt: st.Checkpoint = .{ .a = a };
+    defer ckpt.tensors.deinit(a);
+    const data: [128]u8 = @splat(0);
+    const w = st.Tensor{ .bytes = &data, .dtype = .u32, .rank = 2, .shape = .{ 1, 32, 0, 0, 0, 0 } };
+    const sb = st.Tensor{ .bytes = data[0..4], .dtype = .bf16, .rank = 2, .shape = .{ 1, 2, 0, 0, 0, 0 } };
+    inline for (.{ "0", "1" }) |e| {
+        const key = "layers.0.feed_forward.experts." ++ e ++ ".w1";
+        try ckpt.tensors.put(a, key ++ ".weight", w);
+        try ckpt.tensors.put(a, key ++ ".scales", sb);
+        try ckpt.tensors.put(a, key ++ ".biases", sb);
+    }
+    const last = ckpt.tensors.getPtr("layers.0.feed_forward.experts.1.w1.biases").?;
+    last.dtype = .f16;
+    try std.testing.expectError(error.UnsupportedDType, weights.loadPerExpertStacked(&arena, &pctx, &ckpt, "", 0, "feed_forward.", "w1", 2, 1, 256));
+    try std.testing.expectEqual(@as(usize, 0), pctx.cache_hits);
+    last.dtype = .bf16;
+    const hit = try weights.loadPerExpertStacked(&arena, &pctx, &ckpt, "", 0, "feed_forward.", "w1", 2, 1, 256);
+    try std.testing.expectEqual(.qk4, hit.storage);
+    try std.testing.expectEqual(@as(usize, 1), pctx.cache_hits);
+}
 
 test "quantized loaders refuse non-divisible k/groups and invalid geometry" {
     const a = std.testing.allocator;
