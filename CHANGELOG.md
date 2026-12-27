@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: serve Qwen4-35B-A3B ModelOpt NVFP4 on a single Volta (sm_70) GPU with BF16 activations and FP32 accumulation (`--no-drafts`), leaving all sm_80+ GPUs unchanged (#7660). Thanks to @jkyamog.
+
 - perf(tfdelta): vectorize byte/bit-plane transposes, cache-line tiling, and zero-run scans, byte-identical output (#12087). Thanks to @joshuaswarren.
 
 - perf(nvfp4): decode mapped PLE rows in vector groups, bit-exact with `Table.gather` (#12086). Thanks to @joshuaswarren.
