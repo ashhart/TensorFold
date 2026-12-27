@@ -170,6 +170,7 @@ test "Qwen4 EXL3 loader selects 8-slot route_rot_gu_r1 for <=256 experts and _51
         var g = .{ .backend = &backend, .c = &c };
         var reader: Reader = undefined;
         reader.namespace = .causal;
+        reader.lazy = false;
         var problem: cfg.Problem = .{};
         var ex = try Experts.load(t.allocator, &reader, &g, 1, &problem);
         defer ex.deinit(&backend);
