@@ -19,6 +19,7 @@ test {
     _ = @import("cuda_model_load.zig");
     _ = @import("index_recall.zig");
     _ = @import("cache_slots.zig");
+    _ = @import("lookup_rows.zig");
     _ = @import("forward.zig");
     _ = @import("exl3_weights.zig");
     _ = @import("mla_weights.zig");

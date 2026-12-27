@@ -228,6 +228,8 @@ pub const Model = struct {
 /// A layer's cache rows for a pass; a sparse layer's `index` runs the compressed indexer (beyond the probe's 2,048).
 pub const LayerCache = struct { rows: dense.CacheRows, key_stride: u32, index: ?index.Cache = null };
 
+const most_lookups = 8;
+
 /// One lookup layer's rows for a pass; the allocator is the C one, which any thread may use.
 const Lookup = struct {
     scratch: *const memory.Scratch,
@@ -269,6 +271,7 @@ pub const Frame = struct {
             needed += @intFromBool(b.memory != null);
             if (b.attention.heads > largest.heads) largest = &b.attention;
         }
+        if (needed > most_lookups) return error.TooManyHy4Lookups;
         // one allocation, the pass's half first
         const memories = try a.alloc(memory.Scratch, 2 * needed);
         errdefer a.free(memories);
@@ -350,8 +353,8 @@ pub const Frame = struct {
     fn lookup(self: *const Frame, into: []memory.Scratch, model: *const Model, windows: []const [engram.order]u32, media: []const u32) !void {
         if (windows.len == 0 or windows.len > self.capacity or windows.len != media.len) return error.BadHy4MetalFrame;
         // each layer's table reads wait on the disk, so they wait together
-        var jobs: [8]Lookup = undefined;
-        var threads: [8]?std.Thread = @splat(null);
+        var jobs: [most_lookups]Lookup = undefined;
+        var threads: [most_lookups]?std.Thread = @splat(null);
         var n: usize = 0;
         for (model.blocks) |*b| if (b.memory) |*m| {
             if (n == jobs.len) return error.BadHy4MetalFrame;

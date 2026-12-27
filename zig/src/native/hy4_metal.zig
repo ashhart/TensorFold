@@ -510,7 +510,8 @@ test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly
     try fullDraftsLifecycle(0, 2);
 }
 
-fn slidingWindowLifecycle() !void {
+/// `rows`: the chunk a nearly full buffer makes room for.
+fn slidingWindowLifecycle(rows: u32) !void {
     const a = std.testing.allocator;
     const w = hy4.serve_window;
     const at: u32 = w.slots - 84;
@@ -533,9 +534,9 @@ fn slidingWindowLifecycle() !void {
     try std.testing.expectEqual(@as(usize, w.slots + 1024) * hy4.key_width * 2, moved.cache.kv[1].length());
     try w.makeRoom(&moved.metal, moved.cache, 84);
     try std.testing.expectEqual(@as(u32, 0), moved.cache.base);
-    try w.makeRoom(&moved.metal, moved.cache, 512);
+    try w.makeRoom(&moved.metal, moved.cache, rows);
     const base = moved.cache.base;
-    try std.testing.expect(base > 0 and base % 512 == 0 and at + 512 - base <= w.slots);
+    try std.testing.expect(base > 0 and base % 512 == 0 and at + rows - base <= w.slots);
     const row = hy4.key_width * 2;
     const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
     const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
@@ -570,8 +571,8 @@ fn slidingWindowLifecycle() !void {
 }
 
 test "hy4 lifecycle: a sliding layer's short buffer moves, saves and rewinds like the whole history" {
-    if (comptime @hasDecl(mtl, "Record")) return slidingWindowLifecycle();
-    return error.SkipZigTest;
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    for ([_]u32{ 512, 1024 }) |rows| try slidingWindowLifecycle(rows);
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {

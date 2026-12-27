@@ -6,7 +6,6 @@ pub const index_width: usize = 128;
 pub const max_held: usize = 6;
 pub const magic = [8]u8{ 'H', 'Y', '4', 'K', 'E', 'P', 'T', 2 };
 pub const version: u32 = 2;
-pub const prompt_rows: u32 = 1024;
 
 /// The first position a sliding layer keeps of `at`: its next row's 511 keys back, on a 512 boundary.
 pub fn tailStart(at: u32) u32 {
@@ -20,6 +19,7 @@ pub const Spec = struct {
     vocab: u32,
     draft_width: u32,
     drafts: u32, // the most a pass holds: the width, less DFly2's anchor slot
+    rows: u32, // a pass's rows at most: the anchor is one of them
 };
 
 pub const Header = extern struct {
@@ -81,7 +81,7 @@ pub fn layout(spec: Spec, at: u32) !Layout {
 pub fn encodeHeader(bytes: []u8, spec: Spec, at: u32, anchor: u32, selected: bool, held: [max_held]u32, nheld: u32) !Layout {
     const l = try layout(spec, at);
     if (bytes.len != l.image) return error.SnapshotSize;
-    if (anchor >= prompt_rows or nheld > spec.drafts) return error.SnapshotOutOfStep;
+    if (anchor >= spec.rows or nheld > spec.drafts) return error.SnapshotOutOfStep;
     var clean: [max_held]u32 = @splat(0);
     @memcpy(clean[0..nheld], held[0..nheld]);
     const h: Header = .{
@@ -110,7 +110,7 @@ pub fn decodeHeaderBytes(header_bytes: []const u8, total_bytes: usize, spec: Spe
     var h: Header = undefined;
     @memcpy(std.mem.asBytes(&h), header_bytes[0..@sizeOf(Header)]);
     if (!std.mem.eql(u8, &h.magic, &magic) or h.version != version or h.flags & ~@as(u32, 1) != 0 or
-        h.at != at or h.anchor >= prompt_rows or h.layers != spec.layers or h.sparse != spec.sparse or
+        h.at != at or h.anchor >= spec.rows or h.layers != spec.layers or h.sparse != spec.sparse or
         h.capacity != spec.capacity or h.vocab != spec.vocab or h.draft_width != spec.draft_width or
         h.nheld > spec.drafts) return error.DiskLayout;
     const l = try layout(spec, at);
@@ -160,7 +160,7 @@ pub fn getLogits(bytes: []const u8, history_len: usize, out: []u16) !void {
 
 test "kept image layout excludes rollback-stale rows and serializes independent metadata" {
     const t = std.testing;
-    const spec: Spec = .{ .layers = 3, .sparse = 2, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5 };
+    const spec: Spec = .{ .layers = 3, .sparse = 2, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5, .rows = 512 };
     const at: u32 = 7;
     const l = try layout(spec, at);
     try t.expectEqual(@as(usize, 7 * 576 * 2), l.kv);
@@ -201,7 +201,7 @@ test "kept image layout excludes rollback-stale rows and serializes independent 
 
 test "kept image: a sliding layer keeps its next row's window, never more than two chunks" {
     const t = std.testing;
-    const spec: Spec = .{ .layers = 3, .sparse = 1, .capacity = 1 << 20, .vocab = 5, .draft_width = 6, .drafts = 5 };
+    const spec: Spec = .{ .layers = 3, .sparse = 1, .capacity = 1 << 20, .vocab = 5, .draft_width = 6, .drafts = 5, .rows = 512 };
     for ([_][2]u32{ .{ 1, 0 }, .{ 511, 0 }, .{ 1022, 0 }, .{ 1023, 512 }, .{ 1024, 512 }, .{ 1534, 512 }, .{ 1535, 1024 }, .{ 1 << 20, (1 << 20) - 512 } }) |c| {
         try t.expectEqual(c[1], tailStart(c[0]));
         const l = try layout(spec, c[0]);
@@ -213,7 +213,7 @@ test "kept image: a sliding layer keeps its next row's window, never more than t
 
 test "kept image validation catches truncation stale geometry and incomplete metadata" {
     const t = std.testing;
-    const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5 };
+    const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 6, .drafts = 5, .rows = 512 };
     const l = try layout(spec, 8);
     const bytes = try t.allocator.alloc(u8, l.image);
     defer t.allocator.free(bytes);
@@ -232,16 +232,21 @@ test "kept image validation catches truncation stale geometry and incomplete met
     changed.draft_width -= 1;
     try t.expectError(error.DiskLayout, decodeHeader(bytes, changed, 8));
     try t.expectError(error.DiskLayout, decodeHeader(bytes, spec, 7));
+    changed = spec;
+    changed.rows = 1024;
+    _ = try encodeHeader(bytes, changed, 8, 512, false, @splat(0), 0);
+    _ = try decodeHeader(bytes, changed, 8);
+    try t.expectError(error.DiskLayout, decodeHeader(bytes, spec, 8)); // no row 512 in a 512-row pass
     var short_history: [8]u32 = @splat(0);
     try t.expectError(error.SnapshotSize, getHistory(bytes[0..16], 8, &short_history));
-    try t.expectError(error.SnapshotOutOfStep, encodeHeader(bytes, spec, 8, prompt_rows, false, @splat(0), 0));
+    try t.expectError(error.SnapshotOutOfStep, encodeHeader(bytes, spec, 8, spec.rows, false, @splat(0), 0));
 }
 
 test "kept image holds a full set of drafts, one fewer than the width for DFly2 and all of it for DFly2.1" {
     const t = std.testing;
     const held = [max_held]u32{ 11, 12, 13, 14, 15, 16 };
     for ([_]u32{ 4, 5 }) |drafts| {
-        const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 5, .drafts = drafts };
+        const spec: Spec = .{ .layers = 2, .sparse = 1, .capacity = 32, .vocab = 5, .draft_width = 5, .drafts = drafts, .rows = 512 };
         const l = try layout(spec, 8);
         const bytes = try t.allocator.alloc(u8, l.image);
         defer t.allocator.free(bytes);

@@ -13,9 +13,8 @@ pub fn fits(rows: u32) bool {
 
 test "Hy4 routed rows: serve's widest prompt frame fits on a GPU without tensor units, and no frame past a chunk does" {
     const serve = @embedFile("serve_metal.zig");
-    const decl = "pub const prompt_rows: u32 = ";
-    const at = (std.mem.indexOf(u8, serve, decl) orelse return error.TestUnexpectedResult) + decl.len;
-    const frame = try std.fmt.parseInt(u32, serve[at..std.mem.indexOfScalarPos(u8, serve, at, ';').?], 10);
+    const frame = @import("cache_slots.zig").prompt_rows;
+    try std.testing.expect(std.mem.indexOf(u8, serve, "pub const prompt_rows = cache_slots.prompt_rows;") != null);
     try std.testing.expect(std.mem.indexOf(u8, serve, "target.Frame.init(gpa, device, &out.model, out.chunk,") != null);
     try std.testing.expect(fits(frame) and fits(max_rows) and fits(1));
     try std.testing.expect(!fits(0) and !fits(prompt_rows + 1));
