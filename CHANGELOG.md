@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(tfdelta): vectorize byte/bit-plane transposes, cache-line tiling, and zero-run scans, byte-identical output (#12087). Thanks to @joshuaswarren.
+
 - perf(nvfp4): decode mapped PLE rows in vector groups, bit-exact with `Table.gather` (#12086). Thanks to @joshuaswarren.
 
 - `exl3`: vectorize and specialize dense3 lanes transposition (#12084, @joshuaswarren)
