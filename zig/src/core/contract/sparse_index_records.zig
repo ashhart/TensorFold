@@ -6,6 +6,7 @@ const U = @import("limits.zig").Usage;
 
 const narrow_name = "topk rows tf_topk_rows";
 const scores_name = "sparse index tf_index_scores (64 heads)";
+const r1_name = "sparse index tf_index_scores_r1 (64 heads)";
 const r8_name = "sparse index tf_index_scores_r8 (64 heads)";
 const wide_name = "topk rows tf_topk_rows_wide";
 const rows_name = "sparse rows tf_index_scores_rows (64 heads)";
@@ -20,6 +21,7 @@ fn with(regs: [5]u32, static: u32, bound: u32) [5]U {
 /// nvcc 13.0, sm_80 / 86 / 89 / 120 / 121 (--ftz=false); the scores' shared memory is 64 heads' at most.
 pub const cuda = [_]R{
     .{ .launch = .{ .name = scores_name, .symbol = "tf_index_scores", .image = "sparse_index", .threads = 64, .dynamic = 64 * 128 * 2 + 64 * 4 }, .usage = with(.{ 40, 64, 48, 46, 46 }, 0, 64) },
+    .{ .launch = .{ .name = r1_name, .symbol = "tf_index_scores_r1", .image = "sparse_index_r1", .threads = 128, .dynamic = (128 + 64) * 4 }, .usage = with(.{ 153, 152, 152, 162, 162 }, 0, 128) },
     .{ .launch = .{ .name = r8_name, .symbol = "tf_index_scores_r8", .image = "sparse_index", .threads = 128, .dynamic = 8 * 128 * 4 + 8 * 64 * 4 }, .usage = with(.{ 168, 168, 168, 168, 168 }, 0, 128) },
     .{ .launch = .{ .name = "sparse index tf_index_blocks", .symbol = "tf_index_blocks", .image = "sparse_index", .threads = 128 }, .usage = with(.{ 30, 34, 34, 26, 26 }, 16, 128) },
     .{ .launch = .{ .name = "sparse index tf_index_open_blocks", .symbol = "tf_index_open_blocks", .image = "sparse_index", .threads = 128 }, .usage = with(.{ 25, 37, 37, 32, 32 }, 16, 128) },
