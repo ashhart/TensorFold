@@ -403,6 +403,8 @@ const Literal = struct {
             ((p.s[p.i] == '+' or p.s[p.i] == '-') and p.i > start and (p.s[p.i - 1] == 'e' or p.s[p.i - 1] == 'E')))) p.i += 1;
         const text = p.s[start..p.i];
         if (text.len == 0) return error.Invalid;
+        // Check the whole token so a single underscore after a base prefix stays valid.
+        if (text[0] == '_' or text[text.len - 1] == '_' or std.mem.indexOf(u8, text, "__") != null) return error.Invalid;
         const sign: []const u8 = if (negative) "-" else "";
         if (text.len > 2 and text[0] == '0' and std.ascii.findIgnoreCase("xob", text[1..2]) != null) {
             const base: u8 = switch (std.ascii.toLower(text[1])) {
@@ -433,6 +435,38 @@ const Literal = struct {
 fn parseSchema(a: Allocator, text: []const u8) Allocator.Error!Schema {
     const value = (try json.parse(a, text)).ok;
     return .{ .value = value, .root = value };
+}
+
+test "invalid Python integer separators keep the original parameter text" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const schema = try parseSchema(a, "{\"type\":\"integer\"}");
+    for ([_][]const u8{ "_", "_12", "1__2", "12_", "0x__F", "0b_", "0o__1", "0x1_", "0_xF", " -_12 " }) |text| {
+        try std.testing.expect(try pythonLiteral(a, text) == null);
+        try std.testing.expectEqualStrings(text, (try decode(a, text, schema, true)).string);
+    }
+}
+
+test "Python integers allow one separator between digits or after the base prefix" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const schema = try parseSchema(a, "{\"type\":\"integer\"}");
+    const cases = [_][2][]const u8{
+        .{ "1_000", "1000" },
+        .{ "0x_F", "15" },
+        .{ "0b_1010", "10" },
+        .{ "0o_77", "63" },
+        .{ "12", "12" },
+        .{ "-1_000", "-1000" },
+        .{ "0X_A_B", "171" },
+        .{ "0_0", "0" },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqualStrings(c[1], (try pythonLiteral(a, c[0])).?.int);
+        try std.testing.expectEqualStrings(c[1], (try decode(a, c[0], schema, true)).int);
+    }
 }
 
 test "decode parameters" {
