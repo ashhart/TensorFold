@@ -98,6 +98,7 @@ test {
     _ = @import("contract/flint_records.zig");
     _ = @import("contract/ling_mla_records.zig");
     _ = @import("contract/ling_tfq6_records.zig");
+    _ = @import("contract/ling_window_records.zig");
     _ = spec;
     _ = gates;
     _ = rows;
