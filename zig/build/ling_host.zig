@@ -13,6 +13,10 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         .root_source_file = b.path("zig/src/families/ling/native_metal_fake.zig"),
         .target = target,
     });
+    const quant_fake_metal = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/native_quant_fake_metal.zig"),
+        .target = target,
+    });
     const ling_sources = b.createModule(.{
         .root_source_file = b.path("zig/kernels/metal/ling_sources.zig"),
         .target = target,
@@ -40,6 +44,19 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const metal_init_run = b.addRunArtifact(b.addTest(.{ .root_module = metal_init_mod }));
     b.step("test-ling-metal-init-host", "Ling Metal Bf16NaxPipes.load and initKernels partial-failure ownership tests under a counting fake").dependOn(&metal_init_run.step);
     test_step.dependOn(&metal_init_run.step);
+    const quant_own_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/native_quant_ownership_test.zig"),
+        .target = target,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = quant_fake_metal },
+            .{ .name = "ling_sources", .module = ling_sources },
+            .{ .name = "safetensors", .module = fake_st },
+        },
+    });
+    const quant_own_run = b.addRunArtifact(b.addTest(.{ .root_module = quant_own_mod }));
+    b.step("test-ling-metal-quant-ownership-host", "Ling Metal EXL3 NaxPipes.load and FITQ 2.0 Store.loadLayer ownership tests under a counting fake").dependOn(&quant_own_run.step);
+    test_step.dependOn(&quant_own_run.step);
     const weights = b.createModule(.{ .root_source_file = b.path("zig/src/core/cpu_weights.zig"), .target = target });
     const cpu = b.createModule(.{
         .root_source_file = b.path("zig/src/families/ling/cpu.zig"),
