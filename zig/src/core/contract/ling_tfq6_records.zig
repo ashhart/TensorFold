@@ -24,6 +24,11 @@ pub const records = [_]M{
     .{ .name = "metal ling tfq6 tfq6_dsv41_down_tr8_ks6_m2", .threads = 192, .tg_memory = 768, .reserved = 192 },
     .{ .name = "metal ling tfq6 tfq6_dsv41_down_tr8_ks6_m23", .threads = 192, .tg_memory = 1536, .reserved = 192 },
     .{ .name = "metal ling tfq6 tfq6_dsv41_down_tr8_ks6_mu", .threads = 192, .tg_memory = 1536, .reserved = 192 },
+    // Ling's own decoders at the rates of its pack: 2.5 bits for the experts, 6 for the dense matrices
+    .{ .name = "metal ling tfq6 tf_ling_tfq6_window_gate_up", .threads = 256, .tg_memory = 4096, .reserved = 256 },
+    .{ .name = "metal ling tfq6 tf_ling_tfq6_window_down", .threads = 160, .tg_memory = 2560, .reserved = 160 },
+    .{ .name = "metal ling tfq6 tf_ling_tfq6_window_dense", .threads = 128, .tg_memory = 4096, .reserved = 128 },
+    .{ .name = "metal ling tfq6 tf_ling_tfq6_window_split", .threads = 256, .tg_memory = 32768, .reserved = 256 },
 };
 
 test "Ling's TFQ6 launches fit every Apple family" {
