@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const nc = @import("nemochonk_cuda");
+const lanes = @import("lanes");
 
 const Ref = nc.kernels.Ref;
 
@@ -23,6 +24,9 @@ pub fn run(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k
         } else return e;
     }
     gdpReplayRepeat(gpa, d, stream, k, rng) catch |e| if (e == error.SelfTestFailed) {
+        failed = true;
+    } else return e;
+    headScreenParity(gpa, d, stream, k, rng) catch |e| if (e == error.SelfTestFailed) {
         failed = true;
     } else return e;
     if (failed) return error.SelfTestFailed;
@@ -262,4 +266,242 @@ fn gdpReplayRepeat(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.S
         if (differ != 0) failed = true;
     }
     if (failed) return error.SelfTestFailed;
+}
+
+/// Live GPU 0-ULP parity, CUDA-graph capture safety, cap-overflow fallback, min_p seeded sampling,
+fn headScreenParity(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, k: *const nc.kernels.Kernels, rng: *std.Random) !void {
+    const hs = nc.head_screen;
+    const K: u32 = 3072;
+    const V: u32 = 4096;
+    const lo_n: u32 = 2048;
+    const hi_n: u32 = V - lo_n;
+    const rows_max: u32 = 16;
+
+    // Generate realistic BF16 weights with sharp peaks, near-ties, and exact ties across lo/hi split.
+    const w_bf16 = try gpa.alloc(u16, @as(usize, V) * K);
+    defer gpa.free(w_bf16);
+    for (w_bf16) |*v| v.* = bf16((rng.float(f32) - 0.5) * 0.25);
+
+    // Inject exact tie pair across lo/hi boundary (rows 77 and 2048+77 identical).
+    @memcpy(w_bf16[@as(usize, lo_n + 77) * K ..][0..K], w_bf16[@as(usize, 77) * K ..][0..K]);
+    // Inject strong peak rows for sharp logit separation so screening prunes >95% of blocks.
+    const x_bf16 = try gpa.alloc(u16, @as(usize, rows_max) * K);
+    defer gpa.free(x_bf16);
+    for (x_bf16) |*v| v.* = bf16((rng.float(f32) - 0.5) * 0.8);
+    // Align a few target vocab rows with x rows so exact peaks appear well above noise.
+    const peak_rows = [_]u32{ 77, 1337, 2500, 4095 };
+    for (peak_rows, 0..) |vr, pi| {
+        const xr = x_bf16[@as(usize, pi % rows_max) * K ..][0..K];
+        const dst = w_bf16[@as(usize, vr) * K ..][0..K];
+        for (dst, xr) |*dw, xw| {
+            const xf: f32 = @bitCast(@as(u32, xw) << 16);
+            dw.* = bf16(xf * 0.35);
+        }
+    }
+    // Keep exact tie at (77, lo_n+77) after peak injection!
+    @memcpy(w_bf16[@as(usize, lo_n + 77) * K ..][0..K], w_bf16[@as(usize, 77) * K ..][0..K]);
+
+    var d_x = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(x_bf16));
+    defer d_x.free();
+    var d_w_lo = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(w_bf16[0 .. @as(usize, lo_n) * K]));
+    defer d_w_lo.free();
+    var d_w_hi = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(w_bf16[@as(usize, lo_n) * K ..]));
+    defer d_w_hi.free();
+
+    // Pack bit-exact LBF11 halves on GPU.
+    var owned = nc.weight_types.Owned{ .gpa = gpa, .d = d };
+    defer owned.deinit();
+    var ps = try nc.weights_lbf11.PackStage.init(gpa, d, k, stream, @as(usize, @max(lo_n, hi_n)) * (K >> 8));
+    defer ps.deinit();
+    const lbf_lo = try ps.packFromDevice(&owned, Ref.fromBuf(d_w_lo), lo_n, K);
+    const lbf_hi = try ps.packFromDevice(&owned, Ref.fromBuf(d_w_hi), hi_n, K);
+    const w_lo_lbf = nc.kernels.DenseWeight{ .lbf11 = lbf_lo };
+    const w_hi_lbf = nc.kernels.DenseWeight{ .lbf11 = lbf_hi };
+    const w_lo_bf = nc.kernels.DenseWeight{ .bf16 = .{ .w = Ref.fromBuf(d_w_lo), .N = lo_n, .K = K } };
+    const w_hi_bf = nc.kernels.DenseWeight{ .bf16 = .{ .w = Ref.fromBuf(d_w_hi), .N = hi_n, .K = K } };
+
+    const proxy_lbf = (try hs.packFromWeights(&k.head_screen, stream, &owned, w_lo_lbf, w_hi_lbf, V, K, 1.0)).?;
+    const proxy_bf = (try hs.packFromWeights(&k.head_screen, stream, &owned, w_lo_bf, w_hi_bf, V, K, 1.0)).?;
+
+    const layout = hs.Layout.compute(V, rows_max);
+    var d_hs = try cuda.DeviceBuffer.alloc(d, layout.total_bytes);
+    defer d_hs.free();
+    var d_parts = try cuda.DeviceBuffer.alloc(d, @as(usize, rows_max) * 2048 * 8);
+    defer d_parts.free();
+    var d_tok_got = try cuda.DeviceBuffer.alloc(d, @as(usize, rows_max) * 4);
+    defer d_tok_got.free();
+    var d_val_got = try cuda.DeviceBuffer.alloc(d, @as(usize, rows_max) * 4);
+    defer d_val_got.free();
+    var d_logits = try cuda.DeviceBuffer.alloc(d, @as(usize, rows_max) * V * 4);
+    defer d_logits.free();
+
+    // Compute exact full-vocab unscreened reference logits [rows_max, V] via LBF11 GEMV.
+    const da_lo = nc.kernels.DenseArgs{ .K = K, .N = lo_n, .rows = rows_max, .x_stride = K, .y_stride = V };
+    const da_hi = nc.kernels.DenseArgs{ .K = K, .N = hi_n, .rows = rows_max, .x_stride = K, .y_stride = V };
+    try k.dense(stream, Ref.fromBuf(d_x), w_lo_lbf, Ref.fromBuf(d_logits), true, da_lo);
+    try k.dense(stream, Ref.fromBuf(d_x), w_hi_lbf, Ref.fromBuf(d_logits).at(@as(usize, lo_n) * 4), true, da_hi);
+    try stream.synchronize();
+
+    const ref_logits = try gpa.alloc(f32, @as(usize, rows_max) * V);
+    defer gpa.free(ref_logits);
+    try d_logits.download(0, std.mem.sliceAsBytes(ref_logits));
+
+    var ref_tok: [rows_max]u32 = undefined;
+    var ref_val: [rows_max]f32 = undefined;
+    for (0..rows_max) |r| {
+        var bv: f32 = -std.math.inf(f32);
+        var bi: u32 = 0xFFFFFFFF;
+        const row = ref_logits[r * V ..][0..V];
+        for (row, 0..) |v, i| {
+            const iu: u32 = @intCast(i);
+            if (v > bv or (v == bv and iu < bi)) {
+                bv = v;
+                bi = iu;
+            }
+        }
+        ref_tok[r] = bi;
+        ref_val[r] = bv;
+    }
+
+    var mismatches: u32 = 0;
+    var got_tok: [rows_max]u32 = undefined;
+    var got_val: [rows_max]f32 = undefined;
+
+    // 1. Greedy 0-ULP token + winning-logit bit-exact parity across r=1,2,4,8,16 for LBF11, BF16,
+    for ([_]u32{ 1, 2, 4, 8, 16 }) |rows| {
+        for ([_]struct { name: []const u8, p: hs.Proxy, lo: nc.kernels.DenseWeight, hi: nc.kernels.DenseWeight, cap: ?u32 }{
+            .{ .name = "LBF11-screen", .p = proxy_lbf, .lo = w_lo_lbf, .hi = w_hi_lbf, .cap = null },
+            .{ .name = "BF16-screen", .p = proxy_bf, .lo = w_lo_bf, .hi = w_hi_bf, .cap = null },
+            .{ .name = "LBF11-cap-fallback", .p = proxy_lbf, .lo = w_lo_lbf, .hi = w_hi_lbf, .cap = 1 },
+        }) |cfg| {
+            try hs.encodeGreedy(&k.head_screen, stream, cfg.p, cfg.lo, cfg.hi, Ref.fromBuf(d_x), K, rows, Ref.fromBuf(d_hs), layout, Ref.fromBuf(d_parts), Ref.fromBuf(d_tok_got), Ref.fromBuf(d_val_got), cfg.cap);
+            try stream.synchronize();
+            try d_tok_got.download(0, std.mem.sliceAsBytes(got_tok[0..rows]));
+            try d_val_got.download(0, std.mem.sliceAsBytes(got_val[0..rows]));
+            for (0..rows) |r| {
+                const want_bits: u32 = @bitCast(ref_val[r]);
+                const got_bits: u32 = @bitCast(got_val[r]);
+                if (got_tok[r] != ref_tok[r] or got_bits != want_bits) {
+                    std.debug.print("  FAIL head_screen {s} r={d} row={d}: got=({d}, 0x{x}) want=({d}, 0x{x})\n", .{
+                        cfg.name, rows, r, got_tok[r], got_bits, ref_tok[r], want_bits,
+                    });
+                    mismatches += 1;
+                }
+            }
+        }
+    }
+
+    // 2. CUDA Graph capture & replay (r=1 and r=8) bit-exact parity.
+    for ([_]u32{ 1, 8 }) |rows| {
+        try cuda.graph.beginCapture(stream, .thread_local);
+        try hs.encodeGreedy(&k.head_screen, stream, proxy_lbf, w_lo_lbf, w_hi_lbf, Ref.fromBuf(d_x), K, rows, Ref.fromBuf(d_hs), layout, Ref.fromBuf(d_parts), Ref.fromBuf(d_tok_got), Ref.fromBuf(d_val_got), null);
+        var g = try cuda.graph.endCapture(stream);
+        defer g.deinit();
+        var exec = try g.instantiate();
+        defer exec.deinit();
+        for (0..3) |_| {
+            try exec.launchOn(stream);
+            try stream.synchronize();
+            try d_tok_got.download(0, std.mem.sliceAsBytes(got_tok[0..rows]));
+            try d_val_got.download(0, std.mem.sliceAsBytes(got_val[0..rows]));
+            for (0..rows) |r| {
+                if (got_tok[r] != ref_tok[r] or @as(u32, @bitCast(got_val[r])) != @as(u32, @bitCast(ref_val[r]))) mismatches += 1;
+            }
+        }
+    }
+
+    // 3. Certified min_p + top_k + seeded sampling parity against full unscreened logits!
+    const sample_cfgs = [_]lanes.Sampling{
+        .{ .seed = 42, .temperature = 1.0, .top_k = 0, .top_p = 1.0, .min_p = 0.005 },
+        .{ .seed = 123, .temperature = 0.7, .top_k = 20, .top_p = 1.0, .min_p = 0.05 },
+        .{ .seed = 999, .temperature = 0.8, .top_k = 5, .top_p = 1.0, .min_p = 0.01 },
+    };
+    const s_rows: u32 = 4;
+    var ids_host: [hs.sample_cap]u32 = undefined;
+    var vals_host: [hs.sample_cap]f32 = undefined;
+    for (sample_cfgs, 0..) |scfg, ci| {
+        const rr = lanes.gpu_rule.rule(scfg);
+        var inv_ts: [s_rows]f32 = @splat(rr.inv_t);
+        var min_logs: [s_rows]f32 = @splat(rr.min_log);
+        try d_hs.upload(layout.off_inv_t, std.mem.sliceAsBytes(&inv_ts));
+        try d_hs.upload(layout.off_min_log, std.mem.sliceAsBytes(&min_logs));
+        try hs.encodeSampleMinP(&k.head_screen, stream, proxy_lbf, w_lo_lbf, w_hi_lbf, Ref.fromBuf(d_x), K, s_rows, Ref.fromBuf(d_hs), layout, null, null);
+        try stream.synchronize();
+        var fb_any: u32 = 1;
+        var cnts: [s_rows]u32 = @splat(0);
+        try d_hs.download(layout.off_fb_any, std.mem.asBytes(&fb_any));
+        try d_hs.download(layout.off_sample_cnt, std.mem.sliceAsBytes(&cnts));
+        if (fb_any != 0) {
+            std.debug.print("  FAIL head_screen min_p cfg={d}: unexpected fallback\n", .{ci});
+            mismatches += 1;
+            continue;
+        }
+        for (0..s_rows) |r| {
+            const cnt = cnts[r];
+            const off = r * hs.sample_cap * 4;
+            try d_hs.download(layout.off_sample_ids + off, std.mem.sliceAsBytes(ids_host[0..cnt]));
+            try d_hs.download(layout.off_sample_vals + off, std.mem.sliceAsBytes(vals_host[0..cnt]));
+            for ([_]u32{ 0, 17, 1024 }) |pos| {
+                const want = try lanes.gpu_full.sample(gpa, ref_logits[r * V ..][0..V], scfg, pos, null);
+                const got = try hs.sampleFromCompacted(gpa, ids_host[0..cnt], vals_host[0..cnt], scfg, pos);
+                if (got != want) {
+                    std.debug.print("  FAIL head_screen min_p cfg={d} r={d} pos={d}: got={d} want={d}\n", .{ ci, r, pos, got, want });
+                    mismatches += 1;
+                }
+            }
+        }
+    }
+
+    // 4. Planted-fault control: loosen Cauchy-Schwarz err_norm (bound_scale = 0.0) on an adversarial
+    const w_adv = try gpa.dupe(u16, w_bf16);
+    defer gpa.free(w_adv);
+    // Row 10: exact winner slightly above Row 200, but Row 10 has one large outlier element that coarsens
+    const x0 = x_bf16[0..K];
+    for (0..K) |j| {
+        const xf: f32 = @bitCast(@as(u32, x0[j]) << 16);
+        const sgn: f32 = if (xf >= 0) 1.0 else -1.0;
+        // Row 200: clean constant-scale match -> exact dot slightly lower than Row 10, proxy very accurate.
+        w_adv[@as(usize, 200) * K + j] = bf16(sgn * 0.20);
+        // Row 10: slightly higher exact dot (0.205), but element 0 of each 64-group has a huge negative outlier
+        w_adv[@as(usize, 10) * K + j] = bf16(sgn * 0.21);
+    }
+    // Create opposing outlier pairs at x0-zero positions inside Row 10 so exact dot stays higher but 4-bit rounds ...
+    const x_adv = try gpa.dupe(u16, x_bf16[0..K]);
+    defer gpa.free(x_adv);
+    for (0..K / 64) |g| {
+        x_adv[g * 64 + 0] = bf16(0.0);
+        x_adv[g * 64 + 1] = bf16(0.0);
+        w_adv[@as(usize, 10) * K + g * 64 + 0] = bf16(0.0);
+        w_adv[@as(usize, 10) * K + g * 64 + 1] = bf16(15.0);
+        w_adv[@as(usize, 200) * K + g * 64 + 0] = bf16(0.25);
+        w_adv[@as(usize, 200) * K + g * 64 + 1] = bf16(0.25);
+        for (2..64) |i| {
+            x_adv[g * 64 + i] = bf16(0.5);
+            w_adv[@as(usize, 10) * K + g * 64 + i] = bf16(0.45);
+            w_adv[@as(usize, 200) * K + g * 64 + i] = bf16(0.25);
+        }
+    }
+    var d_x_adv = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(x_adv));
+    defer d_x_adv.free();
+    var d_w_adv = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(w_adv));
+    defer d_w_adv.free();
+    const w_adv_lo = nc.kernels.DenseWeight{ .bf16 = .{ .w = Ref.fromBuf(d_w_adv), .N = V, .K = K } };
+    const proxy_good = (try hs.packFromWeights(&k.head_screen, stream, &owned, w_adv_lo, null, V, K, 1.0)).?;
+    const proxy_weak = (try hs.packFromWeights(&k.head_screen, stream, &owned, w_adv_lo, null, V, K, 0.0)).?;
+
+    try hs.encodeGreedy(&k.head_screen, stream, proxy_good, w_adv_lo, null, Ref.fromBuf(d_x_adv), K, 1, Ref.fromBuf(d_hs), layout, Ref.fromBuf(d_parts), Ref.fromBuf(d_tok_got), null, null);
+    try stream.synchronize();
+    var tok_good: u32 = 0;
+    try d_tok_got.download(0, std.mem.asBytes(&tok_good));
+
+    try hs.encodeGreedy(&k.head_screen, stream, proxy_weak, w_adv_lo, null, Ref.fromBuf(d_x_adv), K, 1, Ref.fromBuf(d_hs), layout, Ref.fromBuf(d_parts), Ref.fromBuf(d_tok_got), null, null);
+    try stream.synchronize();
+    var tok_weak: u32 = 0;
+    try d_tok_got.download(0, std.mem.asBytes(&tok_weak));
+
+    const control_caught = (tok_good == 10 and tok_weak != 10);
+    std.debug.print("  head_screen 0-ULP parity (LBF11+BF16, r=1..16, graph, fallback, min_p+seeded): mismatches={d}; planted-fault control (good={d}, weakened={d})={s}\n", .{
+        mismatches, tok_good, tok_weak, if (control_caught) "CAUGHT (RED as planted)" else "MISSED",
+    });
+    if (mismatches != 0 or !control_caught) return error.SelfTestFailed;
 }

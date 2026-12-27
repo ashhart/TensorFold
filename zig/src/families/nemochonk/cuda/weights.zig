@@ -6,6 +6,7 @@ const kernels = @import("kernels.zig");
 const shards_mod = @import("shards.zig");
 const wt = @import("weight_types.zig");
 const lbf11_mod = @import("weights_lbf11.zig");
+const head_screen = @import("head_screen.zig");
 const exl3_load = @import("weights_exl3.zig");
 const target_round = @import("target_round.zig");
 const tp_mod = @import("tp.zig");
@@ -522,6 +523,24 @@ pub const Model = struct {
                 try ps.buildAscii32kDraftHead(io, &m.owned, shards.dir, c.vocab, m.head.lm_head_lo.lbf11, m.head.lm_head_hi.lbf11, d_draft);
             m.head.draft_lm_head = built.head;
             m.head.draft_lut = built.lut;
+        }
+        if (opts.build_head_screen and !m.head.lm_head_sharded and !m.has_exl3 and H % 256 == 0) {
+            m.head.head_screen = head_screen.packFromWeights(
+                &k.head_screen,
+                stream,
+                &m.owned,
+                m.head.lm_head_lo,
+                m.head.lm_head_hi,
+                c.vocab,
+                H,
+                1.0,
+            ) catch |err| blk: {
+                if (err == error.OutOfDeviceMemory) {
+                    std.log.warn("nemochonk_cuda: skipping optional 4-bit head screen proxy (OutOfDeviceMemory)", .{});
+                    break :blk null;
+                }
+                return err;
+            };
         }
 
         var vram: u64 = m.owned.bytes;

@@ -146,15 +146,31 @@ pub const GraphCache = struct {
         taps: ?taps_mod.TapCtx,
         tp: tp_mod.TpGroup,
     ) !void {
+        return gc.runTargetDecode1Ex(m, k, st, sc, s, argmax_only, false, taps, tp);
+    }
+
+    pub fn runTargetDecode1Ex(
+        gc: *GraphCache,
+        m: *const weights.Model,
+        k: *const kernels.Kernels,
+        st: *const State,
+        sc: *Scratch,
+        s: Stream,
+        argmax_only: bool,
+        sample_screen: bool,
+        taps: ?taps_mod.TapCtx,
+        tp: tp_mod.TpGroup,
+    ) !void {
+        const opts: ForwardOpts = .{ .logits_rows = 1, .argmax_only = argmax_only, .sample_screen = sample_screen, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp };
         const route = long.decodeRoute(gc.gate(m, tp), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
         if (route == .eager) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
+            try encodeTarget(m, k, st, sc, s, opts);
             return;
         }
-        const p2: u8 = @intCast(@as(u32, @intFromBool(argmax_only)) | (@as(u32, @intFromBool(taps != null)) << 1));
+        const p2: u8 = @intCast(@as(u32, @intFromBool(argmax_only)) | (@as(u32, @intFromBool(taps != null)) << 1) | (@as(u32, @intFromBool(sample_screen)) << 2));
         const key = GraphKey{ .kind = .decode_r1, .p1 = 1, .p2 = p2, .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
-            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
+            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = opts };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
         }
         if (gc.find(key)) |exec| {
@@ -170,7 +186,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp }) catch |err| {
+        encodeTarget(m, k, st, sc, s, opts) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -178,7 +194,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = 1, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
+            try encodeTarget(m, k, st, sc, s, opts);
         }
     }
 
@@ -194,15 +210,32 @@ pub const GraphCache = struct {
         taps: ?taps_mod.TapCtx,
         tp: tp_mod.TpGroup,
     ) !void {
+        return gc.runVerifySingleEx(m, k, st, sc, s, logits_rows, argmax_only, false, taps, tp);
+    }
+
+    pub fn runVerifySingleEx(
+        gc: *GraphCache,
+        m: *const weights.Model,
+        k: *const kernels.Kernels,
+        st: *const State,
+        sc: *Scratch,
+        s: Stream,
+        logits_rows: u32,
+        argmax_only: bool,
+        sample_screen: bool,
+        taps: ?taps_mod.TapCtx,
+        tp: tp_mod.TpGroup,
+    ) !void {
+        const opts: ForwardOpts = .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .sample_screen = sample_screen, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp };
         const route = long.verifyRoute(gc.gate(m, tp), sc.max_pos, sc.nseg, sc.rows, sc.gdp_commit_nokept);
         if (route == .eager) {
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
+            try encodeTarget(m, k, st, sc, s, opts);
             return;
         }
-        const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6));
+        const p2: u8 = @intCast((logits_rows & 0x1F) | (@as(u32, @intFromBool(argmax_only)) << 5) | (@as(u32, @intFromBool(taps != null)) << 6) | (@as(u32, @intFromBool(sample_screen)) << 7));
         const key = GraphKey{ .kind = .verify_single, .p1 = @intCast(sc.rows), .p2 = p2, .long_ctx = route == .long, .par_topk = route == .long and sc.max_pos + 1 > seq_ops.dsa_topk_par_thresh };
         if (route == .long) {
-            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp } };
+            const pass = TargetPass{ .m = m, .k = k, .st = st, .sc = sc, .s = s, .opts = opts };
             return gc.runLong(k.dsa_ix_scores, s, key, targetShape(m, sc), .{ .max_pos = sc.max_pos }, pass);
         }
         if (gc.find(key)) |exec| {
@@ -218,7 +251,7 @@ pub const GraphCache = struct {
             sc.graph_sparse_len = prev_sl;
         }
         try cuda.graph.beginCapture(s, .thread_local);
-        encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp }) catch |err| {
+        encodeTarget(m, k, st, sc, s, opts) catch |err| {
             var g = cuda.graph.endCapture(s) catch null;
             if (g) |*gr| gr.deinit();
             return err;
@@ -226,7 +259,7 @@ pub const GraphCache = struct {
         if (!try gc.finishCapture(s, key)) {
             sc.graph_mode = prev_gm;
             sc.graph_sparse_len = prev_sl;
-            try encodeTarget(m, k, st, sc, s, .{ .logits_rows = logits_rows, .argmax_only = argmax_only, .taps = taps, .adaptive_topk = gc.adaptive_topk, .tp = tp });
+            try encodeTarget(m, k, st, sc, s, opts);
         }
     }
 

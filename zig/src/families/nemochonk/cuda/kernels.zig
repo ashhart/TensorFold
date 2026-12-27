@@ -10,6 +10,7 @@ const df2_k = @import("dflash2_kernels.zig");
 const exl3_k = @import("kernels_exl3.zig");
 const tp_k = @import("kernels_tp.zig");
 const vis_k = @import("vision_kernels.zig");
+const hs_k = @import("head_screen.zig");
 
 const Driver = cuda.Driver;
 const Stream = cuda.Stream;
@@ -63,6 +64,7 @@ pub const Kernels = struct {
     exl3_loaded: ?exl3_k.Loaded = null,
     tp: tp_k.Funcs,
     vis: vis_k.Funcs,
+    head_screen: hs_k.Funcs,
     embed_wide: Function,
     embed_one: Function,
     wide_read_norm: Function,
@@ -146,7 +148,7 @@ pub const Kernels = struct {
         @embedFile("nemochonk_fatbin_lbf11_pack"),   @embedFile("nemochonk_fatbin_lbf11_gemv"),
         @embedFile("nemochonk_fatbin_lbf11_sk"),     @embedFile("nemochonk_fatbin_dflash2"),
         @embedFile("nemochonk_fatbin_tp"),           @embedFile("nemochonk_fatbin_vision"),
-        @embedFile("nemochonk_fatbin_dsa_topk_par"),
+        @embedFile("nemochonk_fatbin_dsa_topk_par"), @embedFile("nemochonk_fatbin_head_screen"),
     };
 
     pub fn embeddedDigest() [32]u8 {
@@ -199,6 +201,7 @@ pub const Kernels = struct {
         const m_sk = mods[14];
         const m_df2 = mods[15];
         const m_topk_par = mods[18];
+        const m_hs = mods[19];
         return .{
             .gpa = gpa,
             .mods = mods,
@@ -206,6 +209,7 @@ pub const Kernels = struct {
             .df2 = try df2_k.Funcs.load(m_df2, m_route),
             .tp = try tp_k.Funcs.load(mods[16]),
             .vis = try vis_k.Funcs.load(mods[17]),
+            .head_screen = try hs_k.Funcs.load(m_hs),
             .embed_wide = try m_wide.function("nc_embed_wide"),
             .embed_one = try m_wide.function("nc_embed_one"),
             .wide_read_norm = try m_wide.function("nc_wide_read_norm"),
