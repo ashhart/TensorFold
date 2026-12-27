@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: admit Qwen3.8-Flash-Next 125B ModelOpt NVFP4 at `--tp 4` on `sm_70` with sharded `lm_head` pricing (#7664, @jkyamog)
+
 - cuda: serve Qwen4-35B-A3B NVFP4 on sm_70 at --tp 1/2/4 (#7663). Thanks to @jkyamog.
 
 - Metal flash context index: screen candidate blocks past 8K tokens on Apple tensor units and rescore survivors with the portable kernel for exact group selection (#12191). Thanks to @ajensenwaud.
