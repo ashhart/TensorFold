@@ -1,6 +1,7 @@
 // Native CUDA SM12.1 root module for Mistral 5 Nano (NemoChonk).
 pub const config = @import("config.zig");
 pub const kernel_types = @import("cuda/kernel_types.zig");
+pub const head_screen = @import("cuda/head_screen.zig");
 pub const kernels = @import("cuda/kernels.zig");
 pub const kernels_exl3 = @import("cuda/kernels_exl3.zig");
 pub const shards = @import("cuda/shards.zig");
@@ -31,6 +32,7 @@ const std = @import("std");
 
 test {
     _ = config;
+    _ = head_screen;
     _ = kernels_exl3;
     _ = weights_exl3;
     _ = @import("cuda/weights_exl3_test.zig");

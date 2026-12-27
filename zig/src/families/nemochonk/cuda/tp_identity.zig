@@ -22,6 +22,7 @@ pub const ExecIdentity = struct {
     streams: u32,
     use_mtp: bool,
     use_shortlist: bool,
+    use_head_screen: bool = true,
     use_graphs: bool,
     use_tp_graphs: bool,
     adaptive_topk: bool,
@@ -120,6 +121,7 @@ pub fn computeWithCache(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, exe
     hashU32(&h, exec.streams);
     hashBool(&h, exec.use_mtp);
     hashBool(&h, exec.use_shortlist);
+    hashBool(&h, exec.use_head_screen);
     hashBool(&h, exec.use_graphs);
     hashBool(&h, exec.use_tp_graphs);
     hashBool(&h, exec.adaptive_topk);

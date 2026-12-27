@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const Config = @import("../config.zig").Config;
 const kernels = @import("kernels.zig");
 const kt = @import("kernel_types.zig");
+const head_screen = @import("head_screen.zig");
 const State = @import("state.zig").State;
 
 const Driver = cuda.Driver;
@@ -165,6 +166,8 @@ pub const Scratch = struct {
     tp_send: DeviceBuffer,
     tp_recv: DeviceBuffer,
     lmh_local_pairs: DeviceBuffer,
+    hs_scratch: DeviceBuffer,
+    hs_layout: head_screen.Layout = undefined,
     tp_send_bytes: usize = 0,
     tp_recv_bytes: usize = 0,
 
@@ -245,6 +248,8 @@ pub const Scratch = struct {
         s.total_bytes = 0;
         s.tp_send_bytes = tp_send_b;
         s.tp_recv_bytes = tp_recv_b;
+        const hs_layout = head_screen.Layout.compute(c.vocab, logits_rows);
+        s.hs_layout = hs_layout;
 
         const dev_specs = .{
             .{ "ids", R * 4 },
@@ -312,6 +317,7 @@ pub const Scratch = struct {
             .{ "tp_send", tp_send_b },
             .{ "tp_recv", tp_recv_b },
             .{ "lmh_local_pairs", if (world > 1) @as(usize, logits_rows + 2) * 8 else 16 },
+            .{ "hs_scratch", hs_layout.total_bytes },
         };
         @setEvalBranchQuota(20000);
         const max_slab: usize = 384 * 1024 * 1024;

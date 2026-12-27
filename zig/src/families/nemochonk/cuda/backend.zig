@@ -19,6 +19,7 @@ const vision_mod = @import("vision.zig");
 
 const gpu_rows: usize = 2048;
 const helpers = @import("backend_helpers.zig");
+const hs_backend = @import("head_screen_backend.zig");
 pub const window = helpers.window;
 pub const Slot = helpers.Slot;
 const windowPosition = helpers.windowPosition;
@@ -381,6 +382,7 @@ pub const CudaBackend = struct {
         const is_greedy = (s.sampling == null or s.sampling.?.temperature <= 0);
         try m.sync.sendStep(m.k, .{ .kind = @backingInt(tp_mod.StepKind.decode1), .slot = slot, .p0 = token, .p1 = @intFromBool(is_greedy) }, &.{});
         try m.scratch.load(&m.state, &.{.{ .slot = slot, .rows = 1, .commit = true }}, &.{token}, m.stream);
+        if (try hs_backend.runDecode1Sample(m, slot, s, pos)) |picked| return m.answer(picked);
         try m.graphs.runTargetDecode1(m.model, m.k, &m.state, &m.scratch, m.stream, is_greedy, m.tapCtx(), m.sync.tp);
         const toks = try m.syncTokens(1);
         try m.sync.tp.check();
@@ -445,6 +447,7 @@ pub const CudaBackend = struct {
         } else {
             try m.scratch.load(&m.state, segments[0..windows.len], ids[0..total], m.stream);
         }
+        if (try hs_backend.runVerifySample(m, windows, out, segments[0..windows.len], total, any_needs_logits, words)) return;
         if (windows.len == 1) {
             try m.graphs.runVerifySingle(m.model, m.k, &m.state, &m.scratch, m.stream, @intCast(total), !any_needs_logits, m.tapCtx(), m.sync.tp);
         } else {

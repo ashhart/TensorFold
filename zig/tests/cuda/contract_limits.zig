@@ -76,6 +76,10 @@ const nc_dsa_topk_par_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_dsa_topk_par").*;
 };
 
+const nc_head_screen_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_nc_head_screen").*;
+};
+
 const mg_vision_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_muse_glimmer_vision").*;
 };
@@ -109,6 +113,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;
     if (std.mem.eql(u8, name, "nc_tp")) return &nc_tp_image.bytes;
     if (std.mem.eql(u8, name, "nc_dsa_topk_par")) return &nc_dsa_topk_par_image.bytes;
+    if (std.mem.eql(u8, name, "nc_head_screen")) return &nc_head_screen_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_vision")) return &mg_vision_image.bytes;
     if (std.mem.eql(u8, name, "muse_glimmer_dflash2")) return &mg_dflash2_image.bytes;
     if (std.mem.eql(u8, name, "p2p_collective")) return kk.p2p_collective;

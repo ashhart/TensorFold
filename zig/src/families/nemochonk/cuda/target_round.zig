@@ -9,6 +9,7 @@ const taps_mod = @import("taps.zig");
 const tp_k = @import("kernels_tp.zig");
 const weights = @import("weights.zig");
 const dense_ops = @import("kernels_dense.zig").Ops;
+const head_screen = @import("head_screen.zig");
 const ForwardOpts = @import("forward.zig").ForwardOpts;
 const Scratch = @import("round.zig").Scratch;
 const State = @import("state.zig").State;
@@ -275,6 +276,18 @@ const Pass = struct {
             try tp.allGatherLogits(k, s, local_out, recv, logits, lr, v_loc, c.vocab);
         } else {
             const da: kernels.DenseArgs = .{ .K = H, .N = c.vocab, .rows = lr, .x_stride = H, .y_stride = c.vocab };
+            if (p.opts.sample_screen and lr >= 1 and lr <= head_screen.max_rows) {
+                if (m.head.head_screen) |proxy| {
+                    try head_screen.encodeSampleMinP(&k.head_screen, s, proxy, lo, hi, h_ref, H, lr, sc.ref("hs_scratch"), sc.hs_layout, null, null);
+                    return;
+                }
+            }
+            if (p.opts.argmax_only and lr >= 1 and lr <= head_screen.max_rows) {
+                if (m.head.head_screen) |proxy| {
+                    try head_screen.encodeGreedy(&k.head_screen, s, proxy, lo, hi, h_ref, H, lr, sc.ref("hs_scratch"), sc.hs_layout, parts, tokens, null, null);
+                    return;
+                }
+            }
             if (p.opts.argmax_only and lr == 1 and try k.lmheadArgmaxR1(s, h_ref, lo, hi, null, parts, tokens, da)) return;
             if (p.opts.argmax_only and lr > 1 and lr <= 16 and try k.lmheadArgmaxMr(s, h_ref, lo, hi, null, parts, tokens, da)) return;
             const da_lo: kernels.DenseArgs = .{ .K = H, .N = lo.rows(), .rows = lr, .x_stride = H, .y_stride = c.vocab };
