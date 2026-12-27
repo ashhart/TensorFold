@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: Kolibri-1 keeps prompts as shared pool pages by default on paged loads with exact tails so turns resume at the saved row (TF_KV_SHARE=0 restores copies; Kolibri 1.1 stays opt-in) (#12130). Thanks to @jschmied.
+
 - test(server): media-job host tests wait for lease release in 1 ms sleep steps with a 2 s bound matching waitUnloaded instead of Thread.yield loops (#12216). Thanks to @Bizuayeu.
 
 - qwen3_5(cuda): store a pool lane's recurrent and tail state as pieces on any whole pages of its lease without requiring a contiguous run (#2939). Thanks to @jschmied.
