@@ -15,3 +15,4 @@ pub const tfq6_sums32 = @embedFile("tfq6_sums32.metal");
 pub const tfq6_rate5 = @embedFile("tfq6_rate5.metal");
 pub const tfq6_moe = @embedFile("tfq6_moe.metal");
 pub const tfq6_window = @embedFile("tfq6_window.metal");
+pub const tfq6_window_dense = @embedFile("tfq6_window_dense.metal");
