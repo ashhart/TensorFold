@@ -3,8 +3,8 @@
 const std = @import("std");
 
 pub const buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 };
-/// rows a slot's window holds at most (graphs.MAX_ROWS)
-pub const seg_max = 16;
+/// rows a slot's window holds at most (matches TF_DSV41_HYBRID_MAX_ROWS=32 copy tails)
+pub const seg_max = 32;
 pub const Col = enum(u32) { ids, pos, rslot, wslot, prev, src };
 pub const ncol = 6;
 
@@ -182,7 +182,8 @@ test "rowtab: the plan of a mix as Python's plan_rows (padding mirrors the last 
 test "rowtab: checks (a slot twice, rows a window, the limit, the slots)" {
     try check(&.{ .{ .slot = 0, .start = 0, .rows = 1 }, .{ .slot = 3, .start = 5, .rows = 16 } }, 4, 4096);
     try testing.expectError(error.SlotTwice, check(&.{ .{ .slot = 1, .start = 0, .rows = 1 }, .{ .slot = 1, .start = 5, .rows = 1 } }, 4, 4096));
-    try testing.expectError(error.SegmentRows, check(&.{.{ .slot = 0, .start = 0, .rows = 17 }}, 4, 4096));
+    try check(&.{.{ .slot = 0, .start = 0, .rows = 32 }}, 4, 4096);
+    try testing.expectError(error.SegmentRows, check(&.{.{ .slot = 0, .start = 0, .rows = 33 }}, 4, 4096));
     try testing.expectError(error.PastLimit, check(&.{.{ .slot = 0, .start = 4095, .rows = 2 }}, 4, 4096));
     try testing.expectError(error.SlotRange, check(&.{.{ .slot = 4, .start = 0, .rows = 1 }}, 4, 4096));
     try testing.expectError(error.NoWindow, check(&.{}, 4, 4096));

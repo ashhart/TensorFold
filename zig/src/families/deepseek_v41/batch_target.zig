@@ -29,7 +29,7 @@ pub fn runOneChain(b: *Batch, sg: iface.Segment, ch: []u32, sampler: ?*samp.GpuS
 
 /// Caps multi-stream shared forwards at the 16-row decode tile boundary when batch-invariant.
 pub fn packCap(cap: u32, batch_invariant: bool) u32 {
-    return if (batch_invariant) @min(cap, rowtab.seg_max) else cap;
+    return if (batch_invariant) @min(cap, 16) else cap;
 }
 
 /// Target.window: multi-stream rounds with branched trees reserve primary slots and run with `more = i > 0`.
