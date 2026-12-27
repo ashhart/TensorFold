@@ -48,3 +48,23 @@ test "rerank order matches stable descending insertion including ties" {
         try std.testing.expectEqualSlices(usize, expected[0..n], actual[0..n]);
     }
 }
+
+test "rerank order matches insertion on ranked and ascending batches" {
+    var scores: [64]Scored = undefined;
+    var actual: [scores.len]usize = undefined;
+    var expected: [scores.len]usize = undefined;
+    for ([_]bool{ false, true }) |ascending| {
+        for (&scores, 0..) |*entry, i| {
+            const rank: f64 = @floatFromInt(if (ascending) i / 2 else (scores.len - i) / 2);
+            entry.* = .{ .score = rank, .yes = 0, .no = 0 };
+        }
+        for (&expected, 0..) |*o, i| o.* = i;
+        std.sort.insertion(usize, &expected, @as([]const Scored, &scores), struct {
+            fn before(s: []const Scored, x: usize, y: usize) bool {
+                return s[x].score > s[y].score;
+            }
+        }.before);
+        sort(&scores, &actual);
+        try std.testing.expectEqualSlices(usize, &expected, &actual);
+    }
+}
