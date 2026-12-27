@@ -423,6 +423,8 @@ test "tool_lfm2: a block Python or the request would refuse stays text" {
         "[lookup(limit=4, \"fast\")]", // positional after keyword
         "[lookup(\"a\", 1, {}, 2)]", // more positional arguments than properties
         "[lookup(query=\"a\", query=\"b\")]",
+        "[lookup(limit=_12)]",
+        "[lookup(limit=0x__F)]",
         "[lookup(query=fast)]", // a name is no literal
         "[lookup(query=\"open)]",
         "lookup(query=\"x\")",
@@ -508,6 +510,7 @@ test "tool_lfm2: a value is read as the type the schema names" {
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "[typed(s=123, n=4, b=True)]", "typed {\"s\":\"123\",\"n\":4,\"b\":true}" },
         .{ "[typed(s=True, n='4', b='true')]", "typed {\"s\":\"True\",\"n\":4,\"b\":true}" },
+        .{ "[typed(n=0x_F)]", "typed {\"n\":15}" },
         .{ "[typed(n=4.0, b=1, r=2)]", "typed {\"n\":4,\"b\":true,\"r\":2}" },
         .{ "[typed(n=4.5, b=0, r='1.5')]", "typed {\"n\":4.5,\"b\":false,\"r\":1.5}" },
         .{ "[typed(s='12', u='7', n='x')]", "typed {\"s\":\"12\",\"u\":\"7\",\"n\":\"x\"}" },

@@ -178,6 +178,8 @@ pub const number_all_of_schema = "{\"allOf\":[{\"type\":\"number\"},{\"type\":\"
 pub const number_cases = [_]Case{
     .{ .schema = number_any_of_schema, .value = "5", .expected = "{\"request\":5}" },
     .{ .schema = number_all_of_schema, .value = "5", .expected = "{\"request\":5}" },
+    .{ .schema = number_any_of_schema, .value = "1__2", .expected = "{\"request\":\"1__2\"}" },
+    .{ .schema = number_all_of_schema, .value = "0x__F", .expected = "{\"request\":\"0x__F\"}" },
 };
 
 /// A union of two constraints that name different kinds.
