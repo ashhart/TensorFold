@@ -16,8 +16,35 @@ pub fn function(w: Which) []const u8 {
     };
 }
 
+/// The routed experts' two decoders; each has a form for slots of 1, 2, 2 or 3, and 2 or more pairs.
+pub const Expert = enum { gate_up, down };
+pub const expert_forms = [4][]const u8{ "m1", "m2", "m23", "mu" };
+
+pub fn expertFunction(w: Expert) []const u8 {
+    return switch (w) {
+        .gate_up => "tfq6_dsv41_gu_8sg_ks8",
+        .down => "tfq6_dsv41_down_tr8_ks6",
+    };
+}
+
+pub fn expertControlName(w: Expert) []const u8 {
+    return switch (w) {
+        .gate_up => "control: metal ling tfq6 experts' gate and up, block sums in FP16",
+        .down => "control: metal ling tfq6 experts' down, block sums in FP16",
+    };
+}
+
+/// The routed experts' library; the control sums a block in FP16, the shared files' default.
+pub fn expertText(a: std.mem.Allocator, control: bool) ![]u8 {
+    if (!control) return a.dupe(u8, ling.tfq6_moe);
+    const from = "#define TFQ6_SUM4 float4";
+    if (std.mem.count(u8, ling.tfq6_moe, from) != 1) return error.ControlEditMissing;
+    return std.mem.replaceOwned(u8, a, ling.tfq6_moe, from, "#define TFQ6_SUM4 half4");
+}
+
 /// The library `fun`, or a fixed-rate form of it, is built from.
 pub fn source(fun: []const u8) error{UnknownLaunch}![]const u8 {
+    for (std.enums.values(Expert)) |w| if (std.mem.startsWith(u8, fun, expertFunction(w))) return ling.tfq6_moe;
     for ([_]Which{ .plan, .swiglu, .sum }) |w| if (std.mem.eql(u8, fun, function(w))) return ling.tfq6_moe;
     for ([_]Which{ .rows, .split, .split_out }) |w| if (std.mem.startsWith(u8, fun, function(w))) return ling.tfq6_dense;
     return error.UnknownLaunch;
@@ -75,9 +102,13 @@ test "ling tfq6 source control: each edit hits once, and every launch names its 
         try std.testing.expect(std.mem.indexOf(u8, try source(fun), fun) != null);
         launches += 1;
     };
-    try std.testing.expectEqual(@as(usize, 11), launches);
+    try std.testing.expectEqual(@as(usize, 19), launches);
+    const fp16 = try expertText(a, true);
+    defer a.free(fp16);
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, fp16, "#define TFQ6_SUM4 float4"));
 }
 
 test {
     _ = @import("metal_ling_tfq6_ref.zig");
+    _ = @import("metal_ling_tfq6_experts_ref.zig");
 }
