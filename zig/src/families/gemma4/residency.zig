@@ -14,7 +14,8 @@ pub fn hold(h: anytype) !void {
     if (m.exlr8) |r| try list.appendSlice(h.gpa, &r.buffers);
     try m.projections.appendBuffers(h.gpa, &list);
     try mtl.resident.fields.append(h.gpa, &list, &h.metal.scratch);
-    try mtl.resident.fields.append(h.gpa, &list, &h.metal.prompt_scratch);
+    if (h.metal.scratch.ple) |*ple| try mtl.resident.fields.append(h.gpa, &list, ple);
+    if (h.metal.prompt_scratch) |*p| try mtl.resident.fields.append(h.gpa, &list, p);
     if (h.draft) |d| {
         try list.appendSlice(h.gpa, d.w.owned.items);
         try mtl.resident.fields.append(h.gpa, &list, d);
