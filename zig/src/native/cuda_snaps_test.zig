@@ -130,6 +130,32 @@ test "CUDA warm rules: a warm end stays usable only where a family declares it, 
     try std.testing.expect(!cacheRules(Ends).warm_usable);
 }
 
+test "CUDA warm rules: Muse NVFP4 keeps only prompt rows at reply end" {
+    const mg = @import("muse_glimmer_cuda");
+    const kv = @import("cuda_kv_pool.zig");
+    const a = std.testing.allocator;
+    const kept: kv.Kept = .{ .snaps = 0, .copied = 2 << 30, .snap_bytes = 0, .host = true };
+    const opts: api.Open = .{ .dir = "", .model_type = mg.native.model_type };
+    var weights: mg.weights.Weights = .{ .gpa = a, .config = undefined };
+    var engine: mg.forward.Engine = undefined;
+    engine.w = &weights;
+    var target: mg.backend.MuseGlimmer = undefined;
+    target.engine = &engine;
+
+    for (std.enums.values(mg.config.Quant)) |quant| {
+        weights.config.quant = quant;
+        var h: struct { store: ?*api.prompt_cache.Store = null } = .{};
+        try @import("cuda_host_store.zig").open(&h, mg.native, a, .{ .target = &target }, opts, a, std.testing.io, {}, null, kept, kept.copied, false);
+        const store = h.store.?;
+        defer kv.closeStore(a, store);
+        try std.testing.expect(store.rules.any_endpoint);
+        try std.testing.expectEqual(quant != .modelopt_nvfp4, store.rules.allow_decoded_reply);
+        try std.testing.expect(store.rules.warm == .waits and store.rules.chunk_starts);
+        try std.testing.expect(store.usable(174, &.{}) and store.usable(205, &.{}));
+        try std.testing.expectEqual(kept.copied, store.budget);
+    }
+}
+
 test "snap hooks: a family's spare, trim and reuses reach the prompt cache, and the Qwen entries declare all three" {
     const Snaps = @import("cuda_snaps.zig").Snaps;
     const Plain = struct {
