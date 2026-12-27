@@ -45,6 +45,7 @@ fn ring(layer: usize, value: bool, base: usize, width: usize, lo: usize, hi: usi
 /// The pieces of `cache` (its capacity places the global heads) a state at `at` holds: what the next rows read.
 fn pieces(cache: *const st.Cache, at: usize, out: *std.ArrayList(Piece), gpa: std.mem.Allocator) !void {
     for (0..cache.geo.layers) |i| {
+        if (st.kvSource(cache.geo, i) != i) continue; // a shared layer holds nothing of its own
         const width = cfg.headDim(i) * 2;
         const slots = st.slotsOf(i, cache.capacity);
         for (0..cache.geo.kvHeads(i)) |h| for ([_]bool{ false, true }) |value| {
@@ -60,6 +61,7 @@ fn pieces(cache: *const st.Cache, at: usize, out: *std.ArrayList(Piece), gpa: st
 pub fn bytes(geo: cfg.Geometry, at: usize) u64 {
     var total: u64 = 0;
     for (0..geo.layers) |i| {
+        if (st.kvSource(geo, i) != i) continue;
         const rows = if (cfg.global(i)) at else @min(at, cfg.window);
         total += 2 * geo.kvHeads(i) * rows * cfg.headDim(i) * 2;
     }
@@ -103,7 +105,7 @@ fn copy(gpa: std.mem.Allocator, queue: mtl.Queue, cache: *const st.Cache, at: us
 }
 
 test "a state's bytes match its pieces, rings wrapped or not" {
-    for ([_]cfg.Geometry{ cfg.dense31b, cfg.unified12b }) |geo| for ([_]usize{ 1, 5, 1000, 1024, 1500, 1536, 2600, 100_003 }) |at| {
+    for ([_]cfg.Geometry{ cfg.dense31b, cfg.unified12b, cfg.e4b }) |geo| for ([_]usize{ 1, 5, 1000, 1024, 1500, 1536, 2600, 100_003 }) |at| {
         var cache = st.Cache{ .k = undefined, .v = undefined, .geo = geo, .logits = undefined, .capacity = 1 << 18 };
         var list: std.ArrayList(Piece) = .empty;
         defer list.deinit(std.testing.allocator);
@@ -116,4 +118,22 @@ test "a state's bytes match its pieces, rings wrapped or not" {
         }
         try std.testing.expectEqual(bytes(geo, at), sum);
     };
+}
+
+test "an E4B snapshot keeps the 1536 ring, owners only, and copies 1024 rows a head" {
+    const geo = cfg.e4b;
+    const at: usize = 2000;
+    var cache = st.Cache{ .k = undefined, .v = undefined, .geo = geo, .logits = undefined, .capacity = 1 << 18 };
+    var list: std.ArrayList(Piece) = .empty;
+    defer list.deinit(std.testing.allocator);
+    try pieces(&cache, at, &list, std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1536), st.ring);
+    try std.testing.expectEqual(st.ring, st.slotsOf(0, cache.capacity));
+    var k0: u64 = 0;
+    for (list.items) |p| {
+        try std.testing.expectEqual(p.layer, st.kvSource(geo, p.layer));
+        if (p.layer == 0 and !p.value) k0 += p.len;
+    }
+    const width = cfg.headDim(0) * 2;
+    try std.testing.expectEqual(geo.kvHeads(0) * @min(at, cfg.window) * width, k0);
 }

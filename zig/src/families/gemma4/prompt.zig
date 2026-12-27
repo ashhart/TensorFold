@@ -112,7 +112,17 @@ pub fn run(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []
         @memcpy(s.logits.slice(u8, cfg.vocab * 2), scratch.logits.slice(u8, state.prompt_rows * cfg.vocab * 2)[(take - 1) * cfg.vocab * 2 ..][0 .. cfg.vocab * 2]);
         return;
     }
+    return pass(m, s, c, ids, images, true);
+}
+
+/// run for a chunk nothing reads: the cache and the taps fill; Model.deepFrom's layers and the head are left out.
+pub fn fill(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []const Span) !void {
+    return pass(m, s, c, ids, images, false);
+}
+
+fn pass(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []const Span, last: bool) !void {
     const rows = ids.len;
+    if (m.config.geo.layer_input != 0) return error.BadChunk; // the E-series' prompt runs in decode windows (#2273)
     if (rows == 0 or rows > R) return error.BadChunk;
     if (c.len + rows > c.capacity) return error.ContextFull;
     for (ids) |id| if (id >= cfg.vocab) return error.InvalidGemmaToken; // gemma_embed reads row id unchecked
@@ -152,17 +162,19 @@ pub fn run(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []
     e.setValue(cfg.eps, 3);
     noSums(e, s, 4);
     e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
+    const used = if (last) geo.layers else m.deepFrom();
     var cur: usize = 0;
-    for (0..geo.layers) |i| {
+    for (0..used) |i| {
         try layer(m, e, s, c, i, cur, r32, .{});
         cur = 1 - cur;
     }
-    // the head on the last row only (the lane kernel's one-row bits), soft-capped
-    try projectHead(m.gpa, m.device, &m.projections, e, w.head, s.normed[cur], s.logits, rows);
-    e.setPipeline(ks.softcap);
-    bind(e, &.{s.logits}, 0);
-    e.setValue(cfg.softcap, 1);
-    e.dispatchThreads(.{ .width = cfg.vocab }, .{ .width = 256 });
+    if (last) { // the head on the last row only (the lane kernel's one-row bits), soft-capped
+        try projectHead(m.gpa, m.device, &m.projections, e, w.head, s.normed[cur], s.logits, rows);
+        e.setPipeline(ks.softcap);
+        bind(e, &.{s.logits}, 0);
+        e.setValue(cfg.softcap, 1);
+        e.dispatchThreads(.{ .width = cfg.vocab }, .{ .width = 256 });
+    }
     e.end();
     cb.commit();
     cb.wait();
@@ -192,16 +204,17 @@ pub const Stages = struct { mm: bool = true, attn: bool = true, glue: bool = tru
 pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *Scratch, c: *state.Cache, i: usize, cur: usize, rows: u32, st: Stages) !void {
     const geo = m.config.geo;
     const global = cfg.global(i);
-    const kd: *const kernels.Kind = m.kernels.kind(global);
+    const kd: *const kernels.Kind = m.kernels.of(geo, i);
     const l = &m.weights.layers[i];
+    const owner = cfg.cacheOwner(i, geo.cacheLayers()).?;
     const nk = geo.kvHeads(i);
     const dh = cfg.headDim(i);
     const qn = geo.query_heads * dh;
     const width = qn + nk * dh * @as(usize, if (global) 1 else 2);
     if (st.mm) {
-        mm(m, e, l.mlx[0], s.normed[cur], s.qkv, 0, width, rows);
-        mm(m, e, l.mlx[1], s.normed[cur], s.qkv, qn, width, rows);
-        if (!global) mm(m, e, l.mlx[2], s.normed[cur], s.qkv, qn + nk * dh, width, rows);
+        mm(m, e, l.mlx[0].?, s.normed[cur], s.qkv, 0, width, rows);
+        mm(m, e, l.mlx[1].?, s.normed[cur], s.qkv, qn, width, rows);
+        if (!global) mm(m, e, l.mlx[2].?, s.normed[cur], s.qkv, qn + nk * dh, width, rows);
     }
     if (st.glue) {
         e.setPipeline(kd.qkv);
@@ -211,18 +224,18 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *Scratch, c: *state.Cache, i: 
         bind(e, &.{ if (global) m.inv_global else m.inv_sliding, s.pos }, 3);
         e.setValue(cfg.eps, 5);
         bind(e, &.{ s.q, s.k, s.v, c.k[i], c.v[i] }, 6); // keys and values straight into the cache too
-        e.setValue([3]i32{ if (global) 0 else state.ring, @intCast(state.slotsOf(i, c.capacity)), 0 }, 11);
-        e.dispatchGroups(.{ .width = geo.query_heads + 2 * nk, .height = rows }, .{ .width = 32 });
+        e.setValue([3]i32{ if (global) 0 else @intCast(state.ring), @intCast(state.slotsOf(i, c.capacity)), 0 }, 11);
+        e.dispatchGroups(.{ .width = fwd.prepHeads(geo, i), .height = rows }, .{ .width = 32 });
     }
     if (st.attn) {
         e.setPipeline(kd.prompt_attn);
-        bind(e, &.{ s.q, c.k[i], c.v[i], s.attn }, 0);
+        bind(e, &.{ s.q, c.k[owner], c.v[owner], s.attn }, 0);
         e.setValue([3]i32{ @intCast(rows), @intCast(c.len), @intCast(state.slotsOf(i, c.capacity)) }, 4);
         bind(e, &.{s.hi}, 5);
         e.dispatchGroups(.{ .width = (rows + 31) / 32, .height = geo.query_heads }, .{ .width = 32 * dh / 64 });
     }
     if (st.mm) {
-        mm(m, e, l.mlx[3], s.attn, s.o, 0, geo.hidden, rows);
+        mm(m, e, l.mlx[3].?, s.attn, s.o, 0, geo.hidden, rows);
     }
     if (st.glue) {
         e.setPipeline(kd.attn_tail);
@@ -235,8 +248,8 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *Scratch, c: *state.Cache, i: 
         e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
     }
     if (st.mm) {
-        mm(m, e, l.mlx[4], s.n_mlp, s.gate_up, 0, 2 * geo.intermediate, rows);
-        mm(m, e, l.mlx[5], s.n_mlp, s.gate_up, geo.intermediate, 2 * geo.intermediate, rows);
+        mm(m, e, l.mlx[4].?, s.n_mlp, s.gate_up, 0, 2 * geo.intermediate, rows);
+        mm(m, e, l.mlx[5].?, s.n_mlp, s.gate_up, geo.intermediate, 2 * geo.intermediate, rows);
     }
     if (st.glue) {
         e.setPipeline(kd.geglu);
@@ -247,7 +260,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *Scratch, c: *state.Cache, i: 
         e.dispatchGroups(.{ .width = geo.intermediate / 64, .height = rows }, .{ .width = 64 });
     }
     if (st.mm) {
-        mm(m, e, l.mlx[6], s.act, s.y, 0, geo.hidden, rows);
+        mm(m, e, l.mlx[6].?, s.act, s.y, 0, geo.hidden, rows);
     }
     if (!st.glue) return;
     e.setPipeline(kd.dense_tail);
