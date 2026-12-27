@@ -45,7 +45,8 @@ pub fn configJsonOf(gpa: std.mem.Allocator, base: Base, format: config.Quant, la
             .bf16 => {},
             .fp8_block128 => try o.put(a, "quantization_config", try quant(a, fp8_block, layers, group, false)),
             .nvfp4 => try o.put(a, "quantization_config", try quant(a, modelopt_block, layers, group, false)),
-            .exl3, .fitq2 => return error.Exl3Synth, // quantizers write EXL3/FITQ2 packs; synth writes BF16/FP8/NVFP4
+            .exl3 => return error.Exl3Synth, // quantizers write EXL3/FITQ2 packs; synth writes BF16/FP8/NVFP4
+            .fitq2 => return error.Fitq2Synth,
         }
         return std.json.Stringify.valueAlloc(gpa, root, .{ .whitespace = .indent_2 });
     }
@@ -68,7 +69,8 @@ pub fn configJsonOf(gpa: std.mem.Allocator, base: Base, format: config.Quant, la
         .bf16 => _ = o.orderedRemove("quantization_config"),
         .fp8_block128 => try o.put(a, "quantization_config", try quant(a, fp8_block, layers, shape.group, true)),
         .nvfp4 => try o.put(a, "quantization_config", try quant(a, modelopt_block, layers, shape.group, true)),
-        .exl3, .fitq2 => return error.Exl3Synth,
+        .exl3 => return error.Exl3Synth,
+        .fitq2 => return error.Fitq2Synth,
     }
     return std.json.Stringify.valueAlloc(gpa, root, .{ .whitespace = .indent_2 });
 }
@@ -137,4 +139,8 @@ test "tiny-shaped configs parse in every format: groups of 4, 128 experts, q_lor
         try std.testing.expectEqual(config.Quant.bf16, c.format("model.layers.3.attention.g_proj"));
         try std.testing.expectEqual(f, c.format("model.layers.2.attention.g_proj"));
     }
+    try std.testing.expectError(error.Exl3Synth, configJson(gpa, .exl3, 4));
+    try std.testing.expectError(error.Fitq2Synth, configJson(gpa, .fitq2, 4));
+    try std.testing.expectError(error.Exl3Synth, configJsonOf(gpa, .tiny, .exl3, 4));
+    try std.testing.expectError(error.Fitq2Synth, configJsonOf(gpa, .tiny, .fitq2, 4));
 }

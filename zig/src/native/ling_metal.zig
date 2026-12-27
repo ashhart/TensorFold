@@ -306,7 +306,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .plain_only = !o.drafts,
         .vision = if (h.vision) |v| v.offer() else null,
         .draft_sources = if (use_drafter) .{ .drafter = .{ .kind = "DSpark", .name = h.drafter_name.? } } else .{},
-        .policy = if (h.graph.?.hasTfq6()) (if (use_drafter) "Ling TFQ6 Metal+DSpark" else "Ling TFQ6 Metal") else lingPolicy(h.graph.?.c.quant, h.graph.?.remote_moe != null, use_drafter, m.hasMtp(), h.vision != null, gpu.k.bf16_nax != null, gpu.k.exl3.nax != null),
+        .policy = if (h.graph.?.hasTfq6()) (if (use_drafter) "Ling TFQ6 Metal+DSpark" else "Ling TFQ6 Metal") else lingPolicy(h.graph.?.backbone_format, h.graph.?.routed_format, h.graph.?.remote_moe != null, use_drafter, m.hasMtp(), h.vision != null, gpu.k.bf16_nax != null, gpu.k.exl3.nax != null),
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
@@ -324,26 +324,24 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     return .{ .engine = h.host.?.engine(), .close = Host.close, .ctx = h };
 }
 
-fn lingPolicy(quant: family.config.Quant, has_rdma: bool, use_drafter: bool, has_mtp: bool, has_vision: bool, has_bf16_nax: bool, has_exl3_nax: bool) []const u8 {
+fn lingPolicy(backbone: family.graph.BackboneFormat, routed: family.graph.RoutedFormat, has_rdma: bool, use_drafter: bool, has_mtp: bool, has_vision: bool, has_bf16_nax: bool, has_exl3_nax: bool) []const u8 {
     if (has_rdma) {
         if (use_drafter and has_vision) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark+Vision";
         if (use_drafter) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark";
         if (has_vision) return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+Vision";
         return "Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA";
     }
-    if (quant == .fitq2) {
-        if (use_drafter and has_vision) return "Ling Metal BF16+FITQ2+DSpark+Vision";
-        if (use_drafter) return "Ling Metal BF16+FITQ2+DSpark";
-        if (has_vision) return "Ling Metal BF16+FITQ2+Vision";
-        return if (has_bf16_nax) "Ling Metal 4 NAX BF16+FITQ2" else "Ling Metal BF16+FITQ2";
+    if (routed == .fitq2) {
+        return switch (backbone) {
+            .bf16 => if (use_drafter and has_vision) "Ling Metal BF16+FITQ2+DSpark+Vision" else if (use_drafter) "Ling Metal BF16+FITQ2+DSpark" else if (has_mtp and has_vision) "Ling Metal BF16+FITQ2+MTP+Vision" else if (has_mtp) "Ling Metal BF16+FITQ2+MTP" else if (has_vision) "Ling Metal BF16+FITQ2+Vision" else if (has_bf16_nax) "Ling Metal 4 NAX BF16+FITQ2" else "Ling Metal BF16+FITQ2",
+            .fp8 => if (use_drafter and has_vision) "Ling Metal FP8+FITQ2+DSpark+Vision" else if (use_drafter) "Ling Metal FP8+FITQ2+DSpark" else if (has_mtp and has_vision) "Ling Metal FP8+FITQ2+MTP+Vision" else if (has_mtp) "Ling Metal FP8+FITQ2+MTP" else if (has_vision) "Ling Metal FP8+FITQ2+Vision" else if (has_bf16_nax) "Ling Metal 4 NAX FP8+FITQ2" else "Ling Metal FP8+FITQ2",
+        };
     }
-    if (quant == .exl3) {
-        if (use_drafter and has_vision) return "Ling Metal BF16+EXL3+DSpark+Vision";
-        if (use_drafter) return "Ling Metal BF16+EXL3+DSpark";
-        if (has_mtp and has_vision) return "Ling Metal BF16+EXL3+MTP+Vision";
-        if (has_mtp) return "Ling Metal BF16+EXL3+MTP";
-        if (has_vision) return "Ling Metal BF16+EXL3+Vision";
-        return if (has_bf16_nax and has_exl3_nax) "Ling Metal 4 NAX BF16+EXL3" else if (has_exl3_nax) "Ling Metal 4 NAX EXL3" else "Ling Metal BF16+EXL3";
+    if (routed == .exl3) {
+        return switch (backbone) {
+            .bf16 => if (use_drafter and has_vision) "Ling Metal BF16+EXL3+DSpark+Vision" else if (use_drafter) "Ling Metal BF16+EXL3+DSpark" else if (has_mtp and has_vision) "Ling Metal BF16+EXL3+MTP+Vision" else if (has_mtp) "Ling Metal BF16+EXL3+MTP" else if (has_vision) "Ling Metal BF16+EXL3+Vision" else if (has_bf16_nax and has_exl3_nax) "Ling Metal 4 NAX BF16+EXL3" else if (has_exl3_nax) "Ling Metal 4 NAX EXL3" else "Ling Metal BF16+EXL3",
+            .fp8 => if (use_drafter and has_vision) "Ling Metal FP8+EXL3+DSpark+Vision" else if (use_drafter) "Ling Metal FP8+EXL3+DSpark" else if (has_mtp and has_vision) "Ling Metal FP8+EXL3+MTP+Vision" else if (has_mtp) "Ling Metal FP8+EXL3+MTP" else if (has_vision) "Ling Metal FP8+EXL3+Vision" else if (has_bf16_nax or has_exl3_nax) "Ling Metal 4 NAX FP8+EXL3" else "Ling Metal FP8+EXL3",
+        };
     }
     if (use_drafter and has_vision) return "Ling Lossless Metal+DSpark+Vision";
     if (use_drafter) return "Ling Lossless Metal+DSpark";
@@ -417,4 +415,18 @@ test "Metal capabilities: Ling refuses invalid MTP/drafter flags and surfaces dr
     why = "";
     try t.expect((try open(a, t.allocator, io, .{ .dir = target_dir, .model_type = "bailing_hybrid", .drafter = bad_geom_dir }, &why)) == null);
     try t.expectEqualStrings("Ling DSpark: drafter targets a different model geometry", why);
+}
+
+test "lingPolicy builds labels from backbone x routed format without mislabeling FP8+quant as lossless or BF16" {
+    const t = std.testing;
+    try t.expectEqualStrings("Ling Lossless Metal 4 NAX", lingPolicy(.bf16, .bf16, false, false, false, false, true, false));
+    try t.expectEqualStrings("Ling Lossless Metal 4 NAX", lingPolicy(.fp8, .fp8, false, false, false, false, true, false));
+    try t.expectEqualStrings("Ling Metal 4 NAX BF16+FITQ2", lingPolicy(.bf16, .fitq2, false, false, false, false, true, false));
+    try t.expectEqualStrings("Ling Metal 4 NAX FP8+FITQ2", lingPolicy(.fp8, .fitq2, false, false, false, false, true, false));
+    try t.expectEqualStrings("Ling Metal FP8+FITQ2+DSpark+Vision", lingPolicy(.fp8, .fitq2, false, true, false, true, true, false));
+    try t.expectEqualStrings("Ling Metal 4 NAX BF16+EXL3", lingPolicy(.bf16, .exl3, false, false, false, false, true, true));
+    try t.expectEqualStrings("Ling Metal 4 NAX FP8+EXL3", lingPolicy(.fp8, .exl3, false, false, false, false, true, true));
+    try t.expectEqualStrings("Ling Metal FP8+EXL3+DSpark", lingPolicy(.fp8, .exl3, false, true, false, false, true, true));
+    try t.expectEqualStrings("Ling Metal FP8+EXL3+MTP+Vision", lingPolicy(.fp8, .exl3, false, false, true, true, false, false));
+    try t.expectEqualStrings("Ling-3.3 Official FP8 Metal 4 NAX EP=2 RDMA+DSpark", lingPolicy(.fp8, .fp8, true, true, false, false, true, false));
 }
