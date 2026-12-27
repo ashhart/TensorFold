@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling-3.3 Metal: add the official lossless BF16 DSpark drafter (`--drafter`, `LingV3ForCausalLMDSparkMLA`), verified through the lane core, with `--mtp-confidence` and `--mtp-drafts` refused where they would be ignored (#11922). Thanks to @cantkow.
+
 cuda(tfq6): dispatch short A8 narrow-expert windows (2..8 rows, inter <= 1024) one slot per block
 
 - `#11831` **HIP weight loading:** Stage host-to-device weight uploads across all six HIP loaders through a reusable 64 MiB pinned `HostBuffer` with automatic unstaged fallback (thanks `@ruuts`).
