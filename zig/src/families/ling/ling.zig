@@ -13,6 +13,7 @@ pub const backend = @import("native_backend.zig");
 pub const rdma_moe = @import("rdma_moe.zig");
 pub const dspark_config = @import("native_dspark_config.zig");
 pub const dspark = @import("native_dspark.zig");
+pub const dspark_draw = @import("native_dspark_draw.zig");
 
 test {
     const std = @import("std");

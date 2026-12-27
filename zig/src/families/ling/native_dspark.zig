@@ -9,6 +9,7 @@ const exec = @import("native_dspark_exec.zig");
 const kernels = @import("native_kernels.zig");
 const backend = @import("native_backend.zig");
 const snapshot = @import("native_snapshot.zig");
+const draw = @import("native_dspark_draw.zig");
 
 const Metal = backend.Metal;
 const Ref = kernels.Ref;
@@ -21,6 +22,7 @@ pub const Drafter = struct {
     c: dc.Config,
     pipes: [io_mod.ds_names.len]mtl.Pipeline = undefined,
     pipes_made: usize = 0,
+    sampler: ?mtl.Pipeline = null,
     allocs: std.ArrayList(mtl.Buffer) = .empty,
     target_proj: mtl.Buffer = undefined,
     target_norm: mtl.Buffer = undefined,
@@ -96,6 +98,7 @@ pub const Drafter = struct {
                 d.pipes[i] = try mtl.Pipeline.init(m.device, lib, name, false);
                 d.pipes_made += 1;
             }
+            d.sampler = try draw.loadSampler(m.device);
         }
 
         // Upload all BF16 / F32 drafter weights.
@@ -195,6 +198,7 @@ pub const Drafter = struct {
         for (d.allocs.items) |b| b.deinit();
         d.allocs.deinit(d.a);
         for (d.pipes[0..d.pipes_made]) |p| p.deinit();
+        if (d.sampler) |p| p.deinit();
         if (d.conf_w.len > 0) d.a.free(d.conf_w);
         d.a.destroy(d);
     }

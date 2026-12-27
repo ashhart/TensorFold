@@ -86,4 +86,14 @@ pub fn addTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling_sources", .module = ling.import_table.get("ling_sources").? }, .{ .name = "tfq6", .module = ling.import_table.get("tfq6").? } },
     });
     b.step("test-ling-metal-tfq6", "Ling's TFQ6 kernels: rows together against rows alone and a float64 product (needs a Metal device)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tfq6_device_mod })).step);
+    const draw_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/ling_dspark_draw_gpu.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling", .module = ling }, .{ .name = "lanes", .module = ling.import_table.get("lanes").? } },
+    }) });
+    const draw_run = b.addRunArtifact(draw_test);
+    draw_run.has_side_effects = true;
+    b.step("test-ling-dspark-draw-gpu", "Ling's drafter draws the target's tokens from the target's logits, on this GPU").dependOn(&draw_run.step);
 }
