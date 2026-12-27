@@ -241,7 +241,7 @@ pub const Rotations = struct {
     pub fn splits(r: *const Rotations, rows: usize, out: usize, cap: usize) bool {
         // one row's block sums of a matrix have to fit a threadgroup's 32 KiB
         for (r.keys[0..r.n]) |k| if (k.c > 32768) return false;
-        return r.n > 0 and rows <= 16 and (out <= 128 * 128 or rows <= 2) and r.used + rows * out * 4 <= cap;
+        return r.n > 0 and rows <= 16 and out <= 128 * 128 and r.used + rows * out * 4 <= cap;
     }
 
     /// The scratch for rounds of `rows_max` rows: the widest step's inputs, and room for any split step's sums.
