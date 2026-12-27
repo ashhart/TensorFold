@@ -69,7 +69,14 @@ zig-out/native/bin/tensorfold-native serve ./Qwen4-35B-A3B-Kearuga-FITQ2-5.7bpw 
   `zig build test-fitq-cuda-host`.
 - The same branch carries the Metal FITQ 2.0 kernel stack and its contract doc,
   [metal-fitq2.md](metal-fitq2.md).
-- No published serving-speed measurement is recorded for this pack yet; the recipe above is the
-  configuration prepared for review.
+- **Measured on one GB10 (2026-12-27).** TensorFold 1.4.10 CUDA booted this pack with the recipe
+  above (`serve <pack> --host 127.0.0.1 --port 8899 --name kearuga-tb-fitq201`; default context
+  8192, 57 lanes). `loaded in 2431.0 s` (dominated by the one-time serial SHA-256 verification).
+  `tensorfold bench` (seed 20261220, greedy, 128 output tokens, thinking off):
+  - decode `tg128`: **32.1 tok/s**, TTFT 525.5 ms, ITL p50 30.5 ms / p95 35.6 ms;
+  - concurrency c=1 aggregate 28.95 tok/s (per-stream 32.48); **c=4 aggregate 69.70 tok/s**
+    (stream 19.30, TTFT p50 752.8 ms / p95 1276.3 ms), 4/4 ok.
+  Drafts were not used (MTP refused for FITQ; copied drafts only) — the numbers are plain decode.
+  These are single-run descriptive figures on default settings, not a tuned benchmark.
 - Upstream repository: `ashhart/TensorFold`. This recipe lives on a Kearuga branch, not an upstream
   release.
