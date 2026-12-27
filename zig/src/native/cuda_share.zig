@@ -279,8 +279,13 @@ test "CUDA cache default: real layouts, explicit rollback and the backend learni
         try testing.expectEqual(0, env.unsetenv(name));
         const choice = try admit(F, loaded, o, 8192, &p);
         const limits = choice.limits.?;
-        const per = statePages(F, loaded.target, l, 8192).?;
-        try testing.expect((limits.pages + limits.snaps * per) * l.pageBytes() <= copies.copied);
+        // Kolibri's price comes from its own tail bound, not from statePages, so a wrong price there fails here.
+        const per: u64 = if (comptime F == kolibri)
+            kolibri.share_tail_pages(loaded.target).?
+        else
+            statePages(F, loaded.target, l, 8192).?;
+        if (comptime F == kolibri) try testing.expectEqual(@as(u64, 4), per);
+        try testing.expectEqual(copies.copied / l.pageBytes(), limits.pages + limits.snaps * per);
         const line = try choice.text(testing.allocator, "base");
         defer testing.allocator.free(line);
         if (comptime F == kolibri) {
