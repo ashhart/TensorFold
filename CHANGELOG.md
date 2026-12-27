@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fixes #12231)
+
 - core(audio): share convolution windows across resampling phases (credit @joshuaswarren)
 
 - core(tokenizer): rank wide SentencePiece Unigram trie edges with 256-bit bitmaps (credit @joshuaswarren)
