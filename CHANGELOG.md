@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(qwen4): opt-in `TF_QWEN4_PLE_POPULATE=1` prefaults the mapped FP8 PLE n-gram table once at Linux CUDA load with `MADV_POPULATE_READ`; rows and tokens are unchanged, and it is refused by name with `TF_QWEN4_PLE_HOST_MIB` or `TF_PLE_READAHEAD=0` (#8441). Thanks to @jschmied.
+
 - Auto-Serve: measure inter-token latency per stream, snapshot lane latency state under lock, and report unproven governor evidence cleanly (#12165).
 
 - perf(server): avoid duplicate prompt encoding on auto cache lookup (-26.4% to -27.8%) (#12150). Thanks to @joshuaswarren.
