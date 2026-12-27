@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(audio): share convolution windows across resampling phases (credit @joshuaswarren)
+
 - core(tokenizer): rank wide SentencePiece Unigram trie edges with 256-bit bitmaps (credit @joshuaswarren)
 
 - perf(server): replace rerank merge sort with stable index sort (3.57x-15.29x) (#12145). Thanks to @joshuaswarren.
