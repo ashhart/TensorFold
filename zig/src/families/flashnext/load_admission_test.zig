@@ -216,8 +216,10 @@ test "the pinned Qwen4-35B-A3B-4bit metadata is byte-identical to its public rev
     try std.testing.expectEqualStrings(q35_4bit_index_sha, &sha256Hex(q35_4bit_index));
 }
 
-test "35B admits --ple-on-ssd across layouts while refusing --ssd-experts and --fsr-route-trace" {
+test "35B admits --ple-on-ssd and --horizon-kv across layouts while refusing --ssd-experts and --fsr-route-trace" {
     const Settings = @import("window_config.zig").Settings;
+    const paged: Settings = .{ .capacity = 65536, .horizon = .{ .dir = "kv" } };
+    const unpaged: Settings = .{ .capacity = 32768, .horizon = .{ .dir = "kv" } }; // the window holds all of it
     const ple_only: Settings = .{ .ple_on_ssd = true };
     const experts_only: Settings = .{ .ssd_experts = 8 << 30 };
     const trace_only: Settings = .{ .fsr_trace = "route.jsonl" };
@@ -233,6 +235,12 @@ test "35B admits --ple-on-ssd across layouts while refusing --ssd-experts and --
         try std.testing.expectEqual(i == 0, admitted.bare_text);
         try admission.checkFsr(admitted, .{});
         try admission.checkFsr(admitted, ple_only);
+        try admission.checkFsr(admitted, unpaged);
+        for ([_]bool{ false, true }) |head| {
+            var model = admitted;
+            model.has_mtp = head;
+            if (i < 2 and !head) try admission.checkFsr(model, paged) else try std.testing.expectError(error.HorizonNeedsQwen435B, admission.checkFsr(model, paged));
+        }
         if (i == 2) {
             for ([_]Settings{ experts_only, trace_only, ple_experts, ple_trace, all_fsr }) |opt|
                 try admission.checkFsr(admitted, opt);

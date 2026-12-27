@@ -61,6 +61,17 @@ pub const Model = struct {
     vis: ?*const vis_prompt.VisPrompt = null, // an image prompt's rows and positions while its prompt pass runs
     bpos: ?Buf = null, // an image stream's indexer block positions [cap / 4 + 1, 3] (int32), the standard frame
     delta: i32 = 0, // and its rows past the last image rotate at their slot plus this
+    horizon: ?*@import("horizon.zig").Paged = null, // --horizon-kv: attention rows before the window, on SSD
+
+    /// Tokens the attention key and value buffers hold a head: their row stride.
+    pub fn kvCap(m: *const Model) usize {
+        return if (m.horizon) |h| h.page.window else m.cap;
+    }
+
+    /// The token those buffers' first row holds; every token before it is in the conversation's file.
+    pub fn kvFrom(m: *const Model) usize {
+        return if (m.horizon) |h| h.page.from else 0;
+    }
 
     pub fn activeLayers(m: *Model) []Layer {
         return m.layers[0..m.r.shape.layers];
@@ -76,6 +87,7 @@ pub const Model = struct {
         const so_row = s.soRowBytes();
         const wide = s.wide();
         m.pos = 0;
+        if (m.horizon) |h| h.page.from = 0;
         m.bpos = null;
         m.delta = 0;
         m.state = 0;
@@ -172,7 +184,7 @@ pub const Model = struct {
             nk8[i] = if (i < rows) @intCast(m.pos + i + 1) else 0;
         }
         const kvm = t.kvmeta.b.slice(u32, 3);
-        kvm[0], kvm[2] = .{ @intCast(m.pos), @intCast(rows) };
+        kvm[0], kvm[2] = .{ @intCast(m.pos - m.kvFrom()), @intCast(rows) };
     }
 
     /// Whether every token names a row of the embedding table: the kernels read row id with no bound of their own.

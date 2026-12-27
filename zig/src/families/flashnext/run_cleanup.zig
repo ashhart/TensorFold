@@ -25,6 +25,12 @@ pub fn drop(r: anytype) void {
             r.fsr = null;
         }
     }
+    if (comptime @hasField(@TypeOf(r.*), "horizon")) {
+        if (r.horizon) |h| {
+            h.deinit();
+            r.horizon = null;
+        }
+    }
     if (comptime @hasField(@TypeOf(r.*), "tfq3")) {
         if (r.tfq3) |t| {
             t.deinit();

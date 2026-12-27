@@ -123,6 +123,10 @@ Flash Next Metal DFlash2 landed on the shared drafter runtime in [#10581] (close
 archived one-stream M6 [receipt](receipts/README.md) `flashnext-metal-dflash2` has exact greedy output and a missed
 decode speed gate.
 
+Flash Next Metal can keep older attention rows on SSD with `--horizon-kv DIR`, Qwen4-35B-A3B only ([#12117]). It is
+opt-in, bit-exact and, at contexts well above its window, saves memory, with no speedup claimed; its limits and checks
+are in the [guide](recipes/horizon-kv-metal.md).
+
 | 42. Parallel routing | ? | done M[#5506] | ? | ? | ? |
 | 44. Wide Metal prompt passes | ? | ? | ? | ? | ? |
 
@@ -999,3 +1003,4 @@ below; these are estimates for planning a port, not results.
 [#7431]: https://github.com/ashhart/TensorFold/issues/7431
 [#8043]: https://github.com/ashhart/TensorFold/pull/8043
 [#10581]: https://github.com/ashhart/TensorFold/pull/10581
+[#12117]: https://github.com/ashhart/TensorFold/issues/12117

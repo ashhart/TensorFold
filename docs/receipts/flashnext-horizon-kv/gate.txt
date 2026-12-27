@@ -1,0 +1,141 @@
+$ tf-flashnext-horizon MODEL /tmp/horizon --ple-on-ssd
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD true
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime true, prompts in two segments false, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+with the flag: FSR runtime true, prompts in two segments false, scale index false
+PASS with the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a spills in the middle of 31 shared rounds, b starts with 12256 tokens on SSD
+PASS long prompt, attention at its last 512 rows
+PASS long prompt, fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS long prompt, restored: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS whole state after the long prompt, 12256 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after a, 12288 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after b, 12256 tokens of keys and values from SSD: differing layers 0 of 41
+warning: lanes: a stream's next rows failed (HorizonWrite): that stream ends
+PASS a write stopped by a file size limit in a shared round: a ends with HorizonWrite
+PASS a, up to the round whose write stopped: 17 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, in the rounds where a's write stopped: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b's rows lost on SSD: the shared round that reads them ends with HorizonRead
+PASS a, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as they were: of 32 rows, logits differ in 0 and attention in 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as zeros: of 32 rows, logits differ in 32 and attention in 32; largest KL 15.700555216380273
+PASS: 0 failed
+
+$ tf-flashnext-horizon MODEL /tmp/horizon
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD false
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime false, prompts in two segments true, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+with the flag: FSR runtime true, prompts in two segments false, scale index false
+PASS with the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a spills in the middle of 31 shared rounds, b starts with 12256 tokens on SSD
+PASS long prompt, attention at its last 512 rows
+PASS long prompt, fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS long prompt, restored: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS whole state after the long prompt, 12256 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after a, 12288 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after b, 12256 tokens of keys and values from SSD: differing layers 0 of 41
+warning: lanes: a stream's next rows failed (HorizonWrite): that stream ends
+PASS a write stopped by a file size limit in a shared round: a ends with HorizonWrite
+PASS a, up to the round whose write stopped: 17 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, in the rounds where a's write stopped: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b's rows lost on SSD: the shared round that reads them ends with HorizonRead
+PASS a, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as they were: of 32 rows, logits differ in 0 and attention in 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as zeros: of 32 rows, logits differ in 32 and attention in 32; largest KL 15.700555216380273
+PASS: 0 failed
+
+$ tf-flashnext-horizon MODEL /tmp/horizon --context 65536 --window 32768 --prompt 49152 --ple-on-ssd
+context 65536, window 32768, prompt 49152, 32 tokens a reply, states kept at 32736 and 48640, n-gram table on SSD true
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime true, prompts in two segments false, scale index false
+digest long prompt, attention at its last rows: 48b916665b117dec
+digest long prompt, fresh: 7ec43e94385966dc
+digest long prompt, restored: 7ec43e94385966dc
+digest a alone: 3d4b690b717fc257
+digest b alone: 79c39ef684226725
+digest a in shared rounds: 3d4b690b717fc257
+digest b in shared rounds: 79c39ef684226725
+digest whole state after the long prompt: 0d717056a4e3f4a5
+digest whole state after a: a4cd8a9089576c32
+digest whole state after b: e3f9d01eb99441e9
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+with the flag: FSR runtime true, prompts in two segments false, scale index false
+PASS with the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS with the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a spills in the middle of 31 shared rounds, b starts with 32736 tokens on SSD
+PASS long prompt, attention at its last 512 rows
+PASS long prompt, fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS long prompt, restored: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS whole state after the long prompt, 32736 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after a, 32768 tokens of keys and values from SSD: differing layers 0 of 41
+PASS whole state after b, 32736 tokens of keys and values from SSD: differing layers 0 of 41
+warning: lanes: a stream's next rows failed (HorizonWrite): that stream ends
+PASS a write stopped by a file size limit in a shared round: a ends with HorizonWrite
+PASS a, up to the round whose write stopped: 17 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, in the rounds where a's write stopped: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b's rows lost on SSD: the shared round that reads them ends with HorizonRead
+PASS a, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b, up to the round that reads the lost rows: 8 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS a in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b in shared rounds, after both failures: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as they were: of 32 rows, logits differ in 0 and attention in 0; largest KL 0
+PASS b alone, one layer's rows on SSD written as zeros: of 32 rows, logits differ in 32 and attention in 32; largest KL 12.434711662009564
+PASS: 0 failed

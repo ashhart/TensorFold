@@ -19,6 +19,7 @@ test "Flash Next MTP widths: a draft slot's broadcast-add count is its rows time
         var m: fz.Model = undefined;
         m.r = &r;
         m.cap = 8192;
+        m.horizon = null;
         m.mtp.pos = 5;
         var sl: fz.Slot = undefined;
         inline for (comptime std.meta.fieldNames(fz.Slot)) |name| {
