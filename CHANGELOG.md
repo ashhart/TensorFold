@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs(dsv41/metal): document Zig 0.17.0 + Xcode Metal prerequisites, tested EXL3/Engram download commands, prefill/autoskip behavior, and experimental supported-models entry for 256 GB Metal.
+
 - server: preserve tool argument text for invalid Python integer separators (#12245). Thanks to @amir-ag.
 
 perf(ling): assemble GGUF MLA weights without copying dense inputs
