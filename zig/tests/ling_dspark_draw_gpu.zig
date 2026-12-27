@@ -1,4 +1,4 @@
-//! Ling's drafter on this GPU: given the target's own logits, every draft of a sampled stream is the target's token.
+//! Ling's drafter on this GPU: given the target's logits, every draft of a sampled stream is its token.
 const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
@@ -18,7 +18,7 @@ const Rig = struct {
     queue: mtl.Queue,
     target: mtl.Pipeline,
     row_pipe: mtl.Pipeline,
-    sample_pipe: mtl.Pipeline,
+    sampler: draw.Sampler,
 
     fn init() !Rig {
         const device = try mtl.Device.init();
@@ -31,12 +31,13 @@ const Rig = struct {
             .queue = try device.queue(),
             .target = try mtl.Pipeline.init(device, target, "tf_sample_full", false),
             .row_pipe = try mtl.Pipeline.init(device, drafter, "tf_ling_dspark_markov_row", false),
-            .sample_pipe = try draw.loadSampler(device),
+            .sampler = try draw.Sampler.load(device),
         };
     }
 
     fn deinit(r: Rig) void {
-        for ([_]mtl.Pipeline{ r.sample_pipe, r.row_pipe, r.target }) |p| p.deinit();
+        r.sampler.deinit();
+        for ([_]mtl.Pipeline{ r.row_pipe, r.target }) |p| p.deinit();
         r.queue.deinit();
         r.device.deinit();
     }
@@ -46,10 +47,10 @@ const Rig = struct {
 fn block(rig: Rig, vocab: u32, s: Sampling, from: u64, at: u32, markov: bool) !u32 {
     const a = std.testing.allocator;
     const v_n: usize = vocab;
-    var b: [6]mtl.Buffer = undefined;
-    for (&b, [_]usize{ depth * v_n * 2, v_n * rank * 2, v_n * rank * 2, (depth + 1) * 4, v_n * 4, depth * 4 }) |*x, len| x.* = try rig.device.buffer(len, mtl.ResourceOptions.shared);
+    var b: [8]mtl.Buffer = undefined;
+    for (&b, [_]usize{ depth * v_n * 2, v_n * rank * 2, v_n * rank * 2, (depth + 1) * 4, v_n * 2, depth * 4, draw.top_bytes, draw.top_bytes }) |*x, len| x.* = try rig.device.buffer(len, mtl.ResourceOptions.shared);
     defer for (b) |x| x.deinit();
-    const logits, const w1, const w2, const seq, const row, const tokens = b;
+    const logits, const w1, const w2, const seq, const row, const tokens, const top_keys, const top_ids = b;
     var prng = std.Random.DefaultPrng.init(s.seed ^ from);
     const rng = prng.random();
     for (logits.slice(u16, depth * v_n)) |*x| x.* = bf16(@as(f32, @floatFromInt(rng.intRangeAtMost(i32, -80, 80))) / 8);
@@ -72,7 +73,7 @@ fn block(rig: Rig, vocab: u32, s: Sampling, from: u64, at: u32, markov: bool) !u
     }
     const cb = rig.queue.commandBuffer();
     const e = cb.compute(.concurrent);
-    const chain: draw.Chain = .{ .row_pipe = rig.row_pipe, .sample_pipe = rig.sample_pipe, .logits = .{ .buf = logits }, .w1 = .{ .buf = w1 }, .w2 = .{ .buf = w2 }, .seq = .{ .buf = seq }, .row = .{ .buf = row }, .vocab = vocab, .rank = rank };
+    const chain: draw.Chain = .{ .row_pipe = rig.row_pipe, .sampler = rig.sampler, .logits = .{ .buf = logits }, .w1 = .{ .buf = w1 }, .w2 = .{ .buf = w2 }, .seq = .{ .buf = seq }, .row = .{ .buf = row }, .top_keys = .{ .buf = top_keys }, .top_ids = .{ .buf = top_ids }, .vocab = vocab, .rank = rank };
     chain.encode(e, s, from, depth);
     e.setPipeline(rig.target);
     e.setBuffer(logits, 0, 0);
@@ -102,11 +103,18 @@ fn block(rig: Rig, vocab: u32, s: Sampling, from: u64, at: u32, markov: bool) !u
         for (want, 0..) |*x, v| {
             x.* = wide(logits.slice(u16, depth * v_n)[i * v_n + v]);
             for (e_row, w2.slice(u16, v_n * rank)[v * rank ..][0..rank]) |p, q| x.* += wide(p) * wide(q);
+            x.* = wide(nearest(x.*));
         }
-        if (i + 1 == depth) try std.testing.expectEqualSlices(f32, want, row.slice(f32, v_n));
+        if (i + 1 == depth) for (want, row.slice(u16, v_n)) |x, y| try std.testing.expectEqual(x, wide(y));
         try std.testing.expectEqual(try lanes.gpu_full.sample(a, want, s, at + @as(u32, @intCast(i)), null), got[i + 1]);
     }
     return depth;
+}
+
+/// To the nearest BF16, ties to even.
+fn nearest(v: f32) u16 {
+    const b: u32 = @bitCast(v);
+    return @truncate((b + 0x7fff + ((b >> 16) & 1)) >> 16);
 }
 
 fn wide(b: u16) f32 {

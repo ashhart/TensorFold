@@ -30,14 +30,14 @@ pub const AttnArgs = extern struct { rows: u32, pos0: u32, heads: u32, hi: u32, 
 pub const MarkovArgs = extern struct { vocab: u32, rank: u32, step: u32, pad: u32 = 0 };
 
 pub const scratch_fields = [_][]const u8{
-    "tap_in",    "fcx",    "hctx", "kv_abs",  "angles_abs",
-    "ids",       "angles", "x",    "xin",     "delta",
-    "qa",        "qan",    "kv",   "q",       "qlat",
-    "mgate",     "g2",     "pm",   "pl",      "po",
-    "olat",      "y",      "rlog", "tids",    "tw",
-    "sg",        "su",     "sact", "sh",      "mact",
-    "xin_final", "logits", "best", "best_id", "seq",
-    "row",
+    "tap_in",    "fcx",      "hctx",    "kv_abs",  "angles_abs",
+    "ids",       "angles",   "x",       "xin",     "delta",
+    "qa",        "qan",      "kv",      "q",       "qlat",
+    "mgate",     "g2",       "pm",      "pl",      "po",
+    "olat",      "y",        "rlog",    "tids",    "tw",
+    "sg",        "su",       "sact",    "sh",      "mact",
+    "xin_final", "logits",   "best",    "best_id", "seq",
+    "row",       "top_keys", "top_ids",
 };
 
 pub const LayerW = struct {
@@ -221,7 +221,9 @@ pub fn scratchSizes(c: *const dc.Config, absorb_chunk: u32) [scratch_fields.len]
         n_groups * 4, // best
         n_groups * 4, // best_id
         max_batch * (dc.max_block + 1) * 4, // seq
-        @as(usize, c.vocab) * 4, // row
+        @as(usize, c.vocab) * 2, // row
+        @import("native_dspark_draw.zig").top_bytes, // top_keys
+        @import("native_dspark_draw.zig").top_bytes, // top_ids
     };
 }
 

@@ -303,16 +303,18 @@ pub fn encodeBlock(d: *const Drafter, enc: mtl.ComputeEncoder, bi: usize, job: i
     round.linearProjRows(k, g, &d.m.scratch, enc, xin_final_ref, g.lm_head, d.ref("logits"), rows_n, H, c.vocab, H, c.vocab, false);
     enc.barrier();
 
-    // 7. A sampled stream's chain takes the target's own keyed draw at each position; a greedy one the largest logit.
+    // 7. A sampled stream's chain takes the target's keyed draw at each position; a greedy one the largest logit.
     if (draw.sampled(job.sampling)) |s| {
         const chain: draw.Chain = .{
             .row_pipe = d.pipe(.markov_row),
-            .sample_pipe = d.sampler.?,
+            .sampler = d.sampler.?,
             .logits = d.ref("logits"),
             .w1 = .{ .buf = d.markov_w1 },
             .w2 = .{ .buf = d.markov_w2 },
             .seq = seq_ref,
             .row = d.ref("row"),
+            .top_keys = d.ref("top_keys"),
+            .top_ids = d.ref("top_ids"),
             .vocab = c.vocab,
             .rank = c.markov_rank,
         };
