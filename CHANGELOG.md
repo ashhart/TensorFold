@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Auto-Serve: measure inter-token latency per stream, snapshot lane latency state under lock, and report unproven governor evidence cleanly (#12165).
+
 - perf(server): avoid duplicate prompt encoding on auto cache lookup (-26.4% to -27.8%) (#12150). Thanks to @joshuaswarren.
 
 - perf(quant): SIMD tile decode and FWHT for fitq2 (1.93x-1.98x) (#12149). Thanks to @joshuaswarren.
