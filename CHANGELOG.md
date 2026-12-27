@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(lanes): find suffix-graft candidates in one shared scan of the context instead of one scan per match length, stopping at the proposal cap as before; proposals are unchanged (11.2x-13.1x at 65,536 tokens with the default match length of 8) (#12152). Thanks to @joshuaswarren.
+
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
 ## 1.5.0
