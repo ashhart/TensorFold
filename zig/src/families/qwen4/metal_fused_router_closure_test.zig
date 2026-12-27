@@ -148,3 +148,33 @@ test "Qwen4 fused closure: expert loader releases all NAX pipelines on router fa
         try t.expectEqual(@as(usize, 0), M.live_buffers);
     }
 }
+
+test "Qwen4 EXL3 loader selects 8-slot route_rot_gu_r1 for <=256 experts and _512 above 256" {
+    const cfg = @import("config.zig");
+    const Reader = @import("reader.zig").Reader;
+    const Experts = @import("metal_exl3_nax.zig").Experts(M);
+    _ = env.unsetenv("TF_QWEN4_FUSED_ROUTER");
+    const cases = [_]struct { experts: usize, top_k: usize, want: []const u8 }{
+        .{ .experts = 256, .top_k = 8, .want = "qwen4_moe_exl3_route_rot_gu_r1" },
+        .{ .experts = 512, .top_k = 10, .want = "qwen4_moe_exl3_route_rot_gu_r1_512" },
+    };
+    for (cases) |tc| {
+        var c: cfg.Config = undefined;
+        c.hidden = 2560;
+        c.intermediate = 640;
+        c.experts = tc.experts;
+        c.top_k = tc.top_k;
+        c.layers = 0;
+        c.quant = .{ .mode = .exl3 };
+        var backend: M.Backend = .{};
+        var g = .{ .backend = &backend, .c = &c };
+        var reader: Reader = undefined;
+        var problem: cfg.Problem = .{};
+        var ex = try Experts.load(t.allocator, &reader, &g, 1, &problem);
+        defer ex.deinit(&backend);
+        try t.expectEqualStrings(tc.want, ex.route_rot_gu_r1.name);
+    }
+    try t.expectEqual(@as(usize, 0), M.live_pipes);
+    try t.expectEqual(@as(usize, 0), M.live_libs);
+    try t.expectEqual(@as(usize, 0), M.live_buffers);
+}

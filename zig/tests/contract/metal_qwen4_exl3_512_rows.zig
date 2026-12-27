@@ -322,7 +322,7 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
             errdefer route.deinit();
             const rot_gu = try mtl.Pipeline.init(device, elib, "qwen4_moe_exl3_rot_gu_in", false);
             errdefer rot_gu.deinit();
-            const r1 = try mtl.Pipeline.init(device, elib, "qwen4_moe_exl3_route_rot_gu_r1", false);
+            const r1 = try mtl.Pipeline.init(device, elib, "qwen4_moe_exl3_route_rot_gu_r1_512", false);
             errdefer r1.deinit();
             const gu = try mtl.Pipeline.init(device, elib, "qwen4_moe_exl3_gu_matmul", false);
             errdefer gu.deinit();
