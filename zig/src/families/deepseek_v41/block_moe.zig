@@ -76,19 +76,21 @@ pub fn mhcInto(e: *E, layer: ?u32, which: []const u8, mode: Mode, in_place: bool
         .{ .f = E.dec(e.cfg.eps) },                                                                                                          .{ .f = E.dec(e.cfg.hc_eps) },
         .{ .f = E.dec(e.cfg.hc_post_alpha) },                                                                                                .{ .i = e.cfg.hc_sinkhorn_iters },
     });
-    if (e.o.r1) {
+    const rel_mhc_fast = !e.o.r1 and e.o.format == .release_fp8;
+    if (e.o.r1 or rel_mhc_fast) {
+        const split_coef = mix and (e.o.r1 or e.o.mhc_defer);
         // MHC_TAIL (parallel finish) and MHC_DEFER (a mixing site's coefficients as their own launch, joined later)
         const last = &e.out.items[e.out.items.len - 1];
         const more = try e.a.alloc(calls.Named, last.args.len + 2);
         @memcpy(more[0..last.args.len], last.args);
         more[last.args.len] = .{ .arg = .{ .i = e.o.mhc_spin } };
-        more[last.args.len + 1] = .{ .arg = .{ .i = @intFromBool(mix) } };
+        more[last.args.len + 1] = .{ .arg = .{ .i = @intFromBool(split_coef) } };
         last.args = more;
-        if (mix and e.o.mhc_defer) {
+        if (split_coef and e.o.mhc_defer) {
             e.df_side = true; // MHC_DEFER: on the deferred stream, the next mHC call joins it
             e.df_pending = true;
         }
-        if (mix) try e.ext("tf_dsv41_mhc_cuda_v1.coef", &.{
+        if (split_coef) try e.ext("tf_dsv41_mhc_cuda_v1.coef", &.{
             try e.buf("L.mhc.part", .{}, .f32, &.{ n, 4, 40, 32 }), hc[1],
             hc[2],                                                  next[0],
             next[1],                                                next[2],
