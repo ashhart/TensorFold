@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(kv): tile shared CPU attention over contiguous head columns with strict bit-exact accumulation (#12098). Thanks to @joshuaswarren.
+
 - **Server / Boot**: add default-off `--trace-boot` (`TF_BOOT_TRACE=1|json`) startup phase profiler and fail-closed startup/size ceiling gate (#11769)
 
 - cuda: serve Qwen4-35B-A3B ModelOpt NVFP4 on a single Volta (sm_70) GPU with BF16 activations and FP32 accumulation (`--no-drafts`), leaving all sm_80+ GPUs unchanged (#7660). Thanks to @jkyamog.
