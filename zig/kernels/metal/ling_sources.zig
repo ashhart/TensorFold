@@ -20,7 +20,8 @@ pub const tfq6_dense = @embedFile("tfq6/tfq6.metal") ++ @embedFile("tfq6/tfq6_pa
 pub const tfq6_moe = ling.tfq6_sums32 ++ "\n" ++
     @embedFile("deepseek_v41/tfq6_common.metal") ++ "\n" ++ ling.tfq6_rate5 ++ "\n" ++
     @embedFile("deepseek_v41/tfq6_dec_1sg.metal") ++ "\n" ++
-    @embedFile("deepseek_v41/tfq6_dec_split.metal") ++ "\n" ++ ling.tfq6_moe ++ "\n" ++ ling.tfq6_window;
+    @embedFile("deepseek_v41/tfq6_dec_split.metal") ++ "\n" ++ ling.tfq6_moe ++ "\n" ++ ling.tfq6_window ++
+    "\n" ++ ling.tfq6_window_dense;
 
 pub const core_fp4_e8m0 = @embedFile("core/fp4_e8m0.h");
 pub const kimi_common = @embedFile("kimi/kimi_common.h");
