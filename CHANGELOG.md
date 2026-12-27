@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 CPU: fuse the gated delta recurrence into SIMD tiles with the same terms and reduction order (#12125). Thanks to @joshuaswarren.
+
 - Lanes: skip blocks of staged logit penalties that hold no entry for the row (#12124). Thanks to @joshuaswarren.
 
 - Picture: vectorize TIFF associated-alpha conversion with an exact fixed-point reciprocal (#12122). Thanks to @joshuaswarren.
