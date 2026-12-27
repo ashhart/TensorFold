@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal (`core`)**: Share the bit-exact split-K attention merge helper across Qwen3.5 and Gemma 4 (#11957).
+
 - ERNIE 5.5: a stream whose drafts were all turned down drafts again when its wait ends instead of waiting twice as long without a probe (#12203). Thanks to @Bizuayeu.
 
 - metal: Muse Glimmer 1.5 greedy grammar-masked draws apply the grammar mask and take the argmax on the GPU inside the command buffer; sampled draws stay on the host and tokens match main (#10964). Thanks to @mrv777.
