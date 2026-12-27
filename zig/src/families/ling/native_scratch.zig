@@ -1,14 +1,19 @@
 //! Scratch buffers, vision spans, and YaRN/MRoPE angle generation for lossless Ling Metal rounds.
 const std = @import("std");
 const mtl = @import("metal");
-const Config = @import("config.zig").Config;
+const config = @import("config.zig");
+const Config = config.Config;
 const kernels = @import("native_kernels.zig");
 const tfq6_kernels = @import("native_kernels_tfq6.zig");
 const tfq6 = @import("native_tfq6.zig");
 const State = @import("native_state.zig").State;
 const exl3_mod = @import("native_exl3.zig");
 const fitq2_exec = @import("native_fitq2_exec.zig");
+const graph_mod = @import("native_graph.zig");
+const synth = @import("synth.zig");
 const Ref = kernels.Ref;
+pub const RoutedFormat = graph_mod.RoutedFormat;
+pub const max_routed_pairs: u32 = 65535;
 
 pub const Segment = struct { slot: u32, rows: u32, commit: bool };
 pub const LogitsMode = enum { all, last, none, last_and_hidden, hidden_only };
@@ -90,6 +95,33 @@ fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
 }
 
+/// Compute work_sc scratch byte size from backbone config and routed expert format.
+pub fn workScratchBytes(c: *const Config, routed: RoutedFormat, rows_max: u32) usize {
+    const R: usize = (@as(usize, rows_max) + 31) / 32 * 32;
+    const H: usize = c.hidden;
+    const W: usize = @as(usize, c.kda_heads) * c.kda_dim;
+    const P = R * c.topk;
+
+    const fp8_max_tiles = @min(P, @as(usize, c.experts) + P / 16);
+    const fp8_moe_bytes = align16(fp8_max_tiles * @sizeOf(kernels.Fp8Tile)) + align16(P * 4) + 16 + align16(P * H * 2) + 256;
+    const tfq6_moe_bytes = if (routed == .tfq6) tfq6_kernels.Scratch.bytes(R, c.topk, H, c.moe_inter) else 0;
+    const exl3_moe_bytes = if (routed == .exl3) exl3_mod.scratchBytes(R, H, c.moe_inter, c.topk) else 0;
+    const fitq2_moe_bytes = if (routed == .fitq2) fitq2_exec.scratchBytes(R, H, c.moe_inter, c.experts, c.topk) else 0;
+    const kda_pf_bytes = align16(R * W * 4) * 5 + align16(R * c.kda_heads * 4) + 256;
+    const kda_dec_bytes = align16(R * W * 4) * 3 + align16(R * 3 * W * 2) + align16(R * 9 * W * 2) + 256;
+    const moe_bytes = @max(@max(fp8_moe_bytes, tfq6_moe_bytes), @max(exl3_moe_bytes, fitq2_moe_bytes));
+    return @max(moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
+}
+
+/// Validate routed pair cap (<= 65,535 for EXL3/FITQ2) and return required work_sc bytes.
+pub fn validateWorkScratch(c: *const Config, routed: RoutedFormat, rows_max: u32) error{RoundTooLarge}!usize {
+    if (rows_max == 0) return error.RoundTooLarge;
+    if ((routed == .exl3 or routed == .fitq2) and @as(u64, rows_max) * @as(u64, c.topk) > max_routed_pairs) {
+        return error.RoundTooLarge;
+    }
+    return workScratchBytes(c, routed, rows_max);
+}
+
 pub const Scratch = struct {
     rows_max: u32,
     rows: u32 = 0,
@@ -97,6 +129,7 @@ pub const Scratch = struct {
     min_pos: u32 = 0,
     max_pos: u32 = 0,
     csa_scores_floats: u32 = 0,
+    work_bytes: usize = 0,
     kda_fast_prefill: bool = false,
     yarn_factor: f64 = 1.0,
     trained_ctx: u32 = 262144,
@@ -152,11 +185,13 @@ pub const Scratch = struct {
     pub const Tfq6Need = struct { widest: tfq6.Rotations.Step = .{}, routed: bool = false };
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32) !Scratch {
-        return initOpts(device, c, rows_max, rows_max, rows_max, true, .{});
+        return initOpts(device, c, graph_mod.defaultRoutedFormat(c.quant), rows_max, rows_max, rows_max, true, .{});
     }
 
-    pub fn initOpts(device: mtl.Device, c: *const Config, rows_max: u32, logits_rows: u32, partial_rows: u32, need_part: bool, tfq6_need: Tfq6Need) !Scratch {
-        const R: usize = (rows_max + 31) / 32 * 32;
+    pub fn initOpts(device: mtl.Device, c: *const Config, routed: RoutedFormat, rows_max: u32, logits_rows: u32, partial_rows: u32, need_part: bool, tfq6_need: Tfq6Need) !Scratch {
+        const R: usize = (@as(usize, rows_max) + 31) / 32 * 32;
+        const tfq6_work = if (tfq6_need.routed) tfq6_kernels.Scratch.bytes(R, c.topk, c.hidden, c.moe_inter) else 0;
+        const work_bytes = @max(try validateWorkScratch(c, routed, rows_max), tfq6_work);
         const LR: usize = @max(@as(usize, logits_rows), 1);
         const PR: usize = @max(@as(usize, partial_rows), 1);
         const H: usize = c.hidden;
@@ -165,15 +200,6 @@ pub const Scratch = struct {
         const heads: usize = c.mla_heads;
         const max_inter: usize = @max(c.dense_inter, c.shared_inter);
 
-        const fp8_max_tiles = @min(P, @as(usize, c.experts) + P / 16);
-        const fp8_moe_bytes = align16(fp8_max_tiles * @sizeOf(kernels.Fp8Tile)) + align16(P * 4) + 16 + align16(P * H * 2) + 256;
-        const exl3_moe_bytes = if (c.quant == .exl3) exl3_mod.scratchBytes(R, H, c.moe_inter, c.topk) else 0;
-        const fitq2_moe_bytes = if (c.quant == .fitq2) fitq2_exec.scratchBytes(R, H, c.moe_inter, c.experts, c.topk) else 0;
-        const kda_pf_bytes = align16(R * W * 4) * 5 + align16(R * c.kda_heads * 4) + 256;
-        const kda_dec_bytes = align16(R * W * 4) * 3 + align16(R * 3 * W * 2) + align16(R * 9 * W * 2) + 256;
-        const tfq6_moe_bytes = if (tfq6_need.routed) tfq6_kernels.Scratch.bytes(R, c.topk, H, c.moe_inter) else 0;
-        const moe_bytes = @max(@max(fp8_moe_bytes, tfq6_moe_bytes), @max(exl3_moe_bytes, fitq2_moe_bytes));
-        const work_bytes = @max(moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
 
         const has_csa = c.hasCsaIndexer();
         const idx_h: usize = if (has_csa) c.index_n_heads else 0;
@@ -188,6 +214,7 @@ pub const Scratch = struct {
         s.min_pos = 0;
         s.max_pos = 0;
         s.csa_scores_floats = csa_scores_floats;
+        s.work_bytes = work_bytes;
         s.kda_fast_prefill = false;
         s.yarn_factor = 1.0;
         s.trained_ctx = c.max_position_embeddings;
@@ -200,8 +227,8 @@ pub const Scratch = struct {
             .{ "x", R * H * 2 },
             .{ "xin", R * H * 2 },
             .{ "delta", R * H * 2 },
-            .{ "rdma_local", if (c.quant == .fp8_block128) R * H * 4 else 16 },
-            .{ "rdma_remote", if (c.quant == .fp8_block128) R * H * 4 else 16 },
+            .{ "rdma_local", if (routed == .fp8) R * H * 4 else 16 },
+            .{ "rdma_remote", if (routed == .fp8) R * H * 4 else 16 },
             .{ "proj", R * 3 * W * 2 },
             .{ "f", R * W * 2 },
             .{ "braw", R * c.kda_heads * 2 },
@@ -291,10 +318,18 @@ pub const Scratch = struct {
     }
 
     pub fn exl3ScratchRows(s: *const Scratch, c: *const Config, rows_n: u32) exl3_mod.Scratch {
+        const need = exl3_mod.scratchBytes(rows_n, c.hidden, c.moe_inter, c.topk);
+        if (rows_n > s.rows_max or @as(u64, rows_n) * @as(u64, c.topk) > max_routed_pairs or need > s.work_bytes) {
+            @panic("ling: EXL3 routed scratch exceeds work_sc or pair cap");
+        }
         return exl3_mod.scratchSlice(s.work_sc, rows_n, c.hidden, c.moe_inter, c.topk);
     }
 
     pub fn fitq2ScratchRows(s: *const Scratch, c: *const Config, rows_n: u32) fitq2_exec.Scratch {
+        const need = fitq2_exec.scratchBytes(rows_n, c.hidden, c.moe_inter, c.experts, c.topk);
+        if (rows_n > s.rows_max or @as(u64, rows_n) * @as(u64, c.topk) > max_routed_pairs or need > s.work_bytes) {
+            @panic("ling: FITQ2 routed scratch exceeds work_sc or pair cap");
+        }
         return fitq2_exec.scratchSlice(s.work_sc, rows_n, c.hidden, c.moe_inter, c.experts, c.topk);
     }
 
@@ -401,3 +436,61 @@ pub const Scratch = struct {
         return c.smScale();
     }
 };
+
+test "workScratchBytes sizes FP8 backbone with EXL3 and FITQ2 routed experts and enforces pair cap" {
+    const t = std.testing;
+    const json = try synth.configJsonOf(t.allocator, .tiny, .fp8_block128, 4);
+    defer t.allocator.free(json);
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, json, &why);
+    try t.expectEqual(config.Quant.fp8_block128, c.quant);
+
+    // At tiny Ling shape with FP8 config, EXL3 exceeds the KDA baseline at 32 and 16,384 rows.
+    const fp8_32 = workScratchBytes(&c, .fp8, 32);
+    const exl3_need_32 = exl3_mod.scratchBytes(32, c.hidden, c.moe_inter, c.topk);
+    const exl3_32 = try validateWorkScratch(&c, .exl3, 32);
+    const fq2_need_32 = fitq2_exec.scratchBytes(32, c.hidden, c.moe_inter, c.experts, c.topk);
+    const fq2_32 = try validateWorkScratch(&c, .fitq2, 32);
+    try t.expectEqual(@as(usize, 2_359_552), fp8_32);
+    try t.expectEqual(@as(usize, 2_365_760), exl3_need_32);
+    try t.expectEqual(exl3_need_32, exl3_32);
+    try t.expect(exl3_32 > fp8_32);
+    try t.expect(fq2_32 >= fq2_need_32);
+
+    try t.expectEqual(@as(usize, 1_207_959_808), workScratchBytes(&c, .fp8, 16384));
+    try t.expectEqual(@as(usize, 1_211_105_600), workScratchBytes(&c, .exl3, 16384));
+    try t.expect(workScratchBytes(&c, .exl3, 16384) > workScratchBytes(&c, .fp8, 16384));
+
+    // validateWorkScratch refuses > 65,535 routed pairs for EXL3/FITQ2 while allowing <= 65,535.
+    try t.expectError(error.RoundTooLarge, validateWorkScratch(&c, .exl3, 16384));
+    try t.expectError(error.RoundTooLarge, validateWorkScratch(&c, .fitq2, 16384));
+    try t.expectError(error.RoundTooLarge, validateWorkScratch(&c, .exl3, 8192));
+    try t.expectError(error.RoundTooLarge, validateWorkScratch(&c, .fitq2, 8192));
+    try t.expectError(error.RoundTooLarge, validateWorkScratch(&c, .fp8, 0));
+    try t.expect((try validateWorkScratch(&c, .fp8, 16384)) == 1_207_959_808);
+    const exl3_8191 = try validateWorkScratch(&c, .exl3, 8191);
+    const fq2_8191 = try validateWorkScratch(&c, .fitq2, 8191);
+    try t.expect(exl3_8191 >= exl3_mod.scratchBytes(8191, c.hidden, c.moe_inter, c.topk));
+    try t.expect(fq2_8191 >= fitq2_exec.scratchBytes(8191, c.hidden, c.moe_inter, c.experts, c.topk));
+
+    // When MoE width dominates KDA, FITQ2 routed sizing grows above the FP8/KDA baseline too.
+    var wide_moe = c;
+    wide_moe.kda_heads = 2;
+    wide_moe.moe_inter = 1280;
+    const wide_fp8 = workScratchBytes(&wide_moe, .fp8, 32);
+    const wide_fq2_need = fitq2_exec.scratchBytes(32, wide_moe.hidden, wide_moe.moe_inter, wide_moe.experts, wide_moe.topk);
+    const wide_fq2 = try validateWorkScratch(&wide_moe, .fitq2, 32);
+    try t.expect(wide_fq2 >= wide_fq2_need);
+    try t.expect(wide_fq2 > wide_fp8);
+
+    // Host slice checks assert routed slices stay inside work_sc bounds.
+    var s: Scratch = undefined;
+    s.rows_max = 32;
+    s.work_sc = .{ .id = @ptrFromInt(0x1000) };
+    s.work_bytes = exl3_32;
+    const ex_sl = s.exl3ScratchRows(&c, 32);
+    try t.expect(ex_sl.bcount.off < exl3_32);
+    s.work_bytes = fq2_32;
+    const fq_sl = s.fitq2ScratchRows(&c, 32);
+    try t.expect(fq_sl.part.off < fq2_32);
+}
