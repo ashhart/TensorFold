@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: require positive runtime evidence in `tensorfold verify` (returning UNPROVEN exit 3 when a check did not exercise its target path) and hash raw logprob candidate bytes (#12167).
+
 - Server: flush dangling MiniMax-M3 tool-call opener markers as plain text during streaming when no invoke tag follows (#12179).
 
 - Server: preserve per-entry reasoning boundary metadata across prompt-memo snapshots and sleep-wake handoffs (#12171).
