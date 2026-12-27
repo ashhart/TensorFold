@@ -47,6 +47,34 @@ TF_EXPERIMENTAL=deepseek tensorfold serve /path/to/DeepSeek-V4.1-Flash-1214-TFQ 
   --prompt-cache-gib 1
 ```
 
+## Serving an EXL3 pack with Engram on a 256 GB Mac (for example M5 Ultra)
+
+EXL3 packs (such as `DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw`) pair with NVMe-streamed Engram tables via
+`TF_DSV41_ENGRAM_DIR`. Because DeepSeek-V4.1 uses compressed MLA/CSA2 KV state, a 256 GB Mac fits full
+1M-token context (`--context 1048576`) in unified memory alongside the EXL3 weights (and supports
+`--parallel 4`, using `TF_DSV41_POOL_TOKENS` when sharing a single KV pool across slots):
+
+```sh
+TF_EXPERIMENTAL=deepseek \
+TF_DSV41_ENGRAM_DIR=/path/to/engram-packed \
+zig-out/bin/tensorfold-dsv41 serve /path/to/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
+  --context 1048576
+```
+
+### EXL3 prefill modes (default exact vs. opt-in TensorOps)
+
+- **Default (exact `0-ULP`, no extra flags)**: On Apple10+ / Metal 4 GPUs, `TF_EXL3_PREFILL_OZAKI` is on by
+  default and runs Ozaki-II V2 exact-rounded dense, shared, and routed MoE projections across all row counts
+  (`rows = 1..N`) with exact `drafted == plain` parity. Set `TF_EXL3_PREFILL_OZAKI=0` to disable Ozaki
+  pipelines and scratch allocations.
+- **Opt-in `TF_EXL3_PREFILL_TENSOROPS=twosum`**: Replaces Ozaki prefill with compensated TwoSum FP16->FP32
+  tensor-unit prefill for higher prefill throughput while keeping tight long-context recall. Not bit-identical to
+  the `0-ULP` default.
+- **Opt-in `TF_EXL3_PREFILL_TENSOROPS=turbo`**: Maximum prefill throughput on Metal 4 tensor units, trading
+  long-context precision (higher NLL and lower needle recall at long context) for speed.
+- **Adaptive draft skip (`TF_DSV41_DRAFT_AUTOSKIP=auto`)**: Optional safeguard that suspends DSpark drafting on
+  prompts whose measured acceptance falls below break-even, keeping decode at or above plain speed.
+
 ## Engram tables and `engram-token-map.bin`
 
 When the checkpoint defines Engram layers (`engram_layer_ids`), startup loads both `engram-token-map.bin` and the
