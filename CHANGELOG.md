@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+perf(vision): SIMD channel-parallel bicubic resize for SAM and CLIP
+
 - Metal 1M contexts: support contexts up to 1,048,576 tokens capped at the checkpoint's `max_position_embeddings`, keeping only recent sliding-layer rows and migrating kept replies to format version 2 (#12007). Thanks to @ajensenwaud.
 
 - DeepSeek-V4.1 CUDA: log cumulative SSD routed-expert cache hits, misses, evictions and MiB read at shutdown (Refs #11213) (#12133). Thanks to @lxman.
