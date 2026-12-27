@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
+
 - ERNIE 5.5: a stream whose drafts were all turned down drafts again when its wait ends instead of waiting twice as long without a probe (#12203). Thanks to @Bizuayeu.
 
 - core tests: queue the copied pair before the lane host starts (#12246). Thanks to @Bizuayeu.
