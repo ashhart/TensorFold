@@ -4,11 +4,24 @@ DeepSeek-V4.1 (`model_type: "deepseek_v41"`) is served on Apple Silicon Macs by 
 binary rather than the standard `tensorfold` binary. The native Metal path remains experimental and requires
 `TF_EXPERIMENTAL=deepseek` while whole-model serving qualification is in progress.
 
-## Build `tensorfold-dsv41`
+## Get `tensorfold-dsv41`
 
-Build the native Metal server on your Apple Silicon Mac:
+macOS arm64 release archives include `bin/tensorfold-dsv41` beside the main binary, and the installer puts it beside
+`tensorfold`. The 256 GB EXL3 + Engram run [below](#serving-an-exl3-pack-with-engram-on-a-256-gb-mac) used a
+build from source, so build from source to repeat it.
+
+### Prerequisites for a source build
+
+- **Zig 0.17.0 exactly**: the version in `.zig-version`. `build.zig` stops with a compile error under any other
+  Zig version, and `build.zig.zon` names the same minimum.
+- **Xcode with its Metal toolchain**: `xcrun metal` must run. The Command Line Tools alone cannot build the metallibs.
+- **An Apple Silicon Mac**: build on the Mac that will serve.
+
+### Build
 
 ```sh
+zig version   # must print 0.17.0
+xcrun metal --version
 zig build dsv41-metal-serve
 ```
 
@@ -47,33 +60,76 @@ TF_EXPERIMENTAL=deepseek tensorfold serve /path/to/DeepSeek-V4.1-Flash-1214-TFQ 
   --prompt-cache-gib 1
 ```
 
-## Serving an EXL3 pack with Engram on a 256 GB Mac (for example M5 Ultra)
+## Serving an EXL3 pack with Engram on a 256 GB Mac
 
 EXL3 packs (such as `DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw`) pair with NVMe-streamed Engram tables via
-`TF_DSV41_ENGRAM_DIR`. Because DeepSeek-V4.1 uses compressed MLA/CSA2 KV state, a 256 GB Mac fits full
-1M-token context (`--context 1048576`) in unified memory alongside the EXL3 weights (and supports
-`--parallel 4`, using `TF_DSV41_POOL_TOKENS` when sharing a single KV pool across slots):
+`TF_DSV41_ENGRAM_DIR`. Because DeepSeek-V4.1 uses compressed MLA/CSA2 KV state, a 256 GB Mac (for example an
+M5 Ultra) fits full 1M-token context (`--context 1048576`) in unified memory alongside the EXL3 weights (and supports
+`--parallel 4`, using `TF_DSV41_POOL_TOKENS` when sharing a single KV pool across slots).
+
+### Download the tested pair
+
+These two public Hugging Face repositories are the pair the clean run used:
+
+- EXL3 weights: [Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw)
+- Packed Engram tables: [Sibbers/DeepSeek-V4.1-Flash-1214-engram-packed](https://huggingface.co/Sibbers/DeepSeek-V4.1-Flash-1214-engram-packed)
+
+```sh
+hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
+  --local-dir ~/models/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw
+hf download Sibbers/DeepSeek-V4.1-Flash-1214-engram-packed \
+  --local-dir ~/models/DeepSeek-V4.1-Flash-1214-engram-packed
+```
+
+No revision is pinned for either repository yet, so these commands fetch each repository's current `main`.
+
+### Serve
 
 ```sh
 TF_EXPERIMENTAL=deepseek \
-TF_DSV41_ENGRAM_DIR=/path/to/engram-packed \
-zig-out/bin/tensorfold-dsv41 serve /path/to/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
+TF_DSV41_ENGRAM_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-engram-packed" \
+zig-out/bin/tensorfold-dsv41 serve ~/models/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw \
   --context 1048576
 ```
 
-### EXL3 prefill modes (default exact vs. opt-in TensorOps)
+A community clean run of this command on a 256 GB Mac served a completion at the full 1,048,576-token context
+with the default exact prefill. It used about 195 GiB of a 230 GiB memory budget and reported healthy after about two
+minutes. That run checked the default exact prefill only; it did not check `twosum`, `turbo` or draft autoskip.
 
-- **Default (exact `0-ULP`, no extra flags)**: On Apple10+ / Metal 4 GPUs, `TF_EXL3_PREFILL_OZAKI` is on by
-  default and runs Ozaki-II V2 exact-rounded dense, shared, and routed MoE projections across all row counts
-  (`rows = 1..N`) with exact `drafted == plain` parity. Set `TF_EXL3_PREFILL_OZAKI=0` to disable Ozaki
+### EXL3 prefill modes: which one to use
+
+- **Default exact prefill (`0-ULP`; leave `TF_EXL3_PREFILL_TENSOROPS` unset or `0`)**: use this unless you have
+  measured a reason not to. It is the mode the clean run checked. On Apple10+ / Metal 4 GPUs, `TF_EXL3_PREFILL_OZAKI`
+  is on by default and runs Ozaki-II V2 exact-rounded dense, shared, and routed MoE projections across all row
+  counts (`rows = 1..N`) with exact `drafted == plain` parity. Set `TF_EXL3_PREFILL_OZAKI=0` to disable Ozaki
   pipelines and scratch allocations.
-- **Opt-in `TF_EXL3_PREFILL_TENSOROPS=twosum`**: Replaces Ozaki prefill with compensated TwoSum FP16->FP32
-  tensor-unit prefill for higher prefill throughput while keeping tight long-context recall. Not bit-identical to
-  the `0-ULP` default.
-- **Opt-in `TF_EXL3_PREFILL_TENSOROPS=turbo`**: Maximum prefill throughput on Metal 4 tensor units, trading
-  long-context precision (higher NLL and lower needle recall at long context) for speed.
-- **Adaptive draft skip (`TF_DSV41_DRAFT_AUTOSKIP=auto`)**: Optional safeguard that suspends DSpark drafting on
-  prompts whose measured acceptance falls below break-even, keeping decode at or above plain speed.
+- **`TF_EXL3_PREFILL_TENSOROPS=twosum`** (`1`, `true` and `on` mean the same): opt-in, experimental. Compensated
+  TwoSum FP16->FP32 tensor-unit prefill for higher prefill throughput while keeping tight long-context recall. It
+  replaces the default's large-row Ozaki-II V2 path, so prefill is not bit-identical to the `0-ULP` default.
+- **`TF_EXL3_PREFILL_TENSOROPS=turbo`**: opt-in, experimental. Maximum prefill throughput on Metal 4 tensor units,
+  trading long-context precision (higher NLL and lower needle recall at long context) for speed. Not bit-identical.
+
+Any other `TF_EXL3_PREFILL_TENSOROPS` value refuses startup.
+
+### Draft autoskip (`TF_DSV41_DRAFT_AUTOSKIP`)
+
+Draft autoskip is off by default. It decides which decode rounds run DSpark drafts; it does not change prefill.
+Host tests check that replies keep the same tokens in every mode.
+
+| Value | Behavior |
+| --- | --- |
+| unset, `0`, `false`, `off` | Off (default): drafting follows the normal draft policy. |
+| `1`, `true`, `on`, `auto` | Measured skipping, only while exactly one stream is decoding. |
+| `2`, `always`, `plain` | Every round decodes plain, with no drafts, at any stream count. |
+
+Any other value refuses startup. In `auto` mode, after each drafted round the server compares that round's
+measured speed, (accepted drafts + 1) tokens over its time plus the drafter's cost, with the plain decode speed.
+The plain speed starts from the cost table, capped at 60 tokens/s, and becomes a running average once plain
+rounds are measured. A drafted round that is not at least 2% faster than plain pauses drafting for 16 plain
+rounds. The next drafted round is a probe: if it loses too, the pause doubles (32, 64, then at most 128 rounds);
+if it wins, drafting resumes and the next pause starts again at 16. If a pause ends with fewer than 256 reply
+tokens left, no probe runs and the rest of the reply decodes plain. With two or more decoding streams, `auto`
+neither measures nor skips.
 
 ## Engram tables and `engram-token-map.bin`
 
