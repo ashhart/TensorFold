@@ -167,7 +167,8 @@ pub const Kernels = struct {
         errdefer s.deinit();
         const g = try Kind.init(a, device, geo, true, false, embed_bits);
         errdefer g.deinit();
-        const want_shared = geo.shared_layers != 0 or geo.layer_input != 0;
+        // q-only glue reads a q-wide qkv row: MLX shared layers have no k/v linears, EXLR8's keep q|k|v.
+        const want_shared = mlx_ple and (geo.shared_layers != 0 or geo.layer_input != 0);
         const want_ple = mlx_ple and geo.layer_input != 0;
         if (!want_shared and !want_ple) return .{ .sliding = s, .global = g };
         var shared: ?[2]Kind = null;
