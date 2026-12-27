@@ -294,6 +294,8 @@ test "auto_serve_tuner live: samples stay consistent under concurrent submit, ca
                 const taken = latency.take(hp, now);
                 std.debug.assert(taken.lat.queue_samples >= taken.queued);
                 seen.* = @max(seen.*, taken.queued);
+                // unpaced, this loop re-takes the barging host mutex before its woken engine thread runs, starving it
+                std.Io.sleep(t.io, .fromMicroseconds(50), .awake) catch {};
             }
         }
     };
