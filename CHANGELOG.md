@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: test that MXFP8 rows widened to bf16 multiply by their block scale at scales 2.0 and 0.5 (#12213). Thanks to @Bizuayeu.
+
 - Metal flash EXL3 prefill: process 1,024-token prompt chunks and stage the next chunk's lookup rows while the GPU runs, preserving exact windows and cache identity (#12192). Thanks to @ajensenwaud.
 
 - Ling Metal: run TFQ6 packs (6-bit dense matrices, 2.5-bit routed experts with FP32 block sums), mapped without a copy; BF16 and FP8 checkpoints take their existing paths, and `--speed-up` with a pack is refused (#12153). Thanks to @spavlenko.
