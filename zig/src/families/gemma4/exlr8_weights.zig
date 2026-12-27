@@ -73,7 +73,7 @@ pub fn load(a: std.mem.Allocator, device: mtl.Device, r: *Reader) !wts.Weights {
     for (w.layers[0..42], 0..) |*l, id| {
         var buf: [96]u8 = undefined;
         const p = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.", .{id});
-        l.* = .{ .mlx = undefined, .qkv = try b.stack(p, &.{ "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight" }), .o = try b.named(p, "self_attn.o_proj.weight", wts.Linear), .gate_up = try b.stack(p, &.{ "mlp.gate_proj.weight", "mlp.up_proj.weight" }), .down = try b.named(p, "mlp.down_proj.weight", wts.Linear), .q_norm = try b.named(p, "self_attn.q_norm.weight", wts.Ref), .k_norm = try b.named(p, "self_attn.k_norm.weight", wts.Ref), .input_norm = try b.named(p, "input_layernorm.weight", wts.Ref), .post_attention = try b.named(p, "post_attention_layernorm.weight", wts.Ref), .pre_feedforward = try b.named(p, "pre_feedforward_layernorm.weight", wts.Ref), .post_feedforward = try b.named(p, "post_feedforward_layernorm.weight", wts.Ref), .scalar = try b.named(p, "layer_scalar", wts.Ref), .ple = .{ .gate = try b.named(p, "per_layer_input_gate.weight", wts.Linear), .project = try b.named(p, "per_layer_projection.weight", wts.Linear), .norm = try b.named(p, "post_per_layer_input_norm.weight", wts.Ref) } };
+        l.* = .{ .mlx = @splat(null), .qkv = try b.stack(p, &.{ "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight" }), .o = try b.named(p, "self_attn.o_proj.weight", wts.Linear), .gate_up = try b.stack(p, &.{ "mlp.gate_proj.weight", "mlp.up_proj.weight" }), .down = try b.named(p, "mlp.down_proj.weight", wts.Linear), .q_norm = try b.named(p, "self_attn.q_norm.weight", wts.Ref), .k_norm = try b.named(p, "self_attn.k_norm.weight", wts.Ref), .input_norm = try b.named(p, "input_layernorm.weight", wts.Ref), .post_attention = try b.named(p, "post_attention_layernorm.weight", wts.Ref), .pre_feedforward = try b.named(p, "pre_feedforward_layernorm.weight", wts.Ref), .post_feedforward = try b.named(p, "post_feedforward_layernorm.weight", wts.Ref), .scalar = try b.named(p, "layer_scalar", wts.Ref), .ple = .{ .gate = .{ .linear = try b.named(p, "per_layer_input_gate.weight", wts.Linear) }, .project = .{ .linear = try b.named(p, "per_layer_projection.weight", wts.Linear) }, .norm = try b.named(p, "post_per_layer_input_norm.weight", wts.Ref) } };
     }
     w.head = try b.matrix("language_model.model.embed_tokens.weight");
     w.embed_bits = 16;
@@ -85,6 +85,6 @@ pub fn load(a: std.mem.Allocator, device: mtl.Device, r: *Reader) !wts.Weights {
     var pack = core.exlr8.pack.Pack.init(a);
     defer pack.deinit();
     const row = (try pack.linear(table, .{ 0, 262144 }, .{ 0, 10752 })).rows;
-    w.ple = .{ .table = .{ .weights = try b.upload(pack.bytes.items), .job = pack.dense_jobs.items[row.job] }, .project = try b.matrix("language_model.model.per_layer_model_projection.weight"), .norm = try b.tensor("language_model.model.per_layer_projection_norm.weight") };
+    w.ple = .{ .table = .{ .weights = try b.upload(pack.bytes.items), .job = pack.dense_jobs.items[row.job] }, .project = .{ .linear = try b.matrix("language_model.model.per_layer_model_projection.weight") }, .norm = try b.tensor("language_model.model.per_layer_projection_norm.weight") };
     return w;
 }

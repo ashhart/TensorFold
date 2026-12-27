@@ -96,11 +96,12 @@ pub const Runtime = struct {
         }
     }
     pub fn inputs(r: *Runtime, e: mtl.ComputeEncoder, w: @import("weights.zig").ModelInput, ids: mtl.Buffer, h: mtl.Buffer, rows: usize) !void {
-        try r.encode(e, w.project.exlr8.?, .{ .buf = h }, .{ .buf = r.buffers[2] }, rows, 10752);
+        const table = w.table orelse return error.BadGemmaWeight;
+        try r.encode(e, try w.project.exlr8(), .{ .buf = h }, .{ .buf = r.buffers[2] }, rows, 10752);
         e.setPipeline(r.pipes[0]);
         e.setBuffer(ids, 0, 0);
-        e.setBuffer(w.table.weights, 0, 1);
-        e.setValue(w.table.job, 2);
+        e.setBuffer(table.weights, 0, 1);
+        e.setValue(table.job, 2);
         e.setBuffer(r.buffers[3], 0, 3);
         e.setValue(@as(u32, @intCast(rows)), 4);
         e.dispatchThreads(.{ .width = rows * 10752 }, .{ .width = 256 });
@@ -117,7 +118,7 @@ pub const Runtime = struct {
         e.barrier();
     }
     pub fn block(r: *Runtime, e: mtl.ComputeEncoder, w: @import("weights.zig").LayerInput, layer: usize, h: mtl.Buffer, y: mtl.Buffer, rows: usize) !void {
-        try r.encode(e, w.gate.exlr8.?, .{ .buf = h }, .{ .buf = r.buffers[4] }, rows, 256);
+        try r.encode(e, try w.gate.exlr8(), .{ .buf = h }, .{ .buf = r.buffers[4] }, rows, 256);
         e.setPipeline(r.pipes[2]);
         e.setBuffer(r.buffers[4], 0, 0);
         e.setBuffer(r.buffers[1], 0, 1);
@@ -125,6 +126,6 @@ pub const Runtime = struct {
         e.setValue(@as(u32, @intCast(layer)), 3);
         e.dispatchThreads(.{ .width = 256, .height = rows }, .{ .width = 256 });
         e.barrier();
-        try r.encode(e, w.project.exlr8.?, .{ .buf = r.buffers[5] }, .{ .buf = y }, rows, 2560);
+        try r.encode(e, try w.project.exlr8(), .{ .buf = r.buffers[5] }, .{ .buf = y }, rows, 2560);
     }
 };
