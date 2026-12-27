@@ -1,7 +1,10 @@
 //! A lane host's warm pass: a prompt-only request on a `warm_turns` engine, prefilled so the cache keeps its end.
+const std = @import("std");
+const ends = @import("lane_host_end.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const Store = @import("prompt_cache.zig").Store;
+const Request = @import("engine_api.zig").Request;
 
 /// A prompt-only pass on a `warm_turns` engine: the backend prefills, the cache keeps its end (a mark, if keyed on)
 pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
@@ -69,6 +72,30 @@ fn keepsEnd(store: *const Store, job: *const Job) bool {
 /// Whether `job` is an idle-only background warm pass (`background` with `max_tokens == 0`).
 pub fn isWarm(job: *const Job) bool {
     return job.request.background and job.request.max_tokens == 0;
+}
+
+/// Warm passes held at most: each keeps its conversation in memory until the engine goes idle.
+pub const held_most = 32;
+
+/// Once warm `job` is queued (lock held): cancels the held passes it extends, then the oldest beyond `held_most`.
+pub fn supersede(h: *LaneHost, job: *const Job) void {
+    if (!isWarm(job)) return;
+    var kept: usize = 1; // `job` itself
+    var i = h.queued.items.len;
+    while (i > 0) {
+        i -= 1;
+        const old = h.queued.items[i];
+        if (old == job or !isWarm(old) or ends.cancelPending(h, old.id)) continue;
+        if (kept < held_most and !extends(job.request, old.request)) {
+            kept += 1;
+        } else h.cancels.append(h.gpa, old.id) catch return; // no memory to name it: it stays queued
+    }
+}
+
+/// Whether `next` continues the conversation `old` prefills, in the same scope and under the same salt.
+fn extends(next: *const Request, old: *const Request) bool {
+    return next.scope == old.scope and next.cacheSalt() == old.cacheSalt() and
+        std.mem.startsWith(u32, next.cacheKey(), old.cacheKey());
 }
 
 /// Whether an idle-only warm pass must stay queued until no active, filling, admitted or waiting work exists.
