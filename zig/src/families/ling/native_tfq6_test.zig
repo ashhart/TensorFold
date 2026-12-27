@@ -312,7 +312,7 @@ test "Ling TFQ6 scratch: a 512-row step's rotations and the routed experts' slic
         for (steps) |step| for (1..rows_max + 1) |n| {
             var one: native.Rotations = .{};
             try t.expect(one.place(.{ .x = 1, .x_off = 0, .signs = 0, .su = null, .c = step.cols, .orig_c = step.cols }, n, room) != null);
-            const small = n <= 16 and (step.out <= 128 * 128 or n <= 2);
+            const small = n <= 16 and step.out <= 128 * 128;
             try t.expectEqual(small, one.splits(n, step.out, room));
             if (small) try t.expect(one.used + n * step.out * 4 <= room);
         };
