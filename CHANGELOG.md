@@ -20,6 +20,8 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - core(tokenizer): rank wide SentencePiece Unigram trie edges with 256-bit bitmaps (credit @joshuaswarren)
 
+- dsv41(pack): ignore zeroed `*.attn.compressor.ape` tensors and fall back to `markov_head.{markov_w1,markov_w2}` when `embed`/`head` are absent (#12235). Thanks to @micachi.
+
 - perf(server): replace rerank merge sort with stable index sort (3.57x-15.29x) (#12145). Thanks to @joshuaswarren.
 
 - perf(server): base64 embedding responses encode the FP32 row directly on little-endian hosts, two 12-bit pair lookups per 3-byte group with no intermediate wire copy; the base64 bytes are unchanged (#12146). Thanks to @joshuaswarren.
