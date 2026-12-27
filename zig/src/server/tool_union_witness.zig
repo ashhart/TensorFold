@@ -203,10 +203,17 @@ pub const percent_escape_schema = "{\"$ref\":\"#/$defs/a%20b\"}";
 /// The definitions the two references point into.
 pub const pointer_defs = "\"$defs\":{\"a~b\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}},\"a b\":{\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"integer\"}}}}";
 
+const index_defs = "\"$defs\":{\"items\":{\"anyOf\":[{\"type\":\"integer\"}]},\"00\":{\"type\":\"integer\"}}";
+
 /// The schemas whose references are pointers.
 pub const pointer_cases = [_]Case{
     .{ .schema = bad_escape_schema, .defs = pointer_defs, .value = "{\"x\": 1}", .expected = "{\"request\":\"{\\\"x\\\": 1}\"}" },
     .{ .schema = percent_escape_schema, .defs = pointer_defs, .value = "{\"y\": 2}", .expected = "{\"request\":{\"y\":2}}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/00\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/+0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/0_0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":7}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/00\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":7}" },
 };
 
 /// A reference to a definition that names no kinds.
