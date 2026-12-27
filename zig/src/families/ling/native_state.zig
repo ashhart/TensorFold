@@ -168,7 +168,7 @@ pub const State = struct {
     pub fn bytesPerStream(c: *const Config, max_ctx: u32, log_rows: u32) u64 {
         const sz: u64 = @as(u64, c.kda_heads) * c.kda_dim;
         const kda_one: u64 = sz * c.kda_dim * 4 + (c.conv - 1) * 3 * sz * 2 + log_rows * (3 * sz * 4 + 3 * sz * 2);
-        const mla_one: u64 = @as(u64, max_ctx) * (c.kv_lora + c.rope_dim) * 2;
+        const mla_one: u64 = std.mem.alignForward(u64, max_ctx, 4) * (c.kv_lora + c.rope_dim) * 2;
         const csa_one: u64 = if (c.hasCsaIndexer()) blk: {
             const blks: u64 = @max(@as(u64, 1), (@as(u64, max_ctx) + c.index_compress_ratio - 1) / c.index_compress_ratio);
             const ring_rows: u64 = csa_ring_blocks * c.index_compress_ratio;

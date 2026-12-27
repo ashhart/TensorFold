@@ -47,6 +47,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) boo
     if (std.mem.startsWith(u8, d.name, "q27 out sums ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "lfm2 masked prompt "))
         return @import("metal_support.zig").tensor(tf.lfm2_moe.source.optionalAvailable(device), d.name);
+    if (std.mem.eql(u8, d.name, "metal ling window tf_ling_bf16_nax_ks4_f32")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "metal dory ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "hy4 units "))
         return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
