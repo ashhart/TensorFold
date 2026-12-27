@@ -3,6 +3,12 @@ const std = @import("std");
 const mtl = @import("metal");
 const glue = @import("kernel_sources").gemma4_glue;
 const prompt_attention = @import("kernel_sources").gemma4_prompt_attention;
+const ple_source = @import("kernel_sources").gemma4_ple;
+const dense_source = @import("kernel_sources").gemma4_dense;
+/// Simdgroups the per-layer gate splits its K over (dense.metal).
+pub const gate_ksplit = 5;
+/// Rows a gate threadgroup takes; the grid's second axis counts the rows' blocks.
+pub const gate_rows = 32;
 const frags = @import("../../core/frags.zig");
 const cfg = @import("config.zig");
 
@@ -98,23 +104,99 @@ pub const Kind = struct {
     }
 };
 
+/// The E-series' per-layer input pipelines (gemma4/ple.metal, and the bf16 linears of gemma4/dense.metal).
+pub const Ple = struct {
+    embed: mtl.Pipeline,
+    combine: mtl.Pipeline,
+    dense: mtl.Pipeline,
+    /// The per-layer gate, gelu(gate) x the per-layer input as its epilogue.
+    gate: mtl.Pipeline,
+
+    /// ple.metal with the geometry's constants (the contract compiles the same text).
+    pub fn source(a: std.mem.Allocator, geo: cfg.Geometry) ![]u8 {
+        return std.fmt.allocPrint(a,
+            \\#define D {d}
+            \\#define P {d}
+            \\#define L {d}
+            \\#define T {d}
+            \\{s}
+        , .{ geo.hidden, geo.layer_input, geo.layers, geo.layer_input, ple_source });
+    }
+
+    /// dense.metal: the bf16 per-layer linears and the gate with its gelu epilogue.
+    pub const dense_text = "#define GATE_KS " ++ std.fmt.comptimePrint("{d}", .{gate_ksplit}) ++ "\n#define GATE_ROWS " ++ std.fmt.comptimePrint("{d}", .{gate_rows}) ++ "\n" ++ dense_source;
+
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, geo: cfg.Geometry) !Ple {
+        const text = try source(a, geo);
+        defer a.free(text);
+        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
+        defer lib.deinit();
+        var k: Ple = undefined;
+        var made: usize = 0;
+        errdefer inline for (fields, 0..) |field, i| if (i < made) @field(k, field).deinit(); // a failed init frees what it made
+        inline for (.{ "embed", "combine" }, .{ "gemma_ple_embed", "gemma_ple_combine" }) |field, name| {
+            @field(k, field) = try mtl.Pipeline.init(device, lib, name, false);
+            made += 1;
+        }
+        const dl = try mtl.Library.fromSource(device, dense_text, mtl.CompileOptions.mlx());
+        defer dl.deinit();
+        k.dense = try mtl.Pipeline.init(device, dl, "gemma_dense4", false); // the bf16 per-layer linears
+        made += 1;
+        k.gate = try mtl.Pipeline.init(device, dl, "gemma_dense4_gate", false);
+        return k;
+    }
+
+    /// The pipelines in init's order.
+    const fields = .{ "embed", "combine", "dense", "gate" };
+
+    pub fn deinit(k: Ple) void {
+        inline for (fields) |field| @field(k, field).deinit();
+    }
+};
+
 pub const Kernels = struct {
     sliding: Kind,
     global: Kind,
+    /// The E-series' layers that read an earlier layer's cache: q alone, a sliding and a global kind.
+    shared: ?[2]Kind = null,
+    ple: ?Ple = null,
 
-    pub fn init(a: std.mem.Allocator, device: mtl.Device, geo: cfg.Geometry, embed_bits: u8) !Kernels {
+    /// `mlx_ple`: bf16 per-layer pipelines. Shared q-only kinds stay when a layer reads another's cache.
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, geo: cfg.Geometry, embed_bits: u8, mlx_ple: bool) !Kernels {
         const s = try Kind.init(a, device, geo, false, false, embed_bits);
         errdefer s.deinit();
-        return .{ .sliding = s, .global = try Kind.init(a, device, geo, true, false, embed_bits) };
+        const g = try Kind.init(a, device, geo, true, false, embed_bits);
+        errdefer g.deinit();
+        const want_shared = geo.shared_layers != 0 or geo.layer_input != 0;
+        const want_ple = mlx_ple and geo.layer_input != 0;
+        if (!want_shared and !want_ple) return .{ .sliding = s, .global = g };
+        var shared: ?[2]Kind = null;
+        errdefer if (shared) |q| for (q) |x| x.deinit();
+        if (want_shared) {
+            const qs = try Kind.init(a, device, geo, false, true, embed_bits);
+            errdefer qs.deinit();
+            const qg = try Kind.init(a, device, geo, true, true, embed_bits);
+            errdefer qg.deinit();
+            shared = .{ qs, qg };
+        }
+        return .{ .sliding = s, .global = g, .shared = shared, .ple = if (want_ple) try Ple.init(a, device, geo) else null };
     }
 
     pub fn kind(k: *const Kernels, global: bool) *const Kind {
         return if (global) &k.global else &k.sliding;
     }
 
+    /// Layer `i`'s pipelines in `geo`: the q-only ones on a layer that reads another's cache.
+    pub fn of(k: *const Kernels, geo: cfg.Geometry, i: usize) *const Kind {
+        if (k.shared) |*q| if (i >= geo.cacheLayers()) return &q[@intFromBool(cfg.global(i))];
+        return k.kind(cfg.global(i));
+    }
+
     pub fn deinit(k: Kernels) void {
         k.sliding.deinit();
         k.global.deinit();
+        if (k.shared) |q| for (q) |x| x.deinit();
+        if (k.ple) |p| p.deinit();
     }
 };
 
