@@ -65,27 +65,65 @@ kernel void tf_exlr8_dense_prompt(const device float* X [[buffer(0)]], const dev
   const uint row0 = TF_DR * tg.y, rows = min(uint(TF_DR), a.rows - row0), o0 = 32 * at.y + 16 * sg, G = tf_dense_group(j);
   // New formats retain FP32 values and the lane kernel's FMA and reduction order for every prompt row.
   if ((j.format & 131072u) || (j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
-    for (uint q = 0; q < 16u && o0 + q < j.outs; ++q) {
-      for (uint row = 0; row < rows; ++row) {
-        float sum = 0.0f;
-        for (uint c = 0; c < (j.ins + 127u) / 128u; ++c) {
-          const uint nv = tf_dense_valid(tf_dense_left(j, c), lane);
-          float w[4];
-          const device float* x = X + ulong(row0 + row) * a.x_stride + j.x_col + 128u * c + 4u * lane;
-          if (nv == 4u) {
-            tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
-            sum = fma(w[3], x[3], fma(w[2], x[2], fma(w[1], x[1], fma(w[0], x[0], sum))));
+    // 2D register tile (QT outputs x RT rows): hoists X float4 loads across QT outputs, no barriers.
+    constexpr uint QT = 4u, RT = 16u;
+    const uint nchunks = (j.ins + 127u) / 128u;
+    const bool direct_x = (reinterpret_cast<ulong>(X + j.x_col) & 15ul) == 0ul && (a.x_stride & 3u) == 0u;
+    for (uint q0 = 0; q0 < 16u && o0 + q0 < j.outs; q0 += QT) {
+      for (uint r0 = 0; r0 < rows; r0 += RT) {
+        const uint nr = min(RT, rows - r0);
+        float sum[QT][RT];
+        for (uint qq = 0; qq < QT; ++qq)
+          for (uint t = 0; t < RT; ++t) sum[qq][t] = 0.0f;
+        for (uint c = 0; c < nchunks; ++c) {
+          const uint left = tf_dense_left(j, c), nv = tf_dense_valid(left, lane);
+          const uint xoff = j.x_col + 128u * c + 4u * lane;
+          if (direct_x && left == 128u) {
+            float4 xv[RT];
+            for (uint t = 0; t < RT; ++t) {
+              const device float* x = X + ulong(row0 + r0 + t) * a.x_stride + xoff;
+              xv[t] = t < nr ? *reinterpret_cast<const device float4*>(x) : float4(0.0f);
+            }
+            for (uint qq = 0; qq < QT; ++qq) {
+              if (o0 + q0 + qq >= j.outs) break;
+              float w[4];
+              tf_dense_weights(W, j, j.out0 + o0 + q0 + qq, c, lane, w);
+              for (uint t = 0; t < RT; ++t) {
+                const float4 x = xv[t];
+                sum[qq][t] = fma(w[3], x.w, fma(w[2], x.z, fma(w[1], x.y, fma(w[0], x.x, sum[qq][t]))));
+              }
+            }
           } else {
-            // a final partial chunk, as the lane kernel: only the lane's inputs below ins
-            tf_dense_tail(W, j, j.out0 + o0 + q, c, lane, nv, w);
-            for (uint n = 0; n < nv; ++n) sum = fma(w[n], x[n], sum);
+            for (uint qq = 0; qq < QT; ++qq) {
+              if (o0 + q0 + qq >= j.outs) break;
+              float w[4];
+              if (nv == 4u) tf_dense_weights(W, j, j.out0 + o0 + q0 + qq, c, lane, w);
+              else tf_dense_tail(W, j, j.out0 + o0 + q0 + qq, c, lane, nv, w);
+              for (uint t = 0; t < RT; ++t) {
+                if (t < nr) {
+                  const device float* x = X + ulong(row0 + r0 + t) * a.x_stride + xoff;
+                  if (nv == 4u) {
+                    const float4 xv = (reinterpret_cast<ulong>(x) & 15ul) == 0ul
+                        ? *reinterpret_cast<const device float4*>(x)
+                        : float4(x[0], x[1], x[2], x[3]);
+                    sum[qq][t] = fma(w[3], xv.w, fma(w[2], xv.z, fma(w[1], xv.y, fma(w[0], xv.x, sum[qq][t]))));
+                  } else {
+                    for (uint n = 0; n < nv; ++n) sum[qq][t] = fma(w[n], x[n], sum[qq][t]);
+                  }
+                }
+              }
+            }
           }
         }
-        sum = tf_dense_lanes(sum);
-        if (lane == 0) {
-          const ulong y = ulong(row0 + row) * a.y_stride + j.y_col + o0 + q;
-          if (a.y_f32) reinterpret_cast<device float*>(Y)[y] = sum;
-          else reinterpret_cast<device bfloat*>(Y)[y] = bfloat(sum);
+        for (uint qq = 0; qq < QT; ++qq) {
+          for (uint t = 0; t < RT; ++t) {
+            const float v = tf_dense_lanes(sum[qq][t]);
+            if (lane == 0 && o0 + q0 + qq < j.outs && t < nr) {
+              const ulong y = ulong(row0 + r0 + t) * a.y_stride + j.y_col + o0 + q0 + qq;
+              if (a.y_f32) reinterpret_cast<device float*>(Y)[y] = v;
+              else reinterpret_cast<device bfloat*>(Y)[y] = bfloat(v);
+            }
+          }
         }
       }
     }
