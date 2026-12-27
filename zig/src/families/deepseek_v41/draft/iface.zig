@@ -25,6 +25,7 @@ pub const Target = struct {
     vtable: *const VTable,
 
     pub const VTable = struct {
+        score: ?*const fn (*anyopaque, u32, []const u32, []const u32, []f64, bool) anyerror!f64 = null,
         /// Prompt plus its first raw logprob row; finish=true runs only the last row after pieces.
         scored_prompt: ?*const fn (*anyopaque, u32, []const u32, ?lanes.Sampling, u64, u8, *lanes.logprob.Row, bool) anyerror!u32 = null,
         /// Prompt rows for ids[1..], then the first choice and its row when one is given (a pass from 0); null: none.

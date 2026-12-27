@@ -74,7 +74,7 @@ pub const GpuTarget = struct {
     pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
 
     pub fn target(t: *GpuTarget) iface.Target {
-        return .{ .ptr = t, .vtable = &vtable };
+        return .{ .ptr = t, .vtable = @import("target_score.zig").table(vtable, t) };
     }
 
     const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt };
@@ -220,7 +220,7 @@ pub const GpuTarget = struct {
     }
 
     /// The pieces path's slot for an operation: activated (row mode), or the one slot.
-    fn onSlot(t: *GpuTarget, slot: u32) !void {
+    pub fn onSlot(t: *GpuTarget, slot: u32) !void {
         if (t.rows) |b| try b.beginPrefill(slot) else if (slot != 0) return error.Slots;
     }
 

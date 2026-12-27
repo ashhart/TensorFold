@@ -24,6 +24,15 @@ pub fn afterMiss(s: anytype, prompt: []const u32, max_new: u64) !void {
     _ = try apply(s, prompt, @max(max_new, reply), @as(?kv.sessions.store.Hit, null));
 }
 
+/// Price a cold decision without restoring or displacing a kept chat prefix.
+pub fn reserveDecision(s: anytype, prompt: []const u32) !void {
+    var spills: std.ArrayList(u32) = .empty;
+    defer spills.deinit(s.gpa);
+    const plan = try s.poolPlan(prompt.len, 0, null, &.{}, 0, &spills);
+    if (plan.wait or spills.items.len != 0) return error.LaneMemory;
+    _ = try s.resumePlanned(prompt, plan.need, null, &.{}, .{});
+}
+
 fn apply(s: anytype, prompt: []const u32, max_new: u64, hit: anytype) !Resumed {
     var spills: std.ArrayList(u32) = .empty;
     defer spills.deinit(s.gpa);
