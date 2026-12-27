@@ -32,7 +32,8 @@ extern "C" __global__ void __launch_bounds__(1024) tf_dsv41_rel_group(RelGroup p
     for (int base = 0; base < pairs; base += 1024) {
         const int i = base + threadIdx.x;
         const int s = i < pairs ? slot(i) : -2;
-        for (int w = 0; w < 32; ++w) {
+        const int nw = min(32, (pairs - base + 31) >> 5);
+        for (int w = 0; w < nw; ++w) {
             if (warp == w) {
                 const unsigned same = __match_any_sync(0xffffffffu, s);
                 const int leader = __ffs(same) - 1;
@@ -55,10 +56,19 @@ extern "C" __global__ void __launch_bounds__(1024) tf_dsv41_rel_group(RelGroup p
     }
 }
 
-// Staged CTA tiles over (active slot, columns): 16 pairs by 32 columns (decode) or 64 by 64 (prompt); the same steps.
+static_assert(rel::ExSlim<4, 2, 8, 2>::SMEM == 19776, "slim gateup smem matches Zig tile()");
+static_assert(rel::ExSlim<8, 2, 8, 2>::SMEM == 21888, "decode gateup smem matches Zig tile()");
+static_assert(rel::ExSlim<8, 1, 8, 3>::SMEM == 19712, "decode down smem matches Zig tile()");
+
+// Staged CTA tiles over (active slot, columns): slim KG=8 decode (4/8 x 32) or prompt (64 x 64); the same steps.
+extern "C" __global__ void __launch_bounds__(32) tf_dsv41_rel_gateup_slim(RelGateUp p) {
+    extern __shared__ __align__(16) uint8_t smem[];
+    rel::gateup_slim_ctas<4, 8, 2>(p, smem, threadIdx.x, blockIdx.x, gridDim.x);
+}
+
 extern "C" __global__ void __launch_bounds__(32) tf_dsv41_rel_gateup(RelGateUp p) {
     extern __shared__ __align__(16) uint8_t smem[];
-    rel::gateup_ctas<16, 32, 4>(p, smem, threadIdx.x, blockIdx.x, gridDim.x);
+    rel::gateup_slim_ctas<8, 8, 2>(p, smem, threadIdx.x, blockIdx.x, gridDim.x);
 }
 
 extern "C" __global__ void __launch_bounds__(128) tf_dsv41_rel_gateup_prompt(RelGateUp p) {
@@ -68,7 +78,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_dsv41_rel_gateup_prompt(Rel
 
 extern "C" __global__ void __launch_bounds__(32) tf_dsv41_rel_down(RelDown p) {
     extern __shared__ __align__(16) uint8_t smem[];
-    rel::down_ctas<16, 32, 4>(p, smem, threadIdx.x, blockIdx.x, gridDim.x);
+    rel::down_slim_ctas<8, 8, 3>(p, smem, threadIdx.x, blockIdx.x, gridDim.x);
 }
 
 extern "C" __global__ void __launch_bounds__(128) tf_dsv41_rel_down_prompt(RelDown p) {
