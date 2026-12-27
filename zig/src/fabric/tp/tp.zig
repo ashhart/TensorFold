@@ -226,6 +226,7 @@ test {
     _ = mailbox;
     _ = roce_verbs;
     _ = roce_pick;
+    _ = @import("roce_pick_relay_test.zig");
     _ = planlink;
     _ = @import("roce_guard.zig");
     _ = @import("roce_multi_guard.zig");
