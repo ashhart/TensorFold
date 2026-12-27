@@ -11,18 +11,22 @@ pub const Bf16NaxPipes = struct {
     gu_swiglu: mtl.Pipeline,
 
     pub fn load(device: mtl.Device, metal4_kernels: bool) ?Bf16NaxPipes {
-        if (!metal4_kernels or !device.tensorUnits()) return null;
+        return loadAll(device, metal4_kernels) catch null;
+    }
+
+    fn loadAll(device: mtl.Device, metal4_kernels: bool) !Bf16NaxPipes {
+        if (!metal4_kernels or !device.tensorUnits()) return error.NaxUnsupported;
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const lib = mtl.Library.fromSourceNoLog(device, sources.bf16_nax, mtl.CompileOptions.mlx()) catch return null;
+        const lib = try mtl.Library.fromSourceNoLog(device, sources.bf16_nax, mtl.CompileOptions.mlx());
         defer lib.deinit();
-        const gemm = mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm", false) catch return null;
+        const gemm = try mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm", false);
         errdefer gemm.deinit();
-        const gemm_sn = mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm_sn", false) catch return null;
+        const gemm_sn = try mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm_sn", false);
         errdefer gemm_sn.deinit();
-        const gemm_f32 = mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm_f32", false) catch return null;
+        const gemm_f32 = try mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gemm_f32", false);
         errdefer gemm_f32.deinit();
-        const gu_swiglu = mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gu_swiglu", false) catch return null;
+        const gu_swiglu = try mtl.Pipeline.initOptional(device, lib, "tf_ling_bf16_nax_gu_swiglu", false);
         return .{
             .gemm = gemm,
             .gemm_sn = gemm_sn,
@@ -45,92 +49,123 @@ fn compileKimiUnit(a: std.mem.Allocator, device: mtl.Device, unit: []const u8) !
     return mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
 }
 
+const PipeTracker = struct {
+    pipes: [72]mtl.Pipeline = undefined,
+    len: usize = 0,
+
+    fn init(self: *@This(), device: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
+        const p = try mtl.Pipeline.init(device, lib, name, false);
+        std.debug.assert(self.len < self.pipes.len);
+        self.pipes[self.len] = p;
+        self.len += 1;
+        return p;
+    }
+
+    fn initOpt(self: *@This(), device: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
+        const p = mtl.Pipeline.initOptional(device, lib, name, false) catch return null;
+        std.debug.assert(self.len < self.pipes.len);
+        self.pipes[self.len] = p;
+        self.len += 1;
+        return p;
+    }
+
+    fn deinitAll(self: *@This()) void {
+        var i = self.len;
+        while (i > 0) {
+            i -= 1;
+            self.pipes[i].deinit();
+        }
+    }
+};
+
 pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Device, metal4_kernels: bool) !Kernels {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const use_m4 = metal4_kernels and device.tensorUnits();
     var k: Kernels = undefined;
+    var tracked: PipeTracker = .{};
+    errdefer tracked.deinitAll();
 
     const lib_dense = try compileKimiUnit(a, device, sources.kimi_dense);
     defer lib_dense.deinit();
-    k.interleave = try mtl.Pipeline.init(device, lib_dense, "k3_interleave", false);
+    k.interleave = try tracked.init(device, lib_dense, "k3_interleave");
     for (types.row_blocks, 0..) |rb, i| {
         var buf: [32]u8 = undefined;
-        k.rows_bf16[i] = try mtl.Pipeline.init(device, lib_dense, try std.fmt.bufPrint(&buf, "k3_rows_bf16_r{d}", .{rb}), false);
-        k.rows_f32[i] = try mtl.Pipeline.init(device, lib_dense, try std.fmt.bufPrint(&buf, "k3_rows_f32_r{d}", .{rb}), false);
+        k.rows_bf16[i] = try tracked.init(device, lib_dense, try std.fmt.bufPrint(&buf, "k3_rows_bf16_r{d}", .{rb}));
+        k.rows_f32[i] = try tracked.init(device, lib_dense, try std.fmt.bufPrint(&buf, "k3_rows_f32_r{d}", .{rb}));
     }
 
     const lib_norms = try compileKimiUnit(a, device, sources.kimi_norms);
     defer lib_norms.deinit();
-    k.rms_norm = try mtl.Pipeline.init(device, lib_norms, "k3_rms_norm", false);
-    k.add2 = try mtl.Pipeline.init(device, lib_norms, "k3_add2", false);
-    k.embed = try mtl.Pipeline.init(device, lib_norms, "k3_embed", false);
-    k.argmax = try mtl.Pipeline.init(device, lib_norms, "k3_argmax", false);
+    k.rms_norm = try tracked.init(device, lib_norms, "k3_rms_norm");
+    k.add2 = try tracked.init(device, lib_norms, "k3_add2");
+    k.embed = try tracked.init(device, lib_norms, "k3_embed");
+    k.argmax = try tracked.init(device, lib_norms, "k3_argmax");
 
     const lib_kda = try compileKimiUnit(a, device, sources.ling_kda);
     defer lib_kda.deinit();
-    k.kda = try mtl.Pipeline.init(device, lib_kda, "k3_kda", false);
-    k.kda_prefill_prep = try mtl.Pipeline.init(device, lib_kda, "k3_kda_prefill_prep", false);
-    k.kda_prefill_scan = try mtl.Pipeline.init(device, lib_kda, "k3_kda_prefill_scan", false);
-    k.kda_prefill_onorm = try mtl.Pipeline.init(device, lib_kda, "k3_kda_prefill_onorm", false);
-    k.kda_vsplit2_scan = try mtl.Pipeline.init(device, lib_kda, "k3_kda_vsplit2_scan", false);
-    k.kda_dec_onorm = try mtl.Pipeline.init(device, lib_kda, "k3_kda_decode_onorm", false);
+    k.kda = try tracked.init(device, lib_kda, "k3_kda");
+    k.kda_prefill_prep = try tracked.init(device, lib_kda, "k3_kda_prefill_prep");
+    k.kda_prefill_scan = try tracked.init(device, lib_kda, "k3_kda_prefill_scan");
+    k.kda_prefill_onorm = try tracked.init(device, lib_kda, "k3_kda_prefill_onorm");
+    k.kda_vsplit2_scan = try tracked.init(device, lib_kda, "k3_kda_vsplit2_scan");
+    k.kda_dec_onorm = try tracked.init(device, lib_kda, "k3_kda_decode_onorm");
 
     const lib_mla = try compileKimiUnit(a, device, sources.kimi_mla);
     defer lib_mla.deinit();
-    k.mla_cache = try mtl.Pipeline.init(device, lib_mla, "k3_mla_cache", false);
-    k.mla_qlat = try mtl.Pipeline.init(device, lib_mla, "k3_mla_qlat", false);
-    k.mla_attend = try mtl.Pipeline.init(device, lib_mla, "k3_mla_attend", false);
-    k.mla_merge = try mtl.Pipeline.init(device, lib_mla, "k3_mla_merge", false);
-    k.mla_uv = try mtl.Pipeline.init(device, lib_mla, "k3_mla_uv", false);
+    k.mla_cache = try tracked.init(device, lib_mla, "k3_mla_cache");
+    k.mla_qlat = try tracked.init(device, lib_mla, "k3_mla_qlat");
+    k.mla_attend = try tracked.init(device, lib_mla, "k3_mla_attend");
+    k.mla_merge = try tracked.init(device, lib_mla, "k3_mla_merge");
+    k.mla_uv = try tracked.init(device, lib_mla, "k3_mla_uv");
 
     const lib_lmla = try mtl.Library.fromSource(device, sources.mla, mtl.CompileOptions.mlx());
     defer lib_lmla.deinit();
-    k.mla_rope_cache = try mtl.Pipeline.init(device, lib_lmla, "tf_ling_mla_rope_cache", false);
-    k.mla_rope_q = try mtl.Pipeline.init(device, lib_lmla, "tf_ling_mla_rope_q", false);
-    k.mla_gate_expand = try mtl.Pipeline.init(device, lib_lmla, "tf_ling_mla_gate_expand", false);
+    k.mla_rope_cache = try tracked.init(device, lib_lmla, "tf_ling_mla_rope_cache");
+    k.mla_rope_q = try tracked.init(device, lib_lmla, "tf_ling_mla_rope_q");
+    k.mla_gate_expand = try tracked.init(device, lib_lmla, "tf_ling_mla_gate_expand");
 
     const lib_route = try mtl.Library.fromSource(device, sources.route, mtl.CompileOptions.mlx());
     defer lib_route.deinit();
-    k.ling_route = try mtl.Pipeline.init(device, lib_route, "tf_ling_route", false);
+    k.ling_route = try tracked.init(device, lib_route, "tf_ling_route");
 
     const lib_ops = try mtl.Library.fromSource(device, sources.ops, mtl.CompileOptions.mlx());
     defer lib_ops.deinit();
-    k.swiglu = try mtl.Pipeline.init(device, lib_ops, "tf_ling_swiglu", false);
-    k.fp8_dequant = try mtl.Pipeline.init(device, lib_ops, "tf_ling_fp8_dequant", false);
-    k.bf16_moe_gu = try mtl.Pipeline.init(device, lib_ops, "tf_ling_bf16_moe_gu", false);
-    k.bf16_moe_down_combine = try mtl.Pipeline.init(device, lib_ops, "tf_ling_bf16_moe_down_combine", false);
+    k.swiglu = try tracked.init(device, lib_ops, "tf_ling_swiglu");
+    k.fp8_dequant = try tracked.init(device, lib_ops, "tf_ling_fp8_dequant");
+    k.bf16_moe_gu = try tracked.init(device, lib_ops, "tf_ling_bf16_moe_gu");
+    k.bf16_moe_down_combine = try tracked.init(device, lib_ops, "tf_ling_bf16_moe_down_combine");
 
     const lib_csa = try mtl.Library.fromSource(device, sources.csa_indexer, mtl.CompileOptions.mlx());
     defer lib_csa.deinit();
-    k.csa_update_keys = try mtl.Pipeline.init(device, lib_csa, "tf_ling_csa_update_keys", false);
-    k.csa_rope_q = try mtl.Pipeline.init(device, lib_csa, "tf_ling_csa_rope_q", false);
-    k.csa_score = try mtl.Pipeline.init(device, lib_csa, "tf_ling_csa_score", false);
-    k.csa_topk = try mtl.Pipeline.init(device, lib_csa, "tf_ling_csa_topk", false);
-    k.mla_sparse_attend = try mtl.Pipeline.init(device, lib_csa, "tf_ling_mla_sparse_attend", false);
+    k.csa_update_keys = try tracked.init(device, lib_csa, "tf_ling_csa_update_keys");
+    k.csa_rope_q = try tracked.init(device, lib_csa, "tf_ling_csa_rope_q");
+    k.csa_score = try tracked.init(device, lib_csa, "tf_ling_csa_score");
+    k.csa_topk = try tracked.init(device, lib_csa, "tf_ling_csa_topk");
+    k.mla_sparse_attend = try tracked.init(device, lib_csa, "tf_ling_mla_sparse_attend");
 
     const lib_fp8 = try mtl.Library.fromSource(device, sources.moe_fp8_nax, mtl.CompileOptions.mlx());
     defer lib_fp8.deinit();
-    k.fp8_moe_gu = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_gu", false);
-    k.fp8_moe_down = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_down", false);
-    k.fp8_moe_down_f32 = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_down_f32", false);
-    k.fp8_ep_merge = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_ep_merge", false);
-    k.fp8_moe_plan = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_plan", false);
-    k.fp8_moe_reduce = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_reduce", false);
-    k.fp8_moe_reduce_f32 = try mtl.Pipeline.init(device, lib_fp8, "tf_ling_fp8_moe_reduce_f32", false);
-    k.fp8_moe_gu_nax = if (use_m4) mtl.Pipeline.initOptional(device, lib_fp8, "tf_ling_fp8_moe_gu_nax", false) catch null else null;
-    k.fp8_moe_down_nax = if (use_m4) mtl.Pipeline.initOptional(device, lib_fp8, "tf_ling_fp8_moe_down_nax", false) catch null else null;
+    k.fp8_moe_gu = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_gu");
+    k.fp8_moe_down = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_down");
+    k.fp8_moe_down_f32 = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_down_f32");
+    k.fp8_ep_merge = try tracked.init(device, lib_fp8, "tf_ling_fp8_ep_merge");
+    k.fp8_moe_plan = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_plan");
+    k.fp8_moe_reduce = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_reduce");
+    k.fp8_moe_reduce_f32 = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_reduce_f32");
+    k.fp8_moe_gu_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax") else null;
+    k.fp8_moe_down_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax") else null;
 
     const lib_proj = try mtl.Library.fromSource(device, sources.bf16_proj, mtl.CompileOptions.mlx());
     defer lib_proj.deinit();
-    k.add_rms_norm = try mtl.Pipeline.init(device, lib_proj, "tf_ling_add_rms_norm", false);
+    k.add_rms_norm = try tracked.init(device, lib_proj, "tf_ling_add_rms_norm");
     const suffixes = [5][]const u8{ "r1", "r2", "r4", "r8", "r16" };
     for (suffixes, 0..) |suf, i| {
         var nbuf: [48]u8 = undefined;
-        k.bf16_gemv[i] = try mtl.Pipeline.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_gemv_{s}", .{suf}), false);
-        k.bf16_ksplit[i] = try mtl.Pipeline.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_ksplit_{s}", .{suf}), false);
-        k.bf16_gemv_f32[i] = try mtl.Pipeline.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_gemv_f32_{s}", .{suf}), false);
-        k.bf16_ksplit_f32[i] = try mtl.Pipeline.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_ksplit_f32_{s}", .{suf}), false);
+        k.bf16_gemv[i] = try tracked.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_gemv_{s}", .{suf}));
+        k.bf16_ksplit[i] = try tracked.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_ksplit_{s}", .{suf}));
+        k.bf16_gemv_f32[i] = try tracked.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_gemv_f32_{s}", .{suf}));
+        k.bf16_ksplit_f32[i] = try tracked.init(device, lib_proj, try std.fmt.bufPrint(&nbuf, "tf_ling_bf16_ksplit_f32_{s}", .{suf}));
     }
 
     k.bf16_nax = Bf16NaxPipes.load(device, metal4_kernels);
