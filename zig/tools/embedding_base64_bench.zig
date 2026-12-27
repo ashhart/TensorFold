@@ -1,11 +1,10 @@
 //! Benchmarks byte-exact OpenAI embedding encoding without inference or HTTP I/O.
 const std = @import("std");
 const embedding = @import("embedding");
-extern "c" fn clock_gettime(id: c_int, time: *std.os.linux.timespec) c_int;
 
 fn cpuNs() !u64 {
-    var time: std.os.linux.timespec = undefined;
-    if (clock_gettime(2, &time) != 0) return error.ClockFailed;
+    var time: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.PROCESS_CPUTIME_ID, &time) != 0) return error.ClockFailed;
     return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
 }
 
