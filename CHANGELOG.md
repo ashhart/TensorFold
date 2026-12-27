@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(vision): decode Qwen vision NVFP4 weights through a per-call table of the 256 x 16 scale-code bf16 products, bit-exact with the per-element products (#12091). Thanks to @joshuaswarren.
+
 - perf(cache): carry `prefix_matches` down radix-tree eviction walks instead of re-walking ancestors per state (#12096). Thanks to @joshuaswarren.
 
 - perf(prefill): initialize only the padding tail in `PackedPrefillBatch.build` with fused position/kv-offset fills (#12093). Thanks to @joshuaswarren.
