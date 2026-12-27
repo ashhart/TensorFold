@@ -137,6 +137,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const body = @import("ling_metal").csa_indexer;
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
+    if (std.mem.startsWith(u8, d.name, "metal ling dspark ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("ling_metal").dspark;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
     if (std.mem.startsWith(u8, d.name, "metal ling tfq6 ")) {
         if (!assemble) return @as(Launch, undefined);
         const body = try @import("metal_ling_tfq6_controls.zig").source(fun);
