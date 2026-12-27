@@ -123,8 +123,7 @@ pub const Probe = struct {
         const w2 = try p.a.alloc(u16, s.n * s.k);
         defer p.a.free(w2);
         for (w2) |*w| w.* = c.toBf16(rng.float(f32) * 2 - 1);
-        // gate 4: whole products near 2^15 whose halves cancel, all but the first eight's; a partial stays under 2^24.
-        // The shared fill's smaller terms need longer rows than a rank of 256 to leave FP16 behind.
+        // gate 4: products near 2^15 whose halves cancel but for eight; at a rank of 256 smaller ones fit FP16
         if (fill == .stress) {
             for (0..s.rows) |r| for (0..s.k / 2) |i| {
                 const x: f32 = @floatFromInt(129 + 2 * rng.uintLessThan(u32, 63));
