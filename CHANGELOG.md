@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA (`release_fp8`): run the mHC parallel tail (and deferred coefficients with `TF_DSV41_MHC_DEFER`) and DSpark split attention on release packs, decode routed experts with slim 4- and 8-pair KG=8 MXFP4 tiles, and let four-rank RoCE relay `allGatherV` go in slot-sized ops when the slot fits `TF_TP_ROCE_RELAY_MAX_KB`; output is unchanged (#12237). Thanks to @TrickRiggin.
+
 - cuda: serve Qwen4-35B-A3B NVFP4 on sm_70 at --tp 1/2/4 (#7663). Thanks to @jkyamog.
 
 - Metal flash context index: screen candidate blocks past 8K tokens on Apple tensor units and rescore survivors with the portable kernel for exact group selection (#12191). Thanks to @ajensenwaud.
@@ -68,7 +70,6 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - GLM on CUDA: a prompt chunk's TFQ v6 experts transform and quantize each input once, not once for every 128 outputs; GLM-5.4's prompts are 14 to 16% faster on three GB10s and the output is unchanged (#12232).
 
-- dsv41/tp: enable bit-exact mHC tail, deferred coefficients, and DSpark split attention on `release_fp8`, add slim `KG=8` MXFP4 decode MoE tiles with active-warp `rel_group` launch bounds, and allow chunked four-rank RoCE relay `allGatherV` when `slot_bytes` fits `TF_TP_ROCE_RELAY_MAX_KB` (#12237).
 
 ## 1.5.0
 
