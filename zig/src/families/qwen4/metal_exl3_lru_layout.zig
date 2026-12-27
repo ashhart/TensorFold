@@ -220,11 +220,15 @@ pub fn bytesBudgeted(reader: *const Reader, c: *const cfg.Config, scratch_bytes:
 /// Auto-size streaming EXL3 cache to fill remaining budget slack when `expert_cache_bytes == maxInt(u64)`.
 pub fn resolveCacheBytes(c: *const cfg.Config, kind: @import("native_admission.zig").Backend, base_bytes: u64, o: @import("native_admission.zig").Options, emb: @import("input_embedding.zig").Bytes, p: *cfg.Problem) !u64 {
     if (o.expert_cache_bytes != std.math.maxInt(u64)) return o.expert_cache_bytes;
+    return @max(@as(u64, 256 * 1024 * 1024), try budgetSlack(c, kind, base_bytes, o, emb, p));
+}
+
+/// What `o.budget` leaves for any bounded expert cache beside everything else, less a 160 MiB margin.
+pub fn budgetSlack(c: *const cfg.Config, kind: @import("native_admission.zig").Backend, base_bytes: u64, o: @import("native_admission.zig").Options, emb: @import("input_embedding.zig").Bytes, p: *cfg.Problem) !u64 {
     var probe_opts = o;
     probe_opts.budget = std.math.maxInt(u64);
     probe_opts.embedding = emb;
     const base_plan = try @import("native_admission.zig").Plan.make(c, kind, base_bytes, probe_opts, p);
     const non_expert = base_plan.device + (if (o.shared_pool) emb.pinned else 0);
-    const avail = o.budget -| non_expert -| (160 * 1024 * 1024);
-    return @max(@as(u64, 256 * 1024 * 1024), avail);
+    return o.budget -| non_expert -| (160 * 1024 * 1024);
 }

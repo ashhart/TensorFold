@@ -19,6 +19,7 @@ pub fn Gpu(comptime M: type) type {
     const utq_fused = @import("metal_utq_fused.zig");
     const bf16_moe = @import("metal_bf16_moe.zig");
     const Bf16Moe = if (@hasDecl(M, "Pipeline")) bf16_moe.Experts(M) else void;
+    const Nvfp4Pool = if (@hasDecl(M, "Pipeline") and @hasDecl(core, "fsr")) @import("metal_nvfp4_pool.zig").Experts(M) else void;
     const Bf16 = if (@hasDecl(M, "Pipeline")) @import("metal_bf16.zig").Kernels(M) else void;
     const Q8 = if (@hasDecl(M, "Pipeline")) @import("metal_q8.zig").Cache(M) else void;
     const fast_ops = @import("metal_gpu_fast.zig");
@@ -81,6 +82,7 @@ pub fn Gpu(comptime M: type) type {
         exl3: ?Exl3 = null,
         utq: ?Utq = null,
         bf16_moe: ?Bf16Moe = null,
+        nvfp4_pool: ?Nvfp4Pool = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -189,20 +191,12 @@ pub fn Gpu(comptime M: type) type {
         pub fn isStreamingExl3(g: *const Self) bool {
             return if (Exl3 != void) (if (g.exl3) |*v| v.isStreaming() else false) else false;
         }
-        pub fn suspendExl3Lru(g: *Self) !void {
-            if (Exl3 == void) return;
-            const v = if (g.exl3) |*x| x else return;
-            if (!v.isStreaming()) return;
-            try g.backend.drain();
-            try v.suspendCache(g.backend);
-        }
-        pub fn resumeExl3Lru(g: *Self) !void {
-            if (Exl3 == void) return;
-            const v = if (g.exl3) |*x| x else return;
-            if (!v.isStreaming()) return;
-            try g.backend.drain();
-            try v.resumeCache(g.backend.device, g.backend);
-        }
+        const pool_ops = @import("metal_gpu_pool.zig");
+        pub const suspendExl3Lru = pool_ops.suspendExl3Lru;
+        pub const resumeExl3Lru = pool_ops.resumeExl3Lru;
+        pub const expertPoolLimit = pool_ops.expertPoolLimit;
+        pub const expertPoolBytes = pool_ops.expertPoolBytes;
+        pub const loadExpertPool = pool_ops.loadExpertPool;
         pub fn usesBf16Moe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return Bf16Moe != void and bf16_moe.matches(reader, c);
         }
@@ -243,6 +237,7 @@ pub fn Gpu(comptime M: type) type {
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (Utq != void and g.utq != null) return utq_ops.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exl3 != void) if (g.exl3) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
+            if (Nvfp4Pool != void) if (g.nvfp4_pool) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Bf16Moe != void) if (g.bf16_moe) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exlr8 != void) if (g.exlr8) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Tfp6 != void) if (g.tfp6) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
@@ -260,6 +255,7 @@ pub fn Gpu(comptime M: type) type {
             if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
             if (Utq != void) if (g.utq) |*u| u.deinit();
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
+            if (Nvfp4Pool != void) if (g.nvfp4_pool) |*e| e.deinit();
             if (Q8 != void) if (g.q8) |*k| k.deinit();
             g.int8_prefill.deinit();
             if (Bf16 != void) if (g.bf16) |*k| k.deinit();

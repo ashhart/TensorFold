@@ -16,11 +16,11 @@ const layers = 2;
 const experts = 3;
 
 /// One projection's codes and scales as header items; every byte depends on its place.
-fn put(mem: std.mem.Allocator, to: *[2]std.ArrayList(fixture.Item), layer: usize, expert: usize, p: usize, seed: *std.Random.DefaultPrng, short: bool) !void {
+fn put(mem: std.mem.Allocator, to: *[2]std.ArrayList(fixture.Item), layer: usize, expert: usize, p: usize, seed: *std.Random.DefaultPrng, short: bool, coarse: bool) !void {
     const rows: usize = if (p == 2) k else n;
     const cols: usize = if (p == 2) n else k;
     for ([_][]const u8{ "weight", "weight_scale" }, [_]usize{ 2, 16 }, 0..) |suffix, per, c| {
-        const width = cols / per;
+        const width = cols / if (coarse and c == 1) 2 * per else per;
         const bytes = try mem.alloc(u8, (rows - @intFromBool(short)) * width);
         seed.random().bytes(bytes);
         var shape: @FieldType(fixture.Item, "shape") = .{ .rank = 2 };
@@ -31,7 +31,7 @@ fn put(mem: std.mem.Allocator, to: *[2]std.ArrayList(fixture.Item), layer: usize
     }
 }
 
-const Shape = struct { reorder: bool = false, cut: ?usize = null, short: ?usize = null, twice: bool = false, omit: bool = false };
+pub const Shape = struct { scale: f32 = 0.25, reorder: bool = false, cut: ?usize = null, short: ?usize = null, coarse: ?usize = null, twice: bool = false, omit: bool = false };
 
 /// Two shards: `cut` names the key whose down_proj starts the second one.
 fn write(mem: std.mem.Allocator, dir: std.Io.Dir, shape: Shape) !void {
@@ -45,27 +45,32 @@ fn write(mem: std.mem.Allocator, dir: std.Io.Dir, shape: Shape) !void {
         for (order) |p| {
             const second = which == 1 or (shape.cut == key and p == 2);
             if (shape.omit and key == 5 and p == 1) continue;
-            try put(mem, &runs[@intFromBool(second)], key / experts, key % experts, p, &seed, shape.short == key and p == 1);
+            try put(mem, &runs[@intFromBool(second)], key / experts, key % experts, p, &seed, shape.short == key and p == 1, shape.coarse == key and p == 1);
         }
         for (&shards, runs) |*shard, run| for (run) |items| try shard.appendSlice(mem, items.items);
         if (shape.cut == key) which = 1;
+    }
+    for (0..layers * experts * 3) |i| {
+        const bytes = try mem.create([4]u8);
+        std.mem.writeInt(u32, bytes, @bitCast(shape.scale * @as(f32, @floatFromInt(1 + i))), .little);
+        try shards[1].append(mem, .{ .name = try std.fmt.allocPrint(mem, "model.layers.{d}.mlp.experts.{d}.{s}.weight_scale_2", .{ i / 3 / experts, i / 3 % experts, catalog.projections[i % 3] }), .shape = .{ .rank = 0 }, .dtype = "F32", .bytes = bytes });
     }
     if (shape.twice) try shards[1].append(mem, shards[0].items[0]);
     for (shards, [_][]const u8{ "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors" }) |shard, name|
         try dir.writeFile(io, .{ .sub_path = name, .data = try fixture.image(mem, shard.items, null) });
 }
 
-const Opened = struct {
+pub const Opened = struct {
     ck: core.Checkpoint,
     tmp: std.testing.TmpDir,
 
-    fn init(mem: std.mem.Allocator, shape: Shape) !Opened {
+    pub fn init(mem: std.mem.Allocator, shape: Shape) !Opened {
         var tmp = t.tmpDir(.{});
         errdefer tmp.cleanup();
         try write(mem, tmp.dir, shape);
         return .{ .ck = try core.Checkpoint.openModelLazy(t.allocator, io, try tmp.dir.realPathFileAlloc(io, ".", mem)), .tmp = tmp };
     }
-    fn deinit(o: *Opened) void {
+    pub fn deinit(o: *Opened) void {
         o.ck.close();
         o.tmp.cleanup();
     }
@@ -128,11 +133,11 @@ test "Qwen4 NVFP4 expert source: whole, reordered and shard-cut experts read bac
     }
 }
 
-test "Qwen4 NVFP4 expert catalog: missing, repeated and uneven tensors are refused" {
+test "Qwen4 NVFP4 expert catalog: missing, repeated and uneven tensors, and scales of another group size, are refused" {
     if (comptime !core.safetensors.File.Lazy.supported) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
-    for ([_]Shape{ .{ .omit = true }, .{ .twice = true }, .{ .short = 3 }, .{ .cut = 0 } }, [_]anyerror{ error.MissingTensor, error.DuplicateTensor, error.Qwen4ExpertLayoutVaries, error.Qwen4ExpertRunNotContiguous }) |shape, want| {
+    for ([_]Shape{ .{ .omit = true }, .{ .twice = true }, .{ .short = 3 }, .{ .cut = 0 }, .{ .coarse = 3 } }, [_]anyerror{ error.MissingTensor, error.DuplicateTensor, error.Qwen4ExpertLayoutVaries, error.Qwen4ExpertRunNotContiguous, error.InvalidNvfp4ExpertLayout }) |shape, want| {
         var o = try Opened.init(arena.allocator(), shape);
         defer o.deinit();
         try t.expectError(want, catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts));
@@ -147,12 +152,10 @@ test "Qwen4 NVFP4 expert source: a request inside a split run reads its part, an
     defer o.deinit();
     var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
     defer cat.deinit();
-    var files: [2]fsr.file.File = undefined;
-    for (o.ck.files.items, &files) |*f, *to| to.* = try fsr.file.File.open(f.path);
-    defer for (files) |f| f.close();
-    const s: Source = .{ .files = &files, .splits = cat.splits };
+    const s = try Source.open(t.allocator, o.ck.files.items, cat.splits);
+    defer s.close(t.allocator);
     const span = cat.spans[1][0];
-    try t.expectEqual(files.len, span.file);
+    try t.expectEqual(s.files.len, span.file);
     const whole = try arena.allocator().alloc(u8, span.length);
     var stats: fsr.reader.Stats = .{};
     try s.readMany(&.{.{ .span = span, .destination = whole }}, &stats);
@@ -174,16 +177,15 @@ test "Qwen4 NVFP4 expert source: a shard resized after the arena opens is refuse
         defer o.deinit();
         var cat = try catalog.open(t.allocator, o.ck.files.items, "model.", layers, experts);
         defer cat.deinit();
-        var files: [2]fsr.file.File = undefined;
-        for (o.ck.files.items, &files) |*f, *to| to.* = try fsr.file.File.open(f.path);
-        defer for (files) |f| f.close();
+        const s = try Source.open(t.allocator, o.ck.files.items, cat.splits);
+        defer s.close(t.allocator);
         var slabs: [catalog.components][]u8 = undefined;
         for (&slabs, cat.strides) |*slab, stride| slab.* = try arena.allocator().alloc(u8, 2 * stride);
-        var pool = try fsr.arena.ArenaOf(Source, catalog.components).init(t.allocator, .{ .files = &files, .splits = cat.splits }, cat.spans, cat.strides, slabs);
+        var pool = try fsr.arena.ArenaOf(Source, catalog.components).init(t.allocator, s, cat.spans, cat.strides, slabs);
         defer pool.deinit();
         const file = try o.tmp.dir.openFile(io, std.fs.path.basename(o.ck.files.items[shard].path), .{ .mode = .read_write });
         defer file.close(io);
-        try file.setLength(io, @intCast(@as(i64, @intCast(files[shard].size)) + by));
+        try file.setLength(io, @intCast(@as(i64, @intCast(s.files[shard].size)) + by));
         for ([_]usize{ whole, 1 }) |key| {
             try t.expectError(error.CheckpointChanged, pool.demand(&.{key}));
             try t.expectEqual(-1, pool.clock.map[key]);

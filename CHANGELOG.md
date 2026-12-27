@@ -138,6 +138,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - muse_glimmer(cuda): group NVFP4 decode projections by K slices and fuse split-K up to 32 rows (#12503). Thanks to @kelchm.
 
+- qwen4(metal): run ModelOpt NVFP4 routed experts from a bounded pool on `core/fsr`, within `native_admission.Options.expert_cache_bytes`; tokens and logits are the same at every limit, and with the option unset nothing changes (#12370). Thanks to @ThinkOffApp.
+
 - **Liquid CUDA shared launch wrappers:** Share common CUDA launch wrappers across `lfm2_moe` and `lfm3` preserving exact kernel ABI and grids (#12464).
 
 - ernie5_5(tests): cover 8,320-wide 1M-position HCA list stride in one-launch contract (#12476).

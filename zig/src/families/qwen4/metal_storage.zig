@@ -16,6 +16,10 @@ pub fn Backend(comptime metal: type) type {
         pub fn allocationBytes(n: usize) !u64 {
             return n;
         }
+        /// The most bytes one buffer of this device holds.
+        pub fn longestBuffer(self: *const Self) u64 {
+            return self.device.maxBufferLength();
+        }
         fn check(self: *Self) !void {
             if (self.stopped) return error.Qwen4StorageStopped;
             try self.checkContext();
