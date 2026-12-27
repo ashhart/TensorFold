@@ -133,10 +133,21 @@ kernel void tf_ling_tfq6_sum(const device bfloat* eout [[buffer(0)]], const devi
                              device bfloat* out [[buffer(4)]], constant LingTfq6SumArgs& a [[buffer(5)]],
                              uint2 at [[thread_position_in_grid]]) {
   if (at.x >= a.hidden || at.y >= a.rows) return;
+  constexpr uint AT_ONCE = 8u; // experts read together: the sum waits for them once
   float sum = 0.0f;
   const ulong first = ulong(at.y) * a.topk;
-  for (uint s = 0u; s < a.topk; ++s) {
-    sum += float(eout[ulong(where[first + s]) * a.hidden + at.x]) * weights[first + s];
+  for (uint s = 0u; s < a.topk; s += AT_ONCE) {
+    uint from[AT_ONCE];
+    float weight[AT_ONCE];
+    bfloat value[AT_ONCE];
+    TF_UNROLL for (uint j = 0u; j < AT_ONCE; ++j) {
+      const ulong i = first + min(s + j, a.topk - 1u);
+      from[j] = where[i];
+      weight[j] = weights[i];
+    }
+    TF_UNROLL for (uint j = 0u; j < AT_ONCE; ++j) value[j] = eout[ulong(from[j]) * a.hidden + at.x];
+    TF_UNROLL for (uint j = 0u; j < AT_ONCE; ++j)
+      if (s + j < a.topk) sum += float(value[j]) * weight[j];
   }
   const ulong i = ulong(at.y) * a.hidden + at.x;
   bfloat y = bfloat(sum);
