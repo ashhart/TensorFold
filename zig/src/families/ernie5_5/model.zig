@@ -207,11 +207,11 @@ pub const Model = struct {
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
     }
 
-    /// Keep the separate sum for decode and verify. A null z tells both rank backs to read the gathered slots.
-    fn prepareZ(m: *const Model, k: forward.Kernels, n: usize, count: usize) !?u64 {
-        if (n > m.heads()) return null;
+    /// Keep the separate sum for decode and verify; the rank backs of a longer call read the gathered slots.
+    fn prepareZ(m: *const Model, k: forward.Kernels, n: usize, count: usize) !hca_cuda.Mixed {
+        if (n > m.heads()) return .slots;
         try forward.sumZ(k, m.s, m.sb, count);
-        return m.sb.zsum;
+        return .{ .sum = m.sb.zsum };
     }
 
     /// The other rank's i32 words into its slot of `words` (i32 [2][count]): an in-place all-gather; none alone.

@@ -24,7 +24,6 @@ pub const Plan = struct {
     tok: usize,
     x: usize,
     o: [2]usize,
-    z_stride: usize,
     wb_stride: usize,
     ops: [2]Transfer,
 
@@ -44,7 +43,7 @@ pub const Plan = struct {
         if (p.pos != 4 * p.first or p.cnt != p.pos or p.tok != width * p.pos) return error.InvalidRows;
         if (p.qrn != 2048 * p.first or p.x != 8192 * p.first) return error.InvalidRows;
         if (p.o[0] != 0 or p.o[1] != p.count * head_bytes) return error.InvalidRows;
-        if (p.z_stride != p.count * z_bytes or p.wb_stride != p.count * hidden * 4) return error.InvalidRows;
+        if (p.wb_stride != p.count * hidden * 4) return error.InvalidRows;
         if (p.ops[0].kind != .hidden_bf16 or p.ops[0].bytes != p.slot * hidden * 2) return error.InvalidRows;
     }
 };
@@ -72,7 +71,6 @@ pub fn plan(n: usize, width: usize, rank: usize) Error!Plan {
         .tok = first * width * 4,
         .x = first * hidden * 2,
         .o = .{ 0, if (local) count * head_bytes else 0 },
-        .z_stride = count * z_bytes,
         .wb_stride = count * hidden * 4,
         .ops = .{
             if (local) .{ .kind = .hidden_bf16, .bytes = slot * hidden * 2 } else .{ .kind = .z_f32, .bytes = n * z_bytes },

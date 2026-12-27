@@ -1515,6 +1515,12 @@ in the two parts and negative infinity in the residual. Gate 4 adds 2^20 and -2^
 a residual of 1/4 and zero rotation. The exact result is 24.25, where bf16 loses the 24 and fp16 overflows.
 The two controls in `ernie5_5-vha` must fail the byte comparison on ordinary inputs, one reading rank 0 alone
 and the other turning the unrounded VHA output.
+A rank that holds both halves of the heads over its own prompt rows mixes them in one launch, in place:
+`tf_ernie55_vha_halves` must give `tf_ernie55_vha`'s bytes, and `tf_ernie55_vha_halves_back`, for HCA's rows, those of
+`tf_ernie55_vha` followed by `tf_ernie55_inv_rope`. `ernie5_5-vha` runs both at 9 and 1,024 rows of 512 dimensions and
+the first at 256 as well, with the same planted non-finite values as the parts and gate 4's column, whose 24 is 96 for
+the second, which rounds to bf16 twice (two controls: the halves swapped, and the rows turned back at the next row's
+position).
 
 CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
 token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN

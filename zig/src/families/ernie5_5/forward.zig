@@ -322,8 +322,8 @@ pub fn dsaAttention(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config,
 /// A rank's DSA work rows for n rows of its heads.
 pub const DsaRankBufs = struct { q: u64, qa: u64, ol: u64, o: u64, ov: u64, g: u64, y: u64, parts: cuda.mla.Partials };
 
-/// Rank i's DSA up to its z part, from the shared rows (dsaShared): its heads' q absorbed, attention, expand.
-pub fn dsaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: SplitBufs, i: usize, n: usize) !void {
+/// Rank i's DSA from the shared rows (dsaShared): q absorbed, attention, expand, its z part (no `sp`: up to o).
+pub fn dsaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: ?SplitBufs, i: usize, n: usize) !void {
     const m = c.mla;
     const kl: usize = m.kv_lora;
     const row: usize = kl + m.rope;
@@ -339,19 +339,19 @@ pub fn dsaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Confi
     try k.mla.chunksOn(s, r.qa, b.cache, b.pos, .{ .tokens = b.tok, .counts = b.cnt, .w = window.topk + window.window, .sparse = true }, r.parts, n, rh, nch, scale);
     try k.mla.mergeSink(s, r.parts, w.sinks + i * rh * 4, r.ol, n, rh, nch);
     try k.mla.expandV(s, r.ol, w.wv + i * rh * vd * kl * 2, r.o, n, rh, vd, kl);
-    try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, sp.zparts + i * n * vd * hca.vha_rank * 4, n, vd, rh);
+    if (sp) |t| try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, t.zparts + i * n * vd * hca.vha_rank * 4, n, vd, rh);
 }
 
-/// Rank i's DSA from a single z (including controls) or both slots (null) to its o_proj half in fp32.
-pub fn dsaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: SplitBufs, z: ?u64, i: usize, n: usize) !void {
+/// Rank i's DSA from z, or its rows mixed in ov, to its o_proj half in fp32.
+pub fn dsaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Dsa, b: DsaBufs, r: DsaRankBufs, sp: SplitBufs, z: hca_cuda.Mixed, i: usize, n: usize) !void {
     const m = c.mla;
     const vd: usize = m.value;
     const rh: usize = m.heads / 2;
     const v = w.v + i * rh * hca.vha_rank * 2;
-    if (z) |single| {
-        try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, vd, rh);
-    } else {
-        try hca_cuda.gatheredWith(x.gathered, s, r.o, v, sp.zparts, r.ov, n, vd, rh, null);
+    switch (z) {
+        .sum => |single| try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, vd, rh),
+        .slots => try hca_cuda.gatheredWith(x.gathered, s, r.o, v, sp.zparts, r.ov, n, vd, rh, null),
+        .done => {},
     }
     try k.mm(s, b.qrn, m.q_lora, n, w.gate_ranks[i], r.g, .bf16);
     try k.hca.outGate(s, r.ov, r.g, r.y, n * rh * vd);
@@ -417,8 +417,8 @@ pub const HcaRankBufs = struct { q: u64, qn: u64, o: u64, ov: u64, oi: u64, zt: 
 /// Where two ranks meet: each rank's VHA z part (fp32 [2][n x d][16], one after the other), their sum, o_proj's halves.
 pub const SplitBufs = struct { zparts: u64, zsum: u64, halves: u64 };
 
-/// Rank i's HCA up to its z part, from the shared rows (hcaShared): its heads' q, attention, VHA's z over its heads.
-pub fn hcaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: SplitBufs, i: usize, n: usize, l: Lists) !void {
+/// Rank i's HCA from the shared rows (hcaShared): its heads' q, attention, VHA's z over them (no `sp`: up to o).
+pub fn hcaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: ?SplitBufs, i: usize, n: usize, l: Lists) !void {
     const a = c.hca;
     const hd: usize = a.head_dim;
     const rh: usize = a.heads / 2;
@@ -430,7 +430,7 @@ pub fn hcaRankFront(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Confi
     const attn = k.attn orelse return error.NoHcaAttention;
     const scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(hd))));
     try attn.attend(k.mla, s, r.qn, b.store, b.tok, b.cnt, w.sinks + i * rh * 4, r.parts, r.o, .{ .rows = n, .heads = rh, .w = l.w, .nch = l.nch }, scale);
-    try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, sp.zparts + i * n * hd * hca.vha_rank * 4, n, hd, rh);
+    if (sp) |t| try hca_cuda.vhaZPartWith(x.z, s, r.o, w.u + i * rh * hca.vha_rank * 2, t.zparts + i * n * hd * hca.vha_rank * 4, n, hd, rh);
 }
 
 /// The two ranks' z parts added in fp32 into zsum, each sum rounded once: the all-reduce at world 2.
@@ -444,19 +444,21 @@ pub fn sumZ(k: Kernels, s: cuda.Stream, sp: SplitBufs, count: usize) !void {
     try cuda.launch.launch(k.lane.reduce[@backingInt(cuda.qmmf.Out.f32)], .{ .grid = .{ .x = @intCast((count + 255) / 256) }, .block = .{ .x = 256 } }, s, &a);
 }
 
-/// Rank i's HCA from a single z (including controls) or both slots (null) to its o_proj half in fp32.
-pub fn hcaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: SplitBufs, z: ?u64, i: usize, n: usize) !void {
+/// Rank i's HCA from z, or its rows mixed and turned back in oi, to its o_proj half in fp32.
+pub fn hcaRankBack(k: Kernels, x: SplitKernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, r: HcaRankBufs, sp: SplitBufs, z: hca_cuda.Mixed, i: usize, n: usize) !void {
     const a = c.hca;
     const hd: usize = a.head_dim;
     const rh: usize = a.heads / 2;
     const rg: usize = a.o_groups / 2;
     const ol: usize = a.o_lora;
     const v = w.v + i * rh * hca.vha_rank * 2;
-    if (z) |single| {
-        try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, hd, rh);
-        try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov, b.freq, b.pos, r.oi, n, rh);
-    } else {
-        try hca_cuda.gatheredWith(x.back, s, r.o, v, sp.zparts, r.oi, n, hd, rh, .{ .freq = b.freq, .pos = b.pos });
+    switch (z) {
+        .sum => |single| {
+            try hca_cuda.vhaOutPartWith(x.out, s, r.o, v, single, r.ov, n, hd, rh);
+            try hca_cuda.invRopeHeadsWith(x.inv, s, r.ov, b.freq, b.pos, r.oi, n, rh);
+        },
+        .slots => try hca_cuda.gatheredWith(x.back, s, r.o, v, sp.zparts, r.oi, n, hd, rh, .{ .freq = b.freq, .pos = b.pos }),
+        .done => {},
     }
     for (0..rg) |gl| {
         try k.mm(s, r.oi + gl * (a.heads / a.o_groups) * hd * 2, rh * hd, n, w.wa[i * rg + gl], r.zt, .bf16);
