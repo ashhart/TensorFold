@@ -10,10 +10,20 @@ const Allocator = std.mem.Allocator;
 const restore = 4;
 
 pub const rates = ref.rates;
-/// The pairs of one expert after another, cut at the last row; the first run needs a form's second turn of four.
-const runs = [_]usize{ 5, 1, 3, 2, 4 };
-/// Pairs a slot holds at most with each set of forms the engine launches: m1, then m1 with m2, m23 or mu.
-pub const most = [4]usize{ 1, 2, 3, std.math.maxInt(usize) };
+/// The pairs of one expert after another, cut at the last row: 5 to 7 leave a second turn of four 1 to 3 of them.
+const runs = [_]usize{ 6, 1, 7, 3, 2, 5, 4 };
+pub const all_runs = 28;
+/// A set of launches: m1 for slots of one pair, `form` for the others, and the most pairs a slot holds.
+pub const Set = struct { form: usize, most: usize };
+/// Windows of 1, 2, 3 and more rows as the engine cuts them; mu takes slots of 2 and 3 too, alone in the last two.
+pub const sets = [_]Set{
+    .{ .form = 0, .most = 1 },
+    .{ .form = 1, .most = 2 },
+    .{ .form = 2, .most = 3 },
+    .{ .form = 3, .most = std.math.maxInt(usize) },
+    .{ .form = 3, .most = 3 },
+    .{ .form = 3, .most = 2 },
+};
 
 /// Two experts at one rate. For gate and up, expert 0 gives each matrix its input, expert 1 swaps them on one.
 pub const Experts = struct {
@@ -106,11 +116,11 @@ pub fn slots(rows: usize, limit: usize, out: []u32) u32 {
 }
 
 test "ling tfq6 experts: every slot size a form takes is there, and each pair is in one slot of its expert" {
-    var all: [15 * 3]u32 = undefined;
-    for (most) |limit| {
-        const n = slots(15, limit, &all);
+    var all: [all_runs * 3]u32 = undefined;
+    for (sets) |set| {
+        const n = slots(all_runs, set.most, &all);
         var next: u32 = 0;
-        var seen: [6]bool = @splat(false);
+        var seen: [8]bool = @splat(false);
         for (0..n) |i| {
             const s = all[i * 3 ..][0..3];
             try std.testing.expectEqual(next, s[1]);
@@ -118,8 +128,8 @@ test "ling tfq6 experts: every slot size a form takes is there, and each pair is
             next += s[2];
             seen[s[2]] = true;
         }
-        try std.testing.expectEqual(@as(u32, 15), next);
-        for (seen[1..], 1..) |x, size| try std.testing.expectEqual(size <= limit, x);
+        try std.testing.expectEqual(@as(u32, all_runs), next);
+        for (seen[1..], 1..) |x, size| try std.testing.expectEqual(size <= set.most, x);
     }
 }
 

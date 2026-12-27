@@ -246,6 +246,8 @@ pub const limits = [2]f32{ 0, 10 };
 /// Picks' rotated gate and up values, through the SwiGLU to the down projection's rotated input.
 pub const Swiglu = struct {
     shape: c.Shape,
+    /// The BF16 steps land on integers, so the rotations' own sums are all that can miss.
+    exact: bool,
     gate_up: []f32,
     pairs: []u32,
     ids: []u32,
@@ -255,6 +257,7 @@ pub const Swiglu = struct {
     pub fn init(a: Allocator, s: c.Shape, fill: g.Fill, rng: std.Random) !Swiglu {
         var p: Swiglu = .{
             .shape = s,
+            .exact = fill == .stress,
             .gate_up = try a.alloc(f32, 2 * s.rows * s.n),
             .pairs = try a.alloc(u32, s.rows),
             .ids = try a.alloc(u32, s.rows),
@@ -276,7 +279,29 @@ pub const Swiglu = struct {
         uniform(rng, p.gate_up, 12);
         // the gate's rows 1 to 3 and up's 4 to 6
         if (fill == .nonfinite) for ([_][2]usize{ .{ 0, 4 }, .{ s.rows + 3, 4 } }) |at| plant(p.gate_up[at[0] * s.n ..][0 .. at[1] * s.n], s.n);
+        if (p.exact) for (0..s.rows) |row| for (0..s.n / 128) |rb| p.stress(rng, row, rb);
         return p;
+    }
+
+    /// Inputs whose rotated gate is |act| and up its sign, for activations that grow and are then taken back.
+    fn stress(p: Swiglu, rng: std.Random, row: usize, rb: usize) void {
+        const d = p.descs[p.ids[p.pairs[row]]];
+        var in: [2][128]f64 = undefined;
+        for (0..64) |j| {
+            // eight bits each, as BF16 holds them, and far enough from 0 that the SiLU is its input
+            const v: f64 = @floatFromInt(if (j % 32 < 16) 8 * (128 + rng.uintLessThan(u32, 120)) else 32 + rng.uintLessThan(u32, 90));
+            const back = if (j < 8) v + 8 else v;
+            for ([_]usize{ j, 64 + (j ^ 16) }, [_]f64{ v, -back }) |k, act| {
+                const i = rb * 128 + k;
+                in[0][k] = @abs(act) * p.signOf(d.sv[0], i);
+                in[1][k] = std.math.sign(act) * p.signOf(d.su[2], i) * p.signOf(d.sv[1], i);
+            }
+        }
+        for (&in, 0..) |*from, side| {
+            var y: [128]f64 = undefined;
+            rotateIn(.none, .sequential, from, root128, &y);
+            for (p.gate_up[((side * p.shape.rows + row) * p.shape.n + rb * 128)..][0..128], y) |*v, x| v.* = @floatCast(x);
+        }
     }
 
     /// A value and the most the kernel's own may differ from it.
@@ -294,6 +319,23 @@ pub const Swiglu = struct {
 
     fn signOf(p: Swiglu, at: u32, i: usize) f64 {
         return if (at == no_vec) 1 else fromHalf(p.signs[at + i]);
+    }
+
+    /// The activation when each BF16 step is taken: the stress inputs keep all of them far from a tie.
+    fn stepped(g0: f64, up0: f64, limit: f32) Near {
+        const step = struct {
+            fn f(v: f64) f64 {
+                return c.fromBf16(c.toBf16(@floatCast(v)));
+            }
+        }.f;
+        const gate = step(g0);
+        var silu = step(gate / (1 + @exp(-gate)));
+        var up = step(up0);
+        if (limit > 0) {
+            silu = @min(silu, limit);
+            up = std.math.clamp(up, -limit, limit);
+        }
+        return .{ .v = step(silu * up), .e = 0 };
     }
 
     fn activation(g0: Near, up0: Near, limit: f32) Near {
@@ -327,7 +369,8 @@ pub const Swiglu = struct {
             var carried: f64 = 0;
             for (&act, 0..) |*v, j| {
                 const i = rb * 128 + j;
-                const near = activation(.{ .v = y[0][j] * p.signOf(d.sv[0], i), .e = e[0] }, .{ .v = y[1][j] * p.signOf(d.sv[1], i), .e = e[1] }, limit);
+                const at = [2]f64{ y[0][j] * p.signOf(d.sv[0], i), y[1][j] * p.signOf(d.sv[1], i) };
+                const near = if (p.exact) stepped(at[0], at[1], limit) else activation(.{ .v = at[0], .e = e[0] }, .{ .v = at[1], .e = e[1] }, limit);
                 v.* = near.v * p.signOf(d.su[2], i);
                 carried += near.e * root128 / 4;
             }
@@ -335,7 +378,8 @@ pub const Swiglu = struct {
             rotateIn(acc, order, &act, root128 / 4, &out);
             const own = carried + chain(rotate_depth) * (magnitude(&act) / 4 + carried);
             for (out, 0..) |v, j| {
-                const last = clamp(.{ .v = v, .e = own }, -65504, 65504);
+                // integers this small add exactly: the constant's and the product's roundings are left
+                const last = clamp(.{ .v = v, .e = if (p.exact) chain(2) * @abs(v) else own }, -65504, 65504);
                 const i = (li * p.shape.rows + row) * n + rb * 128 + j;
                 want[i] = last.v;
                 if (allow) |l| l[i] = stored(.f16, last.v, last.e);
@@ -472,11 +516,12 @@ test "ling tfq6 contract: the stress inputs keep FP32 sums in their bounds and F
     const a = arena.allocator();
     var prng = std.Random.DefaultPrng.init(3);
     const rng = prng.random();
-    const s: c.Shape = .{ .rows = 2, .n = 100, .k = 512 };
-    const buf = try a.alloc(f64, 6 * s.rows * s.n);
-    const n = s.rows * s.n;
-    inline for (.{ Matrix, Rotated, Sum }) |T| for (0..if (T == Matrix) rates else 1) |i| {
-        const len = if (T == Sum) 2 * n else n;
+    const buf = try a.alloc(f64, 6 * 2 * 128);
+    inline for (.{ Matrix, Rotated, Swiglu, Sum }) |T| for (0..if (T == Matrix) rates else 1) |i| {
+        // the SwiGLU's widths are whole blocks
+        const s: c.Shape = .{ .rows = 2, .n = if (T == Swiglu) 128 else 100, .k = 512 };
+        const n = s.rows * s.n;
+        const len = if (T == Sum or T == Swiglu) 2 * n else n;
         const want = buf[0..len];
         const allow = buf[2 * n ..][0..len];
         const got = buf[4 * n ..][0..len];
