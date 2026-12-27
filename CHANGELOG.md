@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: DeepSeek-V4.1 `TF_DSV41_FLOAT_LINEAR` projections now run on one row-count-invariant kernel (BF16 tensor cores, FP16 Engram wkv weights kept exact) instead of the fp64 Triton plain path, so outputs can differ by rounding from earlier releases (#12219). Thanks to @micachi.
+
 fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fixes #12231)
 
 - core(audio): share convolution windows across resampling phases (credit @joshuaswarren)
