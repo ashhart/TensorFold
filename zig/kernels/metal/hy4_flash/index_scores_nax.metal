@@ -4,7 +4,7 @@ using namespace metal;
 using namespace tfp;
 
 struct Hy4RecallShape { uint rows, score_groups, group_budget; };
-struct Hy4RecallRow { uint group_base, token; };
+struct Hy4RecallRow { uint group_base, token; }; // group_base is always 0 here; only the portable kernels add it
 
 [[kernel]] void tf_hy4_group_scores_nax(const device bfloat* query [[buffer(0)]], const device bfloat* keys [[buffer(1)]],
                                         const device bfloat* head_weights [[buffer(2)]],

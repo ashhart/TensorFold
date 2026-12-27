@@ -6,6 +6,8 @@ const groups = @import("index_groups.zig");
 pub const most_context: u32 = 1048576;
 /// The pending row and DFly2's five drafts.
 pub const max_window: u32 = 6;
+/// A prompt chunk's rows at most.
+pub const prompt_rows: u32 = 1024;
 /// The slots of caches that hold `context` tokens and a verify window past them.
 pub fn of(context: u32) u32 {
     return @intCast(((@as(u64, context) + max_window + 511) / 512) * 512);

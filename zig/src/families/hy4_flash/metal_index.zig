@@ -17,6 +17,12 @@ pub const budget_groups: u32 = 512;
 pub const keys_a_row: u32 = budget_groups * 4;
 /// Closed groups from which the tensor units score first (M5 and later): 8K tokens.
 const unit_groups: u32 = 2048;
+/// Blocks of 32 groups tf_hy4_recall_screened can list.
+pub const most_blocks: u32 = 8196;
+
+comptime {
+    if ((@import("cache_slots.zig").most_groups + 31) / 32 > most_blocks) @compileError("the widest window has more blocks");
+}
 
 pub const Weights = struct {
     token_keys: dense.Linear,
@@ -153,12 +159,12 @@ pub const Scratch = struct {
     }
 };
 
-/// A sparse layer's indexer state for one stream, and the pass's shared score rows and this layer's key lists.
+/// A sparse layer's indexer state for one stream, the pass's shared score rows and this layer's key lists.
 pub const Cache = struct {
     token_keys: Ref, // [capacity][128] BF16
     group_keys: Ref, // [capacity / 4][128] BF16, RoPE'd at each group's first slot
     capacity: u32, // slots (a multiple of 4)
-    scores: Ref, // scoreBytes: [rows][score_groups] fp32, shared by every layer of a pass, then each 32 groups' best
+    scores: Ref, // scoreBytes: [rows][score_groups] fp32, then each 32 groups' best; a pass's layers share it
     score_groups: u32,
     tokens: Ref, // [rows][2048] i32: each row's recalled slots, this layer's (the drafter reads the anchor's)
     counts: Ref, // [rows] i32

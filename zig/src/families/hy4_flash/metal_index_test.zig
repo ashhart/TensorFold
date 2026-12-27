@@ -116,3 +116,8 @@ test "Hy4 index: the tensor units' search keeps the exact scores' groups" {
     }
     try std.testing.expect(missed > 0);
 }
+
+test "Hy4 index: the screened recall lists as many blocks as the engine says it can" {
+    const list = std.fmt.comptimePrint("ushort live[{d}]", .{@import("metal_index.zig").most_blocks});
+    try std.testing.expect(std.mem.indexOf(u8, sources.hy4_flash_index_recall, list) != null);
+}

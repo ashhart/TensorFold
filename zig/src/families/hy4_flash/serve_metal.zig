@@ -18,7 +18,7 @@ const be = lanes.backend;
 
 pub const key_width = 576; // BF16 words in a latent KV slot: 512 latent + 64 rope
 pub const window: u32 = 512; // the sliding layers' keys
-pub const prompt_rows: u32 = 1024; // a prompt chunk's rows at most (Metal.chunk)
+pub const prompt_rows = cache_slots.prompt_rows; // Metal.chunk at most
 pub const max_window = cache_slots.max_window;
 pub const draft_stride: u32 = 2560; // a draft row's keys at most: a recalled list (2,048) and its own rows
 
@@ -102,7 +102,7 @@ pub const Metal = struct {
     d_keys: []mtl.Buffer,
     d_counts: []mtl.Buffer,
     d_caches: []target.LayerCache,
-    ahead: ?rows_of.Ahead = null,
+    ahead: ?@import("lookup_rows.zig").Ahead = null,
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *Cache) = .empty,
     kept: ?*Cache = null, // the last released stream's caches, for a prompt that shares their prefix
     costs: [max_window]lanes.allocate.Cost = undefined,
@@ -343,7 +343,7 @@ pub const Metal = struct {
         if (c.pictures) |*p| if (p.placed.touches(start, n)) {
             const first = self.queue.commandBuffer();
             const embed = first.compute(.concurrent);
-            self.model.embedRows(embed, self.frame.ids, self.frame.streams[0], n * 4);
+            self.model.embedRows(embed, self.frame.ids, self.frame.streams[0], n * @import("ihc.zig").streams);
             embed.end();
             first.commit();
             first.wait();
@@ -359,9 +359,8 @@ pub const Metal = struct {
         };
         e.end();
         cb.commit();
-        const ahead = rows_of.prepare(self, c, start, tokens, next);
+        rows_of.prepare(self, c, start, tokens, next);
         cb.wait();
-        try ahead;
         if (cb.failure()) |why| {
             std.log.err("hy4: target pass failed: {s}", .{why});
             return error.Hy4GpuFailed;
