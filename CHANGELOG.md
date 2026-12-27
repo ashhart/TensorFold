@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 at two ranks: rank 1 polls up to 100 ms for rank 0's next call before sleeping, improving decode speed (~1%) and start-to-start steadiness (uses one extra CPU core on rank 1 while decoding; `TF_TP_PLAN_LINK=tcp` restores blocking wait) (#12206). Thanks to @Bizuayeu.
+
 perf(ling): assemble GGUF MLA weights without copying dense inputs
 
 perf(vision): SIMD channel-parallel bicubic resize for SAM and CLIP
