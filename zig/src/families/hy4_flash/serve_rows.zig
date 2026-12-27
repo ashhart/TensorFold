@@ -2,40 +2,10 @@
 const std = @import("std");
 const serve = @import("serve_metal.zig");
 const index = @import("metal_index.zig");
-const engram = @import("engram.zig");
+const lookup = @import("lookup_rows.zig");
 const Metal = serve.Metal;
 const prompt_rows = serve.prompt_rows;
 const window = serve.window;
-
-/// Lookup rows read before their pass: their first slot, the tokens their windows reach back to, and their own.
-pub const Ahead = struct { start: u32, before: [engram.order - 1]?u32, tokens: [prompt_rows]u32, n: u32 };
-
-/// Each row's token and those before it: from its own pass, then `before` (the tokens up to it), then padding.
-fn windows(self: *const Metal, out: *[prompt_rows][engram.order]u32, before: []const []const u32, tokens: []const u32) void {
-    for (tokens, 0..) |tk, r| {
-        out[r][0] = tk;
-        for (1..engram.order) |lag| out[r][lag] = if (lag <= r) tokens[r - lag] else back(before, lag - r) orelse self.pad;
-    }
-}
-
-/// The token `lag` places before the end of `runs` laid end to end.
-fn back(runs: []const []const u32, lag: usize) ?u32 {
-    var left = lag;
-    var i = runs.len;
-    while (i > 0) {
-        i -= 1;
-        if (left <= runs[i].len) return runs[i][runs[i].len - left];
-        left -= runs[i].len;
-    }
-    return null;
-}
-
-/// The tokens before a pass that its rows' windows read, nearest first.
-fn reach(runs: []const []const u32) [engram.order - 1]?u32 {
-    var out: [engram.order - 1]?u32 = undefined;
-    for (&out, 1..) |*x, lag| x.* = back(runs, lag);
-    return out;
-}
 
 /// Picture rows take no lookup.
 fn pictures(self: *const Metal, out: *[prompt_rows]u32, tokens: []const u32) []const u32 {
@@ -47,25 +17,26 @@ fn pictures(self: *const Metal, out: *[prompt_rows]u32, tokens: []const u32) []c
 /// Engram windows and ids for `tokens` at slots start.. (the cache's history holds the tokens before start).
 pub fn stage(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u32) !void {
     const before = [_][]const u32{c.hist.items[0..start]};
-    const ready = if (self.ahead) |a| a.start == start and std.meta.eql(a.before, reach(&before)) and std.mem.eql(u32, a.tokens[0..a.n], tokens) else false;
+    const ready = if (self.ahead) |*a| a.serves(start, &before, tokens) else false;
     self.ahead = null;
     if (ready) return self.frame.takeAhead(&self.model, tokens);
-    var rows: [prompt_rows][engram.order]u32 = undefined;
+    var rows: [prompt_rows]lookup.Window = undefined;
     var media: [prompt_rows]u32 = undefined;
-    windows(self, &rows, &before, tokens);
+    lookup.windows(&rows, &before, tokens, self.pad);
     try self.frame.stage(&self.model, tokens, rows[0..tokens.len], pictures(self, &media, tokens));
 }
 
-/// Read the lookup rows of the pass after `tokens`, into the buffers the running pass does not use.
-pub fn prepare(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u32, next: []const u32) !void {
+/// Read the next pass's lookup rows into the buffers this one does not use; if that fails, it reads its own.
+pub fn prepare(self: *Metal, c: *const serve.Cache, start: u32, tokens: []const u32, next: []const u32) void {
     if (next.len == 0) return;
-    var rows: [prompt_rows][engram.order]u32 = undefined;
+    var rows: [prompt_rows]lookup.Window = undefined;
     var media: [prompt_rows]u32 = undefined;
     const before = [_][]const u32{ c.hist.items[0..start], tokens };
-    windows(self, &rows, &before, next);
-    try self.frame.stageAhead(&self.model, rows[0..next.len], pictures(self, &media, next));
-    self.ahead = .{ .start = start + @as(u32, @intCast(tokens.len)), .before = reach(&before), .tokens = undefined, .n = @intCast(next.len) };
-    @memcpy(self.ahead.?.tokens[0..next.len], next);
+    lookup.windows(&rows, &before, next, self.pad);
+    self.frame.stageAhead(&self.model, rows[0..next.len], pictures(self, &media, next)) catch |err| {
+        return std.log.warn("hy4: lookup rows could not be read ahead ({s})", .{@errorName(err)});
+    };
+    self.ahead = .of(start + @as(u32, @intCast(tokens.len)), &before, next);
 }
 
 /// Positions, write slots and the key lists and ranges of `n` rows at start.., and the indexer's rows.
@@ -106,10 +77,4 @@ pub fn layout(self: *Metal, c: *const serve.Cache, start: u32, n: u32) !void {
         lane.key_stride = if (slide) window else sparse_stride;
         lane.rows.live_keys = if (slide) @min(last_end, window) else if (lists) index.keys_a_row else last_end;
     }
-}
-
-test "Hy4 rows: a token's place back crosses from the pass before into the history, then runs out" {
-    const runs = [_][]const u32{ &.{ 1, 2, 3 }, &.{ 4, 5 } };
-    for ([_]usize{ 1, 2, 3, 5 }, [_]u32{ 5, 4, 3, 1 }) |lag, want| try std.testing.expectEqual(@as(?u32, want), back(&runs, lag));
-    try std.testing.expectEqual(@as(?u32, null), back(&runs, 6));
 }

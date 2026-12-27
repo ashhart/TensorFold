@@ -111,6 +111,14 @@ pub fn shared(kept: ?*const Placed, images: anytype) usize {
     return std.math.maxInt(usize);
 }
 
+test "Hy4 pictures: an image token on text or after the last picture is refused" {
+    const c: vcfg.Config = .{};
+    const src = [_]i32{ -1, 0, 1 };
+    try checkLayoutTokens(c, &.{ 5, c.image_token, c.image_token, 5 }, &src);
+    try std.testing.expectError(error.BadImagePlaceholders, checkLayoutTokens(c, &.{ c.image_token, c.image_token }, &src));
+    try std.testing.expectError(error.BadImagePlaceholders, checkLayoutTokens(c, &.{ 5, 5, 5, c.image_token }, &src));
+}
+
 const TestImage = struct { at: u32, tokens: u32 = 6, gh: u32 = 4, gw: u32 = 4, hash: u64 };
 
 test "Hy4 pictures: slots inside one take rows and columns, and later text counts on from its longer side" {
