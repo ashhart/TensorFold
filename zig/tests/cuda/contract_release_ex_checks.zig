@@ -242,7 +242,8 @@ fn experts(gpu: check.Gpu, ops: kx.Ops, cfg: Config) !void {
     const one = try a.alloc(u8, 2 * 400 * hidden);
     defer a.free(one);
     var caught: usize = 0;
-    for ([_]usize{ 5, 100, 400 }) |m| {
+    const shapes = [_]usize{ 1, 2, 3, 4, 5, 100, 400 };
+    for (shapes) |m| {
         for (0..m) |i| r.random(i, cfg, rng);
         try r.upload(l, m);
         try l.run(m, .served);
@@ -256,8 +257,8 @@ fn experts(gpu: check.Gpu, ops: kx.Ops, cfg: Config) !void {
         try l.bufs[Layer.Y].download(0, one[0 .. 2 * m * hidden]);
         if (!std.mem.eql(u8, all[0 .. 2 * m * hidden], one[0 .. 2 * m * hidden])) caught += 1;
     }
-    try check.expect(bad == 0 and caught == 3, "dsv41_rel_ex launch shapes {s}: {d} runs differ, control red {d} of 3", .{ cfg.name, bad, caught });
-    check.pass("dsv41_rel_ex launch shapes {s}: one CTA over every tile, the warp form and the warp form in one CTA equal the served bytes at 5, 100 and 400 rows on poisoned buffers; a launch missing a slot differs", .{cfg.name});
+    try check.expect(bad == 0 and caught == shapes.len, "dsv41_rel_ex launch shapes {s}: {d} runs differ, control red {d} of {d}", .{ cfg.name, bad, caught, shapes.len });
+    check.pass("dsv41_rel_ex launch shapes {s}: one CTA over every tile, the warp form and the warp form in one CTA equal the served bytes at 1..5, 100 and 400 rows on poisoned buffers; a launch missing a slot differs", .{cfg.name});
 }
 
 /// Every end-to-end check at both expert counts (sm_121 only).
