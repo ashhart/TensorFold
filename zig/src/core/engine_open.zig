@@ -63,6 +63,10 @@ pub const Open = struct {
     /// --moe-top-k: served routed experts a token (Eq.4; null: the checkpoint's num_experts_per_tok).
     moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
+    /// --horizon-kv: the folder attention keys and values past the newest --horizon-window tokens are kept in.
+    horizon_kv: ?[]const u8 = null,
+    horizon_window: ?u32 = null,
+    precog: bool = false, // --precog-dir: requests may splice and capture rows in the session's own buffers
     fsr_trace: ?[]const u8 = null,
     remote_prefill: @import("lane_remote.zig").Flags = .{}, // --prefill-from and --mcdma-link (#1594 step 2b)
     /// --learn: where shared prompt states are kept on disk for later sessions and servers (null: off).

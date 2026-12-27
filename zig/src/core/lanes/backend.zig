@@ -150,6 +150,8 @@ pub const Backend = struct {
         verify_complete: ?*const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void = null,
         /// Before a verify: false when the stream's caches find no memory for `w`'s rows; it ends with `length`.
         grow: ?*const fn (ptr: *anyopaque, w: Window) bool = null,
+        /// Before a verify: what `w`'s rows need that can fail; an error ends that stream alone with `error`.
+        ready: ?*const fn (ptr: *anyopaque, w: Window) anyerror!void = null,
         /// Roll each stream's caches back to its kept rows (a prefix count, or a tree's path).
         keep: *const fn (ptr: *anyopaque, windows: []const Window, paths: []const []const u32) anyerror!void,
         /// Absorb kept rows and hold drafts for the next round (one batch for a shared round).
@@ -224,13 +226,13 @@ pub const Backend = struct {
             b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
     }
 
-    /// k with the verify pair, else 0; refused by name: half a pair, k = 0, a grow or preemption hook (moves a flier).
+    /// k with the verify pair, else 0; refused: half a pair, k = 0, a grow, ready or preempt hook (moves a flier).
     pub fn stageRounds(b: Backend) !u32 {
         const issue = b.vtable.verify_issue != null;
         if (issue != (b.vtable.verify_complete != null)) return error.StageVerifyHalf;
         if (!issue) return 0;
         if (b.rounds_in_flight == 0) return error.StageVerifyDepth;
-        if (b.vtable.grow != null or b.canPreempt()) return error.StageVerifyGrow;
+        if (b.vtable.grow != null or b.vtable.ready != null or b.canPreempt()) return error.StageVerifyGrow;
         if (comptime @import("profile").round_attribution.enabled) if (b.rounds_in_flight > 1) return error.StageVerifyAttribution;
         return b.rounds_in_flight;
     }

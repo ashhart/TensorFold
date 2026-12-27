@@ -132,6 +132,27 @@ test "Flash Next context: one-plane aliases stay valid and two-part calls retain
     try t.expect((w.Settings{}).sibling(true));
 }
 
+test "Flash Next context: --horizon-kv's folder and window are checked, serve one Mac and page a longer context only" {
+    const s35 = @import("flashnext_memory").shape.qwen4_35b;
+    const least = w.Horizon.least;
+    for ([_]w.Horizon{ .{ .dir = "" }, .{ .dir = "kv", .window = least - 4 }, .{ .dir = "kv", .window = least + 2 } }) |bad| {
+        const s: w.Settings = .{ .capacity = 65536, .horizon = bad };
+        try t.expectError(error.HorizonWindow, s.validate(false));
+        try t.expectError(error.HorizonWindow, w.validateForShape(s35, s, false));
+    }
+    const paged: w.Settings = .{ .capacity = 65536, .horizon = .{ .dir = "kv", .window = least } };
+    try paged.validate(false);
+    try w.validateForShape(s35, paged, false);
+    try t.expectEqual(least, paged.physical());
+    try t.expect(!paged.staggered() and !paged.sibling(false));
+    try t.expectError(error.FsrNeedsSingleMetalDevice, paged.validate(true));
+    try t.expectError(error.FsrNeedsSingleMetalDevice, w.validateForShape(s35, paged, true));
+    const whole: w.Settings = .{ .capacity = least, .horizon = paged.horizon }; // the window holds all of it
+    try t.expect(whole.paged() == null and whole.staggered());
+    try t.expectEqual(least, whole.physical());
+    try whole.validate(true);
+}
+
 test "Flash Next context: edge windows preserve logical requests, physical padding and trained rotary" {
     for ([_]i64{ 1, 8159, 8160, 8161, 65535, 65536, w.trained - 1 }) |logical| {
         const choice = try w.plan(logical, w.trained, 32, false);
@@ -158,15 +179,26 @@ test "Flash Next context: a snapshot outside the smaller cache is refused before
     model.r = &r;
     model.has_mtp = true;
     model.cap = 8192;
+    model.horizon = null;
     var e: E = undefined;
     e.r = &r;
     e.m = &model;
     var state: snapshots.State = undefined;
+    state.from = 0;
     state.at = 8193;
     state.bytes = snapshots.bytes(state.at);
     try t.expectError(error.SnapshotSize, snapshots.restore(&e, &state));
     state.at = 4096;
     state.bytes = 1;
+    try t.expectError(error.SnapshotSize, snapshots.restore(&e, &state));
+    state.from = 4; // its first rows are in a file, and this engine keeps nothing on SSD
+    state.bytes = snapshots.bytesFrom(r.shape, true, state.from, state.at);
+    try t.expectError(error.SnapshotLayout, snapshots.restore(&e, &state));
+    var paged: @import("horizon.zig").Paged = undefined;
+    paged.page.window = 4088;
+    model.horizon = &paged;
+    try t.expectError(error.SnapshotSize, snapshots.restore(&e, &state)); // 4,092 rows for a window of 4,088
+    state.from = 4100;
     try t.expectError(error.SnapshotSize, snapshots.restore(&e, &state));
 }
 
@@ -179,6 +211,8 @@ test "Flash Next context: growth refuses insufficient destination headroom befor
     src.m.cap = 8192;
     src.m.pos = 8180;
     dst.m.cap = 8191;
+    src.m.horizon = null;
+    dst.m.horizon = null;
     var e: @import("engine.zig").Engine = undefined;
     try t.expectError(error.ContextFull, src.moveTo(&dst, &e));
 }
@@ -220,6 +254,7 @@ test "Flash Next context: growth records both KV head strides and preserves MTP 
             s.m.r = rr;
             s.m.has_mtp = true;
             s.m.cap = cap;
+            s.m.horizon = null;
             s.m.pos = 32;
             s.m.state = 0;
             s.m.state_row = 0;

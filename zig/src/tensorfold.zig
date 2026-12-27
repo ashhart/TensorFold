@@ -162,6 +162,7 @@ pub const flashnext_config = @import("families/flashnext/config.zig");
 pub const flashnext_snapshot = @import("families/flashnext/snapshot.zig");
 pub const flashnext_precog_splice = @import("families/flashnext/precog_splice.zig");
 pub const flashnext_session = @import("families/flashnext/session.zig");
+pub const flashnext_horizon = @import("families/flashnext/horizon.zig");
 pub const flashnext_batch_forward = @import("families/flashnext/batch_forward.zig");
 pub const flashnext_backend = @import("families/flashnext/backend.zig");
 pub const flashnext_slots = @import("families/flashnext/slots.zig");

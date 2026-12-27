@@ -3,6 +3,9 @@ test {
     _ = @import("src/families/flashnext/backend.zig");
     _ = @import("src/families/flashnext/session_binding.zig");
     _ = @import("src/families/flashnext/single_session_test.zig");
+    _ = @import("src/families/flashnext/horizon_rounds_test.zig");
+    _ = @import("src/families/flashnext/horizon_host_test.zig");
+    _ = @import("tests/flashnext_horizon_compare.zig");
     _ = @import("src/families/flashnext/precog_splice.zig");
     _ = @import("src/families/flashnext/precog_splice_test.zig");
 }
@@ -99,6 +102,7 @@ test "Flash Next memory: 35B text-only session allocations stay within Session.b
     model.r = &run;
     model.has_mtp = false;
     for (0..s35.layers) |i| model.layers[i].linear = s35.isLinearLayer(i);
+    run.horizon = null;
     var eng: Engine = undefined;
     eng.r = &run;
     eng.m = &model;
@@ -110,6 +114,50 @@ test "Flash Next memory: 35B text-only session allocations stay within Session.b
     try std.testing.expect(actual <= budgeted);
     try std.testing.expect(budgeted - actual < (4 << 20));
     try std.testing.expect(sess.select[9] != null and sess.select[10] == null);
+
+    // --horizon-kv's byte count is arithmetic, so every platform checks it; the files below need APFS.
+    const horizon = @import("src/families/flashnext/horizon.zig");
+    const all = Session.bytesFor(s35, false, 65600);
+    try std.testing.expectEqual(all, horizon.sessionBytes(s35, false, .{ .capacity = 65600 }, 65600));
+    const wide: fz.WindowSettings = .{ .capacity = 65600, .horizon = .{ .dir = "unused", .window = 65600 } };
+    try std.testing.expectEqual(all, horizon.sessionBytes(s35, false, wide, 65600));
+    const short: fz.WindowSettings = .{ .capacity = 65600, .horizon = .{ .dir = "unused", .window = 16384 } };
+    // 10 attention layers keep 16,384 of 65,600 rows of 2,048 bytes; one stage of 65,600 rows is added back.
+    try std.testing.expectEqual(all - 1_007_943_680 + 134_348_864, horizon.sessionBytes(s35, false, short, 65600));
+
+    if (@import("builtin").os.tag != .macos) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path[0..try tmp.dir.realPath(std.testing.io, &path)];
+    var stream: @import("src/families/flashnext/fsr_runtime.zig").Runtime = undefined; // asked for, never run
+    run.fsr = &stream;
+    run.window = .{ .capacity = 65600, .horizon = .{ .dir = dir, .window = 16384 } };
+    run.horizon = try horizon.Home.open(std.testing.allocator, std.testing.io, dir);
+    defer run.horizon.?.deinit();
+    try std.testing.expectError(error.HorizonUnsupported, Session.init(std.testing.allocator, &eng, 8192, false));
+    run.fsr = null; // nothing to wait on between the selection and the attention
+    try std.testing.expectError(error.HorizonUnsupported, Session.init(std.testing.allocator, &eng, 65600, false));
+    run.fsr = &stream;
+    const selector = run.sel;
+    run.sel = null; // nothing that names the rows to read back
+    try std.testing.expectError(error.HorizonUnsupported, Session.init(std.testing.allocator, &eng, 65600, false));
+    run.sel = selector;
+    model.has_mtp = true; // a draft head reads its own cache
+    try std.testing.expectError(error.HorizonUnsupported, Session.init(std.testing.allocator, &eng, 65600, false));
+    model.has_mtp = false;
+    var paged = try Session.init(std.testing.allocator, &eng, 65600, false);
+    defer paged.deinit(std.testing.allocator);
+    actual = 0;
+    for (paged.owned.items) |buf| actual += buf.length();
+    const less = horizon.sessionBytes(s35, false, run.window, 65600);
+    try std.testing.expect(actual <= less and less - actual < (4 << 20));
+    try std.testing.expect(less < Session.bytesFor(s35, false, 65600) / 2);
+    try std.testing.expectEqual(@as(usize, 65600), paged.m.cap);
+    try std.testing.expectEqual(@as(usize, 16384), paged.m.kvCap());
+    try std.testing.expectEqualSlices(i32, &.{ 1, 2, 16384, 256 }, paged.shape.slice(i32, 4));
+    try std.testing.expectEqualSlices(i32, &.{ 1, 2, 65600, 256 }, paged.m.horizon.?.shape.slice(i32, 4));
+    try std.testing.expectEqual(@as(i32, 16384), paged.m.t.kvmeta.b.slice(i32, 2)[1]);
 }
 
 test {

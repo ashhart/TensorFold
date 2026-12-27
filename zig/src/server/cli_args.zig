@@ -49,6 +49,8 @@ pub const Args = struct {
     ssd_experts_gib: ?f64 = null,
     moe_top_k: ?i64 = null,
     ple_on_ssd: bool = false,
+    horizon_kv: ?[]const u8 = null, // attention keys and values past --horizon-window tokens go to files here
+    horizon_window: ?u32 = null,
     fsr_trace: ?[]const u8 = null,
     // Reply share x: prompt owes 1 - x; null uses environment time share only.
     decode_share: ?f64 = null,

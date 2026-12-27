@@ -16,10 +16,10 @@ pub var expected: [4]usize = .{ 4, 64, 4, 64 };
 pub var scale_calls: usize = 0;
 pub var first_blit: ?struct { offset: usize, bytes: usize } = null;
 pub var blits: usize = 0;
-pub const Copy = struct { id: usize, off: usize };
-pub var sources: [512]Copy = @splat(.{ .id = 0, .off = 0 }); // every copy's source buffer and offset, in order
+pub const Copy = struct { id: ?*anyopaque, off: usize };
+pub var sources: [512]Copy = @splat(.{ .id = null, .off = 0 }); // every copy's source buffer and offset, in order
 pub var source_count: usize = 0;
-pub var destinations: [512]Copy = @splat(.{ .id = 0, .off = 0 });
+pub var destinations: [512]Copy = @splat(.{ .id = null, .off = 0 });
 pub var copy_bytes: [512]usize = @splat(0);
 pub var draws: usize = 0;
 pub var rotary_calls: usize = 0;
@@ -31,7 +31,7 @@ pub var qmm6_dispatches: usize = 0;
 pub var qmm6_out_offsets: [8]usize = @splat(0);
 pub var pf_act_dispatches: usize = 0;
 pub const Buffer = struct {
-    id: usize,
+    id: *anyopaque,
     data: []align(256) u8,
     pub fn contents(b: Buffer) [*]u8 {
         return b.data.ptr;
@@ -54,7 +54,10 @@ pub const Device = struct {
     pub fn buffer(_: Device, n: usize, _: usize) !Buffer {
         const data = try allocator.alignedAlloc(u8, .fromByteUnits(256), n);
         @memset(data, 0);
-        return .{ .id = @intFromPtr(data.ptr), .data = data };
+        return .{ .id = data.ptr, .data = data };
+    }
+    pub fn queue(_: Device) !Queue {
+        return .{};
     }
     pub fn sharedEvent(_: Device) !SharedEvent {
         return .{};
@@ -113,8 +116,11 @@ pub const Bound = struct { b: Buffer, off: usize };
 var pipe: Pipeline = .{};
 var bound: [32]Bound = undefined;
 var consts: [2]u32 = .{ 0, 0 }; // the last two-word setBytes
+pub var words: [32]u32 = @splat(0); // the last one-word setBytes at each index
 /// fz_penalize_rows' last dispatch: logits, rows, tokens and amounts as bound, its constants and its grid width.
 pub var penalized: ?struct { bound: [4]Bound, c: [2]u32, n: usize } = null;
+/// Sees every launch: its kernel's name, the buffers bound so far and its grid's width.
+pub var launched: ?*const fn (name: []const u8, b: []const Bound, wide: usize) void = null;
 pub const ComputeEncoder = struct {
     id: usize = 0,
     pub fn setPipeline(_: ComputeEncoder, p: Pipeline) void {
@@ -124,8 +130,9 @@ pub const ComputeEncoder = struct {
         bound[at] = .{ .b = b, .off = off };
     }
     pub fn setValue(_: ComputeEncoder, _: anytype, _: usize) void {}
-    pub fn setBytes(_: ComputeEncoder, bytes: []const u8, _: usize) void {
+    pub fn setBytes(_: ComputeEncoder, bytes: []const u8, at: usize) void {
         if (bytes.len == 8) @memcpy(std.mem.asBytes(&consts), bytes);
+        if (bytes.len == 4) @memcpy(std.mem.asBytes(&words[at]), bytes);
     }
     fn value(text: []const u8, name: []const u8) usize {
         const at = (std.mem.indexOf(u8, text, name) orelse unreachable) + name.len;
@@ -139,6 +146,7 @@ pub const ComputeEncoder = struct {
         };
     }
     pub fn dispatchThreads(_: ComputeEncoder, grid: Size, _: Size) void {
+        if (launched) |look| look(pipe.name, &bound, grid.width);
         if (std.mem.eql(u8, pipe.name, "fz_penalize_rows")) {
             penalized = .{ .bound = bound[0..4].*, .c = consts, .n = grid.width };
             return;

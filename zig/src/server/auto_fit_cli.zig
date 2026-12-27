@@ -17,8 +17,8 @@ pub fn unsupported(args: cli.Args) ?[]const u8 {
         return "--auto-fit: --tp/--rank/--segments need a complete multi-rank cost adapter";
     if (args.device != null)
         return "--auto-fit: this executor follows the backend default GPU; --device needs its own adapter";
-    if (args.ssd_experts_gib != null or args.embedding_residency != null or args.ple_on_ssd)
-        return "--auto-fit: --ssd-experts-gib/--embedding-residency/--ple-on-ssd have no priced placement adapter";
+    if (args.ssd_experts_gib != null or args.embedding_residency != null or args.ple_on_ssd or args.horizon_kv != null)
+        return "--auto-fit: --ssd-experts-gib/--embedding-residency/--ple-on-ssd/--horizon-kv have no priced placement adapter";
     if (args.drafter != null or args.mtp_drafts != null or args.vision or args.record != null)
         return "--auto-fit: --drafter/--mtp-drafts/--vision/--record need complete auxiliary-state costs";
     if (args.learn or args.handover or args.recall or args.spill_gib != null or args.confidential or args.checkpoint_slots != null or args.prompt_cache_over_cap)

@@ -53,6 +53,7 @@ test "residency owner Flash Next: both native inventories cover initial pools an
             defer engine.snap_pool.deinit();
             _ = engine.snap_pool.ready(record.device(), 0, .{ .ctx = &record, .check = waiting }, 1024);
             var sessions = [_]Session{.{ .m = undefined }};
+            sessions[0].m.horizon = null; // deinit reads it; undefined here would be a stray pointer
             defer sessions[0].deinit(a);
             var back: Back = .{ .sessions = if (shared) &sessions else &.{}, .hidden = undefined };
             var hidden: ?mtl.Buffer = null;
@@ -140,6 +141,7 @@ test "Flash Next vision memory: single and shared state survives refused image/v
         var engine: Engine = undefined;
         engine.r = &run;
         var session: Session = .{ .m = undefined };
+        session.m.horizon = null; // deinit reads it; undefined here would be a stray pointer
         defer session.deinit(a);
         const state = if (shared) (try session.buffer(a, &engine, 64)).b else try run.buffer(64);
         @memset(state.contents()[0..64], 0xa5);

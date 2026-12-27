@@ -19,6 +19,7 @@ pub const Inventory = struct {
     experts: u64 = 512,
     shape: shape_mod.Shape = shape_mod.flashnext_125b,
     has_mtp: bool = true,
+    paged: u64 = 0, // attention bytes `--horizon-kv` leaves out of memory
 
     /// Source pages, one retained output phase and operation-local fusion/regroup/gather/tile storage.
     pub fn building(p: Inventory) !u64 {
