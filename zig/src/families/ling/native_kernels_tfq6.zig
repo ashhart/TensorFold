@@ -55,6 +55,8 @@ pub const Pipes = struct {
     down_out: mtl.Pipeline,
     window_gate_up: mtl.Pipeline,
     window_down: mtl.Pipeline,
+    window_dense: mtl.Pipeline,
+    window_split: mtl.Pipeline,
     sum: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipes {
@@ -62,7 +64,7 @@ pub const Pipes = struct {
         defer pool.pop();
         var p: Pipes = undefined;
         // every pipeline built so far, released if a later one fails
-        var built: [3 * rates + 17]mtl.Pipeline = undefined;
+        var built: [3 * rates + 19]mtl.Pipeline = undefined;
         var n: usize = 0;
         errdefer for (built[0..n]) |x| x.deinit();
         const dense = try mtl.Library.fromSource(device, sources.tfq6_dense, mtl.CompileOptions.mlx());
@@ -84,7 +86,7 @@ pub const Pipes = struct {
         }
         const moe = try mtl.Library.fromSource(device, sources.tfq6_moe, mtl.CompileOptions.mlx());
         defer moe.deinit();
-        inline for (.{ "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "sum" }, .{ "tf_ling_tfq6_plan", "tfq6_dsv41_prep_x", "tf_ling_tfq6_swiglu", "tfq6_dsv41_down_reduce_out", "tf_ling_tfq6_window_gate_up", "tf_ling_tfq6_window_down", "tf_ling_tfq6_sum" }) |field, name| {
+        inline for (.{ "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "window_dense", "window_split", "sum" }, .{ "tf_ling_tfq6_plan", "tfq6_dsv41_prep_x", "tf_ling_tfq6_swiglu", "tfq6_dsv41_down_reduce_out", "tf_ling_tfq6_window_gate_up", "tf_ling_tfq6_window_down", "tf_ling_tfq6_window_dense", "tf_ling_tfq6_window_split", "tf_ling_tfq6_sum" }) |field, name| {
             @field(p, field) = keep(&built, &n, try mtl.Pipeline.init(device, moe, name, false));
         }
         const suffixes = [4][]const u8{ "m1", "m2", "m23", "mu" };
@@ -110,7 +112,7 @@ pub const Pipes = struct {
             if (many) |x| x.deinit();
             if (split_form) |x| x.deinit();
         }
-        inline for (.{ "rotate", "split_out", "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "sum" }) |f| @field(p, f).deinit();
+        inline for (.{ "rotate", "split_out", "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "window_dense", "window_split", "sum" }) |f| @field(p, f).deinit();
     }
 
     fn args(m: *const native.Matrix, rows: u32, ldx: u32, ldo: u32) DenseArgs {
@@ -129,6 +131,11 @@ pub const Pipes = struct {
         };
     }
 
+    /// A 6-bit product small enough for ling/tfq6_window_dense.metal, which gives the other decoders' bits.
+    fn windowed(m: *const native.Matrix, rows: u32) bool {
+        return m.at.rate_x2 == 12 and rows <= 8;
+    }
+
     /// The decoder for `rate_x2`: the fixed-rate form when the library has one, else the any-rate one.
     pub fn decoder(set: *const [rates]?mtl.Pipeline, rate_x2: u32) mtl.Pipeline {
         return (if (rate_x2 < rates) set[rate_x2] else null) orelse set[0].?;
@@ -144,7 +151,8 @@ pub const Pipes = struct {
 
     /// The product of `m` and the rotated rows, written `ldo` BF16 values apart.
     pub fn decode(p: *const Pipes, e: mtl.ComputeEncoder, m: *const native.Matrix, rot: Ref, out: Ref, rows: u32, ldo: u32) void {
-        e.setPipeline(decoder(if (rows == 1) &p.decode_one else &p.decode_rows, m.at.rate_x2));
+        const lean = windowed(m, rows);
+        e.setPipeline(if (lean) p.window_dense else decoder(if (rows == 1) &p.decode_one else &p.decode_rows, m.at.rate_x2));
         const at = struct {
             fn f(b: mtl.Buffer, off: usize) Ref {
                 return .{ .buf = b, .off = off };
@@ -154,11 +162,18 @@ pub const Pipes = struct {
         bind(e, .{ at(m.buf, m.at.words), at(m.buf, m.at.scales), rot, out, at(m.buf, m.at.sv orelse 0), at(m.buf, 0), at(m.buf, 0) });
         e.setValue(args(m, rows, m.at.c, ldo), 7);
         // several rows: four simdgroups take two 16-row tiles each, so a loaded input serves both
-        e.dispatchGroups(mtl.Size.of(m.at.r / 128, (rows + 7) / 8, 1), mtl.Size.of(if (rows > 1) 128 else 256, 1, 1));
+        e.dispatchGroups(mtl.Size.of(m.at.r / 128, (rows + 7) / 8, 1), mtl.Size.of(if (lean or rows > 1) 128 else 256, 1, 1));
     }
 
     /// `decode` for a small step: more threads a tile, the same sums, left as FP32 rows in `sums` for `splitOut`.
     pub fn split(p: *const Pipes, e: mtl.ComputeEncoder, m: *const native.Matrix, rot: Ref, sums: Ref, rows: u32) void {
+        if (windowed(m, rows)) {
+            e.setPipeline(p.window_split);
+            bind(e, .{ Ref{ .buf = m.buf, .off = m.at.words }, Ref{ .buf = m.buf, .off = m.at.scales }, rot, sums });
+            e.setValue(args(m, rows, m.at.c, m.at.r), 7);
+            e.dispatchGroups(mtl.Size.of(m.at.r / 32, 1, 1), mtl.Size.of(256, 1, 1));
+            return;
+        }
         e.setPipeline(decoder(&p.decode_split, m.at.rate_x2));
         const most = @min(8, 32768 / m.at.c); // rows whose block sums fit the threadgroup memory
         const launches = (rows + most - 1) / most;
