@@ -102,10 +102,18 @@ pub const Graph = struct {
     }
 
     pub fn instantiate(self: Graph) Error!Exec {
+        if (try self.instantiateInRoom()) |exec| return exec;
+        try self.d.check(2, "cuGraphInstantiateWithFlags");
+        unreachable;
+    }
+
+    /// `instantiate`, or null without an error line when the device has no memory for the graph.
+    pub fn instantiateInRoom(self: Graph) Error!?Exec {
         var e: abi.GraphExec = null;
         const res = self.d.api.cuGraphInstantiateWithFlags(&e, self.handle, 0);
         // A capture-policy refusal is recoverable: callers can execute the same body eagerly.
         if (res == 800) return error.GraphNotPermitted;
+        if (res == 2) return null;
         try self.d.check(res, "cuGraphInstantiateWithFlags");
         return .{ .d = self.d, .handle = e };
     }
