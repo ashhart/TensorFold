@@ -374,7 +374,7 @@ pub fn has(p: *const lane.Pipes, m: Matrix) bool {
 fn taken(p: *const lane.Pipes, items: []const lane.Wave, rows: u32, scratch: Ref, ents: *[max_wave]Entry) bool {
     const l = if (p.exact) |*q| q else return false;
     if (items.len == 0 or items.len > max_wave or rows == 0 or rows > tier_rows) return false;
-    // TF_EXL3_PREFILL_TENSOROPS: from min_rows rows the default lane may launch its own tensor kernels, not the walk
+    // TF_EXL3_PREFILL_TENSOROPS: from min_rows rows the default lane may use tensor kernels, not the walk
     if (p.tensorops != null and rows >= lane.x3_to.min_rows) return false;
     var need: usize = 0;
     var work: usize = 0;
