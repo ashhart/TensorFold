@@ -35,3 +35,4 @@ pub const draft_metadata = owner.draft_metadata;
 pub const utq = owner.utq;
 pub const utq_metal = owner.utq_metal;
 pub const utq_metal_layout = owner.utq_metal_layout;
+pub const fsr = owner.fsr;

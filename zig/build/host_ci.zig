@@ -452,6 +452,7 @@ const macos_fast = [_][]const u8{
     "test-qwen27-startup-host",
     "test-template-limits-host",
     "test-qwen4-metal-sf-plan-host",
+    "test-qwen4-expert-source-host",
     "test-metal-fitq-host",
     "test-fitq2-host",
     "test-metal-fitq2-host",

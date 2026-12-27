@@ -45,6 +45,9 @@ Qwen4 CUDA EXL3 can batch selected expert pairs in groups of 16 during prefill. 
 Qwen4 CUDA can save a GDN layer's three convolution taps across all rows with one launch. GB10 byte checks passed.
 Served throughput and full model exactness remain pending.
 
+Qwen4 Metal can hold ModelOpt NVFP4 routed experts within `expert_cache_bytes`, reading missing ones past the OS file
+cache through `core/fsr`; tokens and logits do not depend on the limit. See [the recipe](recipes/qwen4-35b-a3b-metal-nvfp4.md).
+
 Four B70 ranks share selected Qwen4 FP8 sparse attention indices on long prompt chunks. [#6432](https://github.com/ashhart/TensorFold/pull/6432)
 
 Inkling 2, Spark2.5, Llama and Ricursive Metal have prepared one-row BF16 output sharing. OUT=4 is the default;
