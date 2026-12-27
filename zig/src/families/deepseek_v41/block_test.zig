@@ -207,19 +207,17 @@ test "branch row threshold falls back to the main stream above its limit" {
     for (program) |call| try std.testing.expect(!call.side and !call.fork and !call.join);
 }
 
-/// Every `_plain` launch of a float projection (`<prefix>.plain`), by its weight's name.
+/// Every `glue.plain_linear` launch of a float projection (`<prefix>.plain`), by its weight's name.
 fn plainLaunches(a: std.mem.Allocator, cs: []const calls.Call) !std.StringArrayHashMapUnmanaged(calls.Call) {
     var out: std.StringArrayHashMapUnmanaged(calls.Call) = .empty;
     for (cs) |call| {
-        if (!std.mem.eql(u8, call.name, "_plain")) continue;
-        const name = call.args[2].arg.t.role.weight;
+        if (!std.mem.eql(u8, call.name, "glue.plain_linear")) continue;
+        const name = call.args[1].arg.t.role.weight;
         if (!std.mem.endsWith(u8, name, ".plain")) continue;
         try out.put(a, name, call);
-        // N is the row stride `_plain` stores with, and the grid's second dimension gives the outputs
-        try t.expectEqual(call.args[4].arg.t.stride[0], call.args[6].arg.i);
-        try t.expectEqual(@as(i64, 256), call.args[7].arg.i);
-        try t.expect(!call.args[8].arg.b and call.args[9].arg.b);
-        try t.expectEqual(call.args[4].arg.t.shape[1], call.grid[1]);
+        try t.expectEqual(call.args[0].arg.t.stride[0], call.args[6].arg.i);
+        try t.expectEqual(call.args[2].arg.t.stride[0], call.args[7].arg.i);
+        try t.expectEqual(call.args[2].arg.t.shape[1], call.args[4].arg.i);
     }
     return out;
 }
@@ -243,7 +241,7 @@ fn expectNoExl3(floats: []const []const u8, arg: calls.Arg) anyerror!void {
         try t.expect(std.mem.endsWith(u8, name, ".plain"));
 }
 
-test "a float projection runs on `_plain` into its own columns, in a decode window and in a prompt segment" {
+test "a float projection runs on `glue.plain_linear` into its own columns, in a decode window and in a prompt segment" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -262,10 +260,10 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     try t.expectEqual(@as(usize, 5), window.count());
     const gate = window.get("L2.attn.comp_wgate.plain").?;
     // the compressor's two projections share one row: the gate's half starts at its own column, with the row's stride
-    try t.expectEqual(2 * hd, gate.args[6].arg.i);
-    try t.expectEqual(2 * hd, gate.args[4].arg.t.offset);
-    try t.expectEqual(hd, gate.grid[1]);
-    try t.expectEqual(@as(i64, 0), window.get("L2.attn.comp_wkv.plain").?.args[4].arg.t.offset);
+    try t.expectEqual(2 * hd, gate.args[7].arg.i);
+    try t.expectEqual(2 * hd, gate.args[2].arg.t.offset);
+    try t.expectEqual(hd, gate.args[4].arg.i);
+    try t.expectEqual(@as(i64, 0), window.get("L2.attn.comp_wkv.plain").?.args[2].arg.t.offset);
     try t.expectEqual(@as(i64, c.hidden), window.get("L2.attn.wq_a.plain").?.args[5].arg.i);
     try w.gm.put(a, 2, .{ (1 << 4) | (1 << 6) | (1 << 8), (1 << 4) | (1 << 10) });
     const segment_calls = try @import("block_prefill.zig").emitPrefill(a, &c, &w, .{}, &.{2}, 64, 0, false);
@@ -278,7 +276,7 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     try t.expectEqual(@as(usize, 0), kept.count());
 }
 
-test "a float Engram wkv runs on `_plain` over the hashed rows, in a decode window and in a prompt segment" {
+test "a float Engram wkv runs on `glue.plain_linear` over the hashed rows, in a decode window and in a prompt segment" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -298,15 +296,15 @@ test "a float Engram wkv runs on `_plain` over the hashed rows, in a decode wind
         try t.expectEqual(@as(usize, 1), launches.count());
         const wkv = launches.get("L14.engram.wkv.plain") orelse return error.TestUnexpectedResult;
         try t.expectEqualStrings("L.engram.rows", wkv.args[0].arg.t.role.buf);
-        try t.expectEqualStrings("L.engram.kv", wkv.args[4].arg.t.role.buf);
+        try t.expectEqualStrings("L.engram.kv", wkv.args[2].arg.t.role.buf);
         try t.expectEqual(K, wkv.args[5].arg.i);
-        try t.expectEqual(N, wkv.args[6].arg.i);
-        try t.expectEqual(@as(i64, 0), wkv.args[4].arg.t.offset);
+        try t.expectEqual(N, wkv.args[4].arg.i);
+        try t.expectEqual(@as(i64, 0), wkv.args[2].arg.t.offset);
         for (program) |call| for (call.args) |named| try expectNoExl3(&.{"L14.engram.wkv"}, named.arg);
     }
 }
 
-test "a float projection's L2 prefetch source is its fp32 matrix whole, never its EXL3 parts" {
+test "a float projection's L2 prefetch source is its 16-bit half matrix whole, never its EXL3 parts" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -317,10 +315,10 @@ test "a float projection's L2 prefetch source is its fp32 matrix whole, never it
     const srcs = try e.l2pfSources(2, .x);
     // the x and q groups' float members; ix_wk has no prefetch site
     const want = [_]struct { []const u8, u64 }{
-        .{ "L2.attn.wq_a", @as(u64, 4) * c.hidden * c.q_lora },
-        .{ "L2.attn.comp_wkv", @as(u64, 4) * c.hidden * c.head_dim },
-        .{ "L2.attn.comp_wgate", @as(u64, 4) * c.hidden * c.head_dim },
-        .{ "L2.attn.ix_wq_b", @as(u64, 4) * c.q_lora * c.index_heads * c.index_dim },
+        .{ "L2.attn.wq_a", @as(u64, 2) * c.hidden * c.q_lora },
+        .{ "L2.attn.comp_wkv", @as(u64, 2) * c.hidden * c.head_dim },
+        .{ "L2.attn.comp_wgate", @as(u64, 2) * c.hidden * c.head_dim },
+        .{ "L2.attn.ix_wq_b", @as(u64, 2) * c.q_lora * c.index_heads * c.index_dim },
     };
     for (want) |x| {
         var found = false;
@@ -348,7 +346,7 @@ test "with `r1` a float ix_wq_b reads the q rows its own `_rms` launch normed" {
             try t.expectEqualStrings("L.qa", call.args[0].arg.t.role.buf);
             normed = call.args[3].arg.t.role.buf;
         }
-        if (std.mem.eql(u8, call.name, "_plain") and std.mem.eql(u8, call.args[2].arg.t.role.weight, "L2.attn.ix_wq_b.plain")) {
+        if (std.mem.eql(u8, call.name, "glue.plain_linear") and std.mem.eql(u8, call.args[1].arg.t.role.weight, "L2.attn.ix_wq_b.plain")) {
             try t.expect(normed != null);
             plain_x = call.args[0].arg.t.role.buf;
         }

@@ -9,7 +9,7 @@ const L2Site = block.Emitter.L2Site;
 /// l2pf._lin_tensors: every projection's suh and svh, then their trellis words; a float projection's matrix whole.
 pub fn linSrcs(e: *Emitter, out: *std.ArrayList(L2Src), ws: []const []const u8, ks: []const i64, ns: []const i64) !void {
     for (ws, ks, ns) |w, k, n| if (e.w.plain(w)) {
-        try out.append(e.a, .{ .kind = .weight, .name = try e.fmt("{s}.plain", .{w}), .bytes = @intCast(4 * k * n) });
+        try out.append(e.a, .{ .kind = .weight, .name = try e.fmt("{s}.plain", .{w}), .bytes = @intCast(2 * k * n) });
     } else try out.appendSlice(e.a, &.{
         .{ .kind = .weight, .name = try e.fmt("{s}.suh", .{w}), .bytes = @intCast(2 * k) },
         .{ .kind = .weight, .name = try e.fmt("{s}.svh", .{w}), .bytes = @intCast(2 * n) },

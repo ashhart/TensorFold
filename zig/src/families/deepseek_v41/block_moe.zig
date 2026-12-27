@@ -341,7 +341,7 @@ pub fn engram(e: *E, L: u32) !void {
     const rows = try e.buf("L.engram.rows", .{}, .bf16, &.{ n, K });
     try e.glue("engram_rows", &.{ rows, .{ .i = L } });
     const wkv = try e.fmt("L{d}.engram.wkv", .{L});
-    // TF_DSV41_FLOAT_LINEAR: a pack's float wkv (width 0) runs on `_plain`, never the EXL3 linear
+    // TF_DSV41_FLOAT_LINEAR: a pack's float wkv (width 0) runs on `glue.plain_linear`, never the EXL3 linear
     if (e.w.plain(wkv))
         try e.plain(.{ .w = wkv, .x = rows, .y = kv, .k = @intCast(K), .n = @intCast(N) })
     else

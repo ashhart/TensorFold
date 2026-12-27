@@ -354,3 +354,22 @@ pub fn engramFuseDec(o: Ops, x: u64, x_stride: i64, kv: u64, kv_stride: i64, qk:
     a.add(@as(c_int, @intFromBool(has_gate)));
     try o.go(f, .{ 4, rows, 1 }, 128, 0, null, &a);
 }
+
+/// Unified 16x64x32 row-count-invariant CUDA linear projection for TF_DSV41_FLOAT_LINEAR=1.
+pub fn plainLinear(o: Ops, x: u64, w: u64, out: u64, m: usize, n: usize, k: usize, x_rs: i64, out_rs: i64, w_is_f16: bool) !void {
+    if (m == 0 or n == 0) return;
+    const fun = o.f.plain_linear orelse return error.MissingKernel;
+    var a: cuda.Args = .{};
+    a.add(x);
+    a.add(w);
+    a.add(out);
+    a.add(@as(c_int, @intCast(m)));
+    a.add(@as(c_int, @intCast(n)));
+    a.add(@as(c_int, @intCast(k)));
+    a.add(x_rs);
+    a.add(out_rs);
+    a.add(@as(c_int, @intFromBool(w_is_f16)));
+    const gx: u32 = @intCast((n + 63) / 64);
+    const gy: u32 = @intCast((m + 15) / 16);
+    try o.go(fun, .{ gx, gy, 1 }, 128, 0, null, &a);
+}
