@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling Metal: run TFQ6 packs (6-bit dense matrices, 2.5-bit routed experts with FP32 block sums), mapped without a copy; BF16 and FP8 checkpoints take their existing paths, and `--speed-up` with a pack is refused (#12153). Thanks to @spavlenko.
+
 - fix(ling/metal): unwind partially constructed Metal pipelines in `Bf16NaxPipes.load` and `initKernels` on init error and add host leak tests (`test-ling-metal-init-host`) (#12266). Thanks to @cantkow.
 
 - cuda: serve Qwen4-35B-A3B NVFP4 on sm_70 at --tp 1/2/4 (#7663). Thanks to @jkyamog.
