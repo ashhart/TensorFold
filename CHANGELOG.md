@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+dsv41(pack): ignore zeroed compressor.ape and alias markov_head.markov_w1/w2
+
 - Ling-3.3 Metal: add the official lossless BF16 DSpark drafter (`--drafter`, `LingV3ForCausalLMDSparkMLA`), verified through the lane core, with `--mtp-confidence` and `--mtp-drafts` refused where they would be ignored (#11922). Thanks to @cantkow.
 
 cuda(tfq6): dispatch short A8 narrow-expert windows (2..8 rows, inter <= 1024) one slot per block
@@ -19,8 +21,6 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 - core(audio): share convolution windows across resampling phases (credit @joshuaswarren)
 
 - core(tokenizer): rank wide SentencePiece Unigram trie edges with 256-bit bitmaps (credit @joshuaswarren)
-
-- dsv41(pack): ignore zeroed `*.attn.compressor.ape` tensors and fall back to `markov_head.{markov_w1,markov_w2}` when `embed`/`head` are absent (#12235). Thanks to @micachi.
 
 - perf(server): replace rerank merge sort with stable index sort (3.57x-15.29x) (#12145). Thanks to @joshuaswarren.
 
