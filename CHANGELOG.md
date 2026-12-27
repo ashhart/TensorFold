@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(gguf): decode Q6_K embedding blocks directly to F32 (#12131). Thanks to @joshuaswarren.
+
 - perf(quant): stream words when widening affine codes (#12129). Thanks to @joshuaswarren.
 
 - perf(tokenizer): single-pass ASCII and UTF-8 o200k pre-tokenizer split (#12128). Thanks to @joshuaswarren.
