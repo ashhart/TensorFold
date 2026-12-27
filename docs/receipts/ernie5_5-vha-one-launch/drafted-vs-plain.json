@@ -1,0 +1,133 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s, two server starts a build in the order base, head, head, base, all with --drafter (DSpark): each prompt cold, once with \"draft\": false and once drafted, through tools/bench_concurrent.py",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "e88bf4eab0e0d7e483479a06fcd3cc510d315e81",
+ "head_sha": "e23c52cf0a5157839b88dd0264fffc55a8c35ee0",
+ "base_binary_sha256": "c098b95e6e83e62eb8a73018fabb4b0c8868e2cbcafa290a9cb202cc598acf8a",
+ "head_binary_sha256": "76627af67cd583ae6af5a10eb0dba407fae0e3ca60f1e9a890faebf72cd4ffe2",
+ "rows": [
+  {
+   "prompt_tokens": 511,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "80df464d616ccc4af7fc0d2251130141a1a798abac3e14fbd124bbed560e1498",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 513,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "0eb845d6989037afae3d98618d58955d31532b7487a6b11a47ed736d1a4dc41d",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 1025,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "884dc7d08107ef4f0884763a01106a1e959f41d5b72155beb498403f61ce1c1b",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2001,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "4bd541c465a90249e53f5ea9a20ee4ed43b08f73c9ded9b40773c6422ab96eb3",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2047,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "486d76769b8aa9e48605c4010f52802804b2f9ef1588030d20e68c936f3af0b5",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2561,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "1e661af97871ef421201da5d3fea0f744a5aca0b893ca7f1740c34300d5ccb97",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 4095,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "a5241a3ce847dac7cad04fa08abd09cf2160981430750f98c11c2ab7bc1e912c",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 8001,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "1ddfe6681f7dd76421abd8209a86af22d0e29238f98fbd742874040bef5a810f",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 32001,
+   "temperature": 0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "edc2eb20e4a0a8b5d25e9e767394f2628b3bed6a25653d01c8eb025e8c94f674",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 2001,
+   "temperature": 1.0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "d6cfcca77b1d65a15e00f706b7df412a7441d77f1840901cd969306f42c36afc",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  },
+  {
+   "prompt_tokens": 8001,
+   "temperature": 1.0,
+   "seed": 1234,
+   "tokens": 128,
+   "cached_tokens": 0,
+   "token_sha256": "04e53800830c798709e236520dda2f25ce26ef49765bc5181d5f9fcabe1155f1",
+   "drafted_equals_plain": "4 of 4 starts",
+   "head_equals_base": true,
+   "plain_drafted": 0
+  }
+ ],
+ "all_equal": true
+}
