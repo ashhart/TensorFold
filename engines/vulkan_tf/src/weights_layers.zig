@@ -31,6 +31,10 @@ pub const AffineQuantLayout = struct {
     words_per_row: usize,
     bits: usize,
     need_sb: usize,
+
+    pub fn canPackQk4(self: AffineQuantLayout, k: usize) bool {
+        return self.bits == 4 and (self.gs == 64 or self.gs == 128) and k % kpack.QK4_TILE_ELEMS == 0;
+    }
 };
 
 pub fn validateAffineQuantGeometry(
@@ -149,33 +153,20 @@ pub fn loadLinearFromTensors(
     const n: u32 = @intCast(expected_n);
     const k: u32 = @intCast(expected_k);
 
-    if (pctx.allow_pack and canon_key.len > 0) {
-        if (pctx.findCachedQk4(canon_key, expected_n, expected_k)) |ref| {
-            return .{
-                .kind = .qk4,
-                .w = ref,
-                .n = n,
-                .k = k,
-                .group_size = 64,
-                .scale_is_bf16 = false,
-                .bits = 4,
-            };
-        }
-    }
-
     if (s_opt != null and b_opt != null) {
         const s = s_opt.?;
         const b = b_opt.?;
         const geom = try validateAffineQuantGeometry(expected_n, expected_k, w_t.bytes.len, s, b);
 
         // Auto-pack 4-bit g64/g128 weights with K % 256 == 0 into 144-byte qk4_256 tiles on GPU.
-        if (pctx.allow_pack and geom.bits == 4 and (geom.gs == 64 or geom.gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
+        if (pctx.allow_pack and geom.canPackQk4(expected_k)) {
             const sc = try tensorAsScaleU16Bytes(arena.a, s);
             defer if (sc.owned) |ow| arena.a.free(ow);
             const bi = try tensorAsScaleU16Bytes(arena.a, b);
             defer if (bi.owned) |ow| arena.a.free(ow);
             if (sc.is_bf16 == bi.is_bf16) {
-                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, geom.gs, sc.is_bf16);
+                const ref = pctx.findCachedQk4(canon_key, expected_n, expected_k) orelse
+                    try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, geom.gs, sc.is_bf16);
                 return .{
                     .kind = .qk4,
                     .w = ref,
@@ -244,19 +235,6 @@ pub fn loadLinearLayer(
     const canon = std.fmt.bufPrint(&kb, "layers.{d}.{s}", .{ li, mod }) catch return error.NameTooLong;
     if (pctx.findTfq5(canon, expected_n, expected_k)) |tl| return tl;
     if (pctx.findTfq3(canon, expected_n, expected_k)) |tl| return tl;
-    if (pctx.allow_pack) {
-        if (pctx.findCachedQk4(canon, expected_n, expected_k)) |ref| {
-            return .{
-                .kind = .qk4,
-                .w = ref,
-                .n = @intCast(expected_n),
-                .k = @intCast(expected_k),
-                .group_size = 64,
-                .scale_is_bf16 = false,
-                .bits = 4,
-            };
-        }
-    }
 
     var b0: [160]u8 = undefined;
     var b1: [160]u8 = undefined;
