@@ -231,6 +231,11 @@ fn loadEnvControlVector(
     return cvec_mod.ControlVector.load(gpa, io, d, cfg.hidden, cfg.layers, spec);
 }
 
+/// ModelOpt NVFP4 can produce different KV rows when the same tokens are decoded or read as a prompt.
+pub fn snap_reply_compatible(target: *const be.MuseGlimmer) bool {
+    return target.engine.w.config.quant != .modelopt_nvfp4;
+}
+
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
     const m: *be.MuseGlimmer = @ptrCast(@alignCast(ptr));
     return snap.bound(&m.engine.w.config, m.engine.drafter, at);

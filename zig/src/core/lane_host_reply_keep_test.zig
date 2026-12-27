@@ -264,6 +264,31 @@ test "prompt_cache reply keep: multi-turn plain and drafted with rollback match 
     };
 }
 
+test "prompt_cache reply keep: keep the prompt with a pending first token but skip incompatible decoded rows" {
+    var prompt: [174]u32 = undefined;
+    for (&prompt, 0..) |*token, i| token.* = @intCast(100 + i);
+    const tail: [20]u32 = @splat(7);
+    for ([_]bool{ false, true }) |drafted| for ([_]u32{ 1, 32 }) |limit| {
+        const r = try Rig.open(t.allocator, drafted, true, true);
+        // Decode uses different arithmetic and a fresh prompt has no decoded intervals.
+        r.host.decoded_rows = false;
+        r.store.rules.allow_decoded_reply = false;
+        try r.host.start();
+        defer r.close(t.allocator);
+        const history: u32 = if (limit == 1) 0 else 128;
+        var first = try r.turn(1, &.{ .prompt = &prompt, .history_len = history, .max_tokens = limit, .drafts = drafted });
+        defer first.deinit();
+        try t.expectEqual(limit, first.tokens.items.len);
+        const next = try join3(t.allocator, &prompt, first.tokens.items, &tail);
+        defer t.allocator.free(next);
+        var reply = try r.turn(2, &.{ .prompt = next, .max_tokens = 6, .drafts = drafted });
+        defer reply.deinit();
+        try t.expectEqual(@as(usize, 6), reply.tokens.items.len);
+        try t.expectEqual(if (limit == 1) @as(u32, prompt.len) else history, reply.cached);
+        try checkCold(next, 6, true, &.{}, reply.tokens.items);
+    };
+}
+
 test "prompt_cache reply keep: salt, image/frame isolation, and dual-fit reasoning-strip fallback" {
     const rig = try Rig.open(t.allocator, false, false, true);
     rig.store.most = 2;
