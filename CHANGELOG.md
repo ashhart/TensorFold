@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer CUDA: with ModelOpt NVFP4 weights, the prompt cache no longer keeps reply-end snapshots that hold decoded rows, so a continued conversation gives the same greedy reply as a cold run; the prompt (and a reply still waiting on its first token) stays reusable, and other weight formats are unchanged (#12252). Thanks to @kelchm.
+
 - perf(vulkan/qwen4): group each rows batch's picked experts and launch each expert once over its gathered rows (one launch per expert instead of per pick), with byte-identical rows; add the vulkan-moe-probe-build device probe (Refs #3622, #12238). Thanks to @joshuaswarren.
 
 - core tests: queue the copied pair before the lane host starts (#12246). Thanks to @Bizuayeu.
