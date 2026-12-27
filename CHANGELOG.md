@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server WebSocket: unmask payloads in 16-byte SIMD blocks while preserving exact key phase across chunks and scalar tails (#12139). Thanks to @joshuaswarren.
+
 - Decode: bit-exact BF16 integer-key argmax across decode backends (Refs #11478) (#12027).
 
 - Server (tool parsing): preserve valid namespaced tool calls and closing tags inside quoted string arguments (#12182).
