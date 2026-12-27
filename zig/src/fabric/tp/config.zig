@@ -81,7 +81,7 @@ pub const Config = struct {
     roce_fallback: Fallback = .nccl,
     /// Four-rank neighbour relay only (TF_TP_ROCE_RELAY); mesh and two-rank defaults keep their wire.
     roce_relay: bool = false,
-    /// TF_TP_ROCE_RELAY_MAX_KB: gathers above this per-rank size stay on NCCL, without shrinking the slots.
+    /// TF_TP_ROCE_RELAY_MAX_KB: per-op relay limit; chunked ops up to TF_TP_ROCE_CHUNKED_KB fit if slot_bytes fits.
     roce_relay_max_bytes: usize = 64 * 1024,
     /// TF_TP_PLAN_LINK=rdma: the follower polls the plan socket this long before blocking (TF_TP_PLAN_SPIN_US).
     plan_spin_ns: u64 = 0,
