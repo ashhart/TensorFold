@@ -190,8 +190,7 @@ pub const Experts = struct {
     }
 };
 
-/// Counting-sorts pick slots by expert so each picked expert launches once; order then
-/// holds the slots of each group contiguously starting at `starts[expert]`.
+/// Counting-sorts pick slots by expert so each picked expert launches once per batch.
 fn group(host_ids: []const i32, order: []u32, starts: *[experts + 1]u32) void {
     var counts: [experts]u32 = @splat(0);
     for (host_ids) |id| counts[@intCast(id)] += 1;
