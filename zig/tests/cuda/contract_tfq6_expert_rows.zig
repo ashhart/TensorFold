@@ -1,4 +1,4 @@
-//! TFQ A16 routed experts for a window on CUDA: every row's outputs bit-equal to its own one-row launch.
+//! TFQ routed experts for a window on CUDA, A16 and A8: every row's outputs bit-equal to its own one-row launch.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -14,14 +14,14 @@ const rate_x2 = 8;
 const max_slots = 32;
 const plan_slots = 512; // 64 rows of 8 picks, the most a plan lists
 
-/// A shard of gated experts in random codes, gate and up `inter` x `dims`, down `dims` x `inter`.
-fn shard(a: std.mem.Allocator, seed: u64, inter: u32) ![]u8 {
+/// Gated experts in random codes, gate and up `inter` x `dims`, down `dims` x `inter`; up takes `up_x2` half bits.
+fn shard(a: std.mem.Allocator, seed: u64, inter: u32, up_x2: u32) ![]u8 {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
     const total = experts * 3;
     const metas = try a.alloc(tfq6.Tfp6TensorMeta, total);
     defer a.free(metas);
-    const wc: usize = @intCast(try tfq6.tensorU32Words(dims, inter, rate_x2));
+    const wc: usize = @intCast(try tfq6.tensorU32Words(dims, inter, @max(rate_x2, up_x2)));
     const sc_n: usize = @intCast(tfq6.matScales(dims, inter));
     const words = try a.alloc(u32, total * wc);
     defer a.free(words);
@@ -40,14 +40,14 @@ fn shard(a: std.mem.Allocator, seed: u64, inter: u32) ![]u8 {
         m.c = if (j == 2) inter else dims;
         m.orig_r = m.r;
         m.orig_c = m.c;
-        m.rate_x2 = rate_x2;
+        m.rate_x2 = if (j == 1) up_x2 else rate_x2;
         m.flags = tfq6.flag_has_su | tfq6.flag_has_sv;
         m.sc_off = @intCast(i * sc_n);
         m.su_off = @intCast(i * (dims + inter));
         m.sv_off = m.su_off + m.c;
         m.word_off = i * wc;
-        m.word_count = wc;
-        m.weight_xxh64 = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(words[i * wc ..][0..wc]));
+        m.word_count = try tfq6.tensorU32Words(dims, inter, m.rate_x2);
+        m.weight_xxh64 = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(words[i * wc ..][0..@intCast(m.word_count)]));
         metas[i] = m;
     };
     const off_meta: u64 = 64;
@@ -96,8 +96,8 @@ fn upload(a: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8, inter:
     };
 }
 
-/// How a window runs; `shifted` and `plan_shifted` are controls that read the next slot's picks.
-const Kind = enum { group, solo, split, shifted, plan, plan_shifted };
+/// How a window runs; `shifted`, `plan_shifted` and `a8_shifted` are controls that read the next slot's picks.
+const Kind = enum { group, solo, split, shifted, plan, plan_shifted, a8, a8_shifted };
 
 const Fix = struct {
     a: std.mem.Allocator,
@@ -130,8 +130,8 @@ const Fix = struct {
         const xo = f.x.ptr + r * dims * 2;
         const po = f.picks.ptr + r * top_k * 4;
         const eo = f.ey.ptr + r * top_k * dims * f.size();
-        var w = f.ws(1, top_k, wide);
-        w.fp32 = f.planned;
+        var w = if (f.l.prefers_a8) f.planWs() else f.ws(1, top_k, wide);
+        w.fp32 = f.planned or f.l.prefers_a8;
         try moe.launchMoe(f.k, f.s, f.l, xo, dims, po, top_k, eo, top_k, 1, top_k, .swiglu_plain, 0, 0, false, !f.planned, w);
     }
 
@@ -150,6 +150,10 @@ const Fix = struct {
             .plan, .plan_shifted => {
                 const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .plan_shifted)) * 4;
                 try plan.launch(f.k, f.s, f.l, f.x.ptr, dims, picks, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, f.planWs());
+            },
+            .a8, .a8_shifted => {
+                const picks = f.picks.ptr + @as(u64, @intFromBool(kind == .a8_shifted)) * 4;
+                try moe.launchMoe(f.k, f.s, f.l, f.x.ptr, dims, picks, top_k, f.ey.ptr, top_k, rows, top_k, .swiglu_plain, 0, 0, false, true, f.planWs());
             },
         }
     }
@@ -212,7 +216,7 @@ fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
 
 /// Windows of 1-32 slots on a narrow layer (gate and up split) and a wide one, with NaN and infinities in x.
 fn layer(f: *Fix, inter: u32) !void {
-    const own = try shard(f.a, 0x7166 + inter, inter);
+    const own = try shard(f.a, 0x7166 + inter, inter, rate_x2);
     defer f.a.free(own);
     var owned = try upload(f.a, f.d, own, inter);
     defer owned.deinit();
@@ -246,12 +250,27 @@ fn layer(f: *Fix, inter: u32) !void {
     try check.expect(ok, "tfq6-expert-rows: 33 slots were not refused", .{});
 }
 
+/// A8 windows of 2-16 rows on a narrow layer and a wide one, gate and up at unlike rates.
+fn a8Layer(f: *Fix, inter: u32) !void {
+    const own = try shard(f.a, 0xa8 + inter, inter, 11);
+    defer f.a.free(own);
+    var owned = try upload(f.a, f.d, own, inter);
+    defer owned.deinit();
+    f.l = owned.layer;
+    f.l.prefers_a8 = true;
+    f.a.free(try fill(f, 0xa8 + inter, false));
+    for ([_]struct { usize, u32 }{ .{ 2, 8 }, .{ 4, 8 }, .{ 3, 10 }, .{ 8, 8 }, .{ 16, 8 } }) |sh| try f.case(.a8, sh[0], sh[1], false);
+    try f.case(.a8_shifted, 1, 8, true);
+    try f.case(.a8_shifted, 4, 8, true);
+}
+
 /// `tf-cuda-test tfq6-expert-rows`: grouped, planned, one-launch windows and split vs one-row launches.
 pub fn run(gpu: check.Gpu) !void {
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
     var k = try cuda.tfq6.Kernels.load(gpu.d);
     defer k.unload();
+    try k.reserveMoeBatch(plan_slots);
     var x = try cuda.DeviceBuffer.alloc(gpu.d, plan_slots * dims * 2);
     defer x.free();
     var picks = try cuda.DeviceBuffer.alloc(gpu.d, plan_slots * 2 * 4);
@@ -263,6 +282,8 @@ pub fn run(gpu: check.Gpu) !void {
     var f: Fix = .{ .a = gpu.gpa, .d = gpu.d, .k = &k, .s = s, .l = undefined, .x = x, .picks = picks, .ey = ey, .act = act };
     try layer(&f, 256);
     try layer(&f, 1536);
+    try a8Layer(&f, 256);
+    try a8Layer(&f, 1536);
     const t = f.t;
     std.debug.print("SUMMARY tfq6 expert rows {d} cases: {d} equal the one-row launches, {d} differ; {d} controls: {d} red as planted, {d} missed\n", .{ t.cases, t.passed, t.cases - t.passed, t.controls, t.red, t.controls - t.red });
     if (t.passed != t.cases or t.red != t.controls) return error.TestFailed;
