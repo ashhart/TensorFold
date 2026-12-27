@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(tokenizer): cache byte-level reply pieces at load (#12127). Thanks to @joshuaswarren.
+
 - Qwen3.5 CPU: fuse the gated delta recurrence into SIMD tiles with the same terms and reduction order (#12125). Thanks to @joshuaswarren.
 
 - Lanes: skip blocks of staged logit penalties that hold no entry for the row (#12124). Thanks to @joshuaswarren.
