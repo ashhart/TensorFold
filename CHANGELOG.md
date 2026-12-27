@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(vulkan_tf): SIMD LBF11 codec and slice-by-8 CRC32 (1.70x-3.80x) (#12140). Thanks to @joshuaswarren.
+
 - Flash Next: pack lane scale pairs with a 4x4 vector transpose and tile lane weights in cache-sized strips, writing all-tiled runs straight into the output with unchanged packed bytes (#12154). Thanks to @joshuaswarren.
 
 - Server WebSocket: unmask payloads in 16-byte SIMD blocks while preserving exact key phase across chunks and scalar tails (#12139). Thanks to @joshuaswarren.
