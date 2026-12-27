@@ -1,6 +1,8 @@
 //! Reads a cataloged NVFP4 expert from the checkpoint's own files, past the OS file cache (Darwin).
 const std = @import("std");
-const fsr = @import("core").fsr;
+const builtin = @import("builtin");
+const core = @import("core");
+const fsr = core.fsr;
 const catalog = @import("expert_catalog.zig");
 
 /// A reader for `fsr.arena`: the shards in the catalog's order, then one virtual file of its split runs.
@@ -13,6 +15,25 @@ pub const Source = struct {
     const queue = 64;
     /// Experts the read-ahead worker takes at a time.
     pub const ahead_batch = 4;
+
+    /// Its own descriptors of `shards`; refused unless each path is still the checkpoint's file at its opened length.
+    pub fn open(a: std.mem.Allocator, shards: []const core.safetensors.File, splits: []const catalog.Split) !Source {
+        const files = try a.alloc(fsr.file.File, shards.len);
+        errdefer a.free(files);
+        var opened: usize = 0;
+        errdefer for (files[0..opened]) |f| f.close();
+        for (shards, files) |*shard, *f| {
+            f.* = try .open(shard.path);
+            opened += 1;
+            const size = if (shard.lazy) |lazy| lazy.size else shard.map.memory.len;
+            if (f.size != size or !try sameFile(shard.file.handle, f.fd)) return error.CheckpointChanged;
+        }
+        return .{ .files = files, .splits = splits };
+    }
+    pub fn close(s: Source, a: std.mem.Allocator) void {
+        for (s.files) |f| f.close();
+        a.free(s.files);
+    }
 
     pub fn fileSize(s: Source, which: usize) !u64 {
         if (which == s.files.len) {
@@ -59,3 +80,10 @@ pub const Source = struct {
         while (at < n) : (at += queue) try fsr.io_macos.readManyWide(queue, s.files, reads[at..@min(n, at + queue)], stats);
     }
 };
+
+fn sameFile(x: std.c.fd_t, y: std.c.fd_t) !bool {
+    if (comptime !builtin.os.tag.isDarwin()) return error.FsrNeedsMacOS;
+    var of: [2]std.c.Stat = undefined;
+    for (&of, [_]std.c.fd_t{ x, y }) |*stat, fd| if (std.c.fstat(fd, stat) != 0) return error.StatFailed;
+    return of[0].dev == of[1].dev and of[0].ino == of[1].ino;
+}

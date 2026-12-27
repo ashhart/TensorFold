@@ -137,6 +137,8 @@ pub const exlr8_dense_gpu = @import("core/exlr8_dense_gpu.zig");
 pub const exlr8_prompt = @import("core/exlr8_prompt.zig");
 /// The two-Mac pair seam's row split: the transport, its layout and the one-Mac Loopback the stage-2 checks use.
 pub const pair_rows = @import("core/pair_rows.zig");
+/// Bounded expert residency on uncached files (core/fsr), for the families built outside this module.
+pub const fsr = @import("core/fsr/fsr.zig");
 pub const pair_rows_layout = @import("core/pair_rows_layout.zig");
 pub const glm_dsa = @import("families/glm_dsa/glm_dsa.zig");
 /// DeepSeek-V4.1's Metal family in one export: tf.dsv41_metal.NAME (families/deepseek_v41/metal/contract_exports.zig).
