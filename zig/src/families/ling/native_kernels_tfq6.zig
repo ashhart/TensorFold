@@ -237,25 +237,8 @@ test "Ling TFQ6 experts: a round's forms take every slot size its plan can write
     };
 }
 
-/// A window's product from `x` to `out` that runs beside the first three steps of `experts`; `rot` is its scratch.
-pub const Beside = struct {
-    m: *const native.Matrix,
-    x: Ref,
-    rot: Ref,
-    out: Ref,
-
-    fn step(b: *const Beside, p: *const Pipes, e: mtl.ComputeEncoder, rows: u32, at: u2) void {
-        const sums = b.rot.at(@as(usize, rows) * b.m.at.c * 4);
-        switch (at) {
-            0 => p.rotateInput(e, b.m, b.x, b.rot, rows, b.m.at.orig_c),
-            1 => p.split(e, b.m, b.rot, sums, rows),
-            else => p.splitOut(e, b.m, sums, b.out, rows, b.m.at.orig_r),
-        }
-    }
-};
-
-/// Every routed expert of one layer: `x` BF16 rows in, the weighted sum plus `shared` out. Ends without a barrier.
-pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts, x: Ref, picks: Ref, weights: Ref, shared: Ref, beside: ?Beside, out: Ref, s: Scratch, c: Call) void {
+/// Every routed expert of one layer, with `beside` in its first five steps; it ends without a barrier.
+pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts, x: Ref, picks: Ref, weights: Ref, shared: Ref, beside: anytype, out: Ref, s: Scratch, c: Call) void {
     const n = c.rows * c.topk;
     const most = mostPairs(c.rows, n);
     const slots = if (most < n) n else @min(n, c.experts);
@@ -265,7 +248,7 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts,
     const signs = Ref{ .buf = w.buf, .off = w.signs };
     const desc = Ref{ .buf = w.desc };
 
-    if (beside) |*b| b.step(p, e, c.rows, 0);
+    if (beside) |*b| b.step(e, 0);
     e.setPipeline(p.plan);
     bind(e, .{ picks, s.slots, s.nslots, s.pairs, s.where });
     e.setValue(PlanArgs{ .pairs = n, .experts = c.experts, .most = most }, 5);
@@ -273,14 +256,14 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts,
     e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
     e.barrier();
 
-    if (beside) |*b| b.step(p, e, c.rows, 1);
+    if (beside) |*b| b.step(e, 1);
     e.setPipeline(p.prep);
     bind(e, .{ x, s.slots, s.nslots, s.pairs, desc, signs, s.x_gate, s.x_up });
     e.setValue(a, 8);
     e.dispatchGroups(mtl.Size.of(c.hidden / 128, slots, 1), mtl.Size.of(32, 1, 1));
     e.barrier();
 
-    if (beside) |*b| b.step(p, e, c.rows, 2);
+    if (beside) |*b| b.step(e, 2);
     if (w.window) {
         e.setPipeline(p.window_gate_up);
         bind(e, .{ words, scales, desc, s.slots, s.nslots, s.x_gate, s.x_up, s.gate_up });
@@ -294,12 +277,14 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts,
     }
     e.barrier();
 
+    if (beside) |*b| b.step(e, 3);
     e.setPipeline(p.swiglu);
     bind(e, .{ s.gate_up, s.pairs, picks, desc, signs, s.act });
     e.setValue(a, 6);
     e.dispatchGroups(mtl.Size.of(c.inter / 128, n, 1), mtl.Size.of(32, 1, 1));
     e.barrier();
 
+    if (beside) |*b| b.step(e, 4);
     if (w.window) {
         e.setPipeline(p.window_down);
         bind(e, .{ words, scales, desc, s.slots, s.nslots, s.act, s.down });
