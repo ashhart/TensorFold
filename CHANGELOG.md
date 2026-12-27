@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(vulkan/qwen4): group each rows batch's picked experts and launch each expert once over its gathered rows (one launch per expert instead of per pick), with byte-identical rows; add the vulkan-moe-probe-build device probe (Refs #3622, #12238). Thanks to @joshuaswarren.
+
 - core tests: queue the copied pair before the lane host starts (#12246). Thanks to @Bizuayeu.
 
 - metal: Muse Glimmer 1.5 greedy grammar-masked draws apply the grammar mask and take the argmax on the GPU inside the command buffer; sampled draws stay on the host and tokens match main (#10964). Thanks to @mrv777.
