@@ -56,6 +56,8 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
+- GLM on CUDA: a prompt chunk's TFQ v6 experts transform and quantize each input once, not once for every 128 outputs; GLM-5.4's prompts are 14 to 16% faster on three GB10s and the output is unchanged (#12232).
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
