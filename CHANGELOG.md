@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(lanes): find suffix-graft candidates in one shared scan of the context instead of one scan per match length, stopping at the proposal cap as before; proposals are unchanged (11.2x-13.1x at 65,536 tokens with the default match length of 8) (#12152). Thanks to @joshuaswarren.
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
