@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(qwen4): opt-in `TF_QWEN4_PLE_POPULATE=1` prefaults the mapped FP8 PLE n-gram table once at Linux CUDA load with `MADV_POPULATE_READ`; rows and tokens are unchanged, and it is refused by name with `TF_QWEN4_PLE_HOST_MIB` or `TF_PLE_READAHEAD=0` (#8441). Thanks to @jschmied.
+
 - perf(vision): decode Qwen vision NVFP4 weights through a per-call table of the 256 x 16 scale-code bf16 products, bit-exact with the per-element products (#12091). Thanks to @joshuaswarren.
 
 - perf(cache): carry `prefix_matches` down radix-tree eviction walks instead of re-walking ancestors per state (#12096). Thanks to @joshuaswarren.
