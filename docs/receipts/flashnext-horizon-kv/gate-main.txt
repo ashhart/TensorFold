@@ -1,0 +1,77 @@
+$ tf-flashnext-horizon MODEL /tmp/horizon --ple-on-ssd  # main at d6f5e625cd1e3e18f61994b979c77bfd95a1c890
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD true
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime true, prompts in two segments false, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS: 0 failed
+
+$ tf-flashnext-horizon MODEL /tmp/horizon  # main at d6f5e625cd1e3e18f61994b979c77bfd95a1c890
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD false
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime false, prompts in two segments true, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS: 0 failed
+
+$ tf-flashnext-horizon MODEL /tmp/horizon --ple-on-ssd  # main at 280db243dda97ab5b34641ae2db30e8b9a73b49c
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD true
+info: flash next FSR plan: PLE rows on SSD, bounded staging charge 20459520 bytes; uncached pread
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime true, prompts in two segments false, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS: 0 failed
+
+$ tf-flashnext-horizon MODEL /tmp/horizon  # main at 280db243dda97ab5b34641ae2db30e8b9a73b49c
+context 16384, window 12288, prompt 13312, 32 tokens a reply, states kept at 12256 and 12800, n-gram table on SSD false
+info: flashnext: Neural Engine shared-expert share requested_columns=0 loaded_columns=0 loaded=false exact_output_qualified=false
+without the flag: FSR runtime false, prompts in two segments true, scale index false
+digest long prompt, attention at its last rows: 600e76f9182983db
+digest long prompt, fresh: e33057b09bf5bc20
+digest long prompt, restored: e33057b09bf5bc20
+digest a alone: e1c9d9383265d695
+digest b alone: 30e755442e5033d3
+digest a in shared rounds: e1c9d9383265d695
+digest b in shared rounds: 30e755442e5033d3
+digest whole state after the long prompt: 0f420511a13b18ea
+digest whole state after a: 8eb9f8485091e9cb
+digest whole state after b: d9647162066d70b8
+PASS without the flag, long prompt: restored equals fresh: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, a: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS without the flag, b: in shared rounds equals alone: 32 rows; differing tokens 0, logits 0, attention 0; not finite 0; largest KL 0
+PASS: 0 failed

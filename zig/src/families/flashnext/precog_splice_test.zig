@@ -46,6 +46,7 @@ const Fixture = struct {
         self.model.state = 0;
         self.model.state_row = 0;
         self.model.marks = null;
+        self.model.horizon = null; // reset reads it; undefined here would be a stray pointer
         self.model.ple.eos = 7;
         self.model.ple.hist = .{ 7, 7 };
         self.model.ple.cin = try allocBuf(self.run.device, cin_bytes);

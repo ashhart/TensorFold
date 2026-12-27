@@ -285,18 +285,22 @@ test "stage rounds: a stream that ends mid-pipe is released only once the rounds
     try expectToday(&r, &four);
 }
 
-test "stage rounds: half a pair, k = 0 or a grow hook is refused by name before any round runs" {
-    const Grow = struct {
+test "stage rounds: half a pair, k = 0, a grow or a ready hook is refused by name before any round runs" {
+    const Hook = struct {
         fn grow(_: *anyopaque, _: be.Window) bool {
             return true;
         }
+
+        fn ready(_: *anyopaque, _: be.Window) anyerror!void {}
     };
-    for ([_]anyerror{ error.StageVerifyHalf, error.StageVerifyDepth, error.StageVerifyGrow }) |want| {
+    const wants = [_]anyerror{ error.StageVerifyHalf, error.StageVerifyDepth, error.StageVerifyGrow, error.StageVerifyGrow };
+    for (wants, 0..) |want, case| {
         var r: Rig = undefined;
         try r.init(true, if (want == error.StageVerifyDepth) 0 else 2, .whole);
         defer r.deinit();
         if (want == error.StageVerifyHalf) r.t.vt.verify_complete = null;
-        if (want == error.StageVerifyGrow) r.t.vt.grow = Grow.grow;
+        if (case == 2) r.t.vt.grow = Hook.grow;
+        if (case == 3) r.t.vt.ready = Hook.ready;
         if (want == error.StageVerifyDepth) r.e.backend.rounds_in_flight = 0;
         for (four[0..2]) |c| try r.e.addStream(try r.stream(c));
         try std.testing.expectError(want, r.e.step());

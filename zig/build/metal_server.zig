@@ -153,5 +153,13 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "kernel_sources", .module = engine.import_table.get("kernel_sources").? } },
     }) });
     b.step("tf-flashnext-batch", "Flash Next shared rounds against fresh legacy replies with prompt admission and cancellation").dependOn(&b.addInstallArtifact(batch, .{}).step);
+    const paged = b.addExecutable(.{ .name = "tf-flashnext-horizon", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/flashnext_horizon.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+    }) });
+    b.step("tf-flashnext-horizon", "Flash Next --horizon-kv against the same engine without it: tokens, logits, attention rows and whole states").dependOn(&b.addInstallArtifact(paged, .{}).step);
     return exe;
 }

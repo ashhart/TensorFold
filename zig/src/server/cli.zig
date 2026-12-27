@@ -152,6 +152,8 @@ pub const flags = [_]Flag{
     .{ .name = "--mlx-cache-gib" },
     .{ .name = "--ssd-experts", .native = builtin.os.tag == .macos },
     .{ .name = "--ple-on-ssd", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--horizon-kv", .path = true, .native = builtin.os.tag == .macos },
+    .{ .name = "--horizon-window", .native = builtin.os.tag == .macos },
     .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos or builtin.os.tag == .linux },
     .{ .name = "--no-update-check", .kind = .store_true, .native = true },
     .{ .name = "--backend", .choices = &.{ "auto", "mlx", "cuda", "rocm", "vulkan", "cpu" }, .native = true, .native_values = backend_values },

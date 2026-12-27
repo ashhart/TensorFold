@@ -6,6 +6,7 @@ const ks = @import("kernel_sources");
 const segments = @import("../../core/segments.zig");
 const tpm = @import("tp.zig");
 const mark_slots = @import("marks.zig");
+const horizon = @import("horizon.zig");
 const variants = fz.variants;
 const Tp2 = fz.Tp2;
 const vis_prompt = fz.vis_prompt;
@@ -61,7 +62,8 @@ pub fn prep(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const u32, 
     }
     if (m.vis) |v| v.positions(pos, rows, b.pos.b.slice(i32, PMAX), b.pos3.b.slice(i32, 3 * PMAX)); // an image prompt
     const kvm = b.kvmeta.b.slice(u32, 3);
-    kvm[0], kvm[1], kvm[2] = .{ @intCast(pos), @intCast(m.cap), @intCast(rows) };
+    if (pos + rows > m.kvFrom() + m.kvCap()) return error.ContextFull;
+    kvm[0], kvm[1], kvm[2] = .{ @intCast(pos - m.kvFrom()), @intCast(m.kvCap()), @intCast(rows) };
     b.rows.b.slice(i32, 1)[0] = @intCast(rows);
     const pp = &m.ple;
     const seq = try gpa.alloc(i64, 2 + rows);
@@ -179,10 +181,11 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             r.enc.dispatchThreads(mtl.Size.of(256, sh.heads + sh.kv_heads + sh.index_heads, rows), mtl.Size.of(256, 1, 1));
             if (!r.serial) r.enc.barrier();
         } else try r.callRows("q4_attn_prep@att", rows, &.{ b.p, b.pos, L.qn, L.kn, L.iqn, t.eps, t.log2base }, &.{ b.q, b.kout, b.iq }, null);
-        p.bind(r.kv_pipe, &.{ b.kout, b.p, L.keys, L.vals, L.raw, b.kvmeta });
+        p.bind(r.kv_pipe, &.{ b.kout, b.p, L.keys, L.vals, L.raw.at(m.kvFrom() * sh.index_kv_heads * sh.index_dim * 2), b.kvmeta });
         r.enc.dispatchThreads(mtl.Size.of(512 * rows, 1, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
         const sparse = p.sel != null and p.sel.?.meta(s.pos, rows);
+        const kv = horizon.View.of(m, i);
         if (sparse and p.skip & 1024 != 0) {
             // timing knock-out: no attention for chunks with rows past the dense range
         } else if (p.fast_attn and p.sel != null and p.skip & 4 == 0) {
@@ -192,8 +195,9 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
                 defer sl.nax_scores = null;
                 try sl.encodeAt(r, L, b.iq, t.eps, t.log2base, s.pos, rows, m.bpos);
             }
-            p.bind(p.sattn, &.{ b.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, b.p, t.scale });
-            const cap: i32 = @intCast(m.cap);
+            try horizon.stage(m, i, if (sparse) sl else null, s.pos + rows, rows);
+            p.bind(p.sattn, &.{ b.q, kv.keys, kv.vals, sl.keys, sl.counts, sl.sparse, b.p, t.scale });
+            const cap: i32 = @intCast(kv.cap);
             r.enc.setBytes(std.mem.asBytes(&cap), 8);
             r.enc.setBuffer(b.aout.b, b.aout.off, 9);
             r.enc.dispatchThreads(mtl.Size.of(rows * 128, sh.kv_heads, 1), mtl.Size.of(128, 1, 1));
@@ -201,15 +205,20 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
         } else if (sparse) {
             var sl = &p.sel.?;
             try sl.encodeAt(r, L, b.iq, t.eps, t.log2base, s.pos, rows, m.bpos);
+            try horizon.stage(m, i, sl, s.pos + rows, rows);
             try p.partials();
             const dense_ids = r.shapes.get("IDS_shape").?;
+            const window_shape = r.shapes.get("Kc_shape").?;
             try r.shapes.put(r.arena, "IDS_shape", sl.ids_shape);
-            try r.callRows("q4_attn_parts#[24, 256]", rows, &.{ b.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ b.po, b.pm }, null);
+            try r.shapes.put(r.arena, "Kc_shape", kv.shape orelse window_shape);
+            try r.callRows("q4_attn_parts#[24, 256]", rows, &.{ b.q, kv.keys, kv.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ b.po, b.pm }, null);
             try r.shapes.put(r.arena, "IDS_shape", dense_ids);
+            try r.shapes.put(r.arena, "Kc_shape", window_shape);
             try r.callRows("q4_attn_merge_gate#[24, 16, 256]", rows, &.{ b.po, b.pm, b.p }, &.{b.aout}, null);
         } else if (p.skip & 4 == 0) {
-            p.bind(p.attn256, &.{ b.q, L.keys, L.vals, b.p });
-            const ap = [4]i32{ @intCast(rows), @intCast(s.pos + rows), @intCast(s.pos), @intCast(m.cap) };
+            try horizon.stage(m, i, null, s.pos + rows, rows);
+            p.bind(p.attn256, &.{ b.q, kv.keys, kv.vals, b.p });
+            const ap = [4]i32{ @intCast(rows), @intCast(s.pos + rows), @intCast(s.pos), @intCast(kv.cap) };
             r.enc.setBytes(std.mem.asBytes(&ap), 4);
             r.enc.setBuffer(t.scale.b, t.scale.off, 5);
             r.enc.setBuffer(b.aout.b, b.aout.off, 6);

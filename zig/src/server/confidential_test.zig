@@ -75,6 +75,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
     }
     // GPU-only flags use direct Args here: this native host build does not serve all of them.
     try t.expectEqualStrings("--checkpoint-slots", confidential.kept(.{ .confidential = true, .checkpoint_slots = 1 }).?);
+    try t.expectEqualStrings("--horizon-kv", confidential.kept(.{ .confidential = true, .horizon_kv = "/tmp/horizon" }).?);
     try t.expectEqualStrings("--fsr-route-trace", confidential.kept(.{ .confidential = true, .fsr_trace = "/tmp/trace" }).?);
     // security: workspaces, media jobs and the remote prefill links keep or send request content as well
     const sent = [_]struct { []const u8, cli.Args }{

@@ -42,8 +42,13 @@ pub fn begin(b: anytype, stream: *lanes.Stream, preferred: ?usize) !fill.State {
     if (stream.reuse.saved) |saved| {
         const state = savedState(b, saved);
         if (state.at < prompt.len and state.at < s.m.cap) {
-            try snap.restore(b.e, state);
-            stream.cached = @intCast(state.at);
+            if (snap.restore(b.e, state)) stream.cached = @intCast(state.at) else |err| switch (err) {
+                error.HorizonClone, error.HorizonOpen, error.HorizonUnlink => { // no copy: read the prompt again
+                    stream.reuse_failed = true;
+                    stream.reuse_error = err;
+                },
+                else => return err,
+            }
         } else stream.reuse_failed = true;
     }
     if (stream.external_splice.active()) {
@@ -113,6 +118,7 @@ pub fn chunk(b: anytype, stream: *lanes.Stream, i: usize, at: u32, n: u32) !void
         n_in += 1;
     };
     const hist0 = s.m.ple.hist; // the two tokens before the call: a passed mark's n-gram history follows from them
+    try @import("horizon.zig").room(&s.m, n);
     s.first = try fz.Prompt.chunkMarked(ps[0..call.parts], &s.m, b.gpa, prompt[at..end], inside[0..n_in]);
     if (end == prompt.len and stream.grammar != null) try b.grammar.keepFirst(b.gpa, i, b.sessions.len, s.m.t.logits);
     // Draw before head work can replace the final target row's logits.
