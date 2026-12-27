@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core tests: queue the copied pair before the lane host starts (#12246). Thanks to @Bizuayeu.
+
 - server: preserve tool argument text for invalid Python integer separators (#12245). Thanks to @amir-ag.
 
 perf(ling): assemble GGUF MLA weights without copying dense inputs
