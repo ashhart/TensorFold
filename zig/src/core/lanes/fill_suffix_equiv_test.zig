@@ -51,6 +51,32 @@ fn periodic(a: std.mem.Allocator, period: []const u32, len: usize) ![]u32 {
     return out;
 }
 
+test "suffix candidates stop at the cap on long short-period loops" {
+    const pattern = [_]u32{ 1, 2, 3, 4 };
+    for (1..5) |period| {
+        const ctx = try periodic(gpa, pattern[0..period], 65536);
+        defer gpa.free(ctx);
+        // Eight nearby matches fit; indexing the entire loop does not.
+        var buffer: [4096]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+        const got = try fill.suffixCandidates(fixed.allocator(), ctx, 16, 4, 32, 8);
+        defer fill.freeProposals(fixed.allocator(), got);
+        try std.testing.expectEqual(8, got.len);
+        for (got, 1..) |p, i| try std.testing.expectEqualSlices(u32, ctx[ctx.len - i * period ..], p.tokens);
+    }
+}
+
+fn checkSuffixAllocations(a: std.mem.Allocator) !void {
+    const ctx: [64]u32 = @splat(1);
+    const got = try fill.suffixCandidates(a, &ctx, 16, 4, 32, 8);
+    defer fill.freeProposals(a, got);
+    try std.testing.expectEqual(8, got.len);
+}
+
+test "suffix candidates clean up on allocation failure" {
+    try std.testing.checkAllAllocationFailures(gpa, checkSuffixAllocations, .{});
+}
+
 test "suffix candidates match the per-length rescan on periodic contexts" {
     const periods = [_][]const u32{ &.{1}, &.{ 7, 3 }, &.{ 5, 5, 9, 2 }, &.{ 1, 2, 3, 4, 5, 6, 7 } };
     for (periods) |p| {
