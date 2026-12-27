@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: Kolibri-1 keeps prompts as shared pool pages by default on paged loads with exact tails so turns resume at the saved row (TF_KV_SHARE=0 restores copies; Kolibri 1.1 stays opt-in) (#12130). Thanks to @jschmied.
+
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
 ## 1.5.0
