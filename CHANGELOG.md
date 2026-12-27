@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- test(server): media-job host tests wait for lease release in 1 ms sleep steps with a 2 s bound matching waitUnloaded instead of Thread.yield loops (#12216). Thanks to @Bizuayeu.
+
 - qwen3_5(cuda): store a pool lane's recurrent and tail state as pieces on any whole pages of its lease without requiring a contiguous run (#2939). Thanks to @jschmied.
 
 - perf(lanes): find suffix-graft candidates in one shared scan of the context instead of one scan per match length, stopping at the proposal cap as before; proposals are unchanged (11.2x-13.1x at 65,536 tokens with the default match length of 8) (#12152). Thanks to @joshuaswarren.
