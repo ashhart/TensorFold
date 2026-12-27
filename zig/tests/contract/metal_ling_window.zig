@@ -217,7 +217,7 @@ pub const Probe = struct {
                 p.y = try random(rng, a, s.rows * s.k);
                 p.w = try random(rng, a, s.k);
                 if (fill == .stress) for ([_][]u16{ p.x, p.y }) |v| whole(rng, v, 16);
-                if (fill == .nonfinite) for (put, 0..) |v, r| {
+                if (fill == .nonfinite) for (put[0..@min(put.len, s.rows)], 0..) |v, r| {
                     p.y[r * s.k + 77 * (r + 1)] = v;
                 };
                 p.in[0] = try p.rig.input(std.mem.sliceAsBytes(p.y));
@@ -240,7 +240,7 @@ pub const Probe = struct {
                         p.w[n * s.k + h + i] = c.toBf16(-v);
                     };
                 }
-                if (fill == .nonfinite) for (put, 0..) |v, r| {
+                if (fill == .nonfinite) for (put[0..@min(put.len, s.rows)], 0..) |v, r| {
                     p.x[r * s.k + 77 * (r + 1)] = v;
                 };
                 p.in[0] = try p.rig.input(std.mem.sliceAsBytes(p.x));
@@ -274,7 +274,8 @@ pub const Probe = struct {
             @memset(p.qlat, 0);
             whole(rng, p.w, 64);
         }
-        if (fill == .nonfinite) for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }, 0..) |v, r| {
+        const planted = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) };
+        if (fill == .nonfinite) for (planted[0..@min(planted.len, s.rows)], 0..) |v, r| {
             p.x[(r * HEADS + 3 + 9 * r) * QD + 128 + 63] = c.toBf16(v);
             p.qlat[(r * HEADS + 40 + r) * LAT + 100] = v;
         };
