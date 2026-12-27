@@ -40,7 +40,6 @@ fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
         try t.expectEqual(rank * slot * 4096 * 2, p.x);
         try t.expectEqual(rank * slot * 1024 * 2, p.qrn);
         try t.expectEqual(m * 32 * 512 * 2, p.o[1]);
-        try t.expectEqual(m * 512 * 16 * 4, p.z_stride);
         try t.expectEqual(m * 4096 * 4, p.wb_stride);
         for (0..m) |r| {
             const absolute = p0 + rank * slot + r;
@@ -98,11 +97,9 @@ test "HCA rows: reject shifted row, alias, whole-batch stride and mismatched exc
     var alias = good;
     alias.o[1] = alias.o[0];
     try t.expectError(error.InvalidRows, alias.validate(2048, 448, 1));
-    inline for (.{ "z_stride", "wb_stride" }) |name| {
-        var p = good;
-        @field(p, name) *= 2;
-        try t.expectError(error.InvalidRows, p.validate(2048, 448, 1));
-    }
+    var wide = good;
+    wide.wb_stride *= 2;
+    try t.expectError(error.InvalidRows, wide.validate(2048, 448, 1));
     const odd = try rows.plan(2001, 448, 1);
     inline for (.{ "first", "count", "slot" }) |name| {
         var p = odd;

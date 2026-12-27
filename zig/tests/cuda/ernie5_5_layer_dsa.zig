@@ -89,7 +89,7 @@ fn rankBufs(r: Rank) fam.forward.DsaRankBufs {
 fn splitPass(k: fam.forward.Kernels, x: fam.forward.SplitKernels, s: cuda.Stream, cfg: *const fam.config.Config, w: *const fam.weights.Dsa, b: fam.forward.DsaBufs, rk: []const Rank, sb: fam.forward.SplitBufs, out: u64, no_reduce: bool) !void {
     for (rk, 0..) |r, i| try fam.forward.dsaRankFront(k, x, s, cfg, w, b, rankBufs(r), sb, i, T);
     if (!no_reduce) try fam.forward.sumZ(k, s, sb, T * vd * vr);
-    for (rk, 0..) |r, i| try fam.forward.dsaRankBack(k, x, s, cfg, w, b, rankBufs(r), sb, if (no_reduce) sb.zparts + i * T * vd * vr * 4 else sb.zsum, i, T);
+    for (rk, 0..) |r, i| try fam.forward.dsaRankBack(k, x, s, cfg, w, b, rankBufs(r), sb, .{ .sum = if (no_reduce) sb.zparts + i * T * vd * vr * 4 else sb.zsum }, i, T);
     try fam.forward.addRanks(k, s, cfg, sb, out, T);
     try s.synchronize();
 }

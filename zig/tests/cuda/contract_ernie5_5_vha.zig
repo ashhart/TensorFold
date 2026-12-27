@@ -44,6 +44,7 @@ pub const Vha = struct {
     entry: Entry,
     f: cuda.Function,
     shape: c.Shape = undefined,
+    lost: f32 = 24, // gate 4: head 1's value, lost to 2^20 in bf16
     o: []u16 = &.{}, // [rows][64][d], bf16
     u: [nh * nr]f64 = undefined, // bf16 values, [64][16]
     v: [nh * nr]f64 = undefined,
@@ -62,7 +63,7 @@ pub const Vha = struct {
         self.rig.deinit();
     }
 
-    /// o [-1, 1), U and V [-1/4, 1/4); stress: U 1 and V 1/16, a dim's heads 2^20, 24, -2^20, then 1/4 (z = 39.25).
+    /// o [-1, 1), U and V [-1/4, 1/4); stress: U 1, V 1/16, a dim's heads 2^20, `lost`, -2^20, 1/4 (z `lost` + 15.25).
     pub fn prepare(self: *Vha, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (shape.rows == 0 or shape.k != nh) return false;
         hh.vhaCheck(shape.rows, shape.n) catch return false;
@@ -84,7 +85,7 @@ pub const Vha = struct {
             for (0..shape.rows) |r| for (0..nh) |i| {
                 const x: f32 = switch (i) {
                     0 => 0x1p20,
-                    1 => 24,
+                    1 => self.lost,
                     2 => -0x1p20,
                     else => 0.25,
                 };
@@ -163,28 +164,51 @@ pub const Vha = struct {
 };
 
 /// A planted fault of the two-rank form (its controls), in the launches only: the parts run as they are.
-pub const Plant = enum { none, no_reduce, at16 };
+pub const Plant = enum { none, no_reduce, at16, swapped, next_row };
 
-pub const SplitEntry = struct { name: []const u8, plant: Plant = .none };
+/// Each rank's own heads with z summed between, or one rank's rows with both halves in place, turned back or not.
+pub const Form = enum { parts, halves, turned };
+
+pub const SplitEntry = struct { name: []const u8, plant: Plant = .none, form: Form = .parts };
 
 pub const splits = [_]SplitEntry{
     .{ .name = "cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between)" },
     .{ .name = "control: ernie5_5 vha at two ranks without the all-reduce, each rank's outputs from its own z", .plant = .no_reduce },
     .{ .name = "control: ernie5_5 vha at two ranks split at head 16, not 32", .plant = .at16 },
+    .{ .name = "cuda ernie5_5 hca tf_ernie55_vha_halves (both halves of the heads over the same rows, in place)", .form = .halves },
+    .{ .name = "control: ernie5_5 tf_ernie55_vha_halves with the halves swapped", .form = .halves, .plant = .swapped },
+    .{ .name = "cuda ernie5_5 hca tf_ernie55_vha_halves_back (the same, then the rope's dims turned back)", .form = .turned },
+    .{ .name = "control: ernie5_5 tf_ernie55_vha_halves_back turning at the next row's position", .form = .turned, .plant = .next_row },
 };
+
+/// Few rows, and a rank's rows of a full prompt chunk; turned back at HCA's 512 dims alone.
+pub const own_rows = &[_]c.Shape{ .{ .rows = 9, .n = hh.head_dim, .k = nh }, .{ .rows = 1024, .n = hh.head_dim, .k = nh }, .{ .rows = 9, .n = 256, .k = nh }, .{ .rows = 1024, .n = 256, .k = nh } };
 
 pub fn splitSpec(e: SplitEntry) c.Spec {
     const tiles = [3]c.Tile{ .{}, .{ .size = ernie.threads }, .{} };
-    return .{ .name = e.name, .accum = .f32, .depth = depth, .out = .bf16, .tiles = tiles, .replaces = "tf_ernie55_vha", .nan = .{ .stated = "tf_ernie55_vha's bytes, non-finite outputs included" }, .served = if (e.plant == .none) served else served[0..1] };
+    const list = switch (e.form) {
+        .parts => served,
+        .halves => own_rows,
+        .turned => own_rows[0..2],
+    };
+    var x: c.Spec = .{ .name = e.name, .accum = .f32, .depth = depth, .out = .bf16, .tiles = tiles, .replaces = "tf_ernie55_vha", .nan = .{ .stated = "tf_ernie55_vha's bytes, non-finite outputs included" }, .served = if (e.plant == .none) list else list[0..1] };
+    if (e.form == .turned) {
+        x.replaces = "tf_ernie55_vha + tf_ernie55_inv_rope";
+        x.ops = 3;
+        x.mids = 1;
+    }
+    return x;
 }
 
-/// tf_ernie55_vha's bytes at two ranks: each z from 0, the two added in fp32 on the host (an all-reduce), each output.
+/// tf_ernie55_vha's bytes from two halves: a rank's z each, added in fp32 on the host, or both in place at once.
 pub const Split = struct {
     rig: rig_.Rig,
     entry: SplitEntry,
     whole: Vha, // tf_ernie55_vha on the same inputs: the bytes to equal, the float64 reference and gate 4's sums
     fz: cuda.Function,
     fo: cuda.Function,
+    both: cuda.Function, // tf_ernie55_vha_halves, or its _back when turned
+    inv: cuda.Function,
     cut: usize = nh / 2, // rank 0's heads, 0 .. cut; rank 1's, cut .. 64
     o: [2]u64 = @splat(0), // each rank's o, [rows][n][d]
     u: u64 = 0, // [64][16] bf16: a rank's rows from its first head
@@ -192,6 +216,8 @@ pub const Split = struct {
     z: [2]u64 = @splat(0), // each rank's z, fp32 [rows x d][16]
     zs: u64 = 0, // their sum
     part: [2]u64 = @splat(0), // each rank's outputs, [rows][n][d]
+    turn: ernie.Turn = undefined,
+    turned: u64 = 0, // tf_ernie55_vha's outputs turned back
     out: u64 = 0, // [rows][64][d]
     msg: [160]u8 = undefined,
 
@@ -216,6 +242,7 @@ pub const Split = struct {
 
     /// tf_ernie55_vha's inputs (Vha.prepare), each rank's heads of o copied apart, U and V whole.
     pub fn prepare(self: *Split, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (self.entry.form == .turned and shape.n != hh.head_dim) return false;
         if (!try self.whole.prepare(shape, fill, seed)) return false;
         self.rig.reset();
         self.cut = if (self.entry.plant == .at16) 16 else nh / 2;
@@ -238,6 +265,13 @@ pub const Split = struct {
         self.u = try self.rig.input(std.mem.sliceAsBytes(&bits[0]));
         self.v = try self.rig.input(std.mem.sliceAsBytes(&bits[1]));
         self.zs = try self.rig.scratch(rows * d * nr * 4);
+        if (self.entry.form == .turned) {
+            const pos = [2]i32{ 4093, 4094 };
+            // gate 4's sums hold at a zero angle
+            const freq: [32]f32 = if (fill == .stress) @splat(0) else core.rope_yarn.yarn(160000, 16, 65536).freq;
+            self.turn = .{ .freq = try self.rig.input(std.mem.sliceAsBytes(&freq)), .pos = try self.rig.input(std.mem.sliceAsBytes(&pos)) };
+            self.turned = try self.rig.scratch(self.whole.o.len * 2);
+        }
         self.out = try self.rig.output(self.whole.o.len * 2);
         return true;
     }
@@ -246,7 +280,20 @@ pub const Split = struct {
         try (cuda.DeviceBuffer{ .d = self.rig.gpu.d, .ptr = ptr, .len = data.len }).upload(0, data);
     }
 
+    /// Both halves at once: the kernel mixes them in place, so each run starts from o again.
+    fn runHalves(self: *Split) !void {
+        const rows = self.whole.shape.rows;
+        const d = self.whole.shape.n;
+        for (0..2) |r| try self.upload(self.part[r], try self.rig.bytes(self.o[if (self.entry.plant == .swapped) 1 - r else r], rows * nh / 2 * d * 2));
+        const back: ?ernie.Turn = if (self.entry.form == .turned) .{ .freq = self.turn.freq, .pos = self.turn.pos + @as(u64, if (self.entry.plant == .next_row) 4 else 0) } else null;
+        try ernie.halvesWith(self.both, self.rig.s, self.part, self.u, self.v, rows, d, back);
+    }
+
     pub fn run(self: *Split) !void {
+        if (self.entry.form != .parts) {
+            try self.runHalves();
+            return self.join();
+        }
         const rows = self.whole.shape.rows;
         const d = self.whole.shape.n;
         const s = self.rig.s;
@@ -267,6 +314,14 @@ pub const Split = struct {
             const zr = if (self.entry.plant == .no_reduce) self.z[r] else self.zs;
             try ernie.vhaOutPartWith(self.fo, s, self.o[r], self.v + self.first(r) * nr * 2, zr, self.part[r], rows, d, self.heads(r));
         }
+        try self.join();
+    }
+
+    /// The two parts' heads into out, in the whole's order.
+    fn join(self: *Split) !void {
+        const rows = self.whole.shape.rows;
+        const d = self.whole.shape.n;
+        const a = self.rig.gpu.gpa;
         const all = try a.alloc(u16, rows * nh * d);
         defer a.free(all);
         for (0..2) |r| {
@@ -277,13 +332,15 @@ pub const Split = struct {
             for (0..rows) |t| for (0..n) |h| @memcpy(all[(t * nh + self.first(r) + h) * d ..][0..d], mine[(t * n + h) * d ..][0..d]);
         }
         try self.upload(self.out, std.mem.sliceAsBytes(all));
-        try s.synchronize();
+        try self.rig.s.synchronize();
     }
 
     /// The kernel it replaces on the same inputs.
     pub fn replaced(self: *Split) ![]const u8 {
         try self.whole.run();
-        return self.whole.rig.bytes(self.whole.out, self.whole.count() * 2);
+        if (self.entry.form != .turned) return self.whole.rig.bytes(self.whole.out, self.whole.count() * 2);
+        try ernie.invRopeWith(self.inv, self.rig.s, self.whole.out, self.turn.freq, self.turn.pos, self.turned, self.whole.shape.rows);
+        return self.rig.bytes(self.turned, self.whole.count() * 2);
     }
 
     /// Gate 1: tf_ernie55_vha's bytes, with some output non-finite so the planted values reach it.
@@ -292,7 +349,7 @@ pub const Split = struct {
         const got = try a.dupe(u8, try self.rig.outputBytes());
         defer a.free(got);
         const want = try self.replaced();
-        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from tf_ernie55_vha's", .{ at, got.len });
+        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from {s}'s", .{ at, got.len, splitSpec(self.entry).replaces.? });
         for (0..self.count()) |i| if (c.classOf(c.read(.bf16, got, i)) != .finite) return null;
         return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
     }
@@ -327,7 +384,9 @@ pub const Set = struct {
         for (&set.items, entries) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = try set.hca.mod.function(e.symbol) };
         const fz = try set.hca.mod.function("tf_ernie55_vha_z_part");
         const fo = try set.hca.mod.function("tf_ernie55_vha_out_part");
-        for (&set.two, splits) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.items[0].f }, .fz = fz, .fo = fo };
+        const both = [2]cuda.Function{ try set.hca.mod.function("tf_ernie55_vha_halves"), try set.hca.mod.function("tf_ernie55_vha_halves_back") };
+        const inv = try set.hca.mod.function("tf_ernie55_inv_rope");
+        for (&set.two, splits) |*x, e| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.items[0].f, .lost = if (e.form == .turned) 96 else 24 }, .fz = fz, .fo = fo, .both = both[@intFromBool(e.form == .turned)], .inv = inv };
         for (&set.items) |*x| try list.append(a, x.kernel());
         for (&set.two) |*x| try list.append(a, x.kernel());
         return set;
@@ -361,6 +420,7 @@ pub fn run(gpu: check_.Gpu) !void {
 test "every control is named one, and only the controls plant a fault" {
     for (entries) |e| try std.testing.expectEqual(e.fault != .none, std.mem.startsWith(u8, e.name, "control: "));
     for (splits) |e| try std.testing.expectEqual(e.plant != .none, std.mem.startsWith(u8, e.name, "control: "));
+    for (splits) |e| if (e.form == .turned) for (splitSpec(e).served) |x| try std.testing.expectEqual(@as(usize, hh.head_dim), x.n);
 }
 
 test "the served shapes fit the launch, at HCA's 512 and DSA's 256 dims" {
