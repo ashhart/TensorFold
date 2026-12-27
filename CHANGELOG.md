@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
+
 - GLM CUDA: test that MXFP8 rows widened to bf16 multiply by their block scale at scales 2.0 and 0.5 (#12213). Thanks to @Bizuayeu.
 
 - Metal flash EXL3 prefill: process 1,024-token prompt chunks and stage the next chunk's lookup rows while the GPU runs, preserving exact windows and cache identity (#12192). Thanks to @ajensenwaud.
