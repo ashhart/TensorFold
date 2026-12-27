@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(tools): skip re-reading stat-identical `o/<hex>/` cache outputs in `zig_cache_restat`, keeping full hashing for sources and moved outputs.
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
