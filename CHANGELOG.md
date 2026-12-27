@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(cache): carry `prefix_matches` down radix-tree eviction walks instead of re-walking ancestors per state (#12096). Thanks to @joshuaswarren.
+
 - perf(prefill): initialize only the padding tail in `PackedPrefillBatch.build` with fused position/kv-offset fills (#12093). Thanks to @joshuaswarren.
 
 - perf(lanes): tile unmasked BF16 greedy row scans in 1024-word SIMD blocks with exact -0 normalization and first-ID tie preservation (#12092). Thanks to @joshuaswarren.
