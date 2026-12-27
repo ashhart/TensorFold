@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(sampling): apply the host repetition penalty for histories of at most 64 tokens over vocabularies of 65,536 or more through a fixed 128-slot table instead of allocating a vocabulary bitmap, bit-exact (#12090). Thanks to @joshuaswarren.
+
 - perf(json): write token-ID JSON in `ids_json.write` two decimal digits at a time into one preallocated buffer, byte-identical output (#12088). Thanks to @joshuaswarren.
 
 - server(recipient_reply): recover stuttered, damaged, and bare ATEM invoke openers in recipient replies; openers missing `>` or naming an unoffered last tool stay text (#12036). Thanks to @whes1015.
