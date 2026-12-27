@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt Cache: check the last token and splice usability before comparing whole prefixes in snapshot lookup (#12119). Thanks to @joshuaswarren.
+
 - quant: decode block-FP8 e4m3 codes through a 256-entry table in scale-block tiles, bit-identical to the scalar decode (#12118). Thanks to @joshuaswarren.
 
 - perf(kv): tile shared CPU attention over contiguous head columns with strict bit-exact accumulation (#12098). Thanks to @joshuaswarren.
