@@ -197,6 +197,16 @@ const Fix = struct {
     }
 };
 
+/// The kernels a8Layer's windows take in this file's own workspace: both smem ones, by rows and width.
+fn a8Kinds(f: *const Fix) !void {
+    var l = f.l;
+    for ([_]struct { u32, usize, plan.MoeDispatchKind }{ .{ 256, 1, .smem_solo }, .{ 256, 2, .smem_solo }, .{ 256, 8, .smem_solo }, .{ 256, 9, .smem_dedup }, .{ 256, 16, .smem_dedup }, .{ 1536, 1, .smem_solo }, .{ 1536, 2, .smem_dedup }, .{ 1536, 16, .smem_dedup } }) |c| {
+        l.inter = c[0];
+        const kind = plan.planMoeDispatch(l, c[1], 8, f.act.len, true, true).kind;
+        try check.expect(kind == c[2], "tfq6-expert-rows: {d} A8 rows at inter {d} take {t}, not {t}", .{ c[1], c[0], kind, c[2] });
+    }
+}
+
 fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
@@ -287,5 +297,6 @@ pub fn run(gpu: check.Gpu) !void {
     try a8Layer(&f, 1536, 11);
     const t = f.t;
     std.debug.print("SUMMARY tfq6 expert rows {d} cases: {d} equal the one-row launches, {d} differ; {d} controls: {d} red as planted, {d} missed\n", .{ t.cases, t.passed, t.cases - t.passed, t.controls, t.red, t.controls - t.red });
+    try a8Kinds(&f);
     if (t.passed != t.cases or t.red != t.controls) return error.TestFailed;
 }
