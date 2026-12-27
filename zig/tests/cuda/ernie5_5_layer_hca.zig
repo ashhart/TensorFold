@@ -72,7 +72,7 @@ fn rankBufs(r: Rank) fam.forward.HcaRankBufs {
 fn splitPass(k: fam.forward.Kernels, x: fam.forward.SplitKernels, s: cuda.Stream, cfg: *const fam.config.Config, w: *const fam.weights.Hca, b: fam.forward.HcaBufs, rk: []const Rank, sb: fam.forward.SplitBufs, out: u64, l: fam.forward.Lists, no_reduce: bool) !void {
     for (rk, 0..) |r, i| try fam.forward.hcaRankFront(k, x, s, cfg, w, b, rankBufs(r), sb, i, T, l);
     if (!no_reduce) try fam.forward.sumZ(k, s, sb, T * hd * vr);
-    for (rk, 0..) |r, i| try fam.forward.hcaRankBack(k, x, s, cfg, w, b, rankBufs(r), sb, if (no_reduce) sb.zparts + i * T * hd * vr * 4 else sb.zsum, i, T);
+    for (rk, 0..) |r, i| try fam.forward.hcaRankBack(k, x, s, cfg, w, b, rankBufs(r), sb, .{ .sum = if (no_reduce) sb.zparts + i * T * hd * vr * 4 else sb.zsum }, i, T);
     try fam.forward.addRanks(k, s, cfg, sb, out, T);
     try s.synchronize();
 }

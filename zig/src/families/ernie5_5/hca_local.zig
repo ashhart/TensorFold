@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const config = @import("config.zig");
 const fw = @import("forward.zig");
+const hca_cuda = @import("cuda_hca.zig");
 const rows = @import("hca_rows.zig");
 const Hca = @import("weights.zig").Hca;
 
@@ -20,7 +21,7 @@ pub fn choose(c: *const config.Config, n: usize, room: usize, width: usize, call
     return if (p.local and n / 2 >= cuda.qmmf.fused_rows and n + n % 2 <= room) p else null;
 }
 
-/// The two front calls share work space except for o and the two z slots, live until both back calls.
+/// The two front calls share work space except for o, which VHA mixes in place for both before the back calls.
 pub fn finish(k: fw.Kernels, sk: fw.SplitKernels, s: cuda.Stream, c: *const config.Config, w: *const Hca, shared: fw.HcaBufs, scratch: fw.HcaRankBufs, sp: fw.SplitBufs, x: u64, list: fw.Lists, p: rows.Plan, probe: ?*Probe) !void {
     var b = shared;
     b.qrn += p.qrn;
@@ -30,11 +31,13 @@ pub fn finish(k: fw.Kernels, sk: fw.SplitKernels, s: cuda.Stream, c: *const conf
     var pair = [_]fw.HcaRankBufs{ scratch, scratch };
     for (&pair, 0..) |*work, i| {
         work.o += p.o[i];
-        try fw.hcaRankFront(k, sk, s, c, w, b, work.*, sp, i, p.count, list);
+        work.oi = work.o;
+        try fw.hcaRankFront(k, sk, s, c, w, b, work.*, null, i, p.count, list);
     }
+    try hca_cuda.halvesWith(sk.halves_back, s, .{ pair[0].o, pair[1].o }, w.u, w.v, p.count, c.hca.head_dim, .{ .freq = b.freq, .pos = b.pos });
     if (probe) |clock| try clock.front_end.record(s);
     for (pair, 0..) |work, i| {
-        try fw.hcaRankBack(k, sk, s, c, w, b, work, sp, null, i, p.count);
+        try fw.hcaRankBack(k, sk, s, c, w, b, work, sp, .done, i, p.count);
     }
     if (probe) |clock| try clock.back_end.record(s);
     try fw.addRanks(k, s, c, sp, x + p.x, p.count);

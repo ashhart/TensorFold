@@ -98,11 +98,22 @@ pub fn launch(f: cuda.Function, s: cuda.Stream, st: u64, ape: u64, w: u64, freq:
 
 /// `f`, tf_ernie55_vha or an entry of the image with its arguments, a column (a token's dim) a thread, 256 a block.
 pub fn vhaWith(f: cuda.Function, s: cuda.Stream, o: u64, u: u64, v: u64, out: u64, rows: usize, d: usize) !void {
+    try wholeLaunch(f, s, .{ o, u, v, out }, rows, d);
+}
+
+/// `f`, tf_ernie55_vha_halves(_back): rows with both halves of their heads (o: [rows][32][d] each), in place.
+pub fn halvesWith(f: cuda.Function, s: cuda.Stream, o: [2]u64, u: u64, v: u64, rows: usize, d: usize, back: ?Turn) !void {
+    const t = back orelse return wholeLaunch(f, s, .{ o[0], o[1], u, v }, rows, d);
+    if (d != hca.head_dim) return error.HcaShape;
+    try wholeLaunch(f, s, .{ o[0], o[1], u, v, t.freq, t.pos }, rows, d);
+}
+
+fn wholeLaunch(f: cuda.Function, s: cuda.Stream, ptrs: anytype, rows: usize, d: usize) !void {
     try hca.vhaCheck(rows, d);
     const cols = rows * d;
     if (cols == 0) return;
     var a: cuda.Args = .{};
-    inline for (.{ o, u, v, out }) |p| a.add(p);
+    inline for (ptrs) |p| a.add(p);
     a.add(@as(i64, @intCast(cols)));
     a.add(@as(c_int, @intCast(d)));
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast((cols + threads - 1) / threads) }, .block = .{ .x = threads } }, s, &a);
@@ -118,13 +129,18 @@ pub fn vhaOutPartWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, z: u64, 
     try partLaunch(f, s, .{ o, v, z, out }, rows, d, n);
 }
 
-/// A rank's VHA and inverse RoPE entries for single z inputs and gathered pairs.
+/// What a rank's back half starts from: the summed z, both ranks' z slots, or rows already mixed (halvesWith).
+pub const Mixed = union(enum) { sum: u64, slots, done };
+
+/// A rank's VHA and inverse RoPE entries: single z inputs, gathered pairs, both halves at once.
 pub const SplitKernels = struct {
     z: cuda.Function,
     out: cuda.Function,
     inv: cuda.Function,
     gathered: cuda.Function,
     back: cuda.Function,
+    halves: cuda.Function,
+    halves_back: cuda.Function,
 
     pub fn load(h: *const Hca) !SplitKernels {
         return .{
@@ -133,6 +149,8 @@ pub const SplitKernels = struct {
             .inv = try h.mod.function("tf_ernie55_inv_rope_heads"),
             .gathered = try h.mod.function("tf_ernie55_vha_gathered"),
             .back = try h.mod.function("tf_ernie55_vha_gathered_back"),
+            .halves = try h.mod.function("tf_ernie55_vha_halves"),
+            .halves_back = try h.mod.function("tf_ernie55_vha_halves_back"),
         };
     }
 };
