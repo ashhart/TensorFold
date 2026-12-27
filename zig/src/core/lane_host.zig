@@ -262,6 +262,7 @@ pub const LaneHost = struct {
             h.gpa.destroy(job);
             return error.Busy;
         };
+        @import("lane_host_warm.zig").supersede(h, job);
         h.load.started += 1;
         h.wake.signal(h.io);
     }
