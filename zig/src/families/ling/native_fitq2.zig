@@ -407,14 +407,15 @@ pub const Store = struct {
             };
         }
 
-        const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        var bufs: [max_slabs]?mtl.Buffer = @splat(null);
+        for (0..n_shards) |i| bufs[i] = try self.ensureMapped(device, shard_ids[i]);
         const jbytes = @as(usize, c.experts) * @sizeOf(MoeJob);
-        const jb = try device.buffer(@max(jbytes, 16), opts);
+        const jb = try device.buffer(@max(jbytes, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
         errdefer jb.deinit();
         @memcpy(jb.contents()[0..jbytes], std.mem.sliceAsBytes(jobs_host));
         try owned.append(gpa, jb);
-
-        var le: LayerExperts = .{
+        return .{
+            .bufs = bufs,
             .slab_count = @intCast(n_shards),
             .jobs_buf = jb,
             .gu_sign_in = gu_sign_in,
@@ -423,8 +424,6 @@ pub const Store = struct {
             .gu_code_mask = gu_code_mask,
             .dn_code_mask = dn_code_mask,
         };
-        for (0..n_shards) |i| le.bufs[i] = try self.ensureMapped(device, shard_ids[i]);
-        return le;
     }
 
     pub fn buffers(self: *const Store, out: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator) !void {

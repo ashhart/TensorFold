@@ -174,7 +174,8 @@ pub const NaxPipes = struct {
         };
         var out: NaxPipes = undefined;
         var loaded: usize = 0;
-        errdefer for (0..loaded) |i| {
+        var ok = false;
+        defer if (!ok) for (0..loaded) |i| {
             if (i < 10) out.gu[i / 5][i % 5].deinit() else out.down[(i - 10) / 5][(i - 10) % 5].deinit();
         };
         for (0..20) |i| {
@@ -185,6 +186,7 @@ pub const NaxPipes = struct {
             const need_256 = (i < 10 and (i % 5) < 3);
             if (pipe.maxThreads() < (if (need_256) @as(usize, 256) else 128)) return null;
         }
+        ok = true;
         return out;
     }
 
