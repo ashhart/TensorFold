@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: skip blocks of staged logit penalties that hold no entry for the row (#12124). Thanks to @joshuaswarren.
+
 - Picture: vectorize TIFF associated-alpha conversion with an exact fixed-point reciprocal (#12122). Thanks to @joshuaswarren.
 
 - Checkpoint: index direct-read tensors by layer so each layer read plans from its own group instead of scanning every shard (#12121). Thanks to @joshuaswarren.
