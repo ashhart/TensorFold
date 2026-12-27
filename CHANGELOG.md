@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: fold Gemma 4 and MiniMax-M3 prompt attention into the shared core prompt-attention kernel with unchanged shaders (#12170). Thanks to @jsarv32.
+
 - CLI: require positive runtime evidence in `tensorfold verify` (returning UNPROVEN exit 3 when a check did not exercise its target path) and hash raw logprob candidate bytes (#12167).
 
 - Server: flush dangling MiniMax-M3 tool-call opener markers as plain text during streaming when no invoke tag follows (#12179).
