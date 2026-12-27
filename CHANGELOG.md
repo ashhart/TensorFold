@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `#11831` **HIP weight loading:** Stage host-to-device weight uploads across all six HIP loaders through a reusable 64 MiB pinned `HostBuffer` with automatic unstaged fallback (thanks `@ruuts`).
+
 - ERNIE 5.5: declare `snap_history_prefix` so a multi-turn thinking chat past half the prompt cache evicts the older turn state instead of stranding prefill at an earlier turn (#12233). Thanks to @Bizuayeu.
 
 - CUDA: DeepSeek-V4.1 `TF_DSV41_FLOAT_LINEAR` projections now run on one row-count-invariant kernel (BF16 tensor cores, FP16 Engram wkv weights kept exact) instead of the fp64 Triton plain path, so outputs can differ by rounding from earlier releases (#12219). Thanks to @micachi.
