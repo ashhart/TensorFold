@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling CPU: reuse widened SIMD weights across up to four matmul rows, with each row's arithmetic unchanged (#12123). Thanks to @joshuaswarren.
+
 - server(recipient_reply): recover stuttered, damaged, and bare ATEM invoke openers in recipient replies; openers missing `>` or naming an unoffered last tool stay text (#12036). Thanks to @whes1015.
 
 - perf(server): narrow incremental stop-string scans to newly appended suffix boundaries (#12099). Thanks to @joshuaswarren.
