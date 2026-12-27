@@ -83,6 +83,11 @@ pub fn planMoeDispatch(l: moe.MoeLayer, take: usize, top_k: u32, act_bytes: usiz
     };
 }
 
+/// Whether a one-row launch's gate and up run side by side in each block: where a GB10's 48 SMs take a block each.
+pub fn pairs(inter: usize, slots: usize) bool {
+    return (inter >> 7) * slots <= 48;
+}
+
 /// Slots a plan lists (the planning block's threads).
 pub const max_slots = 512;
 /// An A8 window this short, of experts this narrow, runs a slot a block: sharing costs more than it saves.
@@ -166,6 +171,10 @@ pub fn launch(
     inline for (.{ l.dims, l.inter, top_k, out_slot_stride, flags }) |v| a.add(v);
     const grid: launch_.Dim3 = .{ .x = l.dims >> 7, .y = slots };
     try launch_.launch(fs.down, .{ .grid = grid, .block = .{ .x = 256 } }, stream, &a);
+}
+
+test "gate and up run side by side for one row of 8 picks at a third of 2,048, and not for four rows or a whole width" {
+    try std.testing.expect(pairs(640, 8) and pairs(768, 8) and !pairs(640, 32) and !pairs(2048, 8));
 }
 
 test "a plan fits 64 rows of 8 picks and its workspace holds the plan past the activations" {
