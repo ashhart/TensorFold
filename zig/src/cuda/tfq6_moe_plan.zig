@@ -173,7 +173,7 @@ pub fn launch(
     try launch_.launch(fs.down, .{ .grid = grid, .block = .{ .x = 256 } }, stream, &a);
 }
 
-test "gate and up run side by side for one row of 8 picks at a third of 2,048, and not for four rows or a whole width" {
+test "CUDA TFQ v6: gate and up run side by side for one row of 8 picks at a third of 2,048, and not for four rows or a whole width" {
     try std.testing.expect(pairs(640, 8) and pairs(768, 8) and !pairs(640, 32) and !pairs(2048, 8));
 }
 
