@@ -199,6 +199,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "tree_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: committed keys and paths (cuda/tree_attention.zig)
     .{ .name = "topk_rows", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's exact row top-k (cuda/topk_rows.zig)
     .{ .name = "sparse_index", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's indexer scores and block summaries
+    .{ .name = "sparse_index_r1", .flags = &.{ "-O3", "--ftz=false" } }, // ours: those scores, one query row a block
     // ours: every family's indexer over its streams' caches (cuda/sparse_rows.zig)
     .{ .name = "sparse_rows", .flags = &.{ "-O3", "--ftz=false" }, .min_sm = 80 },
     // ours: two-stage indexer pools (cuda/sparse_pool.zig)
