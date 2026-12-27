@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ci(restat): sweep orphaned lowercase-hex `o/` folders and zero-byte failed-step hex manifests in `zig_cache_restat --prune`, fail-safe on any unreadable or unexpected `h/` entry.
+
 - Metal flash context index: screen candidate blocks past 8K tokens on Apple tensor units and rescore survivors with the portable kernel for exact group selection (#12191). Thanks to @ajensenwaud.
 
 - Muse Glimmer CUDA: with ModelOpt NVFP4 weights, the prompt cache no longer keeps reply-end snapshots that hold decoded rows, so a continued conversation gives the same greedy reply as a cold run; the prompt (and a reply still waiting on its first token) stays reusable, and other weight formats are unchanged (#12252). Thanks to @kelchm.
