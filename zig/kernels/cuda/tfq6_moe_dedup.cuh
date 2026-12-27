@@ -1,6 +1,7 @@
 // TensorFold TFQ coalesced SMEM/dedup 4-CTA/SM MoE decode kernels (10,256 B SMEM aliasing).
 #pragma once
 #include "tfq6_moe_smem.cuh"
+#include "tfq6_moe_pair.cuh"
 // Prefill Prep-X: 4 bc blocks/CTA, loads x[row] once across all top_k slots.
 extern "C" __global__ __launch_bounds__(256, 4) void tf_tfq6_moe_prep_x_a8_pf(
     const uint16_t* __restrict__ su_sv, const Tfq6ExpertMeta* __restrict__ metas,

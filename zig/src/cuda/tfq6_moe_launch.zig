@@ -300,7 +300,8 @@ pub fn launchMoe(
                     a.add(@backingInt(mode));
                     a.add(param0);
                     a.add(param1);
-                    try launch_.launch(k.moe_gu_smem_a8, .{ .grid = .{ .x = l.inter >> 7, .y = slots }, .block = .{ .x = 256 } }, stream, &a);
+                    const pair = moe_plan.pairs(l.inter, slots);
+                    try launch_.launch(if (pair) k.moe_gu_pair_a8 else k.moe_gu_smem_a8, .{ .grid = .{ .x = l.inter >> 7, .y = slots }, .block = .{ .x = if (pair) 512 else 256 } }, stream, &a);
                 }
                 {
                     var a: launch_.Args = .{};
