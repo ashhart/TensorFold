@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(ling/metal): unwind partially constructed Metal pipelines in `Bf16NaxPipes.load` and `initKernels` on init error and add host leak tests (`test-ling-metal-init-host`) (#12266). Thanks to @cantkow.
+
 - DeepSeek-V4.1 CUDA (`release_fp8`): run the mHC parallel tail (and deferred coefficients with `TF_DSV41_MHC_DEFER`) and DSpark split attention on release packs, decode routed experts with slim 4- and 8-pair KG=8 MXFP4 tiles, and let four-rank RoCE relay `allGatherV` go in slot-sized ops when the slot fits `TF_TP_ROCE_RELAY_MAX_KB`; output is unchanged (#12237). Thanks to @TrickRiggin.
 
 - cuda: serve Qwen4-35B-A3B NVFP4 on sm_70 at --tp 1/2/4 (#7663). Thanks to @jkyamog.
