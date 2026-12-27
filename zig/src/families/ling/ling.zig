@@ -21,7 +21,10 @@ test {
     const std = @import("std");
     std.testing.refAllDecls(kernels_types);
     std.testing.refAllDecls(graph_io);
+    std.testing.refAllDecls(graph);
+    std.testing.refAllDecls(@import("native_scratch.zig"));
     std.testing.refAllDecls(round_layer);
+    std.testing.refAllDecls(backend);
     std.testing.refAllDecls(rdma_moe);
     std.testing.refAllDecls(dspark);
     std.testing.refAllDecls(@import("native_dspark_exec.zig"));
