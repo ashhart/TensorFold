@@ -15,13 +15,18 @@ pub fn has(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Co
     return !c.exl3 and c.dense_layers < c.layers and cuda.tfq6.hasMoeLayer(gpa, io, dir, c.dense_layers);
 }
 
-/// The kernels, with scratch for prompt launches of default_batch_slots, `at` most: each input quantized once.
+/// The kernels, with scratch for prompt launches of default_batch_slots, `at` most.
 pub fn kernels(d: *const cuda.Driver, at: Shape) !cuda.tfq6.Kernels {
     var k = try cuda.tfq6.Kernels.load(d);
     errdefer k.unload();
-    const slots = cuda.tfq6.moe_rt.default_batch_slots;
-    try k.reserveMoe(@max(slots * at.width, cuda.tfq6.moe_plan.aheadBytes(slots, at.width, at.dims) / 4 + 1));
+    try k.reserveMoe(moeFloats(at));
     return k;
+}
+
+/// The floats of scratch such a launch takes with each input quantized once.
+fn moeFloats(at: Shape) usize {
+    const slots = cuda.tfq6.moe_rt.default_batch_slots;
+    return @max(slots * at.width, cuda.tfq6.moe_plan.aheadBytes(slots, at.width, at.dims) / 4);
 }
 
 /// Layer `i`'s shard. Null for an MTP layer (index `layers`) without one: it keeps the safetensors' experts.
@@ -56,6 +61,15 @@ pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
         _ = try keep(L, b, "layers.{d}.moe.tfq6." ++ name, .{i});
     };
     return layer;
+}
+
+test "GLM TFQ6: a prompt launch quantizes its inputs once at every rank's width" {
+    const plan = cuda.tfq6.moe_plan;
+    for ([_]usize{ 4096, 6144 }) |dims| for ([_]usize{ 2048, 1024, 768, 512, 256 }) |width| { // 768: the widest of three ranks
+        const at: Shape = .{ .width = width, .dims = dims };
+        const l: cuda.tfq6.MoeLayer = .{ .words = 1, .scales = 1, .su_sv = 1, .metas = 1, .dims = @intCast(dims), .inter = @intCast(at.width), .experts = 256, .has_gate = true, .prefers_a8 = true };
+        for ([_]usize{ 17, 64, 512 }) |take| try std.testing.expectEqual(plan.MoeDispatchKind.a8_32_pre, plan.planMoeDispatch(l, take, 8, moeFloats(at) * 4, true, true).kind);
+    };
 }
 
 test "GLM TFQ6: shards are found by the first MoE layer, and a body layer without one is refused by name" {

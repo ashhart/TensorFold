@@ -366,3 +366,14 @@ test "CUDA TFQ v6: MoE down_a8_64 prefill tile fits 48 KiB SMEM and activates at
     const mt64 = try moe.maxTiles(3840, 8, 256, 64);
     try std.testing.expect(mt64 < mt32);
 }
+
+test "CUDA TFQ v6: aheadBytes is the room the launch lays out, and one byte less is refused" {
+    // 512 rows of 8 picks, a model 6,144 wide, experts cut to 1,024: int8 codes, and a 4-byte scale per 128 of them.
+    const room = moe_plan.aheadBytes(4096, 1024, 6144);
+    try std.testing.expectEqual(@as(usize, 2 * (4096 * 6144 + 4096 * 48 * 4) + 4096 * 1024 + 4096 * 8 * 4), room);
+    const l: moe.MoeLayer = .{ .words = 0x1000, .scales = 0x2000, .su_sv = 0x3000, .metas = 0x4000, .dims = 6144, .inter = 1024, .experts = 256, .has_gate = true, .prefers_a8 = true };
+    const p = moe_plan.planMoeDispatch(l, 512, 8, room, true, true);
+    try std.testing.expectEqual(moe_plan.MoeDispatchKind.a8_32_pre, p.kind);
+    try std.testing.expectEqual(room, 2 * (p.gx_i8_bytes + p.gx_sc_bytes) + p.act_i8_bytes + p.act_sc_bytes);
+    try std.testing.expectEqual(moe_plan.MoeDispatchKind.a8_32, moe_plan.planMoeDispatch(l, 512, 8, room - 1, true, true).kind);
+}
