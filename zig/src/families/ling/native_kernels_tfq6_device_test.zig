@@ -192,7 +192,7 @@ test "Ling TFQ6 experts on a device: rows together give the bits of rows alone, 
                     err += d * d;
                     norm += v * v;
                 }
-                // BF16 steps and FP16 block sums: about 1% of the row's size, and a wrong decode is off by all of it
+                // BF16 steps between products: about 1% of the row's size; a wrong decode is off by all of it
                 try t.expect(norm > 0 and @sqrt(err / norm) < 0.03);
             }
         }
