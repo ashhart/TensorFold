@@ -262,7 +262,7 @@ const Ds = struct {
             .{ .i = 4 },
         });
         // `r1`: the split kernel's CTAs a chunk; q arrives rotated (no ATTN_ROPE fold)
-        if (e.o.r1) try d.appendArgs(&.{ .{ .i = if (e.o.batch_invariant) @import("batch_invariance.zig").attnSplit(n, true) else E.attnSplit(n) }, .{ .i = 0 } }) else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
+        if (e.o.r1 or e.o.format == .release_fp8) try d.appendArgs(&.{ .{ .i = if (e.o.batch_invariant) @import("batch_invariance.zig").attnSplit(n, true) else E.attnSplit(n) }, .{ .i = 0 } }) else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = 0 }, .{ .i = 0 } });
         // o: wo_a's groups over the heads' columns, then wo_b (this rank's fp32 partial)
         const g: usize = try e.rankGroups();
         const gk: i64 = @divExact(H * hd, @as(i64, @intCast(g)));
@@ -306,7 +306,7 @@ const Ds = struct {
             .{ .f = E.dec(d.cfg().eps) },                               .{ .f = E.dec(d.cfg().hc_eps) },
             .{ .f = E.dec(d.cfg().hc_post_alpha) },                     .{ .i = d.cfg().hc_sinkhorn_iters },
         });
-        if (e.o.r1) try d.appendArgs(&.{ .{ .i = e.o.mhc_spin }, .{ .i = 0 } }) // MHC_TAIL; a final mixes nothing
+        if (e.o.r1 or e.o.format == .release_fp8) try d.appendArgs(&.{ .{ .i = e.o.mhc_spin }, .{ .i = 0 } }) // MHC_TAIL
         else if (e.o.r1_sig) try d.appendArgs(&.{ .{ .i = -1 }, .{ .i = 0 } });
     }
 
