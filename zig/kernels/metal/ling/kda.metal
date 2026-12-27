@@ -496,9 +496,9 @@ kernel void k3_kda_prefill_onorm(device const float* to_all [[buffer(0)]], devic
       y[ulong(idx) * a.out_stride + hl * D + v] = bfloat(ov[i] * rstd * w.o_norm[v] * gate);
     }
   }
+  const uint lr = a.log_rows, sz = a.heads * D;
   if (idx < rn.y) {
     const KdaSeg seg = segs[idx];
-    const uint lr = a.log_rows, sz = a.heads * D;
     if (seg.kept > 0 || (seg.flags & SEG_COMMIT) != 0) {
       device bfloat* conv = base.conv + seg.slot * 9 * W;
       device const bfloat* ctmp = conv_tmp + idx * 9 * W;
@@ -511,22 +511,20 @@ kernel void k3_kda_prefill_onorm(device const float* to_all [[buffer(0)]], devic
         }
       }
     }
-    if ((seg.flags & SEG_COMMIT) == 0) {
-      device float* log_a = base.log_a + seg.slot * lr * sz;
-      device float* log_k = base.log_k + seg.slot * lr * sz;
-      device bfloat* log_x = base.log_x + seg.slot * lr * 3 * W;
-      for (uint r = 0; r < seg.rows; ++r) {
-        const uint row = seg.first + r;
-        const uint loff = (r * a.heads + hl) * D + 4u * lane;
-        const uint roff = (row * a.heads + hl) * D + 4u * lane;
-        *(device float4*)(log_a + loff) = *(device const float4*)(log_a_tmp + roff);
-        *(device float4*)(log_k + loff) = *(device const float4*)(log_k_tmp + roff);
-        #pragma unroll
-        for (uint p = 0; p < 3; ++p) {
-          const uint xo = p * W + hl * D + 4u * lane;
-          *(device bfloat4*)(log_x + r * 3 * W + xo) = *(device const bfloat4*)(log_x_tmp + row * 3 * W + xo);
-        }
-      }
+  }
+  // each row logs itself, so that no row waits for the reads of the one before
+  if (idx < rn.x) for (uint i = 0; i < rn.y; ++i) {
+    const KdaSeg seg = segs[i];
+    if ((seg.flags & SEG_COMMIT) != 0 || idx < seg.first || idx - seg.first >= seg.rows) continue;
+    const uint loff = ((idx - seg.first) * a.heads + hl) * D + 4u * lane;
+    const uint roff = (idx * a.heads + hl) * D + 4u * lane;
+    *(device float4*)(base.log_a + seg.slot * lr * sz + loff) = *(device const float4*)(log_a_tmp + roff);
+    *(device float4*)(base.log_k + seg.slot * lr * sz + loff) = *(device const float4*)(log_k_tmp + roff);
+    device bfloat* log_x = base.log_x + seg.slot * lr * 3 * W + (idx - seg.first) * 3 * W;
+    #pragma unroll
+    for (uint p = 0; p < 3; ++p) {
+      const uint xo = p * W + hl * D + 4u * lane;
+      *(device bfloat4*)(log_x + xo) = *(device const bfloat4*)(log_x_tmp + idx * 3 * W + xo);
     }
   }
 }
