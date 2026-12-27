@@ -530,8 +530,10 @@ fn slidingWindowLifecycle(rows: u32) !void {
     control.cache.anchor = 0;
 
     // the sliding layer (0) is short, the sparse one whole; a chunk that still fits moves nothing
+    const key = hy4.snapshot_layout.index_width * 2;
     try std.testing.expectEqual(@as(usize, w.slots) * hy4.key_width * 2, moved.cache.kv[0].length());
     try std.testing.expectEqual(@as(usize, w.slots + 1024) * hy4.key_width * 2, moved.cache.kv[1].length());
+    try std.testing.expectEqual(@as(usize, w.slots) * key, moved.cache.token_keys[1].?.length());
     try w.makeRoom(&moved.metal, moved.cache, 84);
     try std.testing.expectEqual(@as(u32, 0), moved.cache.base);
     try w.makeRoom(&moved.metal, moved.cache, rows);
@@ -541,7 +543,11 @@ fn slidingWindowLifecycle(rows: u32) !void {
     const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
     const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
     try std.testing.expectEqualSlices(u8, old[base * row .. at * row], new[0 .. (at - base) * row]);
+    const old_keys = control.cache.token_keys[1].?.contents()[0..control.cache.token_keys[1].?.length()];
+    const new_keys = moved.cache.token_keys[1].?.contents()[0..moved.cache.token_keys[1].?.length()];
+    try std.testing.expectEqualSlices(u8, old_keys[base * key .. at * key], new_keys[0 .. (at - base) * key]);
     @memset(new[(at - base) * row ..], 0xa5); // the move leaves old rows behind; reading them must show
+    @memset(new_keys[(at - base) * key ..], 0xa5);
 
     // a saved state is the same bytes either way, and comes back with its rows at slot 0
     const expected = try hy4.snapshot.save(&control.metal, control.cache, at);
@@ -557,6 +563,7 @@ fn slidingWindowLifecycle(rows: u32) !void {
     try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
     try std.testing.expectEqual(tail, moved.cache.base);
     try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], new[0 .. (at - tail) * row]);
+    try std.testing.expectEqualSlices(u8, old_keys[tail * key .. at * key], new_keys[0 .. (at - tail) * key]);
 
     // cut back within reach it keeps its rows; past them it starts over
     for ([_]u32{ tail + 511, tail + 510 }, [_]bool{ true, false }) |cut, holds| {
