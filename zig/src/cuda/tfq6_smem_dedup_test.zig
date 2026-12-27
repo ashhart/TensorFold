@@ -120,6 +120,15 @@ test "CUDA TFQ v6: MoE dispatch planner selects solo, dedup, prefill A8 MMA, and
     try std.testing.expectEqual(launch.MoeDispatchKind.smem_dedup, p4.kind);
     try std.testing.expectEqual(@as(u32, 4), p4.tile_bm);
 
+    // Experts to 1,024 wide run a slot a block to eight rows, like one row, and share from nine.
+    var narrow = l;
+    narrow.inter = 1024;
+    for ([_]usize{ 2, 8, 9 }, [_]launch.MoeDispatchKind{ .smem_solo, .smem_solo, .smem_dedup }) |rows, kind| {
+        try std.testing.expectEqual(kind, launch.planMoeDispatch(narrow, rows, 6, big_ws, true, true).kind);
+    }
+    narrow.inter = 1152;
+    try std.testing.expectEqual(launch.MoeDispatchKind.smem_dedup, launch.planMoeDispatch(narrow, 2, 6, big_ws, true, true).kind);
+
     const p16 = launch.planMoeDispatch(l, 16, 6, big_ws, true, true);
     try std.testing.expectEqual(launch.MoeDispatchKind.smem_dedup, p16.kind);
 
