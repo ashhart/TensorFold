@@ -41,6 +41,8 @@ const Out = enum {
     f32,
     /// bf16 values (`native(name, bf16, bf16_param=True)`: the router gate)
     bf16,
+    /// exact 16-bit half storage: keeps stored BF16 as .bf16 and stored F16 as .f16 without rounding
+    half_exact,
     /// fp32 holding bf16-rounded values (`native(name, bf16_param=True)`: the indexer's weights_proj)
     f32_via_bf16,
     /// Engram q/k: decode the stored F32/BF16/F16 values, then multiply in FP32.
@@ -65,13 +67,13 @@ const rules = std.StaticStringMap(Rule).initComptime(.{
     .{ "attn.compressor.norm.weight", Rule{ .name = "attn.comp_norm", .out = .f32 } },
     .{ "attn.indexer.k_norm.weight", Rule{ .name = "attn.ix_knorm", .out = .f32 } },
     .{ "attn.indexer.weights_proj.weight", Rule{ .name = "attn.ix_wp", .out = .f32_via_bf16 } },
-    .{ "attn.wq_a.weight", Rule{ .name = "attn.wq_a.plain", .out = .f32_via_bf16 } },
-    .{ "attn.compressor.wkv.weight", Rule{ .name = "attn.comp_wkv.plain", .out = .f32_via_bf16 } },
-    .{ "attn.compressor.wgate.weight", Rule{ .name = "attn.comp_wgate.plain", .out = .f32_via_bf16 } },
-    .{ "attn.indexer.wk.weight", Rule{ .name = "attn.ix_wk.plain", .out = .f32_via_bf16 } },
-    .{ "attn.indexer.wq_b.weight", Rule{ .name = "attn.ix_wq_b.plain", .out = .f32_via_bf16 } },
+    .{ "attn.wq_a.weight", Rule{ .name = "attn.wq_a.plain", .out = .bf16 } },
+    .{ "attn.compressor.wkv.weight", Rule{ .name = "attn.comp_wkv.plain", .out = .bf16 } },
+    .{ "attn.compressor.wgate.weight", Rule{ .name = "attn.comp_wgate.plain", .out = .bf16 } },
+    .{ "attn.indexer.wk.weight", Rule{ .name = "attn.ix_wk.plain", .out = .bf16 } },
+    .{ "attn.indexer.wq_b.weight", Rule{ .name = "attn.ix_wq_b.plain", .out = .bf16 } },
     // Engram wkv keeps every stored bit: fp16 widens exactly (no bf16 rounding), bf16 as the rules above
-    .{ "engram.wkv.weight", Rule{ .name = "engram.wkv.plain", .out = .f32 } },
+    .{ "engram.wkv.weight", Rule{ .name = "engram.wkv.plain", .out = .half_exact } },
     .{ "ffn.gate.weight", Rule{ .name = "moe.gate", .out = .bf16 } },
     .{ "ffn.gate.bias", Rule{ .name = "moe.bias", .out = .f32 } },
     .{ "engram.q_weight", Rule{ .name = "engram.qk", .out = .qk } },
@@ -291,7 +293,12 @@ pub const Builder = struct {
         if (v.info.dtype != .f32 and v.info.dtype != .bf16 and v.info.dtype != .f16) return error.UnexpectedTensor;
         if (b.metadata_only) {
             if (rule.out == .qk and std.mem.endsWith(u8, v.name, "q_weight")) return;
-            return b.put(name, if (rule.out == .bf16) .bf16 else .f32, shape[0..dims.len], try b.copy(&.{}));
+            const mk: Kind = switch (rule.out) {
+                .bf16 => .bf16,
+                .half_exact => if (v.info.dtype == .f16) .f16 else .bf16,
+                else => .f32,
+            };
+            return b.put(name, mk, shape[0..dims.len], try b.copy(&.{}));
         }
         const bytes = try b.raw(v, rank, world, heads);
         defer b.gpa.free(bytes);
@@ -301,6 +308,17 @@ pub const Builder = struct {
                 const out = try b.gpa.alignedAlloc(u8, .@"16", 2 * count);
                 for (0..count) |i| std.mem.writeInt(u16, out[2 * i ..][0..2], bf16Round(try load(v.info.dtype, bytes, i)), .little);
                 try b.put(name, .bf16, shape[0..dims.len], out);
+            },
+            .half_exact => {
+                if (v.info.dtype == .f16 or v.info.dtype == .bf16) {
+                    const out = try b.gpa.alignedAlloc(u8, .@"16", bytes.len);
+                    @memcpy(out, bytes);
+                    try b.put(name, if (v.info.dtype == .f16) .f16 else .bf16, shape[0..dims.len], out);
+                } else {
+                    const out = try b.gpa.alignedAlloc(u8, .@"16", 2 * count);
+                    for (0..count) |i| std.mem.writeInt(u16, out[2 * i ..][0..2], bf16Round(try load(v.info.dtype, bytes, i)), .little);
+                    try b.put(name, .bf16, shape[0..dims.len], out);
+                }
             },
             .f32, .f32_via_bf16 => {
                 const out = try b.gpa.alignedAlloc(u8, .@"16", 4 * count);
@@ -516,8 +534,8 @@ test "a float projection loads as fp32 holding bf16 values, twice its stored byt
     defer a.free(dir);
     var p = try Pack.open(a, testing.io, dir);
     defer p.deinit();
-    // bf16 0x3f3f widens exactly; fp16 0x3c3c (1 + 60/1024) is a bf16 tie and rounds to even, 1.0625
-    for ([_][]const u8{ "b", "h" }, [_]u32{ 0x3f3f0000, 0x3f880000 }) |stored, bits| {
+    // bf16 0x3f3f keeps its bits; fp16 0x3c3c (1 + 60/1024) is a bf16 tie and rounds to even, 1.0625 (0x3f88)
+    for ([_][]const u8{ "b", "h" }, [_]u16{ 0x3f3f, 0x3f88 }) |stored, bits| {
         const tensor: plan.NativePlan = .{ .name = stored, .info = p.get(stored).?, .slice = .whole, .bytes = 32 };
         for ([_][]const u8{ "attn.wq_a.weight", "attn.compressor.wkv.weight", "attn.compressor.wgate.weight", "attn.indexer.wk.weight", "attn.indexer.wq_b.weight" }) |suffix| {
             const rule = rules.get(suffix).?;
@@ -526,14 +544,14 @@ test "a float projection loads as fp32 holding bf16 values, twice its stored byt
             var none: ?[]f32 = null;
             try b.native(rule.name, rule, tensor, 0, 1, null, &none);
             const n = b.find(rule.name).?;
-            try testing.expect(std.mem.endsWith(u8, n.name, ".plain") and n.kind == .f32);
-            try testing.expectEqual(2 * tensor.info.nbytes, @as(u64, n.bytes.len));
-            for (0..16) |i| try testing.expectEqual(bits, std.mem.readInt(u32, n.bytes[4 * i ..][0..4], .little));
+            try testing.expect(std.mem.endsWith(u8, n.name, ".plain") and n.kind == .bf16);
+            try testing.expectEqual(tensor.info.nbytes, @as(u64, n.bytes.len));
+            for (0..16) |i| try testing.expectEqual(bits, std.mem.readInt(u16, n.bytes[2 * i ..][0..2], .little));
         }
     }
 }
 
-test "a float Engram wkv loads as fp32 holding its stored F16 or BF16 values exactly" {
+test "a float Engram wkv keeps its exact stored F16 or BF16 bits without rounding" {
     const a = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -548,16 +566,16 @@ test "a float Engram wkv loads as fp32 holding its stored F16 or BF16 values exa
     var p = try Pack.open(a, testing.io, dir);
     defer p.deinit();
     const rule = rules.get("engram.wkv.weight") orelse return error.TestUnexpectedResult;
-    // bf16 0x3f3f: the attention rules' bits; fp16 0x3c3c (1 + 60/1024) keeps every bit, not the bf16 tie 1.0625
-    for ([_][]const u8{ "b", "h" }, [_]u32{ 0x3f3f0000, 0x3f878000 }) |stored, bits| {
+    // bf16 0x3f3f stays .bf16; fp16 0x3c3c (1 + 60/1024) stays .f16 keeping every mantissa bit
+    for ([_][]const u8{ "b", "h" }, [_]Kind{ .bf16, .f16 }, [_]u16{ 0x3f3f, 0x3c3c }) |stored, kind, bits| {
         const tensor: plan.NativePlan = .{ .name = stored, .info = p.get(stored).?, .slice = .whole, .bytes = 32 };
         var b: Builder = .{ .gpa = a, .io = testing.io, .pack = &p };
         defer b.deinit();
         var none: ?[]f32 = null;
         try b.native(rule.name, rule, tensor, 0, 1, null, &none);
         const n = b.find("engram.wkv.plain") orelse return error.TestUnexpectedResult;
-        try testing.expect(n.kind == .f32 and n.rank == 2 and n.shape[0] == 2 and n.shape[1] == 8);
-        try testing.expectEqual(2 * tensor.info.nbytes, @as(u64, n.bytes.len));
-        for (0..16) |i| try testing.expectEqual(bits, std.mem.readInt(u32, n.bytes[4 * i ..][0..4], .little));
+        try testing.expect(n.kind == kind and n.rank == 2 and n.shape[0] == 2 and n.shape[1] == 8);
+        try testing.expectEqual(tensor.info.nbytes, @as(u64, n.bytes.len));
+        for (0..16) |i| try testing.expectEqual(bits, std.mem.readInt(u16, n.bytes[2 * i ..][0..2], .little));
     }
 }

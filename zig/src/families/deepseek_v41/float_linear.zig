@@ -9,25 +9,16 @@ const Emitter = block.Emitter;
 /// The width table's names, under a block, of the projections `names.plainOf` covers.
 pub const projections = [_][]const u8{ "attn.wq_a", "attn.comp_wkv", "attn.comp_wgate", "attn.ix_wk", "attn.ix_wq_b", "engram.wkv" };
 
-/// plain_fp64.BK: the K step `_plain` accumulates in, ascending, whatever the row count.
-const plain_bk: i64 = 256;
-
-/// A float projection: `_plain`'s fp64 sums, rounded to fp32 then bf16 in the launch, into `p.y` from column `p.col`.
+/// Native CUDA 16x64x32 row-count-invariant linear (BF16 WMMA or exact FP16) into `p.y`.
 pub fn plain(e: *Emitter, p: Emitter.Proj) !void {
     const k: i64 = @intCast(p.k);
     const n: i64 = @intCast(p.n);
     const y = p.y.t;
-    if (y.dt != .bf16 or y.shape.len != 2 or p.x.t.shape.len != 2) return error.Unsupported;
-    // `_plain` has no output stride of its own: it stores at OUT + row * N + output, so N is `y`'s row stride
+    if (y.dt != .bf16 or p.x.t.dt != .bf16 or y.shape.len != 2 or p.x.t.shape.len != 2) return error.Unsupported;
     const stride = y.stride[0];
     const out = try e.view(y.role, .bf16, &.{ e.n, n }, &.{ stride, 1 }, y.offset + 2 * @as(i64, @intCast(p.col)));
-    try e.triton("_plain", .{ e.n, n, 1 }, &.{
-        .{ .name = "X", .arg = p.x },                                                 .{ .name = "x_rs", .arg = .{ .i = p.x.t.stride[0] } },
-        .{ .name = "W", .arg = try e.weight("{s}.plain", .{p.w}, .f32, &.{ n, k }) }, .{ .name = "w_rs", .arg = .{ .i = k } },
-        .{ .name = "OUT", .arg = out },                                               .{ .name = "K", .arg = .{ .i = k } },
-        .{ .name = "N", .arg = .{ .i = stride } },                                    .{ .name = "BK", .arg = .{ .i = plain_bk } },
-        .{ .name = "PDL", .arg = .{ .b = false } },                                   .{ .name = "BF16", .arg = .{ .b = true } },
-    });
+    const w = try e.weight("{s}.plain", .{p.w}, .bf16, &.{ n, k });
+    try e.glue("plain_linear", &.{ p.x, w, out, .{ .i = e.n }, .{ .i = n }, .{ .i = k }, .{ .i = p.x.t.stride[0] }, .{ .i = stride } });
 }
 
 /// `w` with every projection a backbone block may keep float at width 0, which `block.Widths.plain` reads.
