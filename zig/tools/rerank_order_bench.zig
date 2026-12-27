@@ -1,11 +1,9 @@
 //! Benchmarks rerank response ordering independently of model inference.
 const std = @import("std");
 const rank = @import("rank");
-extern "c" fn clock_gettime(id: c_int, time: *std.os.linux.timespec) c_int;
-
 fn cpuNs() !u64 {
     var time: std.os.linux.timespec = undefined;
-    if (clock_gettime(2, &time) != 0) return error.ClockFailed;
+    if (std.os.linux.clock_gettime(.PROCESS_CPUTIME_ID, &time) != 0) return error.ClockFailed;
     return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
 }
 
