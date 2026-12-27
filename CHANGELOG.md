@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- quant: decode block-FP8 e4m3 codes through a 256-entry table in scale-block tiles, bit-identical to the scalar decode (#12118). Thanks to @joshuaswarren.
+
 - perf(kv): tile shared CPU attention over contiguous head columns with strict bit-exact accumulation (#12098). Thanks to @joshuaswarren.
 
 - **Server / Boot**: add default-off `--trace-boot` (`TF_BOOT_TRACE=1|json`) startup phase profiler and fail-closed startup/size ceiling gate (#11769)
