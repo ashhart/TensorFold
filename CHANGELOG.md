@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(core): vectorize host BF16-to-F32 widening table path (1.52x-2.41x) (#12141). Thanks to @joshuaswarren.
+
 - Core KV pool: accelerate sparse retirement-range probes while preserving exact page selection and retirement holds (#12137). Thanks to @joshuaswarren.
 
 - Core sparse KV: cache per-query next slots and advance matching queries while preserving exact sparse read order and shared query masks (#12135). Thanks to @joshuaswarren.
