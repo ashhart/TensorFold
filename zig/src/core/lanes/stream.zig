@@ -12,6 +12,7 @@ const Penalties = @import("sampling.zig").Penalties;
 const State = @import("depth.zig").State;
 const Row = @import("logprob.zig").Row;
 const long_loop = @import("long_loop.zig");
+pub const ExternalSplice = @import("external_splice.zig").ExternalSplice;
 pub const Reason = enum {
     none,
     stop,
@@ -37,16 +38,10 @@ pub const detectLoop = long_loop.detectLoop;
 pub const detectAnswerLoop = long_loop.detectAnswerLoop;
 
 /// A stop-string check over the emitted tokens (the server's StopPolicy decodes their tail).
-pub const StopCheck = struct {
-    ptr: *anyopaque,
-    check: *const fn (ptr: *anyopaque, emitted: []const u32) bool,
-};
+pub const StopCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque, emitted: []const u32) bool };
 
 /// The host's answer to whether the stream's request was cancelled, asked between prompt chunks.
-pub const CancelCheck = struct {
-    ptr: *anyopaque,
-    check: *const fn (ptr: *anyopaque) bool,
-};
+pub const CancelCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque) bool };
 
 /// Per-stream speculative draft ceiling applied at final window assembly (test-only .forced tokens exempt).
 pub const DraftBudget = struct {
@@ -105,9 +100,6 @@ pub const Image = struct {
 
 /// One audio clip of a prompt: 16 kHz mono samples for the `tokens` placeholder rows from `at`; `hash` keys the cache.
 pub const Audio = struct { samples: []const f32, at: u32, tokens: u32, hash: u64 = 0 };
-
-/// Request-local external BF16 KV/state splice and exact-state capture controls.
-pub const ExternalSplice = @import("external_splice.zig").ExternalSplice;
 
 pub const Spec = struct {
     id: []const u8,
