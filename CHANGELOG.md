@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 CUDA: reuse sparse index keys across query heads (`tf_index_scores_r1`) in long-context verify windows (#12162, @Bizuayeu)
+
 dsv41(pack): ignore zeroed compressor.ape and alias markov_head.markov_w1/w2
 
 - Ling-3.3 Metal: add the official lossless BF16 DSpark drafter (`--drafter`, `LingV3ForCausalLMDSparkMLA`), verified through the lane core, with `--mtp-confidence` and `--mtp-drafts` refused where they would be ignored (#11922). Thanks to @cantkow.
