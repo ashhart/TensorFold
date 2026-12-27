@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
+
 - Muse Glimmer CUDA: with ModelOpt NVFP4 weights, the prompt cache no longer keeps reply-end snapshots that hold decoded rows, so a continued conversation gives the same greedy reply as a cold run; the prompt (and a reply still waiting on its first token) stays reusable, and other weight formats are unchanged (#12252). Thanks to @kelchm.
 
 - **Metal (`core`)**: Share the bit-exact split-K attention merge helper across Qwen3.5 and Gemma 4 (#11957).
