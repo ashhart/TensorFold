@@ -36,7 +36,7 @@ pub fn encode(a: std.mem.Allocator, values: []const f32) (std.mem.Allocator.Erro
     return out;
 }
 
-test "embedding base64 matches the standard little-endian wire bytes and padding" {
+test "embeddings protocol: base64 matches the standard little-endian wire bytes and padding" {
     const a = std.testing.allocator;
     var input: [257]f32 = undefined;
     var raw: [input.len * 4]u8 = undefined;
