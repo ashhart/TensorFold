@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next: pack lane scale pairs with a 4x4 vector transpose and tile lane weights in cache-sized strips, writing all-tiled runs straight into the output with unchanged packed bytes (#12154). Thanks to @joshuaswarren.
+
 - Server WebSocket: unmask payloads in 16-byte SIMD blocks while preserving exact key phase across chunks and scalar tails (#12139). Thanks to @joshuaswarren.
 
 - Decode: bit-exact BF16 integer-key argmax across decode backends (Refs #11478) (#12027).
