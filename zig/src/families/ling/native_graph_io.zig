@@ -269,7 +269,7 @@ fn finalizeLinear(owned: *std.ArrayList(mtl.Buffer), gpa: std.mem.Allocator, dev
 }
 
 /// `modules` stacked by rows from the TFQ6 shards, null when they hold none of them; some but not all is refused.
-fn tfq6Stack(r: *Reader, modules: []const []const u8, N: u32, K: u32) !?Linear {
+pub fn tfq6Stack(r: *Reader, modules: []const []const u8, N: u32, K: u32) !?Linear {
     const dense = r.tfq6 orelse return null;
     var parts: Linear.Tfq6 = .{ .parts = undefined, .n = 0 };
     for (modules) |module| if (try dense.find(module, N, K, &r.why)) |m| {
@@ -493,4 +493,8 @@ test "LruCache promotes hits so recently accessed shards are not evicted" {
     const miss = lru.touchOrEvict(99);
     try t.expect(!miss.hit);
     try t.expectEqual(@as(?u32, 1), miss.evicted);
+}
+
+test {
+    _ = @import("native_graph_io_test.zig");
 }
