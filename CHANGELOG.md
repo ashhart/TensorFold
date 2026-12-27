@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core sparse KV: cache per-query next slots and advance matching queries while preserving exact sparse read order and shared query masks (#12135). Thanks to @joshuaswarren.
+
 - Tokenizer: refresh only affected adjacent ByteLevel BPE pair candidates on short pieces while preserving exact merge rank and leftmost tie order (#12134). Thanks to @joshuaswarren.
 
 - perf(gguf): decode Q6_K embedding blocks directly to F32 (#12131). Thanks to @joshuaswarren.
