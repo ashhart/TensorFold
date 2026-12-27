@@ -12,6 +12,9 @@ const Batch = @import("batch.zig");
 /// Fabric's tensor parallel module (the tests' NCCL collective behind the rank key proof).
 pub const fabric = tp;
 
+/// A rank above 0 polls for rank 0's next call this long before it sleeps: decode never waits for a wake-up.
+const call_spin_ns = 100 * std.time.ns_per_ms;
+
 /// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
 pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8, greedy = 9, draft = 10, batch = 11, batch_format = 12, taps = 13 };
 
@@ -187,6 +190,7 @@ const LinuxSession = struct {
         errdefer s.vote.free();
         // RoCE's mailbox kernel for small sums, NCCL above its size (as Hy4-flash's); TF_COMM_BACKEND overrides
         if (profile.lookup("TF_COMM_BACKEND") == null and tp_kernel.mailbox.len > 0) cfg.backend = .roce;
+        if (profile.lookup("TF_TP_PLAN_LINK") == null) cfg.plan_spin_ns = call_spin_ns; // tcp: it sleeps at once
         try s.inner.open(d, cfg, tp_kernel.mailbox);
         errdefer s.inner.close();
         try s.verify(d, mine);
