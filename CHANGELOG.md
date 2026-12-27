@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(server): base64 embedding responses encode the FP32 row directly on little-endian hosts, two 12-bit pair lookups per 3-byte group with no intermediate wire copy; the base64 bytes are unchanged (#12146). Thanks to @joshuaswarren.
+
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
 ## 1.5.0
