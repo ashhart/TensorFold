@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const controls = @import("metal_ling_mla_controls.zig");
+const window = @import("metal_ling_window.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -296,8 +297,12 @@ pub const Suite = struct {
     device: mtl.Device,
     queue: mtl.Queue,
     probes: std.ArrayList(*Probe) = .empty,
+    /// The window kernels' probes: the runner's main file has no room for a suite of their own.
+    windows: ?window.Suite = null,
 
     pub fn collect(s: *Suite, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
+        s.windows = .{ .a = s.a, .device = s.device, .queue = s.queue };
+        try s.windows.?.collect(kernels, only);
         for (std.enums.values(Which)) |w| {
             const name = spec(w).name;
             if (!wanted(only, name)) continue;
@@ -318,6 +323,7 @@ pub const Suite = struct {
     }
 
     pub fn deinit(s: *Suite) void {
+        if (s.windows) |*w| w.deinit();
         for (s.probes.items) |p| {
             p.deinit();
             s.a.destroy(p);
