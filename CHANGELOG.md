@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: preserve per-entry reasoning boundary metadata across prompt-memo snapshots and sleep-wake handoffs (#12171).
+
 - Ling CPU: reuse widened SIMD weights across up to four matmul rows, with each row's arithmetic unchanged (#12123). Thanks to @joshuaswarren.
 
 - Tools: hash and compare all visible reply fields, stream-vs-whole parity (including reasoning-only streams), and positive draft acceptance in `exact_receipt.py` and `exact_restarts.py` (#12166).
