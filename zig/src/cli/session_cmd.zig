@@ -58,22 +58,15 @@ fn chainFileExists(io: std.Io, path: []const u8) bool {
     return true;
 }
 
-fn writeChainAtomic(gpa: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
-    const nanos = std.Io.Clock.awake.now(io).toNanoseconds();
-    const tmp_path = try std.fmt.allocPrint(gpa, "{s}.{d}.{d}.tmp", .{ path, std.c.getpid(), nanos });
-    defer gpa.free(tmp_path);
-    const cwd = std.Io.Dir.cwd();
-    var file = try cwd.createFile(io, tmp_path, .{ .truncate = true });
-    file.writeStreamingAll(io, bytes) catch |e| {
-        file.close(io);
-        cwd.deleteFile(io, tmp_path) catch {};
-        return e;
-    };
-    file.close(io);
-    cwd.rename(tmp_path, cwd, path, io) catch |e| {
-        cwd.deleteFile(io, tmp_path) catch {};
-        return e;
-    };
+fn writeChainAtomic(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    var atomic = try std.Io.Dir.cwd().createFileAtomic(io, path, .{
+        .replace = true,
+        .permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) std.Io.File.Permissions.fromMode(0o600) else .default_file,
+    });
+    defer atomic.deinit(io);
+    try atomic.file.writeStreamingAll(io, bytes);
+    try atomic.file.sync(io);
+    try atomic.replace(io);
 }
 
 fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, args: []const []const u8) !u8 {
@@ -230,7 +223,7 @@ fn runFreeze(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Write
             return 1;
         };
         chain_head = try emit.chainHead(a, chain_out.?);
-        writeChainAtomic(gpa, io, cp, chain_out.?) catch |e| {
+        writeChainAtomic(io, cp, chain_out.?) catch |e| {
             try err.print("tensorfold session freeze: chain write failed: {s}\n", .{@errorName(e)});
             return 1;
         };
@@ -432,47 +425,51 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     defer if (new_chain) |c| gpa.free(c);
     var chain_head: ?[]const u8 = null;
     var chain_signed = false;
+    var chain_skipped = false;
     if (existing_chain) |old_chain| {
-        const snap = res.branch_tfsnap orelse {
-            try err.writeAll("tensorfold session thaw: internal error: missing saved branch snapshot\n");
-            return 1;
-        };
-        const signer: ?emit.Ed25519.KeyPair = if (key_path != null) try hib.loadOrCreateKeyPair(gpa, io, key_path) else null;
-        chain_signed = signer != null;
-        const extra_len: u32 = std.math.cast(u32, extra_ids.len) orelse {
-            try err.writeAll("tensorfold session thaw: too many extra tokens\n");
-            return 2;
-        };
-        const tokens_in = std.math.add(u32, res.header.prompt_len, extra_len) catch {
-            try err.writeAll("tensorfold session thaw: input token count overflow\n");
-            return 2;
-        };
-        const bytes = emit.appendTurn(gpa, old_chain, .{
-            .session_id = chain_flags.session_id orelse "",
-            .engine_model = std.fs.path.basename(model_path.?),
-            .engine_version = cli_build_options.version,
-            .engine_backend = "cpu",
-            .prompt_sha256 = res.input_hash,
-            .tokens_in = tokens_in,
-            .tokens = res.continuation_tokens,
-            .state = snap.state_sha256,
-            .parent_state = res.header.state_sha256,
-            .tfsnap = snap.file_sha256,
-            .seed = if (res.header.sampling.enabled) res.header.sampling.seed else null,
-            .temperature = if (res.header.sampling.enabled) res.header.sampling.temperature else null,
-        }, signer) catch |e| {
-            try err.print("tensorfold session thaw: chain append refused: {s}\n", .{@errorName(e)});
-            return 1;
-        };
-        chain_head = try emit.chainHead(a, bytes);
-        writeChainAtomic(gpa, io, chain_flags.chain_path.?, bytes) catch |e| {
-            gpa.free(bytes);
-            try err.print("tensorfold session thaw: chain write failed: {s}\n", .{@errorName(e)});
-            return 1;
-        };
-        new_chain = bytes;
+        if (!exact_match) {
+            chain_skipped = true;
+        } else {
+            const snap = res.branch_tfsnap orelse {
+                try err.writeAll("tensorfold session thaw: internal error: missing saved branch snapshot\n");
+                return 1;
+            };
+            const signer: ?emit.Ed25519.KeyPair = if (key_path != null) try hib.loadOrCreateKeyPair(gpa, io, key_path) else null;
+            chain_signed = signer != null;
+            const extra_len: u32 = std.math.cast(u32, extra_ids.len) orelse {
+                try err.writeAll("tensorfold session thaw: too many extra tokens\n");
+                return 2;
+            };
+            const tokens_in = std.math.add(u32, res.header.prompt_len, extra_len) catch {
+                try err.writeAll("tensorfold session thaw: input token count overflow\n");
+                return 2;
+            };
+            const bytes = emit.appendTurn(gpa, old_chain, .{
+                .session_id = chain_flags.session_id orelse "",
+                .engine_model = std.fs.path.basename(model_path.?),
+                .engine_version = cli_build_options.version,
+                .engine_backend = "cpu",
+                .prompt_sha256 = res.input_hash,
+                .tokens_in = tokens_in,
+                .tokens = res.continuation_tokens,
+                .state = snap.state_sha256,
+                .parent_state = res.header.state_sha256,
+                .tfsnap = snap.file_sha256,
+                .seed = if (res.header.sampling.enabled) res.header.sampling.seed else null,
+                .temperature = if (res.header.sampling.enabled) res.header.sampling.temperature else null,
+            }, signer) catch |e| {
+                try err.print("tensorfold session thaw: chain append refused: {s}\n", .{@errorName(e)});
+                return 1;
+            };
+            chain_head = try emit.chainHead(a, bytes);
+            writeChainAtomic(io, chain_flags.chain_path.?, bytes) catch |e| {
+                gpa.free(bytes);
+                try err.print("tensorfold session thaw: chain write failed: {s}\n", .{@errorName(e)});
+                return 1;
+            };
+            new_chain = bytes;
+        }
     }
-
     const cont_text = try rt.decodeTokens(a, res.continuation_tokens);
     const s_hex = std.fmt.bytesToHex(res.header.state_sha256, .lower);
     try out.print(
@@ -486,6 +483,7 @@ fn runThaw(gpa: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer,
     try out.writeAll(",\"tool_state\":");
     try sub_mod.writeJsonStr(out, res.tool_state_json);
     try out.print(",\"receipt\":{s}", .{std.mem.trim(u8, receipt_json, " \t\r\n")});
+    if (chain_skipped) try out.writeAll(",\"chain_skipped\":true");
     if (new_chain != null) {
         try out.writeAll(",\"chain_path\":");
         try sub_mod.writeJsonStr(out, chain_flags.chain_path.?);

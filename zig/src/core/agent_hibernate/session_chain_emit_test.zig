@@ -271,3 +271,28 @@ test "session_emit: generated turn canonical bytes match Python-style sorted com
     try t.expect(std.mem.endsWith(u8, out, ",\"version\":\"0\"}]}"));
     try t.expect(std.mem.lastIndexOf(u8, out, ",") != null);
 }
+
+// ---- session receipt chain review-fix tests ----
+
+test "session_emit: mixed signing refuses to append and leaves the chain untouched" {
+    const gpa = t.allocator;
+    const kp = try emit.Ed25519.KeyPair.generateDeterministic(@splat(9));
+    const pk_bytes = kp.public_key.toBytes();
+    const sid = "sess-emit-mix1";
+
+    const signed = try emit.newChain(gpa, baseInput(sid), kp);
+    defer gpa.free(signed);
+    const signed_before = try gpa.dupe(u8, signed);
+    defer gpa.free(signed_before);
+    try t.expectError(error.MixedSigning, emit.appendTurn(gpa, signed, appendInput(0x44, @splat(0x22), sid), null));
+    try t.expectEqualStrings(signed_before, signed);
+    try expectValid(gpa, signed, pk_bytes);
+
+    const unsigned = try emit.newChain(gpa, baseInput(sid), null);
+    defer gpa.free(unsigned);
+    const unsigned_before = try gpa.dupe(u8, unsigned);
+    defer gpa.free(unsigned_before);
+    try t.expectError(error.MixedSigning, emit.appendTurn(gpa, unsigned, appendInput(0x44, @splat(0x22), sid), kp));
+    try t.expectEqualStrings(unsigned_before, unsigned);
+    try expectValid(gpa, unsigned, null);
+}

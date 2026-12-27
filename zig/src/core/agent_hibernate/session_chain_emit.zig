@@ -224,6 +224,11 @@ pub fn appendTurn(gpa: Allocator, chain_bytes: []const u8, in: TurnInput, signer
 
     const turns_val = doc.get("turns") orelse return error.InvalidChain;
     if (turns_val != .array or turns_val.array.items.len == 0) return error.InvalidChain;
+    for (turns_val.array.items) |t| {
+        if (t != .object) return error.InvalidChain;
+        const sig = t.object.get("signature") orelse return error.InvalidChain;
+        if ((sig != .null) != (signer != null)) return error.MixedSigning;
+    }
     const last = turns_val.array.items[turns_val.array.items.len - 1];
     if (last != .object) return error.InvalidChain;
     const last_state = last.object.get("state") orelse return error.InvalidChain;

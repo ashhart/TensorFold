@@ -280,3 +280,181 @@ fn buildTinyGguf(gpa: std.mem.Allocator) ![]u8 {
     }
     return buf.toOwnedSlice(gpa);
 }
+
+// ---- session receipt chain review-fix tests ----
+
+const REVIEW_TOKS = "1,2,3";
+
+test "session_cmd: failing thaw (control-hash mismatch) skips the chain append" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const raw = try buildTinyGguf(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
+    const model = try tmp.dir.realPathFileAlloc(io, "tiny.gguf", a);
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{base});
+    const snap2 = try std.fmt.allocPrint(a, "{s}/snap2.tfsnap", .{base});
+    const chain_path = try std.fmt.allocPrint(a, "{s}/chain.json", .{base});
+    const receipt_path = try std.fmt.allocPrint(a, "{s}/receipt.json", .{base});
+
+    const freeze = try call(a, io, &.{
+        "freeze", "--model", model,     "--tokens", REVIEW_TOKS,    "--steps",       "3",
+        "--out",  snap1,     "--chain", chain_path, "--session-id", "sess-cli-cntl",
+    });
+    try t.expectEqual(@as(u8, 0), freeze.rc);
+    const freeze_json = try readJson(a, freeze.out);
+    const fh = freeze_json.object.get("chain_head").?.string;
+    const before = try std.Io.Dir.cwd().readFileAlloc(io, chain_path, a, .limited(1 << 20));
+
+    const bad = try call(a, io, &.{
+        "thaw",       "--model", model,     "--in",     snap1,            "--steps",          "3",
+        "--out",      snap2,     "--chain", chain_path, "--control-hash", "0000000000000000", "--receipt",
+        receipt_path,
+    });
+    try t.expectEqual(@as(u8, 1), bad.rc);
+    const bad_json = try readJson(a, bad.out);
+    const cont = bad_json.object.get("continuation_hash").?.string;
+    try t.expect(bad_json.object.get("chain_skipped") != null);
+    try t.expect(bad_json.object.get("chain_skipped").?.bool == true);
+    try t.expect(bad_json.object.get("chain_head") == null);
+    const after_bad = try std.Io.Dir.cwd().readFileAlloc(io, chain_path, a, .limited(1 << 20));
+    try t.expectEqualStrings(before, after_bad);
+    const receipt = try readJson(a, try std.Io.Dir.cwd().readFileAlloc(io, receipt_path, a, .limited(1 << 20)));
+    try t.expect(receipt.object.get("exact_match").?.bool == false);
+    const verify_bad = try call(a, io, &.{ "verify", "--chain", chain_path });
+    try t.expectEqual(@as(u8, 0), verify_bad.rc);
+    try t.expect(std.mem.indexOf(u8, verify_bad.out, "turns: 1") != null);
+    try t.expect(std.mem.indexOf(u8, verify_bad.out, fh) != null);
+
+    const good = try call(a, io, &.{
+        "thaw",  "--model", model,     "--in",     snap1,            "--steps", "3",
+        "--out", snap2,     "--chain", chain_path, "--control-hash", cont,
+    });
+    try t.expectEqual(@as(u8, 0), good.rc);
+    const good_json = try readJson(a, good.out);
+    try t.expectEqual(@as(i64, 1), good_json.object.get("chain_turn").?.integer);
+    const verify_good = try call(a, io, &.{ "verify", "--chain", chain_path });
+    try t.expectEqual(@as(u8, 0), verify_good.rc);
+    try t.expect(std.mem.indexOf(u8, verify_good.out, "turns: 2") != null);
+}
+
+test "session_cmd: chain file is created and rewritten 0600 with no stray temp files" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const raw = try buildTinyGguf(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
+    const model = try tmp.dir.realPathFileAlloc(io, "tiny.gguf", a);
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{base});
+    const snap2 = try std.fmt.allocPrint(a, "{s}/snap2.tfsnap", .{base});
+    const snap3 = try std.fmt.allocPrint(a, "{s}/snap3.tfsnap", .{base});
+    const chain_path = try std.fmt.allocPrint(a, "{s}/chain.json", .{base});
+    const chain644 = try std.fmt.allocPrint(a, "{s}/chain644.json", .{base});
+
+    const freeze = try call(a, io, &.{
+        "freeze", "--model", model,     "--tokens", REVIEW_TOKS,    "--steps",       "3",
+        "--out",  snap1,     "--chain", chain_path, "--session-id", "sess-cli-mode",
+    });
+    try t.expectEqual(@as(u8, 0), freeze.rc);
+    const st1 = try std.Io.Dir.cwd().statFile(io, chain_path, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o600), @as(std.posix.mode_t, st1.permissions.toMode()) & 0o777);
+
+    const thaw1 = try call(a, io, &.{
+        "thaw",  "--model", model,     "--in",     snap1, "--steps", "3",
+        "--out", snap2,     "--chain", chain_path,
+    });
+    try t.expectEqual(@as(u8, 0), thaw1.rc);
+    const st2 = try std.Io.Dir.cwd().statFile(io, chain_path, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o600), @as(std.posix.mode_t, st2.permissions.toMode()) & 0o777);
+
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, chain_path, a, .limited(1 << 20));
+    {
+        const f644 = try std.Io.Dir.cwd().createFile(io, chain644, .{
+            .truncate = true,
+            .permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) std.Io.File.Permissions.fromMode(0o644) else .default_file,
+        });
+        defer f644.close(io);
+        try f644.writeStreamingAll(io, bytes);
+    }
+    const st644 = try std.Io.Dir.cwd().statFile(io, chain644, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o644), @as(std.posix.mode_t, st644.permissions.toMode()) & 0o777);
+    const thaw2 = try call(a, io, &.{
+        "thaw",  "--model", model,     "--in",   snap2, "--steps", "3",
+        "--out", snap3,     "--chain", chain644,
+    });
+    try t.expectEqual(@as(u8, 0), thaw2.rc);
+    const st3 = try std.Io.Dir.cwd().statFile(io, chain644, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o600), @as(std.posix.mode_t, st3.permissions.toMode()) & 0o777);
+
+    var it = tmp.dir.iterate();
+    var n: usize = 0;
+    while (try it.next(io)) |e| {
+        try t.expect(!std.mem.endsWith(u8, e.name, ".tmp"));
+        n += 1;
+    }
+    try t.expectEqual(@as(usize, 6), n);
+}
+
+test "session_cmd: mixed signed and unsigned chain appends refuse with MixedSigning" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const raw = try buildTinyGguf(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
+    const model = try tmp.dir.realPathFileAlloc(io, "tiny.gguf", a);
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{base});
+    const snap2 = try std.fmt.allocPrint(a, "{s}/snap2.tfsnap", .{base});
+    const chain_s = try std.fmt.allocPrint(a, "{s}/chain-signed.json", .{base});
+    const chain_u = try std.fmt.allocPrint(a, "{s}/chain-unsigned.json", .{base});
+    const key_path = try std.fmt.allocPrint(a, "{s}/key.hex", .{base});
+
+    const signed_freeze = try call(a, io, &.{
+        "freeze", "--model", model,     "--tokens", REVIEW_TOKS,    "--steps",       "3",
+        "--out",  snap1,     "--chain", chain_s,    "--session-id", "sess-cli-mix1", "--key",
+        key_path,
+    });
+    try t.expectEqual(@as(u8, 0), signed_freeze.rc);
+    const signed_bytes = try std.Io.Dir.cwd().readFileAlloc(io, chain_s, a, .limited(1 << 20));
+    const signed_json = try readJson(a, signed_bytes);
+    const pk = signed_json.object.get("turns").?.array.items[0].object.get("signature").?.object.get("public_key").?.string;
+
+    const unsigned_append = try call(a, io, &.{
+        "thaw", "--model", model, "--in", snap1, "--steps", "3", "--out", snap2, "--chain", chain_s,
+    });
+    try t.expectEqual(@as(u8, 1), unsigned_append.rc);
+    try t.expect(std.mem.indexOf(u8, unsigned_append.err, "MixedSigning") != null);
+    const signed_after = try std.Io.Dir.cwd().readFileAlloc(io, chain_s, a, .limited(1 << 20));
+    try t.expectEqualStrings(signed_bytes, signed_after);
+    const verify_signed = try call(a, io, &.{ "verify", "--chain", chain_s, "--pubkey", pk });
+    try t.expectEqual(@as(u8, 0), verify_signed.rc);
+
+    const unsigned_freeze = try call(a, io, &.{
+        "freeze", "--model", model,     "--tokens", REVIEW_TOKS,    "--steps",       "3",
+        "--out",  snap2,     "--chain", chain_u,    "--session-id", "sess-cli-mix2",
+    });
+    try t.expectEqual(@as(u8, 0), unsigned_freeze.rc);
+    const unsigned_bytes = try std.Io.Dir.cwd().readFileAlloc(io, chain_u, a, .limited(1 << 20));
+    const signed_append = try call(a, io, &.{
+        "thaw",    "--model", model,   "--in",   snap1, "--steps", "3", "--out", snap2,
+        "--chain", chain_u,   "--key", key_path,
+    });
+    try t.expectEqual(@as(u8, 1), signed_append.rc);
+    try t.expect(std.mem.indexOf(u8, signed_append.err, "MixedSigning") != null);
+    const unsigned_after = try std.Io.Dir.cwd().readFileAlloc(io, chain_u, a, .limited(1 << 20));
+    try t.expectEqualStrings(unsigned_bytes, unsigned_after);
+}
