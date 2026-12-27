@@ -308,6 +308,11 @@ test "MXFP8 rows widen to bf16 exactly, and a value bf16 cannot hold is refused"
     try testing.expectEqual(@as(u16, 0x3ff0), out[2]); // 1.875
     try testing.expectEqual(@as(u16, 0x3b00), out[3]); // 2^-9, e4m3's least subnormal
     try testing.expectEqual(@as(u16, 0), out[4]);
+    for ([_]struct { u8, u16 }{ .{ 128, 0x4000 }, .{ 126, 0x3f00 } }) |x| { // the scale multiplies: 2.0, then 0.5
+        sc[0] = x[0];
+        try bf16Rows(p, 0, 1, &out);
+        try testing.expectEqual(x[1], out[0]);
+    }
     sc[0] = 0; // 2^-127: e4m3's subnormals fall below bf16's
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
     sc[0] = 0xff;
