@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- perf(tokenizer): single-pass ASCII and UTF-8 o200k pre-tokenizer split (#12128). Thanks to @joshuaswarren.
+
 - perf(tokenizer): cache byte-level reply pieces at load (#12127). Thanks to @joshuaswarren.
 
 - Qwen3.5 CPU: fuse the gated delta recurrence into SIMD tiles with the same terms and reduction order (#12125). Thanks to @joshuaswarren.
