@@ -21,11 +21,11 @@ fn stored(elem: c.Accum, want: f64, e: f64) f64 {
     return e + c.unit(elem) * (@abs(want) + e) + least;
 }
 
-fn chain(depth: usize) f64 {
+pub fn chain(depth: usize) f64 {
     return c.gamma(@floatFromInt(depth), c.unit(.f32));
 }
 
-fn half(v: f32) u16 {
+pub fn half(v: f32) u16 {
     return @bitCast(@as(f16, @floatCast(v)));
 }
 
@@ -128,7 +128,7 @@ pub const Matrix = struct {
     }
 
     /// The decoded integers, a padded row after another.
-    fn weights(m: Matrix, a: Allocator) ![]i8 {
+    pub fn weights(m: Matrix, a: Allocator) ![]i8 {
         const k = m.shape.k;
         const tw = 4 * m.rate;
         const out = try a.alloc(i8, padded(m.shape.n) * k);
@@ -142,8 +142,8 @@ pub const Matrix = struct {
         return out;
     }
 
-    /// The product before its rotation, by the kernel's sums: blocks of 128 terms, then the scaled blocks.
-    fn sums(m: Matrix, w: []const i8, row: usize, r: usize, acc: c.Accum, order: g.Order, mag: ?*f64) f64 {
+    /// Output `r` for the row `xs` before its rotation: blocks of 128 terms, then the scaled blocks.
+    pub fn sums(m: Matrix, w: []const i8, xs: []const f32, r: usize, acc: c.Accum, order: g.Order, mag: ?*f64) f64 {
         const k = m.shape.k;
         const n_bc = k / 128;
         const unit: f64 = format.rate_specs[m.rate].unitF32();
@@ -153,7 +153,7 @@ pub const Matrix = struct {
             if (m.exact and bc > 1) continue;
             var t: [128]f64 = undefined;
             var size = [2]f64{ 0, 0 };
-            for (&t, w[r * k + bc * 128 ..][0..128], m.x[row * k + bc * 128 ..][0..128], 0..) |*v, wt, x, j| {
+            for (&t, w[r * k + bc * 128 ..][0..128], xs[bc * 128 ..][0..128], 0..) |*v, wt, x, j| {
                 v.* = @as(f64, wt) * x;
                 // the two lanes a rotated output has: exact integer sums carry no error into the fold
                 size[j / 8 % 2] += if (m.exact) v.* else @abs(v.*);
@@ -175,7 +175,7 @@ pub const Matrix = struct {
         for (0..m.shape.rows) |row| for (0..padded(n) / 128) |rb| {
             var y: [128]f64 = undefined;
             var mag: f64 = 0;
-            for (&y, 0..) |*v, i| v.* = m.sums(w, row, rb * 128 + i, acc, order, &mag);
+            for (&y, 0..) |*v, i| v.* = m.sums(w, m.x[row * m.shape.k ..][0..m.shape.k], rb * 128 + i, acc, order, &mag);
             format.fwht128(&y);
             for (rb * 128..@min(n, rb * 128 + 128)) |i| {
                 want[row * n + i] = y[i % 128] * fromHalf(m.sv[i]);
