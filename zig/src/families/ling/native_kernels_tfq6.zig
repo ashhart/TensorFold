@@ -53,6 +53,8 @@ pub const Pipes = struct {
     swiglu: mtl.Pipeline,
     down: [4]mtl.Pipeline,
     down_out: mtl.Pipeline,
+    window_gate_up: mtl.Pipeline,
+    window_down: mtl.Pipeline,
     sum: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipes {
@@ -60,7 +62,7 @@ pub const Pipes = struct {
         defer pool.pop();
         var p: Pipes = undefined;
         // every pipeline built so far, released if a later one fails
-        var built: [3 * rates + 15]mtl.Pipeline = undefined;
+        var built: [3 * rates + 17]mtl.Pipeline = undefined;
         var n: usize = 0;
         errdefer for (built[0..n]) |x| x.deinit();
         const dense = try mtl.Library.fromSource(device, sources.tfq6_dense, mtl.CompileOptions.mlx());
@@ -82,7 +84,7 @@ pub const Pipes = struct {
         }
         const moe = try mtl.Library.fromSource(device, sources.tfq6_moe, mtl.CompileOptions.mlx());
         defer moe.deinit();
-        inline for (.{ "plan", "prep", "swiglu", "down_out", "sum" }, .{ "tf_ling_tfq6_plan", "tfq6_dsv41_prep_x", "tf_ling_tfq6_swiglu", "tfq6_dsv41_down_reduce_out", "tf_ling_tfq6_sum" }) |field, name| {
+        inline for (.{ "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "sum" }, .{ "tf_ling_tfq6_plan", "tfq6_dsv41_prep_x", "tf_ling_tfq6_swiglu", "tfq6_dsv41_down_reduce_out", "tf_ling_tfq6_window_gate_up", "tf_ling_tfq6_window_down", "tf_ling_tfq6_sum" }) |field, name| {
             @field(p, field) = keep(&built, &n, try mtl.Pipeline.init(device, moe, name, false));
         }
         const suffixes = [4][]const u8{ "m1", "m2", "m23", "mu" };
@@ -108,7 +110,7 @@ pub const Pipes = struct {
             if (many) |x| x.deinit();
             if (split_form) |x| x.deinit();
         }
-        inline for (.{ "rotate", "split_out", "plan", "prep", "swiglu", "down_out", "sum" }) |f| @field(p, f).deinit();
+        inline for (.{ "rotate", "split_out", "plan", "prep", "swiglu", "down_out", "window_gate_up", "window_down", "sum" }) |f| @field(p, f).deinit();
     }
 
     fn args(m: *const native.Matrix, rows: u32, ldx: u32, ldo: u32) DenseArgs {
@@ -279,7 +281,12 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts,
     e.barrier();
 
     if (beside) |*b| b.step(p, e, c.rows, 2);
-    for (forms(c.rows)) |form| {
+    if (w.window) {
+        e.setPipeline(p.window_gate_up);
+        bind(e, .{ words, scales, desc, s.slots, s.nslots, s.x_gate, s.x_up, s.gate_up });
+        e.setValue(a, 8);
+        e.dispatchGroups(mtl.Size.of(c.inter / 32, 1, 2 * slots), mtl.Size.of(256, 1, 1));
+    } else for (forms(c.rows)) |form| {
         e.setPipeline(p.gate_up[@backingInt(form)]);
         bind(e, .{ words, scales, desc, s.slots, s.nslots, s.x_gate, s.x_up, s.gate_up });
         e.setValue(a, 8);
@@ -293,7 +300,12 @@ pub fn experts(p: *const Pipes, e: mtl.ComputeEncoder, w: *const native.Experts,
     e.dispatchGroups(mtl.Size.of(c.inter / 128, n, 1), mtl.Size.of(32, 1, 1));
     e.barrier();
 
-    for (forms(c.rows)) |form| {
+    if (w.window) {
+        e.setPipeline(p.window_down);
+        bind(e, .{ words, scales, desc, s.slots, s.nslots, s.act, s.down });
+        e.setValue(a, 7);
+        e.dispatchGroups(mtl.Size.of(c.hidden / 32, 1, slots), mtl.Size.of(160, 1, 1));
+    } else for (forms(c.rows)) |form| {
         e.setPipeline(p.down[@backingInt(form)]);
         bind(e, .{ words, scales, desc, s.slots, s.nslots, s.act, s.down });
         e.setValue(a, 7);
