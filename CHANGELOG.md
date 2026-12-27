@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext(metal): opt-in request-local BF16 PCKV v1 external state splice and capture (`--precog-dir DIR`, default off, single-Mac Flash Next Metal; HTTP 400 elsewhere) (#12032). Thanks to @b-ostrov.
+
 - qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
 
 - GLM CUDA: test that MXFP8 rows widened to bf16 multiply by their block scale at scales 2.0 and 0.5 (#12213). Thanks to @Bizuayeu.
