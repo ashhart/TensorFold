@@ -1,0 +1,50 @@
+{
+ "schema": 1,
+ "what": "The CPU of each rank's server on two GB10s at TP=2, in cores (1.0 is one core all the time): while one stream decodes, from /proc once a second over 75 s a start, and with no request, over 20 s. A thread that ran for 10 ms or less in a second is not counted while decoding",
+ "base": {
+  "starts_decoding": 6,
+  "decoding": {
+   "rank_0_server": 2.01,
+   "rank_1_server": 1.55,
+   "rank_1_thread_that_follows_the_plan": 0.54
+  },
+  "starts_no_request": 2,
+  "no_request": {
+   "rank_0_server": [
+    0.034,
+    0.027
+   ],
+   "rank_1_server": [
+    0.025,
+    0.021
+   ],
+   "rank_1_thread_that_follows_the_plan": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "head": {
+  "starts_decoding": 8,
+  "decoding": {
+   "rank_0_server": 2.01,
+   "rank_1_server": 2.01,
+   "rank_1_thread_that_follows_the_plan": 1.0
+  },
+  "starts_no_request": 2,
+  "no_request": {
+   "rank_0_server": [
+    0.028,
+    0.026
+   ],
+   "rank_1_server": [
+    0.029,
+    0.032
+   ],
+   "rank_1_thread_that_follows_the_plan": [
+    0.0,
+    0.0
+   ]
+  }
+ }
+}
