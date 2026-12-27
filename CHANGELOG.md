@@ -2,7 +2,7 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
-## Unreleased
+## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
 
@@ -278,7 +278,7 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 
 - **Docs:** remove resolved issues and reconcile stale rows in `docs/known-issues.md` and `docs/optimization-ledger.md` (#11799).
 
-- **Core / Quantization:** add exact FP8/MXFP4/NVFP4/EXL3/TFQ3 universal dequant contract and 12-digest golden verifier (#11793)
+- **Core / Quantization:** add exact FP8/MXFP4/NVFP4/EXL3/TFQ universal dequant contract and 12-digest golden verifier (#11793)
 
 - **Lossless embedded metallib compression & zero-init TLS** (#11760) — deflates embedded Metal libraries at build time with byte-for-byte + XxHash64 round-trip verification (`5.8 MB -> 1.5 MB`) and zero-initializes `pass_metrics.mode` TLS to trim binary size and cold-boot overhead.
 
