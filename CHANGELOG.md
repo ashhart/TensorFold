@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda: serve Qwen4-35B-A3B ModelOpt NVFP4 on a single Volta (sm_70) GPU with BF16 activations and FP32 accumulation (`--no-drafts`), leaving all sm_80+ GPUs unchanged (#7660). Thanks to @jkyamog.
+
 - perf(vision): decode Qwen vision NVFP4 weights through a per-call table of the 256 x 16 scale-code bf16 products, bit-exact with the per-element products (#12091). Thanks to @joshuaswarren.
 
 - perf(cache): carry `prefix_matches` down radix-tree eviction walks instead of re-walking ancestors per state (#12096). Thanks to @joshuaswarren.
