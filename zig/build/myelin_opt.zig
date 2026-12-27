@@ -328,7 +328,7 @@ const Walk = struct {
     }
 
     fn attachOptional(w: *Walk, m: *std.Build.Module, path: []const u8, target: std.Build.ResolvedTarget, opt: ?std.builtin.OptimizeMode) void {
-        if (w.cfg.has_hive_v1 and (ends(path, "src/main.zig") or ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/tests.zig") or ends(path, "server/main.zig") or ends(path, "cli/cuda_main.zig") or ends(path, "cli/settings_hive.zig")) and !m.import_table.contains("tf_myelin_hive_v1")) {
+        if (w.cfg.has_hive_v1 and (ends(path, "src/main.zig") or ends(path, "cli/cli.zig") or ends(path, "cli/cli_dispatch_test.zig") or ends(path, "cli/tests.zig") or ends(path, "server/main.zig") or ends(path, "cli/cuda_main.zig") or ends(path, "cli/settings_hive.zig") or ends(path, "tests/muse_glimmer_myelin_compile.zig")) and !m.import_table.contains("tf_myelin_hive_v1")) {
             m.addImport("tf_myelin_hive_v1", w.hiveV1Mod(target));
         }
         if ((ends(path, "server/main.zig") or ends(path, "server/root.zig") or ends(path, "server/tool_parse_test.zig")) and !m.import_table.contains("tf_myelin_server")) {
@@ -376,7 +376,7 @@ const Walk = struct {
                 }
             }
         }
-        if (ends(path, "native/metal.zig") and !m.import_table.contains("tf_myelin_core")) {
+        if ((ends(path, "native/metal.zig") or ends(path, "native/muse_glimmer_metal.zig")) and !m.import_table.contains("tf_myelin_core")) {
             if (m.import_table.get("tensorfold")) |tf_mod| {
                 const my_core = w.b.createModule(.{
                     .root_source_file = w.cfg.pkgPath(w.b, "src/core/root.zig"),
