@@ -26,9 +26,9 @@ pub fn nextSparseRun(mr: []const kernels.MlaRow, from: u32, sparse_thresh: u32) 
 /// One matrix product of a step: `K` inputs and `N` outputs a row, rows that far apart in `x` and `y`.
 pub const Proj = struct { x: Ref, w: Linear, y: Ref, K: u32, N: u32, f32_out: bool = false };
 
-fn rotation(p: *const Proj, m: *const tfq6.Matrix) tfq6.Rotations.Key {
+fn key(x: Ref, m: *const tfq6.Matrix) tfq6.Rotations.Key {
     const signs = if (m.at.su != null) @intFromPtr(m.buf.id) else 0;
-    return .{ .x = @intFromPtr(p.x.buf.id), .x_off = p.x.off, .signs = signs, .su = m.at.su, .c = m.at.c, .orig_c = m.at.orig_c };
+    return .{ .x = @intFromPtr(x.buf.id), .x_off = x.off, .signs = signs, .su = m.at.su, .c = m.at.c, .orig_c = m.at.orig_c };
 }
 
 /// A step's independent products. TFQ6: rotate into slices of `rot`, barrier, decode side by side, barrier.
@@ -48,7 +48,7 @@ pub fn project(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e
             var with = slices;
             var fresh: [3]?usize = @splat(null);
             for (parts, fresh[0..parts.len]) |*m, *at| {
-                const slot = with.place(rotation(p, m), rows_n, cap) orelse break :fit;
+                const slot = with.place(key(p.x, m), rows_n, cap) orelse break :fit;
                 if (slot.fresh) at.* = slot.at;
             }
             slices = with;
@@ -70,7 +70,7 @@ pub fn project(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e
                 std.debug.assert(!p.f32_out);
                 var col: usize = 0;
                 for (t.parts[0..t.n]) |*m| {
-                    const x = rot.at(slices.place(rotation(p, m), rows_n, cap).?.at);
+                    const x = rot.at(slices.place(key(p.x, m), rows_n, cap).?.at);
                     if (split) g.tfq6_pipes.?.split(e, m, x, sums, rows_n) else g.tfq6_pipes.?.decode(e, m, x, p.y.at(col * 2), rows_n, p.N);
                     sums = sums.at(@as(usize, rows_n) * m.at.r * 4);
                     col += m.at.orig_r;
@@ -342,7 +342,8 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
         const lim = c.layerLimits(li);
         const fused_sh = g.row_major_bf16 and k.bf16_nax != null and m.shared != null and bothBf16(m.shared.?);
         linearProjRows(k, g, sc, e, xin, m.router, sc.ref("rlogits"), rows_n, H, c.experts, H, c.experts, true);
-        if (m.shared) |sh| {
+        const beside = Beside.of(k, g, sc, m, rows_n, lim.shared);
+        if (beside) |*b| b.rotate(e) else if (m.shared) |sh| {
             if (fused_sh) {
                 k.bf16NaxGuSwiglu(e, xin, .{ .buf = sh.gate.bf16 }, .{ .buf = sh.up.bf16 }, sc.ref("dact"), .{ .rows = rows_n, .n = c.shared_inter, .k = H, .ldy = c.shared_inter, .limit = lim.shared });
             } else {
@@ -352,21 +353,76 @@ pub fn encodeLayerPreMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const 
         e.barrier();
         const bias_ref: Ref = .{ .buf = m.bias orelse g.zero_bias };
         k.routeLing(e, sc.ref("rlogits"), bias_ref, sc.ref("tids"), sc.ref("tw"), .{ .rows = @intCast(rows_n), .ne = @intCast(c.experts), .topk = @intCast(c.topk), .ng = @intCast(c.n_group), .keep = @intCast(c.topk_group), .scale = c.routed_scale });
-        if (m.shared != null and !fused_sh) k.swigluOp(e, sc.ref("dgate"), sc.ref("dup"), sc.ref("dact"), rows_n * c.shared_inter, lim.shared);
+        if (beside) |*b| b.products(e) else if (m.shared != null and !fused_sh) k.swigluOp(e, sc.ref("dgate"), sc.ref("dup"), sc.ref("dact"), rows_n * c.shared_inter, lim.shared);
         e.barrier();
     }
 }
 
-/// The shared experts' last product, when a window can run it beside the routed experts.
-fn sharedBeside(m: *const MoeWeights, sc: *const Scratch, rows_n: u32) ?tfq6_kernels.Beside {
-    const sh = m.shared orelse return null;
-    if (m.routed != .tfq6 or sh.down != .tfq6 or sh.down.tfq6.n != 1) return null;
-    const w = &sh.down.tfq6.parts[0];
-    const rot = sc.ref("rot");
-    const inputs: tfq6.Rotations = .{ .keys = @splat(.{ .x = 0, .x_off = 0, .signs = 0, .su = null, .c = w.at.c, .orig_c = w.at.orig_c }), .n = 1, .used = @as(usize, rows_n) * w.at.c * 4 };
-    if (!inputs.splits(rows_n, w.at.r, rot.buf.length())) return null;
-    return .{ .m = w, .x = sc.ref("dact"), .rot = rot, .out = sc.ref("sh") };
-}
+/// A window's shared experts beside the routed ones: `rotate`, `products`, then a `step` in each of theirs.
+const Beside = struct {
+    k: *const kernels.Kernels,
+    p: *const tfq6_kernels.Pipes,
+    sc: *const Scratch,
+    gate: *const tfq6.Matrix,
+    up: *const tfq6.Matrix,
+    down: *const tfq6.Matrix,
+    rows: u32,
+    limit: f32,
+    /// Where gate's and up's rotated inputs lie in the rotation scratch; their sums follow at `used`.
+    at: [2]usize,
+    used: usize,
+
+    /// Null when a matrix has another form, or a step is too wide for the split decoder.
+    fn of(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, m: *const MoeWeights, rows_n: u32, limit: f32) ?Beside {
+        const sh = if (m.shared) |*x| x else return null;
+        if (m.routed != .tfq6) return null;
+        inline for (.{ &sh.gate, &sh.up, &sh.down }) |w| if (w.* != .tfq6 or w.tfq6.n != 1) return null;
+        const cap = sc.ref("rot").buf.length();
+        const gate = &sh.gate.tfq6.parts[0];
+        const up = &sh.up.tfq6.parts[0];
+        const down = &sh.down.tfq6.parts[0];
+        var first: tfq6.Rotations = .{};
+        var last: tfq6.Rotations = .{};
+        var at: [2]usize = undefined;
+        for ([_]*const tfq6.Matrix{ gate, up }, &at) |w, *slot| slot.* = (first.place(key(sc.ref("xin"), w), rows_n, cap) orelse return null).at;
+        _ = last.place(key(sc.ref("dact"), down), rows_n, cap) orelse return null;
+        if (!first.splits(rows_n, gate.at.r + up.at.r, cap) or !last.splits(rows_n, down.at.r, cap)) return null;
+        return .{ .k = k, .p = &g.tfq6_pipes.?, .sc = sc, .gate = gate, .up = up, .down = down, .rows = rows_n, .limit = limit, .at = at, .used = first.used };
+    }
+
+    /// Beside the router: the inputs of gate and up.
+    fn rotate(b: *const Beside, e: mtl.ComputeEncoder) void {
+        const rot = b.sc.ref("rot");
+        b.p.rotateInput(e, b.gate, b.sc.ref("xin"), rot.at(b.at[0]), b.rows, b.gate.at.orig_c);
+        if (b.at[1] != b.at[0]) b.p.rotateInput(e, b.up, b.sc.ref("xin"), rot.at(b.at[1]), b.rows, b.up.at.orig_c);
+    }
+
+    fn sums(b: *const Beside, up: bool) Ref {
+        return b.sc.ref("rot").at(b.used + if (up) @as(usize, b.rows) * b.gate.at.r * 4 else 0);
+    }
+
+    /// Beside the choice of experts: the products of gate and up.
+    fn products(b: *const Beside, e: mtl.ComputeEncoder) void {
+        b.p.split(e, b.gate, b.sc.ref("rot").at(b.at[0]), b.sums(false), b.rows);
+        b.p.split(e, b.up, b.sc.ref("rot").at(b.at[1]), b.sums(true), b.rows);
+    }
+
+    pub fn step(b: *const Beside, e: mtl.ComputeEncoder, at: u3) void {
+        // the last product takes the scratch over once gate and up have left it
+        const rot = b.sc.ref("rot");
+        const out = rot.at(@as(usize, b.rows) * b.down.at.c * 4);
+        switch (at) {
+            0 => {
+                b.p.splitOut(e, b.gate, b.sums(false), b.sc.ref("dgate"), b.rows, b.gate.at.orig_r);
+                b.p.splitOut(e, b.up, b.sums(true), b.sc.ref("dup"), b.rows, b.up.at.orig_r);
+            },
+            1 => b.k.swigluOp(e, b.sc.ref("dgate"), b.sc.ref("dup"), b.sc.ref("dact"), b.rows * b.gate.at.orig_r, b.limit),
+            2 => b.p.rotateInput(e, b.down, b.sc.ref("dact"), rot, b.rows, b.down.at.orig_c),
+            3 => b.p.split(e, b.down, rot, out, b.rows),
+            else => b.p.splitOut(e, b.down, out, b.sc.ref("sh"), b.rows, b.down.at.orig_r),
+        }
+    }
+};
 
 pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *const Scratch, e: mtl.ComputeEncoder, li: u32, w: *const Layer, rows_n: u32, ep_f32_out: bool) void {
     const c = &g.c;
@@ -390,7 +446,7 @@ pub fn encodeLayerLocalMoe(k: *const kernels.Kernels, g: *const Graph, sc: *cons
             e.barrier();
         },
         .moe => |*m| {
-            const beside = sharedBeside(m, sc, rows_n);
+            const beside = Beside.of(k, g, sc, m, rows_n, lim.shared);
             if (m.shared) |sh| if (beside == null) {
                 linearProjRows(k, g, sc, e, sc.ref("dact"), sh.down, sc.ref("sh"), rows_n, c.shared_inter, H, c.shared_inter, H, false);
                 e.barrier();
