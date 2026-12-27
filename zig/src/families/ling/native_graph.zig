@@ -60,7 +60,44 @@ pub const DenseWeights = struct {
     down: Linear,
 };
 
-pub const RoutedExperts = union(enum) {
+pub const BackboneFormat = enum { bf16, fp8 };
+pub const RoutedFormat = enum { bf16, fp8, tfq6, exl3, fitq2 };
+
+/// Resolve the backbone precision label from config quant and on-disk FP8 scale probes.
+pub fn resolveBackboneFormat(quant: config.Quant, has_fp8_backbone: bool) BackboneFormat {
+    return if (quant == .fp8_block128 or has_fp8_backbone) .fp8 else .bf16;
+}
+
+/// Default routed expert format when a graph has no MoE layers.
+pub fn defaultRoutedFormat(quant: config.Quant) RoutedFormat {
+    return switch (quant) {
+        .fp8_block128 => .fp8,
+        .exl3 => .exl3,
+        .fitq2 => .fitq2,
+        else => .bf16,
+    };
+}
+
+/// Select the routed expert format for one MoE layer from backbone quant and on-disk probes.
+pub fn selectLayerRoutedFormat(backbone: config.Quant, has_fq2: bool, has_exl3: bool, has_fp8_scale: bool) error{UnsupportedQuant}!RoutedFormat {
+    if (has_fq2 and has_exl3) return error.UnsupportedQuant;
+    if (has_fq2) return .fitq2;
+    if (has_exl3) return .exl3;
+    if (backbone == .fp8_block128 and has_fp8_scale) return .fp8;
+    return .bf16;
+}
+
+/// Merge routed expert formats across MoE layers (quantized overrides lossless; mixed quant refused).
+pub fn combineRoutedFormat(cur: ?RoutedFormat, layer: RoutedFormat) error{UnsupportedQuant}!RoutedFormat {
+    const prev = cur orelse return layer;
+    if (prev == layer) return prev;
+    const prev_q = (prev == .tfq6 or prev == .exl3 or prev == .fitq2);
+    const layer_q = (layer == .tfq6 or layer == .exl3 or layer == .fitq2);
+    if (prev_q and layer_q) return error.UnsupportedQuant;
+    return if (@backingInt(layer) > @backingInt(prev)) layer else prev;
+}
+
+pub const RoutedExperts = union(RoutedFormat) {
     bf16: Bf16Experts,
     fp8: Fp8Experts,
     tfq6: tfq6.Experts,
@@ -96,6 +133,8 @@ pub const Mtp = struct {
 pub const Graph = struct {
     gpa: std.mem.Allocator,
     c: Config,
+    backbone_format: BackboneFormat = .bf16,
+    routed_format: RoutedFormat = .bf16,
     row_major_bf16: bool = false,
     embed: mtl.Buffer,
     final_norm: mtl.Buffer,
@@ -212,24 +251,21 @@ pub const Graph = struct {
             const partial_range = (expert_lo != 0 or expert_hi != c.experts);
             const has_fq2 = fq2 != null and fq2.?.hasRoutedLayer(li);
             const has_exl3 = r.contains(trellis_probe);
-            const has_fp8 = c.quant == .fp8_block128 and r.contains(fp8_probe);
             const from_tfq6: ?tfq6.Experts = if (packed_experts) |x| try tfq6.loadExperts(gpa, x.io, device, x.dir, c, li, &r.why) else null;
             if (from_tfq6) |x| {
                 errdefer x.deinit();
                 try packed_experts.?.kept.experts.append(gpa, x);
             }
             if (from_tfq6 != null and (has_fq2 or has_exl3)) return error.UnsupportedQuant;
-            if (partial_range and (!has_fp8 or from_tfq6 != null or has_fq2 or has_exl3)) return error.UnsupportedQuant;
-            const routed: RoutedExperts = if (from_tfq6) |x|
-                .{ .tfq6 = x }
-            else if (has_fq2)
-                .{ .fitq2 = try fq2.?.loadLayer(owned, gpa, device, c, li) }
-            else if (has_exl3)
-                .{ .exl3 = try exl3_mod.loadLayer(owned, gpa, device, r, c, li) }
-            else if (has_fp8)
-                .{ .fp8 = try io_mod.loadFp8Layer(owned, gpa, device, r, c, li, expert_lo, expert_hi) }
-            else
-                .{ .bf16 = try io_mod.loadBf16Layer(owned, gpa, device, queue, k, r, c, li) };
+            const routed_fmt: RoutedFormat = if (from_tfq6 != null) .tfq6 else try selectLayerRoutedFormat(c.quant, has_fq2, has_exl3, r.contains(fp8_probe));
+            if (partial_range and routed_fmt != .fp8) return error.UnsupportedQuant;
+            const routed: RoutedExperts = switch (routed_fmt) {
+                .tfq6 => .{ .tfq6 = from_tfq6.? },
+                .fitq2 => .{ .fitq2 = try fq2.?.loadLayer(owned, gpa, device, c, li) },
+                .exl3 => .{ .exl3 = try exl3_mod.loadLayer(owned, gpa, device, r, c, li) },
+                .fp8 => .{ .fp8 = try io_mod.loadFp8Layer(owned, gpa, device, r, c, li, expert_lo, expert_hi) },
+                .bf16 => .{ .bf16 = try io_mod.loadBf16Layer(owned, gpa, device, queue, k, r, c, li) },
+            };
             break :blk .{ .moe = .{ .router = router, .bias = bias, .shared = shared, .routed = routed } };
         };
 
@@ -294,7 +330,11 @@ pub const Graph = struct {
         const fq2_store = try fitq2_mod.Store.openIfPresent(gpa, io, dir);
         errdefer if (fq2_store) |s| s.deinit();
         if (c.quant == .fitq2 and fq2_store == null) return error.BadFitqManifest;
-        if (fq2_store != null and c.quant == .bf16) c.quant = .fitq2;
+
+        const has_fp8_backbone = r.contains("model.layers.0.attention.q_proj.weight_scale_inv") or
+            r.contains("model.layers.0.attention.q_a_proj.weight_scale_inv") or
+            r.contains("model.layers.0.mlp.gate_proj.weight_scale_inv");
+        const backbone_format = resolveBackboneFormat(c.quant, has_fp8_backbone);
 
         var owned: std.ArrayList(mtl.Buffer) = .empty;
         errdefer {
@@ -310,9 +350,12 @@ pub const Graph = struct {
 
         const layers = try gpa.alloc(Layer, c.layers);
         errdefer gpa.free(layers);
+        var routed_seen: ?RoutedFormat = null;
         for (0..c.layers) |li| {
             layers[li] = try loadLayer(&owned, gpa, device, queue, k, &r, fq2_store, &c, li, expert_lo, expert_hi, packed_experts);
-            if (layers[li].mlp == .moe and layers[li].mlp.moe.routed == .exl3 and c.quant == .bf16) c.quant = .exl3;
+            if (layers[li].mlp == .moe) {
+                routed_seen = try combineRoutedFormat(routed_seen, std.meta.activeTag(layers[li].mlp.moe.routed));
+            }
             if (c.layers >= 32 and (li == 0 or (li + 1) % 8 == 0 or li + 1 == c.layers)) {
                 std.log.info("ling: loaded layer {d}/{d}", .{ li + 1, c.layers });
             }
@@ -327,14 +370,20 @@ pub const Graph = struct {
             const mtp_final = try io_mod.loadRawCopy(&owned, gpa, device, &r, try std.fmt.bufPrint(&pbuf, "model.layers.{d}.final_layernorm.weight", .{mi}), .bf16, @as(usize, c.hidden) * 2);
             // MTP executes locally without remote_moe, so always load the full [0, c.experts) range.
             const mtp_layer = try loadLayer(&owned, gpa, device, queue, k, &r, fq2_store, &c, mi, 0, c.experts, packed_experts);
+            if (mtp_layer.mlp == .moe) {
+                routed_seen = try combineRoutedFormat(routed_seen, std.meta.activeTag(mtp_layer.mlp.moe.routed));
+            }
             mtp = .{ .enorm = enorm, .hnorm = hnorm, .eh_proj = eh_proj, .final_norm = mtp_final, .layer = mtp_layer };
             if (c.mtp == 0) c.mtp = 1;
             std.log.info("ling: loaded native MTP layer {d}", .{mi});
         }
+        const routed_format = routed_seen orelse defaultRoutedFormat(c.quant);
 
         return .{
             .gpa = gpa,
             .c = c,
+            .backbone_format = backbone_format,
+            .routed_format = routed_format,
             .row_major_bf16 = k.bf16_nax != null,
             .embed = embed,
             .final_norm = final_norm,
@@ -417,3 +466,28 @@ pub const Graph = struct {
         g.gpa.free(g.layers);
     }
 };
+
+test "graph separates routed expert format from FP8 and BF16 backbone quant" {
+    const t = std.testing;
+    // FP8 backbone with EXL3 or FITQ2 routed experts selects quantized routed format, keeping backbone FP8.
+    try t.expectEqual(BackboneFormat.fp8, resolveBackboneFormat(.fp8_block128, false));
+    try t.expectEqual(BackboneFormat.fp8, resolveBackboneFormat(.fitq2, true));
+    try t.expectEqual(BackboneFormat.fp8, resolveBackboneFormat(.exl3, true));
+    try t.expectEqual(BackboneFormat.bf16, resolveBackboneFormat(.bf16, false));
+    try t.expectEqual(BackboneFormat.bf16, resolveBackboneFormat(.fitq2, false));
+
+    try t.expectEqual(RoutedFormat.fitq2, try selectLayerRoutedFormat(.fp8_block128, true, false, true));
+    try t.expectEqual(RoutedFormat.exl3, try selectLayerRoutedFormat(.fp8_block128, false, true, true));
+    try t.expectEqual(RoutedFormat.fp8, try selectLayerRoutedFormat(.fp8_block128, false, false, true));
+    try t.expectEqual(RoutedFormat.bf16, try selectLayerRoutedFormat(.fp8_block128, false, false, false));
+    try t.expectEqual(RoutedFormat.fitq2, try selectLayerRoutedFormat(.bf16, true, false, false));
+    try t.expectEqual(RoutedFormat.exl3, try selectLayerRoutedFormat(.bf16, false, true, false));
+    try t.expectEqual(RoutedFormat.bf16, try selectLayerRoutedFormat(.bf16, false, false, true));
+    try t.expectError(error.UnsupportedQuant, selectLayerRoutedFormat(.fp8_block128, true, true, false));
+
+    try t.expectEqual(RoutedFormat.exl3, try combineRoutedFormat(.fp8, .exl3));
+    try t.expectEqual(RoutedFormat.fitq2, try combineRoutedFormat(.fp8, .fitq2));
+    try t.expectEqual(RoutedFormat.fitq2, try combineRoutedFormat(.bf16, .fitq2));
+    try t.expectError(error.UnsupportedQuant, combineRoutedFormat(.exl3, .fitq2));
+    try t.expectError(error.UnsupportedQuant, combineRoutedFormat(.fitq2, .exl3));
+}
