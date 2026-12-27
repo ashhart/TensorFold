@@ -1,10 +1,11 @@
-//! A native Gemma 4 dense model (31B or 12B): admitted config, packed weights, the glue pipelines, lane projections.
+//! A native Gemma 4 model: admitted config, packed weights, glue pipelines, lane projections.
 const std = @import("std");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
 const ckpt = @import("../../core/checkpoint_metal.zig");
 const shards = @import("../../core/checkpoint.zig");
 const weights = @import("weights.zig");
+const weight_loader = @import("weight_loader.zig");
 const kernels = @import("kernels.zig");
 const affine_mm = @import("affine_mm.zig");
 const round = @import("tree_round_gpu");
@@ -51,6 +52,17 @@ pub const Tower = union(enum) {
         }
     }
 };
+
+/// What this backend serves: the E-series (per-layer inputs), else the dense models; else `requireDense` refuses.
+pub fn admit(c: cfg.Config) cfg.Error!void {
+    if (c.geo.layer_input != 0 and c.geo.shared_layers != 0 and !c.geo.keys_are_values) return;
+    return c.requireDense();
+}
+
+/// The E-series runs on the row path of chips without tensor units (M1 to M4); a chip with them (M5) is refused.
+pub fn admitChip(geo: cfg.Geometry, tensor_units: bool) error{GemmaE4bNotQualifiedWithTensorUnits}!void {
+    if (geo.layer_input != 0 and tensor_units) return error.GemmaE4bNotQualifiedWithTensorUnits;
+}
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
@@ -101,12 +113,15 @@ pub const Model = struct {
         m.exlr8 = null;
         m.mm = @splat(null);
         m.config = if (reader != null) try @import("exlr8_config.zig").read(cfg, gpa, io, dir) else try cfg.Config.read(gpa, io, dir);
-        if (reader == null) try m.config.requireDense();
-        m.projections = .{ .geo = m.config.geo };
+        if (reader == null) try admit(m.config);
+        m.projections = .{ .gpa = gpa, .geo = m.config.geo };
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
-        // the fused one-row path is the reg lane kernel: M5 only. Before it the row path serves the projections.
-        m.fuse = reader == null and fuse_rows.available(@import("fused_lane.zig").available(m.device), &m.config.widths, m.config.geo.layers);
+        if (reader == null) try admitChip(m.config.geo, m.device.tensorUnits());
+        // Fused rows are the reg lane kernel: M5 only, dense models only. Before it the row path serves.
+        const units = @import("fused_lane.zig").available(m.device);
+        const dense = reader == null and m.config.geo.layer_input == 0;
+        m.fuse = dense and fuse_rows.available(units, &m.config.widths, m.config.geo.layers);
         m.fuse_rows = try fuse_rows.setting((@import("sys").environment.Process{}).get(fuse_rows.name));
         m.queue = try m.device.queue();
         errdefer m.queue.deinit();
@@ -114,6 +129,20 @@ pub const Model = struct {
         errdefer m.checkpoint.deinit();
         if (reader) |r| {
             m.weights = try @import("exlr8_weights.zig").load(gpa, m.device, r);
+        } else if (m.config.geo.layer_input != 0) {
+            const files = try shards.shardFiles(gpa, io, dir);
+            defer shards.freeShardFiles(gpa, files);
+            // A chip without tensor units leaves the tied table in its files until the head pack.
+            const lean = !m.device.tensorUnits();
+            for (files) |path| {
+                if (lean) {
+                    try m.checkpoint.addFileSplit(m.device, path, "", "language_model.", weight_loader.laterLean);
+                } else {
+                    try m.checkpoint.addFileSplit(m.device, path, "", "language_model.", weight_loader.later);
+                }
+            }
+            m.weights = try weight_loader.load(gpa, m.device, &m.checkpoint, m.config, lean);
+            m.checkpoint.closeFiles();
         } else {
             const files = try shards.shardFiles(gpa, io, dir);
             defer shards.freeShardFiles(gpa, files);
@@ -125,7 +154,8 @@ pub const Model = struct {
         errdefer m.weights.deinit(gpa);
         if (reader != null) m.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(gpa, m.device);
         errdefer if (m.exlr8) |r| r.deinit(gpa);
-        m.kernels = try kernels.Kernels.init(gpa, m.device, m.config.geo, m.weights.embed_bits);
+        const mlx_ple = reader == null and m.config.geo.layer_input != 0;
+        m.kernels = try kernels.Kernels.init(gpa, m.device, m.config.geo, m.weights.embed_bits, mlx_ple);
         errdefer m.kernels.deinit();
         m.picks = try round.Ops.init(m.device);
         errdefer m.picks.deinit();
@@ -215,6 +245,15 @@ pub const Model = struct {
         m.taps = @intCast(layers.len);
     }
 
+    /// First layer whose output feeds no cache and no tap: past owners and the drafter's last tap.
+    pub fn deepFrom(m: *const Model) usize {
+        var from = m.config.geo.cacheLayers();
+        for (m.tap_of[0..m.config.geo.layers], 0..) |t, i| {
+            if (t >= 0) from = @max(from, i + 1);
+        }
+        return from;
+    }
+
     pub fn deinit(m: *Model) void {
         if (m.vision) |v| v.deinit();
         m.inv_sliding.deinit();
@@ -261,4 +300,29 @@ test "a tower that fails to load leaves the model without one, so deinit frees n
     for (&m.mm) |*p| p.* = @as(affine_mm.Pipes, undefined); // never read: the refusal comes first
     try std.testing.expectError(error.UnexpectedGemmaVisionTensor, m.loadVision(std.testing.io, dir));
     try std.testing.expect(m.vision == null);
+}
+
+test "the E-series is admitted whole and every other layout keeps its refusal" {
+    for ([_]cfg.Geometry{ cfg.dense31b, cfg.unified12b, cfg.e4b }) |g| try admit(.{ .geo = g, .context = 1 });
+    var geo = cfg.e4b;
+    geo.layer_input = 0;
+    try std.testing.expectError(error.GemmaSharedKvNotServed, admit(.{ .geo = geo, .context = 1 }));
+    geo = cfg.e4b;
+    geo.shared_layers = 0;
+    try std.testing.expectError(error.GemmaPerLayerInputsNotServed, admit(.{ .geo = geo, .context = 1 }));
+    geo = cfg.e4b;
+    geo.keys_are_values = true;
+    try std.testing.expectError(error.GemmaPerLayerInputsNotServed, admit(.{ .geo = geo, .context = 1 }));
+    geo = cfg.dense31b;
+    geo.shared_layers = 18;
+    try std.testing.expectError(error.GemmaSharedKvNotServed, admit(.{ .geo = geo, .context = 1 }));
+    geo = cfg.dense31b;
+    geo.keys_are_values = false;
+    try std.testing.expectError(error.GemmaKeysNotValues, admit(.{ .geo = geo, .context = 1 }));
+}
+
+test "the E-series is refused on a chip with tensor units, the dense models are not" {
+    try std.testing.expectError(error.GemmaE4bNotQualifiedWithTensorUnits, admitChip(cfg.e4b, true));
+    try admitChip(cfg.e4b, false);
+    for ([_]cfg.Geometry{ cfg.dense31b, cfg.unified12b }) |g| for ([_]bool{ true, false }) |units| try admitChip(g, units);
 }
