@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: require positive runtime evidence in `tensorfold verify` (returning UNPROVEN exit 3 when a check did not exercise its target path) and hash raw logprob candidate bytes (#12167).
+
 - Server: preserve per-entry reasoning boundary metadata across prompt-memo snapshots and sleep-wake handoffs (#12171).
 
 - Ling CPU: reuse widened SIMD weights across up to four matmul rows, with each row's arithmetic unchanged (#12123). Thanks to @joshuaswarren.
