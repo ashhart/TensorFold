@@ -176,6 +176,8 @@ pub const Experts = struct {
     weights: usize,
     scales: usize,
     signs: usize,
+    /// Every expert has the rate and sizes that ling/tfq6_window.metal is written for.
+    window: bool = false,
 
     pub fn deinit(x: *const Experts) void {
         x.desc.deinit();
@@ -204,7 +206,14 @@ pub fn loadExperts(a: A, io: std.Io, device: mtl.Device, dir: []const u8, c: *co
     const h = try describeAll(a, written(file), .{ .experts = c.experts, .hidden = c.hidden, .intermediate = c.moe_inter }, desc.slice(ExpertDesc, c.experts), name, why);
     _ = file.touchResident(.{ .label = "ling" });
     const shard = try device.bufferNoCopy(file.bytes.ptr, file.bytes.len, opts);
-    return .{ .file = file, .buf = shard, .desc = desc, .weights = @intCast(h.off_weights), .scales = @intCast(h.off_scales), .signs = @intCast(h.off_su_sv) };
+    return .{ .file = file, .buf = shard, .desc = desc, .weights = @intCast(h.off_weights), .scales = @intCast(h.off_scales), .signs = @intCast(h.off_su_sv), .window = windowed(desc.slice(ExpertDesc, c.experts), c.hidden, c.moe_inter) };
+}
+
+/// The window kernels cut the sums of 4096 inputs in 8 and of 1280 in 5, and unpack 2.5-bit weights only.
+pub fn windowed(experts: []const ExpertDesc, hidden: u32, inter: u32) bool {
+    if (hidden != 4096 or inter != 1280) return false;
+    for (experts) |d| for (d.rate_x2) |r| if (r != 5) return false;
+    return true;
 }
 
 /// A step's rotated inputs in the rotation scratch: each distinct one gets a slice of its own, FP32 rows.
