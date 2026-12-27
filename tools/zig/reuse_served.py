@@ -22,8 +22,8 @@ PROBE = chr(0x2063) + "probe"  # the server's system-prefix probe (prompt.zig sy
 USAGE = """modes:
   record BASE MODEL ROWS.jsonl     every scenario on a server with the prompt cache on; cached tokens checked per reply
   replay BASE MODEL ROWS.jsonl OUT the same bodies, in order, on a server started with --prompt-cache-gib 0
-  compare ROWS.jsonl OUT           ordered token IDs and digests equal, at least one speculative rejection, cancellation held; timing apart
-  compare-arms BASE.jsonl OUT      candidate arm versus the saved baseline across cache restore, concurrent lanes, cancellation and drafting
+  compare ROWS.jsonl OUT           legacy SHA-256 and cancellation comparison; works with rows recorded before token IDs
+  compare-arms BASE.jsonl OUT      strict token IDs, cache restore, concurrent lanes and rejection; needs current row metadata
   receipts REFERENCE.log OTHER.log... exact ordered GPU PLE, saved/restored state and logits receipts match
     --require-receipt MARKER (repeat for route-specific receipts that must be present)
   evict BASE MODEL ROWS.jsonl GIB  a budget that holds one conversation: alternating ones evict, a big one is refused

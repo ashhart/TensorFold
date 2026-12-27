@@ -1,14 +1,28 @@
 """Planted failures exercise exact serving receipt comparison without a model."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from reuse_served import compare
 from reuse_served_exact import receipts
 
 
 class ExactReceipts(unittest.TestCase):
+    def test_legacy_compare_accepts_rows_without_token_ids_or_speculation(self):
+        sha = 'a' * 64
+        row = {"i": 0, "conv": "A", "turn": 0, "arm": "plain", "ok": True,
+               "body": {"model": "legacy"}, "got": {"sha": sha, "cached": 0, "prompt": 1}}
+        fresh = {"i": 0, "got": {"sha": sha, "cached": 0, "prompt": 1}}
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            rows, replay = (Path(directory) / name for name in ('rows.jsonl', 'replay.jsonl'))
+            rows.write_text(json.dumps(row) + '\n')
+            replay.write_text(json.dumps(fresh) + '\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, compare(str(rows), str(replay)))
+
     def test_lane_swap_missing_state_and_malformed_receipts_are_red(self):
         a, b = 'a' * 64, 'b' * 64
         lines = [f'ple_exact rows=1 tokens_sha256={a} id_sha256={a} staged_sha256={a} '
