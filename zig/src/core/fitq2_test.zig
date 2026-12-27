@@ -199,18 +199,13 @@ fn buildShard(a: std.mem.Allocator, parts: []const StPart) !struct { bytes: []u8
 fn shaHexSlices(slices: []const []const u8) [64]u8 {
     var h = Sha256.init(.{});
     for (slices) |s| h.update(s);
-    var hex: [64]u8 = undefined;
-    _ = std.fmt.bufPrint(&hex, "{x}", .{h.finalResult()}) catch unreachable;
-    return hex;
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
 }
 
 const zeros64 = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn signManifest(a: std.mem.Allocator, unsigned_with_zero_sig: []const u8) ![]u8 {
-    var dig: [32]u8 = undefined;
-    Sha256.hash(unsigned_with_zero_sig, &dig, .{});
-    var hex: [64]u8 = undefined;
-    _ = std.fmt.bufPrint(&hex, "{x}", .{dig}) catch unreachable;
+    const hex = shaHexSlices(&.{unsigned_with_zero_sig});
     const needle = "\"signature\":\"" ++ zeros64 ++ "\"";
     const at = std.mem.indexOf(u8, unsigned_with_zero_sig, needle) orelse return error.TestUnexpectedResult;
     const out = try a.dupe(u8, unsigned_with_zero_sig);
@@ -233,6 +228,7 @@ const SynthOpts = struct {
     tamper_tensor_sha: bool = false,
     bad_config_qc: bool = false,
     source_config: ?[]const u8 = null, // the model's own config.json, as the converter records it
+    pin_config: bool = true,
     write_competing_v1: bool = false,
 };
 
@@ -330,7 +326,7 @@ fn writeSynthV2(a: std.mem.Allocator, io: std.Io, tmp: std.testing.TmpDir, sub: 
     if (opt.tamper_weights_sha) whex[0] = if (whex[0] == 'a') 'b' else 'a';
 
     const model = if (opt.source_config) |c| try std.fmt.allocPrint(a, "\"model\":{{\"config_sha256\":\"{s}\",\"model_type\":\"test_v2\"}},", .{shaHexSlices(&.{c})}) else "";
-    const files = if (opt.source_config != null) try std.fmt.allocPrint(a, ",\"source_files\":{{\"config.json\":{{\"bytes\":{d},\"sha256\":\"{s}\"}}}}", .{ cfg_text.len, shaHexSlices(&.{cfg_text}) }) else "";
+    const files = if (opt.pin_config and opt.source_config != null) try std.fmt.allocPrint(a, ",\"source_files\":{{\"config.json\":{{\"bytes\":{d},\"sha256\":\"{s}\"}}}}", .{ cfg_text.len, shaHexSlices(&.{cfg_text}) }) else "";
     const unsigned = try std.fmt.allocPrint(
         a,
         "{{\"format\":\"FITQ\",\"meta\":{{{s}\"names\":{{\"embedding\":\"e\",\"experts\":\"x\",\"head\":\"h\",\"layers\":\"l\"}},\"partial\":null,\"shards\":{s},\"signature\":\"{s}\",\"snapshot\":\"2.0-dev\"{s},\"tensor_sha256\":{s},\"weights_sha256\":\"{s}\"}},\"tensors\":{s},\"tile_order\":\"{s}\",\"version\":2}}",
@@ -568,6 +564,10 @@ test "FITQ 2.0 golden: checked-in mixed16 fixture verifies manifest, shard align
             for (rot, back) |want, got| try t.expectApproxEqAbs(want, @as(f32, @floatCast(got)), 1e-5);
         }
     }
+}
+
+test "FITQ 2.0 folder: verify the original config without a source file pin" {
+    try @import("fitq_folder_test.zig").unpinnedConfig(writeSynthV2);
 }
 
 test "FITQ 2.0 folder: config.json as the converter publishes it opens, and drafters pair with the original's digest" {

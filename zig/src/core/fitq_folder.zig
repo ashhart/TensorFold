@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const Config = @import("fitq_config.zig");
 const fitq = @import("fitq.zig");
 const json = @import("fitq_json.zig");
 const payload = @import("fitq_payload.zig");
@@ -301,7 +302,7 @@ const OpenedMeta = struct {
     }
 };
 
-fn readConfigModelType(a: Allocator, io: Io, dir: Io.Dir, check_v2: bool, why: ?*fitq.Why) !struct { model_type: []const u8, sha256: [32]u8 } {
+fn readConfigModelType(gpa: Allocator, a: Allocator, io: Io, dir: Io.Dir, check_v2: bool, why: ?*fitq.Why) !Config {
     var file = dir.openFile(io, config_filename, .{}) catch |err| switch (err) {
         error.FileNotFound => return refuse(why, error.MissingConfig, "config.json: missing in FITQ model folder", .{}),
         else => return err,
@@ -315,14 +316,14 @@ fn readConfigModelType(a: Allocator, io: Io, dir: Io.Dir, check_v2: bool, why: ?
     if (try file.readPositionalAll(io, bytes, 0) != bytes.len) return error.EndOfStream;
     var digest: [32]u8 = undefined;
     Sha256.hash(bytes, &digest, .{});
-    const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{ .parse_numbers = false }) catch
         return refuse(why, error.MissingConfig, "config.json: invalid JSON", .{});
-    defer parsed.deinit();
+    errdefer parsed.deinit();
     if (parsed.value != .object) return refuse(why, error.MissingConfig, "config.json: root is not a JSON object", .{});
     if (check_v2) try fitq.v2.checkConfigObject(parsed.value.object, why);
     const mt = extractModelType(parsed.value.object) orelse
         return refuse(why, error.MissingConfig, "config.json: missing non-empty model_type", .{});
-    return .{ .model_type = try a.dupe(u8, mt), .sha256 = digest };
+    return .{ .model_type = try a.dupe(u8, mt), .sha256 = digest, .parsed = parsed };
 }
 
 fn extractModelType(obj: std.json.ObjectMap) ?[]const u8 {
@@ -349,16 +350,16 @@ fn hasChatTemplate(io: Io, dir: Io.Dir) bool {
     return false;
 }
 
-/// The original config.json's digest; null if `got` is not the file `meta` pins (2.0 pins its own in `source_files`).
-fn sourceConfig(meta: json.Node, got: [32]u8, is_v2: bool) ?[32]u8 {
-    const hex = ((meta.get("model") orelse return got).get("config_sha256") orelse return got).string() orelse return got;
+/// Return the original digest for drafter pairing only after the config matches its pin or source.
+fn sourceConfig(meta: json.Node, cfg: Config, is_v2: bool) ?[32]u8 {
+    const hex = ((meta.get("model") orelse return cfg.sha256).get("config_sha256") orelse return cfg.sha256).string() orelse return cfg.sha256;
     if (!isLowerHex64(hex)) return null;
     const named = payload.digestOf(hex);
     if (is_v2) if (meta.get("source_files")) |files| if (files.get("config.json")) |pin| {
         const have = (pin.get("sha256") orelse return null).string() orelse return null;
-        return if (isLowerHex64(have) and std.mem.eql(u8, &payload.digestOf(have), &got)) named else null;
+        return if (isLowerHex64(have) and std.mem.eql(u8, &payload.digestOf(have), &cfg.sha256)) named else null;
     };
-    return if (std.mem.eql(u8, &named, &got)) named else null;
+    return if (std.mem.eql(u8, &named, &cfg.sha256) or (is_v2 and cfg.matchesOriginal(named))) named else null;
 }
 
 /// Discovers and validates a FITQ 1.0 or 2.0 model folder; returns `null` if `dir` is not a FITQ folder.
@@ -385,7 +386,8 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
-    const cfg = try readConfigModelType(a, io, d, is_v2, opts.why);
+    const cfg = try readConfigModelType(gpa, a, io, d, is_v2, opts.why);
+    defer cfg.parsed.deinit();
     if (!hasTokenizer(io, d))
         return refuse(opts.why, error.MissingTokenizer, "FITQ model folder missing tokenizer file", .{});
 
@@ -401,7 +403,7 @@ pub fn detectModel(gpa: Allocator, io: Io, dir_path: []const u8, opts: ModelOpti
 
     const sf_count = try checkSourceFiles(io, if (opts.check_source_files) dir_path else null, opened.meta, opts.why);
 
-    const config_sha256 = sourceConfig(opened.meta, cfg.sha256, is_v2) orelse
+    const config_sha256 = sourceConfig(opened.meta, cfg, is_v2) orelse
         return refuse(opts.why, error.SourceFileMismatch, "config.json: sha256 differs from meta.model.config_sha256", .{});
     if (opened.meta.get("model")) |mn| if (mn.object() != null) {
         if (mn.get("model_type")) |mt| if (mt.string()) |mtype| {
