@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Picture: vectorize TIFF associated-alpha conversion with an exact fixed-point reciprocal (#12122). Thanks to @joshuaswarren.
+
 - Checkpoint: index direct-read tensors by layer so each layer read plans from its own group instead of scanning every shard (#12121). Thanks to @joshuaswarren.
 
 - GGUF: project dense FP16 weights four rows at a time on the CPU, keeping each row's FP64 column-order sum (#12120). Thanks to @joshuaswarren.
