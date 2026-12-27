@@ -126,6 +126,9 @@ const rules = [_]Sampling{
     .{ .temperature = 0.7, .top_p = 1.0, .top_k = 0, .seed = 0x1234_5678_9abc_def0 },
     .{ .temperature = 1.3, .top_p = 0.9, .top_k = 0, .min_p = 0.05, .seed = 3 },
     .{ .temperature = 1.0, .top_p = 1.0, .top_k = 1, .seed = 4 },
+    .{ .temperature = 1.0, .top_p = 0.95, .top_k = 20, .min_p = 0.05, .seed = 5 },
+    .{ .temperature = 1.2, .top_p = 1.0, .top_k = 64, .seed = 6 },
+    .{ .temperature = 1.2, .top_p = 1.0, .top_k = 65, .seed = 7 },
 };
 
 test "with the target's logits every sampled draft is the target's token, and one position off they are not" {
