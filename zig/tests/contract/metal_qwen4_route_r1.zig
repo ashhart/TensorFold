@@ -28,6 +28,7 @@ pub const Case = struct {
     rig: rig.Rig,
     mode: Mode,
     fused_pipe: mtl.Pipeline,
+    fused_pipe_512: mtl.Pipeline,
     route_ref: mtl.Pipeline,
     rot_ref: mtl.Pipeline,
     shape: spec.Shape = route_r1_shapes[0],
@@ -50,6 +51,7 @@ pub const Case = struct {
         c.rig.deinit();
         c.rot_ref.deinit();
         c.route_ref.deinit();
+        c.fused_pipe_512.deinit();
         c.fused_pipe.deinit();
     }
 
@@ -109,7 +111,7 @@ pub const Case = struct {
         const pass = c.rig.begin();
         const e = pass.e;
         e.useResource(c.slab_r.buf, mtl.ResourceUsage.read);
-        e.setPipeline(c.fused_pipe);
+        e.setPipeline(if (ne > 256) c.fused_pipe_512 else c.fused_pipe);
         inline for (.{ c.logits_r, c.x_r, c.dg_r, c.du_r, c.picks_f, c.weights_f, c.xrg_f, c.xru_f }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
         e.setBytes(std.mem.asBytes(&args), 8);
         e.dispatchGroups(.{ .width = hidden_dim / 128, .height = top_k, .depth = 1 }, .{ .width = 64, .height = 1, .depth = 1 });
@@ -183,9 +185,9 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
         if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
             const base = family.metal_exl3_nax.source;
             const src = if (mode == .production) try a.dupe(u8, base) else blk: {
-                const needle = "for (uint j = 0u; j < 16u; ++j)";
+                const needle = "q4_exl3_route_rot_gu_r1_impl<16u>";
                 if (std.mem.indexOf(u8, base, needle) == null) return error.Qwen4ContractSourceChanged;
-                break :blk try std.mem.replaceOwned(u8, a, base, needle, "for (uint j = 0u; j < 8u; ++j)");
+                break :blk try std.mem.replaceOwned(u8, a, base, needle, "q4_exl3_route_rot_gu_r1_impl<8u>");
             };
             defer a.free(src);
             const flib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
@@ -194,6 +196,8 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
             defer rlib.deinit();
             const fused = try mtl.Pipeline.init(device, flib, "qwen4_moe_exl3_route_rot_gu_r1", false);
             errdefer fused.deinit();
+            const fused_512 = try mtl.Pipeline.init(device, flib, "qwen4_moe_exl3_route_rot_gu_r1_512", false);
+            errdefer fused_512.deinit();
             const route = try mtl.Pipeline.init(device, rlib, "qwen4_moe_exl3_route", false);
             errdefer route.deinit();
             const rot = try mtl.Pipeline.init(device, rlib, "qwen4_moe_exl3_rot_gu_in", false);
@@ -204,6 +208,7 @@ pub fn append(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, slots:
                 .rig = .{ .a = a, .device = device, .queue = queue },
                 .mode = mode,
                 .fused_pipe = fused,
+                .fused_pipe_512 = fused_512,
                 .route_ref = route,
                 .rot_ref = rot,
             };
