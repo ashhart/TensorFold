@@ -419,6 +419,7 @@ pub fn growKvBuffers(
 }
 
 pub const DfScratch = struct {
+    draft_slots: u32 = 1,
     taps_buf: mtl.Buffer,
     ctx_raw: mtl.Buffer,
     ctx: mtl.Buffer,

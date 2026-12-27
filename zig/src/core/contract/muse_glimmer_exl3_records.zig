@@ -23,9 +23,14 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 tree mg_df_tree_edges", .threads = 256, .tg_memory = 1088, .reserved = 256, .offline = true },
     .{ .name = "muse_glimmer exl3 sample mg_tree_grammar_mask_f32", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = true },
     .{ .name = "muse_glimmer exl3 sample mg_tree_argmax_f32", .threads = 1024, .tg_memory = 256, .reserved = 1024, .offline = true },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_gu_swiglu", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 20), records.len);
+    try std.testing.expectEqual(@as(usize, 25), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }

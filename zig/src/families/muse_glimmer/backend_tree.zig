@@ -89,6 +89,18 @@ pub fn flushPendingCommit(m: *Metal) !void {
     }
 }
 
+fn fillLinearHeld(rec: *@import("backend.zig").Slot, chain: []const u32, n: usize) void {
+    @memcpy(rec.held[0..n], chain[0..n]);
+    for (0..n) |i| {
+        rec.held_parents[i] = @as(i32, @intCast(i)) - 1;
+        rec.held_depths[i] = @intCast(i);
+        rec.held_q[i] = 0.5;
+        rec.held_probs[i] = 0.0;
+    }
+    rec.held_count = @intCast(n);
+    rec.has_tree_probs = false;
+}
+
 /// Builds a calibrated greedy or keyed Gumbel-coupled draft tree from GPU `out_drafts`/`ui`/`edge_probs`.
 pub fn buildDraftTree(m: *Metal, slot: u32, req: be.DraftRequest, want_drafts: u32, allow_branch: bool) void {
     const dr = m.drafter orelse return;
@@ -99,16 +111,7 @@ pub fn buildDraftTree(m: *Metal, slot: u32, req: be.DraftRequest, want_drafts: u
     const chain = dr.sc.out_drafts.slice(u32, b1);
 
     if (!allow_branch or want_drafts <= 1) {
-        const n: usize = @min(@as(usize, want_drafts), b1);
-        @memcpy(rec.held[0..n], chain[0..n]);
-        for (0..n) |i| {
-            rec.held_parents[i] = @as(i32, @intCast(i)) - 1;
-            rec.held_depths[i] = @intCast(i);
-            rec.held_q[i] = 0.5;
-            rec.held_probs[i] = 0.0;
-        }
-        rec.held_count = @intCast(n);
-        rec.has_tree_probs = false;
+        fillLinearHeld(rec, chain, @min(@as(usize, want_drafts), b1));
         return;
     }
 
@@ -134,16 +137,7 @@ pub fn buildDraftTree(m: *Metal, slot: u32, req: be.DraftRequest, want_drafts: u
     }
 
     if (built.len == 0) {
-        const n: usize = @min(@as(usize, want_drafts), b1);
-        @memcpy(rec.held[0..n], chain[0..n]);
-        for (0..n) |i| {
-            rec.held_parents[i] = @as(i32, @intCast(i)) - 1;
-            rec.held_depths[i] = @intCast(i);
-            rec.held_q[i] = 0.5;
-            rec.held_probs[i] = 0.0;
-        }
-        rec.held_count = @intCast(n);
-        rec.has_tree_probs = false;
+        fillLinearHeld(rec, chain, @min(@as(usize, want_drafts), b1));
         return;
     }
 
@@ -445,6 +439,38 @@ pub fn tryVerifyBranching(m: *Metal, ptr: *anyopaque, windows: []const be.Window
     return true;
 }
 
+pub fn runDraftBatch(m: *Metal, items: []const dflash2.DraftItem) !void {
+    const dr = m.drafter orelse return error.NoDrafter;
+    if (items.len == 0) return;
+    try dflash2.batch.validateBatchItems(items, dr.allocated_slots, m.model.c.vocab);
+    try dr.ensureDraftBatch(m.device, @intCast(items.len), m.resident);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    m.queue.roundBegin("draft_batch");
+    defer m.queue.roundEnd();
+    const cb = m.queue.commandBufferUnretained();
+    const enc = cb.compute(.concurrent);
+    encodePendingCommit(m, enc);
+    dr.encodeDraftBatch(
+        m.k,
+        if (m.exl3_gpu) |*ex| ex else null,
+        enc,
+        m.model.embed,
+        m.model.lm_head,
+        dr.c.out_mult, // the assistant's own scale, never the target's 0.196 and softcap 20
+        dr.c.softcap,
+        items,
+        false,
+    );
+    enc.end();
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) {
+        m.healthy.store(false, .release);
+        return error.MuseGlimmerGpuFailed;
+    }
+}
+
 pub fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
     const m = Metal.fromPtr(ptr);
     const dr = m.drafter orelse {
@@ -452,20 +478,39 @@ pub fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
         return;
     };
     const b1 = dr.c.block_size - 1;
-    const allow_branch = (requests.len == 1 and activeSlotCount(m) == 1 and (m.model.has_exl3 or m.k.attn_decode_nax_split == null));
-    for (requests) |req| {
+    var items: [dflash2.max_batch_slots]dflash2.DraftItem = undefined;
+    var req_idx: [dflash2.max_batch_slots]usize = undefined;
+    var want_d: [dflash2.max_batch_slots]u32 = undefined;
+    var n_active: usize = 0;
+    for (requests, 0..) |req, ri| {
         const slot = try m.find(req.stream);
         m.slots[slot].held_count = 0;
         m.slots[slot].has_tree_probs = false;
         if (req.depth == 0) continue;
-        const d = @min(req.depth, b1);
+        if (n_active >= items.len) return error.MuseGlimmerWindow;
+        for (items[0..n_active]) |prev| if (prev.slot == slot) return error.MuseGlimmerWindow;
+        if (req.position == 0) return error.MuseGlimmerPosition;
         const anchor_tok: u32 = if (req.follow.len > 0) req.follow[req.follow.len - 1] else switch (req.first orelse return error.NoFirstToken) {
             .value => |id| id,
             .handle => |h| try m.readHandle(h),
         };
-        const pos0: u32 = @intCast(req.position - 1);
-        try m.runDraft(slot, anchor_tok, pos0, m.slots[slot].held[0..b1]);
-        buildDraftTree(m, slot, req, d, allow_branch);
+        items[n_active] = .{ .slot = slot, .anchor_tok = anchor_tok, .pos0 = @intCast(req.position - 1) };
+        req_idx[n_active] = ri;
+        want_d[n_active] = @min(req.depth, b1);
+        n_active += 1;
+    }
+    if (n_active == 0) return;
+    if (n_active == 1) {
+        const it = items[0];
+        const allow_branch = (requests.len == 1 and activeSlotCount(m) == 1 and (m.model.has_exl3 or m.k.attn_decode_nax_split == null));
+        try m.runDraft(it.slot, it.anchor_tok, it.pos0, m.slots[it.slot].held[0..b1]);
+        buildDraftTree(m, it.slot, requests[req_idx[0]], want_d[0], allow_branch);
+        return;
+    }
+    try runDraftBatch(m, items[0..n_active]);
+    const all_chains = dr.sc.out_drafts.slice(u32, n_active * b1);
+    for (0..n_active) |bi| {
+        fillLinearHeld(&m.slots[items[bi].slot], all_chains[bi * b1 ..][0..b1], want_d[bi]);
     }
 }
 
