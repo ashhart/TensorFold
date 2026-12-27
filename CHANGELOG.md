@@ -2,6 +2,8 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
+## Unreleased
+
 ## 1.5.0
 
 - perf(png): decode RGBA8 PNG rows that need no scatter (non-interlaced images and Adam7's last pass) by copying each unfiltered scanline straight into the output; decoded bytes are unchanged (#12148). Thanks to @joshuaswarren.
