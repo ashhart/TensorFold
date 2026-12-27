@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify PR performance receipts from trusted git objects and publish the commit status."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -38,7 +39,7 @@ def evaluate_golden_bundle(
 ):
     """Evaluate changed receipts on head_sha without trusting artifact metadata or checking out PR code.
 
-    Returns (action, description) where action is 'skip', 'success', or 'failure'.
+    Returns (action, description) where action is 'skip' (nothing to compare with), 'success', or 'failure'.
     """
     bundle = Path(bundle_dir)
     if not (bundle / "meta.json").is_file():
@@ -87,16 +88,11 @@ def evaluate_golden_bundle(
 
     env = dict(os.environ)
     env["TF_GOLDEN_TOKEN_HASHES"] = str(golden_env)
-    verified = 0
-    all_ok = True
+    checkpoints = []
     with tempfile.TemporaryDirectory(prefix="tf-golden-receipts-") as tmp_dir:
         for idx, rel_path in enumerate(receipt_paths):
             blob = _git(repo, "show", f"{head_sha}:{rel_path}", text=False)
-            if blob.returncode != 0:
-                all_ok = False
-                continue
-            if len(blob.stdout) > MAX_RECEIPT_BYTES:
-                all_ok = False
+            if blob.returncode != 0 or len(blob.stdout) > MAX_RECEIPT_BYTES:
                 continue
             out_path = Path(tmp_dir) / f"{idx:04d}_receipt.json"
             out_path.write_bytes(blob.stdout)
@@ -110,19 +106,19 @@ def evaluate_golden_bundle(
                     base_sha,
                     "--expect-head",
                     head_sha,
-                    "--require-golden",
                 ],
                 cwd=str(repo),
                 env=env,
             )
             if res.returncode == 0:
-                verified += 1
-            else:
-                all_ok = False
+                checkpoints.append((json.loads(blob.stdout).get("environment") or {}).get("checkpoint_id", ""))
 
-    if all_ok and verified == len(receipt_paths) and verified > 0:
-        return "success", "Receipt schema and golden token_sha256 verified"
-    return "failure", "Receipt failed golden token_sha256 verification"
+    if len(checkpoints) != len(receipt_paths):
+        return "failure", "Receipt failed golden token_sha256 verification"
+    golden = json.loads(golden_env)
+    if missing := sorted({repr(c) for c in checkpoints if not golden.get(c)}):
+        return "skip", f"No golden token_sha256 reference for {', '.join(missing)}; skipping commit status."
+    return "success", "Receipt schema and golden token_sha256 verified"
 
 
 def publish_status(repo_slug, head_sha, state, description, run_url):

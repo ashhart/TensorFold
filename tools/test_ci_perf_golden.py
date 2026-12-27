@@ -1,10 +1,14 @@
 """Regression tests for trusted performance golden-hash verification and workflow boundaries."""
+import contextlib
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import yaml
@@ -41,9 +45,10 @@ def _init_repo(tmp_dir):
     return repo, git, commit, base_sha
 
 
-def _make_receipt(base_sha, head_sha, token_hex_1=f"{1:064x}"):
+def _make_receipt(base_sha, head_sha, token_hex_1=f"{1:064x}", checkpoint="Qwen/Qwen3.8-27B@rev1"):
     rec = tpr.make_valid_receipt()
     rec["git"] = {"base_sha": base_sha, "head_sha": head_sha}
+    rec["environment"]["checkpoint_id"] = checkpoint
     rec["prompts"]["prose_greedy"]["base"]["token_sha256"] = token_hex_1
     rec["prompts"]["prose_greedy"]["head"]["token_sha256"] = token_hex_1
     rec["draft_check"]["plain_token_sha256"] = token_hex_1
@@ -54,8 +59,33 @@ def _make_receipt(base_sha, head_sha, token_hex_1=f"{1:064x}"):
 
 
 GOLDEN_JSON = json.dumps({
-    "Qwen/Qwen3.8-27B@rev1": {"prose_greedy": f"{1:064x}", "code_greedy": f"{2:064x}"}
+    "Qwen/Qwen3.8-27B@rev1": {"prose_greedy": f"{1:064x}", "code_greedy": f"{2:064x}"},
+    "org/empty@rev1": {},
 })
+MATCH = {}
+MISMATCH = {"token_hex_1": "e" * 64}
+UNCONFIGURED = {"checkpoint": "org/unlisted@rev1"}
+BROKEN_UNCONFIGURED = {**UNCONFIGURED, "broken": True}
+EMPTY_ENTRY = {"checkpoint": "org/empty@rev1"}
+
+
+def _bundle_with(tmp_dir, *receipts):
+    """Commit one receipt per dict of _make_receipt options (broken: edited after hashing) and bundle them."""
+    repo, _, commit, base_sha = _init_repo(tmp_dir)
+    measured_sha = commit({"src/fast.txt": "faster\n"}, "measured code")
+    files = {}
+    for i, options in enumerate(receipts):
+        options = dict(options)
+        broken = options.pop("broken", False)
+        rec = _make_receipt(base_sha, measured_sha, **options)
+        if broken:
+            rec["claim"] = "edited"
+        files[f"docs/receipts/r{i}/perf-receipt.json"] = json.dumps(rec)
+    head_sha = commit(files, "add receipts")
+    bundle = Path(tmp_dir) / "bundle"
+    bundle.mkdir()
+    (bundle / "meta.json").write_text("{}")
+    return repo, bundle, head_sha
 
 
 class PerfGoldenGateTests(unittest.TestCase):
@@ -122,6 +152,38 @@ class PerfGoldenGateTests(unittest.TestCase):
                 repo, bundle, good_head, fetch_head=False, golden_env=GOLDEN_JSON,
             )
             self.assertEqual(action_ok, "success", desc_ok)
+
+    def test_status_is_red_or_green_only_after_a_comparison(self):
+        for name, receipts, want in (
+            ("all configured and matching", [MATCH, MATCH], "success"),
+            ("configured mismatch", [MISMATCH], "failure"),
+            ("broken receipt, unconfigured", [BROKEN_UNCONFIGURED], "failure"),
+            ("valid receipt, unconfigured", [UNCONFIGURED], "skip"),
+            ("match and unconfigured", [MATCH, UNCONFIGURED], "skip"),
+            ("mismatch and unconfigured", [MISMATCH, UNCONFIGURED], "failure"),
+            ("unconfigured and mismatch", [UNCONFIGURED, MISMATCH], "failure"),
+            ("entry that lists no prompt", [EMPTY_ENTRY], "skip"),
+            ("no checkpoint name", [{"checkpoint": None}, UNCONFIGURED], "skip"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                repo, bundle, head_sha = _bundle_with(d, *receipts)
+                action, desc = vpg.evaluate_golden_bundle(
+                    repo, bundle, head_sha, fetch_head=False, golden_env=GOLDEN_JSON,
+                )
+                self.assertEqual(action, want, desc)
+
+    def test_unconfigured_checkpoint_posts_no_status_and_is_named_in_the_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, bundle, head_sha = _bundle_with(d, MATCH, UNCONFIGURED)
+            argv = ["--repo-dir", str(repo), "--bundle-dir", str(bundle), "--head-sha", head_sha,
+                    "--github-repo", "o/r", "--run-url", "https://example.invalid"]
+            log = io.StringIO()
+            with mock.patch.dict(os.environ, {"TF_GOLDEN_TOKEN_HASHES": GOLDEN_JSON}), \
+                    mock.patch.object(vpg, "publish_status") as publish, contextlib.redirect_stdout(log):
+                self.assertEqual(vpg.main(argv), 0)
+            publish.assert_not_called()
+            self.assertIn("org/unlisted@rev1", log.getvalue())
+            self.assertNotIn("Qwen/Qwen3.8-27B@rev1", log.getvalue())
 
     def test_workflow_yaml_uses_trusted_script_and_collision_free_bundle(self):
         golden_raw = (ROOT / ".github/workflows/verify-perf-golden.yml").read_text()
