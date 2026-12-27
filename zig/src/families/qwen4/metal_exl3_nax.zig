@@ -122,7 +122,7 @@ pub fn Experts(comptime M: type) type {
             errdefer route.deinit();
             const rot_gu_in = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_rot_gu_in", false);
             errdefer rot_gu_in.deinit();
-            const route_rot_gu_r1 = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_route_rot_gu_r1", false);
+            const route_rot_gu_r1 = try M.Pipeline.init(device, elib, if (g.c.experts > 256) "qwen4_moe_exl3_route_rot_gu_r1_512" else "qwen4_moe_exl3_route_rot_gu_r1", false);
             errdefer route_rot_gu_r1.deinit();
             const gu_matmul = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_gu_matmul", false);
             errdefer gu_matmul.deinit();
