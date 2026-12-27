@@ -413,7 +413,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
             return switch (startCompletion(g, context, Spawn.run)) {
                 .started => |completion| .{ .completion = completion, .profile_io = profileIo(g) },
-                .busy => .{},
+                .busy => .{}, // Keep the active owner; this caller uses its existing gather path.
                 .failed => blk: {
                     warm(g, tokens, from, to);
                     break :blk .{};
