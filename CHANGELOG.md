@@ -78,6 +78,8 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - perf(lanes): find suffix-graft candidates in one shared scan of the context instead of one scan per match length, stopping at the proposal cap as before; proposals are unchanged (11.2x-13.1x at 65,536 tokens with the default match length of 8) (#12152). Thanks to @joshuaswarren.
 
+- CUDA: one-row launches of TFQ v6 A8 experts run gate and up side by side in one block where a GB10's 48 SMs take every block at once, each asking for its next weights ahead; GLM-5.4 decodes 10% faster on three GB10s and the output is unchanged (#12229).
+
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
 - GLM on CUDA: a prompt chunk's TFQ v6 experts transform and quantize each input once, not once for every 128 outputs; GLM-5.4's prompts are 14 to 16% faster on three GB10s and the output is unchanged (#12232).
