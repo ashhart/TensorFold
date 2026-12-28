@@ -410,3 +410,105 @@ test "Gemma 4 fused lane projection folds into core without duplicate file" {
     }
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, "zig/kernels/metal/gemma4/lane_projection.metal", .{}));
 }
+
+fn refFp4PairHalves(b: u32) [2]u16 {
+    const mags = ((b & 0x77) *% 0x00200200) & 0x0E000E00;
+    const signs = ((b & 0x88) *% 0x01001000) & 0x80008000;
+    const h = mags | signs;
+    return .{ @truncate(h), @truncate(h >> 16) };
+}
+
+fn bitplaneFp4Halves(w: u32) [8]u16 {
+    const even = ((w & 0x07070707) << 1) | ((w & 0x08080808) << 4);
+    const odd = ((w & 0x70707070) >> 3) | (w & 0x80808080);
+    const a = (even & 0x00ff00ff) << 8;
+    const b = (odd & 0x00ff00ff) << 8;
+    const c = even & 0xff00ff00;
+    const d = odd & 0xff00ff00;
+    return .{
+        @truncate(a),       @truncate(b),       @truncate(c),       @truncate(d),
+        @truncate(a >> 16), @truncate(b >> 16), @truncate(c >> 16), @truncate(d >> 16),
+    };
+}
+
+test "shared core/fp4_e8m0.h bit-plane unpack matches k3_fp4_pair bit-for-bit on all 256 bytes and all families" {
+    const fp4_h = @embedFile("core/fp4_e8m0.h");
+    const experts_h = @embedFile("core/mxfp4_experts.h");
+    const kimi_common = @embedFile("kimi/kimi_common.h");
+    const dsv41 = @import("deepseek_v41/sources.zig");
+    const sources = @import("sources.zig");
+    const nc_common = @embedFile("nemochonk/experts_common.h");
+
+    // Source wiring: core helpers used across Kimi, Ling, DeepSeek-V4.1, Ricursive, NemoChonk, Drama3.
+    for ([_][]const u8{
+        "inline void k3_fp4_planes4(",
+        "inline void k3_fp4_unpack8(",
+        "const uint even = ((w & 0x07070707u) << 1u) | ((w & 0x08080808u) << 4u);",
+        "const uint odd  = ((w & 0x70707070u) >> 3u) | (w & 0x80808080u);",
+        "a = as_type<half2>((even & 0x00ff00ffu) << 8u);",
+        "b = as_type<half2>((odd & 0x00ff00ffu) << 8u);",
+        "c = as_type<half2>(even & 0xff00ff00u);",
+        "d = as_type<half2>(odd & 0xff00ff00u);",
+    }) |tok| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, fp4_h, tok));
+    }
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, experts_h, "k3_fp4_unpack8("));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, kimi_common, "k3_fp4_unpack8("));
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, dsv41.experts, "k3_fp4_unpack8("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, dsv41.xunits, "k3_fp4_unpack8("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_fp4, "inline void k3_fp4_planes4("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.ricursive_fp4, "k3_fp4_planes4(c == 0 ? q.x : q.y,"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.drama3.nvfp4, "inline void k3_fp4_unpack8("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.drama3.nvfp4, "k3_fp4_unpack8(w0, v);"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sources.drama3.nvfp4, "k3_fp4_unpack8(w1, v + 8);"));
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, nc_common, "k3_fp4_planes4("));
+
+    // Exhaustive check: every byte 0x00..0xFF at every byte lane 0..3 with nonzero neighbors (zero cross-byte bleed).
+    const fillers = [4]u32{ 0xA5, 0x5A, 0xFF, 0x81 };
+    for (0..4) |slot| {
+        for (0..256) |byte_val| {
+            var word: u32 = 0;
+            for (0..4) |s| {
+                const b: u32 = if (s == slot) @intCast(byte_val) else fillers[s];
+                word |= b << @intCast(8 * s);
+            }
+            const got_h = bitplaneFp4Halves(word);
+            for (0..4) |s| {
+                const b: u32 = (word >> @intCast(8 * s)) & 0xFF;
+                const want_h = refFp4PairHalves(b);
+                try std.testing.expectEqual(want_h[0], got_h[2 * s]);
+                try std.testing.expectEqual(want_h[1], got_h[2 * s + 1]);
+                const wf0: f32 = @floatCast(@as(f16, @bitCast(want_h[0])));
+                const wf1: f32 = @floatCast(@as(f16, @bitCast(want_h[1])));
+                const gf0: f32 = @floatCast(@as(f16, @bitCast(got_h[2 * s])));
+                const gf1: f32 = @floatCast(@as(f16, @bitCast(got_h[2 * s + 1])));
+                try std.testing.expectEqual(@as(u32, @bitCast(wf0)), @as(u32, @bitCast(gf0)));
+                try std.testing.expectEqual(@as(u32, @bitCast(wf1)), @as(u32, @bitCast(gf1)));
+            }
+        }
+    }
+
+    // Verify all 16 E2M1 codes unscaled (x 2^14) and against all 256 unsigned E4M3 scales (Ricursive & Drama3).
+    const e2m1_ref = [16]f32{ 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+    for (0..16) |code| {
+        const h = bitplaneFp4Halves(@intCast(code))[0];
+        if (code == 1) try std.testing.expectEqual(@as(u16, 0x0200), h); // 0.5 * 2^-14 half subnormal
+        if (code == 8) try std.testing.expectEqual(@as(u16, 0x8000), h); // -0.0 half bit pattern
+        const v: f32 = @floatCast(@as(f16, @bitCast(h)));
+        try std.testing.expectEqual(@as(u32, @bitCast(e2m1_ref[code])), @as(u32, @bitCast(v * 16384.0)));
+        for (0..256) |sc| {
+            const e: u32 = (@as(u32, @intCast(sc)) >> 3) & 15;
+            const m: u32 = @as(u32, @intCast(sc)) & 7;
+            if ((sc & 0x7f) == 0x7f) {
+                const s_nan = std.math.nan(f32);
+                try std.testing.expect(std.math.isNan(v * (s_nan * 16384.0)));
+                continue;
+            }
+            const s: f32 = if (e != 0)
+                std.math.ldexp(@as(f32, 1.0) + @as(f32, @floatFromInt(m)) * 0.125, @as(i32, @intCast(e)) - 7)
+            else
+                @as(f32, @floatFromInt(m)) * 0.001953125;
+            try std.testing.expectEqual(@as(u32, @bitCast(e2m1_ref[code] * s)), @as(u32, @bitCast(v * (s * 16384.0))));
+        }
+    }
+}

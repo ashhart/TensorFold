@@ -43,8 +43,9 @@ pub fn metallib(b: *std.Build, spec: metal_std.Spec) std.Build.LazyPath {
         cc.addArgs(target_flags);
         cc.addPrefixedDirectoryArg("-I", b.path(dir));
         cc.addFileInput(b.path(dir ++ "/d3_common.h"));
-        // codec.metal includes the shared u32 copy macros; a change there must rebuild its .air.
+        // codec.metal and nvfp4.metal include shared core helpers; a change there must rebuild their .air.
         if (std.mem.eql(u8, name, "codec.metal")) cc.addFileInput(b.path("zig/kernels/metal/core/copy_u32.metal"));
+        if (std.mem.eql(u8, name, "nvfp4.metal")) cc.addFileInput(b.path("zig/kernels/metal/core/fp4_e8m0.h"));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ dir, name })));
         cc.addArg("-o");

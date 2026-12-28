@@ -30,11 +30,19 @@ fn sameAsReference(text: []const u8, want: *const [64]u8) !void {
     try std.testing.expectEqualStrings(want, &std.fmt.bytesToHex(h.finalResult(), .lower));
 }
 
-test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte but xnax's proven unpack" {
-    try sameAsReference(sources.dsv41.xdec, "a229f809d2179f73a93fe653da9907c68835c1772ad1a8fde7d32c4a26ef727c");
-    try sameAsReference(sources.dsv41.xnax, "619fd2a732a0f53f956cde85095802be4e79dd27366a0de4e55f36debcc51c91");
-    // the shift-only unpack put back to xnax_fp4_pair is 805796615's xnax again (xnax_unpack_test: the same bits)
-    const back = try std.mem.replaceOwned(u8, std.testing.allocator, sources.dsv41.xnax, unpack.shift_unpack, unpack.pair_unpack);
+test "#11577 MXFP4/FP8: xdec, xnax and fp8_mma run 805796615's kernel code, byte for byte but proven bit-plane unpack" {
+    try sameAsReference(sources.dsv41.xdec, "8dae414b92c32e04cc3e01b8f64eb4152524c0c042c4220fc7bf9e1056862063");
+    // the bit-plane unpack put back to xdec_fp4_pair is 805796615's xdec again (xnax_unpack_test: the same bits)
+    const d0 = try std.mem.replaceOwned(u8, std.testing.allocator, sources.dsv41.xdec, unpack.xdec_planes_def, "");
+    defer std.testing.allocator.free(d0);
+    const d1 = try std.mem.replaceOwned(u8, std.testing.allocator, d0, unpack.xdec_stage_new, unpack.xdec_stage_old);
+    defer std.testing.allocator.free(d1);
+    const dback = try std.mem.replaceOwned(u8, std.testing.allocator, d1, unpack.xdec_dot_new, unpack.xdec_dot_old);
+    defer std.testing.allocator.free(dback);
+    try sameAsReference(dback, "a229f809d2179f73a93fe653da9907c68835c1772ad1a8fde7d32c4a26ef727c");
+    try sameAsReference(sources.dsv41.xnax, "85aa904938ad6bf690ed382d1d941f36b30972a7d9658fc483b285ad662350f2");
+    // the bit-plane unpack put back to xnax_fp4_pair is 805796615's xnax again (xnax_unpack_test: the same bits)
+    const back = try std.mem.replaceOwned(u8, std.testing.allocator, sources.dsv41.xnax, unpack.bitplane_unpack, unpack.pair_unpack);
     defer std.testing.allocator.free(back);
     try sameAsReference(back, "47a0355f4526767b388057e6274935d312a510bcfe8daafd77174880bb60cc4f");
     try sameAsReference(sources.dsv41.fp8_mma, "eb912f36e5a0db70ec6c4e0163345099a37fc7635158879235db429549b68881");

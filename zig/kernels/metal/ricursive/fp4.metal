@@ -1,17 +1,11 @@
 // Ripple's NVFP4 MLPs (ModelOpt): E2M1 nibbles low first, E4M3 scale per 16, fp32 global; fp4 * scale exact in bf16.
 #include <metal_stdlib>
 using namespace metal;
+#include "../core/fp4_e8m0.h"
 
 #define TF_UNROLL_4 _Pragma("clang loop unroll(full)")
 
 struct rc_fp4_args { uint rows, n, k, ldy; float global; };
-
-// E2M1: sign, two exponent bits, one mantissa bit.
-inline float rc_e2m1(uint code) {
-  const uint m = code & 7u;
-  const float v = m < 4u ? float(m) * 0.5f : (m == 4u ? 2.0f : m == 5u ? 3.0f : m == 6u ? 4.0f : 6.0f);
-  return (code & 8u) ? -v : v;
-}
 
 // Unsigned E4M3 (ModelOpt's scales are positive): exponent bias 7, three mantissa bits, 0x7f NaN as torch reads it.
 inline float rc_e4m3(uint code) {
@@ -23,11 +17,13 @@ inline float rc_e4m3(uint code) {
 // The 16 weights of block `b` in row j: two words of nibbles, each times the block's scale, exact in fp32 and bf16.
 inline void rc_fp4_block(const device uint2* W, const device uchar* S, size_t at, thread float4 (&w)[4]) {
   const uint2 q = W[at];
-  const float s = rc_e4m3(S[at]);
+  const float s = rc_e4m3(S[at]) * 16384.0f;
   TF_UNROLL_4
-  for (uint c = 0; c < 4; ++c) {
-    const uint word = c < 2 ? q.x : q.y, sh = 16u * (c & 1u);
-    w[c] = float4(rc_e2m1(word >> sh), rc_e2m1(word >> (sh + 4u)), rc_e2m1(word >> (sh + 8u)), rc_e2m1(word >> (sh + 12u))) * s;
+  for (uint c = 0; c < 2; ++c) {
+    half2 a, b, d, e;
+    k3_fp4_planes4(c == 0 ? q.x : q.y, a, b, d, e);
+    w[2 * c] = float4(float(a.x), float(b.x), float(d.x), float(e.x)) * s;
+    w[2 * c + 1] = float4(float(a.y), float(b.y), float(d.y), float(e.y)) * s;
   }
 }
 

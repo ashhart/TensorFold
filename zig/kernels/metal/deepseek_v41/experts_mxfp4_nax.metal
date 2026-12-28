@@ -54,10 +54,12 @@ inline void xnax_stage16(threadgroup bfloat* dst, uint2 raw, uchar scode) {
   const float sc = as_type<float>((uint(scode) + 14u) << 23);
   _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 2u; ++w) {
     const uint v = raw[w];
-    const float2 p04 = float2(as_type<half2>(((v & 0x00070007u) << 9u) | ((v & 0x00080008u) << 12u))) * sc;
-    const float2 p15 = float2(as_type<half2>(((v & 0x00700070u) << 5u) | ((v & 0x00800080u) << 8u))) * sc;
-    const float2 p26 = float2(as_type<half2>(((v & 0x07000700u) << 1u) | ((v & 0x08000800u) << 4u))) * sc;
-    const float2 p37 = float2(as_type<half2>(((v & 0x70007000u) >> 3u) | (v & 0x80008000u))) * sc;
+    const uint even = ((v & 0x07070707u) << 1u) | ((v & 0x08080808u) << 4u);
+    const uint odd  = ((v & 0x70707070u) >> 3u) | (v & 0x80808080u);
+    const float2 p04 = float2(as_type<half2>((even & 0x00ff00ffu) << 8u)) * sc;
+    const float2 p15 = float2(as_type<half2>((odd & 0x00ff00ffu) << 8u)) * sc;
+    const float2 p26 = float2(as_type<half2>(even & 0xff00ff00u)) * sc;
+    const float2 p37 = float2(as_type<half2>(odd & 0xff00ff00u)) * sc;
     *(threadgroup bfloat4*)(dst + 8u * w) = bfloat4(float4(p04.x, p15.x, p26.x, p37.x));
     *(threadgroup bfloat4*)(dst + 8u * w + 4u) = bfloat4(float4(p04.y, p15.y, p26.y, p37.y));
   }

@@ -1,6 +1,7 @@
 // Shared structs and fast parallel-half2 MXFP4 dot/dequant helpers for NemoChonk routed experts.
 #pragma once
 #include "nc_common.h"
+#include "../core/fp4_e8m0.h"
 
 struct ExpertPtrs {
   device const uchar* w1p;
@@ -41,34 +42,25 @@ constant constexpr uint NOWHERE = 0xFFFFFFFFu;
 constant constexpr uint XP_TM = 32u;
 constant constexpr uint XP_TM_P4 = 128u;
 
-// Bit-exact parallel half2 E2M1 decode for 4 bytes (8 weights, zero integer multiply).
+// Bit-exact bit-plane half2 E2M1 decode for 4 bytes (8 weights, zero integer multiply).
 inline float nc_xp_fp4_dot8(uint word, float4 xa, float4 xb, float acc) {
-  const half2 h04 = as_type<half2>(((word & 0x00070007u) << 9) | ((word & 0x00080008u) << 12));
-  const half2 h15 = as_type<half2>(((word & 0x00700070u) << 5) | ((word & 0x00800080u) << 8));
-  const uint w8 = word >> 8;
-  const half2 h26 = as_type<half2>(((w8 & 0x00070007u) << 9) | ((w8 & 0x00080008u) << 12));
-  const half2 h37 = as_type<half2>(((w8 & 0x00700070u) << 5) | ((w8 & 0x00800080u) << 8));
+  half2 h04, h15, h26, h37;
+  k3_fp4_planes4(word, h04, h15, h26, h37);
   acc += dot(xa, float4(float(h04.x), float(h15.x), float(h26.x), float(h37.x)))
        + dot(xb, float4(float(h04.y), float(h15.y), float(h26.y), float(h37.y)));
   return acc;
 }
 
 inline void nc_xp_fp4_unpack8(uint word, thread float4& wa, thread float4& wb) {
-  const half2 h04 = as_type<half2>(((word & 0x00070007u) << 9) | ((word & 0x00080008u) << 12));
-  const half2 h15 = as_type<half2>(((word & 0x00700070u) << 5) | ((word & 0x00800080u) << 8));
-  const uint w8 = word >> 8;
-  const half2 h26 = as_type<half2>(((w8 & 0x00070007u) << 9) | ((w8 & 0x00080008u) << 12));
-  const half2 h37 = as_type<half2>(((w8 & 0x00700070u) << 5) | ((w8 & 0x00800080u) << 8));
+  half2 h04, h15, h26, h37;
+  k3_fp4_planes4(word, h04, h15, h26, h37);
   wa = float4(float(h04.x), float(h15.x), float(h26.x), float(h37.x));
   wb = float4(float(h04.y), float(h15.y), float(h26.y), float(h37.y));
 }
 
 inline void nc_xp_fp4_dequant8_bf(uint word, float sc, threadgroup bfloat4& o0, threadgroup bfloat4& o1) {
-  const half2 h04 = as_type<half2>(((word & 0x00070007u) << 9) | ((word & 0x00080008u) << 12));
-  const half2 h15 = as_type<half2>(((word & 0x00700070u) << 5) | ((word & 0x00800080u) << 8));
-  const uint w8 = word >> 8;
-  const half2 h26 = as_type<half2>(((w8 & 0x00070007u) << 9) | ((w8 & 0x00080008u) << 12));
-  const half2 h37 = as_type<half2>(((w8 & 0x00700070u) << 5) | ((w8 & 0x00800080u) << 8));
+  half2 h04, h15, h26, h37;
+  k3_fp4_planes4(word, h04, h15, h26, h37);
   o0 = bfloat4(bfloat(float(h04.x) * sc), bfloat(float(h15.x) * sc),
                bfloat(float(h26.x) * sc), bfloat(float(h37.x) * sc));
   o1 = bfloat4(bfloat(float(h04.y) * sc), bfloat(float(h15.y) * sc),

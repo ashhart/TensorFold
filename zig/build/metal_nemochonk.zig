@@ -10,6 +10,7 @@ pub fn metallib(b: *std.Build, flags: []const []const u8) std.Build.LazyPath {
         cc.addArgs(flags);
         cc.addPrefixedDirectoryArg("-I", b.path(lists.nemochonk_dir));
         for (lists.nemochonk_headers) |hdr| cc.addFileInput(b.path(b.fmt("{s}/{s}", .{ lists.nemochonk_dir, hdr })));
+        cc.addFileInput(b.path("zig/kernels/metal/core/fp4_e8m0.h"));
         cc.addArg("-c");
         cc.addFileArg(b.path(b.fmt("{s}/{s}", .{ lists.nemochonk_dir, name })));
         cc.addArg("-o");
