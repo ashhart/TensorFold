@@ -150,7 +150,7 @@ fn rope(o: Object, head_dim: usize) !void {
     var sum: usize = 0;
     for (v.array.items) |x| {
         if (x != .integer or x.integer < 0) return error.BadQwen3AsrConfig;
-        sum += @intCast(x.integer);
+        sum = std.math.add(usize, sum, @intCast(x.integer)) catch return error.BadQwen3AsrConfig;
     }
     if (sum != head_dim / 2) return error.UnsupportedQwen3AsrRotary;
 }

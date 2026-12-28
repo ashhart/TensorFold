@@ -47,16 +47,16 @@ pub const Config = struct {
     pub fn parse(gpa: std.mem.Allocator, config_json: []const u8, generation_json: ?[]const u8) !Config {
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
         defer parsed.deinit();
-        const top = parsed.value.object;
+        const top = try object(parsed.value);
         if (!std.mem.eql(u8, str(top, "model_type") orelse "", model_type)) return error.NotMuseSpark;
-        const q = if (top.get("quantization_config")) |v| v.object else return error.NotExl3;
+        const q = if (top.get("quantization_config")) |v| try object(v) else return error.NotExl3;
         if (!std.mem.eql(u8, str(q, "quant_method") orelse "", "exl3")) return error.NotExl3;
         if (!std.mem.eql(u8, str(q, "codebook") orelse "mul1", "mul1")) return error.NotMul1;
-        const o = (top.get("text_config") orelse return error.MissingField).object;
+        const o = try object(top.get("text_config") orelse return error.MissingField);
         if (!std.mem.eql(u8, str(o, "model_type") orelse text_type, text_type)) return error.NotMuseSpark;
         if (boolean(o, "attention_bias") or boolean(o, "tie_word_embeddings")) return error.Unsupported;
         if (!std.mem.eql(u8, str(o, "hidden_act") orelse "silu", "silu")) return error.UnsupportedActivation;
-        if ((int(o, "num_shared_experts") orelse 0) != 0) return error.UnsupportedRouting;
+        if ((try int(o, "num_shared_experts") orelse 0) != 0) return error.UnsupportedRouting;
         if (o.get("rope_parameters")) |rp| if (rp == .object) {
             if (!std.mem.eql(u8, str(rp.object, "rope_type") orelse "default", "default")) return error.UnsupportedRope;
         };
@@ -84,36 +84,38 @@ pub const Config = struct {
         if (c.head_dim != 64) return error.HeadDim; // the attention kernels: a lane holds dims l and l + 32
         if (c.heads % c.kv_heads != 0 or c.heads / c.kv_heads != 8) return error.GroupSize; // a warp a query head of the group
         if (c.top_k > 32 or c.experts > 1024) return error.UnsupportedRouting;
-        const types = (o.get("layer_types") orelse return error.MissingField).array.items;
+        const types = try array(o.get("layer_types") orelse return error.MissingField);
         if (types.len != c.layers) return error.LayerPattern;
-        if (o.get("mlp_layer_types")) |m| for (m.array.items) |t| {
-            if (!std.mem.eql(u8, t.string, "sparse")) return error.DenseMlp;
+        if (o.get("mlp_layer_types")) |m| for (try array(m)) |t| {
+            if (t != .string or !std.mem.eql(u8, t.string, "sparse")) return error.DenseMlp;
         };
         var default_theta: f64 = 500000.0;
         if (o.get("rope_parameters")) |rp| if (rp == .object) if (rp.object.get("rope_theta")) |v| {
             default_theta = num(v);
         };
-        const thetas: ?[]std.json.Value = if (o.get("layer_rope_theta")) |v| v.array.items else null;
+        const thetas: ?[]std.json.Value = if (o.get("layer_rope_theta")) |v| try array(v) else null;
         if (thetas != null and thetas.?.len != c.layers) return error.LayerPattern;
         for (types, 0..) |t, i| {
+            if (t != .string) return error.LayerPattern;
             if (std.mem.eql(u8, t.string, "full_attention")) {
                 c.full[i] = true;
             } else if (!std.mem.eql(u8, t.string, "sliding_attention")) return error.LayerPattern;
             c.theta[i] = if (thetas) |th| num(th[i]) else default_theta;
         }
-        if (o.get("eos_token_id")) |v| c.addEos(v);
+        if (o.get("eos_token_id")) |v| try c.addEos(v);
         if (generation_json) |g| {
             const gp = try std.json.parseFromSlice(std.json.Value, gpa, g, .{});
             defer gp.deinit();
-            if (gp.value.object.get("eos_token_id")) |v| c.addEos(v);
+            if ((try object(gp.value)).get("eos_token_id")) |v| try c.addEos(v);
         }
         return c;
     }
 
-    fn addEos(c: *Config, v: std.json.Value) void {
+    /// An id, or a list of them, each a token of the vocabulary; another JSON kind adds none, as before.
+    fn addEos(c: *Config, v: std.json.Value) !void {
         switch (v) {
-            .integer => |i| c.pushEos(@intCast(i)),
-            .array => |a| for (a.items) |x| if (x == .integer) c.pushEos(@intCast(x.integer)),
+            .integer => c.pushEos(try tokenId(v, c.vocab)),
+            .array => |a| for (a.items) |x| if (x == .integer) c.pushEos(try tokenId(x, c.vocab)),
             else => {},
         }
     }
@@ -202,15 +204,26 @@ fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
     const v = o.get(k) orelse return null;
     return if (v == .string) v.string else null;
 }
-fn int(o: std.json.ObjectMap, k: []const u8) ?usize {
+/// An integer key as usize; absent or another JSON kind is null, a negative or oversized integer is refused.
+fn int(o: std.json.ObjectMap, k: []const u8) !?usize {
     const v = o.get(k) orelse return null;
-    return switch (v) {
-        .integer => |i| @intCast(i),
-        else => null,
-    };
+    if (v != .integer) return null;
+    return std.math.cast(usize, v.integer) orelse error.BadField;
 }
+/// A required size: a positive integer (a zero would divide or wrap below).
 fn need(o: std.json.ObjectMap, k: []const u8) !usize {
-    return int(o, k) orelse error.MissingField;
+    const n = try int(o, k) orelse return error.MissingField;
+    return if (n == 0) error.BadField else n;
+}
+fn object(v: std.json.Value) !std.json.ObjectMap {
+    return if (v == .object) v.object else error.BadField;
+}
+fn array(v: std.json.Value) ![]std.json.Value {
+    return if (v == .array) v.array.items else error.BadField;
+}
+fn tokenId(v: std.json.Value, vocab: usize) !u32 {
+    if (v != .integer or v.integer < 0 or v.integer >= vocab) return error.BadField;
+    return std.math.cast(u32, v.integer) orelse error.BadField;
 }
 fn num(v: std.json.Value) f64 {
     return switch (v) {
@@ -283,6 +296,41 @@ test "Config.parse refuses what the forward does not wire" {
         defer a.free(t);
         try std.testing.expect(std.meta.isError(Config.parse(a, t, null)));
     }
+}
+
+test "Config.parse checks JSON kinds before reading them and integer ranges before casting" {
+    const a = std.testing.allocator;
+    const bad = [_][2][]const u8{
+        .{ "\"num_key_value_heads\": 16", "\"num_key_value_heads\": 0" },
+        .{ "\"sliding_window\": 2048", "\"sliding_window\": 0" },
+        .{ "\"hidden_size\": 8192", "\"hidden_size\": -8192" },
+        .{ "\"num_shared_experts\": 0", "\"num_shared_experts\": -1" },
+        .{ "\"eos_token_id\": 200001", "\"eos_token_id\": -1" },
+        .{ "\"eos_token_id\": 200001", "\"eos_token_id\": 202048" },
+        .{ "\"eos_token_id\": 200001", "\"eos_token_id\": [1, 4294967297]" },
+        .{ "\"layer_types\": [\"sliding_attention\", \"full_attention\"]", "\"layer_types\": \"full_attention\"" },
+        .{ "\"mlp_layer_types\": [\"sparse\", \"sparse\"]", "\"mlp_layer_types\": 5" },
+        .{ "\"layer_rope_theta\": [500000.0, 0]", "\"layer_rope_theta\": 7" },
+        .{ "\"quantization_config\": {", "\"quantization_config\": 5, \"q\": {" },
+    };
+    for (bad) |b| {
+        const t = try std.mem.replaceOwned(u8, a, fixture, b[0], b[1]);
+        defer a.free(t);
+        try std.testing.expect(!std.mem.eql(u8, t, fixture));
+        try std.testing.expectError(error.BadField, Config.parse(a, t, null));
+    }
+    const kinds = [_][2][]const u8{
+        .{ "\"layer_types\": [\"sliding_attention\", \"full_attention\"]", "\"layer_types\": [1, 2]" },
+        .{ "\"mlp_layer_types\": [\"sparse\", \"sparse\"]", "\"mlp_layer_types\": [1, 2]" },
+    };
+    for (kinds) |b| {
+        const t = try std.mem.replaceOwned(u8, a, fixture, b[0], b[1]);
+        defer a.free(t);
+        try std.testing.expect(std.meta.isError(Config.parse(a, t, null)));
+    }
+    try std.testing.expectError(error.BadField, Config.parse(a, "[1]", null));
+    try std.testing.expectError(error.BadField, Config.parse(a, fixture, "[200001]"));
+    try std.testing.expectError(error.BadField, Config.parse(a, fixture, "{\"eos_token_id\": [-5]}"));
 }
 
 test "rank cuts" {
