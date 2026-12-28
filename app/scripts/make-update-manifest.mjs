@@ -26,6 +26,10 @@ const artifactBytes = await readFile(args.artifact)
 const sha256 = createHash('sha256').update(artifactBytes).digest('hex')
 const releaseNotes = args.notes ? (await readFile(args.notes, 'utf8')).trim() : ''
 const now = new Date().toISOString()
+// Clients refuse a signed manifest after its expiry, so a captured old feed cannot be replayed forever.
+const expiresDays = args.expiresDays === undefined ? 60 : Number(args.expiresDays)
+if (!Number.isInteger(expiresDays) || expiresDays < 1 || expiresDays > 180) throw new Error('--expires-days must be a whole number from 1 to 180.')
+const expiresAt = new Date(Date.parse(now) + expiresDays * 24 * 60 * 60 * 1000).toISOString()
 const asset = {
   name: path.basename(args.artifact),
   platform: 'macos',
@@ -38,6 +42,7 @@ const latest = {
   releaseName: args.name || `TensorFold ${args.version}`,
   releaseNotes,
   publishedAt: now,
+  expiresAt,
   downloadUrl: args.downloadUrl,
   sha256,
   assets: [asset],

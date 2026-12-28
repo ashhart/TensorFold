@@ -38,6 +38,7 @@ const modules: Record<string, unknown> = {
   '../../agent/local-endpoint': { assertLocalEndpointAvailable: async () => {} },
   '../../agent/model-router': { routeSpendStatus: () => ({ warning: null }) },
   '../../agent/security': { assertProviderEndpointResolved: async () => {} },
+  '../../agent/web-fetch-vetting': { isLocalComposerPayload: () => false },
   '../../agent/trace': { ensureAgentEventTrace: (event: unknown) => event },
   '../../agent/run-contract': { buildAgentRunContract: () => ({ id: 'contract-a', surface: 'chat', targetKind: 'thread', model: 'model-a' }), buildEventReceipt: () => ({}) },
   './checkpoint-runtime': { threadTurnNumber: () => 1 },

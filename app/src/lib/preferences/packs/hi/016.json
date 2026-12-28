@@ -130,7 +130,7 @@
   "This model cannot load right now.": "मॉडल अभी लोड नहीं हो सकता।",
   "This model needs more available memory": "मॉडल को अधिक खाली मेमोरी चाहिए",
   "This new profile takes effect when you choose Save & apply.": "सहेजें और लागू करें पर नया प्रोफ़ाइल लागू होता है।",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "पेज TensorFold होस्ट से है। उसके यहाँ से पेयरिंग लिंक या कोड दें ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "पेज TensorFold होस्ट से है। उसके यहाँ से पेयरिंग लिंक या कोड दें ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "प्रोजेक्ट को ऑर्केस्ट्रेटर चाहिए, पर सेट नहीं। सेटिंग में जोड़ें या स्थानीय मोड लें।",
   "This provider": "यह प्रदाता",
   "This question ended before it could be saved.": "सहेजने से पहले प्रश्न समाप्त हुआ।",

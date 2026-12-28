@@ -130,7 +130,7 @@
   "This model cannot load right now.": "Model nie może teraz się wczytać.",
   "This model needs more available memory": "Model potrzebuje więcej wolnej pamięci",
   "This new profile takes effect when you choose Save & apply.": "Nowy profil działa po Zapisz i zastosuj.",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "Stronę obsługuje host TensorFold. Wklej link lub kod parowania z jego ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "Stronę obsługuje host TensorFold. Wklej link lub kod parowania z jego ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "Projekt wskazuje nieskonfigurowany Orchestrator. Dodaj w Ustawienia → Orchestrator lub przełącz na Lokalne.",
   "This provider": "Ten dostawca",
   "This question ended before it could be saved.": "Pytanie skończyło się przed zapisem.",

@@ -136,7 +136,7 @@
   "This model is unavailable. Check Models or this bot’s configuration; your draft is still here." : "此模型不可用。請檢查“模型”或此機器人的配置；草稿仍保留在此。",
   "This needs granted Calendar write access and a calendar where your account is an owner or writer." : "需要已授予日曆寫入權限，且賬戶是該日曆的所有者或寫入者。",
   "This new profile takes effect when you choose Save &amp; apply." : "選擇“保存並應用”後，此新配置才生效。",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s" : "此頁面由 TensorFold 主機提供。請從主機的以下位置粘貼配對鏈接或代碼：",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s" : "此頁面由 TensorFold 主機提供。請從主機的以下位置粘貼配對鏈接或代碼：",
   "This project is local-only, but no local providers are configured." : "此項目僅限本地，但未配置本地提供商。",
   "This project is marked for Orchestrator execution. Remote rooms and missions use the selected host when remote routing is enabled." : "此項目標記為在 Orchestrator 上執行。啓用遠程路由後，遠程房間和任務使用所選主機。",
   "This records your review; it never resends a message or repeats an action." : "此操作只記錄審核，絕不會重發消息或重復操作。",

@@ -136,7 +136,7 @@
   "This model is unavailable. Check Models or this bot’s configuration; your draft is still here.": "이 모델은 사용할 수 없습니다. 모델 또는 봇 구성을 확인하세요. 초안은 유지됩니다.",
   "This needs granted Calendar write access and a calendar where your account is an owner or writer.": "캘린더 쓰기 권한과 계정이 소유자 또는 편집자인 캘린더가 필요합니다.",
   "This new profile takes effect when you choose Save &amp; apply.": "저장 후 적용을 선택하면 새 프로필이 적용됩니다.",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s": "이 페이지는 TensorFold 호스트가 제공합니다. 호스트의 다음 화면에서 페어링 링크나 코드를 붙여 넣으세요:",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s": "이 페이지는 TensorFold 호스트가 제공합니다. 호스트의 다음 화면에서 페어링 링크나 코드를 붙여 넣으세요:",
   "This project is local-only, but no local providers are configured.": "로컬 전용 프로젝트지만 로컬 공급자가 구성되지 않았습니다.",
   "This project is marked for Orchestrator execution. Remote rooms and missions use the selected host when remote routing is enabled.": "Orchestrator 실행으로 설정된 프로젝트입니다. 원격 라우팅을 켜면 원격 방과 미션이 선택한 호스트를 사용합니다.",
   "This records your review; it never resends a message or repeats an action.": "검토만 기록하며 메시지를 다시 보내거나 작업을 반복하지 않습니다.",

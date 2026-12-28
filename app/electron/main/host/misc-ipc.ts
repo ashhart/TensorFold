@@ -9,6 +9,7 @@ import { skillSuggestionDiff } from '../../agent/suggestions'
 import { artifactPathAccessKind, artifactPreview, artifactsForThread, redactArtifactRecord, MAX_INLINE_ARTIFACT_CHARS } from '../../agent/artifacts'
 import { readArtifactTextBounded, readArtifactTextPrefix } from '../../agent/artifact-files'
 import { store } from '../state'
+import { markLocalComposerPayload } from '../../agent/web-fetch-vetting'
 import type { StartLoopInput } from './loop-host'
 
 interface LoopHostLike {
@@ -155,7 +156,8 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
   })
   handle('agent:cancel', async (_e, threadId: string) => deps.cancelThreadRun(threadId))
   handle('agent:cue', async (_e, payload: CueRunPayload): Promise<CueRunResult> => deps.guideThreadRun(payload))
-  handle('agent:start', async (_e, payload: StartRunPayload) => deps.startThreadRun(payload))
+  // Only this local composer entry point marks a run's text as typed by the local user.
+  handle('agent:start', async (_e, payload: StartRunPayload) => deps.startThreadRun(markLocalComposerPayload({ ...payload })))
 
   handle('loop:start', async (_e, input: StartLoopInput) => loopHost.startLoop(input))
   handle('loop:list', async () => loopHost.getLoops())

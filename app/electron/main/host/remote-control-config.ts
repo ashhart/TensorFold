@@ -1,4 +1,4 @@
-import type { RemoteWorkspaceScope } from '../../agent/local-workspace-policy'
+import { registerPairedProtectedRoot, type RemoteWorkspaceScope } from '../../agent/local-workspace-policy'
 import path from 'node:path'
 import { app } from 'electron'
 import { type RemoteControlServerDeps } from '../../agent/remote-control'
@@ -11,6 +11,7 @@ import { durablePairingMutation } from './durable-pairing'
 import { auditEvent } from './audit'
 import { persistSettings } from './persistence'
 import { store } from '../state'
+import { vontraHomeDir } from '../../store'
 import type { JobControlRuntime } from './job-control-runtime'
 import type { TerminalRemoteApi } from './terminal-runtime'
 import { engineService } from './engine-runtime'
@@ -73,6 +74,8 @@ export interface RemoteControlConfigDeps {
  * mirroring the original closures verbatim.
  */
 export function buildRemoteControlConfig(deps: RemoteControlConfigDeps): RemoteControlServerDeps {
+  try { registerPairedProtectedRoot(app.getPath('userData')) } catch { /* no Electron app (tests) */ }
+  registerPairedProtectedRoot(vontraHomeDir())
   const {
     pairingRegistry,
     persistPairingSessions,

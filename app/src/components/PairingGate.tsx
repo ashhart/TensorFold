@@ -41,7 +41,7 @@ export function PairingGate() {
       <div className="w-[min(420px,calc(100vw-48px))] rounded-2xl border border-line bg-card p-6 shadow-pop">
         <div className="mb-1 text-[15px] font-semibold text-ink">{tx("Pair this browser")}</div>
         <p className="mb-4 text-[13px] leading-relaxed text-ink-3">
-          {tx("This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ")}<span className="text-ink-2">{tx("Settings → Orchestrator → Paired devices")}</span> {tx("to drive it from here. Each pairing is a separate device the host can revoke.")}</p>
+          {tx("This page is served by a TensorFold host. Paste a pairing link or code from the host’s ")}<span className="text-ink-2">{tx("Settings → Orchestrator → Paired devices")}</span> {tx("to drive it from here. Each pairing is a separate device the host can revoke.")}</p>
         <input
           autoFocus
           value={code}
