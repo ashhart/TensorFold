@@ -149,11 +149,11 @@ console.log('Benchmark suites: community-v2 and legacy community-v1 accepted, un
 assert.deepEqual(parsed.group, { schema_version: 1, source: 'loaded-group', rank_count: 1, category: 'single-node', nodes: [{ id: 0, ranks: [0], hardware: receipt.hardware }] }, 'the pinned engine\'s loaded-group inventory is preserved for storage and export')
 const ungrouped = structuredClone(receipt); delete ungrouped.group
 assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(ungrouped), { model: receipt.model.repo_id, serial: false }), ungrouped, 'v2 receipts without a group stay readable')
-// Shape written by tensorfold-native 1.2.8 on a single Apple Silicon node, with synthetic values.
+// Shape written by tensorfold-native 1.5.0 on a single Apple Silicon node, with synthetic values; root and node hardware match, both naming the Mac family.
 const engineShaped = structuredClone(receipt)
-engineShaped.hardware = { cpu_model: 'Apple M5 Max', gpu_count: 1, gpus: [{ cores: 40, memory_bytes: 68719476736, name: 'Apple M5 Max' }], memory_type: 'unified', source: 'detected', system_memory_bytes: 68719476736 }
+engineShaped.hardware = { cpu_model: 'Apple M5 Max', form_factor: 'Mac Studio', gpu_count: 1, gpus: [{ cores: 40, memory_bytes: 68719476736, name: 'Apple M5 Max' }], memory_type: 'unified', source: 'detected', system_memory_bytes: 68719476736 }
 engineShaped.group = { category: 'single-node', nodes: [{ hardware: structuredClone(engineShaped.hardware), id: 0, ranks: [0] }], rank_count: 1, schema_version: 1, source: 'loaded-group' }
-assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(engineShaped), { model: receipt.model.repo_id, serial: false, engineVersion: BENCHMARK_ENGINE_VERSION }), engineShaped, 'the 1.2.8 managed receipt with a loaded group is accepted')
+assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(engineShaped), { model: receipt.model.repo_id, serial: false, engineVersion: BENCHMARK_ENGINE_VERSION }), engineShaped, 'the pinned engine\'s managed receipt with a Mac family and a loaded group is accepted')
 const nodeFamily = structuredClone(receipt); nodeFamily.group!.nodes[0].hardware = { ...nodeFamily.group!.nodes[0].hardware, form_factor: 'Mac Studio' } as any
 assert.equal(parseBenchmarkReceipt(JSON.stringify(nodeFamily)).group?.nodes[0].hardware.cpu_model, 'Synthetic CPU', 'node hardware accepts the same coarse product family as root hardware')
 for (const mutate of [
