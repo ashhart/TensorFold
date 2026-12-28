@@ -10,9 +10,10 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 const Dense = core.contract.dense.Dense;
 const served = [_]c.Shape{
-    .{ .rows = 1, .n = 129, .k = 4096 },  .{ .rows = 2, .n = 129, .k = 4096 },
-    .{ .rows = 8, .n = 129, .k = 4096 },  .{ .rows = 16, .n = 129, .k = 4096 },
-    .{ .rows = 64, .n = 129, .k = 4096 }, .{ .rows = 128, .n = 129, .k = 4096 },
+    .{ .rows = 1, .n = 129, .k = 4096 },   .{ .rows = 2, .n = 129, .k = 4096 },
+    .{ .rows = 8, .n = 129, .k = 4096 },   .{ .rows = 16, .n = 129, .k = 4096 },
+    .{ .rows = 32, .n = 129, .k = 4096 },  .{ .rows = 64, .n = 129, .k = 4096 },
+    .{ .rows = 128, .n = 129, .k = 4096 },
 };
 fn depth(shape: c.Shape) usize {
     return shape.k / 16 + 24;
@@ -153,7 +154,7 @@ pub const Registrations = struct {
     stream: cuda.Stream,
     products: std.ArrayList(*Product) = .empty,
     pub fn append(p: *Registrations, kernels: *std.ArrayList(g.Kernel)) !void {
-        for ([_]u32{ 1, 2, 4 }) |sk| {
+        for ([_]u32{ 1, 2, 4, 8 }) |sk| {
             if (sk > 1 and !p.lane.clusters) continue;
             for ([_]usize{ 2, 4 }) |members| for ([_]bool{ false, true }) |control| {
                 if (control and members != 4) continue;

@@ -40,6 +40,15 @@ pub const Runner = struct {
         }
     }
 
+    /// BF16 out of two projections sharing `x` and their shape: NVFP4 groups them, the other formats run each alone.
+    pub fn runPair(r: *const Runner, s: cuda.Stream, x: u64, ms: [2]MatRef, outs: [2]u64, rows: u32, n: u32, k: u32) !void {
+        if (ms[0] == .nv and ms[1] == .nv) {
+            const ops = r.nv_ops orelse return error.BuiltWithoutKernels;
+            return ops.decodeMany(s, &.{ ms[0].nv, ms[1].nv }, .{ .x = x, .part = r.part }, &outs, rows);
+        }
+        for (ms, outs) |m, out| try r.run(s, x, m, out, rows, n, k, false);
+    }
+
     /// Lane partials the widest NVFP4 call needs: `rows` rows of any of `mats` (0 when none is NVFP4).
     pub fn partBytes(r: *const Runner, rows: usize, mats: []const MatRef) usize {
         const ops = r.nv_ops orelse return 0;
