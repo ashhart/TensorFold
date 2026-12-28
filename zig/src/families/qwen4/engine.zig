@@ -135,7 +135,7 @@ pub fn Engine(comptime G: type) type {
             const use_fitq = e.reader.checkpoint.fitq != null;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
-                e.o.ane_columns = try @import("ane_policy.zig").columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate);
+                e.o.ane_columns = try @import("ane_policy.zig").modelColumns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate, e.c.experts);
             }
             const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
             const bytes = placement.device;

@@ -18,6 +18,19 @@ pub fn columns(value: ?[]const u8, intermediate: usize) !u32 {
     return n;
 }
 
+/// MoE mixer activations and weights stay BF16; a half surface cannot preserve their full range.
+pub fn modelColumns(value: ?[]const u8, intermediate: usize, experts: usize) !u32 {
+    return if (experts != 0) 0 else columns(value, intermediate);
+}
+
+test "ANE policy: MoE BF16 2^-30 stays off the lossy half path even with an override" {
+    const input: f32 = @bitCast(@as(u32, 0x3080) << 16);
+    try std.testing.expectEqual(@as(f32, 0x1p-30), input);
+    try std.testing.expectEqual(@as(f16, 0), @as(f16, @floatCast(input)));
+    try std.testing.expectEqual(@as(u32, 512), try modelColumns("512", 6144, 0));
+    try std.testing.expectEqual(@as(u32, 0), try modelColumns("512", 6144, 256));
+}
+
 test "ANE policy: the default is off and an explicit column count selects the opt-in" {
     try std.testing.expectEqual(@as(u32, 0), try columns(null, 6144));
     try std.testing.expectEqual(@as(u32, 0), try columns("0", 6144));
