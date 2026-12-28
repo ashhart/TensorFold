@@ -200,7 +200,6 @@ pub const Scratch = struct {
         const heads: usize = c.mla_heads;
         const max_inter: usize = @max(c.dense_inter, c.shared_inter);
 
-
         const has_csa = c.hasCsaIndexer();
         const idx_h: usize = if (has_csa) c.index_n_heads else 0;
         const idx_d: usize = if (has_csa) c.index_head_dim else 0;

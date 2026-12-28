@@ -330,6 +330,10 @@ pub const Graph = struct {
         const fq2_store = try fitq2_mod.Store.openIfPresent(gpa, io, dir);
         errdefer if (fq2_store) |s| s.deinit();
         if (c.quant == .fitq2 and fq2_store == null) return error.BadFitqManifest;
+        if (found.any() and (fq2_store != null or c.quant == .exl3 or c.quant == .fitq2)) {
+            r.why.set("Ling: cannot mix a TFQ6 pack with EXL3 or FITQ 2.0 weights", .{});
+            return error.UnsupportedQuant;
+        }
 
         const has_fp8_backbone = r.contains("model.layers.0.attention.q_proj.weight_scale_inv") or
             r.contains("model.layers.0.attention.q_a_proj.weight_scale_inv") or
