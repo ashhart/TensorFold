@@ -1,4 +1,4 @@
-//! Muse Glimmer 1.5 NVFP4 embedding lookup under the kernel contract, with its planted scale2-drop control.
+//! Muse Glimmer 1.5 NVFP4 under the kernel contract: embedding and draft-tree KV rows, each with a planted control.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -136,9 +136,135 @@ pub const Case = struct {
     }
 };
 
+/// One cache tf_mg_kv_rows_write stores a round's rows in: a sliding layer's ring or a full layer's context.
+const Cache = struct { slots: usize, ring_window: i32, base: i64 };
+const ring_slots = 2048 + 1024; // the window beside one prompt chunk
+const caches = [_]Cache{
+    .{ .slots = ring_slots, .ring_window = 2048, .base = 100 },
+    .{ .slots = ring_slots, .ring_window = 2048, .base = ring_slots - 5 }, // a tree's sixth row wraps
+    .{ .slots = ring_slots, .ring_window = 2048, .base = 3 * ring_slots }, // whole laps in
+    .{ .slots = 4096, .ring_window = 0, .base = 2000 },
+    .{ .slots = 4096, .ring_window = 0, .base = 4096 - 5 }, // a tree's sixth row is past the context
+    .{ .slots = 4096, .ring_window = 0, .base = 4096 },
+    .{ .slots = ring_slots, .ring_window = 2048, .base = -1 },
+    .{ .slots = 4096, .ring_window = 0, .base = -1 },
+};
+const kv_served = [_]c.Shape{ .{ .rows = 1, .n = 256, .k = 1 }, .{ .rows = 16, .n = 256, .k = 1 } };
+
+/// tf_mg_kv_rows_write over every cache above: rows copied bit for bit, every other slot left as it was.
+pub const KvRows = struct {
+    rig: rig_.Rig,
+    fn_k: cuda.Function,
+    control: bool,
+    name: []const u8,
+    arena: ?std.heap.ArenaAllocator = null,
+    shape: c.Shape = undefined,
+    want: []u8 = &.{},
+    rows: [2]u64 = undefined,
+    bases: u64 = 0,
+    out: [caches.len][2]u64 = undefined,
+
+    const vt = g.hooks(KvRows);
+
+    pub fn kernel(self: *KvRows) g.Kernel {
+        return .{
+            .spec = .{
+                .name = self.name,
+                .accum = .none,
+                .depth = depth,
+                .out = .raw,
+                .nan = .{ .stated = "every bit, NaN payloads included, lands at its slot and no other slot changes" },
+                .tiles = .{ .{ .size = 16 }, .{}, .{} },
+                .served = &kv_served,
+            },
+            .ctx = self,
+            .vt = &vt,
+            .control = if (self.control) .shapes else null,
+        };
+    }
+
+    pub fn deinit(self: *KvRows) void {
+        if (self.arena) |*a| a.deinit();
+        self.rig.deinit();
+    }
+
+    pub fn count(self: *const KvRows) usize {
+        return self.want.len;
+    }
+
+    pub fn prepare(self: *KvRows, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (shape.rows == 0 or shape.rows > 16 or shape.n == 0) return false;
+        self.rig.reset();
+        if (self.arena) |*a| a.deinit();
+        self.arena = .init(self.rig.gpu.gpa);
+        const a = self.arena.?.allocator();
+        self.shape = shape;
+        var prng = std.Random.DefaultPrng.init(seed);
+        var kv: [2][]u16 = undefined;
+        for (&kv, &self.rows) |*x, *dev| {
+            x.* = try a.alloc(u16, shape.rows * shape.n);
+            for (x.*) |*v| v.* = prng.random().int(u16);
+            if (fill == .nonfinite) for (x.*, 0..) |*v, i| {
+                if (i % 5 == 0) v.* = ([_]u16{ 0x7fc1, 0xffa5, 0x7f80, 0xff80 })[i / 5 % 4];
+            };
+            dev.* = try self.rig.input(std.mem.sliceAsBytes(x.*));
+        }
+        var bases: [caches.len]i64 = undefined;
+        for (&bases, caches) |*b, cache| b.* = cache.base;
+        self.bases = try self.rig.input(std.mem.sliceAsBytes(&bases));
+        const row_bytes = shape.n * 2;
+        var total: usize = 0;
+        for (caches) |cache| total += 2 * cache.slots * row_bytes;
+        self.want = try a.alloc(u8, total);
+        @memset(self.want, 0xff); // the rig's untouched output
+        var at: usize = 0;
+        for (caches, &self.out) |cache, *outs| for (kv, outs) |x, *dev| {
+            dev.* = try self.rig.output(cache.slots * row_bytes);
+            const rows = std.mem.sliceAsBytes(x);
+            for (0..shape.rows) |r| {
+                const slot = slotOf(cache, r) orelse continue;
+                @memcpy(self.want[at + slot * row_bytes ..][0..row_bytes], rows[r * row_bytes ..][0..row_bytes]);
+            }
+            at += cache.slots * row_bytes;
+        };
+        return true;
+    }
+
+    fn slotOf(cache: Cache, row: usize) ?usize {
+        if (cache.base < 0) return null;
+        const pos = @as(usize, @intCast(cache.base)) + row;
+        if (cache.ring_window > 0) return pos % cache.slots;
+        return if (pos < cache.slots) pos else null;
+    }
+
+    pub fn run(self: *KvRows) !void {
+        for (caches, self.out, 0..) |cache, outs, i| {
+            var a: cuda.Args = .{};
+            for ([_]u64{ self.rows[0], self.rows[1], outs[0], outs[1], self.bases + i * @sizeOf(i64) }) |v| a.add(v);
+            a.add(@as(i64, @intCast(cache.slots)));
+            a.add(cache.ring_window);
+            a.add(@as(c_int, @intCast(self.shape.n)));
+            try cuda.launch.launch(self.fn_k, .{ .grid = .{ .x = @intCast(self.shape.rows) }, .block = .{ .x = 256 } }, self.rig.s, &a);
+        }
+        try self.rig.s.synchronize();
+    }
+
+    pub fn reference(_: *KvRows, want: []f64, mag: []f64) !void {
+        @memset(want, 0);
+        @memset(mag, 0);
+    }
+
+    pub fn check(self: *KvRows, _: g.Gate) !?[]const u8 {
+        if (!std.mem.eql(u8, self.want, try self.rig.outputBytes())) return "a row is not at its slot, or another slot changed";
+        if (!try self.rig.intact()) return "a row landed outside its cache";
+        return null;
+    }
+};
+
 pub const Set = struct {
     mod: ?cuda.Module = null,
     cases: [2]Case = undefined,
+    kv_rows: [2]KvRows = undefined,
     used: usize = 0,
 
     pub fn add(self: *Set, gpu: check.Gpu, s: cuda.Stream, ctl_mod: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !void {
@@ -155,12 +281,26 @@ pub const Set = struct {
             .control = true,
             .name = "control: muse_glimmer_nvfp4 tf_mg_embed_nvfp4 without scale2",
         };
+        self.kv_rows[0] = .{
+            .rig = .{ .gpu = gpu, .s = s },
+            .fn_k = try self.mod.?.function("tf_mg_kv_rows_write"),
+            .control = false,
+            .name = "cuda muse_glimmer_nvfp4 tf_mg_kv_rows_write",
+        };
+        self.kv_rows[1] = .{
+            .rig = .{ .gpu = gpu, .s = s },
+            .fn_k = try ctl_mod.function("tf_ctl_mg_kv_rows_write"),
+            .control = true,
+            .name = "control: muse_glimmer_nvfp4 tf_mg_kv_rows_write without the ring's modulo",
+        };
         self.used = 2;
         for (&self.cases) |*x| try kernels.append(gpu.gpa, x.kernel());
+        for (&self.kv_rows) |*x| try kernels.append(gpu.gpa, x.kernel());
     }
 
     pub fn deinit(self: *Set) void {
         for (self.cases[0..self.used]) |*x| x.deinit();
+        for (self.kv_rows[0..self.used]) |*x| x.deinit();
         if (self.mod) |*m| m.unload();
     }
 };
