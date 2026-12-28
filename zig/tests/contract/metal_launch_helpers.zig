@@ -112,12 +112,8 @@ pub fn onThisGpu(a: std.mem.Allocator, device: mtl.Device, l: Launch, control: b
     return n;
 }
 
-/// Resolves a registered FITQ 2.0 Metal launch to its GEMV (MSL 3.2) or prefill (M4/M3.2) library source.
+/// Resolves a registered FITQ 2.0 Metal launch to its MSL 3.2 lossless decode GEMV library source.
 pub fn fitq2Launch(d: limits.MetalLaunch, fun: []const u8) Launch {
-    const is_pref = std.mem.indexOf(u8, fun, "_prefill") != null or std.mem.indexOf(u8, fun, "_quant_") != null or std.mem.indexOf(u8, fun, "_decode_w8_") != null;
-    if (is_pref) {
-        return .{ .decl = d, .function = fun, .here = sources.core_fitq2_prefill, .pre_m5 = if (d.offline) sources.core_fitq2_prefill else "", .language = if (d.offline) .{ 3, 2 } else null, .math_functions = if (d.offline) .precise else .fast };
-    }
     return .{ .decl = d, .function = fun, .here = sources.core_fitq2_gemv, .pre_m5 = sources.core_fitq2_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
 }
 

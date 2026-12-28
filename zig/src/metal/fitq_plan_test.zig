@@ -383,12 +383,71 @@ test "Metal FITQ: plan refuses FITQ 2.0 plain8 and packed records explicitly" {
     try std.testing.expectError(error.UnsupportedFitqVersion, p.record(&fq4_v2, &.{}, 1));
 }
 
-test "Metal FITQ: v2 spec table ABI and L2-chunked W8 scratch sizing match core fitq2_codes" {
+fn isIdent(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+}
+
+fn hasExactSymbol(src: []const u8, sym: []const u8) bool {
+    if (sym.len == 0) return false;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, src, pos, sym)) |at| {
+        const left_ok = (at == 0) or !isIdent(src[at - 1]);
+        const end = at + sym.len;
+        const right_ok = (end == src.len) or !isIdent(src[end]);
+        if (left_ok and right_ok) return true;
+        pos = at + 1;
+    }
+    return false;
+}
+
+fn hasConcreteKernel(src: []const u8, sym: []const u8) bool {
+    if (std.mem.startsWith(u8, sym, "tf_fitq2_gemv_bw_")) {
+        const rest = sym["tf_fitq2_gemv_bw_".len..];
+        if (!std.mem.startsWith(u8, rest, "gen_")) {
+            for ([_][]const u8{ "fq2", "fq3", "fq3p5", "fq4" }) |nm| {
+                if (std.mem.startsWith(u8, rest, nm) and rest.len > nm.len and rest[nm.len] == '_') {
+                    const suf = rest[nm.len + 1 ..];
+                    const ok_suf = std.mem.eql(u8, suf, "1") or std.mem.eql(u8, suf, "1_sk1") or
+                        std.mem.eql(u8, suf, "2") or std.mem.eql(u8, suf, "4");
+                    if (!ok_suf) return false;
+                    var buf: [64]u8 = undefined;
+                    const mac = std.fmt.bufPrint(&buf, "TF_FQ2_DEF_FAST({s},", .{nm}) catch return false;
+                    var pbuf: [64]u8 = undefined;
+                    const pat = std.fmt.bufPrint(&pbuf, "void tf_fitq2_gemv_bw_##NAME##_{s}(", .{suf}) catch return false;
+                    return std.mem.indexOf(u8, src, mac) != null and
+                        std.mem.indexOf(u8, src, pat) != null and
+                        hasExactSymbol(src, "TF_FQ2_DEF_FAST");
+                }
+            }
+            for ([_][]const u8{ "fq5", "fq6" }) |nm| {
+                if (std.mem.startsWith(u8, rest, nm) and rest.len > nm.len and rest[nm.len] == '_') {
+                    const suf = rest[nm.len + 1 ..];
+                    if (!std.mem.eql(u8, suf, "1") and !std.mem.eql(u8, suf, "4")) return false;
+                    var buf: [64]u8 = undefined;
+                    const mac = std.fmt.bufPrint(&buf, "TF_FQ2_DEF_NS56({s},", .{nm}) catch return false;
+                    var pbuf: [64]u8 = undefined;
+                    const pat = std.fmt.bufPrint(&pbuf, "void tf_fitq2_gemv_bw_##NAME##_{s}(", .{suf}) catch return false;
+                    return std.mem.indexOf(u8, src, mac) != null and
+                        std.mem.indexOf(u8, src, pat) != null and
+                        hasExactSymbol(src, "TF_FQ2_DEF_NS56");
+                }
+            }
+        }
+    }
+    var buf: [128]u8 = undefined;
+    const def = std.fmt.bufPrint(&buf, "void {s}(", .{sym}) catch return false;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, src, pos, def)) |at| {
+        const left_ok = (at == 0) or !isIdent(src[at - 1]);
+        if (left_ok) return true;
+        pos = at + 1;
+    }
+    return false;
+}
+
+test "Metal FITQ: v2 spec table ABI and row-invariant splitK match core fitq2_codes" {
     const v2 = @import("fitq2_metal.zig");
     try equal(@as(usize, 32), @sizeOf(v2.GemvArgs));
-    try equal(@as(usize, 16), @sizeOf(v2.QuantArgs));
-    try equal(@as(usize, 16), @sizeOf(v2.DecodeArgs));
-    try equal(@as(usize, 24), @sizeOf(v2.PrefillArgs));
     try equal(@as(usize, 15), std.enums.values(fitq.codes2.Code).len);
     for (std.enums.values(fitq.codes2.Code), 0..) |c, i| {
         const ref = c.spec();
@@ -407,38 +466,23 @@ test "Metal FITQ: v2 spec table ABI and L2-chunked W8 scratch sizing match core 
         try equal(ref.centre256, got.centre256);
         try equal(ref.unit_bits, got.unit_bits);
     }
-    try expect(v2.max_w8_scratch_bytes < 16 * 1024 * 1024);
     for ([_][2]u32{ .{ 5632, 5632 }, .{ 22528, 5632 }, .{ 5632, 22528 }, .{ 7168, 1536 }, .{ 1536, 7168 } }) |sh| {
-        const wp = try v2.planW8Scratch(sh[0], sh[1], v2.max_w8_scratch_bytes);
-        try expect(wp.chunk_panels >= 1 and wp.chunk_panels <= wp.total_panels);
-        try expect(wp.scratch_bytes <= v2.max_w8_scratch_bytes);
-        try expect(wp.scratch_bytes < 16 * 1024 * 1024);
-        try expect(wp.n_chunks >= 1);
-        const sk1 = v2.chooseSplitK(sh[0], sh[1], 1, false);
-        const sk4 = v2.chooseSplitK(sh[0], sh[1], 4, false);
-        try expect(sk1 >= 1 and sk1 <= sh[1] / 16);
-        try expect(sk4 >= 1 and sk4 <= sh[1] / 16);
+        const sk = v2.chooseSplitK(sh[0], sh[1]);
+        try expect(sk >= 1 and sk <= sh[1] / 16);
         try expect(v2.gemvGridX(sh[0], 1, 10) >= 1);
         try expect(v2.gemvGridX(sh[0], 4, 15) >= 1);
     }
 }
 
-test "Metal FITQ: v2 planner refuses bad shapes codes layouts rotations and tiny scratch" {
+test "Metal FITQ: v2 planner refuses bad shapes codes layouts rotations and buffer aliasing" {
     const v2 = @import("fitq2_metal.zig");
-    try std.testing.expectError(error.BadShape, v2.validateShape(12, 128, 1, 1, false));
-    try std.testing.expectError(error.BadShape, v2.validateShape(128, 112, 1, 1, true));
-    try std.testing.expectError(error.BadRotation, v2.validateShape(128, 128, 64, 1, false));
-    try std.testing.expectError(error.BadRotation, v2.validateShape(64, 128, 1, 128, false));
+    try std.testing.expectError(error.BadShape, v2.validateShape(12, 128, 1, 1));
+    try std.testing.expectError(error.BadRotation, v2.validateShape(128, 128, 64, 1));
+    try std.testing.expectError(error.BadRotation, v2.validateShape(64, 128, 1, 128));
     try std.testing.expectError(error.BadCode, v2.payloadBytes(128, 128, 16));
-    try std.testing.expectError(error.BadCode, v2.gemvKernel(16, 1, false, 1));
-    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 0, false, 1));
-    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 5, false, 1));
-    try std.testing.expectError(error.UnsupportedMode, v2.gemvKernel(15, 1, true, 1));
-    try std.testing.expectError(error.BadCode, v2.decodePanelKernel(16));
-    try std.testing.expectError(error.BadCode, v2.prefillFusedKernel(15));
-    try std.testing.expectError(error.BadCode, v2.prefillPanelKernel(16, false));
-    try std.testing.expectError(error.BadCode, v2.prefillM32Kernel(16));
-    try std.testing.expectError(error.ScratchBudgetTooSmall, v2.planW8Scratch(128, 131072, v2.max_w8_scratch_bytes));
+    try std.testing.expectError(error.BadCode, v2.gemvKernel(16, 1, 1));
+    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 0, 1));
+    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 5, 1));
     const need_w = try v2.payloadBytes(128, 128, 10);
     try v2.validateLayout(128, 128, 10, need_w, 128 * 4, 16, 16, 128, 128);
     try std.testing.expectError(error.ShortWeights, v2.validateLayout(128, 128, 10, need_w - 1, 128 * 4, 0, 0, 1, 1));
@@ -448,9 +492,18 @@ test "Metal FITQ: v2 planner refuses bad shapes codes layouts rotations and tiny
     const p8_w = try v2.payloadBytes(128, 128, v2.plain8_code_id);
     try equal(@as(u64, 128 * 128), p8_w);
     try v2.validateLayout(128, 128, v2.plain8_code_id, p8_w, 128 * 4, 0, 0, 1, 1);
+    const FakeBuf = struct { id: usize };
+    const b1 = FakeBuf{ .id = 101 };
+    const b2 = FakeBuf{ .id = 202 };
+    try v2.validateNoAlias(b1, 0, 128, b2, 0, 128);
+    try v2.validateNoAlias(b1, 0, 128, b1, 128, 128);
+    try v2.validateNoAlias(b1, 128, 128, b1, 0, 128);
+    try std.testing.expectError(error.AliasedBuffer, v2.validateNoAlias(b1, 0, 128, b1, 0, 128));
+    try std.testing.expectError(error.AliasedBuffer, v2.validateNoAlias(b1, 0, 129, b1, 128, 128));
+    try std.testing.expectError(error.AliasedBuffer, v2.validateNoAlias(b1, 64, 16, b1, 32, 64));
 }
 
-test "Metal FITQ: v2 registry entries match embedded sources and M1-M5 launch limits" {
+test "Metal FITQ: v2 registry entries match exact shader symbols and reject mutated names" {
     const v2 = @import("fitq2_metal.zig");
     try equal(v2.entries.len, records.v2_metal.len);
     for (v2.entries, records.v2_metal) |entry, launch| {
@@ -459,17 +512,25 @@ test "Metal FITQ: v2 registry entries match embedded sources and M1-M5 launch li
         try equal(entry.threads, launch.threads);
         try equal(entry.threads, launch.reserved);
         try equal(entry.tg_bytes, launch.tg_memory);
-        try equal(!entry.nax, launch.offline);
-        try expect(entry.tg_bytes <= 32768);
-        try expect(entry.threads <= 256);
+        try expect(launch.offline);
+        try expect(entry.tg_bytes == 0);
+        try expect(entry.threads == 128);
+        try expect(hasConcreteKernel(sources.core_fitq2_gemv, entry.symbol));
     }
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_unpack_tiles") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_gemv_reduce_sk_rot128") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_rot128_in") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_gemv_plain8_1") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_quant_a8_row") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_decode_w8_panel_plain8") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_prefill_panel_gen_64x64") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "TF_FQ2_DEF_M32(plain8,") != null);
-    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "#pragma clang loop unroll(full)") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "#pragma clang fp contract(off)") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "#pragma clang fp reassociate(off)") != null);
+    try expect(hasExactSymbol(sources.core_fitq2_gemv, "tf_fitq2_gemv_plain8_1"));
+    try expect(hasExactSymbol(sources.core_fitq2_gemv, "tf_fitq2_rot128_in"));
+    const mut1 = try std.mem.replaceOwned(u8, std.testing.allocator, sources.core_fitq2_gemv, "tf_fitq2_gemv_plain8_1", "tf_fitq2_gemv_plain8_1_broken");
+    defer std.testing.allocator.free(mut1);
+    try expect(!hasExactSymbol(mut1, "tf_fitq2_gemv_plain8_1"));
+    try expect(!hasConcreteKernel(mut1, "tf_fitq2_gemv_plain8_1"));
+    const mut2 = try std.mem.replaceOwned(u8, std.testing.allocator, sources.core_fitq2_gemv, "tf_fitq2_rot128_in", "tf_fitq2_rot128_in_broken");
+    defer std.testing.allocator.free(mut2);
+    try expect(!hasExactSymbol(mut2, "tf_fitq2_rot128_in"));
+    try expect(!hasConcreteKernel(mut2, "tf_fitq2_rot128_in"));
+    const mut3 = try std.mem.replaceOwned(u8, std.testing.allocator, sources.core_fitq2_gemv, "void tf_fitq2_gemv_bw_##NAME##_4(", "void tf_fitq2_gemv_bw_##NAME##_4_broken(");
+    defer std.testing.allocator.free(mut3);
+    try expect(!hasConcreteKernel(mut3, "tf_fitq2_gemv_bw_fq4_4"));
+    try expect(!hasConcreteKernel(mut3, "tf_fitq2_gemv_bw_fq5_4"));
 }
