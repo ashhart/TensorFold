@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: use the sampling seed once per stream (#12304). Thanks to @joshuaswarren.
+
 - pdl: cover the router and qmmf kernels in the SASS fixtures (#12301). Thanks to @lotar.
 
 - Qwen4 CUDA DFlash2: detect FITQ target checkpoints at drafter startup and skip the incompatible host lm_head borrow (#12043). Thanks to @abliter8-ai.
