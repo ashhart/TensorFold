@@ -1,36 +1,32 @@
 //! HIP, built only with -Dhip=true: admission tests in `test`, GPU steps; options on every target (#1165).
 const std = @import("std");
 const builtin = @import("builtin");
+const sdk = @import("hip_sdk.zig");
 const caps = @import("../src/hip/caps.zig");
 const exlr8_build = @import("exlr8.zig");
 const LazyPath = std.Build.LazyPath;
-/// Some HIP SDKs ship only `hipcc.bat`, which CreateProcess cannot start: run it through `cmd /c call`.
+fn sdkSearch(b: *std.Build) sdk.Search {
+    return .{ .host_os = builtin.os.tag, .cwd = .cwd(), .io = b.graph.io, .arena = b.graph.arena };
+}
 fn hipccRun(b: *std.Build, hipcc: []const u8, args: []const []const u8) *std.Build.Step.Run {
-    const bat = builtin.os.tag == .windows and std.mem.endsWith(u8, hipcc, ".bat");
-    const run = if (bat)
-        b.addSystemCommand(&.{ "cmd", "/c", "call" })
-    else
-        b.addSystemCommand(&.{hipcc});
-    if (bat) run.addArg(hipcc);
+    const run = b.addSystemCommand(sdk.command(b.graph.arena, builtin.os.tag, hipcc));
     run.addArgs(args);
     return run;
 }
-/// The HIP compiler: `-Dhipcc`, then PATH, then `HIP_PATH`/`ROCM_PATH`'s bin (`hipcc.exe` first on Windows).
-fn resolveHipcc(b: *std.Build, given: ?[]const u8) []const u8 {
-    if (given) |path| return b.findProgram(.{ .names = &.{path} }) orelse path;
-    const names: []const []const u8 = if (builtin.os.tag == .windows)
-        &.{ "hipcc.exe", "hipcc.bat", "hipcc" }
-    else
-        &.{"hipcc"};
-    if (b.findProgram(.{ .names = names })) |found| return found;
-    for ([_][]const u8{ "HIP_PATH", "ROCM_PATH" }) |root| {
-        const root_path = b.graph.environ_map.get(root) orelse continue;
-        for ([_][]const u8{ "hipcc.exe", "hipcc.bat" }) |name| {
-            const candidate = b.pathResolve(&.{ root_path, "bin", name });
-            if (std.Io.Dir.accessAbsolute(b.graph.io, candidate, .{})) |_| return candidate else |_| {}
-        }
+/// Search for the requested compiler, or hipcc in the build prefixes, PATH and finally Windows SDK roots.
+pub fn resolveHipcc(b: *std.Build, given: ?[]const u8) []const u8 {
+    b.graph.poisonCache();
+    const env = &b.graph.environ_map;
+    const roots: []const ?[]const u8 = if (builtin.os.tag == .windows) &.{ env.get("HIP_PATH"), env.get("ROCM_PATH") } else &.{};
+    const found = sdkSearch(b).compiler(given, b.graph.search_prefixes.items, env.get("PATH") orelse "", roots);
+    if (found) |path| return b.pathResolve(&.{path});
+    if (given) |path| {
+        if (std.Io.Dir.cwd().statFile(b.graph.io, path, .{})) |stat| {
+            if (stat.kind != .file) std.debug.panic("-Dhipcc is not a regular file: {s}", .{path});
+        } else |_| {}
+        return path;
     }
-    return names[0];
+    return if (builtin.os.tag == .windows) "hipcc.exe" else "hipcc";
 }
 /// HIP's options as given, declared whether or not -Dhip=true builds anything with them.
 pub const Options = struct { hipcc: ?[]const u8, hip_include: ?[]const u8, hip_arch: ?[]const u8, device_lib: ?[]const u8, relax_branches: bool, prefill_negative: bool };
@@ -39,7 +35,7 @@ pub fn options(b: *std.Build) Options {
         .hipcc = b.option([]const u8, "hipcc", "HIP compiler for model-free tests"),
         .hip_include = b.option([]const u8, "hip-include", "HIP header directory"),
         .hip_arch = b.option([]const u8, "hip-arch", "Exact GPU architecture for the probe code object"),
-        .device_lib = b.option([]const u8, "hip-device-lib", "ROCm device bitcode directory (default <rocm>/lib/llvm/amdgcn/bitcode; Arch: <rocm>/amdgcn/bitcode)"),
+        .device_lib = b.option([]const u8, "hip-device-lib", "ROCm device bitcode directory (default <rocm>/lib/llvm/amdgcn/bitcode; Arch: <rocm>/amdgcn/bitcode, probed first on Windows)"),
         .relax_branches = b.option(bool, "hip-relax-branches", "Relax gfx1100 branches earlier (-amdgpu-s-branch-bits=15), for clang 21 (#1521)") orelse false,
         .prefill_negative = b.option(bool, "prefill-negative", "Plant the original zero-weight times infinity failure") orelse false,
     };
@@ -137,7 +133,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     b.step("hip-affine-test", "Run exact affine golden GPU regression").dependOn(&b.addRunArtifact(affine_test).step);
     const device_lib = o.device_lib;
     @import("dots_mocr.zig").columnObjects(b, .{ .name = hipcc, .resolved = hipcc_resolved, .device_lib = device_lib, .relax_branches = o.relax_branches });
-    const objects = kernelObjects(b, hipcc, hipcc_resolved, device_lib, o.relax_branches, hip_arch);
+    const objects = kernelObjects(b, hipcc, device_lib, o.relax_branches, hip_arch);
     const kernel_module = b.createModule(.{ .root_source_file = b.path("zig/src/hip/kernel_tests.zig"), .target = target, .link_libc = true });
     kernel_module.addIncludePath(.{ .cwd_relative = hip_include });
     kernel_module.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
@@ -501,8 +497,8 @@ const headers = @import("hip_headers.zig");
 const flags = [_][]const u8{ "-D__HIP_PLATFORM_AMD__=1", "-DUSE_ROCM=1", "-DHIPBLAS_V2", "-fPIC", "-DCUDA_HAS_FP16=1", "-DHIP_ENABLE_WARP_SYNC_BUILTINS=1", "-std=c++20", "-fno-gpu-rdc", "-ffp-contract=off" };
 const stub = std.fmt.comptimePrint("pub const arch = \"\";\npub const images: [{d}][]align(8) const u8 = @splat(&.{{}});\n", .{groups.len});
 /// One code object a group for `arch`, built with the caps table's instruction switches, as the `hip_kernels` module.
-pub fn kernelObjects(b: *std.Build, hipcc: []const u8, hipcc_resolved: []const u8, device_lib: ?[]const u8, relax_branches: bool, arch: []const u8) *std.Build.Module {
-    const files = objectFiles(b, .{ .name = hipcc, .resolved = hipcc_resolved, .device_lib = device_lib, .relax_branches = relax_branches }, arch);
+pub fn kernelObjects(b: *std.Build, hipcc: []const u8, device_lib: ?[]const u8, relax_branches: bool, arch: []const u8) *std.Build.Module {
+    const files = objectFiles(b, .{ .name = hipcc, .resolved = hipcc, .device_lib = device_lib, .relax_branches = relax_branches }, arch);
     var decls: []const u8 = "";
     var refs: []const u8 = "";
     for (0..groups.len) |i| {
@@ -542,8 +538,14 @@ fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, o
     run.addArgs(&flags);
     if (strict) run.addArgs(&.{ "-O2", "-fno-fast-math", "-fdenormal-fp-math=ieee" });
     @import("hip_target.zig").add(b, run, c);
-    run.addArg(b.fmt("--rocm-path={s}", .{root}));
-    run.addArg(b.fmt("--rocm-device-lib-path={s}", .{cc.device_lib orelse b.fmt("{s}/lib/llvm/amdgcn/bitcode", .{root})}));
+    if (sdkSearch(b).environment(root, arch, cc.device_lib)) |env| {
+        // Windows hipcc splits forwarded --rocm-path arguments at spaces.
+        run.setEnvironmentVariable("HIP_PATH", env.hip_path);
+        if (env.device_lib) |path| run.setEnvironmentVariable("HIP_DEVICE_LIB_PATH", path);
+    } else {
+        run.addArg(b.fmt("--rocm-path={s}", .{root}));
+        run.addArg(b.fmt("--rocm-device-lib-path={s}", .{cc.device_lib orelse b.fmt("{s}/lib/llvm/amdgcn/bitcode", .{root})}));
+    }
     run.addArg(b.fmt("--offload-arch={s}", .{arch}));
     // clang 21 leaves a branch of affine_dot2_stream_relu2_pair<Dot, 6, 1, 8> past simm16 on gfx1100 (#1521)
     if (cc.relax_branches and std.mem.eql(u8, arch, "gfx1100")) run.addArgs(&.{ "-mllvm", "-amdgpu-s-branch-bits=15" });

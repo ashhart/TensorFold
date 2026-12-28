@@ -21,6 +21,12 @@ pub fn headerTests(b: *std.Build, test_step: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/hip_headers.zig"), .target = b.graph.host, .link_libc = true }) }));
     test_step.dependOn(&run.step);
     b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
+    const sdk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/build/hip_sdk.zig"),
+        .target = b.graph.host,
+    }) }));
+    test_step.dependOn(&sdk.step);
+    b.step("test-hip-sdk", "HIP compiler and device library discovery without an SDK").dependOn(&sdk.step);
     const e4m3_mod = b.createModule(.{ .root_source_file = b.path("zig/src/hip/e4m3_decode_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = hip.coreModule(b, b.graph.host) }} });
     e4m3_mod.addCSourceFile(.{ .file = b.path("zig/src/hip/e4m3_decode_test.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" } });
     e4m3_mod.link_libcpp = true;
