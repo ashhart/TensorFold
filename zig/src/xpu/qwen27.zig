@@ -10,6 +10,7 @@ const multi = @import("runner_multi.zig");
 const tree = @import("runner_tree.zig");
 const slot_states = @import("slot_states.zig");
 const shape = @import("qwen27_config.zig");
+const shardName = @import("checkpoint_config").index.shardName;
 pub const tp_mod = @import("xpu_tp");
 pub const limits = @import("limits.zig");
 const Prof = dev.Prof;
@@ -363,7 +364,7 @@ pub const Runner = struct {
             defer seen.deinit(alloc);
             var it = map.?.object.iterator();
             while (it.next()) |e| {
-                if (e.value_ptr.* != .string) return error.BadIndex;
+                if (e.value_ptr.* != .string or !shardName(e.value_ptr.string)) return error.BadIndex;
                 const f = e.value_ptr.string;
                 for (seen.items) |s| {
                     if (std.mem.eql(u8, s, f)) break;
