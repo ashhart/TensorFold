@@ -39,13 +39,46 @@ pub fn cropSize(side: u32, win: u32) u32 {
     return win * n;
 }
 
+/// slide_window's window count along one side.
+fn startCount(side: u32, win: u32) u32 {
+    return if (side <= win) 1 else @intFromFloat(@ceil(@as(f64, @floatFromInt(side - win)) / @as(f64, @floatFromInt(win)) + 1));
+}
+
 /// slide_window's starts along one side (windows a step apart, the last moved back inside).
 fn starts(gpa: std.mem.Allocator, side: u32, win: u32) Error![]u32 {
-    const n: u32 = if (side <= win) 1 else @intFromFloat(@ceil(@as(f64, @floatFromInt(side - win)) / @as(f64, @floatFromInt(win)) + 1));
+    const n = startCount(side, win);
     const out = try gpa.alloc(u32, n);
     for (out, 0..) |*s, i| s.* = @intCast(i * win);
     if (n > 1 and out[n - 1] + win > side) out[n - 1] = side - win;
     return out;
+}
+
+/// What `prepare` makes of a decoded image's size: padding, the scaled sides, the crop window and grid, and tokens.
+pub const Plan = struct { pad: bool, w: u32, h: u32, win: u32, cw: u32 = 0, ch: u32 = 0, crops: u64 = 0, tokens: u64 };
+
+/// The plan from the size alone, so the token budget is checked before any padding, resizing or crop is allocated.
+pub fn plan(width: u32, height: u32) Plan {
+    var w = width;
+    var h = height;
+    const ratio = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(h));
+    const pad = @min(w, h) < 32 and (ratio > 4 or ratio < 0.25);
+    if (pad) {
+        w = @max(w, h);
+        h = w;
+    }
+    if (@max(w, h) > max_side) { // int(side * scale), as Python truncates
+        const s = @as(f64, max_side) / @as(f64, @floatFromInt(@max(w, h)));
+        w = @intFromFloat(@as(f64, @floatFromInt(w)) * s);
+        h = @intFromFloat(@as(f64, @floatFromInt(h)) * s);
+    }
+    var p: Plan = .{ .pad = pad, .w = w, .h = h, .win = window(@max(w, h), @min(w, h)), .tokens = overview_tokens };
+    if (p.win > 0) {
+        p.cw = cropSize(w, p.win);
+        p.ch = cropSize(h, p.win);
+        p.crops = @as(u64, startCount(p.cw, p.win)) * startCount(p.ch, p.win);
+        p.tokens += p.crops * crop_tokens;
+    }
+    return p;
 }
 
 /// The image's bytes to its pieces (crops in row order, then the overview) with the tokens around each.
@@ -54,11 +87,12 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, ids: Ids, 
     defer src.deinit(gpa);
     var w: u32 = @intCast(src.width);
     var h: u32 = @intCast(src.height);
-    const ratio = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(h));
+    const want = plan(w, h);
+    if (want.tokens > max_tokens) return error.TooManyTokens;
     var base = src;
     var padded: ?picture.Rgb = null;
     defer if (padded) |*p| p.deinit(gpa);
-    if (@min(w, h) < 32 and (ratio > 4 or ratio < 0.25)) { // square_pad: black, the image at the top left
+    if (want.pad) { // square_pad: black, the image at the top left
         const side = @max(w, h);
         const px = try gpa.alloc(u8, @as(usize, side) * side * 3);
         @memset(px, 0);
@@ -68,18 +102,15 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, ids: Ids, 
         w = side;
         h = side;
     }
-    if (@max(w, h) > max_side) { // int(side * scale), as Python truncates
-        const s = @as(f64, max_side) / @as(f64, @floatFromInt(@max(w, h)));
-        w = @intFromFloat(@as(f64, @floatFromInt(w)) * s);
-        h = @intFromFloat(@as(f64, @floatFromInt(h)) * s);
-    }
+    w = want.w;
+    h = want.h;
     var scaled = try bilinear(gpa, base, w, h);
     defer scaled.deinit(gpa);
     var pieces: std.ArrayList(Piece) = .empty;
-    const win = window(@max(w, h), @min(w, h));
+    const win = want.win;
     if (win > 0) {
-        const cw = cropSize(w, win);
-        const ch = cropSize(h, win);
+        const cw = want.cw;
+        const ch = want.ch;
         var grid = if (cw != w or ch != h) try bilinear(gpa, scaled, cw, ch) else scaled;
         defer if (cw != w or ch != h) grid.deinit(gpa);
         const xs = try starts(gpa, cw, win);
@@ -110,7 +141,7 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, ids: Ids, 
     });
     var tokens: u32 = 0;
     for (pieces.items) |p| tokens += p.tokens;
-    if (tokens > max_tokens) return error.TooManyTokens;
+    std.debug.assert(tokens == want.tokens);
     const id = picture.identity.withGrid(picture.identity.ofBytes(0x5735, bytes), .{ tokens, @intCast(pieces.items.len) });
     return .{ .tokens = tokens, .hash = id, .pieces = pieces.items };
 }
@@ -184,4 +215,28 @@ test "the patcher's windows and crop sizes" {
     try std.testing.expectEqual(@as(u32, 1512), cropSize(1600, 504)); // 3.17 windows: 3
     try std.testing.expectEqual(@as(u32, 1008), cropSize(900, 504)); // 1.79: 2
     try std.testing.expectEqual(@as(u32, 400), cropSize(400, 504));
+}
+
+test "step5 host: an image's token budget is refused from its size, before any crop is allocated" {
+    const a = std.testing.allocator;
+    const wide = plan(8192, 32);
+    try std.testing.expect(!wide.pad and wide.win == 11 and wide.crops > 250 and wide.tokens > 20000);
+    const png = try picture.test_png.solid(a, 8192, 32);
+    defer a.free(png);
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    try std.testing.expectError(error.TooManyTokens, prepare(std.testing.io, counting.allocator(), png, .{}, 16384));
+    // the decoded 8192 x 32 RGB image and the decoder's scratch; the crops alone would take about 0.8 GiB
+    try std.testing.expect(counting.allocated_bytes < 8 << 20);
+}
+
+test "step5 host: the size plan counts the tokens prepare makes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sizes = [_][2]u32{ .{ 600, 500 }, .{ 700, 300 }, .{ 1600, 900 }, .{ 20, 200 }, .{ 900, 150 } };
+    for (sizes) |s| {
+        const got = try prepare(std.testing.io, a, try picture.test_png.solid(a, s[0], s[1]), .{}, std.math.maxInt(u32));
+        try std.testing.expectEqual(plan(s[0], s[1]).tokens, got.tokens);
+    }
+    try std.testing.expectEqual(@as(u64, overview_tokens + 6 * crop_tokens), plan(1600, 900).tokens);
 }
