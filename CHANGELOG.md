@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fitq: verify reconstructed original `config.json` digest (0 or 1 trailing LF) when a FITQ 2.0 checkpoint lacks a `source_files.config.json` pin (#12263). Thanks to @amir-ag.
+
 - hip: add bit-exact 12-bit exponent-windowed BF16 MoE expert GEMV prototype (#12293). Thanks to @discochuck.
 
 - hip: add bit-exact batched multi-vector BF16 LM-head GEMV prototype (#12292). Thanks to @discochuck.
