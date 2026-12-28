@@ -382,3 +382,94 @@ test "Metal FITQ: plan refuses FITQ 2.0 plain8 and packed records explicitly" {
     try std.testing.expectError(error.UnsupportedFitqVersion, p.record(&p8_v2, &.{}, 1));
     try std.testing.expectError(error.UnsupportedFitqVersion, p.record(&fq4_v2, &.{}, 1));
 }
+
+test "Metal FITQ: v2 spec table ABI and L2-chunked W8 scratch sizing match core fitq2_codes" {
+    const v2 = @import("fitq2_metal.zig");
+    try equal(@as(usize, 32), @sizeOf(v2.GemvArgs));
+    try equal(@as(usize, 16), @sizeOf(v2.QuantArgs));
+    try equal(@as(usize, 16), @sizeOf(v2.DecodeArgs));
+    try equal(@as(usize, 24), @sizeOf(v2.PrefillArgs));
+    try equal(@as(usize, 15), std.enums.values(fitq.codes2.Code).len);
+    for (std.enums.values(fitq.codes2.Code), 0..) |c, i| {
+        const ref = c.spec();
+        const got = v2.specs[i];
+        try equal(@as(u32, @intCast(i)), got.code);
+        try expect(std.mem.eql(u8, c.name(), got.name));
+        try equal(@as(u32, ref.V), got.V);
+        try equal(@as(u32, ref.L), got.L);
+        try equal(@as(u32, ref.kS), got.kS);
+        try equal(@as(u32, ref.f_bits), got.f_bits);
+        try equal(@as(u32, @backingInt(ref.fam)), got.fam);
+        try equal(@as(u32, ref.sc), got.sc);
+        try equal(@as(u32, ref.delta), got.delta);
+        try equal(@as(u32, ref.W), got.W);
+        try equal(@as(u32, @intCast(ref.coarseWords())), got.w_c);
+        try equal(ref.centre256, got.centre256);
+        try equal(ref.unit_bits, got.unit_bits);
+    }
+    try expect(v2.max_w8_scratch_bytes < 16 * 1024 * 1024);
+    for ([_][2]u32{ .{ 5632, 5632 }, .{ 22528, 5632 }, .{ 5632, 22528 }, .{ 7168, 1536 }, .{ 1536, 7168 } }) |sh| {
+        const wp = try v2.planW8Scratch(sh[0], sh[1], v2.max_w8_scratch_bytes);
+        try expect(wp.chunk_panels >= 1 and wp.chunk_panels <= wp.total_panels);
+        try expect(wp.scratch_bytes <= v2.max_w8_scratch_bytes);
+        try expect(wp.scratch_bytes < 16 * 1024 * 1024);
+        try expect(wp.n_chunks >= 1);
+        const sk1 = v2.chooseSplitK(sh[0], sh[1], 1, false);
+        const sk4 = v2.chooseSplitK(sh[0], sh[1], 4, false);
+        try expect(sk1 >= 1 and sk1 <= sh[1] / 16);
+        try expect(sk4 >= 1 and sk4 <= sh[1] / 16);
+        try expect(v2.gemvGridX(sh[0], 1, 10) >= 1);
+        try expect(v2.gemvGridX(sh[0], 4, 15) >= 1);
+    }
+}
+
+test "Metal FITQ: v2 planner refuses bad shapes codes layouts rotations and tiny scratch" {
+    const v2 = @import("fitq2_metal.zig");
+    try std.testing.expectError(error.BadShape, v2.validateShape(12, 128, 1, 1, false));
+    try std.testing.expectError(error.BadShape, v2.validateShape(128, 112, 1, 1, true));
+    try std.testing.expectError(error.BadRotation, v2.validateShape(128, 128, 64, 1, false));
+    try std.testing.expectError(error.BadRotation, v2.validateShape(64, 128, 1, 128, false));
+    try std.testing.expectError(error.BadCode, v2.payloadBytes(128, 128, 16));
+    try std.testing.expectError(error.BadCode, v2.gemvKernel(16, 1, false, 1));
+    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 0, false, 1));
+    try std.testing.expectError(error.BadRows, v2.gemvKernel(10, 5, false, 1));
+    try std.testing.expectError(error.UnsupportedMode, v2.gemvKernel(15, 1, true, 1));
+    try std.testing.expectError(error.BadCode, v2.decodePanelKernel(16));
+    try std.testing.expectError(error.BadCode, v2.prefillFusedKernel(15));
+    try std.testing.expectError(error.BadCode, v2.prefillPanelKernel(16, false));
+    try std.testing.expectError(error.BadCode, v2.prefillM32Kernel(16));
+    try std.testing.expectError(error.ScratchBudgetTooSmall, v2.planW8Scratch(128, 131072, v2.max_w8_scratch_bytes));
+    const need_w = try v2.payloadBytes(128, 128, 10);
+    try v2.validateLayout(128, 128, 10, need_w, 128 * 4, 16, 16, 128, 128);
+    try std.testing.expectError(error.ShortWeights, v2.validateLayout(128, 128, 10, need_w - 1, 128 * 4, 0, 0, 1, 1));
+    try std.testing.expectError(error.ShortScales, v2.validateLayout(128, 128, 10, need_w, 128 * 4 - 1, 0, 0, 1, 1));
+    try std.testing.expectError(error.BadSigns, v2.validateLayout(128, 128, 10, need_w, 128 * 4, 12, 16, 128, 128));
+    try std.testing.expectError(error.BadSigns, v2.validateLayout(128, 128, 10, need_w, 128 * 4, 16, 12, 128, 128));
+    const p8_w = try v2.payloadBytes(128, 128, v2.plain8_code_id);
+    try equal(@as(u64, 128 * 128), p8_w);
+    try v2.validateLayout(128, 128, v2.plain8_code_id, p8_w, 128 * 4, 0, 0, 1, 1);
+}
+
+test "Metal FITQ: v2 registry entries match embedded sources and M1-M5 launch limits" {
+    const v2 = @import("fitq2_metal.zig");
+    try equal(v2.entries.len, records.v2_metal.len);
+    for (v2.entries, records.v2_metal) |entry, launch| {
+        try expect(std.mem.startsWith(u8, launch.name, "Metal FITQ2 "));
+        try expect(std.mem.endsWith(u8, launch.name, entry.symbol));
+        try equal(entry.threads, launch.threads);
+        try equal(entry.threads, launch.reserved);
+        try equal(entry.tg_bytes, launch.tg_memory);
+        try equal(!entry.nax, launch.offline);
+        try expect(entry.tg_bytes <= 32768);
+        try expect(entry.threads <= 256);
+    }
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_unpack_tiles") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_gemv_reduce_sk_rot128") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_rot128_in") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_gemv, "tf_fitq2_gemv_plain8_1") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_quant_a8_row") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_decode_w8_panel_plain8") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "tf_fitq2_prefill_panel_gen_64x64") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "TF_FQ2_DEF_M32(plain8,") != null);
+    try expect(std.mem.indexOf(u8, sources.core_fitq2_prefill, "#pragma clang loop unroll(full)") != null);
+}
