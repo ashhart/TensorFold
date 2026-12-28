@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qmmf: pack BF16 weights tile by tile across host threads (#12302). Thanks to @lotar.
+
 - Vulkan: use the sampling seed once per stream (#12304). Thanks to @joshuaswarren.
 
 - pdl: cover the router and qmmf kernels in the SASS fixtures (#12301). Thanks to @lotar.
