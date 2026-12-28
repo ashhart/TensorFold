@@ -78,7 +78,7 @@ pub fn runWithProbe(
         try out.writeAll(update.usage);
         return 0;
     }
-    const latest = opts.version orelse current_version;
+    const latest = opts.version orelse return writeNotChecked(out, opts.json, current_version);
     var plan = update.planUpdate(a, .{
         .current_version = current_version,
         .latest_version = latest,
@@ -97,6 +97,21 @@ pub fn runWithProbe(
     defer plan.deinit(a);
     if (opts.json) try update.writeJson(plan, out) else try update.writeHuman(plan, out);
     return plan.exitCode();
+}
+
+pub const releases_url = "https://github.com/ashhart/TensorFold/releases";
+pub const not_checked_detail = "tensorfold update does not fetch or verify a signed release manifest, so it did not check for a newer release.";
+pub const installer_hint = "sh install.sh --version VER (packaging/install.sh verifies the release's Ed25519 signature)";
+
+/// Without `--version`, says plainly that no remote release was checked instead of claiming the build is current.
+fn writeNotChecked(out: *std.Io.Writer, json: bool, current_version: []const u8) !u8 {
+    if (json) {
+        try out.print("{{\"action\":\"not_checked\",\"current_version\":\"{s}\",\"target_version\":null,\"checked_remote\":false,", .{current_version});
+        try out.print("\"message\":\"{s}\",\"releases_url\":\"{s}\",\"command_hint\":\"{s}\"}}\n", .{ not_checked_detail, releases_url, installer_hint });
+    } else {
+        try out.print("Current:  v{s}\nStatus:   not_checked\nDetail:   {s}\nReleases: {s}\nRun:      {s}\n", .{ current_version, not_checked_detail, releases_url, installer_hint });
+    }
+    return 0;
 }
 
 /// Production entry point invoked from `zig/src/cli/cli.zig` for `tensorfold update`.

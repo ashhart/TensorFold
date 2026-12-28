@@ -85,8 +85,12 @@ separate transport and do not use this key.
 
 ## Release files
 
-Each release's archives have SHA-256 files beside them on the release page, and Homebrew checks the macOS archive's
-SHA-256. The Mac app is signed and notarized.
+Each release's archives have a `.sha256` file and an Ed25519 signature over it (`.sha256.sig`) beside them on the
+release page. The integrity control is that Ed25519 signature, made with the TensorFold release key: `packaging/install.sh`
+and `packaging/install.ps1` verify it with the embedded public key before they trust the SHA-256, then check the archive
+and refuse to extract on any mismatch. A `.sha256` file checked on its own (`shasum -c`) comes from the same place as the
+archive, so it only detects a damaged download. Homebrew checks the macOS archive's SHA-256 pinned in the formula. The
+Mac app is signed and notarized.
 
 Malformed or folded headers and unsupported request targets are refused before routing. Each request on a pooled
 connection is checked afresh. Rejections close before `100 Continue` and unread bodies are not dispatched. Key files
