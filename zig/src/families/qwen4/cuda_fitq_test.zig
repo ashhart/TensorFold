@@ -7,6 +7,8 @@ const core = @import("core");
 const fixture = @import("cuda_fitq_fixture.zig");
 const loader = @import("cuda_fitq_reader.zig");
 const cfg = @import("config.zig");
+const dflash2 = @import("dflash2.zig");
+const qwen_weights = @import("weights.zig");
 const t = std.testing;
 
 test "Qwen4 CUDA FITQ: each public code uses the shipped CUDA encoding" {
@@ -56,6 +58,35 @@ test "Qwen4 CUDA FITQ: every rate and rot_128 rot_256 rot_512 validate their exa
 fn inventory(a: std.mem.Allocator, r: *@import("reader.zig").Reader, c: *const cfg.Config) !contract.Inventory {
     var problem: cfg.Problem = .{};
     return contract.inventory(a, r.checkpoint.fitq.?, c, r.namespace, r.header, &problem);
+}
+
+test "Qwen4 CUDA FITQ: DFlash2 startup binds FITQ target before validating drafter config" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = try fixture.config(a);
+    defer c.deinit();
+    var f = try fixture.model(a, &c, false, false);
+    var target_tmp = t.tmpDir(.{});
+    defer target_tmp.cleanup();
+    try fixture.write(target_tmp, &f, .{});
+    const target = try target_tmp.dir.realPathFileAlloc(t.io, ".", a);
+    var drafter_tmp = t.tmpDir(.{});
+    defer drafter_tmp.cleanup();
+    const drafter = try drafter_tmp.dir.realPathFileAlloc(t.io, ".", a);
+
+    var p: cfg.Problem = .{};
+    try t.expectError(error.UnsupportedQwen4, dflash2.startup(
+        a,
+        t.io,
+        target,
+        drafter,
+        &c,
+        qwen_weights.SharedExpert.safetensors,
+        .{ .runs = true },
+        &p,
+    ));
+    try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json"));
 }
 
 test "Qwen4 CUDA FITQ: real reader and placement classify exact and coded dense records without expanding matrices" {
