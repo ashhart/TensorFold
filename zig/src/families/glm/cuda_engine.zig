@@ -81,6 +81,7 @@ pub const Engine = struct {
     stream: cuda.Stream,
     pieces: fw.Pieces,
     w: weights.Weights,
+    owner_reply: ?cuda.DeviceBuffer = null,
     bp: fw.Buffers, // prompt chunks
     pair: ?prompt_pair.Pair = null, // TF_GLM_PROMPT_PAIR: a paired prompt step's second chunk
     bd: fw.Buffers, // verify windows
@@ -217,6 +218,13 @@ pub const Engine = struct {
         if (o.settings.tiled) e.m.packs = &e.packs;
         if (held.count == 1 and o.settings.l2pf.want(try ctx.capability(), world)) e.l2pf = try l2pf_mod.L2pf.init(gpa, d, &e.w, o.settings.l2pf);
         errdefer if (e.l2pf) |*p| p.deinit();
+        if (e.settings.kv_owner) {
+            if (world != 2 or c.dsa or c.mla_heads != 64 or e.mtpHead() or !e.settings.pages or
+                e.settings.kv8 or pair or e.settings.graphs or e.settings.pieces != 1 or pages_mod.pageBytes(e) == 0)
+                return error.KvOwnerShape;
+            e.owner_reply = try cuda.DeviceBuffer.alloc(d, prompt_solo.bufferRows(o.settings.solo) * 32 * 512 * 2);
+        }
+        errdefer if (e.owner_reply) |*reply| reply.free();
         if (e.settings.pages and pages_mod.pageBytes(e) == 0) {
             e.settings.pages = false;
             e.settings.kv_split = false;
@@ -285,6 +293,7 @@ pub const Engine = struct {
         e.bd.deinit();
         if (e.pair) |*p| p.deinit();
         e.bp.deinit();
+        if (e.owner_reply) |*reply| reply.free();
         if (e.pages) |p| p.deinit();
         for (0..e.seqs.items.len) |i| e.freeSeq(i);
         e.seqs.deinit(e.gpa);

@@ -16,6 +16,7 @@ pub fn link(ptr: anytype, store: ?*@import("engine_api").prompt_cache.Store) voi
 }
 
 pub fn prepare(e: anytype, budget: u64) !void {
+    if (budget > 0 and e.settings.kv_owner) return error.KvOwnerSnapshots;
     if (e.local.len > 0 and budget > 0) return error.SharesKeepNoStates; // a state copy holds one share's caches
     if (e.snap_pages != null or e.snaps.count() != 0) return error.SnapshotCacheMade;
     const count = std.math.cast(u32, budget / pages.page) orelse return error.SnapshotBudget;

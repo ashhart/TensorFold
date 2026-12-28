@@ -18,7 +18,9 @@ pub fn tableLen(capacity: usize) usize {
 pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
     const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtpHead());
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)
-    const page = if (kv_host.onHost()) pkPageBytes(e) else pageBytes(e);
+    const page = if (e.settings.kv_owner)
+        pkPageBytes(e) + state.latentPageBytesOf(&e.w, false, e.mtpHead()) / 2
+    else if (kv_host.onHost()) pkPageBytes(e) else pageBytes(e);
     if (page == 0) return error.NoPagedCaches;
     const classes: u32 = if (e.settings.kv_split) @intCast(e.share.world) else 1; // TF_GLM_KV_SPLIT: an owner class a rank
     return .{ .fixed_bytes = fixed + extra, .token_bytes = page / state.page_rows, .page_tokens = state.page_rows, .snap_bytes = 0, .classes = classes };
@@ -107,6 +109,7 @@ pub const Pages = struct {
             if (!@import("builtin").is_test) std.log.err("the pool's {d} pages a class hold less than one stream's {d}", .{ pages / l.classes, tableLen(e.capacity) });
             return error.ClassTooSmall;
         }
+        if (e.settings.kv_owner and (l.classes != 2 or pages % 2 != 0)) return error.KvOwnerShape;
         const p = try gpa.create(Pages);
         errdefer gpa.destroy(p);
         const page = if (kv_host.onHost()) pageBytes(e) else l.pageBytes();
@@ -160,7 +163,9 @@ pub const Pages = struct {
         }
         try e.stream.synchronize();
         own.?.st.place(&e.w, at); // last: a failure before it leaves the engine's own as it was
-        if (l.classes > 1 and !@import("builtin").is_test) std.log.info("kv split: {d} owner classes of {d} pages; a stream takes at most one class ({d} pages at the window); every rank still holds every latent row, so this saves no memory yet", .{ l.classes, pages / l.classes, tableLen(e.capacity) });
+        if (e.settings.kv_owner) {
+            if (!@import("builtin").is_test) std.log.info("kv owner: {d} pooled pages and {d} latent pages per rank", .{ pages, pages / 2 });
+        } else if (l.classes > 1 and !@import("builtin").is_test) std.log.info("kv split: {d} owner classes of {d} pages; a stream takes at most one class ({d} pages at the window); every rank still holds every latent row, so this saves no memory yet", .{ l.classes, pages / l.classes, tableLen(e.capacity) });
         return p;
     }
 
@@ -197,7 +202,7 @@ pub const Pages = struct {
     fn parts(p: *const Pages) [2]struct { at: u64, bytes: u64 } {
         if (!p.e.settings.kv_split) return .{ .{ .at = p.base(), .bytes = p.page }, .{ .at = 0, .bytes = 0 } };
         const pooled = pkPageBytes(p.e);
-        return .{ .{ .at = p.base(), .bytes = pooled }, .{ .at = p.base() + p.pool.total() * pooled, .bytes = p.page - pooled } };
+        return .{ .{ .at = p.base(), .bytes = pooled }, .{ .at = p.base() + p.pool.total() * pooled, .bytes = if (p.e.settings.kv_owner) 2 * (p.page - pooled) else p.page - pooled } };
     }
 
     /// The pool and the pages' arena; the paged sequences are the engine's (it frees every slot).
@@ -348,7 +353,20 @@ pub const Pages = struct {
         // Every id must index this pool so kernels reading pt[pos / 512] stay within the page arena.
         for (ids) |id| if (id >= p.pool.total()) return error.BadStep;
         const st = &p.e.seqs.items[slot].?.st;
-        if (p.poison) for (ids[kept..]) |id| for (p.parts()) |r| if (r.bytes > 0) try p.e.d.check(p.e.d.api.cuMemsetD32Async(r.at + id * r.bytes, 0xFFFF_FFFF, r.bytes / 4, p.e.stream.handle), "cuMemsetD32Async");
+        const sharded = p.e.settings.kv_owner;
+        const owner = p.leases[slot].owner;
+        if (sharded) {
+            const reply = p.e.owner_reply orelse return error.KvOwnerShape;
+            for (st.caches) |*cache| cache.route = .{ .owner = owner, .rank = p.e.share.rank, .reply = reply.ptr, .bytes = reply.len };
+        }
+        if (p.poison) for (ids[kept..]) |id| {
+            for (p.parts(), 0..) |r, part| {
+                const local = sharded and part == 1;
+                if (r.bytes == 0 or (local and owner != p.e.share.rank)) continue;
+                const at = if (local) id / 2 else id;
+                try p.e.d.check(p.e.d.api.cuMemsetD32Async(r.at + at * r.bytes, 0xFFFF_FFFF, r.bytes / 4, p.e.stream.handle), "cuMemsetD32Async");
+            }
+        };
         st.pages = ids;
         st.capacity = @min(ids.len * state.page_rows, p.e.capacity);
         p.used[slot] = true;
@@ -399,8 +417,13 @@ pub const Pages = struct {
             const st = &e.seqs.items[u.slot].?.st;
             const bytes = std.mem.sliceAsBytes(ids[from..]);
             try e.d.check(e.d.api.cuMemcpyHtoD_v2(st.table + from * 4, bytes.ptr, bytes.len), "cuMemcpyHtoD");
-            // TF_GLM_KV_SPLIT: the latent table holds the same ids while every rank holds every row
-            if (st.ltable != 0) try e.d.check(e.d.api.cuMemcpyHtoD_v2(st.ltable + from * 4, bytes.ptr, bytes.len), "cuMemcpyHtoD");
+            if (st.ltable == 0) return;
+            if (e.settings.kv_owner) {
+                const local = try e.gpa.alloc(u32, ids.len - from);
+                defer e.gpa.free(local);
+                for (local, ids[from..]) |*dst, id| dst.* = id / 2;
+                try e.d.check(e.d.api.cuMemcpyHtoD_v2(st.ltable + from * 4, local.ptr, bytes.len), "cuMemcpyHtoD");
+            } else try e.d.check(e.d.api.cuMemcpyHtoD_v2(st.ltable + from * 4, bytes.ptr, bytes.len), "cuMemcpyHtoD");
         }
     };
 };

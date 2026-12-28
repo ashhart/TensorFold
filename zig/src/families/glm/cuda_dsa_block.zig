@@ -71,6 +71,7 @@ pub const Layer = struct {
 
 /// The caches: latent bf16 [capacity][lw], index keys/gates bf16 [capacity][128], pooled keys bf16 [pk_rows][128].
 pub const Caches = struct {
+    route: ?struct { owner: usize, rank: usize, reply: u64, bytes: u64 } = null,
     lc: u64,
     ls: u64 = 0,
     ik: u64,
@@ -288,7 +289,8 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     try ropeQueries(set, stream, l, v, rows, pos);
     const t, const tk = try tables(l, c);
     const scale = l.scale();
-    if (host_pos < l.dense_limit) {
+    const local = if (c.route) |r| r.owner == r.rank else true;
+    if (local and host_pos < l.dense_limit) {
         const dense_rows = denseRows(l, host_pos, rows);
         const stamp = prof.span(k.prof, stream, .mla);
         var dc = c;
@@ -307,7 +309,23 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
             const slots = try g.gather(k.ops, stream, ix.gate, c.lc, c.pt, t.page_rows, pos, v.tokens, v.counts, rows, ix.geom.width());
             return latent.sparseAttentionFormat(set, stream, v.qa, slots, 0, .{}, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
         };
-        try latent.sparseAttentionFormat(set, stream, v.qa, c.lc, c.ls, t, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
+        if (local) try latent.sparseAttentionFormat(set, stream, v.qa, c.lc, c.ls, t, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
+    }
+    if (c.route) |r| {
+        const x = k.columns orelse return error.MissingDsaColumnExchange;
+        const count = rows * l.heads * l.lw;
+        if (x.world != 2 or x.rank != r.rank or r.owner >= 2 or l.heads != 32 or l.row() != 512 or
+            r.bytes < count * 2 or r.reply == 0) return error.KvOwnerShape;
+        // The owner's own heads are complete. Reuse their query storage and partials for the peer's heads.
+        try x.lib.check(x.lib.api.ncclBroadcast(v.qa, v.qa, count, .bf16, @intCast(1 - r.owner), x.comm, stream.handle), "ncclBroadcast");
+        if (local) {
+            v.ol = r.reply;
+            if (host_pos < l.dense_limit)
+                try denseAttention(k, stream, l, c, v, pos, denseRows(l, host_pos, rows), nch, part_rows, scale, latent.headBlockFor(rows, l.row()));
+            if (sparseRows(l, host_pos, rows))
+                try latent.sparseAttentionFormat(set, stream, v.qa, c.lc, c.ls, t, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
+        }
+        try x.lib.check(x.lib.api.ncclBroadcast(v.ol, v.ol, count, .bf16, @intCast(r.owner), x.comm, stream.handle), "ncclBroadcast");
     }
 }
 
@@ -411,6 +429,7 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
 
 /// The latent rows into the cache at pos; a roped row's key columns roped first (k_pe from dp, at pos + r).
 fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, t: latent.Table, pos: u64, rows: usize) !void {
+    if (c.route) |r| if (r.rank != r.owner) return;
     if (l.rope != 0) {
         const kpe: latent.RopeRows = .{ .x = s.dp + (l.q_lora + l.lw) * 2, .x_row = l.q_lora + l.row(), .x_head = 0, .out = s.lat + l.lw * 2, .o_row = l.row(), .o_head = 0 };
         try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);

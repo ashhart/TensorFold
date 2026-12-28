@@ -75,6 +75,8 @@ pub fn paging(text: ?[]const u8, world: usize, kv8: bool) !bool {
 /// TF_GLM_KV_SPLIT's refusals in the server's words (`cuda_native.explain` asks here for the errors it does not name).
 pub fn explain(err: anyerror) ?[]const u8 {
     return switch (err) {
+        error.KvOwnerSnapshots => "TF_GLM_KV_SPLIT=owner needs --prompt-cache-gib 0",
+        error.KvOwnerShape => "TF_GLM_KV_SPLIT=owner needs Flash TP=2, BF16 pages, DFlash or drafts off, TF_GLM_PROMPT_PAIR=0, TF_GLM_OVERLAP_PIECES=1 and graphs off",
         error.KvSplitNeedsRanks => "TF_GLM_KV_SPLIT splits rows over ranks: it needs TF_GLM_WORLD 2 or more",
         error.KvSplitNeedsPages => "TF_GLM_KV_SPLIT needs KV pages: unset TF_KV_PAGES or set it to auto or on (fp8 KV keeps windows)",
         error.KvSplitOnHost => "TF_GLM_KV_SPLIT keeps the KV pages on the device: unset TF_GLM_KV_HOST",

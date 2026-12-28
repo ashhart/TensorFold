@@ -402,3 +402,21 @@ Before performance qualification, build the CUDA runner with the release nvcc, r
 Set `TF_GLM_SHARED_EXPERT=0` on every rank for the old serial path. This switch also participates in rank agreement and the lane-cost cache identity. TFQ shared projections borrow kernel handles but own private dense scratch with the parent's capacities, split-K choices and row chunking. They cannot overwrite routed-expert rotation or activation scratch. This costs additional device memory when those formats are loaded; reserve and inspect it before serving. There is no allocation inside capture.
 
 Run the `GLM separate shared slot` contract and its omit-shared control, including graph replay, before the same two-rank model/token A/B. The contract covers the slot-layout replacement and event edges with seeded projection outputs; the model A/B must cover real shared and routed projections running concurrently. The new combine resource record remains pending until measured with the release compiler.
+
+## Single-copy latent pages
+
+For a two-rank Flash run with BF16 KV and either DFlash2 or drafting disabled, set these on both ranks.
+
+```sh
+export TF_KV_PAGES=on TF_GLM_KV_SPLIT=owner
+export TF_GLM_PROMPT_PAIR=0 TF_GLM_OVERLAP_PIECES=1 TF_GLM_GRAPHS=0
+```
+
+Pass `--prompt-cache-gib 0` and leave host KV and shared prefixes off. The native MTP head, kept prompt states,
+paired prompt chunks, graphs and other rank counts are unsupported. Leave `TF_GLM_KV_SPLIT` unset for the
+default layout. Values `1` and `on` still use owner classes with replicated storage.
+
+Each stream holds a single class of page IDs. Both ranks keep the pooled keys. Only the owning rank stores
+the latent rows. For each attention call the other rank sends its absorbed queries and receives its output
+before value expansion. This adds two broadcasts per sequence per DSA layer, including during prefill.
+Allow one reply buffer per rank and enough pages in each class for the context window.

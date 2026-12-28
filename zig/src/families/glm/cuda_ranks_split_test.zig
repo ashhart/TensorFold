@@ -21,7 +21,7 @@ fn splitWord(name: [:0]const u8) ?[]const u8 {
 test "TF_GLM_KV_SPLIT: off by default, 0, off, 1 or on, refused otherwise by name, and every rank must agree" {
     var problem: []const u8 = "";
     try std.testing.expectError(error.BadSetting, Settings.read(&splitBad, &problem));
-    try std.testing.expectEqualStrings("TF_GLM_KV_SPLIT: 0, off, 1 or on", problem);
+    try std.testing.expectEqualStrings("TF_GLM_KV_SPLIT: 0, off, 1, on or owner", problem);
     try std.testing.expect(!(try Settings.read(&splitWord, &problem)).kv_split);
     const h: [32]u8 = @splat(0);
     const unset = struct {
@@ -36,4 +36,21 @@ test "TF_GLM_KV_SPLIT: off by default, 0, off, 1 or on, refused otherwise by nam
     const m = mismatch(&all) orelse return error.RanksAgree; // a rank that ignores the switch would serve unsplit
     try std.testing.expectEqualStrings("kv_split", @tagName(m.field));
     try std.testing.expectEqual(@as(usize, 1), m.rank);
+}
+
+test "TF_GLM_KV_SPLIT: owner and replicated classes disagree before launch" {
+    const owner = struct {
+        fn get(name: [:0]const u8) ?[]const u8 {
+            return if (splitOn(name) != null) "owner" else null;
+        }
+    }.get;
+    var problem: []const u8 = "";
+    const s = try Settings.read(&owner, &problem);
+    try std.testing.expect(s.kv_split and s.kv_owner);
+    const h: [32]u8 = @splat(0);
+    const all = [_]Fingerprint{
+        Fingerprint.of(2, 0, s, 8192, false, h, h, h),
+        Fingerprint.of(2, 1, try Settings.read(&splitOn, &problem), 8192, false, h, h, h),
+    };
+    try std.testing.expectEqualStrings("kv_split", @tagName((mismatch(&all) orelse return error.RanksAgree).field));
 }

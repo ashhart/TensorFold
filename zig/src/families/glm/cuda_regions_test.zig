@@ -148,3 +148,38 @@ test "GLM KV split: a pooled-key table without its own stride is refused before 
     try t.expectError(error.LatentShape, r.attend(bad, false));
     try t.expectEqual(@as(usize, 0), Rec.n);
 }
+
+test "GLM KV split: owner attends both sets of heads, peer only exchanges its query and result" {
+    const Wire = struct {
+        var roots: [2]c_int = undefined;
+        var n: usize = 0;
+        fn cast(src: u64, dst: u64, count: usize, ty: cuda.nccl.DataType, root: c_int, _: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
+            if (n >= 2 or src != dst or count != 3 * 32 * 512 or ty != .bf16) return 1;
+            roots[n] = root;
+            n += 1;
+            return 0;
+        }
+    };
+    var lib: cuda.nccl.Library = undefined;
+    lib.api.ncclBroadcast = Wire.cast;
+    var r: Rig = undefined;
+    r.init();
+    for ([_]usize{ 0, 1 }) |owner| for ([_]usize{ 0, 1 }) |rank| {
+        const c: dsa.Caches = .{ .lc = 400, .ik = 800, .ig = 900, .pk = 600, .pk_rows = 2048, .pt = 88, .ps = latent_page, .pkt = 99, .pks = pooled_page, .route = .{ .owner = owner, .rank = rank, .reply = 1000, .bytes = 3 * 32 * 512 * 2 } };
+        const k: dsa.Kernels = .{ .set = .{ .glue = &r.ks }, .ops = .{ .d = &r.d, .handle = null }, .columns = .{ .lib = &lib, .comm = null, .collective = null, .rank = rank, .world = 2 } };
+        for ([_]usize{ 1, 4, 2048 }) |limit| {
+            r.l.dense_limit = limit;
+            var s = std.mem.zeroes(dsa.Scratch);
+            s.tokens = 500;
+            s.counts = 600;
+            Rec.n = 0;
+            Wire.n = 0;
+            try dsa.attend(k, .{ .d = &r.d, .handle = null }, r.l, c, s, 0, 3, 300, 2, 1, 3);
+            try t.expectEqual(@as(usize, 2), Wire.n);
+            try t.expectEqual([2]c_int{ @intCast(1 - owner), @intCast(owner) }, Wire.roots);
+            const calls: usize = if (limit == 4) 4 else 2;
+            try t.expectEqual(if (rank == owner) calls else 0, std.mem.countScalar(usize, Rec.ids[0..Rec.n], Rec.chunks));
+            try t.expectEqual(@as(usize, @intFromBool(rank == owner)), std.mem.countScalar(usize, Rec.ids[0..Rec.n], Rec.lat_write));
+        }
+    };
+}

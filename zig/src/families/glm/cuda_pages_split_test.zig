@@ -288,3 +288,30 @@ test "GLM KV split: a request longer than a class is refused by name, never as L
     try std.testing.expectError(error.ClassTooSmall, p.open(1, 5000, 100));
     try expect(!p.used[1] and p.pool.idle());
 }
+
+test "GLM KV split: owner pages halve latent storage, preserve pooled ids and never poison the peer's rows" {
+    var f: Fake = undefined;
+    try f.init(true);
+    f.e.mtp = false;
+    f.e.settings.kv_owner = true;
+    f.e.owner_reply = .{ .d = &f.d, .ptr = 64, .len = 1 << 20, .borrowed = true };
+    const p = try f.pool(2, 16, false);
+    defer f.deinit(p);
+    p.poison = true;
+    const latent = state.latentPageBytesOf(&f.e.w, false, false);
+    const pooled = pages_mod.pageBytes(&f.e) - latent;
+    try expectEqual(16 * pooled + 8 * latent, p.arena.?.len);
+    for (0..2) |rank| {
+        const owner: u32 = @intCast(rank);
+        const ids = [_]u32{ 14 + owner, 2 + owner };
+        F.fills.clearRetainingCapacity();
+        try p.mapOwned(1, &ids, 0, owner);
+        const st = f.st(1);
+        try std.testing.expectEqualSlices(u32, &ids, F.table(st.table, 2));
+        try std.testing.expectEqualSlices(u32, &.{ 7, 1 }, F.table(st.ltable, 2));
+        try expectEqual(rank, st.caches[0].route.?.owner);
+        try expectEqual(if (rank == 0) @as(usize, 4) else 2, F.fills.items.len);
+        for (F.fills.items) |write| try expect(write[0] + write[1] * 4 <= p.arena.?.ptr + p.arena.?.len);
+        p.close(1);
+    }
+}

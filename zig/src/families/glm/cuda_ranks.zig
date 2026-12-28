@@ -39,6 +39,7 @@ pub const Settings = struct {
     roce_wide: bool = false, // TF_ROCE=1: at three ranks or more the RoCE gather and the drafter MLP split (two ranks: always)
     kv_host: u8 = 0, // TF_GLM_KV_HOST=1: KV pages in host memory (1); with TF_GLM_KV_HOST_SHARED=1, one copy a host (2)
     kv_host_gib: f64 = 0, // TF_GLM_KV_HOST_GIB: the host pages' GiB (0: one full window)
+    kv_owner: bool = false,
     kv_split: bool = false, // TF_GLM_KV_SPLIT: each stream's pages from one owner rank's class (`open` checks it)
     l2pf: l2pf.Options = .{}, // TF_GLM_L2PF and its knobs: a decode window's next weights read into L2 beside it
     kv_live_half: bool = false, // TF_GLM_KV_LIVE_HALF=1: a keep carries the live KDA half alone (cuda_snapshot_layout.zig)
@@ -242,8 +243,11 @@ pub const Settings = struct {
             }
         }
         if (get("TF_GLM_KV_SPLIT")) |v| {
-            if (std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "on")) s.kv_split = true else if (!std.mem.eql(u8, v, "0") and !std.mem.eql(u8, v, "off")) {
-                problem.* = "TF_GLM_KV_SPLIT: 0, off, 1 or on";
+            if (std.mem.eql(u8, v, "owner")) {
+                s.kv_split = true;
+                s.kv_owner = true;
+            } else if (std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "on")) s.kv_split = true else if (!std.mem.eql(u8, v, "0") and !std.mem.eql(u8, v, "off")) {
+                problem.* = "TF_GLM_KV_SPLIT: 0, off, 1, on or owner";
                 return error.BadSetting;
             }
         }
@@ -359,7 +363,7 @@ pub const Fingerprint = extern struct {
         const f: Fingerprint = .{
             .kv8 = @intFromBool(s.kv8),
             .pages = @intFromBool(s.pages),
-            .kv_split = @intFromBool(s.kv_split),
+            .kv_split = if (s.kv_owner) 2 else @intFromBool(s.kv_split),
             .world = @intCast(world),
             .rank = @intCast(rank),
             .prompt_fixed_k = @intFromBool(s.prompt_fixed_k),
