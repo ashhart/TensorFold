@@ -118,10 +118,13 @@ const required = [_]String{
     "oclc_correctly_rounded_sqrt_off.bc",
 };
 
-pub fn command(arena: std.mem.Allocator, host_os: Os, cc: String) []const String {
+/// Zig escapes batch arguments after resolving lazy paths, but leaves percent signs in the script name alone.
+pub const relay = "zig/build/run_hipcc.cmd";
+
+pub fn command(arena: std.mem.Allocator, host_os: Os, cc: String, args: []const String) []const String {
     const batch = std.ascii.endsWithIgnoreCase(cc, ".bat") or std.ascii.endsWithIgnoreCase(cc, ".cmd");
-    const argv: []const String = if (host_os == .windows and batch) &.{ "cmd", "/c", "call", cc } else &.{cc};
-    return arena.dupe(String, argv) catch @panic("OOM");
+    const prefix: []const String = if (host_os == .windows and batch) &.{ relay, cc } else &.{cc};
+    return std.mem.concat(arena, String, &.{ prefix, args }) catch @panic("OOM");
 }
 
 const testing = std.testing;
@@ -144,10 +147,10 @@ test "POSIX skips searchable hipcc directories and never searches Windows SDK ro
     try tmp.dir.writeFile(s.io, .{ .sub_path = "sdk/bin/hipcc.exe", .data = "exe" });
     try testing.expect(s.compiler(null, &.{}, "first", &.{"sdk"}) == null);
     try testing.expect(s.environment("sdk", "gfx1201", "override") == null);
-    try testing.expectEqualStrings("hipcc.BAT", (command(s.arena, .linux, "hipcc.BAT"))[0]);
+    try testing.expectEqualStrings("hipcc.BAT", (command(s.arena, .linux, "hipcc.BAT", &.{}))[0]);
 }
 
-test "Windows finds mixed-case launchers in a spaced SDK and runs scripts through cmd" {
+test "Windows finds mixed-case launchers in a spaced SDK and relays only batch files" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -161,8 +164,8 @@ test "Windows finds mixed-case launchers in a spaced SDK and runs scripts throug
         try tmp.dir.writeFile(s.io, .{ .sub_path = expected, .data = "driver" });
         const cc = s.compiler(null, &.{}, "", &roots).?;
         try testing.expectEqualStrings(expected, cc);
-        const argv = command(s.arena, .windows, cc);
-        const want: []const String = if (i < 2) &.{ "cmd", "/c", "call", expected } else &.{expected};
+        const argv = command(s.arena, .windows, cc, &.{});
+        const want: []const String = if (i < 2) &.{ relay, expected } else &.{expected};
         try testing.expectEqual(want.len, argv.len);
         for (want, argv) |arg, actual| try testing.expectEqualStrings(arg, actual);
     }
@@ -172,7 +175,54 @@ test "Windows finds mixed-case launchers in a spaced SDK and runs scripts throug
     try tmp.dir.writeFile(s.io, .{ .sub_path = "front/hipcc.CmD", .data = "driver" });
     const from_path = s.compiler(null, &.{}, "front;HIP SDK/bin", &roots).?;
     try testing.expectEqualStrings(s.join("front", "hipcc.CmD"), from_path);
-    try testing.expectEqual(@as(usize, 4), command(s.arena, s.host_os, from_path).len);
+    try testing.expectEqual(@as(usize, 2), command(s.arena, s.host_os, from_path, &.{}).len);
+}
+
+test "Windows passes the compiler and metacharacter paths as separate batch arguments" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const args = [_]String{
+        "-o",
+        "BUILD&CANARY\\out.hsaco",
+        "-Iinclude (&)^!%foo%;=,",
+        "src & dir\\source.hip",
+        "-DVALUE=a|b<c>d",
+        "%TEMP%",
+        "%1",
+        "-Iinc&CANARY",
+        "BUILD &CANARY\\out.hsaco",
+    };
+    for ([_]String{ "SDK&CANARY\\hipcc.CMD", "SDK (&)^!%TEMP%\\hipcc.bAt" }) |cc| {
+        const argv = command(arena.allocator(), .windows, cc, &args);
+        try testing.expectEqual(args.len + 2, argv.len);
+        try testing.expectEqualStrings("zig/build/run_hipcc.cmd", argv[0]);
+        try testing.expectEqualStrings(cc, argv[1]);
+        for (args, argv[2..]) |arg, actual| try testing.expectEqualStrings(arg, actual);
+        if (@import("builtin").os.tag == .windows) try checkBatch(arena.allocator(), argv);
+    }
+}
+
+fn checkBatch(arena: std.mem.Allocator, argv: []const String) !void {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, std.fs.path.dirname(relay).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = relay, .data = @embedFile("run_hipcc.cmd") });
+    try tmp.dir.createDirPath(testing.io, std.fs.path.dirname(argv[1]).?);
+    var script: std.ArrayList(u8) = .empty;
+    for (1..argv.len - 1) |i| try script.print(arena, "@set \"hipcc_arg{d}=%~{d}\"\r\n", .{ i, i });
+    try script.appendSlice(arena, "@set hipcc_arg\r\n@exit /b 37\r\n");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = argv[1], .data = script.items });
+    const result = try std.process.run(arena, testing.io, .{
+        .argv = argv,
+        .cwd = .{ .dir = tmp.dir },
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+    });
+    try testing.expectEqual(std.process.Child.Term{ .exited = 37 }, result.term);
+    try testing.expectEqualStrings("", result.stderr);
+    for (argv[2..], 1..) |arg, i| {
+        const line = try std.fmt.allocPrint(arena, "hipcc_arg{d}={s}\r\n", .{ i, arg });
+        try testing.expect(std.mem.indexOf(u8, result.stdout, line) != null);
+    }
 }
 
 fn populate(dir: Dir, io: std.Io) !void {
