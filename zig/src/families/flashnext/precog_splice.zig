@@ -143,6 +143,7 @@ pub fn validateHeader(
 }
 
 fn readFull(fd: platform.c.fd_t, dst: []u8) !void {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     var done: usize = 0;
     while (done < dst.len) {
         const chunk = @min(dst.len - done, 1 << 28);
@@ -154,6 +155,7 @@ fn readFull(fd: platform.c.fd_t, dst: []u8) !void {
 }
 
 fn writeFull(fd: platform.c.fd_t, src: []const u8) !void {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     var done: usize = 0;
     while (done < src.len) {
         const chunk = @min(src.len - done, 1 << 28);
@@ -173,6 +175,7 @@ fn copyZ(path: []const u8, buf: *[1024]u8) ![:0]const u8 {
 }
 
 fn openDir(dir: []const u8) !platform.c.fd_t {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     var buf: [1024]u8 = undefined;
     const zdir = try copyZ(dir, &buf);
     var flags: std.posix.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true };
@@ -183,6 +186,7 @@ fn openDir(dir: []const u8) !platform.c.fd_t {
 }
 
 fn regularFileSize(fd: platform.c.fd_t) !u64 {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     if (comptime builtin.os.tag == .linux) {
         const linux = std.os.linux;
         var sx: linux.Statx = undefined;
@@ -206,6 +210,7 @@ fn regularFileSize(fd: platform.c.fd_t) !u64 {
 const OpenedRead = struct { fd: platform.c.fd_t, size: u64 };
 
 fn openRead(dir: []const u8, name: []const u8) !OpenedRead {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     if (!isSafeBasename(name)) return error.PrecogBadPath;
     const dirfd = try openDir(dir);
     defer _ = platform.c.close(dirfd);
@@ -218,6 +223,7 @@ fn openRead(dir: []const u8, name: []const u8) !OpenedRead {
 }
 
 fn openWrite(dir: []const u8, name: []const u8) !platform.c.fd_t {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     if (!isSafeBasename(name)) return error.PrecogBadPath;
     const dirfd = try openDir(dir);
     defer _ = platform.c.close(dirfd);
@@ -237,6 +243,7 @@ fn openWrite(dir: []const u8, name: []const u8) !platform.c.fd_t {
 
 /// Read and check the 64-byte PCKV v1 header from regular file `name` inside `dir`.
 pub fn readHeader(dir: []const u8, name: []const u8) !Header {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     const opened = try openRead(dir, name);
     defer _ = platform.c.close(opened.fd);
     if (opened.size < @sizeOf(Header)) return error.PrecogSizeMismatch;
@@ -311,6 +318,7 @@ pub fn captureAtMark(
     cnt: usize,
     flags: ?u32,
 ) !void {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     if (e.r.tp != null) return error.PrecogUnsupportedTP;
     const m = e.m;
     const sh = e.r.shape;
@@ -364,6 +372,7 @@ pub fn applySplice(
     name: []const u8,
     cached_from: usize,
 ) !usize {
+    if (comptime builtin.os.tag == .windows) return error.Unsupported;
     if (e.r.tp != null) return error.PrecogUnsupportedTP;
     const opened = try openRead(dir, name);
     defer _ = platform.c.close(opened.fd);
@@ -456,9 +465,6 @@ pub fn applySplice(
     return end;
 }
 
-extern "c" fn mkfifo(path: [*:0]const u8, mode: platform.c.mode_t) c_int;
-extern "c" fn symlink(target: [*:0]const u8, linkpath: [*:0]const u8) c_int;
-
 test "precog_splice: payloadBytes matches flashnext_125b and qwen4_35b geometry" {
     const s125 = shape_mod.flashnext_125b;
     const s35 = shape_mod.qwen4_35b;
@@ -523,6 +529,11 @@ test "precog_splice: validateHeader refuses partial flags, shape mismatch, reser
 }
 
 test "precog_splice: directory confinement rejects symlinks, FIFOs, and non-regular files without blocking" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    const posix_c = struct {
+        extern "c" fn mkfifo(path: [*:0]const u8, mode: platform.c.mode_t) c_int;
+        extern "c" fn symlink(target: [*:0]const u8, linkpath: [*:0]const u8) c_int;
+    };
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -551,14 +562,14 @@ test "precog_splice: directory confinement rejects symlinks, FIFOs, and non-regu
     var tgt_buf: [1024]u8 = undefined;
     const link_z = try std.fmt.bufPrintSentinel(&link_buf, "{s}/sym.pckv", .{dir}, 0);
     const tgt_z = try std.fmt.bufPrintSentinel(&tgt_buf, "{s}/valid.pckv", .{dir}, 0);
-    try std.testing.expectEqual(@as(c_int, 0), symlink(tgt_z, link_z));
+    try std.testing.expectEqual(@as(c_int, 0), posix_c.symlink(tgt_z, link_z));
     try std.testing.expectError(error.PrecogSpliceOpen, readHeader(dir, "sym.pckv"));
     try std.testing.expectError(error.PrecogSpliceWrite, openWrite(dir, "sym.pckv"));
 
     // FIFO refused immediately without blocking (O_NONBLOCK + S_ISREG).
     var fifo_buf: [1024]u8 = undefined;
     const fifo_z = try std.fmt.bufPrintSentinel(&fifo_buf, "{s}/pipe.pckv", .{dir}, 0);
-    try std.testing.expectEqual(@as(c_int, 0), mkfifo(fifo_z, 0o600));
+    try std.testing.expectEqual(@as(c_int, 0), posix_c.mkfifo(fifo_z, 0o600));
     try std.testing.expectError(error.PrecogNotRegularFile, readHeader(dir, "pipe.pckv"));
     try std.testing.expectError(error.PrecogSpliceWrite, openWrite(dir, "pipe.pckv"));
 

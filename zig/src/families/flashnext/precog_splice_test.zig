@@ -259,12 +259,14 @@ fn runRoundTrip(sh: shape_mod.Shape, has_mtp: bool, begin: usize, cnt: usize, na
 }
 
 test "precog_splice: captureAtMark and applySplice round-trip exact buffers for 125B and 35B" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try runRoundTrip(shape_mod.flashnext_125b, true, 0, 16, "rt_125b.pckv");
     try runRoundTrip(shape_mod.flashnext_125b, true, 8, 16, "rt_125b_off.pckv");
     try runRoundTrip(shape_mod.qwen4_35b, false, 0, 16, "rt_35b.pckv");
 }
 
 test "precog_splice: applySplice rejects truncated file before mutating state and refuses TP" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var tmp = std.testing.tmpDir(.{});
