@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(fitq2): hash shards in parallel during FITQ 2.0 container open (#12324).
+
 - glm: align GLM-5.4 Metal image preprocessing with aspect-preserving right/bottom black padding (#12371, fixes #12363). Thanks to @Bizuayeu.
 
 - Harden chat-template recursion and UTF-8 validation, Qwen4 scale tensor size checks, tokenizer regex frame and file caps, Qwen27 slot 0 scope isolation, and server mailbox OOM handling (#12388).
-
-- perf(fitq2): hash shards in parallel during container open while preserving lowest-index error reporting (#12324).
 
 - flashnext: bit-exact Volta performance (qmmf, 1-warp experts, IPC P2P, TP=4 dense split) (#7888). Thanks to @jkyamog.
 
