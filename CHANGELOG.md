@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: add the opt-in SiOQ-Switch multi-model scheduler for `.sioq` checkpoints (`TF_SIOQ_SWITCH=1` with `--allow-switch`), with routing-cost, stats, config and bounded prefetch routes; when unset or `0`, serving, routes and auth are unchanged (#10998). Thanks to @gilby.
+
 - Lanes: hold only each conversation's newest idle-only warm pass, and at most 32 in all, so warm passes queued under steady traffic stay memory-bounded (#12161, Fixes #12160). Thanks to @laidick.
 
 - **Server (Agent Sessions)**: Automatically park idle agent sessions at turn boundaries and resume them bit-exactly (#11964).
