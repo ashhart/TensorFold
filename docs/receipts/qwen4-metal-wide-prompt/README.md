@@ -21,20 +21,19 @@ prompt's tokens are equal on both arms.
 
 ## Benches in `raw/`
 
-Per-chunk timings are trimmed; every rate and token hash is kept. `long4-prompts.json` is in
-[the small-row receipts](../qwen4-metal-small-row-decode/raw/long4-prompts.json), whose README lists the words changed
-in it since these runs.
+Per-chunk timings are trimmed; every rate and token hash is kept. The four long prompts are the
+ones in [the small-row receipts](../qwen4-metal-small-row-decode/README.md), which rebuild them from a commit and hashes.
 
 - `prefill-*.json`: `tools/bench_xpu_context.py` cold 2,048, 8,192, 32,768 and 65,504-token prompts with
   `--context 65536`, one run an arm. The first token's hash is equal on both arms at every length.
 - `exact-*.json`: `bench_concurrent.py --tokens 256 --temperatures 0,0.7 --levels 1,4 --alone --serial`, and
-  `exact-long-*.json` the same on the four ~4,900-token prompts in `long4-prompts.json` at 64 tokens. Token hashes are
+  `exact-long-*.json` the same on the four ~4,900-token long prompts at 64 tokens. Token hashes are
   the same on base and head in every cell; every reply equals its run alone and `"draft": false`.
 - `turns-*.json`: `bench_tail_turns.py --user-words 40`, nine turns on the head. With the prompt cache on, turns 2 to 9
   reuse about 4,900 tokens; every turn's token and output hashes equal a run with the cache off.
 - `decode-*.json`: `bench_openai.py --tokens 256 --reps 3 --temperatures 0,0.7`, run head, head without
   `TF_QWEN4_WIDE_PROMPT`, base, head.
-- `long4-*.json`: `bench_concurrent.py --prompts long4-prompts.json --levels 4 --tokens 32 --reps 2`, runs alternating
+- `long4-*.json`: `bench_concurrent.py --prompts PROMPTS --levels 4 --tokens 32 --reps 2`, runs alternating
   base, head, head, base.
 - `drafts-*.json`: head with and without `--no-drafts`, `bench_openai.py --tokens 256 --reps 3 --temperatures 0,0.7`,
   alternating off, on, off, on. Drafts are faster in every cell: code greedy 73.1, 73.3 against 57.6, 57.4 tok/s; chat
