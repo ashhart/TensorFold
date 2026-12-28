@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling2 CUDA forward scratch arena reuse**: pack 29 non-overlapping forward scratch slices into a single 256-byte-aligned arena buffer (`48 -> 20` allocations, ~`1.23 GB` lower transient allocation at `R=8192`) (#12419).
+
 - Harden chat-template recursion and UTF-8 validation, Qwen4 scale tensor size checks, tokenizer regex frame and file caps, Qwen27 slot 0 scope isolation, and server mailbox OOM handling (#12388).
 
 - flashnext: bit-exact Volta performance (qmmf, 1-warp experts, IPC P2P, TP=4 dense split) (#7888). Thanks to @jkyamog.
