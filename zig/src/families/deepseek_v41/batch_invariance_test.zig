@@ -490,9 +490,9 @@ test "dsv41 batch invariance: shared drafted rounds cap forwards at 16 rows unde
         var covered: usize = 0;
         for (ranges[0..nf]) |rg| {
             const total = rowtab.totalRows(mix[rg[0]..rg[1]]);
-            try testing.expect(total >= 1 and total <= rowtab.seg_max);
+            try testing.expect(total >= 1 and total <= 16);
             const bucket = rowtab.bucketRows(total, cap_inv).?;
-            try testing.expect(bucket <= rowtab.seg_max);
+            try testing.expect(bucket <= 16);
             covered += rg[1] - rg[0];
         }
         try testing.expectEqual(mix.len, covered);
