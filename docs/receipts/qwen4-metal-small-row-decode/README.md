@@ -45,8 +45,24 @@ The second head decode run was slower than the first; both base runs agree withi
 
 Run on the final code head `688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc`:
 
-- `long4-*.json`: `bench_concurrent.py --prompts long4-prompts.json --levels 4 --tokens 32 --reps 2`, prompt cache off.
-  (`raw/long4-prompts.json` entry `long-3` has third-party client and protocol names redacted from the copied README excerpt for repository hygiene; the recorded pre-rebase benchmark outputs in `long4-*.json` are untouched.)
+- `long4-*.json`: `bench_concurrent.py --prompts PROMPTS --levels 4 --tokens 32 --reps 2`, prompt cache off.
+  Each prompt is the first 9,000 characters of a page in this repository. `raw/long4-prompts.json` names the commit,
+  the pages and each prompt's SHA-256. To rebuild `PROMPTS`, from the repository root:
+
+  ```sh
+  python3 - > PROMPTS <<'PY'
+  import hashlib, json, subprocess
+  d = json.load(open("docs/receipts/qwen4-metal-small-row-decode/raw/long4-prompts.json"))
+  out = []
+  for p in d["prompts"]:
+      page = subprocess.check_output(["git", "show", d["commit"] + ":" + p["path"]]).decode()
+      text = d["prefix"] + page[: p["characters"]]
+      assert hashlib.sha256(text.encode()).hexdigest() == p["prompt_sha256"]
+      out.append({"name": p["name"], "kind": p["kind"], "prompt": text})
+  print(json.dumps(out))
+  PY
+  ```
+
 - `sampled-*.json`: `bench_concurrent.py --temperatures 0.7 --levels 1,4 --alone --serial`; every reply equals its
   run alone and `"draft": false` on both arms.
 - `drafts-*.json`: head with and without `--no-drafts`, `bench_openai.py --temperatures 0,0.7`, alternating. Drafts
@@ -57,4 +73,3 @@ Run on the final code head `688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc`:
 Only the M5 Max ran this. M1 to M4 are not run.
 
 Switch definitions: [environment.md](environment.md). Additional carry notes: [carry-notes.md](carry-notes.md).
-The historical `long-3` prompt excerpt also replaces two prohibited words with `local`; its output receipts are unchanged.

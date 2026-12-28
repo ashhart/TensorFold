@@ -246,3 +246,14 @@ test "small-row split: production constructor launches split and loads its own f
     controls.deinit();
     try t.expectEqual(@as(usize, 0), M.live);
 }
+
+test "small-row split: the kernel and its contract record hold the partials the planner fills" {
+    const declared = std.fmt.comptimePrint("threadgroup float part[{d}];", .{wo.split.partial_floats});
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, @embedFile("kernels/metal/core/weight_only_split.metal"), declared));
+    var records: usize = 0;
+    for (@import("core").contract.registry.all_metal) |record| if (std.mem.startsWith(u8, record.name, "weight-only tf_weight_only_split")) {
+        try t.expectEqual(@as(usize, wo.split.partial_floats * @sizeOf(f32)), record.tg_memory);
+        records += 1;
+    };
+    try t.expectEqual(@as(usize, 2), records);
+}
