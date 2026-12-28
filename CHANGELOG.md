@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: add bit-exact 12-bit exponent-windowed BF16 MoE expert GEMV prototype (#12293). Thanks to @discochuck.
+
 - hip: add bit-exact batched multi-vector BF16 LM-head GEMV prototype (#12292). Thanks to @discochuck.
 
 - Tokenizer: merge repeated `trainer_spec` and `normalizer_spec` records when parsing SentencePiece ModelProto files so later records update only the fields they set and BPE models are not misread as Unigram (#12326). Thanks to @joshuaswarren.
