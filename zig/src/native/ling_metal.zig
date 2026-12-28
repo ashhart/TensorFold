@@ -376,7 +376,7 @@ fn lingPolicy(
         return ling_policy_rdma[idx];
     }
     const row: PolicyRow = switch (routed) {
-        .bf16, .fp8 => ling_policy_rows.lossless,
+        .bf16, .fp8, .tfq6 => ling_policy_rows.lossless,
         .fitq2 => if (backbone == .fp8) ling_policy_rows.fp8_fitq2 else ling_policy_rows.bf16_fitq2,
         .exl3 => if (backbone == .fp8) ling_policy_rows.fp8_exl3 else ling_policy_rows.bf16_exl3,
     };
