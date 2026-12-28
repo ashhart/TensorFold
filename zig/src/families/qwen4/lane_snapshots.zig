@@ -39,7 +39,7 @@ pub fn Hooks(comptime A: type, comptime PC: type) type {
             const lane = try l.find(stream);
             const slot = lane.slot.?;
             if (!l.e.healthy()) return error.Qwen4EngineFailed;
-            if (slot.state.phase == .verified) try l.e.keep(slot, slot.state.rows);
+            if (slot.state.isVerified()) try l.e.keep(slot, slot.state.rows);
             if (slot.state.pos != at) return error.Qwen4SnapshotPhase;
             const snap = try l.a.create(Snap);
             snap.* = Snap.open(l.a, &slot.state, l.key, bytes(p, at)) catch |err| {

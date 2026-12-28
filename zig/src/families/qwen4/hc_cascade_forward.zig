@@ -123,16 +123,16 @@ pub fn makePlan(
     backend_kind: admission.Backend,
     base_weights: u64,
     hc_plan: Plan,
+    state_layout: state_layout_mod.Layout,
     o: admission.Options,
     p: *cfg.Problem,
 ) !admission.Plan {
     // Strictly 1.00x KV cache and 1.00x GDN state layout (no extra layer slots).
-    const layout = try state_layout_mod.Layout.of(c, o.capacity);
     return admission.Plan.makeWithLayout(
         c,
         backend_kind,
         try std.math.add(u64, base_weights, hc_plan.weight_bytes),
-        layout,
+        state_layout,
         hc_plan.scratch_bytes,
         o,
         p,

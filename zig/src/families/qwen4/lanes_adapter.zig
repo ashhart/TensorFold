@@ -153,12 +153,12 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 lane.filled = slot.state.pos;
                 if (s.images.len > 0) {
                     const vh = l.vision.?;
-                    slot.state.vision = vh.encode(vh.ctx, s, slot_idx, lane.filled) catch |err| {
+                    slot.state.setVision(vh.encode(vh.ctx, s, slot_idx, lane.filled) catch |err| {
                         vh.release(vh.ctx, slot_idx);
                         lane.* = .{};
                         l.e.release(slot) catch {};
                         return err;
-                    };
+                    });
                 }
                 if (l.mtp) |m| m.acquired(m.ptr, s, slot, restored);
                 if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
@@ -225,7 +225,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             };
             if (s.readout) |spec| {
                 const j = l.joint orelse return error.ReadoutsUnsupported;
-                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.vision, &lane.borrowed_rows);
+                if (lane.decision == null) lane.decision = try j.open(j.ptr, spec, s.prompt(), lane.slot.?.state.visionValue(), &lane.borrowed_rows);
                 // The complete record drives its own recurrence tiles independently of prefix-cache cuts.
                 const clef = @import("metal_clef.zig");
                 if (comptime clef.tiled and @hasDecl(E.Gpu, "has_clef") and E.Gpu.has_clef) {
@@ -251,8 +251,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
                 const capture = E.NoDraw{ .decision_rows = if (lane.decision != null) &decision_rows else null };
                 if (@hasDecl(E, "forwardRowsPrefill")) {
-                    try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, skip_taps, capture, &problem);
-                } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, capture, &problem);
+                    try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end], .commit_mode = .full_or_zero }}, head_rows, apply_bridges, skip_taps, capture, &problem);
+                } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end], .commit_mode = .full_or_zero }}, head_rows, apply_bridges, capture, &problem);
             }
             if (lane.decision) |st| {
                 const j = l.joint.?;
@@ -351,7 +351,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                         }
                     }
                 }
-                const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens }};
+                const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens, .commit_mode = .full_or_zero }};
                 if (!use_coupled and isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
                     try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});
                     try l.e.forwardGreedy(&segs, l.d.output, l.outputOffset(lane), &problem);
@@ -370,7 +370,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     try c.l.d.draw(x, c.l.outputOffset(c.lane), &.{c.position}, c.lane.stream.?.sampling, &.{});
                 }
             };
-            try l.e.forwardMode(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, true, Draw{ .l = l, .lane = lane, .position = pos }, &problem);
+            try l.e.forwardMode(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens, .commit_mode = .full_or_zero }}, true, Draw{ .l = l, .lane = lane, .position = pos }, &problem);
             try l.e.keep(lane.slot.?, 1);
             return handle;
         }
@@ -400,7 +400,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 const n = w.rows();
                 for (windows[0..i]) |prior| if (prior.stream == w.stream) return error.Qwen4DuplicateStream;
                 const state = &lane.slot.?.state;
-                if (state.phase != .ready and state.phase != .verified) return error.Qwen4StatePhase;
+                if (state.phase != .ready and !state.isVerified()) return error.Qwen4StatePhase;
                 if (n > state.layout.capacity - state.pos) return error.Qwen4StateCapacity;
                 if (w.pending >= l.e.c.vocab) return error.TokenOutOfRange;
                 for (w.tokens) |token| if (token >= l.e.c.vocab) return error.TokenOutOfRange;
@@ -414,7 +414,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 try @import("draw_inputs.zig").check(l.e.c.vocab, w.positions, w.stream.sampling, w.masks);
                 tokens[count] = w.pending;
                 @memcpy(tokens[count + 1 ..][0..w.tokens.len], w.tokens);
-                segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n] };
+                segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n], .commit_mode = .arbitrary_prefix };
                 count += n;
             }
             const utq_scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setUtqVerify");
@@ -454,7 +454,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                             try c.l.d.drawCoupledVerify(x, c.rows, c.wins, c.drafts, c.l.coupled_pens.slice(), c.masks);
                         }
                     };
-                    for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
+                    for (segments[0..windows.len]) |seg| if (seg.state.isVerified()) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
                     var problem: cfg.Problem = .{};
                     try l.e.forwardMode(segments[0..windows.len], true, CoupledDraw{
                         .l = l,
@@ -498,7 +498,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 }
             };
             // A lone fully accepted window needs no keep callback; settle it before reusing its saved row frames.
-            for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
+            for (segments[0..windows.len]) |seg| if (seg.state.isVerified()) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
             var problem: cfg.Problem = .{};
             // Target verify only (fused greedy too); prefill or drafter passes can share these shapes.
             const scoped = E.Gpu.kind == .cuda and @hasDecl(E.Gpu, "setVerifyProjection");

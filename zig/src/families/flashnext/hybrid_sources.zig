@@ -66,7 +66,7 @@ pub const Gdn = struct {
             \\}
             \\
         ,
-            \\        if (state_out != nullptr) {
+            \\        if (state_out != nullptr && (STATE_STRIDE != 0 || r + 1 == rows)) {
             \\#pragma unroll
             \\            for (int j = 0; j < 4; ++j)
             \\#pragma unroll
