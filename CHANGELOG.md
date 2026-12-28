@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
+
 - CUDA graphs: when the device runs out of memory during a capture, drop the graphs unused for longest and try once more, and pause new captures after a failed one instead of turning graphs off for the rest of the run (#12200). Thanks to @nvmmonkey.
 
 - Server: gate `/v1/sessions/*` behind opt-in `--session-dir` with validated names, explicit `[admin]` scope, exclusive `0600` no-symlink I/O, and `--confidential` refusal; close connections on unread request bodies, trim framing headers with RFC 9110 OWS only, and bound receipt float conversions.
