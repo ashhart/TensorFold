@@ -175,26 +175,26 @@ pub const Link = struct {
         var refused: ?Fault = null;
         var arrived: usize = 0;
         var linger_until: u64 = 0;
+        // unproven connections prove side by side: one that stalls holds no rank out of the group
+        var gate: auth.gate.Gate = .{ .listen = server, .secret = secret, .allowed = &.{.rocm}, .name = "hip: the ranks' link" };
+        defer gate.deinit();
         while (arrived < l.world - 1) {
             const left = formation_until -| auth.nowMs();
             if (left == 0) {
                 if (refused != null) break;
                 return error.LinkClosed;
             }
-            const wait: i32 = @intCast(@min(left, if (refused == null) @as(u64, std.math.maxInt(i32)) else @min(linger_until -| auth.nowMs(), linger_ms)));
-            const maybe_fd = try accept(server, wait);
-            if (maybe_fd == null) {
-                if (refused != null) break;
-                return error.LinkClosed;
-            }
-            const fd = maybe_fd.?;
+            const wait = if (refused == null) left else @min(left, linger_until -| auth.nowMs(), linger_ms);
             // a connection that proves no key takes no place and hears no answer: it is closed and the wait goes on
-            const who = auth.accept(fd, secret, &.{.rocm}, formation_until -| auth.nowMs()) catch |e| {
-                var at: [64]u8 = undefined;
-                std.log.warn("hip: a connection from {s} to the ranks' link proved no key and is ignored: {s}", .{ auth.peerText(fd, &at), auth.explain(e) orelse @errorName(e) });
-                _ = posix.system.close(fd);
-                continue;
+            const got = gate.next(auth.nowMs() +| wait) catch |e| switch (e) {
+                error.RankAuthTimeout => {
+                    if (refused != null) break;
+                    return error.LinkClosed;
+                },
+                error.AcceptFailed => return error.SocketFailed,
             };
+            const fd = got.fd;
+            const who = got.proven;
             const from = Peer.init(fd, &who.session, false, secret.keyed) catch {
                 _ = posix.system.close(fd);
                 continue;
@@ -361,23 +361,7 @@ fn tell(to: Peer, f: Fault) void {
     to.deinit();
 }
 
-/// The next rank to connect, or null when none came within `ms` (negative: wait for one).
-fn accept(server: posix.socket_t, ms: i32) Error!?posix.socket_t {
-    var fds = [_]posix.pollfd{.{ .fd = server, .events = posix.POLL.IN, .revents = 0 }};
-    while (true) {
-        const n = posix.system.poll(&fds, 1, ms);
-        switch (posix.errno(n)) {
-            .SUCCESS => if (n == 0) return null else break,
-            .INTR => {},
-            else => return error.SocketFailed,
-        }
-    }
-    const rc = posix.system.accept(server, null, null);
-    if (posix.errno(rc) != .SUCCESS) return error.SocketFailed;
-    const fd: posix.socket_t = @intCast(rc);
-    return fd;
-}
-
+/// A new TCP socket with Nagle's delay off, so each small handshake message goes out at once.
 fn socket() Error!posix.socket_t {
     const rc = posix.system.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (posix.errno(rc) != .SUCCESS) return error.SocketFailed;

@@ -211,24 +211,23 @@ pub const Peers = struct {
             var seen: [max_world]bool = @splat(false);
             var joined: usize = 0;
             errdefer out.closeAll();
+            // unproven connections prove side by side: one that stalls holds no rank out of the group
+            var gate: auth.gate.Gate = .{ .listen = fd, .secret = secret, .allowed = &.{.flashnext}, .name = "flashnext" };
+            defer gate.deinit();
             while (joined < world - 1) {
-                try wait(fd, p.POLL.IN, until);
-                const peer = std.c.accept4(fd, null, null, p.SOCK.NONBLOCK | p.SOCK.CLOEXEC);
-                switch (p.errno(peer)) {
-                    .SUCCESS => {
-                        if (provenRank(peer, world, secret, until)) |peer_rank| {
-                            if (!seen[peer_rank]) {
-                                seen[peer_rank] = true;
-                                out.fds[peer_rank - 1] = .{ .fd = peer };
-                                joined += 1;
-                                continue;
-                            }
-                        }
-                        _ = std.c.close(peer);
-                    },
-                    .INTR, .AGAIN => continue,
-                    else => return error.RankAccept,
+                const got = gate.next(auth.nowMs() +| msLeft(until)) catch |e| return switch (e) {
+                    error.RankAuthTimeout => error.RankTimeout,
+                    error.AcceptFailed => error.RankAccept,
+                };
+                if (provenRank(got.fd, world, got.proven)) |peer_rank| {
+                    if (!seen[peer_rank]) {
+                        seen[peer_rank] = true;
+                        out.fds[peer_rank - 1] = .{ .fd = got.fd };
+                        joined += 1;
+                        continue;
+                    }
                 }
+                _ = std.c.close(got.fd);
             }
             return out;
         }
@@ -261,14 +260,11 @@ fn msLeft(until: u64) u64 {
     return (until -| now()) / std.time.ns_per_ms;
 }
 
-/// Rank 0: returns the authenticated follower rank in 1..world-1, or null when authentication or world fails.
-fn provenRank(peer: p.socket_t, world: usize, secret: *const auth.Secret, until: u64) ?usize {
+/// Rank 0: the proven follower's rank in 1..world-1 with its socket made a link's, or null when its world differs.
+fn provenRank(peer: p.socket_t, world: usize, who: auth.Proven) ?usize {
+    const flags = std.c.fcntl(peer, p.F.GETFL);
+    if (flags < 0 or std.c.fcntl(peer, p.F.SETFL, flags | @as(c_int, @bitCast(@as(u32, @bitCast(p.O{ .NONBLOCK = true }))))) < 0) return null;
     noDelay(peer) catch return null;
-    const who = auth.accept(peer, secret, &.{.flashnext}, msLeft(until)) catch |e| {
-        var at: [64]u8 = undefined;
-        std.log.warn("flashnext: a connection from {s} proved no key and is ignored: {s}", .{ auth.peerText(peer, &at), auth.explain(e) orelse @errorName(e) });
-        return null;
-    };
     if (who.world != world or who.rank == 0 or who.rank >= world) return null;
     return who.rank;
 }

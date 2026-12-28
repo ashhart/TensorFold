@@ -18,6 +18,8 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
         .optimize = .Debug,
         .link_libc = true,
     }) });
+    // the key files it writes for the server are made owner-only on Windows by the server's own ACL helper
+    golden_check.root_module.addImport("file_acl", b.createModule(.{ .root_source_file = b.path("zig/src/server/file_acl.zig"), .target = target }));
     const all = b.step("test-golden", "Frozen parity answers and native HTTP security goldens");
     for ([_][]const u8{ "cases.json", "security-cases.json" }) |file| {
         const run = b.addRunArtifact(golden_check);

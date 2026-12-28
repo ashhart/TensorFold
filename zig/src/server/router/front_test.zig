@@ -337,3 +337,41 @@ test "serve --router: execution_witness requires read or admin scope on completi
         }
     }
 }
+
+test "serve --router: the child learns each request's client key and scopes, and a client's own caller headers are dropped" {
+    var file = try @import("../auth_scope_test.zig").KeyFile.init("app[inference]: infer-secret\nops[admin]: admin-secret\n");
+    defer file.deinit();
+    var h: Harness = .{};
+    const a = h.arena.allocator();
+    const ok = try fake.jsonReply(a, "200 OK", "{\"ok\": true}");
+    try h.startWithKeyFile(&.{.{ .id = "alpha", .routes = &.{try route(a, "/v1/completions", &.{ ok, ok, ok })} }}, 1, file.path);
+    defer h.deinit();
+    const spoof = "X-TensorFold-Caller-Scopes: 04\r\nx-tensorfold-caller-key: " ++ "0000000000000000000000000000000000000000000000000000000000000000" ++ "\r\nX-TensorFold-Caller-Other: 1\r\n";
+    const alpha = h.children.items[0].server;
+    for ([_][]const u8{ "infer-secret", "admin-secret" }, [_][]const u8{ "11", "14" }) |key, scopes| {
+        const authz = try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n{s}", .{ key, spoof });
+        try t.expectEqual(@as(u16, 200), status(try h.exchange(try post(a, "/v1/completions", "{\"model\": \"alpha\"}", authz))));
+        const last = alpha.count() - 1;
+        const head = alpha.request(last).head;
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(key, &digest, .{});
+        try t.expectEqualStrings(scopes, alpha.header(last, "x-tensorfold-caller-scopes").?);
+        try t.expectEqualStrings(&std.fmt.bytesToHex(digest, .lower), alpha.header(last, "x-tensorfold-caller-key").?);
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, head, "X-TensorFold-Caller-Scopes:"));
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, head, "X-TensorFold-Caller-Key:"));
+        try t.expect(std.mem.indexOf(u8, head, "0000000000000000000000000000000000000000000000000000000000000000") == null and alpha.header(last, "x-tensorfold-caller-other") == null);
+        try t.expect(std.mem.indexOf(u8, head, key) == null);
+    }
+}
+
+test "serve --router: without router keys every request reaches the child as an unscoped caller with no key" {
+    var h: Harness = .{};
+    const a = h.arena.allocator();
+    try h.start(&.{.{ .id = "alpha", .routes = &.{try route(a, "/v1/completions", &.{try fake.jsonReply(a, "200 OK", "{\"ok\": true}")})} }}, 1, &.{});
+    defer h.deinit();
+    const spoof = "X-TensorFold-Caller-Scopes: 01\r\nX-TensorFold-Caller-Key: " ++ "abababababababababababababababababababababababababababababababab" ++ "\r\n";
+    try t.expectEqual(@as(u16, 200), status(try h.exchange(try post(a, "/v1/completions", "{\"model\": \"alpha\"}", spoof))));
+    const alpha = h.children.items[0].server;
+    try t.expectEqualStrings("04", alpha.header(alpha.count() - 1, "x-tensorfold-caller-scopes").?);
+    try t.expectEqualStrings("-", alpha.header(alpha.count() - 1, "x-tensorfold-caller-key").?);
+}

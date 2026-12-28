@@ -57,6 +57,8 @@ test {
     _ = @import("auth_scope_test.zig");
     _ = @import("family_sampling.zig");
     _ = @import("auth_scope_http_test.zig");
+    _ = @import("router_caller_test.zig");
+    _ = @import("file_acl.zig");
     _ = @import("page_headers_test.zig");
     _ = @import("request_id.zig");
     _ = @import("request_id_test.zig");
@@ -562,9 +564,6 @@ test {
 
 test {
     _ = @import("slide_pin_cli.zig");
-}
-
-test {
     _ = @import("slide_usage_live_test.zig");
     _ = @import("copy_codec.zig");
     _ = @import("tool_boilerplate_draft_test.zig");
@@ -577,9 +576,6 @@ test {
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");
     _ = @import("sleep_wake_wiring_test.zig");
-}
-
-test {
     _ = @import("stream_tool_endpoint_test.zig");
     _ = @import("stream_tool_wire_test.zig");
     _ = @import("stream_tool_order_test.zig");

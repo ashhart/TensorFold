@@ -20,6 +20,8 @@ pub fn admitWithSwitch(store: ?*auth.Store, conn: *http_conn.Conn, a: Allocator,
         conn.key_label = m.label;
         conn.key_digest = m.digest;
         conn.key_scopes = m.scopes;
+        // under its router's key a child serves the client the router admitted, with that key's scopes and digest
+        @import("router_caller.zig").apply(conn, keys.isRouterKey(m.digest));
     }
     if (!auth.gatedRequest(conn.method, conn.path, keys.metrics_open)) return true;
     const path = auth.routePath(conn.path);
