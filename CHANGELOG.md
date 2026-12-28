@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
+
 - Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
 
 - CUDA graphs: when the device runs out of memory during a capture, drop the graphs unused for longest and try once more, and pause new captures after a failed one instead of turning graphs off for the rest of the run (#12200). Thanks to @nvmmonkey.
