@@ -1489,6 +1489,10 @@ and the sink), from rows of one to four keys, the window filling and the first c
 is 1, with 2^15, 3/16 and -2^15 at three positions all rows see and 1/16 elsewhere, so each output is 1/16 and its sums
 exact (`ernie5_5-hca-attn`; three controls: the sinks left out, the sinks times the scale, and the compressed rows not
 counted).
+Lists of at most 512 keys take one launch: `tf_ernie55_hca_rows` runs the same tiles up to the one of a row's last key
+and merges the sink itself. It must give the two launches' bytes, non-finite outputs included, at the shapes above that
+fit one chunk, a single row of 512 keys and a rank's 1,024 rows of a prompt chunk (`ernie5_5-hca-attn` too; two
+controls: the sinks left out, and every list one key short).
 
 CUDA also checks ERNIE 5.5's VHA (`ernie5_5/hca.cu`, `tf_ernie55_vha`): each dim of a token's 64 attention heads mixed as
 o + V (U^T o) at rank 16, z = U^T o over heads 0 to 31 and 32 to 63, each from 0, the two added once (as two ranks'

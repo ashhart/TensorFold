@@ -494,7 +494,6 @@ pub const Model = struct {
         const input = m.h + start;
         const output = m.x + start;
         const width = m.store.width();
-        const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         if (li == 0) {
             try forward.mhcBroadcast(k, s, c, wl.hyper[0], m.mixAt(offset), m.e + start, m.res[0] + start * c.hc.streams, input, n);
         } else {
@@ -509,7 +508,7 @@ pub const Model = struct {
                 b.st = h.st;
                 b.pos = m.posv + p0 * 4;
                 b.block_pos = m.posv + state.blocks(p0, n).first * hca_cuda.hca.ratio * 4;
-                const l: forward.Lists = .{ .w = width, .nch = nch };
+                const l: forward.Lists = .{ .w = width, .nch = hca_cuda.hca.chunks(@min(width, hca_cuda.hca.keys(p0 + n - 1))) };
                 if (!m.split) {
                     try forward.hcaAttention(k, s, c, &wl.attention.hca, m.store, b, input, output, p0, n, l);
                 } else split_hca: {
