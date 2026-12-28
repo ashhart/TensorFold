@@ -1,4 +1,4 @@
-//! TFQ6 A16 dense decode under the contract on CUDA: every row of a window bit-equal to its single-row launch.
+//! TFQ6 dense decode under the contract on CUDA, A16 and 6-bit A8: a window's rows bit-equal to single-row launches.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -33,6 +33,24 @@ const served = [_]c.Shape{
     sh(8, 4096, 640),  sh(3, 16384, 512), sh(11, 640, 2048), sh(7, 1024, 1000),
 };
 
+/// Full GLM's o_proj on a rank of three, then smaller matrices to reach every row count, one with a padded output.
+const projected = [_]c.Shape{
+    sh(8, 6144, 5632), sh(1, 6144, 5376), sh(2, 640, 1024), sh(3, 1000, 2048), sh(4, 640, 512), sh(5, 512, 1024), sh(6, 256, 640),
+};
+
+fn projection(control: bool) c.Spec {
+    return .{
+        .name = if (control) "control: tfq6 A8 projection's columns summed in two slices, posing as its rows' single-row launches" else "cuda tfq6 A8 projection at 6 bits, 1-8 rows (tf_tfq6_project_a8_m1 to _m8)",
+        .accum = .none,
+        .depth = depth,
+        .out = .f32,
+        .replaces = "each row's single-row tf_tfq6_decode_a8_r12 launch",
+        .nan = .{ .stated = rule },
+        .tiles = .{ .{ .size = 8 }, .{}, .{} },
+        .served = &projected,
+    };
+}
+
 pub fn spec(rate: u32, control: bool) c.Spec {
     return .{
         .name = if (control) "control: tfq6 A16 decode with main's row-count split posing as its rows' single-row launches" else if (rate == 8) "cuda tfq6 A16 decode at rate 8, 2-16 rows (tf_tfq6_decode_a16_rows_r8)" else "cuda tfq6 A16 decode at rate 10, 2-16 rows (tf_tfq6_decode_a16_rows_r10)",
@@ -53,6 +71,7 @@ pub const Case = struct {
     k6: *tf6.Kernels,
     rate: u32 = 8,
     control: bool = false,
+    a8: bool = false,
     shape: c.Shape = undefined,
     words: []u32 = &.{},
     scales: []u16 = &.{},
@@ -79,7 +98,7 @@ pub const Case = struct {
     }
 
     pub fn kernel(self: *Case) g.Kernel {
-        return .{ .spec = spec(self.rate, self.control), .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null };
+        return .{ .spec = if (self.a8) projection(self.control) else spec(self.rate, self.control), .ctx = self, .vt = &vt, .control = if (self.control) .shapes else null };
     }
 
     pub const vt = g.hooks(Case);
@@ -135,29 +154,42 @@ pub const Case = struct {
             .orig_n = @intCast(shape.n),
             .orig_k = @intCast(shape.k),
             .rate_x2 = @intCast(self.rate),
+            .flags = if (self.a8) fmt.flag_a8_hadamard else 0,
         };
         self.xd = try self.rig.input(std.mem.sliceAsBytes(self.x));
-        self.out = try self.rig.output(shape.rows * shape.n * 2);
-        self.base = try self.rig.scratch(shape.rows * shape.n * 2);
+        self.out = try self.rig.output(self.count() * self.width());
+        self.base = try self.rig.scratch(self.count() * self.width());
         return true;
     }
 
     pub fn run(self: *Case) !void {
         const s = self.shape;
-        if (self.control) {
+        if (self.a8) {
+            if (self.control) try self.singles(self.out, 2) else try self.k6.projectA8(self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, false, true);
+        } else if (self.control) {
             try self.k6.matvecDecodeA16(self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, 0, false, false);
         } else try self.k6.matvecDecodeA16Rows(self.rig.s, self.w, self.xd, s.k, self.out, s.n, s.rows, 0, false, false);
         try self.rig.s.synchronize();
     }
 
+    /// A8: each row alone through the one-row kernel, its columns in `slices`.
+    fn singles(self: *Case, out: u64, slices: u32) !void {
+        const s = self.shape;
+        const k = self.k6;
+        for (0..s.rows) |r| {
+            try k.launchFwhtA8(self.rig.s, self.xd + r * s.k * 2, self.w.su, k.x_i8.?.ptr, k.x_sc.?.ptr, self.w.k, self.w.orig_k, s.k, 1, false);
+            try k.matvecDecodeA8FromQuant(self.rig.s, self.w, k.x_i8.?.ptr, k.x_sc.?.ptr, out + r * s.n * 4, s.n, 1, slices, true);
+        }
+    }
+
     /// Each row alone through the one-row kernel: the bytes a solo request's row gets.
     pub fn replaced(self: *Case) ![]const u8 {
         const s = self.shape;
-        for (0..s.rows) |r| {
+        if (self.a8) try self.singles(self.base, 1) else for (0..s.rows) |r| {
             try self.k6.matvecDecodeA16(self.rig.s, self.w, self.xd + r * s.k * 2, s.k, self.base + r * s.n * 2, s.n, 1, 0, false, false);
         }
         try self.rig.s.synchronize();
-        return self.rig.bytes(self.base, s.rows * s.n * 2);
+        return self.rig.bytes(self.base, self.count() * self.width());
     }
 
     /// Gate 1: the single-row launches' bytes, with some output non-finite to prove the planted values reach it.
@@ -167,12 +199,16 @@ pub const Case = struct {
         defer a.free(got);
         const want = try self.replaced();
         if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from the single-row launches'", .{ at, got.len });
-        for (0..self.count()) |i| if (c.classOf(c.read(.bf16, got, i)) != .finite) return null;
+        for (0..self.count()) |i| if (c.classOf(c.read(if (self.a8) .f32 else .bf16, got, i)) != .finite) return null;
         return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
     }
 
     pub fn count(self: *Case) usize {
         return self.shape.rows * self.shape.n;
+    }
+
+    fn width(self: *Case) usize {
+        return if (self.a8) 4 else 2;
     }
 
     /// The decoded int8 weights `[n, k]` (padded sizes) before the rotations, without the block scales.
@@ -259,18 +295,18 @@ pub const Case = struct {
     }
 };
 
-/// The rows kernel at rates 8 and 10, and the control: main's row-count split, red at gate 3.
+/// The A16 rows kernel at rates 8 and 10, the 6-bit A8 projection, and a control of each, red at gate 3.
 pub const Set = struct {
     k6: tf6.Kernels,
-    cases: [3]Case = undefined,
+    cases: [5]Case = undefined,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
         errdefer gpu.gpa.destroy(set);
         set.k6 = try tf6.Kernels.load(gpu.d);
         errdefer set.k6.unload();
-        try set.k6.reserve(0, 16 * 32768); // 16 rows at n x split-K of 32,768 floats
-        for (&set.cases, [_]u32{ 8, 10, 8 }, 0..) |*cs, rate, i| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k6 = &set.k6, .rate = rate, .control = i == 2 };
+        try set.k6.reserve(16 * 8192, 16 * 32768); // 16 rows of 8,192 codes, and at n x split-K of 32,768 floats
+        for (&set.cases, [_]u32{ 8, 10, 8, 12, 12 }, 0..) |*cs, rate, i| cs.* = .{ .rig = .{ .gpu = gpu, .s = s }, .k6 = &set.k6, .rate = rate, .control = i == 2 or i == 4, .a8 = i > 2 };
         for (&set.cases) |*cs| try list.append(a, cs.kernel());
         return set;
     }
