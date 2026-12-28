@@ -5,7 +5,9 @@ const Allocator = std.mem.Allocator;
 /// Segments shorter than this are tokenized each time: their lookup would cost about what their encode does.
 pub const min_bytes = 64;
 
-const Entry = struct { text: []u8, first: bool, ids: []u32, previous: ?u64 = null, next: ?u64 = null };
+const Entry = struct { text: []u8, kind: Kind, ids: []u32, previous: ?u64 = null, next: ?u64 = null };
+/// Start-of-text and ordinary masked segments can encode the same spelling differently.
+pub const Kind = packed struct(u8) { first: bool = false, ordinary: bool = false, _: u6 = 0 };
 /// Bytes a kept segment costs beyond its text and ids: its entry and its key in the map.
 pub const overhead = @sizeOf(Entry) + @sizeOf(u64);
 
@@ -41,11 +43,15 @@ pub const Memo = struct {
 
     /// Appends `text`'s kept ids to `ids` and returns true, or returns false when none are kept.
     pub fn append(m: *Memo, text: []const u8, first: bool, a: Allocator, ids: *std.ArrayList(u32)) !bool {
+        return m.appendAs(text, .{ .first = first }, a, ids);
+    }
+
+    pub fn appendAs(m: *Memo, text: []const u8, kind: Kind, a: Allocator, ids: *std.ArrayList(u32)) !bool {
         m.lock();
         defer m.unlock();
-        const k = key(text, first);
+        const k = key(text, kind);
         const e = m.map.get(k) orelse return false;
-        if (e.first != first or !std.mem.eql(u8, e.text, text)) return false;
+        if (e.kind != kind or !std.mem.eql(u8, e.text, text)) return false;
         try ids.appendSlice(a, e.ids);
         m.touch(k);
         m.hits +|= 1;
@@ -54,19 +60,23 @@ pub const Memo = struct {
 
     /// Copies a completed segment; concurrent duplicate saves retain the existing copy and refresh its recency.
     pub fn put(m: *Memo, text: []const u8, first: bool, ids: []const u32) void {
+        return m.putAs(text, .{ .first = first }, ids);
+    }
+
+    pub fn putAs(m: *Memo, text: []const u8, kind: Kind, ids: []const u32) void {
         const size = bytes(text.len, ids.len) orelse return;
         if (size > m.cap) return;
-        const k = key(text, first);
+        const k = key(text, kind);
         m.lock();
-        const present = m.same(k, text, first);
+        const present = m.same(k, text, kind);
         if (present) m.touch(k);
         m.unlock();
         if (present) return;
         const copy = m.gpa.dupe(u8, text) catch return;
-        const e: Entry = .{ .text = copy, .first = first, .ids = m.gpa.dupe(u32, ids) catch return m.gpa.free(copy) };
+        const e: Entry = .{ .text = copy, .kind = kind, .ids = m.gpa.dupe(u32, ids) catch return m.gpa.free(copy) };
         m.lock();
         defer m.unlock();
-        if (m.same(k, text, first)) {
+        if (m.same(k, text, kind)) {
             m.touch(k);
             return free(m.gpa, e);
         }
@@ -78,9 +88,9 @@ pub const Memo = struct {
         m.held += size;
     }
 
-    fn same(m: *const Memo, k: u64, text: []const u8, first: bool) bool {
+    fn same(m: *const Memo, k: u64, text: []const u8, kind: Kind) bool {
         const e = m.map.get(k) orelse return false;
-        return e.first == first and std.mem.eql(u8, e.text, text);
+        return e.kind == kind and std.mem.eql(u8, e.text, text);
     }
 
     fn unlink(m: *Memo, k: u64) void {
@@ -119,8 +129,8 @@ pub const Memo = struct {
     }
 };
 
-fn key(text: []const u8, first: bool) u64 {
-    return std.hash.Wyhash.hash(@intFromBool(first), text);
+fn key(text: []const u8, kind: Kind) u64 {
+    return std.hash.Wyhash.hash(@as(u8, @bitCast(kind)), text);
 }
 
 fn free(gpa: Allocator, e: Entry) void {

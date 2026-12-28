@@ -148,6 +148,42 @@ test "a template-only normalized match in a mixed gap keeps its added id" {
     try t.expectEqualSlices(u32, try tokenizer.encode(a, "<S>a"), try tokenizer.encodeMasked(a, "<S>a", &.{.{ 3, 4 }}));
 }
 
+test "a chat whose role tokens are normalized keeps its messages in the memo, whatever they spell" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var kept = try fixture(a, true, false);
+    defer kept.deinit();
+    kept.memo = try tok.Memo.create(a, 1 << 20);
+    var fresh = try fixture(a, true, false);
+    defer fresh.deinit();
+    const special = kept.specialTokenId("<S>").?;
+    // DeepSeek's shape: the template writes <S> before each message, and the second message spells <S> itself
+    var text: std.ArrayList(u8) = .empty;
+    var spans: std.ArrayList(tok.Span) = .empty;
+    for ([_]u8{ 'x', 'y', 'z' }, 0..) |c, turn| {
+        try text.appendSlice(a, "<S>");
+        const from = text.items.len;
+        try text.appendNTimes(a, c, 90);
+        if (turn == 1) try text.appendSlice(a, "<S>");
+        try text.appendNTimes(a, c, 90);
+        try spans.append(a, .{ from, text.items.len });
+        const before = kept.memo.?.hits;
+        const ids = try kept.encodeMasked(a, text.items, spans.items);
+        try t.expectEqualSlices(u32, try fresh.encodeMasked(a, text.items, spans.items), ids);
+        try t.expectEqual(turn + 1, std.mem.count(u32, ids, &.{special})); // the template's own, never the message's
+        try t.expectEqual(before + turn, kept.memo.?.hits); // every earlier message, not the new one
+        // the same render again (a turn renders its chat up to four times): nothing is tokenized
+        _ = try kept.encodeMasked(a, text.items, spans.items);
+        try t.expectEqual(before + 2 * turn + 1, kept.memo.?.hits);
+    }
+    // the second message without its mask is read whole: its <S> is the token, and the kept ordinary reading is not used
+    const second = text.items[spans.items[1][0]..spans.items[1][1]];
+    const open = try kept.encode(a, second);
+    try t.expectEqualSlices(u32, try fresh.encode(a, second), open);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u32, open, &.{special}));
+}
+
 test "a request gap with no normalized added spelling takes the memo path" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();

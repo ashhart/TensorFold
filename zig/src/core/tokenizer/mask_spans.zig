@@ -99,3 +99,29 @@ pub fn apply(n: *const steps.Normalizer, ctx: *steps.Context, s: []const u8, zer
         else => return n.apply(ctx, s, zero),
     }
 }
+
+/// Lossy UTF-8 replacement keeps unchanged byte offsets and marks replacements that consume request bytes.
+pub fn validMasked(a: std.mem.Allocator, text: []const u8, spans: []const Span) std.mem.Allocator.Error!struct { text: []const u8, spans: []const Span } {
+    if (std.unicode.utf8ValidateSlice(text)) return .{ .text = text, .spans = spans };
+    var out: std.ArrayList(u8) = .empty;
+    var mapped: std.ArrayList(Span) = .empty;
+    var at: usize = 0;
+    var cursor: usize = 0;
+    while (at < text.len) {
+        const step = unicode.scan(text, at);
+        const offset = out.items.len;
+        if (step.cp == null) try out.appendSlice(a, "\u{fffd}") else try out.appendSlice(a, text[at..][0..step.len]);
+        while (cursor < spans.len and spans[cursor][1] <= at) cursor += 1;
+        var j = cursor;
+        while (j < spans.len and spans[j][0] < at + step.len) : (j += 1) {
+            const p = spans[j];
+            const from = if (step.cp == null) offset else offset + @max(at, p[0]) - at;
+            const to = if (step.cp == null) out.items.len else offset + @min(at + step.len, p[1]) - at;
+            if (mapped.items.len > 0 and mapped.items[mapped.items.len - 1][1] >= from) {
+                mapped.items[mapped.items.len - 1][1] = @max(mapped.items[mapped.items.len - 1][1], to);
+            } else try mapped.append(a, .{ from, to });
+        }
+        at += step.len;
+    }
+    return .{ .text = out.items, .spans = mapped.items };
+}

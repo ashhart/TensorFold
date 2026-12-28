@@ -257,21 +257,7 @@ pub fn replySpans(srv: *Server, cx: *Cx, prompt: []const u32) errors.Refused![]c
     if (srv.eos.len == 0) return &.{};
     var probe: Cx = .{ .a = cx.a, .clear_thinking = cx.clear_thinking, .named_effort = cx.named_effort, .template_fields = cx.template_fields }; // a template that refuses the probe leaves the request without spans, not failed
     const openers = [2][]const u32{ generationPrompt(srv, &probe, false) catch &.{}, generationPrompt(srv, &probe, true) catch &.{} };
-    var spans: std.ArrayList([2]u32) = .empty;
-    var i: usize = 0;
-    while (i < prompt.len) {
-        var start: ?usize = null;
-        var at_min: usize = prompt.len;
-        for (openers) |o| if (o.len > 0) if (std.mem.indexOfPos(u32, prompt, i, o)) |at| if (at < at_min) {
-            at_min = at;
-            start = at + o.len;
-        };
-        const first = start orelse break;
-        const end = std.mem.indexOfAnyPos(u32, prompt, first, srv.eos) orelse break;
-        try spans.append(cx.a, .{ @intCast(first), @intCast(end + 1) });
-        i = end + 1;
-    }
-    return spans.items;
+    return @import("reply_spans.zig").spansBetween(cx.a, prompt, openers, srv.eos);
 }
 
 /// A request's prompt (raw text or ids, else the chat template's) and its marks; an exact memo hit is the same result.

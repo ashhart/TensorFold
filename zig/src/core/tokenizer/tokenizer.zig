@@ -61,32 +61,6 @@ pub const IdTable = struct {
     }
 };
 
-/// Lossy UTF-8 replacement keeps unchanged byte offsets and marks replacements that consume request bytes.
-fn validMasked(a: Allocator, text: []const u8, spans: []const Span) Allocator.Error!struct { text: []const u8, spans: []const Span } {
-    if (std.unicode.utf8ValidateSlice(text)) return .{ .text = text, .spans = spans };
-    var out: std.ArrayList(u8) = .empty;
-    var mapped: std.ArrayList(Span) = .empty;
-    var at: usize = 0;
-    var cursor: usize = 0;
-    while (at < text.len) {
-        const step = unicode.scan(text, at);
-        const offset = out.items.len;
-        if (step.cp == null) try out.appendSlice(a, "\u{fffd}") else try out.appendSlice(a, text[at..][0..step.len]);
-        while (cursor < spans.len and spans[cursor][1] <= at) cursor += 1;
-        var j = cursor;
-        while (j < spans.len and spans[j][0] < at + step.len) : (j += 1) {
-            const p = spans[j];
-            const from = if (step.cp == null) offset else offset + @max(at, p[0]) - at;
-            const to = if (step.cp == null) out.items.len else offset + @min(at + step.len, p[1]) - at;
-            if (mapped.items.len > 0 and mapped.items[mapped.items.len - 1][1] >= from) {
-                mapped.items[mapped.items.len - 1][1] = @max(mapped.items[mapped.items.len - 1][1], to);
-            } else try mapped.append(a, .{ from, to });
-        }
-        at += step.len;
-    }
-    return .{ .text = out.items, .spans = mapped.items };
-}
-
 const Segment = fast_bpe.Segment;
 
 pub const Tokenizer = struct {
@@ -192,7 +166,7 @@ pub const Tokenizer = struct {
         var arena = std.heap.ArenaAllocator.init(fallback.allocator());
         defer arena.deinit();
         var ctx = steps.Context{ .a = arena.allocator(), .matcher = .{ .a = arena.allocator() } };
-        const valid = try validMasked(ctx.a, text, spans);
+        const valid = try mask_spans.validMasked(ctx.a, text, spans);
         var ids: std.ArrayList(u32) = .empty;
         var cursor: usize = 0;
         for (try t.splitAddedMasked(&ctx, &t.raw, valid.text, valid.spans, work)) |seg| {
@@ -301,14 +275,24 @@ pub const Tokenizer = struct {
                 continue;
             }
             if (seg.end == seg.start) continue;
+            // Cache the normalized ordinary reading separately so literal role markers in user text stay literal.
+            const part = normalized[seg.start..seg.end];
+            const kind: @import("memo.zig").Kind = .{ .first = seg.start < zero, .ordinary = true };
+            const memo = if (spans.len > 0 and part.len >= @import("memo.zig").min_bytes) t.memo else null;
+            const start = ids.items.len;
+            if (memo) |m| if (try m.appendAs(part, kind, ctx.a, ids)) {
+                try t.refuseAdded(ids.items[start..]);
+                continue;
+            };
             var pieces: std.ArrayList(steps.Piece) = .empty;
-            try pieces.append(ctx.a, .{ .text = normalized[seg.start..seg.end], .first = seg.start < zero });
+            try pieces.append(ctx.a, .{ .text = part, .first = kind.first });
             if (t.pre_tokenizer) |*p| try p.apply(ctx, &pieces);
             for (pieces.items) |piece| {
                 const from = ids.items.len;
                 try t.model.tokenize(ctx, &t.vocab, piece.text, ids);
                 if (spans.len > 0) try t.refuseAdded(ids.items[from..]);
             }
+            if (memo) |m| m.putAs(part, kind, ids.items[start..]);
         }
     }
 
