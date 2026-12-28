@@ -204,6 +204,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     step.dependOn(utq_overlap_step);
     parent.dependOn(utq_overlap_step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
+    const policy_debug = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/ane_policy.zig"), .target = b.graph.host, .optimize = .Debug });
+    b.top_level_steps.get("test-qwen4-ane-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = policy_debug })).step);
+    if (b.graph.host.result.os.tag == .linux) {
+        const step_ane = b.top_level_steps.get("test-qwen4-ane-host").?;
+        for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+            const share = b.createModule(.{ .root_source_file = b.path("zig/src/metal/ane_share.zig"), .target = b.graph.host, .optimize = mode });
+            step_ane.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = share, .filters = &.{ "ane share stream policy:", "ane share: delayed", "ane share: shutdown" } })).step);
+        }
+    }
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
     const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation");
