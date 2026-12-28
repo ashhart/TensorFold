@@ -160,8 +160,17 @@ pub fn attendEach(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
             const sink_ref = a(at(s.sink, b * 24 * 2));
             const gate_ref = a(at(s.gate, b * state.query_width * 2));
             const att_ref = a(at(s.att, b * state.query_width * 2));
-            // main's depth path, as attendSegments takes it: raw states, fold and merge in one call, so no merge below
-            depths[si] = attention.attendDepth(&m.attention, e, .{ .decode = decode, .pending_rows = segments[si].cache.pending, .original = original, .segments = segments.len }, rrs[si], layers[si], @intCast(strides[si]), s.depthStride(segments[si].cache.capacity), metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
+            const seg = segments[si];
+            // Only a lone straight verify owns both complete partial arrays from offset zero.
+            const straight = !prompt and seg.parents == null and segments.len == 1 and po_ref.buf.id != pml_ref.buf.id;
+            const request = attention.depth.Request{
+                .decode = decode,
+                .pending_rows = seg.cache.pending,
+                .original = original,
+                .segments = segments.len,
+                .verify_slots = if (straight) s.rows * 24 * state.max_attention_stride else 0,
+            };
+            depths[si] = attention.attendDepth(&m.attention, e, request, rrs[si], layers[si], @intCast(strides[si]), s.depthStride(seg.cache.capacity), metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
             if (!depths[si]) launches[si] = try attention.partialsReusable(&m.attention, e, rrs[si], layers[si], @intCast(strides[si]), 0, metas[si], q_ref, kvs[si], rel_ref, proj_ref, po_ref, pml_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
     }
