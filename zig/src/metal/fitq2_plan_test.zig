@@ -11,6 +11,7 @@ const expectError = std.testing.expectError;
 
 const k0 = [_]u32{ 0xA4B0A0D3, 0x56A38BFB, 0x67BC822D, 0xED744423 };
 const k1 = [_]u32{ 0xCA260199, 0xE0A3BAE7, 0x30541CA5, 0x6764AA37 };
+const ref_centres = [16]f32{ 1.5, 1.0, 7.5, 15.0, 15.0, 15.0, 22.5, 22.5, 19.0, 21.0, 28.5, 28.5, 114.5, 97.5, 120.0, 128.0 };
 
 fn nib(u: u32) u32 {
     return (u & 0x0F0F0F0F) +% ((u >> 4) & 0x0F0F0F0F);
@@ -247,11 +248,37 @@ test "Metal FITQ2: host oracle dequant rot_in dense moe swiglu and mix invariant
                     const idx = r * 48 + col;
                     try equal(want_row[rk], q_out[idx]);
                     try equal(want_row[rk], o.integer(weights, built.desc, r, col));
-                    const want_w = o.scale(@as(f32, @floatFromInt(want_row[rk])) - o.centres[c], @intCast(c), built.desc.unit, sr);
+                    const centred: f32 = @as(f32, @floatFromInt(want_row[rk])) - ref_centres[c];
+                    const want_w: f32 = if (c == p.plain8_code) centred * sr else (centred * built.desc.unit) * sr;
                     try equal(@as(u32, @bitCast(want_w)), @as(u32, @bitCast(w_out[idx])));
                 }
             }
         }
+    }
+    // 1b. Independent non-dyadic scale expectations (unit=0.3, s_row=0.7) with dropped-s_row negative control.
+    {
+        const u_nd: f32 = @bitCast(@as(u32, 0x3E99999A));
+        const s_nd: f32 = @bitCast(@as(u32, 0x3F333333));
+        try equal(@as(u32, 0x3EA147AE), @as(u32, @bitCast(o.scale(1.5, 0, u_nd, s_nd))));
+        try equal(@as(u32, 0x40066666), @as(u32, @bitCast(o.scale(3.0, 15, 1.0, s_nd))));
+        try expect(@as(u32, @bitCast(o.scale(1.5, 0, u_nd, s_nd))) != @as(u32, 0x3EE66667));
+        try expect(@as(u32, @bitCast(o.scale(3.0, 15, 1.0, s_nd))) != @as(u32, 0x40400000));
+        const p8 = makeValidDesc(15, 16, 16, 1, 1, 0);
+        const wb = try a.alloc(u8, @intCast(p8.total));
+        defer a.free(wb);
+        @memset(wb[0..256], 131);
+        for (0..16) |r| std.mem.writeInt(u32, wb[@intCast(p8.desc.s_row_off + r * 4)..][0..4], 0x3F333333, .little);
+        var q_nd: [256]u8 = undefined;
+        var w_nd: [256]f32 = undefined;
+        o.dequant(wb, p8.desc, &q_nd, &w_nd);
+        try equal(@as(u32, 0x40066666), @as(u32, @bitCast(w_nd[0])));
+        var x_nd: [16]u16 = @splat(0x3F00);
+        var y_nd: [16]u16 = undefined;
+        var sc_nd: [32]f32 = undefined;
+        const ds = [_]p.Desc{p8.desc};
+        o.denseBf16(wb, &ds, std.mem.sliceAsBytes(&x_nd), .{ .tokens = 1, .topk = 1, .num_experts = 1, .desc_base = 0, .desc_stride = 1, .up_desc_base = 0, .x_stride = 16, .y_stride = 16 }, &y_nd, &sc_nd);
+        try equal(@as(u16, 0x4186), y_nd[0]);
+        try expect(y_nd[0] != 0x41C0);
     }
 
     // 2. Canonical FP32 rotations 128/256/512 and BF16 RNE/NaN rules.
@@ -534,6 +561,15 @@ test "Metal FITQ2: rot_in dense and mixed-code MoE dispatch contracts enforce fa
     try expectError(error.ShortInput, p.validateMixDispatch(mix, 3 * 8 * 257 * 2, 3 * 8 * 2, 3 * 257 * 2 - 1, 3 * 2, 3 * 257 * 2));
     try expectError(error.ShortInput, p.validateMixDispatch(mix, 3 * 8 * 257 * 2, 3 * 8 * 2, 3 * 257 * 2, 3 * 2 - 1, 3 * 257 * 2));
     try expectError(error.ShortOutput, p.validateMixDispatch(mix, 3 * 8 * 257 * 2, 3 * 8 * 2, 3 * 257 * 2, 3 * 2, 3 * 257 * 2 - 1));
+    // Guard against u32 column-loop wrap (col += 128/512) at K near maxInt(u32).
+    const wrap_desc = p.Desc{ .payload_off = 0, .s_row_off = 1 << 36, .sign_in_off = 0, .sign_out_off = 0, .n = 16, .k = 0xFFFF_FFF0, .code = 15, .rot_in = 1, .rot_out = 1, .unit = 1.0, .flags = 0, .pad = 0 };
+    const wrap_descs = [_]p.Desc{wrap_desc};
+    const wrap_call = p.Call{ .tokens = 1, .topk = 1, .num_experts = 1, .desc_base = 0, .desc_stride = 1, .up_desc_base = 0, .x_stride = 0xFFFF_FFF0, .y_stride = 16 };
+    try expectError(error.BadShape, p.validateDenseDispatch(&wrap_descs, wrap_call, 1 << 40, 1 << 40, 32));
+    try expectError(error.BadShape, p.payloadBytes(15, 16, 0xFFFF_FE00));
+    try equal(@as(u64, 16) * p.max_dim, try p.payloadBytes(15, 16, p.max_dim));
+    try expectError(error.BadShape, p.validateRotDispatch(.{ .tokens = 1, .k = 0xFFFF_FE00, .rot_in = 512, .x_stride = 0xFFFF_FE00 }, 1 << 40, 1 << 30, 1 << 40));
+    try expectError(error.BadDispatch, p.validateMixDispatch(.{ .hidden = 0xFFFF_FF00, .topk = 1, .tokens = 1 }, 1 << 40, 2, 1 << 40, 2, 1 << 40));
 }
 
 test "Metal FITQ2: every source entry buffer ABI and threadgroup ceiling is registered" {

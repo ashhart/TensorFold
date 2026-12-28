@@ -51,6 +51,7 @@ pub fn module(
         \\pub const threads = p.threads;
         \\pub const m_tile = p.m_tile;
         \\pub const max_tg_bytes = p.max_tg_bytes;
+        \\pub const max_dim = p.max_dim;
         \\pub const code_count = p.code_count;
         \\pub const plain8_code = p.plain8_code;
         \\pub const flag_input_rotated = p.flag_input_rotated;
@@ -94,7 +95,13 @@ pub fn module(
     });
 }
 
-pub fn compile(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, step: *std.Build.Step) void {
+pub fn compile(
+    b: *std.Build,
+    metal: *std.Build.Module,
+    sources: *std.Build.Module,
+    contract: *std.Build.Module,
+    step: *std.Build.Step,
+) void {
     const target = metal.resolved_target orelse b.graph.host;
     const root = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_fitq2_compile.zig"),
@@ -104,6 +111,7 @@ pub fn compile(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
         .imports = &.{
             .{ .name = "metal", .module = metal },
             .{ .name = "kernel_sources", .module = sources },
+            .{ .name = "contract", .module = contract },
             .{ .name = "fitq2_plan", .module = module(b, target, .debug, metal) },
         },
     });

@@ -281,7 +281,7 @@ pub fn build(b: *std.Build) void {
         break :blk mods;
     };
     @import("zig/build/metal_fitq_host.zig").compile(b, fitq_mods.metal, fitq_mods.engine, fitq_mods.sources, @import("zig/build/metal_fitq_host.zig").steps(b, test_step));
-    @import("zig/build/metal_fitq2_host.zig").compile(b, fitq_mods.metal, fitq_mods.sources, @import("zig/build/metal_fitq2_host.zig").steps(b, test_step));
+    @import("zig/build/metal_fitq2_host.zig").compile(b, fitq_mods.metal, fitq_mods.sources, contract_build.module(b, fitq_mods.metal.resolved_target orelse b.graph.host, .debug), @import("zig/build/metal_fitq2_host.zig").steps(b, test_step));
     @import("zig/build/glm_tfq3_host.zig").compileSteps(b, fitq_mods.metal, fitq_mods.engine);
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
     @import("zig/build/mistral_contrastive_host.zig").tests(b, test_step);

@@ -286,8 +286,8 @@ kernel void tf_metal_fitq2_dense_bf16(
     if (pre_rot || desc.rot_in == 1u) {
         const device float* x_f32 = reinterpret_cast<const device float*>(x_buf);
         const device ushort* x_bf16 = reinterpret_cast<const device ushort*>(x_buf);
-        for (uint col = 0u; col < desc.k; col += 128u) {
-            const uint chunk = min(128u, desc.k - col);
+        for (ulong col = 0ul; col < ulong(desc.k); col += 128ul) {
+            const uint chunk = uint(min(128ul, ulong(desc.k) - col));
             for (uint m = 0u; m < m_cnt; ++m) {
                 if (tid < chunk) {
                     const ulong idx = ulong(tok0 + m) * call.x_stride + col + tid;
@@ -296,7 +296,7 @@ kernel void tf_metal_fitq2_dense_bf16(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint sub = 0u; sub < chunk; sub += 16u) {
-                const uint tk = (col + sub) >> 4;
+                const uint tk = uint((col + sub) >> 4);
                 for (uint rs = 0u; rs < r_iters; ++rs) {
                     const uint r = rs * 128u + tid;
                     if (r >= desc.rot_out) break;
@@ -319,16 +319,16 @@ kernel void tf_metal_fitq2_dense_bf16(
         const device uint* sign_in = reinterpret_cast<const device uint*>(weights + desc.sign_in_off);
         const float root_in = tf_fitq2_root(desc.rot_in);
         const uint m_chunk = 1024u / desc.rot_in;
-        for (uint col = 0u; col < desc.k; col += desc.rot_in) {
+        for (ulong col = 0ul; col < ulong(desc.k); col += ulong(desc.rot_in)) {
             for (uint m0 = 0u; m0 < m_cnt; m0 += m_chunk) {
                 const uint mc = min(m_chunk, m_cnt - m0);
                 for (uint dm = 0u; dm < mc; ++dm) {
                     const ulong x_off = ulong(tok0 + m0 + dm) * call.x_stride + col;
-                    tf_fitq2_rot_block(x_bf16, sign_in, x_off, col, desc.rot_in, root_in, sm + dm * desc.rot_in, tid);
+                    tf_fitq2_rot_block(x_bf16, sign_in, x_off, uint(col), desc.rot_in, root_in, sm + dm * desc.rot_in, tid);
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
                 for (uint sub = 0u; sub < desc.rot_in; sub += 16u) {
-                    const uint tk = (col + sub) >> 4;
+                    const uint tk = uint((col + sub) >> 4);
                     for (uint rs = 0u; rs < r_iters; ++rs) {
                         const uint r = rs * 128u + tid;
                         if (r >= desc.rot_out) break;
@@ -409,15 +409,15 @@ kernel void tf_metal_fitq2_moe_bf16(
     if (pre_rot || desc.rot_in == 1u) {
         const device float* x_f32 = reinterpret_cast<const device float*>(x_buf);
         const device ushort* x_bf16 = reinterpret_cast<const device ushort*>(x_buf);
-        for (uint col = 0u; col < desc.k; col += 512u) {
-            const uint chunk = min(512u, desc.k - col);
+        for (ulong col = 0ul; col < ulong(desc.k); col += 512ul) {
+            const uint chunk = uint(min(512ul, ulong(desc.k) - col));
             for (uint j = tid; j < chunk; j += 128u) {
                 const ulong idx = x_base + col + j;
                 sm[j] = pre_rot ? x_f32[idx] : tf_fitq2_bf16_to_f32(x_bf16[idx]);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint sub = 0u; sub < chunk; sub += 16u) {
-                const uint tk = (col + sub) >> 4;
+                const uint tk = uint((col + sub) >> 4);
                 for (uint rs = 0u; rs < r_iters; ++rs) {
                     const uint r = rs * 128u + tid;
                     if (r >= desc.rot_out) break;
@@ -435,11 +435,11 @@ kernel void tf_metal_fitq2_moe_bf16(
         const device ushort* x_bf16 = reinterpret_cast<const device ushort*>(x_buf);
         const device uint* sign_in = reinterpret_cast<const device uint*>(weights + desc.sign_in_off);
         const float root_in = tf_fitq2_root(desc.rot_in);
-        for (uint col = 0u; col < desc.k; col += desc.rot_in) {
-            tf_fitq2_rot_block(x_bf16, sign_in, x_base + col, col, desc.rot_in, root_in, sm, tid);
+        for (ulong col = 0ul; col < ulong(desc.k); col += ulong(desc.rot_in)) {
+            tf_fitq2_rot_block(x_bf16, sign_in, x_base + col, uint(col), desc.rot_in, root_in, sm, tid);
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint sub = 0u; sub < desc.rot_in; sub += 16u) {
-                const uint tk = (col + sub) >> 4;
+                const uint tk = uint((col + sub) >> 4);
                 for (uint rs = 0u; rs < r_iters; ++rs) {
                     const uint r = rs * 128u + tid;
                     if (r >= desc.rot_out) break;
@@ -512,12 +512,12 @@ kernel void tf_metal_fitq2_moe_gu_swiglu_bf16(
     float acc_g[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float acc_u[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-    for (uint col = 0u; col < g_desc.k; col += 512u) {
-        const uint chunk = min(512u, g_desc.k - col);
+    for (ulong col = 0ul; col < ulong(g_desc.k); col += 512ul) {
+        const uint chunk = uint(min(512ul, ulong(g_desc.k) - col));
         for (uint j = tid; j < chunk; j += 128u) sm_g[j] = x_rot_f32[x_base + col + j];
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint sub = 0u; sub < chunk; sub += 16u) {
-            const uint tk = (col + sub) >> 4;
+            const uint tk = uint((col + sub) >> 4);
             const threadgroup float* xp = sm_g + sub;
             for (uint rs = 0u; rs < r_iters; ++rs) {
                 const uint r = rs * 128u + tid;

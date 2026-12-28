@@ -1,6 +1,7 @@
-//! Force semantic checking of the FITQ 2.0 device probes on a host that cannot link or execute Metal.
+//! Force semantic checking of the FITQ 2.0 Metal contract suite on hosts without Metal.
 const std = @import("std");
 const M = @import("metal");
+const g = @import("contract").gates;
 const plan = @import("fitq2_plan");
 pub export fn fitq2ContractCompile() void {
     comptime std.debug.assert(M.fitq2_plan.Desc == plan.Desc);
@@ -12,5 +13,8 @@ pub export fn fitq2ContractCompile() void {
     defer device.deinit();
     const queue = device.queue() catch return;
     defer queue.deinit();
-    _ = @import("metal_fitq2.zig").run(std.heap.page_allocator, device, queue, null) catch return;
+    var list: std.ArrayList(g.Kernel) = .empty;
+    defer list.deinit(std.heap.page_allocator);
+    const suite = @import("metal_fitq2.zig").Suite.create(std.heap.page_allocator, device, queue, &list, null) catch return;
+    defer suite.destroy();
 }
