@@ -483,6 +483,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "prompt-swiglu-contract")) return @import("contract_prompt_swiglu.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "thor-nvfp4-unpack-contract")) return @import("contract_nvfp4_thor.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "thor-union-contract")) return @import("contract_thor_union.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "thor-vl1-mask-contract")) return @import("contract_thor_vl1_mask.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "thor-w4a16-contract")) return @import("contract_thor_w4a16.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "prompt-swiglu-bench")) return @import("contract_prompt_swiglu.zig").bench(gpu);
     if (std.mem.eql(u8, cmd, "int4-contract")) return @import("contract_int4_run.zig").run(gpu);

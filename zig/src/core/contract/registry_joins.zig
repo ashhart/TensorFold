@@ -30,6 +30,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++
     @import("nvfp4_thor_records.zig").records ++
     @import("thor_union_records.zig").records ++
+    @import("thor_vl1_mask_records.zig").records ++
     @import("nvfp4_experts32_records.zig").cuda ++
     @import("experts_bf16_records.zig").cuda ++
     @import("experts_mxfp4_records.zig").cuda ++
