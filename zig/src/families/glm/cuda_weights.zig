@@ -577,6 +577,7 @@ test {
     _ = @import("cuda_mxfp8.zig");
     try @import("cuda_dsa_mxfp8_test.zig").releaseNames(Loader);
     _ = @import("cuda_tfq6.zig");
+    _ = @import("cuda_oproj.zig");
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");

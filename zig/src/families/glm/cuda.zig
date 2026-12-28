@@ -33,6 +33,7 @@ pub const config_loop = @import("config_loop.zig"); // GLM-5.4 (glm_loop): confi
 pub const loop_plan = @import("cuda_loop_plan.zig");
 pub const loop_mla = @import("cuda_loop_mla.zig");
 pub const loop_kernels = @import("cuda_loop_kernels.zig");
+pub const oproj = @import("cuda_oproj.zig");
 pub const quant = @import("cuda_quant.zig");
 pub const q4 = @import("cuda_q4.zig");
 pub const ranks = @import("cuda_ranks.zig");
