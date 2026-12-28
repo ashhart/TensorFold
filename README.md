@@ -36,7 +36,7 @@ sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer checks the Ed25519 signature on the release's `.sha256` file against the TensorFold release key, then the archive's SHA-256, before it extracts anything. The Ed25519 signature is the integrity control: a `.sha256` file downloaded beside the archive (`shasum -c` alone) only detects a damaged download, not a replaced one.
+The installer checks the Ed25519 signature on the [v1.5.0 release](https://github.com/ashhart/TensorFold/releases/tag/v1.5.0) `.sha256` file against the TensorFold release key, then the archive's SHA-256, before it extracts anything. The Ed25519 signature is the integrity control: a `.sha256` file downloaded beside the archive (`shasum -c` alone) only detects a damaged download, not a replaced one.
 
 `--modify-path` adds the install directory to your shell profile so future shells find `tensorfold`; leave it out to edit `~/.zshrc` or `~/.bashrc` yourself.
 
