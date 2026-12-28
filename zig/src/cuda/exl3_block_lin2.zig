@@ -12,6 +12,9 @@ const linear_k2s = dense.linear_k2s;
 fn lanes2Symbol(comptime k2: u32, comptime wk: u32, comptime mb: u32) [:0]const u8 {
     return std.fmt.comptimePrint("_ZN10dsv41_lin213lanes2_kernelILi{d}ELi2ELi{d}ELi{d}EEEvN11dsv41_x3seg8LinTableEii", .{ k2, wk, mb });
 }
+fn wideSymbol(comptime k2: u32, comptime wk: u32, comptime mb: u32) [:0]const u8 {
+    return std.fmt.comptimePrint("_ZN10dsv41_lin217lanes_wide_kernelILi{d}ELi2ELi{d}ELi{d}EEEvN11dsv41_x3seg8LinTableEii", .{ k2, wk, mb });
+}
 fn lanescSymbol(comptime k2: u32, comptime wk: u32, comptime mb: u32, comptime t: u32) [:0]const u8 {
     return std.fmt.comptimePrint("_ZN10dsv41_lin213lanesc_kernelILi{d}ELi2ELi{d}ELi{d}ELi{d}EEEvN11dsv41_x3seg8LinTableEii", .{ k2, wk, mb, t });
 }
@@ -64,13 +67,16 @@ pub const Lin2 = struct {
     module: cuda.Module,
     mode: Lin2Mode,
     lanes: [dense3_k2s.len][2]cuda.Function, // WK 4, 8
+    wide: [dense3_k2s.len][2]?cuda.Function,
     linear: [linear_k2s.len][3]cuda.Function, // WK 2, 4, 8
     /// TF_DSV41_LIN2_CLUSTER: lanesc at lanesc_cfgs (resolved only with the knob: an older lin2 fatbin still loads)
     lanesc: [dense3_k2s.len][lanesc_cfgs.len]cuda.Function = undefined,
 
     pub fn resolve(module: cuda.Module, mode: Lin2Mode) !Lin2 {
-        var l: Lin2 = .{ .module = module, .mode = mode, .lanes = undefined, .linear = undefined };
+        var l: Lin2 = .{ .module = module, .mode = mode, .lanes = undefined, .wide = undefined, .linear = undefined };
         inline for (dense3_k2s, 0..) |k2, i| {
+            l.wide[i][0] = try module.optionalFunction(wideSymbol(k2, 4, 2));
+            l.wide[i][1] = try module.optionalFunction(wideSymbol(k2, 8, 1));
             l.lanes[i][0] = try module.function(lanes2Symbol(k2, 4, 2));
             l.lanes[i][1] = try module.function(lanes2Symbol(k2, 8, 1));
         }

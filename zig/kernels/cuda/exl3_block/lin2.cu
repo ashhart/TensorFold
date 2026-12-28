@@ -8,9 +8,9 @@ namespace dsv41_lin2 {  // each row tile runs the original's k range, mma chain 
 
 using namespace tf_exl3;
 
-// -- dense3's lanes_linear_kernel, two row tiles a pass (M 17-32) ------------------------------------------------
-template <int K2, int CB, int WK, int MINB>
-__global__ void __launch_bounds__(WK * 32, MINB) lanes2_kernel(const dsv41_x3seg::LinTable tab, int y_dtype, int M) {
+// Four copy streams reached 376.9 vs 323.1 tokens/s downstream. Keep each tile's K reduction in its original order.
+template <int K2, int CB, int WK, bool Wide>
+__device__ __forceinline__ void lanesPair(const dsv41_x3seg::LinTable tab, int y_dtype, int M) {
     using namespace dsv41_dense3;
     constexpr int G = group_steps(K2), GW = gwords<K2>();
     extern __shared__ __align__(16) float red[];              // WK * RH * 128 floats (the original's, RH = 8)
@@ -39,134 +39,154 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes2_kernel(const dsv41_x3seg
     const size_t gstride = (size_t)G * s.stride_k;
     const int col0 = nb * 128;
 
-    float acc[2][8][2][4];
+    // A pair of 16-row accumulators shares each decoded weight fragment without changing the reduction order.
+    for (int base_m = 0; base_m < (Wide ? M : 1); base_m += 32) {
+        const int npass = (!Wide || M - base_m > 16) ? 2 : 1;
+        float acc[2][8][2][4];
 #pragma unroll
-    for (int u = 0; u < 2; ++u)
+        for (int u = 0; u < 2; ++u)
 #pragma unroll
-        for (int i = 0; i < 8; ++i)
+            for (int i = 0; i < 8; ++i)
 #pragma unroll
-            for (int h = 0; h < 2; ++h)
+                for (int h = 0; h < 2; ++h)
 #pragma unroll
-                for (int c = 0; c < 4; ++c) acc[u][i][h][c] = 0.f;
+                    for (int c = 0; c < 4; ++c) acc[u][i][h][c] = 0.f;
 
-    // each tile's walk rows (pass u: rows 16 u ..), clamped as the original's
-    const half* x0[2];
-    const half* x1[2];
+        // each tile's walk rows (pass u: rows base_m + 16*u ..), clamped as the original's
+        const half* x0[2];
+        const half* x1[2];
 #pragma unroll
-    for (int u = 0; u < 2; ++u) {
-        const int m0 = 16 * u, R = min(16, M - m0);
-        const int r0 = m0 + (g < R ? g : R - 1), r1 = m0 + (g + 8 < R ? g + 8 : R - 1);
-        x0[u] = xh + (size_t)r0 * K;
-        x1[u] = xh + (size_t)r1 * K;
-    }
-    uint32_t cur[GW], nxt[GW];
-    if (groups > 0) load_group(base, cur);
-    pdl_wait();                                               // weights above, xh / Z / counters below
-    uint32_t a[2][4], an[2][4];
-    if (steps > 0) {
-        load_a(x0[0], x1[0], kt0, t, a[0]);
-        load_a(x0[1], x1[1], kt0, t, a[1]);
-    }
+        for (int u = 0; u < 2; ++u) {
+            const int m0 = (u < npass) ? (base_m + 16 * u) : base_m;
+            const int R = min(16, M - m0);
+            const int r0 = m0 + (g < R ? g : R - 1), r1 = m0 + (g + 8 < R ? g + 8 : R - 1);
+            x0[u] = xh + (size_t)r0 * K;
+            x1[u] = xh + (size_t)r1 * K;
+        }
+        uint32_t cur[GW], nxt[GW];
+        if (groups > 0) load_group(base, cur);
+        if (base_m == 0) pdl_wait();                          // weights above, xh / Z / counters below
+        uint32_t a[2][4], an[2][4];
+        if (steps > 0) {
+            load_a(x0[0], x1[0], kt0, t, a[0]);
+            if (npass == 2) load_a(x0[1], x1[1], kt0, t, a[1]);
+        }
 #pragma unroll 1
-    for (int gi = 0; gi < groups; ++gi) {
-        if (gi + 1 < groups) load_group(base + (size_t)(gi + 1) * gstride, nxt);
+        for (int gi = 0; gi < groups; ++gi) {
+            if (gi + 1 < groups) load_group(base + (size_t)(gi + 1) * gstride, nxt);
 #pragma unroll
-        for (int st = 0; st < G; ++st) {
-            const int i = gi * G + st;
-            if (i + 1 < steps) {
-                load_a(x0[0], x1[0], kt0 + i + 1, t, an[0]);
-                load_a(x0[1], x1[1], kt0 + i + 1, t, an[1]);
-            }
+            for (int st = 0; st < G; ++st) {
+                const int i = gi * G + st;
+                if (i + 1 < steps) {
+                    load_a(x0[0], x1[0], kt0 + i + 1, t, an[0]);
+                    if (npass == 2) load_a(x0[1], x1[1], kt0 + i + 1, t, an[1]);
+                }
 #pragma unroll
-            for (int j = 0; j < 8; j += 2) {
-                uint32_t b[2][2][2];
-                pair_frags<K2, CB>(cur, st, j, lane, b);
+                for (int j = 0; j < 8; j += 2) {
+                    uint32_t b[2][2][2];
+                    pair_frags<K2, CB>(cur, st, j, lane, b);
+                    mma16816(acc[0][j][0], a[0], b[0][0]);
+                    mma16816(acc[0][j][1], a[0], b[0][1]);
+                    mma16816(acc[0][j + 1][0], a[0], b[1][0]);
+                    mma16816(acc[0][j + 1][1], a[0], b[1][1]);
+                    if (npass == 2) {
+                        mma16816(acc[1][j][0], a[1], b[0][0]);
+                        mma16816(acc[1][j][1], a[1], b[0][1]);
+                        mma16816(acc[1][j + 1][0], a[1], b[1][0]);
+                        mma16816(acc[1][j + 1][1], a[1], b[1][1]);
+                    }
+                }
 #pragma unroll
-                for (int u = 0; u < 2; ++u) {
-                    mma16816(acc[u][j][0], a[u], b[0][0]);
-                    mma16816(acc[u][j][1], a[u], b[0][1]);
-                    mma16816(acc[u][j + 1][0], a[u], b[1][0]);
-                    mma16816(acc[u][j + 1][1], a[u], b[1][1]);
+                for (int c = 0; c < 4; ++c) a[0][c] = an[0][c];
+                if (npass == 2) {
+#pragma unroll
+                    for (int c = 0; c < 4; ++c) a[1][c] = an[1][c];
                 }
             }
 #pragma unroll
-            for (int u = 0; u < 2; ++u)
-#pragma unroll
-                for (int c = 0; c < 4; ++c) a[u][c] = an[u][c];
+            for (int c = 0; c < GW; ++c) cur[c] = nxt[c];
         }
-#pragma unroll
-        for (int c = 0; c < GW; ++c) cur[c] = nxt[c];
-    }
 
-    pdl_trigger();                                            // every weight is read
-
-    // -- per tile, the original's statements after its k loop (its pass: m0 16 u, its counters) -----------------
+        if (!Wide) pdl_trigger();
+        // Each tile has its own split-K arrival counter, including the final partial tile.
+        for (int pass = 0; pass < npass; ++pass) {
+            const int m0 = base_m + 16 * pass, R = min(16, M - m0);
+            const int pass_idx = (base_m >> 4) + pass;
+            for (int rlo = 0; rlo < R; rlo += 8) {
+                const int rn = min(R - rlo, 8);
+                __syncthreads();
+                if (on && g < RH) {
 #pragma unroll
-    for (int pass = 0; pass < 2; ++pass) {
-        const int m0 = 16 * pass, R = min(16, M - m0);
-        for (int rlo = 0; rlo < R; rlo += 8) {
-            const int rn = min(R - rlo, 8);
-            __syncthreads();
-            if (on && g < RH) {
+                    for (int i = 0; i < 8; ++i)
 #pragma unroll
-                for (int i = 0; i < 8; ++i)
-#pragma unroll
-                    for (int h = 0; h < 2; ++h) {
-                        const int col = i * 16 + h * 8 + 2 * t;
-                        *reinterpret_cast<float2*>(red + (warp * RH + g) * 128 + col) =
-                            rlo ? make_float2(acc[pass][i][h][2], acc[pass][i][h][3])
-                                : make_float2(acc[pass][i][h][0], acc[pass][i][h][1]);
-                    }
-            }
-            __syncthreads();
-
-            if (SK == 1) {
-                for (int r = warp; r < rn; r += WK) {
-                    float v[4];
-                    const float4 u = *reinterpret_cast<const float4*>(red + r * 128 + 4 * lane);
-                    v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
-                    for (int w = 1; w < wk; ++w) {
-                        const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + 4 * lane);
-                        v[0] += qv.x; v[1] += qv.y; v[2] += qv.z; v[3] += qv.w;
-                    }
-                    dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, v);
+                        for (int h = 0; h < 2; ++h) {
+                            const int col = i * 16 + h * 8 + 2 * t;
+                            *reinterpret_cast<float2*>(red + (warp * RH + g) * 128 + col) =
+                                rlo ? make_float2(acc[pass][i][h][2], acc[pass][i][h][3])
+                                    : make_float2(acc[pass][i][h][0], acc[pass][i][h][1]);
+                        }
                 }
-            } else {
-                for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
-                    const int r = idx >> 5, c = 4 * (idx & 31);
-                    float4 sm = *reinterpret_cast<const float4*>(red + r * 128 + c);
-                    for (int w = 1; w < wk; ++w) {
-                        const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + c);
-                        sm.x += qv.x; sm.y += qv.y; sm.z += qv.z; sm.w += qv.w;
+                __syncthreads();
+
+                if (SK == 1) {
+                    for (int r = warp; r < rn; r += WK) {
+                        float v[4];
+                        const float4 u = *reinterpret_cast<const float4*>(red + r * 128 + 4 * lane);
+                        v[0] = u.x; v[1] = u.y; v[2] = u.z; v[3] = u.w;
+                        for (int w = 1; w < wk; ++w) {
+                            const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + 4 * lane);
+                            v[0] += qv.x; v[1] += qv.y; v[2] += qv.z; v[3] += qv.w;
+                        }
+                        dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
+                        dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + rlo + r) * ld + col0 + 4 * lane, v);
                     }
-                    *reinterpret_cast<float4*>(Z + ((size_t)split * M + m0 + rlo + r) * N + col0 + c) = sm;
+                } else {
+                    for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {
+                        const int r = idx >> 5, c = 4 * (idx & 31);
+                        float4 sm = *reinterpret_cast<const float4*>(red + r * 128 + c);
+                        for (int w = 1; w < wk; ++w) {
+                            const float4 qv = *reinterpret_cast<const float4*>(red + (w * RH + r) * 128 + c);
+                            sm.x += qv.x; sm.y += qv.y; sm.z += qv.z; sm.w += qv.w;
+                        }
+                        *reinterpret_cast<float4*>(Z + ((size_t)split * M + m0 + rlo + r) * N + col0 + c) = sm;
+                    }
                 }
             }
-        }
-        if (SK > 1) {
-            __threadfence();
-            __syncthreads();
-            if (threadIdx.x == 0) last = atomicAdd(counters + pass * NB + nb, 1) == SK - 1;
-            __syncthreads();
-            if (last) {
+            if (SK > 1) {
                 __threadfence();
-                for (int r = warp; r < R; r += WK) {
-                    const size_t at = ((size_t)m0 + r) * N + col0 + 4 * lane;
-                    float4 sm = __ldcg(reinterpret_cast<const float4*>(Z + at));
-                    for (int qq = 1; qq < SK; ++qq) {
-                        const float4 u = __ldcg(reinterpret_cast<const float4*>(Z + (size_t)qq * M * N + at));
-                        sm.x += u.x; sm.y += u.y; sm.z += u.z; sm.w += u.w;
+                __syncthreads();
+                if (threadIdx.x == 0) last = atomicAdd(counters + pass_idx * NB + nb, 1) == SK - 1;
+                __syncthreads();
+                if (last) {
+                    __threadfence();
+                    for (int r = warp; r < R; r += WK) {
+                        const size_t at = ((size_t)m0 + r) * N + col0 + 4 * lane;
+                        float4 sm = __ldcg(reinterpret_cast<const float4*>(Z + at));
+                        for (int qq = 1; qq < SK; ++qq) {
+                            const float4 u = __ldcg(reinterpret_cast<const float4*>(Z + (size_t)qq * M * N + at));
+                            sm.x += u.x; sm.y += u.y; sm.z += u.z; sm.w += u.w;
+                        }
+                        float v[4] = {sm.x, sm.y, sm.z, sm.w};
+                        dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
+                        dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, v);
                     }
-                    float v[4] = {sm.x, sm.y, sm.z, sm.w};
-                    dsv41_x3seg::finish(v, lane, svh, nullptr, col0 + 4 * lane);
-                    dsv41_x3seg::store4(y, y_dtype, (size_t)(m0 + r) * ld + col0 + 4 * lane, v);
+                    if (threadIdx.x == 0) counters[pass_idx * NB + nb] = 0;
                 }
-                if (threadIdx.x == 0) counters[pass * NB + nb] = 0;
             }
+            __syncthreads();
         }
-        __syncthreads();
     }
+    if (Wide) pdl_trigger();                                  // both passes have consumed the inputs
+}
+
+template <int K2, int CB, int WK, int MINB>
+__global__ void __launch_bounds__(WK * 32, MINB) lanes2_kernel(const dsv41_x3seg::LinTable tab, int y_dtype, int M) {
+    lanesPair<K2, CB, WK, false>(tab, y_dtype, M);
+}
+
+template <int K2, int CB, int WK, int MINB>
+__global__ void __launch_bounds__(WK * 32, MINB) lanes_wide_kernel(const dsv41_x3seg::LinTable tab, int y_dtype, int M) {
+    lanesPair<K2, CB, WK, true>(tab, y_dtype, M);
 }
 
 // -- linear.cu's linear_kernel (the head, the drafter's projections), two row tiles a pass (M 17-32) -------------
@@ -464,7 +484,9 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanesc_kernel(const dsv41_x3seg
 // The variants kernels_dense.zig resolves (TF_DSV41_LIN2): lanes2 at dense3's widths, linear2 at linear.cu's, PF as it
 #define LIN2_LANES(K2)                                                                                              \
     template __global__ void dsv41_lin2::lanes2_kernel<K2, 2, 4, 2>(const dsv41_x3seg::LinTable, int, int);      \
-    template __global__ void dsv41_lin2::lanes2_kernel<K2, 2, 8, 1>(const dsv41_x3seg::LinTable, int, int);
+    template __global__ void dsv41_lin2::lanes2_kernel<K2, 2, 8, 1>(const dsv41_x3seg::LinTable, int, int); \
+    template __global__ void dsv41_lin2::lanes_wide_kernel<K2, 2, 4, 2>(const dsv41_x3seg::LinTable, int, int); \
+    template __global__ void dsv41_lin2::lanes_wide_kernel<K2, 2, 8, 1>(const dsv41_x3seg::LinTable, int, int);
 LIN2_LANES(4) LIN2_LANES(6) LIN2_LANES(8) LIN2_LANES(10) LIN2_LANES(12)
 #define LIN2_LINEAR(K2, WK)                                                                                         \
     template __global__ void dsv41_lin2::linear2_kernel<K2, 2, WK, true>(const half* __restrict__, \

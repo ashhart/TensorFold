@@ -135,11 +135,11 @@ const Lanes = struct {
         return .{
             .seg = seg,
             .minb = minb,
-            .xh = try halves(gpa, d, rng, 32 * K, -1.0, 1.0),
+            .xh = try halves(gpa, d, rng, 64 * K, -1.0, 1.0),
             .T = try words(gpa, d, rng, (K / 16) * (N / 16) * 4 * seg.k2),
             .svh = try halves(gpa, d, rng, N, 0.01, 0.03),
-            .y = try zeroed(d, 32 * N * 2),
-            .z = try zeroed(d, seg.sk * 32 * N * 4),
+            .y = try zeroed(d, 64 * N * 2),
+            .z = try zeroed(d, seg.sk * 64 * N * 4),
             .counters = try zeroed(d, 8 * (N / 128) * 4),
         };
     }
@@ -188,7 +188,9 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, reps_arg: ?[]const u8) !void {
     var module = try cuda.Module.load(d, dsv41.lin2_image);
     defer module.unload();
     // the originals, and the variants with / without linear2's prefetch
-    const orig: dense.Ops = .{ .f = &k.dense, .s = stream };
+    var baseline = k.dense;
+    baseline.lin2 = null;
+    const orig: dense.Ops = .{ .f = &baseline, .s = stream };
     var f_pf = k.dense;
     f_pf.lin2 = try dense.Lin2.resolve(module, .{ .lanes = true, .linear = true, .pf = true });
     var f_np = k.dense;
@@ -228,7 +230,9 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels, reps_arg: ?[]const u8) !void {
         if ((sh[0] / 16) % (sh[2] * wk) != 0 or per_warp % dense.groupSteps(k2) != 0) continue;
         var l = try Lanes.init(gpa, d, &rng, .{ .k = sh[0], .n = sh[1], .k2 = k2, .sk = sh[2], .wk = wk }, c[1]);
         defer l.deinit();
-        for (rows) |m| {
+        const ki = std.mem.indexOfScalar(u32, &dense.dense3_k2s, k2).?;
+        if (f_pf.lin2.?.wide[ki][@intFromBool(wk == 8)] == null) return error.WideKernelMissing;
+        for (rows ++ [_]usize{ 33, 48, 63, 64 }) |m| {
             l.M = m;
             const what = try std.fmt.bufPrint(&name, "lanes2 K2 {d} WK {d} MINB {d} K {d} N {d} SK {d} M {d}", .{ k2, wk, c[1], sh[0], sh[1], sh[2], m });
             try compare(gpu, stream, orig, two_pf, .{ .ctx = &l, .run = Lanes.run }, l.y, l.counters, what);

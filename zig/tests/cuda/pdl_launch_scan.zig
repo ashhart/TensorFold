@@ -53,7 +53,10 @@ fn dense3Rule() Rule {
     return .{ .source = "zig/kernels/cuda/exl3_block/dense3.cu", .names = &.{"lanes_linear_kernel"}, .wait = "pdl_wait();", .from = "for (int m0", .weights = "load_group", .inputs = "load_a" };
 }
 fn lin2Rule() Rule {
-    return .{ .source = "zig/kernels/cuda/exl3_block/lin2.cu", .names = &.{ "lanes2_kernel", "lanesc_kernel" }, .wait = "pdl_wait();", .weights = "load_group", .inputs = "load_a" };
+    return .{ .source = "zig/kernels/cuda/exl3_block/lin2.cu", .names = &.{"lanesc_kernel"}, .wait = "pdl_wait();", .weights = "load_group", .inputs = "load_a" };
+}
+fn lin2PairRule() Rule {
+    return .{ .source = "zig/kernels/cuda/exl3_block/lin2.cu", .names = &.{ "lanes2_kernel", "lanes_wide_kernel" }, .wait = "pdl_wait();", .delegates = &.{"lanesPair<"}, .from = "void lanesPair", .weights = "load_group", .inputs = "load_a" };
 }
 fn x3ldRule() Rule {
     return .{ .source = "zig/kernels/cuda/exl3_block/x3ld.cu", .names = &.{"ld_kernel"}, .wait = "pdl_wait();" };
@@ -84,7 +87,7 @@ const bindings = [_]Binding{
     .{ .path = "zig/src/cuda/exl3.zig", .handle = "l.rot_group", .rules = &.{exlRotRule()} },
     .{ .path = "zig/src/cuda/exl3.zig", .handle = "l.fns", .rules = &.{exlLinearRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/exl3.zig", .handle = "l.group", .rules = &.{exlLinearRule()}, .prefix = true },
-    .{ .path = "zig/src/cuda/exl3_block_dense.zig", .handle = "f", .rules = &.{ x3segRotRule(), x3segLinearRule(), dense3Rule(), lin2Rule() } },
+    .{ .path = "zig/src/cuda/exl3_block_dense.zig", .handle = "f", .rules = &.{ x3segRotRule(), x3segLinearRule(), dense3Rule(), lin2PairRule(), lin2Rule() } },
     .{ .path = "zig/src/cuda/exl3_block_dense.zig", .handle = "l2.lanesc", .rules = &.{lin2Rule()}, .prefix = true },
     .{ .path = "zig/src/cuda/exl3_block_exl3.zig", .handle = "f", .rules = &.{x3ldRule()} },
 };

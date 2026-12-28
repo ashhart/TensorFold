@@ -423,8 +423,11 @@ pub const Ops = struct {
                 return cuda.launch.launch(l2.lanesc[ki][j], .{ .grid = .{ .x = dim(programs), .y = 1, .z = 1 }, .block = .{ .x = dim(wk * 32) }, .shared = dim(shared), .cluster = .{ .x = sk, .y = 1, .z = 1 }, .pdl = pdl }, o.s, &a);
             }
         };
-        if (o.f.lin2) |l2| if (l2.mode.lanes and twoTile(M) and width_ok) {
-            f = l2.lanes[ki][if (wk == 8) 1 else 0]; // TF_DSV41_LIN2: the same programs, one pass over the weights
+        if (o.f.lin2) |l2| if (l2.mode.lanes and width_ok) {
+            const width = @intFromBool(wk == 8);
+            if (twoTile(M)) f = l2.lanes[ki][width];
+            // Older fatbins only write two tiles; keep the original projection unless the wide symbol resolves.
+            if (M > 32 and M <= 64) f = l2.wide[ki][width] orelse f;
         };
         try o.tableLaunch(f, tab, y_dtype, M, programs, wk, pdl);
     }
