@@ -8,9 +8,14 @@ const LazyPath = std.Build.LazyPath;
 fn sdkSearch(b: *std.Build) sdk.Search {
     return .{ .host_os = builtin.os.tag, .cwd = .cwd(), .io = b.graph.io, .arena = b.graph.arena };
 }
-fn hipccRun(b: *std.Build, hipcc: []const u8, args: []const []const u8) *std.Build.Step.Run {
-    const run = b.addSystemCommand(sdk.command(b.graph.arena, builtin.os.tag, hipcc));
-    run.addArgs(args);
+pub fn hipccRun(b: *std.Build, hipcc: []const u8, args: []const []const u8) *std.Build.Step.Run {
+    const argv = sdk.command(b.graph.arena, builtin.os.tag, hipcc, args);
+    const batch = std.mem.eql(u8, argv[0], sdk.relay);
+    const run = if (batch) b.addRunFile(b.path(sdk.relay)) else b.addSystemCommand(argv[0..1]);
+    run.addArgs(argv[1..]);
+    // Windows hipcc's platform probe runs an unquoted SDK path through the shell.
+    if (builtin.os.tag == .windows and b.graph.environ_map.get("HIP_PLATFORM") == null)
+        run.setEnvironmentVariable("HIP_PLATFORM", "amd");
     return run;
 }
 /// Search for the requested compiler, or hipcc in the build prefixes, PATH and finally Windows SDK roots.
