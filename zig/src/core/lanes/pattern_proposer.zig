@@ -22,7 +22,7 @@ pub fn Pair(comptime Proposer: type) type {
         }
 
         pub fn proposer(s: *Self) Proposer {
-            return .{ .ptr = s, .vtable = &s.table, .minority_match = s.base.minority_match };
+            return .{ .ptr = s, .vtable = &s.table, .minority_match = s.base.minority_match, .preview = s.base.preview orelse s.patterns.preview };
         }
 
         fn self(ptr: *anyopaque) *Self {

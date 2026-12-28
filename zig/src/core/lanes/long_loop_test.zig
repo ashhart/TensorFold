@@ -255,3 +255,43 @@ test "think prefix: a loop in a reply that skips its thought fires as an answer'
         try std.testing.expectEqual(@as(?u32, 1), s.answer_loop_period);
     }
 }
+
+test "loop guard closes repeated thinking and lets a grammar complete a required repeated literal" {
+    const grammar = @import("grammar.zig");
+    const gpa = std.testing.allocator;
+    var literal: [750]u32 = undefined;
+    @memset(&literal, 8);
+    var sequence: grammar.Sequence = .{ .want = &literal, .stop = 9, .gpa = gpa };
+    defer sequence.log.deinit(gpa);
+    var constraint = grammar.Constraint.init(sequence.rules(), 3, 91);
+    var s = try stream.Stream.init(gpa, .{
+        .id = "structured",
+        .prompt = &.{1},
+        .max_new = 2000,
+        .think_end = 91,
+        .think_close = &.{91},
+        .loop_guard = true,
+        .grammar = &constraint,
+    });
+    defer s.deinit(gpa);
+
+    var thinking: [stream.loop_warm_in + 257]u32 = undefined;
+    for (thinking[0..stream.loop_warm_in], 0..) |*token, i| token.* = @intCast(1000 + i);
+    @memset(thinking[stream.loop_warm_in..], 7);
+    try std.testing.expectEqual(thinking.len - 1, stream.loopCut(&s, &thinking).?);
+    try std.testing.expectEqual(thinking.len, try s.commit(gpa, &thinking, &.{}));
+    try std.testing.expectEqual(@as(?u32, 1), s.loop_period);
+    try std.testing.expectEqual(@as(?u32, 91), s.popForce());
+    _ = try s.commit(gpa, &.{91}, &.{});
+
+    var at: usize = 0;
+    while (at < literal.len) {
+        const window = literal[at..@min(at + 6, literal.len)];
+        try std.testing.expect(stream.loopCut(&s, window) == null);
+        try std.testing.expectEqual(window.len, try s.commit(gpa, window, &.{}));
+        at += window.len;
+    }
+    try std.testing.expect(!s.finished and s.answer_loop_period == null and s.answer_long_loop.upto == 0);
+    _ = try s.commit(gpa, &.{9}, &.{});
+    try std.testing.expect(s.finished and s.reason == .stop and constraint.finished());
+}

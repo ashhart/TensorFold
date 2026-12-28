@@ -544,7 +544,7 @@ pub const Stream = struct {
             }
             const think_guarded = s.loop_guard and s.think_open and s.think_end >= 0 and s.loop_period == null;
             const think_fire = if (think_guarded) detectLoop(s.emitted()) orelse s.longCycle() else null;
-            const ans_guarded = s.loop_guard and !s.think_open and s.force.items.len == 0 and s.answer_loop_period == null and @as(i64, t) != s.think_end;
+            const ans_guarded = s.loop_guard and !s.think_open and long_loop.guardAnswer(s) and @as(i64, t) != s.think_end;
             const ans_fire = if (ans_guarded) blk: {
                 const ans_start = s.answer_from orelse 0;
                 if (s.emitted().len <= ans_start) break :blk null;
