@@ -12,12 +12,18 @@ const cuda_sf = @import("cuda_safetensors_experts.zig");
 const quant = @import("quant.zig");
 const wo = @import("core").weight_only;
 
-const LaunchRec = struct {
+pub const LaunchRec = struct {
     func: usize,
     grid_x: u32,
     grid_y: u32,
     grid_z: u32,
     block_x: u32,
+    block_y: u32,
+    block_z: u32,
+    stream: usize,
+    shared: u32,
+    projection: ?wo.Params,
+    projection_after: ?[2]usize,
     u64_args: [16]u64 = @splat(0),
     u64_count: usize = 0,
     i32_args: [16]c_int = @splat(0),
@@ -30,10 +36,11 @@ const CopyRec = struct {
     len: usize,
 };
 
-const MockC = struct {
+pub const MockC = struct {
     pub const Driver = struct {
         launches: [32]LaunchRec = undefined,
         launch_count: usize = 0,
+        fail_launch: ?usize = null,
         copies: [32]CopyRec = undefined,
         copy_count: usize = 0,
         api: Api = .{},
@@ -127,6 +134,8 @@ const MockC = struct {
         nu: usize = 0,
         i32s: [16]c_int = @splat(0),
         ni: usize = 0,
+        projection: ?wo.Params = null,
+        projection_after: ?[2]usize = null,
         pub fn add(s: *@This(), v: anytype) void {
             const T = @TypeOf(v);
             if (T == u64) {
@@ -144,6 +153,9 @@ const MockC = struct {
                     s.i32s[s.ni] = v;
                     s.ni += 1;
                 }
+            } else if (T == wo.Params) {
+                s.projection = v;
+                s.projection_after = .{ s.nu, s.ni };
             }
         }
     };
@@ -156,17 +168,24 @@ const MockC = struct {
                 .grid_y = c.grid.y,
                 .grid_z = c.grid.z,
                 .block_x = c.block.x,
+                .block_y = c.block.y,
+                .block_z = c.block.z,
+                .stream = s.handle,
+                .shared = c.shared,
+                .projection = args.projection,
+                .projection_after = args.projection_after,
                 .u64_args = args.u64s,
                 .u64_count = args.nu,
                 .i32_args = args.i32s,
                 .i32_count = args.ni,
             };
             d.launch_count += 1;
+            if (d.fail_launch == d.launch_count - 1) return error.MockProjectionLaunch;
         }
     };
 };
 
-fn qwen4MoeConfig(c: *cfg.Config) void {
+pub fn qwen4MoeConfig(c: *cfg.Config) void {
     c.layers = 40;
     c.hidden = 2048;
     c.streams = 4;
@@ -495,4 +514,8 @@ test "Qwen4 CUDA wide prefill: NVFP4 FACT gate-up gating and wide router plan bo
         try t.expect(items64 <= items16);
         try t.expect(pl.counts - pl.items >= items16 * 12);
     }
+}
+
+test {
+    _ = @import("cuda_gdn_qkv_dispatch_test.zig");
 }

@@ -224,6 +224,10 @@ dory `dory` (C), mm3 `minimax_m3` (C, M), dsv41 `deepseek_v41` (its own CUDA bin
 M), lfm2m `lfm2_moe` (C, M), lfm3 `lfm3` (X; C on [#1508]), qwen4 `qwen4` (C, M),
 ling `ling` (C TP=1/TP=2, closed [#850]; CPU host/GGUF).
 
+On GB10, the optional Qwen4 block-FP8 wide prompt path uses complete 128-row tiles for the
+BF16 linear-attention QKV projection and sends only the remaining rows to the generic kernel.
+Both launches write the original packed stride. Prompt boundaries and indexed attention stay unchanged.
+
 The Clef-2 BF16 decision benchmark covers the CUDA Qwen4 MoE readout with stacked experts kept in checkpoint
 order; its archived [receipt](receipts/README.md) `clef2-gb10` has a section for each change below. Ordinary
 generation continues to use its existing packed layout. Its attention chunks launch only the positions with keys
