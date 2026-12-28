@@ -105,6 +105,11 @@ pub fn prefixMiss(prefix: []const u32, pos: usize, token: u32) bool {
     return pos < prefix.len and token != prefix[pos];
 }
 
+/// A constrained answer can require a repeated literal. Its grammar owns completion.
+pub fn guardAnswer(s: anytype) bool {
+    return s.grammar == null and s.answer_loop_period == null and s.force.items.len == 0;
+}
+
 /// Return the first token index in a candidate batch that would fire the thinking or answer loop guard.
 pub fn loopCut(s: anytype, tokens: []const u32) ?usize {
     if (!s.loop_guard) return null;
@@ -126,7 +131,7 @@ pub fn loopCut(s: anytype, tokens: []const u32) ?usize {
             if (s.think_end >= 0 and s.loop_period == null) {
                 if (shortCycleAt(emitted, tokens, em_len) != null or s.long_loop.cycleAt(emitted, tokens, em_len) != null) return i;
             }
-        } else if (s.answer_loop_period == null and s.force.items.len == 0) {
+        } else if (guardAnswer(s)) {
             const ans_start: usize = answer_from orelse 0;
             if (em_len > ans_start) {
                 const ans_n = em_len - ans_start;
@@ -161,7 +166,7 @@ pub fn reserveBatch(s: anytype, gpa: Allocator, tokens: []const u32) !void {
         }
         if (sim_think) {
             if (s.think_end >= 0 and s.loop_period == null) max_think_len = em_len;
-        } else if (s.answer_loop_period == null and s.force.items.len == 0) {
+        } else if (guardAnswer(s)) {
             const ans_start = sim_ans_from orelse 0;
             if (em_len > ans_start) max_ans_len = @max(max_ans_len, em_len - ans_start);
         }

@@ -170,3 +170,114 @@ test "root copy: shared-round pricing counts the head passes actually performed"
     try std.testing.expect(core.rule.greedy_overhead.items.len > 0);
     for (core.rule.greedy_overhead.items) |over| try std.testing.expectEqual(@as(f64, 0), over.head);
 }
+
+test "root copy: head-preview proposers pass through wrappers and wait for neural predictions" {
+    const proposer = @import("proposer.zig");
+    const tail_pattern = @import("tail_pattern.zig");
+    const be = @import("backend.zig");
+    const root_copy = @import("root_copy.zig");
+
+    const Sink = struct {
+        writes: u32 = 0,
+        last_start: u64 = 0,
+        last_anchor: u32 = 0,
+        fn write(ptr: *anyopaque, start: u64, anchor: u32, _: []const u32, _: []const f64) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.writes += 1;
+            self.last_start = start;
+            self.last_anchor = anchor;
+        }
+    };
+    const Stub = struct {
+        calls: u32 = 0,
+        sink: *Sink,
+        with_preview: bool = true,
+        empty: bool = false,
+        const tokens = [_]u32{ 11, 12, 13 };
+        const vtable: proposer.Proposer.VTable = .{
+            .propose = propose,
+            .propose_after = proposeAfter,
+            .last_match = lastMatch,
+        };
+        fn propose(ptr: *anyopaque, _: []const u32, _: i64) anyerror![]const u32 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            return if (self.empty) &.{} else &tokens;
+        }
+        fn proposeAfter(ptr: *anyopaque, _: []const u32, _: []const u32, _: i64) anyerror![]const u32 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            return if (self.empty) &.{} else &tokens;
+        }
+        fn lastMatch(_: *anyopaque) i64 {
+            return 8;
+        }
+        fn iface(self: *@This()) proposer.Proposer {
+            return .{
+                .ptr = self,
+                .vtable = &vtable,
+                .preview = if (self.with_preview) .{ .ctx = self.sink, .write = Sink.write } else null,
+            };
+        }
+    };
+
+    var sink: Sink = .{};
+    var stub: Stub = .{ .sink = &sink };
+    var primary: Stub = .{ .sink = &sink, .with_preview = false, .empty = true };
+    var pair = proposer.Pair.init(primary.iface(), stub.iface());
+    var wrapped = tail_pattern.Wrapper.init(pair.proposer());
+    const hp = wrapped.proposer().preview.?;
+    hp.write(hp.ctx, 47, 25, &.{ 1, 2 }, &.{ 0.9, 0.8 });
+    try std.testing.expectEqual(@as(u32, 1), sink.writes);
+    try std.testing.expectEqual(@as(u64, 47), sink.last_start);
+    try std.testing.expectEqual(@as(u32, 25), sink.last_anchor);
+
+    const prompt = [_]u32{ 11, 12, 13, 11, 12, 13, 11, 12, 13 };
+    {
+        var conf = try cfg.Config.init(a, model(), 16, 15);
+        defer conf.deinit(a);
+        var target: fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var clock: fake.FixedClock = .{};
+        var core = Engine.init(a, &conf, target.backend(), clock.clock());
+        defer core.deinit();
+        var s = try Stream.init(a, .{ .id = "preview-root", .prompt = &prompt, .max_new = 32, .proposer = wrapped.proposer() });
+        defer s.deinit(a);
+        const reqs = [_]be.DraftRequest{.{ .stream = &s, .follow = &.{}, .first = .{ .value = 11 }, .rows = null, .start = prompt.len, .position = prompt.len + 1, .depth = 4 }};
+        const out_with = try root_copy.prepare(&core, &reqs);
+        try std.testing.expectEqual(@as(u32, 4), out_with[0].depth);
+        try std.testing.expectEqual(@as(u32, 0), primary.calls);
+        try std.testing.expectEqual(@as(u32, 0), stub.calls);
+
+        stub.with_preview = false;
+        s.proposer = stub.iface();
+        const out_plain = try root_copy.prepare(&core, &reqs);
+        try std.testing.expectEqual(@as(u32, 0), out_plain[0].depth);
+        try std.testing.expectEqual(@as(u32, 1), stub.calls);
+    }
+
+    {
+        var m = model();
+        m.root_copies = false;
+        var conf = try cfg.Config.init(a, m, 16, 15);
+        defer conf.deinit(a);
+        var target: fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var clock: fake.FixedClock = .{};
+        var core = Engine.init(a, &conf, target.backend(), clock.clock());
+        defer core.deinit();
+        stub.calls = 0;
+        stub.with_preview = true;
+        var s = try Stream.init(a, .{ .id = "preview-ahead", .prompt = &prompt, .max_new = 32, .proposer = wrapped.proposer() });
+        defer s.deinit(a);
+        const w = win.who(&s);
+        try std.testing.expect(!win.copyAhead(&core, &w));
+        try std.testing.expectEqual(@as(u32, 0), primary.calls);
+        try std.testing.expectEqual(@as(u32, 0), stub.calls);
+
+        stub.with_preview = false;
+        s.proposer = stub.iface();
+        try std.testing.expect(win.copyAhead(&core, &w));
+        try std.testing.expectEqual(@as(u32, 1), stub.calls);
+    }
+}
