@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: hold only each conversation's newest idle-only warm pass, and at most 32 in all, so warm passes queued under steady traffic stay memory-bounded (#12161, Fixes #12160). Thanks to @laidick.
+
 - **Server (Agent Sessions)**: Automatically park idle agent sessions at turn boundaries and resume them bit-exactly (#11964).
 
 - **CUDA & static checks**: add `pr_check` CUDA device-0, static-cache, and 32-bit index safety gate with allowlist and unit tests.
