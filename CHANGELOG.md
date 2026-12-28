@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA DFlash2: detect FITQ target checkpoints at drafter startup and skip the incompatible host lm_head borrow (#12043). Thanks to @abliter8-ai.
+
 - Lanes: hold only each conversation's newest idle-only warm pass, and at most 32 in all, so warm passes queued under steady traffic stay memory-bounded (#12161, Fixes #12160). Thanks to @laidick.
 
 - **Server (Agent Sessions)**: Automatically park idle agent sessions at turn boundaries and resume them bit-exactly (#11964).
