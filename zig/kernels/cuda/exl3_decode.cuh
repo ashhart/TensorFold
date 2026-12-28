@@ -144,10 +144,12 @@ __device__ __forceinline__ void fwht128(float (&v)[4], int lane) {
     v[3] = b - d;
 #pragma unroll
     for (int m = 1; m < 32; m <<= 1) {
+        // The high lane subtracts its own four values from its partner's.
+        const uint32_t sign = (lane & m) ? 0x80000000u : 0u;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const float o = __shfl_xor_sync(0xffffffffu, v[j], m);
-            v[j] = (lane & m) ? o - v[j] : v[j] + o;
+            v[j] = o + __uint_as_float(__float_as_uint(v[j]) ^ sign);
         }
     }
 }
