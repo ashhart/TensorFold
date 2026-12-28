@@ -137,6 +137,7 @@ test {
     _ = @import("gpu_routed.zig");
     _ = @import("metal_clef_vision.zig");
     _ = @import("metal_stream_capacity_test.zig");
+    _ = @import("metal_gpu_columns.zig");
     _ = @import("scratch_lifetime_test.zig");
     _ = @import("cuda_scratch_test.zig");
     _ = @import("cuda_scratch_graph_test.zig");
