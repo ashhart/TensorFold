@@ -13,6 +13,7 @@ pub const resample = @import("resample.zig");
 pub const tags = @import("tags.zig");
 pub const identity = @import("identity.zig");
 pub const patches = @import("patches.zig");
+pub const glm5_next = @import("glm5_next.zig");
 pub const normalize = @import("normalize.zig");
 pub const test_png = @import("test_png.zig");
 
@@ -254,5 +255,6 @@ test {
     _ = normalize;
     _ = @import("normalize_test.zig");
     _ = @import("picture_test.zig");
+    _ = glm5_next;
     _ = @import("finish_owned_test.zig");
 }
