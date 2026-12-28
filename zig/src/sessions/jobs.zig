@@ -127,7 +127,7 @@ pub const Runner = struct {
         while (!j.done()) r.finished.waitUncancelable(r.io, &r.mutex);
     }
 
-    /// Whether queued job `prev` must run before queued restore `cand` (same entry or a park writing a key `cand` reads).
+    /// Preserve queue order for the same entry, restore destination, or source extent.
     fn blocksRestore(prev: *const Job, cand: *const Job) bool {
         if (prev.entry == cand.entry or (prev.kind == .restore and prev.slot == cand.slot)) return true;
         if (prev.kind == .park) {
