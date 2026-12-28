@@ -64,11 +64,10 @@ pub fn hipTests(b: *std.Build, hip: *std.Build.Module, device_hip: *std.Build.Mo
         .imports = &.{ .{ .name = "hip", .module = device_hip }, .{ .name = "glm_ocr", .module = upload_family } },
     }), .filters = &.{"GLM-OCR HIP device weights:"} });
     b.step("build-glm-ocr-weights-test", "Build real GLM-OCR upload checks; execution requires device selection and admission").dependOn(&b.addInstallArtifact(upload, .{}).step);
-    const cc = options.hipcc orelse "hipcc";
-    const resolved = b.findProgram(.{ .names = &.{cc} }) orelse cc;
+    const cc = @import("hip.zig").resolveHipcc(b, options.hipcc);
     const arch = options.hip_arch orelse "gfx1151";
     const files = b.addWriteFiles();
-    const code = @import("hip.zig").compile(b, .{ .name = cc, .resolved = resolved, .device_lib = options.device_lib }, arch, b.path("zig/kernels/hip/glm_ocr/pointwise.hip"), "glm_ocr_pointwise.hsaco");
+    const code = @import("hip.zig").compile(b, .{ .name = cc, .resolved = cc, .device_lib = options.device_lib }, arch, b.path("zig/kernels/hip/glm_ocr/pointwise.hip"), "glm_ocr_pointwise.hsaco");
     _ = files.addCopyFile(code, "glm_ocr_pointwise.hsaco");
     const data = b.createModule(.{ .root_source_file = files.add("glm_ocr_kernels.zig", b.fmt("pub const arch = \"{s}\"; pub const bytes align(8) = @embedFile(\"glm_ocr_pointwise.hsaco\").*;\n", .{arch})) });
     const device_family = b.createModule(.{
@@ -108,7 +107,7 @@ pub fn hipTests(b: *std.Build, hip: *std.Build.Module, device_hip: *std.Build.Mo
         .optimize = .safe,
         .imports = &.{ .{ .name = "hip", .module = device_hip }, .{ .name = "glm_ocr_kernels", .module = data } },
     });
-    const control_code = @import("hip.zig").compile(b, .{ .name = cc, .resolved = resolved, .device_lib = options.device_lib }, arch, b.path("zig/kernels/hip/contract_controls.hip"), "glm_ocr_controls.hsaco");
+    const control_code = @import("hip.zig").compile(b, .{ .name = cc, .resolved = cc, .device_lib = options.device_lib }, arch, b.path("zig/kernels/hip/contract_controls.hip"), "glm_ocr_controls.hsaco");
     const control_files = b.addWriteFiles();
     _ = control_files.addCopyFile(control_code, "controls.hsaco");
     const control_data = b.createModule(.{ .root_source_file = control_files.add("controls.zig", "pub const bytes align(8) = @embedFile(\"controls.hsaco\").*;\n") });
