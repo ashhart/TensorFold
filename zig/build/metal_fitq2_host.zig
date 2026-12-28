@@ -111,3 +111,14 @@ pub fn compile(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
     _ = object.getEmittedBin();
     step.dependOn(&object.step);
 }
+
+pub const Pair = struct { fitq: *std.Build.Step, fitq2: *std.Build.Step };
+
+pub fn stepsPair(b: *std.Build, all: *std.Build.Step) Pair {
+    return .{ .fitq = @import("metal_fitq_host.zig").steps(b, all), .fitq2 = steps(b, all) };
+}
+
+pub fn compilePair(b: *std.Build, mods: anytype, pair: Pair) void {
+    @import("metal_fitq_host.zig").compile(b, mods.metal, mods.engine, mods.sources, pair.fitq);
+    compile(b, mods.metal, mods.sources, pair.fitq2);
+}

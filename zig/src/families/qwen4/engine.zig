@@ -59,8 +59,7 @@ pub fn Engine(comptime G: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
-            const fitq_marked = (G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir)) or
-                (G.kind == .metal and try @import("core").checkpoint.fitq_model.format.v2.isDir(io, dir));
+            const fitq_marked = (G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir)) or (G.kind == .metal and try @import("core").checkpoint.fitq_model.format.v2.isDir(io, dir));
             const e = try a.create(Self);
             e.* = .{ .a = a, .backend = b, .o = o };
             errdefer {
@@ -163,10 +162,7 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
-            const mapped = if (G.kind == .metal and o.mapped != null)
-                try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
-            else
-                0;
+            const mapped = if (G.kind == .metal and o.mapped != null) try @import("core").safetensors.mapped_tables.bytes(e.reader.header) else 0;
             if (loop_plan == null and hc_plan == null and G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
                 const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
                 const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);

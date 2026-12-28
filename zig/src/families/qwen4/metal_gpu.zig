@@ -15,6 +15,7 @@ pub fn Gpu(comptime M: type) type {
     const Exlr8 = if (@hasDecl(M, "Pipeline")) @import("metal_exlr8.zig").Experts(M) else void;
     const Exl3 = if (@hasDecl(core, "exl3_projection")) @import("metal_exl3.zig").Weights(M, core.exl3_projection) else void;
     const Fitq2 = if (@hasDecl(M, "fitq2_plan")) @import("metal_fitq2.zig").Weights(M) else void;
+    const fitq2_ops = @import("metal_gpu_fitq2.zig");
     const Utq = if (@hasDecl(M, "Pipeline") and @hasDecl(core, "utq_metal")) @import("metal_utq_weights.zig").Weights(M, core.utq_metal, core.utq) else void;
     const utq_ops = @import("metal_utq_ops.zig");
     const utq_fused = @import("metal_utq_fused.zig");
@@ -31,7 +32,6 @@ pub fn Gpu(comptime M: type) type {
     const Attention = @import("metal_attention.zig").Kernels(M);
     const Ple = @import("metal_ple.zig").Kernels(M);
     const Loop4Hc = @import("metal_loop4hc.zig").Kernels(M);
-    const LoopWeights = @import("loop4hc_weights.zig").DeviceWeights(B);
     const HcCascade = @import("metal_hc_cascade.zig").Kernels(M);
     return struct {
         const Self = @This();
@@ -64,6 +64,7 @@ pub fn Gpu(comptime M: type) type {
         }
         pub const Metal = M;
         pub const Storage = B;
+        pub const Fitq2Weights = Fitq2;
         pub const ProjectionKernels = Projection;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
@@ -180,20 +181,12 @@ pub fn Gpu(comptime M: type) type {
             g.exlr8 = try Exlr8.load(a, g, source);
         }
         pub fn openReader(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared: @import("weights.zig").SharedExpert, p: *cfg.Problem) !@import("reader.zig").Reader {
-            if (try core.checkpoint.fitq_model.format.v2.isDir(io, dir)) {
-                if (Fitq2 == void) return error.MissingFitq;
-                return @import("metal_fitq2.zig").openReader(a, io, dir, c, p);
-            }
-            return @import("reader.zig").Reader.openLayout(a, io, dir, c, shared, p);
+            return fitq2_ops.openReader(Fitq2, a, io, dir, c, shared, p);
         }
         pub fn fitqBytes(_: *B, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize, _: *cfg.Problem) !usize {
-            if (Fitq2 == void) return error.MissingFitq;
-            return Fitq2.bytes(a, reader, c, rows);
+            return fitq2_ops.bytes(Fitq2, a, reader, c, rows);
         }
-        pub fn loadFitq(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
-            if (Fitq2 == void) return error.MissingFitq;
-            g.fitq2 = try Fitq2.load(a, reader, g, rows, p);
-        }
+        pub const loadFitq = fitq2_ops.loadFitq;
         pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
             return exl3BytesBudgeted(reader, c, rows, 0);
         }
@@ -350,10 +343,7 @@ pub fn Gpu(comptime M: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
-            if (Fitq2 != void and w.isFitq()) {
-                const f2 = if (g.fitq2) |*v| v else return error.MissingFitq;
-                return f2.project(g, w, x, y);
-            }
+            if (Fitq2 != void and w.isFitq()) return fitq2_ops.project(g, w, x, y);
             if (Utq != void) if (utq_ops.takes(g, w)) return utq_ops.project(g, w, x, y);
             if (w.isUtq()) return error.Qwen4UtqMissing;
             if (Exl3 != void and w.exl3_halves != 0) return fast_ops.projectExl3(g, w, x, y);
@@ -601,23 +591,9 @@ pub fn Gpu(comptime M: type) type {
                 stateView(Ple.View, try state.rowSpan(l.ple)),
             }, state.layout.state_bytes, g.last_state_only);
         }
-        pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeWorkspaceEntry(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
-        }
-        pub fn loop4hcCrossPassMixer(g: *Self, w: *const LoopWeights, mixer_idx: usize, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
-            var pv: [3]Loop4Hc.View = undefined;
-            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
-            try k.encodeCrossPassMixer(try g.encoder(), w.adapter, base.rows, w.buffer, w.layout, mixer_idx, p_idx, try view(Loop4Hc.View, base), pv[0..prevs.len], .{ .tilde = try view(Loop4Hc.View, tilde), .cat = try view(Loop4Hc.View, cat), .base_rms = try view(Loop4Hc.View, base_rms), .mid = try view(Loop4Hc.View, mid) }, try view(Loop4Hc.View, out));
-        }
-        pub fn loop4hcCdHidden(g: *Self, final_s: Tensor, ref_s: Tensor, omega: f32, eps: f32, out: Tensor) !void {
-            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
-            try k.encodeCdHidden(try g.encoder(), final_s.rows, g.c.streams, g.c.hidden, omega, eps, try view(Loop4Hc.View, final_s), try view(Loop4Hc.View, ref_s), try view(Loop4Hc.View, out));
-        }
+        const loop4hc_ops = @import("metal_gpu_loop4hc.zig");
+        pub const loop4hcWorkspaceEntry = loop4hc_ops.workspaceEntry;
+        pub const loop4hcCrossPassMixer = loop4hc_ops.crossPassMixer;
+        pub const loop4hcCdHidden = loop4hc_ops.cdHidden;
     };
 }
