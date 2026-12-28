@@ -444,6 +444,7 @@ pub const Set = struct {
     glue: [entries.len]Glue = undefined,
     copies: [entries.len]Copy = undefined,
     pattn: @import("contract_ling_pattn.zig").Pattn = undefined,
+    csa: @import("contract_ling_csa.zig").Set = undefined,
 
     /// The set, its kernels appended to `list`.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -467,10 +468,14 @@ pub const Set = struct {
         for (&set.glue, &set.copies, entries) |*x, *y, e| try list.append(a, if (e.kind == .copy) y.kernel() else x.kernel());
         set.pattn = try @import("contract_ling_pattn.zig").init(gpu, s, lg);
         try list.append(a, set.pattn.kernel());
+        set.csa = try @import("contract_ling_csa.zig").Set.init(gpu, s, lg, a, list);
+        errdefer set.csa.deinit();
+        try set.csa.append(a, list);
         return set;
     }
 
     pub fn deinit(set: *Set) void {
+        set.csa.deinit();
         set.pattn.deinit();
         for (&set.glue, &set.copies) |*x, *y| {
             x.deinit();
@@ -492,6 +497,8 @@ pub fn run(gpu: check.Gpu) !void {
     defer set.deinit();
     var t: g.Tally = .{};
     try g.runAll(a, list.items, 0x6b63, &t);
-    std.debug.print("SUMMARY ling: {d} kernels, {d} pass gates 1-4, {d} fail, {d} known findings\n", .{ t.kernels, t.passed, t.failed, t.known });
-    try check.expect(t.problems() == 0, "ling-contract: {d} gate failures", .{t.failed});
+    var cov: @import("contract_shard.zig").Coverage = .{};
+    const lim = try @import("contract_limits.zig").live(gpu, &.{ "ling_glue", "ling_act" }, .{}, &cov);
+    std.debug.print("SUMMARY ling: {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: {d} red as planted, {d} missed; {d} limit problems\n", .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim });
+    try check.expect(t.problems() + lim == 0, "ling-contract: {d} gate failures, {d} controls missed, {d} limit problems", .{ t.failed, t.missed, lim });
 }

@@ -36,3 +36,4 @@
 #include "contract_nemochonk_tp_controls.cuh"
 #include "contract_nemochonk_dsa_topk_controls.cuh"
 #include "contract_nemochonk_vision_controls.cuh"
+#include "contract_ling_csa_controls.cuh"

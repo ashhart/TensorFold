@@ -247,50 +247,9 @@ const Loader = struct {
     }
 
     /// Load Ling-3.3 absorbed w_kc [H, nope, kv_lora] and w_vc [H, kv_lora, v_dim] -> head-sliced wk, wv^T.
-    fn loadWkcWvc(L: *Loader, i: u32) !struct { wk: u64, wv: u64 } {
-        const c = L.c;
-        const h_full: usize = c.mla_heads;
-        const nope: usize = c.nope;
-        const lw: usize = c.kv_lora;
-        const dv: usize = c.v_dim;
-        const hs = L.share(h_full) orelse cuts.Span{ .lo = 0, .hi = h_full };
-        const h_rank = hs.len();
-        var kb: [96]u8 = undefined;
-        var vb: [96]u8 = undefined;
-        const kname = try std.fmt.bufPrint(&kb, "model.layers.{d}.attention.w_kc", .{i});
-        const vname = try std.fmt.bufPrint(&vb, "model.layers.{d}.attention.w_vc", .{i});
-        const tk = try L.r.ck.get(kname);
-        const tv = try L.r.ck.get(vname);
-        if (tk.numel() != h_full * nope * lw or (tk.dtype != .bf16 and tk.dtype != .f16 and tk.dtype != .f32)) return error.UnexpectedTensor;
-        if (tv.numel() != h_full * lw * dv or (tv.dtype != .bf16 and tv.dtype != .f16 and tv.dtype != .f32)) return error.UnexpectedTensor;
-        const wk_host = try L.r.gpa.alloc(u16, h_rank * nope * lw);
-        defer L.r.gpa.free(wk_host);
-        if (tk.dtype == .bf16) {
-            const per = nope * lw * 2;
-            @memcpy(std.mem.sliceAsBytes(wk_host), tk.bytes[hs.lo * per .. hs.hi * per]);
-        } else {
-            const base = hs.lo * nope * lw;
-            for (wk_host, 0..) |*dst, idx| dst.* = proj.toBf16(try proj.value(tk, base + idx));
-        }
-        const wv_host = try L.r.gpa.alloc(u16, h_rank * dv * lw);
-        defer L.r.gpa.free(wv_host);
-        for (0..h_rank) |hr| {
-            const hd = hs.lo + hr;
-            const src_h = hd * lw * dv;
-            const dst_h = hr * dv * lw;
-            for (0..lw) |rr| for (0..dv) |dd| {
-                const si = src_h + rr * dv + dd;
-                wv_host[dst_h + dd * lw + rr] = if (tv.dtype == .bf16)
-                    std.mem.readInt(u16, tv.bytes[2 * si ..][0..2], .little)
-                else
-                    proj.toBf16(try proj.value(tv, si));
-            };
-        }
-        var nb: [64]u8 = undefined;
-        return .{
-            .wk = try L.r.store.keep(std.mem.sliceAsBytes(wk_host), try std.fmt.bufPrint(&nb, "ling.{d}.absorb.wk", .{i})),
-            .wv = try L.r.store.keep(std.mem.sliceAsBytes(wv_host), try std.fmt.bufPrint(&nb, "ling.{d}.absorb.wv", .{i})),
-        };
+    fn loadWkcWvc(L: *Loader, i: u32) !AbsorbedWkcWvc {
+        const hs = L.share(L.c.mla_heads) orelse cuts.Span{ .lo = 0, .hi = L.c.mla_heads };
+        return loadAbsorbedWkcWvc(&L.r, i, hs);
     }
 
     fn loadIndexer(L: *Loader, i: u32) !Indexer {
@@ -469,6 +428,55 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
     return .{ .ck = ck, .c = c };
+}
+
+pub const AbsorbedWkcWvc = struct { wk: u64, wv: u64 };
+
+/// Validate and load Ling-3.3 BF16 absorbed w_kc and w_vc for head span `hs`.
+pub fn loadAbsorbedWkcWvc(r: *proj.Reader, i: u32, hs: cuts.Span) !AbsorbedWkcWvc {
+    const c = r.c;
+    const h_full: usize = c.mla_heads;
+    const nope: usize = c.nope;
+    const lw: usize = c.kv_lora;
+    const dv: usize = c.v_dim;
+    if (hs.lo > hs.hi or hs.hi > h_full) return error.UnexpectedTensor;
+    const h_rank = hs.len();
+    var kb: [96]u8 = undefined;
+    var vb: [96]u8 = undefined;
+    const kname = try std.fmt.bufPrint(&kb, "model.layers.{d}.attention.w_kc", .{i});
+    const vname = try std.fmt.bufPrint(&vb, "model.layers.{d}.attention.w_vc", .{i});
+    const tk = try r.ck.get(kname);
+    const tv = try r.ck.get(vname);
+    const kc_bytes = h_full * nope * lw * 2;
+    const vc_bytes = h_full * lw * dv * 2;
+    if (tk.dtype != .bf16 or tk.rank != 3 or tk.shape[0] != h_full or tk.shape[1] != nope or tk.shape[2] != lw or tk.bytes.len != kc_bytes) {
+        std.log.warn("{s}: {t} {any}, expected bf16 [{d}, {d}, {d}]", .{ kname, tk.dtype, tk.shape[0..tk.rank], h_full, nope, lw });
+        return error.UnexpectedTensor;
+    }
+    if (tv.dtype != .bf16 or tv.rank != 3 or tv.shape[0] != h_full or tv.shape[1] != lw or tv.shape[2] != dv or tv.bytes.len != vc_bytes) {
+        std.log.warn("{s}: {t} {any}, expected bf16 [{d}, {d}, {d}]", .{ vname, tv.dtype, tv.shape[0..tv.rank], h_full, lw, dv });
+        return error.UnexpectedTensor;
+    }
+    const wk_host = try r.gpa.alloc(u16, h_rank * nope * lw);
+    defer r.gpa.free(wk_host);
+    const per = nope * lw * 2;
+    @memcpy(std.mem.sliceAsBytes(wk_host), tk.bytes[hs.lo * per .. hs.hi * per]);
+    const wv_host = try r.gpa.alloc(u16, h_rank * dv * lw);
+    defer r.gpa.free(wv_host);
+    for (0..h_rank) |hr| {
+        const hd = hs.lo + hr;
+        const src_h = hd * lw * dv;
+        const dst_h = hr * dv * lw;
+        for (0..lw) |rr| for (0..dv) |dd| {
+            const si = src_h + rr * dv + dd;
+            wv_host[dst_h + dd * lw + rr] = std.mem.readInt(u16, tv.bytes[2 * si ..][0..2], .little);
+        };
+    }
+    var nb: [64]u8 = undefined;
+    return .{
+        .wk = try r.store.keep(std.mem.sliceAsBytes(wk_host), try std.fmt.bufPrint(&nb, "ling.{d}.absorb.wk", .{i})),
+        .wv = try r.store.keep(std.mem.sliceAsBytes(wv_host), try std.fmt.bufPrint(&nb, "ling.{d}.absorb.wv", .{i})),
+    };
 }
 
 /// MTP layers a config that names none leaves out (Ling-3.2-flash ships one): 1 when layer `layers` has enorm.
