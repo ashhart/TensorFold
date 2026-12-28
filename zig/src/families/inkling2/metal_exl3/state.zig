@@ -5,22 +5,12 @@ const plan = @import("../plan.zig");
 const ap = @import("attention_plan.zig");
 const glue = @import("glue.zig");
 const df2_tree = @import("../dflash2_tree.zig");
+const base = @import("../metal/state.zig");
 
-pub const InkConvSeg = extern struct {
-    hist0: u64,
-    raw0: u64,
-    staged0: u64,
-    out0: u64,
-    hist1: u64,
-    raw1: u64,
-    staged1: u64,
-    out1: u64,
-    rows: u32,
-    commit: u32,
-};
-pub const StageConvSegsArgs = extern struct { width: u32, n_segs: u32, pairs: u32 };
+pub const InkConvSeg = base.InkConvSeg;
+pub const StageConvSegsArgs = base.StageConvSegsArgs;
 
-pub const window_rows = 16;
+pub const window_rows = base.window_rows;
 pub const batch_rows = 64;
 pub const prompt_rows = 512;
 pub const wide_prompt_rows = 1024;
@@ -28,34 +18,31 @@ pub const ultra_prompt_rows = 2048;
 pub const mega_prompt_rows = 4096;
 pub const max_rows = mega_prompt_rows;
 pub const max_segments = batch_rows;
-pub const max_attention_stride = 64;
+pub const max_attention_stride = base.max_attention_stride;
 pub const max_decode_attention_stride: usize = ap.max_decode_stride;
-pub const hidden = 2304;
-pub const feature_taps = 4;
-pub const feature_row_bytes = feature_taps * hidden * 2;
-
-pub fn captureBytes(rows: usize) usize {
-    return rows * feature_row_bytes;
-}
-pub const query_width = 3072;
-pub const kv_width = 1024;
-pub const rel_width = 384;
-pub const experts_per_token = 8;
-pub const intermediate = 1152;
-pub const vocabulary = 200058;
-pub const message_entries = 48;
-pub const block_slots = 4;
-pub const conv_states = 4;
+pub const hidden = base.hidden;
+pub const feature_taps = base.feature_taps;
+pub const feature_row_bytes = base.feature_row_bytes;
+pub const captureBytes = base.captureBytes;
+pub const query_width = base.query_width;
+pub const kv_width = base.kv_width;
+pub const rel_width = base.rel_width;
+pub const experts_per_token = base.experts_per_token;
+pub const intermediate = base.intermediate;
+pub const vocabulary = base.vocabulary;
+pub const message_entries = base.message_entries;
+pub const block_slots = base.block_slots;
+pub const conv_states = base.conv_states;
 /// Mini's fixed three passes: 6 prelude, 3 x 12 core and 6 coda visits.
-pub const visit_slots = 48;
+pub const visit_slots = base.visit_slots;
 /// Upper bound on per-visit cache slots reserved by the engine state.
 pub const max_visit_slots = 72;
 pub const sliding_ring = ap.ringFor(1024, prompt_rows);
 pub fn slidingRingFor(chunk_rows: usize) usize {
     return ap.ringFor(1024, @intCast(chunk_rows));
 }
-pub const conv_widths = [conv_states]usize{ 1024, 1024, 2304, 2304 };
-pub const conv_row_values = 1024 + 1024 + 2304 + 2304;
+pub const conv_widths = base.conv_widths;
+pub const conv_row_values = base.conv_row_values;
 pub const conv_bytes = convBytesFor(visit_slots);
 pub const taps_bytes = tapsBytesFor(visit_slots);
 
@@ -74,9 +61,7 @@ pub fn globalVisits(visits: usize) usize {
     return visits / 6;
 }
 
-pub fn globalSlots(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, ap.tile_keys);
-}
+pub const globalSlots = base.globalSlots;
 
 pub fn globalStride(capacity: usize) usize {
     const cap: u32 = @intCast(@min(@max(capacity, 1), 1048576));
@@ -119,37 +104,17 @@ pub fn cacheBytesForRing(capacity: usize, visits: usize, ring_slots: usize) usiz
     return kvBytesForRing(capacity, visits, ring_slots) + convBytesFor(visits) + tapsBytesFor(visits) + convBytesFor(visits) + vocabulary * 4;
 }
 
-pub fn convWidth(state: usize) usize {
-    std.debug.assert(state < conv_states);
-    return conv_widths[state];
-}
-
-/// Values before a convolution state's rows in one slot's tightly sized layout.
-pub fn convBase(state: usize, tap_rows: usize) usize {
-    var out: usize = 0;
-    for (0..state) |s| out += tap_rows * conv_widths[s];
-    return out;
-}
+pub const convWidth = base.convWidth;
+pub const convBase = base.convBase;
 
 pub fn convByteOffset(slot: usize, state: usize, rows_before: usize, tap_rows: usize) usize {
     std.debug.assert(slot < max_visit_slots and rows_before <= tap_rows);
     return (slot * tap_rows * conv_row_values + convBase(state, tap_rows) + rows_before * convWidth(state)) * 2;
 }
 
-pub const Ref = @import("inkling2_metal_ref").Ref;
-
-/// Tap rows cover [start,start+rows); scratch rows carry a generation, unlike the prompt's stable last row.
-pub const Tap = struct { buf: ?mtl.Buffer = null, off: usize = 0, start: u64 = 0, rows: usize = 0, gen: ?u64 = null };
-
-/// Byte offset of a requested held feature range, rejecting stale and rejected rows.
-pub fn featureOffset(t: Tap, start: u64, count: u32, generation: u64) !usize {
-    if (t.gen) |g| if (g != generation) return error.StaleInkling2Taps;
-    if (count == 0 or start < t.start) return error.Inkling2TapsNotHeld;
-    const delta = start - t.start;
-    const held: u64 = @intCast(t.rows);
-    if (delta >= held or count > held - delta) return error.Inkling2TapsNotHeld;
-    return t.off + @as(usize, @intCast(delta)) * feature_row_bytes;
-}
+pub const Ref = base.Ref;
+pub const Tap = base.Tap;
+pub const featureOffset = base.featureOffset;
 
 pub const Cache = struct {
     kv: mtl.Buffer,
@@ -370,20 +335,7 @@ pub const Cache = struct {
     }
 };
 
-fn copyGpu(queue: mtl.Queue, from: mtl.Buffer, from_off: usize, to: mtl.Buffer, to_off: usize, bytes: usize, comptime what: []const u8) !void {
-    const pool = mtl.objc.Pool.push();
-    defer pool.pop();
-    const cb = queue.commandBuffer();
-    const e = cb.blit();
-    e.copy(from, from_off, to, to_off, bytes);
-    e.end();
-    cb.commit();
-    cb.wait();
-    if (cb.failure()) |msg| {
-        std.log.err("inkling2_loop cache {s}: {s}", .{ what, msg });
-        return error.GpuFailed;
-    }
-}
+const copyGpu = base.copyGpu;
 
 pub const argmax_parts: usize = (vocabulary + 7) / 8;
 
