@@ -105,6 +105,9 @@ pub fn merge(s: *State, gpa: std.mem.Allocator, r: *run.Runner, c: *const calls.
     if (cap != 2 * k or x[1].arg.t.shape[1] != k) return error.BadGlue;
     const ops = r.kernels.others(r.stream);
     if (ns == 1) return ops.topPositions(try addr(r, x[0].arg), cap, R, k, k, try addr(r, x[1].arg));
+    // The probe covered up to 32 split lists. Above eight the selector rereads winners from global memory.
+    if (ns > 1 and ns <= 32 and k == 512 and ops.f.stream_direct)
+        return ops.topSplit512(try addr(r, x[0].arg), ns, R, try addr(r, x[1].arg));
     const keys = try addr(r, x[3].arg);
     try ops.kvGather(try addr(r, x[0].arg), @intCast(8 * k), try s.evenRows(gpa, r, R * ns), @intCast(R * ns), keys);
     return ops.topPositions(keys, ns * k, R, ns * k, k, try addr(r, x[1].arg));

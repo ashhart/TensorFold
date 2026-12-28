@@ -749,3 +749,15 @@ musl took these functions from FreeBSD's msun, with this notice:
 
 `ropeFrequencies` in `exact_math.js` is TensorFold's own code. It repeats the operation order of Zig's `std.math.pow`,
 which was ported from Go (BSD-3-Clause, Copyright (c) 2009 The Go Authors).
+
+## DeepSeek prefill selection
+
+The cached selector and its differential test adapt the Spark recipe's
+0165, 0172 and 0173 series to TensorFold's current key decoder, split
+layout and optional CUDA bindings. The applicable notices follow.
+
+- [DeepSeek-V4.1-Flash-1214 EXL3 on 2x DGX Sparks with TensorFold](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks), Copyright 2026 MiaAI-Lab.
+- [ArcFlash-DSV41-1214-4M-2x-Spark](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/931f99a61364b697de1ab35459512032e0240027), Modifications Copyright 2026 Robert Wojciechowski (@wojo).
+- [deepseek-v41-tensorfold-spark](https://github.com/jayleaton/deepseek-v41-tensorfold-spark), Copyright 2026 Jay Leaton (https://x.com/jayleaton).
+
+Apache License, Version 2.0. See [LICENSE](LICENSE).

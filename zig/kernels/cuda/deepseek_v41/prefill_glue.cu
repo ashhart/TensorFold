@@ -94,6 +94,128 @@ __global__ void __launch_bounds__(NT) top_positions_kernel(const long long* __re
     }
 }
 
+// Separate entry keeps the baseline compile intact. Adapted from MiaAI-Lab and ArcFlash (THIRD_PARTY_NOTICES.md).
+extern "C" __global__ void __launch_bounds__(NT) tf_dsv41_top_cached(const long long* keys, long long ld, int n,
+                                                                    int count, int* out, int split) {
+    constexpr int CACHE = 4096;
+    __shared__ unsigned long long saved[CACHE];
+    __shared__ int done;
+    __shared__ int hist[256];
+    __shared__ unsigned long long s_prefix, s_mask;
+    __shared__ int s_need, s_n, s_eq;
+    __shared__ int pos_sh[CMAX];
+    const int tid = threadIdx.x;
+    const long long* row = keys + (long long)blockIdx.x * ld;
+    const int c = n < count ? n : count;
+    const bool cached = n <= CACHE;
+    // Each split stores 512 winners followed by 512 scratch slots. Never include the unused half in a radix pass.
+    auto key = [&](int i) { return row[split ? i + (i / 512) * 512 : i]; };
+    if (n <= count) {
+        // Every key survives; write by input position instead of reserving slots with atomics.
+        for (int i = tid; i < c; i += NT) pos_sh[i] = key_position(key(i));
+    } else if (c > 0) {
+        if (cached) for (int i = tid; i < n; i += NT) saved[i] = ukey(key(i));
+        if (tid == 0) {
+            s_prefix = 0; s_mask = 0; s_need = c;
+            done = 0;
+        }
+        __syncthreads();
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            if (tid < 256) hist[tid] = 0;
+            __syncthreads();
+            const unsigned long long prefix = s_prefix, mask = s_mask;
+            for (int i = tid; i < n; i += NT) {
+                const unsigned long long u = cached ? saved[i] : ukey(key(i));
+                if ((u & mask) == prefix) atomicAdd(&hist[(u >> shift) & 255], 1);
+            }
+            __syncthreads();
+            if (tid == 0) {
+                int need = s_need, d = 255;
+                for (; d > 0 && hist[d] < need; --d) need -= hist[d];
+                s_need = need;
+                s_prefix = prefix | ((unsigned long long)d << shift);
+                s_mask = mask | (255ull << shift);
+                // An exact bucket fills all remaining slots, including every key equal to the prefix.
+                done = hist[d] == need;
+            }
+            __syncthreads();
+            if (done) break;
+        }
+        const unsigned long long kth = s_prefix;
+        if (tid == 0) { s_n = 0; s_eq = 0; }
+        __syncthreads();
+        // Equal keys decode to the same position, so any of them can fill the final slots.
+        for (int i = tid; i < n; i += NT) {
+            const unsigned long long u = cached ? saved[i] : ukey(key(i));
+            const long long k = static_cast<long long>(u ^ 0x8000000000000000ull);
+            const bool take = u > kth || (u == kth && (done || atomicAdd(&s_eq, 1) < s_need));
+            if (take) pos_sh[atomicAdd(&s_n, 1)] = key_position(k);
+        }
+    }
+    __syncthreads();
+    int m = 1;
+    while (m < c) m <<= 1;
+    for (int i = c + tid; i < m; i += NT) pos_sh[i] = INVALID_POS;
+    __syncthreads();
+    if (c == 512) {
+        // Complete warps can exchange locally. Only 15 of 45 stages still need a CTA barrier.
+        if (tid < 512) {
+            int x = pos_sh[tid];
+            #pragma unroll
+            for (int size = 2; size <= 32; size <<= 1) {
+                #pragma unroll
+                for (int d = size / 2; d; d >>= 1) {
+                    const int other = __shfl_xor_sync(0xffffffffu, x, d);
+                    const bool low = ((tid & size) == 0) == ((tid & d) == 0);
+                    x = low ? min(x, other) : max(x, other);
+                }
+            }
+            pos_sh[tid] = x;
+        }
+        __syncthreads();
+        for (int size = 64; size <= 512; size <<= 1) {
+            for (int d = size / 2; d >= 32; d >>= 1) {
+                if (tid < 512 && !(tid & d)) {
+                    const int peer = tid + d;
+                    const int a = pos_sh[tid], b = pos_sh[peer];
+                    const bool asc = (tid & size) == 0;
+                    pos_sh[tid] = asc ? min(a, b) : max(a, b);
+                    pos_sh[peer] = asc ? max(a, b) : min(a, b);
+                }
+                __syncthreads();
+            }
+            if (tid < 512) {
+                int x = pos_sh[tid];
+                #pragma unroll
+                for (int d = 16; d; d >>= 1) {
+                    const int other = __shfl_xor_sync(0xffffffffu, x, d);
+                    const bool low = ((tid & size) == 0) == ((tid & d) == 0);
+                    x = low ? min(x, other) : max(x, other);
+                }
+                pos_sh[tid] = x;
+            }
+            __syncthreads();
+        }
+    } else for (int size = 2; size <= m; size <<= 1) {
+        for (int stride = size >> 1; stride > 0; stride >>= 1) {
+            for (int i = tid; i < m; i += NT) {
+                const int j = i ^ stride;
+                if (j > i) {
+                    const bool asc = (i & size) == 0;
+                    const int a = pos_sh[i], b = pos_sh[j];
+                    if (asc ? a > b : a < b) { pos_sh[i] = b; pos_sh[j] = a; }
+                }
+            }
+            __syncthreads();
+        }
+    }
+    int* o = out + (long long)blockIdx.x * count;
+    for (int i = tid; i < count; i += NT) {
+        const int p = i < c ? pos_sh[i] : INVALID_POS;
+        o[i] = p == INVALID_POS ? -1 : p;
+    }
+}
+
 // blocks [R, nb] (row stride ld) -> out [R, nb * bs]
 __global__ void __launch_bounds__(256) cand_keys_kernel(const int* __restrict__ blocks, long long ld, int R, int nb,
                                                         int bs, int* __restrict__ out) {

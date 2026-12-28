@@ -175,6 +175,15 @@ pub fn pfGo(o: Ops, kind: pfglue.Kind, n: u64, args: *cuda.Args) !void {
 
 /// Each of R rows' `count` largest int64 keys as ascending positions, -1 padded: out int32 [R, count].
 pub fn topPositions(o: Ops, keys: u64, ld: usize, R: usize, n: usize, count: usize, out: u64) !void {
+    return topImpl(o, keys, ld, R, n, count, out, false);
+}
+
+pub fn topSplit512(o: Ops, keys: u64, splits: usize, R: usize, out: u64) !void {
+    if (o.f.top_cached == null or splits < 2 or splits > 32) return error.Shape;
+    return topImpl(o, keys, splits * 1024, R, splits * 512, 512, out, true);
+}
+
+fn topImpl(o: Ops, keys: u64, ld: usize, R: usize, n: usize, count: usize, out: u64, split: bool) !void {
     if (count < 1 or count > pfglue.max_count) return error.Shape;
     if (R == 0) return;
     var a: cuda.Args = .{};
@@ -183,6 +192,10 @@ pub fn topPositions(o: Ops, keys: u64, ld: usize, R: usize, n: usize, count: usi
     a.add(@as(c_int, @intCast(n)));
     a.add(@as(c_int, @intCast(count)));
     a.add(out);
+    if (o.f.top_cached) |fast| {
+        a.add(@as(c_int, @intFromBool(split)));
+        return o.go(fast, .{ R, 1, 1 }, 1024, 0, null, &a);
+    }
     try o.go(o.f.pfglue[@backingInt(pfglue.Kind.top_positions)], .{ R, 1, 1 }, 1024, 0, null, &a);
 }
 

@@ -1,15 +1,12 @@
 //! DeepSeek-V4.1's other CUDA kernels (attention, top-k, mHC, router, prefill GEMM, glue): args and launches.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const shapes = @import("kernels_shapes.zig");
 const glue_ops = @import("kernels_glue_ops.zig");
 const fitShared = @import("cuda").qlinear.block.experts.fitShared;
-
 fn dim(x: usize) u32 {
     return @intCast(x);
 }
-
 pub const Error = shapes.Error;
 pub const attn = shapes.attn;
 pub const topk = shapes.topk;
@@ -64,8 +61,9 @@ pub const Functions = struct {
     /// glue.cu's device keyed choice (vsample.choose; the sampled rounds' device start); optional
     vs_choose: ?cuda.Function = null,
     engram_fuse_dec: ?cuda.Function = null,
+    top_cached: ?cuda.Function,
+    stream_direct: bool,
     pfglue: [pfglue.syms.len]cuda.Function, // pfglue.syms order
-
     /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
     pub fn resolve(m_attn: cuda.Module, m_topk: cuda.Module, m_mhc: cuda.Module, m_mhc_pf: cuda.Module, m_rg: cuda.Module, pf: [4]cuda.Module, m_gate: cuda.Module, m_pace: cuda.Module, m_l2pf: cuda.Module, m_keys: cuda.Module, m_pw: cuda.Module, m_kv: cuda.Module, m_glue: cuda.Module, m_pfglue: cuda.Module, m_topk_b: cuda.Module, optin: u32) !Functions {
         var f: Functions = undefined;
@@ -130,11 +128,12 @@ pub const Functions = struct {
         f.ds_stage_rows = m_glue.function(glue.ds_stage_rows_sym) catch null;
         f.vs_choose = m_glue.function(glue.vs_choose_sym) catch null;
         f.engram_fuse_dec = m_glue.function("dsv41_engram_fuse_dec") catch null;
+        f.top_cached = try m_pfglue.optionalFunction("tf_dsv41_top_cached");
+        f.stream_direct = false;
         inline for (pfglue.syms, 0..) |name, i| f.pfglue[i] = try m_pfglue.function(name);
         return f;
     }
 };
-
 /// kvsplit.cu: split KV's exchange copies (kv/split.zig's DenseArgs, the same layout; HostKernels the reference).
 pub const kvsplit = struct {
     pub const DenseArgs = extern struct {
@@ -554,6 +553,7 @@ pub const Ops = struct {
     pub const vsChoose = glue_ops.vsChoose;
     pub const widenF32 = glue_ops.widenF32;
     pub const pfGo = glue_ops.pfGo;
+    pub const topSplit512 = glue_ops.topSplit512;
     pub const topPositions = glue_ops.topPositions;
     pub const candKeys = glue_ops.candKeys;
     pub const visibleCounts = glue_ops.visibleCounts;
