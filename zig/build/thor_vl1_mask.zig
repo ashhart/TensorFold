@@ -23,12 +23,19 @@ pub fn host(b: *std.Build, all: *std.Build.Step) void {
 pub fn target(
     b: *std.Build,
     runner: *std.Build.Step.Compile,
+    prebuilt: ?[]const u8,
     nvcc: ?[]const u8,
     version: ?std.Build.LazyPath,
     sms: []const u8,
     install: *std.Build.Step,
 ) void {
-    const image = if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, kernel, sms) else null;
+    const image: ?std.Build.LazyPath = blk: {
+        if (prebuilt) |dir| {
+            const path = b.pathJoin(&.{ dir, "thor_vl1_mask.fatbin" });
+            if (std.Io.Dir.cwd().access(b.graph.io, path, .{})) |_| break :blk b.graph.cwdRelativePath(path) else |_| {}
+        }
+        break :blk if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, kernel, sms) else null;
+    };
     const empty = b.addWriteFiles().add("thor_vl1_mask.fatbin", "");
     runner.root_module.addAnonymousImport("fatbin_thor_vl1_mask", .{ .root_source_file = image orelse empty });
     const mod = b.createModule(.{
