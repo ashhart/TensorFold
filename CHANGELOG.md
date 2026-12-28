@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA & static checks**: add `pr_check` CUDA device-0, static-cache, and 32-bit index safety gate with allowlist and unit tests.
+
 - **Muse Glimmer (Metal 4 NAX):** Add 0-ULP direct-device-KV FlashAttention prefill (#10962).
 
 - qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
