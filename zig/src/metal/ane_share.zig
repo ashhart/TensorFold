@@ -1,4 +1,4 @@
-//! A family's Neural Engine share of a prompt pass; this file owns programs, surfaces, the event dance and admission.
+//! A family's Neural Engine prompt share: owns programs, surfaces, Dual-Die workers, events, and admission.
 const std = @import("std");
 const mtl = @import("metal.zig");
 const ane = mtl.ane;
@@ -8,6 +8,14 @@ pub const width = 128;
 pub const max_slices = 64;
 /// Layers build on 8 threads: dequantizing dominates once the compiler's cache holds the programs.
 pub const build_threads = 8;
+/// Maximum parallel ANE streams per layer (4 streams = 2 per 16-core die on M1/M2/M3/M5 Ultra).
+pub const max_streams: u32 = ane.max_replicas;
+
+/// Selects the worker stream count for a chip core count and configured slice count.
+pub fn streamCountFor(cores: u32, slices: u32) u32 {
+    if (cores >= 32 and slices >= 2) return @min(max_streams, slices);
+    return 1;
+}
 
 /// What a family's share programs consume and produce: one fp16 surface in, one out, per slice.
 pub const Shape = struct {
@@ -22,6 +30,31 @@ pub const Shape = struct {
 
 /// Per-layer program builder: `make(ctx, thread, layer)`; `thread` picks a build_threads scratch slot.
 pub const Maker = *const fn (ctx: *anyopaque, thread: usize, layer: usize) anyerror!ane.Program;
+
+// The coordinator cannot publish another job until every helper active in this snapshot completes.
+const Job = packed struct(u64) {
+    epoch: u32,
+    layer: u16,
+    used: u16,
+
+    fn take(job: Job, seen: *u32, worker_id: u32) bool {
+        if (job.epoch == seen.*) return false;
+        seen.* = job.epoch;
+        return worker_id < job.used;
+    }
+};
+
+const JobSlot = struct {
+    word: std.atomic.Value(u64) = .init(0),
+
+    fn load(slot: *const JobSlot, comptime order: std.builtin.AtomicOrder) Job {
+        return @bitCast(slot.word.load(order));
+    }
+
+    fn store(slot: *JobSlot, job: Job, comptime order: std.builtin.AtomicOrder) void {
+        slot.word.store(@bitCast(job), order);
+    }
+};
 
 pub const Share = struct {
     allocator: std.mem.Allocator,
@@ -45,9 +78,18 @@ pub const Share = struct {
     gpu_seconds: f64 = 0,
     calls: u64 = 0,
     ring: [256]std.atomic.Value(u32) = @splat(.init(0)),
-    stop: std.atomic.Value(bool) = .init(false),
+    coordinator_stop: std.atomic.Value(bool) = .init(false),
+    helpers_stop: std.atomic.Value(bool) = .init(false),
     failed: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
+    /// Persistent Dual-Die parallel worker state: worker 0 is `thread`; workers 1..worker_count-1 are `helpers`.
+    worker_count: u32 = 1,
+    helpers: [max_streams - 1]?std.Thread = @splat(null),
+    job: JobSlot = .{},
+    job_remaining: std.atomic.Value(u32) = .init(0),
+    parked: std.atomic.Value(u32) = .init(0),
+    idle_mutex: std.Io.Mutex = .init,
+    idle_cond: std.Io.Condition = .init,
     footprint_growth: ?u64 = null,
 
     /// The fp16 weight bytes every layer's programs hold.
@@ -79,8 +121,18 @@ pub const Share = struct {
         return if (s.partial) |p| p.length() else 0;
     }
 
+    /// Active ANE worker streams for this share (1 on single-die, up to 4 across both dies on 32-core Ultra).
+    pub fn streams(s: *const Share) u32 {
+        return s.worker_count;
+    }
+
     /// Every layer's program from the family's maker, then its request per slice on that slice's surfaces.
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, ctx: *anyopaque, make: Maker, shape: Shape, columns: u32, slices: u32, partial: bool) !*Share {
+        return initWithStreams(a, device, queue, ctx, make, shape, columns, slices, partial, null);
+    }
+
+    /// Same as `init`, with an optional explicit stream count override (`1..min(max_streams, slices)`).
+    pub fn initWithStreams(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, ctx: *anyopaque, make: Maker, shape: Shape, columns: u32, slices: u32, partial: bool, stream_override: ?u32) !*Share {
         if (columns == 0 or slices == 0 or slices > max_slices or shape.layers == 0 or shape.input == 0 or shape.output == 0) return error.BadAneShare;
         const memory_policy = @import("sys").memory_policy;
         const before = memory_policy.footprint();
@@ -116,7 +168,25 @@ pub const Share = struct {
                 return err;
             };
         }
-        s.* = .{ .allocator = a, .columns = columns, .shape = shape, .programs = programs, .requests = requests, .slices = slices, .inputs = inputs, .outputs = outputs, .partial = part, .event = event, .fence = fence, .queue = queue };
+        const workers: u32 = if (stream_override) |n|
+            std.math.clamp(n, 1, @min(max_streams, slices))
+        else
+            streamCountFor(ane.numCores(), slices);
+        s.* = .{
+            .allocator = a,
+            .columns = columns,
+            .shape = shape,
+            .programs = programs,
+            .requests = requests,
+            .slices = slices,
+            .inputs = inputs,
+            .outputs = outputs,
+            .partial = part,
+            .event = event,
+            .fence = fence,
+            .queue = queue,
+            .worker_count = workers,
+        };
         var b = Build{ .a = a, .s = s, .ctx = ctx, .make = make, .ready = try a.alloc(bool, shape.layers) };
         defer a.free(b.ready);
         @memset(b.ready, false);
@@ -136,14 +206,31 @@ pub const Share = struct {
         }
         for (threads) |t| t.join();
         if (b.failed.load(.acquire)) return error.AneShareBuild;
+        var spawned_helpers: usize = 0;
+        errdefer {
+            s.helpers_stop.store(true, .seq_cst);
+            s.wakeHelpers();
+            for (s.helpers[0..spawned_helpers]) |opt| if (opt) |t| t.join();
+        }
+        while (spawned_helpers + 1 < workers) : (spawned_helpers += 1) {
+            s.helpers[spawned_helpers] = try std.Thread.spawn(.{}, workHelper, .{ s, @as(u32, @intCast(spawned_helpers + 1)), runStrided });
+        }
         s.thread = try std.Thread.spawn(.{}, work, .{s});
         loaded = s;
         return s;
     }
 
-    pub fn deinit(s: *Share) void {
-        s.stop.store(true, .release);
+    fn stopWorkers(s: *Share) void {
+        s.coordinator_stop.store(true, .release);
+        // A signaled input can still publish a snapshot. Keep every helper alive until it drains.
         if (s.thread) |t| t.join();
+        s.helpers_stop.store(true, .seq_cst);
+        s.wakeHelpers();
+        for (s.helpers) |opt| if (opt) |t| t.join();
+    }
+
+    pub fn deinit(s: *Share) void {
+        s.stopWorkers();
         for (s.requests) |r| r.deinit();
         for (s.programs) |p| p.deinit();
         s.allocator.free(s.requests);
@@ -200,18 +287,94 @@ pub const Share = struct {
         if (s.failed.swap(false, .acq_rel)) return error.AneFailed; // that chunk fails; the next one runs again
     }
 
+    fn wakeHelpers(s: *Share) void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        s.idle_mutex.lockUncancelable(io);
+        s.idle_cond.broadcast(io);
+        s.idle_mutex.unlock(io);
+    }
+
+    fn runStrided(s: *Share, layer: usize, used: u32, worker_id: u32) void {
+        const base = layer * s.slices;
+        const stride = s.worker_count;
+        var si: u32 = worker_id;
+        while (si < used) : (si += stride) {
+            s.requests[base + si].run() catch s.failed.store(true, .release);
+        }
+    }
+
+    fn dispatchLayer(s: *Share, layer: usize, used: u32, comptime run: fn (*Share, usize, u32, u32) void) void {
+        if (used == 0) return;
+        if (used == 1 or s.worker_count <= 1) {
+            run(s, layer, used, 0);
+            return;
+        }
+        const active = @min(s.worker_count, used);
+        s.job_remaining.store(active - 1, .monotonic);
+        s.job.store(.{
+            .epoch = s.job.load(.monotonic).epoch +% 1,
+            .layer = @intCast(layer),
+            .used = @intCast(used),
+        }, .seq_cst);
+        if (s.parked.load(.seq_cst) != 0) s.wakeHelpers();
+        run(s, layer, used, 0);
+        while (s.job_remaining.load(.acquire) != 0) std.atomic.spinLoopHint();
+    }
+
     fn work(s: *Share) void {
         var t: u64 = 0;
         while (true) : (t += 1) {
             // spin on the counter while prompt chunks run: a sleeping wait wakes too late for a per-layer handoff
             var spins: u64 = 0;
             while (s.event.value() < 2 * t + 1) : (spins += 1) {
-                if (spins < 2_000_000) std.atomic.spinLoopHint() else if (s.event.wait(2 * t + 1, 100)) break else if (s.stop.load(.acquire)) return;
+                if (spins < 2_000_000) std.atomic.spinLoopHint() else if (s.event.wait(2 * t + 1, 100)) break else if (s.coordinator_stop.load(.acquire)) return;
             }
             const entry = s.ring[t % s.ring.len].load(.acquire);
             const layer = entry & 0xFFFF;
-            for (s.requests[layer * s.slices ..][0..@min(entry >> 16, s.slices)]) |r| r.run() catch s.failed.store(true, .release);
+            const used: u32 = @intCast(@min(entry >> 16, s.slices));
+            s.dispatchLayer(layer, used, runStrided);
             s.event.set(2 * t + 2);
+        }
+    }
+
+    fn workHelper(s: *Share, worker_id: u32, comptime run: fn (*Share, usize, u32, u32) void) void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var seen: u32 = 0;
+        while (true) {
+            var cur = s.job.load(.acquire);
+            if (cur.epoch == seen) {
+                var spins: u32 = 0;
+                while (spins < 500_000) : (spins += 1) {
+                    cur = s.job.load(.acquire);
+                    if (cur.epoch != seen) break;
+                    if (s.helpers_stop.load(.acquire)) {
+                        cur = s.job.load(.acquire);
+                        if (cur.epoch == seen) return;
+                        break;
+                    }
+                    std.atomic.spinLoopHint();
+                }
+                if (cur.epoch == seen) {
+                    s.idle_mutex.lockUncancelable(io);
+                    _ = s.parked.fetchAdd(1, .seq_cst);
+                    while (true) {
+                        cur = s.job.load(.seq_cst);
+                        if (cur.epoch != seen) break;
+                        if (s.helpers_stop.load(.seq_cst)) {
+                            _ = s.parked.fetchSub(1, .seq_cst);
+                            s.idle_mutex.unlock(io);
+                            return;
+                        }
+                        s.idle_cond.waitUncancelable(io, &s.idle_mutex);
+                    }
+                    _ = s.parked.fetchSub(1, .seq_cst);
+                    s.idle_mutex.unlock(io);
+                }
+            }
+            if (cur.take(&seen, worker_id)) {
+                run(s, cur.layer, cur.used, worker_id);
+                _ = s.job_remaining.fetchSub(1, .acq_rel);
+            }
         }
     }
 };
@@ -254,6 +417,8 @@ const Build = struct {
     failed: std.atomic.Value(bool) = .init(false),
 
     fn run(b: *Build, thread: usize) void {
+        const prev = ane.setBuildReplicas(b.s.worker_count);
+        defer _ = ane.setBuildReplicas(prev);
         while (!b.failed.load(.acquire)) {
             const layer = b.next.fetchAdd(1, .monotonic);
             if (layer >= b.ready.len) return;
@@ -263,9 +428,9 @@ const Build = struct {
                 return;
             };
             const own = b.s.requests[layer * b.s.slices ..][0..b.s.slices];
-            for (own, b.s.inputs, b.s.outputs, 0..) |*r, i, o, made| r.* = program.request(i, o) catch |err| {
+            for (own, b.s.inputs, b.s.outputs, 0..) |*r, i, o, slice| r.* = program.requestOn(slice % b.s.worker_count, i, o) catch |err| {
                 std.log.err("Neural Engine share build: layer {d} request: {s}", .{ layer, @errorName(err) });
-                for (own[0..made]) |x| x.deinit();
+                for (own[0..slice]) |x| x.deinit();
                 program.deinit();
                 b.failed.store(true, .release);
                 return;
@@ -275,3 +440,62 @@ const Build = struct {
         }
     }
 };
+
+test {
+    _ = @import("ane_share_test.zig");
+}
+
+test "ane share: delayed inactive helper takes the next job once" {
+    var job: JobSlot = .{};
+    job.store(.{ .epoch = 1, .layer = 5, .used = 2 }, .release);
+    var seen: u32 = 0;
+    const delayed = job.load(.acquire);
+    job.store(.{ .epoch = 2, .layer = 9, .used = 4 }, .release);
+    try std.testing.expect(!delayed.take(&seen, 3));
+    const next = job.load(.acquire);
+    try std.testing.expect(next.take(&seen, 3));
+    try std.testing.expectEqual(@as(u16, 9), next.layer);
+    try std.testing.expectEqual(@as(u16, 4), next.used);
+    try std.testing.expect(!job.load(.acquire).take(&seen, 3));
+}
+
+test "ane share: shutdown drains a signaled input while the coordinator is delayed" {
+    const Test = struct {
+        fn run(s: *Share, layer: usize, used: u32, id: u32) void {
+            if (layer == 7 and used == 2) _ = s.ring[1].fetchOr(@as(u32, 1) << @intCast(id), .monotonic);
+        }
+
+        fn coordinator(s: *Share) void {
+            // Hold the coordinator after the input signal until shutdown begins.
+            while (!s.coordinator_stop.load(.acquire)) std.atomic.spinLoopHint();
+            if (s.helpers_stop.load(.acquire)) return;
+            const entry = s.ring[0].load(.acquire);
+            s.dispatchLayer(entry & 0xffff, entry >> 16, run);
+        }
+    };
+    var s: Share = .{
+        .allocator = std.testing.allocator,
+        .columns = 0,
+        .shape = undefined,
+        .programs = &.{},
+        .requests = &.{},
+        .slices = 2,
+        .inputs = &.{},
+        .outputs = &.{},
+        .partial = null,
+        .event = undefined,
+        .fence = undefined,
+        .queue = undefined,
+        .worker_count = 2,
+    };
+    s.helpers[0] = try std.Thread.spawn(.{}, Share.workHelper, .{ &s, 1, Test.run });
+    defer s.stopWorkers();
+    s.ring[0].store((2 << 16) | 7, .release);
+    s.thread = try std.Thread.spawn(.{}, Test.coordinator, .{&s});
+    s.stopWorkers();
+    s.thread = null;
+    s.helpers[0] = null;
+    try std.testing.expectEqual(@as(u32, 3), s.ring[1].load(.acquire));
+    try std.testing.expectEqual(@as(u32, 1), s.job.load(.acquire).epoch);
+    try std.testing.expectEqual(@as(u32, 0), s.job_remaining.load(.acquire));
+}

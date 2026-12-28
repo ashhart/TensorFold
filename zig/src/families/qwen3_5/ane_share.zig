@@ -6,9 +6,9 @@ const cp = @import("core").checkpoint_metal;
 const share_mod = @import("metal").ane_share;
 const c = @import("config.zig");
 
-/// One fp16 plane covers a whole prompt pass: batch_rows never exceeds the plane's 128 rows.
+/// Each fp16 plane covers 128 rows; 16 slices cover chunks up to 2048 rows across Dual-Die ANE streams.
 pub const width = share_mod.width;
-pub const slices = 1;
+pub const slices = 16;
 
 pub const Share = share_mod.Share;
 
