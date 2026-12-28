@@ -111,13 +111,18 @@ pub fn keys(p: u64) u64 {
 /// Keys a chunk of the attention's tiles.
 pub const chunk = 512;
 
-/// rows query rows of `heads` heads, a row's keys listed `w` wide, nch chunks of them.
+/// The chunks a list of `n` keys takes.
+pub fn chunks(n: usize) usize {
+    return n / chunk + @intFromBool(n % chunk != 0);
+}
+
+/// rows query rows of `heads` heads, a row's keys listed `w` wide, nch the longest list's chunks.
 pub const Attn = struct { rows: usize, heads: usize, w: usize, nch: usize };
 
-/// Grids that fit, chunks that cover a list's width, and the lists' and partials' offsets in the kernels' i64.
+/// Grids that fit, chunks within a list's width, and the lists' and partials' offsets in the kernels' i64.
 pub fn attnCheck(sh: Attn) error{HcaShape}!void {
     if (sh.heads == 0 or sh.w == 0 or sh.nch == 0 or sh.nch > 65535 or sh.heads > 65535) return error.HcaShape;
-    if (sh.nch < sh.w / chunk + @as(usize, @intFromBool(sh.w % chunk != 0)) or sh.rows > std.math.maxInt(i32)) return error.HcaShape;
+    if (sh.nch > chunks(sh.w) or sh.rows > std.math.maxInt(i32)) return error.HcaShape;
     const most: u64 = std.math.maxInt(i64);
     const per: u64 = @as(u64, sh.heads) * sh.nch * head_dim;
     if (sh.rows > most / sh.w or sh.rows > most / per) return error.HcaShape;

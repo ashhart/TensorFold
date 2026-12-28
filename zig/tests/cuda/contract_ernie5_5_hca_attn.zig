@@ -1,4 +1,4 @@
-//! ERNIE 5.5's HCA attention under the contract: hca_attn.cu's chunk tiles, then the mla image's sink merge (hca.zig).
+//! ERNIE 5.5's HCA attention under the contract: chunk tiles and then the mla image's sink merge, or both at once.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -40,7 +40,7 @@ fn depth(s: c.Shape) usize {
 }
 
 fn nchOf(s: c.Shape) usize {
-    return (hh.keys(s.n + s.rows - 1) + hh.chunk - 1) / hh.chunk;
+    return hh.chunks(hh.keys(s.n + s.rows - 1));
 }
 
 pub fn spec(e: Entry) c.Spec {
@@ -108,7 +108,7 @@ pub const Attn = struct {
         self.fill = fill;
         self.heads = shape.k;
         self.w = @intCast(hh.keys(last));
-        self.nch = (self.w + hh.chunk - 1) / hh.chunk;
+        self.nch = hh.chunks(self.w);
         self.comp = @intCast(hh.compressedRows(last));
         self.lo = @intCast(hh.windowStart(shape.n));
         const a = self.rig.gpu.gpa;
@@ -260,12 +260,104 @@ pub const Attn = struct {
     }
 };
 
+/// A planted fault of the one-launch form's arguments: the sinks left out, or every list one key short.
+pub const OneFault = enum { none, no_sink, one_short };
+
+pub const OneEntry = struct { name: []const u8, fault: OneFault = .none };
+
+pub const ones = [_]OneEntry{
+    .{ .name = "cuda ernie5_5 hca_attn tf_ernie55_hca_rows (lists of at most 512 keys, to each row's last tile, the sinks merged in it)" },
+    .{ .name = "control: ernie5_5 tf_ernie55_hca_rows with every head's sink left out", .fault = .no_sink },
+    .{ .name = "control: ernie5_5 tf_ernie55_hca_rows with every list one key short", .fault = .one_short },
+};
+
+/// The first compressed rows, 1-4 keys, 512 keys, a prompt's early rows, a rank's rows of a full prompt chunk.
+pub const one_shapes = &[_]c.Shape{ served[0], served[1], .{ .rows = 1, .n = 49278, .k = 32 }, served[5], .{ .rows = 1024, .n = 6144, .k = 32 } };
+
+pub fn oneSpec(e: OneEntry) c.Spec {
+    return .{ .name = e.name, .accum = .f32, .depth = depth, .ops = 8, .out = .bf16, .replaces = "tf_ernie55_hca_chunks + tf_mla_merge_sink", .nan = .{ .stated = "the two launches' bytes, non-finite outputs included" }, .served = if (e.fault == .none) one_shapes else one_shapes[0..2] };
+}
+
+/// tf_ernie55_hca_rows on the two launches' own inputs: their bytes, their float64 reference and gate 4's sums.
+pub const One = struct {
+    rig: rig_.Rig,
+    entry: OneEntry,
+    whole: Attn,
+    f: cuda.Function,
+    cnt: u64 = 0,
+    sinks: u64 = 0,
+    out: u64 = 0,
+    msg: [160]u8 = undefined,
+
+    const vt = g.hooks(One);
+
+    pub fn kernel(self: *One) g.Kernel {
+        return .{ .spec = oneSpec(self.entry), .ctx = self, .vt = &vt, .control = if (self.entry.fault == .none) null else .shapes };
+    }
+
+    pub fn deinit(self: *One) void {
+        self.whole.deinit();
+        self.rig.deinit();
+    }
+
+    pub fn prepare(self: *One, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (shape.rows == 0 or shape.n + shape.rows > 1 << 20 or nchOf(shape) != 1) return false;
+        if (!try self.whole.prepare(shape, fill, seed)) return false;
+        self.rig.reset();
+        const a = self.rig.gpu.gpa;
+        const cnt = try a.alloc(i32, shape.rows);
+        defer a.free(cnt);
+        for (cnt, 0..) |*n, r| n.* = @intCast(hh.keys(shape.n + r) - @intFromBool(self.entry.fault == .one_short));
+        const sinks = try a.dupe(f32, self.whole.sinks);
+        defer a.free(sinks);
+        if (self.entry.fault == .no_sink) @memset(sinks, -std.math.inf(f32));
+        self.cnt = try self.rig.input(std.mem.sliceAsBytes(cnt));
+        self.sinks = try self.rig.input(std.mem.sliceAsBytes(sinks));
+        self.out = try self.rig.output(self.count() * 2);
+        return true;
+    }
+
+    pub fn run(self: *One) !void {
+        const x = &self.whole;
+        try ernie.rowsWith(self.f, self.rig.s, x.dev[0], x.dev[1], x.dev[2], self.cnt, self.sinks, self.out, .{ .rows = x.shape.rows, .heads = x.heads, .w = x.w, .nch = 1 }, scale);
+        try self.rig.s.synchronize();
+    }
+
+    pub fn replaced(self: *One) ![]const u8 {
+        try self.whole.run();
+        return self.whole.rig.bytes(self.whole.out, self.count() * 2);
+    }
+
+    /// Gate 1: the two launches' bytes, with some output non-finite so the planted values reach it.
+    pub fn check(self: *One, _: g.Gate) !?[]const u8 {
+        const a = self.rig.gpu.gpa;
+        const got = try a.dupe(u8, try self.rig.outputBytes());
+        defer a.free(got);
+        if (std.mem.indexOfDiff(u8, got, try self.replaced())) |at| return try std.fmt.bufPrint(&self.msg, "byte {d} of {d} differs from the two launches'", .{ at, got.len });
+        for (0..self.count()) |i| if (c.classOf(c.read(.bf16, got, i)) != .finite) return null;
+        return try std.fmt.bufPrint(&self.msg, "no output is non-finite: the planted values prove nothing", .{});
+    }
+
+    pub fn count(self: *One) usize {
+        return self.whole.count();
+    }
+
+    pub fn reference(self: *One, want: []f64, mag: []f64) !void {
+        return self.whole.reference(want, mag);
+    }
+
+    pub fn simulate(self: *One, acc: c.Accum, order: g.Order, out: []f64) !void {
+        return self.whole.simulate(acc, order, out);
+    }
+};
+
 /// Every registration, on the heap: the gates hold pointers to them.
 pub const Set = struct {
     gpa: std.mem.Allocator,
     attn: ernie.Attn,
     mla: cuda.mla.Mla,
     items: [entries.len]Attn = undefined,
+    one: [ones.len]One = undefined,
 
     /// The set, its kernels appended to `list` (each control after the kernel it breaks).
     pub fn init(gpu: check_.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -277,12 +369,15 @@ pub const Set = struct {
         errdefer m.unload();
         set.* = .{ .gpa = gpu.gpa, .attn = x, .mla = m };
         for (&set.items, entries) |*it, e| it.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = set.attn.chunks_fn, .mla = &set.mla };
+        for (&set.one, ones) |*it, e| it.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.attn.chunks_fn, .mla = &set.mla }, .f = set.attn.rows_fn };
         for (&set.items) |*it| try list.append(a, it.kernel());
+        for (&set.one) |*it| try list.append(a, it.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
         for (&set.items) |*it| it.deinit();
+        for (&set.one) |*it| it.deinit();
         set.mla.unload();
         set.attn.unload();
         set.gpa.destroy(set);
@@ -306,6 +401,8 @@ pub fn run(gpu: check_.Gpu) !void {
 
 test "every control is named one, and only the controls plant a fault" {
     for (entries) |e| try std.testing.expectEqual(e.fault != .none, std.mem.startsWith(u8, e.name, "control: "));
+    for (ones) |e| try std.testing.expectEqual(e.fault != .none, std.mem.startsWith(u8, e.name, "control: "));
+    for (one_shapes) |x| try std.testing.expectEqual(@as(usize, 1), nchOf(x));
 }
 
 test "the served shapes fit the launch: 512 then 513 keys, 8,320 in 17 chunks at the 1M end, few keys at the start" {
