@@ -52,8 +52,8 @@ __device__ __forceinline__ void load_lane_words(const uint32_t* tile, int lane, 
     for (int i = 0; i < lane_words<K2>(); ++i) w[i] = tile[(word + i) % tile_words<K2>()];
 }
 
-// The weight stream is read once, so do not allocate L1 for it: same value as __ldg, cache policy only.
-__device__ __forceinline__ uint32_t ldg_stream_u32(const uint32_t* p) { return tf_common::ld_nc32(p); }
+// Hint that single-use trellis words can leave L2 first. Older devices keep the same L1 bypass.
+__device__ __forceinline__ uint32_t ldg_stream_u32(const uint32_t* p) { return tf_common::ld_nc_evict_first32(p); }
 
 // The same from global memory through the read-only cache.
 template <int K2>
