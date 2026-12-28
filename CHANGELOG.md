@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Loaders & checkpoints: enforce checked JSON kinds, integer bounds, and Step-5 pre-allocation image budgets across family config/manifest readers, validate `index.json` shard names and Nemotron/DeepSeek token IDs, and fail closed when `pull --tfq5` lacks a manifest hash.
+
 - Desktop app: pin the bundled macOS ARM64 engine manifest to `1.5.0` and admit `1.5.0` benchmark receipts while keeping `1.2.8` receipts readable.
 
 - SiOQ v0.9.8 kernels: add shared Metal, CUDA and HIP kernels (HI6_LUT64, HI6 uniform, HSQ4-G16, FWHT-128 quantization and ReSET helpers) with Gate 1-5 contract coverage, including Volta sm_70 HSQ4 records; no serving path calls them yet (#11007). Thanks to @gilby.
