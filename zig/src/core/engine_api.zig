@@ -206,6 +206,7 @@ pub const Info = struct {
     plain_only: bool = false,
     /// Available proposals, independent of a request's choice to use them.
     draft_sources: DraftSources = .{},
+    prediction: bool = false,
     /// immutable retained-prefix plan applied at startup, not a process memory limit or current cache occupancy.
     prompt_cache_plan: ?PromptCachePlan = null,
     /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: engine's default.

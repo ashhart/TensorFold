@@ -311,8 +311,17 @@ pub const Planner = struct {
     }
 
     pub fn start(p: *const Planner, gpa: Allocator, prompt: []const u32) !Request {
+        return p.startWithPrediction(gpa, prompt, &.{});
+    }
+
+    /// Seed each fragment separately so a suffix can never draft across two client-supplied parts.
+    pub fn startWithPrediction(p: *const Planner, gpa: Allocator, prompt: []const u32, prediction: []const []const u32) !Request {
         var r: Request = .{ .index = SuffixIndex.init(gpa, p.n) };
-        if (p.set.lookup) try r.index.extend(prompt);
+        errdefer r.deinit();
+        if (p.set.lookup) {
+            for (prediction) |part| try @import("hybrid_spark.zig").seedPrediction(&r.index, part);
+            try r.index.extend(prompt);
+        }
         return r;
     }
 
@@ -432,6 +441,10 @@ pub const Proposer = struct {
         return .{ .planner = planner, .req = try planner.start(gpa, prompt), .eos = eos, .synced = prompt.len };
     }
 
+    pub fn initWithPrediction(planner: *const Planner, gpa: Allocator, prompt: []const u32, prediction: []const []const u32, eos: []const u32) !Proposer {
+        return .{ .planner = planner, .req = try planner.startWithPrediction(gpa, prompt, prediction), .eos = eos, .synced = prompt.len };
+    }
+
     pub fn deinit(x: *Proposer) void {
         x.req.deinit();
     }
@@ -491,4 +504,10 @@ test "lookup plan: a repeated span is drafted when its band pays, priced against
     defer r2.deinit();
     try std.testing.expectEqual(@as(usize, 0), (try pl.window(&r2, 100, true, &.{})).len);
     try std.testing.expect(r2.kind == .dspark);
+    var predicted = try pl.startWithPrediction(gpa, span[0..12], &.{ span[0..14], &.{ 64, 65, 66 } });
+    defer predicted.deinit();
+    try std.testing.expectEqualSlices(u32, &.{ 22, 23 }, try pl.window(&predicted, 100, true, &.{}));
+    var unseeded = try pl.start(gpa, span[0..12]);
+    defer unseeded.deinit();
+    try std.testing.expectEqual(@as(usize, 0), (try pl.window(&unseeded, 100, true, &.{})).len);
 }

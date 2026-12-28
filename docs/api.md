@@ -5,6 +5,13 @@ The base URL is `http://127.0.0.1:8080/v1` with the default server settings.
 Native `serve --profile stable` keeps the current defaults. [Profiles](profiles.md) documents its initial
 environment-switch registry, explicit override precedence, and startup reporting.
 
+## Predicted output in chat completions
+
+DeepSeek servers with lookup drafting enabled accept `"prediction":{"type":"content","content":"previous text"}`
+on `POST /v1/chat/completions`. A `content` array can carry multiple `{"type":"text","text":"..."}` parts.
+Each part supplies candidate continuations separately. The model verifies each candidate before emitting it.
+The server ignores malformed hints and hints over 4 MiB of text. It indexes at most 65,536 plain-text tokens per request.
+
 ## Native chat template override
 
 `tensorfold serve MODEL --chat-template custom-chat.jinja` loads a UTF-8 Jinja template from that file

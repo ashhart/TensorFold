@@ -29,6 +29,8 @@ pub const Request = struct {
     stop: ?Stop = null,
     /// Optional text codec for shadow suffix copies (null: raw token suffix lookup only).
     copy_codec: ?lanes.proposer.TextCodec = null,
+    /// Independent text fragments for the copy index; prompt, KV and penalties exclude them.
+    prediction: []const []const u32 = &.{},
     /// Request-local static patterns, borrowed until finished and accepted only by ordinary target verification.
     draft_patterns: ?lanes.proposer.Proposer = null,
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.

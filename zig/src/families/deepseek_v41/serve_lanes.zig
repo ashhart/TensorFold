@@ -229,7 +229,8 @@ pub const Served = struct {
             const pl = try gpa.create(lookup.Planner);
             pl.* = lookup.Planner.init(ls, &s.x.policy.depth.costs, dspark_on);
             s.lookup = pl;
-            s.host.proposers = .{ .ctx = pl, .make = makeLookup, .free = freeLookup };
+            s.host.proposers = .{ .ctx = pl, .make = makeLookup, .make_with_prediction = makeLookupWithPrediction, .free = freeLookup };
+            s.host.info_.prediction = ls.lookup;
             std.log.info("dsv41 lookup: Python's priced plan (min match {d}, up to {d} rows{s}{s})", .{ ls.min_match, ls.max_rows, if (ls.copy_drafter) ", copy drafter" else "", if (ls.lookup) "" else ", lookup off" });
         }
         try s.host.start();
@@ -246,6 +247,14 @@ pub const Served = struct {
         const x = try gpa.create(lookup.Proposer);
         errdefer gpa.destroy(x);
         x.* = try lookup.Proposer.init(pl, gpa, prompt, eos);
+        return x.proposer();
+    }
+
+    fn makeLookupWithPrediction(ctx: *anyopaque, gpa: Allocator, prompt: []const u32, prediction: []const []const u32, eos: []const u32) anyerror!lanes.proposer.Proposer {
+        const pl: *const lookup.Planner = @ptrCast(@alignCast(ctx));
+        const x = try gpa.create(lookup.Proposer);
+        errdefer gpa.destroy(x);
+        x.* = try lookup.Proposer.initWithPrediction(pl, gpa, prompt, prediction, eos);
         return x.proposer();
     }
 

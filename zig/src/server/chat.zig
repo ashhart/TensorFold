@@ -84,6 +84,7 @@ pub const Input = struct {
     execution_witness: bool = false,
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
+    prediction: ?Value = null,
     session_id: ?[]const u8 = null, // the body's "session_id" (session_park_live.zig)
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
@@ -437,6 +438,9 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         {
             request.memory_strip = @intCast(srv.empty_system_prefix.len);
         }
+    }
+    if (srv.info.prediction and drafts and !background and rendered.images.len == 0 and rendered.audios.len == 0) {
+        if (input.prediction) |hint| request.prediction = try @import("prediction.zig").encode(a, &srv.text, hint);
     }
     const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt;
     if (salt != 0) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
