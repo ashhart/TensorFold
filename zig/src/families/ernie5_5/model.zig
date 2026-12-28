@@ -12,7 +12,6 @@ const state = @import("state.zig");
 const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
-const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
 const halves = @import("halves.zig");
 const l2pf = @import("l2pf.zig");
@@ -36,6 +35,7 @@ const LayerState = union(plan.Attention) {
 /// One stream's state on the device: every layer's keys by position, and the positions it holds.
 pub const Stream = struct {
     layers: []LayerState,
+    purpose: hca_local.Purpose = .serve,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     len: usize = 0,
     /// Positions it may hold: its DSA rows' (the HCA rows are the model's `store.positions`).
@@ -104,7 +104,8 @@ pub const Model = struct {
     row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
-    halves: ?[2]cuda.qmmf.Weight = null, // split: each rank's half of the head for a greedy window (halves.zig)
+    halves: ?[2]cuda.qmmf.Weight = null, // the vocabulary views also used by DSpark
+    sampled_parts: u64 = 0, // gathered FP32 logits in rank order, only when both peers split verify heads
     hp: u64 = 0, // u32 [2][halves.words][window_rows]: the halves' tops, picks and faults, gathered
     prompt: ?*const @import("prompt_rows.zig").Pass = null, // rank 0's prompt_logprobs pass while its rows feed
     buffers: std.ArrayList(DeviceBuffer) = .empty,
@@ -372,7 +373,7 @@ pub const Model = struct {
         if (ids.len == 0) return error.NoRows;
         if (ids.len > m.heads()) return error.WindowRows;
         if (st.len + ids.len > st.cap) return error.StoreFull;
-        try m.chunk(st, ids, ids.len, if (half) .greedy else .verify);
+        try m.chunk(st, ids, ids.len, halves.window(st, half));
     }
 
     /// The stream back to its first `len` positions: the next feed writes every row past them again.
@@ -388,7 +389,7 @@ pub const Model = struct {
         const local = try hca_local.choose(&m.w.config, ids.len, m.rows, m.store.width(), call, m.split, if (m.peer) |p| p.rank else null);
         try m.body(&.{.{ .st = st, .ids = ids }}, ids.len, local);
         if (m.prompt) |p| try p.rows(m, m.res[0], p0, ids.len);
-        if (logit_rows != 0) try m.head(ids.len - logit_rows, logit_rows, call == .greedy);
+        if (logit_rows != 0) try m.headFor(ids.len - logit_rows, logit_rows, call);
     }
 
     /// Both ranks check the complete set before either changes a stream or enters a layer.
@@ -572,7 +573,11 @@ pub const Model = struct {
     pub const ffn = @import("ffn.zig").run;
 
     /// The head buffers hold one window. Consume its logits or halves before the next head.
-    pub fn head(m: *Model, offset: usize, logit_rows: usize, half: bool) !void {
+    pub fn head(m: *Model, st: *const Stream, offset: usize, logit_rows: usize, half: bool) !void {
+        try m.headFor(offset, logit_rows, halves.window(st, half));
+    }
+
+    fn headFor(m: *Model, offset: usize, logit_rows: usize, call: hca_local.Call) !void {
         const c = &m.w.config;
         const s = m.s;
         const hidden: usize = c.hidden;
@@ -581,9 +586,7 @@ pub const Model = struct {
         const eps: f32 = @floatCast(c.eps);
         try m.k.mhc.head(s, m.res[0] + offset * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = logit_rows }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, logit_rows, hidden, eps);
-        if (half) return halves.run(m, logit_rows);
-        try m.k.lane.matmulOut(s, m.rown, hidden, logit_rows, m.w.head, m.logits, .f32, m.part);
-        try m.k.head.apply(s, m.logits, logit_rows * c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
+        try halves.run(m, logit_rows, call);
     }
 
     /// The last fed row's MultiMax logits (a window's: its rows'), after the stream's work.

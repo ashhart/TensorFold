@@ -1,9 +1,10 @@
-//! ERNIE 5.5's greedy window at two ranks on each rank's half of the head: each half's draw, gathered, then one pick.
+//! Verify heads share the vocabulary and gather either greedy picks or full-precision logits.
 const std = @import("std");
 const cuda = @import("cuda");
 const model = @import("model.zig");
 const head_cuda = @import("cuda_head.zig");
 
+const Call = @import("hca_local.zig").Call;
 const Weight = cuda.qmmf.Weight;
 
 /// A half's words a window row in `Model.hp`: its top logit's bits, its index in the half, its fault.
@@ -36,20 +37,68 @@ pub fn feed(m: *model.Model, st: *model.Stream, ids: []const u32) !void {
     return m.verifyRows(st, ids, true);
 }
 
-/// The last `rows` normed rows through this process's halves, MultiMax and draw into its slot of `hp`, gathered.
-pub fn run(m: *const model.Model, rows: usize) !void {
-    const c = &m.w.config;
-    const vh: usize = c.vocab / 2;
-    const w = model.window_rows;
-    const k = head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
-    for (m.halves.?, 0..) |h, i| if (m.mine(i)) {
-        const lg = m.logits + i * rows * vh * 4;
-        const slot = m.hp + i * words * w * 4;
-        try m.k.lane.matmulOut(m.s, m.rown, c.hidden, rows, h, lg, .f32, m.part);
-        try m.k.head.apply(m.s, lg, rows * vh, k);
-        try m.k.head.draw(m.s, .{ .logits = lg, .vocab = vh, .rows = rows, .top = slot, .out = slot + w * 4, .fault = slot + 2 * w * 4 });
+/// The gathered logits' buffer: with it a window that is not greedy projects half the vocabulary on each rank.
+pub fn prepare(m: *model.Model) !void {
+    if (m.peer == null or m.halves == null) return error.NoHalves;
+    m.sampled_parts = try m.buf(m.heads() * @as(usize, m.w.config.vocab) * @sizeOf(f32));
+}
+
+/// The head's all-gather, in FP32 words per rank. The prompt always leaves a whole row for the first draw.
+pub const Plan = union(enum) { whole, picks: usize, logits: usize };
+
+pub fn window(st: *const model.Stream, half: bool) Call {
+    if (half) return .greedy;
+    return if (st.purpose == .price) .price else .verify;
+}
+
+pub fn plan(call: Call, split: bool, rows: usize, vocab: usize) Plan {
+    return switch (call) {
+        .prompt, .price => .whole,
+        .greedy => .{ .picks = words * model.window_rows },
+        .verify => if (split) .{ .logits = rows * (vocab / 2) } else .whole,
     };
-    try m.gather(m.hp, words * w);
+}
+
+fn project(m: *const model.Model, rows: usize, h: Weight, dst: u64, count: usize) !void {
+    try m.k.lane.matmulOut(m.s, m.rown, m.w.config.hidden, rows, h, dst, .f32, m.part);
+    try m.k.head.apply(m.s, dst, count, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
+}
+
+pub fn run(m: *const model.Model, rows: usize, call: Call) !void {
+    const vocab: usize = m.w.config.vocab;
+    const vh = vocab / 2;
+    switch (plan(call, m.sampled_parts != 0, rows, vocab)) {
+        .whole => try project(m, rows, m.w.head, m.logits, rows * vocab),
+        .picks => |count| {
+            const w = model.window_rows;
+            for (m.halves.?, 0..) |h, i| if (m.mine(i)) {
+                const lg = m.logits + i * rows * vh * 4;
+                const slot = m.hp + i * words * w * 4;
+                try project(m, rows, h, lg, rows * vh);
+                try m.k.head.draw(m.s, .{
+                    .logits = lg,
+                    .vocab = vh,
+                    .rows = rows,
+                    .top = slot,
+                    .out = slot + w * 4,
+                    .fault = slot + 2 * w * 4,
+                });
+            };
+            try m.gather(m.hp, count);
+        },
+        .logits => |count| {
+            const rank = m.peer.?.rank;
+            const parts = m.sampled_parts;
+            const pitch = vh * @sizeOf(f32);
+            try project(m, rows, m.halves.?[rank], parts + rank * rows * pitch, count);
+            try m.gather(parts, count);
+            // The gather groups rows by rank. Interleave the halves without changing any logit bits.
+            for (0..2) |i| {
+                const half = parts + i * rows * pitch;
+                try m.kernels().copy2d(m.s, half, pitch, m.logits + i * pitch, 2 * pitch, pitch, rows);
+            }
+        },
+    }
 }
 
 /// A row's token from each half's top, pick and fault: the upper half's only when its top is greater (ties go low).

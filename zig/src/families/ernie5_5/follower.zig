@@ -56,11 +56,11 @@ pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session, chain: ?
                 } else m.accepts(b, live);
                 if (!try link.agree(m.s, valid)) continue;
                 try m.batchBody(b, live);
-                for (b.parts()) |p| try m.head(p.offset, p.n, p.half);
+                for (b.parts(), live) |p, st| try m.head(st, p.offset, p.n, p.half);
             },
             .open => |o| {
                 if (streams.contains(o.id)) return error.BadPlan;
-                var st = m.openFor(o.cap);
+                var st = o.start(m);
                 const ok = if (st) |_| true else |_| false;
                 // a refusal on either rank (its pool's pages) is both ranks'
                 if (!try link.agree(m.s, ok)) {

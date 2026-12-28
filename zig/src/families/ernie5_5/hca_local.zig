@@ -7,7 +7,9 @@ const hca_cuda = @import("cuda_hca.zig");
 const rows = @import("hca_rows.zig");
 const Hca = @import("weights.zig").Hca;
 
-pub const Call = enum { prompt, verify, greedy };
+pub const Call = enum { prompt, verify, greedy, price };
+/// What a stream was opened for; both ranks learn it from the open request.
+pub const Purpose = enum(u8) { serve, price };
 pub const Probe = struct { front_end: cuda.Event, back_end: cuda.Event };
 
 /// Only shared call metadata decides the branch. A rank's index selects the slice, never the transport.
