@@ -83,6 +83,27 @@ test "media prefix: unknown audio hashes use exact samples and cannot alias imag
     try std.testing.expect(!media.equal(kept, &.{picture}, &.{}, 3));
 }
 
+test "media prefix: unknown audio hashes keep clips apart that an unkeyed 64-bit hash folds together" {
+    const media = @import("cache_media.zig");
+    const identity = @import("cache_images.zig");
+    var x: [36]f32 = @splat(0.125);
+    const bytes = std.mem.sliceAsBytes(&x);
+    // The second 48-byte block zeroes every Wyhash lane with its public secrets, so the first block is lost.
+    for ([_]u64{ 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3 }, 0..) |s, lane| std.mem.writeInt(u64, bytes[48 + 16 * lane ..][0..8], s, .little);
+    var y = x;
+    y[0] = -0.125;
+    try std.testing.expectEqual(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&x)), std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&y)));
+    const clip: api.Audio = .{ .samples = &x, .at = 2, .tokens = 1 };
+    const query = try media.query(a, &.{}, &.{clip});
+    defer media.release(a, query, &.{clip});
+    const kept = try identity.prefix(a, query, 3);
+    defer a.free(kept);
+    try std.testing.expect(media.equal(kept, &.{}, &.{clip}, 3));
+    var other = clip;
+    other.samples = &y;
+    try std.testing.expect(!media.equal(kept, &.{}, &.{other}, 3));
+}
+
 test "media prefix: cache_media re-exports content-addressed vision embed cache" {
     const media = @import("cache_media.zig");
     const ve = media.vision_embed;
