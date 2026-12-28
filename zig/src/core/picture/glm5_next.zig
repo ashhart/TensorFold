@@ -14,8 +14,16 @@ fn alignUp(v: u64, f: u64) u64 {
     return (v + f - 1) / f * f;
 }
 
+/// A canvas's pixels over both frames.
+fn area(h: u64, w: u64) error{Oversized}!u64 {
+    return std.math.mul(u64, temporal * h, w) catch error.Oversized;
+}
+
+pub const Error = error{ Invalid, Oversized, ImageTooSmall };
+
 /// smart_resize and _resize_geometry: the padded canvas under `max_tokens` (at least `min_tokens`), the content size.
-pub fn geometry(h: u32, w: u32, min_tokens: u32, max_tokens: u32) error{ImageTooSmall}!Geometry {
+pub fn geometry(h: u32, w: u32, min_tokens: u32, max_tokens: u32) Error!Geometry {
+    if (h == 0 or w == 0) return error.Invalid;
     const factor: u64 = patch * merge;
     const frames: u64 = temporal;
     const per_token = frames * factor * factor;
@@ -26,12 +34,12 @@ pub fn geometry(h: u32, w: u32, min_tokens: u32, max_tokens: u32) error{ImageToo
     const W: u64 = w;
     var ah = alignUp(H, factor);
     var aw = alignUp(W, factor);
-    var pixels = frames * ah * aw;
+    var pixels = try area(ah, aw);
     if (pixels < min_px) {
         const scale = @sqrt(@as(f64, @floatFromInt(min_px)) / @as(f64, @floatFromInt(frames * H * W)));
         ah = alignUp(@max(1, @as(u64, @intFromFloat(@ceil(@as(f64, @floatFromInt(H)) * scale)))), factor);
         aw = alignUp(@max(1, @as(u64, @intFromFloat(@ceil(@as(f64, @floatFromInt(W)) * scale)))), factor);
-        pixels = frames * ah * aw;
+        pixels = try area(ah, aw);
     }
     if (pixels > max_px) { // the tallest content that fits, by bisection on its height
         if (max_px < frames * factor * factor) return error.ImageTooSmall;
@@ -54,7 +62,9 @@ pub fn geometry(h: u32, w: u32, min_tokens: u32, max_tokens: u32) error{ImageToo
     if (frames * H * W >= min_px) scale = @min(1.0, scale);
     const chf: u64 = @intFromFloat(@floor(@as(f64, @floatFromInt(H)) * scale));
     const cwf: u64 = @intFromFloat(@floor(@as(f64, @floatFromInt(W)) * scale));
-    return .{ .target_h = @intCast(ah), .target_w = @intCast(aw), .content_h = @intCast(@max(1, @min(ah, chf))), .content_w = @intCast(@max(1, @min(aw, cwf))) };
+    const target_h = std.math.cast(u32, ah) orelse return error.Oversized;
+    const target_w = std.math.cast(u32, aw) orelse return error.Oversized;
+    return .{ .target_h = target_h, .target_w = target_w, .content_h = @intCast(@max(1, @min(ah, chf))), .content_w = @intCast(@max(1, @min(aw, cwf))) };
 }
 
 /// `content` at `g`'s top left, black past it, through `lut`, cut into 2x2 windows of 14x14 patches, row-major.
@@ -82,8 +92,10 @@ pub fn patchify(gpa: std.mem.Allocator, content: picture.Rgb, g: Geometry, lut: 
 pub const How = struct { resize: picture.resample.Kind, values: picture.normalize.Mode, mean: [3]f32, std: [3]f32, min_tokens: u32, max_tokens: u32 };
 
 /// `img` sized for `how`'s budget, resized, padded and cut; the hash covers `bytes_hash` and the grid.
-pub fn prepare(gpa: std.mem.Allocator, img: picture.Rgb, bytes_hash: u64, how: How) error{ OutOfMemory, ImageTooSmall }!picture.patches.Prepared {
-    const g = try geometry(@intCast(img.height), @intCast(img.width), @min(how.min_tokens, how.max_tokens), how.max_tokens);
+pub fn prepare(gpa: std.mem.Allocator, img: picture.Rgb, bytes_hash: u64, how: How) (Error || std.mem.Allocator.Error)!picture.patches.Prepared {
+    const h = std.math.cast(u32, img.height) orelse return error.Oversized;
+    const w = std.math.cast(u32, img.width) orelse return error.Oversized;
+    const g = try geometry(h, w, @min(how.min_tokens, how.max_tokens), how.max_tokens);
     const resized = try picture.resample.resize(gpa, how.resize, .of(img.pixels, img.width, img.height), g.content_w, g.content_h);
     defer gpa.free(resized);
     const lut = picture.normalize.table(how.values, 1.0 / 255.0, how.mean, how.std);
