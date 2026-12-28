@@ -2,6 +2,7 @@
 
 const std = @import("std");
 pub const st = @import("verify_audit_safetensors.zig");
+const shardName = @import("checkpoint_config").index.shardName;
 pub const gguf = @import("verify_audit_gguf.zig");
 pub const matrix = @import("verify_audit_matrix.zig");
 const Allocator = std.mem.Allocator;
@@ -109,6 +110,10 @@ fn collectSafetensorsPaths(a: Allocator, io: std.Io, target: []const u8) !ShardL
                             const shard = kv.value_ptr.string;
                             if (seen.contains(shard)) continue;
                             try seen.put(a, shard, {});
+                            if (!shardName(shard)) { // never joined: '..', absolute paths, backslashes, control bytes
+                                try missing.append(a, try std.fmt.allocPrint(a, "indexed shard outside the model folder: {s}", .{shard}));
+                                continue;
+                            }
                             const full = try std.fs.path.join(a, &.{ target, shard });
                             if (std.Io.Dir.cwd().openFile(io, full, .{})) |f| {
                                 f.close(io);

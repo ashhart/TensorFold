@@ -334,3 +334,24 @@ test "verify audit: auditMatrixStreaming frees all allocations cleanly on OOM" {
     };
     try t.checkAllAllocationFailures(t.allocator, Runner.run, .{Runner{ .io = io, .file = f }});
 }
+
+test "verify audit: index shard names that leave the model folder are reported, never opened" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "model");
+    try tmp.dir.writeFile(io, .{ .sub_path = "evil.safetensors", .data = "outside" });
+    const index =
+        \\{"weight_map": {"a": "../evil.safetensors", "b": "/etc/passwd", "c": "sub\\x.safetensors", "d": "x\u0000.safetensors"}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = index });
+    const model = try tmp.dir.realPathFileAlloc(io, "model", a);
+    const rep = try audit.auditWeights(a, io, model, audit.default_max_z);
+    try t.expectEqualStrings("FAIL", rep.verdict);
+    try t.expectEqual(@as(usize, 1), rep.files.len);
+    try t.expectEqual(@as(usize, 4), rep.files[0].issues.len);
+    for (rep.files[0].issues) |issue| try t.expect(std.mem.startsWith(u8, issue, "indexed shard outside the model folder: "));
+}
