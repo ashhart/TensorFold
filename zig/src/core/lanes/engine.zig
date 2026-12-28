@@ -57,6 +57,7 @@ pub const Engine = struct {
     lone_kept: [2][lone_costs.bands]?lone_costs.Kept = @splat(@splat(null)), // the newest lone calibrations, greedy then sampled, a band each
     priced_states: std.AutoHashMapUnmanaged(*Stream, @import("window_price.zig").State) = .empty,
     steps: u64 = 0,
+    round_metrics: ?@import("round_metrics.zig").Totals = null,
     grammar_round: @import("grammar_time.zig").Round = .{},
     grammar_workers: @import("grammar_parallel.zig").State = .{},
     arena: std.heap.ArenaAllocator, // a round's temporaries
@@ -133,6 +134,8 @@ pub const Engine = struct {
 
     /// One round for every live stream (Python `_family_step`).
     pub fn step(e: *Engine) !void {
+        const began = @import("round_metrics.zig").start(e);
+        defer @import("round_metrics.zig").stop(e, "step", began);
         _ = e.arena.reset(.retain_capacity);
         const a = e.arena.allocator();
         try trail.event(e, &.{ f("ev", str("step")), f("index", int(e.steps)) });
@@ -472,7 +475,7 @@ pub const Engine = struct {
             }
             asked = &one;
         } else if (requests.len == 1) requests[0].stream.held_levels = requests[0].depth;
-        try e.backend.draftIn(e.arena.allocator(), asked);
+        try @import("round_metrics.zig").draft(e, asked);
         for (asked) |r| {
             r.stream.dropHeld(e.gpa);
             r.stream.next = .{ .count = r.heldDepth(e.backend) };

@@ -25,7 +25,7 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
     var r = (try open(e, entries, independent, ask)) orelse return;
     errdefer abort(e);
     @import("outgrown.zig").mark(e, r.windows);
-    try e.backend.verify(r.windows, r.out);
+    try @import("round_metrics.zig").verify(e, r.windows, r.out);
     try close(e, &r, independent, ask, true);
 }
 

@@ -28,7 +28,7 @@ pub fn one(e: *Engine, s: *Stream, plan: Plan, windows: []const be.Window, out: 
         }
     }
     mark(e, windows);
-    try b.verify(windows, out);
+    try @import("round_metrics.zig").verify(e, windows, out);
     return true;
 }
 

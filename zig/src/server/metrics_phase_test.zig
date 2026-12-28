@@ -286,3 +286,28 @@ test "render exposes live LaneHost prefill-to-decode transition, concurrency and
     try std.testing.expect(has(cleared, "tensorfold:requests_prefilling 0\n"));
     try std.testing.expect(has(cleared, "tensorfold:requests_decoding 0\n"));
 }
+
+test "render exposes engine round timing only with phase metrics and a reporting host" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |enabled| for ([_]bool{ false, true }) |reports| {
+        var m: Metrics = .{ .gpa = gpa, .phases = enabled };
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var status: api.Status = .{};
+        if (reports) status.round_metrics = .{
+            .step = .{ .calls = 3, .ns = 1_500_000_000 },
+            .verify = .{ .calls = 2, .ns = 500_000_000 },
+            .draft = .{ .calls = 1, .ns = 1_000_000 },
+        };
+        try m.render(std.testing.io, &out.writer, status, &.{}, .{}, null, 4096);
+        try checkUniqueFamilies(out.written());
+        for ([_][]const u8{
+            "tensorfold:engine_rounds_total 3\n",
+            "tensorfold:engine_step_seconds_sum 1.5\n",
+            "tensorfold:engine_verify_calls_total 2\n",
+            "tensorfold:engine_verify_seconds_sum 0.5\n",
+            "tensorfold:engine_draft_calls_total 1\n",
+            "tensorfold:engine_draft_seconds_sum 0.001\n",
+        }) |line| try std.testing.expectEqual(enabled and reports, has(out.written(), line));
+    };
+}

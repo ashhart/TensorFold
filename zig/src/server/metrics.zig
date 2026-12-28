@@ -241,6 +241,7 @@ pub const Metrics = struct {
         try processGauges(w, process.read());
         try energyGauges(w, energy.read());
         try residentGauges(w, resident.read(io));
+        if (snap.phases) if (status.round_metrics) |r| try roundMetrics(w, r);
         if (memory) |mem| {
             try gauge(w, "device_memory_bytes", "gauge", "Device memory the engine holds now: weights, caches and live streams; only where the backend counts it (CUDA).", mem.active);
             try gauge(w, "device_memory_peak_bytes", "gauge", "The most device memory the engine has held since start or the last /health?reset_peak=1.", mem.peak);
@@ -277,6 +278,18 @@ fn family(w: *std.Io.Writer, name: []const u8, kind: []const u8, help: []const u
 fn gauge(w: *std.Io.Writer, name: []const u8, kind: []const u8, help: []const u8, value: u64) !void {
     try family(w, name, kind, help);
     try w.print("{s}{s} {d}\n", .{ prefix, name, value });
+}
+
+fn roundMetrics(w: *std.Io.Writer, r: @import("lanes").RoundMetrics) !void {
+    try gauge(w, "engine_rounds_total", "counter", "Lane engine steps, once per batch.", r.step.calls);
+    try gauge(w, "engine_verify_calls_total", "counter", "Synchronous decode verification calls.", r.verify.calls);
+    try gauge(w, "engine_draft_calls_total", "counter", "Decode draft batches requested by the scheduler.", r.draft.calls);
+    inline for (.{ "step", "verify", "draft" }) |phase| {
+        const name = "engine_" ++ phase ++ "_seconds_sum";
+        try family(w, name, "counter", "Cumulative host seconds in engine " ++ phase ++ " calls.");
+        const ns: f64 = @floatFromInt(@field(r, phase).ns);
+        try w.print("{s}{s} {d}\n", .{ prefix, name, ns / std.time.ns_per_s });
+    }
 }
 
 fn processGauges(w: *std.Io.Writer, sample: ?process.Snapshot) !void {

@@ -53,6 +53,7 @@ pub const trail = @import("trail.zig");
 pub const engine = @import("engine.zig");
 pub const preempt = @import("preempt.zig");
 pub const stop_boundary_gate = @import("stop_boundary_gate.zig");
+pub const RoundMetrics = @import("round_metrics.zig").Totals;
 pub const fake = @import("fake.zig");
 pub const memory_restore = @import("memory_restore.zig");
 pub const shared_head_cost_check = @import("shared_head_cost_check.zig");

@@ -572,6 +572,14 @@ its request_queue_time_seconds alias, for measured waits from request submission
 Both use the fixed request-time histogram edges and have no request labels. An unset flag keeps these families
 absent and skips the queue observation; existing request metrics remain available. This option does not change replies.
 
+On a live lane engine with a host clock the same switch exposes six cumulative counters.
+With the `tensorfold:` prefix, `engine_rounds_total` counts engine steps across all active streams.
+`engine_verify_calls_total` counts synchronous decode verification batches and `engine_draft_calls_total` counts
+draft batches requested by the decode scheduler. Initial prompt drafts and asynchronous verify submissions are excluded.
+`engine_step_seconds_sum`, `engine_verify_seconds_sum` and `engine_draft_seconds_sum` measure elapsed host time.
+Step time includes work within that step, so the three durations can overlap. No device synchronization is added.
+Compare successive scrapes for one engine lifetime. Reloading the engine resets these counters.
+
 ## Prompt-cache reasons
 
 A native server whose engine keeps prompt states in its snapshot store gives each finished request one reason why its

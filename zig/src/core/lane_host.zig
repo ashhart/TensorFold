@@ -138,6 +138,8 @@ pub const LaneHost = struct {
     }
 
     pub fn start(h: *LaneHost) !void {
+        const phases = @import("sys").environment.rawText("TENSORFOLD_PHASE_METRICS") orelse "";
+        h.core.round_metrics = if (h.core.clock.vtable.host_ns != null and std.mem.eql(u8, phases, "1")) .{} else null;
         try admit.configureSpf(h, try @import("sys").environment.read(bool, "TENSORFOLD_ADMISSION_SPF", false));
         h.core.cfg.checkSharedPrices() catch {
             std.log.err("shared rounds would draft unpriced: no shared-round cost table (time the target's windows, or set shared_heads = false)", .{});

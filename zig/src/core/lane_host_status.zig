@@ -44,6 +44,7 @@ pub fn read(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
         if (stable) break;
     }
     out.* = .{
+        .round_metrics = s.round_metrics,
         .engine_stalls_total = h.stall.count(),
         .healthy = !h.stall.unhealthy.load(.acquire) and !h.closing.load(.acquire) and !h.stale.load(.acquire) and (if (h.health) |source| source.read(source.ctx) else true),
         .failure = if (h.health) |source| (if (source.reason) |read_reason| read_reason(source.ctx) else null) else null,
@@ -114,6 +115,7 @@ pub fn freeSlots(h: *LaneHost) void {
 /// The lane host's status state: the published snapshot, its seqlock, the live slots and the round-wait counter.
 pub const Snapshot = struct {
     slot: usize = 0,
+    round_metrics: ?@import("lanes").RoundMetrics = null,
     live_len: usize = 0,
     running: usize = 0,
     prefilling: usize = 0,
@@ -150,6 +152,7 @@ pub fn publish(h: *LaneHost) void {
     const phases = @import("lane_host_load.zig").phaseCounts(h);
     h.st.snap = .{
         .slot = slot,
+        .round_metrics = h.core.round_metrics,
         .live_len = len,
         .running = h.admitted.items.len,
         .prefilling = phases.prefilling,
