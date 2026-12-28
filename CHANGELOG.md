@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal EXLR8: specialize the v4 pmcgx, mul1 and pmul1x-f16 unpackers, read aligned activations straight from device memory for small row counts, vectorize the v4 dense formats, tile the dense prompt fallback and use four split-K sets for up to 40 long jobs at one or two rows. Output is bit-identical; decode is about 24% faster on Ornith-1.5-9B on Apple M5 Ultra (#12274). Thanks to @EugeneClaw.
+
 - **Muse Glimmer (Metal 4 NAX):** Add 0-ULP direct-device-KV FlashAttention prefill (#10962).
 
 - qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
