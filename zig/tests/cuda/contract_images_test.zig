@@ -73,6 +73,10 @@ test "contract image: Thor sparse union selects its own embedded image" {
     try std.testing.expectEqualStrings("thor_union", try resolve("thor_union"));
 }
 
+test "contract image: Thor VL1 mask selects its own embedded image" {
+    try std.testing.expectEqualStrings("thor_vl1_mask", try resolve("thor_vl1_mask"));
+}
+
 test "contract image: Gemma MoE selects its embedded image for every new symbol" {
     try std.testing.expectEqualStrings("gemma4_moe", try resolve("gemma4_moe"));
     const cat = @import("core").contract.gemma_moe;

@@ -66,6 +66,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GEMMA4_V_ONLY", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1: V-only global pages)" },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 groups MiniMax-M3's 8-bit decode experts; default 0)" },
     .{ .name = "TF_THOR_UNION", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 262K sparse block-union pre-pass)" },
+    .{ .name = "TF_THOR_VL1_MASK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in Thor sm_110 bit-exact speculative dead-row MoE pick mask)" },
     .{ .name = "XPU_A8_BITS", .scope = .xpu, .kind = .bit_width, .forms = "4 or 8" },
     .{ .name = "XPU_TP", .scope = .xpu, .kind = .u32, .only = &.{ 1, 2, 4 }, .forms = "1, 2 or 4" },
     .{ .name = "XPU_DUMP_H", .scope = .xpu, .kind = .path, .forms = "a file path without control characters" },
