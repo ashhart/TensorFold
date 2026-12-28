@@ -3,6 +3,7 @@ const std = @import("std");
 const fitq = @import("fitq");
 pub const format = fitq;
 pub const oracle = @import("fitq_oracle.zig");
+pub const v2 = if (@hasDecl(fitq, "metal_v2")) fitq.metal_v2 else struct {};
 pub const alignment: u64 = 256;
 pub const threads: u32 = 128;
 pub const language: usize = (3 << 16) | 2;
