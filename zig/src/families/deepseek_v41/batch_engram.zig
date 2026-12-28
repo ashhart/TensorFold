@@ -79,9 +79,10 @@ pub fn stageEngram(b: *Batch, mix: []const rowtab.Seg, ids: []const u32, R: u32)
     f.gated = false;
     const h = f.engram orelse return;
     if (b.stages.items.len == 0) return;
-    // the table opens on the forward's first Engram window (a prompt always comes first); never index rows instead
-    if (@import("sys").environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR") != null and f.engram_rows == null) return error.EngramNotOpen;
+    // A cold resume at N-1 can enter decode first, so open the configured table before checking its rows.
     const src: ?eh.Source = try f.engramSource(h); // the gate's locked table while it lives
+    // never index rows instead of a table that did not open
+    if (@import("sys").environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR") != null and f.engram_rows == null) return error.EngramNotOpen;
     const n = rowtab.totalRows(mix);
     const dim: usize = f.cfg.engram_head_dim;
     // TF_DSV41_ENGRAM_GATE: the round to the gate's worker; the window's engram_rows steps launch the gate kernel
