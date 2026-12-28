@@ -143,6 +143,113 @@ fn bfToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
+fn putBf16(bytes: []u8, element: usize, bits: u16) void {
+    std.mem.writeInt(u16, bytes[element * 2 ..][0..2], bits, .little);
+}
+
+fn draftConfig64() @import("qwen27_dflash").config.Config {
+    var c = fixtures.toy;
+    c.hidden = 256;
+    c.target_layers = 2;
+    c.taps = .{ 0, 1, 0, 0, 0, 0, 0, 0 };
+    c.tap_count = 2;
+    return c;
+}
+
+fn openFx64(streams: usize) !lt.Fx {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    errdefer arena.deinit();
+    const mem = arena.allocator();
+    const base = @embedFile("fixtures/native-dense.json");
+    const text = try std.mem.replaceOwned(u8, mem, base, "\"vocab_size\": 32", "\"vocab_size\": 64");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    errdefer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeNonzero(tmp, mem, &c);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const b = try mem.create(n.B);
+    b.* = .{};
+    const e = try E.open(a, t.io, path, b, .{ .capacity = 48, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
+    return .{ .arena = arena, .tmp = tmp, .b = b, .e = e };
+}
+
+test "Qwen4 DFlash2 pruned head: a positive cap wins over the quantized-head hook before allocation" {
+    const env_name = "TF_QWEN4_DFLASH_VOCAB";
+    const sys = @import("sys");
+    const saved = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = sys.env.setenv(env_name, v, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(env_name);
+    }
+    var f = try openFx64(1);
+    defer f.deinit();
+    var store = try fixtures.Store.initConfig(a, draftConfig64());
+    defer store.deinit();
+    lt.seed(&store);
+    var graph = try store.graph(a);
+    defer graph.deinit();
+
+    const QuantOps = ops_.Ops(E, MockQuantKernels);
+    var qk = MockQuantKernels.init(f.b);
+    defer qk.deinit();
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "32", 1));
+    const qo = try QuantOps.init(a, f.e, &qk, &graph, 1);
+    defer qo.deinit();
+    _ = sys.env.unsetenv(env_name);
+
+    try t.expect(!qo.head_quant);
+    try t.expect(qk.head_mat == null);
+    try t.expect(qo.pruned_head != null);
+    try t.expectEqual(@as(u32, 32), qo.pruned_plan.?.width);
+    try t.expect(qk.matrices.count() > 0);
+
+    var ops = qo.ops();
+    const frame = try ops.vtable.begin(ops.ptr);
+    defer ops.vtable.release(ops.ptr, frame);
+    const c = graph.config;
+    var x = try qo.take(1, c.hidden);
+    @memset(x.buffer[x.offset..][0 .. c.hidden * 2], 0);
+    putBf16(x.buffer[x.offset..], 0, 0x3f80);
+    const xv = try qo.view(x);
+    const h = try ops.vtable.head(ops.ptr, frame, xv);
+    try t.expect(h.token_ids != null);
+    try t.expectEqual(@as(u32, 32), h.logits.width);
+    try t.expectEqual(@as(usize, 0), qk.head_topk_calls);
+}
+
+test "Qwen4 DFlash2 pruned head: a positive cap refuses a non-BF16 target head before allocation" {
+    const env_name = "TF_QWEN4_DFLASH_VOCAB";
+    const sys = @import("sys");
+    const saved = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = sys.env.setenv(env_name, v, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(env_name);
+    }
+    var f = try openFx64(1);
+    defer f.deinit();
+    var store = try fixtures.Store.initConfig(a, draftConfig64());
+    defer store.deinit();
+    lt.seed(&store);
+    var graph = try store.graph(a);
+    defer graph.deinit();
+
+    const QuantOps = ops_.Ops(E, MockQuantKernels);
+    var qk = MockQuantKernels.init(f.b);
+    defer qk.deinit();
+    f.e.model.head.params.format = .fp8;
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "32", 1));
+    try t.expectError(error.DFlash2TargetHead, QuantOps.init(a, f.e, &qk, &graph, 1));
+    try t.expectEqual(@as(usize, 0), qk.quant_begins);
+    try t.expect(qk.head_mat == null);
+}
+
 test "Qwen4 DFlash2 Metal 4 ops: OTF-Q8 projections and fused head+topk match BF16 reference and fall back cleanly" {
     var f = try lt.Fx.open(1);
     defer f.deinit();

@@ -20,12 +20,26 @@ pub const Bound = struct {
     config: dcfg.Config,
     file: st.File,
     graph: dw.Graph,
+    head_bf16: bool = false,
     pub fn deinit(b: *Bound, io: std.Io) void {
         b.graph.deinit();
         b.file.close(io);
         b.* = undefined;
     }
 };
+
+/// Whether the target head is stored as one dense BF16 matrix of the exact serving shape.
+fn storedBf16Head(r: *Reader, c: *const cfg.Config, base: []const u8) bool {
+    var name: [96]u8 = undefined;
+    const weight_name = std.fmt.bufPrint(&name, "{s}.weight", .{base}) catch return false;
+    const e = r.header.get(weight_name) orelse return false;
+    if (e.dtype != .bf16 or e.rank != 2 or e.shape[0] != c.vocab or e.shape[1] != c.hidden) return false;
+    if (r.checkpoint.fitq) |index| {
+        const record = (index.lookup(weight_name, null) catch return false) orelse return false;
+        if (record.kind != .exact) return false;
+    }
+    return true;
+}
 
 /// A target tensor as stored: dense float, or MLX affine with its scales and biases; FP8 and NVFP4 are refused by name.
 pub fn borrowed(r: *Reader, c: *const cfg.Config, base: []const u8, p: *cfg.Problem) !ck.Linear {
@@ -208,6 +222,7 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
         try openWeights(a, io, dir, config, embed, p)
     else
         try open(a, io, dir, shape, embed, p);
+    b.head_bf16 = storedBf16Head(&r, c, names[1]);
     if (!options.runs) {
         b.deinit(io);
         return p.reject("Qwen4: --drafter binds this DFlash2 checkpoint, but its forward is not on Qwen4's Metal devices yet");

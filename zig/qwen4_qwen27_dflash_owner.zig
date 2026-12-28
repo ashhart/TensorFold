@@ -6,4 +6,10 @@ pub const operators = q.dflash.operators;
 pub const execution = q.dflash.execution;
 pub const selector = q.dflash.selector;
 pub const drafter = q.dflash.drafter;
+pub const pruned_vocab = q.dflash.runtime_head.policy;
 pub const checkpoint = q.checkpoint;
+
+comptime {
+    // The native Metal bridge must expose the same draft-head policy as the standalone module.
+    _ = pruned_vocab.stock_width;
+}

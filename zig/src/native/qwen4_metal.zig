@@ -20,6 +20,9 @@ const P = struct {
     }
     pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
         if (!p.storage.metal4_kernels) return 0;
+        const v32 = std.math.cast(u32, vocab) orelse return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
+        const pruned = F.dflash2_ops.prunedPlanFromEnv(v32) catch null;
+        if (pruned != null) return 0;
         return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
     }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
