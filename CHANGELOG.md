@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA graphs: when the device runs out of memory during a capture, drop the graphs unused for longest and try once more, and pause new captures after a failed one instead of turning graphs off for the rest of the run (#12200). Thanks to @nvmmonkey.
+
 - Loaders & checkpoints: enforce checked JSON kinds, integer bounds, and Step-5 pre-allocation image budgets across family config/manifest readers, validate `index.json` shard names and Nemotron/DeepSeek token IDs, and fail closed when `pull --tfq5` lacks a manifest hash.
 
 - Desktop app: pin the bundled macOS ARM64 engine manifest to `1.5.0` and admit `1.5.0` benchmark receipts while keeping `1.2.8` receipts readable.
