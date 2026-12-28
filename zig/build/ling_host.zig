@@ -17,10 +17,25 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         .root_source_file = b.path("zig/kernels/metal/ling_sources.zig"),
         .target = target,
     });
+    const fitq_core = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/fitq.zig"),
+        .target = target,
+        .link_libc = true,
+    });
+    const fake_st = b.createModule(.{
+        .root_source_file = b.addWriteFiles().add("ling_init_fake_st.zig", "pub const fitq = @import(\"fitq\");\n"),
+        .target = target,
+        .imports = &.{.{ .name = "fitq", .module = fitq_core }},
+    });
     const metal_init_mod = b.createModule(.{
         .root_source_file = b.path("zig/src/families/ling/native_kernels_init_test.zig"),
         .target = target,
-        .imports = &.{ .{ .name = "metal", .module = fake_metal }, .{ .name = "ling_sources", .module = ling_sources } },
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = fake_metal },
+            .{ .name = "ling_sources", .module = ling_sources },
+            .{ .name = "safetensors", .module = fake_st },
+        },
     });
     const metal_init_run = b.addRunArtifact(b.addTest(.{ .root_module = metal_init_mod }));
     b.step("test-ling-metal-init-host", "Ling Metal Bf16NaxPipes.load and initKernels partial-failure ownership tests under a counting fake").dependOn(&metal_init_run.step);
