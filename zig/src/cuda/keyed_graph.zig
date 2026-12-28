@@ -1,5 +1,6 @@
 //! A family's passes as CUDA graphs keyed on their host values: the same key replays, new values update in place.
 const std = @import("std");
+const abi = @import("abi.zig");
 const graph = @import("graph.zig");
 const Stream = @import("stream.zig").Stream;
 
@@ -47,7 +48,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
         updates: u64 = 0,
         /// Runs while graphs are on: the age of a held graph and the length of a pause.
         runs: u64 = 0,
-        /// Graphs held at most: fewer than `max_graphs` once the device had no memory for one more.
+        /// A capture sheds first at this many held: `max_graphs`, or what was left when the device ran out of memory.
         cap: usize = max_graphs,
         /// Captures failed in a row; new slots run eagerly until `retry_at`, held graphs replay meanwhile.
         failures: u32 = 0,
@@ -61,6 +62,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
             while (it.next()) |h| h.exec.deinit();
             c.map.clearAndFree(gpa);
             c.seen.clearAndFree(gpa);
+            c.cap = max_graphs;
         }
 
         /// Synchronizes `stream` (or its context) before clearing; leaves executables intact if neither drains.
@@ -155,8 +157,9 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
             }
         }
 
+        const Captured = union(enum) { exec: graph.Exec, failed: anyerror };
         /// The pass captured; a device out of memory gets one more try with the same recording after `shed`.
-        fn captureInRoom(c: *Self, stream: Stream, pass: anytype) !union(enum) { exec: graph.Exec, failed: anyerror } {
+        fn captureInRoom(c: *Self, stream: Stream, pass: anytype) !Captured {
             var g = record(stream, pass) catch |err| return .{ .failed = err };
             defer g.deinit();
             const exec = ready(stream, g) catch |err| {
@@ -165,7 +168,7 @@ pub fn Cache(comptime K: type, comptime max_graphs: usize) type {
                 try c.shed(stream);
                 c.cap = @max(1, c.map.count());
                 const second = ready(stream, g) catch |again| return .{ .failed = again };
-                std.log.info("{s} graphs: out of memory at {d} held, now at most {d}", .{ @typeName(K), held, c.cap });
+                std.log.info("{s} graphs: out of memory at {d} held, new captures shed from {d}", .{ @typeName(K), held, c.cap });
                 return .{ .exec = second };
             };
             return .{ .exec = exec };
@@ -203,9 +206,19 @@ fn record(stream: Stream, pass: anytype) !graph.Graph {
     return graph.endCapture(stream);
 }
 
+/// `g.instantiate`, with a full device returned without an error line: `captureInRoom` may still make room.
+fn instantiate(g: graph.Graph) !graph.Exec {
+    var e: abi.GraphExec = null;
+    const res = g.d.api.cuGraphInstantiateWithFlags(&e, g.handle, 0);
+    if (res == 800) return error.GraphNotPermitted;
+    if (res == 2) return error.OutOfDeviceMemory;
+    try g.d.check(res, "cuGraphInstantiateWithFlags");
+    return .{ .d = g.d, .handle = e };
+}
+
 /// A recording instantiated and uploaded to the device, nothing launched.
 fn ready(stream: Stream, g: graph.Graph) !graph.Exec {
-    var exec = (try g.instantiateInRoom()) orelse return error.OutOfDeviceMemory;
+    var exec = try instantiate(g);
     errdefer exec.deinit();
     try exec.upload(stream);
     return exec;
