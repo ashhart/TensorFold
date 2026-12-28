@@ -85,7 +85,10 @@ pub const Checkpoint = struct {
                 try seen.put(a, fname, {});
                 const shard_path = try std.fs.path.join(a, &.{ dir, fname });
                 defer a.free(shard_path);
-                try ckpt.addShard(shard_path);
+                try ckpt.loadShard(shard_path, .{ .weights = &wm.object, .name = fname });
+            }
+            for (wm.object.keys()) |key| {
+                if (!ckpt.tensors.contains(key)) return error.InvalidCheckpoint;
             }
             return ckpt;
         } else |err| switch (err) {
@@ -108,6 +111,12 @@ pub const Checkpoint = struct {
     }
 
     fn addShard(self: *Checkpoint, path: []const u8) !void {
+        try self.loadShard(path, null);
+    }
+
+    const ShardIndex = struct { weights: *const std.json.ObjectMap, name: []const u8 };
+
+    fn loadShard(self: *Checkpoint, path: []const u8, index: ?ShardIndex) !void {
         const file = try os.mapFile(self.a, path);
         self.maps.append(self.a, file) catch |err| {
             os.unmapFile(file);
@@ -157,6 +166,13 @@ pub const Checkpoint = struct {
                 _ = try t.checkedElemCount();
             }
 
+            // A second copy must not override the shard named in weight_map.
+            if (index) |idx| {
+                if (idx.weights.get(entry.key_ptr.*)) |owner| {
+                    if (owner != .string) return error.InvalidCheckpoint;
+                    if (!std.mem.eql(u8, owner.string, idx.name)) continue;
+                }
+            }
             if (self.tensors.getPtr(entry.key_ptr.*)) |existing| {
                 existing.* = t;
             } else {
@@ -439,6 +455,48 @@ test "safetensors: unknown dtypes refuse shapes whose element count overflows" {
         try std.testing.expectError(error.InvalidCheckpoint, refused.addShard(path));
         try std.testing.expect(refused.getOptional("w") == null);
     }
+}
+
+test "safetensors: weight_map selects the shard regardless of index order" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    const write = struct {
+        fn shard(d: std.Io.Dir, name: []const u8, comptime header: []const u8, comptime data: []const u8) !void {
+            var bytes: [8 + header.len + data.len]u8 = undefined;
+            std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+            @memcpy(bytes[8..], header ++ data);
+            try d.writeFile(std.testing.io, .{ .sub_path = name, .data = &bytes });
+        }
+    }.shard;
+    const w = "\"w\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]}";
+    const b = "\"b\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[1,2]}";
+    try write(tmp.dir, "one.safetensors", "{" ++ w ++ "}", "A");
+    try write(tmp.dir, "two.safetensors", "{" ++ w ++ "," ++ b ++ "}", "BC");
+
+    const index = "model.safetensors.index.json";
+    for ([_][]const u8{
+        \\{"weight_map":{"w":"one.safetensors","b":"two.safetensors"}}
+        ,
+        \\{"weight_map":{"b":"two.safetensors","w":"one.safetensors"}}
+        ,
+    }) |json| {
+        try tmp.dir.writeFile(io, .{ .sub_path = index, .data = json });
+        var ck = try Checkpoint.openDir(a, dir);
+        defer ck.close();
+        try std.testing.expectEqualStrings("A", (try ck.get("w")).bytes);
+        try std.testing.expectEqualStrings("C", (try ck.get("b")).bytes);
+    }
+
+    // Only the wrong shard has b.
+    try tmp.dir.writeFile(io, .{ .sub_path = index, .data =
+        \\{"weight_map":{"w":"two.safetensors","b":"one.safetensors"}}
+    });
+    try std.testing.expectError(error.InvalidCheckpoint, Checkpoint.openDir(a, dir));
 }
 
 test "safetensors: scalar count is one" {
