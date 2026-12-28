@@ -143,6 +143,10 @@ pub fn prefetchAhead(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_AHEAD", get("TF_DSV41_PREFETCH_AHEAD"), false);
 }
 
+pub fn prefetchLate(get: Get) !bool {
+    return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_LATE", get("TF_DSV41_PREFETCH_LATE"), false);
+}
+
 /// Served prefill default: overlap next prompt segment's Engram reads unless TF_DSV41_PREFETCH_AHEAD=0.
 pub fn prefetchAheadDefault(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_PREFETCH_AHEAD", get("TF_DSV41_PREFETCH_AHEAD"), true);

@@ -45,6 +45,8 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
     };
     if (try indexBudget(&env)) |b| f.opts.index_budget = b;
     pf.state(f).ahead = try pk.prefetchAheadDefault(&env);
+    pf.state(f).late = try pk.prefetchLate(&env);
+    if (pf.state(f).late and pf.state(f).ahead) std.log.scoped(.dsv41).info("Engram read-ahead follows segment submission", .{});
     f.opts.gm_v2 = try @import("gm2pf.zig").modeFor(&env, f.opts.format, f.widths);
     f.opts.mhc_pf_rows = try mhcPfRows(&env);
     f.opts.pf_tbo = try pfTbo(&env);

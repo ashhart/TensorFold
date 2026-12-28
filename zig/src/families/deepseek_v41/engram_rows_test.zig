@@ -263,6 +263,34 @@ test "engram rows: a prompt segment ahead on two tables survives the segment's l
             };
         }
         for (r.batches.items) |b| try testing.expect(!b.in_use);
+
+        // Exercise the late order with disjoint ids on a fresh cache and 20 intervening writer rounds.
+        const late = try er.Rows.open(a, root, 0, 2, &.{ 1, 14 }, 4096);
+        defer late.close();
+        if (mode != .uring) if (late.ring) |*g| {
+            g.deinit();
+            late.ring = null;
+        };
+        if (mode == .pool and late.pool == null) try late.startPool(8);
+        if (mode == .sync) late.stopPool();
+        const n = 1024;
+        try testing.expect(all.len >= 2 * n + 20);
+        for (0..2) |li| try late.rows(li, all[0..n], 256, big[0 .. n * 256]);
+        for (0..2) |li| try late.issue(li, all[n .. 2 * n]);
+        for (0..20) |round| for (0..2) |li| {
+            try late.rows(li, all[2 * n + round ..][0..1], 256, big[0..256]);
+        };
+        const before = late.stats;
+        for (0..2) |li| {
+            try late.rows(li, all[n .. 2 * n], 256, big[0 .. n * 256]);
+            for (all[n .. 2 * n], 0..) |x, k| for (0..256) |j| {
+                const row: u64 = @intCast(x);
+                const idx = @as(usize, recordByte(row, 256 + j / 32)) << 8 | recordByte(row, j);
+                try testing.expectEqual(late.lut[idx], big[k * 256 + j]);
+            };
+        }
+        try testing.expectEqual(before.misses, late.stats.misses);
+        try testing.expectEqual(before.reads, late.stats.reads);
     }
 }
 

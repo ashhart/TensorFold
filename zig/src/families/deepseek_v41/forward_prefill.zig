@@ -40,6 +40,8 @@ pub const State = struct {
     layer: u32 = 0,
     /// TF_DSV41_PREFETCH_AHEAD: the next segment's Engram reads issued before this one runs
     ahead: bool = false,
+    // PLI Labs measured 12% faster prompt intake beside a writer when GPU work covered host row submission.
+    late: bool = false,
     /// long prompts' buffers (longpf.zig)
     long: longpf.State = .{},
     /// TF_DSV41_PF_TBO: micro-batch B's own long-prompt buffers, and the pair in flight
@@ -329,15 +331,20 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
         // TF_DSV41_PF_TBO: two segments at a time (the second at least tbo_min rows), else one
         if (pairOf(f, ids.len - at)) |pr| {
             const n = pr[0] + pr[1];
-            if (st.ahead) ahead(f, ids, at, n, seg);
+            const next = nextOf(f, ids, at, n, seg);
+            if (!st.late) readAhead(f, &next);
             if (try segmentPair(f, ids[at .. at + pr[0]], ids[at + pr[0] .. at + n])) {
+                // A declined pair falls through and computes a new hint for the actual single segment.
+                if (st.late) readAhead(f, &next);
                 at += n;
                 continue;
             }
         }
         const n = @min(seg, ids.len - at);
-        if (st.ahead) ahead(f, ids, at, n, seg);
+        const next = nextOf(f, ids, at, n, seg);
+        if (!st.late) readAhead(f, &next);
         try segment(f, ids[at .. at + n], at + n == ids.len and !enc and !f.front_stage, enc);
+        if (st.late) readAhead(f, &next);
         at += n;
     }
     if (cone) try @import("forward_prefill_cone.zig").decoder(f, ids);
@@ -419,27 +426,38 @@ fn segmentPair(f: *Forward, ia: []const u32, ib: []const u32) !bool {
     return true;
 }
 
-/// Read-ahead of the Engram rows after segment ids[at .. at + n] (next segment or piece); a wrong guess costs a read.
-fn ahead(f: *Forward, ids: []const u32, at: usize, n: usize, seg: usize) void {
+/// The tokens to read Engram rows ahead for, and the ones before them; no `ids`: nothing to read.
+pub const Next = struct {
+    ids: []const u32 = &.{},
+    before: [eh.max_ngram]u32 = undefined,
+    len: usize = 0,
+
+    // A short segment needs part of the old slot tail. Copy it before commit advances the slot.
+    pub fn after(ids: []const u32, at: usize, n: usize, seg: usize, piece: []const u32, tail: []const u32, keep: usize) Next {
+        const b = at + n;
+        var x: Next = .{ .ids = if (b < ids.len) ids[b..][0..@min(seg, ids.len - b)] else piece };
+        const new = @min(n, keep);
+        const old = @min(tail.len, keep - new);
+        @memcpy(x.before[0..old], tail[tail.len - old ..]);
+        @memcpy(x.before[old..][0..new], ids[b - new .. b]);
+        x.len = old + new;
+        return x;
+    }
+};
+
+fn nextOf(f: *Forward, ids: []const u32, at: usize, n: usize, seg: usize) Next {
     const st = state(f);
-    if (at + n < ids.len) return readAhead(f, ids, at, n, ids[at + n .. at + n + @min(seg, ids.len - at - n)]);
-    if (st.next.items.len > 0) readAhead(f, ids, at, n, st.next.items);
+    if (!st.ahead or !f.engram_prefetch) return .{};
+    const h = f.engram orelse return .{};
+    return .after(ids, at, n, seg, st.next.items, f.slot.tail[0..f.slot.tail_len], h.max_ngram - 1);
 }
 
-fn readAhead(f: *Forward, ids: []const u32, at: usize, n: usize, next: []const u32) void {
+// A missed hint costs a demand read. The normal lookup still checks every requested row.
+fn readAhead(f: *Forward, x: *const Next) void {
+    if (x.ids.len == 0) return;
     const h = f.engram orelse return;
-    if (!f.engram_prefetch) return;
     const src = (f.engramSource(h) catch return) orelse return;
-    const keep: usize = h.max_ngram - 1;
-    const b = at + n;
-    var buf: [2 * eh.max_ngram]u32 = undefined;
-    const lb: []const u32 = if (n >= keep) ids[b - keep .. b] else blk: {
-        const old = @min(f.slot.tail_len, keep - n);
-        @memcpy(buf[0..old], f.slot.tail[f.slot.tail_len - old .. f.slot.tail_len]);
-        @memcpy(buf[old .. old + n], ids[at..b]);
-        break :blk buf[0 .. old + n];
-    };
-    h.prefetch(f.gpa, src, next, lb, f.comm.rank(), f.comm.world());
+    h.prefetch(f.gpa, src, x.ids, x.before[0..x.len], f.comm.rank(), f.comm.world());
 }
 
 /// One segment at the slot's position, run eagerly, then committed; `enc`: CED's encoder pass (replay, a cone call).

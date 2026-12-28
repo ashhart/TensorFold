@@ -786,6 +786,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_OVERLAP` | a whole count 0..8 (default 0) |
 | `TF_DSV41_MHC_SITE_ROWS` | a whole count 0 or 256..4096, a multiple of 16 (default 0) |
 | `TF_DSV41_PF_TBO_GM_SMS` | a whole count 0 or 8..48 (default 0) |
+| `TF_DSV41_PREFETCH_LATE` | 0 or 1, default 0. Issue next-segment Engram hints after submitting the current segment. Requires prefetch ahead and Engram reads to be enabled. |
 | `TF_DSV41_STREAM_RB` | a whole count 0 / 1 / 2 / 4 (default 0) |
 | `TF_DSV41_MHC_PFDEC` | a whole count 0..64 (default 0) |
 | `TF_DSV41_PREFILL` | `full` (default, exact), `replay` (opt-in bounded 128-row decoder suffix replay on CUDA and Metal; replay is not exact and changes output tokens on prompts longer than the kept suffix; Metal refuses prompts shorter than the kept suffix), or `cone` (opt-in CUDA replay encoder passes then exact decoder suffix cone; matches `full` token-for-token) |

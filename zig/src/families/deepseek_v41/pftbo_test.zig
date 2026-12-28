@@ -300,3 +300,46 @@ test "TF_DSV41_PF_TBO with image bias plans sequential replay images and its sup
         try testing.expect(have >= size);
     }
 }
+
+test "a prompt's read-ahead: the next piece's tokens and the ones before them, as the prompt itself has them, for any cut" {
+    // Use unique token IDs so a tail read after commit cannot pass by coincidence.
+    const keep = 3;
+    var prompt: [400]u32 = undefined;
+    for (&prompt, 0..) |*x, i| x.* = @intCast(1000 + i); // every token once: a wrong place shows
+    var prng = std.Random.DefaultPrng.init(1223);
+    const rnd = prng.random();
+    var moved: usize = 0; // cuts where the tail taken after the commit would have asked for other rows
+    for (0..2000) |_| {
+        const start = rnd.uintLessThan(usize, 200); // the slot stands here; its tail: the last `keep` tokens before
+        const call = rnd.intRangeAtMost(usize, 1, 120); // this call's tokens
+        const seg = rnd.intRangeAtMost(usize, 1, 64);
+        const piece = prompt[start + call ..][0..rnd.uintLessThan(usize, 60)]; // the prompt's next piece, if any
+        var slot: @import("forward.zig").Slot = .{};
+        @import("forward_prefill_finish.zig").tailOf(&slot, prompt[0..start], keep);
+        const ids = prompt[start..][0..call];
+        var at: usize = 0;
+        while (at < call) {
+            const n = @min(seg, call - at);
+            const x = fp.Next.after(ids, at, n, seg, piece, slot.tail[0..slot.tail_len], keep);
+            const b = start + at + n;
+            const want = if (at + n < call) prompt[b..][0..@min(seg, call - at - n)] else piece;
+            try testing.expectEqualSlices(u32, want, x.ids);
+            try testing.expectEqualSlices(u32, prompt[b -| keep..b], x.before[0..x.len]);
+            @import("forward_prefill_finish.zig").tailOf(&slot, ids[at .. at + n], keep); // the piece's commit
+            const y = fp.Next.after(ids, at, n, seg, piece, slot.tail[0..slot.tail_len], keep);
+            if (!std.mem.eql(u32, y.before[0..y.len], x.before[0..x.len])) moved += 1;
+            at += n;
+        }
+    }
+    try testing.expect(moved > 100);
+}
+
+test "late hints default off and can be selected independently from prefetch ahead" {
+    defer Fake.pairs = &.{};
+    Fake.pairs = &.{};
+    try testing.expect(!try pk.prefetchLate(&Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFETCH_LATE", "1" }};
+    try testing.expect(try pk.prefetchLate(&Fake.get));
+    Fake.pairs = &.{.{ "TF_DSV41_PREFETCH_LATE", "2" }};
+    try testing.expectError(error.InvalidEnvironment, pk.prefetchLate(&Fake.get));
+}
