@@ -194,28 +194,28 @@ test "the sink only adds to the denominator: one key at score 0 and sink 2 gives
     for (got, kv) |g, k| try std.testing.expectEqual(k, g);
 }
 
-test "attnCheck refuses no heads, keys or chunks, chunks short of the lists' width, and grids or partials too large" {
+test "attnCheck refuses no heads, keys or chunks, more chunks than the lists' width holds, and grids or partials too large" {
     const no = error.HcaShape;
     try h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 17 });
+    try h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 1 }); // a stream's first rows: short lists in wide rows
     try h.attnCheck(.{ .rows = 0, .heads = 32, .w = 1, .nch = 1 });
     try h.attnCheck(.{ .rows = 1, .heads = 65535, .w = 1, .nch = 1 }); // the sink merge's grid y at its limit
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 65536, .w = 1, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 0, .w = 1, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 0, .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 1, .nch = 0 }));
-    try std.testing.expectError(no, h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 16 })); // 8,192 keys
-    try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 1, .nch = 65536 }));
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = 2, .heads = 64, .w = 8320, .nch = 18 }));
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 65536 * h.chunk, .nch = 65536 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32) + 1, .heads = 1, .w = 1, .nch = 1 }));
-    try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 65535, .w = 1, .nch = 65535 }));
+    try std.testing.expectError(no, h.attnCheck(.{ .rows = std.math.maxInt(i32), .heads = 65535, .w = 65535 * h.chunk, .nch = 65535 }));
     // the finding's shape: w + 511 wrapped before the offsets' guard
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 1, .w = std.math.maxInt(usize), .nch = 1 }));
     try std.testing.expectError(no, h.attnCheck(.{ .rows = 1, .heads = 1, .w = std.math.maxInt(usize), .nch = 65535 }));
 }
 
-test "attnCheck counts the widest list's chunks without overflowing" {
+test "a list's chunks: 512 keys take one, 513 two, and the widest list does not overflow" {
+    for ([_][2]usize{ .{ 1, 1 }, .{ h.chunk, 1 }, .{ h.chunk + 1, 2 }, .{ std.math.maxInt(usize), std.math.maxInt(usize) / h.chunk + 1 } }) |x| try std.testing.expectEqual(x[1], h.chunks(x[0]));
     try h.attnCheck(.{ .rows = 1, .heads = 64, .w = 65535 * h.chunk, .nch = 65535 });
-    try std.testing.expectError(error.HcaShape, h.attnCheck(.{ .rows = 1, .heads = 64, .w = 65535 * h.chunk + 1, .nch = 65535 }));
-    try std.testing.expectError(error.HcaShape, h.attnCheck(.{ .rows = 1, .heads = 64, .w = std.math.maxInt(usize), .nch = 65535 }));
 }
 
 test "check refuses strides past i64, and ts or os whose furthest offset at these rows would pass it" {
