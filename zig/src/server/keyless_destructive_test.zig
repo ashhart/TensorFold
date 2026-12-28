@@ -49,6 +49,7 @@ const destructive = [_][2][]const u8{
 fn serve(text: *late.DropLate, backend: *late.Capture, keys: ?*auth.Store) !*server.Server {
     const srv = try server.Server.init(t.allocator, t.io, backend.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, keys);
     srv.config.voice.manage = true; // after start: managing voices needs a speech model to open
+    srv.config.session_dir = "/nonexistent-tf-session-dir"; // the /v1/sessions routes answer only with --session-dir
     return srv;
 }
 
@@ -112,11 +113,12 @@ test "security: POST /v1/sessions/resume enforces admin gate at auth_gate and ha
     defer t.allocator.free(backend.prompt);
     const srv = try serve(&text, &backend, &keys);
     defer srv.deinit();
-    // Handler defense-in-depth refuses non-admin scopes and unauthenticated callers even past middleware.
+    // Handler defense-in-depth refuses non-admin scopes, unscoped keys and unauthenticated callers past middleware.
     for ([_]struct { scopes: scope.Scopes, label: ?[]const u8 }{
         .{ .scopes = .{ .inference = true, .listed = true }, .label = "app" },
         .{ .scopes = .{ .read = true, .listed = true }, .label = "mon" },
         .{ .scopes = scope.full, .label = null },
+        .{ .scopes = scope.full, .label = "plain" },
     }) |case| {
         var wire: Wire = .{ .a = a };
         const body = try a.dupe(u8, "{}");

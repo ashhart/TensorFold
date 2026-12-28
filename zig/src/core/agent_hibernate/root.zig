@@ -46,6 +46,7 @@ pub const resolveServedModelPath = gguf_runner.resolveServedModelPath;
 
 test {
     _ = @import("agent_hibernate_test.zig");
+    _ = @import("receipt_safety_test.zig");
     _ = @import("lane_snapshot_test.zig");
     _ = @import("gate.zig");
     _ = @import("gate_test.zig");

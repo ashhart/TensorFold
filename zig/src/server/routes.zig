@@ -379,6 +379,11 @@ fn readBodyOrEmpty(conn: *Conn, a: Allocator) []const u8 {
     } else |_| "";
 }
 
+/// `refuse` in the OpenAI error shape, for a route handled outside this file (`/v1/sessions/control`).
+pub fn gateRefusal(conn: *Conn, a: Allocator, refusal: request_gate.Refusal) void {
+    refuse(conn, a, false, refusal, false);
+}
+
 /// A gate refusal's reply; `body_read` skips discarding when the handler already consumed the body.
 pub fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gate.Refusal, body_read: bool) void {
     if (!body_read and refusal != .overloaded) discardBody(conn, a);

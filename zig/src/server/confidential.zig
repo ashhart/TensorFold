@@ -55,6 +55,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--vision", args.vision }, // image, video and PDF input: their codecs are found outside the engine's folder
         .{ "--workspace or --workspace-state", args.workspace != null or args.workspace_state != null }, // token ids
         .{ "--media-jobs-dir", args.media_jobs_dir != null }, // a job's request and its result kept in the folder
+        .{ "--session-dir", args.session_dir != null }, // session snapshots keep the prompt and its KV state on disk
         .{ "--prefill-from or --mcdma-link", args.remote_prefill.on() }, // the prompt goes to the other host
         .{ "--mcdma-produce", args.remote_prefill.produce != null }, // sends hand-off prompt state over link
         .{ "--myelin", args.myelin }, // live shader compilation and persisted kernel caches stay off
