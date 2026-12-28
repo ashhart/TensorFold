@@ -6,7 +6,8 @@ TF_DEFAULT_BASE_URL="https://github.com/ashhart/TensorFold/releases/download"
 TF_DEFAULT_API_URL="https://api.github.com/repos/ashhart/TensorFold/releases/latest"
 TF_RELEASE_PUBKEY_B64="MCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw="
 TF_VERSION=""; TF_PREFIX=""; TF_PUBLIC_KEY_FILE=""; TF_REQUESTED_BACKEND="auto"
-TF_BASE_URL="$TF_DEFAULT_BASE_URL"; TF_DRY_RUN=0; TF_YES=0
+TF_BASE_URL="$TF_DEFAULT_BASE_URL"; TF_DRY_RUN=0; TF_YES=0; TF_MIN_LATEST="1.5.0"
+TF_PROBE_PUB="MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="; TF_PROBE_SIG="kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA=="
 TF_MODIFY_PATH=0; TF_NO_MODIFY_PATH=0; TF_ALLOW_LOOPBACK=0; TF_WITH_MYELIN=0
 TF_LOOPBACK_AUTHORITY=""; TF_TMP_DIR=""; TF_STAGE_FILE=""
 TF_NL='
@@ -14,11 +15,9 @@ TF_NL='
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
     C_RST=$(printf '\033[0m'); C_BLD=$(printf '\033[1m'); C_DIM=$(printf '\033[2m')
-    C_CYN=$(printf '\033[36m'); C_GRN=$(printf '\033[32m'); C_YLW=$(printf '\033[33m'); C_RED=$(printf '\033[31m')
-    TF_COLOR=1
+    C_CYN=$(printf '\033[36m'); C_GRN=$(printf '\033[32m'); C_YLW=$(printf '\033[33m'); C_RED=$(printf '\033[31m'); TF_COLOR=1
 else
-    C_RST=""; C_BLD=""; C_DIM=""; C_CYN=""; C_GRN=""; C_YLW=""; C_RED=""
-    TF_COLOR=0
+    C_RST=""; C_BLD=""; C_DIM=""; C_CYN=""; C_GRN=""; C_YLW=""; C_RED=""; TF_COLOR=0
 fi
 
 say_step() { [ "$TF_COLOR" -eq 1 ] && printf '%s==>%s %s%s%s\n' "$C_CYN" "$C_RST" "$C_BLD" "$1" "$C_RST" || printf '==> %s\n' "$1"; }
@@ -147,9 +146,7 @@ validate_semver() {
     case "$tf_raw" in v*|V*) tf_v=${tf_raw#?} ;; *) tf_v=$tf_raw ;; esac
     case "$tf_v" in */*|*\\*|*..*|*[!0-9A-Za-z.+-]*) die "Invalid version string: $tf_raw" ;; esac
     tf_core=${tf_v%%[-+]*}
-    tf_old_ifs=$IFS; IFS=.
-    set -- $tf_core
-    IFS=$tf_old_ifs
+    tf_old_ifs=$IFS; IFS=.; set -- $tf_core; IFS=$tf_old_ifs
     [ "$#" -eq 3 ] || die "Version must use MAJOR.MINOR.PATCH format: $tf_raw"
     for tf_part in "$1" "$2" "$3"; do
         case "$tf_part" in
@@ -305,7 +302,9 @@ resolve_version() {
     fi
     [ -n "$tf_tag" ] || die "Could not determine latest version; pass --version <MAJOR.MINOR.PATCH>."
     validate_semver "$tf_tag"
+    ! version_below "$TF_VERSION" "$TF_MIN_LATEST" || die "Refusing stale latest release v$TF_VERSION (older than v$TF_MIN_LATEST); pass --version to choose one."
 }
+version_below() { awk -v a="${1%%[-+]*}" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0) } exit 1 }'; }
 
 compute_sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -317,19 +316,23 @@ compute_sha256() {
     fi
 }
 
-find_openssl3() {
+openssl_ed25519_rawin() {
+    tf_p="${TF_TMP_DIR}/probe"; printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "$TF_PROBE_PUB" '-----END PUBLIC KEY-----' > "$tf_p.pem"
+    printf '%s\n' "$TF_PROBE_SIG" | "$1" base64 -d -A > "$tf_p.sig" 2>/dev/null || return 1; printf r > "$tf_p.ok"; printf s > "$tf_p.bad"
+    "$1" pkeyutl -verify -pubin -inkey "$tf_p.pem" -rawin -in "$tf_p.ok" -sigfile "$tf_p.sig" >/dev/null 2>&1 || return 1
+    ! "$1" pkeyutl -verify -pubin -inkey "$tf_p.pem" -rawin -in "$tf_p.bad" -sigfile "$tf_p.sig" >/dev/null 2>&1
+}
+
+find_openssl_ed25519() {
     tf_cand=$(command -v openssl 2>/dev/null || true)
     for tf_bin in "$tf_cand" /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl /usr/local/opt/openssl@3/bin/openssl /usr/local/bin/openssl; do
-        [ -n "$tf_bin" ] && [ -x "$tf_bin" ] || continue
-        case "$("$tf_bin" version 2>/dev/null || true)" in
-            OpenSSL\ 1.1.1*|OpenSSL\ [3-9].*|OpenSSL\ [1-9][0-9].*) printf '%s\n' "$tf_bin"; return 0 ;;
-        esac
+        [ -n "$tf_bin" ] && [ -x "$tf_bin" ] && openssl_ed25519_rawin "$tf_bin" && { printf '%s\n' "$tf_bin"; return 0; }
     done
     return 1
 }
 
 verify_signature_python() {
-    python3 - "$1" "$2" "$3" <<'PY'
+    python3 -I - "$1" "$2" "$3" <<'PY'
 import base64, hashlib, sys
 p, L = (1 << 255) - 19, (1 << 252) + 27742317777372353535851937790883648493
 d, I = (-121665 * pow(121666, p - 2, p)) % p, pow(2, (p - 1) // 4, p)
@@ -375,12 +378,12 @@ verify_signature() {
     fi
     tf_signed="${TF_TMP_DIR}/signed.txt"
     { printf 'tensorfold-native-checksum-v1\n'; cat "$tf_sum_file"; } > "$tf_signed"
-    if tf_ossl=$(find_openssl3); then
+    if tf_ossl=$(find_openssl_ed25519); then
         "$tf_ossl" pkeyutl -verify -pubin -inkey "$tf_key_pem" -rawin -in "$tf_signed" -sigfile "$tf_sig_file" >/dev/null 2>&1 || die "Ed25519 signature verification failed for ${tf_expected_name}.sha256."
     elif command -v python3 >/dev/null 2>&1; then
         verify_signature_python "$tf_key_pem" "$tf_signed" "$tf_sig_file" 2>/dev/null || die "Ed25519 signature verification failed for ${tf_expected_name}.sha256."
     else
-        die "Ed25519 signature verification requires OpenSSL 3+ or python3; refusing unverified download."
+        die "Ed25519 signature verification requires OpenSSL with pkeyutl -rawin Ed25519 support or python3; refusing unverified download."
     fi
     say_ok "Ed25519 signature verified"
 }
