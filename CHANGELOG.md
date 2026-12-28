@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- perf(fitq2): hash shards in parallel during container open while preserving lowest-index error reporting (#12324).
+- core(fitq2): hash shards in parallel during FITQ 2.0 container open (#12324).
 
 - flashnext: bit-exact Volta performance (qmmf, 1-warp experts, IPC P2P, TP=4 dense split) (#7888). Thanks to @jkyamog.
 
