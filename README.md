@@ -30,8 +30,9 @@ brew install ashhart/tensorfold/tensorfold
 **macOS & Linux (signature-verifying installer for the v1.5.0 release archive + `PATH` setup):**
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/ashhart/TensorFold/v1.5.0/packaging/install.sh
-sh install.sh --version 1.5.0 --modify-path
+V=1.5.0
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 ```
 

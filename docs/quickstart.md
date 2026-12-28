@@ -16,8 +16,9 @@ brew install ashhart/tensorfold/tensorfold
 Or install the signed macOS release archive with the signature-verifying installer:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/ashhart/TensorFold/v1.5.0/packaging/install.sh
-sh install.sh --version 1.5.0 --modify-path
+V=1.5.0
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 tensorfold start --check
 ```
@@ -35,8 +36,9 @@ for archive requirements. The same installer picks the `linux-x86_64` or `linux-
 Ed25519 signature and SHA-256 before extracting:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/ashhart/TensorFold/v1.5.0/packaging/install.sh
-sh install.sh --version 1.5.0 --modify-path
+V=1.5.0
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 tensorfold start --check
 ```
