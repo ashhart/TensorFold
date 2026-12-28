@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- SiOQ v0.9.8 kernels: add shared Metal, CUDA and HIP kernels (HI6_LUT64, HI6 uniform, HSQ4-G16, FWHT-128 quantization and ReSET helpers) with Gate 1-5 contract coverage, including Volta sm_70 HSQ4 records; no serving path calls them yet (#11007). Thanks to @gilby.
+
 - **GGUF (CPU)**: Project 16 quantized affine rows per vector batch with bit-identical output across all quantized formats (#12022). Thanks to @joshuaswarren.
 
 - server: add the opt-in SiOQ-Switch multi-model scheduler for `.sioq` checkpoints (`TF_SIOQ_SWITCH=1` with `--allow-switch`), with routing-cost, stats, config and bounded prefetch routes; when unset or `0`, serving, routes and auth are unchanged (#10998). Thanks to @gilby.
