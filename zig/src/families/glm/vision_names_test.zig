@@ -119,14 +119,19 @@ test "GLM vision names: both layouts of the conv kernels reach the tower as the 
 
 test "GLM vision names: CUDA's per-tensor arrangement matches the plan's and refuses a third kernel shape" {
     const original = vn.tensors[0].shape;
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("patch_embed.proj.weight", original));
-    try std.testing.expectEqual(@as(?[2]usize, .{ 392, 3 }), try vn.arrangement("patch_embed.proj.weight", &patch_last));
-    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("downsample.weight", &down_last));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight", &.{ 1, 2 }));
-    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight_scale", &.{ 1, 2 }));
-    try std.testing.expectError(error.BadVisionShape, vn.arrangement("patch_embed.proj.weight", &.{ vc.hidden, 3, 14, 14, 2 }));
-    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, 2, vc.hidden, 2 }));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("patch_embed.proj.weight", original, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, .{ 392, 3 }), try vn.arrangement("patch_embed.proj.weight", &patch_last, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("downsample.weight", &down_last, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight", &.{ 1, 2 }, vc.out_hidden));
+    try std.testing.expectEqual(@as(?[2]usize, null), try vn.arrangement("blocks.0.attn.qkv.weight_scale", &.{ 1, 2 }, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("patch_embed.proj.weight", &.{ vc.hidden, 3, 14, 14, 2 }, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, 2, vc.hidden, 2 }, vc.out_hidden));
+    // GLM-5.4's merge is 6,144 wide, and neither model takes the other's
+    const wide = [_]usize{ vc.loop_out_hidden, vc.hidden, 2, 2 };
+    try std.testing.expectEqual(@as(?[2]usize, .{ vc.hidden, 4 }), try vn.arrangement("downsample.weight", &wide, vc.loop_out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &wide, vc.out_hidden));
+    try std.testing.expectError(error.BadVisionShape, vn.arrangement("downsample.weight", &.{ vc.out_hidden, vc.hidden, 2, 2 }, vc.loop_out_hidden));
 }
 
 test "GLM vision names: a tower under both prefixes refuses" {
