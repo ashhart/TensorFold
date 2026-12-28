@@ -56,6 +56,12 @@ test "EXLR8 E4B kernels keep the full-width glue and no MLX per-layer pipelines"
     const kernels = @import("src/families/gemma4/kernels.zig");
     const exlr8 = kernels.Kernels.wants(cfg.e4b, false);
     try std.testing.expect(!exlr8.shared and !exlr8.ple);
+    mtl.reset();
+    mtl.budget = std.math.maxInt(usize);
+    const built = try kernels.Kernels.init(std.testing.allocator, .{}, cfg.e4b, 4, false);
+    try std.testing.expect(built.shared == null and built.ple == null);
+    built.deinit();
+    try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries);
     const mlx = kernels.Kernels.wants(cfg.e4b, true);
     try std.testing.expect(mlx.shared and mlx.ple);
     for ([_]bool{ false, true }) |m| {
