@@ -1,4 +1,4 @@
-//! GLM-5.4 (glm_loop_vision) native Metal vision transformer encoder and Glm5Next image preprocessor.
+//! GLM-5.4 (glm_loop_vision) native Metal vision transformer encoder.
 const std = @import("std");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
@@ -249,31 +249,4 @@ pub fn encodeImage(
     cb.wait();
     if (cb.failure() != null) return error.GlmLoopVisionGpuFailed;
     return merged_tok;
-}
-
-/// Compute target (height, width) divisible by patch * merge keeping tokens within [min_tok, max_tok].
-pub fn smartResize(vc: cfg.VisionConfig, h: u32, w: u32, max_tok: u32) ![2]u32 {
-    if (h == 0 or w == 0) return error.ImageTooSmall;
-    const factor: u32 = vc.patch_size * vc.spatial_merge_size;
-    const cap_tok: u32 = @min(max_tok, vc.max_image_tokens);
-    if (cap_tok == 0) return error.ImageTokensExceeded;
-    const min_px: f64 = @as(f64, @floatFromInt(vc.min_image_tokens)) * @as(f64, @floatFromInt(factor * factor));
-    const max_px: f64 = @as(f64, @floatFromInt(cap_tok)) * @as(f64, @floatFromInt(factor * factor));
-
-    var th: u32 = @max(factor, ((h + factor / 2) / factor) * factor);
-    var tw: u32 = @max(factor, ((w + factor / 2) / factor) * factor);
-    const cur_px: f64 = @as(f64, @floatFromInt(th)) * @as(f64, @floatFromInt(tw));
-    if (cur_px > max_px) {
-        const beta = @sqrt(@as(f64, @floatFromInt(h)) * @as(f64, @floatFromInt(w)) / max_px);
-        th = @max(factor, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(h)) / beta / @as(f64, @floatFromInt(factor))))) * factor);
-        tw = @max(factor, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(w)) / beta / @as(f64, @floatFromInt(factor))))) * factor);
-    } else if (cur_px < min_px) {
-        const beta = @sqrt(min_px / (@as(f64, @floatFromInt(h)) * @as(f64, @floatFromInt(w))));
-        th = @max(factor, @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(h)) * beta / @as(f64, @floatFromInt(factor))))) * factor);
-        tw = @max(factor, @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(w)) * beta / @as(f64, @floatFromInt(factor))))) * factor);
-    }
-    while ((th / factor) * (tw / factor) > cap_tok) {
-        if (th >= tw and th > factor) th -= factor else if (tw > factor) tw -= factor else return error.ImageTokensExceeded;
-    }
-    return .{ th, tw };
 }
