@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal: release a stopped host after a reported command fault retires (#12345). Thanks to @plotarmordev.
+
 - Server & cluster: forward caller key scopes/digests across `serve --router`, accept rank-link proofs concurrently via `rank_gate`/`ring_accept`, bound cluster incarnation jumps and authenticate pairing metadata (wire v2) while surviving aborted accepts, and check Windows key-file DACLs in `file_meta`.
 
 - fitq: verify reconstructed original `config.json` digest (0 or 1 trailing LF) when a FITQ 2.0 checkpoint lacks a `source_files.config.json` pin (#12263). Thanks to @amir-ag.
