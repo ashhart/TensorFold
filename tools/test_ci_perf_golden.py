@@ -205,5 +205,66 @@ class PerfGoldenGateTests(unittest.TestCase):
             self.assertIn("printf '%03d-'", receipt_runs)
 
 
+def _rehash(rec, base_sha, head_sha):
+    rec["git"] = {"base_sha": base_sha, "head_sha": head_sha}
+    rec["receipt_sha256"] = pr.receipt_digest(rec)
+    return rec
+
+
+class PerfGoldenReplayTests(unittest.TestCase):
+    """A receipt copied from one already on main, with only its commits rewritten, is refused."""
+
+    def _repo_with_committed_receipt(self, d):
+        repo, git, commit, first = _init_repo(d)
+        old = _make_receipt(first, first)
+        base_sha = commit({"docs/receipts/old/perf-receipt.json": json.dumps(old)}, "receipt on main")
+        subprocess.run(git + ["update-ref", "refs/remotes/origin/main", base_sha], check=True)
+        measured = commit({"src/fast.txt": "faster\n"}, "measured code")
+        return repo, commit, base_sha, measured, old
+
+    def _evaluate(self, d, repo, head_sha, **kw):
+        bundle = Path(d) / "bundle"
+        bundle.mkdir(exist_ok=True)
+        (bundle / "meta.json").write_text("{}")
+        return vpg.evaluate_golden_bundle(repo, bundle, head_sha, fetch_head=False, golden_env=GOLDEN_JSON, **kw)
+
+    def test_copied_rounds_fail_and_a_fresh_run_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, commit, base_sha, measured, old = self._repo_with_committed_receipt(d)
+            copied = _rehash(json.loads(json.dumps(old)), base_sha, measured)
+            head = commit({"docs/receipts/new/perf-receipt.json": json.dumps(copied)}, "copied receipt")
+            action, desc = self._evaluate(d, repo, head)
+            self.assertEqual(action, "failure", desc)
+            self.assertIn("already on main", desc)
+            fresh = json.loads(json.dumps(copied))
+            for r in fresh["rounds"]:
+                r["agg_tok_s"] = round(float(r["agg_tok_s"]) * 1.01, 3)
+            fresh["summary"] = tpr.rounds_summary([r["agg_tok_s"] for r in fresh["rounds"] if r["arm"] == "base"],
+                                                  [r["agg_tok_s"] for r in fresh["rounds"] if r["arm"] == "head"])
+            head = commit({"docs/receipts/new/perf-receipt.json": json.dumps(_rehash(fresh, base_sha, measured))}, "rerun")
+            action, desc = self._evaluate(d, repo, head)
+            self.assertEqual(action, "success", desc)
+
+    def test_configured_attestation_key_requires_a_signature_over_the_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            priv, pub = Path(d) / "k.pem", Path(d) / "k.pub"
+            if subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv)],
+                              capture_output=True).returncode != 0:
+                self.skipTest("OpenSSL with Ed25519 is required to make a test key")
+            subprocess.run(["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub)], check=True,
+                           capture_output=True)
+            repo, _, commit, base_sha = _init_repo(d)
+            measured = commit({"src/fast.txt": "faster\n"}, "measured code")
+            rec = _make_receipt(base_sha, measured)
+            head = commit({"docs/receipts/r/perf-receipt.json": json.dumps(rec)}, "unsigned")
+            action, desc = self._evaluate(d, repo, head, attest_pubkey=pub.read_text())
+            self.assertEqual(action, "failure", desc)
+            signed = pr.sign_receipt(rec, priv, "test-hw-ci")
+            head = commit({"docs/receipts/r/perf-receipt.json": json.dumps(signed)}, "signed")
+            action, desc = self._evaluate(d, repo, head, attest_pubkey=pub.read_text())
+            self.assertEqual(action, "success", desc)
+            self.assertIn("signed hardware attestation", desc)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TRUSTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           TF_GOLDEN_TOKEN_HASHES: ${{ secrets.TF_GOLDEN_TOKEN_HASHES }}
+          # when set, success also needs a hardware attestation signed over this receipt's hash
+          TF_PERF_ATTEST_PUBKEY: ${{ vars.TF_PERF_ATTEST_PUBKEY }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
