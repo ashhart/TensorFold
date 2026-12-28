@@ -8,6 +8,7 @@ const st = @import("safetensors.zig");
 const json = @import("fitq_json.zig");
 const check = @import("fitq_check.zig");
 const payload = @import("fitq_payload.zig");
+const verify = @import("fitq2_verify.zig");
 
 pub const codes = @import("fitq2_codes.zig");
 pub const Code = codes.Code;
@@ -476,66 +477,6 @@ pub fn readHeader(gpa: Allocator, io: Io, dir: []const u8, why: ?*check.Why) !He
     return .{ .arena = arena, .head = pm.head };
 }
 
-fn hashBytes(h: *Sha256, bytes: []const u8) void {
-    var i: usize = 0;
-    while (i < bytes.len) : (i += 1 << 24) h.update(bytes[i..@min(bytes.len, i + (1 << 24))]);
-}
-
-fn checkEntryValues(ent: *const Entry2, why: *check.Why) ?Refusal {
-    var h = Sha256.init(.{});
-    for (ent.part_slices) |s| hashBytes(&h, s);
-    if (!std.mem.eql(u8, &h.finalResult(), &ent.digest))
-        return refuse(why, error.TensorHashMismatch, "meta.tensor_sha256['{s}']: part hash mismatch", .{ent.name});
-    const r = ent.record orelse return null;
-    if (r.kind == .@"packed" or r.kind == .plain8) {
-        var i: usize = 0;
-        while (i < r.parts.s_row.len) : (i += 4) if (!codes.isNormalPositiveF32(std.mem.readInt(u32, r.parts.s_row[i..][0..4], .little)))
-            return refuse(why, error.BadRowScale, "tensors['{s}'].parts['s_row']: row {d} not normal positive FP32", .{ r.name, i / 4 });
-    }
-    for ([_][]const u8{ "out_signs", "bits" }) |pn| {
-        const s = if (std.mem.eql(u8, pn, "out_signs")) r.parts.out_signs else r.parts.bits;
-        if (s.len > 0 and r.shape[0] % 32 != 0 and std.mem.readInt(u32, s[s.len - 4 ..][0..4], .little) >> @intCast(r.shape[0] % 32) != 0)
-            return refuse(why, error.BadSignBits, "tensors['{s}'].parts['{s}']: non-zero unused sign bits", .{ r.name, pn });
-    }
-    if (r.kind == .exact and r.dtype.? == .bool) for (r.parts.data, 0..) |b, i| if (b > 1)
-        return refuse(why, error.BadBool, "tensors['{s}'].parts['data']: BOOL byte {d} is {d}", .{ r.name, i, b });
-    return null;
-}
-
-const VerifyJob = struct {
-    entries: []const Entry2,
-    next: std.atomic.Value(usize) = .init(0),
-    results: []?Refusal,
-    whys: []check.Why,
-    fn run(job: *VerifyJob) void {
-        while (true) {
-            const idx = job.next.fetchAdd(1, .monotonic);
-            if (idx >= job.entries.len) return;
-            job.results[idx] = checkEntryValues(&job.entries[idx], &job.whys[idx]);
-        }
-    }
-};
-
-fn verifyShardsAndEntries(gpa: Allocator, files: []const st.File, shards: []const ShardMeta, entries: []const Entry2, threads: usize, why: ?*check.Why) !void {
-    for (files, shards, 0..) |*f, sh, si| {
-        var h = Sha256.init(.{});
-        hashBytes(&h, f.map.memory);
-        if (!std.mem.eql(u8, &h.finalResult(), &sh.sha256))
-            return refuse(why, error.ShardHashMismatch, "meta.shards[{d}] '{s}': sha256 mismatch", .{ si, sh.file });
-    }
-    const results = try gpa.alloc(?Refusal, entries.len);
-    defer gpa.free(results);
-    const whys = try gpa.alloc(check.Why, entries.len);
-    defer gpa.free(whys);
-    var job: VerifyJob = .{ .entries = entries, .results = results, .whys = whys };
-    const pool = try gpa.alloc(?std.Thread, @min(@max(threads, 1), @max(entries.len, 1)) - 1);
-    defer gpa.free(pool);
-    for (pool) |*t| t.* = std.Thread.spawn(.{}, VerifyJob.run, .{&job}) catch null;
-    job.run();
-    for (pool) |t| if (t) |th| th.join();
-    for (results, whys) |res, *w| if (res) |err| return refuse(why, err, "{s}", .{w.text()});
-}
-
 /// Opens a FITQ 2.0 folder, mmaps all shards, binds `Record.parts` slices, and runs full integrity/value checks.
 pub fn open(gpa: Allocator, io: Io, dir: []const u8, options: Options) !Container {
     const why = options.why;
@@ -583,7 +524,7 @@ pub fn open(gpa: Allocator, io: Io, dir: []const u8, options: Options) !Containe
         }
         if (ent.record) |r| r.refs = refs;
     }
-    if (options.verify_payload) try verifyShardsAndEntries(gpa, files, pm.head.shards, pm.entries, options.threads orelse payload.default_threads, why);
+    if (options.verify_payload) try verify.shardsAndEntries(Refusal, refuse, gpa, files, pm.head.shards, pm.entries, options.threads orelse payload.default_threads, why);
     return .{ .gpa = gpa, .files = files, .head = pm.head };
 }
 
