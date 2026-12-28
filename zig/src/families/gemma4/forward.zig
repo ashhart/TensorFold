@@ -187,12 +187,6 @@ pub fn fillWindow(m: *Model, s: *state.Scratch, c: *state.Cache, ids: []const u3
     return runWindow(m, s, &.{.{ .cache = c, .rows = ids.len }}, ids, .none);
 }
 
-/// x rounded to bf16, to nearest even.
-fn bf16Round(x: f32) f32 {
-    const b: u32 = @bitCast(x);
-    return @bitCast((b + 0x7FFF + ((b >> 16) & 1)) & 0xFFFF0000);
-}
-
 /// y [rows, d.n] = x [rows, d.k] times a bf16 matrix d, a simdgroup four columns; y's first `cols` columns only.
 fn denseBf16(e: mtl.ComputeEncoder, pk: *const kernels.Ple, x: mtl.Buffer, d: weights.Dense, y: mtl.Buffer, rows: usize, cols: usize) void {
     e.setPipeline(pk.dense);
@@ -209,13 +203,14 @@ pub fn pleInputs(m: *Model, e: mtl.ComputeEncoder, s: anytype, pk: *const kernel
     const t = m.weights.ple.?;
     const sp = s.ple.?;
     const wide = geo.layers * geo.layer_input;
+    const scales = kernels.pleScales(geo);
     e.setPipeline(pk.embed);
     bind(e, &.{s.ids}, 0);
     bindRef(e, t.table_w, 1);
     bindRef(e, t.table_s, 2);
     bindRef(e, t.table_b, 3);
     bind(e, &.{sp.tok}, 4);
-    e.setValue(bf16Round(@sqrt(@as(f32, @floatFromInt(geo.layer_input)))), 5);
+    e.setValue(scales.token, 5);
     e.dispatchThreads(.{ .width = wide / 2, .height = rows }, .{ .width = 256 });
     // The model projection of the scaled embeddings (s.h[0]) into sp.prj.
     denseBf16(e, pk, s.h[0], t.project.dense, sp.prj, rows, used * geo.layer_input);
@@ -225,8 +220,8 @@ pub fn pleInputs(m: *Model, e: mtl.ComputeEncoder, s: anytype, pk: *const kernel
     bindRef(e, t.norm, 2);
     e.setValue(cfg.eps, 3);
     // 1/sqrt(hidden): the projection's w_scale in DeepMind's _modules.py, applied by _layers.py's Einsum.
-    e.setValue(@as(f32, 1.0) / @sqrt(@as(f32, @floatFromInt(geo.hidden))), 4);
-    e.setValue(@as(f32, 1.0) / @sqrt(@as(f32, 2.0)), 5);
+    e.setValue(scales.project, 4);
+    e.setValue(scales.mix, 5);
     bind(e, &.{sp.pli}, 6);
     e.dispatchGroups(.{ .width = used, .height = rows }, .{ .width = geo.layer_input });
 }

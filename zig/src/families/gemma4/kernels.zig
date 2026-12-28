@@ -207,6 +207,15 @@ pub const Kernels = struct {
     }
 };
 
+/// pleInputs' scalars: sqrt(P) already bf16; 1/sqrt(hidden) and rsqrt(2), which gemma_ple_combine rounds itself.
+pub fn pleScales(geo: cfg.Geometry) struct { token: f32, project: f32, mix: f32 } {
+    return .{
+        .token = @import("bf16_round").round32(@sqrt(@as(f32, @floatFromInt(geo.layer_input)))),
+        .project = @as(f32, 1.0) / @sqrt(@as(f32, @floatFromInt(geo.hidden))),
+        .mix = @as(f32, 1.0) / @sqrt(@as(f32, 2.0)),
+    };
+}
+
 /// RoPE inverse frequencies as gilby takes them from mlx_lm: sliding ones in f64; global ones from MLX's GPU pow.
 pub fn inverseFrequencies(k: *const Kernels, queue: mtl.Queue, device: mtl.Device, global: bool, out: []f32) !void {
     if (!global) return cfg.inverseFrequencies(false, out);

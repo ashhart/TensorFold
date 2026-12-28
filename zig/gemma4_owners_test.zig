@@ -69,3 +69,45 @@ test "EXLR8 E4B kernels keep the full-width glue and no MLX per-layer pipelines"
         try std.testing.expect(!w.shared and !w.ple);
     }
 }
+
+test "MLX E4B shared layers route to the q-only kinds, owners and EXLR8 to the full-width glue" {
+    const kernels = @import("src/families/gemma4/kernels.zig");
+    const geo = cfg.e4b;
+    mtl.reset();
+    mtl.budget = std.math.maxInt(usize);
+    const mlx = try kernels.Kernels.init(std.testing.allocator, .{}, geo, 4, true);
+    defer mlx.deinit();
+    const exlr8 = try kernels.Kernels.init(std.testing.allocator, .{}, geo, 4, false);
+    defer exlr8.deinit();
+    var shared = [2]usize{ 0, 0 };
+    for (0..geo.layers) |i| {
+        const g = cfg.global(i);
+        try std.testing.expect(exlr8.of(geo, i) == exlr8.kind(g));
+        if (i < geo.cacheLayers()) {
+            try std.testing.expect(mlx.of(geo, i) == mlx.kind(g));
+        } else {
+            const k = mlx.of(geo, i);
+            try std.testing.expect(k == &mlx.shared.?[@intFromBool(g)]);
+            // the global kinds split keys as {64, 1}, the sliding ones as {128, 4}: swapped slots would show here
+            try std.testing.expectEqual(mlx.kind(g).chunk, k.chunk);
+            try std.testing.expectEqual(mlx.kind(g).split, k.split);
+            shared[@intFromBool(g)] += 1;
+        }
+    }
+    try std.testing.expect(shared[0] > 0 and shared[1] > 0);
+}
+
+test "the per-layer kernels' scales are the host reference's: sqrt(P), 1/sqrt(hidden) and rsqrt(2) at bf16" {
+    const kernels = @import("src/families/gemma4/kernels.zig");
+    const li = @import("src/families/gemma4/layer_input.zig");
+    const geo = cfg.e4b;
+    const s = kernels.pleScales(geo);
+    // gemma_ple_embed takes `token` as given; gemma_ple_combine rounds `project` and `mix` to bf16 (ple.metal)
+    try std.testing.expectEqual(li.scalar(@sqrt(@as(f64, @floatFromInt(geo.layer_input)))), s.token);
+    try std.testing.expectEqual(li.scalar(1.0 / @sqrt(@as(f64, @floatFromInt(geo.hidden)))), li.rn(s.project));
+    try std.testing.expectEqual(li.scalar(std.math.sqrt1_2), li.rn(s.mix));
+    // sqrt(256) is already bf16; a width whose root is not shows the token scale's own rounding
+    var odd = geo;
+    odd.layer_input = 255;
+    try std.testing.expectEqual(li.scalar(@sqrt(@as(f64, 255))), kernels.pleScales(odd).token);
+}
