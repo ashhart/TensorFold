@@ -48,6 +48,26 @@ pub const Ops = struct {
         return .{ .lane = &o.lane, .nvfp4_prompt = &o.prompt };
     }
 
+    /// Decode rows of projections sharing `in`: one grouped launch for each K-slice count, the bits of separate calls.
+    pub fn decodeMany(o: *const Ops, s: cuda.Stream, ws: []const Proj, in: cuda.qlinear.Rows, outs: []const u64, rows: usize) !void {
+        if (ws.len > group_max or ws.len != outs.len) return error.ShapeMismatch;
+        var done: [group_max]bool = @splat(false);
+        for (ws, 0..) |w, i| {
+            if (done[i]) continue;
+            var members: [group_max]Proj = undefined;
+            var into: [group_max]u64 = undefined;
+            var n: usize = 0;
+            for (ws[i..], outs[i..], i..) |v, out, j| {
+                if (done[j] or slices(v) != slices(w)) continue;
+                members[n] = v;
+                into[n] = out;
+                n += 1;
+                done[j] = true;
+            }
+            try o.linear().decodeMany(s, members[0..n], in, into[0..n], rows);
+        }
+    }
+
     /// bf16 rows [rows, d] = the NVFP4 table's rows `ids` (i32 or u32 tokens below vocab), dequantized.
     pub fn embedRows(o: *const Ops, s: cuda.Stream, ids: u64, e: Embed, out: u64, rows: usize, d: usize) !void {
         if (d % cfg_mod.nvfp4_group_size != 0) return error.InvalidShape;
@@ -84,6 +104,14 @@ pub const Ops = struct {
         return most;
     }
 };
+
+/// Projections one grouped decode launch takes (qmmf_many.zig).
+const group_max = 4;
+
+/// An NVFP4 projection's K slices; 0 for any other format, which never shares a grouped launch.
+fn slices(w: Proj) u32 {
+    return if (w == .nvfp4) cuda.qmmf.slices(w.nvfp4) else 0;
+}
 
 /// The NVFP4 embedding table as stored: codes [vocab, hidden / 2], e4m3 scales [vocab, hidden / 16], weight_scale_2.
 pub const Embed = struct {
