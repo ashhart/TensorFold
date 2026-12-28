@@ -22,9 +22,13 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
         }
         /// Device bytes including tap rings sized for a wider prompt window `prefill_window` (0: serving window).
         pub fn deviceBytesFor(g: *const dw.Graph, streams: usize, prefill_window: usize) usize {
+            return deviceBytesForHead(g, streams, prefill_window, true);
+        }
+        /// Device bytes with the optional pruned-head charge aligned to the target head's BF16 eligibility.
+        pub fn deviceBytesForHead(g: *const dw.Graph, streams: usize, prefill_window: usize, head_bf16: bool) usize {
             const win = @max(@import("native_admission.zig").serving_window, prefill_window);
             const rings = streams * E.ringRows(win, 0) * E.tapRowBytes(g.config.tapIds().len, g.config.hidden);
-            return ops_.deviceBytes(g, streams) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0) + rings;
+            return ops_.deviceBytesHead(g, streams, head_bf16) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0) + rings;
         }
         pub fn open(a: std.mem.Allocator, platform: *P, e: *E, adapter: *A, g: *const dw.Graph, depth: u32, step_ms: f64) !*Self {
             const s = try a.create(Self);
