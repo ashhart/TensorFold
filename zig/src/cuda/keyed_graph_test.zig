@@ -31,6 +31,7 @@ const Fake = struct {
     var room: usize = std.math.maxInt(usize);
     /// cuGraphInstantiateWithFlags returns 800 (not permitted), which fails a capture without an error log.
     var refused = false;
+    var refusals: usize = 0;
     var last_sync_stream: abi.Stream = null;
     var last_destroyed: abi.GraphExec = null;
     var events: [16]Event = undefined;
@@ -66,7 +67,10 @@ const Fake = struct {
         return 1; // no text: the driver falls back to its own names
     }
     fn instantiate(e: *abi.GraphExec, _: abi.Graph, _: u64) callconv(.c) abi.Result {
-        if (refused) return 800;
+        if (refused) {
+            refusals += 1;
+            return 800;
+        }
         if (instantiates - destroyed >= room) return 2;
         instantiates += 1;
         e.* = @ptrFromInt(instantiates);
@@ -146,6 +150,7 @@ fn fakeDriver() Driver {
     Fake.last_destroyed = null;
     Fake.room = std.math.maxInt(usize);
     Fake.refused = false;
+    Fake.refusals = 0;
     Fake.resetEvents();
     var d: Driver = undefined;
     d.api.cuStreamBeginCapture_v2 = Fake.begin;
@@ -468,7 +473,8 @@ test "keyed graphs: out of memory drops the graphs unused for longest, retries o
     const records = Fake.records;
     try twice(&c, stream, key(1, 3, 9));
     try t.expect(!c.off);
-    try t.expectEqual([2]usize{ eager + 1, records + 1 }, [2]usize{ Fake.eager, Fake.records }); // recorded once, retried
+    // Recorded once: the second try takes the same recording.
+    try t.expectEqual([2]usize{ eager + 1, records + 1 }, [2]usize{ Fake.eager, Fake.records });
     try t.expectEqualSlices(Fake.Event, &.{ .sync, .destroy }, Fake.events[0..Fake.event_len]);
     try t.expect(c.map.contains(kg.slotOf(key(1, 3, 0))) and !c.map.contains(kg.slotOf(key(1, 3, 1))));
     const replays = c.replays;
@@ -502,10 +508,20 @@ test "keyed graphs: a failed capture pauses new slots and keeps the held graphs;
     try t.expectEqual(@as(usize, 1), Fake.instantiates); // still pausing
     for (0..kg.retry_runs) |_| try c.run(t.allocator, stream, key(1, 3, 2), Pass{});
     try t.expect(c.failures == 0 and c.map.count() == 2);
+    // Each failure in a row doubles the pause: 64 ... 4096 runs from one try to the next, then off.
     Fake.refused = true;
-    var runs: usize = 0;
-    while (!c.off and runs < 20_000) : (runs += 1) try c.run(t.allocator, stream, key(1, 3, 3), Pass{});
-    try t.expect(c.off and c.failures == kg.give_up);
+    Fake.refusals = 0;
+    try twice(&c, stream, key(1, 3, 3));
+    for (1..kg.give_up) |n| {
+        try t.expect(!c.off);
+        try t.expectEqual([2]usize{ n, n }, [2]usize{ Fake.refusals, c.failures });
+        const pause = @as(usize, 64) << @intCast(n - 1);
+        for (1..pause) |_| try c.run(t.allocator, stream, key(1, 3, 3), Pass{});
+        try t.expectEqual(n, Fake.refusals); // the last run of the pause is still eager
+        try c.run(t.allocator, stream, key(1, 3, 3), Pass{});
+    }
+    try t.expect(c.off);
+    try t.expectEqual(@as(usize, kg.give_up), Fake.refusals);
 }
 
 test "keyed graphs: out of memory with nothing held, or again after the drop, runs eagerly without leaking" {
@@ -529,4 +545,56 @@ test "keyed graphs: out of memory with nothing held, or again after the drop, ru
     try twice(&c, stream, key(1, 3, 9));
     try t.expect(!c.off and c.failures == 1 and c.map.count() == 3);
     try t.expectEqual(@as(usize, 3), Fake.instantiates - Fake.destroyed);
+}
+
+test "keyed graphs: out of memory with one to eight graphs held sheds a quarter, at least one, and never caps at zero" {
+    var d = fakeDriver();
+    const previous = copy_source.current();
+    copy_source.setCurrent(@ptrFromInt(0x3254));
+    defer copy_source.setCurrent(previous);
+    const stream: Stream = .{ .d = &d, .handle = @ptrFromInt(0x49) };
+    for ([_][3]usize{ .{ 1, 0, 1 }, .{ 2, 1, 1 }, .{ 3, 2, 2 }, .{ 4, 3, 3 }, .{ 7, 6, 6 }, .{ 8, 6, 6 } }) |row| {
+        const held, const left, const cap = row;
+        var c: kg.Cache(Key, 16) = .{};
+        for (0..held) |i| for (0..2) |_| try c.run(t.allocator, stream, key(1, 3, i), Pass{});
+        try t.expectEqual(held, c.map.count());
+        Fake.room = held;
+        const destroyed = Fake.destroyed;
+        for (0..2) |_| try c.run(t.allocator, stream, key(1, 3, 99), Pass{});
+        try t.expectEqual(held - left, Fake.destroyed - destroyed);
+        try t.expectEqual([2]usize{ left + 1, cap }, [2]usize{ c.map.count(), c.cap });
+        try t.expect(!c.off and c.failures == 0 and c.map.contains(kg.slotOf(key(1, 3, 99))));
+        // A cleared cache may grow to its full size again.
+        try t.expect(c.clearOn(t.allocator, stream).drained);
+        try t.expectEqual(@as(usize, 16), c.cap);
+        try t.expectEqual(Fake.instantiates, Fake.destroyed);
+        Fake.room = std.math.maxInt(usize);
+    }
+}
+
+test "keyed graphs: a failed drain while making room destroys nothing; graphs end only when the context fails too" {
+    var d = fakeDriver();
+    const previous = copy_source.current();
+    copy_source.setCurrent(@ptrFromInt(0x3254));
+    defer copy_source.setCurrent(previous);
+    const stream: Stream = .{ .d = &d, .handle = @ptrFromInt(0x4a) };
+    for ([_]bool{ false, true }) |ctx_fails| {
+        var c: Cache = .{};
+        for (0..4) |i| try twice(&c, stream, key(1, 3, i));
+        try c.run(t.allocator, stream, key(1, 3, 9), Pass{});
+        Fake.room = 4;
+        Fake.sync_fails = true;
+        Fake.ctx_sync_fails = ctx_fails;
+        Fake.resetEvents();
+        const before = [2]usize{ Fake.destroyed, Fake.eager };
+        try t.expectError(error.NotReady, c.run(t.allocator, stream, key(1, 3, 9), Pass{}));
+        try t.expectEqual(before, [2]usize{ Fake.destroyed, Fake.eager });
+        try t.expectEqualSlices(Fake.Event, &.{ .sync, .ctx_sync }, Fake.events[0..Fake.event_len]);
+        try t.expectEqual([2]usize{ 4, 8 }, [2]usize{ c.map.count(), c.cap });
+        try t.expectEqual(ctx_fails, c.off);
+        Fake.sync_fails = false;
+        Fake.ctx_sync_fails = false;
+        Fake.room = std.math.maxInt(usize);
+        c.clear(t.allocator);
+    }
 }
