@@ -12,7 +12,7 @@ pub const prompt_rows = 4096;
 
 /// Slots of a layer for `capacity` positions: whole index blocks, so a block's reads stay in the layer.
 pub fn slots(c: *const cfg.Config, capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, c.block);
+    return mtl.kv_cache.alignedSlots(capacity, c.block);
 }
 
 /// Bytes of one position in one layer: its bf16 key and value heads, and its bf16 index key.
@@ -26,7 +26,7 @@ pub fn cacheBytes(c: *const cfg.Config, capacity: usize) usize {
 }
 
 /// A stream's latest tapped rows (positions [start, start + rows) at `off` of `buf`), for its drafter.
-pub const Tap = struct { buf: ?mtl.Buffer = null, off: usize = 0, start: u64 = 0, rows: usize = 0 };
+pub const Tap = mtl.kv_cache.Tap;
 
 pub const Cache = struct {
     kv: mtl.Buffer, // each layer's keys, values, then index keys, at `layer_at`
@@ -42,18 +42,16 @@ pub const Cache = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn setResident(self: *Cache, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| mtl.resident.fields.apply(self, f, false);
-        self.follow = hook;
-        if (hook) |f| mtl.resident.fields.apply(self, f, true);
+        mtl.kv_cache.setResident(self, hook);
     }
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize) !Cache {
         var out = Cache{ .kv = undefined, .logits = undefined, .capacity = capacity };
         const per = slots(c, capacity) * rowBytes(c);
         for (0..c.layers) |i| out.layer_at[i] = i * per;
-        out.kv = try device.buffer(@max(per * c.layers, 16), mtl.ResourceOptions.private);
-        errdefer out.kv.deinit();
-        out.logits = try device.buffer(@as(usize, c.vocab) * 2, mtl.ResourceOptions.shared);
+        const pair = try mtl.kv_cache.allocKvLogits(device, per * c.layers, @as(usize, c.vocab) * 2);
+        out.kv = pair.kv;
+        out.logits = pair.logits;
         return out;
     }
 
@@ -129,9 +127,7 @@ fn sizes(c: *const cfg.Config, rows: usize, context: usize) [fields.len]usize {
 
 /// Bytes a Scratch for `rows` rows over `context` positions holds.
 pub fn scratchBytes(c: *const cfg.Config, rows: usize, context: usize) usize {
-    var total: usize = 0;
-    for (sizes(c, rows, context)) |n| total += n;
-    return total;
+    return mtl.kv_cache.sumBytes(&sizes(c, rows, context));
 }
 
 pub const Scratch = struct {

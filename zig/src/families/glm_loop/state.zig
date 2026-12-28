@@ -53,40 +53,14 @@ pub const State = struct {
         const swa_each = @as(usize, limits.slots) * swaCap(c, limits) * kv_w * 2;
         const idx_each = @as(usize, limits.slots) * limits.max_ctx * c.i_dim * 2;
 
-        const full_kv = try gpa.alloc(mtl.Buffer, c.layers);
-        var n_full: usize = 0;
-        errdefer {
-            for (full_kv[0..n_full]) |b| b.deinit();
-            gpa.free(full_kv);
-        }
-        for (0..c.layers) |i| {
-            full_kv[i] = try device.buffer(@max(full_each, 256), mtl.ResourceOptions.shared);
-            n_full = i + 1;
-        }
+        const full_kv = try mtl.kv_cache.initSlice(gpa, device, c.layers, @max(full_each, 256), mtl.ResourceOptions.shared);
+        errdefer mtl.kv_cache.deinitSlice(gpa, full_kv);
 
-        const n_swa_tot = c.laterCycleCount();
-        const swa_kv = try gpa.alloc(mtl.Buffer, n_swa_tot);
-        var n_swa: usize = 0;
-        errdefer {
-            for (swa_kv[0..n_swa]) |b| b.deinit();
-            gpa.free(swa_kv);
-        }
-        for (0..n_swa_tot) |i| {
-            swa_kv[i] = try device.buffer(@max(swa_each, 256), mtl.ResourceOptions.shared);
-            n_swa = i + 1;
-        }
+        const swa_kv = try mtl.kv_cache.initSlice(gpa, device, c.laterCycleCount(), @max(swa_each, 256), mtl.ResourceOptions.shared);
+        errdefer mtl.kv_cache.deinitSlice(gpa, swa_kv);
 
-        const n_idx_tot = c.fullIndexerCount();
-        const index_kv = try gpa.alloc(mtl.Buffer, n_idx_tot);
-        var n_idx: usize = 0;
-        errdefer {
-            for (index_kv[0..n_idx]) |b| b.deinit();
-            gpa.free(index_kv);
-        }
-        for (0..n_idx_tot) |i| {
-            index_kv[i] = try device.buffer(@max(idx_each, 256), mtl.ResourceOptions.shared);
-            n_idx = i + 1;
-        }
+        const index_kv = try mtl.kv_cache.initSlice(gpa, device, c.fullIndexerCount(), @max(idx_each, 256), mtl.ResourceOptions.shared);
+        errdefer mtl.kv_cache.deinitSlice(gpa, index_kv);
 
         const mtp_kv: ?mtl.Buffer = if (c.mtp > 0) try device.buffer(@max(full_each, 256), mtl.ResourceOptions.shared) else null;
         errdefer if (mtp_kv) |b| b.deinit();
@@ -114,12 +88,9 @@ pub const State = struct {
         self.gpa.free(self.streams);
         if (self.mtp_index_kv) |b| b.deinit();
         if (self.mtp_kv) |b| b.deinit();
-        for (self.index_kv) |b| b.deinit();
-        self.gpa.free(self.index_kv);
-        for (self.swa_kv) |b| b.deinit();
-        self.gpa.free(self.swa_kv);
-        for (self.full_kv) |b| b.deinit();
-        self.gpa.free(self.full_kv);
+        mtl.kv_cache.deinitSlice(self.gpa, self.index_kv);
+        mtl.kv_cache.deinitSlice(self.gpa, self.swa_kv);
+        mtl.kv_cache.deinitSlice(self.gpa, self.full_kv);
     }
 
     pub fn reset(self: *State, slot: u32) void {
