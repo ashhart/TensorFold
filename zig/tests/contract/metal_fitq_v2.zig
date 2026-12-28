@@ -365,7 +365,8 @@ fn runCase(a: std.mem.Allocator, device: M.Device, lib_g: M.Library, r: *R.Rig, 
         ry = try r.output(out_bytes);
         if (cfg.zero_output) @memset(r.bytes(ry, out_bytes), 0);
     }
-    const pg = try pipeOf(device, lib_g, try v2.gemvKernel(cfg.code, cfg.dr, cfg.sk));
+    const args = v2.GemvArgs{ .n = @intCast(cfg.n), .k = @intCast(cfg.k), .rows = @intCast(cfg.m), .rot_out = cfg.ro, .has_out_signs = @intFromBool(cfg.ro == 128), .out_f32 = @intFromBool(cfg.out_f32), .split_k = cfg.sk, .code = cfg.code };
+    const pg = try pipeOf(device, lib_g, try v2.gemvKernel(args.code, cfg.dr, args.split_k));
     defer pg.deinit();
     const pr = try pipeOf(device, lib_g, if (cfg.ro == 128) "tf_fitq2_gemv_reduce_sk_rot128" else "tf_fitq2_gemv_reduce_sk");
     defer pr.deinit();
@@ -373,8 +374,7 @@ fn runCase(a: std.mem.Allocator, device: M.Device, lib_g: M.Library, r: *R.Rig, 
     defer pin.deinit();
     const before = try a.dupe(u8, try r.inputBytes());
     defer a.free(before);
-    const need_post = (cfg.sk > 1 or cfg.ro == 128);
-    const args = v2.GemvArgs{ .n = @intCast(cfg.n), .k = @intCast(cfg.k), .rows = @intCast(cfg.m), .rot_out = cfg.ro, .has_out_signs = @intFromBool(cfg.ro == 128), .out_f32 = @intFromBool(cfg.out_f32), .split_k = cfg.sk, .code = cfg.code };
+    const need_post = (args.split_k > 1 or cfg.ro == 128);
     var first_got: ?[]u8 = null;
     defer if (first_got) |fg| a.free(fg);
     for (0..cfg.repeats) |_| {
@@ -386,7 +386,7 @@ fn runCase(a: std.mem.Allocator, device: M.Device, lib_g: M.Library, r: *R.Rig, 
         }
         var gargs = args;
         if (need_post) gargs.out_f32 = 1;
-        try v2.encodeGemvG1(pass.e, pg, w_ref, rs, xg, if (need_post) rp else ry, rp, gargs, v2.gemvGridX(@intCast(cfg.n), cfg.dr, cfg.code), cfg.sk, M.Size.of(128, 1, 1));
+        try v2.encodeGemvG1(pass.e, pg, w_ref, rs, xg, if (need_post) rp else ry, rp, gargs, v2.gemvGridX(@intCast(cfg.n), cfg.dr, gargs.code), M.Size.of(128, 1, 1));
         if (need_post) try v2.encodeReduce(pass.e, pr, pr, rp, rso, ry, args, M.Size.of(128, 1, 1));
         try r.finish(pass);
         if (!try r.intact()) return error.FitqGuard;
@@ -424,24 +424,35 @@ fn checkSha(a: std.mem.Allocator, r: *R.Rig, pipe: M.Pipeline, code: u32, off_t:
     const hex = std.fmt.bytesToHex(dig, .lower);
     return std.mem.eql(u8, &hex, v2_sha256[code]);
 }
+fn isErr(res: anytype, want: anyerror) bool {
+    return if (res) |_| false else |e| e == want;
+}
 fn checkAliasRefusals(device: M.Device, lib_g: M.Library, r: *R.Rig) !bool {
     r.reset();
     const pool = try r.output(65536);
-    const pg = try pipeOf(device, lib_g, "tf_fitq2_gemv_bw_fq4_1_sk1");
-    defer pg.deinit();
-    const pr = try pipeOf(device, lib_g, "tf_fitq2_gemv_reduce_sk");
-    defer pr.deinit();
-    const pin = try pipeOf(device, lib_g, "tf_fitq2_rot128_in");
-    defer pin.deinit();
+    @memset(pool.buf.contents()[pool.off..][0..65536], 0);
+    const rw: R.Ref, const rs: R.Ref = .{ .{ .buf = pool.buf, .off = pool.off }, .{ .buf = pool.buf, .off = pool.off + 8192 } };
+    const rx: R.Ref, const rx_ov: R.Ref = .{ .{ .buf = pool.buf, .off = pool.off + 8704 }, .{ .buf = pool.buf, .off = pool.off + 8960 } };
+    const ry: R.Ref, const rp: R.Ref = .{ .{ .buf = pool.buf, .off = pool.off + 16384 }, .{ .buf = pool.buf, .off = pool.off + 24576 } };
+    @memset(pool.buf.contents()[rx.off..][0..512], 0xA5);
+    var before: [512]u8 = undefined;
+    @memcpy(&before, pool.buf.contents()[rx.off..][0..512]);
+    const pg1, const pg2 = .{ try pipeOf(device, lib_g, try v2.gemvKernel(10, 1, 1)), try pipeOf(device, lib_g, try v2.gemvKernel(10, 1, 2)) };
+    const pr, const pin = .{ try pipeOf(device, lib_g, "tf_fitq2_gemv_reduce_sk"), try pipeOf(device, lib_g, "tf_fitq2_rot128_in") };
+    defer for ([_]M.Pipeline{ pg1, pg2, pr, pin }) |p| p.deinit();
+    const ga0 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 0, .code = 10 };
+    const ga1 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
+    const ga2 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 2, .code = 10 };
+    const tg = M.Size.of(128, 1, 1);
     const pass = r.begin();
-    const ga = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
-    const r0: R.Ref = .{ .buf = pool.buf, .off = pool.off };
-    const r1: R.Ref = .{ .buf = pool.buf, .off = pool.off + 256 };
-    const ok_g1 = if (v2.encodeGemvG1(pass.e, pg, r0, r1, r1, r0, r1, ga, 1, 1, M.Size.of(128, 1, 1))) false else |e| e == error.AliasedBuffer;
-    const ok_rot = if (v2.encodeRot128In(pass.e, pin, r0, r1, r0, 1, 128, 0, M.Size.of(128, 1, 1))) false else |e| e == error.AliasedBuffer;
-    const ok_red = if (v2.encodeReduce(pass.e, pr, pr, r0, r1, r0, ga, M.Size.of(128, 1, 1))) false else |e| e == error.AliasedBuffer;
-    _ = r.cancel(pass, {});
-    return ok_g1 and ok_rot and ok_red;
+    const ok0 = isErr(v2.gemvKernel(10, 1, 0), error.InvalidSplitK) and isErr(v2.encodeGemvG1(pass.e, pg1, rw, rs, rx, ry, rp, ga0, 1, tg), error.InvalidSplitK) and isErr(v2.encodeReduce(pass.e, pr, pr, rp, rs, ry, ga0, tg), error.InvalidSplitK);
+    const ok1 = isErr(v2.encodeGemvG1(pass.e, pg1, rw, rs, rx, rx, rp, ga1, 1, tg), error.AliasedBuffer) and isErr(v2.encodeGemvG1(pass.e, pg1, rw, rs, rx, rx_ov, rp, ga1, 1, tg), error.AliasedBuffer);
+    try v2.encodeGemvG1(pass.e, pg1, rw, rs, rx, ry, rp, ga1, 1, tg);
+    const ok2 = isErr(v2.encodeGemvG1(pass.e, pg2, rw, rs, rx, ry, rx, ga2, 1, tg), error.AliasedBuffer) and isErr(v2.encodeGemvG1(pass.e, pg2, rw, rs, rx, ry, rx_ov, ga2, 1, tg), error.AliasedBuffer);
+    try v2.encodeGemvG1(pass.e, pg2, rw, rs, rx, ry, rp, ga2, 1, tg);
+    const ok_rr = isErr(v2.encodeRot128In(pass.e, pin, rx, rs, rx, 1, 128, 0, tg), error.AliasedBuffer) and isErr(v2.encodeReduce(pass.e, pr, pr, rp, rs, rp, ga1, tg), error.AliasedBuffer);
+    try r.finish(pass);
+    return ok0 and ok1 and ok2 and ok_rr and (try r.intact()) and std.mem.eql(u8, &before, pool.buf.contents()[rx.off..][0..512]);
 }
 fn compileCtl(a: std.mem.Allocator, device: M.Device, def: []const u8) !M.Library {
     const src = try std.mem.concat(a, u8, &.{ def, sources.core_fitq2_gemv });
