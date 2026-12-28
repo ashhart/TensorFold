@@ -90,7 +90,7 @@ pub const Mutation = enum {
             .decode_past_window => .{ .from = "p + 1 > a.window ? p + 1 - a.window : 0;", .to = "p + 1 > a.window ? p - a.window : 0;" },
             .prompt_past_window => .{ .from = "col < row - (window - 1)", .to = "col < row - (window + 63)" },
             .prompt_short_ring => .{ .from = "kc + long(kpos % ring) * LD", .to = "kc + long(kpos % (ring - BKT)) * LD" },
-            .fp4_high_first => .{ .from = "rc_e2m1(word >> sh), rc_e2m1(word >> (sh + 4u)), rc_e2m1(word >> (sh + 8u)), rc_e2m1(word >> (sh + 12u))", .to = "rc_e2m1(word >> (sh + 4u)), rc_e2m1(word >> sh), rc_e2m1(word >> (sh + 12u)), rc_e2m1(word >> (sh + 8u))" },
+            .fp4_high_first => .{ .from = "    w[2 * c] = float4(float(a.x), float(b.x), float(d.x), float(e.x)) * s;\n    w[2 * c + 1] = float4(float(a.y), float(b.y), float(d.y), float(e.y)) * s;", .to = "    w[2 * c] = float4(float(b.x), float(a.x), float(e.x), float(d.x)) * s;\n    w[2 * c + 1] = float4(float(b.y), float(a.y), float(e.y), float(d.y)) * s;" },
             .fp4_scale_bias => .{ .from = "int(e) - 7", .to = "int(e) - 6" },
             .fp4_global_late => .{ .from = "bfloat(sum * a.global)", .to = "bfloat(float(bfloat(sum)) * a.global)" },
             .fp4_dequant_unscaled => .{ .from = "D[at * 4 + c] = bfloat4(w[c]);", .to = "D[at * 4 + c] = bfloat4(w[c] / rc_e4m3(S[at]));" },

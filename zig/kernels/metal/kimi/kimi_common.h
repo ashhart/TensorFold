@@ -16,11 +16,10 @@ inline float4 k3_bf16x4(uint2 w) {
 
 // fma chain over the 16 E2M1 codes of 8 bytes against 16 activations, in code order.
 inline float k3_fp4_dot16(float p, const thread float* x, uint2 w) {
-  for (int b = 0; b < 8; ++b) {
-    const float2 v = k3_fp4_pair(((b < 4 ? w.x : w.y) >> (8 * (b & 3))) & 0xFFu);
-    p = fma(x[2 * b], v.x, p);
-    p = fma(x[2 * b + 1], v.y, p);
-  }
+  float v[16];
+  k3_fp4_unpack8(w.x, v);
+  k3_fp4_unpack8(w.y, v + 8);
+  for (int i = 0; i < 16; ++i) p = fma(x[i], v[i], p);
   return p;
 }
 

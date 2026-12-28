@@ -25,6 +25,15 @@ inline float2 xdec_fp4_pair(uint b) {
   return float2(as_type<half2>(mags | signs));
 }
 
+inline void xdec_planes(uint w, thread half2& a, thread half2& b, thread half2& c, thread half2& d) {
+  const uint even = ((w & 0x07070707u) << 1u) | ((w & 0x08080808u) << 4u);
+  const uint odd  = ((w & 0x70707070u) >> 3u) | (w & 0x80808080u);
+  a = as_type<half2>((even & 0x00ff00ffu) << 8u);
+  b = as_type<half2>((odd & 0x00ff00ffu) << 8u);
+  c = as_type<half2>(even & 0xff00ff00u);
+  d = as_type<half2>(odd & 0xff00ff00u);
+}
+
 inline float xdec_scaled_fma(float p, uchar e, float acc) {
   if (e - 1u < 240u) return fma(p, as_type<float>((uint(e) + 14u) << 23), acc);
   if (e == 255u) return NAN;
@@ -54,12 +63,14 @@ inline void xdec_stage32(threadgroup bfloat* dst, uint4 raw, uchar scode) {
   const float sc = as_type<float>((uint(scode) + 14u) << 23);
   _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 4u; ++w) {
     const uint v = raw[w];
-    const float2 p0 = xdec_fp4_pair(v & 0xFFu) * sc;
-    const float2 p1 = xdec_fp4_pair((v >> 8u) & 0xFFu) * sc;
-    const float2 p2 = xdec_fp4_pair((v >> 16u) & 0xFFu) * sc;
-    const float2 p3 = xdec_fp4_pair((v >> 24u) & 0xFFu) * sc;
-    *(threadgroup bfloat4*)(dst + 8u * w) = bfloat4(float4(p0.x, p0.y, p1.x, p1.y));
-    *(threadgroup bfloat4*)(dst + 8u * w + 4u) = bfloat4(float4(p2.x, p2.y, p3.x, p3.y));
+    half2 h04, h15, h26, h37;
+    xdec_planes(v, h04, h15, h26, h37);
+    const float2 p04 = float2(h04) * sc;
+    const float2 p15 = float2(h15) * sc;
+    const float2 p26 = float2(h26) * sc;
+    const float2 p37 = float2(h37) * sc;
+    *(threadgroup bfloat4*)(dst + 8u * w) = bfloat4(float4(p04.x, p15.x, p26.x, p37.x));
+    *(threadgroup bfloat4*)(dst + 8u * w + 4u) = bfloat4(float4(p04.y, p15.y, p26.y, p37.y));
   }
 }
 
@@ -102,10 +113,12 @@ inline void xdec_dot32_multi(uint4 q, device const uint4* const thread (&xp)[RP]
   _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) p[r] = 0.0f;
   _Pragma("clang loop unroll(full)") for (uint w = 0u; w < 4u; ++w) {
     const uint v = q[w];
-    const float2 f0 = xdec_fp4_pair(v & 0xFFu);
-    const float2 f1 = xdec_fp4_pair((v >> 8u) & 0xFFu);
-    const float2 f2 = xdec_fp4_pair((v >> 16u) & 0xFFu);
-    const float2 f3 = xdec_fp4_pair((v >> 24u) & 0xFFu);
+    half2 h04, h15, h26, h37;
+    xdec_planes(v, h04, h15, h26, h37);
+    const float2 f0 = float2(h04.x, h15.x);
+    const float2 f1 = float2(h26.x, h37.x);
+    const float2 f2 = float2(h04.y, h15.y);
+    const float2 f3 = float2(h26.y, h37.y);
     _Pragma("clang loop unroll(full)") for (uint r = 0u; r < RP; ++r) {
       const uint4 xv = xp[r][4u * g + w];
       const float2 a0 = float2(as_type<bfloat2>(xv.x));

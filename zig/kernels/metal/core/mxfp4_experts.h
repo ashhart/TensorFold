@@ -99,11 +99,8 @@ inline void k3_xp_chains(thread float (&acc)[NW][RP], threadgroup const bfloat* 
       float w[NW][16];
       for (int v = 0; v < NW; ++v) {
         const uint2 q = *(device const uint2*)(wp[v] + 16 * g + 8 * h);
-        for (int b = 0; b < 8; ++b) {
-          const float2 f = k3_fp4_pair(((b < 4 ? q.x : q.y) >> (8 * (b & 3))) & 0xFFu);
-          w[v][2 * b] = f.x;
-          w[v][2 * b + 1] = f.y;
-        }
+        k3_fp4_unpack8(q.x, w[v]);
+        k3_fp4_unpack8(q.y, w[v] + 8);
       }
       for (int r = 0; r < RP; ++r) {
         if (!FULL && uint(r) >= rn) break;

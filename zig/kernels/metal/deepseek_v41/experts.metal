@@ -86,10 +86,8 @@ inline void ds_chains(thread float (&acc)[2][RP], threadgroup const T* xc, threa
       float w[2][16];
       for (int v = 0; v < 2; ++v) {
         const uint2 q = *(device const uint2*)(wp[v] + 16 * g + 8 * h);
-        for (int b = 0; b < 8; ++b) {
-          const float2 f = k3_fp4_pair(((b < 4 ? q.x : q.y) >> (8 * (b & 3))) & 0xFFu);
-          w[v][2 * b] = f.x, w[v][2 * b + 1] = f.y;
-        }
+        k3_fp4_unpack8(q.x, w[v]);
+        k3_fp4_unpack8(q.y, w[v] + 8);
       }
       for (int r = 0; r < RP; ++r) {
         if (uint(r) >= rn) break;
@@ -175,14 +173,9 @@ kernel void tf_dsv41_xp_quant(device const bfloat* X [[buffer(0)]], device half*
 }
 
 
-// A word's eight E2M1 codes as k3_fp4_pair's floats by shifts alone: (e0,e4) (e1,e5) (e2,e6) (e3,e7) a half2 each.
+// A word's eight E2M1 codes as k3_fp4_pair's floats via shared bit-plane shifts.
 inline void ds_fp4_word(uint u, thread float (&w)[8]) {
-  const half2 a = as_type<half2>(((u << 9) & 0x0E000E00u) | ((u << 12) & 0x80008000u));
-  const half2 b = as_type<half2>(((u << 5) & 0x0E000E00u) | ((u << 8) & 0x80008000u));
-  const half2 c = as_type<half2>(((u << 1) & 0x0E000E00u) | ((u << 4) & 0x80008000u));
-  const half2 d = as_type<half2>(((u >> 3) & 0x0E000E00u) | (u & 0x80008000u));
-  w[0] = float(a.x), w[4] = float(a.y), w[1] = float(b.x), w[5] = float(b.y);
-  w[2] = float(c.x), w[6] = float(c.y), w[3] = float(d.x), w[7] = float(d.y);
+  k3_fp4_unpack8(u, w);
 }
 
 // A row staged a 32-value group on a stride of 40 (16-bit values), so the eight chains of an output read apart.
@@ -252,10 +245,8 @@ inline void ds_rows_chains(thread float (&acc)[NW][RP], device const T* X, devic
       float w[NW][16];
       for (uint v = 0; v < NW; ++v) {
         const uint2 q = *(device const uint2*)(wp[v] + 16 * g + 8 * h);
-        for (int b = 0; b < 8; ++b) {
-          const float2 f = k3_fp4_pair(((b < 4 ? q.x : q.y) >> (8 * (b & 3))) & 0xFFu);
-          w[v][2 * b] = f.x, w[v][2 * b + 1] = f.y;
-        }
+        k3_fp4_unpack8(q.x, w[v]);
+        k3_fp4_unpack8(q.y, w[v] + 8);
       }
       for (uint r = 0; r < RP; ++r) {
         const uint sr = TF_CTL == 6 ? src[0] : src[r];
