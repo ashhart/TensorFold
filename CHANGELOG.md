@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Harden chat-template recursion and UTF-8 validation, Qwen4 scale tensor size checks, tokenizer regex frame and file caps, Qwen27 slot 0 scope isolation, and server mailbox OOM handling (#12388).
+
 - fix(qwen4): admit and load split per-expert BF16 MTP layer-0 weights (#12364). Thanks to @cantkow.
 
 - inkling2: stage CUDA text weights through two pinned windows (#12358). Thanks to @lotar.
