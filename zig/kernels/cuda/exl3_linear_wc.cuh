@@ -181,12 +181,16 @@ __device__ __forceinline__ void linear_wc_body(const WcArgs& a) {
         *reinterpret_cast<float4*>(a.z + ((size_t)split * M + mg + rr) * N + col0 + c) =
             *reinterpret_cast<const float4*>(red + rr * 128 + c);
     }
-    __threadfence();
+    // Publish all writers through the block leader. The last arrival acquires the preceding splits.
     __syncthreads();
-    if (threadIdx.x == 0) last = atomicAdd(a.counters + grp * NB + nb, 1) == SK - 1;
+    if (threadIdx.x == 0) {
+        int old;
+        asm volatile("atom.acq_rel.gpu.global.add.s32 %0, [%1], 1;"
+                     : "=r"(old) : "l"(a.counters + grp * NB + nb) : "memory");
+        last = old == SK - 1;
+    }
     __syncthreads();
     if (last) {
-        __threadfence();
         for (int rr = warp; rr < rows; rr += NW) {
             const size_t at = ((size_t)mg + rr) * N + col0 + 4 * lane;
             float4 sum = __ldcg(reinterpret_cast<const float4*>(a.z + at));
