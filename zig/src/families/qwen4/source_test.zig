@@ -7,6 +7,8 @@ test "Qwen4 source: GDN keeps the existing body and explicit BF16/F32 weight rea
     const text = try sources.Gdn.cuda(a, original);
     defer a.free(text);
     try std.testing.expectEqualStrings(@embedFile("../../../kernels/cuda/qwen4_gdn.cu"), text);
+    const state_guard = "if (state_out != nullptr && (STATE_STRIDE != 0 || r + 1 == rows))";
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, state_guard));
     try std.testing.expect(std.mem.indexOf(u8, text, "qwen4_gdn_chain(") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "static_cast<const float*>(norm_w)") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "const float conv = (weight_flags & 8) ? bf(acc) : acc;") != null);
@@ -17,6 +19,7 @@ test "Qwen4 source: GDN keeps the existing body and explicit BF16/F32 weight rea
     defer a.free(controlled);
     try std.testing.expect(std.mem.startsWith(u8, controlled, text));
     try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, controlled, "__global__"));
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, controlled, state_guard));
     for (@import("gdn_control_source.zig").cuda_names) |name| try std.testing.expect(std.mem.indexOf(u8, controlled, name) != null);
 }
 
@@ -75,6 +78,18 @@ test "Qwen4 GDN: strided kept frames count the final extent and require aligned 
     try std.testing.expect(std.mem.indexOf(u8, text, "STATE_STRIDE [[buffer(14)]]") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "STATE_STRIDE / 16") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "STATE_STRIDE / 2") != null);
+}
+
+test "Qwen4 GDN: zero recurrence stride stores one final frame while trace stride remains independent" {
+    const g = @import("cuda_gdn.zig");
+    var p: g.Params = .{ .rows = 4, .keys = 1, .values = 2, .eps = 1e-6, .row_stride = 262144, .state_stride = 0 };
+    const z = try g.sizes(p);
+    try std.testing.expectEqual(z.state, z.snapshots);
+    p.state_stride = 196608;
+    const traced = try g.sizes(p);
+    try std.testing.expectEqual(3 * 196608 + traced.state, traced.snapshots);
+    p.state_stride = 131071;
+    try std.testing.expectError(error.Qwen4GdnShape, g.sizes(p));
 }
 
 test "Qwen4 source: HC geometry uses maintained norm mix and dense activation without expert bodies" {

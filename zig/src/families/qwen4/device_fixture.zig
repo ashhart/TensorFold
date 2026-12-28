@@ -5,6 +5,7 @@ pub const Oracle = struct { schema: u32, oracle: []const u8, tokens: []const u32
 pub const config = @embedFile("fixtures/native-dense.json");
 pub const metal_reference = @embedFile("fixtures/native-metal-binary64.json");
 pub const cuda_reference = @embedFile("fixtures/native-cuda-binary64.json");
+pub const cuda_rotation_reference = @embedFile("fixtures/native-cuda-rotation-binary64.json");
 pub const legacy_reference = @embedFile("fixtures/native-binary64.json");
 pub const reference = cuda_reference;
 /// Host tests set this: `failures` drops the gate's PASS receipts, `nothing` also a planted fault's FAIL lines.

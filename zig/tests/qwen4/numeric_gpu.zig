@@ -38,8 +38,11 @@ extern fn tf_hc_pointwise_cpu([*]const u16, [*]const u16, [*]const u16, [*]u16, 
 pub const G = struct {
     pub const Storage = B;
     pub const kind = @import("../../src/families/qwen4/native_admission.zig").Backend.cuda;
+    pub const supportsGdnFrameRotation = true;
     probability_bf16: bool = true,
     fail_submit: bool = false, // tests: every submit fails after discarding its work
+    fail_replay: bool = false, // tests: fail after a candidate replay write, before recurrent publication
+    fail_commit: bool = false, // tests: plant the next non-recurrent commit copy failure after recurrent preparation
     fused_argmax: bool = false,
     fused_calls: usize = 0,
     trace: ?@import("../../src/families/qwen4/node_trace.zig").Sink(B) = null,
@@ -110,6 +113,31 @@ pub const G = struct {
     }
     pub fn delta(g: *G, w: Model.Linear, state: anytype, layer: usize, x: Tensor, y: Tensor, _: Tensor) !void {
         try @import("numeric_mixers.zig").delta(g, w, state, layer, x, y);
+    }
+    /// The host instrument commits its captured per-row oracle states; production CUDA replays saved projections.
+    pub fn prepareRecurrent(g: *G, _: *const Model, state: anytype, count: usize, _: *Scratch) !void {
+        if (!state.hasFrameRotation() or count == 0) return;
+        if (count > state.rows) return error.Qwen4StatePhase;
+        if (count == state.rows) {
+            try state.prepareRecurrentCommit(count);
+            return;
+        }
+        try state.validateGdnProjections(count);
+        for (state.layout.layers[0..state.layout.count]) |layer| if (layer.recurrent.bytes != 0) {
+            const source = try state.traceRecurrentRow(layer.recurrent, count - 1);
+            const dest = try state.recurrentSpare(layer.recurrent);
+            try state.backend.copy(dest.buffer, dest.offset, source.buffer, source.offset, source.len);
+            state.noteRecurrentD2DCopy(source.len, .commit);
+            if (g.fail_replay) {
+                g.fail_replay = false;
+                return error.PlantedReplay;
+            }
+        };
+        try state.prepareRecurrentCommit(count);
+        if (g.fail_commit) {
+            g.fail_commit = false;
+            state.backend.fail_copy_at = state.backend.copies + 1;
+        }
     }
     pub fn indexed(g: *G, _: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
         try @import("numeric_mixers.zig").indexed(g, w, state, layer, x, y);

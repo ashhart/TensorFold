@@ -136,7 +136,7 @@ fn runMode(l: anytype, streams: anytype, sink: anytype, taps: []const u32) !bool
         for (nf_idx[0..nf_count], nf_len[0..nf_count]) |i, n| {
             const s = streams[i];
             const lane = try l.find(s);
-            segments[out_i] = .{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..][0..n] };
+            segments[out_i] = .{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..][0..n], .commit_mode = .full_or_zero };
             selected[out_i] = i;
             skip_taps = skip_taps and (lane.filled + n <= (s.prompt_len - 1) -| l.tap_reach);
             out_i += 1;
@@ -144,7 +144,7 @@ fn runMode(l: anytype, streams: anytype, sink: anytype, taps: []const u32) !bool
         for (fin_idx[0..fin_count], fin_len[0..fin_count]) |i, n| {
             const s = streams[i];
             const lane = try l.find(s);
-            segments[out_i] = .{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..][0..n] };
+            segments[out_i] = .{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..][0..n], .commit_mode = .full_or_zero };
             selected[out_i] = i;
             skip_taps = skip_taps and (lane.filled + n <= (s.prompt_len - 1) -| l.tap_reach);
             out_i += 1;
