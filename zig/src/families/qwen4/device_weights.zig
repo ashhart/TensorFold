@@ -390,7 +390,7 @@ pub fn Placed(comptime B: type) type {
             if (self.packedTable(name)) return (try self.packedRow(name, id, len, &.{})).part.bytes;
             return (try self.tensor(name, "weight")).bytes;
         }
-        /// The mapped FP8 shards of a packed PLE table; null for lazy maps, BF16 or EXL3 tables.
+        /// The mapped shards of a packed FP8 or BF16 PLE table; null for lazy, coded FITQ, EXL3 or UTQ tables.
         pub fn mappedPle(self: *Self, name: []const u8, width: usize) !?batch_lookup.CachedPle {
             return ple_shards.mapped(self, name, width);
         }
