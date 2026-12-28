@@ -91,6 +91,7 @@ pub const Kernels = struct {
     dense: dense.Functions,
     ops: ops.Functions,
     sms: usize,
+    gm_ahead: u32 = 0,
     rel: ?Release = null,
     tfq6_moe: ?*Tfq6Moe = null,
 
@@ -129,6 +130,12 @@ pub const Kernels = struct {
         const optin: u32 = @intCast(try ctx.attribute(.max_shared_memory_per_block_optin));
         k.kv_glue = try kv_glue.Functions.resolve(k.mods[27]);
         k.exl3 = try exl3.Functions.resolve(k.mods[0], k.mods[1], k.mods[2], k.mods[3], k.mods[19], k.mods[24], k.mods[26], k.mods[28], optin);
+        k.gm_ahead = try @import("sys").environment.read(u32, "TF_DSV41_GM_AHEAD", 0);
+        if (k.gm_ahead != 0) {
+            if (try ctx.capability() != 121) return error.ExpertPrefetchRequiresSm121;
+            for (exl3.hinted ++ [2]usize{ 1, 9 }) |i| if (k.exl3.gm3[i].per_sm == 0)
+                return error.MissingExpertPrefetchKernel;
+        }
         k.dense = try dense.Functions.resolve(k.mods[4], k.mods[5], k.mods[6]);
         const m = k.mods;
         k.ops = try ops.Functions.resolve(m[7], m[8], m[9], m[10], m[11], .{ m[12], m[13], m[14], m[15] }, m[16], m[17], m[18], m[20], m[21], m[22], m[23], m[25], m[29], optin);

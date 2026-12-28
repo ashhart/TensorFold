@@ -62,7 +62,7 @@ pub fn gm2Shape(mats: u32, xm: u32, t: [5]u32) GmShape {
 }
 
 /// x3gm v3 (x3gm3.cu's gm3_kernel): v2 plus next-item read-ahead and LEAN reads; variants in its instance order.
-pub const V3 = struct { mats: u32, xm: u32, t: [5]u32, lean: u32 };
+pub const V3 = struct { mats: u32, xm: u32, t: [5]u32, lean: u32, ahead: u32 = 0 };
 pub const v3_variants = [_]V3{
     .{ .mats = 2, .xm = 2, .t = .{ 2, 8, 2, 4, 4 }, .lean = 0 }, // v2's GU1 + claim-ahead
     .{ .mats = 2, .xm = 2, .t = .{ 2, 8, 2, 4, 4 }, .lean = 1 },
@@ -75,9 +75,12 @@ pub const v3_variants = [_]V3{
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 4, 4, 8 }, .lean = 0 }, // 8-warp CTAs: 16 warps an SM
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 4, 4, 8 }, .lean = 1 },
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 2, 6, 8 }, .lean = 1 },
+    .{ .mats = 2, .xm = 2, .t = .{ 2, 8, 2, 4, 4 }, .lean = 1, .ahead = 4 },
+    .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 4, 4, 8 }, .lean = 1, .ahead = 8 },
 };
 
 pub fn gm3Symbol(comptime v: V3) [:0]const u8 {
+    if (v.ahead > 0) return std.fmt.comptimePrint("_ZN10dsv41_x3gm11gm3a_kernelILi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}EEEvNS_4ArgsE", .{ v.mats, v.xm, v.t[0], v.t[1], v.t[2], v.t[3], v.t[4], v.lean, v.ahead });
     return std.fmt.comptimePrint("_ZN10dsv41_x3gm10gm3_kernelILi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}EEEvNS_4ArgsE", .{ v.mats, v.xm, v.t[0], v.t[1], v.t[2], v.t[3], v.t[4], v.lean });
 }
 
@@ -98,6 +101,36 @@ pub fn gmV3() !bool {
 
 /// v3's default variant of a projection (from per-shape timing).
 pub const v3_default: struct { gu: [2]usize, dn: usize } = .{ .gu = .{ 4, 1 }, .dn = 9 };
+
+// F27: 2915.71 to 2985.63 cold tokens/s with hints alone. Compare against identical tiles to isolate L2 traffic.
+pub const hinted = [2]usize{ v3_variants.len - 2, v3_variants.len - 1 };
+const controls = [2]usize{ 1, 9 };
+
+fn replayTile(mode: u32, kind: GmKind, cfg: usize, shx: bool, k: usize, n: usize) ?usize {
+    if (mode == 0) return null;
+    const i: usize = switch (kind) {
+        .gu => if (!shx and cfg == 1 and k == 5120 and n == 1152) 0 else return null,
+        .dn => if (cfg == 0 and k == 1152 and n == 5120) 1 else return null,
+    };
+    return if (mode == 1) hinted[i] else controls[i];
+}
+
+test "expert prefetch and control have the same plan, tile and footprint, excluding GU2 and shared inputs" {
+    inline for (hinted, controls) |h, c| {
+        const a = v3_variants[h];
+        const b = v3_variants[c];
+        try std.testing.expectEqual(a.t, b.t);
+        try std.testing.expect(a.mats == b.mats and a.xm == b.xm and a.lean == b.lean);
+        try std.testing.expectEqual(gm2Shape(a.mats, a.xm, a.t), gm2Shape(b.mats, b.xm, b.t));
+        try std.testing.expect(!std.mem.eql(u8, gm3Symbol(a), gm3Symbol(b)));
+    }
+    try std.testing.expect(replayTile(0, .gu, 1, false, 5120, 1152) == null);
+    try std.testing.expect(replayTile(1, .gu, gu2_cfg, false, 5120, 1152) == null);
+    try std.testing.expect(replayTile(1, .gu, 1, true, 5120, 1152) == null);
+    try std.testing.expect(replayTile(1, .dn, 0, false, 2304, 5120) == null);
+    try std.testing.expectEqual(hinted[0], replayTile(1, .gu, 1, false, 5120, 1152).?);
+    try std.testing.expectEqual(controls[1], replayTile(2, .dn, 0, false, 1152, 5120).?);
+}
 
 /// x3gm.tuned2: (gate/up cfg, down cfg) of a v2 block: forced ids where built, else 0 / 1 by rotated inputs; down 0.
 pub fn gmTuned2(force_gu: ?usize, force_dn: ?usize, shx: bool) [2]usize {
@@ -282,6 +315,7 @@ pub fn gm2Gateup(o: Ops, xg: u64, xu: u64, tg: u64, tu: u64, k2e: u64, order: u6
         a.t0 = tg;
         a.t1 = tu;
     }
+    if (replayTile(o.gm_ahead, .gu, cfg, shx, K, N)) |v| return o.gmLaunch(o.f.gm3[v], a, use_ticket);
     try o.gmLaunch(if (gu2) o.f.gm2_gu2 else o.f.gm2_gu[if (shx) 0 else 1][ci], a, use_ticket);
 }
 
@@ -297,6 +331,7 @@ pub fn gm2Down(o: Ops, xd: u64, td: u64, k2e: u64, order: u64, pe: u64, poff: u6
         a.t0 = td;
         a.t1 = td;
     }
+    if (replayTile(o.gm_ahead, .dn, cfg, false, K, N)) |v| return o.gmLaunch(o.f.gm3[v], a, use_ticket);
     try o.gmLaunch(o.f.gm2_dn, a, use_ticket);
 }
 

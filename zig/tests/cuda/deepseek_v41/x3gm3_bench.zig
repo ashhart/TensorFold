@@ -140,7 +140,7 @@ const State = struct {
 
 fn variantName(buf: []u8, v: usize) ![]const u8 {
     const x = exl3.v3_variants[v];
-    return std.fmt.bufPrint(buf, "v3[{d}] tile {d},{d},{d},{d},{d} lean {d}", .{ v, x.t[0], x.t[1], x.t[2], x.t[3], x.t[4], x.lean });
+    return std.fmt.bufPrint(buf, "v3[{d}] tile {d},{d},{d},{d},{d} lean {d} ahead {d}", .{ v, x.t[0], x.t[1], x.t[2], x.t[3], x.t[4], x.lean, x.ahead });
 }
 
 pub fn run(gpu: Gpu, k: *const dsv41.Kernels, rows_arg: ?[]const u8, reps_arg: ?[]const u8) !void {

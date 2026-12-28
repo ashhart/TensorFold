@@ -250,10 +250,22 @@ __device__ __forceinline__ int ld_relaxed(const int* p) {
     return v;
 }
 
-// One v3 launch over the passes of every width (gm2_kernel's), the next item claimed and read during this one
-template <int MATS, int XM, int MTL, int NG, int KS, int NSA, int NGR, int LEAN>
-__global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS,
-                                  Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::MINB) gm3_kernel(const Args a) {
+__device__ __forceinline__ const uint32_t* ld_relaxed_ptr(const int64_t* p) {
+    uint64_t v;
+    asm volatile("ld.global.relaxed.gpu.b64 %0, [%1];\n" : "=l"(v) : "l"(p));
+    return reinterpret_cast<const uint32_t*>(v);
+}
+
+// Issue a nonblocking L2 hint. One lane covers a contiguous, 16-byte aligned weight chunk.
+__device__ __forceinline__ void l2_ahead(const void* p, uint32_t bytes) {
+#if __CUDA_ARCH__ >= 900
+    asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(p), "r"(bytes) : "memory");
+#endif
+}
+
+// Prefetch across an item boundary only once the next claim has published its expert and tile.
+template <int MATS, int XM, int MTL, int NG, int KS, int NSA, int NGR, int LEAN, int AHD>
+__device__ __forceinline__ void gm3_body(const Args& a) {
     constexpr int BM = NG * 8, THREADS = Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS, AHEAD = 5;
     constexpr int RPT = (BM + THREADS - 1) / THREADS;          // member rows a thread reads ahead
     extern __shared__ __align__(16) unsigned char smem[];
@@ -277,6 +289,16 @@ __global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREAD
     if (meta_sh[0][0] < total)
         for (int i = threadIdx.x; i < BM; i += THREADS) rows_sh[0][i] = i < meta_sh[0][3] ? a.order[meta_sh[0][2] + i] : -1;
     int cur = 0;
+    // AHD: warp w's lane 0 owns chunk w of a stage, the NB tiles of one 16-row of one matrix: contiguous in the weights
+    constexpr int CHUNKS = MATS * KS, LAST = NSA - 1 + AHD;
+    static_assert(AHD == 0 || CHUNKS * 32 <= THREADS, "a warp a chunk");
+    const bool owner = AHD > 0 && (threadIdx.x & 31) == 0 && (threadIdx.x >> 5) < CHUNKS;
+    const int cm = (threadIdx.x >> 5) / KS, ck = (threadIdx.x >> 5) % KS, NT = a.N >> 4, ST = (a.K >> 4) / KS;
+    auto weights = [&](int e, int k2, const uint32_t* te, int nb) {   // chunk's first word at stage 0
+        const uint32_t* w = te ? te : (cm ? a.t1 : a.t0) + (size_t)e * ((size_t)(a.K >> 4) * NT * 4 * k2);
+        return w + (size_t)(ck * NT + nb * NB) * 4 * k2;
+    };
+    bool cold = true;                                           // the first item: nobody asked for its stages
     for (;;) {
         __syncthreads();                                        // this item's rows and meta are written
         const int item = meta_sh[cur][0];
@@ -285,7 +307,34 @@ __global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREAD
         const int nx = cur ^ 1;
         // the next item, one dependent step a stage: claim; pass entry; publish; member rows; publish
         int claim = 0, pe_v = 0, off_v = 0, cnt_v = 0, rows_v[RPT];
+        const uint32_t *w_now = nullptr, *w_next = nullptr;
+        int k_now = 0, k_next = 0;                              // 0: no next item
+        if (owner) {
+            const int64_t* tp = cm ? a.tp1 : a.tp0;
+            k_now = a.k2e[e];
+            w_now = weights(e, k_now, tp ? reinterpret_cast<const uint32_t*>(tp[e]) : nullptr, nb);
+            if (cold)
+                for (int j = NSA - 1; j < LAST && j < ST; ++j) l2_ahead(w_now + (size_t)j * KS * NT * 4 * k_now, NB * 16 * k_now);
+        }
+        cold = false;
+        auto ahead = [&](int s) {
+            if (!owner) return;
+            if (s == 4) {                                       // published at stage 2
+                if (meta_sh[nx][0] < total) {
+                    const int64_t* tp = cm ? a.tp1 : a.tp0;
+                    const int en = meta_sh[nx][1];
+                    k_next = ld_relaxed(a.k2e + en);
+                    w_next = tp ? ld_relaxed_ptr(tp + en) : nullptr;
+                }
+            } else if (s == 5 && k_next) {
+                w_next = weights(meta_sh[nx][1], k_next, w_next, meta_sh[nx][0] % NBLK);
+            }
+            const int j = s + LAST;
+            if (j < ST) l2_ahead(w_now + (size_t)j * KS * NT * 4 * k_now, NB * 16 * k_now);
+            else if (s >= 5 && k_next && j - ST < ST) l2_ahead(w_next + (size_t)(j - ST) * KS * NT * 4 * k_next, NB * 16 * k_next);
+        };
         auto side = [&](int s) {
+            if constexpr (AHD > 0) ahead(s);
             if (s == 0) {
                 if (threadIdx.x == 0) claim = a.ticket ? atomicAdd(a.ticket, 1) : next;
                 next += gridDim.x;
@@ -339,6 +388,18 @@ __global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREAD
     }
 }
 
+template <int MATS, int XM, int MTL, int NG, int KS, int NSA, int NGR, int LEAN>
+__global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS,
+                                  Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::MINB) gm3_kernel(const Args a) {
+    gm3_body<MATS, XM, MTL, NG, KS, NSA, NGR, LEAN, 0>(a);
+}
+
+template <int MATS, int XM, int MTL, int NG, int KS, int NSA, int NGR, int LEAN, int AHD>
+__global__ void __launch_bounds__(Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::THREADS,
+                                  Smem2<MATS, XM, MTL, NG, KS, NSA, NGR>::MINB) gm3a_kernel(const Args a) {
+    gm3_body<MATS, XM, MTL, NG, KS, NSA, NGR, LEAN, AHD>(a);
+}
+
 }  // namespace dsv41_x3gm
 
 // v3's tiles x LEAN: gate/up at v2's GU0/GU1 and 1-column-tile warps, down at DN0 and 8-warp tiles; a Zig test picks
@@ -355,6 +416,12 @@ DSV41_X3GM3(1, 1, 2, 8, 4, 4, 8, 1)
 DSV41_X3GM3(1, 1, 1, 8, 4, 4, 8, 0)
 DSV41_X3GM3(1, 1, 1, 8, 4, 4, 8, 1)
 DSV41_X3GM3(1, 1, 1, 8, 2, 6, 8, 1)
+
+// TF_DSV41_GM_AHEAD: the served pair (gate/up 1, down 9 of v3_variants) with its weights asked into L2 AHD stages ahead
+#define DSV41_X3GM3A(MATS, XM, MTL, NG, KS, NSA, NGR, LEAN, AHD) \
+    template __global__ void dsv41_x3gm::gm3a_kernel<MATS, XM, MTL, NG, KS, NSA, NGR, LEAN, AHD>(const dsv41_x3gm::Args);
+DSV41_X3GM3A(2, 2, 2, 8, 2, 4, 4, 1, 4)
+DSV41_X3GM3A(1, 1, 1, 8, 4, 4, 8, 1, 8)
 
 // v2's gate/up at the 128-member tile GU2 (TF_DSV41_GM_GU2), never built by x3gm.cu's bindings; tiles move data only
 template __global__ void dsv41_x3gm::gm2_kernel<2, 2, GM_GU2>(const dsv41_x3gm::Args);

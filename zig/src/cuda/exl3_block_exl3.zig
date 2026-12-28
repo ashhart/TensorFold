@@ -92,6 +92,7 @@ pub const v3_variants = gmk.v3_variants;
 pub const gm3Symbol = gmk.gm3Symbol;
 pub const v3Of = gmk.v3Of;
 pub const gmV3 = gmk.gmV3;
+pub const hinted = gmk.hinted;
 pub const v3_default = gmk.v3_default;
 pub const gmTuned2 = gmk.gmTuned2;
 pub const gm2WidthsOk = gmk.gm2WidthsOk;
@@ -194,7 +195,18 @@ pub const Functions = struct {
         };
         f.gm2_dn = try gmResolve(x3gm, gm2DnSymbol(0), gm2Shape(1, 1, dn_tiles[0]), optin);
         f.gm2_gu2 = try gmResolve(x3gm3, gm2GuSymbol(2, gu2_cfg), gm2Shape(2, 2, gu_tiles[gu2_cfg]), optin);
-        inline for (v3_variants, 0..) |v, i| f.gm3[i] = try gmResolve(x3gm3, gm3Symbol(v), gm2Shape(v.mats, v.xm, v.t), optin);
+        inline for (v3_variants, 0..) |v, i| {
+            const shape = gm2Shape(v.mats, v.xm, v.t);
+            const name = gm3Symbol(v);
+            if (v.ahead == 0) {
+                f.gm3[i] = try gmResolve(x3gm3, name, shape, optin);
+            } else if (try x3gm3.optionalFunction(name)) |fun| {
+                f.gm3[i] = try gmResolved(fun, name, shape, optin);
+            } else {
+                // A pre-change image remains loadable. Zero occupancy prevents dispatch to either hinted entry.
+                f.gm3[i] = .{ .f = f.gm3[0].f, .threads = shape.threads, .smem = shape.smem, .per_sm = 0 };
+            }
+        }
         f.gm_plan = try x3gm_plan.function("_ZN15dsv41_x3gm_plan11plan_kernelEPKiiiiPiS2_S2_S2_S2_");
         f.gm_rot = .{ .{ try x3gm.function(gm_sym.rot_bf16_1), try x3gm.function(gm_sym.rot_bf16_2) }, .{ try x3gm.function(gm_sym.rot_f16_1), try x3gm.function(gm_sym.rot_f16_2) } };
         return f;
@@ -214,7 +226,10 @@ pub fn fitShared(f: cuda.Function, name: []const u8, bytes: u32, optin: u32) !bo
 
 /// x3gm.cu launch<>'s first call: the shared memory attribute, then the CTAs an SM it allows (0: does not fit).
 fn gmResolve(m: cuda.Module, name: [:0]const u8, shape: GmShape, optin: u32) !Gm {
-    const f = try m.function(name);
+    return gmResolved(try m.function(name), name, shape, optin);
+}
+
+fn gmResolved(f: cuda.Function, name: [:0]const u8, shape: GmShape, optin: u32) !Gm {
     const ok = try fitShared(f, name, shape.smem, optin);
     return .{ .f = f, .threads = shape.threads, .smem = shape.smem, .per_sm = if (ok) try f.occupancy(shape.threads, shape.smem) else 0 };
 }
@@ -326,6 +341,7 @@ pub const Ops = struct {
     f: *const Functions,
     s: cuda.Stream,
     sms: usize,
+    gm_ahead: u32 = 0,
 
     /// x3ld (expert_loads.grouped): Z of every (mat, split, live member row, column), upstream's bits.
     pub fn x3ld(o: Ops, g: Grouped, nt: u32, pd: u32, probe: u32, pdl: bool) !void {
