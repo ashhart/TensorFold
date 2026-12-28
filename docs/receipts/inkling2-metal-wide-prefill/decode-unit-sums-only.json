@@ -1,0 +1,313 @@
+{ "branch-1": [
+{ "label": "head-1",
+"prompt": "fibonacci-raw", "temperature": 0.0,
+"tokens": 256, "thinking": "not applicable",
+"thinking_off_requested": false, "thinking_switch": null,
+"thinking_applicable": null, "decode_tps_median": 28.135588340149106,
+"decode_tps_all": [ 28.2,
+28.13, 28.14
+], "ttft_s_median": 0.06611099978908896,
+"prompt_ttft_tps_median": 226.891, "prefill_tps_median": 226.891,
+"itl_mean_ms_median": 35.542, "itl_p50_ms_median": 35.401,
+"itl_p95_ms_median": 37.918, "tpot_ms_median": 35.542,
+"chunk_tpot_estimate_ms_median": 35.542, "round_gap_p50_ms_median": 35.401,
+"round_gap_p95_ms_median": 37.918, "tokens_per_chunk_median": 1.0,
+"headers_s_median": 0.001, "first_payload_s_median": 0.066,
+"first_content_s_median": 0.066, "first_reasoning_s_median": null,
+"first_tool_s_median": null, "first_output_s_median": 0.066,
+"last_output_s_median": 9.129, "evidence": [
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null }
+], "sample": "\n\nsobes.tech AI\n\nAnswer from AI\n\nThe Fibonacci sequence is a series of numbers where each subsequent number is the sum of the two previous ones. The first two n",
+"deprecated_keys": { "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+"aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time" }
+}, {
+"label": "head-1", "prompt": "gpu-chat-no-think",
+"temperature": 0.0, "tokens": 256,
+"thinking": "off requested (unverified)", "thinking_off_requested": true,
+"thinking_switch": null, "thinking_applicable": null,
+"decode_tps_median": 28.414789458419904, "decode_tps_all": [
+28.41, 28.45,
+28.38 ],
+"ttft_s_median": 0.1427065832540393, "prompt_ttft_tps_median": 217.229,
+"prefill_tps_median": 217.229, "itl_mean_ms_median": null,
+"itl_p50_ms_median": null, "itl_p95_ms_median": null,
+"tpot_ms_median": null, "chunk_tpot_estimate_ms_median": 35.193,
+"round_gap_p50_ms_median": 35.845, "round_gap_p95_ms_median": 37.898,
+"tokens_per_chunk_median": 1.02, "headers_s_median": 0.001,
+"first_payload_s_median": 0.001, "first_content_s_median": null,
+"first_reasoning_s_median": 0.143, "first_tool_s_median": null,
+"first_output_s_median": 0.143, "last_output_s_median": 9.117,
+"evidence": [ {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+} ],
+"sample": "", "deprecated_keys": {
+"prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time", "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+} }
+], "branch-2": [
+{ "label": "head-2",
+"prompt": "fibonacci-raw", "temperature": 0.0,
+"tokens": 256, "thinking": "not applicable",
+"thinking_off_requested": false, "thinking_switch": null,
+"thinking_applicable": null, "decode_tps_median": 28.163351727852746,
+"decode_tps_all": [ 28.15,
+28.16, 28.21
+], "ttft_s_median": 0.06718554208055139,
+"prompt_ttft_tps_median": 223.262, "prefill_tps_median": 223.262,
+"itl_mean_ms_median": 35.507, "itl_p50_ms_median": 35.481,
+"itl_p95_ms_median": 37.826, "tpot_ms_median": 35.507,
+"chunk_tpot_estimate_ms_median": 35.507, "round_gap_p50_ms_median": 35.481,
+"round_gap_p95_ms_median": 37.826, "tokens_per_chunk_median": 1.0,
+"headers_s_median": 0.001, "first_payload_s_median": 0.067,
+"first_content_s_median": 0.067, "first_reasoning_s_median": null,
+"first_tool_s_median": null, "first_output_s_median": 0.067,
+"last_output_s_median": 9.123, "evidence": [
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null }
+], "sample": "\n\nsobes.tech AI\n\nAnswer from AI\n\nThe Fibonacci sequence is a series of numbers where each subsequent number is the sum of the two previous ones. The first two n",
+"deprecated_keys": { "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+"aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time" }
+}, {
+"label": "head-2", "prompt": "gpu-chat-no-think",
+"temperature": 0.0, "tokens": 256,
+"thinking": "off requested (unverified)", "thinking_off_requested": true,
+"thinking_switch": null, "thinking_applicable": null,
+"decode_tps_median": 28.497635528316884, "decode_tps_all": [
+28.5, 28.5,
+28.47 ],
+"ttft_s_median": 0.14289954211562872, "prompt_ttft_tps_median": 216.936,
+"prefill_tps_median": 216.936, "itl_mean_ms_median": null,
+"itl_p50_ms_median": null, "itl_p95_ms_median": null,
+"tpot_ms_median": null, "chunk_tpot_estimate_ms_median": 35.091,
+"round_gap_p50_ms_median": 35.748, "round_gap_p95_ms_median": 37.825,
+"tokens_per_chunk_median": 1.02, "headers_s_median": 0.001,
+"first_payload_s_median": 0.001, "first_content_s_median": null,
+"first_reasoning_s_median": 0.143, "first_tool_s_median": null,
+"first_output_s_median": 0.143, "last_output_s_median": 9.091,
+"evidence": [ {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+} ],
+"sample": "", "deprecated_keys": {
+"prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time", "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+} }
+], "main-1": [
+{ "label": "base-1",
+"prompt": "fibonacci-raw", "temperature": 0.0,
+"tokens": 256, "thinking": "not applicable",
+"thinking_off_requested": false, "thinking_switch": null,
+"thinking_applicable": null, "decode_tps_median": 28.145445933135175,
+"decode_tps_all": [ 28.13,
+28.15, 28.15
+], "ttft_s_median": 0.067136290948838,
+"prompt_ttft_tps_median": 223.426, "prefill_tps_median": 223.426,
+"itl_mean_ms_median": 35.53, "itl_p50_ms_median": 35.386,
+"itl_p95_ms_median": 37.858, "tpot_ms_median": 35.53,
+"chunk_tpot_estimate_ms_median": 35.53, "round_gap_p50_ms_median": 35.386,
+"round_gap_p95_ms_median": 37.858, "tokens_per_chunk_median": 1.0,
+"headers_s_median": 0.001, "first_payload_s_median": 0.067,
+"first_content_s_median": 0.067, "first_reasoning_s_median": null,
+"first_tool_s_median": null, "first_output_s_median": 0.067,
+"last_output_s_median": 9.128, "evidence": [
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null }
+], "sample": "\n\nsobes.tech AI\n\nAnswer from AI\n\nThe Fibonacci sequence is a series of numbers where each subsequent number is the sum of the two previous ones. The first two n",
+"deprecated_keys": { "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+"aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time" }
+}, {
+"label": "base-1", "prompt": "gpu-chat-no-think",
+"temperature": 0.0, "tokens": 256,
+"thinking": "off requested (unverified)", "thinking_off_requested": true,
+"thinking_switch": null, "thinking_applicable": null,
+"decode_tps_median": 28.3753521066472, "decode_tps_all": [
+28.43, 28.38,
+28.33 ],
+"ttft_s_median": 0.14362062513828278, "prompt_ttft_tps_median": 215.846,
+"prefill_tps_median": 215.846, "itl_mean_ms_median": null,
+"itl_p50_ms_median": null, "itl_p95_ms_median": null,
+"tpot_ms_median": null, "chunk_tpot_estimate_ms_median": 35.242,
+"round_gap_p50_ms_median": 35.902, "round_gap_p95_ms_median": 37.988,
+"tokens_per_chunk_median": 1.02, "headers_s_median": 0.001,
+"first_payload_s_median": 0.001, "first_content_s_median": null,
+"first_reasoning_s_median": 0.144, "first_tool_s_median": null,
+"first_output_s_median": 0.144, "last_output_s_median": 9.131,
+"evidence": [ {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+} ],
+"sample": "", "deprecated_keys": {
+"prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time", "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+} }
+], "main-2": [
+{ "label": "base-2",
+"prompt": "fibonacci-raw", "temperature": 0.0,
+"tokens": 256, "thinking": "not applicable",
+"thinking_off_requested": false, "thinking_switch": null,
+"thinking_applicable": null, "decode_tps_median": 28.342108496742956,
+"decode_tps_all": [ 28.33,
+28.34, 28.35
+], "ttft_s_median": 0.06612037494778633,
+"prompt_ttft_tps_median": 226.859, "prefill_tps_median": 226.859,
+"itl_mean_ms_median": 35.283, "itl_p50_ms_median": 35.256,
+"itl_p95_ms_median": 37.59, "tpot_ms_median": 35.283,
+"chunk_tpot_estimate_ms_median": 35.283, "round_gap_p50_ms_median": 35.256,
+"round_gap_p95_ms_median": 37.59, "tokens_per_chunk_median": 1.0,
+"headers_s_median": 0.0, "first_payload_s_median": 0.066,
+"first_content_s_median": 0.066, "first_reasoning_s_median": null,
+"first_tool_s_median": null, "first_output_s_median": 0.066,
+"last_output_s_median": 9.063, "evidence": [
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null },
+{ "prompt_tokens": 15,
+"cached_tokens": 0, "tokens": 256,
+"cache_state": "cold", "complete": true,
+"token_sha": "6667e139c86e", "token_sha256": "6667e139c86e095190dde6b55a2f08bb49dad0025c22f5919cc7451bc83de8a3",
+"output_sha256": "1f8c913de646dd5b86ad7b570da45979ba7a1d88ac3d5e887c544acf0b241568", "completion": "truncated",
+"tool_sha256": null }
+], "sample": "\n\nsobes.tech AI\n\nAnswer from AI\n\nThe Fibonacci sequence is a series of numbers where each subsequent number is the sum of the two previous ones. The first two n",
+"deprecated_keys": { "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+"aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time" }
+}, {
+"label": "base-2", "prompt": "gpu-chat-no-think",
+"temperature": 0.0, "tokens": 256,
+"thinking": "off requested (unverified)", "thinking_off_requested": true,
+"thinking_switch": null, "thinking_applicable": null,
+"decode_tps_median": 28.527793299715483, "decode_tps_all": [
+28.56, 28.53,
+28.5 ],
+"ttft_s_median": 0.14322087494656444, "prompt_ttft_tps_median": 216.449,
+"prefill_tps_median": 216.449, "itl_mean_ms_median": null,
+"itl_p50_ms_median": null, "itl_p95_ms_median": null,
+"tpot_ms_median": null, "chunk_tpot_estimate_ms_median": 35.054,
+"round_gap_p50_ms_median": 35.704, "round_gap_p95_ms_median": 37.777,
+"tokens_per_chunk_median": 1.02, "headers_s_median": 0.001,
+"first_payload_s_median": 0.001, "first_content_s_median": null,
+"first_reasoning_s_median": 0.143, "first_tool_s_median": null,
+"first_output_s_median": 0.143, "last_output_s_median": 9.08,
+"evidence": [ {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+}, {
+"prompt_tokens": 31, "cached_tokens": 0,
+"tokens": 256, "cache_state": "cold",
+"complete": true, "token_sha": "0fe555cf579a",
+"token_sha256": "0fe555cf579a50a145d73599b87005bf2c4bc44753aaa7841f94f1a79d024070", "output_sha256": "147de8d2a4f89567bdf9a118356a06c388ea0f722dd8bbcdac85efd105716bc1",
+"completion": "truncated", "tool_sha256": null
+} ],
+"sample": "", "deprecated_keys": {
+"prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time", "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+} }
+] }
