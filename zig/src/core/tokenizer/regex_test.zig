@@ -83,6 +83,24 @@ test "Ling's pre-tokenizer pattern: possessive quantifiers never give back, as t
     try std.testing.expectError(error.UnsupportedRegex, Regex.compile(a, "(?:a?)++"));
 }
 
+test "Oniguruma hex bytes form one UTF-8 character before quantifiers and ranges" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const re = try Regex.compile(a, "\\xC3\\xA9+|[\\xE2\\x80\\x80-\\xE2\\x80\\x8A]|\\xF0\\x9F\\x8C\\x8D|\\x21\\x{E9}");
+    const got = try splitAll(&re, "caféé\u{2009}\u{1F30D}!é");
+    defer std.testing.allocator.free(got);
+    try expectPieces(&.{ "éé", "\u{2009}", "\u{1F30D}", "!é" }, got);
+
+    const short = try Regex.compile(a, "\\xAq");
+    const line = try splitAll(&short, "\nq");
+    defer std.testing.allocator.free(line);
+    try expectPieces(&.{"\nq"}, line);
+
+    for ([_][]const u8{ "\\xC3", "[\\xC3]", "\\x80", "\\xC3\\x41", "\\xF0\\x9F" }) |bad|
+        try std.testing.expectError(error.UnsupportedRegex, Regex.compile(a, bad));
+}
+
 test "counted repetition, ranges and refusals" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
