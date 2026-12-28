@@ -37,15 +37,18 @@ pub fn shown(a: Allocator, tools: ?Value) Allocator.Error!?Value {
     return if (kept.items.len > 0) Value{ .array = kept.items } else null;
 }
 
-fn spec(tools: ?Value, name: []const u8) ?Value {
-    const list = tools orelse return null;
-    if (list != .array) return null;
+fn offered(a: Allocator, tools: ?Value) Allocator.Error!std.StringHashMapUnmanaged(Value) {
+    var out: std.StringHashMapUnmanaged(Value) = .empty;
+    errdefer out.deinit(a);
+    const list = tools orelse return out;
+    if (list != .array) return out;
     for (list.array) |tool| {
         const f = function(tool) orelse continue;
-        const n = f.get("name") orelse continue;
-        if (n == .string and std.mem.eql(u8, n.string, name)) return f;
+        const n = f.strField("name") orelse continue;
+        const entry = try out.getOrPut(a, n);
+        if (!entry.found_existing) entry.value_ptr.* = f;
     }
-    return null;
+    return out;
 }
 
 /// A referenced tool as text: its name, description and parameters as a template's ``tojson`` writes them.
@@ -68,10 +71,19 @@ pub fn resolve(cx: *Cx, messages: Value, tools: ?Value, template_reads: bool) er
         if (m.get("content")) |c| if (hasReference(c)) break;
     } else return messages;
     const a = cx.a;
+    var specs = try offered(a, tools);
+    defer specs.deinit(a);
+    var cache: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer cache.deinit(a);
+    var expanded: usize = 0;
+    var references: usize = 0;
     const out = try a.dupe(Value, messages.array);
     for (out) |*slot| {
         const content = slot.get("content") orelse continue;
         if (!hasReference(content)) continue;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(a);
+        var count: usize = 0;
         var parts: std.ArrayList(Value) = .empty;
         var texts: std.ArrayList([]const u8) = .empty;
         for (content.array) |part| {
@@ -80,15 +92,28 @@ pub fn resolve(cx: *Cx, messages: Value, tools: ?Value, template_reads: bool) er
                 if (part.typeIs("text")) if (part.get("text")) |t| if (t == .string) try texts.append(a, t.string);
                 continue;
             }
+            count += 1;
+            references += 1;
+            if (count > @import("messages.zig").max_tool_references or references > @import("messages.zig").max_request_tool_references) return cx.refuse("too many tool references (64 per message, 1024 per request)");
             const n = part.get("name") orelse Value.null;
             if (n != .string or n.string.len == 0) return cx.refuse("a tool_reference part must name a tool");
             const name = n.string;
-            const f = spec(tools, name) orelse return cx.fail(.request, "Tool reference '{s}' not found in available tools", .{name});
+            const unique = try seen.getOrPut(a, name);
+            if (unique.found_existing) continue;
+            const f = specs.get(name) orelse return cx.fail(.request, "Tool reference '{s}' not found in available tools", .{name});
+            const cached = try cache.getOrPut(a, name);
+            if (!cached.found_existing) cached.value_ptr.* = if (template_reads)
+                try json.stringify(a, f, .{ .ascii = false })
+            else
+                try spelled(a, f);
+            const text = cached.value_ptr.*;
+            if (text.len >= 8 << 20 or expanded > (8 << 20) - text.len - 1)
+                return cx.refuse("expanded tool references exceed 8 MiB");
+            expanded += text.len + 1;
             if (template_reads) {
                 try parts.append(a, part);
                 continue;
             }
-            const text = try spelled(a, f);
             try parts.append(a, try textPart(a, text));
             try texts.append(a, text);
         }

@@ -9,6 +9,9 @@ const audio = @import("audio.zig");
 const Value = json.Value;
 const Cx = errors.Cx;
 
+pub const max_tool_references = 64;
+pub const max_request_tool_references = 1024;
+
 const roles = [_][]const u8{ "system", "developer", "user", "assistant", "tool" };
 
 fn isRole(role: ?Value) bool {
@@ -92,6 +95,7 @@ fn imagePart(cx: *Cx, part: Value, kind: []const u8) errors.Refused!Value {
 const prompt_budget = @import("prompt_budget.zig");
 
 pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_user_after_tool: bool, media: Media) errors.Refused!Value {
+    var tool_references: usize = 0;
     try prompt_budget.check(cx, messages, late_system);
     const images = media.images;
     const list = messages orelse return cx.refuse("messages must be a non-empty list");
@@ -111,6 +115,7 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
             var text: std.ArrayList(u8) = .empty;
             var parts: std.ArrayList(Value) = .empty; // with images or in a tool result: text and other parts in order
             var has_reference = false;
+            var references: usize = 0;
             var has_image = false;
             const tool = std.mem.eql(u8, role.?.string, "tool");
             for (content.?.array, 0..) |part, part_index| {
@@ -150,6 +155,10 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                     continue;
                 }
                 if (tool and std.mem.eql(u8, kind, "tool_reference")) {
+                    references += 1;
+                    tool_references += 1;
+                    if (references > max_tool_references or tool_references > max_request_tool_references)
+                        return cx.refuse("too many tool references (64 per message, 1024 per request)");
                     const name = part.get("name") orelse Value.null;
                     if (name != .string or name.string.len == 0) return cx.refuse("a tool_reference part must name a tool");
                     const ref = try json.newObject(cx.a);

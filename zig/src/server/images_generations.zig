@@ -297,7 +297,7 @@ pub fn generateWithRefs(srv: *Server, c: *Conn, cx: *Cx, plan: Plan, seed: u64, 
     if (result.reason == .failed) {
         // the mailbox frees its own buffer as this function returns: the message is copied into the request's arena
         const why = if (box.message.len > 0) cx.a.dupe(u8, box.message) catch "the image generation failed" else "the image generation failed";
-        return cx.fail(.server, "{s}", .{why});
+        return cx.fail(if (std.mem.eql(u8, why, "InvalidReferenceImage")) .request else .server, "{s}", .{why});
     }
     if (result.reason == .cancelled) return cx.fail(.capacity, "the image generation was cancelled", .{});
 }

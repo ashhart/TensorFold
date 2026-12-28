@@ -239,6 +239,10 @@ pub const GgufText = struct {
             if (span[1] > span[0]) {
                 const seg = try dt.encodeSegment(a, s[span[0]..span[1]], false, &at_start);
                 defer a.free(seg);
+                for (seg) |id| if (dt.isSpecial(id)) {
+                    problem.* = "request text formed a GGUF control token";
+                    return error.Template;
+                };
                 try out.appendSlice(a, seg);
             }
             pos = span[1];

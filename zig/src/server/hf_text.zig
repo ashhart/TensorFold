@@ -68,6 +68,7 @@ pub const HfText = struct {
     clear_thinking: ?bool = null, // GLM-5.3's, given to its template on every render (``glmClearThinking``)
     muse_schema: bool = false, // Muse Glimmer: its template is given a json ``response_format`` (muse_schema.zig)
     tool_source: []const u8 = "",
+    combined_source: []const u8 = "",
     compiled: ?template.Compiled = null,
     tool_compiled: ?template.Compiled = null,
     specials: std.json.Value = .null,
@@ -188,6 +189,8 @@ pub const HfText = struct {
             t.tool_source = "";
             t.schema_prompt = try schemaPrompt(@import("sys").environment.rawText("TF_DSV41_SCHEMA_PROMPT"));
         }
+        const main_source = partsFn(t)[0];
+        t.combined_source = if (t.tool_source.len > 0) try std.mem.concat(a, u8, &.{ main_source, " ", t.tool_source }) else main_source;
         t.specials = try specialsOf(a, config);
         t.eos = t.eosIds(a, model_config, generation, config, t.tok.id_to_token.tokens.items.len) catch |e| {
             if (e == error.OutOfMemory) return e;
@@ -356,9 +359,7 @@ pub const HfText = struct {
     }
 
     fn sourceFn(ctx: *anyopaque) []const u8 {
-        const t = self(ctx);
-        const source = partsFn(ctx)[0];
-        return if (t.tool_source.len > 0) std.mem.concat(t.arena.allocator(), u8, &.{ source, " ", t.tool_source }) catch source else source;
+        return self(ctx).combined_source;
     }
     /// Every template a render may choose, default then tool_use, as held: nothing allocated.
     fn partsFn(ctx: *anyopaque) [2][]const u8 {

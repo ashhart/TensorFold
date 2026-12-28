@@ -262,3 +262,42 @@ test "deferred tools: a Messages request loads a tool by reference, count_tokens
         try t.expect(!script.seen);
     }
 }
+
+test "deferred tools: duplicate references share one definition and expansion is bounded" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    const tools = try parse(a, tools_src);
+    const history = try parse(a, "[{\"role\":\"tool\",\"content\":[{\"type\":\"tool_reference\",\"name\":\"off\"},{\"type\":\"tool_reference\",\"name\":\"off\"}]}]");
+    const out = try deferred_tools.resolve(&cx, history, tools, false);
+    try t.expectEqualStrings(off_text, out.array[0].strField("content").?);
+    const part = history.array[0].get("content").?.array[0];
+    const parts = try a.alloc(Value, 65);
+    @memset(parts, part);
+    try history.array[0].object.put(a, "content", .{ .array = parts });
+    for ([_]bool{ false, true }) |native| try t.expectError(error.Refused, deferred_tools.resolve(&cx, history, tools, native));
+    try t.expectError(error.Refused, messages.normalize(&cx, history, "", false));
+    var bytes: @import("slide_forget_test.zig").ByteText = .{};
+    var script: Script = .{};
+    const srv = try Server.init(t.allocator, t.io, script.engine(), bytes.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    const body = try json.newObject(a);
+    try body.put(a, "messages", history);
+    try body.put(a, "tools", tools);
+    const reply = try exchange(srv, "/v1/chat/completions", try json.stringify(a, .{ .object = body }, .{}));
+    defer t.allocator.free(reply.body);
+    try t.expectEqual(@as(u16, 400), reply.status);
+    try t.expect(!script.seen);
+    try history.array[0].object.put(a, "content", .{ .array = parts[0..64] });
+    const many = try a.alloc(Value, 17);
+    @memset(many, history.array[0]);
+    try t.expectError(error.Refused, deferred_tools.resolve(&cx, .{ .array = many }, tools, false));
+    try history.array[0].object.put(a, "content", .{ .array = parts[0..1] });
+    const desc = try a.alloc(u8, 8 << 20);
+    @memset(desc, 'x');
+    try tools.array[1].get("function").?.object.put(a, "description", .{ .string = desc });
+    for ([_]bool{ false, true }) |native| try t.expectError(error.Refused, deferred_tools.resolve(&cx, history, tools, native));
+    try tools.array[1].get("function").?.object.put(a, "description", .{ .string = desc[0 .. 512 << 10] });
+    for ([_]bool{ false, true }) |native| try t.expectError(error.Refused, deferred_tools.resolve(&cx, .{ .array = many }, tools, native));
+}

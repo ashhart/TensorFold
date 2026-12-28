@@ -283,7 +283,7 @@ fn strMethod(rt: *Rt, s: v.Str, name: []const u8, pos: []const Value, kw: []cons
     if (eq(u8, name, "find") or eq(u8, name, "rfind") or eq(u8, name, "index") or eq(u8, name, "rindex")) {
         const b = try bind(rt, "find", &.{ "sub", "start", "end" }, 1, pos, kw);
         const at = try find(rt, t, try str(rt, b[0].?, "find arg"), b[1], b[2], name[0] == 'r');
-        if (at < 0 and (name[0] == 'i' or name[1] == 'i')) return rt.fail("substring not found", .{});
+        if (at < 0 and (eq(u8, name, "index") or eq(u8, name, "rindex"))) return rt.fail("substring not found", .{});
         return .{ .int = at };
     }
     if (eq(u8, name, "count")) {
