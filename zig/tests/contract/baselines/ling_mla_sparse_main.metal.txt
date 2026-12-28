@@ -1,0 +1,143 @@
+// Main's sparse MLA attention before the keys of eight heads were loaded at once: four heads, one block at a time.
+#include <metal_stdlib>
+using namespace metal;
+
+struct LingCsaRow {
+    uint slot;
+    uint pos;
+};
+
+struct LingCsaArgs {
+    device bfloat* mla_cache;    // [slots, slot_keys, 576]
+    device bfloat* idx_k_cache;  // [slots, max_blocks, 128]
+    device bfloat* idx_raw_k;    // [slots, 32, 128] (8-block ring, safe under draft rollback)
+    device bfloat* idx_raw_g;    // [slots, 32, 128]
+    device float* idx_raw_cs;    // [slots, 8, 64] (block-start cos/sin ring)
+    uint slot_keys;
+    uint max_blocks;
+    uint rows;
+    uint ratio;                  // 4
+    uint budget;                 // 512 (index_topk / ratio)
+    uint idx_heads;              // 32
+    uint idx_dim;                // 128
+    uint heads;                  // 64 MLA heads
+    uint q_stride;               // 64 * 192
+    uint max_scored_blocks;      // stride of scores buffer per row
+    uint k_norm_layernorm;       // 1 = LayerNorm, 0 = RMSNorm
+    uint weighted_pooling;       // 1 = wk_gate + wk_gate_ape softmax, 0 = mean
+    float k_norm_eps;
+    float mla_scale;
+};
+
+[[kernel, max_total_threads_per_threadgroup(128)]] void tf_ling_mla_sparse_attend(
+    const device bfloat* q [[buffer(0)]],            // [rows, q_stride]
+    const device float* qlat [[buffer(1)]],          // [rows, heads, 512]
+    const device LingCsaRow* mrows [[buffer(2)]],    // [rows]
+    const device uint* top_blocks [[buffer(3)]],     // [rows, budget]
+    const device uint* top_counts [[buffer(4)]],     // [rows]
+    device float* olat [[buffer(5)]],                // [rows, heads, 512]
+    constant LingCsaArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    constexpr uint LAT = 512u, KEY = 576u, NOPE = 128u, QD = 192u;
+    threadgroup bfloat kbuf[4u * KEY]; // 4,608 B: 4 consecutive keys loaded cooperatively
+
+    const uint row = tg.y;
+    const uint hl = tg.x * 4u + sg;
+    if (row >= a.rows) return;
+    const bool live = hl < a.heads;
+    const LingCsaRow mr = mrows[row];
+    const uint total_vis = mr.pos + 1u;
+    const uint sel_blks = top_counts[row];
+    const bool sparse = (sel_blks > 0u);
+    const uint n_complete = total_vis / a.ratio;
+    const uint n_blks = sparse ? sel_blks : n_complete;
+    const uint trail_start = n_complete * a.ratio;
+    const uint trail_n = total_vis - trail_start;
+
+    const device bfloat* keys = a.mla_cache + ulong(mr.slot) * ulong(a.slot_keys) * KEY;
+    const device uint* row_blks = top_blocks + ulong(row) * a.budget;
+
+    // Each lane holds 16 latent dims (lane*16..lane*16+15) and 2 rope dims (lane*2..lane*2+1).
+    float qv[16], o[16];
+    float qr0 = 0.0f, qr1 = 0.0f;
+    if (live) {
+        const device float* ql = qlat + (ulong(row) * a.heads + hl) * LAT + lane * 16u;
+        const device bfloat* qr = q + ulong(row) * a.q_stride + hl * QD + NOPE + lane * 2u;
+        for (uint j = 0u; j < 16u; ++j) { qv[j] = ql[j]; o[j] = 0.0f; }
+        qr0 = float(qr[0]);
+        qr1 = float(qr[1]);
+    } else {
+        for (uint j = 0u; j < 16u; ++j) { qv[j] = 0.0f; o[j] = 0.0f; }
+    }
+
+    float m_max = -INFINITY;
+    float l_sum = 0.0f;
+    const uint tid = sg * 32u + lane;
+
+    // 1. Process all complete 4-token blocks (either selected top-K or all complete blocks).
+    for (uint bi = 0u; bi < n_blks; ++bi) {
+        const uint blk = sparse ? row_blks[bi] : bi;
+        const ulong base_k = ulong(blk) * 4u * KEY;
+        // 4 * 576 = 2304 bfloat = 576 uint2 (4 bf16 each); 128 threads -> 4.5 iterations.
+        const device uint2* src = (const device uint2*)(keys + base_k);
+        threadgroup uint2* dst = (threadgroup uint2*)kbuf;
+        for (uint u = tid; u < 576u; u += 128u) dst[u] = src[u];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (live) {
+            for (uint t = 0u; t < 4u; ++t) {
+                const threadgroup bfloat* kt = kbuf + t * KEY;
+                const threadgroup bfloat* kl = kt + lane * 16u;
+                float dot = 0.0f;
+                for (uint j = 0u; j < 16u; ++j) dot = fma(qv[j], float(kl[j]), dot);
+                dot = fma(qr0, float(kt[LAT + lane * 2u]), dot);
+                dot = fma(qr1, float(kt[LAT + lane * 2u + 1u]), dot);
+                const float s = simd_sum(dot) * a.mla_scale;
+                const float m_new = max(m_max, s);
+                const float alpha = (m_max == -INFINITY) ? 0.0f : precise::exp(m_max - m_new);
+                const float p = precise::exp(s - m_new);
+                l_sum = fma(l_sum, alpha, p);
+                for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], alpha, p * float(kl[j]));
+                m_max = m_new;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // 2. Process the trailing incomplete block (0..3 tokens at [trail_start .. total_vis - 1]).
+    if (trail_n > 0u) {
+        const ulong base_k = ulong(trail_start) * KEY;
+        const uint total_u2 = trail_n * (KEY / 4u);
+        const device uint2* src = (const device uint2*)(keys + base_k);
+        threadgroup uint2* dst = (threadgroup uint2*)kbuf;
+        for (uint u = tid; u < total_u2; u += 128u) dst[u] = src[u];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (live) {
+            for (uint t = 0u; t < trail_n; ++t) {
+                const threadgroup bfloat* kt = kbuf + t * KEY;
+                const threadgroup bfloat* kl = kt + lane * 16u;
+                float dot = 0.0f;
+                for (uint j = 0u; j < 16u; ++j) dot = fma(qv[j], float(kl[j]), dot);
+                dot = fma(qr0, float(kt[LAT + lane * 2u]), dot);
+                dot = fma(qr1, float(kt[LAT + lane * 2u + 1u]), dot);
+                const float s = simd_sum(dot) * a.mla_scale;
+                const float m_new = max(m_max, s);
+                const float alpha = (m_max == -INFINITY) ? 0.0f : precise::exp(m_max - m_new);
+                const float p = precise::exp(s - m_new);
+                l_sum = fma(l_sum, alpha, p);
+                for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], alpha, p * float(kl[j]));
+                m_max = m_new;
+            }
+        }
+    }
+
+    if (live) {
+        const float inv = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
+        device float* dst = olat + (ulong(row) * a.heads + hl) * LAT + lane * 16u;
+        for (uint j = 0u; j < 16u; ++j) dst[j] = o[j] * inv;
+    }
+}
