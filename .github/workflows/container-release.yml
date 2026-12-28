@@ -52,6 +52,12 @@ jobs:
           REQUEST_PUBLISH: ${{ github.event_name == 'release' || inputs.publish == true }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$REQUEST_PUBLISH" = true ]; then
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/tags/v*) ;;
+              *) echo 'A dispatched publish runs from main or a release tag only' >&2; exit 1 ;;
+            esac
+          fi
           if [ -z "$TAG" ]; then
             TAG="v$(awk -F= '/^ARG TENSORFOLD_VERSION=/{print $2}' Dockerfile)"
           fi
@@ -192,8 +198,11 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    if: needs.prepare.outputs.publish == 'true'
+    if: >-
+      needs.prepare.outputs.publish == 'true' && (github.event_name == 'release' ||
+      github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
+    environment: container-release
     timeout-minutes: 5
     permissions:
       packages: write

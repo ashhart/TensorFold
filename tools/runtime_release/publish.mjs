@@ -6,6 +6,7 @@ import { findRelease, ensureAsset, officialAsset, request, versionTag } from './
 import { signCatalog, trust, hash } from './crypto.mjs';
 import { canonical, mergeCatalog, verifyCatalog } from './contract.mjs';
 import { archiveOperation, verifyPrepared } from './prepare.mjs';
+import { takeSigningKey } from './secrets.mjs';
 export async function verifyHostedPackage(pkg, network) {
   const bytes = await request(pkg.url, { ...network, limit: pkg.bytes });
   if (bytes.length !== pkg.bytes || hash(bytes) !== pkg.sha256) throw new Error('Hosted runtime archive hash mismatch.');
@@ -16,7 +17,15 @@ export async function verifyHostedPackage(pkg, network) {
     await archiveOperation('inventory', pkg.version, directory);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
-export async function publish(directory, { privateKey, network, publicKey = trust.ed25519PublicKey,
+export async function upload(directory, { network, publicKey = trust.ed25519PublicKey, verifyPreparedImpl = verifyPrepared } = {}) {
+  const status = JSON.parse(await readFile(path.join(directory, 'status.json')));
+  versionTag(`v${status.version}`);
+  if (status.state !== 'prepared') return { state: status.state, version: status.version, uploaded: false };
+  const pkg = await verifyPreparedImpl(directory, status.version, publicKey);
+  await ensureAsset(await findRelease(`v${status.version}`, network), pkg, path.join(directory, `${pkg.id}.tar.gz`), network);
+  return { state: 'uploaded', version: status.version, uploaded: true };
+}
+export async function publish(directory, { privateKey, network, publicKey = trust.ed25519PublicKey, uploadAsset = true,
   verifyPreparedImpl = verifyPrepared, verifyHosted = verifyHostedPackage, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const status = JSON.parse(await readFile(path.join(directory, 'status.json')));
   versionTag(`v${status.version}`);
@@ -33,8 +42,7 @@ export async function publish(directory, { privateKey, network, publicKey = trus
   if (!pkg) {
     if (status.state !== 'prepared') throw new Error('The selected runtime disappeared from the signed feed.');
     pkg = await verifyPreparedImpl(directory, status.version, publicKey);
-    const release = await findRelease(`v${status.version}`, network);
-    await ensureAsset(release, pkg, path.join(directory, `${pkg.id}.tar.gz`), network);
+    if (uploadAsset) await ensureAsset(await findRelease(`v${status.version}`, network), pkg, path.join(directory, `${pkg.id}.tar.gz`), network);
     const remote = await findRelease(`v${status.version}`, network);
     const official = await officialAsset(remote, `${pkg.id}.tar.gz`, network);
     if (hash(official) !== pkg.sha256) throw new Error('Runtime asset was not verified before signing.');
@@ -57,14 +65,17 @@ export async function publish(directory, { privateKey, network, publicKey = trus
   throw new Error('Published runtime feed did not become discoverable live.');
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const [directory, approval] = process.argv.slice(2);
-  if (!directory || approval !== '--publish') throw new Error('Usage: publish.mjs PREPARED_DIRECTORY --publish');
+  const privateKey = takeSigningKey();
+  const [directory, mode] = process.argv.slice(2);
+  if (!directory || !['--publish', '--upload'].includes(mode)) throw new Error('Usage: publish.mjs PREPARED_DIRECTORY --upload|--publish');
+  if (mode === '--upload' && privateKey) throw new Error('The asset upload job must not receive the signing key.');
   try {
-    const result = await publish(path.resolve(directory), {
-      privateKey: process.env.TF_RUNTIME_SIGNING_KEY, network: { token: process.env.GH_TOKEN },
-    });
+    const network = { token: process.env.GH_TOKEN };
+    const result = mode === '--upload' ? await upload(path.resolve(directory), { network })
+      : await publish(path.resolve(directory), { privateKey, network, uploadAsset: false });
     await mkdir(path.resolve(directory), { recursive: true });
-    await writeFile(path.resolve(directory, 'publication.json'), JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
+    const evidence = mode === '--upload' ? 'upload.json' : 'publication.json';
+    await writeFile(path.resolve(directory, evidence), JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
     console.log(JSON.stringify(result));
   } catch { process.exitCode = 1; console.error('Runtime publication failed. Check the release job; no automatic success was recorded.'); }
 }
