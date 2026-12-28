@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const lanes = @import("lanes");
+const config = @import("config.zig");
 const engine = @import("engine.zig");
 const ling_lanes = @import("lanes.zig");
 const tp = @import("tp.zig");
@@ -64,12 +65,24 @@ pub fn admit(o: Options) !void {
     if (o.context > engine.native_window) return error.LingContext;
 }
 
+/// Admit `o` against the global ceiling and the checkpoint's max_position_embeddings before load.
+pub fn admitDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options) !void {
+    try admit(o);
+    var why: config.Why = .{};
+    const c = weights.readConfig(gpa, io, dir, &why) catch |err| {
+        std.log.err("{s}: {s}", .{ dir, why.text() });
+        return err;
+    };
+    if (o.context > c.max_position_embeddings) return error.LingContext;
+}
+
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     _ = kernels; // our own kernels: a captured set is not used
     try admit(o);
     const p = try tp.place(tp.env);
+    if (p.world > 1 and std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
+    try admitDir(gpa, io, dir, o);
     if (p.world == 1) return openRank(gpa, io, ctx, dir, o, p);
-    if (std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
     try cuda.tp_watch.start(io, p.rank, p.world); // each rank's TCP line to rank 0 at NCCL_COMM_ID's port + 1
     return openRank(gpa, io, ctx, dir, o, p) catch |err| {
         cuda.tp_watch.fail(@errorName(err)); // the other ranks stop with this one
@@ -89,9 +102,8 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.* = .{ .gpa = gpa, .e = undefined };
     if (p.world > 1) own.group = try tp.group(io, p);
     errdefer if (own.group) |*g| g.close();
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .group = if (own.group) |*g| g else null });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .context = o.context, .group = if (own.group) |*g| g else null });
     errdefer own.e.deinit();
-    if (o.context > own.e.c.max_position_embeddings) return error.LingContext;
     var peer: ?Peer = null;
     if (own.group) |*g| {
         try tp.roce(g, gpa, io, ctx.d, own.e.stream);
@@ -244,6 +256,53 @@ test "admission: contexts up to the native 1,048,576 positions; one past it is r
     try admit(.{ .context = engine.native_window, .drafts = true });
     try std.testing.expectError(error.LingContext, admit(.{ .context = engine.native_window + 1, .drafts = false }));
     try std.testing.expect(explain(null, error.LingContext) != null and explain(null, error.LingFormat) != null);
+}
+
+test "admission: requested context past checkpoint max_position_embeddings fails before CUDA load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const base_json = try @import("synth.zig").configJson(a, .bf16, 2);
+    const edited = try std.mem.replaceOwned(u8, a, base_json, "\"max_position_embeddings\": 262144", "\"max_position_embeddings\": 32");
+    try std.testing.expect(!std.mem.eql(u8, edited, base_json));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = edited });
+    var why: config.Why = .{};
+    try std.testing.expectEqual(@as(u32, 32), (try weights.readConfig(a, io, dir, &why)).max_position_embeddings);
+    const fake = @import("fake_driver.zig");
+    const d = fake.driver();
+    const ctx = fake.context(&d);
+    // Fail on the first CUDA driver call so any module/weight/buffer load would mask error.LingContext.
+    fake.reset(1, 2);
+    // Even with no safetensors shards on disk, requested context > max_position_embeddings fails immediately.
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 64, .drafts = false }));
+    try std.testing.expectError(error.LingContext, engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(64), .context = 64 }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    // Boundary context=32 passes Engine.init's context gate (even though capacity(32) == 64 > 32) into shard open.
+    try std.testing.expectEqual(@as(usize, 64), capacity(32));
+    try admitDir(a, io, dir, .{ .context = 32, .drafts = false });
+    if (engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(32), .context = 32 })) |e| {
+        e.deinit();
+        return error.TestExpectedError;
+    } else |err| {
+        try std.testing.expect(err != error.LingContext);
+    }
+    const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, head.len, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 64, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectEqual(@as(usize, 0), fake.live());
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 33, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectError(error.LingContext, engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(64), .context = 64 }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, "/nonexistent-ling-dir", null, .{ .context = engine.native_window + 1, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
 }
 
 test "rank 0 admits streams by the smallest room among the other ranks, and names that rank" {
