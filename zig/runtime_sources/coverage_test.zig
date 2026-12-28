@@ -99,11 +99,8 @@ const Checker = struct {
                 .language = @import("metal").types.languageVersion(3, 2),
                 .math_functions = .precise,
             };
-            const allow_mlx = std.mem.eql(u8, path, "kernel_sources.core_fitq2_decode") or std.mem.eql(u8, path, "kernel_sources.core_fitq2_prefill");
             for (self.sets) |set| for (set.origins.items) |origin| {
-                if (!std.mem.eql(u8, origin.text, text)) continue;
-                if (std.meta.eql(origin.options, m32)) return true;
-                if (allow_mlx and std.meta.eql(origin.options, @import("metal").mlx())) return true;
+                if (std.mem.eql(u8, origin.text, text) and std.meta.eql(origin.options, m32)) return true;
             };
             return false;
         }
