@@ -168,7 +168,10 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 
 pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
     const nch = chunksFor(w);
-    const hb = headBlockFor(rows, lw);
+    // A short TP=3 window fits one head block per row and chunk instead of two on GB10.
+    const wide = set.mla_ovn.gb10 and !set.prompt and lw == latent_width and nch == 5 and
+        rows >= 5 and rows <= 7 and heads > heads_tile and heads <= 24;
+    const hb = if (wide) heads_tile_wide else headBlockFor(rows, lw);
     if (fuses(set.mla_ovn, rows, hb, lw, scales, t, true)) return fused(set, stream, qa, cache, scales, t, 0, tokens, counts, out, rows, heads, lw, nch, w, scale, true);
     try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, hb, true);
     try merge(set, stream, p, out, counts, rows, heads, lw, nch, true);

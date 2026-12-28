@@ -8,6 +8,7 @@ const index_mod = @import("cuda_index.zig");
 
 /// The MLA launch choices read once at load: TF_GLM_OVN_MLA_FUSEMERGE's fused chunk and merge, default off.
 pub const Mla = struct {
+    gb10: bool = false,
     fuse_rows: usize = 0, // attention launches of this many rows or more, 32-head blocks: chunks and merge in one
     skip: bool = false, // chunk launches stop at the chunk's last live key tile
 

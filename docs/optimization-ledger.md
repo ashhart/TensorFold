@@ -94,7 +94,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 22. Direct load | done [#2282] | done [#1901] | yes | done [#2282] | done [#458] |
 | 23. Page drop | done [#1884] | done [#1880] | done [#600] | done [#1884] | done [#1884] |
 | 24. L2 prefetch | failed [#2014] | no (null) | done [#2162] | no (null) | failed [#2014] |
-| 25. TP ranks | done H[#655] | done C[#1771] H[#817] | done [#855] | yes | done¹ |
+| 25. TP ranks | done H[#655] | done C[#1771] H[#817] | done [#855], C GB10 TP=3 sparse decode tiles awaiting device checks | yes | done¹ |
 | 26. Pipeline | done [#2115] | yes | yes | yes | yes |
 | 27. Profiles | done [#1944] | done [#1944] | done [#1959] | done [#1944] | done [#2061] |
 | 28. Scale index | ? | done C M[#2760] M[#2805] | ? | ? | ? |

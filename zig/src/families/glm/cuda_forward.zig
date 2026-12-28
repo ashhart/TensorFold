@@ -94,6 +94,7 @@ pub const Modules = struct {
         m.q4 = try q4.Kernels.load(m.mods[5], m.mods[3], ctx);
         m.glue = try glue.Kernels.load(m.mods[6]);
         m.mla_ovn = try glue.Mla.read();
+        m.mla_ovn.gb10 = m.q4.gb10;
         if (m.mla_ovn.fuse_rows != 0) std.log.info("TF_GLM_OVN_MLA_FUSEMERGE={d}: chunks and merge run as one launch from {d} rows on 32-head blocks", .{ m.mla_ovn.fuse_rows, m.mla_ovn.fuse_rows });
         m.exl3 = try exl3.Kernels.load(d);
         errdefer m.exl3.unload();

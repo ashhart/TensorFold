@@ -562,3 +562,30 @@ test "GLM latent: TF_GLM_OVN_MLA_FUSEMERGE fuses from the prompt rows for 1 to 6
     try latent.attentionFormat(set, f.stream(), 0x40, 0x50, 0, .{ .pt = 0x60, .ps = flash_ps }, 0x70, p, 0x80, 0x90, 64, 32, 512, 2, 0.0625, latent.heads_tile_wide);
     try t.expectEqual(ids.chunks_32_fused, Launch.seen[0].id);
 }
+
+test "GLM TP3: GB10 sparse decode keeps five chunks in a single head block at five to seven rows" {
+    var f: Fakes = undefined;
+    f.init();
+    const Case = struct { heads: u32 = 22, rows: u32 = 5, gb10: bool = true, prompt: bool = false, w: u32 = 2051, wide: bool = false };
+    for ([_]Case{
+        .{ .rows = 4 },                 .{ .heads = 21, .wide = true }, .{ .rows = 6, .wide = true },
+        .{ .rows = 7, .wide = true },   .{ .rows = 8 },                 .{ .heads = 16 },
+        .{ .heads = 17, .wide = true }, .{ .heads = 24, .wide = true }, .{ .heads = 25 },
+        .{ .heads = 32 },               .{ .gb10 = false },             .{ .prompt = true },
+        .{ .w = 2048 },                 .{ .w = 2561 },
+    }) |case| {
+        const set: glue.Set = .{ .glue = &f.ks, .mla_ovn = .{ .gb10 = case.gb10 }, .prompt = case.prompt };
+        Launch.n = 0;
+        try latent.sparseAttention(set, f.stream(), 0x40, 0x50, .{}, 0xa0, 0xb0, case.w, p, 0x80, case.rows, case.heads, 512, 0.0625);
+        try t.expectEqual(@as(usize, 2), Launch.n);
+        try t.expectEqual(if (case.wide) ids.chunks_32 else ids.chunks_16, Launch.seen[0].id);
+        const blocks: u32 = if (case.wide or case.heads == 16) 1 else 2;
+        try t.expectEqual([3]u32{ case.rows, blocks, (case.w + 511) / 512 }, Launch.seen[0].grid);
+        try t.expectEqual(ids.merge, Launch.seen[1].id);
+        try t.expectEqual([3]u32{ case.rows, case.heads, 1 }, Launch.seen[1].grid);
+    }
+    const fp8: glue.Set = .{ .glue = &f.ks, .mla_ovn = .{ .gb10 = true, .skip = true } };
+    Launch.n = 0;
+    try latent.sparseAttentionFormat(fp8, f.stream(), 0x40, 0x50, 0x55, .{}, 0xa0, 0xb0, 2051, p, 0x80, 6, 22, 512, 0.0625);
+    try t.expectEqual(ids.chunks_32_fp8_skip, Launch.seen[0].id);
+}
