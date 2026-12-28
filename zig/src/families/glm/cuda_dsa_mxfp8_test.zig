@@ -187,6 +187,14 @@ test "GLM DSA load: GLM-5.4's names and its bf16 weights_proj beside an MXFP8 wk
     try testing.expectEqual(mx.count() - 1, got.count()); // kw: one bf16 matrix, not codes and scales
 }
 
+var said_buf: [512]u8 = undefined;
+var said: []const u8 = "";
+
+/// Keeps what the loader would log when it refuses a weight.
+pub fn refused(comptime fmt: []const u8, args: anytype) void {
+    said = std.fmt.bufPrint(&said_buf, fmt, args) catch &said_buf;
+}
+
 /// The real loader's answer for a module stored under each name of the scale, without a recipe table.
 pub fn releaseNames(comptime Loader: type) !void {
     const gpa = testing.allocator;
@@ -197,6 +205,8 @@ pub fn releaseNames(comptime Loader: type) !void {
     try core.checkpoint_fixture.write(gpa, testing.io, tmp.dir, "model.safetensors", &.{
         .{ .name = "a.weight", .dtype = "F8_E4M3", .shape = &.{ 64, 64 }, .bytes = &codes },
         .{ .name = "a.weight_scale_inv", .dtype = "U8", .shape = &.{ 64, 2 }, .bytes = &scales },
+        .{ .name = "b.weight", .dtype = "BF16", .shape = &.{ 64, 32 }, .bytes = &codes },
+        .{ .name = "b.weight_scale_inv", .dtype = "U8", .shape = &.{ 64, 2 }, .bytes = &scales },
     });
     var dir: [96]u8 = undefined;
     var ck = try core.Checkpoint.openModel(gpa, testing.io, try std.fmt.bufPrint(&dir, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
@@ -204,7 +214,15 @@ pub fn releaseNames(comptime Loader: type) !void {
     var l: Loader = undefined;
     l.recipes = null;
     try testing.expectEqual(formats.Format.mxfp8, try l.formatOne(&ck, "a", &.{ .bf16, .mxfp8 }));
-    // a bf16 matrix beside such a scale is no MXFP8 one (asked of `of`: the loader logs what it refuses)
-    const odd: formats.Stored = .{ .weight = .{ .dtype = .bf16, .shape = &.{ 64, 64 } }, .scale = .{ .dtype = .u8, .shape = &.{ 64, 2 } } };
-    try testing.expectError(error.FormatMismatch, formats.of(.{ .mixed = .mxfp8 }, odd));
+    // a bf16 matrix beside such a scale is no MXFP8 one, and the refusal names the scale, not config.json
+    try testing.expectError(error.UnreadableFormat, l.formatOne(&ck, "b", &.{ .bf16, .mxfp8 }));
+    try testing.expectStringStartsWith(said, "b: declared MXFP8 by its weight_scale_inv, stored bf16 { 64, 32 } (FormatMismatch)");
+}
+
+test "GLM DSA load: a weight that does not fit its weight_scale_inv is refused by that name, which config.json never says" {
+    const block: formats.Stored = .{ .weight = .{ .dtype = .f8_e4m3, .shape = &.{ 512, 4096 } }, .scale = .{ .dtype = .f32, .shape = &.{ 4, 1, 32, 1 } } }; // 128x128 block FP8
+    try testing.expectError(error.FormatMismatch, formats.of(.release, block));
+    try testing.expectEqual(formats.Format.mxfp8, try formats.of(.release, .{ .weight = block.weight, .scale = .{ .dtype = .u8, .shape = &.{ 512, 128 } } }));
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings("a: declared MXFP8 by its weight_scale_inv, stored f8_e4m3 { 512, 4096 }", formats.describe(&buf, "a", .release, block));
 }

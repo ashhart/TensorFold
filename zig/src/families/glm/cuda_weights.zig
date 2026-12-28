@@ -82,6 +82,8 @@ pub const Weights = struct {
 };
 /// Host bf16 from fp32: round to nearest even (torch's float -> bfloat16), NaN kept quiet.
 const toBf16 = core.bf16_round.bits;
+// formatOne's refusal; a test reads it, as the test runner fails a run that logs an error
+const refused = if (@import("builtin").is_test) @import("cuda_dsa_mxfp8_test.zig").refused else std.log.err;
 
 /// A float32 narrowed to bf16 by the loader, or null when bf16 does not hold it exactly (NaN stays NaN).
 fn narrow(v: f32) ?u16 {
@@ -154,7 +156,7 @@ const Loader = struct {
             .csf = ck.has(try std.fmt.bufPrint(&buf, "{s}.weight_scale.csf32_bases", .{module})),
             .csf0 = if (bases) |*b| .{ .bases = formats.metaOf(b), .offsets = formats.metaOf(&offsets.?) } else null,
         };
-        const declared: formats.Declared = if (try formats.mxfp8.releaseScale(&buf, ck, module) != null) .{ .mixed = .mxfp8 } else L.declaredAs(module);
+        const declared: formats.Declared = if (try formats.mxfp8.releaseScale(&buf, ck, module) != null) .release else L.declaredAs(module);
         const got = formats.of(declared, stored);
         if (got) |f| {
             for (wants) |want| if (f == want) return f;
@@ -162,8 +164,8 @@ const Loader = struct {
         var why: [320]u8 = undefined;
         const said = formats.describe(&why, module, declared, stored);
         if (got) |_| {
-            std.log.err("{s}; this loader reads it as {any}", .{ said, wants });
-        } else |e| std.log.err("{s} ({t}); this loader reads it as {any}", .{ said, e, wants });
+            refused("{s}; this loader reads it as {any}", .{ said, wants });
+        } else |e| refused("{s} ({t}); this loader reads it as {any}", .{ said, e, wants });
         return error.UnreadableFormat;
     }
 

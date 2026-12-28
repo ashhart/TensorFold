@@ -29,6 +29,7 @@ pub const Csf0Stored = struct { bases: Meta, offsets: Meta };
 pub const Declared = union(enum) {
     nvfp4,
     mixed: ?Recipe,
+    release, // no config names it: a weight_scale_inv beside the weight says MXFP8 (cuda_mxfp8.releaseScale)
 };
 
 /// Why `of` refuses: an empty shape, a width or block count that overflows, or tensors other than `declared` says.
@@ -39,6 +40,7 @@ pub fn of(declared: Declared, stored: Stored) Refusal!Format {
     const f = try fromTensors(stored);
     const ok = switch (declared) {
         .nvfp4 => f == .bf16 or f == .nvfp4,
+        .release => f == .mxfp8,
         .mixed => |r| if (r) |recipe| switch (recipe) {
             .nvfp4, .w4a16_nvfp4 => f == .nvfp4,
             .nvfp4_csf => f == .nvfp4_csf,
@@ -168,11 +170,7 @@ pub fn csf0Linear(ck: *core.Checkpoint, module: []const u8) !Csf0 {
 pub fn plainLinear(ck: *core.Checkpoint, module: []const u8, declared: Declared) !core.nvfp4.Linear {
     var buf: [256]u8 = undefined;
     if (ck.has(try std.fmt.bufPrint(&buf, "{s}.input_scale", .{module}))) return core.nvfp4.Linear.read(ck, module);
-    const w4a16 = switch (declared) {
-        .nvfp4 => false,
-        .mixed => |r| if (r) |recipe| recipe == .w4a16_nvfp4 else false,
-    };
-    if (!w4a16) return error.NoInputScale;
+    if (declared != .mixed or declared.mixed != .w4a16_nvfp4) return error.NoInputScale;
     const w = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{module}));
     const s = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module}));
     const g = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight_scale_2", .{module}));
@@ -293,6 +291,7 @@ fn laneRuns(L: anytype, w: cuda.qmmf.Weight, comptime name: []const u8, args: an
 pub fn describe(buf: []u8, module: []const u8, declared: Declared, stored: Stored) []const u8 {
     const said = switch (declared) {
         .nvfp4 => "NVFP4",
+        .release => "MXFP8 by its weight_scale_inv",
         .mixed => |r| if (r) |recipe| @tagName(recipe) else "no recipe (bf16)",
     };
     return std.fmt.bufPrint(buf, "{s}: declared {s}, stored {s} {any}", .{ module, said, @tagName(stored.weight.dtype), stored.weight.shape }) catch buf;
