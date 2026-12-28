@@ -129,8 +129,8 @@ class InstallShellTests(unittest.TestCase):
         self.assertEqual(list((self.root / "tmp").glob("tensorfold-install.*")), [])
 
     def test_happy_path_macos_arm64_shasum_fallback_and_latest(self):
-        self.build_signed("1.4.5", "macos-arm64", "libtfgrammar.dylib")
-        (self.web_root / "latest").write_text("v1.4.5\n", encoding="utf-8")
+        self.build_signed("1.5.0", "macos-arm64", "libtfgrammar.dylib")
+        (self.web_root / "latest").write_text("v1.5.0\n", encoding="utf-8")
         prefix = self.root / "mac-bin"
         omit = ("sha256sum",) if shutil.which("shasum") else ()
         env = make_mock_env(self.root, os_name="Darwin", arch_name="arm64", omit_tools=omit)

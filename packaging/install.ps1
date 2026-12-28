@@ -20,6 +20,9 @@ Set-StrictMode -Version Latest
 $DefaultBaseUrl = "https://github.com/ashhart/TensorFold/releases/download"
 $DefaultApiUrl = "https://api.github.com/repos/ashhart/TensorFold/releases/latest"
 $ReleasePublicKeyB64 = "MCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw="
+$MinLatestVersion = "1.5.0"
+$ProbePublicKeyB64 = "MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+$ProbeSignatureB64 = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA=="
 $UseColor = ([string]::IsNullOrEmpty($env:NO_COLOR)) -and ($null -ne $Host.UI)
 
 function Write-Step { param([string]$Message); if ($UseColor) { Write-Host "==> $Message" -ForegroundColor Cyan } else { Write-Host "==> $Message" } }
@@ -215,6 +218,13 @@ function Invoke-SafeHttpRequest {
     throw "Too many redirects while downloading: $Url"
 }
 
+function Assert-FreshLatest {
+    param([string]$Resolved)
+    $core = [version](($Resolved -split "[-+]")[0])
+    if ($core -lt [version]$MinLatestVersion) { throw "Refusing stale latest release v$Resolved (older than v$MinLatestVersion); pass -Version to choose one." }
+    return $Resolved
+}
+
 function Resolve-TargetVersion {
     param([string]$Requested, [string]$CleanBaseUrl, [bool]$AllowLoopback, [string]$PinnedAuth, [bool]$IsDryRun)
     if (-not [string]::IsNullOrWhiteSpace($Requested) -and $Requested -ne "latest") {
@@ -230,10 +240,23 @@ function Resolve-TargetVersion {
         if ($null -eq $release -or [string]::IsNullOrWhiteSpace($release.tag_name)) {
             throw "Could not determine latest version; pass -Version <MAJOR.MINOR.PATCH>."
         }
-        return (Resolve-SemVer -Raw $release.tag_name)
+        return (Assert-FreshLatest -Resolved (Resolve-SemVer -Raw $release.tag_name))
     }
     $rawTag = (Invoke-SafeHttpRequest -Url "$CleanBaseUrl/latest" -AllowLoopback $AllowLoopback -PinnedLoopbackAuthority $PinnedAuth).Trim()
-    return (Resolve-SemVer -Raw $rawTag)
+    return (Assert-FreshLatest -Resolved (Resolve-SemVer -Raw $rawTag))
+}
+
+function Test-OpenSslEd25519 {
+    param([string]$Exe, [string]$WorkDir)
+    $ErrorActionPreference = "Continue"; $probe = Join-Path $WorkDir "probe"
+    $pem = "-----BEGIN PUBLIC KEY-----`n$ProbePublicKeyB64`n-----END PUBLIC KEY-----`n"
+    [System.IO.File]::WriteAllText("$probe.pem", $pem, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllBytes("$probe.sig", [Convert]::FromBase64String($ProbeSignatureB64))
+    [System.IO.File]::WriteAllBytes("$probe.ok", [byte[]](0x72)); [System.IO.File]::WriteAllBytes("$probe.bad", [byte[]](0x73))
+    & $Exe pkeyutl -verify -pubin -inkey "$probe.pem" -rawin -in "$probe.ok" -sigfile "$probe.sig" *> $null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    & $Exe pkeyutl -verify -pubin -inkey "$probe.pem" -rawin -in "$probe.bad" -sigfile "$probe.sig" *> $null
+    return ($LASTEXITCODE -ne 0)
 }
 
 function Test-ChecksumSignature {
@@ -259,8 +282,7 @@ function Test-ChecksumSignature {
     [System.IO.File]::WriteAllBytes($signedPath, $payload)
     $ossl = Get-Command openssl -ErrorAction SilentlyContinue
     if ($null -ne $ossl) {
-        $ver = (& $ossl.Source version 2>$null | Out-String).Trim()
-        if ($ver -match "^OpenSSL (1\.1\.1|[3-9]\.|[1-9][0-9]\.)") {
+        if (Test-OpenSslEd25519 -Exe $ossl.Source -WorkDir $WorkDir) {
             & $ossl.Source pkeyutl -verify -pubin -inkey $keyPem -rawin -in $signedPath -sigfile $SigPath *> $null
             if ($LASTEXITCODE -ne 0) { throw "Ed25519 signature verification failed for $ExpectedFileName.sha256." }
             Write-Ok "Ed25519 signature verified"
@@ -293,12 +315,12 @@ function Test-ChecksumSignature {
         ) -join "`n"
         $pyFile = Join-Path $WorkDir "verify_ed25519.py"
         [System.IO.File]::WriteAllText($pyFile, $script, (New-Object System.Text.UTF8Encoding($false)))
-        & $py.Source $pyFile $keyPem $signedPath $SigPath *> $null
+        & $py.Source -I $pyFile $keyPem $signedPath $SigPath *> $null
         if ($LASTEXITCODE -ne 0) { throw "Ed25519 signature verification failed for $ExpectedFileName.sha256." }
         Write-Ok "Ed25519 signature verified"
         return
     }
-    throw "Ed25519 signature verification requires OpenSSL 3+ or Python 3; refusing unverified download."
+    throw "Ed25519 signature verification requires OpenSSL with pkeyutl -rawin Ed25519 support or Python 3; refusing unverified download."
 }
 
 function Test-ArchiveSha256 {

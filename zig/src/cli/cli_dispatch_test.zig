@@ -114,6 +114,32 @@ test "update_cmd and cli.dispatch: update --help, --check, and target --version 
     try std.testing.expectEqual(@as(u8, 2), bad_rc);
 }
 
+test "update_cmd: without --version it reports that no release was checked, never up to date or verified" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const probe: update.InstallProbe = .{ .exe_path = "/usr/local/bin/tensorfold" };
+    const target: update.Target = .{ .os = .linux, .arch = .x86_64, .backend = .cuda };
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err_w: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try update_cmd.runWithProbe(a, &out.writer, &err_w.writer, &.{"--check"}, probe, target, "1.5.0"));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "not_checked") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), update_cmd.releases_url) != null);
+    for ([_][]const u8{ "up to date", "up_to_date", "Verified", "verified before" }) |claim|
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), claim) == null);
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try update_cmd.runWithProbe(a, &out.writer, &err_w.writer, &.{"--json"}, probe, target, "1.5.0"));
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, out.written(), .{});
+    try std.testing.expectEqualStrings("not_checked", parsed.value.object.get("action").?.string);
+    try std.testing.expect(!parsed.value.object.get("checked_remote").?.bool);
+    try std.testing.expect(parsed.value.object.get("target_version").? == .null);
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try update_cmd.runWithProbe(a, &out.writer, &err_w.writer, &.{ "--check", "--version", "1.6.0" }, probe, target, "1.5.0"));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "nothing was downloaded or verified") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Verified") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "verified before") == null);
+}
+
 test "cluster_cmd: init persists state across invocations and corrupt state fails closed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

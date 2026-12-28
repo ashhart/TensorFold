@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Supply-chain and installer security regressions for installers, xgrammar pinning, web CI, and Dockerfile."""
+import base64
 import functools
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -258,6 +259,96 @@ class InstallerSignatureFailClosedTests(unittest.TestCase):
         self.assertIn("signature", res_sum.stderr.lower())
         self.assertFalse(prefix_bad_sum.exists())
 
+    def _signed_release(self, version: str) -> Path:
+        archive = base.build_archive(self.web_root, version, "linux-x86_64", "libtfgrammar.so")
+        return sign_checksum_file(archive.with_name(archive.name + ".sha256"), self.priv)
+
+    def _with_fake_openssl(self, env: dict[str, str], tag: str, body: str) -> dict[str, str]:
+        fake_dir = self.root / f"fake-openssl-{tag}"
+        fake_dir.mkdir(exist_ok=True)
+        exe = fake_dir / "openssl"
+        exe.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        exe.chmod(0o755)
+        env["PATH"] = f"{fake_dir}:{env['PATH']}"
+        return env
+
+    def test_openssl_is_probed_for_ed25519_rawin_instead_of_trusted_by_version(self):
+        sig_file = self._signed_release("1.4.8")
+        claims = "if [ \"${1:-}\" = version ]; then echo 'OpenSSL 3.0.0  7 Sep 2021'; exit 0; fi\n"
+        no_rawin = claims + "echo 'pkeyutl: Unknown option: -rawin' >&2\nexit 1\n"
+        accepts_all = claims + "exit 0\n"
+        args = ["--version", "1.4.8", "--base-url", self.base_url, "--public-key", str(self.pub)]
+        prefix = self.root / "probe-no-rawin"
+        env = self._with_fake_openssl(self._env(omit_openssl=True), "no-rawin", no_rawin)
+        res = self._run([*args, "--prefix", str(prefix)], env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        raw = bytearray(sig_file.read_bytes())
+        raw[0] ^= 0x01
+        sig_file.write_bytes(bytes(raw))
+        prefix = self.root / "probe-accepts-all"
+        env = self._with_fake_openssl(self._env(omit_openssl=True), "accepts-all", accepts_all)
+        res = self._run([*args, "--prefix", str(prefix)], env)
+        self.assertNotEqual(res.returncode, 0, "an openssl that verifies anything must not be trusted")
+        self.assertFalse(prefix.exists())
+
+    def test_python_verifier_ignores_modules_planted_in_the_working_directory(self):
+        sum_file = self._signed_release("1.4.8").with_suffix("")
+        sig_file = sum_file.with_name(sum_file.name + ".sig")
+        payload = self.root / "plant-signed.txt"
+        payload.write_bytes(b"tensorfold-native-checksum-v1\n" + sum_file.read_bytes())
+        fn = re.search(r"(verify_signature_python\(\) \{.*?\n\})", INSTALL_SH.read_text(encoding="utf-8"), re.S).group(1)
+        work = self.root / "planted-cwd"
+        work.mkdir()
+        sentinel = work / "imported.txt"
+        for mod in ("base64", "hashlib"):
+            (work / f"{mod}.py").write_text(f"open({str(sentinel)!r}, 'w').write('x')\nraise SystemExit(0)\n", encoding="utf-8")
+        bad_sig = self.root / "plant-bad.sig"
+        bad_sig.write_bytes(bytes([sig_file.read_bytes()[0] ^ 0x80]) + sig_file.read_bytes()[1:])
+        for sig, want_ok in ((sig_file, True), (bad_sig, False)):
+            res = subprocess.run(["sh", "-c", f"set -eu\n{fn}\nverify_signature_python \"$1\" \"$2\" \"$3\"",
+                                  "_", str(self.pub), str(payload), str(sig)], cwd=work, capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode == 0, want_ok, res.stderr)
+        self.assertFalse(sentinel.exists(), "python3 imported a module from the working directory")
+
+    def test_embedded_probe_vector_verifies_and_rejects_another_message(self):
+        sh_src = INSTALL_SH.read_text(encoding="utf-8")
+        ps_src = INSTALL_PS1.read_text(encoding="utf-8")
+        pub = re.search(r'TF_PROBE_PUB="([^"]+)"', sh_src).group(1)
+        sig = re.search(r'TF_PROBE_SIG="([^"]+)"', sh_src).group(1)
+        self.assertIn(f'$ProbePublicKeyB64 = "{pub}"', ps_src)
+        self.assertIn(f'$ProbeSignatureB64 = "{sig}"', ps_src)
+        pem, sig_path = self.root / "probe.pem", self.root / "probe.sig"
+        pem.write_text(f"-----BEGIN PUBLIC KEY-----\n{pub}\n-----END PUBLIC KEY-----\n", encoding="utf-8")
+        sig_path.write_bytes(base64.b64decode(sig))
+        fn = re.search(r"(verify_signature_python\(\) \{.*?\n\})", sh_src, re.S).group(1)
+        for message, want in ((b"r", 0), (b"s", 1)):
+            msg = self.root / "probe.msg"
+            msg.write_bytes(message)
+            res = subprocess.run(["sh", "-c", f"set -eu\n{fn}\nverify_signature_python \"$1\" \"$2\" \"$3\"",
+                                  "_", str(pem), str(msg), str(sig_path)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, want, res.stderr)
+
+    def test_latest_release_older_than_the_floor_is_refused(self):
+        floor = re.search(r'TF_MIN_LATEST="([0-9.]+)"', INSTALL_SH.read_text(encoding="utf-8")).group(1)
+        self.assertIn(f'$MinLatestVersion = "{floor}"', INSTALL_PS1.read_text(encoding="utf-8"))
+        self._signed_release("1.4.9")
+        (self.web_root / "latest").write_text("v1.4.9\n", encoding="utf-8")
+        args = ["--base-url", self.base_url, "--public-key", str(self.pub), "--yes"]
+        stale = self.root / "stale"
+        res = self._run([*args, "--prefix", str(stale)], self._env())
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("Refusing stale latest release v1.4.9", res.stderr)
+        self.assertFalse(stale.exists())
+        chosen = self.root / "chosen"
+        res = self._run([*args, "--version", "1.4.9", "--prefix", str(chosen)], self._env())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self._signed_release(floor)
+        (self.web_root / "latest").write_text(f"v{floor}\n", encoding="utf-8")
+        current = self.root / "current"
+        res = self._run([*args, "--prefix", str(current)], self._env())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((current / "tensorfold").is_file())
+
 
 class SupplyChainStaticTests(unittest.TestCase):
     """Static verification for embedded release key, PS1 opt-in PATH, xgrammar SHA pin, web uv.lock, and Dockerfile."""
@@ -275,6 +366,14 @@ class SupplyChainStaticTests(unittest.TestCase):
         self.assertIn("[switch]$ModifyPath", ps_text)
         self.assertIn("[switch]$NoModifyPath", ps_text)
         self.assertNotIn("SkipModify $NoModifyPath.IsPresent", ps_text)
+
+    def test_ps1_probes_openssl_floors_latest_and_isolates_python(self):
+        ps_text = INSTALL_PS1.read_text(encoding="utf-8")
+        self.assertEqual(ps_text.count("(Assert-FreshLatest -Resolved (Resolve-SemVer"), 2)
+        self.assertIn("if (Test-OpenSslEd25519 -Exe $ossl.Source -WorkDir $WorkDir)", ps_text)
+        self.assertNotIn('$ver -match "^OpenSSL', ps_text)
+        self.assertIn("& $py.Source -I $pyFile", ps_text)
+        self.assertIn("python3 -I -", INSTALL_SH.read_text(encoding="utf-8"))
 
     def test_xgrammar_pins_immutable_commit_sha_and_has_ci_workflow(self):
         lib_text = GRAMMAR_LIB.read_text(encoding="utf-8")
