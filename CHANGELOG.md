@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Desktop app: harden workspace git environment overrides, macOS sandbox `.git` and private temp isolation, paired-device redaction/scope/provenance, Slack token URL checks, full local-memory and recovery-copy purge, MCP auto-connect confirmation, sandboxed loop verification, signed update freshness/pruning, and UI confirmation dialogs.
+
 - vulkan: check the affine layout before reusing QK4 tiles (#12295). Thanks to @joshuaswarren.
 
 - **GGUF (CPU)**: Project 16 quantized affine rows per vector batch with bit-identical output across all quantized formats (#12022). Thanks to @joshuaswarren.
