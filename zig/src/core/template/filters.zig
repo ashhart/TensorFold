@@ -275,7 +275,7 @@ pub fn filter(c: *Ctx, name: []const u8, value: Value, pos: []const Value, kw: [
         if (attribute == null and pos[0] != .str) return rt.fail("filter name must be a string", .{});
         var out: std.ArrayList(Value) = .empty;
         for (try access.iterate(rt, value)) |item| {
-            const x = (if (attribute) |at| attrPath(c, item, at, default) else callFilter(c, pos[0].str.s, item, pos[1..], kw)) catch |err| return lazy(c, out.items, err);
+            const x = (if (attribute) |at| attrPath(c, item, at, default) else mapped(c, pos[0].str.s, item, pos[1..], kw)) catch |err| return lazy(c, out.items, err);
             try out.append(rt.a, x);
         }
         return rt.iter(out.items, null);
@@ -390,6 +390,13 @@ pub fn filter(c: *Ctx, name: []const u8, value: Value, pos: []const Value, kw: [
         return methods.callMethod(rt, &m, args.items, &.{});
     }
     return rt.fail("filter '{s}' is not supported", .{name});
+}
+
+/// The filter `map` applies to one item, a call level down: a chain of maps ends at the depth limit, not the stack's.
+fn mapped(c: *Ctx, name: []const u8, value: Value, pos: []const Value, kw: []const Kw) Error!Value {
+    try c.deeper();
+    defer c.depth -= 1;
+    return callFilter(c, name, value, pos, kw);
 }
 
 fn callFilter(c: *Ctx, name: []const u8, value: Value, pos: []const Value, kw: []const Kw) Error!Value {

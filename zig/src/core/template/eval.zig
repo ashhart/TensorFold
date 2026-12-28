@@ -38,6 +38,17 @@ pub const Ctx = struct {
     pub fn enter(c: *Ctx) Error!void {
         c.steps += 1;
         if (c.steps > c.limits.steps) return c.rt.fail("the chat template ran more than {d} steps", .{c.limits.steps});
+        return c.room();
+    }
+
+    /// One more call level (a macro, or a filter `map` applies), taken only below the depth limit with stack to spare.
+    pub fn deeper(c: *Ctx) Error!void {
+        if (c.depth >= max_depth) return c.rt.fail("maximum recursion depth exceeded", .{});
+        try c.room();
+        c.depth += 1;
+    }
+
+    fn room(c: *Ctx) Error!void {
         if (c.base == 0) c.base = @frameAddress();
         if (c.base -| @frameAddress() > c.limits.stack) return c.rt.fail("the chat template recursed more than {d} KiB of stack deep", .{c.limits.stack >> 10});
     }
@@ -289,13 +300,12 @@ fn callMacro(c: *Ctx, m: *const v.Macro, pos: []const Value, kw: []const Kw) Err
         };
     }
     for (kw, used) |k, u| if (!u) return c.rt.fail("macro '{s}' takes no keyword argument '{s}'", .{ m.name, k.name });
+    try c.deeper(); // before the defaults: a default may call the macro again
+    defer c.depth -= 1;
     const first_default = params.len - node.defaults.len;
     for (params, 0..) |p, i| if (act.slots[p.slot] == .missing) {
         act.slots[p.slot] = if (i >= first_default) try eval(c, act, node.defaults[i - first_default]) else try c.rt.undef("parameter '{s}' was not provided", .{p.id});
     };
-    if (c.depth >= max_depth) return c.rt.fail("maximum recursion depth exceeded", .{});
-    c.depth += 1;
-    defer c.depth -= 1;
     return .{ .str = try capture(c, act, node.body) };
 }
 

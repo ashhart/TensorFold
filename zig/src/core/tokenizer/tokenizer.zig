@@ -406,7 +406,7 @@ pub fn loadTokenizer(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
     if (std.mem.endsWith(u8, path, ".model")) return loadSpiece(io, a, path);
     const file = if (std.mem.endsWith(u8, path, ".json")) try a.dupe(u8, path) else try std.fmt.allocPrint(a, "{s}/tokenizer.json", .{path});
     defer a.free(file);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(1 << 30)) catch |e| {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(128 << 20)) catch |e| {
         if (e != error.FileNotFound or std.mem.endsWith(u8, path, ".json")) return e;
         const model = try std.fmt.allocPrint(a, "{s}/spiece.model", .{path});
         defer a.free(model);
@@ -420,7 +420,7 @@ pub fn loadTokenizer(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
 }
 
 fn loadSpiece(io: std.Io, a: Allocator, path: []const u8) !Tokenizer {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 30));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(128 << 20));
     defer a.free(bytes);
     return parseSpiece(a, bytes);
 }
