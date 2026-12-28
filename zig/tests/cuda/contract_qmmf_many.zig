@@ -1,4 +1,4 @@
-//! Grouped NVFP4 decode against separate launches: unequal parts, scales, row buckets, K slices and controls.
+//! Grouped and fused split-K NVFP4 decode against separate launches: unequal parts, scales, rows, K slices, controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -28,12 +28,12 @@ fn fixture(data: Dense, fill: g.Fill, seed: u64, member: usize, codes: []u8, sca
             data.x[row * shape.k + shape.k / 2 + k] = c.toBf16(if (k < 8) 516 else 512);
         };
     } else data.fillX(fill, seed, 2);
-    for (scales, 0..) |*v, i| v.* = if (fill == .stress or (i + member) % 2 == 0) 0x38 else 0x30;
+    for (scales, 0..) |*v, i| v.* = if (fill == .stress or (i % 3 + member) % 2 == 0) 0x38 else 0x30;
     @memset(codes, 0);
     const scale: f32 = if (fill == .stress) 1 else 1 + @as(f32, @floatFromInt(member)) * 0.25;
     for (0..n) |j| for (0..shape.k) |k| {
         const first = if (fill == .stress) k % (shape.k / 2) else k;
-        const mag: u8 = @intCast(1 + (first * 7 + j * 3 + member) % 7);
+        const mag: u8 = @intCast(1 + (first * 5 + j * 3 + member) % 7);
         const nib = mag | @as(u8, if (fill == .stress and k >= shape.k / 2) 8 else 0);
         codes[j * (shape.k / 2) + k / 2] |= nib << @as(u3, @intCast((k % 2) * 4));
         const value = ([_]f64{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 })[mag];
@@ -43,12 +43,22 @@ fn fixture(data: Dense, fill: g.Fill, seed: u64, member: usize, codes: []u8, sca
     return scale;
 }
 
+/// `l` on its fused split, with no FP4 cluster kernels: a call that kept the cluster fails, never matching itself.
+fn fusedOnly(l: q.Lane) q.Lane {
+    var lane = l;
+    lane.fuse_split_n = 1;
+    lane.half_n = null;
+    for ([_]usize{ 1, 3, 5 }) |i| lane.fns[@backingInt(q.Mode.fp4)][i].handle = null;
+    return lane;
+}
+
 const Product = struct {
     rig: Rig,
     lane: *const q.Lane,
     sk: u32,
     members: usize,
     control: bool,
+    fused: bool = false, // each member alone on the lane's fused split instead of one grouped launch
     name: []const u8,
     d: [4]?Dense = @splat(null),
     parts: [4]Many = undefined,
@@ -112,6 +122,11 @@ const Product = struct {
         var parts = p.parts;
         if (p.control) parts[0].w.scale *= 1.5;
         const shape = p.d[0].?.shape;
+        if (p.fused) {
+            const lane = fusedOnly(p.lane.*);
+            for (parts[0..p.members]) |part| try lane.matmulOut(p.rig.s, p.x, shape.k, shape.rows, part.w, part.out, .bf16, 0);
+            return;
+        }
         // a fallback to separate launches would compare them with themselves
         try check.expect(q.manyEligible(p.lane.*, shape.rows, parts[0..p.members]), "{s}: the grouped launch refused its parts", .{p.name});
         try p.lane.matmulMany(p.rig.s, p.x, shape.k, shape.rows, parts[0..p.members], 0);
@@ -156,14 +171,15 @@ pub const Registrations = struct {
     pub fn append(p: *Registrations, kernels: *std.ArrayList(g.Kernel)) !void {
         for ([_]u32{ 1, 2, 4, 8 }) |sk| {
             if (sk > 1 and !p.lane.clusters) continue;
-            for ([_]usize{ 2, 4 }) |members| for ([_]bool{ false, true }) |control| {
-                if (control and members != 4) continue;
+            for ([_]usize{ 2, 4 }) |members| for ([_]bool{ false, true }) |control| for ([_]bool{ false, true }) |fused| {
+                if ((control or fused) and members != 4) continue;
+                if (fused and sk == 1) continue;
                 const product = blk: {
                     const created = try p.gpu.gpa.create(Product);
                     errdefer p.gpu.gpa.destroy(created);
-                    const name = try std.fmt.allocPrint(p.gpu.gpa, "{s}qmmf NVFP4 grouped {d} parts sk{d}", .{ if (control) "control: " else "cuda ", members, sk });
+                    const name = try std.fmt.allocPrint(p.gpu.gpa, "{s}qmmf NVFP4 {s} {d} parts sk{d}", .{ if (control) "control: " else "cuda ", if (fused) "fused split" else "grouped", members, sk });
                     errdefer p.gpu.gpa.free(name);
-                    created.* = .{ .rig = .{ .gpu = p.gpu, .s = p.stream }, .lane = p.lane, .sk = sk, .members = members, .control = control, .name = name };
+                    created.* = .{ .rig = .{ .gpu = p.gpu, .s = p.stream }, .lane = p.lane, .sk = sk, .members = members, .control = control, .fused = fused, .name = name };
                     try p.products.append(p.gpu.gpa, created);
                     break :blk created;
                 };
@@ -230,5 +246,66 @@ test "qmmf many stress: both part counts reject reduced sums in every order" {
                 }
             }
         }
+    };
+}
+
+test "qmmf many stress: neighbouring 64-input tiles differ in codes and in scales" {
+    const a = std.testing.allocator;
+    const n = 64;
+    for ([_]usize{ 512, 4096 }) |k| {
+        const data = try Dense.init(a, .{ .rows = 1, .n = n, .k = k }, 1);
+        defer data.deinit();
+        const codes = try a.alloc(u8, n * k / 2);
+        defer a.free(codes);
+        const scales = try a.alloc(u8, n * k / 16);
+        defer a.free(scales);
+        const words = try a.alloc(u32, cuda.nvfp4.padded(n) / 64 * (k / 64) * 512);
+        defer a.free(words);
+        const packed_scales = try a.alloc(u8, cuda.nvfp4.padded(n) * (k / 16));
+        defer a.free(packed_scales);
+        for (0..4) |member| {
+            _ = fixture(data, .random, 0x713, member, codes, scales);
+            cuda.nvfp4.packWords(words, codes, n, k);
+            cuda.nvfp4.packScales(packed_scales, scales, n, k);
+            for (0..k / 64 - 1) |at| {
+                try std.testing.expect(!std.mem.eql(u32, words[at * 512 ..][0..512], words[(at + 1) * 512 ..][0..512]));
+                try std.testing.expect(!std.mem.eql(u8, packed_scales[at * 256 ..][0..256], packed_scales[(at + 1) * 256 ..][0..256]));
+            }
+        }
+    }
+}
+
+test "qmmf many stress: a fused split call never launches the cluster kernel its baseline runs" {
+    const abi = cuda.abi;
+    const Mock = struct {
+        var last: usize = 0;
+        fn launch(_: *const abi.LaunchConfig, f: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last = @intFromPtr(f);
+            return abi.success;
+        }
+        fn plain(f: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last = @intFromPtr(f);
+            return abi.success;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Mock.plain;
+    d.api.cuLaunchKernelEx = Mock.launch;
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var l: q.Lane = .{ .mod = undefined, .fns = undefined, .f32_fns = undefined, .reduce = undefined, .half = undefined, .clusters = true };
+    for (&l.fns[0], 1..) |*f, i| f.* = .{ .d = &d, .handle = @ptrFromInt(i) };
+    for (&l.fuse_s_fp4[0], 8..) |*f, i| f.* = .{ .d = &d, .handle = @ptrFromInt(i) };
+    for ([_]usize{ 1, 3, 5 }) |i| try std.testing.expect(fusedOnly(l).fns[0][i].handle == null);
+    var halves = l;
+    halves.half_n = @as(std.meta.Child(@FieldType(q.Lane, "half_n")), undefined);
+    try std.testing.expect(fusedOnly(halves).half_n == null);
+    for ([_]u32{ 2, 4, 8 }) |sk| for (served) |shape| {
+        const w = try q.pinned(cuda.nvfp4.weight(1, 2, 1, shape.n, shape.k), sk);
+        try l.matmulOut(s, 16, shape.k, shape.rows, w, 32, .bf16, 0);
+        const cluster: usize = if (shape.rows <= 16) 2 else if (shape.rows <= 32) 4 else 6;
+        try std.testing.expectEqual(cluster, Mock.last);
+        try fusedOnly(l).matmulOut(s, 16, shape.k, shape.rows, w, 32, .bf16, 0);
+        const fused: usize = if (shape.rows <= 16) 8 else if (shape.rows <= 32) 9 else 7;
+        try std.testing.expectEqual(fused, Mock.last);
     };
 }

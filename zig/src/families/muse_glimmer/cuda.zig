@@ -28,6 +28,7 @@ test {
     _ = @import("cuda_prefill_test.zig");
     _ = @import("cuda_dense_taps_test.zig");
     _ = @import("cuda_context_test.zig");
+    _ = @import("cuda_nvfp4_lane_test.zig");
     _ = @import("cuda_test.zig");
     _ = @import("cuda_parity_test.zig");
     _ = @import("cuda_e2e_test.zig");
@@ -38,6 +39,5 @@ test {
     _ = @import("cuda_kept_skip_test.zig");
     _ = @import("kvqsa.zig");
     _ = @import("cuda_nvfp4_test.zig");
-    _ = @import("cuda_nvfp4_lane_test.zig");
 }
 pub const tree = @import("cuda_tree.zig");
