@@ -297,9 +297,32 @@ pub fn prepareWithCapture(srv: *Server, cx: *Cx, input: chat.Input, thinking: bo
     return out;
 }
 
+/// A memo hit carries only text IDs. Requests with media must still resolve their external content.
+pub fn messagesHaveMedia(messages: json.Value, image_type: []const u8) bool {
+    if (messages != .array) return false;
+    for (messages.array) |m| {
+        const content = m.get("content") orelse continue;
+        if (content != .array) continue;
+        for (content.array) |p| {
+            const kind = p.get("type") orelse continue;
+            if (kind != .string) continue;
+            if (std.mem.eql(u8, kind.string, "image_url") or
+                std.mem.eql(u8, kind.string, image_type) or
+                std.mem.eql(u8, kind.string, "video_url") or
+                std.mem.eql(u8, kind.string, "file") or
+                std.mem.eql(u8, kind.string, "input_file"))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /// Every input a text-only preparation reads, as key bytes; null where the memo must not serve (media, prefill, time).
 fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) std.mem.Allocator.Error!?[]const u8 {
-    if (!srv.prompt_memo.enabled or input.prefill or srv.info.vision != null or srv.info.audio != null) return null;
+    if (!srv.prompt_memo.enabled or input.prefill or srv.info.audio != null) return null;
+    if (srv.info.vision != null and input.prompt == null and messagesHaveMedia(input.messages, srv.media().image_type)) return null;
     const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt; // states under one salt serve only it
     var k: @import("prompt_memo.zig").Key = .{ .a = cx.a };
     try k.bytes('v', "tf-prompt-memo-1");

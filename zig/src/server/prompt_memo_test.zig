@@ -420,3 +420,39 @@ test "prompt memo: a hit whose second copy fails frees the first" {
     try t.expectError(error.OutOfMemory, m.get(t.io, failing.allocator(), "x"));
     try t.expect(failing.has_induced_failure);
 }
+
+test "prompt memo: text-only requests cache when vision is enabled, while media/file parts bypass" {
+    const prompt_mod = @import("prompt.zig");
+    const DummyVision = struct {
+        fn prep(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: u32) anyerror!api.PreparedImage {
+            return error.Unsupported;
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var p = try Pair.init(alloc, 0, null);
+    defer p.deinit();
+    // Simulate VISION=1 server capability on the memo server.
+    var dummy: u8 = 0;
+    p.memo.info.vision = .{
+        .ctx = &dummy,
+        .prepare = DummyVision.prep,
+        .image_token = 99999,
+        .part_type = "image",
+        .image_tokens = 4096,
+        .max_images = 16,
+    };
+    const spec: Spec = .{ .system = "You are terse.", .question = "Summarize." };
+    for (0..2) |_| try expectSame(try prepare(p.fresh, alloc, try body(alloc, spec)), try prepare(p.memo, alloc, try body(alloc, spec)));
+    try t.expectEqual(@as(usize, 1), p.memo.prompt_memo.stores);
+    try t.expectEqual(@as(usize, 1), p.memo.prompt_memo.hits);
+
+    const text_only = (try json.parse(alloc, "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]")).ok;
+    try t.expect(!prompt_mod.messagesHaveMedia(text_only, "image"));
+    for ([_][]const u8{ "image_url", "image", "video_url", "file", "input_file" }) |kind| {
+        const raw = try std.fmt.allocPrint(alloc, "[{{\"role\":\"user\",\"content\":[{{\"type\":\"{s}\"}}]}}]", .{kind});
+        const msgs = (try json.parse(alloc, raw)).ok;
+        try t.expect(prompt_mod.messagesHaveMedia(msgs, "image"));
+    }
+}
