@@ -349,6 +349,11 @@ pub const Roce = struct {
         return r.word(w_proxy_failed).load(.acquire) != 0 or r.word(w_failed).load(.acquire) != 0;
     }
 
+    // The proxy is the only poster. Once both HCAs drain, no new completion can appear until the next post.
+    fn reapIdle(r: *Roce) !void {
+        if (!r.linkIdle()) try r.wire.reap();
+    }
+
     /// The proxy loop: spin on the doorbell, post each new sequence (at most two pending), reap while idle, then nap.
     fn proxyLoop(r: *Roce) void {
         if (r.cpu) |cpu| pin(r.me, cpu);
@@ -358,7 +363,8 @@ pub const Roce = struct {
             const seq = r.word(w_seq).load(.acquire);
             if (seq == r.last_seq) {
                 idle += 1;
-                if (idle % 64 == 0) r.wire.reap() catch |e| return r.fail("completion: {t}", .{e});
+                // GB10 TP2 A/B/B/A saved empty polls (+1.24% code). Longer spinning regressed, so keep the backoff.
+                if (idle % 64 == 0) r.reapIdle() catch |e| return r.fail("completion: {t}", .{e});
                 if (idle >= idle_spins) sock.sleepNs(20 * std.time.ns_per_us) else std.atomic.spinLoopHint();
                 continue;
             }
@@ -553,4 +559,27 @@ test "roce launch: a failed or poisoned transport refuses new launches instead o
     r.word(w_proxy_failed).store(0, .release);
     r.aborted.store(true, .release);
     try t.expectError(error.Aborted, r.allGatherBytes(0, 0, 4, null));
+}
+
+test "idle proxy skips drained CQs but keeps polling the last outstanding HCA" {
+    const fake = @import("roce_fake.zig");
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(fake.slot));
+    defer std.testing.allocator.free(region);
+    fake.Fake.region = region;
+    fake.Fake.slot_bytes = fake.slot;
+    fake.Fake.reset(3);
+    var hw: fake.Hw = .{};
+    var r: Roce = .{ .me = 0, .slot_bytes = fake.slot, .timeout_ns = 1, .region = region, .mapping = region, .wire = .{ .verbs = hw.wire(region) }, .cpu = null };
+    try r.reapIdle();
+    try std.testing.expectEqual(@as(u64, 0), fake.Fake.polls);
+    try r.wire.post(1, 1, fake.slot);
+    try r.reapIdle();
+    try r.reapIdle();
+    try std.testing.expect(!r.linkIdle());
+    try r.reapIdle();
+    try std.testing.expect(r.linkIdle());
+    const drained = fake.Fake.polls;
+    try std.testing.expectEqual(@as(u64, 6), drained);
+    try r.reapIdle();
+    try std.testing.expectEqual(drained, fake.Fake.polls);
 }
