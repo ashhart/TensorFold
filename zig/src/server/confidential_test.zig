@@ -88,6 +88,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ "--myelin-day0", .{ .confidential = true, .myelin_day0 = true } },
         .{ "--myelin-cache-dir", .{ .confidential = true, .myelin_cache_dir = "/tmp/myelin-cache" } },
         .{ "--allow-myelin-install", .{ .confidential = true, .allow_myelin_install = true } },
+        .{ "--horizon-kv", .{ .confidential = true, .horizon_kv = "/tmp/hkv-cold" } },
     };
     for (sent) |c| {
         try t.expectEqualStrings(c[0], confidential.kept(c[1]).?);

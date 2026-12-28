@@ -62,6 +62,7 @@ pub fn kept(args: cli.Args) ?[]const u8 {
         .{ "--myelin-day0", args.myelin_day0 }, // Day-0 runtime synthesis stays off under confidential mode
         .{ "--myelin-cache-dir", args.myelin_cache_dir != null }, // persisted kernel schedule files on disk
         .{ "--allow-myelin-install", args.allow_myelin_install }, // installs HTTP-supplied kernel source in-process
+        .{ "--horizon-kv", args.horizon_kv != null }, // persisted HorizonKV radix cold-tier files on disk
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;

@@ -135,6 +135,7 @@ pub const flags = [_]Flag{
     .{ .name = "--lane-kernels", .choices = &.{ "auto", "on", "off" } },
     .{ .name = "--prompt-cache-gib", .native = true },
     .{ .name = "--prompt-cache-disk", .path = true, .native = true },
+    .{ .name = "--horizon-kv", .path = true, .native = true },
     .{ .name = "--prompt-cache-over-cap", .kind = .store_true, .native = true },
     .{ .name = "--checkpoint-slots", .native = served("--checkpoint-slots") },
     .{ .name = "--spill-gib", .native = served("--spill-gib") },
@@ -244,7 +245,7 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
                 i += 1;
                 if (i >= argv.len) return fail(u, a, "argument {s}: expected one argument", .{name});
                 // a directory and a switch target never take a flag standing in for them: it is a missing value
-                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--allow-switch");
+                const guarded = std.mem.eql(u8, name, "--prompt-cache-disk") or std.mem.eql(u8, name, "--horizon-kv") or std.mem.eql(u8, name, "--allow-switch");
                 if (guarded and std.mem.startsWith(u8, argv[i], "--"))
                     return fail(u, a, "argument {s}: expected one argument", .{name});
                 value = argv[i];
@@ -461,6 +462,9 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.learn = true;
         out.learn_conversations = true;
         out.learn_dir = v;
+    } else if (is(name, "--horizon-kv")) {
+        if (v.len == 0) return fail(u, a, "argument --horizon-kv: directory must not be empty", .{});
+        out.horizon_kv = v;
     } else if (is(name, "--learn-min-free-gib")) {
         out.learn_min_free_gib = try gib(u, a, name, v);
     } else if (is(name, "--learn-gib")) {

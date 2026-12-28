@@ -171,6 +171,7 @@ pub const Args = struct {
     allow_myelin_install: bool = false, // --allow-myelin-install: opt in to POST /v1/myelin/install (off by default)
     auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
     image_pubkey: ?[]const u8 = null, // --image-pubkey: trusted Ed25519 key (64 hex or file) for .tfimage models
+    horizon_kv: ?[]const u8 = null, // --horizon-kv: HorizonKV chained-key radix cold-tier directory (ashhart/HKV#27, #28)
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
     pub fn switching(a: Args) bool {

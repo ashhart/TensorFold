@@ -598,3 +598,33 @@ test "prompt cache disk: missing and empty directories are usage errors and the 
     try capabilities(&output.writer, .{ .version = "test" });
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"--prompt-cache-disk\": {}") != null);
 }
+
+test "horizon kv: parses directory, rejects blank values, forwards to Open and advertises in capabilities" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    try std.testing.expect((try parse(a, &.{"m"}, &u)).horizon_kv == null);
+    try std.testing.expect((try request(a, "d", "t", try parse(a, &.{"m"}, &u))).horizon_kv == null);
+    for ([_][]const []const u8{
+        &.{ "m", "--horizon-kv", "/tmp/hkv_cold" },
+        &.{ "m", "--horizon-kv=/tmp/hkv_cold" },
+    }) |argv| {
+        const parsed = try parse(a, argv, &u);
+        try std.testing.expectEqualStrings("/tmp/hkv_cold", parsed.horizon_kv.?);
+        const opened = try request(a, "d", "t", parsed);
+        try std.testing.expectEqualStrings("/tmp/hkv_cold", opened.horizon_kv.?);
+    }
+    for ([_][]const []const u8{
+        &.{ "m", "--horizon-kv" },
+        &.{ "m", "--horizon-kv", "--no-thinking" },
+        &.{ "m", "--horizon-kv=" },
+        &.{ "m", "--horizon-kv", "" },
+    }) |argv| {
+        try std.testing.expectError(error.Usage, parse(a, argv, &u));
+        try std.testing.expect(std.mem.indexOf(u8, u.message, "--horizon-kv") != null);
+    }
+    var output: std.Io.Writer.Allocating = .init(a);
+    try capabilities(&output.writer, .{ .version = "test" });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"--horizon-kv\": {}") != null);
+}

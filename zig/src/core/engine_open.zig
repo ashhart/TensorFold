@@ -137,4 +137,6 @@ pub const Open = struct {
     /// --hc-cascade: standalone HC-Cascade v4.0 adapter file/dir, "off"/"none", or null for auto-detection.
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
+    /// --horizon-kv: HorizonKV chained-key radix cold-tier directory (ashhart/HKV#27, #28; null: off).
+    horizon_kv: ?[]const u8 = null,
 };

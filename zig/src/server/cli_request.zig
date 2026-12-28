@@ -75,5 +75,6 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .myelin_cache_dir = args.myelin_cache_dir,
         .myelin_no_cache = args.myelin_no_cache,
         .myelin_day0 = args.myelin_day0,
+        .horizon_kv = args.horizon_kv,
     }));
 }
