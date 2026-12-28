@@ -125,6 +125,7 @@ pub const Metal = struct {
     }
 
     pub fn deinit(self: *Metal) void {
+        self.flight_ring.deinit(self.gpa);
         var it = self.caches.valueIterator();
         while (it.next()) |cache| {
             cache.*.deinit();
@@ -133,7 +134,6 @@ pub const Metal = struct {
         self.caches.deinit(self.gpa);
         self.scratch.deinit();
         self.prompt.deinit();
-        self.flight_ring.deinit(self.gpa);
         self.flight_meta.deinit();
         self.gpa.free(self.values);
         self.gpa.destroy(self);
