@@ -111,3 +111,74 @@ pub fn onThisGpu(a: std.mem.Allocator, device: mtl.Device, l: Launch, control: b
     std.debug.print("{s} limits here {s}: {d} threads launched, the pipeline takes {d}; {d} threadgroup bytes and {d} set (declared at most {d}, the GPU's most {d})\n", .{ word, l.decl.name, l.decl.threads, most, tg, l.decl.dynamic, l.decl.tg_memory, cap });
     return n;
 }
+
+/// Resolves a registered FITQ 2.0 Metal launch to its GEMV (MSL 3.2) or prefill (M4/M3.2) library source.
+pub fn fitq2Launch(d: limits.MetalLaunch, fun: []const u8) Launch {
+    const is_pref = std.mem.indexOf(u8, fun, "_prefill") != null or std.mem.indexOf(u8, fun, "_quant_") != null or std.mem.indexOf(u8, fun, "_decode_w8_") != null;
+    if (is_pref) {
+        return .{ .decl = d, .function = fun, .here = sources.core_fitq2_prefill, .pre_m5 = if (d.offline) sources.core_fitq2_prefill else "", .language = if (d.offline) .{ 3, 2 } else null, .math_functions = if (d.offline) .precise else .fast };
+    }
+    return .{ .decl = d, .function = fun, .here = sources.core_fitq2_gemv, .pre_m5 = sources.core_fitq2_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+}
+
+/// Resolves a Gemma EXLR8 launch to its glue or gemma4_exlr8 Metal source.
+pub fn gemmaExlr8Launch(a: std.mem.Allocator, d: limits.MetalLaunch, fun: []const u8) !Launch {
+    const text = if (std.mem.eql(u8, fun, "gemma_embed")) try tf.gemma4.kernels.glueSource(a, tf.gemma4.config.e4b, false, false, 16) else sources.gemma4_exlr8;
+    return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
+}
+
+/// Resolves a core EXLR8 launch (decode or prompt, sparse or dense) to its Metal source.
+pub fn exlr8Launch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
+    const prompt = std.mem.eql(u8, fun, "tf_exlr8_prompt") or std.mem.eql(u8, fun, "tf_exlr8_dense_prompt");
+    const dense = std.mem.startsWith(u8, fun, "tf_exlr8_dense");
+    const text = if (prompt) try std.mem.concat(a, u8, if (dense)
+        &.{ sources.core_exlr8_dense, sources.core_exlr8_dense_prompt }
+    else
+        &.{ sources.core_exlr8_projection, sources.core_exlr8_prompt }) else if (dense) sources.core_exlr8_dense else sources.core_exlr8_projection;
+    return .{ .decl = d, .function = fun, .here = if (prompt) try tf.frags.source(device, a, text) else text, .pre_m5 = if (prompt) try preM5(a, "", text) else text };
+}
+
+/// Resolves a registered dory Metal launch, validating its prefix even when assemble is false.
+pub fn doryLaunch(a: std.mem.Allocator, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !Launch {
+    if (std.mem.startsWith(u8, d.name, "dory exl3_m3_4sg ")) {
+        if (!assemble) return undefined;
+        const body = try tf.dory_metal.model.exl3M3Source(a, false);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "dory exl3_m3_8sg ")) {
+        if (!assemble) return undefined;
+        const body = try tf.dory_metal.model.exl3M3Source(a, true);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "dory fp8_m3 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.dory_fp8_pre_m5, .pre_m5 = sources.dory_fp8_pre_m5 };
+    }
+    if (std.mem.startsWith(u8, d.name, "dory prompt_m3 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.dory_prompt_attention_pre_m5, .pre_m5 = sources.dory_prompt_attention_pre_m5 };
+    }
+    if (std.mem.startsWith(u8, d.name, "dory glue ")) {
+        if (!assemble) return undefined;
+        const body = try tf.dory_metal.model.glueSource(a, 256);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "dory nax exl3 ")) {
+        if (!assemble) return undefined;
+        const body = try tf.dory_metal.model.exl3NaxSource(a);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
+    }
+    return error.UnknownLaunch;
+}
+
+/// Resolves a registered qwen27 prompt launch to its grouped Metal attention source.
+pub fn qwen27PromptLaunch(a: std.mem.Allocator, d: limits.MetalLaunch, fun: []const u8) !Launch {
+    const causal = std.mem.indexOf(u8, d.name, " tensor ") != null;
+    const units = std.mem.indexOf(u8, d.name, " m5 ") != null or causal;
+    const paged = std.mem.indexOf(u8, d.name, " paged ") != null;
+    const form = for (contract.q27_prompt.forms) |f| {
+        if (std.mem.indexOf(u8, d.name, f.tag) != null) break f;
+    } else if (causal) contract.q27_prompt.forms[0] else return error.UnknownLaunch;
+    const text_here = try tf.qwen27.simd_attention.grouped(a, units, true, form.group, form.kv_heads, paged);
+    return .{ .decl = d, .function = fun, .here = text_here, .pre_m5 = if (units) "" else text_here };
+}

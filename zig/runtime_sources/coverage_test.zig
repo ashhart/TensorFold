@@ -95,12 +95,15 @@ const Checker = struct {
 
     fn registered(self: *const Checker, path: []const u8, text: []const u8) bool {
         if (std.mem.startsWith(u8, path, "kernel_sources.core_fitq_") or std.mem.startsWith(u8, path, "kernel_sources.core_fitq2_")) {
-            const options = @import("metal").CompileOptions{
+            const m32 = @import("metal").CompileOptions{
                 .language = @import("metal").types.languageVersion(3, 2),
                 .math_functions = .precise,
             };
+            const allow_mlx = std.mem.eql(u8, path, "kernel_sources.core_fitq2_decode") or std.mem.eql(u8, path, "kernel_sources.core_fitq2_prefill");
             for (self.sets) |set| for (set.origins.items) |origin| {
-                if (std.mem.eql(u8, origin.text, text) and std.meta.eql(origin.options, options)) return true;
+                if (!std.mem.eql(u8, origin.text, text)) continue;
+                if (std.meta.eql(origin.options, m32)) return true;
+                if (allow_mlx and std.meta.eql(origin.options, @import("metal").mlx())) return true;
             };
             return false;
         }
