@@ -1,4 +1,4 @@
-//! TF_QWEN4_PLE_POPULATE: prefault the mapped FP8 PLE shards at load; rows, tokens and demand advice stay.
+//! TF_QWEN4_PLE_POPULATE: prefault the mapped packed PLE shards at load; rows, tokens and demand advice stay.
 const std = @import("std");
 const cfg = @import("config.zig");
 const env = @import("sys").environment;
@@ -71,7 +71,7 @@ fn load(a: std.mem.Allocator, io: std.Io, platform: anytype, e: anytype, r: *Rep
     };
     const heads = (e.c.ngram -| 1) * e.c.ngram_heads;
     if (heads == 0 or e.c.ple_dim % heads != 0) return error.UnsupportedLayout;
-    const cached = (try e.model.weights.mappedPle(table orelse return error.NoPleTable, e.c.ple_dim / heads)) orelse return error.NoMappedFp8;
+    const cached = (try e.model.weights.mappedPle(table orelse return error.NoPleTable, e.c.ple_dim / heads)) orelse return error.NoMappedPle;
     r.room = try platform.pinnedRoom(a, io);
     if (try platform.sharedPool()) r.room = @min(r.room, e.o.budget -| e.plan.device);
     try populate(a, cached.shards, r, system);
@@ -235,6 +235,7 @@ const Fake = struct {
     };
     const Weights = struct {
         shards: ?[]const []const u8,
+        is_bf16: bool = false,
         asked: usize = 0,
         width: usize = 0,
 
@@ -242,7 +243,7 @@ const Fake = struct {
             w.asked += 1;
             w.width = width;
             const shards = w.shards orelse return null;
-            return .{ .shards = shards, .rows_per_shard = 1, .cols = width, .is_bf16 = false, .fp8_lut = @splat(0) };
+            return .{ .shards = shards, .rows_per_shard = 1, .cols = width, .is_bf16 = w.is_bf16, .fp8_lut = @splat(0) };
         }
     };
     const Layer = struct { ple: ?struct { table: []const u8 } };
@@ -294,6 +295,7 @@ test "Qwen4 PLE populate: afterOpen refuses, sizes room and populates end to end
         layers: []const Fake.Layer = &one,
         gpu: Fake.Gpu = .{},
         mapped: bool = true,
+        is_bf16: bool = false,
         ngram: usize = 4,
         room: u64 = 1 << 40,
         shared: bool = false,
@@ -308,15 +310,16 @@ test "Qwen4 PLE populate: afterOpen refuses, sizes room and populates end to end
         .{ .want = "UnsupportedLayout", .layers = &two, .asked = 0 },
         .{ .want = "UnsupportedLayout", .ngram = 1, .asked = 0 },
         .{ .want = "NoPleTable", .layers = &none, .asked = 0 },
-        .{ .want = "NoMappedFp8", .mapped = false },
+        .{ .want = "NoMappedPle", .mapped = false },
         .{ .want = "InsufficientRoom", .room = 3 * page - 1 },
         .{ .want = "InsufficientRoom", .shared = true, .budget = 10 * page, .device = 7 * page + 1 },
         .{ .want = "ok", .room = 3 * page },
+        .{ .want = "ok", .is_bf16 = true, .room = 3 * page },
         .{ .want = "ok", .shared = true, .budget = 10 * page, .device = 7 * page },
     };
     var p: cfg.Problem = .{};
     for (cases) |case| {
-        var w: Fake.Weights = .{ .shards = if (case.mapped) &shards else null };
+        var w: Fake.Weights = .{ .shards = if (case.mapped) &shards else null, .is_bf16 = case.is_bf16 };
         var e: Fake.Engine = .{ .gpu = case.gpu, .model = .{ .layers = case.layers, .weights = &w } };
         e.c.ngram = case.ngram;
         e.o.budget = case.budget;

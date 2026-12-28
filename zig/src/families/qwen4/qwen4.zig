@@ -186,6 +186,7 @@ test {
     _ = @import("ple_rows_test.zig");
     _ = @import("ple_prefill_test.zig");
     _ = @import("ple_bound_test.zig");
+    _ = @import("ple_shards.zig");
     _ = @import("cuda_ple_populate.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("kv_pages_test.zig");
