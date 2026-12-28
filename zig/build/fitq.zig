@@ -22,6 +22,12 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
         run2.setCwd(b.path("."));
         step.dependOn(&run2.step);
         step2.dependOn(&run2.step);
+
+        const modv = b.createModule(.{ .root_source_file = b.path("zig/src/core/fitq2_verify_test.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const runv = b.addRunArtifact(b.addTest(.{ .root_module = modv }));
+        runv.setCwd(b.path("."));
+        step.dependOn(&runv.step);
+        step2.dependOn(&runv.step);
     }
     const options = b.addOptions();
     options.addOption([]const u8, "golden", golden orelse fixture_dir ++ "/EXPECTED.json");
