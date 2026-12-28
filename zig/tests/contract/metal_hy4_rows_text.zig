@@ -10,7 +10,7 @@ pub const Fault = struct { token: []const u8, edit: h.fl.Edit, drops: []const u8
 
 pub const tail: Fault = .{ .token = "bad-tail", .drops = "the 2-row tail dropped", .edit = .{ .kernel = "tf_hy4_rows", .from = "if (m + 2 <= rows)", .to = "if (m + 3 <= rows)" } };
 pub const tie: Fault = .{ .token = "bad-tie", .drops = "a tie goes to the higher id", .edit = .{ .kernel = "tf_hy4_argmax", .from = "(ov == best && oi < id)", .to = "(ov == best && oi > id)" } };
-pub const nan_wins: Fault = .{ .token = "bad-nan", .drops = "a NaN logit wins", .edit = .{ .kernel = "tf_hy4_argmax", .from = "if (v > best)", .to = "if (v > best || isnan(v))" } };
+pub const nan_wins: Fault = .{ .token = "bad-nan", .drops = "a NaN logit wins", .edit = .{ .kernel = "tf_hy4_argmax", .from = "(u & 0x7fffu) > 0x7f80u ? 0u", .to = "(u & 0x7fffu) > 0x7f80u ? 0x10000u" } };
 pub const scale: Fault = .{ .token = "bad-scale", .drops = "the fp8 scale's bf16 rounding dropped", .edit = .{ .kernel = "tf_hy4_engram_lookup", .from = "const float scale = bf(precise::divide(", .to = "const float scale = (precise::divide(" } };
 pub const gain: Fault = .{ .token = "bad-gain", .drops = "every stream's key gain read from stream 0's", .edit = .{ .kernel = "tf_hy4_engram_apply", .from = "float(key_gain[gain + j])", .to = "float(key_gain[j])" } };
 pub const group: Fault = .{ .token = "bad-group", .drops = "every cell's scale and bias read from its row's first group", .edit = .{ .kernel = "tf_hy4_engram_gather", .from = "row * (head_width / 32) + i / 32", .to = "row * (head_width / 32)" } };

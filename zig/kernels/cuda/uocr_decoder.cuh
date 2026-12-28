@@ -36,13 +36,14 @@ extern "C" __global__ void __launch_bounds__(256) tf_uocr_matvec(const bf16* __r
 // The greedy pick on the device: the first maximum of bf16 logits, EOS skipped when `bar_eos`.
 extern "C" __global__ void __launch_bounds__(1024) tf_uocr_argmax(const bf16* __restrict__ logits, int n, int bar_eos,
                                                                   unsigned* __restrict__ out) {
-  __shared__ float bv[32];
+  __shared__ unsigned bv[32];
   __shared__ int bi[32];
-  float best = -INFINITY;
+  const unsigned short* words = reinterpret_cast<const unsigned short*>(logits);
+  unsigned best = 0x0080u;
   int at = 0x7fffffff;
   for (int i = threadIdx.x; i < n; i += 1024) {
     if (bar_eos && i == 1) continue;
-    const float v = ld(logits + i);
+    const unsigned v = ud_argmax_key(words[i]);
     if (v > best) {
       best = v;
       at = i;
@@ -51,7 +52,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_uocr_argmax(const bf16* __
   // the warp's best, ties to the lower id
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+    const unsigned ov = __shfl_xor_sync(0xffffffffu, best, o);
     const int oi = __shfl_xor_sync(0xffffffffu, at, o);
     if (ov > best || (ov == best && oi < at)) {
       best = ov;
@@ -69,7 +70,7 @@ extern "C" __global__ void __launch_bounds__(1024) tf_uocr_argmax(const bf16* __
   at = bi[lane];
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+    const unsigned ov = __shfl_xor_sync(0xffffffffu, best, o);
     const int oi = __shfl_xor_sync(0xffffffffu, at, o);
     if (ov > best || (ov == best && oi < at)) {
       best = ov;

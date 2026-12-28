@@ -122,7 +122,7 @@ pub fn Experts(comptime M: type) type {
             errdefer route.deinit();
             const rot_gu_in = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_rot_gu_in", false);
             errdefer rot_gu_in.deinit();
-            const route_rot_gu_r1 = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_route_rot_gu_r1", false);
+            const route_rot_gu_r1 = try M.Pipeline.init(device, elib, if (g.c.experts > 256) "qwen4_moe_exl3_route_rot_gu_r1_512" else "qwen4_moe_exl3_route_rot_gu_r1", false);
             errdefer route_rot_gu_r1.deinit();
             const gu_matmul = try M.Pipeline.init(device, elib, "qwen4_moe_exl3_gu_matmul", false);
             errdefer gu_matmul.deinit();
@@ -145,9 +145,12 @@ pub fn Experts(comptime M: type) type {
             errdefer g.backend.release(r1_cnt);
 
             const int8_moe = if (comptime @hasField(@TypeOf(g.*), "int8_prefill")) g.int8_prefill.wantsMoe() else false;
-            const metal4 = if (has_m4) g.backend.metal4_kernels or int8_moe else false;
+            const has_tu = if (comptime @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits")) device.tensorUnits() else false;
+            const auto_m4_exl3 = @import("moe_geometry.zig").requiresMetal4Exl3(g.c) and has_tu;
+            const metal4 = if (has_m4) g.backend.metal4_kernels or int8_moe or auto_m4_exl3 else false;
             var nax = NaxPipes.load(device, nax_source, metal4);
             errdefer if (nax) |*n| n.deinit();
+            if (nax == null) try @import("moe_geometry.zig").checkMetal4Exl3(g.c, false, p);
             var out: Self = .{
                 .a = a,
                 .route = route,
@@ -340,7 +343,7 @@ pub fn Experts(comptime M: type) type {
             return false;
         }
         pub fn canRouteBucket(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
-            return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows > 1 and rows <= 64 and g.c.experts <= 256 and g.c.top_k > 0 and g.c.top_k <= 8 and rows * g.c.top_k <= 512 and g.c.experts >= g.c.top_k;
+            return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows > 1 and rows <= 64 and g.c.experts <= 512 and g.c.top_k > 0 and g.c.top_k <= 16 and rows * g.c.top_k <= 512 and g.c.experts >= g.c.top_k;
         }
 
         pub fn encodeRouteRotGuR1(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, x: anytype, logits: anytype, picks: anytype, weights: anytype, with_barrier: bool) void {
@@ -386,7 +389,7 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn encodeRouteAndPreMatmul(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, x: anytype, logits: anytype, picks: anytype, weights: anytype) void {
-            if (x.rows == 1 and g.c.experts <= 256) {
+            if (x.rows == 1 and g.c.experts <= 512) {
                 s.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, true);
                 return;
             }

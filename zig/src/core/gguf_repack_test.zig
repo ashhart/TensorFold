@@ -2,6 +2,20 @@
 const std = @import("std");
 const q = @import("gguf_repack.zig");
 const ref = @import("gguf_repack_ref.zig");
+
+test "GGUF Q6_K decode preserves bytes of unaligned and overlapping input" {
+    var storage: [256]f32 = undefined;
+    const src = std.mem.sliceAsBytes(&storage)[1..211];
+    var expected: [256]f32 = undefined;
+    var seed: u64 = 42;
+    for ([_]u16{ 0x0000, 0x8000, 0x0001, 0xfbff }) |scale| {
+        fixture(.q6_k, src, &seed);
+        std.mem.writeInt(u16, src[208..210], scale, .little);
+        for (&expected, 0..) |*v, i| v.* = @floatCast(try ref.value(.q6_k, src, i));
+        try q.decodeBlock(.q6_k, src, &storage);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&expected), std.mem.sliceAsBytes(&storage));
+    }
+}
 const t = std.testing;
 fn next(seed: *u64) u8 {
     seed.* = seed.* *% 6364136223846793005 +% 1442695040888963407;

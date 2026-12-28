@@ -132,6 +132,7 @@ pub fn keepReply(h: *LaneHost, s: *lanes.Stream) void {
     const tokens = s.context.items;
     if (tokens.len <= prompt_len or s.cache_len < prompt_len or s.cache_len + 1 < tokens.len or s.cache_len > tokens.len) return;
     const stands: u32 = @intCast(s.cache_len);
+    if (stands > prompt_len and !store.rules.allow_decoded_reply) return;
     if (@as(usize, stands) + store.rules.lookahead > tokens.len) return;
     const spans: []const modes.Span = if (h.decoded_rows) modes.reply(h.gpa, s.decode_spans, prompt_len, stands) catch return else &.{};
     defer if (h.decoded_rows) h.gpa.free(spans);

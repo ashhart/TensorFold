@@ -27,23 +27,78 @@ pub const Q = struct {
     }
 };
 
+fn tileWeightFixed(comptime w: usize, out_words: []align(1) u32, words: []align(1) const u32, rows: usize, kw: usize, nt: usize) void {
+    const groups = kw / w;
+    // Process 8 groups per strip so write streams fit within 8-way L1d associativity without aliasing.
+    const g_blk: usize = 8;
+    for (0..rows / nt) |t| {
+        var g0: usize = 0;
+        while (g0 < groups) : (g0 += g_blk) {
+            const g1 = @min(g0 + g_blk, groups);
+            for (0..nt) |j| {
+                const src_row = (t * nt + j) * kw;
+                for (g0..g1) |g| {
+                    const dst_off = ((t * groups + g) * nt + j) * w;
+                    out_words[dst_off..][0..w].* = words[src_row + g * w ..][0..w].*;
+                }
+            }
+        }
+    }
+}
+
+fn tileWeightInto(out_words: []align(1) u32, words: []align(1) const u32, rows: usize, kw: usize, nt: usize, w: usize) void {
+    switch (w) {
+        inline 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32 => |cw| {
+            tileWeightFixed(cw, out_words, words, rows, kw, nt);
+            return;
+        },
+        else => {},
+    }
+    const groups = kw / w;
+    const g_blk: usize = 8;
+    for (0..rows / nt) |t| {
+        var g0: usize = 0;
+        while (g0 < groups) : (g0 += g_blk) {
+            const g1 = @min(g0 + g_blk, groups);
+            for (0..nt) |j| {
+                const src_row = (t * nt + j) * kw;
+                for (g0..g1) |g| {
+                    const dst_off = ((t * groups + g) * nt + j) * w;
+                    @memcpy(out_words[dst_off..][0..w], words[src_row + g * w ..][0..w]);
+                }
+            }
+        }
+    }
+}
+
 /// The lane pipeline's word permutation: rows tiled nt at a time, a group's words innermost (lane_qmm.tile_weight).
 pub fn tileWeight(gpa: std.mem.Allocator, flat: []const u8, rows: usize, kw: usize, nt: usize, w: usize) ![]u8 {
     const words = std.mem.bytesAsSlice(u32, flat);
     const out = try gpa.alloc(u8, flat.len);
     errdefer gpa.free(out);
     const out_words = std.mem.bytesAsSlice(u32, out);
-    const groups = kw / w;
-    for (0..rows / nt) |t| {
-        for (0..groups) |g| {
-            for (0..nt) |j| {
-                for (0..w) |c| {
-                    out_words[((t * groups + g) * nt + j) * w + c] = words[(t * nt + j) * kw + g * w + c];
-                }
-            }
-        }
-    }
+    tileWeightInto(out_words, words, rows, kw, nt, w);
     return out;
+}
+
+const V4U16 = @Vector(4, u16);
+const V4U32 = @Vector(4, u32);
+
+inline fn interleavePair4(sv: V4U16, bv: V4U16) V4U32 {
+    return @bitCast(@shuffle(u16, sv, bv, [8]i32{ 0, -1, 1, -2, 2, -3, 3, -4 }));
+}
+
+inline fn transpose4x4U32(r0: V4U32, r1: V4U32, r2: V4U32, r3: V4U32) [4]V4U32 {
+    const t0 = @shuffle(u32, r0, r1, [4]i32{ 0, -1, 1, -2 });
+    const t1 = @shuffle(u32, r0, r1, [4]i32{ 2, -3, 3, -4 });
+    const t2 = @shuffle(u32, r2, r3, [4]i32{ 0, -1, 1, -2 });
+    const t3 = @shuffle(u32, r2, r3, [4]i32{ 2, -3, 3, -4 });
+    return .{
+        @shuffle(u32, t0, t2, [4]i32{ 0, 1, -1, -2 }),
+        @shuffle(u32, t0, t2, [4]i32{ 2, 3, -3, -4 }),
+        @shuffle(u32, t1, t3, [4]i32{ 0, 1, -1, -2 }),
+        @shuffle(u32, t1, t3, [4]i32{ 2, 3, -3, -4 }),
+    };
 }
 
 /// (K/GS, N, 2) bf16 (scale, bias) pairs, group-major, over a row-concatenated stack (lane_qmm.pack_scales).
@@ -53,15 +108,37 @@ pub fn packScales(gpa: std.mem.Allocator, members: []const Q) ![]u8 {
     const kg = members[0].s.dim(1);
     const out = try gpa.alloc(u8, kg * rows * 4);
     errdefer gpa.free(out);
+    const out32 = std.mem.bytesAsSlice(u32, out);
     const out16 = std.mem.bytesAsSlice(u16, out);
     var at: usize = 0;
     for (members) |m| {
         const s16 = std.mem.bytesAsSlice(u16, m.part(.scales));
         const b16 = std.mem.bytesAsSlice(u16, m.part(.biases));
-        for (0..kg) |g| {
+        // Keep g0 outer so each 4-group strip writes sequentially along rows without dTLB thrashing.
+        var g0: usize = 0;
+        while (g0 + 4 <= kg) : (g0 += 4) {
+            var j0: usize = 0;
+            while (j0 + 4 <= m.rows) : (j0 += 4) {
+                const p0 = interleavePair4(s16[(j0 + 0) * kg + g0 ..][0..4].*, b16[(j0 + 0) * kg + g0 ..][0..4].*);
+                const p1 = interleavePair4(s16[(j0 + 1) * kg + g0 ..][0..4].*, b16[(j0 + 1) * kg + g0 ..][0..4].*);
+                const p2 = interleavePair4(s16[(j0 + 2) * kg + g0 ..][0..4].*, b16[(j0 + 2) * kg + g0 ..][0..4].*);
+                const p3 = interleavePair4(s16[(j0 + 3) * kg + g0 ..][0..4].*, b16[(j0 + 3) * kg + g0 ..][0..4].*);
+                const tr = transpose4x4U32(p0, p1, p2, p3);
+                inline for (0..4) |k| out32[(g0 + k) * rows + at + j0 ..][0..4].* = tr[k];
+            }
+            for (j0..m.rows) |j| {
+                inline for (0..4) |k| {
+                    const dst_off = ((g0 + k) * rows + at + j) * 2;
+                    out16[dst_off] = s16[j * kg + g0 + k];
+                    out16[dst_off + 1] = b16[j * kg + g0 + k];
+                }
+            }
+        }
+        for (g0..kg) |g| {
             for (0..m.rows) |j| {
-                out16[(g * rows + at + j) * 2] = s16[j * kg + g];
-                out16[(g * rows + at + j) * 2 + 1] = b16[j * kg + g];
+                const dst_off = (g * rows + at + j) * 2;
+                out16[dst_off] = s16[j * kg + g];
+                out16[dst_off + 1] = b16[j * kg + g];
             }
         }
         at += m.rows;
@@ -114,20 +191,44 @@ pub fn tiled(rows: usize) bool {
     return rows % 32 == 0;
 }
 
+fn tileMembersDirect(gpa: std.mem.Allocator, members: []const Q, total_rows: usize, kw: usize, w: usize) ![]u8 {
+    const out = try gpa.alloc(u8, total_rows * kw * 4);
+    errdefer gpa.free(out);
+    const out_words = std.mem.bytesAsSlice(u32, out);
+    var row_off: usize = 0;
+    for (members) |m| {
+        const m_words = std.mem.bytesAsSlice(u32, m.part(.weight));
+        tileWeightInto(out_words[row_off * kw ..][0 .. m.rows * kw], m_words, m.rows, kw, 32, w);
+        row_off += m.rows;
+    }
+    return out;
+}
+
 /// One width's `.wq` (tiled, or MLX's layout when ragged) and `.sbt` group-major pairs (decode.py's lane pipeline).
 fn putRun(out: *pio.Out, gpa: std.mem.Allocator, name: []const u8, members: []const Q) !void {
     var rows: usize = 0;
-    for (members) |m| rows += m.rows;
+    var all_tiled = true;
+    for (members) |m| {
+        rows += m.rows;
+        if (!tiled(m.rows)) all_tiled = false;
+    }
     const spec = members[0].spec;
     if (rows % 4 != 0) return error.LaneRowsNotFours; // lane_matmul's column pairs and scale pairs
     const w = spec.group * spec.bits / 32;
     const a = out.arena.allocator();
     const wq_name = try std.fmt.allocPrint(a, "{s}.wq", .{name});
     const sbt_name = try std.fmt.allocPrint(a, "{s}.sbt", .{name});
-    const flat = try concatPart(gpa, members, .weight);
-    defer gpa.free(flat);
+    const wq_blob = if (!tiled(rows))
+        try concatPart(gpa, members, .weight)
+    else if (all_tiled)
+        try tileMembersDirect(gpa, members, rows, members[0].kw, w)
+    else blk: {
+        const flat = try concatPart(gpa, members, .weight);
+        defer gpa.free(flat);
+        break :blk try tileWeight(gpa, flat, rows, members[0].kw, 32, w);
+    };
     // put owns each blob from the call on, failing or not
-    try out.put(wq_name, "U32", &.{ rows, members[0].kw }, if (tiled(rows)) try tileWeight(gpa, flat, rows, members[0].kw, 32, w) else try gpa.dupe(u8, flat));
+    try out.put(wq_name, "U32", &.{ rows, members[0].kw }, wq_blob);
     try out.put(sbt_name, "BF16", &.{ members[0].s.dim(1), rows, 2 }, try packScales(gpa, members));
 }
 
@@ -184,6 +285,64 @@ fn putStack(out: *pio.Out, gpa: std.mem.Allocator, name: []const u8, given: []co
     const members = try gpa.alloc(u32, given.len * 3);
     for (place[0..given.len], 0..) |p, i| members[i * 3 ..][0..3].* = p;
     try out.put(members_name, "U32", &.{ given.len, 3 }, members);
+}
+
+test "tileWeight and packScales match scalar reference across aligned, ragged, and multi-member shapes" {
+    const gpa = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0xF1A5_1A4E);
+    const rng = prng.random();
+    for ([_]usize{ 2, 6, 7, 12 }) |w| {
+        const rows: usize = 64;
+        const groups: usize = 21;
+        const kw = groups * w;
+        const flat = try gpa.alloc(u8, rows * kw * 4);
+        defer gpa.free(flat);
+        rng.bytes(flat);
+        const got = try tileWeight(gpa, flat, rows, kw, 32, w);
+        defer gpa.free(got);
+        const src_w = std.mem.bytesAsSlice(u32, flat);
+        const got_w = std.mem.bytesAsSlice(u32, got);
+        for (0..rows / 32) |t| for (0..groups) |g| for (0..32) |j| for (0..w) |c| {
+            try std.testing.expectEqual(src_w[(t * 32 + j) * kw + g * w + c], got_w[((t * groups + g) * 32 + j) * w + c]);
+        };
+    }
+    for ([_]struct { r0: usize, r1: usize, kg: usize }{
+        .{ .r0 = 16, .r1 = 16, .kg = 16 },
+        .{ .r0 = 13, .r1 = 11, .kg = 19 },
+        .{ .r0 = 5, .r1 = 7, .kg = 5 },
+    }) |cfg| {
+        const s0 = try gpa.alloc(u8, cfg.r0 * cfg.kg * 2);
+        defer gpa.free(s0);
+        const b0 = try gpa.alloc(u8, cfg.r0 * cfg.kg * 2);
+        defer gpa.free(b0);
+        const s1 = try gpa.alloc(u8, cfg.r1 * cfg.kg * 2);
+        defer gpa.free(s1);
+        const b1 = try gpa.alloc(u8, cfg.r1 * cfg.kg * 2);
+        defer gpa.free(b1);
+        rng.bytes(s0);
+        rng.bytes(b0);
+        rng.bytes(s1);
+        rng.bytes(b1);
+        const sp = try affine.Spec.init(4, 32);
+        const members = [_]Q{
+            .{ .w = .{ .dtype = .u32, .rank = 2, .shape = .{ cfg.r0, 4, 0, 0, 0 }, .bytes = &.{} }, .s = .{ .dtype = .bf16, .rank = 2, .shape = .{ cfg.r0, cfg.kg, 0, 0, 0 }, .bytes = s0 }, .b = .{ .dtype = .bf16, .rank = 2, .shape = .{ cfg.r0, cfg.kg, 0, 0, 0 }, .bytes = b0 }, .rows = cfg.r0, .k = cfg.kg * 32, .kw = 4, .spec = sp },
+            .{ .w = .{ .dtype = .u32, .rank = 2, .shape = .{ cfg.r1, 4, 0, 0, 0 }, .bytes = &.{} }, .s = .{ .dtype = .bf16, .rank = 2, .shape = .{ cfg.r1, cfg.kg, 0, 0, 0 }, .bytes = s1 }, .b = .{ .dtype = .bf16, .rank = 2, .shape = .{ cfg.r1, cfg.kg, 0, 0, 0 }, .bytes = b1 }, .rows = cfg.r1, .k = cfg.kg * 32, .kw = 4, .spec = sp },
+        };
+        const got = try packScales(gpa, &members);
+        defer gpa.free(got);
+        const got16 = std.mem.bytesAsSlice(u16, got);
+        const total = cfg.r0 + cfg.r1;
+        var at: usize = 0;
+        for (members) |m| {
+            const ms = std.mem.bytesAsSlice(u16, m.s.bytes);
+            const mb = std.mem.bytesAsSlice(u16, m.b.bytes);
+            for (0..cfg.kg) |g| for (0..m.rows) |j| {
+                try std.testing.expectEqual(ms[j * cfg.kg + g], got16[(g * total + at + j) * 2]);
+                try std.testing.expectEqual(mb[j * cfg.kg + g], got16[(g * total + at + j) * 2 + 1]);
+            };
+            at += m.rows;
+        }
+    }
 }
 
 test {

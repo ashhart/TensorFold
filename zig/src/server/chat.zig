@@ -84,6 +84,7 @@ pub const Input = struct {
     execution_witness: bool = false,
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
+    session_id: ?[]const u8 = null, // the body's "session_id" (session_park_live.zig)
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
     pub fn promptRows(input: Input) ?u8 {
@@ -450,22 +451,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, if (input.prompt == null) rendered.ids else &.{}, input.tools, &request);
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
-    if (reasoning) {
-        const budget_field = f.get("thinking_budget");
-        const budget: i64 = if (budget_field != null and budget_field.?.truthy()) budget_field.?.int64() orelse 0 else srv.config.thinking_budget;
-        if (budget > 0 and !srv.info.capability(.thinking_budget))
-            return cx.refuse("thinking_budget is not supported by this native engine");
-        if (srv.think_close.len > 0) request.loop_guard = srv.config.loop_guard;
-        request.loop_stop = request.loop_guard and srv.config.loop_stop;
-        if ((budget > 0 or request.loop_guard) and srv.think_close.len > 0) {
-            if (budget > 0) request.think_budget = @intCast(@min(budget, std.math.maxInt(u32)));
-            request.think_close = srv.think_close;
-            request.think_end = srv.think_close_end;
-        }
-        @import("tool_think.zig").apply(&request, srv.config.tool_think_close and srv.info.capability(.thinking_budget) and (fields_mod.flag(f, "tool_call_required") orelse false), srv.think_close, srv.think_close_end);
-        // The answer quota is separate only on engines that enforce it.
-        if (srv.info.capability(.answer_limit)) @import("thinking_reserve.zig").apply(&request, srv.config.thinking_reserve, if (window > 0) window - n else std.math.maxInt(u32), srv.think_close_end);
-    }
+    const room = if (window > 0) window - n else std.math.maxInt(u32);
+    try @import("tool_think.zig").limit(srv, cx, f, &request, input.prompt == null, reasoning, room);
     request.logprobs = input.logprobs;
     request.prompt_logprobs = input.promptRows();
     if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);
@@ -524,7 +511,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     defer gate.release();
     if (gate.decision == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
-    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .ends = input.eos orelse srv.eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = if (input.prompt_only) 0 else request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .return_progress = request.return_progress, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false, .opts = @import("kept_probs.zig").opts(input.logprobs, input.kept_probs, &request) } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .loop_guard = @import("tool_loop_guard.zig").threshold(input.fields) != 0, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns, .message_starts = request.message_starts, .keep_s = request.keep_s };
+    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .received = received, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .ends = input.eos orelse srv.eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = if (input.prompt_only) 0 else request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .return_progress = request.return_progress, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false, .opts = @import("kept_probs.zig").opts(input.logprobs, input.kept_probs, &request) } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .loop_guard = @import("tool_loop_guard.zig").threshold(input.fields) != 0, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns, .message_starts = request.message_starts, .keep_s = request.keep_s };
     defer if (gen.incremental) |*s| s.deinit();
     gen.call_end = @import("chat_inkling2.zig").callEnd(srv, gen.required, request.structure);
     if (srv.recipients and input.prompt == null) gen.recipient = try recipient_reply.Reading.of(a, srv.text, request.prompt, input.tools, prepared.reasoning);
@@ -538,6 +525,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (gen.incremental != null) {
         request.stop = null;
     } else if (stops_opt.strings.len > 0) request.stop = .{ .ctx = &stop_hook, .check = StopHook.check };
+    @import("session_park_live.zig").admit(srv, input.session_id, &request); // a parked session's state first
     srv.engine.submit(id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| return switch (e) {
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),
@@ -573,6 +561,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     }
     if (input.workspace) |call| if (call.revision) |revision| try workspace.metadata(a, &reply, revision);
     reply.warm_prefix = prepared.warm_prefix;
+    @import("session_park_live.zig").turnEnd(srv, input.session_id, &request, reply.finish_reason);
     return reply;
 }
 
@@ -594,5 +583,4 @@ pub fn run(srv: *Server, cx: *Cx, input: Input, sink: ?Sink, gone: anytype) Fail
 
 /// The token loop and the text it streams.
 const Generation = @import("chat_generation.zig").Generation;
-
 pub const deltaOf = reply_text.deltaOf;

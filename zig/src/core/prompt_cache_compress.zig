@@ -26,6 +26,13 @@ pub const ChunkKind = enum(u8) {
     fp32_split = 3,
 };
 
+/// Number of `kv.encodePage` calls performed by `encodeChunk`; populated only in test builds.
+pub var page_encodes: if (@import("builtin").is_test) usize else void = if (@import("builtin").is_test) 0 else {};
+
+inline fn noteEncodePage() void {
+    if (@import("builtin").is_test) page_encodes += 1;
+}
+
 pub const Error = error{
     OutOfMemory,
     TruncatedFrame,
@@ -187,6 +194,7 @@ fn writeHeader(dst: []u8, dtype: Dtype, raw_len: u64, chunk_count: u32, raw_crc:
 const Scratch = struct {
     enc_a: []u8,
     enc_b: []u8,
+    enc_c: []u8,
     hi: []u8,
     lo: []u8,
 
@@ -197,21 +205,24 @@ const Scratch = struct {
         errdefer gpa.free(enc_a);
         const enc_b = try gpa.alloc(u8, cap);
         errdefer gpa.free(enc_b);
+        const enc_c = try gpa.alloc(u8, cap);
+        errdefer gpa.free(enc_c);
         const hi = try gpa.alloc(u8, half);
         errdefer gpa.free(hi);
         const lo = try gpa.alloc(u8, half);
-        return .{ .enc_a = enc_a, .enc_b = enc_b, .hi = hi, .lo = lo };
+        return .{ .enc_a = enc_a, .enc_b = enc_b, .enc_c = enc_c, .hi = hi, .lo = lo };
     }
 
     fn deinit(s: Scratch, gpa: Allocator) void {
         gpa.free(s.enc_a);
         gpa.free(s.enc_b);
+        gpa.free(s.enc_c);
         gpa.free(s.hi);
         gpa.free(s.lo);
     }
 };
 
-fn encodeFp32Split(src: []const u8, tag: u64, scratch: Scratch, hi_out: *usize, lo_out: *usize) bool {
+fn encodeFp32Split(src: []const u8, tag: u64, scratch: Scratch, enc_hi: []u8, enc_lo: []u8, hi_out: *usize, lo_out: *usize) bool {
     if (src.len < 4 or src.len % 4 != 0) return false;
     const count = src.len / 4;
     const half_bytes = count * 2;
@@ -223,8 +234,10 @@ fn encodeFp32Split(src: []const u8, tag: u64, scratch: Scratch, hi_out: *usize, 
         hi[2 * i] = src[4 * i + 2];
         hi[2 * i + 1] = src[4 * i + 3];
     }
-    const r_hi = kv.encodePage(hi, .bf16, tag, scratch.enc_a) catch return false;
-    const r_lo = kv.encodePage(lo, .bf16, tag ^ 0x55aa_55aa_55aa_55aa, scratch.enc_b) catch return false;
+    noteEncodePage();
+    const r_hi = kv.encodePage(hi, .bf16, tag, enc_hi) catch return false;
+    noteEncodePage();
+    const r_lo = kv.encodePage(lo, .bf16, tag ^ 0x55aa_55aa_55aa_55aa, enc_lo) catch return false;
     hi_out.* = r_hi.encoded_bytes;
     lo_out.* = r_lo.encoded_bytes;
     return 4 + r_hi.encoded_bytes + r_lo.encoded_bytes < src.len;
@@ -243,6 +256,7 @@ fn encodeChunk(out: *std.ArrayList(u8), gpa: Allocator, src: []const u8, dtype: 
         switch (dtype) {
             .bf16, .fp16 => {
                 const kv_dt: kv.KvDtype = if (dtype == .bf16) .bf16 else .fp16;
+                noteEncodePage();
                 if (kv.encodePage(src, kv_dt, tag, scratch.enc_a)) |rcpt| {
                     if (rcpt.encoded_bytes < src.len) {
                         const kind: ChunkKind = if (dtype == .bf16) .bf16 else .fp16;
@@ -255,7 +269,7 @@ fn encodeChunk(out: *std.ArrayList(u8), gpa: Allocator, src: []const u8, dtype: 
             .fp32 => {
                 var hi_len: usize = 0;
                 var lo_len: usize = 0;
-                if (encodeFp32Split(src, tag, scratch, &hi_len, &lo_len)) {
+                if (encodeFp32Split(src, tag, scratch, scratch.enc_a, scratch.enc_b, &hi_len, &lo_len)) {
                     try appendChunkHeader(out, gpa, .fp32_split, 4 + hi_len + lo_len);
                     var len_buf: [4]u8 = undefined;
                     std.mem.writeInt(u32, &len_buf, @intCast(hi_len), .little);
@@ -272,6 +286,7 @@ fn encodeChunk(out: *std.ArrayList(u8), gpa: Allocator, src: []const u8, dtype: 
                 var best_kind: ChunkKind = .raw;
                 var best_len: usize = src.len;
                 var best_16_len: usize = 0;
+                noteEncodePage();
                 if (kv.encodePage(src, prefer, tag, scratch.enc_a)) |rcpt| {
                     if (rcpt.encoded_bytes < best_len) {
                         best_len = rcpt.encoded_bytes;
@@ -279,27 +294,20 @@ fn encodeChunk(out: *std.ArrayList(u8), gpa: Allocator, src: []const u8, dtype: 
                         best_kind = if (prefer == .bf16) .bf16 else .fp16;
                     }
                 } else |_| {}
-                var tried_fp32 = false;
                 if (best_len * 100 > src.len * 85 and src.len >= 256 and src.len % 4 == 0) {
-                    tried_fp32 = true;
                     var hi_len: usize = 0;
                     var lo_len: usize = 0;
-                    if (encodeFp32Split(src, tag, scratch, &hi_len, &lo_len) and 4 + hi_len + lo_len < best_len) {
+                    if (encodeFp32Split(src, tag, scratch, scratch.enc_b, scratch.enc_c, &hi_len, &lo_len) and 4 + hi_len + lo_len < best_len) {
                         try appendChunkHeader(out, gpa, .fp32_split, 4 + hi_len + lo_len);
                         var len_buf: [4]u8 = undefined;
                         std.mem.writeInt(u32, &len_buf, @intCast(hi_len), .little);
                         try out.appendSlice(gpa, &len_buf);
-                        try out.appendSlice(gpa, scratch.enc_a[0..hi_len]);
-                        try out.appendSlice(gpa, scratch.enc_b[0..lo_len]);
+                        try out.appendSlice(gpa, scratch.enc_b[0..hi_len]);
+                        try out.appendSlice(gpa, scratch.enc_c[0..lo_len]);
                         return;
                     }
                 }
                 if (best_kind != .raw) {
-                    if (tried_fp32) {
-                        const chosen_dt: kv.KvDtype = if (best_kind == .bf16) .bf16 else .fp16;
-                        const rcpt = kv.encodePage(src, chosen_dt, tag, scratch.enc_a) catch unreachable;
-                        std.debug.assert(rcpt.encoded_bytes == best_16_len);
-                    }
                     try appendChunkHeader(out, gpa, best_kind, best_16_len);
                     try out.appendSlice(gpa, scratch.enc_a[0..best_16_len]);
                     return;

@@ -193,6 +193,7 @@ pub const Metal = struct {
             // a cost table measured on this machine (TF_DSV41_CALIB or TF_DSV41_CALIB_FILE), else the defaults
             .calib_id = m.opt.identity,
             .calib = knobs(),
+            .default_costs = if (m.parts.env.c.format == .exl3) host.costs.exl3MetalDefaults else null,
             .steps = m.opt.steps,
             .decode_share = m.opt.decode_share,
             .prompt_cache = keptStates(m.parts.env.c, m.t.cache.on()),
@@ -255,7 +256,7 @@ pub const Metal = struct {
 
     /// `calibrate`, with what the measurement did written to `report` (the tests bound it).
     pub fn calibrateReport(m: *Metal, a: Allocator, io: std.Io, dir: []const u8, k: host.calib_env.Knobs, want: host.calib_env.Shape, report: ?*calib.Report) !host.calib_lanes.Boot {
-        return calib.run(a, io, dir, k, want, .{ .t = m.t, .ad = if (m.dp != null) &m.ad else null, .slots = m.opt.slots, .limit = m.opt.limit, .vocab = m.parts.env.c.vocab, .shape = m.dsparkShape(), .report = report });
+        return calib.run(a, io, dir, k, want, .{ .t = m.t, .ad = if (m.dp != null) &m.ad else null, .slots = m.opt.slots, .limit = m.opt.limit, .vocab = m.parts.env.c.vocab, .shape = m.dsparkShape(), .exl3 = m.parts.env.c.format == .exl3, .report = report });
     }
 
     /// The device's allocated bytes now, the wired weights and the 230 GiB budget beside them.

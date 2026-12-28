@@ -19,7 +19,7 @@ const eps: f32 = 1e-6;
 /// Kolibri-1's widths: hidden 2560 rows, 48 + 2 x 4 heads of 128, 384 or 8 experts top-6 and the shared one.
 const row_shapes = [_]c.Shape{ .{ .rows = 16, .n = 1, .k = 2560 }, .{ .rows = 1, .n = 1, .k = 2560 }, .{ .rows = 5, .n = 1, .k = 1536 }, .{ .rows = 3, .n = 1, .k = 256 } };
 const qk_shapes = [_]c.Shape{ .{ .rows = 4, .n = 56, .k = 128 }, .{ .rows = 1, .n = 56, .k = 128 }, .{ .rows = 3, .n = 12, .k = 64 } };
-const route_shapes = [_]c.Shape{ .{ .rows = 16, .n = 384, .k = 6 }, .{ .rows = 1, .n = 384, .k = 6 }, .{ .rows = 7, .n = 8, .k = 6 }, .{ .rows = 3, .n = 128, .k = 8 } };
+const route_shapes = [_]c.Shape{ .{ .rows = 16, .n = 384, .k = 6 }, .{ .rows = 1, .n = 384, .k = 6 }, .{ .rows = 7, .n = 8, .k = 6 }, .{ .rows = 3, .n = 128, .k = 8 }, .{ .rows = 3, .n = 128, .k = 20 } }; // k > 16 runs the repeated scan
 const combine_shapes = [_]c.Shape{ .{ .rows = 16, .n = 2560, .k = 7 }, .{ .rows = 1, .n = 2560, .k = 7 }, .{ .rows = 3, .n = 1536, .k = 9 } };
 
 /// A row sum's chain: a thread's k / 256 terms, the 32-lane tree, the 8 simdgroups' partials in order.
@@ -237,6 +237,8 @@ pub const Glue = struct {
         for (logits[0 .. shape.rows * ne], 0..) |*v, i| v.* = if (fill == .stress or (i % ne) % 5 == 0) 6 else rng.float(f32) * 8 - 4;
         for (logits[shape.rows * ne ..], 0..) |*v, e| v.* = if (e % 5 == 0) 0 else rng.float(f32) * 0.5;
         if (fill == .nonfinite) logits[1] = std.math.inf(f32);
+        // a NaN behind the inf, the 6 and a random sorts into no place: the later 6s must still win via the scan
+        if (fill == .nonfinite) logits[3] = std.math.nan(f32);
         p.host = try p.a.dupe(u8, std.mem.sliceAsBytes(logits));
         const rt = p.route();
         const pairs = shape.rows * rt.slots();

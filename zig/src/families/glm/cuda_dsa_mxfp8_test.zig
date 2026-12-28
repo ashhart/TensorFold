@@ -42,7 +42,8 @@ const Kept = struct {
     }
     pub fn formatOne(L: *Kept, ck: *core.Checkpoint, module: []const u8, wants: []const formats.Format) !formats.Format {
         const w = try ck.get(try std.fmt.allocPrint(L.a, "{s}.weight", .{module}));
-        const scale = try std.fmt.allocPrint(L.a, "{s}.weight_scale", .{module});
+        const inv = try std.fmt.allocPrint(L.a, "{s}.weight_scale_inv", .{module});
+        const scale = if (ck.has(inv)) inv else try std.fmt.allocPrint(L.a, "{s}.weight_scale", .{module});
         const s: ?Tensor = if (ck.has(scale)) try ck.get(scale) else null;
         const f = try formats.of(.{ .mixed = if (s != null) .mxfp8 else null }, .{ .weight = formats.metaOf(&w), .scale = if (s) |*t| formats.metaOf(t) else null });
         for (wants) |want| if (f == want) return f;
@@ -78,17 +79,21 @@ fn stored(a: std.mem.Allocator, m: usize) !MX.Mxfp8 {
     return .{ .n = n, .k = k, .codes = codes, .scales = scales };
 }
 
-/// Rank 1 of 2's uploads of layer 3, its matrices stored MXFP8 or widened to bf16; `columns`: [q_a | kv_a] split too.
-fn uploads(a: std.mem.Allocator, mxfp8: bool, columns: bool) !std.StringHashMapUnmanaged([]const u8) {
+/// Every matrix widened to bf16, every one MXFP8, or as GLM-5.4's release: its scale names, weights_proj alone bf16.
+const Form = enum { wide, mxfp8, release };
+
+/// Rank 1 of 2's uploads of layer 3, its matrices stored as `form`; `columns`: [q_a | kv_a] split too.
+fn uploads(a: std.mem.Allocator, form: Form, columns: bool) !std.StringHashMapUnmanaged([]const u8) {
     var list: std.ArrayList(core.checkpoint_fixture.Entry) = .empty;
     for (matrices, 0..) |x, m| {
         const p = try stored(a, m);
+        const mxfp8 = form == .mxfp8 or (form == .release and !std.mem.eql(u8, x[0], "indexer.weights_proj"));
         const name = try std.fmt.allocPrint(a, at ++ "{s}.weight", .{x[0]});
         const wide = try a.alloc(u16, x[1] * x[2]);
         try MX.bf16Rows(p, 0, p.n, wide);
         const shape = try a.dupe(usize, &.{ x[1], x[2] });
         try list.append(a, .{ .name = name, .dtype = if (mxfp8) "F8_E4M3" else "BF16", .shape = shape, .bytes = if (mxfp8) p.codes else std.mem.sliceAsBytes(wide) });
-        if (mxfp8) try list.append(a, .{ .name = try std.fmt.allocPrint(a, "{s}_scale", .{name}), .dtype = "U8", .shape = try a.dupe(usize, &.{ x[1], x[2] / 32 }), .bytes = p.scales });
+        if (mxfp8) try list.append(a, .{ .name = try std.fmt.allocPrint(a, "{s}_scale{s}", .{ name, if (form == .release) "_inv" else "" }), .dtype = "U8", .shape = try a.dupe(usize, &.{ x[1], x[2] / 32 }), .bytes = p.scales });
     }
     for ([_][]const u8{ "q_a_layernorm.weight", "kv_a_layernorm.weight", "indexer.k_norm.weight", "indexer.k_norm.bias" }) |n| {
         const ones = try a.alloc(u16, 64);
@@ -107,7 +112,7 @@ fn uploads(a: std.mem.Allocator, mxfp8: bool, columns: bool) !std.StringHashMapU
     w.share.dsa_columns = columns;
     var L: Kept = .{ .a = a, .gpa = a, .ck = &ck, .w = &w, .tools = .{ .pack_dense = undefined, .lane = &lane } };
     const l = try load.dsa(&L, 3);
-    try testing.expect((l.q_b == .mxfp8) == mxfp8 and (l.index.kw == .mxfp8) == mxfp8);
+    try testing.expect((l.q_b == .mxfp8) == (form != .wide) and (l.index.kw == .mxfp8) == (form == .mxfp8));
     try testing.expectEqual(@as(?shard.Span, if (columns) .{ .lo = 64, .hi = 128 } else null), l.proj_columns);
     try testing.expectEqual(@as(?shard.Span, null), l.index.qb_columns);
     return L.out;
@@ -117,8 +122,8 @@ test "GLM DSA load: a body layer's MXFP8 attention packs its rank's cuts for the
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const twin = try uploads(a, false, false);
-    const got = try uploads(a, true, false);
+    const twin = try uploads(a, .wide, false);
+    const got = try uploads(a, .mxfp8, false);
     inline for (.{ "dsa.absorb.wk", "dsa.absorb.wv", "dsa.q_norm", "dsa.kv_norm", "dsa.index.ln_w", "dsa.index.ln_b" }) |n| {
         try testing.expectEqualSlices(u8, twin.get("layers.3." ++ n).?, got.get("layers.3." ++ n).?);
     }
@@ -150,8 +155,8 @@ test "GLM DSA load: split [q_a | kv_a] columns pack a rank's own MXFP8 rows, the
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const whole = try uploads(a, true, false);
-    const got = try uploads(a, true, true);
+    const whole = try uploads(a, .mxfp8, false);
+    const got = try uploads(a, .mxfp8, true);
     const kv = try stored(a, 1); // rank 1's 64 of the 128 outputs: all of kv_a, none of q_a
     const share = [_]MX.Share{.{ .p = &kv, .lo = 0, .hi = 64, .klo = 0, .khi = 64 }};
     const z = try MX.sizes(&share);
@@ -165,4 +170,41 @@ test "GLM DSA load: split [q_a | kv_a] columns pack a rank's own MXFP8 rows, the
         try testing.expectEqualSlices(u8, e.value_ptr.*, got.get(e.key_ptr.*).?);
     };
     try testing.expectEqual(whole.count(), got.count());
+}
+
+test "GLM DSA load: GLM-5.4's names and its bf16 weights_proj beside an MXFP8 wk upload what the other forms do" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mx = try uploads(a, .mxfp8, false);
+    const wide = try uploads(a, .wide, false);
+    const got = try uploads(a, .release, false);
+    try testing.expectEqualSlices(u8, wide.get("layers.3.dsa.index.kw").?, got.get("layers.3.dsa.index.kw").?);
+    var it = mx.iterator();
+    while (it.next()) |e| if (std.mem.indexOf(u8, e.key_ptr.*, "dsa.index.kw") == null) {
+        try testing.expectEqualSlices(u8, e.value_ptr.*, got.get(e.key_ptr.*).?);
+    };
+    try testing.expectEqual(mx.count() - 1, got.count()); // kw: one bf16 matrix, not codes and scales
+}
+
+/// The real loader's answer for a module stored under each name of the scale, without a recipe table.
+pub fn releaseNames(comptime Loader: type) !void {
+    const gpa = testing.allocator;
+    const codes: [64 * 64]u8 = @splat(0x38);
+    const scales: [64 * 2]u8 = @splat(127);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try core.checkpoint_fixture.write(gpa, testing.io, tmp.dir, "model.safetensors", &.{
+        .{ .name = "a.weight", .dtype = "F8_E4M3", .shape = &.{ 64, 64 }, .bytes = &codes },
+        .{ .name = "a.weight_scale_inv", .dtype = "U8", .shape = &.{ 64, 2 }, .bytes = &scales },
+    });
+    var dir: [96]u8 = undefined;
+    var ck = try core.Checkpoint.openModel(gpa, testing.io, try std.fmt.bufPrint(&dir, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
+    defer ck.close();
+    var l: Loader = undefined;
+    l.recipes = null;
+    try testing.expectEqual(formats.Format.mxfp8, try l.formatOne(&ck, "a", &.{ .bf16, .mxfp8 }));
+    // a bf16 matrix beside such a scale is no MXFP8 one (asked of `of`: the loader logs what it refuses)
+    const odd: formats.Stored = .{ .weight = .{ .dtype = .bf16, .shape = &.{ 64, 64 } }, .scale = .{ .dtype = .u8, .shape = &.{ 64, 2 } } };
+    try testing.expectError(error.FormatMismatch, formats.of(.{ .mixed = .mxfp8 }, odd));
 }

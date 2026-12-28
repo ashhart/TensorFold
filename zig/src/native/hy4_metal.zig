@@ -8,8 +8,7 @@ const hy4 = tf.hy4_flash;
 const pc = api.prompt_cache;
 const disk = @import("hy4_disk.zig");
 const cache_fit = @import("cache_fit.zig");
-const default_context: u32 = 131072;
-const most_context = hy4.cache_slots.most_context;
+const contextFor = @import("hy4_context.zig").contextFor;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -88,12 +87,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "Hy4-flash's disk conversation states need --learn-dir (or --spill-gib's store): serve with a disk directory or without --learn-conversations";
         return null;
     }
-    const asked: i64 = o.context orelse default_context;
-    if (asked < 4096 or asked > most_context) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d}: the native Hy4-flash engine serves 4,096 to {d} tokens", .{ asked, most_context });
-        return null;
-    }
-    const capacity = hy4.cache_slots.of(@intCast(asked));
+    const asked = try contextFor(a, io, o, problem) orelse return null;
+    const capacity = hy4.cache_slots.of(asked);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity }) catch |err| {
@@ -101,7 +96,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     };
     errdefer metal.deinit();
-    std.log.info("hy4: {d}-token window, {d:.1} GiB of caches a stream", .{ asked, @as(f64, @floatFromInt(metal.cacheBytes(capacity))) / (1 << 30) });
+    const stream_bytes = metal.cacheBytes(capacity) + metal.scores.length();
+    std.log.info("hy4: {d}-token window, {d:.1} GiB of caches and index scores a stream", .{ asked, @as(f64, @floatFromInt(stream_bytes)) / (1 << 30) });
     try metal.warm();
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -113,7 +109,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = @intCast(asked), .prefill_step = hy4.prompt_rows, .decode_share = o.decode_share, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = metal.chunk, .decode_share = o.decode_share, .structures = true, .logprobs = true });
     var why: []const u8 = "";
     const plan = cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, metal.device.maxWorkingSet() -| metal.device.allocated() -| cache_fit.MARGIN, 0, a, &why, "") catch |err| {
         if (err == error.CacheOverCap) problem.* = why;
@@ -121,7 +117,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     h.host.info_.prompt_cache_plan = plan;
     if (plan.budget_bytes > 0) {
-        h.cache = pc.Store.init(gpa, .{ .ptr = metal, .vtable = &.{ .bytes = hy4.snapshot.snapBytes, .save = hy4.snapshot.snapSave, .restore = hy4.snapshot.snapRestore, .drop = hy4.snapshot.snapDrop, .rows = &disk.image } }, .{ .lookahead = 1, .chunk = hy4.prompt_rows, .warm = .on, .min_prompt = 0 }, plan.budget_bytes);
+        h.cache = pc.Store.init(gpa, .{ .ptr = metal, .vtable = &.{ .bytes = hy4.snapshot.snapBytes, .save = hy4.snapshot.snapSave, .restore = hy4.snapshot.snapRestore, .drop = hy4.snapshot.snapDrop, .rows = &disk.image } }, .{ .lookahead = 1, .chunk = metal.chunk, .warm = .on, .min_prompt = 0 }, plan.budget_bytes);
         h.host.cache = &h.cache.?;
         metal.release_hook = .{ .ctx = h, .kept = Host.keepReply };
     }
@@ -132,7 +128,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
             problem.* = "Hy4-flash's disk conversation states need a nonzero --prompt-cache-gib beside their disk store";
             return null;
         };
-        try disk.attach(metal, io, a, o, o.learn.?, store, @intCast(asked));
+        try disk.attach(metal, io, a, o, o.learn.?, store, asked);
     }
     // weights, scratch and the kept caches in one residency set: idle GPU pages otherwise cost seconds to come back
     var list: std.ArrayList(mtl.Buffer) = .empty;
@@ -156,15 +152,21 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
     cache: *hy4.Cache,
 
     fn init(self: *Self, a: std.mem.Allocator) !void {
+        return self.sized(a, 8);
+    }
+
+    fn sized(self: *Self, a: std.mem.Allocator, capacity: u32) !void {
         self.record = .{ .gpa = a };
         errdefer self.record.deinit();
         self.metal = undefined;
         self.metal.gpa = a;
         self.metal.device = self.record.device();
         self.metal.queue = self.record.queue();
-        self.metal.capacity = 8;
+        self.metal.capacity = capacity;
+        self.metal.chunk = 512;
         self.metal.vocab = 8;
         self.metal.draft.width = 2;
+        self.metal.draft.first = 1;
         self.metal.sliding = try a.dupe(bool, &.{ true, false });
         errdefer a.free(self.metal.sliding);
         self.metal.caches = .empty;
@@ -183,8 +185,9 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.record.deinit();
     }
 
+    /// Every word names its layer and its own place in the buffer, so no two rows are alike.
     fn paint(buffer: mtl.Buffer, salt: u8) void {
-        for (buffer.contents()[0..buffer.length()], 0..) |*byte, i| byte.* = salt +% @as(u8, @truncate(i));
+        for (buffer.slice(u32, buffer.length() / 4), 0..) |*word, i| word.* = @as(u32, salt) << 24 | @as(u32, @intCast(i));
     }
 
     fn paintCache(self: *Self) void {
@@ -460,6 +463,98 @@ fn releaseAndDiskScatterLifecycle() !void {
     _ = try hy4.snapshot.decodeHeader(&f.metal, dst);
 }
 
+/// A pass that held every draft is saved and restored; one more than the drafter makes is refused.
+fn fullDraftsLifecycle(first: u32, most: u32) !void {
+    const at: u32 = 4;
+    var f: LifecycleFixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    f.metal.draft.first = first;
+    try std.testing.expectEqual(most, f.metal.draft.drafts()); // of the fixture's two slots
+    try f.stand(&.{ 10, 20, 30, 40, 50 });
+    f.cache.held[0..2].* = .{ 77, 78 };
+    f.cache.nheld = most;
+    const saved = try hy4.snapshot.save(&f.metal, f.cache, at);
+    defer hy4.snapshot.drop(&f.metal, saved);
+    f.cache.nheld = 0;
+    f.cache.held = @splat(0);
+    try hy4.snapshot.restore(&f.metal, f.cache, saved);
+    try std.testing.expectEqual(most, f.cache.nheld);
+    try std.testing.expectEqualSlices(u32, ([_]u32{ 77, 78 })[0..most], f.cache.held[0..most]);
+    f.cache.nheld = most + 1;
+    try std.testing.expectError(error.SnapshotOutOfStep, hy4.snapshot.save(&f.metal, f.cache, at));
+}
+
+test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly2 and DFly2.1" {
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    try fullDraftsLifecycle(1, 1);
+    try fullDraftsLifecycle(0, 2);
+}
+
+fn slidingWindowLifecycle() !void {
+    const a = std.testing.allocator;
+    const w = hy4.serve_window;
+    const at: u32 = w.slots - 84;
+    const tokens = try a.alloc(u32, at + 1);
+    defer a.free(tokens);
+    for (tokens, 0..) |*t, i| t.* = @intCast(i % 8);
+    var moved: LifecycleFixture = undefined;
+    try moved.sized(a, w.slots + 1024);
+    defer moved.deinit();
+    try moved.stand(tokens);
+    var control: LifecycleFixture = undefined;
+    try control.sized(a, w.slots + 1024);
+    defer control.deinit();
+    try control.stand(tokens);
+    moved.cache.anchor = 0;
+    control.cache.anchor = 0;
+
+    // the sliding layer (0) is short, the sparse one whole; a chunk that still fits moves nothing
+    try std.testing.expectEqual(@as(usize, w.slots) * hy4.key_width * 2, moved.cache.kv[0].length());
+    try std.testing.expectEqual(@as(usize, w.slots + 1024) * hy4.key_width * 2, moved.cache.kv[1].length());
+    try w.makeRoom(&moved.metal, moved.cache, 84);
+    try std.testing.expectEqual(@as(u32, 0), moved.cache.base);
+    try w.makeRoom(&moved.metal, moved.cache, 512);
+    const base = moved.cache.base;
+    try std.testing.expect(base > 0 and base % 512 == 0 and at + 512 - base <= w.slots);
+    const row = hy4.key_width * 2;
+    const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
+    const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
+    try std.testing.expectEqualSlices(u8, old[base * row .. at * row], new[0 .. (at - base) * row]);
+    @memset(new[(at - base) * row ..], 0xa5); // the move leaves old rows behind; reading them must show
+
+    // a saved state is the same bytes either way, and comes back with its rows at slot 0
+    const expected = try hy4.snapshot.save(&control.metal, control.cache, at);
+    defer hy4.snapshot.drop(&control.metal, expected);
+    const saved = try hy4.snapshot.save(&moved.metal, moved.cache, at);
+    defer hy4.snapshot.drop(&moved.metal, saved);
+    try std.testing.expectEqualSlices(u8, expected.buf.contents()[0..expected.bytes], saved.buf.contents()[0..saved.bytes]);
+    const tail = hy4.snapshot_layout.tailStart(at);
+    const l = try hy4.snapshot_layout.layout(hy4.snapshot.spec(&moved.metal), at);
+    try std.testing.expect(moved.cache.base != 0 and tail > moved.cache.base);
+    try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], saved.buf.contents()[l.metadata..][0..l.tail]);
+    moved.scramble();
+    try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
+    try std.testing.expectEqual(tail, moved.cache.base);
+    try std.testing.expectEqualSlices(u8, old[tail * row .. at * row], new[0 .. (at - tail) * row]);
+
+    // cut back within reach it keeps its rows; past them it starts over
+    for ([_]u32{ tail + 511, tail + 510 }, [_]bool{ true, false }) |cut, holds| {
+        const prompt = try a.dupe(u32, tokens[0 .. cut + 1]);
+        defer a.free(prompt);
+        try hy4.snapshot.restore(&moved.metal, moved.cache, saved);
+        var s = try lanes.Stream.init(a, .{ .id = "hy4-cut", .prompt = prompt, .max_new = 1 });
+        defer s.deinit(a);
+        try std.testing.expectEqual(if (holds) cut else 0, hy4.snapshot.prepareCache(&moved.metal, &s, moved.cache, s.prompt()));
+        try std.testing.expectEqual(if (holds) tail else 0, moved.cache.base);
+    }
+}
+
+test "hy4 lifecycle: a sliding layer's short buffer moves, saves and rewinds like the whole history" {
+    if (comptime @hasDecl(mtl, "Record")) return slidingWindowLifecycle();
+    return error.SkipZigTest;
+}
+
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
     if (comptime @hasDecl(mtl, "Record")) {
         try snapshotSafetyLifecycle();
@@ -467,4 +562,8 @@ test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk
         return;
     }
     return error.SkipZigTest;
+}
+
+test {
+    _ = @import("hy4_context.zig");
 }

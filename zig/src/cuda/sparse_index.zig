@@ -16,7 +16,7 @@ const keys_a_block = 64;
 pub const max_heads = 64;
 /// scores_r8's query rows and keys a block: rows past 8 a call go there (the same bits, a key read once for 8 rows).
 pub const r8_rows = 8;
-const r8_keys = 128;
+pub const tile_keys = 128;
 
 pub const Phi = enum(i32) { identity = 0, relu = 1 };
 pub const Reduce = enum(i32) { sum = 0, max = 1 };
@@ -85,7 +85,9 @@ pub fn checkBlocks(b: Blocks) error{IndexShape}!void {
 
 pub const SparseIndex = struct {
     mod: Module,
+    mod_r1: Module,
     scores: Function,
+    scores_r1: Function,
     scores_r8: Function,
     blocks: Function,
     open_blocks: Function,
@@ -94,10 +96,13 @@ pub const SparseIndex = struct {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.sparse_index);
         errdefer mod.unload();
-        return .{ .mod = mod, .scores = try mod.function("tf_index_scores"), .scores_r8 = try mod.function("tf_index_scores_r8"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks") };
+        var mod_r1 = try Module.load(d, kernels.sparse_index_r1);
+        errdefer mod_r1.unload();
+        return .{ .mod = mod, .mod_r1 = mod_r1, .scores = try mod.function("tf_index_scores"), .scores_r1 = try mod_r1.function("tf_index_scores_r1"), .scores_r8 = try mod.function("tf_index_scores_r8"), .blocks = try mod.function("tf_index_blocks"), .open_blocks = try mod.function("tf_index_open_blocks") };
     }
 
     pub fn unload(x: *SparseIndex) void {
+        x.mod_r1.unload();
         x.mod.unload();
     }
 
@@ -119,8 +124,17 @@ pub const SparseIndex = struct {
         try launch_.launch(x.scores, .{ .grid = grid, .block = .{ .x = keys_a_block }, .shared = smem }, s, &a);
     }
 
+    /// runScores' scores, bit for bit, a row a block (tf_index_scores_r1): a key head read once for its query heads.
+    pub fn runScoresR1(x: *const SparseIndex, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
+        return tiled(x.scores_r1, 1, s, q, k, w, counts, out, sh);
+    }
+
     /// runScores' scores, bit for bit, 8 rows a block (tf_index_scores_r8): a key head read once for the block's rows.
     pub fn runScoresR8(x: *const SparseIndex, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
+        return tiled(x.scores_r8, r8_rows, s, q, k, w, counts, out, sh);
+    }
+
+    fn tiled(f: Function, comptime rows: usize, s: Stream, q: u64, k: u64, w: u64, counts: u64, out: u64, sh: Scores) !void {
         try checkScores(sh);
         if (sh.rows == 0 or sh.ld == 0) return;
         var a: launch_.Args = .{};
@@ -133,9 +147,9 @@ pub const SparseIndex = struct {
         a.add(@backingInt(sh.phi));
         a.add(@backingInt(sh.reduce));
         a.add(@as(i32, @intCast(sh.rows)));
-        const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + r8_keys - 1) / r8_keys), .y = @intCast((sh.rows + r8_rows - 1) / r8_rows), .z = 1 };
-        const smem: u32 = @intCast(r8_rows * dim * 4 + r8_rows * sh.h * 4);
-        try launch_.launch(x.scores_r8, .{ .grid = grid, .block = .{ .x = r8_keys }, .shared = smem }, s, &a);
+        const grid: launch_.Dim3 = .{ .x = @intCast((sh.ld + tile_keys - 1) / tile_keys), .y = @intCast((sh.rows + rows - 1) / rows), .z = 1 };
+        const smem: u32 = @intCast(rows * (dim + sh.h) * 4);
+        try launch_.launch(f, .{ .grid = grid, .block = .{ .x = tile_keys }, .shared = smem }, s, &a);
     }
 
     /// k bf16 key rows; out bf16 [summaries(b), os] (an open last block summarises the keys it has).

@@ -58,10 +58,13 @@ kernel void tf_rms_mlx(const device bfloat* x [[buffer(0)]],
   tf_rms_row_strided(x, w, out, eps, dims, strides.x, strides.y, w_stride, row, t, sg, lane, sums, inv);
 }
 
-// The better of two (value, index) candidates: NaN first, then the larger value, ties to the lower index (MLX argmax).
-inline bool tf_better(float a, uint ia, float b, uint ib) {
-  if (isnan(a)) return !isnan(b) || ia < ib;
-  if (isnan(b)) return false;
+// Integer order of a bf16 logit: NaN above +inf, both zeros 0x8000, every finite word above the 0 sentinel.
+inline uint tf_argmax_key(uint u) {
+  return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+// The better of two (key, index) candidates: the larger key, ties to the lower index (MLX argmax).
+inline bool tf_better(uint a, uint ia, uint b, uint ib) {
   return a > b || (a == b && ia < ib);
 }
 
@@ -75,17 +78,17 @@ kernel void tf_argmax_bf16(const device bfloat* logits [[buffer(0)]],
                            uint t [[thread_position_in_threadgroup]],
                            uint lane [[thread_index_in_simdgroup]],
                            uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float vals[32];
+  threadgroup uint vals[32];
   threadgroup uint idxs[32];
   const device bfloat* x = logits + size_t(row) * vocab;
-  float best = -INFINITY;
+  uint best = 0u;
   uint at = 0xffffffffu;
   for (uint i = t; i < vocab; i += 1024) {
-    const float v = float(x[i]);
+    const uint v = tf_argmax_key(uint(reinterpret_cast<const device ushort*>(x)[i]));
     if (tf_better(v, i, best, at)) { best = v; at = i; }
   }
   for (ushort d = 16; d > 0; d >>= 1) {
-    const float ov = simd_shuffle_xor(best, d);
+    const uint ov = simd_shuffle_xor(best, d);
     const uint oi = simd_shuffle_xor(at, d);
     if (tf_better(ov, oi, best, at)) { best = ov; at = oi; }
   }
@@ -95,7 +98,7 @@ kernel void tf_argmax_bf16(const device bfloat* logits [[buffer(0)]],
     best = vals[lane];
     at = idxs[lane];
     for (ushort d = 16; d > 0; d >>= 1) {
-      const float ov = simd_shuffle_xor(best, d);
+      const uint ov = simd_shuffle_xor(best, d);
       const uint oi = simd_shuffle_xor(at, d);
       if (tf_better(ov, oi, best, at)) { best = ov; at = oi; }
     }

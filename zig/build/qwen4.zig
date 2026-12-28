@@ -135,6 +135,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
         drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sync_unit, .filters = sync_filters })).step);
     }
     drafter_sync.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP prompt:"} })).step);
+    const spec_len = b.step("test-qwen4-spec-prompt-len-host", "Drafts after 1 + K token prompts and chunks equal plain, Debug and ReleaseSafe");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const unit = module(b, b.graph.host, opt, core);
+        unit.root_source_file = b.path("zig/qwen4_spec_prompt_len_host.zig");
+        unit.link_objects.appendSlice(b.allocator, m.link_objects.items) catch @panic("out of memory");
+        unit.include_dirs.appendSlice(b.allocator, m.include_dirs.items) catch @panic("out of memory");
+        unit.link_libcpp = m.link_libcpp;
+        spec_len.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = unit, .filters = &.{"Qwen4 spec prompt lengths:"} })).step);
+    }
     b.step("test-qwen4-metal-outgate-host", "Qwen4 Metal attention output gate in 128-row launches, each element as one launch").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal output gate:"} })).step);
     b.step("test-qwen4-metal-sf-experts-host", "Qwen4 zero-copy mmap Metal NVFP4/FP8 experts, 0-ULP decode/prefill parity, and residency teardown").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 Metal SF experts:"} })).step);
     b.step("test-qwen4-mtp-sampled-host", "MTP drafts on sampled streams under the target's keyed draw").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 MTP sampled drafts:"} })).step);

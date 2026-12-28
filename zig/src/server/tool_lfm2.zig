@@ -5,6 +5,7 @@ const tool_params = @import("tool_params.zig");
 const tool_kinds = @import("tool_kinds.zig");
 const tool_schema = @import("tool_schema.zig");
 const reply_text = @import("reply_text.zig");
+const closers = @import("tool_closers.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -35,7 +36,9 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
             },
             .outside => {},
         }
-        const e = reply_text.findTag(text, at + open.len, close) orelse {
+        // a call list's closer is the first outside its strings (one inside a string is text); prose's the first
+        const listed = std.mem.startsWith(u8, std.mem.trimStart(u8, text[at + open.len ..], " \t\r\n"), "[");
+        const e = (if (listed) closers.found(closers.pastQuotes(text, at + open.len, close, finished)) else reply_text.findTag(text, at + open.len, close)) orelse {
             if (!finished) { // the stream's parser resumes where it stopped: it must meet the calls so far as DSML
                 end = at;
                 const early = try calls(a, text[at + open.len ..], &schemas);
@@ -420,6 +423,8 @@ test "tool_lfm2: a block Python or the request would refuse stays text" {
         "[lookup(limit=4, \"fast\")]", // positional after keyword
         "[lookup(\"a\", 1, {}, 2)]", // more positional arguments than properties
         "[lookup(query=\"a\", query=\"b\")]",
+        "[lookup(limit=_12)]",
+        "[lookup(limit=0x__F)]",
         "[lookup(query=fast)]", // a name is no literal
         "[lookup(query=\"open)]",
         "lookup(query=\"x\")",
@@ -505,6 +510,7 @@ test "tool_lfm2: a value is read as the type the schema names" {
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "[typed(s=123, n=4, b=True)]", "typed {\"s\":\"123\",\"n\":4,\"b\":true}" },
         .{ "[typed(s=True, n='4', b='true')]", "typed {\"s\":\"True\",\"n\":4,\"b\":true}" },
+        .{ "[typed(n=0x_F)]", "typed {\"n\":15}" },
         .{ "[typed(n=4.0, b=1, r=2)]", "typed {\"n\":4,\"b\":true,\"r\":2}" },
         .{ "[typed(n=4.5, b=0, r='1.5')]", "typed {\"n\":4.5,\"b\":false,\"r\":1.5}" },
         .{ "[typed(s='12', u='7', n='x')]", "typed {\"s\":\"12\",\"u\":\"7\",\"n\":\"x\"}" },

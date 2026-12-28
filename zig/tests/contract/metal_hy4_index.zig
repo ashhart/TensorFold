@@ -8,6 +8,7 @@ const h = @import("metal_hy4.zig");
 const pool = @import("metal_hy4_index_groups.zig");
 const score = @import("metal_hy4_index_scores.zig");
 const recall = @import("metal_hy4_index_recall.zig");
+const screened = @import("metal_hy4_index_screened.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -22,12 +23,13 @@ pub const heads = 16;
 pub const slots = 4;
 pub const budget = h.hy.metal_index.budget_groups;
 
-pub const Source = enum { build, recall };
+pub const Source = enum { build, recall, units };
 
 fn text(src: Source) []const u8 {
     return switch (src) {
         .build => sources.hy4_flash_index_build,
         .recall => sources.hy4_flash_index_recall,
+        .units => sources.hy4_flash_index_scores_nax,
     };
 }
 
@@ -37,9 +39,11 @@ pub const Control = struct { word: []const u8, src: Source, function: []const u8
 pub const controls = [_]Control{
     .{ .word = "unrounded", .src = .build, .function = "tf_hy4_index_keys", .edit = .{ .kernel = "tf_hy4_index_keys", .from = "hy4_ix_value(hy4_ix_round(x * inv))", .to = "(x * inv)" }, .drops = "the normed key's bf16 rounding dropped", .gate = .shapes },
     .{ .word = "slot0-bias", .src = .build, .function = "tf_hy4_index_groups", .edit = .{ .kernel = "tf_hy4_index_groups", .from = "bias[s * 128 + c]", .to = "bias[c]" }, .drops = "every slot takes slot 0's ape bias", .gate = .shapes },
-    .{ .word = "head15", .src = .recall, .function = "tf_hy4_group_scores", .edit = .{ .kernel = "tf_hy4_group_scores", .from = "head < 16", .to = "head < 15" }, .drops = "the last index head dropped", .gate = .shapes },
+    .{ .word = "head15", .src = .recall, .function = "tf_hy4_group_scores", .edit = .{ .kernel = "hy4_group_score", .from = "head < 16", .to = "head < 15" }, .drops = "the last index head dropped", .gate = .shapes },
     .{ .word = "signed-zero", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "hy4_order", .from = "x + 0.0f", .to = "x" }, .drops = "no + 0.0f in its order: -0 below +0, a negative NaN below -inf", .gate = .nonfinite },
     .{ .word = "own-token", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "tf_hy4_recall_groups", .from = "position % 4 + 1", .to = "position % 4" }, .drops = "the row's own token dropped", .gate = .shapes },
+    .{ .word = "no-margin", .src = .recall, .function = "tf_hy4_recall_screened", .edit = .{ .kernel = "tf_hy4_recall_screened", .from = "(512.0f / 16777216.0f)", .to = "0.0f" }, .drops = "a near-tie dropped with the losers", .gate = .shapes },
+    .{ .word = "half-heads", .src = .units, .function = "tf_hy4_group_scores_nax", .edit = .{ .kernel = "tf_hy4_group_scores_nax", .from = "float(w[home.y + 8])", .to = "float(w[home.y])" }, .drops = "heads 8 to 15 take heads 0 to 7's weights", .gate = .shapes },
 };
 
 /// One function of an index source compiled as metal_index.zig's Kernels.load compiles it (MLX's options).
@@ -53,7 +57,11 @@ pub fn pipeline(a: std.mem.Allocator, device: mtl.Device, src: Source, function:
 
 /// Every spec name: "metal hy4 <source stem> <function>" and a variant.
 pub fn baseName(src: Source, function: []const u8, variant: []const u8, buf: []u8) []const u8 {
-    const stem = if (src == .build) "index_build" else "index_recall";
+    const stem = switch (src) {
+        .build => "index_build",
+        .recall => "index_recall",
+        .units => "units index_scores",
+    };
     return std.fmt.bufPrint(buf, "metal hy4 {s} {s}{s}{s}", .{ stem, function, if (variant.len > 0) " " else "", variant }) catch unreachable;
 }
 
@@ -275,6 +283,7 @@ pub const Suite = struct {
     groups: fl.List(pool.Groups) = .{},
     scores: fl.List(score.Scores) = .{},
     recalls: fl.List(recall.Recall) = .{},
+    screens: fl.List(screened.Screened) = .{},
 
     pub fn collect(s: *Suite, only: ?[]const u8) !void {
         const parsed = try h.text(s.a);
@@ -292,6 +301,8 @@ pub const Suite = struct {
             if (fl.wanted(only, score.Scores.base(nan_dot, &buf))) try s.scores.add(s.a, s.kernels, try score.Scores.init(s.a, s.device, s.queue, nan_dot, null));
         }
         if (fl.wanted(only, recall.Recall.base)) try s.recalls.add(s.a, s.kernels, try recall.Recall.init(s.a, s.device, s.queue, null));
+        if (fl.wanted(only, screened.Screened.base)) try s.screens.add(s.a, s.kernels, try screened.Screened.init(s.a, s.device, s.queue, null));
+        if (fl.wanted(only, score.Scores.unit_base)) try s.scores.add(s.a, s.kernels, try score.Scores.initUnits(s.a, s.device, s.queue, null));
         for (controls) |f| {
             const stem = baseName(f.src, f.function, "", &buf);
             var named_buf: [256]u8 = undefined;
@@ -302,6 +313,10 @@ pub const Suite = struct {
                 try s.groups.add(s.a, s.kernels, try pool.Groups.init(s.a, s.device, s.queue, eps, f));
             } else if (std.mem.eql(u8, f.function, "tf_hy4_group_scores")) {
                 try s.scores.add(s.a, s.kernels, try score.Scores.init(s.a, s.device, s.queue, false, f));
+            } else if (f.src == .units) {
+                try s.scores.add(s.a, s.kernels, try score.Scores.initUnits(s.a, s.device, s.queue, f));
+            } else if (std.mem.eql(u8, f.function, "tf_hy4_recall_screened")) {
+                try s.screens.add(s.a, s.kernels, try screened.Screened.init(s.a, s.device, s.queue, f));
             } else try s.recalls.add(s.a, s.kernels, try recall.Recall.init(s.a, s.device, s.queue, f));
         }
     }
@@ -310,11 +325,13 @@ pub const Suite = struct {
         s.groups.deinit(s.a);
         s.scores.deinit(s.a);
         s.recalls.deinit(s.a);
+        s.screens.deinit(s.a);
     }
 };
 
 /// Gate 5's texts for `hy4 index_build ...` and `hy4 index_recall ...`: the loader's source, or a control word's edit.
-pub fn limitsText(a: std.mem.Allocator, _: mtl.Device, name: []const u8) !?fl.Texts {
+pub fn limitsText(a: std.mem.Allocator, device: mtl.Device, name: []const u8) !?fl.Texts {
+    if (std.mem.startsWith(u8, name, "hy4 units index_scores ")) return try unitTexts(a, device, name);
     const src: Source = if (std.mem.startsWith(u8, name, "hy4 index_build ")) .build else if (std.mem.startsWith(u8, name, "hy4 index_recall ")) .recall else return null;
     var words = std.mem.tokenizeScalar(u8, name, ' ');
     _ = words.next();
@@ -327,6 +344,18 @@ pub fn limitsText(a: std.mem.Allocator, _: mtl.Device, name: []const u8) !?fl.Te
         return .{ .here = body, .pre_m5 = body };
     };
     return error.UnknownLaunch;
+}
+
+/// frags.source's text here; before the M5, nax.h's simdgroup fragments.
+fn unitTexts(a: std.mem.Allocator, device: mtl.Device, name: []const u8) !fl.Texts {
+    var edit: ?fl.Edit = null;
+    for (controls) |f| if (f.src == .units and std.mem.indexOf(u8, name, f.word) != null) {
+        edit = f.edit;
+    };
+    const body = try fl.edited(a, sources.hy4_flash_index_scores_nax, edit);
+    const plain = try std.mem.replaceOwned(u8, a, body, "#include \"../nax.h\"", sources.nax);
+    const pre = try std.mem.concat(a, u8, &.{ "#define TF_SIMD_FRAGS 1\n", plain });
+    return .{ .here = if (device.tensorUnits()) try @import("tensorfold").frags.source(device, a, body) else pre, .pre_m5 = pre };
 }
 
 test "every control's edit lands in its own function's body" {

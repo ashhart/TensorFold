@@ -149,6 +149,33 @@ fn replace(io: Io, tmp: std.testing.TmpDir, sub: []const u8) !void {
     try Io.Dir.rename(d, "model.safetensors.new", d, "model.safetensors", io);
 }
 
+test "boot profile: a checkpoint opened whole, one tensor at a time or bound is each a weights_map span" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const boot = @import("profile").boot_profile;
+    const Checkpoint = @import("checkpoint.zig").Checkpoint;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var c: Case = .init();
+    defer c.deinit();
+    try checkpoint(io, c.tmp.dir, "a", null);
+    const dir = try pathOf(c.arena.allocator(), c.tmp, "a");
+    var bound = try Bound.stamp(gpa, io, dir);
+    defer bound.deinit();
+    for (0..3) |way| {
+        boot.enable(io, Io.Clock.awake.now(io).toNanoseconds());
+        defer boot.disable();
+        var ck = switch (way) {
+            0 => try Checkpoint.openModel(gpa, io, dir),
+            1 => try Checkpoint.openModelLazy(gpa, io, dir),
+            else => try Checkpoint.openModelBound(gpa, io, &bound),
+        };
+        defer ck.close();
+        const mapped = boot.ready().?.phases.get(.weights_map);
+        try std.testing.expectEqual(@as(u32, 1), mapped.calls);
+        try std.testing.expectEqual(@as(u32, 0), mapped.open);
+    }
+}
+
 test "producer order A->B->A: openModelBound maps A, directory swap refuses bound.name, restore matches A" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;

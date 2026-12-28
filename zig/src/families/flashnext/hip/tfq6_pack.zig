@@ -190,15 +190,12 @@ fn loadRouter(a: Allocator, t: anytype, u: quant.Uploader, base: []const u8, exp
     return .{ .rows32 = (try u.tensor(t32)).ptr, .rows16 = (try u.tensor(t16)).ptr };
 }
 
-fn uploadBytes(up: hip.Upload, bytes: []const u8) !u64 {
-    var b = try hip.DeviceBuffer.fromHost(up.r, bytes);
-    errdefer b.free();
-    try up.buffers.append(up.gpa, b);
-    return b.base();
+fn uploadBytes(up: *const hip.Upload, bytes: []const u8) !u64 {
+    return up.bytes(bytes);
 }
 
 /// Loads one layer's `.tffp6` shard (routed + stacked shared at index E) and BF16/FP32 router onto `up`.
-pub fn loadRouted(a: Allocator, io: std.Io, up: hip.Upload, t: anytype, dir: []const u8, layer: usize, base: []const u8, c: *const config.Config) !model.Routed {
+pub fn loadRouted(a: Allocator, io: std.Io, up: *const hip.Upload, t: anytype, dir: []const u8, layer: usize, base: []const u8, c: *const config.Config) !model.Routed {
     try checkGeometry(c);
     var nbuf: [48]u8 = undefined;
     const name = try shardName(&nbuf, layer);

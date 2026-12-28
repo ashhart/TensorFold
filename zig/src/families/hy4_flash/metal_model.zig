@@ -116,7 +116,7 @@ pub const Model = struct {
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
         errdefer mem.deinit();
-        var ix = try index.Kernels.load(device);
+        var ix = try index.Kernels.load(a, device);
         errdefer ix.deinit();
         var head = try Head.upload(a, device, try weights.Head.read(&host, 1), common.linears != null);
         errdefer head.deinit();
@@ -226,6 +226,19 @@ pub const Model = struct {
 /// A layer's cache rows for a pass; a sparse layer's `index` runs the compressed indexer (beyond the probe's 2,048).
 pub const LayerCache = struct { rows: dense.CacheRows, key_stride: u32, index: ?index.Cache = null };
 
+/// One lookup layer's rows for a pass; the allocator is the C one, which any thread may use.
+const Lookup = struct {
+    scratch: *const memory.Scratch,
+    layer: *const memory.Layer,
+    windows: []const [engram.order]u32,
+    media: []const u32,
+    result: anyerror!void = {},
+
+    fn run(self: *Lookup) void {
+        self.result = self.scratch.stage(std.heap.c_allocator, self.layer, self.windows, self.media);
+    }
+};
+
 pub const Frame = struct {
     own: dense.Buffers,
     capacity: u32,
@@ -238,6 +251,8 @@ pub const Frame = struct {
     common: dense.Scratch,
     routed: routed.Scratch,
     memory: []memory.Scratch,
+    /// The next pass's lookup rows, read while this one runs (stageAhead); takeAhead swaps the two.
+    spare: []memory.Scratch,
     /// The indexer's rows; the caller stages their first position with `index.stage` before a pass with index caches.
     index: index.Scratch,
 
@@ -250,7 +265,8 @@ pub const Frame = struct {
             needed += @intFromBool(b.memory != null);
             if (b.attention.heads > largest.heads) largest = &b.attention;
         }
-        const memories = try a.alloc(memory.Scratch, needed);
+        // one allocation, the pass's half first
+        const memories = try a.alloc(memory.Scratch, 2 * needed);
         errdefer a.free(memories);
         var made: usize = 0;
         errdefer for (memories[0..made]) |*m| m.deinit();
@@ -276,7 +292,8 @@ pub const Frame = struct {
             .logits = try b.rows(rows, t.vocab_size),
             .common = common,
             .routed = route,
-            .memory = memories,
+            .memory = memories[0..needed],
+            .spare = memories[needed..],
             .index = ix,
         };
         out.own = b;
@@ -287,28 +304,61 @@ pub const Frame = struct {
         self.common.deinit();
         self.routed.deinit();
         self.index.deinit();
-        for (self.memory) |*m| m.deinit();
-        self.own.a.free(self.memory);
+        for ([_][]memory.Scratch{ self.memory, self.spare }) |half| for (half) |*m| m.deinit();
+        const both = if (@intFromPtr(self.memory.ptr) < @intFromPtr(self.spare.ptr)) self.memory.ptr else self.spare.ptr;
+        self.own.a.free(both[0 .. self.memory.len + self.spare.len]);
         self.own.clear();
         self.* = undefined;
     }
 
     /// Call after this frame's previous command buffer completes. History windows are newest token first.
     pub fn stage(self: *Frame, model: *const Model, tokens: []const u32, windows: []const [engram.order]u32, media: []const u32) !void {
+        for (tokens, windows) |token, w| if (w[0] != token) return error.BadHy4Token;
+        try self.putIds(model, tokens);
         self.rows = 0;
-        if (tokens.len == 0 or tokens.len > self.capacity or tokens.len != windows.len or tokens.len != media.len)
-            return error.BadHy4MetalFrame;
+        try self.lookup(self.memory, model, windows, media);
+        self.rows = @intCast(tokens.len);
+    }
+
+    /// The next pass's lookup rows into the spare buffers; this pass may still be running.
+    pub fn stageAhead(self: *Frame, model: *const Model, windows: []const [engram.order]u32, media: []const u32) !void {
+        try self.lookup(self.spare, model, windows, media);
+    }
+
+    /// `stage` for the rows stageAhead read, after the previous pass completed.
+    pub fn takeAhead(self: *Frame, model: *const Model, tokens: []const u32) !void {
+        try self.putIds(model, tokens);
+        std.mem.swap([]memory.Scratch, &self.memory, &self.spare);
+    }
+
+    fn putIds(self: *Frame, model: *const Model, tokens: []const u32) !void {
+        self.rows = 0;
+        if (tokens.len == 0 or tokens.len > self.capacity) return error.BadHy4MetalFrame;
         const vocab = model.host.config.value.text_config.vocab_size;
         const ids = self.ids.buffer.slice(u32, tokens.len * ihc.streams);
         for (tokens, 0..) |token, row| {
-            if (token >= vocab or windows[row][0] != token) return error.BadHy4Token;
+            if (token >= vocab) return error.BadHy4Token;
             @memset(ids[row * ihc.streams ..][0..ihc.streams], token);
         }
-        var i: usize = 0;
-        for (model.blocks) |*b| if (b.memory) |*m| {
-            try self.memory[i].stage(self.own.a, m, windows, media);
-            i += 1;
-        };
         self.rows = @intCast(tokens.len);
+    }
+
+    fn lookup(self: *const Frame, into: []memory.Scratch, model: *const Model, windows: []const [engram.order]u32, media: []const u32) !void {
+        if (windows.len == 0 or windows.len > self.capacity or windows.len != media.len) return error.BadHy4MetalFrame;
+        // each layer's table reads wait on the disk, so they wait together
+        var jobs: [8]Lookup = undefined;
+        var threads: [8]?std.Thread = @splat(null);
+        var n: usize = 0;
+        for (model.blocks) |*b| if (b.memory) |*m| {
+            if (n == jobs.len) return error.BadHy4MetalFrame;
+            jobs[n] = .{ .scratch = &into[n], .layer = m, .windows = windows, .media = media };
+            n += 1;
+        };
+        for (jobs[0..n], threads[0..n], 0..) |*job, *thread, i| {
+            if (i + 1 < n) thread.* = std.Thread.spawn(.{}, Lookup.run, .{job}) catch null;
+            if (thread.* == null) job.run();
+        }
+        for (threads[0..n]) |thread| if (thread) |x| x.join();
+        for (jobs[0..n]) |job| try job.result;
     }
 };

@@ -62,6 +62,7 @@ test "a paged fp8 cache keeps each key, value and scale piece a run a page, the 
     cache.delta = 0;
     cache.kv = .{ .d = &d, .ptr = 0x10000, .len = 0 };
     cache.state = .{ .d = &d, .ptr = 0x20000, .len = 0 };
+    cache.pieces = null; // one block: the walk reads it too
     const base = 0x4000_0000;
     const table: cuda.DeviceBuffer = .{ .d = &d, .ptr = 0, .len = 0 };
     cache.paged = .{ .base = base, .table = table, .ids = &ids, .tokens = tokens, .own_ids = false };

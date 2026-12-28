@@ -112,33 +112,49 @@ inline fn pairMerge(model: *const models.Model, left: u32, right: u32) ?models.M
     return model.merges.get(@as(u64, left) << 32 | right);
 }
 
-fn bpeSmall(model: *const models.Model, syms: []Symbol, a: Allocator, out: *std.ArrayList(u32)) Allocator.Error!void {
-    while (true) {
-        var best_rank: u32 = std.math.maxInt(u32);
-        var best_id: u32 = 0;
-        var best_left: usize = 0;
-        var best_right: usize = 0;
-        var i: i32 = 0;
-        while (i >= 0) {
-            const li: usize = @intCast(i);
-            const ni = syms[li].next;
-            if (ni < 0) break;
-            const ri: usize = @intCast(ni);
-            if (pairMerge(model, syms[li].id, syms[ri].id)) |hit| {
-                if (hit.rank < best_rank) {
-                    best_rank = hit.rank;
-                    best_id = hit.id;
-                    best_left = li;
-                    best_right = ri;
-                }
-            }
-            i = ni;
+const SmallPairs = struct {
+    hits: [small_bpe_limit]models.Merge = undefined,
+    active: u32 = 0,
+
+    fn update(self: *SmallPairs, model: *const models.Model, syms: []const Symbol, left: u5) void {
+        const bit = @as(u32, 1) << left;
+        const right = syms[left].next;
+        self.active &= ~bit;
+        if (right < 0) return;
+        if (pairMerge(model, syms[left].id, syms[@intCast(right)].id)) |hit| {
+            if (hit.rank == std.math.maxInt(u32)) return;
+            self.hits[left] = hit;
+            self.active |= bit;
         }
-        if (best_rank == std.math.maxInt(u32)) break;
-        syms[best_left].id = best_id;
-        syms[best_left].next = syms[best_right].next;
-        syms[best_right].alive = false;
-        if (syms[best_left].next >= 0) syms[@intCast(syms[best_left].next)].prev = @intCast(best_left);
+    }
+
+    fn best(self: *const SmallPairs) u5 {
+        var bits = self.active;
+        var left: u5 = @intCast(@ctz(bits));
+        while (bits & (bits - 1) != 0) {
+            bits &= bits - 1;
+            const pos: u5 = @intCast(@ctz(bits));
+            if (self.hits[pos].rank < self.hits[left].rank) left = pos;
+        }
+        return left;
+    }
+};
+
+fn bpeSmall(model: *const models.Model, syms: []Symbol, a: Allocator, out: *std.ArrayList(u32)) Allocator.Error!void {
+    var pairs: SmallPairs = .{};
+    for (0..syms.len - 1) |left| pairs.update(model, syms, @intCast(left));
+
+    while (pairs.active != 0) {
+        const left = pairs.best();
+        const right: u5 = @intCast(syms[left].next);
+        syms[left].id = pairs.hits[left].id;
+        syms[left].next = syms[right].next;
+        if (syms[left].next >= 0) syms[@intCast(syms[left].next)].prev = left;
+
+        // A merge only changes the two adjacencies at the surviving symbol.
+        pairs.active &= ~(@as(u32, 1) << right);
+        pairs.update(model, syms, left);
+        if (syms[left].prev >= 0) pairs.update(model, syms, @intCast(syms[left].prev));
     }
     var i: i32 = 0;
     while (i >= 0) {
@@ -146,6 +162,28 @@ fn bpeSmall(model: *const models.Model, syms: []Symbol, a: Allocator, out: *std.
         try out.append(a, syms[idx].id);
         i = syms[idx].next;
     }
+}
+
+test "short BPE invalidates neighboring pairs and picks the leftmost tied rank" {
+    const a = std.testing.allocator;
+    var model = models.Model.empty(.bpe);
+    defer model.merges.deinit(a);
+    try model.merges.put(a, @as(u64, 'a') << 32 | 'b', .{ .rank = 3, .id = 257 });
+    try model.merges.put(a, @as(u64, 'b') << 32 | 'c', .{ .rank = 1, .id = 258 });
+    try model.merges.put(a, @as(u64, 'c') << 32 | 'd', .{ .rank = 3, .id = 259 });
+    try model.merges.put(a, @as(u64, 'a') << 32 | 258, .{ .rank = 4, .id = 260 });
+    try model.merges.put(a, @as(u64, 258) << 32 | 'd', .{ .rank = 4, .id = 261 });
+    try model.merges.put(a, @as(u64, 260) << 32 | 'd', .{ .rank = std.math.maxInt(u32), .id = 262 });
+    var syms = [_]Symbol{
+        .{ .id = 'a', .prev = -1, .next = 1 },
+        .{ .id = 'b', .prev = 0, .next = 2 },
+        .{ .id = 'c', .prev = 1, .next = 3 },
+        .{ .id = 'd', .prev = 2, .next = -1 },
+    };
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(a);
+    try bpeSmall(&model, &syms, a, &out);
+    try std.testing.expectEqualSlices(u32, &.{ 260, 'd' }, out.items);
 }
 
 fn bpeHeap(model: *const models.Model, s: *Scratch, syms: []Symbol, a: Allocator, out: *std.ArrayList(u32)) Allocator.Error!void {

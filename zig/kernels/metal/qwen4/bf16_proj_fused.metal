@@ -1,6 +1,9 @@
-inline bool q4_argmax_better(float a, uint ia, float b, uint ib) {
-    if (isnan(a)) return !isnan(b) || ia < ib;
-    if (isnan(b)) return false;
+// Integer order of a bf16 logit: NaN above +inf, both zeros 0x8000, every finite word above the 0 sentinel.
+inline uint q4_argmax_key(uint u) {
+    return (u & 0x7fffu) > 0x7f80u ? 0x10000u : ((u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u));
+}
+
+inline bool q4_argmax_better(uint a, uint ia, uint b, uint ib) {
     return a > b || (a == b && ia < ib);
 }
 
@@ -9,17 +12,18 @@ inline bool q4_argmax_better(float a, uint ia, float b, uint ib) {
     const device bfloat* logits [[buffer(0)]], device uint* out_id [[buffer(1)]], constant uint& vocab [[buffer(2)]],
     uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup float vals[32]; threadgroup uint idxs[32];
-    float best = -INFINITY; uint at = 0xffffffffu;
-    for (uint i = tid; i < vocab; i += 1024u) { const float v = float(logits[i]); if (q4_argmax_better(v, i, best, at)) { best = v; at = i; } }
+    threadgroup uint vals[32]; threadgroup uint idxs[32];
+    uint best = 0u; uint at = 0xffffffffu;
+    const device ushort* lw = reinterpret_cast<const device ushort*>(logits);
+    for (uint i = tid; i < vocab; i += 1024u) { const uint k = q4_argmax_key(uint(lw[i])); if (q4_argmax_better(k, i, best, at)) { best = k; at = i; } }
     #pragma unroll
-    for (ushort d = 16u; d > 0u; d >>= 1) { const float ov = simd_shuffle_xor(best, d); const uint oi = simd_shuffle_xor(at, d); if (q4_argmax_better(ov, oi, best, at)) { best = ov; at = oi; } }
+    for (ushort d = 16u; d > 0u; d >>= 1) { const uint ov = simd_shuffle_xor(best, d); const uint oi = simd_shuffle_xor(at, d); if (q4_argmax_better(ov, oi, best, at)) { best = ov; at = oi; } }
     if (lane == 0u) { vals[sg] = best; idxs[sg] = at; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg != 0u) return;
     best = vals[lane]; at = idxs[lane];
     #pragma unroll
-    for (ushort d = 16u; d > 0u; d >>= 1) { const float ov = simd_shuffle_xor(best, d); const uint oi = simd_shuffle_xor(at, d); if (q4_argmax_better(ov, oi, best, at)) { best = ov; at = oi; } }
+    for (ushort d = 16u; d > 0u; d >>= 1) { const uint ov = simd_shuffle_xor(best, d); const uint oi = simd_shuffle_xor(at, d); if (q4_argmax_better(ov, oi, best, at)) { best = ov; at = oi; } }
     if (lane == 0u) out_id[0] = at;
 }
 

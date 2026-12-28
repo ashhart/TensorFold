@@ -22,7 +22,7 @@ const kept_wide_guard = "const bool lc_wide = trunc(sc) != sc;";
 const planted_wide_guard = "const bool lc_wide = false;";
 
 pub const Control = enum { none, mul1, rot_fixup_skip, wide_lossy_guard };
-pub const RowSet = enum { r1, r2, r4, r124 };
+pub const RowSet = enum { r1, r2, r4, r8, r124 };
 pub const Variant = struct {
     wide_r1: bool = false,
     halves: u16,
@@ -38,7 +38,8 @@ fn sh(rows: usize, n: usize, k: usize) c.Shape {
 
 const r1_served = [_]c.Shape{ sh(1, 128, 256), sh(1, 256, 512) };
 const r2_served = [_]c.Shape{ sh(2, 128, 256), sh(2, 256, 512) };
-const r4_served = [_]c.Shape{ sh(4, 128, 256), sh(4, 256, 512) };
+const r4_served = [_]c.Shape{ sh(3, 128, 256), sh(4, 256, 512) };
+const r8_served = [_]c.Shape{ sh(5, 128, 256), sh(7, 256, 512), sh(8, 256, 512) };
 const r124_served = [_]c.Shape{ sh(1, 128, 256), sh(2, 128, 256), sh(4, 256, 512) };
 pub fn spec(v: Variant, name: []const u8) c.Spec {
     var s = row.spec(.{ .halves = v.halves, .book = .mul1, .out = v.out }, name);
@@ -46,12 +47,14 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .r1 => &r1_served,
         .r2 => &r2_served,
         .r4 => &r4_served,
+        .r8 => &r8_served,
         .r124 => &r124_served,
     };
     s.tiles = switch (v.rows) {
         .r1 => .{ .{ .size = 1, .min = 1 }, .{ .size = 128, .step = 128, .min = 128 }, .{ .size = 128, .step = 128, .min = 128 } },
         .r2 => .{ .{ .size = 2, .min = 2 }, .{ .size = 128, .step = 128, .min = 128 }, .{ .size = 128, .step = 128, .min = 128 } },
         .r4, .r124 => .{ .{ .size = 4, .min = 1 }, .{ .size = 128, .step = 128, .min = 128 }, .{ .size = 128, .step = 128, .min = 128 } },
+        .r8 => .{ .{ .size = 8, .min = 1 }, .{ .size = 128, .step = 128, .min = 128 }, .{ .size = 128, .step = 128, .min = 128 } },
     };
     s.replaces = "exact-rounded rn(sum_R x_k w_k) over fp16 rotated x and mul1 fp16 weights";
     s.nan = .{ .stated = "exact ascending-k FP32 dot product over fp16 rotated x and mul1 fp16 weights" };
@@ -123,15 +126,16 @@ const BatchProj = struct {
     }
 
     pub fn prepare(p: *BatchProj, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (fill != .nonfinite) {
+        if (fill != .nonfinite and fill != .stress) {
             if (p.v.rows == .r1 and shape.rows != 1) return false;
             if (p.v.rows == .r2 and shape.rows != 2) return false;
-            if (p.v.rows == .r4 and (shape.rows < 3 or shape.rows >= 64)) return false;
+            if (p.v.rows == .r4 and (shape.rows < 3 or shape.rows > 4)) return false;
+            if (p.v.rows == .r8 and (shape.rows < 5 or shape.rows >= 64)) return false;
         }
         if (!try p.inner.prepare(shape, fill, seed)) return false;
         const ob: usize = if (p.v.out == .f32) 4 else 2;
         p.y_aux = try p.rig.scratch(shape.rows * shape.n * ob);
-        p.sc = try p.rig.scratch(8 * shape.rows * shape.n * 4 + shape.k * 4 + 4096);
+        p.sc = try p.rig.scratch(8 * shape.rows * (shape.n + shape.k) * 4 + 4096);
         if (p.v.lossy_input and fill != .nonfinite and fill != .stress) {
             const k = shape.k;
             const n = shape.n;
@@ -156,7 +160,7 @@ const BatchProj = struct {
         const s = p.inner.shape;
         const pass = p.rig.begin();
         if (p.v.wide_r1) {
-            oz_small.small_batch.encodeWideR1(&p.small, pass.e, p.inner.m, view(p.inner.x), view(p.inner.y), view(p.sc), p.v.out == .f32, true) catch |err|
+            oz_small.small_pre.encodePre(&p.small, pass.e, p.inner.m, view(p.inner.x), view(p.inner.y), view(p.sc), @intCast(s.rows), p.v.out == .f32) catch |err|
                 return p.rig.cancel(pass, err);
         } else {
             const items = [_]oz_small.WaveItem{
@@ -331,6 +335,15 @@ const ops = [_]Op{
     .{ .name = base_small ++ "wide r1 h12 f32", .v = .{ .wide_r1 = true, .halves = 12, .out = .f32, .rows = .r1 } },
     .{ .name = base_small ++ "wide r1 fixup h10 bf16", .v = .{ .wide_r1 = true, .halves = 10, .out = .bf16, .rows = .r1, .lossy_input = true } },
     .{ .name = base_small ++ "wide r1 h10 control wide_lossy_guard", .v = .{ .wide_r1 = true, .halves = 10, .out = .bf16, .rows = .r1, .ctl = .wide_lossy_guard, .lossy_input = true } },
+    .{ .name = base_small ++ "pre r4 h10 bf16", .v = .{ .wide_r1 = true, .halves = 10, .out = .bf16, .rows = .r4 } },
+    .{ .name = base_small ++ "pre r8 h10 f32", .v = .{ .wide_r1 = true, .halves = 10, .out = .f32, .rows = .r8 } },
+    .{ .name = base_small ++ "pre r8 h12 bf16", .v = .{ .wide_r1 = true, .halves = 12, .out = .bf16, .rows = .r8 } },
+    .{ .name = base_small ++ "pre r8 h8 bf16", .v = .{ .wide_r1 = true, .halves = 8, .out = .bf16, .rows = .r8 } },
+    .{ .name = base_small ++ "pre r8 fixup h8 bf16", .v = .{ .wide_r1 = true, .halves = 8, .out = .bf16, .rows = .r8, .lossy_input = true } },
+    .{ .name = base_small ++ "r8 h8 bf16", .v = .{ .halves = 8, .out = .bf16, .rows = .r8 } },
+    .{ .name = base_small ++ "r8 h10 bf16", .v = .{ .halves = 10, .out = .bf16, .rows = .r8 } },
+    .{ .name = base_small ++ "r8 h12 f32", .v = .{ .halves = 12, .out = .f32, .rows = .r8 } },
+    .{ .name = base_small ++ "pre r8 h10 control wide_lossy_guard", .v = .{ .wide_r1 = true, .halves = 10, .out = .bf16, .rows = .r8, .ctl = .wide_lossy_guard, .lossy_input = true } },
 };
 
 pub const Suite = struct {

@@ -7,6 +7,7 @@ const Job = LaneHost.Job;
 const modes = @import("cache_modes.zig");
 const inflight = @import("agent_loop/inflight_prefix.zig");
 const wiring = @import("agent_loop/runtime_wiring.zig");
+const ledger = @import("agent_loop/prefix_tree_ledger.zig");
 
 /// A queued request's wait for `leader` to stand at `at` from `since`; `whole`: it covers the leader's whole fill.
 pub const Waiting = struct { leader: ?*const Job = null, id: api.Id = 0, at: u32 = 0, since: i96 = 0, waited: bool = false, whole: bool = false, waiter_ticket: ?inflight.WaiterTicket = null };
@@ -20,16 +21,23 @@ pub const Wait = struct {
     joins: u64 = 0, // of them, whole-fill joins: identical prompts that waited for a leader's whole fill
     timeouts: u64 = 0, // of them, released at the bound with the cut not reached
     inflight: wiring.InflightPrefixTracker = .{},
+    /// The shared-prefix ledger over prefix_tree_cow (TENSORFOLD_PREFIX_TREE; bookkeeping only).
+    tree: ledger.Ledger = .{},
+    tree_enabled: bool = false,
 
     pub const default_ms: u32 = 60_000;
 
     /// Releases any lazily allocated in-flight prefix coordinator state on host shutdown.
     pub fn deinit(self: *Wait) void {
         self.inflight.deinit();
+        self.tree.deinit();
     }
 
     pub fn fromEnv() Wait {
-        return .{ .ns = @as(i96, @import("sys").environment.read(u32, "TENSORFOLD_PREFIX_WAIT_MS", default_ms) catch default_ms) * std.time.ns_per_ms };
+        var w: Wait = .{ .ns = @as(i96, @import("sys").environment.read(u32, "TENSORFOLD_PREFIX_WAIT_MS", default_ms) catch default_ms) * std.time.ns_per_ms };
+        w.tree_enabled = @import("sys").environment.read(bool, "TENSORFOLD_PREFIX_TREE", false) catch false;
+        w.tree.config.total_pages = @import("sys").environment.read(u32, "TENSORFOLD_PREFIX_TREE_PAGES", ledger.default_pages) catch ledger.default_pages;
+        return w;
     }
 
     /// A bound from its text: whole milliseconds, 0 off; anything else is the default.
@@ -61,6 +69,12 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
     const least = have +| @max(store.rules.min_gap, 1); // a cut this far past what is kept already
     var best: Waiting = .{};
     for (h.filling.items) |l| { // admitted fills never wait, so the oldest always runs
+        if (h.prefix.tree_enabled and l.started and l.prefilled == null and !l.request.background and keyed(l.request)) {
+            // the ledger's model digest binds engine identity once, then blocks dedup by content
+            if (h.prefix.tree.tree == null) h.prefix.tree.model_digest = wiring.modelRevisionHash(h.info_);
+            const lt = ledger.tenantId(l.request.cacheSalt());
+            h.prefix.tree.openFill(h.gpa, l.id, &lt, exports.resumable(l.request));
+        }
         if (!l.started or l.prefilled != null or l.request.background or !keyed(l.request) or l.request.cacheSalt() != r.cacheSalt()) continue;
         if (l.stream.reuse.pulled) continue; // a fresh pull has no eligible earlier mark
         // single-flight whole fills join only at a resumable handoff cut; off-grid cuts never keep a twin's state
@@ -87,6 +101,12 @@ pub fn waits(h: *LaneHost, job: *Job) bool {
         const tag = wiring.kvLayoutTag(h.info_, r.cacheSalt() orelse 0);
         best.waiter_ticket = h.prefix.inflight.registerOrJoin(h.gpa, @intFromPtr(l), l.id, job.id, rev, l.request.prompt, tag);
     }
+    if (h.prefix.tree_enabled) {
+        // the waiting request pins the fill blocks it shares until retireJob releases its sequence
+        if (h.prefix.tree.tree == null) h.prefix.tree.model_digest = wiring.modelRevisionHash(h.info_);
+        const wt = ledger.tenantId(r.cacheSalt());
+        _ = h.prefix.tree.attachWaiter(h.gpa, job.id, &wt, key);
+    }
     job.prefix = best;
     h.prefix.waits += 1;
     if (best.whole) h.prefix.joins += 1;
@@ -110,6 +130,15 @@ fn room(h: *LaneHost, job: *const Job, l: *const Job) bool {
         if (j.prefix.whole and j.prefix.leader == l and j.prefix.id == l.id) held += 1;
     }
     return held < cap;
+}
+
+/// Books a newly admitted fill's shared prompt blocks on the ledger, waiter or not (lock held).
+pub fn bookFill(h: *LaneHost, job: *const Job) void {
+    const r = job.request;
+    if (!h.prefix.tree_enabled or r.background or !keyed(r)) return;
+    if (h.prefix.tree.tree == null) h.prefix.tree.model_digest = wiring.modelRevisionHash(h.info_);
+    const lt = ledger.tenantId(r.cacheSalt());
+    h.prefix.tree.openFill(h.gpa, job.id, &lt, exports.resumable(r));
 }
 
 /// A request whose states the cache keys by its tokens alone, as the host's lookup does (no pictures).
@@ -155,6 +184,7 @@ pub fn retireJob(h: *LaneHost, job: *Job) void {
         job.prefix.waiter_ticket = null;
     }
     job.prefix.leader = null;
+    h.prefix.tree.close(job.id);
     const ptr = @intFromPtr(job);
     if (job.prefilled != null) h.prefix.inflight.finishLeader(ptr) else h.prefix.inflight.cancelLeader(ptr);
 }

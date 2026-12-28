@@ -111,7 +111,7 @@ fn projectionParts(ps: ?shard.Span, q_lora: usize, parts: *[2]formats.Part) usiz
 fn index(L: anytype, i: u32, mtp: bool, inv: u64) !dsa_block.Index {
     const c = &L.w.config;
     const iw: []const formats.Format = &.{ .bf16, .mxfp8 };
-    const kw = try formats.cutProj(L, L.prefix, i, &.{ .{ .rel = "self_attn.indexer.wk" }, .{ .rel = "self_attn.indexer.weights_proj" } }, iw, "layers.{d}.dsa.index.kw");
+    const kw = try keyRows(L, i, iw);
     // full GLM's wq_b stays whole: its gather would stage in the q rows ropeQueries still reads
     const qs: ?shard.Span = if (L.w.share.dsa_columns and !mtp and !c.dsa) try shard.Share.outputColumns(c.i_heads * c.i_dim, L.w.share.rank, L.w.share.world) else null;
     if (qs != null) try L.format("layers.{d}.self_attn.indexer.wq_b", .{i}, .bf16);
@@ -132,6 +132,18 @@ fn index(L: anytype, i: u32, mtp: bool, inv: u64) !dsa_block.Index {
     var result: dsa_block.Index = .{ .kw = kw, .gate = gate, .ln_w = ln_w, .ln_b = ln_b, .ape = ape, .qb = qb, .heads = c.i_heads, .d = c.i_dim, .geom = g, .apart = c.dsa };
     result.qb_columns = qs;
     return result;
+}
+
+/// [wk | weights_proj] as one weight. GLM-5.4's release stores them MXFP8 and bf16: its wk is then widened exactly.
+fn keyRows(L: anytype, i: u32, wants: []const formats.Format) !projection.Proj {
+    if (try stored(L, i, "indexer.wk", wants) != .mxfp8 or try stored(L, i, "indexer.weights_proj", wants) != .bf16)
+        return formats.cutProj(L, L.prefix, i, &.{ .{ .rel = "self_attn.indexer.wk" }, .{ .rel = "self_attn.indexer.weights_proj" } }, wants, "layers.{d}.dsa.index.kw");
+    var buf: [96]u8 = undefined;
+    const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.self_attn.indexer.wk", .{ L.prefix, i });
+    const wk = try formats.mxfp8.Mxfp8.read(L.ck, name);
+    try formats.mxfp8.appendWide(L, wk, name, 0, wk.n);
+    try L.whole(try L.get("layers.{d}.self_attn.indexer.weights_proj.weight", .{i}), .bf16);
+    return .{ .bf16 = try L.put("layers.{d}.dsa.index.kw", .{i}) };
 }
 
 /// A shared layer's indexer: none of its own; it attends the token lists its indexed layer left (Config.indexFrom).

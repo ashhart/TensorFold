@@ -10,6 +10,7 @@ const embed = @import("input_embedding.zig");
 const exl3 = @import("exl3_checkpoint.zig");
 const utq_serve = @import("utq_serve.zig");
 const batch_lookup = @import("batch_lookup.zig");
+const ple_shards = @import("ple_shards.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".pre_fc_norm_embedding.weight", ".pre_fc_norm_hidden.weight", ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -180,7 +181,7 @@ pub fn Placed(comptime B: type) type {
             try self.allocations.append(self.a, buffer);
             return buffer;
         }
-        fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
+        pub fn tensor(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
             var buf: [320]u8 = undefined;
             return self.reader.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
         }
@@ -323,7 +324,7 @@ pub fn Placed(comptime B: type) type {
             _ = try wo.validate(p);
             try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = weight, .scales = scale, .biases = biases, .params = p });
         }
-        fn packedTable(self: *Self, name: []const u8) bool {
+        pub fn packedTable(self: *Self, name: []const u8) bool {
             return self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding");
         }
         /// Row `id` of a packed table: its shard and the row's stored bytes there (lazy: read into `scratch`).
@@ -388,6 +389,10 @@ pub fn Placed(comptime B: type) type {
             if ((try self.rowBytes(name, id, len, problem)) == null) return null;
             if (self.packedTable(name)) return (try self.packedRow(name, id, len, &.{})).part.bytes;
             return (try self.tensor(name, "weight")).bytes;
+        }
+        /// The mapped FP8 shards of a packed PLE table; null for lazy maps, BF16 or EXL3 tables.
+        pub fn mappedPle(self: *Self, name: []const u8, width: usize) !?batch_lookup.CachedPle {
+            return ple_shards.mapped(self, name, width);
         }
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
@@ -461,30 +466,7 @@ pub fn Placed(comptime B: type) type {
                         v.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
                     return;
                 }
-                const cached = self.ple_cache.get(name) orelse blk: {
-                    const first = try self.tensor(name, "shard_0.weight");
-                    if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
-                    const is_bf16 = self.reader.stats.packed_ple == .bf16;
-                    const scale: f32 = if (is_bf16) 1 else scalar(try self.tensor(name, "weight_scale"), 0);
-                    if (!is_bf16 and (!std.math.isFinite(scale) or scale <= 0)) return error.Qwen4ScaleStorage;
-                    const mem = self.storage.allocator();
-                    const shards = try mem.alloc([]const u8, self.c.ngram_parts);
-                    var buf: [96]u8 = undefined;
-                    for (0..self.c.ngram_parts) |s| {
-                        const part = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{s}));
-                        if (part.rank != 2 or part.shape[0] != first.shape[0] or part.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
-                        if (is_bf16 and part.dtype != .bf16) return error.Qwen4MoeTableShardShape;
-                        if (!is_bf16 and part.dtype != .f8_e4m3) return error.Qwen4MoeTableShardShape;
-                        shards[s] = part.bytes;
-                    }
-                    var lut: [256]u16 = @splat(0);
-                    if (!is_bf16) for (&lut, 0..) |*dst, code| {
-                        dst.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(@intCast(code)))) * scale);
-                    };
-                    const entry: batch_lookup.CachedPle = .{ .shards = shards, .rows_per_shard = first.shape[0], .cols = out.len, .is_bf16 = is_bf16, .fp8_lut = lut };
-                    try self.ple_cache.put(mem, try mem.dupe(u8, name), entry);
-                    break :blk entry;
-                };
+                const cached = try ple_shards.cached(self, name, out.len);
                 if (cached.cols != out.len) return error.Qwen4MoeTableShardShape;
                 const shard_id = id / cached.rows_per_shard;
                 if (shard_id >= cached.shards.len) return error.Qwen4LookupShape;
@@ -583,7 +565,7 @@ fn half(bytes: []const u8, i: usize) f32 {
     const h: f16 = @bitCast(std.mem.readInt(u16, bytes[2 * i ..][0..2], .little));
     return @floatCast(h);
 }
-fn scalar(t: st.Tensor, at: usize) f32 {
+pub fn scalar(t: st.Tensor, at: usize) f32 {
     return switch (t.dtype) {
         .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * at ..][0..2], .little)) << 16),
         .f16 => @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[2 * at ..][0..2], .little))),

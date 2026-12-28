@@ -13,8 +13,9 @@ const kernels = @import("kernels.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const forward = @import("forward.zig");
-const dflash2 = @import("dflash2.zig");
 pub const prefill_fuse = @import("exl3_prefill_fuse.zig");
+const exl3_rows = @import("exl3_rows.zig");
+const exl3_tail = @import("exl3_tail.zig");
 
 const Ref = store.Ref;
 const Exl3Mat = exl3_w.Exl3Mat;
@@ -257,11 +258,7 @@ pub fn unchunkedPeakBytes(c: config.Config, rows: u32) usize {
     return Layout.init(c, rows).peak_bytes;
 }
 
-fn lmhScratchBytes(c: config.Config, lmh_n: u32, lrows: u32) usize {
-    return align256(@as(usize, lrows) * c.hidden * 2) + align256(@as(usize, lrows) * lmh_n * 4) + align256(@as(usize, lrows) * 4);
-}
-
-fn isNaxNoBias(lin: exl3_w.Linear) bool {
+pub fn isNaxNoBias(lin: exl3_w.Linear) bool {
     return switch (lin) {
         .exl3 => |em| em.nax != null and em.mat.bias == null,
         .bf16 => false,
@@ -279,6 +276,19 @@ pub fn canUseFused(m: *const weights.Model, ex: *const exl3.Gpu, rows: u32) bool
         if (!isNaxNoBias(lay.o_proj) or !isNaxNoBias(lay.mlp_gate) or !isNaxNoBias(lay.mlp_up) or !isNaxNoBias(lay.mlp_down)) return false;
     }
     return true;
+}
+
+/// One NAX matmul over `rows` rows in launches of at most `cap`; each launch reads and writes its own rows.
+fn matmulRows(np: *const nax_mod.Pipelines, e: mtl.ComputeEncoder, em: Exl3Mat, rot: proj.View, sums: proj.View, rows: u32, cap: u32) void {
+    const nr = em.nax.?;
+    var done: u32 = 0;
+    while (done < rows) {
+        const n = exl3_rows.take(rows, done, cap);
+        const rv = proj.View{ .buffer = rot.buffer, .offset = rot.offset + @as(usize, done) * em.mat.k * 2 };
+        const sv = proj.View{ .buffer = sums.buffer, .offset = sums.offset + @as(usize, done) * em.mat.n * 4 };
+        np.encodeMatmulPrefill(e, em.mat, nr.kind, nr.buf, nr.offset, rv, sv, n, .seq_128x64) catch unreachable;
+        done += n;
+    }
 }
 
 fn encodeAttnSplitRaw(e: mtl.ComputeEncoder, pipe: mtl.Pipeline, sc: *const round.Scratch, k_cache: Ref, v_cache: Ref, meta: Ref, args: anytype, n_heads: u32, rows: u32, splits: u32) void {
@@ -324,6 +334,8 @@ pub fn encodeFused(
     const rstd_ref = Ref{ .buf = scratch, .off = scratch.length() - lay_mem.rstd_bytes };
     const use_super = (H <= 8192);
     const dummy_tap = sc.ref("h");
+    // A verify pass of 65+ rows (5+ streams) launches 64 rows at a time, so no row leaves the SK=8 order.
+    const cap = exl3_rows.piece(rows, exl3_rows.exact(sc.single_slot, opt.logits_rows));
 
     const rot_qkvg = [4]proj.View{
         .{ .buffer = scratch, .offset = 0 },
@@ -365,9 +377,8 @@ pub fn encodeFused(
     }
 
     const lrows = opt.logits_rows;
-    const lmh_max_r = prefill_fuse.baseChunkRows(scratch.length(), @as(usize, H) * 2 + @as(usize, m.lmHeadStride()) * 4 + 32);
-    const can_fuse_lmh = (lrows > 0) and isNaxNoBias(m.lm_head) and lrows <= lmh_max_r and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
-    const fuse_last_to_lmh = can_fuse_lmh and (lrows == rows);
+    const lmh_exact = exl3_rows.exact(sc.single_slot, lrows);
+    const fuse_last_to_lmh = exl3_tail.lmhPiece(m, scratch.length(), lrows, lmh_exact) != null and (lrows == rows);
 
     for (m.layers, 0..) |*lay, li| {
         const is_full = c.is_full[li];
@@ -381,12 +392,7 @@ pub fn encodeFused(
         // 1. Concurrent Q/K/V/Gate NAX matmuls.
         const qkvg_em = [4]Exl3Mat{ lay.q_proj.exl3, lay.k_proj.exl3, lay.v_proj.exl3, lay.gate_proj.exl3 };
         const qkvg_m = [4]proj.Matrix{ qkvg_em[0].mat, qkvg_em[1].mat, qkvg_em[2].mat, qkvg_em[3].mat };
-        for (0..4) |i| {
-            const em = qkvg_em[i];
-            const nr = em.nax.?;
-            const rv = rot_qkvg[if (lay.shared_qkvg_suh) 0 else i];
-            np.encodeMatmulPrefill(e, em.mat, nr.kind, nr.buf, nr.offset, rv, sums_qkvg[i], rows, .seq_128x64) catch unreachable;
-        }
+        for (0..4) |i| matmulRows(np, e, qkvg_em[i], rot_qkvg[if (lay.shared_qkvg_suh) 0 else i], sums_qkvg[i], rows, cap);
         sync(e);
 
         // 2. Fused Q/K/V/Gate rotate_out + QK-norm + RoPE + KV-cache store (0 B TG mem, 80-core parallel).
@@ -406,7 +412,6 @@ pub fn encodeFused(
 
         // 3. Attention + fused OutGate + o_proj rot_in directly into rot_o (0-ULP bit-exact).
         const o_em = lay.o_proj.exl3;
-        const o_nr = o_em.nax.?;
         const gqa4_ok = ((c.n_heads / c.n_kv) % 4 == 0) and ((c.n_heads % 4) == 0);
         const gqa2_ok = ((c.n_heads / c.n_kv) % 2 == 0) and ((c.n_heads % 2) == 0);
         var attn_a = kernels.AttnArgs{ .rows = rows, .n_heads = c.n_heads, .n_kv = c.n_kv, .head_dim = c.head_dim, .kv_stride_slot = kv_stride, .ring_mask = ring_mask, .window = window, .splits = 1, .sm_scale = sm_scale };
@@ -436,7 +441,7 @@ pub fn encodeFused(
         }
 
         // 4. O projection -> super-fused rot_out + post_attn_norm + pre_ffn_norm + GU rotate_in(s).
-        np.encodeMatmulPrefill(e, o_em.mat, o_nr.kind, o_nr.buf, o_nr.offset, rot_o, sums_o, rows, .seq_128x64) catch unreachable;
+        matmulRows(np, e, o_em, rot_o, sums_o, rows, cap);
         sync(e);
         const gu_m = [2]proj.Matrix{ lay.mlp_gate.exl3.mat, lay.mlp_up.exl3.mat };
         const n_gu: usize = if (lay.shared_gu_suh) 1 else 2;
@@ -456,15 +461,15 @@ pub fn encodeFused(
         // 5. Concurrent Gate + Up NAX matmuls -> fused SwiGLU seam -> mlp_down NAX matmul.
         const g_em = lay.mlp_gate.exl3;
         const u_em = lay.mlp_up.exl3;
-        np.encodeMatmulPrefill(e, g_em.mat, g_em.nax.?.kind, g_em.nax.?.buf, g_em.nax.?.offset, rot_gu[0], sums_gate, rows, .seq_128x64) catch unreachable;
-        np.encodeMatmulPrefill(e, u_em.mat, u_em.nax.?.kind, u_em.nax.?.buf, u_em.nax.?.offset, rot_gu[if (lay.shared_gu_suh) 0 else 1], sums_up, rows, .seq_128x64) catch unreachable;
+        matmulRows(np, e, g_em, rot_gu[0], sums_gate, rows, cap);
+        matmulRows(np, e, u_em, rot_gu[if (lay.shared_gu_suh) 0 else 1], sums_up, rows, cap);
         sync(e);
 
         const d_em = lay.mlp_down.exl3;
         fp.rotOutSwigluRotIn(e, sums_gate, sums_up, g_em.mat, u_em.mat, d_em.mat, rot_down, rows, I);
         sync(e);
 
-        np.encodeMatmulPrefill(e, d_em.mat, d_em.nax.?.kind, d_em.nax.?.buf, d_em.nax.?.offset, rot_down, sums_down, rows, .seq_128x64) catch unreachable;
+        matmulRows(np, e, d_em, rot_down, sums_down, rows, cap);
         sync(e);
 
         // 6. Super-fused rot_out + post_ffn_norm + inline DFlash-2 tap + next pre-norm + rotate_in(s).
@@ -511,69 +516,7 @@ pub fn encodeFused(
     }
 
     // Final norm + LM head + softcap/argmax overlapped concurrently with DFlash-2 context KV update.
-    encodeTailLogitsWithDrafter(m, k, fp, ex, sc, e, lrows, opt.drafter, fuse_last_to_lmh);
+    exl3_tail.encodeTailLogitsWithDrafter(m, k, fp, ex, sc, e, lrows, opt.drafter, fuse_last_to_lmh);
 }
 
-pub fn encodeTailLogits(m: *const weights.Model, k: *const kernels.Kernels, fp: *const Pipelines, ex: *const exl3.Gpu, sc: *const round.Scratch, e: mtl.ComputeEncoder, lrows: u32, fuse_last_to_lmh: bool) void {
-    encodeTailLogitsWithDrafter(m, k, fp, ex, sc, e, lrows, null, fuse_last_to_lmh);
-}
-
-fn encodeTailLogitsWithDrafter(m: *const weights.Model, k: *const kernels.Kernels, fp: *const Pipelines, ex: *const exl3.Gpu, sc: *const round.Scratch, e: mtl.ComputeEncoder, lrows: u32, drafter: ?*const dflash2.Drafter, fuse_last_to_lmh: bool) void {
-    const rows = sc.rows;
-    const mrows_ref = if (sc.is_tree) sc.ref("tree_meta") else sc.ref("mrows");
-    if (lrows == 0) {
-        if (drafter) |dr| dr.encodeContextUpdate(k, e, mrows_ref, rows, sc.is_tree);
-        return;
-    }
-    const c = m.c;
-    const H = c.hidden;
-    const np = &ex.nax.?;
-    const scratch = ex.scratch;
-    const rstd_ref = Ref{ .buf = scratch, .off = scratch.length() - align256(@as(usize, lrows) * 4) };
-    const lmh_max_r = prefill_fuse.baseChunkRows(scratch.length(), @as(usize, H) * 2 + @as(usize, m.lmHeadStride()) * 4 + 32);
-    const can_fuse_lmh = isNaxNoBias(m.lm_head) and lrows <= lmh_max_r and (lmhScratchBytes(c, m.lmHeadStride(), lrows) <= scratch.length());
-    const lstride = sc.logits_stride;
-    if (can_fuse_lmh) {
-        const lmh_em = m.lm_head.exl3;
-        const lmh_rot = proj.View{ .buffer = scratch, .offset = 0 };
-        const lmh_sums = proj.View{ .buffer = scratch, .offset = align256(@as(usize, lrows) * H * 2) };
-        if (!fuse_last_to_lmh) {
-            const first_row: usize = rows - lrows;
-            const h_tail = sc.ref("h").at(first_row * H * 2);
-            const lmh_m = [1]proj.Matrix{lmh_em.mat};
-            const rots = [1]proj.View{lmh_rot};
-            if (H <= 8192) {
-                fp.rotOutPostNormRotIn(e, h_tail, lmh_sums, null, m.final_norm, m.final_norm, h_tail, &lmh_m, &rots, lrows, H, false, 0, 0xffffffff, c.post_norm_eps, c.rms_norm_eps);
-            } else {
-                fp.postNormRstd(e, h_tail, sc.ref("o"), m.final_norm, rstd_ref, lrows, H, false, true, c.post_norm_eps, c.rms_norm_eps);
-                sync(e);
-                fp.normRotInBlk(e, h_tail, m.final_norm, rstd_ref, &lmh_m, &rots, lrows, H, false);
-            }
-            sync(e);
-        }
-        const nr = lmh_em.nax.?;
-        np.encodeMatmulPrefill(e, lmh_em.mat, nr.kind, nr.buf, nr.offset, lmh_rot, lmh_sums, lrows, .seq_128x64) catch unreachable;
-        if (drafter) |dr| dr.encodeContextFc(k, e, rows);
-        sync(e);
-        const yv = proj.View{ .buffer = sc.ref("logits").buf, .offset = sc.ref("logits").off };
-        nax_mod.encodeRotateOut(&ex.pipes, e, lmh_em.mat, lmh_sums, yv, .{ .count = lrows, .x_stride = H, .y_stride = lstride, .output = .f32 }) catch unreachable;
-        sync(e);
-    } else {
-        const first_row: usize = rows - lrows;
-        const h_tail = sc.ref("h").at(first_row * H * 2);
-        k.rmsNormPlain(e, h_tail, m.final_norm, sc.ref("x"), .{ .D = H, .rows = lrows, .x_stride = H, .y_stride = H, .eps = c.rms_norm_eps });
-        sync(e);
-        ex.encodeLinear(k, e, sc.ref("x"), m.lm_head, sc.ref("logits"), true, .{ .K = H, .N = m.lmHeadStride(), .rows = lrows, .x_stride = H, .y_stride = lstride });
-        if (drafter) |dr| dr.encodeContextFc(k, e, rows);
-        sync(e);
-    }
-
-    if (lstride == c.vocab or lrows == 1) {
-        k.softcapArgmax(e, sc.ref("logits"), sc.ref("tokens"), .{ .vocab = c.vocab, .rows = lrows, .out_mult = c.output_multiplier, .softcap = c.final_logit_softcapping });
-    } else {
-        for (0..lrows) |r| {
-            k.softcapArgmax(e, sc.ref("logits").at(r * lstride * 4), sc.ref("tokens").at(r * 4), .{ .vocab = c.vocab, .rows = 1, .out_mult = c.output_multiplier, .softcap = c.final_logit_softcapping });
-        }
-    }
-    if (drafter) |dr| dr.encodeContextKv(k, e, mrows_ref, rows, sc.is_tree);
-}
+pub const encodeTailLogits = exl3_tail.encodeTailLogits;

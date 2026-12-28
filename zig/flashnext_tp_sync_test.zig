@@ -292,7 +292,7 @@ test {
     _ = @import("src/families/flashnext/tp_seq.zig");
 }
 
-test "TP host sync: every arithmetic and selection source byte is the established pair kernel's" {
+test "TP host sync: the pair kernel's arithmetic bytes, and a row's argmax on integer bf16 keys (#11478)" {
     const source = @import("src/families/flashnext/tp_source.zig");
     const s = source.source;
     const a = std.mem.indexOf(u8, s, "inline void tp_post_poll(").?;
@@ -306,8 +306,12 @@ test "TP host sync: every arithmetic and selection source byte is the establishe
     var got: [32]u8 = undefined;
     hash.final(&got);
     var bytes: [32]u8 = undefined;
-    const expected = std.fmt.hexToBytes(&bytes, "a52076fd6e5c1f3ccf0e5405c77b9871eb15fc600432bd77c7836eef573aed7f") catch unreachable;
+    // re-pinned for #11478: the argmax keys bf16 words as integers (core/pair.metal reads fp32 logits)
+    const expected = std.fmt.hexToBytes(&bytes, "ad29bc6c7453d5a28e739370409c978b64430697cd4f0e7954b5e1c215a0c839") catch unreachable;
     try t.expectEqualSlices(u8, expected, &got);
+    const pick = s[b..c];
+    try t.expect(std.mem.indexOf(u8, pick, "(u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u)") != null);
+    try t.expect(std.mem.indexOf(u8, pick, "float(") == null and std.mem.indexOf(u8, pick, "(vp == vm && ap < am)") != null);
     try t.expectEqualStrings("#define TF_TP_HOST_SYNC 1\n" ++ source.source, source.host_source);
 }
 

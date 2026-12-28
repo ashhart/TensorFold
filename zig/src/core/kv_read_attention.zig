@@ -3,6 +3,7 @@ const kv = @import("shared_kv.zig");
 const reads = @import("kv_reads.zig");
 
 const bf16 = @import("bf16_round").value;
+const tile_width = 32;
 
 pub const Result = struct { output: []f32, traffic: reads.Traffic };
 
@@ -24,13 +25,20 @@ pub fn attend(a: std.mem.Allocator, cache: *const kv.Cache, view: kv.View, head:
         traffic.visited += 1;
         traffic.requested += @popCount(r.queries);
         var dot: [reads.cap]f32 = @splat(0);
-        for (cache.k[start..][0..dim], 0..) |k, j| {
-            const key = bf16(k);
+        var expanded: [tile_width]f32 = undefined;
+        var col: usize = 0;
+        while (col < dim) {
+            const len = @min(tile_width, dim - col);
+            const keys = expanded[0..len];
+            for (keys, cache.k[start + col ..][0..len]) |*key, bits| key.* = bf16(bits);
             var mask = r.queries;
             while (mask != 0) : (mask &= mask - 1) {
                 const i: usize = @ctz(mask);
-                dot[i] += queries[i * dim + j] * key;
+                var sum = dot[i];
+                for (queries[i * dim + col ..][0..len], keys) |q, key| sum += q * key;
+                dot[i] = sum;
             }
+            col += len;
         }
         var old: [reads.cap]f32 = undefined;
         var weight: [reads.cap]f32 = undefined;
@@ -47,17 +55,22 @@ pub fn attend(a: std.mem.Allocator, cache: *const kv.Cache, view: kv.View, head:
             mass[i] = mass[i] * old[i] + weight[i];
             peak[i] = next;
         }
-        for (cache.v[start..][0..dim], 0..) |v, j| {
-            const value = bf16(v);
+        col = 0;
+        while (col < dim) {
+            const len = @min(tile_width, dim - col);
+            const values = expanded[0..len];
+            for (values, cache.v[start + col ..][0..len]) |*value, bits| value.* = bf16(bits);
             var mask = r.queries;
             while (mask != 0) : (mask &= mask - 1) {
                 const i: usize = @ctz(mask);
-                const at = i * dim + j;
-                output[at] = output[at] * old[i] + value * weight[i];
+                for (output[i * dim + col ..][0..len], values) |*y, value| y.* = y.* * old[i] + value * weight[i];
             }
+            col += len;
         }
     }
-    for (output, 0..) |*y, i| y.* /= mass[i / dim];
+    for (mass[0..selected.len], 0..) |m, i| {
+        for (output[i * dim ..][0..dim]) |*y| y.* /= m;
+    }
     traffic.avoided_bytes = try std.math.mul(u64, traffic.requested - traffic.visited, try std.math.mul(u64, dim, 4));
     return .{ .output = output, .traffic = traffic };
 }

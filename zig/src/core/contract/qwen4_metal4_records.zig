@@ -79,12 +79,13 @@ const exl3_base = [_]M{
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_route", .threads = 32, .reserved = 32, .tg_memory = 0 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_rot_gu_in", .threads = 128, .reserved = 128, .tg_memory = 0 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_route_rot_gu_r1", .threads = 64, .reserved = 64, .tg_memory = 144 },
+    .{ .name = "qwen4-native exl3 qwen4_moe_exl3_route_rot_gu_r1_512", .threads = 64, .reserved = 64, .tg_memory = 144 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_gu_matmul", .threads = 256, .reserved = 256, .tg_memory = 1024 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_swiglu_rot_in", .threads = 128, .reserved = 128, .tg_memory = 0 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_down_matmul", .threads = 128, .reserved = 128, .tg_memory = 512 },
     .{ .name = "qwen4-native exl3 qwen4_moe_exl3_rot_out_combine", .threads = 256, .reserved = 256, .tg_memory = 4096 },
     .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
-    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 4160 },
+    .{ .name = "qwen4-native exl3-bucket qwen4_moe_exl3_route_bucket", .threads = 256, .reserved = 256, .tg_memory = 6208 },
 };
 
 const exl3_nax = blk: {

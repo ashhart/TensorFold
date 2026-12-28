@@ -1,5 +1,6 @@
 //! Universal GGUF weight loader: maps GGUF tensor names to TensorFold canonical names and repacks quants.
 const std = @import("std");
+const builtin = @import("builtin");
 const g = @import("gguf.zig");
 const admit = @import("gguf_admit.zig");
 const dequant = @import("gguf_dequant.zig");
@@ -34,7 +35,10 @@ pub const Weight = struct {
         const cols: usize = std.math.cast(usize, w.shape[0]) orelse return error.InvalidProjectionShape;
         const rows: usize = std.math.cast(usize, w.shape[1]) orelse return error.InvalidProjectionShape;
         switch (w.storage) {
-            .dense => |bytes| try dequant.projectDense(w.kind, bytes, rows, cols, x, out),
+            .dense => |bytes| if (w.kind == .f16 and cols % 4 == 0 and rows >= 4)
+                try projectF16(bytes, rows, cols, x, out)
+            else
+                try dequant.projectDense(w.kind, bytes, rows, cols, x, out),
             .affine => |*aff| try dequant.projectAffine(aff, rows, cols, x, out),
         }
     }
@@ -62,6 +66,72 @@ pub const Weight = struct {
         }
     }
 };
+
+const F64x4 = @Vector(4, f64);
+
+inline fn f16Weights(bytes: *const [8]u8) F64x4 {
+    const encoded: @Vector(4, u16) = @bitCast(bytes.*);
+    const bits = if (builtin.cpu.arch.endian() == .little) encoded else @byteSwap(encoded);
+    const values: @Vector(4, f16) = @bitCast(bits);
+    const widened: @Vector(4, f32) = @floatCast(values);
+    return @floatCast(widened);
+}
+
+/// One FP64 accumulator per row: every row still adds its products in column order.
+fn projectF16(weights: []const u8, rows: usize, cols: usize, x: []const f32, out: []f32) !void {
+    if (out.len != rows or x.len != cols or cols == 0) return error.InvalidProjectionShape;
+    const stride = std.math.mul(usize, cols, 2) catch return error.InvalidProjectionShape;
+    const size = std.math.mul(usize, rows, stride) catch return error.InvalidProjectionShape;
+    if (weights.len != size) return error.InvalidProjectionShape;
+
+    var r: usize = 0;
+    while (r + 4 <= rows) : (r += 4) {
+        const row_data = weights[r * stride ..][0 .. 4 * stride];
+        var sum: F64x4 = @splat(0);
+        var c: usize = 0;
+        while (c < cols) : (c += 4) {
+            const inputs: F64x4 = @floatCast(@as(@Vector(4, f32), x[c..][0..4].*));
+            var products: [4]F64x4 = undefined;
+            inline for (0..4) |i| products[i] = f16Weights(row_data[i * stride + c * 2 ..][0..8]) * inputs;
+            inline for (0..4) |j| sum += F64x4{ products[0][j], products[1][j], products[2][j], products[3][j] };
+        }
+        const narrow: @Vector(4, f32) = @floatCast(sum);
+        out[r..][0..4].* = narrow;
+    }
+    if (r < rows) try dequant.projectDense(.f16, weights[r * stride ..], rows - r, cols, x, out[r..]);
+}
+
+test "dense FP16 row tiles preserve scalar accumulation and handle a row tail" {
+    const rows = 9;
+    const cols = 20;
+    var raw: [2 * rows * cols + 1]u8 = undefined;
+    const bytes = raw[1..];
+    var x: [cols]f32 = undefined;
+    var prng = std.Random.DefaultPrng.init(97);
+    const rng = prng.random();
+    for (&x) |*value| value.* = rng.floatNorm(f32);
+    x[0..4].* = .{ 0x1p70, 1, -0x1p70, 1 };
+    for (0..rows * cols) |i| {
+        const value: f16 = if (i < 4) 1 else if (i < cols) 0 else @floatCast(rng.floatNorm(f32) * 0.1);
+        std.mem.writeInt(u16, bytes[2 * i ..][0..2], @bitCast(value), .little);
+    }
+    var expected: [rows]f32 = undefined;
+    var actual: [rows]f32 = undefined;
+    var weight: Weight = .{
+        .gguf_name = "test.weight",
+        .native_name = "test.weight",
+        .kind = .f16,
+        .rank = 2,
+        .shape = .{ cols, rows, 0, 0 },
+        .storage = .{ .dense = bytes },
+    };
+    try dequant.projectDense(.f16, bytes, rows, cols, &x, &expected);
+    try weight.project(&x, &actual);
+    try std.testing.expectEqual(@as(f32, 1), actual[0]);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&expected), std.mem.asBytes(&actual));
+    weight.storage.dense = bytes[1..];
+    try std.testing.expectError(error.InvalidProjectionShape, weight.project(&x, &actual));
+}
 
 /// Maps a GGUF tensor name into TensorFold's canonical HuggingFace-style tensor name.
 pub fn canonicalName(a: Allocator, gguf_name: []const u8) Allocator.Error![]const u8 {

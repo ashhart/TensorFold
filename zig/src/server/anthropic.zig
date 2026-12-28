@@ -42,7 +42,7 @@ fn errorValue(a: Allocator, message: []const u8, status: u16) Allocator.Error!Va
     return .{ .object = o };
 }
 
-fn sendError(conn: *Conn, a: Allocator, message: []const u8, status: u16) void {
+pub fn sendError(conn: *Conn, a: Allocator, message: []const u8, status: u16) void {
     routes.sendValue(conn, a, status, errorValue(a, message, status) catch return);
 }
 
@@ -70,31 +70,33 @@ fn countTokens(srv: *Server, cx: *Cx, chat: Value, client_thinking: bool) errors
 }
 
 pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
+    const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return) {
+        .ok => |b| b,
+        .refused => |m| return sendError(conn, a, m, 400),
+    };
+    const body = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return) {
+        .ok => |v| v,
+        .err => |m| return sendError(conn, a, m, 400),
+    };
+    postParsed(srv, conn, a, body);
+}
+
+/// Anthropic Messages handler on an already-parsed JSON body.
+pub fn postParsed(srv: *Server, conn: *Conn, a: Allocator, body: Value) void {
     const count = std.mem.endsWith(u8, auth.routePath(conn.path), "/count_tokens");
     var cx: Cx = .{ .a = a };
-    const prepared = blk: {
-        const raw = switch (http_body.read(conn, a, srv.requestBodyLimit(http_body.limit)) catch return) {
-            .ok => |b| b,
-            .refused => |m| return sendError(conn, a, m, 400),
-        };
-        const body = switch (json.parse(a, if (raw.len == 0) "{}" else raw) catch return) {
-            .ok => |v| v,
-            .err => |m| return sendError(conn, a, m, 400),
-        };
-        const chat = translate_mod.translate(&cx, body, count) catch return sendError(conn, a, cx.message, cx.status());
-        if (count) {
-            const n = countTokens(srv, &cx, chat, translate_mod.thinkingSent(body)) catch return sendError(conn, a, cx.message, cx.status());
-            const o = json.newObject(a) catch return;
-            o.put(a, "input_tokens", json.intValue(a, n) catch return) catch return;
-            return routes.sendValue(conn, a, 200, .{ .object = o });
-        }
-        break :blk .{ chat, body };
-    };
-    var reply: Reply = .{ .a = a, .conn = conn, .model = openai.replyModel(srv, prepared[1]) };
+    const chat = translate_mod.translate(&cx, body, count) catch return sendError(conn, a, cx.message, cx.status());
+    if (count) {
+        const n = countTokens(srv, &cx, chat, translate_mod.thinkingSent(body)) catch return sendError(conn, a, cx.message, cx.status());
+        const o = json.newObject(a) catch return;
+        o.put(a, "input_tokens", json.intValue(a, n) catch return) catch return;
+        return routes.sendValue(conn, a, 200, .{ .object = o });
+    }
+    var reply: Reply = .{ .a = a, .conn = conn, .model = openai.replyModel(srv, body) };
     reply.init() catch return;
     var wire: Wire = .{ .reply = &reply };
-    const format_name = translate_mod.formatName(prepared[1]);
-    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, prepared[0], format_name, translate_mod.thinkingSent(prepared[1]), false, false);
+    const format_name = translate_mod.formatName(body);
+    openai.runNamed(srv, a, wire.out(), .{ .conn = conn }, true, chat, format_name, translate_mod.thinkingSent(body), false, false);
     if (wire.opened or wire.status == null or conn.broken) return;
     const payload = wire.payload;
     if (wire.status.? != 200) {

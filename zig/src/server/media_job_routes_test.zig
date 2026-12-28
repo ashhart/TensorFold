@@ -233,11 +233,7 @@ test "media jobs: cancel before Active registration cannot run stale generation"
     _ = try waitFor(a, srv, &stub, id, owner(6), "cancelled");
     try t.expectEqual(@as(usize, 0), stub.calls);
     try t.expectEqual(@as(usize, 0), stub.finished);
-    for (0..2000) |_| {
-        if (srv.generating.load(.seq_cst) == 0) break;
-        std.Thread.yield() catch {};
-    }
-    try t.expectEqual(@as(u32, 0), srv.generating.load(.seq_cst));
+    try waitLeaseReleased(srv);
 }
 
 test "media jobs: draining refuses submission without accepting durable work" {
@@ -355,7 +351,7 @@ fn waitUnloaded(srv: *Server) !void {
 fn waitLeaseReleased(srv: *Server) !void {
     for (0..2000) |_| {
         if (srv.generating.load(.seq_cst) == 0) return;
-        std.Thread.yield() catch {};
+        std.Io.sleep(t.io, .fromMilliseconds(1), .awake) catch {};
     }
     return error.MediaJobTimeout;
 }

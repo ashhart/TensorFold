@@ -56,7 +56,66 @@ pub const Scan = struct { best: ?usize, allowed: usize };
 
 /// Every word is checked finite, allowed or not; only a larger allowed key replaces the best: ties keep the lowest id.
 pub fn scan(logits: []const u16, mask: []const u32) error{NonfiniteLogits}!Scan {
-    return if (mask.len == 0) scanRow(false, logits, mask) else scanRow(true, logits, mask);
+    if (mask.len != 0) return scanRow(true, logits, mask);
+    if (logits.len < block * 4) return scanRow(false, logits, mask);
+    return scanUnmasked(logits);
+}
+
+/// Reduce ranks once per tile. Only a new maximum needs a second walk to recover its first id.
+fn scanUnmasked(logits: []const u16) error{NonfiniteLogits}!Scan {
+    const tile = block * 16;
+    const Signed = @Vector(block, i16);
+    const exponent: Signed = @splat(0x7f80);
+    var widest: Signed = @splat(0);
+    var top: i16 = std.math.minInt(i16);
+    var best: usize = 0;
+    var at: usize = 0;
+    const end = logits.len - logits.len % block;
+    while (at < end) {
+        const start = at;
+        const stop = start + @min(tile, end - start);
+        var peaks: Signed = @splat(std.math.minInt(i16));
+        while (at < stop) : (at += block) {
+            const raw_words: Block = logits[at..][0..block].*;
+            const words: Signed = @bitCast(raw_words);
+            widest = @max(widest, words & exponent);
+            // Flip the low bits of negative words so signed max follows numeric order.
+            const sign = words >> @as(@Vector(block, u4), @splat(15));
+            peaks = @max(peaks, words ^ (sign & @as(Signed, @splat(0x7fff))));
+        }
+        const raw = @reduce(.Max, peaks);
+        const most = if (raw == -1) 0 else raw; // -0 and +0 tie across tiles as well as within one.
+        if (most <= top) continue;
+        top = most;
+        best = start + firstWithKey(logits[start..stop], most);
+    }
+    if (@reduce(.Max, widest) == 0x7f80) return error.NonfiniteLogits;
+    for (logits[at..], at..) |word, id| {
+        if (word & 0x7f80 == 0x7f80) return error.NonfiniteLogits;
+        const rank: i16 = if (word == 0x8000) 0 else @bitCast(if (word & 0x8000 != 0) word ^ 0x7fff else word);
+        if (rank <= top) continue;
+        top = rank;
+        best = id;
+    }
+    return .{ .best = best, .allowed = logits.len };
+}
+
+fn firstWithKey(words: []const u16, rank: i16) usize {
+    if (rank != 0) {
+        const bits: u16 = @bitCast(rank);
+        const word = if (rank < 0) bits ^ 0x7fff else bits;
+        return std.mem.indexOfScalar(u16, words, word).?;
+    }
+    // Either signed zero may be first.
+    var at: usize = 0;
+    while (at < words.len) : (at += block) {
+        const row: Block = words[at..][0..block].*;
+        const matches = row & @as(Block, @splat(0x7fff)) == @as(Block, @splat(0));
+        if (@reduce(.Or, matches)) {
+            return at + @reduce(.Min, @select(u16, matches, order, @as(Block, @splat(block))));
+        }
+    }
+    unreachable;
 }
 
 /// `scan` with the mask's presence fixed at compile time, so an unmasked row reads no mask words.

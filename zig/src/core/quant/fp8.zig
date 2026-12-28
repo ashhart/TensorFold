@@ -14,13 +14,26 @@ pub const Matrix = struct { codes: u64, scale: u64 };
 
 pub const View = struct { n: u32, k: u32, matrix: Matrix };
 
+const e4m3_table: [256]f64 = blk: {
+    var table: [256]f64 = undefined;
+    for (0..256) |i| {
+        const b: u8 = @intCast(i);
+        if (b & 0x7f == 0x7f) {
+            table[i] = std.math.nan(f64);
+            continue;
+        }
+        const sign: f64 = if (b & 0x80 != 0) -1.0 else 1.0;
+        const e: i32 = (b >> 3) & 0xF;
+        const m: f64 = @floatFromInt(b & 7);
+        const exp_val: f64 = if (e == 0) 1.0 / 64.0 else @bitCast(@as(u64, @intCast(1023 + e - 7)) << 52);
+        table[i] = sign * if (e == 0) (m / 8.0) * exp_val else (1.0 + m / 8.0) * exp_val;
+    }
+    break :blk table;
+};
+
 /// An e4m3 code's value; 0x7f and 0xff are NaN, as the GPU's conversion reads them.
 pub fn e4m3(b: u8) f64 {
-    if (b & 0x7f == 0x7f) return std.math.nan(f64);
-    const sign: f64 = if (b & 0x80 != 0) -1 else 1;
-    const e: i32 = (b >> 3) & 0xF;
-    const m: f64 = @floatFromInt(b & 7);
-    return sign * if (e == 0) m / 8.0 * std.math.pow(f64, 2, -6) else (1 + m / 8.0) * std.math.pow(f64, 2, @floatFromInt(e - 7));
+    return e4m3_table[b];
 }
 
 /// x rounded to the nearest e4m3 value (ties to even), saturating at 448, as an FP8 activation quantizer does.
@@ -65,11 +78,36 @@ pub fn reference(h: Host, out: []f64) error{UnexpectedTensor}!void {
     if (nb != (n + block - 1) / block or kb != (k + block - 1) / block or out.len != h.weight.numel()) return error.UnexpectedTensor;
     const stack = h.weight.numel() / (n * k);
     if (h.scale_inv.numel() != stack * nb * kb) return error.UnexpectedTensor;
-    for (0..stack) |e| for (0..n) |r| for (0..k) |c| {
-        const at = (e * n + r) * k + c;
-        const s = convert.load(h.scale_inv.dtype, h.scale_inv.bytes, (e * nb + r / block) * kb + c / block);
-        out[at] = e4m3(h.weight.bytes[at]) * s;
-    };
+    const scale_dtype = h.scale_inv.dtype;
+    const scale_bytes = h.scale_inv.bytes;
+    const weight_bytes = h.weight.bytes;
+    for (0..stack) |e| {
+        const e_scale = e * nb * kb;
+        const e_rows = e * n;
+        for (0..n) |r| {
+            const row_scales = e_scale + (r / block) * kb;
+            const row_off = (e_rows + r) * k;
+            const src = weight_bytes[row_off..][0..k];
+            const dst = out[row_off..][0..k];
+            var cb: usize = 0;
+            var c: usize = 0;
+            while (c < k) : (cb += 1) {
+                const end = @min(c + block, k);
+                const s: f64 = convert.load(scale_dtype, scale_bytes, row_scales + cb);
+                const sv: @Vector(4, f64) = @splat(s);
+                while (c + 4 <= end) : (c += 4) {
+                    const v: @Vector(4, f64) = .{
+                        e4m3_table[src[c]],
+                        e4m3_table[src[c + 1]],
+                        e4m3_table[src[c + 2]],
+                        e4m3_table[src[c + 3]],
+                    };
+                    dst[c..][0..4].* = v * sv;
+                }
+                while (c < end) : (c += 1) dst[c] = e4m3_table[src[c]] * s;
+            }
+        }
+    }
 }
 
 /// The tensor beside `{module}.weight` that holds a block-FP8 projection's scales.
@@ -195,4 +233,61 @@ test "a reference refuses an empty projection" {
         .scale_inv = .{ .dtype = .f32, .rank = 2, .shape = .{ 0, 1, 1, 1, 1 }, .bytes = &.{} },
     };
     try std.testing.expectError(error.UnexpectedTensor, reference(h, &.{}));
+}
+
+test "fp8 block: e4m3 lookup table matches pow formula bit for bit across all 256 codes" {
+    for (0..256) |i| {
+        const b: u8 = @intCast(i);
+        const want: f64 = if (b & 0x7f == 0x7f) std.math.nan(f64) else blk: {
+            const sign: f64 = if (b & 0x80 != 0) -1 else 1;
+            const e: i32 = (b >> 3) & 0xF;
+            const m: f64 = @floatFromInt(b & 7);
+            break :blk sign * if (e == 0) m / 8.0 * std.math.pow(f64, 2, -6) else (1 + m / 8.0) * std.math.pow(f64, 2, @floatFromInt(e - 7));
+        };
+        try std.testing.expectEqual(@as(u64, @bitCast(want)), @as(u64, @bitCast(e4m3(b))));
+    }
+}
+
+test "fp8 block: tiled reference matches scalar decode across partial blocks, tails and scale dtypes" {
+    const alloc = std.testing.allocator;
+    const stack: usize = 2;
+    const n: usize = 131;
+    const k: usize = 261;
+    const nb = blocks(n);
+    const kb = blocks(k);
+    const codes = try alloc.alloc(u8, stack * n * k);
+    defer alloc.free(codes);
+    for (codes, 0..) |*c, idx| c.* = @truncate(idx *% 37 +% 13);
+    const out = try alloc.alloc(f64, codes.len);
+    defer alloc.free(out);
+    const f32_scales = try alloc.alloc(f32, stack * nb * kb);
+    defer alloc.free(f32_scales);
+    const bf16_scales = try alloc.alloc(u16, stack * nb * kb);
+    defer alloc.free(bf16_scales);
+    const f16_scales = try alloc.alloc(u16, stack * nb * kb);
+    defer alloc.free(f16_scales);
+    for (0..f32_scales.len) |idx| {
+        const v: f32 = if (idx % 3 == 0) -0.125 * @as(f32, @floatFromInt(idx + 1)) else 0.0625 * @as(f32, @floatFromInt(idx + 2));
+        f32_scales[idx] = v;
+        bf16_scales[idx] = convert.bf16(v);
+        f16_scales[idx] = @bitCast(@as(f16, @floatCast(v)));
+    }
+    const cases = [_]struct { dtype: types.DType, bytes: []const u8 }{
+        .{ .dtype = .f32, .bytes = std.mem.sliceAsBytes(f32_scales) },
+        .{ .dtype = .bf16, .bytes = std.mem.sliceAsBytes(bf16_scales) },
+        .{ .dtype = .f16, .bytes = std.mem.sliceAsBytes(f16_scales) },
+    };
+    for (cases) |tc| {
+        const h: Host = .{
+            .weight = .{ .dtype = .f8_e4m3, .rank = 3, .shape = .{ stack, n, k, 1, 1 }, .bytes = codes },
+            .scale_inv = .{ .dtype = tc.dtype, .rank = 3, .shape = .{ stack, nb, kb, 1, 1 }, .bytes = tc.bytes },
+        };
+        try reference(h, out);
+        for (0..stack) |e| for (0..n) |r| for (0..k) |c| {
+            const at = (e * n + r) * k + c;
+            const s = convert.load(tc.dtype, tc.bytes, (e * nb + r / block) * kb + c / block);
+            const want = e4m3(codes[at]) * s;
+            try std.testing.expectEqual(@as(u64, @bitCast(want)), @as(u64, @bitCast(out[at])));
+        };
+    }
 }

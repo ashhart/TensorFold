@@ -91,6 +91,7 @@ pub const Pipelines = struct {
     }
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context) !Pipelines {
+        if (!ctx.caps.has_wmma_fp16_f32 and !ctx.caps.has_wmma_bf16_f32) return error.Unsupported;
         var p: Pipelines = std.mem.zeroes(Pipelines);
         errdefer p.deinit(ctx);
         p.embed_wide = try buildPipe(ctx, a, try kwide.buildEmbedWide(a), "nc_embed_wide");

@@ -24,23 +24,24 @@ pub const Plan = struct {
     }
 };
 
-pub fn hostStd(os_major: usize) []const u8 {
+pub fn hostStd(os_major: usize, os_minor: usize) []const u8 {
     if (os_major >= 27) return "metal4.1";
-    if (os_major >= 26) return "metal4.0";
+    if (os_major > 26 or (os_major == 26 and os_minor >= 2)) return "metal4.0";
     if (os_major >= 15) return "metal3.2";
     return "metal3.1";
 }
 
 pub fn hostStdFor(b: *std.Build) []const u8 {
     const os = b.graph.host.result.os;
-    return hostStd(if (os.tag == .macos) os.version_range.semver.min.major else 0);
+    if (os.tag != .macos) return hostStd(0, 0);
+    return hostStd(os.version_range.semver.min.major, os.version_range.semver.min.minor);
 }
 
 pub fn minOsFor(std_ver: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, std_ver, "metal3.0")) return "13.0";
     if (std.mem.eql(u8, std_ver, "metal3.1")) return "14.0";
     if (std.mem.eql(u8, std_ver, "metal3.2")) return "15.0";
-    if (std.mem.eql(u8, std_ver, "metal4.0")) return "26.0";
+    if (std.mem.eql(u8, std_ver, "metal4.0")) return "26.2"; // MPP cooperative input tensors require deployment target >= 26.2.
     if (std.mem.eql(u8, std_ver, "metal4.1")) return "27.0";
     return null;
 }
@@ -136,11 +137,13 @@ fn freeFlags(a: std.mem.Allocator, flags: []const []const u8) void {
 }
 
 test "portable dist never stamps host macOS 27 metal4.1 or 27.x deployment target" {
-    try std.testing.expectEqualStrings("metal4.1", hostStd(27));
-    try std.testing.expectEqualStrings("metal4.1", hostStd(28));
-    try std.testing.expectEqualStrings("metal4.0", hostStd(26));
-    try std.testing.expectEqualStrings("metal3.2", hostStd(15));
-    try std.testing.expectEqualStrings("metal3.1", hostStd(14));
+    try std.testing.expectEqualStrings("metal4.1", hostStd(27, 0));
+    try std.testing.expectEqualStrings("metal4.1", hostStd(28, 0));
+    try std.testing.expectEqualStrings("metal4.0", hostStd(26, 2));
+    try std.testing.expectEqualStrings("metal3.2", hostStd(26, 1));
+    try std.testing.expectEqualStrings("metal3.2", hostStd(26, 0));
+    try std.testing.expectEqualStrings("metal3.2", hostStd(15, 0));
+    try std.testing.expectEqualStrings("metal3.1", hostStd(14, 0));
 
     const plan = distPlan(null);
     try std.testing.expect(plan.dual);
@@ -151,7 +154,7 @@ test "portable dist never stamps host macOS 27 metal4.1 or 27.x deployment targe
     try std.testing.expectEqualStrings("metal3.2", plan.nemochonk_baseline.std_ver);
     try std.testing.expectEqualStrings("15.0", plan.nemochonk_baseline.min_os.?);
     try std.testing.expectEqualStrings("metal4.0", plan.metal4.std_ver);
-    try std.testing.expectEqualStrings("26.0", plan.metal4.min_os.?);
+    try std.testing.expectEqualStrings("26.2", plan.metal4.min_os.?);
 
     const a = std.testing.allocator;
     const cases = [_]struct { spec: Spec, profile: MathProfile, min_flag: []const u8 }{
@@ -159,7 +162,7 @@ test "portable dist never stamps host macOS 27 metal4.1 or 27.x deployment targe
         .{ .spec = plan.speech, .profile = .precise_no_fma, .min_flag = "-mmacosx-version-min=13.0" },
         .{ .spec = plan.baseline, .profile = .fast, .min_flag = "-mmacosx-version-min=14.0" },
         .{ .spec = plan.nemochonk_baseline, .profile = .fast, .min_flag = "-mmacosx-version-min=15.0" },
-        .{ .spec = plan.metal4, .profile = .fast, .min_flag = "-mmacosx-version-min=26.0" },
+        .{ .spec = plan.metal4, .profile = .fast, .min_flag = "-mmacosx-version-min=26.2" },
     };
     for (cases) |c| {
         const flags = try compileFlagsAlloc(a, c.spec, c.profile);
@@ -203,5 +206,5 @@ test "compileFlagsAlloc preserves math profiles and explicit dist override keeps
         a.free(appended);
     }
     try std.testing.expectEqual(@as(usize, 4), appended.len);
-    try std.testing.expectEqualStrings("-mmacosx-version-min=26.0", appended[3]);
+    try std.testing.expectEqualStrings("-mmacosx-version-min=26.2", appended[3]);
 }

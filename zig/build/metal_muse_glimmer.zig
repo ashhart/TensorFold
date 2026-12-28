@@ -94,6 +94,7 @@ pub fn addTargets(
             .{ .name = "metal", .module = metal },
             .{ .name = "muse_glimmer", .module = mg_mod },
             .{ .name = "muse_glimmer_metallib", .module = mg_bytes },
+            .{ .name = "lanes", .module = lanes },
         },
     });
     const mg_run = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));

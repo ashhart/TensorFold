@@ -7,14 +7,7 @@
 #endif
 using namespace metal;
 
-struct Qwen4Exl3NaxArgs {
-    uint rows;
-    uint hidden;
-    uint num_experts;
-    uint top_k;
-    uint moe_inter;
-    uint use_buckets;
-};
+struct Qwen4Exl3NaxArgs { uint rows, hidden, num_experts, top_k, moe_inter, use_buckets; };
 
 struct Qwen4Exl3NaxExpert {
     const device uchar* trellis;
@@ -31,12 +24,7 @@ struct Qwen4Exl3NaxExpert {
     uint reserved;
 };
 
-struct Qwen4Exl3Bucket {
-    uint expert;
-    uint offset;
-    uint count;
-    uint pad;
-};
+struct Qwen4Exl3Bucket { uint expert, offset, count, pad; };
 
 // Groups active (row, slot) pairs by expert id into <=8-row NAX buckets using a parallel 256-thread prefix scan.
 [[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_moe_exl3_bucket(
@@ -115,7 +103,7 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
     return v > best_v || (v == best_v && id < best_id);
 }
 
-// Fused 1-TG 256-thread router + NAX bucketer for rows<=64, experts<=256, pairs<=512 (0-ULP parity).
+// Fused 1-TG 256-thread router + NAX bucketer for rows<=64, experts<=512, top_k<=16, pairs<=512 (0-ULP parity).
 [[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_moe_exl3_route_bucket(
     const device bfloat* logits [[buffer(0)]], device int* picks [[buffer(1)]], device bfloat* weights [[buffer(2)]],
     device Qwen4Exl3Bucket* buckets [[buffer(3)]], device uint* bucket_pairs [[buffer(4)]],
@@ -124,38 +112,32 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
     uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    threadgroup atomic_uint counts[256], cursors[256];
+    threadgroup atomic_uint counts[512], cursors[512];
     threadgroup int tg_picks[512];
     threadgroup uint sg_cnt[8], sg_bkt[8];
-    const uint ne = min(a.num_experts, 256u);
-    if (tid < ne) atomic_store_explicit(&counts[tid], 0u, memory_order_relaxed);
+    const uint ne = min(a.num_experts, 512u);
+    for (uint e = tid; e < ne; e += 256u) atomic_store_explicit(&counts[e], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (a.top_k > 0u && a.top_k <= 8u && a.rows * a.top_k <= 512u && ne >= a.top_k) {
-        constexpr ushort net[19][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {1, 2}, {5, 6},
-                                       {0, 4}, {1, 5}, {2, 6}, {3, 7}, {2, 4}, {3, 5}, {1, 2}, {3, 4}, {5, 6}};
+    if (a.top_k > 0u && a.top_k <= 16u && a.rows * a.top_k <= 512u && ne >= a.top_k) {
+        const uint slots = (ne + 31u) >> 5;
         for (uint row = sg; row < a.rows; row += 8u) {
             const device bfloat* row_logits = logits + ulong(row) * a.num_experts;
-            float lv[8];
-            int lid[8];
-            #pragma unroll
-            for (uint j = 0u; j < 8u; ++j) {
+            float lv[16];
+            ushort alive = 0u;
+            for (uint j = 0u; j < slots; ++j) {
                 const uint idx = lane + j * 32u;
-                lid[j] = idx < ne ? int(idx) : -1;
-                lv[j] = idx < ne ? float(row_logits[idx]) : -INFINITY;
+                if (idx < ne) { lv[j] = float(row_logits[idx]); alive |= ushort(1u << j); } else { lv[j] = -INFINITY; }
             }
-            #pragma unroll
-            for (ushort c = 0u; c < 19u; ++c) {
-                const ushort x = net[c][0], y = net[c][1];
-                if (q4_nax_route_better(lv[y], lid[y], lv[x], lid[x])) {
-                    const float tv = lv[x]; const int ti = lid[x];
-                    lv[x] = lv[y]; lid[x] = lid[y]; lv[y] = tv; lid[y] = ti;
-                }
-            }
-            int out_ids[8];
-            float out_vals[8];
+            int out_ids[16];
+            float out_vals[16];
             for (uint k = 0u; k < a.top_k; ++k) {
-                float best_v = lv[0];
-                int best_id = lid[0];
+                float best_v = -INFINITY;
+                int best_id = -1;
+                for (uint j = 0u; j < slots; ++j) {
+                    if ((alive & ushort(1u << j)) == 0u) continue;
+                    const int id = int(lane + j * 32u);
+                    if (q4_nax_route_better(lv[j], id, best_v, best_id)) { best_v = lv[j]; best_id = id; }
+                }
                 #pragma unroll
                 for (ushort off = 16u; off > 0u; off >>= 1) {
                     const float ov = simd_shuffle_xor(best_v, off);
@@ -164,11 +146,7 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
                 }
                 out_ids[k] = best_id;
                 out_vals[k] = best_v;
-                if (lid[0] == best_id) {
-                    #pragma unroll
-                    for (uint j = 0u; j < 7u; ++j) { lv[j] = lv[j + 1u]; lid[j] = lid[j + 1u]; }
-                    lv[7] = -INFINITY; lid[7] = -1;
-                }
+                if (best_id >= 0 && (uint(best_id) & 31u) == lane) alive &= ushort(~(1u << (uint(best_id) >> 5)));
             }
             if (lane == 0u) {
                 const float hi = out_vals[0];
@@ -186,13 +164,17 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint e0 = tid, e1 = tid + 256u;
+    const uint c0 = e0 < ne ? atomic_load_explicit(&counts[e0], memory_order_relaxed) : 0u;
+    const uint c1 = e1 < ne ? atomic_load_explicit(&counts[e1], memory_order_relaxed) : 0u;
+    const uint c_sum = c0 + c1;
     const uint bmax = (a.rows >= 1024u) ? 64u : ((a.rows >= 32u) ? 32u : ((a.rows > 8u) ? 16u : 8u));
     const uint bsh = (a.rows >= 1024u) ? 6u : ((a.rows >= 32u) ? 5u : ((a.rows > 8u) ? 4u : 3u));
-    const uint c0 = tid < ne ? atomic_load_explicit(&counts[tid], memory_order_relaxed) : 0u;
-    const uint nb0 = (c0 + bmax - 1u) >> bsh;
-    const uint pc = simd_prefix_exclusive_sum(c0);
-    const uint pb = simd_prefix_exclusive_sum(nb0);
-    if (lane == 31u) { sg_cnt[sg] = pc + c0; sg_bkt[sg] = pb + nb0; }
+    const uint nb0 = (c0 + bmax - 1u) >> bsh, nb1 = (c1 + bmax - 1u) >> bsh;
+    const uint nb_sum = nb0 + nb1;
+    const uint pc = simd_prefix_exclusive_sum(c_sum);
+    const uint pb = simd_prefix_exclusive_sum(nb_sum);
+    if (lane == 31u) { sg_cnt[sg] = pc + c_sum; sg_bkt[sg] = pb + nb_sum; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg == 0u && lane < 8u) {
         const uint tc = sg_cnt[lane], tb = sg_bkt[lane];
@@ -202,11 +184,18 @@ inline bool q4_nax_route_better(float v, int id, float best_v, int best_id) {
         if (lane == 7u) bucket_count[0] = pb_sg + tb;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < ne && c0 > 0u) {
-        const uint off0 = sg_cnt[sg] + pc;
-        atomic_store_explicit(&cursors[tid], off0, memory_order_relaxed);
-        uint rem = c0, cur = off0, bi = sg_bkt[sg] + pb;
-        while (rem > 0u) { const uint take = min(rem, bmax); buckets[bi++] = { tid, cur, take, 0u }; cur += take; rem -= take; }
+    const uint off0 = sg_cnt[sg] + pc;
+    const uint bo0 = sg_bkt[sg] + pb;
+    if (e0 < ne) {
+        atomic_store_explicit(&cursors[e0], off0, memory_order_relaxed);
+        uint rem = c0, cur = off0, bi = bo0;
+        while (rem > 0u) { const uint take = min(rem, bmax); buckets[bi++] = { e0, cur, take, 0u }; cur += take; rem -= take; }
+    }
+    if (e1 < ne) {
+        const uint off1 = off0 + c0;
+        atomic_store_explicit(&cursors[e1], off1, memory_order_relaxed);
+        uint rem = c1, cur = off1, bi = bo0 + nb0;
+        while (rem > 0u) { const uint take = min(rem, bmax); buckets[bi++] = { e1, cur, take, 0u }; cur += take; rem -= take; }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint pairs = a.rows * a.top_k;
@@ -445,8 +434,8 @@ Q4_NAX_GU_KERNEL(qwen4_moe_exl3_nax_gu_m16_mul1_8bpw, false, 1u, 16u, 4096u)
 Q4_NAX_DOWN_KERNEL(qwen4_moe_exl3_nax_down_m1_mul1_8bpw, false, 1u, 1u, 128u)
 Q4_NAX_DOWN_KERNEL(qwen4_moe_exl3_nax_down_m8_mul1_8bpw, false, 1u, 8u, 1024u)
 Q4_NAX_DOWN_KERNEL(qwen4_moe_exl3_nax_down_m16_mul1_8bpw, false, 1u, 16u, 2048u)
-// Prefill grouped EXL3 NAX matmul (IS_P64: bmax=64 double-buffered Xs[2][64][36]; else bmax=32 Xs[32][20]).
-template <bool IS_MCG, uint BPW_MODE, bool IS_P64>
+// Prefill grouped EXL3 NAX matmul (matches SK split-K reduction order; IS_P64 uses double-buffered Xs[2][64][36]).
+template <bool IS_MCG, uint BPW_MODE, bool IS_P64, uint SK>
 static inline void q4_nax_moe_prefill_impl(
     const device half* X, const device Qwen4Exl3NaxExpert* desc, const device Qwen4Exl3Bucket* buckets,
     const device uint* bucket_pairs, const device uint* bucket_count, device float* sums,
@@ -483,8 +472,36 @@ static inline void q4_nax_moe_prefill_impl(
     auto acc1 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
     auto acc2 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
     auto acc3 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-    #pragma clang loop unroll(full)
-    for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; if constexpr (IS_P64) { acc2[e] = 0.0f; acc3[e] = 0.0f; } }
+    auto zero_acc = [&]() {
+        #pragma clang loop unroll(full)
+        for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; if constexpr (IS_P64) { acc2[e] = 0.0f; acc3[e] = 0.0f; } }
+    };
+    zero_acc();
+    auto store_pair = [&](uint row_in_b, const thread decltype(acc0)& cc, short lo_base, short hi_base, bool first) {
+        if (row_in_b >= count) return;
+        device float* out = sums + ulong(b_off + row_in_b) * n_dim + w0 + hx;
+        if (first) {
+            *(device float4*)out = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
+            *(device float4*)(out + 16u) = float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
+        } else {
+            *(device float4*)out += float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
+            *(device float4*)(out + 16u) += float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
+        }
+    };
+    uint seg = 0u, seg_end = k_tiles / SK;
+    auto finish_kt = [&](uint done_kt) {
+        while (seg < SK && done_kt == seg_end) {
+            const bool first = (seg == 0u);
+            store_pair(hy, acc0, 0, 8, first); store_pair(hy + 8u, acc0, 4, 12, first);
+            if (has_m1) { store_pair(hy + 16u, acc1, 0, 8, first); store_pair(hy + 24u, acc1, 4, 12, first); }
+            if constexpr (IS_P64) {
+                if (has_m2) { store_pair(hy + 32u, acc2, 0, 8, first); store_pair(hy + 40u, acc2, 4, 12, first); }
+                if (has_m3) { store_pair(hy + 48u, acc3, 0, 8, first); store_pair(hy + 56u, acc3, 4, 12, first); }
+            }
+            zero_acc(); ++seg; seg_end = (k_tiles * (seg + 1u)) / SK;
+        }
+    };
+    if (active_sg) finish_kt(0u);
 
     auto run_m = [&](threadgroup half* Xb, uint mb, uint bk_off, thread decltype(acc0)& cc) {
         const half4 lx0 = *(const threadgroup half4*)(Xb + (mb + hy) * XLD + bk_off + hx);
@@ -528,6 +545,7 @@ static inline void q4_nax_moe_prefill_impl(
                     if (has_m1) run_m(Xcur, 16u, sub * 16u, acc1);
                     if (has_m2) run_m(Xcur, 32u, sub * 16u, acc2);
                     if (has_m3) run_m(Xcur, 48u, sub * 16u, acc3);
+                    finish_kt(step + sub + 1u);
                 }
             }
             if (has_next) threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -546,23 +564,10 @@ static inline void q4_nax_moe_prefill_impl(
                 r0 += TILE_B;
                 run_m(Xs, 0u, 0u, acc0);
                 if (has_m1) run_m(Xs, 16u, 0u, acc1);
+                finish_kt(step + 1u);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-    }
-
-    if (!active_sg) return;
-    auto store_pair = [&](uint row_in_b, const thread decltype(acc0)& cc, short lo_base, short hi_base) {
-        if (row_in_b >= count) return;
-        device float* out = sums + ulong(b_off + row_in_b) * n_dim + w0 + hx;
-        *(device float4*)out = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
-        *(device float4*)(out + 16u) = float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
-    };
-    store_pair(hy, acc0, 0, 8); store_pair(hy + 8u, acc0, 4, 12);
-    if (has_m1) { store_pair(hy + 16u, acc1, 0, 8); store_pair(hy + 24u, acc1, 4, 12); }
-    if constexpr (IS_P64) {
-        if (has_m2) { store_pair(hy + 32u, acc2, 0, 8); store_pair(hy + 40u, acc2, 4, 12); }
-        if (has_m3) { store_pair(hy + 48u, acc3, 0, 8); store_pair(hy + 56u, acc3, 4, 12); }
     }
 }
 
@@ -575,8 +580,8 @@ static inline void q4_nax_moe_prefill_impl(
     device float* sums_g [[buffer(8)]], device float* sums_u [[buffer(9)]], constant Qwen4Exl3NaxArgs& a [[buffer(10)]], \
     uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { \
     (void)picks; threadgroup half Xs[XS_N]; \
-    if (tg.z == 0u) q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64>(x_rot_g, desc_g, buckets, bucket_pairs, bucket_count, sums_g, a.hidden, a.moe_inter, tg.x, tg.y, sg, lane, tid, Xs); \
-    else q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64>(x_rot_u, desc_u, buckets, bucket_pairs, bucket_count, sums_u, a.hidden, a.moe_inter, tg.x, tg.y, sg, lane, tid, Xs); \
+    if (tg.z == 0u) q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64, 8u>(x_rot_g, desc_g, buckets, bucket_pairs, bucket_count, sums_g, a.hidden, a.moe_inter, tg.x, tg.y, sg, lane, tid, Xs); \
+    else q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64, 8u>(x_rot_u, desc_u, buckets, bucket_pairs, bucket_count, sums_u, a.hidden, a.moe_inter, tg.x, tg.y, sg, lane, tid, Xs); \
 }
 
 #define Q4_NAX_DOWN_P_KERNEL(NAME, IS_MCG, BPW_MODE, IS_P64, XS_N) \
@@ -587,7 +592,7 @@ static inline void q4_nax_moe_prefill_impl(
     device float* sums_d [[buffer(6)]], constant Qwen4Exl3NaxArgs& a [[buffer(7)]], \
     uint2 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { \
     (void)picks; threadgroup half Xs[XS_N]; \
-    q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64>(act_rot, desc_d, buckets, bucket_pairs, bucket_count, sums_d, a.moe_inter, a.hidden, tg.x, tg.y, sg, lane, tid, Xs); \
+    q4_nax_moe_prefill_impl<IS_MCG, BPW_MODE, IS_P64, 4u>(act_rot, desc_d, buckets, bucket_pairs, bucket_count, sums_d, a.moe_inter, a.hidden, tg.x, tg.y, sg, lane, tid, Xs); \
 }
 
 #endif

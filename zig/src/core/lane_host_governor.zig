@@ -14,11 +14,20 @@ const gate = autotune.verify_gate;
 
 pub const KnobChoice = enum(u8) { prefill_chunk, draft_depth };
 
+/// Whether a window's replies were checked: live serving has no token check yet, so it reports `unknown`.
+pub const Evidence = enum(u8) { unknown, ok, failed };
+
+/// One window's health for a canary; absent evidence stays `null`/`unknown` and never counts as healthy.
 pub const CanaryMetrics = struct {
     p95_latency_ms: u32 = 0,
-    error_count: u32 = 0,
-    exact_ok: bool = true,
+    error_count: ?u32 = null,
+    exact: Evidence = .unknown,
     vram_pressure_bps: u16 = 0,
+
+    /// Errors were counted and replies checked exact: the only window that may start or commit a canary.
+    pub fn verified(m: CanaryMetrics) bool {
+        return m.exact == .ok and m.error_count != null;
+    }
 };
 
 pub const ActiveCanary = struct {
@@ -36,6 +45,7 @@ pub const StepAction = enum(u8) {
     canary_observing,
     canary_committed,
     canary_rolled_back,
+    refused_unverified,
 };
 
 pub const StepReport = struct {
@@ -67,6 +77,7 @@ pub const State = struct {
     canary_commits: u64 = 0,
     canary_rollbacks: u64 = 0,
     exactness_blacklists: u64 = 0,
+    unverified_refusals: u64 = 0,
     last_shadow_prefill: u32 = 0,
     last_shadow_drafts: u32 = 0,
 
@@ -86,6 +97,7 @@ pub const State = struct {
         self.canary_commits = 0;
         self.canary_rollbacks = 0;
         self.exactness_blacklists = 0;
+        self.unverified_refusals = 0;
         self.last_shadow_prefill = self.baseline_prefill;
         self.last_shadow_drafts = self.baseline_drafts;
     }
@@ -180,15 +192,17 @@ pub const State = struct {
         // 1. Monitor the active single-knob canary and roll back on latency, error, VRAM, or exactness faults.
         if (self.canary) |*c| {
             const latency_ceiling = c.baseline_latency_ms + @max(@as(u32, 15), (c.baseline_latency_ms * 15) / 100);
-            const regressed = !metrics.exact_ok or metrics.error_count > 0 or metrics.vram_pressure_bps >= 9000 or
+            const failed = metrics.exact == .failed;
+            const regressed = failed or (metrics.error_count orelse 0) > 0 or metrics.vram_pressure_bps >= 9000 or
                 (c.baseline_latency_ms > 0 and metrics.p95_latency_ms > latency_ceiling);
-            if (regressed) {
+            // An unchecked window cannot confirm the canary: the baseline returns, the candidate is not blamed.
+            if (regressed or !metrics.verified()) {
                 h.share.tokens = self.baseline_prefill;
                 if (self.max_drafts_cap > 0) h.core.rule.most_drafts = self.baseline_drafts;
                 const bad_id = c.id;
                 const bad_knob = c.knob;
                 self.canary = null;
-                self.recordRejected(bad_id, !metrics.exact_ok);
+                if (regressed) self.recordRejected(bad_id, failed) else self.unverified_refusals += 1;
                 self.canary_rollbacks += 1;
                 return .{ .action = .canary_rolled_back, .knob = bad_knob, .proposed_value = self.baseline_prefill, .candidate_id = bad_id };
             }
@@ -227,6 +241,10 @@ pub const State = struct {
             return .{ .action = .shadow_logged, .knob = knob, .proposed_value = next_val, .candidate_id = win.id };
         }
 
+        if (!metrics.verified()) {
+            self.unverified_refusals += 1;
+            return .{ .action = .refused_unverified, .knob = knob, .proposed_value = next_val, .candidate_id = win.id };
+        }
         switch (knob) {
             .prefill_chunk => h.share.tokens = next_val,
             .draft_depth => h.core.rule.most_drafts = next_val,

@@ -1,6 +1,7 @@
 //! Backtracking matcher for Oniguruma (Ruby) patterns in tokenizer.json; unsupported syntax is an error, never a guess.
 const std = @import("std");
 const unicode = @import("unicode.zig");
+const opt = @import("regex_opt.zig");
 
 pub const Error = error{ UnsupportedRegex, RegexBudget, OutOfMemory };
 
@@ -31,12 +32,16 @@ const Class = struct {
     negated: bool = false,
     ascii: [2]u64 = .{ 0, 0 },
 
+    pub inline fn hasAscii(c: *const Class, b: u8) bool {
+        return (c.ascii[b >> 6] >> @intCast(b & 63)) & 1 != 0;
+    }
+
     inline fn has(c: *const Class, cp: u21) bool {
-        if (cp < 128) return (c.ascii[cp >> 6] >> @intCast(cp & 63)) & 1 != 0;
+        if (cp < 128) return c.hasAscii(@intCast(cp));
         return c.slow(cp);
     }
 
-    fn slow(c: *const Class, cp: u21) bool {
+    pub fn slow(c: *const Class, cp: u21) bool {
         const cat = unicode.bit(unicode.category(cp));
         for (c.items) |item| if (switch (item) {
             .range => |r| cp >= r[0] and cp <= r[1],
@@ -51,6 +56,7 @@ const Class = struct {
 const Inst = union(enum) {
     char: u21,
     class: u32,
+    class_run: struct { class: u32, min: u32 },
     any,
     split: [2]u32,
     jump: u32,
@@ -93,6 +99,7 @@ const Node = union(enum) {
 pub const Regex = struct {
     prog: []const Inst,
     classes: []const Class,
+    start: []const opt.StartInfo = &.{},
 
     /// Compiles `pattern`; the program lives in `a` (an arena owned by the tokenizer).
     pub fn compile(a: std.mem.Allocator, pattern: []const u8) Error!Regex {
@@ -102,12 +109,15 @@ pub const Regex = struct {
         const root = try p.alternation(false);
         if (p.i != p.src.len) return error.UnsupportedRegex;
         var c = Compiler{ .a = a };
-        try c.emit(root);
+        try c.emit(root, true);
         _ = try c.add(.done);
         for (p.classes.items) |*class| for (0..128) |cp| {
             if (class.slow(@intCast(cp))) class.ascii[cp >> 6] |= @as(u64, 1) << @intCast(cp & 63);
         };
-        return .{ .prog = try c.prog.toOwnedSlice(a), .classes = try p.classes.toOwnedSlice(a) };
+        const prog = try c.prog.toOwnedSlice(a);
+        const classes = try p.classes.toOwnedSlice(a);
+        const start = try opt.analyze(a, prog, classes);
+        return .{ .prog = prog, .classes = classes, .start = start };
     }
 
     /// Leftmost match starting at or after `from`, alternatives in priority order (Oniguruma search).
@@ -119,6 +129,20 @@ pub const Regex = struct {
     fn search(re: *const Regex, m: *Matcher, s: []const u8, from: usize) Error!?[2]usize {
         m.from = from;
         var pos = from;
+        const s0 = re.start[0];
+        if (!s0.any_start) {
+            while (pos < s.len) {
+                const b = s[pos];
+                if (b < 128) {
+                    if (s0.hasAscii(b)) if (try m.run(re, s, 0, pos)) |end| return .{ pos, end };
+                    pos += 1;
+                } else {
+                    if (try m.run(re, s, 0, pos)) |end| return .{ pos, end };
+                    pos += unicode.decodeAt(s, pos).len;
+                }
+            }
+            return null;
+        }
         while (pos <= s.len) {
             if (try m.run(re, s, 0, pos)) |end| return .{ pos, end };
             if (pos == s.len) break;
@@ -161,59 +185,7 @@ pub const Matcher = struct {
     }
 
     fn run(m: *Matcher, re: *const Regex, s: []const u8, pc: u32, pos: usize) Error!?usize {
-        const base = m.stack.items.len;
-        defer m.stack.shrinkRetainingCapacity(base);
-        try m.stack.append(m.a, .{ .pc = pc, .pos = pos });
-        while (m.stack.items.len > base) {
-            var f = m.stack.pop().?;
-            while (true) {
-                if (m.left == 0) return error.RegexBudget;
-                m.left -= 1;
-                switch (re.prog[f.pc]) {
-                    .char => |want| {
-                        if (f.pos >= s.len) break;
-                        const d = unicode.decodeAt(s, f.pos);
-                        if (d.cp != want) break;
-                        f.pos += d.len;
-                        f.pc += 1;
-                    },
-                    .class => |index| {
-                        if (f.pos >= s.len) break;
-                        const d = unicode.decodeAt(s, f.pos);
-                        if (!re.classes[index].has(d.cp)) break;
-                        f.pos += d.len;
-                        f.pc += 1;
-                    },
-                    .any => {
-                        if (f.pos >= s.len or s[f.pos] == '\n') break;
-                        f.pos += unicode.decodeAt(s, f.pos).len;
-                        f.pc += 1;
-                    },
-                    .split => |to| {
-                        try m.stack.append(m.a, .{ .pc = to[1], .pos = f.pos });
-                        f.pc = to[0];
-                    },
-                    .jump => |to| f.pc = to,
-                    .look => |look| {
-                        const end = try m.run(re, s, f.pc + 1, f.pos);
-                        if ((end != null) == look.negate) break;
-                        if (look.atomic) f.pos = end.?;
-                        f.pc = look.next;
-                    },
-                    .anchor => |at| {
-                        if (!switch (at) {
-                            .text_start => f.pos == 0,
-                            .text_end => f.pos == s.len,
-                            .line_end => f.pos == s.len or s[f.pos] == '\n',
-                            .search_start => f.pos == m.from,
-                        }) break;
-                        f.pc += 1;
-                    },
-                    .done => return f.pos,
-                }
-            }
-        }
-        return null;
+        return opt.runVm(m, re, s, pc, pos);
     }
 };
 
@@ -232,7 +204,14 @@ const Compiler = struct {
         return @intCast(c.prog.items.len);
     }
 
-    fn emit(c: *Compiler, node: Node) Error!void {
+    fn isZeroOrMoreClass(node: Node) bool {
+        return switch (node) {
+            .repeat => |r| r.min == 0 and r.max == null and r.greedy and r.node.* == .class,
+            else => false,
+        };
+    }
+
+    fn emit(c: *Compiler, node: Node, tail_done: bool) Error!void {
         c.work += 1;
         if (c.work > max_work) return error.UnsupportedRegex;
         switch (node) {
@@ -241,23 +220,40 @@ const Compiler = struct {
             .class => |index| _ = try c.add(.{ .class = index }),
             .any => _ = try c.add(.any),
             .anchor => |at| _ = try c.add(.{ .anchor = at }),
-            .concat => |nodes| for (nodes) |n| try c.emit(n),
+            .concat => |nodes| {
+                var suffix_star = tail_done;
+                var idx = nodes.len;
+                var tail_flags: [64]bool = undefined;
+                while (idx > 0) {
+                    idx -= 1;
+                    if (idx < tail_flags.len) tail_flags[idx] = suffix_star;
+                    if (!isZeroOrMoreClass(nodes[idx])) suffix_star = false;
+                }
+                for (nodes, 0..) |n, k| {
+                    const td = if (k < tail_flags.len) tail_flags[k] else (tail_done and k + 1 == nodes.len);
+                    try c.emit(n, td);
+                }
+            },
             .alt => |nodes| {
                 var exits: std.ArrayList(u32) = .empty;
                 defer exits.deinit(c.a);
                 for (nodes[0 .. nodes.len - 1]) |n| {
                     const split = try c.add(.{ .split = .{ 0, 0 } });
-                    try c.emit(n);
+                    try c.emit(n, tail_done);
                     try exits.append(c.a, try c.add(.{ .jump = 0 }));
                     c.prog.items[split] = .{ .split = .{ split + 1, c.here() } };
                 }
-                try c.emit(nodes[nodes.len - 1]);
+                try c.emit(nodes[nodes.len - 1], tail_done);
                 for (exits.items) |at| c.prog.items[at] = .{ .jump = c.here() };
             },
             .repeat => |r| {
+                if (tail_done and r.max == null and r.greedy and r.node.* == .class) {
+                    _ = try c.add(.{ .class_run = .{ .class = r.node.class, .min = r.min } });
+                    return;
+                }
                 for (0..r.min) |_| {
                     const before = c.here();
-                    try c.emit(r.node.*);
+                    try c.emit(r.node.*, false);
                     if (c.here() == before) break; // empty repeat body matches the same on every pass
                 }
                 if (r.max) |max| {
@@ -265,13 +261,13 @@ const Compiler = struct {
                     defer splits.deinit(c.a);
                     for (r.min..max) |_| {
                         try splits.append(c.a, try c.add(.{ .split = .{ 0, 0 } }));
-                        try c.emit(r.node.*);
+                        try c.emit(r.node.*, false);
                     }
                     const end = c.here();
                     for (splits.items) |at| c.prog.items[at] = .{ .split = if (r.greedy) .{ at + 1, end } else .{ end, at + 1 } };
                 } else {
                     const loop = try c.add(.{ .split = .{ 0, 0 } });
-                    try c.emit(r.node.*);
+                    try c.emit(r.node.*, false);
                     _ = try c.add(.{ .jump = loop });
                     const end = c.here();
                     c.prog.items[loop] = .{ .split = if (r.greedy) .{ loop + 1, end } else .{ end, loop + 1 } };
@@ -279,13 +275,20 @@ const Compiler = struct {
             },
             .look => |l| {
                 const at = try c.add(.{ .look = .{ .negate = l.negate, .next = 0 } });
-                try c.emit(l.node.*);
+                try c.emit(l.node.*, true);
                 _ = try c.add(.done);
                 c.prog.items[at] = .{ .look = .{ .negate = l.negate, .next = c.here() } };
             },
             .atomic => |inner| {
-                const at = try c.add(.{ .look = .{ .negate = false, .next = 0 } });
-                try c.emit(inner.*);
+                if (inner.* == .repeat) {
+                    const r = inner.repeat;
+                    if (r.max == null and r.greedy and r.node.* == .class) {
+                        _ = try c.add(.{ .class_run = .{ .class = r.node.class, .min = r.min } });
+                        return;
+                    }
+                }
+                const at = try c.add(.{ .look = .{ .negate = false, .next = 0, .atomic = true } });
+                try c.emit(inner.*, true);
                 _ = try c.add(.done);
                 c.prog.items[at] = .{ .look = .{ .negate = false, .next = c.here(), .atomic = true } };
             },

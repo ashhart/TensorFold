@@ -34,6 +34,7 @@ test "Metal runtime source registry: H3 and Ling standalone libraries preserve o
     const prompt = @import("../kernels/metal/h3/prompt_kernels.zig").source;
     const decoder = @import("../kernels/metal/h3/image_decoder.zig").source;
     const ling = @import("../kernels/metal/ling/sources.zig");
+    const ling_rt = @import("../kernels/metal/ling_sources.zig");
     for ([_]bool{ false, true }) |units| {
         var arena: std.heap.ArenaAllocator = .init(t.allocator);
         defer arena.deinit();
@@ -43,6 +44,18 @@ test "Metal runtime source registry: H3 and Ling standalone libraries preserve o
         try expectEvery(set, decoder);
         try expectEvery(set, ling.route);
         try expectEvery(set, ling.mla);
+        try expectEvery(set, ling.ops);
+        try expectEvery(set, ling.bf16_proj);
+        try expectEvery(set, ling.csa_indexer);
+        try expectEvery(set, ling.moe_fp8_nax);
+        try expectEvery(set, ling.dspark);
+        try expectEvery(set, try ling_rt.withKimiCommon(arena.allocator(), ling.ling_kda));
+        try expectEvery(set, ling_rt.tfq6_dense);
+        try expectEvery(set, ling_rt.tfq6_moe);
+        if (units) {
+            try expectEvery(set, ling.bf16_nax);
+            try expectEvery(set, ling.mla_nax_proj);
+        }
         try expectEvery(set, ks.lfm3);
     }
 }
@@ -141,15 +154,24 @@ test "Metal runtime source registry: Ozaki dense, MoE, and small-row libraries i
         "tf_ozaki_tile_need",               "tf_ozaki_tile_need_b",               "tf_on_col_norm_h10",             "tf_on_col_norm_h12",
     }) |name| try t.expect(std.mem.indexOf(u8, dense, name) != null);
     for ([_][]const u8{
-        "tf_ozaki_small_r1_h10",       "tf_ozaki_small_r2_h10",        "tf_ozaki_small_r4_h10",
-        "tf_ozaki_small_r1_h12",       "tf_ozaki_small_r2_h12",        "tf_ozaki_small_r4_h12",
-        "tf_ozaki_small_out_r1_h10",   "tf_ozaki_small_out_r2_h10",    "tf_ozaki_small_out_r4_h10",
-        "tf_ozaki_small_out_r1_h12",   "tf_ozaki_small_out_r2_h12",    "tf_ozaki_small_out_r4_h12",
-        "tf_ozaki_small_fixup",        "tf_ozaki_small_out_fixup",     "tf_ozaki_small_rot_out",
-        "tf_ozaki_small_swiglu",       "tf_ozaki_small_batch_r1_h10",  "tf_ozaki_small_batch_r2_h10",
-        "tf_ozaki_small_batch_r4_h10", "tf_ozaki_small_batch_r1_h12",  "tf_ozaki_small_batch_r2_h12",
-        "tf_ozaki_small_batch_r4_h12", "tf_ozaki_small_batch_rot_out", "tf_ozaki_small_rot_enc_r1",
-        "tf_ozaki_small_pre32_h10",    "tf_ozaki_small_pre32_h12",
+        "tf_ozaki_small_r1_h8",            "tf_ozaki_small_r2_h8",           "tf_ozaki_small_r4_h8",
+        "tf_ozaki_small_r1_h10",           "tf_ozaki_small_r2_h10",          "tf_ozaki_small_r4_h10",
+        "tf_ozaki_small_r1_h12",           "tf_ozaki_small_r2_h12",          "tf_ozaki_small_r4_h12",
+        "tf_ozaki_small_out_r1_h8",        "tf_ozaki_small_out_r2_h8",       "tf_ozaki_small_out_r4_h8",
+        "tf_ozaki_small_out_r1_h10",       "tf_ozaki_small_out_r2_h10",      "tf_ozaki_small_out_r4_h10",
+        "tf_ozaki_small_out_r1_h12",       "tf_ozaki_small_out_r2_h12",      "tf_ozaki_small_out_r4_h12",
+        "tf_ozaki_small_fixup",            "tf_ozaki_small_out_fixup",       "tf_ozaki_small_rot_out",
+        "tf_ozaki_small_swiglu",           "tf_ozaki_small_batch_r1_h8",     "tf_ozaki_small_batch_r2_h8",
+        "tf_ozaki_small_batch_r4_h8",      "tf_ozaki_small_batch_r1_h10",    "tf_ozaki_small_batch_r2_h10",
+        "tf_ozaki_small_batch_r4_h10",     "tf_ozaki_small_batch_r1_h12",    "tf_ozaki_small_batch_r2_h12",
+        "tf_ozaki_small_batch_r4_h12",     "tf_ozaki_small_batch_rot_out",   "tf_ozaki_small_rot_enc",
+        "tf_ozaki_small_batch_rot_enc",    "tf_ozaki_small_pre16_h8",        "tf_ozaki_small_pre16_h10",
+        "tf_ozaki_small_pre16_h12",        "tf_ozaki_small_pre_r4_h8",       "tf_ozaki_small_pre_r4_h10",
+        "tf_ozaki_small_pre_r4_h12",       "tf_ozaki_small_pre_r8_h8",       "tf_ozaki_small_pre_r8_h10",
+        "tf_ozaki_small_pre_r8_h12",       "tf_ozaki_small_batch_pre16_h8",  "tf_ozaki_small_batch_pre16_h10",
+        "tf_ozaki_small_batch_pre16_h12",  "tf_ozaki_small_batch_pre_r4_h8", "tf_ozaki_small_batch_pre_r4_h10",
+        "tf_ozaki_small_batch_pre_r4_h12", "tf_ozaki_small_batch_pre_r8_h8", "tf_ozaki_small_batch_pre_r8_h10",
+        "tf_ozaki_small_batch_pre_r8_h12",
     }) |name| try t.expect(std.mem.indexOf(u8, small_src, name) != null);
     for ([_][]const u8{
         "tf_ozaki_moe_plan",                 "tf_ozaki_moe_rot_enc_x_5120",       "tf_ozaki_moe_tile_need",
@@ -159,8 +181,9 @@ test "Metal runtime source registry: Ozaki dense, MoE, and small-row libraries i
         "tf_ozaki_moe_gemm_h6_bm32_b2_high", "tf_ozaki_moe_gemm_h6_bm16_b2_high",
     }) |name| try t.expect(std.mem.indexOf(u8, moe_src, name) != null);
     for ([_][]const u8{
-        "tf_oz_moe_s_plan",       "tf_oz_moe_s_rot_enc",  "tf_oz_moe_s_r1_h6",
-        "tf_oz_moe_s_r1_h5",      "tf_oz_moe_s_multi_h6", "tf_oz_moe_s_multi_h5",
-        "tf_oz_moe_s_swiglu_enc", "tf_oz_moe_s_combine",  "tf_oz_moe_s_combpost",
+        "tf_oz_moe_s_plan",     "tf_oz_moe_s_rot_enc",  "tf_oz_moe_s_r1_h6",
+        "tf_oz_moe_s_r1_h5",    "tf_oz_moe_s_r1_h8",    "tf_oz_moe_s_multi_h6",
+        "tf_oz_moe_s_multi_h5", "tf_oz_moe_s_multi_h8", "tf_oz_moe_s_swiglu_enc",
+        "tf_oz_moe_s_combine",  "tf_oz_moe_s_combpost",
     }) |name| try t.expect(std.mem.indexOf(u8, moe_small_src, name) != null);
 }

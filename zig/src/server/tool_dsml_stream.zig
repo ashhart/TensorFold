@@ -3,6 +3,7 @@ const std = @import("std");
 const json = @import("json");
 const reply_text = @import("reply_text.zig");
 const tool_dsml = @import("tool_dsml.zig");
+const tool_closers = @import("tool_closers.zig");
 const Value = json.Value;
 const tool_params = @import("tool_params.zig");
 const Allocator = std.mem.Allocator;
@@ -31,6 +32,7 @@ pub const Dsml = struct {
     index_start: i64 = -1,
     streamed_start: bool = false,
     skipped_orphan: bool = false,
+    checked: bool = false, // a refused block's opener was found not to be prose that names it
 };
 
 /// The reply's ``text`` so far: the deltas the open DSML block adds, and what the Streamer should do next.
@@ -45,6 +47,25 @@ pub fn feed(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.
         };
         if (next != .more) return next;
     }
+}
+
+/// A block the stream refused: open, or where its text ends as tool_parse reads it (``named``: prose names it).
+pub const Refused = union(enum) { wait, named: usize, closed: usize };
+
+/// The refused block at `start`, read on from the last read: its closer outside its values, as tool_dsml finds it.
+pub fn refused(s: anytype, text: []const u8, start: usize) Refused {
+    const sp = s.dsml.sp;
+    const body = start + sp.open.len;
+    const from = @max(body, s.dsml_searched -| (@max(tool_dsml.open_max, sp.close.len) - 1));
+    s.dsml_searched = text.len;
+    if (!s.dsml.checked) {
+        if (tool_dsml.named(text, .{ .at = start, .spelling = sp }, from, s.finished) orelse return .wait) return .{ .named = body };
+        s.dsml.checked = true;
+    }
+    // no closer since the last read
+    if (!s.finished and reply_text.findTag(text, from, sp.close) == null) return .wait;
+    const past = tool_closers.pastValues(text, body, sp.close, sp.param_open, sp.param_close, s.finished);
+    return if (tool_closers.found(past)) |at| .{ .closed = at + sp.close.len } else .wait;
 }
 
 /// The cut the reply's end left inside a streamed value: the bytes held back for a closer that never came.
@@ -166,10 +187,8 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
 fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!Next {
     const d = &s.dsml;
     const from = @max(d.from, d.at -| (longest(d.sp) - 1));
+    // the value runs to its own closer: an invoke or block closer before it is its text, as tool_dsml reads it
     const end = std.mem.indexOfPos(u8, text, from, d.sp.param_close);
-    const before = end orelse text.len;
-    // the invoke or the block closing before the parameter does: tool_dsml rejects it
-    if (has(text, from, from, before, d.sp.invoke_close) or has(text, from, from, before, d.sp.close)) return .rejected;
     const e = end orelse {
         const raw_end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp);
         const safe_end = if (d.typed or raw_end <= d.value_sent) raw_end else d.value_sent + @import("tool_stream_utf8.zig").completePrefix(text[d.value_sent..raw_end]);

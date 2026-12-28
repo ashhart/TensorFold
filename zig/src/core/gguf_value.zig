@@ -149,7 +149,10 @@ pub const Cursor = struct {
                 const n: usize = @intCast(count);
                 const start = c.pos;
                 switch (element) {
-                    .boolean, .string, .array => for (0..n) |_| {
+                    .string => for (0..n) |_| {
+                        _ = try c.string();
+                    },
+                    .boolean, .array => for (0..n) |_| {
                         _ = try c.value(element, depth + 1);
                     },
                     else => _ = try c.take(n * element.minimum()),

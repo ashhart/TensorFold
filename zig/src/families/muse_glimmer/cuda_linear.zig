@@ -100,6 +100,18 @@ pub const LinearRunner = struct {
         try plan.run(1.0, w, x, 0.0, out, r.workspace.ptr, r.workspace.len, s.handle);
     }
 
+    /// Make the plans `project` will use for these shapes, outside any stream capture, without one evicting another.
+    pub fn prepare(r: *LinearRunner, keys: []const PlanKey) !void {
+        var missing: usize = 0;
+        for (keys) |k| {
+            if (!r.plans.contains(k)) missing += 1;
+        }
+        if (r.plans.count() + missing > max_cached_plans) r.clearPlans();
+        for (keys) |k| {
+            if (k.rows != 0 and k.out_dim != 0 and k.in_dim != 0) _ = try r.planFor(k);
+        }
+    }
+
     fn planFor(r: *LinearRunner, key: PlanKey) !*const cublas.Gemm {
         if (r.plans.getPtr(key)) |p| return p;
         if (r.plans.count() >= max_cached_plans) r.clearPlans();

@@ -61,8 +61,21 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.raw("h3-image", "prompt", @import("../kernels/metal/h3/prompt_kernels.zig").source);
     try s.raw("h3-image", "decoder", @import("../kernels/metal/h3/image_decoder.zig").source);
     const ling = @import("../kernels/metal/ling/sources.zig");
+    const ling_rt = @import("../kernels/metal/ling_sources.zig");
     try s.raw("ling", "route", ling.route);
     try s.raw("ling", "mla", ling.mla);
+    try s.raw("ling", "ops", ling.ops);
+    try s.raw("ling", "bf16_proj", ling.bf16_proj);
+    try s.raw("ling", "csa_indexer", ling.csa_indexer);
+    try s.raw("ling", "moe_fp8_nax", ling.moe_fp8_nax);
+    try s.raw("ling", "dspark", ling.dspark);
+    try s.rawFrom("ling", "ling_kda", &.{ling.ling_kda}, try ling_rt.withKimiCommon(s.a, ling.ling_kda));
+    try s.rawFrom("ling", "tfq6_dense", &.{ling.tfq6_dense}, ling_rt.tfq6_dense);
+    try s.rawFrom("ling", "tfq6_moe", &.{ ling.tfq6_sums32, ling.tfq6_rate5, ling.tfq6_moe }, ling_rt.tfq6_moe);
+    if (s.units) {
+        try s.raw("ling", "bf16_nax", ling.bf16_nax);
+        try s.raw("ling", "mla_nax_proj", ling.mla_nax_proj);
+    }
     try s.raw("ling", "lfm3", ks.lfm3);
 }
 

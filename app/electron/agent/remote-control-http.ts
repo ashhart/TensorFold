@@ -65,13 +65,13 @@ export function writeJson(res: ServerResponse, code: number, body: unknown): voi
   res.end(JSON.stringify(body))
 }
 
-export async function writeArchiveMutation<T>(res: ServerResponse, operation: Promise<T | null>): Promise<void> {
+export async function writeArchiveMutation<T>(res: ServerResponse, operation: Promise<T | null>, project: (record: T) => unknown = (record) => record): Promise<void> {
   const record = await operation
   if (!record) {
     writeJson(res, 404, { error: 'not_found' })
     return
   }
-  writeJson(res, 202, record)
+  writeJson(res, 202, project(record))
 }
 
 export function writeRemoteStatic(res: ServerResponse, body: Buffer, contentType: string, cacheControl: string): void {

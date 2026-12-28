@@ -17,7 +17,6 @@ pub const mhc = shapes.mhc;
 pub const mhc_pf = shapes.mhc_pf;
 pub const rg = shapes.rg;
 pub const pfd = shapes.pfd;
-
 pub const Functions = struct {
     non_bos_guard: ?@import("kernels_non_bos_guard.zig").Set = null,
     attn: [8]cuda.Function,
@@ -53,6 +52,7 @@ pub const Functions = struct {
     glue: [10]cuda.Function, // glue.syms order
     /// glue.cu's DSpark candidates (TF_DSV41_DRAFT_GRAPHS); null in a fatbin built before it (the host's candidates)
     ds_cands: ?cuda.Function = null,
+    plain_linear: ?cuda.Function = null,
     /// glue.cu's device pick (TF_DSV41_GREEDY_GPU); null in a fatbin built before it (the pairs merged on the host)
     pick_pack: ?cuda.Function = null,
     pick_merge: ?cuda.Function = null,
@@ -122,6 +122,7 @@ pub const Functions = struct {
         f.kv_hist = kvsplit.histFns(m_kv) catch null;
         inline for (glue.syms, 0..) |name, i| f.glue[i] = try m_glue.function(name);
         f.ds_cands = m_glue.function(glue.ds_cands_sym) catch null;
+        f.plain_linear = m_glue.function("dsv41_plain_linear_wmma") catch null;
         f.pick_pack = m_glue.function(glue.pick_pack_sym) catch null;
         f.pick_merge = m_glue.function(glue.pick_merge_sym) catch null;
         f.ds_stage = m_glue.function(glue.ds_stage_sym) catch null;
@@ -257,7 +258,6 @@ pub const glue = struct {
     pub const pick_merge_sym: [:0]const u8 = "_ZN10dsv41_glue17pick_merge_kernelEPKdiiPKxxPx";
     /// the most rows pick_merge takes (one block)
     pub const pick_max_rows = 1024;
-
     pub fn grid(n: u64) usize {
         return @intCast(@max(1, @min((n + 255) / 256, 4096)));
     }
@@ -544,6 +544,7 @@ pub const Ops = struct {
     pub const embedSum = glue_ops.embedSum;
     pub const castBf16 = glue_ops.castBf16;
     pub const kitWeights = glue_ops.kitWeights;
+    pub const plainLinear = glue_ops.plainLinear;
     pub const kitLogits = glue_ops.kitLogits;
     pub const positions = glue_ops.positions;
     pub const dsCandidates = glue_ops.dsCandidates;
@@ -566,7 +567,6 @@ pub const Ops = struct {
     pub const pickPack = glue_ops.pickPack;
     pub const pickMerge = glue_ops.pickMerge;
     pub const carry = glue_ops.carry;
-
     /// tfl2pf launch_segments: (address, bytes) table prefetched to L2 (bulk: cp.async.bulk.prefetch).
     pub fn l2Segments(o: Ops, table: u64, n: usize, grid: usize, threads: usize, chunk: u32, bulk: bool) !void {
         if (threads == 0 or threads > 256) return error.Unsupported;

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "profiles": {
+    "darwin-arm64": {
+      "size": {
+        "file_mb": {"max": 50, "basis": "target", "note": "the largest of eight local builds listed on 2026-12-24 was 47.8 MB, build flags unknown"}
+      },
+      "version": {
+        "wall_ms": {"max": 100, "basis": "target", "note": "chosen before any run"},
+        "peak_rss_mb": {"max": 64, "basis": "target", "note": "chosen before any run"}
+      },
+      "help": {
+        "wall_ms": {"max": 250, "basis": "target", "note": "chosen before any run; an empty home makes help scan the machine first"},
+        "peak_rss_mb": {"max": 64, "basis": "target", "note": "chosen before any run"}
+      }
+    }
+  }
+}

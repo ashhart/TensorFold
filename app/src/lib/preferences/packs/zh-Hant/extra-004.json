@@ -224,7 +224,7 @@
   "This model cannot load right now." : "此模型目前無法加載。",
   "This model needs more available memory" : "此模型需要更多可用內存",
   "This new profile takes effect when you choose Save & apply." : "選擇“保存並應用”後，此新配置才生效。",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s " : "此頁面由 TensorFold 主機提供。請從主機的以下位置粘貼配對鏈接或代碼： ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s " : "此頁面由 TensorFold 主機提供。請從主機的以下位置粘貼配對鏈接或代碼： ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local." : "此項目使用 Orchestrator，但尚未配置。請在“設置 → Orchestrator”中添加，或切換到本地。",
   "This provider" : "此提供商",
   "This question ended before it could be saved." : "此問題在保存前結束。",

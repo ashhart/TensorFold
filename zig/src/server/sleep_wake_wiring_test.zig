@@ -436,3 +436,29 @@ test "sleep/wake wiring: production idle_unload spills and restores real server 
     const st2 = man.lifecycle.lockedSpillStats(&man.mutex, man.io).?;
     try t.expect(st2.quarantined_stale >= 1);
 }
+
+test "sleep/wake wiring: an unload and wake give back each memo entry's reasoning boundary and the cache's cut" {
+    var h: Harness = .{};
+    try h.setup(1);
+    defer h.deinit();
+    const man = h.man.?;
+    const srv = h.srv.?;
+    const snap = @import("prompt_memo_snapshot_test.zig");
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const kept = try snap.fixtures(a);
+    srv.prompt_memo = .{ .gpa = t.allocator, .enabled = true };
+    defer srv.prompt_memo.deinit();
+    for (kept) |k| srv.prompt_memo.put(t.io, k.key, k.r);
+    const marks = try snap.plannedMarks(a, kept[2].r);
+
+    // the park spills the memo and clears it; the same model's wake restores every field
+    try t.expectEqual(idle.CloseResult.closed, idle.closeForSwitch(man, .{}));
+    try t.expect((try srv.prompt_memo.get(t.io, t.allocator, kept[1].key)) == null);
+    var problem: []const u8 = "";
+    try idle.reload(man, srv, a, &problem);
+    try snap.expectKept(&srv.prompt_memo, &kept);
+    const got = (try srv.prompt_memo.get(t.io, a, kept[2].key)).?;
+    try t.expectEqualSlices(u32, marks, try snap.plannedMarks(a, got));
+}

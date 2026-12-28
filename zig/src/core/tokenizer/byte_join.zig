@@ -6,9 +6,32 @@ const tokenizer = @import("tokenizer.zig");
 const Tokenizer = tokenizer.Tokenizer;
 const Allocator = std.mem.Allocator;
 
-/// Whether that holds for `t`: its decoder is the byte-level step alone, or that step and then only a fuse.
+pub const Pieces = struct {
+    bytes: []const u8,
+    offsets: []const usize,
+};
+
+pub fn build(t: *const Tokenizer, a: Allocator) Allocator.Error!?Pieces {
+    const decoder = if (t.decoder) |*d| d else return null;
+    if (!byteLevel(decoder)) return null;
+    const tokens = t.id_to_token.tokens.items;
+    const offsets = try a.alloc(usize, tokens.len + 1);
+    var upper: usize = 0;
+    for (tokens) |token| if (token) |piece| {
+        upper += piece.len;
+    };
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.ensureTotalCapacityPrecise(a, upper);
+    for (tokens, offsets[0..tokens.len]) |token, *offset| {
+        offset.* = bytes.items.len;
+        if (token) |piece| try steps.appendBytes(&bytes, a, piece);
+    }
+    offsets[tokens.len] = bytes.items.len;
+    return .{ .bytes = bytes.items, .offsets = offsets };
+}
+
 pub fn holds(t: *const Tokenizer) bool {
-    return if (t.decoder) |*d| byteLevel(d) else false;
+    return t.byte_pieces != null;
 }
 
 fn byteLevel(d: *const steps.Decoder) bool {
@@ -20,10 +43,11 @@ fn byteLevel(d: *const steps.Decoder) bool {
     return d.sequence.len > 0;
 }
 
-/// Appends token `id`'s bytes; an id the vocabulary lacks adds none, as ``decode`` skips it.
+/// Appends token `id`'s bytes when `holds` is true; an id the vocabulary lacks adds none.
 pub fn append(t: *const Tokenizer, out: *std.ArrayList(u8), a: Allocator, id: u32) Allocator.Error!void {
-    const token = t.id_to_token.get(id) orelse return;
-    return steps.appendBytes(out, a, token);
+    const pieces = t.byte_pieces.?;
+    if (id >= pieces.offsets.len - 1) return;
+    return out.appendSlice(a, pieces.bytes[pieces.offsets[id]..pieces.offsets[id + 1]]);
 }
 
 /// A tokenizer.json of every byte as a token, then `more`, with `decoder` as its decoder's JSON.
@@ -73,6 +97,26 @@ test "byte-level decode is its tokens' bytes joined, whatever the tokens" {
             try std.testing.expectEqualStrings(try t.decode(a, ids[0..n], false), joined.items);
         }
     }
+}
+
+test "cached byte pieces map the whole alphabet and keep unmapped pieces intact" {
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const json = try sample(arena.allocator(), &.{ "abc\u{120}\u{4f60}xyz", "" }, "{\"type\":\"ByteLevel\"}");
+    var t = try tokenizer.parse(a, json);
+    defer t.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try out.appendSlice(a, "prefix");
+    for (0..256) |id| try append(&t, &out, a, @intCast(id));
+    try append(&t, &out, a, 256);
+    try append(&t, &out, a, 257);
+    try append(&t, &out, a, 500);
+    try append(&t, &out, a, '!');
+    try std.testing.expectEqualStrings("prefix", out.items[0..6]);
+    for (out.items[6..262], 0..) |byte, i| try std.testing.expectEqual(@as(u8, @intCast(i)), byte);
+    try std.testing.expectEqualStrings("abc\u{120}\u{4f60}xyz!", out.items[262..]);
 }
 
 test "a decoder that reads its tokens together is not a byte join" {

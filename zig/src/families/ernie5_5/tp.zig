@@ -12,6 +12,15 @@ const Batch = @import("batch.zig");
 /// Fabric's tensor parallel module (the tests' NCCL collective behind the rank key proof).
 pub const fabric = tp;
 
+/// A rank above 0 polls for rank 0's next call this long before it sleeps: decode never waits for a wake-up.
+const call_spin_ns = 100 * std.time.ns_per_ms;
+
+/// This family's poll unless TF_TP_PLAN_LINK names a link, which keeps its own; empty is unset, as in fabric.
+fn planSpin(link: ?[]const u8, own: u64) u64 {
+    const named = if (link) |l| l.len > 0 else false;
+    return if (named) own else call_spin_ns;
+}
+
 /// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
 pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8, greedy = 9, draft = 10, batch = 11, batch_format = 12, taps = 13 };
 
@@ -187,6 +196,7 @@ const LinuxSession = struct {
         errdefer s.vote.free();
         // RoCE's mailbox kernel for small sums, NCCL above its size (as Hy4-flash's); TF_COMM_BACKEND overrides
         if (profile.lookup("TF_COMM_BACKEND") == null and tp_kernel.mailbox.len > 0) cfg.backend = .roce;
+        cfg.plan_spin_ns = planSpin(profile.lookup("TF_TP_PLAN_LINK"), cfg.plan_spin_ns);
         try s.inner.open(d, cfg, tp_kernel.mailbox);
         errdefer s.inner.close();
         try s.verify(d, mine);
@@ -277,6 +287,23 @@ test "rank identity: fileHash streams multi-chunk and empty files matching Sha25
         var want: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &want, .{});
         try t.expectEqual(want, try fileHash(t.io, path));
+    }
+}
+
+test "rank 1 polls 100 ms by default; TF_TP_PLAN_LINK=tcp sleeps at once and rdma keeps TF_TP_PLAN_SPIN_US" {
+    const Env = struct {
+        var link: ?[]const u8 = null;
+        fn get(name: []const u8) ?[]const u8 {
+            if (std.mem.eql(u8, name, "TF_TP_PLAN_SPIN_US")) return "200";
+            const v = if (std.mem.eql(u8, name, "TF_TP_PLAN_LINK")) link orelse return null else return null;
+            return if (v.len == 0) null else v; // as fabric reads the environment
+        }
+    };
+    const cases = [_]struct { ?[]const u8, u64 }{ .{ null, 100_000_000 }, .{ "", 100_000_000 }, .{ "tcp", 0 }, .{ "nccl", 0 }, .{ "rdma", 200_000 } };
+    for (cases) |c| {
+        Env.link = c[0];
+        const cfg = try tp.Config.parseFor(&Env.get, 2, 1);
+        try std.testing.expectEqual(c[1], planSpin(c[0], cfg.plan_spin_ns));
     }
 }
 

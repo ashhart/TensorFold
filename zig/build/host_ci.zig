@@ -97,6 +97,8 @@ const linux_deepseek = [_][]const u8{
 };
 
 const linux_fast = [_][]const u8{
+    "test-image-cli-host",
+    "test-prefix-tree-cow-host",
     "test-mode-sampling-host",
     "test-zero-trust-host",
     "test-bos-sink-guard-host",
@@ -104,6 +106,7 @@ const linux_fast = [_][]const u8{
     "test-draft-tree-budget-host",
     "test-prefill-sched-host",
     "test-packed-prefill-host",
+    "test-boot-profile-host",
     "test-moe-hetero-host",
     "test-weight-readout-host",
     "test-kv-compress-lossless-host",
@@ -409,6 +412,8 @@ const macos_deepseek = [_][]const u8{
 };
 
 const macos_fast = [_][]const u8{
+    "test-image-cli-host",
+    "test-prefix-tree-cow-host",
     "test-mode-sampling-host",
     "test-tfdelta-host",
     "test-zero-trust-host",

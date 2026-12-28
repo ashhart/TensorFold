@@ -144,6 +144,11 @@ export class GoogleWorkspaceService {
   saveDraft(accountId: string, email: GoogleWorkspaceEmailContent, id?: string, assertAllowed?: () => void) { return this.drafts.save(accountId, email, id, assertAllowed) }
   listDrafts(accountId: string) { return this.drafts.list(accountId) }
   deleteDraft(accountId: string, id: string) { return this.drafts.delete(accountId, id) }
+  /** Removes every locally saved email draft for all accounts; accounts and tokens are kept. */
+  async purgeLocalDrafts(): Promise<void> {
+    if (!(await this.state.read(state => state.drafts.length))) return
+    await this.state.transaction(state => { state.drafts = [] })
+  }
   async prepareAction(accountId: string, action: GoogleWorkspaceAction, assertAllowed?: () => void) { const review = await this.actions.prepare(accountId, action, assertAllowed); this.changed(); return review }
   getReview(receipt: GoogleWorkspaceReviewedAction) { return this.actions.getReview(receipt) }
   async cancelAction(receipt: GoogleWorkspaceReviewedAction) { const result = await this.actions.cancel(receipt); this.changed(); return result }

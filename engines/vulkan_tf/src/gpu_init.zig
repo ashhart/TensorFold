@@ -6,6 +6,7 @@ const Error = owner_mod.Error;
 const amd_vendor_id = owner_mod.amd_vendor_id;
 const builtin = owner_mod.builtin;
 const chainPNext = owner_mod.chainPNext;
+const coopmat_gate = @import("coopmat_gate.zig");
 const deviceLocalHeapBytes = owner_mod.deviceLocalHeapBytes;
 const hasExtension = owner_mod.hasExtension;
 const os = owner_mod.os;
@@ -264,6 +265,11 @@ pub const Methods = struct {
                     } else |_| {}
                 }
             }
+        }
+        if (!coopmat_gate.trusted(.{ .vendor_id = caps.vendor_id, .device_type = props2.properties.deviceType, .has_subgroup_size_ctrl = caps.has_subgroup_size_ctrl, .min_subgroup_size = caps.min_subgroup_size }, os.getEnv(coopmat_gate.env_name))) {
+            if (caps.has_wmma_fp16_f32 or caps.has_wmma_fp16_f16 or caps.has_wmma_bf16_f32 or caps.has_wmma_i8_i32)
+                std.log.info("Intel integrated GPU: reported cooperative matrices left off; {s}=1 keeps them", .{coopmat_gate.env_name});
+            coopmat_gate.clear(&caps);
         }
 
         caps.has_bf16 = ext_bf16 and bf16_feats.shaderBFloat16Type != 0;

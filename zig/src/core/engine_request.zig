@@ -59,6 +59,8 @@ pub const Request = struct {
     think_budget: u32 = 0,
     think_close: []const u32 = &.{},
     think_end: ?u32 = null,
+    /// The header a reply opens a thought with; one that opens otherwise is an answer (empty: it opens thinking).
+    think_prefix: []const u32 = &.{},
     /// Reply token cap after ``think_end``, within ``max_tokens`` (0: ``max_tokens`` alone; Info.answer_limit).
     answer_max: u32 = 0,
     /// The offered tools as JSON text, for drafters that propose a call's structure; empty: no tools.

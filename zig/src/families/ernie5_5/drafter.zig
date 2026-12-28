@@ -101,6 +101,7 @@ pub const Drafter = struct {
             .stream_bytes = out.streamBytes(),
             .prefill_warm_last_row = true, // the context reads the prompt's last row's taps alone, not its follow
             .chances = out.chances,
+            .keep_probes = true,
         };
     }
 

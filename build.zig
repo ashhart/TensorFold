@@ -79,6 +79,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/espa_expert_stream_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/prefill_sched_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/packed_prefill_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
     @import("zig/build/residency_host.zig").steps(b);
@@ -103,6 +104,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/cold_start_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/stream_load_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/shm_prefix_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/prefix_tree_cow_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/warm_pool_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/fluid_bootcard_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/auto_serve_tuner_host.zig").steps(b, selected_optimize orelse .debug);
@@ -198,6 +200,7 @@ pub fn build(b: *std.Build) void {
     sioq_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sioq_mod, .filters = &.{"SiOQ"} })).step);
     test_step.dependOn(sioq_host);
     @import("zig/build/sioq_v098_host.zig").steps(b, test_step);
+    @import("zig/build/sioq_dynamoe_host.zig").steps(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
     server_build.webHostTests(b, test_step);
@@ -246,6 +249,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/exl3_small_m_host.zig").add(b);
     @import("zig/build/muse_glimmer_q4k_host.zig").add(b);
     @import("zig/build/muse_glimmer_plan_host.zig").add(b);
+    @import("zig/build/muse_glimmer_rows_host.zig").add(b);
     const compile_kernels = b.step("compile-kernels-all", "Compile all registered CUDA fatbins and Metal runtime libraries without a GPU");
     @import("zig/build/step.zig").steps(b, test_step);
     const fitq_host = @import("zig/build/metal_fitq_host.zig").steps(b, test_step);
@@ -354,7 +358,7 @@ pub fn build(b: *std.Build) void {
         const admission_empty = b.addWriteFiles().add("admission-compile-only.metallib", "");
         admission_mods.sources.addImport("nemotron_packed_metallib", embedded(b, admission_empty, "nemotron_packed.metallib"));
         @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes, build_options_module);
-        @import("zig/build/muse_glimmer_q4k_host.zig").compileMetal(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes);
+        @import("zig/build/muse_glimmer_myelin_host.zig").compileMetalHosts(b, admission_target, admission_mods, admission_empty, myelin_opt.has_muse_glimmer);
         @import("zig/build/entropy_load_host.zig").compileMetal(b, admission_target, admission_mods.engine);
         @import("zig/build/minimax_forward_host.zig").metalBinding(b, admission_target, admission_mods.engine, test_step);
     }

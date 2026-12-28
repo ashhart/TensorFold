@@ -14,15 +14,22 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_moe_rows.metal"), "exl3_fast_moe_rows.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_moe128.metal"), "exl3_fast_moe128.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_sgmm.metal"), "exl3_fast_sgmm.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/bf16_round.metal"), "bf16_round.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_epilogue.metal"), "exl3_fast_epilogue.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/segs.h"), "segs.h");
     _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/fused.metal"), "fused.metal");
     const sources = b.createModule(.{
-        .root_source_file = files.add("sources.zig", "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n" ++
+        .root_source_file = files.add("sources.zig", "fn inlined(comptime text: []const u8, comptime name: []const u8, comptime part: []const u8) []const u8 {\n" ++
+            "    @setEvalBranchQuota(1_000_000);\n" ++
+            "    const include = \"#include \\\"\" ++ name ++ \"\\\"\\n\";\n" ++
+            "    const at = @import(\"std\").mem.indexOf(u8, text, include).?;\n" ++
+            "    return text[0..at] ++ part ++ text[at + include.len ..];\n" ++
+            "}\n" ++
+            "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n" ++
             "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_rows.metal\");\n" ++
             "pub const core_exl3_small_m = core_exl3_rows ++ @embedFile(\"exl3_small_m.metal\");\n" ++
             "pub const core_exl3_walk = core_exl3_projection ++ @embedFile(\"exl3_row_walk.metal\") ++ @embedFile(\"exl3_rows_walk.metal\");\n" ++
-            "pub const core_exl3_fast = @embedFile(\"exl3_fast_common.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_dense.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe_multi.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe_rows.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe128.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_sgmm.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_epilogue.metal\");\n" ++
+            "pub const core_exl3_fast = @embedFile(\"exl3_fast_common.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_dense.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe_multi.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe_rows.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe128.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_sgmm.metal\") ++ \"\\n\" ++ inlined(@embedFile(\"exl3_fast_epilogue.metal\"), \"bf16_round.metal\", @embedFile(\"bf16_round.metal\"));\n" ++
             "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });
     const exl3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = target, .optimize = optimize, .link_libc = true });

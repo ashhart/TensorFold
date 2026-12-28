@@ -77,11 +77,27 @@ pub const Entries = struct {
 
     /// Every entry of row `at` taken from `logits` (that row's bf16 words), as the GPU kernels do.
     pub fn applyRow(self: *const Entries, at: u32, logits: []u16) void {
-        for (self.rows.items, self.toks.items, self.subs.items) |r, t, s| if (r == at) {
-            logits[t] = lower(logits[t], s);
-        };
+        const rows = self.rows.items;
+        const tokens = self.toks.items;
+        const amounts = self.subs.items;
+        const width = std.simd.suggestVectorLength(u32) orelse 1;
+        const Block = @Vector(width, u32);
+        const wanted: Block = @splat(at);
+        var i: usize = 0;
+        while (i + width <= rows.len) : (i += width) {
+            const block: Block = rows[i..][0..width].*;
+            if (!@reduce(.Or, block == wanted)) continue;
+            lowerRow(at, rows[i..][0..width], tokens[i..][0..width], amounts[i..][0..width], logits);
+        }
+        lowerRow(at, rows[i..], tokens[i..], amounts[i..], logits);
     }
 };
+
+fn lowerRow(at: u32, rows: []const u32, tokens: []const u32, amounts: []const f32, logits: []u16) void {
+    for (rows, tokens, amounts) |row, token, amount| if (row == at) {
+        logits[token] = lower(logits[token], amount);
+    };
+}
 
 fn bump(gpa: std.mem.Allocator, counts: *std.AutoArrayHashMapUnmanaged(u32, u32), t: u32, by: i2) !void {
     const gop = try counts.getOrPut(gpa, t);
@@ -203,6 +219,26 @@ test "penalty rows: applyRow takes each of its row's entries once" {
     try std.testing.expectEqualSlices(u16, &.{ 0x4000, 0x4000, 0x4000, 0x4000 }, &logits);
     e.applyRow(3, &logits);
     try std.testing.expectEqualSlices(u16, &.{ 0x4000, 0x4000, 0xbf00, 0x4000 }, &logits); // 2 - 2.5 = -0.5
+}
+
+test "penalty rows: applyRow finds separated runs including the last entry" {
+    const gpa = std.testing.allocator;
+    var e: Entries = .{};
+    defer e.deinit(gpa);
+    const s = fakeStream(&.{}, 0, .{ .presence = 1 });
+    var logits: [83]u16 = @splat(0x4000);
+    for (0..logits.len) |i| {
+        const at: u32 = if (i == 3 or i == 4 or i == 67 or i == logits.len - 1) 17 else 99;
+        try e.stageOne(gpa, &s, 0, @intCast(i), at);
+    }
+
+    e.applyRow(18, &logits);
+    try std.testing.expectEqualSlices(u16, &@as([83]u16, @splat(0x4000)), &logits);
+    e.applyRow(17, &logits);
+    for (logits, 0..) |word, i| {
+        const expected: u16 = if (i == 3 or i == 4 or i == 67 or i == logits.len - 1) 0x3f80 else 0x4000;
+        try std.testing.expectEqual(expected, word);
+    }
 }
 
 /// Row `at`'s (token, amount bits) pairs in token order.

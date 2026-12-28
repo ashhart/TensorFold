@@ -31,16 +31,30 @@ pub fn joinMla(a: std.mem.Allocator, key: g.Tensor, value: g.Tensor) ![]f32 {
     if (key.rank != 3 or value.rank != 3 or !std.mem.eql(u64, key.shape[0..3], &.{ 128, 512, 16 }) or !std.mem.eql(u64, value.shape[0..3], &.{ 512, 128, 16 })) return error.BadLingGgufTensorShape;
     var scratch = std.heap.ArenaAllocator.init(a);
     defer scratch.deinit();
-    const k = try scratch.allocator().alloc(f32, 16 * 512 * 128);
-    const v = try scratch.allocator().alloc(f32, k.len);
-    try q.decodeTensor(key, k);
-    try q.decodeTensor(value, v);
+    const k = try mlaValues(scratch.allocator(), key);
+    const v = try mlaValues(scratch.allocator(), value);
     const result = try a.alloc(f32, 16 * 256 * 512);
-    for (0..16) |h| for (0..128) |n| for (0..512) |j| {
-        result[(h * 256 + n) * 512 + j] = k[(h * 512 + j) * 128 + n];
-        result[(h * 256 + 128 + n) * 512 + j] = v[(h * 128 + n) * 512 + j];
-    };
+    for (0..16) |h| {
+        const base = h * 128 * 512;
+        const dst = result[2 * base ..][0 .. 2 * 128 * 512];
+        for (0..512 / 16) |tile| for (0..128) |n| {
+            const col = tile * 16;
+            for (0..16) |j| dst[n * 512 + col + j] = k[base + (col + j) * 128 + n];
+        };
+        @memcpy(dst[128 * 512 ..], v[base..][0 .. 128 * 512]);
+    }
     return result;
+}
+
+fn mlaValues(a: std.mem.Allocator, tensor: g.Tensor) ![]align(1) const f32 {
+    const count = 16 * 512 * 128;
+    if (@import("builtin").cpu.arch.endian() == .little and tensor.kind == .f32) {
+        if (tensor.bytes.len != count * @sizeOf(f32)) return error.BadLingGgufMatrix;
+        return std.mem.bytesAsSlice(f32, tensor.bytes);
+    }
+    const out = try a.alloc(f32, count);
+    try q.decodeTensor(tensor, out);
+    return out;
 }
 
 pub fn embedding(d: *const g.Document, ids: []const u32, output: []f32) !void {
@@ -64,15 +78,20 @@ test "split MLA views reconstruct each head without mixing key and value coordin
         key.* = @floatFromInt(i);
         value.* = -@as(f32, @floatFromInt(i));
     }
+    k[15 * 512 * 128 + 511 * 128 + 127] = @bitCast(@as(u32, 0x7fc01234));
+    v[15 * 512 * 128 + 127 * 512 + 511] = @bitCast(@as(u32, 0x80000000));
     const key = g.Tensor{ .name = "key", .kind = .f32, .rank = 3, .shape = .{ 128, 512, 16, 1 }, .offset = 0, .len = count * 4, .bytes = std.mem.sliceAsBytes(k) };
     const value = g.Tensor{ .name = "value", .kind = .f32, .rank = 3, .shape = .{ 512, 128, 16, 1 }, .offset = 0, .len = count * 4, .bytes = std.mem.sliceAsBytes(v) };
     const joined = try joinMla(a, key, value);
     defer a.free(joined);
     for (0..16) |h| for (0..128) |n| for (0..512) |j| {
-        try std.testing.expectEqual(k[(h * 512 + j) * 128 + n], joined[(h * 256 + n) * 512 + j]);
-        try std.testing.expectEqual(v[(h * 128 + n) * 512 + j], joined[(h * 256 + 128 + n) * 512 + j]);
+        try std.testing.expectEqual(@as(u32, @bitCast(k[(h * 512 + j) * 128 + n])), @as(u32, @bitCast(joined[(h * 256 + n) * 512 + j])));
+        try std.testing.expectEqual(@as(u32, @bitCast(v[(h * 128 + n) * 512 + j])), @as(u32, @bitCast(joined[(h * 256 + 128 + n) * 512 + j])));
     };
     var bad = key;
     bad.shape[0] = 127;
     try std.testing.expectError(error.BadLingGgufTensorShape, joinMla(a, bad, value));
+    bad = value;
+    bad.bytes = bad.bytes[0 .. bad.bytes.len - 1];
+    try std.testing.expectError(error.BadLingGgufMatrix, joinMla(a, key, bad));
 }

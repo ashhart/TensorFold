@@ -156,6 +156,28 @@ test "the blocked row scan equals the scalar walk over sizes, ties, zeros, masks
     }
 }
 
+test "unmasked tiles keep the first equal maximum and validate later logits" {
+    var logits: [3 * 1024 + 1]u16 = @splat(0xbf80);
+    for ([_][2]u16{ .{ 0x8000, 0 }, .{ 0, 0x8000 }, .{ 0x3f80, 0x3f80 }, .{ 0xbf00, 0xbf00 } }) |tie| {
+        logits[1023] = tie[0];
+        logits[1024] = tie[1];
+        logits[2048] = tie[1];
+        logits[logits.len - 1] = tie[1];
+        try expectScan(&logits, &.{});
+        for ([_]usize{ 1025, 3071, 3072 }) |at| {
+            const saved = logits[at];
+            for ([_]u16{ 0x7f80, 0xff80, 0x7fc0, 0xff81 }) |bad| {
+                logits[at] = bad;
+                try std.testing.expectError(error.NonfiniteLogits, row.scan(&logits, &.{}));
+            }
+            logits[at] = saved;
+        }
+        logits[logits.len - 1] = 0x4000;
+        try expectScan(&logits, &.{});
+    }
+    for ([_]usize{ 0, 255, 256, 257, 1023, 1024, 1025 }) |n| try expectScan(logits[0..n], &.{});
+}
+
 test "the mask-word draw keeps the walk's candidates and sampled tokens" {
     const gpa = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x2832_5a);

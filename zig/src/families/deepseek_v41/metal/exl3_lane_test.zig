@@ -1,5 +1,6 @@
 //! Host tests for exl3_lane scratch sizing, chunk caps and load-option defaults.
 const std = @import("std");
+const mtl = @import("metal");
 const Config = @import("dsv41").config.Config;
 const lane = @import("exl3_lane.zig");
 const x3 = @import("exl3_proj").exl3_projection;
@@ -37,4 +38,26 @@ test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
 test "EXL3 fast decode default is on and 0 opts out" {
     try std.testing.expect((lane.LoadOptions{}).fast_decode);
     try std.testing.expect(!(lane.LoadOptions{ .fast_decode = false }).fast_decode);
+}
+
+test "exl3 lane: small-row ozaki loads independently of prefill_tensorops while CRT stays null" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    for ([_]lane.Mode{ .twosum, .turbo }) |mode| {
+        var pipes = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = mode, .prefill_ozaki = true });
+        defer pipes.deinit();
+        try std.testing.expect(pipes.ozaki == null);
+        try std.testing.expect(pipes.ozaki_moe == null);
+        try std.testing.expect(pipes.ozaki_small != null);
+        try std.testing.expect(pipes.ozaki_moe_small != null);
+        try std.testing.expect(pipes.ozakiSmall() != null);
+        try std.testing.expect(pipes.ozakiMoeSmall() != null);
+    }
+    var off = try lane.Pipes.loadWith(device, .{ .prefill_tensorops = .twosum, .prefill_ozaki = false });
+    defer off.deinit();
+    try std.testing.expect(off.ozaki == null);
+    try std.testing.expect(off.ozaki_moe == null);
+    try std.testing.expect(off.ozaki_small == null);
+    try std.testing.expect(off.ozaki_moe_small == null);
 }

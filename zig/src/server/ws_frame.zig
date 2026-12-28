@@ -102,7 +102,19 @@ pub const Header = struct {
 
 /// XORs ``payload`` with ``key``, where ``offset`` is the payload's position within its frame.
 pub fn unmask(payload: []u8, key: [4]u8, offset: usize) void {
-    for (payload, offset..) |*b, i| b.* ^= key[i & 3];
+    const phase = offset & 3;
+    const Block = @Vector(16, u8);
+    var i: usize = 0;
+    if (payload.len >= 16) {
+        const rotated: [4]u8 = .{ key[phase], key[(phase + 1) & 3], key[(phase + 2) & 3], key[(phase + 3) & 3] };
+        const word: u32 = @bitCast(rotated);
+        const mask: Block = @bitCast(@as(@Vector(4, u32), @splat(word)));
+        while (payload.len - i >= 16) : (i += 16) {
+            const block = payload[i..][0..16];
+            block.* = @as(Block, block.*) ^ mask;
+        }
+    }
+    for (payload[i..], phase..) |*byte, at| byte.* ^= key[at & 3];
 }
 
 /// Frames up to this size go out in one write from the stack; larger ones write the header, then the payload.
@@ -299,6 +311,18 @@ test "ws_frame: 7, 16 and 64-bit lengths round-trip through encode and parse" {
     }
     try testing.expectEqual(@as(usize, 2), Header.encode(&head, false, .ping, 3, null).len);
     try testing.expectEqual(@as(usize, 10), Header.encode(&head, true, .binary, 70000, null).len);
+}
+
+test "ws_frame: unmask handles every key phase, unaligned blocks and scalar tails" {
+    const key = [4]u8{ 0x13, 0x42, 0xac, 0xff };
+    for (0..4) |phase| for (0..66) |len| {
+        var got: [67]u8 align(16) = undefined;
+        for (&got, 0..) |*byte, i| byte.* = @intCast(i * 3);
+        var want = got;
+        for (want[1..][0..len], phase..) |*byte, at| byte.* ^= key[at % 4];
+        unmask(got[1..][0..len], key, 28 + phase);
+        try testing.expectEqualSlices(u8, &want, &got);
+    };
 }
 
 test "ws_frame: masks hold across every chunk split, for every message length class" {

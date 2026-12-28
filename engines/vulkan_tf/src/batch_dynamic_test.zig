@@ -80,7 +80,7 @@ fn exercise(a: std.mem.Allocator, n: usize, rows: u32) !void {
     }
     for (specs, 0..) |*spec, sid| {
         deltas[sid] = @intCast(sid + 23);
-        spec.* = .{ .delta_tokens = deltas[sid..][0..1], .max_tokens = @intCast(if (sid % 7 == 0) 0 else 2 + sid % 5), .sampling = .{ .temperature = 0.7, .seed = 42 } };
+        spec.* = .{ .delta_tokens = deltas[sid..][0..1], .max_tokens = @intCast(if (sid % 7 == 0) 0 else 2 + sid % 5), .sampling = .{ .temperature = 0.7, .seed = 42 + sid } };
     }
     var model: FakeModel = .{ .max_rows = rows };
     var fake = Fake{ .a = a, .m = &model, .capacity_streams = n, .values = values };
@@ -90,7 +90,7 @@ fn exercise(a: std.mem.Allocator, n: usize, rows: u32) !void {
     try std.testing.expectEqual(@as(usize, 2 * (n - 1)), stats.cached_tokens);
     var total: usize = 0;
     for (specs, 0..) |spec, sid| {
-        var rng = samp.Rng.init(spec.sampling.seed +% sid);
+        var rng = samp.Rng.init(spec.sampling.seed);
         var value: u64 = deltas[sid];
         var token: u32 = @intCast((value ^ rng.nextU64()) % 100000 + 1);
         try std.testing.expectEqual(spec.max_tokens, outputs[sid].items.len);
@@ -106,6 +106,29 @@ fn exercise(a: std.mem.Allocator, n: usize, rows: u32) !void {
         total += outputs[sid].items.len;
     }
     try std.testing.expectEqual(total, stats.total_generated);
+}
+
+test "dynamic streams: a sampled stream uses the same seed alone and after another stream" {
+    const a = std.testing.allocator;
+    var model: FakeModel = .{};
+    var values: [2]u64 = undefined;
+    var fake = Fake{ .a = a, .m = &model, .capacity_streams = 2, .values = &values };
+    const specs = [_]batch.StreamSpec{
+        .{ .delta_tokens = &.{23}, .max_tokens = 1, .sampling = .{ .temperature = 0.7, .seed = 42 } },
+        .{ .delta_tokens = &.{23}, .max_tokens = 4, .sampling = .{ .temperature = 0.7, .seed = 43 } },
+    };
+    var paired: [2]std.ArrayList(u32) = @splat(.empty);
+    defer for (&paired) |*o| o.deinit(a);
+    var solo: [1]std.ArrayList(u32) = .{.empty};
+    defer solo[0].deinit(a);
+
+    var both = try wave.runWave(&fake, &.{ 1, 2 }, &specs, &paired, a, null, null);
+    defer both.deinit(a);
+    var one = try wave.runWave(&fake, &.{ 1, 2 }, specs[1..], &solo, a, null, null);
+    defer one.deinit(a);
+    try std.testing.expectEqual(specs[1].max_tokens, solo[0].items.len);
+    try std.testing.expect(paired[0].items[0] != solo[0].items[0]);
+    try std.testing.expectEqualSlices(u32, solo[0].items, paired[1].items);
 }
 
 test "dynamic streams: real scheduler matches scalar token and state reference across chunk boundaries" {
@@ -220,6 +243,8 @@ test "dynamic streams: unchanged legacy scheduler agrees exactly at one and sixt
             spec.* = .{ .delta_tokens = deltas[sid..][0..1], .max_tokens = @intCast(2 + sid % 5), .sampling = .{ .temperature = 0.7, .seed = 42 } };
         }
         const old = try @import("batch_legacy_test.zig").runWave(&old_fake, &.{ 1, 2 }, specs[0..n], old_outputs[0..n], a, null, null);
+        // The legacy runner takes a base seed. The HTTP and C callers supply a seed per stream.
+        for (specs[0..n], 0..) |*spec, sid| spec.sampling.seed +%= sid;
         var new = try wave.runWave(&new_fake, &.{ 1, 2 }, specs[0..n], new_outputs[0..n], a, null, null);
         defer new.deinit(a);
         try std.testing.expectEqualSlices(usize, old.per_stream_tokens[0..n], new.per_stream_tokens);

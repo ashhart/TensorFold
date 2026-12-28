@@ -11,9 +11,16 @@ const measured = [_]struct { []const u8, u32, U }{
     .{ "tf_tfq6_moe_gu_plan", 256, .{ .{ .regs = 126, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 110, .static = 18512, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 }, .{ .regs = 128, .static = 18484, .bound = 256 } } },
     .{ "tf_tfq6_moe_down_plan", 256, .{ .{ .regs = 119, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 106, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 }, .{ .regs = 128, .static = 18460, .bound = 256 } } },
 };
+/// One row's gate and up in one block: nvcc 13.0's usage, later compilers' pending.
+const pair: reg.CudaRecord = .{
+    .launch = .{ .name = "tfq6 tf_tfq6_moe_gu_pair_a8", .symbol = "tf_tfq6_moe_gu_pair_a8", .image = "tfq6", .threads = 512, .min_sm = 80 },
+    .usage = .{ .{ .regs = 80, .static = 1024, .bound = 512 }, .{ .regs = 95, .static = 1024, .bound = 512 }, .{ .regs = 95, .static = 1024, .bound = 512 }, .{ .regs = 96, .static = 1024, .bound = 512 }, .{ .regs = 96, .static = 1024, .bound = 512 } },
+    .later_pending = true,
+};
 pub const cuda = blk: {
-    var out: [measured.len]reg.CudaRecord = undefined;
-    for (measured, &out) |m, *r| r.* = .{
+    var out: [measured.len + 1]reg.CudaRecord = undefined;
+    out[measured.len] = pair;
+    for (measured, out[0..measured.len]) |m, *r| r.* = .{
         .launch = .{ .name = "tfq6 " ++ m[0], .symbol = m[0], .image = "tfq6", .threads = m[1], .min_sm = 80 },
         .usage = m[2],
     };

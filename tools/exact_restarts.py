@@ -522,12 +522,14 @@ def main(argv=None):
     report["coverage"] = report["runs"][primary]["coverage"]
 
     report["rows"] = report["comparisons"]
-    report["flips"] = sum(r["first_diff"] is not None for r in report["comparisons"])
+    # a pair flips on a token or on any reply field (content, reasoning, tool calls, finish, prompt) differing
+    report["flips"] = sum(not r["equal"] for r in report["comparisons"])
     report["total"] = len(report["comparisons"])
     report["status"] = "pass" if report["total"] and not report["flips"] and not report["failures"] else "fail"
     _write_json_atomic(Path(args.output), report)
     for row in report["comparisons"]:
-        mark = "identical" if row["first_diff"] is None else f"FLIP at {row['first_diff']}"
+        mark = "identical" if row["equal"] else f"FLIP at {row['first_diff']}" if row["first_diff"] is not None \
+            else "FIELDS differ: " + ",".join(row["field_diffs"])
         print(f"{row['kind']:24s} {row['candidate_request']} {mark}")
     for failure in report["failures"]:
         print(f"FAIL {failure['runtime']} {failure['request']}: {failure['reason']}")

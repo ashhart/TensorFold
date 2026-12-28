@@ -217,7 +217,7 @@ const Stop = struct {
         return emitted.len >= @as(*const Stop, @ptrCast(@alignCast(p))).after;
     }
 };
-pub const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{}, real: bool = false };
+pub const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{}, real: bool = false, prompt: []const u32 = &prompt };
 
 /// Seeded draft weights: norms near one, matrices and conv taps small, so every op moves the rows.
 pub fn seed(store: *fixtures.Store) void {
@@ -266,7 +266,7 @@ pub fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
     taps.streams = ss;
     for (ss, 0..) |*s, i| s.* = try L.Stream.init(a, .{
         .id = "abcdefghijklmnopqrstuvwxyz"[i..][0..1],
-        .prompt = &prompt,
+        .prompt = r.prompt,
         .max_new = 20,
         .drafts = r.depth > 0,
         .stop_check = if (i == 0 and r.stop != null) @as(?L.stream.StopCheck, .{ .ptr = r.stop.?, .check = Stop.check }) else null,

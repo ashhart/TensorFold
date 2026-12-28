@@ -1,0 +1,117 @@
+{
+ "schema": 1,
+ "what": "Six profiled starts of main's decode loop on two GB10s at TP=2, before this change: one greedy stream, about 1,527 decode calls a start. The gap is the time from the last kernel of one call to the first kernel of the next on the same rank. Three starts are main, three are builds that add kernels which decode does not launch; none polls",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "starts": [
+  {
+   "build": "main with two more kernels, never launched",
+   "rank_1_gap_us": {
+    "median": 321.8,
+    "p10": 298.9,
+    "p90": 538.0
+   },
+   "rank_0_gap_us_median": 41.8,
+   "token_ms_mean": 51.622,
+   "own_kernels_ms": {
+    "rank_0": 43.33,
+    "rank_1": 43.18
+   },
+   "tok_s_under_the_profiler": [
+    19.37,
+    19.35
+   ]
+  },
+  {
+   "build": "main",
+   "rank_1_gap_us": {
+    "median": 549.5,
+    "p10": 308.0,
+    "p90": 699.6
+   },
+   "rank_0_gap_us_median": 46.0,
+   "token_ms_mean": 51.863,
+   "own_kernels_ms": {
+    "rank_0": 43.35,
+    "rank_1": 43.32
+   },
+   "tok_s_under_the_profiler": [
+    19.28,
+    19.25
+   ]
+  },
+  {
+   "build": "main with a one-launch form of a prompt step",
+   "rank_1_gap_us": {
+    "median": 669.0,
+    "p10": 394.5,
+    "p90": 884.2
+   },
+   "rank_0_gap_us_median": 39.9,
+   "token_ms_mean": 51.855,
+   "own_kernels_ms": {
+    "rank_0": 43.34,
+    "rank_1": 43.14
+   },
+   "tok_s_under_the_profiler": [
+    19.27,
+    19.26
+   ]
+  },
+  {
+   "build": "main",
+   "rank_1_gap_us": {
+    "median": 692.2,
+    "p10": 403.6,
+    "p90": 890.2
+   },
+   "rank_0_gap_us_median": 47.0,
+   "token_ms_mean": 51.803,
+   "own_kernels_ms": {
+    "rank_0": 43.15,
+    "rank_1": 43.29
+   },
+   "tok_s_under_the_profiler": [
+    19.3,
+    19.24
+   ]
+  },
+  {
+   "build": "main",
+   "rank_1_gap_us": {
+    "median": 771.0,
+    "p10": 524.4,
+    "p90": 944.2
+   },
+   "rank_0_gap_us_median": 46.8,
+   "token_ms_mean": 52.004,
+   "own_kernels_ms": {
+    "rank_0": 43.2,
+    "rank_1": 43.4
+   },
+   "tok_s_under_the_profiler": [
+    19.21,
+    19.21
+   ]
+  },
+  {
+   "build": "main with two more kernels, never launched",
+   "rank_1_gap_us": {
+    "median": 925.3,
+    "p10": 548.0,
+    "p90": 1105.9
+   },
+   "rank_0_gap_us_median": 48.0,
+   "token_ms_mean": 52.129,
+   "own_kernels_ms": {
+    "rank_0": 43.36,
+    "rank_1": 43.25
+   },
+   "tok_s_under_the_profiler": [
+    19.16,
+    19.17
+   ]
+  }
+ ],
+ "correlation_of_the_gap_with_the_token_time": 0.934,
+ "slope_ms_per_ms": 0.791
+}

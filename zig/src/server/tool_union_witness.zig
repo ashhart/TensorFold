@@ -178,6 +178,8 @@ pub const number_all_of_schema = "{\"allOf\":[{\"type\":\"number\"},{\"type\":\"
 pub const number_cases = [_]Case{
     .{ .schema = number_any_of_schema, .value = "5", .expected = "{\"request\":5}" },
     .{ .schema = number_all_of_schema, .value = "5", .expected = "{\"request\":5}" },
+    .{ .schema = number_any_of_schema, .value = "1__2", .expected = "{\"request\":\"1__2\"}" },
+    .{ .schema = number_all_of_schema, .value = "0x__F", .expected = "{\"request\":\"0x__F\"}" },
 };
 
 /// A union of two constraints that name different kinds.
@@ -203,10 +205,17 @@ pub const percent_escape_schema = "{\"$ref\":\"#/$defs/a%20b\"}";
 /// The definitions the two references point into.
 pub const pointer_defs = "\"$defs\":{\"a~b\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}},\"a b\":{\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"integer\"}}}}";
 
+const index_defs = "\"$defs\":{\"items\":{\"anyOf\":[{\"type\":\"integer\"}]},\"00\":{\"type\":\"integer\"}}";
+
 /// The schemas whose references are pointers.
 pub const pointer_cases = [_]Case{
     .{ .schema = bad_escape_schema, .defs = pointer_defs, .value = "{\"x\": 1}", .expected = "{\"request\":\"{\\\"x\\\": 1}\"}" },
     .{ .schema = percent_escape_schema, .defs = pointer_defs, .value = "{\"y\": 2}", .expected = "{\"request\":{\"y\":2}}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/00\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/+0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/0_0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":\"7\"}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/items/anyOf/0\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":7}" },
+    .{ .schema = "{\"$ref\":\"#/$defs/00\"}", .defs = index_defs, .value = "7", .expected = "{\"request\":7}" },
 };
 
 /// A reference to a definition that names no kinds.

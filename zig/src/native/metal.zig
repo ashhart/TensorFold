@@ -113,7 +113,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         return null;
     }
     const q27_yarn_ok = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
-    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok)) {
+    const ling_yarn_ok = std.mem.eql(u8, o.model_type, "bailing_hybrid") or std.mem.eql(u8, o.model_type, "bailing_moe_v3_vl");
+    if (o.prompt_int8 or (o.rope_yarn != null and !q27_yarn_ok and !ling_yarn_ok)) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
     }
@@ -139,6 +140,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (!o.myelin_day0) if (route) |r| switch (r) {
         .kimi => return openOrDay0(a, gpa, io, o, problem, try @import("kimi_metal.zig").open(a, gpa, io, o, problem)),
+        .ling => return openOrDay0(a, gpa, io, o, problem, try @import("ling_metal.zig").open(a, gpa, io, o, problem)),
         .nemochonk => return openOrDay0(a, gpa, io, o, problem, try @import("nemochonk_metal.zig").open(a, gpa, io, o, problem)),
         .muse_glimmer => return openOrDay0(a, gpa, io, o, problem, try @import("muse_glimmer_metal.zig").open(a, gpa, io, o, problem)),
         .glm_loop => return openOrDay0(a, gpa, io, o, problem, try @import("glm_loop_metal.zig").open(a, gpa, io, o, problem)),
@@ -402,7 +404,7 @@ fn openQwen27(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
 pub const openFlashNext = @import("flashnext_open.zig").openFlashNext;
 
 test {
-    _ = .{ @import("kimi_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("glm_loop_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
+    _ = .{ @import("kimi_metal.zig"), @import("ling_metal.zig"), @import("nemochonk_metal.zig"), @import("muse_glimmer_metal.zig"), @import("glm_loop_metal.zig"), @import("lfm3.zig"), metal_slide, @import("metal_slide_test.zig"), @import("draft_sources_metal_test.zig"), @import("dory_metal.zig"), day0_metal, @import("metal_test.zig"), metal_families };
     _ = .{ flashnext, glm, glm_dsa, qwen27, @import("cache_fit.zig"), metal_admit, @import("resident.zig"), @import("metal_identity.zig"), @import("qwen27_landing.zig"), spill, @import("metal_link.zig"), metal_shared, @import("uocr.zig") };
 }
 

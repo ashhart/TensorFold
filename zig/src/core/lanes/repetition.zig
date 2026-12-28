@@ -1,10 +1,16 @@
 //! Hugging Face repetition processing, once per distinct ID, in FP32 and never rounded back to BF16.
 const std = @import("std");
 
+const short_history = 64;
+const wide_vocab = 65536;
+
 /// The shared host reference: negative values are multiplied by `factor`, others divided, once per distinct ID.
 pub fn apply(a: std.mem.Allocator, values: []f32, factor: f32, ids: []const u32) !void {
     if (!(factor > 0) or !std.math.isFinite(factor)) return error.BadRepetitionPenalty;
-    if (factor == 1) return;
+    if (factor == 1 or ids.len == 0) return;
+    if (ids.len <= short_history and values.len >= wide_vocab and values.len <= std.math.maxInt(u32)) {
+        return applyShort(values, factor, ids);
+    }
     const words = (values.len + 63) / 64;
     const seen = try a.alloc(u64, words);
     defer a.free(seen);
@@ -14,9 +20,63 @@ pub fn apply(a: std.mem.Allocator, values: []f32, factor: f32, ids: []const u32)
         const bit = @as(u64, 1) << @intCast(id % 64);
         if (seen[id / 64] & bit != 0) continue;
         seen[id / 64] |= bit;
-        const v = &values[id];
-        v.* = if (v.* < 0) v.* * factor else v.* / factor;
+        adjust(&values[id], factor);
     }
+}
+
+fn applyShort(values: []f32, factor: f32, ids: []const u32) error{BadHistoryToken}!void {
+    const size = 2 * short_history;
+    const shift: u5 = @intCast(32 - std.math.log2_int(usize, size));
+    var seen: [size]u32 = @splat(0);
+    for (ids) |id| {
+        if (id >= values.len) return error.BadHistoryToken;
+        // One-based keys reserve zero for empty; this table is at most half full.
+        const key = id + 1;
+        var slot: usize = (id *% 0x9e3779b9) >> shift;
+        while (seen[slot] != 0 and seen[slot] != key) slot = (slot + 1) % size;
+        if (seen[slot] == key) continue;
+        seen[slot] = key;
+        adjust(&values[id], factor);
+    }
+}
+
+fn adjust(value: *f32, factor: f32) void {
+    value.* = if (value.* < 0) value.* * factor else value.* / factor;
+}
+
+test "repetition: short wide history applies without scratch allocation" {
+    const a = std.testing.allocator;
+    const values = try a.alloc(f32, wide_vocab);
+    defer a.free(values);
+    @memset(values, 0.1);
+    values[0] = -0.0;
+    values[1] = -1.25;
+    values[wide_vocab - 1] = 3.5;
+    var ids: [short_history + 1]u32 = undefined;
+    for (ids[0..60], 0..) |*id, i| id.* = @intCast(i * 967);
+    ids[60..64].* = .{ 1, 0, wide_vocab - 1, wide_vocab - 1 };
+    ids[64] = 1;
+    const factor: f32 = 1.1;
+    const expected = try a.dupe(f32, values);
+    defer a.free(expected);
+    for (ids[0..short_history], 0..) |id, i| {
+        if (std.mem.indexOfScalar(u32, ids[0..i], id) != null) continue;
+        expected[id] = if (expected[id] < 0) expected[id] * factor else expected[id] / factor;
+    }
+    var without_scratch = std.heap.FixedBufferAllocator.init(&.{});
+    try apply(without_scratch.allocator(), values, factor, ids[0..short_history]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(expected), std.mem.sliceAsBytes(values));
+    try std.testing.expectError(error.OutOfMemory, apply(without_scratch.allocator(), values, factor, &ids));
+}
+
+test "repetition: short wide history validates in order" {
+    const a = std.testing.allocator;
+    const values = try a.alloc(f32, wide_vocab);
+    defer a.free(values);
+    @memset(values, 5.0);
+    try std.testing.expectError(error.BadHistoryToken, apply(a, values, 2, &.{ 1, wide_vocab, 2 }));
+    try std.testing.expectEqual(@as(f32, 2.5), values[1]);
+    try std.testing.expectEqual(@as(f32, 5), values[2]);
 }
 
 test "repetition: sign, zero, duplicates, prompt-only IDs and identity" {

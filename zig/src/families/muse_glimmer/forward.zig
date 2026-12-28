@@ -5,6 +5,7 @@ const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const exl3 = @import("exl3.zig");
 const exl3_fuse = @import("exl3_fuse.zig");
+const exl3_rows = @import("exl3_rows.zig");
 const State = @import("state.zig").State;
 const round = @import("round.zig");
 const dflash2 = @import("dflash2.zig");
@@ -65,10 +66,11 @@ inline fn denseLinear(
     y: kernels.Ref,
     f32_out: bool,
     a: kernels.DenseArgs,
+    cap: u32,
 ) void {
     switch (lin) {
         .bf16 => |w| k.dense(e, x, w, y, f32_out, a),
-        .exl3 => |em| ex.?.encodeExl3(e, em, x, y, f32_out, a),
+        .exl3 => |em| ex.?.encodeExl3Rows(e, em, x, y, f32_out, a, cap),
     }
 }
 
@@ -88,6 +90,8 @@ pub fn encode(
     const Q = c.qDim();
     const KV = c.kvDim();
     const sm_scale = c.smScale();
+    // EXL3 launch rows: a verify pass of 5+ streams (65+ rows) runs 64 at a time to keep solo bits (#12100).
+    const cap = exl3_rows.piece(rows, exl3_rows.exact(sc.single_slot, opt.logits_rows));
 
     // 1. Embedding lookup + weightless RMSNorm -> sc.h
     k.embedRmsNorm(e, sc.ref("ids"), m.embed, sc.ref("h"), .{
@@ -191,7 +195,7 @@ pub fn encode(
                 .{ .lin = lay.v_proj, .y = sc.ref("v"), .n = KV, .y_stride = KV },
                 .{ .lin = lay.gate_proj, .y = sc.ref("g"), .n = Q, .y_stride = Q },
             };
-            opt.exl3_gpu.?.encodeGroup(k, e, sc.ref("x"), &qkvg, rows, H, H, lay.shared_qkvg_suh);
+            opt.exl3_gpu.?.encodeGroupRows(k, e, sc.ref("x"), &qkvg, rows, H, H, lay.shared_qkvg_suh, cap);
         }
         sync(e);
         // QK-norm + qk_scale on Q + RoPE (when theta > 0) + KV cache store
@@ -316,7 +320,7 @@ pub fn encode(
         sync(e);
 
         // O projection -> sc.o
-        denseLinear(opt.exl3_gpu, k, e, sc.ref("attn_out"), lay.o_proj, sc.ref("o"), false, .{ .K = Q, .N = H, .rows = rows, .x_stride = Q, .y_stride = H });
+        denseLinear(opt.exl3_gpu, k, e, sc.ref("attn_out"), lay.o_proj, sc.ref("o"), false, .{ .K = Q, .N = H, .rows = rows, .x_stride = Q, .y_stride = H }, cap);
         sync(e);
 
         // Fused post-attention Gemma RMSNorm + residual add into sc.h + pre-FFN Gemma RMSNorm -> sc.x
@@ -347,14 +351,14 @@ pub fn encode(
                 .{ .lin = lay.mlp_gate, .y = sc.ref("mlp_gate"), .n = I, .y_stride = I },
                 .{ .lin = lay.mlp_up, .y = sc.ref("mlp_up"), .n = I, .y_stride = I },
             };
-            opt.exl3_gpu.?.encodeGroup(k, e, sc.ref("x"), &gu, rows, H, H, lay.shared_gu_suh);
+            opt.exl3_gpu.?.encodeGroupRows(k, e, sc.ref("x"), &gu, rows, H, H, lay.shared_gu_suh, cap);
             sync(e);
             k.swiglu(e, sc.ref("mlp_gate"), sc.ref("mlp_up"), sc.ref("mlp_act"), rows * I);
         }
         sync(e);
 
         // MLP down projection -> sc.o
-        denseLinear(opt.exl3_gpu, k, e, sc.ref("mlp_act"), lay.mlp_down, sc.ref("o"), false, .{ .K = I, .N = H, .rows = rows, .x_stride = I, .y_stride = H });
+        denseLinear(opt.exl3_gpu, k, e, sc.ref("mlp_act"), lay.mlp_down, sc.ref("o"), false, .{ .K = I, .N = H, .rows = rows, .x_stride = I, .y_stride = H }, cap);
         sync(e);
 
         // Fused post-FFN Gemma RMSNorm + residual add + optional DFlash-2 tap + next layer input_norm
@@ -429,7 +433,7 @@ pub fn encode(
             .rows = lrows,
             .x_stride = H,
             .y_stride = lstride,
-        });
+        }, cap);
     }
     if (opt.drafter) |dr| {
         dr.encodeContextFc(k, e, rows);

@@ -72,28 +72,36 @@ fn repack(a: Allocator, words: Tensor, n: usize, bits: u8, wider: u8) Allocator.
     const k = from_row * 32 / bits;
     const to_row = k * wider / 32;
     const out = try a.alloc(u8, n * to_row * 4);
-    @memset(out, 0);
     const mask: u64 = (@as(u64, 1) << @intCast(bits)) - 1;
-    for (0..n) |row| for (0..k) |c| {
-        const code = codeAt(words.bytes, row * from_row, c * bits) & mask;
-        const bit = c * wider;
-        const at = row * to_row + (bit >> 5);
-        const v = code << @intCast(bit & 31);
-        orWord(out, at, @truncate(v));
-        if ((bit & 31) + wider > 32) orWord(out, at + 1, @truncate(v >> 32));
-    };
+    const read_shift: u6 = @intCast(bits);
+    var src = words.bytes;
+    var dst: []u8 = out;
+    var input: u64 = 0;
+    var output: u64 = 0;
+    var have: u6 = 0;
+    var fill: u6 = 0;
+    // Whole-word rows let both bit streams run continuously across row boundaries.
+    for (0..n * k) |_| {
+        if (have < bits) {
+            input |= @as(u64, std.mem.readInt(u32, src[0..4], .little)) << have;
+            src = src[4..];
+            have += 32;
+        }
+        output |= (input & mask) << fill;
+        input >>= read_shift;
+        have -= read_shift;
+        fill += @intCast(wider);
+        if (fill >= 32) {
+            std.mem.writeInt(u32, dst[0..4], @truncate(output), .little);
+            dst = dst[4..];
+            output >>= 32;
+            fill -= 32;
+        }
+    }
     var t = words;
     t.shape[r - 1] = to_row;
     t.bytes = out;
     return t;
-}
-
-/// The (unmasked) code starting `bit` bits into the row of words beginning at word `base`.
-fn codeAt(bytes: []const u8, base: usize, bit: usize) u64 {
-    const at = base + (bit >> 5);
-    const lo: u64 = std.mem.readInt(u32, bytes[4 * at ..][0..4], .little);
-    const hi: u64 = if ((bit & 31) != 0 and 4 * (at + 2) <= bytes.len) std.mem.readInt(u32, bytes[4 * (at + 1) ..][0..4], .little) else 0;
-    return (lo | hi << 32) >> @intCast(bit & 31);
 }
 
 fn orWord(bytes: []u8, at: usize, v: u32) void {
@@ -260,6 +268,19 @@ test "a stack of experts widens row for row" {
     try testing.expectEqualSlices(usize, &.{ 3, 4, 384 * 5 / 32 }, w.words.shape[0..3]);
     try testing.expectEqualSlices(usize, &.{ 3, 4, 12 }, w.biases.shape[0..3]);
     try expectBits(try dequantized(a, h), try dequantized(a, w));
+}
+
+test "widen writes exact little-endian words from unaligned rows" {
+    var input: [65]u8 align(4) = undefined;
+    @memset(input[1..33], 0xff);
+    @memset(input[33..65], 0xaa);
+    const words = tensor(.u32, &.{ 2, 8 }, input[1..]);
+    const widened = try repack(testing.allocator, words, 2, 4, 5);
+    defer testing.allocator.free(widened.bytes);
+    for (0..8) |i| {
+        try testing.expectEqualSlices(u8, &.{ 0xef, 0xbd, 0xf7, 0xde, 0x7b }, widened.bytes[5 * i ..][0..5]);
+        try testing.expectEqualSlices(u8, &.{ 0x4a, 0x29, 0xa5, 0x94, 0x52 }, widened.bytes[40 + 5 * i ..][0..5]);
+    }
 }
 
 test "the same width is returned as it is" {

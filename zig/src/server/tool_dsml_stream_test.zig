@@ -128,6 +128,8 @@ test "DSML calls stream the whole reply's arguments at every byte boundary" {
             }), "\n", "\n\u{3000} \t"),
             // a single string parameter
             try block(a, sp, &.{try invoke(a, sp, "lookup", &.{.{ "q", true, "only" }})}),
+            // a string holding the invoke's and the block's own closers is the string's text
+            try block(a, sp, &.{try invoke(a, sp, "lookup", &.{.{ "q", true, try std.mem.concat(a, u8, &.{ "a", sp.invoke_close, sp.close, "b" }) }})}),
         };
         for (texts) |text| {
             const want = try whole(a, tools, text);
@@ -227,7 +229,6 @@ pub fn lateBreaks(a: Allocator, sp: *const Spelling) ![]const []const u8 {
         &.{ first, sp.close }, // the block closed with its invoke open
         &.{ first, other_invoke.invoke_close, sp.close }, // another spelling's invoke closer
         &.{ first, "x", sp.param_open, "n", q, "b", sp.param_close, sp.invoke_close, sp.close }, // text between parameters
-        &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q", q, "a", sp.invoke_close, "b", sp.param_close, sp.invoke_close, sp.close },
         &.{ sp.open, sp.invoke_open, "lookup\">", other.param_open, "q", q, "a", other.param_close, sp.invoke_close, sp.close },
         &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q", q, "a", other.param_close, other_invoke.invoke_close, other.close },
     }) |parts| try out.append(a, try std.mem.concat(a, u8, parts));

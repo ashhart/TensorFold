@@ -107,6 +107,22 @@ test "CUDA pool after warmup: borrowed caches, promises, live and retained pages
     try t.expect(old.closed and l.attached and l.pages == &next);
 }
 
+test "boot profile: attaching a CUDA family's planned KV pages is a kv_pool_alloc span" {
+    const boot = @import("profile").boot_profile;
+    const Family = struct {
+        pub fn attach(_: *anyopaque, more: u32, pages: usize) !void {
+            if (more != 1 or pages != 4) return error.WrongPlan;
+        }
+    };
+    boot.enable(t.io, std.Io.Clock.awake.now(t.io).toNanoseconds());
+    defer boot.disable();
+    var family: u8 = 0;
+    var problem: []const u8 = "";
+    const planned: kv.Plan = .{ .lanes = 2, .snaps = 0, .copied = 0, .pages = 4 };
+    try t.expect(try @import("cuda_kv_pool.zig").attach(Family, t.allocator, &family, planned, null, &problem));
+    try t.expectEqual(@as(u32, 1), boot.ready().?.phases.get(.kv_pool_alloc).calls);
+}
+
 const Probe = struct {
     calls: u32 = 0,
     synchronized: bool = false,

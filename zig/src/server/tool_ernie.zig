@@ -4,6 +4,7 @@ const json = @import("json");
 const tool_params = @import("tool_params.zig");
 const reply_text = @import("reply_text.zig");
 const reply_code = @import("reply_code.zig");
+const tool_closers = @import("tool_closers.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -44,8 +45,23 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
             .outside => {},
         }
         const body = at + open.len;
-        const e = std.mem.indexOfPos(u8, text, body, close) orelse {
-            if (!finished and ours(text[body..])) end = at;
+        const mine = ours(text[body..]);
+        // an invoke block's closer is the first outside its values (one inside a value is text); prose's the first
+        const closed = if (mine) tool_closers.found(tool_closers.pastValues(text, body, close, param, param_end, finished)) else std.mem.indexOfPos(u8, text, body, close);
+        // prose naming the opener: a nearer one claims the closer, as tool_parse_bounds.openedBefore reads it
+        if (!mine) if (std.mem.indexOfPos(u8, text, body, open)) |near| if (closed == null or near < closed.?) {
+            switch (readCode(&code, text, body, near, finished)) {
+                .read => at = near,
+                .pending => {
+                    if (oursFrom(text, at)) end = at;
+                    break;
+                },
+                .past => |to| at = std.mem.indexOfPos(u8, text, to, open) orelse break,
+            }
+            continue;
+        };
+        const e = closed orelse {
+            if (!finished and mine) end = at;
             break;
         };
         const was = pos;

@@ -128,3 +128,29 @@ test "muse_glimmer nvfp4 assistant: W4A16_NVFP4 parses and accounts 1.74 GiB; ot
         try t.expectError(error.UnsupportedDtype, df2_cfg.DConfig.parse(t.allocator, bad));
     }
 }
+
+test "muse_glimmer assistant logit scale: 1.0 and no softcap for every format unless the assistant sets its own" {
+    for ([_][]const u8{
+        \\null
+        ,
+        \\{"quant_method":"fractional_q4","bits":4,"group_size":256,"format":"packed"}
+        ,
+        \\{"quant_method":"modelopt","quant_algo":"W4A16_NVFP4","group_size":16,"kv_cache_quant_algo":null}
+        ,
+    }) |q| {
+        const json = try assistantJson(t.allocator, q);
+        defer t.allocator.free(json);
+        const dc = try df2_cfg.DConfig.parse(t.allocator, json);
+        try t.expectEqual(@as(f32, 1.0), dc.out_mult);
+        try t.expectEqual(@as(f32, 0.0), dc.softcap);
+    }
+    const own = try std.mem.replaceOwned(u8, t.allocator, assistant, "\"sliding_window\":2048,",
+        \\"sliding_window":2048,"output_multiplier":0.5,"final_logit_softcapping":30,
+    );
+    defer t.allocator.free(own);
+    const with_quant = try std.mem.replaceOwned(u8, t.allocator, own, "{QUANT}", "null");
+    defer t.allocator.free(with_quant);
+    const dc = try df2_cfg.DConfig.parse(t.allocator, with_quant);
+    try t.expectEqual(@as(f32, 0.5), dc.out_mult);
+    try t.expectEqual(@as(f32, 30.0), dc.softcap);
+}

@@ -60,6 +60,10 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
         if (try @import("gguf_refusal.zig").admitPath(a, io, expanded, problem)) return expanded;
         return null;
     }
+    if (@import("tfimage_loader.zig").isTfimage(expanded)) {
+        if (try @import("tfimage_loader.zig").admitPath(a, io, expanded, problem)) return expanded;
+        return null;
+    }
     const at = std.mem.indexOfScalar(u8, model, '@');
     const id = if (at) |i| model[0..i] else model;
     const wanted = if (at) |i| model[i + 1 ..] else null;

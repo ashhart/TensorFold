@@ -222,6 +222,33 @@ fn scripted(cached: u32, left: bool) !void {
     try std.testing.expectEqual(@as(u64, 2), srv.metrics.latency.n);
 }
 
+test "boot profile: a start's listener, ready call and first reply each reach the trace, and the done line stays" {
+    const boot_trace = @import("boot_trace.zig");
+    var capture: Capture = .{};
+    capture.start();
+    defer capture.deinit();
+    Clock.ns = 8_250_000_000;
+    boot_trace.start(Clock.io(), 8_000_000_000, true, 0);
+    defer boot_trace.stop();
+    Clock.ns = 9_000_000_000;
+    (try @import("listener.zig").Listener.open(.{ .ip4 = .loopback(0) })).close();
+    @import("startup_receipt.zig").ready(8080);
+    try std.testing.expectEqualStrings("[tensorfold] boot 1000.000 ms: cli_parse 250.000, server_bind 0.000, other 750.000\n", capture.bytes.items);
+    capture.bytes.clearRetainingCapacity();
+    Clock.ns = 10_000_000_000;
+    var script: Script = .{ .first = 10_384_000_000 };
+    var tt: helpers = .{};
+    const srv = try server.Server.init(std.testing.allocator, Clock.io(), script.engine(), text(&tt), .{ .served_name = "test", .model_ids = &.{"test"}, .enable_thinking = false, .tool_id_key = fixedIds() }, null);
+    defer srv.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var output: Output = .{ .end = 10_500_000_000 };
+    _ = try request(srv, arena.allocator(), "chatcmpl-test", &output);
+    try std.testing.expect(std.mem.startsWith(u8, capture.bytes.items, "[tensorfold] boot first_token 384.000 ms (request at 2000.000 ms, token at 2384.000 ms)\n[tensorfold] done chatcmpl-test "));
+    try std.testing.expect(std.mem.indexOf(u8, capture.bytes.items, " ttft=0.384 ") != null);
+    try std.testing.expect(!capture.failed);
+}
+
 test "done times: normal request keeps every existing field and appends its own seconds" {
     try scripted(0, false);
 }

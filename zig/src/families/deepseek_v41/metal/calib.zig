@@ -23,6 +23,7 @@ pub const Subject = struct {
     limit: u32,
     vocab: u32,
     shape: host.dspark.Shape,
+    exl3: bool = false,
     /// what the measurement did, filled when it ends (null: not wanted)
     report: ?*Report = null,
 };
@@ -136,7 +137,7 @@ pub fn run(gpa: Allocator, io: std.Io, dir: []const u8, k: calib_env.Knobs, want
     };
     return calib_lanes.boot(gpa, io, dev, dir, k, want) catch |e| {
         std.log.warn("dsv41 metal: the draft costs could not be measured ({t}); the default table stands in", .{e});
-        return .{ .costs = try host.costs.defaults(gpa, host.costs.max_rows), .path = null };
+        return .{ .costs = try (if (s.exl3) host.costs.exl3MetalDefaults(gpa, host.costs.max_rows) else host.costs.defaults(gpa, host.costs.max_rows)), .path = null };
     };
 }
 

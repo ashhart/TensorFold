@@ -48,13 +48,15 @@ Coverage includes:
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Bienenelfe-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
-  On CUDA, only Spark2.5 (`spark2_5`) shares whole prompt pages by default, provided there is no usable
-  automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line gives
-  the prefix page and state limits or the reason for using copies.
+  On CUDA, Spark2.5 (`spark2_5`) and Kolibri-1 (`kolibri1`) share prompt pages by default, provided there is
+  no usable automatic SSD store and the cache can hold a page and a state. For an enabled cache the startup line
+  gives the prefix page and state limits or the reason for using copies.
   Both limits come from the copy budget left after stream admission, including any `--prompt-cache-gib`
   setting. The page store keeps sliding windows in that same budget and holds at most 64 states by default.
-  A smaller `--checkpoint-slots` caps the count. Sharing remains opt-in for Kolibri-1 (`kolibri1`) and
-  Kolibri 1.1 (`kolibri1_1`), whose variable-size index blocks need a separate budget calculation.
+  A smaller `--checkpoint-slots` caps the count. Kolibri-1 prices each state's worst-case exact tail (sliding
+  rings and the last partial page, at most five pages), so its turns resume at the saved row, and the startup
+  line says `share by default with exact tails`. Sharing remains opt-in for Kolibri 1.1 (`kolibri1_1`), whose
+  variable-size index blocks have no tail bound.
 
   Spark2.5 keeps automatic SSD spill where available so conversations can resume after a restart. The startup
   line reports `automatic SSD spill (#3619)` when the server chooses that path. Shared pages
@@ -348,10 +350,12 @@ The host tests for this foundation establish lookup/CLI/reporting behavior, not 
 
 ## Four-rank RoCE relay ceiling
 
-`TF_TP_ROCE_RELAY_MAX_KB` sets the largest all-gather shard per rank sent over an enabled four-rank relay.
-It defaults to 64 KiB and accepts integers from 4 to 1024 KiB. Larger gathers use NCCL, including variable-length
-gathers whose stride exceeds the ceiling. `TF_TP_MAILBOX_MAX_KB` still sizes the slots; the effective relay ceiling
-is the smaller of the two limits. Changing the relay ceiling does not resize those slots or change gathered bytes.
+`TF_TP_ROCE_RELAY_MAX_KB` bounds each relay op on an enabled four-rank relay (largest shard per rank per op).
+It defaults to 64 KiB and accepts integers from 4 to 1024 KiB. Single-op gathers larger than the ceiling use NCCL;
+variable-length gathers with strides up to `TF_TP_ROCE_CHUNKED_KB` still run over the relay in slot-sized ops when
+`TF_TP_MAILBOX_MAX_KB` fits `TF_TP_ROCE_RELAY_MAX_KB` (and use NCCL otherwise). `TF_TP_MAILBOX_MAX_KB` still sizes
+the slots; the effective per-op relay ceiling is the smaller of the two limits. Changing the relay ceiling does not
+resize those slots or change gathered bytes.
 
 This setting is read directly by the TP parser, outside the profile registry. Invalid values refuse by name, and
 relay ranks must agree on the value. GLM uses its actual world (`--tp`, or `TF_GLM_WORLD`) and rank for relay validation, so a four-rank

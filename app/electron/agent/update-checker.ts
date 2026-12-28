@@ -15,9 +15,38 @@ interface ParsedFeed {
   signature: string | null
   signaturePayload: string
   automaticUpdate: AppUpdateStatus['automaticUpdate']
+  publishedAt: unknown
+  expiresAt: unknown
 }
 
 export const MAX_UPDATE_MANIFEST_BYTES = 512 * 1024
+const DAY_MS = 24 * 60 * 60 * 1000
+/** A signed manifest without an expiry is accepted for this long after its signed publish time. */
+export const MAX_UNEXPIRING_MANIFEST_AGE_MS = 90 * DAY_MS
+/** The longest signed validity window (publish to expiry) a manifest may claim. */
+export const MAX_UPDATE_MANIFEST_VALIDITY_MS = 180 * DAY_MS
+const MANIFEST_CLOCK_SKEW_MS = DAY_MS
+
+function manifestTime(value: unknown, label: string): number | null {
+  if (value === undefined || value === null) return null
+  const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN
+  if (!Number.isFinite(ms)) throw new Error(`Update manifest has an invalid ${label} time`)
+  return ms
+}
+
+/** Rejects replayed or stale signed manifests: the signed publish/expiry times must bound the current time. */
+export function assertUpdateManifestFresh(fields: { publishedAt: unknown; expiresAt: unknown }, now = Date.now()): void {
+  const publishedAt = manifestTime(fields.publishedAt, 'publish')
+  const expiresAt = manifestTime(fields.expiresAt, 'expiry')
+  if (publishedAt === null && expiresAt === null) throw new Error('Update manifest is missing a signed publish or expiry time')
+  if (publishedAt !== null && publishedAt > now + MANIFEST_CLOCK_SKEW_MS) throw new Error('Update manifest is dated in the future; check the system clock')
+  if (expiresAt !== null) {
+    if (expiresAt <= now) throw new Error('Update manifest has expired')
+    if (publishedAt !== null && expiresAt - publishedAt > MAX_UPDATE_MANIFEST_VALIDITY_MS) throw new Error('Update manifest validity window is too long')
+    return
+  }
+  if (now - publishedAt! > MAX_UNEXPIRING_MANIFEST_AGE_MS) throw new Error('Update manifest is too old')
+}
 
 function supportedManifestContentType(contentType: string): boolean {
   const mime = contentType.split(';', 1)[0].trim().toLowerCase()
@@ -89,6 +118,8 @@ export interface UpdateCheckDependencies {
   publicKey?: string
   lookup?: PinnedHostResolver
   fetchImpl?: typeof fetch
+  /** Clock used for manifest freshness checks. */
+  now?: () => number
 }
 
 export async function checkUpdateFeed(
@@ -116,6 +147,7 @@ export async function checkUpdateFeed(
   if (!verifyUpdateSignature(parsed, signaturePublicKey)) {
     throw new Error('Update manifest Ed25519 signature verification failed')
   }
+  assertUpdateManifestFresh(parsed, (deps.now ?? Date.now)())
   const newer = compareVersions(parsed.version, currentVersion) > 0
   return {
     state: newer ? 'available' : 'current',
@@ -161,6 +193,8 @@ function parseJsonFeed(text: string): ParsedFeed {
     signature: stringValue(source?.signature ?? source?.ed25519Signature ?? source?.edSignature ?? source?.sparkleEdSignature),
     signaturePayload: canonicalJson(stripSignatureFields(source)),
     automaticUpdate: parseAutomaticUpdate(source?.automaticUpdate),
+    publishedAt: source?.publishedAt ?? source?.published_at,
+    expiresAt: source?.expiresAt ?? source?.expires_at,
   }
 }
 

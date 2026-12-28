@@ -268,11 +268,11 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
         const q = b.qi + r0 * ix.heads * ix.dim * 2;
         const wq = b.wts + r0 * ix.heads * 4;
         const cnt = b.icnt + r0 * 4;
-        // a prompt chunk's rows 8 a block (the same bits, a key read once for 8 rows); a verify window's as before
+        // A prompt chunk shares each key across heads and rows, a long conversation's verify window across heads.
         if (nr > cuda.sparse_index.r8_rows) {
             try x.si.runScoresR8(s, q, b.ixk, wq, cnt, b.scores, sh);
         } else {
-            try x.si.runScores(s, q, b.ixk, wq, cnt, b.scores, sh);
+            try if (ln < index_cuda.long_keys) x.si.runScores(s, q, b.ixk, wq, cnt, b.scores, sh) else x.si.runScoresR1(s, q, b.ixk, wq, cnt, b.scores, sh);
         }
         try x.topk.run(s, b.scores, cnt, b.picks + r0 * window.topk * 4, b.picked + r0 * 4, .{ .rows = nr, .ld = ln, .k = window.topk });
     }

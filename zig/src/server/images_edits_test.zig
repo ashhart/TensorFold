@@ -132,13 +132,13 @@ test "images edits and generations HTTP: Ideogram refuses CFG, Qwen refuses edit
     try t.expect(std.mem.startsWith(u8, r2, "HTTP/1.1 400 "));
     try t.expectEqual(@as(usize, 0), id_stub.calls);
 
-    const r3 = try dispatch(&id_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgo=\",\"size\":\"512x512\",\"guidance\":1,\"negative_prompt\":\"  \"}");
+    const r3 = try dispatch(&id_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC\",\"size\":\"512x512\",\"guidance\":1,\"negative_prompt\":\"  \"}");
     defer gpa.free(r3);
     try t.expect(std.mem.startsWith(u8, r3, "HTTP/1.1 200 "));
     try t.expectEqual(@as(usize, 1), id_stub.calls);
     try t.expectEqual(@as(usize, 1), id_stub.last_refs);
 
-    const r4 = try dispatch(&id_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgo=\",\"guidance\":1.0000000001}");
+    const r4 = try dispatch(&id_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC\",\"guidance\":1.0000000001}");
     defer gpa.free(r4);
     try t.expect(std.mem.startsWith(u8, r4, "HTTP/1.1 400 "));
     try t.expectEqual(@as(usize, 1), id_stub.calls);
@@ -151,8 +151,76 @@ test "images edits and generations HTTP: Ideogram refuses CFG, Qwen refuses edit
     try t.expectEqual(@as(usize, 1), id_stub.calls);
 
     var qi_stub: EditStub = .{ .caps = qi_caps };
-    const r6 = try dispatch(&qi_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgo=\"}");
+    const r6 = try dispatch(&qi_stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"make red\",\"image\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC\"}");
     defer gpa.free(r6);
     try t.expect(std.mem.startsWith(u8, r6, "HTTP/1.1 400 "));
     try t.expectEqual(@as(usize, 0), qi_stub.calls);
+}
+
+test "images edits: malformed references return 400 before engine work and a later edit succeeds" {
+    var stub: EditStub = .{ .caps = id46_caps };
+    for ([_][]const u8{ "bm90IGFuIGltYWdl", "iVBORw0KGgo=", "R0lGODlh", "/9j/" }) |bad| {
+        const body = try std.fmt.allocPrint(gpa, "{{\"prompt\":\"red\",\"image\":\"{s}\"}}", .{bad});
+        defer gpa.free(body);
+        const reply = try dispatch(&stub, "POST /v1/images/edits", "application/json", body);
+        defer gpa.free(reply);
+        try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 400 "));
+        try t.expectEqual(@as(usize, 0), stub.calls);
+    }
+    const reply = try dispatch(&stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"red\",\"image\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC\"}");
+    defer gpa.free(reply);
+    try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 200 "));
+    try t.expectEqual(@as(usize, 1), stub.calls);
+}
+
+test "images edits: reference decode allocation failures remain HTTP 500" {
+    const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    var bytes: [69]u8 = undefined;
+    try std.base64.standard.Decoder.decode(&bytes, b64);
+    const edits = @import("images_edits.zig");
+    var counting = t.FailingAllocator.init(gpa, .{});
+    var counted: errors.Cx = .{ .a = counting.allocator() };
+    try edits.validateReferences(t.io, &counted, &.{&bytes});
+    try t.expect(counting.alloc_index > 0);
+    for (0..counting.alloc_index) |fail_index| {
+        var failing = t.FailingAllocator.init(gpa, .{ .fail_index = fail_index });
+        var cx: errors.Cx = .{ .a = failing.allocator() };
+        const outcome = edits.validateReferences(t.io, &cx, &.{&bytes});
+        try t.expect(failing.has_induced_failure);
+        var conn = try Conn.init(gpa, -1, "test");
+        defer conn.deinit();
+        conn.version = "HTTP/1.1";
+        var wire: std.ArrayList(u8) = .empty;
+        defer wire.deinit(gpa);
+        conn.write_hooks = .{ .ctx = &wire, .write = captureReply };
+        var reply_arena = std.heap.ArenaAllocator.init(gpa);
+        defer reply_arena.deinit();
+        if (outcome) |_| return error.ExpectedAllocationFailure else |e| images.refused(&conn, reply_arena.allocator(), &cx, "images-test", e);
+        try t.expectEqualStrings("HTTP/1.1 500 ", wire.items[0..@min(13, wire.items.len)]);
+        try t.expectError(error.OutOfMemory, outcome);
+    }
+    var stub: EditStub = .{ .caps = id46_caps };
+    const reply = try dispatch(&stub, "POST /v1/images/edits", "application/json", "{\"prompt\":\"red\",\"image\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC\"}");
+    defer gpa.free(reply);
+    try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 200 "));
+    try t.expectEqual(@as(usize, 1), stub.calls);
+}
+
+test "images edits: CMYK JPEG is HTTP 400 before engine submission" {
+    const raw = try std.Io.Dir.cwd().readFileAlloc(t.io, "zig/tests/fixtures/picture/edges.json", gpa, .limited(4 << 20));
+    defer gpa.free(raw);
+    const fixture = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
+    defer fixture.deinit();
+    for (fixture.value.object.get("cases").?.array.items) |entry| {
+        if (!std.mem.eql(u8, entry.object.get("name").?.string, "jpeg_cmyk")) continue;
+        const body = try std.fmt.allocPrint(gpa, "{{\"prompt\":\"red\",\"image\":\"{s}\"}}", .{entry.object.get("b64").?.string});
+        defer gpa.free(body);
+        var stub: EditStub = .{ .caps = id46_caps };
+        const reply = try dispatch(&stub, "POST /v1/images/edits", "application/json", body);
+        defer gpa.free(reply);
+        try t.expect(std.mem.startsWith(u8, reply, "HTTP/1.1 400 "));
+        try t.expectEqual(@as(usize, 0), stub.calls);
+        return;
+    }
+    return error.MissingCmykFixture;
 }

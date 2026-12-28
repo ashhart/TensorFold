@@ -212,7 +212,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Block-FP8 pairs (W8A16) at NVFP4's decode/prompt tile: `act` bf16, `out` fp32; the shared slot is skipped.
         pub fn fp8(k: *const Kernels, stream: cuda.Stream, picks: u64, x: u64, layer: cuda.experts.Layer, plan: cuda.grouped.Plan, pairs: usize, n: usize, out: u64, act: u64, slot_n: usize, world: usize) !void {
-            if (layer.format != .fp8g) return error.UnsupportedQuantization;
+            if (layer.format != .fp8g or k.fp8.fns[0][0].handle == null) return error.UnsupportedQuantization;
             const routed_only = k.forms.routed_plan and world == 1;
             const e = experts_n + @as(usize, @intFromBool(!routed_only));
             const item_pairs = pairs - @as(usize, @intFromBool(routed_only)) * n;

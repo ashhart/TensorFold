@@ -554,6 +554,14 @@ pub fn run(gpu: check.Gpu, opt: shard.Options) !void {
     const q35_taps = try @import("contract_qwen35_tap.zig").Group.create(a, gpu, s, q35_mod, &kernels);
     defer q35_taps.destroy();
 
+    const nvfp4 = try @import("contract_volta_nvfp4.zig").Group.create(a, gpu, s, &kernels);
+    defer nvfp4.destroy();
+
+    const qmmf_volta = try @import("contract_volta_qmmf.zig").Group.create(a, gpu, s, &kernels);
+    defer qmmf_volta.destroy();
+    const sioq_hsq4 = try @import("contract_sioq_hsq4.zig").Set.init(gpu, s, a, &kernels);
+    defer sioq_hsq4.deinit();
+
     const sh = opt.effectiveShard();
     var t_start: i96 = t0;
     var listed: usize = 0;

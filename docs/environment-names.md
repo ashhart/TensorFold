@@ -270,6 +270,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_PREFILL_POLICY` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_SHARE` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_TOKENS` | release, tool, test | other |
+| `TENSORFOLD_PREFIX_TREE` | release, tool, test | other |
+| `TENSORFOLD_PREFIX_TREE_PAGES` | release, tool, test | other |
 | `TENSORFOLD_PREFIX_WAIT_MS` | release, tool, test | other |
 | `TENSORFOLD_PRESSURE_CACHE_PERCENT` | release, tool, test | other |
 | `TENSORFOLD_PRIORITY_AGE_MS` | release, tool, test | other |
@@ -302,6 +304,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_BF16_MATVEC_OUTPUTS` | release, tool, test | other |
 | `TF_BODY_FIXTURE` | release, tool, test | loads |
 | `TF_BODY_GATE_DUMP` | release, tool, test | logs-content |
+| `TF_BOOT_TRACE` | release, tool | logs |
 | `TF_CACHE_EVICT` | release, tool, test | other |
 | `TF_CACHE_WHY` | release, tool, test | other |
 | `TF_CANONICAL_ROPE` | release, tool, test | other |
@@ -569,6 +572,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
+| `TF_SESSION_AUTO_PARK_MS` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.
 It defaults to `0`. `TF_DSV41_PREPARED_KEY` selects one 64-digit hexadecimal folder key; without it exactly one

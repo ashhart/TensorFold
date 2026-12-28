@@ -2,6 +2,8 @@
 #include <metal_stdlib>
 using namespace metal;
 struct Pick { uint token, nonfinite; };
+// Integer order of a finite bf16 logit word: both zeros at 0x8000, every finite key above the 0x0080 of -inf.
+inline uint tf_round_key(uint u) { return (u & 0x8000u) ? (0x10000u - u) : (u ^ 0x8000u); }
 struct Argmax { uint rows, vocab, stride; };
 struct Match { uint rows, vocab, budget, eos_count; };
 struct Result {
@@ -14,16 +16,19 @@ kernel void tf_round_bf16_argmax(const device ushort* logits [[buffer(0)]],
                                  constant Argmax& p [[buffer(2)]],
                                  uint row [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_threadgroup]]) {
-  threadgroup float values[256];
+  threadgroup uint values[256];
   threadgroup uint ids[256], masks[256];
-  float best = -INFINITY;
+  uint best = 0u;
   uint id = 0xffffffffu, mask = 0;
   for (ulong token = lane; token < p.vocab; token += 256) {
-    const float value = as_type<float>(uint(logits[ulong(row) * p.stride + token]) << 16);
-    if (!isfinite(value)) mask |= isnan(value) ? 1u : value > 0 ? 2u : 4u;
-    else if (id == 0xffffffffu || value > best || (value == best && token < id)) {
-      best = value;
-      id = uint(token);
+    const uint u = uint(logits[ulong(row) * p.stride + token]);
+    if ((u & 0x7f80u) == 0x7f80u) mask |= (u & 0x7fffu) > 0x7f80u ? 1u : (u & 0x8000u) == 0u ? 2u : 4u;
+    else {
+      const uint value = tf_round_key(u);
+      if (id == 0xffffffffu || value > best || (value == best && token < id)) {
+        best = value;
+        id = uint(token);
+      }
     }
   }
   values[lane] = best;
@@ -32,7 +37,7 @@ kernel void tf_round_bf16_argmax(const device ushort* logits [[buffer(0)]],
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint step = 128; step > 0; step >>= 1) {
     if (lane < step) {
-      const float other = values[lane + step];
+      const uint other = values[lane + step];
       const uint other_id = ids[lane + step];
       if (other > values[lane] || (other == values[lane] && other_id < ids[lane])) {
         values[lane] = other;
@@ -45,7 +50,7 @@ kernel void tf_round_bf16_argmax(const device ushort* logits [[buffer(0)]],
   if (lane == 0) picks[row] = { masks[0] != 0 ? 0xffffffffu : ids[0], masks[0] };
 }
 // tf_round_bf16_argmax with a row on every core: the largest finite value, then the lowest token, chunk by chunk.
-struct ChunkBest { float value; uint token, mask; };
+struct ChunkBest { uint value, token, mask; };
 constant constexpr uint CHUNK_STEPS = 32, CHUNK_TOKENS = 32 * CHUNK_STEPS;
 kernel void tf_round_pick_chunks(const device ushort* logits [[buffer(0)]],
                                  device ChunkBest* out [[buffer(1)]],
@@ -53,19 +58,22 @@ kernel void tf_round_pick_chunks(const device ushort* logits [[buffer(0)]],
                                  uint2 place [[threadgroup_position_in_grid]],
                                  ushort lane [[thread_index_in_simdgroup]]) {
   const uint chunk = place.x, row = place.y, chunks = (p.vocab + CHUNK_TOKENS - 1) / CHUNK_TOKENS;
-  float best = -INFINITY;
+  uint best = 0u;
   uint id = 0xffffffffu, mask = 0;
   for (uint step = 0; step < CHUNK_STEPS; step++) {
     const uint token = chunk * CHUNK_TOKENS + step * 32 + lane;
     if (token >= p.vocab) break;
-    const float value = as_type<float>(uint(logits[ulong(row) * p.stride + token]) << 16);
-    if (!isfinite(value)) mask |= isnan(value) ? 1u : value > 0 ? 2u : 4u;
-    else if (id == 0xffffffffu || value > best) {
-      best = value;
-      id = token;
+    const uint u = uint(logits[ulong(row) * p.stride + token]);
+    if ((u & 0x7f80u) == 0x7f80u) mask |= (u & 0x7fffu) > 0x7f80u ? 1u : (u & 0x8000u) == 0u ? 2u : 4u;
+    else {
+      const uint value = tf_round_key(u);
+      if (id == 0xffffffffu || value > best) {
+        best = value;
+        id = token;
+      }
     }
   }
-  const float top = simd_max(best);
+  const uint top = simd_max(best);
   const uint who = simd_min(best == top && id != 0xffffffffu ? id : 0xffffffffu);
   const uint masks = simd_or(mask);
   if (lane == 0) out[row * chunks + chunk] = {top, who, masks};
@@ -76,7 +84,7 @@ kernel void tf_round_pick_rows(const device ChunkBest* chunks_best [[buffer(0)]]
                                uint row [[threadgroup_position_in_grid]],
                                ushort lane [[thread_index_in_simdgroup]]) {
   const uint chunks = (p.vocab + CHUNK_TOKENS - 1) / CHUNK_TOKENS;
-  float best = -INFINITY;
+  uint best = 0u;
   uint id = 0xffffffffu, mask = 0;
   for (uint chunk = lane; chunk < chunks; chunk += 32) {
     const ChunkBest other = chunks_best[row * chunks + chunk];
@@ -86,7 +94,7 @@ kernel void tf_round_pick_rows(const device ChunkBest* chunks_best [[buffer(0)]]
       id = other.token;
     }
   }
-  const float top = simd_max(best);
+  const uint top = simd_max(best);
   const uint who = simd_min(best == top && id != 0xffffffffu ? id : 0xffffffffu);
   const uint masks = simd_or(mask);
   if (lane == 0) picks[row] = { masks != 0 ? 0xffffffffu : who, masks };

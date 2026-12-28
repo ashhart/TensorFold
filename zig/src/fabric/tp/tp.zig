@@ -83,11 +83,8 @@ pub const Session = struct {
         }
         try s.agreeVar(&b);
         cuda.p2p_report.afterInit(&diag, .{ .lib = &s.lib, .comm = s.nccl.comm, .d = d }); // after the probes' NCCL calls
-        s.plan = planlink.PlanLink.init(cfg.rank, cfg.world, b.releasePlan());
+        s.plan = planlink.PlanLink.of(&cfg, b.releasePlan(), if (s.roce != null or s.roce_multi != null) roce_cpu else null);
         errdefer s.plan.close();
-        s.plan.spin_ns = cfg.plan_spin_ns;
-        s.plan.pin = cfg.plan_pin;
-        s.plan.avoid = if (s.roce != null or s.roce_multi != null) roce_cpu else null;
         if (cfg.failfast) {
             s.fate = Fate.init(cfg, b.release());
             errdefer s.fate.?.close();
@@ -226,6 +223,7 @@ test {
     _ = mailbox;
     _ = roce_verbs;
     _ = roce_pick;
+    _ = @import("roce_pick_relay_test.zig");
     _ = planlink;
     _ = @import("roce_guard.zig");
     _ = @import("roce_multi_guard.zig");

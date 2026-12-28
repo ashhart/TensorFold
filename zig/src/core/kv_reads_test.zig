@@ -28,11 +28,16 @@ fn scalar(cache: *const kv.Cache, q: []const f32, slots: []const u32, output: []
 }
 
 test "shared BF16 reads preserve every bit of independent sparse attention with partial overlap" {
+    try checkShared(16);
+    try checkShared(67);
+}
+
+fn checkShared(comptime dim: usize) !void {
     const a = t.allocator;
-    var c = try kv.Cache.init(a, .{ .lanes = 8, .prompt_capacity = 64, .round_capacity = 1, .kv_heads = 2, .head_dim = 16 });
+    var c = try kv.Cache.init(a, .{ .lanes = 8, .prompt_capacity = 64, .round_capacity = 1, .kv_heads = 2, .head_dim = dim });
     defer c.deinit();
-    var keys: [64 * 32]u16 = undefined;
-    var vals: [64 * 32]u16 = undefined;
+    var keys: [64 * 2 * dim]u16 = undefined;
+    var vals: [64 * 2 * dim]u16 = undefined;
     var rand = std.Random.DefaultPrng.init(470);
     const g = rand.random();
     for (&keys, &vals) |*k, *v| {
@@ -41,10 +46,10 @@ test "shared BF16 reads preserve every bit of independent sparse attention with 
     }
     try c.appendPrompt(&@as([64]u32, @splat(1)), &keys, &vals);
     const round = try kv.beginBits(&c, 255);
-    for (0..8) |i| try c.put(round, i, @intCast(i), keys[i..][0..32], vals[i..][0..32]);
+    for (0..8) |i| try c.put(round, i, @intCast(i), keys[i..][0 .. 2 * dim], vals[i..][0 .. 2 * dim]);
     const view = try c.current(round);
-    var q: [8 * 16]f32 = undefined;
-    var expected: [8 * 16]f32 = undefined;
+    var q: [8 * dim]f32 = undefined;
+    var expected: [8 * dim]f32 = undefined;
     var sets: [8][65]u32 = undefined;
     var entries: [8]read.Selection = undefined;
     for (0..48) |trial| {
@@ -58,7 +63,7 @@ test "shared BF16 reads preserve every bit of independent sparse attention with 
             }
             sets[i][n] = @intCast(64 + i);
             entry.* = .{ .lane = @intCast(i), .slots = sets[i][0 .. n + 1] };
-            scalar(&c, q[i * 16 ..][0..16], entry.slots, expected[i * 16 ..][0..16]);
+            scalar(&c, q[i * dim ..][0..dim], entry.slots, expected[i * dim ..][0..dim]);
         }
         const result = try kv.attendShared(a, &c, view, 1, &q, &entries, 0.5);
         defer a.free(result.output);
@@ -66,7 +71,7 @@ test "shared BF16 reads preserve every bit of independent sparse attention with 
         if (trial == 0) {
             try t.expectEqual(@as(u64, 520), result.traffic.requested);
             try t.expectEqual(@as(u64, 72), result.traffic.visited);
-            try t.expectEqual(@as(u64, 28672), result.traffic.avoided_bytes);
+            try t.expectEqual(@as(u64, 448 * dim * 4), result.traffic.avoided_bytes);
         }
     }
     try c.abort(round);

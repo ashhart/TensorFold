@@ -15,4 +15,27 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
     agreement.addImport("cuda_kernels", kernels);
     agreement.addImport("checkpoint_names", names);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = agreement })).step);
+
+    const cli_step = b.step("test-image-cli-host", "CLI image build/inspect/verify and live serve .tfimage loader without a GPU");
+    for ([_]std.builtin.OptimizeMode{ optimize, .safe }, 0..) |mode, i| {
+        if (i == 1 and mode == optimize) continue;
+        const cmd_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/cli/image_cmd_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+        });
+        cli_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cmd_mod })).step);
+
+        const core = b.createModule(.{ .root_source_file = b.path("zig/qwen27_gguf_core.zig"), .target = b.graph.host, .optimize = mode });
+        const cfg = b.createModule(.{ .root_source_file = b.path("zig/src/core/checkpoint_config.zig"), .target = b.graph.host, .optimize = mode });
+        const serve_mod = b.createModule(.{
+            .root_source_file = b.path("zig/src/server/tfimage_serve_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "checkpoint_config", .module = cfg } },
+        });
+        cli_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = serve_mod })).step);
+    }
 }

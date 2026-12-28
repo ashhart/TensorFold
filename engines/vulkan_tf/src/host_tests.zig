@@ -5,6 +5,7 @@ test {
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
+    _ = @import("coopmat_gate.zig");
     _ = @import("day0_admit_test.zig");
     _ = @import("day0_spv_test.zig");
     _ = @import("day0_tuner_test.zig");

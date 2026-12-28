@@ -49,6 +49,37 @@ test "mapped NVFP4 rows preserve every nibble and scale encoding in reordered re
     try t.gather(&.{}, &.{});
 }
 
+test "mapped NVFP4 rows match scalar FP32 products across groups, packed bytes and extreme scales" {
+    const width = 512;
+    var codes_mem: [1 + 256 * width / 2]u8 align(16) = undefined;
+    var scales_mem: [1 + 256 * width / 16]u8 align(16) = undefined;
+    const codes = codes_mem[1..];
+    const scales = scales_mem[1..];
+    for (codes, 0..) |*b, i| b.* = @truncate(i);
+    for (scales, 0..) |*b, i| b.* = @truncate(i / (width / 16) + i % (width / 16));
+    const weight = tensor(.u8, 256, width / 2, codes);
+    const scale_tensor = tensor(.f8_e4m3, 256, width / 16, scales);
+    var ids: [257]usize = undefined;
+    for (ids[0..256], 0..) |*id, i| id.* = (i * 73) % 256;
+    ids[256] = ids[2];
+    const magnitudes = [8]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
+    var dest: [1 + ids.len * width]u16 align(16) = undefined;
+    const out = dest[1..];
+    for ([_]f32{ 1.375, -1.375, 0, -0.0, 0x1p-149, std.math.floatMax(f32), @bitCast(@as(u32, 0x42891112)) }) |global| {
+        const table = try Table.init(weight, scale_tensor, global);
+        try table.gather(&ids, out);
+        for (ids, 0..) |id, row| for (0..width) |col| {
+            const packed_byte = codes[id * (width / 2) + col / 2];
+            const nib = (packed_byte >> @as(u3, @intCast((col % 2) * 4))) & 15;
+            const value = if (nib & 8 == 0) magnitudes[nib] else -magnitudes[nib & 7];
+            const factor: f32 = @floatCast(scale(scales[id * (width / 16) + col / 16]));
+            const product: f32 = value * factor;
+            const scaled: f32 = product * global;
+            try std.testing.expectEqual(rounded(scaled), out[row * width + col]);
+        };
+    }
+}
+
 test "a bad row or destination refuses before writing and maps are never aliased" {
     var storage: [128]u8 align(8) = @splat(0x22);
     const scales = [_]u8{ 0x38, 0x40 };

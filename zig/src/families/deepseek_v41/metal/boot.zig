@@ -141,7 +141,7 @@ pub const Boot = struct {
         const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
         const row_split_k = try environment.read(u32, "TF_EXL3_ROW_SPLIT_K", default_split_k);
         const prefill_tensorops: Mode = @fromBackingInt(@intCast(try environment.read(u8, "TF_EXL3_PREFILL_TENSOROPS", 0)));
-        const prefill_ozaki = try environment.read(bool, "TF_EXL3_PREFILL_OZAKI", prefill_tensorops == .off);
+        const prefill_ozaki = try environment.read(bool, "TF_EXL3_PREFILL_OZAKI", true);
         const exl3_reglean = try environment.read(bool, "TF_DSV41_EXL3_REGLEAN", false);
         const fast_decode_on = try environment.read(bool, "TF_EXL3_FAST_DECODE", true);
         const exl3_exact_on = try environment.read(bool, "TF_DSV41_EXL3_EXACT", false);

@@ -56,20 +56,61 @@ inline uint tf_moe_kept(const device float* lg, const device float* bias, consta
   const device float* lg = logits + (size_t)r * a.experts;
   device uint* pick = expert_of + (size_t)r * slots;
   device float* w = weight + (size_t)r * slots;
-  const uint kept = tf_moe_kept(lg, bias, a), gs = a.groups <= 1 ? a.experts : a.experts / a.groups;
+  const uint kept = tf_moe_kept(lg, bias, a), groups = a.groups <= 1 ? 1u : a.groups, gs = a.experts / groups;
   float total = 0.0f;
-  for (uint s = 0; s < a.topk; ++s) {
-    uint best = a.experts;
-    float key = -INFINITY;
-    for (uint e = 0; e < a.experts; ++e) {
-      bool taken = !((kept >> (e / gs)) & 1u);
-      for (uint t = 0; t < s; ++t) taken = taken || pick[t] == e;
-      const float v = tf_moe_choice(lg, bias, e, a.score);
-      if (!taken && (best == a.experts || (TF_CTL == 1 ? v >= key : v > key))) { best = e; key = v; }
+  bool fast = a.topk <= 16;
+  uint best_id[16];
+  float best_key[16];
+  if (fast) {
+    // A NaN key sorts into no place (it beats nothing and is beaten by nothing): the row reruns the scan below
+    bool nan_seen = false;
+    for (uint s = 0; s < a.topk; ++s) { best_id[s] = a.experts; best_key[s] = -INFINITY; }
+    const uint last = a.topk - 1;
+    for (uint g = 0; g < groups; ++g) {
+      if (!((kept >> g) & 1u)) continue;
+      const uint end = (g + 1) * gs;
+      for (uint e = g * gs; e < end; ++e) {
+        const float v = tf_moe_choice(lg, bias, e, a.score);
+        nan_seen = nan_seen || isnan(v);
+        if (best_id[last] != a.experts && !(TF_CTL == 1 ? v >= best_key[last] : v > best_key[last])) continue;
+        uint pos = last;
+        while (pos > 0 && (best_id[pos - 1] == a.experts || (TF_CTL == 1 ? v >= best_key[pos - 1] : v > best_key[pos - 1]))) {
+          best_id[pos] = best_id[pos - 1];
+          best_key[pos] = best_key[pos - 1];
+          --pos;
+        }
+        best_id[pos] = e;
+        best_key[pos] = v;
+      }
     }
-    pick[s] = best;
-    w[s] = tf_moe_sigmoid(lg[best]);
-    total += w[s];
+    fast = !nan_seen;
+  }
+  if (fast) {
+    for (uint s = 0; s < a.topk; ++s) {
+      const uint best = best_id[s];
+      pick[s] = best;
+      w[s] = tf_moe_sigmoid(lg[best]);
+      total += w[s];
+    }
+  } else {
+    for (uint s = 0; s < a.topk; ++s) {
+      uint best = a.experts;
+      float key = -INFINITY;
+      for (uint g = 0; g < groups; ++g) {
+        if (!((kept >> g) & 1u)) continue;
+        const uint end = (g + 1) * gs;
+        for (uint e = g * gs; e < end; ++e) {
+          bool taken = false;
+          for (uint t = 0; t < s; ++t) taken = taken || pick[t] == e;
+          if (taken) continue;
+          const float v = tf_moe_choice(lg, bias, e, a.score);
+          if (best == a.experts || (TF_CTL == 1 ? v >= key : v > key)) { best = e; key = v; }
+        }
+      }
+      pick[s] = best;
+      w[s] = tf_moe_sigmoid(lg[best]);
+      total += w[s];
+    }
   }
   const bool norm = TF_CTL == 2 ? a.normalize == 0 : a.normalize != 0;
   for (uint s = 0; s < a.topk; ++s) w[s] = (norm ? w[s] / (total + 1e-20f) : w[s]) * a.scale;

@@ -109,18 +109,79 @@ class Handler(BaseHTTPRequestHandler):
             out["finish"] = "stop"
         drafted = 0 if server.fault == "no_draft" or (not body["draft"] and server.fault != "plain_drafts") else 3
         acknowledged = body["draft"] if server.fault != "bad_draft_ack" else not body["draft"]
+        message = {"content": out["text"]}
+        if messages:
+            # tool call IDs change on every reply, as transport IDs do: they never enter a comparison
+            message["reasoning_content"] = "public thought"
+            message["tool_calls"] = [{"id": f"call-{time.monotonic_ns()}", "type": "function",
+                                      "function": {"name": n, "arguments": a}}
+                                     for n, a in (("lookup", '{"q":"private-args"}'), ("answer", '{"n":1}'))]
+        drafted_reply = body.get("draft") is True
+        content_fault = {"draft_content": "public reply!", "draft_content_null": None, "draft_content_empty": ""}
+        if drafted_reply and server.fault in content_fault:
+            message["content"] = content_fault[server.fault]
+        if drafted_reply and server.fault == "draft_content_absent":
+            del message["content"]
+        if drafted_reply and server.fault == "draft_reasoning" and messages:
+            message["reasoning_content"] = "public thought."
+        if drafted_reply and server.fault == "draft_reasoning_absent" and messages:
+            del message["reasoning_content"]
+        if drafted_reply and server.fault == "draft_tool_args" and messages:
+            message["tool_calls"][1]["function"]["arguments"] = '{"n":2}'
+        if drafted_reply and server.fault == "draft_tool_order" and messages:
+            message["tool_calls"].reverse()
+        if body.get("stream") and server.fault == "stream_content":
+            message["content"] = "public  reply"
+        if body.get("stream") and server.fault == "stream_no_text":
+            message["content"] = ""
+        if server.fault == "reasoning_only" and messages:  # a reply still reasoning at its budget
+            message["content"] = ""
+            del message["tool_calls"]
+        if server.fault == "calls_only" and messages:
+            message["content"] = None
+        accepted = 0 if server.fault == "zero_accept" else min(2, drafted)
+        tail = {"tensorfold": {"token_ids": ids, "drafts": acknowledged, "token_sha256": hashlib.sha256(
+                    json.dumps(ids, separators=(",", ":")).encode()).hexdigest()},
+                "speculative": {"drafted": drafted, "accepted": accepted},
+                "usage": {"prompt_tokens": 9, "completion_tokens": len(ids),
+                          "prompt_tokens_details": {"cached_tokens": out["cached"]}}}
+        if body.get("stream"):
+            return self.stream(message if messages else None, message.get("content"), out["finish"], tail)
         choice = {"finish_reason": out["finish"]}
         if messages:
-            choice["message"] = {"content": out["text"]}
+            choice["message"] = message
         else:
-            choice["text"] = out["text"]
-        response = {"choices": [choice],
-                    "tensorfold": {"token_ids": ids, "drafts": acknowledged, "token_sha256": hashlib.sha256(
-                        json.dumps(ids, separators=(",", ":")).encode()).hexdigest()},
-                    "speculative": {"drafted": drafted, "accepted": min(2, drafted)},
-                    "usage": {"prompt_tokens": 9, "completion_tokens": len(ids),
-                              "prompt_tokens_details": {"cached_tokens": out["cached"]}}}
-        self.reply(200, response)
+            choice["text"] = message.get("content")
+        self.reply(200, {"choices": [choice], **tail})
+
+    def stream(self, message, text, finish, tail):
+        """The same reply as SSE: text, reasoning and each call's arguments in pieces, the tail last."""
+        def cut(value):
+            return [value[i:i + 5] for i in range(0, len(value), 5)] or [value]
+
+        chunks = []
+        if message is None:
+            chunks += [{"choices": [{"text": piece, "finish_reason": None}]} for piece in cut(text)]
+        else:
+            chunks.append({"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]})
+            for key in ("reasoning_content", "content"):
+                if message.get(key):  # as the server: no empty or null text piece
+                    pieces = cut(message[key])
+                    chunks += [{"choices": [{"delta": {key: p}, "finish_reason": None}]} for p in pieces]
+            for index, call in enumerate(message.get("tool_calls", [])):
+                name, args = call["function"]["name"], call["function"]["arguments"]
+                first = {"index": index, "id": call["id"], "function": {"name": name, "arguments": args[:4]}}
+                rest = {"index": index, "function": {"arguments": args[4:]}}
+                chunks += [{"choices": [{"delta": {"tool_calls": [c]}, "finish_reason": None}]}
+                           for c in (first, rest)]
+        last = {"delta": {}} if message is not None else {"text": ""}
+        chunks.append({"choices": [{**last, "finish_reason": finish}], **tail})
+        data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
 
 class Running:
@@ -169,10 +230,13 @@ class ReceiptTests(unittest.TestCase):
         self.assertTrue(report["runs"]["attached"]["rounds"])
         self.assertTrue(all(r["round_wall_seconds"] > 0 for r in report["runs"]["attached"]["rounds"]))
         text = json.dumps(report)
-        for private in ("127.0.0.1", "http://", str(HERE), "public reply", "private details"):
+        for private in ("127.0.0.1", "http://", str(HERE), "public reply", "private details", "private-args",
+                        "public thought", "call-"):
             self.assertNotIn(private, text)
         kinds = {r["kind"] for r in report["comparisons"]}
-        self.assertTrue({"cold_vs_warm", "fresh_vs_resumed", "drafted_vs_plain", "solo_vs_concurrent"} <= kinds)
+        self.assertTrue({"cold_vs_warm", "fresh_vs_resumed", "drafted_vs_plain", "solo_vs_concurrent",
+                         "stream_vs_whole"} <= kinds)
+        self.assertTrue(all(r["field_diffs"] == [] and r["candidate_fields"] for r in report["comparisons"]))
 
     def test_text_completion_followup_includes_the_first_reply(self):
         base_runner, fresh_runner = Running(), Running(disabled=True)
@@ -230,6 +294,52 @@ class ReceiptTests(unittest.TestCase):
                 code, report = self.matrix(fault, stops=(stop,))
                 self.assertEqual(code, 1)
                 self.assertTrue(any("finish" in r["reason"] for r in report["failures"]))
+
+    def field_flip(self, fault, field, kind="drafted_vs_plain"):
+        code, report = self.matrix(fault)
+        self.assertEqual((code, report["status"]), (1, "fail"))
+        flipped = [r for r in report["comparisons"] if not r["equal"]]
+        self.assertTrue(all(r["first_diff"] is None for r in flipped))
+        # a follow-up that quotes the drafted reply also differs in prompt; the reply itself in `field` alone
+        rows = [r for r in flipped if r["kind"] == kind and r["field_diffs"] == [field]]
+        self.assertTrue(rows, fault)
+        for row in rows:
+            self.assertEqual(row["reference_token_ids_json_sha256"], row["candidate_token_ids_json_sha256"])
+        self.assertEqual(report["flips"], len(flipped))
+
+    def test_drafted_content_bytes_differing_under_identical_token_ids_fail(self):
+        for fault in ("draft_content", "draft_content_null", "draft_content_empty", "draft_content_absent"):
+            with self.subTest(fault=fault):
+                self.field_flip(fault, "content")
+
+    def test_drafted_reasoning_and_tool_call_bytes_or_order_differing_fail(self):
+        for fault, field in (("draft_reasoning", "reasoning"), ("draft_reasoning_absent", "reasoning"),
+                             ("draft_tool_args", "tool_calls"), ("draft_tool_order", "tool_calls")):
+            with self.subTest(fault=fault):
+                self.field_flip(fault, field)
+
+    def test_a_streamed_reply_rebuilt_unlike_the_whole_reply_fails(self):
+        for fault in ("stream_content", "stream_no_text"):
+            with self.subTest(fault=fault):
+                self.field_flip(fault, "content", kind="stream_vs_whole")
+
+    def test_streams_without_text_match_whole_replies_with_empty_or_null_content(self):
+        for fault in ("reasoning_only", "calls_only"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp, Running(fault) as url, \
+                    Running(fault, disabled=True) as fresh:
+                code, report = invoke(url, fresh, fault, tmp)  # both servers write this reply shape
+                self.assertEqual((code, report["status"]), (0, "pass"), report["failures"])
+                streamed = [r for r in report["comparisons"] if r["kind"] == "stream_vs_whole"]
+                self.assertTrue(streamed)
+                self.assertTrue(all(r["equal"] and r["field_diffs"] == [] for r in streamed))
+
+    def test_zero_accepted_drafts_cannot_certify_speculative_parity(self):
+        code, report = self.matrix("zero_accept")
+        self.assertEqual((code, report["status"]), (1, "fail"))
+        reasons = [r for r in report["failures"] if "no drafted token was accepted" in r["reason"]]
+        self.assertTrue(reasons)
+        self.assertTrue(all("/draft/" in r["request"] for r in reasons))
+        self.assertTrue(all(r["equal"] for r in report["comparisons"]))
 
     def test_drafting_that_never_ran_is_not_a_pass(self):
         code, report = self.matrix("no_draft")
@@ -344,7 +454,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(coverage["streams"], [1])
         self.assertEqual(coverage["sampling"], ["greedy"])
         self.assertEqual(coverage["stops"], ["budget"])
-        self.assertEqual(sum(r["kind"] == "restart" for r in report["comparisons"]), 4)
+        self.assertEqual(sum(r["kind"] == "restart" for r in report["comparisons"]), 5)
 
     def test_missing_restart_comparisons_cannot_pass_on_reference_comparisons(self):
         compare = rc.compare_results
@@ -412,6 +522,11 @@ class ReceiptTests(unittest.TestCase):
             json.dumps({**valid_reply(), "speculative": {"drafted": True, "accepted": 0}}).encode(),
             json.dumps({**valid_reply(), "speculative": {"drafted": "2", "accepted": 0}}).encode(),
             json.dumps({**valid_reply(), "speculative": {"drafted": -1, "accepted": 0}}).encode(),
+            json.dumps({**valid_reply(), "speculative": {"drafted": 2, "accepted": 3}}).encode(),
+            json.dumps({**valid_reply(), "choices": [
+                {"finish_reason": "length", "message": {"content": "ok", "reasoning_content": 7}}]}).encode(),
+            json.dumps({**valid_reply(), "choices": [{"finish_reason": "length",
+                                                      "message": {"content": "ok", "tool_calls": {}}}]}).encode(),
             json.dumps({**valid_reply(), "usage": {"prompt_tokens": 5, "completion_tokens": True,
                                                    "prompt_tokens_details": {"cached_tokens": 0}}}).encode(),
             b"[" * 1500 + b"]" * 1500,

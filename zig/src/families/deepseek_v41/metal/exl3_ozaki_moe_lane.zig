@@ -34,7 +34,7 @@ fn toSmallHc(hc: ?x3_fast.encode.HcPost) ?x3_oz_moe_small.HcPost {
 
 pub const Kinds = struct { gu: x3_oz_moe_small.WidthKind, dn: x3_oz_moe_small.WidthKind };
 
-/// Single-pass width classification and shape check for routed h5/h6 mul1 experts.
+/// Single-pass width classification and shape check for routed h5/h6/h8 mul1 experts.
 pub fn classify(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32) ?Kinds {
     if (t.count == 0 or t.count > x3_oz_moe.max_experts or topk == 0 or topk > 8) return null;
     if (hidden == 0 or hidden > 5120 or hidden % 128 != 0) return null;
@@ -46,26 +46,50 @@ pub fn classify(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32) ?Kinds 
     return .{ .gu = if (wg == wu) wg else .mixed, .dn = wd };
 }
 
-/// True when expert tables are h5/h6 mul1 and supported by universal exact-rounded MoE.
+/// True when expert tables are h5/h6/h8 mul1 and supported by universal exact-rounded MoE.
 pub fn eligible(t: xe.Tables, hidden: u32, expert_width: u32, topk: u32) bool {
     return classify(t, hidden, expert_width, topk) != null;
 }
 
-const DecodeLayout = struct {
+pub const DecodeLayout = struct {
     tail: usize,
-    gu_stride: usize,
+    w1_xq: usize,
+    w1_ex: usize,
+    w3_xq: usize,
+    w3_ex: usize,
+    sg: usize,
+    su: usize,
+    w2_xq: usize,
+    w2_ex: usize,
+    w2_sums: usize,
 };
 
 fn decodeLayout(w1: Matrix, w2: Matrix, rows: u32, hidden: u32, expert_width: u32, topk: u32, scratch: Ref) !DecodeLayout {
-    const gu_stride = x3_fast.align16(@as(usize, rows) * w1.n * 4);
-    const gu_scratch = try x3.scratchBytes(hidden, w1.n, rows);
-    const shared_need = @max(gu_stride + gu_scratch, x3_fast.align16(@as(usize, rows) * w2.n * 4));
+    const xq1_b = x3_oz_small.small_pre.align16(@as(usize, rows) * hidden * 4);
+    const ex_b = x3_oz_small.small_pre.align16(@as(usize, rows) * 4);
+    const sg_b = x3_oz_small.small_pre.align16(@as(usize, rows) * w1.n * 4);
+    const xq2_b = x3_oz_small.small_pre.align16(@as(usize, rows) * w2.k * 4);
+    const s2_b = x3_oz_small.small_pre.align16(@as(usize, rows) * w2.n * 4);
+    const wave1_need = 2 * (xq1_b + ex_b) + 2 * sg_b;
+    const wave34_need = xq2_b + ex_b + s2_b;
+    const shared_need = @max(wave1_need, wave34_need);
     const len = scratch.buf.length() -| scratch.off;
     if (len < shared_need) return error.ScratchTooSmall;
     const tail = (len - shared_need) & ~@as(usize, 15);
     const lay = x3_oz_moe_small.scratchLayout(rows, hidden, expert_width, topk);
     if (lay.total > tail) return error.ScratchTooSmall;
-    return .{ .tail = tail, .gu_stride = gu_stride };
+    return .{
+        .tail = tail,
+        .w1_xq = tail,
+        .w1_ex = tail + xq1_b,
+        .w3_xq = tail + xq1_b + ex_b,
+        .w3_ex = tail + 2 * xq1_b + ex_b,
+        .sg = tail + 2 * (xq1_b + ex_b),
+        .su = tail + 2 * (xq1_b + ex_b) + sg_b,
+        .w2_xq = tail,
+        .w2_ex = tail + xq2_b,
+        .w2_sums = tail + xq2_b + ex_b,
+    };
 }
 
 /// True when shared (ozaki_small) and routed (ozaki_moe_small) decode can overlap inside `scratch`.
@@ -105,9 +129,104 @@ pub fn decodeSharedViews(
 ) !x3_dec.SharedViews {
     const dl = try decodeLayout(w1, w2, rows, hidden, expert_width, topk, scratch);
     return .{
-        .sg = .{ .buffer = scratch.buf, .offset = scratch.off + dl.tail },
-        .su = .{ .buffer = scratch.buf, .offset = scratch.off + dl.tail + dl.gu_stride },
+        .sg = .{ .buffer = scratch.buf, .offset = scratch.off + dl.sg },
+        .su = .{ .buffer = scratch.buf, .offset = scratch.off + dl.su },
     };
+}
+
+pub const PreWave = struct { ep1: u32, ep3: u32, dl: DecodeLayout };
+
+/// Wave 1a: encode shared w1/w3 rotated int32 inputs in parallel beside router gate matvec.
+pub fn decodeSharedRotEnc(
+    oz_small: *const x3_oz_small.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    in: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    scratch: Ref,
+) !PreWave {
+    const dl = try decodeLayout(w1, w2, rows, hidden, expert_width, topk, scratch);
+    const ep1 = oz_small.nextEpoch();
+    const ep3 = oz_small.nextEpoch();
+    try x3_oz_small.small_pre.encodeRotEnc(oz_small, e, w1, view(in), view(at(scratch, dl.w1_xq)), view(at(scratch, dl.w1_ex)), rows, 0, ep1);
+    try x3_oz_small.small_pre.encodeRotEnc(oz_small, e, w3, view(in), view(at(scratch, dl.w3_xq)), view(at(scratch, dl.w3_ex)), rows, 1, ep3);
+    return .{ .ep1 = ep1, .ep3 = ep3, .dl = dl };
+}
+
+/// Wave 1b: 1x-read pre-encoded shared w1/w3 sums beside route and mixFinish.
+pub fn decodeSharedPreSums(
+    oz_small: *const x3_oz_small.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    pw: PreWave,
+    rows: u32,
+    scratch: Ref,
+) !void {
+    try x3_oz_small.small_pre.encodePreSums(oz_small, e, w1, view(at(scratch, pw.dl.w1_xq)), view(at(scratch, pw.dl.w1_ex)), view(at(scratch, pw.dl.sg)), rows);
+    try x3_oz_small.small_pre.encodePreSums(oz_small, e, w3, view(at(scratch, pw.dl.w3_xq)), view(at(scratch, pw.dl.w3_ex)), view(at(scratch, pw.dl.su)), rows);
+}
+
+/// Waves 2-6: shared SwiGLU beside routed prep, then shared w2 fully overlapped with routed Gate+Up/SwiGLU/Down.
+pub fn decodeRestPrePostKinds(
+    oz_small: *const x3_oz_small.Pipelines,
+    om_small: *const x3_oz_moe_small.Pipelines,
+    e: mtl.ComputeEncoder,
+    w1: Matrix,
+    w3: Matrix,
+    w2: Matrix,
+    t: xe.Tables,
+    in: Ref,
+    picks: Ref,
+    wts: Ref,
+    sact: Ref,
+    sactq: Ref,
+    sout: Ref,
+    out: Ref,
+    scratch: Ref,
+    rows: u32,
+    hidden: u32,
+    expert_width: u32,
+    topk: u32,
+    limit: f32,
+    hc: ?x3_fast.encode.HcPost,
+    kinds: Kinds,
+    pw: PreWave,
+) !void {
+    const gate_v = viewXe(t.gate);
+    const up_v = viewXe(t.up);
+    const down_v = viewXe(t.down);
+    const sg_v = view(at(scratch, pw.dl.sg));
+    const su_v = view(at(scratch, pw.dl.su));
+    // Wave 2: shared SwiGLU beside routed plan + rot_enc (disjoint scratch regions).
+    try x3_oz_small.encodeSwiGLU(oz_small, e, w1, w3, view(in), sg_v, su_v, view(sact), view(sactq), rows, limit, 0, pw.ep1, 1, pw.ep3);
+    x3_oz_moe_small.encodeStagePrep(om_small, e, view(in), view(picks), gate_v, up_v, down_v, view(scratch), rows, hidden, expert_width, topk, t.count, kinds.gu, kinds.dn);
+    e.barrier();
+    // Wave 3: shared w2 rot_enc beside contention-free routed Gate+Up.
+    const ep_w2 = oz_small.nextEpoch();
+    const w2_xq = view(at(scratch, pw.dl.w2_xq));
+    const w2_ex = view(at(scratch, pw.dl.w2_ex));
+    const w2_sums = view(at(scratch, pw.dl.w2_sums));
+    try x3_oz_small.small_pre.encodeRotEnc(oz_small, e, w2, view(sactq), w2_xq, w2_ex, rows, 0, ep_w2);
+    x3_oz_moe_small.encodeStageGateUp(om_small, e, view(picks), gate_v, up_v, view(scratch), rows, hidden, expert_width, topk, t.count, kinds.gu);
+    e.barrier();
+    // Wave 4: 1x-read shared w2 pre-sums beside routed SwiGLU+enc.
+    try x3_oz_small.small_pre.encodePreSums(oz_small, e, w2, w2_xq, w2_ex, w2_sums, rows);
+    x3_oz_moe_small.encodeStageSwigluEnc(om_small, e, view(picks), view(wts), gate_v, up_v, down_v, view(scratch), rows, hidden, expert_width, topk, t.count, limit);
+    e.barrier();
+    // Wave 5: shared w2 rotate_out beside routed Down.
+    try x3_oz_small.encodeRotOut(oz_small, e, w2, view(sactq), w2_sums, view(sout), rows, false, 0, ep_w2);
+    x3_oz_moe_small.encodeStageDown(om_small, e, view(picks), down_v, view(scratch), rows, hidden, expert_width, topk, t.count, kinds.dn);
+    e.barrier();
+    // Wave 6: exact 8-group binary-tree combine + shared_down + fused uncontracted hc_post.
+    x3_oz_moe_small.encodeStageCombine(om_small, e, view(picks), down_v, view(sout), view(out), view(scratch), rows, hidden, expert_width, topk, t.count, true, toSmallHc(hc));
+    e.barrier();
+    x3_oz_moe.noteSmallHit();
 }
 
 /// Wave 2 shared SwiGLU beside route and mixFinish so Wave 3 hides routed rot_enc behind shared w2.

@@ -418,6 +418,22 @@ test "VMM reserves a range, maps physical pages, flushes TLB on remap, and accou
     try std.testing.expectEqual(@as(u32, 0x11223344), word);
 }
 
+test "staged uploads round-trip across multiple staging windows on real GPU" {
+    var r = try Runtime.open();
+    defer r.close();
+    var ctx = try Context.init(&r, 0);
+    defer ctx.deinit();
+    var stage = try HostBuffer.alloc(&r, 4096);
+    defer stage.free();
+    var src: [10000]u8 = undefined;
+    for (&src, 0..) |*byte, i| byte.* = @truncate(i * 37 +% 13);
+    var dev = try DeviceBuffer.fromHostStaged(&r, &src, stage);
+    defer dev.free();
+    var got: [10000]u8 = @splat(0);
+    try dev.download(0, &got);
+    try std.testing.expectEqualSlices(u8, &src, &got);
+}
+
 test {
     _ = @import("engine_runtime_tests.zig");
 }

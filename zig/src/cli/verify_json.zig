@@ -32,6 +32,11 @@ pub const JsonCheck = struct {
     baseline_logit_sha256: ?[]const u8 = null,
     candidate_logit_sha256: ?[]const u8 = null,
     cached_tokens: ?u64 = null,
+    unproven: ?[]const u8 = null,
+    fresh_cached_tokens: ?u64 = null,
+    drafted_tokens: ?u64 = null,
+    accepted_tokens: ?u64 = null,
+    overlap_ns: ?u64 = null,
     diff: ?JsonDiff = null,
 };
 
@@ -82,6 +87,11 @@ pub fn encodeJsonAlloc(a: Allocator, r: seal.SealReceipt) ![]u8 {
             .baseline_logit_sha256 = c.baseline_logit_sha256,
             .candidate_logit_sha256 = c.candidate_logit_sha256,
             .cached_tokens = c.cached_tokens,
+            .unproven = c.unproven,
+            .fresh_cached_tokens = c.fresh_cached_tokens,
+            .drafted_tokens = c.drafted_tokens,
+            .accepted_tokens = c.accepted_tokens,
+            .overlap_ns = c.overlap_ns,
             .diff = jd,
         });
     }
@@ -151,6 +161,11 @@ pub fn verifySealJson(a: Allocator, raw: []const u8) !seal.VerifySealResult {
             .baseline_logit_sha256 = jc.baseline_logit_sha256,
             .candidate_logit_sha256 = jc.candidate_logit_sha256,
             .cached_tokens = jc.cached_tokens,
+            .unproven = jc.unproven,
+            .fresh_cached_tokens = jc.fresh_cached_tokens,
+            .drafted_tokens = jc.drafted_tokens,
+            .accepted_tokens = jc.accepted_tokens,
+            .overlap_ns = jc.overlap_ns,
             .diff = diff,
         };
     }

@@ -13,15 +13,21 @@ pub const Mxfp8 = struct {
     codes: []const u8,
     scales: []const u8,
 
-    /// `module`'s weight and weight_scale, checked as formats.of checks them.
+    /// `module`'s weight and its scale, checked as formats.of checks them.
     pub fn read(ck: *core.Checkpoint, module: []const u8) !Mxfp8 {
         var buf: [256]u8 = undefined;
         const w = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight", .{module}));
-        const s = try ck.get(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module}));
+        const s = try ck.get(if (try releaseScale(&buf, ck, module)) |name| name else try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{module}));
         _ = formats.of(.{ .mixed = .mxfp8 }, .{ .weight = formats.metaOf(&w), .scale = formats.metaOf(&s) }) catch return error.BadMxfp8;
         return .{ .n = w.dim(0), .k = w.dim(1), .codes = w.bytes, .scales = s.bytes };
     }
 };
+
+/// The name GLM-5.4's own release gives `module`'s scale, a factor as weight_scale is; null when it stores none.
+pub fn releaseScale(buf: []u8, ck: *const core.Checkpoint, module: []const u8) !?[]const u8 {
+    const name = try std.fmt.bufPrint(buf, "{s}.weight_scale_inv", .{module});
+    return if (ck.has(name)) name else null;
+}
 
 /// Rows [lo, hi) and inputs [klo, khi) of a stored projection: one part of a rank's lane weight.
 pub const Share = struct { p: *const Mxfp8, lo: usize, hi: usize, klo: usize, khi: usize };
@@ -144,6 +150,8 @@ test "an MXFP8 projection reads its codes and scale bytes as stored, and a wrong
         .{ .name = "a.weight_scale", .dtype = .u8, .shape = &.{ 128, 2 }, .bytes = &sc },
         .{ .name = "b.weight", .dtype = .f8_e4m3, .shape = &.{ 128, 64 }, .bytes = &codes },
         .{ .name = "b.weight_scale", .dtype = .u8, .shape = &.{ 128, 1 }, .bytes = sc[0..128] },
+        .{ .name = "c.weight", .dtype = .f8_e4m3, .shape = &.{ 128, 64 }, .bytes = &codes },
+        .{ .name = "c.weight_scale_inv", .dtype = .u8, .shape = &.{ 128, 2 }, .bytes = &sc },
     };
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -159,6 +167,7 @@ test "an MXFP8 projection reads its codes and scale bytes as stored, and a wrong
     try testing.expectEqualSlices(u8, &codes, p.codes);
     try testing.expectEqualSlices(u8, &sc, p.scales);
     try testing.expectError(error.BadMxfp8, Mxfp8.read(&ck, "b"));
+    try testing.expectEqualDeep(p, try Mxfp8.read(&ck, "c")); // the release's name for the scale: the same matrix
 }
 
 test "a rank's MXFP8 share packs as cuda.mxfp8 packs the rows and inputs it holds, inputs from inside a 64-input stage" {
@@ -299,10 +308,26 @@ test "MXFP8 rows widen to bf16 exactly, and a value bf16 cannot hold is refused"
     try testing.expectEqual(@as(u16, 0x3ff0), out[2]); // 1.875
     try testing.expectEqual(@as(u16, 0x3b00), out[3]); // 2^-9, e4m3's least subnormal
     try testing.expectEqual(@as(u16, 0), out[4]);
+    for ([_]struct { u8, u16 }{ .{ 128, 0x4000 }, .{ 126, 0x3f00 } }) |x| { // the scale multiplies: 2.0, then 0.5
+        sc[0] = x[0];
+        try bf16Rows(p, 0, 1, &out);
+        try testing.expectEqual(x[1], out[0]);
+    }
     sc[0] = 0; // 2^-127: e4m3's subnormals fall below bf16's
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
     sc[0] = 0xff;
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
+}
+
+test "MXFP8 rows widen each 32-input block by its own scale, a row alone as among others" {
+    const codes: [2 * 64]u8 = @splat(0x38); // 1.0
+    const p: Mxfp8 = .{ .n = 2, .k = 64, .codes = &codes, .scales = &.{ 127, 128, 126, 129 } };
+    const want = [4]u16{ 0x3f80, 0x4000, 0x3f00, 0x4080 }; // 1, 2, 0.5 and 4
+    var out: [2 * 64]u16 = undefined;
+    try bf16Rows(p, 0, 2, &out);
+    for (out, 0..) |v, i| try testing.expectEqual(want[i / 32], v);
+    try bf16Rows(p, 1, 2, out[0..64]);
+    for (out[0..64], 0..) |v, i| try testing.expectEqual(want[2 + i / 32], v);
 }
 
 test "MXFP8 shares reject reversed bounds and overflowing stacked or padded geometry before packing" {

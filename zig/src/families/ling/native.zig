@@ -229,6 +229,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.TpFormat => "TP=2 reads EXL3 packs (their 128-wide blocks are the cuts): serve another format on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
         error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
+        error.LingCsaUnsupported => "Ling-3.3 CSA sparse indexer and per-layer layer_group_size schedules are not supported on CUDA yet",
         else => null,
     };
 }

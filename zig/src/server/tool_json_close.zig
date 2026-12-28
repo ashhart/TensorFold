@@ -9,9 +9,10 @@ const named = 2; // ``<parameter=NAME>``: the span opens past its name's ``>``
 
 pub const Closer = struct {
     at: usize,
+    tag: []const u8 = tag, // the envelope's closer: ``</NAME:tool_call>`` for a namespaced one
+    spans: bool = true, // a payload that is not JSON skips data spans; else (namespaced) the first closer ends it
     json: ?bool = null, // decided by the payload's first non-blank byte, once one has arrived
-    in_string: bool = false,
-    escaped: bool = false,
+    quote: Quote = .{},
     span: ?usize = null, // the open data span's index in ``spans``: its value is data
     stray: ?usize = null, // the open span's first closer: the envelope's end should the span never close
     name_at: usize = 0, // where a ``<parameter=`` name's scan resumes
@@ -23,27 +24,23 @@ pub const Closer = struct {
             if (c.at >= text.len) return null; // nothing to decide on yet
             c.json = text[c.at] == '{' or text[c.at] == '[';
         }
-        if (!c.json.?) return c.data(text, final);
+        if (!c.json.?) return if (c.spans) c.data(text, final) else c.plain(text);
         while (c.at < text.len) : (c.at += 1) {
             const ch = text[c.at];
-            if (c.in_string) {
-                if (c.escaped) {
-                    c.escaped = false;
-                } else if (ch == '\\') {
-                    c.escaped = true;
-                } else if (ch == '"') {
-                    c.in_string = false;
-                }
-            } else if (ch == '"') {
-                c.in_string = true;
-            } else if (ch == '<') {
-                const rest = text[c.at..];
-                // a closer cut by the feed's end is looked at again with the next feed, not stepped over
-                if (rest.len < tag.len) {
-                    if (std.ascii.startsWithIgnoreCase(tag, rest)) return null;
-                } else if (std.ascii.startsWithIgnoreCase(rest, tag)) return c.at;
-            }
+            if (c.quote.read(ch) or ch != '<') continue;
+            const rest = text[c.at..];
+            // a closer cut by the feed's end is looked at again with the next feed, not stepped over
+            if (rest.len < c.tag.len) {
+                if (std.ascii.startsWithIgnoreCase(c.tag, rest)) return null;
+            } else if (std.ascii.startsWithIgnoreCase(rest, c.tag)) return c.at;
         }
+        return null;
+    }
+
+    /// Not JSON and without spans: the first closer, its search resumed where a cut one may start.
+    fn plain(c: *Closer, text: []const u8) ?usize {
+        if (work.find(text, c.at, c.tag, true)) |p| return p;
+        c.at = @max(c.at, text.len -| (c.tag.len - 1));
         return null;
     }
 
@@ -60,11 +57,11 @@ pub const Closer = struct {
                     c.stray = null;
                     c.at = p + spans[k][1].len;
                 } else if (c.stray == null) {
-                    if (std.ascii.startsWithIgnoreCase(rest, tag)) c.stray = p;
+                    if (std.ascii.startsWithIgnoreCase(rest, c.tag)) c.stray = p;
                 } else if (opener(rest) != null) return c.stray; // a closer, then a new span: it never closed
                 continue;
             }
-            if (std.ascii.startsWithIgnoreCase(rest, tag)) return p;
+            if (std.ascii.startsWithIgnoreCase(rest, c.tag)) return p;
             const k = opener(rest) orelse continue;
             var past = p + spans[k][0].len;
             if (k == named) {
@@ -85,6 +82,28 @@ pub const Closer = struct {
         }
         c.at = text.len;
         return if (final) c.stray else null;
+    }
+};
+
+/// A JSON string's reading, a byte at a time: the closer search and the opener search before a closer share it.
+pub const Quote = struct {
+    in_string: bool = false,
+    escaped: bool = false,
+
+    /// Reads `ch`: whether it belongs to a string, its quotes included.
+    pub fn read(q: *Quote, ch: u8) bool {
+        if (!q.in_string) {
+            q.in_string = ch == '"';
+            return q.in_string;
+        }
+        if (q.escaped) {
+            q.escaped = false;
+        } else if (ch == '\\') {
+            q.escaped = true;
+        } else if (ch == '"') {
+            q.in_string = false;
+        }
+        return true;
     }
 };
 

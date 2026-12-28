@@ -40,11 +40,35 @@ pub fn write(w: *Writer, v: Value, o: Options) Writer.Error!void {
     }
 }
 
+/// Find the first byte the writer cannot copy as-is.
+fn plainPrefix(s: []const u8, ascii: bool) usize {
+    const Bytes = @Vector(16, u8);
+    const high: u8 = if (ascii) 0x7e else 0xff;
+    const spaces: Bytes = @splat(' ');
+    const width: Bytes = @splat(high - ' ');
+    const all: @Vector(16, bool) = @splat(true);
+    var i: usize = 0;
+    while (s.len - i >= 16) : (i += 16) {
+        const b: Bytes = s[i..][0..16].*;
+        const outside = b -% spaces > width;
+        const marked = @select(bool, b == @as(Bytes, @splat('"')), all, b == @as(Bytes, @splat('\\')));
+        if (@reduce(.Or, @select(bool, outside, all, marked))) break;
+    }
+    while (i < s.len) : (i += 1) {
+        const b = s[i];
+        if (b < ' ' or b > high or b == '"' or b == '\\') break;
+    }
+    return i;
+}
+
 pub fn writeString(w: *Writer, s: []const u8, o: Options) Writer.Error!void {
     try w.writeByte('"');
     var i: usize = 0;
-    var plain: usize = 0;
     while (i < s.len) {
+        const plain = i;
+        i += plainPrefix(s[i..], o.ascii);
+        try w.writeAll(s[plain..i]);
+        if (i == s.len) break;
         const c = s[i];
         const short: ?[]const u8 = switch (c) {
             '"' => "\\\"",
@@ -56,11 +80,6 @@ pub fn writeString(w: *Writer, s: []const u8, o: Options) Writer.Error!void {
             12 => "\\f",
             else => null,
         };
-        if (short == null and c >= 0x20 and !(o.ascii and c >= 0x7f)) {
-            i += 1;
-            continue;
-        }
-        try w.writeAll(s[plain..i]);
         if (short) |e| {
             try w.writeAll(e);
             i += 1;
@@ -78,9 +97,7 @@ pub fn writeString(w: *Writer, s: []const u8, o: Options) Writer.Error!void {
             } else try w.print("\\u{x:0>4}", .{code});
             i += n;
         }
-        plain = i;
     }
-    try w.writeAll(s[plain..]);
     try w.writeByte('"');
 }
 
@@ -172,6 +189,38 @@ test "dumps" {
     const r = try json.parse(a, "{\"a\": [1, 2.50, \"\xc3\xa9\\n\xf0\x9f\x98\x80\x7f\"], \"b\": {}, \"c\": -0}");
     try std.testing.expectEqualStrings("{\"a\": [1, 2.5, \"\\u00e9\\n\\ud83d\\ude00\\u007f\"], \"b\": {}, \"c\": 0}", try json.stringify(a, r.ok, .{}));
     try std.testing.expectEqualStrings("{\"a\":[1,2.5,\"\xc3\xa9\\n\xf0\x9f\x98\x80\x7f\"],\"b\":{},\"c\":0}", try json.stringify(a, r.ok, .{ .ascii = false, .compact = true }));
+}
+
+test "plain string runs stop at every JSON escape byte across block boundaries" {
+    for ([_]bool{ true, false }) |ascii| {
+        for (0..33) |offset| {
+            for (0..256) |n| {
+                var input: [48]u8 = @splat('x');
+                input[offset] = @intCast(n);
+                const escapes = switch (n) {
+                    0...31, '"', '\\' => true,
+                    127...255 => ascii,
+                    else => false,
+                };
+                try std.testing.expectEqual(if (escapes) offset else input.len, plainPrefix(&input, ascii));
+            }
+        }
+    }
+}
+
+test "dumps preserves mixed escapes and raw Unicode after long plain runs" {
+    const prefix = "0123456789abcdef0123456789abcdef";
+    const tail = "abcdefghijklmnopq";
+    const text = prefix ++ "\"\\\t\x00\x7f\xc3\xa9\xf0\x9f\x9a\x80\xed\xa0\x80" ++ tail;
+    const escaped = "\"" ++ prefix ++ "\\\"\\\\\\t\\u0000\\u007f\\u00e9\\ud83d\\ude80\\ud800" ++ tail ++ "\"";
+    const raw = "\"" ++ prefix ++ "\\\"\\\\\\t\\u0000\x7f\xc3\xa9\xf0\x9f\x9a\x80\xed\xa0\x80" ++ tail ++ "\"";
+    var buf: [256]u8 = undefined;
+    var w: Writer = .fixed(&buf);
+    try writeString(&w, text, .{});
+    try std.testing.expectEqualStrings(escaped, w.buffered());
+    w = .fixed(&buf);
+    try writeString(&w, text, .{ .ascii = false });
+    try std.testing.expectEqualStrings(raw, w.buffered());
 }
 
 test "a UTF-8 sequence cut short at the string's end is U+FFFD, not a slice past it" {

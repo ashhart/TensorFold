@@ -31,16 +31,31 @@ pub fn suffixCandidates(gpa: Allocator, context: []const u32, longest: usize, sh
         out.deinit(gpa);
     }
     if (context.len < shortest + 1 or shortest == 0) return out.toOwnedSlice(gpa);
+    // Longer matches share this tail. Cache its positions on demand so short loops stop at `most`.
+    const tail = context[context.len - shortest ..];
+    var ends: std.ArrayList(usize) = .empty;
+    defer ends.deinit(gpa);
+    var below = context.len - shortest;
     var n = @min(longest, context.len - 1);
     while (n >= shortest and out.items.len < most) : (n -= 1) {
-        const tail = context[context.len - n ..];
-        var i = context.len - n;
-        while (i > 0 and out.items.len < most) {
-            i -= 1;
-            if (!std.mem.eql(u32, context[i .. i + n], tail)) continue;
-            const next = context[i + n .. @min(i + n + span, context.len)];
+        const target = context[context.len - n ..];
+        var k: usize = 0;
+        while (out.items.len < most) : (k += 1) {
+            if (k == ends.items.len) {
+                while (below > 0) {
+                    below -= 1;
+                    if (std.mem.eql(u32, context[below .. below + shortest], tail)) break;
+                } else break;
+                try ends.append(gpa, below);
+            }
+            const p = ends.items[k];
+            if (p < n - shortest) break; // `ends` descends: no later end reaches this length's start
+            const at = p - (n - shortest);
+            const next = context[at + n .. @min(at + n + span, context.len)];
+            if (n != shortest and !std.mem.eql(u32, context[at .. at + n], target)) continue;
             if (seen(out.items, next)) continue;
-            try out.append(gpa, .{ .tokens = try gpa.dupe(u32, next), .weight = @floatFromInt(n) });
+            try out.ensureUnusedCapacity(gpa, 1);
+            out.appendAssumeCapacity(.{ .tokens = try gpa.dupe(u32, next), .weight = @floatFromInt(n) });
         }
     }
     return out.toOwnedSlice(gpa);

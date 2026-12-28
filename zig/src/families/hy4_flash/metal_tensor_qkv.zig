@@ -44,7 +44,7 @@ pub const Packed = struct {
 };
 
 /// Rows one prompt chunk may hold (the routed layer's prompt_rows).
-pub const prompt_rows = 512;
+pub const prompt_rows = 1024;
 
 fn layout(bits: u8, n: usize, k: usize, sk: usize) lane.Layout {
     return .{

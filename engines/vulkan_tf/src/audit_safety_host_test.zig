@@ -249,6 +249,22 @@ test "audit safety: nemochonk StreamPlanner flushes non-coherent mapped GPU buff
     try std.testing.expect(flush_calls >= 1);
 }
 
+test "audit safety: nemochonk Pipelines refuse a device with no matrix capabilities before creating any" {
+    const a = std.testing.allocator;
+    var storage: [4096]u8 = @splat(0);
+    var ctx = initMockCtx(a, &storage);
+    defer Mock.cleanup(&ctx) catch {};
+    try std.testing.expectError(error.Unsupported, nc_state.Pipelines.init(a, &ctx));
+    try std.testing.expectEqual(@as(usize, 0), pipe_creates);
+    ctx.caps.has_wmma_fp16_f32 = true;
+    fail_pipe_after = 0;
+    try std.testing.expectError(error.PipelineFailed, nc_state.Pipelines.init(a, &ctx));
+    ctx = initMockCtx(a, &storage);
+    ctx.caps.has_wmma_bf16_f32 = true;
+    fail_pipe_after = 0;
+    try std.testing.expectError(error.PipelineFailed, nc_state.Pipelines.init(a, &ctx));
+}
+
 test "audit safety: nemochonk State, Scratch, Pipelines, and PrefixSnapshot free partial state on failure" {
     const a = std.testing.allocator;
     var storage: [4096]u8 = @splat(0);

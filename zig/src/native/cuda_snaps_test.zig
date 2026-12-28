@@ -130,6 +130,32 @@ test "CUDA warm rules: a warm end stays usable only where a family declares it, 
     try std.testing.expect(!cacheRules(Ends).warm_usable);
 }
 
+test "CUDA warm rules: Muse NVFP4 keeps only prompt rows at reply end" {
+    const mg = @import("muse_glimmer_cuda");
+    const kv = @import("cuda_kv_pool.zig");
+    const a = std.testing.allocator;
+    const kept: kv.Kept = .{ .snaps = 0, .copied = 2 << 30, .snap_bytes = 0, .host = true };
+    const opts: api.Open = .{ .dir = "", .model_type = mg.native.model_type };
+    var weights: mg.weights.Weights = .{ .gpa = a, .config = undefined };
+    var engine: mg.forward.Engine = undefined;
+    engine.w = &weights;
+    var target: mg.backend.MuseGlimmer = undefined;
+    target.engine = &engine;
+
+    for (std.enums.values(mg.config.Quant)) |quant| {
+        weights.config.quant = quant;
+        var h: struct { store: ?*api.prompt_cache.Store = null } = .{};
+        try @import("cuda_host_store.zig").open(&h, mg.native, a, .{ .target = &target }, opts, a, std.testing.io, {}, null, kept, kept.copied, false);
+        const store = h.store.?;
+        defer kv.closeStore(a, store);
+        try std.testing.expect(store.rules.any_endpoint);
+        try std.testing.expectEqual(quant != .modelopt_nvfp4, store.rules.allow_decoded_reply);
+        try std.testing.expect(store.rules.warm == .waits and store.rules.chunk_starts);
+        try std.testing.expect(store.usable(174, &.{}) and store.usable(205, &.{}));
+        try std.testing.expectEqual(kept.copied, store.budget);
+    }
+}
+
 test "snap hooks: a family's spare, trim and reuses reach the prompt cache, and the Qwen entries declare all three" {
     const Snaps = @import("cuda_snaps.zig").Snaps;
     const Plain = struct {
@@ -350,4 +376,47 @@ test "CUDA warm rules: Qwen3.5 uses 15ms warm with cold-cut guard; qualified opt
     try std.testing.expect(q_one.warm == .waits and !q_one.warm_usable and q_one.any_endpoint);
     const q_two = snaps.storeRules(Qualified, 2, Qualified.prompt_rows);
     try std.testing.expect(q_two.warm == .off and !q_two.any_endpoint);
+}
+
+test "CUDA warm rules: ERNIE 5.5's thinking chat past half the budget resumes each turn at the last one's history" {
+    const pc = api.prompt_cache;
+    const Room = struct {
+        fn bytes(_: *anyopaque, at: u32) u64 {
+            return at;
+        }
+        fn needed(_: *anyopaque, _: *const pc.Entry) bool {
+            return false;
+        }
+        const vtable: pc.Snapshots.VTable = .{ .bytes = bytes, .save = Held.save, .restore = Held.restore, .drop = Held.drop };
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const think: u32 = 50_000;
+    const ernie = @import("ernie5_5_cuda").native;
+    for ([_]bool{ true, false }) |prefix| { // false: no such template named, so the kept state never makes way
+        var rules = storeRules(ernie, 2, ernie.prompt_rows);
+        try std.testing.expect(rules.reasoning_strip_preserves_prefix);
+        rules.reasoning_strip_preserves_prefix = prefix;
+        // room for two states at 5,000 and 8,000, not for two past 7,000
+        var store = pc.Store.init(std.testing.allocator, .{ .ptr = &Held.one, .vtable = &Room.vtable }, rules, 14_000);
+        defer store.deinit();
+        store.reasoning_open_token = think;
+        store.reservation_guard = .{ .ctx = &Held.one, .needed = Room.needed, .exact = true };
+        defer store.reservation_guard = null;
+        var last: u32 = 0;
+        const turns = [_]u32{ 5_000, 8_000, 8_400, 8_800, 12_400 };
+        for (turns) |history| { // each turn's history, then the template's opening of the reply
+            const prompt = try a.alloc(u32, history + 5);
+            // every message opens alike
+            for (prompt, 0..) |*x, i| x.* = if (std.mem.indexOfScalar(u32, &turns, @intCast(i)) != null) 50_001 else @intCast(i + 1);
+            prompt[history + 4] = think;
+            const l = try store.lookupUser(a, prompt, @intCast(prompt.len), history, 0, 0, &.{}, &.{}, &.{});
+            const from: u32 = if (l.entry) |e| e.at else 0;
+            if (l.entry) |e| store.resumed(e, prompt, true);
+            for (l.marks) |m| _ = store.keep(prompt, m, null, &.{}, &.{});
+            try std.testing.expectEqual(if (!prefix and history > 8_000) 8_000 else last, from);
+            last = history;
+        }
+    }
 }

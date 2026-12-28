@@ -35,6 +35,34 @@ const affine_traps = [_]Row{
     affineTrap("_ZN2tf4rocm16affine_wmma_slimILi8EEEvNS0_6AffineE", 512),
 };
 
+// SiOQ v0.9.8 HIP kernels trap on gfx942 (wave32 RDNA-only group).
+const sioq_traps = [_]Row{
+    affineTrap("tf_hip_sioq_concat_cols_bf16", 256),
+    affineTrap("tf_hip_sioq_f32_to_bf16", 256),
+    affineTrap("tf_hip_sioq_fwht128_quant_i8_blk128", 128),
+    affineTrap("tf_hip_sioq_fwht128_quant_i8_row", 128),
+    affineTrap("tf_hip_sioq_hi6_lut64_decode_m1", 64),
+    affineTrap("tf_hip_sioq_hi6_lut64_decode_m4", 256),
+    affineTrap("tf_hip_sioq_hi6_lut64_decode_m8", 256),
+    affineTrap("tf_hip_sioq_hi6_lut64_prefill", 256),
+    affineTrap("tf_hip_sioq_hi6_unif_decode_m1", 128),
+    affineTrap("tf_hip_sioq_hi6_unif_decode_m4", 128),
+    affineTrap("tf_hip_sioq_hi6_unif_decode_m8", 128),
+    affineTrap("tf_hip_sioq_hi6_unif_prefill", 256),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_blk128_m1", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_blk128_m4", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_blk128_m8", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_m1", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_m4", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_decode_m8", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_moe_down", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_moe_down_wmma", 256),
+    affineTrap("tf_hip_sioq_hsq4_g16_moe_gu_silu", 128),
+    affineTrap("tf_hip_sioq_hsq4_g16_moe_gu_silu_wmma", 256),
+    affineTrap("tf_hip_sioq_hsq4_g16_prefill", 256),
+    affineTrap("tf_hip_sioq_hsq4_g16_prefill_blk128", 256),
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -46,6 +74,7 @@ fn affineTrap(symbol: []const u8, bound: u32) Row {
 pub fn find(symbol: []const u8) ?*const Row {
     for (&rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&affine_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&sioq_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -135,6 +164,30 @@ pub const unserved = [_][]const u8{
     "tf_exl3_m24_prepack_f16_nb_group_k12",
     "tf_exl3_m24_prepack_f16_nb_group_k8",
     "tf_exl3_m24_rot_f16_group",
+    "tf_hip_sioq_concat_cols_bf16",
+    "tf_hip_sioq_f32_to_bf16",
+    "tf_hip_sioq_fwht128_quant_i8_blk128",
+    "tf_hip_sioq_fwht128_quant_i8_row",
+    "tf_hip_sioq_hi6_lut64_decode_m1",
+    "tf_hip_sioq_hi6_lut64_decode_m4",
+    "tf_hip_sioq_hi6_lut64_decode_m8",
+    "tf_hip_sioq_hi6_lut64_prefill",
+    "tf_hip_sioq_hi6_unif_decode_m1",
+    "tf_hip_sioq_hi6_unif_decode_m4",
+    "tf_hip_sioq_hi6_unif_decode_m8",
+    "tf_hip_sioq_hi6_unif_prefill",
+    "tf_hip_sioq_hsq4_g16_decode_blk128_m1",
+    "tf_hip_sioq_hsq4_g16_decode_blk128_m4",
+    "tf_hip_sioq_hsq4_g16_decode_blk128_m8",
+    "tf_hip_sioq_hsq4_g16_decode_m1",
+    "tf_hip_sioq_hsq4_g16_decode_m4",
+    "tf_hip_sioq_hsq4_g16_decode_m8",
+    "tf_hip_sioq_hsq4_g16_moe_down",
+    "tf_hip_sioq_hsq4_g16_moe_down_wmma",
+    "tf_hip_sioq_hsq4_g16_moe_gu_silu",
+    "tf_hip_sioq_hsq4_g16_moe_gu_silu_wmma",
+    "tf_hip_sioq_hsq4_g16_prefill",
+    "tf_hip_sioq_hsq4_g16_prefill_blk128",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

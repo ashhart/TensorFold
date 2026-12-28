@@ -7,6 +7,8 @@ const stream_load = @import("stream_load/root.zig");
 const stream_files = @import("stream_load_files.zig");
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
 const Tensor = @import("checkpoint.zig").Tensor;
+const Shard = @import("safetensors.zig").File;
+const Entry = @import("safetensors.zig").Entry;
 
 /// One prefix's tensors: safetensors extents planned and streamed into an aligned buffer, plus lookup maps.
 const Slot = struct {
@@ -104,6 +106,21 @@ const Slot = struct {
         }
     }
 
+    fn addTensor(s: *Slot, f: *const Shard, file: usize, name: []const u8, e: *const Entry) !void {
+        const len = e.end - e.begin;
+        try s.names.append(s.gpa, name);
+        if (len == 0) {
+            try s.extent_idx.append(s.gpa, null);
+            try s.mapped.append(s.gpa, null);
+        } else {
+            const idx = s.extents.items.len;
+            try s.extents.append(s.gpa, .{ .unit = 0, .file = @intCast(file), .offset = f.data + e.begin, .len = len });
+            try s.extent_idx.append(s.gpa, idx);
+            const addr: ?usize = if (f.lazy == null) @intFromPtr(f.map.memory.ptr) + f.data + e.begin else null;
+            try s.mapped.append(s.gpa, addr);
+        }
+    }
+
     fn publish(s: *Slot, gpa: std.mem.Allocator) !void {
         const plan = &s.plan.?;
         try s.copies.ensureTotalCapacity(gpa, @intCast(s.names.items.len));
@@ -120,6 +137,34 @@ const Slot = struct {
     }
 };
 
+const LayerIndex = struct {
+    const Ref = struct { file: u32, tensor: u32 };
+    parent: []const u8,
+    groups: std.StringHashMapUnmanaged(std.ArrayList(Ref)) = .empty,
+
+    fn init(gpa: std.mem.Allocator, parent: []const u8, files: []const Shard) !LayerIndex {
+        var index: LayerIndex = .{ .parent = try gpa.dupe(u8, parent) };
+        errdefer index.deinit(gpa);
+        for (files, 0..) |*f, fi| {
+            for (f.names.keys(), 0..) |name, ti| {
+                if (!std.mem.startsWith(u8, name, parent)) continue;
+                const end = std.mem.indexOfScalarPos(u8, name, parent.len, '.') orelse continue;
+                const group = try index.groups.getOrPut(gpa, name[0 .. end + 1]);
+                if (!group.found_existing) group.value_ptr.* = .empty;
+                try group.value_ptr.append(gpa, .{ .file = @intCast(fi), .tensor = @intCast(ti) });
+            }
+        }
+        return index;
+    }
+
+    fn deinit(index: *LayerIndex, gpa: std.mem.Allocator) void {
+        var groups = index.groups.valueIterator();
+        while (groups.next()) |group| group.deinit(gpa);
+        index.groups.deinit(gpa);
+        gpa.free(index.parent);
+    }
+};
+
 /// Off (every call a no-op) with TF_LOAD_DIRECT=0, no readers, bound snapshots, or unopenable shards.
 pub const Layers = struct {
     gpa: std.mem.Allocator,
@@ -132,6 +177,7 @@ pub const Layers = struct {
     at: usize = 0, // the slot the next read fills
     ahead: bool = false, // slots[1 - at] is being streamed on its own thread
     current: ?*Slot = null, // the slot `enter` handed out last
+    by_layer: ?LayerIndex = null,
 
     pub fn init(gpa: std.mem.Allocator, ck: *Checkpoint, readers: usize) Layers {
         if (readers == 0 or !direct_io.enabled() or ck.files.items.len == 0) return .{ .gpa = gpa };
@@ -246,6 +292,18 @@ pub const Layers = struct {
             l.has_files = false;
         }
         for (&l.slots) |*s| s.deinit(l.gpa);
+        if (l.by_layer) |*index| index.deinit(l.gpa);
+    }
+
+    fn layerGroup(l: *Layers, prefix: []const u8) !?[]const LayerIndex.Ref {
+        if (!std.mem.endsWith(u8, prefix, ".")) return null;
+        const base = prefix[0 .. prefix.len - 1];
+        const end = if (std.mem.lastIndexOfScalar(u8, base, '.')) |dot| dot + 1 else 0;
+        const parent = prefix[0..end];
+        if (l.by_layer == null) l.by_layer = try LayerIndex.init(l.gpa, parent, l.ck.?.files.items);
+        const index = &l.by_layer.?;
+        if (!std.mem.eql(u8, index.parent, parent)) return null;
+        return if (index.groups.get(prefix)) |group| group.items else &.{};
     }
 
     /// The next slot planned over `prefix`'s safetensors header extents; works for mapped and lazy checkpoints.
@@ -264,20 +322,15 @@ pub const Layers = struct {
         s.copies.clearRetainingCapacity();
         s.moved.clearRetainingCapacity();
         const full = s.prefix[0..s.prefix_len];
-        for (ck.files.items, 0..) |*f, fi| {
-            for (f.names.keys(), f.names.values()) |k, e| {
-                if (!std.mem.startsWith(u8, k, full)) continue;
-                const len = e.end - e.begin;
-                try s.names.append(gpa, k);
-                if (len == 0) {
-                    try s.extent_idx.append(gpa, null);
-                    try s.mapped.append(gpa, null);
-                } else {
-                    const idx = s.extents.items.len;
-                    try s.extents.append(gpa, .{ .unit = 0, .file = @intCast(fi), .offset = f.data + e.begin, .len = len });
-                    try s.extent_idx.append(gpa, idx);
-                    const addr: ?usize = if (f.lazy == null) @intFromPtr(f.map.memory.ptr) + f.data + e.begin else null;
-                    try s.mapped.append(gpa, addr);
+        if (try l.layerGroup(full)) |group| {
+            for (group) |item| {
+                const f = &ck.files.items[item.file];
+                try s.addTensor(f, item.file, f.names.keys()[item.tensor], &f.names.values()[item.tensor]);
+            }
+        } else {
+            for (ck.files.items, 0..) |*f, fi| {
+                for (f.names.keys(), f.names.values()) |name, *entry| {
+                    if (std.mem.startsWith(u8, name, full)) try s.addTensor(f, fi, name, entry);
                 }
             }
         }
@@ -369,6 +422,7 @@ test "each layer's tensors come back as copies off the mapping, the same bytes, 
         .{ "layers.0.", "layers.1.", &.{ "layers.0.a", "layers.0.b" }, &.{ 0, 1 } },
         .{ "layers.1.", "layers.2.", &.{ "layers.1.a", "layers.1.b" }, &.{ 2, 3 } },
         .{ "layers.10.", null, &.{"layers.10.a"}, &.{4} },
+        .{ "layers.1.b", null, &.{"layers.1.b"}, &.{3} },
     };
     for (steps) |st| {
         try l.enter(st[0], st[1]);

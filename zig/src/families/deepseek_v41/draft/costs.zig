@@ -90,6 +90,13 @@ pub fn defaults(gpa: Allocator, rows: usize) !Costs {
     return .{ .verify = verify, .draft = 5.6 };
 }
 
+/// EXL3 Metal default round model before any measurement (15.0 + 6.9*r ms verify, 5.1 ms DSpark pass).
+pub fn exl3MetalDefaults(gpa: Allocator, rows: usize) !Costs {
+    const verify = try gpa.alloc(f64, rows);
+    for (verify, 0..) |*v, r| v.* = 15.0 + 6.9 * @as(f64, @floatFromInt(r + 1));
+    return .{ .verify = verify, .draft = 5.1 };
+}
+
 /// Each row's value made non-decreasing by pooling adjacent violators (Python calib.monotone), in place.
 pub fn monotone(gpa: Allocator, times: []f64) !void {
     const Block = struct { sum: f64, n: f64 };
@@ -174,4 +181,14 @@ test "monotone pools a dip with the row before it" {
     var t = [_]f64{ 1, 3, 2, 4 };
     try monotone(gpa, &t);
     try std.testing.expectEqualSlices(f64, &.{ 1, 2.5, 2.5, 4 }, &t);
+}
+
+test "exl3 metal defaults reflect faster single-row and multi-row decode timings" {
+    const gpa = std.testing.allocator;
+    var c = try exl3MetalDefaults(gpa, 16);
+    defer c.deinit(gpa);
+    try std.testing.expect(c.plausible());
+    try std.testing.expectApproxEqAbs(@as(f64, 21.9), c.windowMs(1), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 70.2), c.windowMs(8), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 5.1), c.draft, 1e-6);
 }

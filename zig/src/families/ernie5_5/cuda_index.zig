@@ -5,6 +5,8 @@ pub const window = @import("window.zig");
 pub const key = @import("key.zig");
 
 pub const threads = 256;
+/// Keys from which a verify window reads each key once; above the start-up timing's 2,048, so its prices stay.
+pub const long_keys = 2304;
 
 pub const Index = struct {
     mod: cuda.Module,

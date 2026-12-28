@@ -81,8 +81,9 @@ pub const FastKind = enum {
     }
 };
 
-/// Selects the prefill (`rows > 64`) reduction kernel: `split_k4` matches main bit-for-bit; `seq_128x64` is sequential.
-pub const PrefillMode = enum { split_k4, seq_128x64 };
+/// The pure kernel choice by rows, host-tested without Metal.
+pub const launch = @import("exl3_nax_launch.zig");
+pub const PrefillMode = launch.PrefillMode;
 
 pub const KindPipes = struct {
     m8: mtl.Pipeline,
@@ -383,31 +384,23 @@ pub const Pipelines = struct {
 
         const kp = &self.kinds[@backingInt(kind)];
         const na = NaxArgs{ .rows = @intCast(rows), .k = @intCast(m.k), .n = @intCast(m.n) };
-        if (rows <= 64) {
-            const pipe = if (rows <= 8) kp.m8 else if (rows <= 16) kp.m16 else if (rows <= 32) kp.m32 else kp.m64;
-            e.setPipeline(pipe);
-            exl3.bind(e, rotated, 0);
-            e.setBuffer(repacked, repacked_off, 1);
-            exl3.bind(e, sums, 2);
-            e.setValue(na, 3);
-            e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1));
-        } else switch (prefill_mode) {
-            .split_k4 => {
-                e.setPipeline(kp.prefill);
-                exl3.bind(e, rotated, 0);
-                e.setBuffer(repacked, repacked_off, 1);
-                exl3.bind(e, sums, 2);
-                e.setValue(na, 3);
-                e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 63) / 64, 1), mtl.Size.of(128, 1, 1));
-            },
-            .seq_128x64 => {
-                e.setPipeline(kp.prefill_seq);
-                exl3.bind(e, rotated, 0);
-                e.setBuffer(repacked, repacked_off, 1);
-                exl3.bind(e, sums, 2);
-                e.setValue(na, 3);
-                e.dispatchGroups(mtl.Size.of(m.n / 64, (rows + 127) / 128, 1), mtl.Size.of(256, 1, 1));
-            },
+        const kn = launch.kernel(rows, prefill_mode);
+        e.setPipeline(switch (kn) {
+            .m8 => kp.m8,
+            .m16 => kp.m16,
+            .m32 => kp.m32,
+            .m64 => kp.m64,
+            .prefill => kp.prefill,
+            .prefill_seq => kp.prefill_seq,
+        });
+        exl3.bind(e, rotated, 0);
+        e.setBuffer(repacked, repacked_off, 1);
+        exl3.bind(e, sums, 2);
+        e.setValue(na, 3);
+        switch (kn) {
+            .m8, .m16, .m32, .m64 => e.dispatchGroups(mtl.Size.of(m.n / 32, 1, 1), mtl.Size.of(256, 1, 1)),
+            .prefill => e.dispatchGroups(mtl.Size.of(m.n / 32, (rows + 63) / 64, 1), mtl.Size.of(128, 1, 1)),
+            .prefill_seq => e.dispatchGroups(mtl.Size.of(m.n / 64, (rows + 127) / 128, 1), mtl.Size.of(256, 1, 1)),
         }
     }
 

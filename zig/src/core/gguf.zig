@@ -26,7 +26,7 @@ pub const FileUnsupported = struct {
     }
 };
 
-const Header = struct { tensors: usize, metadata: usize, data: usize, alignment: usize };
+const Header = struct { tensors: usize, metadata: usize, metadata_resume: usize = 0, data: usize, alignment: usize };
 fn prefix(c: *meta.Cursor) !Header {
     if (!std.mem.eql(u8, try c.take(4), "GGUF")) return error.BadGgufMagic;
     if (try c.int(u32) != 3) return error.UnsupportedGgufVersion;
@@ -68,12 +68,18 @@ fn metadataCeiling(c: *meta.Cursor) void {
     c.ceiling = c.pos + @min(c.limits.metadata_bytes, c.bytes.len - c.pos);
 }
 /// The entire serialized index and every tensor range are checked before allocating an index or array.
-fn validate(bytes: []const u8, limits: Limits, unsupported: ?*UnsupportedTensor) !Header {
+fn validate(bytes: []const u8, limits: Limits, unsupported: ?*UnsupportedTensor, cache: []Entry) !Header {
     var c = cursor(bytes, limits);
     c.unsupported = unsupported;
     var h = try prefix(&c);
     metadataCeiling(&c);
-    for (0..h.metadata) |_| try alignEntry(try entry(&c), &h);
+    const cached = cache[0..@min(cache.len, h.metadata)];
+    for (cached) |*e| {
+        e.* = try entry(&c);
+        try alignEntry(e.*, &h);
+    }
+    h.metadata_resume = c.pos;
+    for (cached.len..h.metadata) |_| try alignEntry(try entry(&c), &h);
     c.ceiling = bytes.len;
     const tensor_start = c.pos;
     for (0..h.tensors) |_| _ = try Tensor.read(&c);
@@ -99,7 +105,10 @@ pub const Document = struct {
     /// Optional unsupported-type details borrow the input and survive a refused parse without allocation.
     pub fn parseDiagnosed(gpa: std.mem.Allocator, bytes: []const u8, limits: Limits, unsupported: ?*UnsupportedTensor) !Document {
         if (unsupported) |p| p.* = .{};
-        const h = try validate(bytes, limits, unsupported);
+        // Retain validated descriptors for common headers without heap allocation or copying payloads.
+        var cache: [64]Entry = undefined;
+        const h = try validate(bytes, limits, unsupported, &cache);
+        const cached = cache[0..@min(cache.len, h.metadata)];
         const metadata = try gpa.alloc(Entry, h.metadata);
         errdefer gpa.free(metadata);
         const tensors = try gpa.alloc(Tensor, h.tensors);
@@ -110,9 +119,9 @@ pub const Document = struct {
         errdefer names.deinit(gpa);
         var c = cursor(bytes, limits);
         c.unsupported = unsupported;
-        _ = try prefix(&c);
+        c.pos = h.metadata_resume;
         for (metadata, 0..) |*m, i| {
-            m.* = try entry(&c);
+            m.* = if (i < cached.len) cached[i] else try entry(&c);
             const pos = try keys.getOrPut(gpa, m.key);
             if (pos.found_existing) return error.DuplicateMetadataKey;
             pos.value_ptr.* = i;

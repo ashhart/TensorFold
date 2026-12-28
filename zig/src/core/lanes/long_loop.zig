@@ -100,6 +100,11 @@ pub fn answerShortCycleAt(head: []const u32, tail: []const u32, n: usize) ?u32 {
     return shortCycleWith(head, tail, n, answer_short_min_run, answer_warm_in);
 }
 
+/// Whether the token at emitted index `pos` leaves the header a thought opens with: the reply is an answer.
+pub fn prefixMiss(prefix: []const u32, pos: usize, token: u32) bool {
+    return pos < prefix.len and token != prefix[pos];
+}
+
 /// Return the first token index in a candidate batch that would fire the thinking or answer loop guard.
 pub fn loopCut(s: anytype, tokens: []const u32) ?usize {
     if (!s.loop_guard) return null;
@@ -112,6 +117,10 @@ pub fn loopCut(s: anytype, tokens: []const u32) ?usize {
             think_open = false;
             if (answer_from == null) answer_from = em_len;
             continue;
+        }
+        if (prefixMiss(s.think_prefix, em_len - 1, token)) {
+            think_open = false;
+            if (answer_from == null) answer_from = 0;
         }
         if (think_open) {
             if (s.think_end >= 0 and s.loop_period == null) {
@@ -145,6 +154,10 @@ pub fn reserveBatch(s: anytype, gpa: Allocator, tokens: []const u32) !void {
             sim_think = false;
             if (sim_ans_from == null) sim_ans_from = em_len;
             continue;
+        }
+        if (prefixMiss(s.think_prefix, em_len - 1, t)) {
+            sim_think = false;
+            if (sim_ans_from == null) sim_ans_from = 0;
         }
         if (sim_think) {
             if (s.think_end >= 0 and s.loop_period == null) max_think_len = em_len;

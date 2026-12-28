@@ -262,6 +262,7 @@ pub const LaneHost = struct {
             h.gpa.destroy(job);
             return error.Busy;
         };
+        @import("lane_host_warm.zig").supersede(h, job);
         h.load.started += 1;
         h.wake.signal(h.io);
     }
@@ -459,6 +460,7 @@ pub const LaneHost = struct {
         if (!r.promptOnly() and lone.fits(h, job)) return lone.run(h, job, began, false);
         if (h.core.fills()) {
             h.filling.append(h.gpa, job.lending()) catch return h.drop(job, "out of memory"); // its kept state lent until its first call
+            @import("lane_host_prefix.zig").bookFill(h, job); // the ledger books each admitted fill, waiter or not
             return true;
         }
         load.calling(h, job);

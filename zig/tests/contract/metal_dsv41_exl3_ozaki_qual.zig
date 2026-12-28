@@ -567,4 +567,5 @@ test "ozaki qual: mul1 LUT, production rows 1..128 exact, witness, OOM fallback,
 
 comptime {
     _ = @import("metal_dsv41_exl3_ozaki_moe_qual.zig");
+    _ = @import("metal_dsv41_exl3_ozaki_pr3a_test.zig");
 }

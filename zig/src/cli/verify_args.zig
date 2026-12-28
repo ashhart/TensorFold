@@ -48,6 +48,9 @@ pub const usage =
     \\  --max-jsd BITS      Max symmetric JSD threshold in bits for --kl-pack diff (default: 0.01)
     \\  --help, -h          Show this help text
     \\
+    \\exit status: 0 PASS, 1 FAIL, 2 usage error, 3 UNPROVEN (replies equal, but the checked mode did not
+    \\provably run: a cold run hit the cache, no draft was accepted, or lanes showed no shared decode time)
+    \\
 ;
 
 pub const Action = enum { help, run, check_seal, audit_weights, audit_gguf, kl_pack_emit, kl_pack_diff };
@@ -103,6 +106,8 @@ pub const Options = struct {
     max_kl_nats: f64 = 0.01,
     max_jsd_bits: f64 = 0.01,
     json: bool = false,
+    /// Names this run's cache salts, so no earlier run's cache can warm its fresh request; random when empty.
+    salt_nonce: []const u8 = "",
 
     pub fn auditSlice(self: *const Options) []const []const u8 {
         return self.audit_paths[0..self.audit_path_count];
@@ -336,8 +341,15 @@ pub fn renderSummary(w: *std.Io.Writer, r: seal.SealReceipt) !void {
         r.max_tokens,
         r.concurrency,
     });
+    var unproven: u32 = 0;
     for (r.checks) |c| {
-        const tag = if (c.passed) "PASS" else "FAIL";
+        const outcome = seal.outcomeOf(c);
+        if (c.enabled and outcome == .unproven) unproven += 1;
+        const tag = switch (outcome) {
+            .pass => "PASS",
+            .fail => "FAIL",
+            .unproven => "UNPROVEN",
+        };
         const full_sha = c.baseline_token_sha256;
         const sha_preview = if (full_sha.len >= 12) full_sha[0..12] else full_sha;
         try w.print("  [{s}] {s:<24} {d:>4} tokens  {d} diffs", .{
@@ -346,9 +358,12 @@ pub fn renderSummary(w: *std.Io.Writer, r: seal.SealReceipt) !void {
             c.token_count,
             c.token_diffs,
         });
-        if (c.passed) {
+        if (outcome != .fail) {
             try w.print("  sha256:{s}", .{sha_preview});
             if (c.cached_tokens) |ct| try w.print("  (cached: {d} tok)", .{ct});
+            if (c.accepted_tokens) |n| try w.print("  (accepted: {d}/{d} drafted)", .{ n, c.drafted_tokens orelse 0 });
+            if (c.overlap_ns) |ns| try w.print("  (shared decode >= {d} us)", .{ns / std.time.ns_per_us});
+            if (c.unproven) |why| try w.print("  unproven: {s}", .{why});
         } else if (c.diff) |d| {
             try w.print("  {s}", .{d.kind.label()});
             if (d.lane_index) |lane| try w.print(" lane={d}", .{lane});
@@ -361,11 +376,8 @@ pub fn renderSummary(w: *std.Io.Writer, r: seal.SealReceipt) !void {
         }
         try w.writeByte('\n');
     }
-    try w.print("Verdict: {s} ({d}/{d} checks passed, {d} token diffs)\n", .{
-        r.verdict,
-        r.checks_passed,
-        r.checks_enabled,
-        r.total_token_diffs,
-    });
+    try w.print("Verdict: {s} ({d}/{d} checks passed, ", .{ r.verdict, r.checks_passed, r.checks_enabled });
+    if (unproven > 0) try w.print("{d} unproven, ", .{unproven});
+    try w.print("{d} token diffs)\n", .{r.total_token_diffs});
     try w.print("Seal SHA-256: {s}\n", .{&r.seal_sha256});
 }

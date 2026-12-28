@@ -38,14 +38,19 @@ fn e8m0Values() [256]f32 {
 pub fn nvfp4(out: []u16, codes: []const u8, scales: []const u8, global: f32, n: usize, k: usize) void {
     const grid = [16]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6 };
     const e4m3 = e4m3Values();
+    var table: [256][16]u16 = undefined;
+    for (&table, e4m3) |*row, scale| {
+        for (row, grid) |*value, code| value.* = convert.bf16(code * scale * global);
+    }
+
     const groups = k / 16;
     for (0..n) |r| for (0..groups) |g| {
-        const scale = e4m3[scales[r * groups + g]];
+        const row = &table[scales[r * groups + g]];
         const bytes = codes[r * (k / 2) + g * 8 ..][0..8];
         const dst = out[r * k + g * 16 ..][0..16];
         for (bytes, 0..) |byte, j| {
-            dst[2 * j] = convert.bf16(grid[byte & 0xF] * scale * global);
-            dst[2 * j + 1] = convert.bf16(grid[byte >> 4] * scale * global);
+            dst[2 * j] = row[byte & 0xF];
+            dst[2 * j + 1] = row[byte >> 4];
         }
     };
 }
@@ -108,6 +113,27 @@ test "Qwen tower weights: NVFP4 against hand-decoded values" {
     nvfp4(out[0..16], codes[0..8], scales[0..1], 0.0123, 1, 16);
     try std.testing.expectEqual(convert.bf16(1.0 * 1.0 * 0.0123), out[0]);
     try std.testing.expectEqual(convert.bf16(-6.0 * 1.0 * 0.0123), out[1]);
+}
+
+test "Qwen tower weights: NVFP4 table matches scalar output bits for every code and scale" {
+    const grid = [16]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6 };
+    const e4m3 = e4m3Values();
+    var codes: [256 * 8]u8 = undefined;
+    var scales: [256]u8 = undefined;
+    var out: [256 * 16]u16 = undefined;
+    for (0..256) |i| {
+        scales[i] = @intCast(i);
+        for (0..8) |j| codes[i * 8 + j] = @intCast((2 * j) | ((2 * j + 1) << 4));
+    }
+
+    for ([_]f32{ 0, -0.0, 1, -1, 0.0123, 0x1p-130, 0x1p127, std.math.inf(f32) }) |global| {
+        nvfp4(&out, &codes, &scales, global, 16, 256);
+        for (e4m3, 0..) |scale, i| {
+            for (grid, out[i * 16 ..][0..16]) |code, value| {
+                try std.testing.expectEqual(convert.bf16(code * scale * global), value);
+            }
+        }
+    }
 }
 
 test "Qwen tower weights: NVFP4 NaN scales stay NaN and a zero scale zeroes its group" {

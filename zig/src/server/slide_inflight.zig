@@ -508,6 +508,15 @@ pub const Worker = struct {
             var arena = std.heap.ArenaAllocator.init(self.gpa);
             defer arena.deinit();
 
+            var entered = @import("request_gate.zig").enter(srv, arena.allocator(), null, .chat_completions, .{
+                .text = true,
+                .embedding = false,
+                .rerank = false,
+                .systemone = false,
+            });
+            defer entered.held.release();
+            if (entered.refusal != null or !srv.info.folded_memory) continue;
+
             var final_text: []const u8 = item.text;
             var final_source: []const u8 = item.source;
             var final_standing: bool = item.standing;

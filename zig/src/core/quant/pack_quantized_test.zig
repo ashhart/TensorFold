@@ -257,3 +257,86 @@ test "pack-quantized: a symmetric scheme over a module that stores zero points i
     try testing.expectError(error.UnexpectedTensor, pq.read(&f.ck, "m", sym, 16, 128, &why));
     try testing.expect(std.mem.indexOf(u8, why.text(), "m.weight_zero_point: stored") != null);
 }
+
+/// Independent scalar BF16 bit oracle matching the compressed-tensors definition bit for bit.
+fn oracleExpand(h: pq.Host, out: []u16) void {
+    const bf = @import("bf16_round");
+    const per = h.scheme.per();
+    const groups = h.k / h.scheme.group;
+    const mask: u32 = (@as(u32, 1) << @intCast(h.scheme.bits)) - 1;
+    for (0..h.n) |j| for (0..groups) |g| {
+        const z_raw: i32 = if (h.scheme.symmetric)
+            h.scheme.offset()
+        else blk: {
+            const zw = std.mem.readInt(u32, h.zeros[((j / per) * groups + g) * 4 ..][0..4], .little);
+            break :blk @intCast((zw >> @intCast((j % per) * h.scheme.bits)) & mask);
+        };
+        const sb = std.mem.readInt(u16, h.scales[(j * groups + g) * 2 ..][0..2], .little);
+        const s = bf.value(sb);
+        for (0..h.scheme.group) |off| {
+            const i = g * h.scheme.group + off;
+            const cw = std.mem.readInt(u32, h.codes[(j * (h.k / per) + i / per) * 4 ..][0..4], .little);
+            const q_raw: i32 = @intCast((cw >> @intCast((i % per) * h.scheme.bits)) & mask);
+            out[j * h.k + i] = bf.bits(@as(f32, @floatFromInt(q_raw - z_raw)) * s);
+        }
+    };
+}
+
+test "pack-quantized: expand matches scalar oracle bit for bit across schemes, unaligned slices, edges, and empty shapes" {
+    var prng = std.Random.DefaultPrng.init(0x51ad_cafe);
+    const rng = prng.random();
+    const edge_scales = [_]u16{
+        0x0000, 0x8000, 0x0001, 0x007f, 0x8001, 0x807f, 0x3b55, 0x3f81,
+        0x3f83, 0xbf81, 0x7f7f, 0xff7f, 0x7f80, 0xff80, 0x7f81, 0x7fc0,
+        0xff81, 0xffc1,
+    };
+    const cases = [_]struct { s: pq.Scheme, n: usize, k: usize }{
+        .{ .s = pq.int4_g32_asym, .n = 24, .k = 160 },
+        .{ .s = .{ .bits = 4, .group = 32, .symmetric = true }, .n = 16, .k = 128 },
+        .{ .s = .{ .bits = 4, .group = 64, .symmetric = false }, .n = 16, .k = 192 },
+        .{ .s = .{ .bits = 4, .group = 128, .symmetric = false }, .n = 16, .k = 256 },
+        .{ .s = .{ .bits = 4, .group = 24, .symmetric = false }, .n = 16, .k = 72 },
+        .{ .s = pq.int8_g128_sym, .n = 12, .k = 256 },
+        .{ .s = .{ .bits = 8, .group = 32, .symmetric = false }, .n = 12, .k = 128 },
+        .{ .s = .{ .bits = 8, .group = 12, .symmetric = false }, .n = 8, .k = 48 },
+        .{ .s = .{ .bits = 8, .group = 20, .symmetric = true }, .n = 8, .k = 60 },
+    };
+    for (cases) |c| {
+        const per = c.s.per();
+        const groups = c.k / c.s.group;
+        // Shift backing buffers by odd byte offsets so SIMD loads exercise unaligned slices.
+        const codes_buf = try a.alloc(u8, c.n * (c.k / per) * 4 + 3);
+        defer a.free(codes_buf);
+        rng.bytes(codes_buf);
+        const scales_buf = try a.alloc(u8, c.n * groups * 2 + 1);
+        defer a.free(scales_buf);
+        rng.bytes(scales_buf);
+        const scales = scales_buf[1..];
+        for (0..c.n * groups) |idx| {
+            if (idx < edge_scales.len) {
+                std.mem.writeInt(u16, scales[idx * 2 ..][0..2], edge_scales[idx], .little);
+            }
+        }
+        const zeros_buf = if (!c.s.symmetric) try a.alloc(u8, (c.n / per) * groups * 4 + 3) else &[_]u8{};
+        defer if (!c.s.symmetric) a.free(zeros_buf);
+        if (!c.s.symmetric) rng.bytes(@constCast(zeros_buf));
+        const h: pq.Host = .{
+            .scheme = c.s,
+            .n = c.n,
+            .k = c.k,
+            .codes = codes_buf[3..],
+            .scales = scales,
+            .zeros = if (!c.s.symmetric) zeros_buf[3..] else &.{},
+        };
+        const got = try a.alloc(u16, c.n * c.k);
+        defer a.free(got);
+        const want_bits = try a.alloc(u16, c.n * c.k);
+        defer a.free(want_bits);
+        try pq.expand(h, got);
+        oracleExpand(h, want_bits);
+        try testing.expectEqualSlices(u16, want_bits, got);
+        try testing.expectError(error.BadLength, pq.expand(h, got[0 .. got.len - 1]));
+    }
+    const empty: pq.Host = .{ .scheme = pq.int4_g32_asym, .n = 0, .k = 32, .codes = &.{}, .scales = &.{} };
+    try pq.expand(empty, &.{});
+}

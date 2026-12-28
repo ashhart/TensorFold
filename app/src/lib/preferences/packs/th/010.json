@@ -136,7 +136,7 @@
   "This model is unavailable. Check Models or this bot’s configuration; your draft is still here.": "โมเดลนี้ใช้ไม่ได้ ตรวจหน้าโมเดลหรือค่าบอต ร่างยังอยู่",
   "This needs granted Calendar write access and a calendar where your account is an owner or writer.": "ต้องมีสิทธิ์เขียน Calendar และปฏิทินที่บัญชีเป็นเจ้าของหรือผู้เขียน",
   "This new profile takes effect when you choose Save &amp; apply.": "โปรไฟล์ใหม่มีผลเมื่อเลือกบันทึกและใช้",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s": "หน้านี้มาจากโฮสต์ TensorFold วางลิงก์หรือรหัสจับคู่จากหน้าของโฮสต์:",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s": "หน้านี้มาจากโฮสต์ TensorFold วางลิงก์หรือรหัสจับคู่จากหน้าของโฮสต์:",
   "This project is local-only, but no local providers are configured.": "โครงการเฉพาะในเครื่อง แต่ยังไม่ตั้งผู้ให้บริการในเครื่อง",
   "This project is marked for Orchestrator execution. Remote rooms and missions use the selected host when remote routing is enabled.": "โครงการนี้ทำบน Orchestrator ห้องและภารกิจระยะไกลใช้โฮสต์ที่เลือกเมื่อเปิดเส้นทางระยะไกล",
   "This records your review; it never resends a message or repeats an action.": "บันทึกการตรวจทานเท่านั้น ไม่ส่งข้อความใหม่หรือทำงานซ้ำ",

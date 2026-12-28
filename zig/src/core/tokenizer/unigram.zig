@@ -19,6 +19,34 @@ pub const Options = struct {
 const Trie = struct {
     const no_node = std.math.maxInt(u32);
     const no_id = std.math.maxInt(u32);
+    const linear_limit = 16;
+
+    const WideEdges = struct {
+        masks: [4]u64 = @splat(0),
+        starts: [4]u32 = undefined,
+
+        fn init(bytes: []const u8, base: u32) WideEdges {
+            var edges: WideEdges = .{};
+            for (bytes) |b| edges.masks[b >> 6] |= bitFor(b);
+            var at = base;
+            for (&edges.starts, edges.masks) |*start, mask| {
+                start.* = at;
+                at += @popCount(mask);
+            }
+            return edges;
+        }
+
+        inline fn child(edges: *const WideEdges, b: u8) ?u32 {
+            const group = b >> 6;
+            const mask = edges.masks[group];
+            const bit = bitFor(b);
+            return if (mask & bit == 0) null else edges.starts[group] + @popCount(mask & (bit - 1));
+        }
+
+        inline fn bitFor(b: u8) u64 {
+            return @as(u64, 1) << @as(u6, @truncate(b));
+        }
+    };
 
     const Entry = struct {
         end_id: u32 = no_id,
@@ -30,6 +58,7 @@ const Trie = struct {
     root_count: u32 = 0,
     nodes: []Entry = &.{},
     edge_bytes: []u8 = &.{},
+    wide_edges: []WideEdges = &.{},
 
     fn build(a: Allocator, pieces: []const []const u8, match: []const bool) Allocator.Error!Trie {
         var count: usize = 0;
@@ -61,6 +90,8 @@ const Trie = struct {
         var edge_bytes: std.ArrayListUnmanaged(u8) = .empty;
         errdefer edge_bytes.deinit(a);
         try edge_bytes.ensureTotalCapacity(a, count);
+        var wide_edges: std.ArrayList(WideEdges) = .empty;
+        errdefer wide_edges.deinit(a);
 
         var curr: std.ArrayListUnmanaged(Range) = .empty;
         defer curr.deinit(a);
@@ -103,11 +134,12 @@ const Trie = struct {
                     try next.append(a, .{ .node = child_idx, .lo = sub_lo, .hi = cur });
                     edge_len += 1;
                 }
-                nodes.items[r.node] = .{
-                    .end_id = end_id,
-                    .edge_start = edge_start,
-                    .edge_len = edge_len,
-                };
+                const start = if (edge_len > linear_limit) blk: {
+                    const index: u32 = @intCast(wide_edges.items.len);
+                    try wide_edges.append(a, .init(edge_bytes.items[edge_start..], root_count + edge_start));
+                    break :blk index;
+                } else edge_start;
+                nodes.items[r.node] = .{ .end_id = end_id, .edge_start = start, .edge_len = edge_len };
             }
             std.mem.swap(std.ArrayListUnmanaged(Range), &curr, &next);
         }
@@ -115,17 +147,20 @@ const Trie = struct {
         const owned_nodes = try nodes.toOwnedSlice(a);
         errdefer a.free(owned_nodes);
         const owned_bytes = try edge_bytes.toOwnedSlice(a);
+        errdefer a.free(owned_bytes);
         return .{
             .root = root,
             .root_count = root_count,
             .nodes = owned_nodes,
             .edge_bytes = owned_bytes,
+            .wide_edges = try wide_edges.toOwnedSlice(a),
         };
     }
 
     fn deinit(t: *Trie, a: Allocator) void {
         a.free(t.nodes);
         a.free(t.edge_bytes);
+        a.free(t.wide_edges);
         t.* = .{};
     }
 
@@ -135,25 +170,15 @@ const Trie = struct {
         const len: usize = entry.edge_len;
         if (len == 0) return null;
         const start = entry.edge_start;
+        if (len > linear_limit) return t.wide_edges[start].child(b);
         const bytes = t.edge_bytes[start..][0..len];
         const base = t.root_count + start;
         if (len == 1) return if (bytes[0] == b) base else null;
-        if (len <= 16) {
-            for (bytes, 0..) |eb, idx| {
-                if (eb == b) return base + @as(u32, @intCast(idx));
-                if (eb > b) return null;
-            }
-            return null;
+        for (bytes, 0..) |eb, idx| {
+            if (eb == b) return base + @as(u32, @intCast(idx));
+            if (eb > b) return null;
         }
-        var lo: usize = 0;
-        var rem: usize = len;
-        while (rem > 1) {
-            const half = rem >> 1;
-            const mid = lo + half;
-            if (bytes[mid] <= b) lo = mid;
-            rem -= half;
-        }
-        return if (bytes[lo] == b) base + @as(u32, @intCast(lo)) else null;
+        return null;
     }
 
     /// The piece id a node completes, null when no piece ends there.
@@ -162,6 +187,31 @@ const Trie = struct {
         return if (id == no_id) null else id;
     }
 };
+
+test "wide Unigram trie edges agree with a byte-indexed oracle" {
+    const a = std.testing.allocator;
+    var spellings: [512][2]u8 = undefined;
+    var pieces: [512][]const u8 = undefined;
+    var match: [512]bool = undefined;
+    for (0..2) |root| {
+        for (0..256) |b| {
+            const id = root * 256 + (255 - b);
+            spellings[id] = .{ @intCast(root + 'a'), @intCast(b) };
+            pieces[id] = &spellings[id];
+            match[id] = b % (root + 3) != 1;
+        }
+    }
+    var trie = try Trie.build(a, &pieces, &match);
+    defer trie.deinit(a);
+    for (0..2) |root| {
+        const parent = trie.root[root + 'a'];
+        for (0..256) |b| {
+            const id = root * 256 + (255 - b);
+            const got = if (trie.child(parent, @intCast(b))) |node| trie.endId(node) else null;
+            try std.testing.expectEqual(if (match[id]) @as(?u32, @intCast(id)) else null, got);
+        }
+    }
+}
 
 /// `byteOf` reads a byte-fallback piece such as "<0xE4>"; null for any other piece.
 pub fn byteOf(piece: []const u8) ?u8 {

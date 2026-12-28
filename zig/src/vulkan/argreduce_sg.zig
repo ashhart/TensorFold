@@ -39,19 +39,23 @@ pub fn selectImage(c: Caps, tree: []align(4) const u8, sg: ?[]align(4) const u8)
     return if (admitted(c)) sg orelse tree else tree;
 }
 
-const Pair = struct { val: f32, idx: u32 };
-const neg_flt_max: f32 = -3.4028234663852886e38;
-const sentinel: Pair = .{ .val = neg_flt_max, .idx = std.math.maxInt(u32) };
+/// A partial winner in the shaders' integer order: val is a bf16 logit key, idx its global index.
+const Pair = struct { val: u32, idx: u32 };
+const sentinel: Pair = .{ .val = 0, .idx = std.math.maxInt(u32) };
+
+/// Canonical integer order of a bf16 logit word: a NaN word is 0 (never wins), -inf 0x0080, both zeros 0x8000.
+pub fn bf16Key(word: u16) u32 {
+    if ((word & 0x7fff) > 0x7f80) return 0;
+    return if (word & 0x8000 != 0) 0x10000 - @as(u32, word) else @as(u32, word) ^ 0x8000;
+}
 
 fn beats(cand: Pair, cur: Pair) bool {
     return cand.val > cur.val or (cand.val == cur.val and cand.idx < cur.idx);
 }
 
-/// SPIR-V OpGroupNonUniformFMax (NMax) semantics: non-NaN beats NaN, +0/-0 compare equal.
-fn spvFMax(a: f32, b: f32) f32 {
-    if (std.math.isNan(a)) return b;
-    if (std.math.isNan(b)) return a;
-    return if (a >= b) a else b;
+/// SPIR-V OpGroupNonUniformUMax (UMax) on the shaders' keys: the plain unsigned maximum.
+fn spvUMax(a: u32, b: u32) u32 {
+    return @max(a, b);
 }
 
 /// Host model of the 8-barrier 256-lane shared-memory tree in argreduce_chunk / argreduce_combine.
@@ -72,10 +76,10 @@ fn reduceSubgroup(lanes: *const [256]Pair, sg_size: usize, perm: *const [256]usi
     const num_sg = 256 / sg_size;
     var sg_out: [256]Pair = undefined;
     for (0..num_sg) |sg| {
-        var sg_val: f32 = std.math.nan(f32);
+        var sg_val: u32 = 0;
         for (0..sg_size) |inv| {
             const p = lanes[perm[sg * sg_size + inv]];
-            sg_val = if (inv == 0) p.val else spvFMax(sg_val, p.val);
+            sg_val = if (inv == 0) p.val else spvUMax(sg_val, p.val);
         }
         var sg_idx: u32 = std.math.maxInt(u32);
         for (0..sg_size) |inv| {
@@ -100,9 +104,9 @@ fn reduceSubgroup(lanes: *const [256]Pair, sg_size: usize, perm: *const [256]usi
         }
         w[inv] = acc;
     }
-    var final_val: f32 = std.math.nan(f32);
+    var final_val: u32 = 0;
     for (0..sg_size) |inv| {
-        final_val = if (inv == 0) w[inv].val else spvFMax(final_val, w[inv].val);
+        final_val = if (inv == 0) w[inv].val else spvUMax(final_val, w[inv].val);
     }
     var final_idx: u32 = std.math.maxInt(u32);
     for (0..sg_size) |inv| {
@@ -117,14 +121,14 @@ fn reduceSubgroup(lanes: *const [256]Pair, sg_size: usize, perm: *const [256]usi
     return .{ .val = final_val, .idx = final_idx };
 }
 
-/// Scans a slice of BF16-widened logits into 256 per-lane winners exactly as argreduce_chunk does.
-fn scanChunkLanes(logits: []const f32, start: u32, end: u32) [256]Pair {
+/// Scans a slice of BF16 logit words into 256 per-lane winners exactly as argreduce_chunk does.
+fn scanChunkLanes(logits: []const u16, start: u32, end: u32) [256]Pair {
     var lanes: [256]Pair = @splat(sentinel);
     for (0..256) |lid| {
         var best = sentinel;
         var i: u32 = start + @as(u32, @intCast(lid));
         while (i < end) : (i += 256) {
-            const cand: Pair = .{ .val = logits[i], .idx = i };
+            const cand: Pair = .{ .val = bf16Key(logits[i]), .idx = i };
             if (beats(cand, best)) best = cand;
         }
         lanes[lid] = best;
@@ -179,36 +183,37 @@ test "argreduce subgroup fold matches 8-barrier tree across all widths, permutat
     const alloc = testing.allocator;
     const lengths = [_]u32{ 1, 2, 7, 255, 256, 257, 4094, 4096, 4098 };
     for (lengths) |n| {
-        const row = try alloc.alloc(f32, n);
+        // Case 1: signed-zero tie (-0.0 = 0x8000, +0.0 = 0x0000) picks the lowest global index.
+        const row = try alloc.alloc(u16, n);
         defer alloc.free(row);
-        // Case 1: signed-zero tie (+0.0 and -0.0) across boundaries must pick lowest global index.
-        @memset(row, -1.0);
-        row[0] = -0.0;
-        if (n > 1) row[n - 1] = 0.0;
-        if (n > 257) row[257] = 0.0;
+        @memset(row, 0xbf80);
+        row[0] = 0x8000;
+        if (n > 1) row[n - 1] = 0x0000;
+        if (n > 257) row[257] = 0x0000;
 
-        // Case 2: mixed NaNs with real values; NaNs never win in chunk scan.
-        const nan_row = try alloc.alloc(f32, n);
+        // Case 2: mixed NaNs with real logits; a NaN key is 0, so a NaN never wins in the chunk scan.
+        const nan_row = try alloc.alloc(u16, n);
         defer alloc.free(nan_row);
-        @memset(nan_row, std.math.nan(f32));
-        nan_row[n / 2] = -3.4028234663852886e38;
-        if (n > 3) nan_row[n - 2] = -12.5;
+        @memset(nan_row, 0x7fc0);
+        nan_row[n / 2] = 0xff7f;
+        if (n > 3) nan_row[n - 2] = 0xc148;
 
-        // Case 3: all-NaN row must return exact sentinel index 0xffffffff.
-        const all_nan = try alloc.alloc(f32, n);
+        // Case 3: an all-NaN row: tree and subgroup folds agree (the greedy path refuses it first: finite_logits).
+        const all_nan = try alloc.alloc(u16, n);
         defer alloc.free(all_nan);
-        @memset(all_nan, std.math.nan(f32));
+        @memset(all_nan, 0x7fc0);
 
-        // Case 4: multi-way ties at +Inf, subnormal, and -FLT_MAX.
-        const tie_row = try alloc.alloc(f32, n);
+        // Case 4: a positive subnormal beats -max (0xff7f) and ties another subnormal; lowest id wins.
+        const tie_row = try alloc.alloc(u16, n);
         defer alloc.free(tie_row);
-        @memset(tie_row, -3.4028234663852886e38);
+        @memset(tie_row, 0xff7f);
         if (n > 5) {
-            tie_row[5] = 1.40129846e-45;
-            tie_row[n - 1] = 1.40129846e-45;
+            tie_row[5] = 0x0001;
+            tie_row[n - 1] = 0x0001;
         }
+        if (n > 6) tie_row[6] = 0x8001;
 
-        const rows = [_][]const f32{ row, nan_row, all_nan, tie_row };
+        const rows = [_][]const u16{ row, nan_row, all_nan, tie_row };
         for (rows) |logits| {
             const chunks = (n + 4095) / 4096;
             var tree_partials: [256]Pair = @splat(sentinel);
@@ -222,7 +227,7 @@ test "argreduce subgroup fold matches 8-barrier tree across all widths, permutat
                     for (perms) |perm| {
                         const got = reduceSubgroup(&lanes, w, perm, false, false);
                         try testing.expectEqual(want.idx, got.idx);
-                        try testing.expectEqual(want.val == got.val, true);
+                        try testing.expectEqual(want.val, got.val);
                     }
                 }
             }
@@ -238,9 +243,9 @@ test "argreduce subgroup fold matches 8-barrier tree across all widths, permutat
 
     // Planted negative controls: omitting tie-check or sentinel mask breaks exactness.
     var tied: [256]Pair = @splat(sentinel);
-    tied[10] = .{ .val = 1.0, .idx = 10 };
-    tied[20] = .{ .val = 3.5, .idx = 200 };
-    tied[70] = .{ .val = 3.5, .idx = 42 };
+    tied[10] = .{ .val = bf16Key(0x3f80), .idx = 10 };
+    tied[20] = .{ .val = bf16Key(0x4060), .idx = 200 };
+    tied[70] = .{ .val = bf16Key(0x4060), .idx = 42 };
     const exact = reduceTree(&tied);
     try testing.expectEqual(@as(u32, 42), exact.idx);
     try testing.expectEqual(@as(u32, 42), reduceSubgroup(&tied, 32, &id_perm, false, false).idx);
@@ -253,7 +258,7 @@ test "argreduce_chunk.comp and argreduce_combine.comp gate 1-barrier subgroup fo
     for ([_][]const u8{ sources.argreduce_chunk, sources.argreduce_combine }) |src| {
         const ext_pos = std.mem.indexOf(u8, src, "#ifdef SUBGROUP_FOLD\n#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_arithmetic : require\n#endif") orelse return error.TestUnexpectedResult;
         _ = ext_pos;
-        const split = std.mem.indexOf(u8, src, "#ifdef SUBGROUP_FOLD\n    float sg_val = subgroupMax(") orelse return error.TestUnexpectedResult;
+        const split = std.mem.indexOf(u8, src, "#ifdef SUBGROUP_FOLD\n    uint sg_val = subgroupMax(") orelse return error.TestUnexpectedResult;
         const alt = std.mem.indexOfPos(u8, src, split, "#else\n") orelse return error.TestUnexpectedResult;
         const end_if = std.mem.indexOfPos(u8, src, alt, "#endif") orelse return error.TestUnexpectedResult;
         const sg_branch = src[split..alt];
@@ -297,18 +302,19 @@ test "argreduce combine striding covers more than 256 partials with exact tree a
             @memset(partials, sentinel);
             if (n != 0) switch (scenario) {
                 0 => {
-                    for (partials, 0..) |*p, i| p.* = .{ .val = @floatFromInt(i % 19), .idx = @intCast(n - i) };
-                    partials[n - 1] = .{ .val = 100.0, .idx = 900 };
+                    for (partials, 0..) |*p, i| p.* = .{ .val = @intCast(i % 19), .idx = @intCast(n - i) };
+                    partials[n - 1] = .{ .val = 100, .idx = 900 };
                 },
                 1, 2 => {
-                    const value: f32 = if (scenario == 1) 0.0 else std.math.inf(f32);
+                    // scenario 1: a signed-zero tie (both zeros share one key); scenario 2: +inf ties
+                    const value: u32 = if (scenario == 1) bf16Key(0x0000) else bf16Key(0x7f80);
                     partials[0] = .{ .val = value, .idx = 800 };
                     partials[n - 1] = .{ .val = value, .idx = 7 };
-                    if (scenario == 1) partials[n - 1].val = -0.0;
+                    if (scenario == 1) partials[n - 1].val = bf16Key(0x8000);
                 },
                 3 => {
-                    @memset(partials, .{ .val = std.math.nan(f32), .idx = 0 });
-                    partials[n - 1] = .{ .val = neg_flt_max, .idx = 3 };
+                    @memset(partials, .{ .val = 0, .idx = 0 });
+                    partials[n - 1] = .{ .val = bf16Key(0xff7f), .idx = 3 };
                 },
                 else => {},
             };

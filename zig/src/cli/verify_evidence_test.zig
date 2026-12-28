@@ -181,6 +181,7 @@ const Bare = struct {
         const self: *Bare = @ptrCast(@alignCast(ctx));
         const ids = try a.dupe(u32, &.{ 5, 6, 7, 8 });
         const drafted = req.draft == true;
+        const batched = std.mem.eql(u8, req.check_tag, "concurrent_batch");
         return .{
             .token_evidence = .token_ids,
             .token_ids = if (self.full_ids) ids else ids[0..2],
@@ -188,8 +189,14 @@ const Bare = struct {
             .content = "same",
             .content_sha256 = seal.sha256Hex("same"),
             .completion_tokens = 4,
+            .cached_tokens = if (std.mem.eql(u8, req.check_tag, "resumed_warm")) 4 else 0,
+            .finish_reason = "length",
             .drafts_enabled = drafted,
             .drafted_tokens = if (drafted) 4 else 0,
+            .accepted_tokens = if (drafted) 4 else 0,
+            .decode_ns = if (batched) 10 else null,
+            .sent_ns = if (batched) 0 else null,
+            .received_ns = if (batched) 10 else null,
         };
     }
 };
@@ -235,6 +242,7 @@ const DraftCase = struct {
     plain_drafted: ?u64 = 0,
     cand_enabled: ?bool = true,
     cand_drafted: ?u64 = 4,
+    cand_accepted: ?u64 = 4,
 
     fn responder(self: *DraftCase) client.Responder {
         return .{ .ctx = self, .call_fn = call };
@@ -251,8 +259,10 @@ const DraftCase = struct {
             .content = "same",
             .content_sha256 = seal.sha256Hex("same"),
             .completion_tokens = 4,
+            .finish_reason = "length",
             .drafts_enabled = if (is_cand) self.cand_enabled else self.plain_enabled,
             .drafted_tokens = if (is_cand) self.cand_drafted else self.plain_drafted,
+            .accepted_tokens = if (is_cand) self.cand_accepted else null,
         };
     }
 };

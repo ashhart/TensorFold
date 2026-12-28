@@ -155,6 +155,8 @@ async function main() {
   writeFileSync(`${draftFile}.undecryptable-fixture.bak`, 'SYNTHETIC-DRAFT-RECOVERY-COPY')
   store.artifacts = [{ id: 'artifact-secret' } as any]
   store.suggestions = [{ id: 'suggestion-secret', title: 'SUGGESTION-PLAINTEXT-SECRET' } as any]
+  store.webhooks = [{ id: 'wh-keep', direction: 'outbound', url: 'https://hooks.example.test/in', secretRef: 'WEBHOOK-SECRET-REF-KEPT', deliveries: [{ id: 'whd-1', payloadPreview: 'WEBHOOK-PAYLOAD-PREVIEW-SECRET' }] } as any]
+  let googleDraftsPurged = 0
   store.settings = {
     ...defaultSettings(),
     whatsapp: {
@@ -172,6 +174,8 @@ async function main() {
     ['browser-automation', 'page.json'],
     ['updates', 'verified-installer.dmg'],
     ['whatsapp-auth/wa_purge', 'auth-state.json'],
+    ['state/workspace-managed-attachments/blobs', 'SYNTHETIC-ATTACHMENT.bin'],
+    ['state/workspace-restore-staging/stage-1', 'snapshot.json'],
   ]) {
     mkdirSync(path.join(okHome, relativeDir), { recursive: true, mode: 0o700 })
     writeFileSync(path.join(okHome, relativeDir, file), `secret-${relativeDir}`, { mode: 0o600 })
@@ -269,6 +273,7 @@ async function main() {
     clearProviderStatus: async () => { providerStatusCleared++ },
     clearUsageMemory: async () => { usageMemoryCleared++ },
     purgeBrowserAutomation: async () => { browserAutomationPurged++ },
+    purgeGoogleWorkspaceDrafts: async () => { googleDraftsPurged++ },
     quiesceOrchestrationJournal: async () => { journalQuiesced++ },
     resumeOrchestrationJournal: () => { journalResumed++ },
     quiesceProviderStatus: async () => { providerStatusQuiesced++ },
@@ -328,6 +333,13 @@ async function main() {
   // and contains none of the seeded id.
   assert.ok(!readFileSync(path.join(okHome, 'state', 'threads.json'), 'utf8').includes('SYNTHETIC-THREAD-TO-PURGE-REMOVED'), 'seeded data is not present on disk after a successful purge')
   assert.ok(!readFileSync(path.join(okHome, 'state', 'artifacts.json'), 'utf8').includes('artifact-secret'), 'artifact records are removed from protected state')
+  assert.equal(googleDraftsPurged, 1, 'purge removes locally saved Google Workspace email drafts')
+  assert.deepEqual(store.webhooks.map((endpoint) => [endpoint.id, endpoint.secretRef, endpoint.deliveries]), [['wh-keep', 'WEBHOOK-SECRET-REF-KEPT', []]], 'webhook configuration stays while delivery previews are cleared')
+  assert.ok(!readFileSync(path.join(okHome, 'state', 'webhooks.json'), 'utf8').includes('WEBHOOK-PAYLOAD-PREVIEW-SECRET'), 'webhook payload previews are removed from protected state')
+  for (const relative of ['state/workspace-managed-attachments', 'state/workspace-restore-staging']) {
+    assert.equal(existsSync(path.join(okHome, relative)), false, `${relative} is removed`)
+    assert.ok(result.removedPaths.includes(path.join(okHome, relative)), `${relative} is listed in the purge receipt`)
+  }
   for (const relative of ['email-outbox', 'usage', 'browser-automation', 'updates', 'whatsapp-auth', 'event-spine.jsonl', 'journals', 'loops.json']) {
     assert.equal(existsSync(path.join(okHome, relative)), false, `${relative} residual data is removed`)
   }

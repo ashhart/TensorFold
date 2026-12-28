@@ -8,9 +8,9 @@
 
 // Chunked argmax for the greedy gate: workgroup x owns chunk
 // [x*matrix_m, min((x+1)*matrix_m, reduce_size)), 256 threads scan up to 16
-// elements each, a shared-memory tree keeps the (val, idx) winner.
-// Tie rule: a greater val wins; equal vals (incl. +0 == -0) keep the lowest
-// global index.
+// elements each, a shared-memory tree keeps the (key, idx) winner.
+// Tie rule: a greater key wins; equal keys (incl. +0 == -0) keep the lowest
+// global index. Keys are integer, so no denormal flush can reorder logits.
 
 layout(local_size_x = 256) in;
 
@@ -32,17 +32,22 @@ layout(push_constant) uniform Params {
     uint flags;
 } params;
 
-float bf16_to_f32(uint h) { return uintBitsToFloat((h & 0xffffu) << 16u); }
+// Integer order of a bf16 logit: a NaN is 0 (never wins), -inf 0x0080, both zeros 0x8000.
+uint bf16_key(uint h) {
+    const uint u = h & 0xffffu;
+    if ((u & 0x7fffu) > 0x7f80u) return 0u;
+    return (u & 0x8000u) != 0u ? (0x10000u - u) : (u ^ 0x8000u);
+}
 
 layout(set = 0, binding = 0, std430) readonly buffer Logits { uint16_t v[]; } lbuf;
 
 struct Partial {
-    float val;
+    uint val;
     uint idx;
 };
 layout(set = 0, binding = 1, std430) writeonly buffer Partials { Partial v[]; } pbuf;
 
-shared float svals[256];
+shared uint svals[256];
 shared uint sidxs[256];
 
 void main() {
@@ -50,17 +55,17 @@ void main() {
     uint start = gl_WorkGroupID.x * params.matrix_m;
     uint end = min(start + params.matrix_m, params.reduce_size);
 
-    float best = -3.4028234663852886e38;
+    uint best = 0u;
     uint best_idx = 0xffffffffu;
     for (uint i = start + lid; i < end; i += 256u) {
-        float v = bf16_to_f32(uint(lbuf.v[i]));
+        uint v = bf16_key(uint(lbuf.v[i]));
         if (v > best || (v == best && i < best_idx)) {
             best = v;
             best_idx = i;
         }
     }
 #ifdef SUBGROUP_FOLD
-    float sg_val = subgroupMax(best);
+    uint sg_val = subgroupMax(best);
     uint sg_idx = subgroupMin((best == sg_val) ? best_idx : 0xffffffffu);
     if (subgroupElect()) {
         svals[gl_SubgroupID] = sg_val;
@@ -68,17 +73,17 @@ void main() {
     }
     barrier();
     if (gl_SubgroupID == 0u) {
-        float w_val = -3.4028234663852886e38;
+        uint w_val = 0u;
         uint w_idx = 0xffffffffu;
         for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
-            float ov = svals[i];
+            uint ov = svals[i];
             uint oi = sidxs[i];
             if (ov > w_val || (ov == w_val && oi < w_idx)) {
                 w_val = ov;
                 w_idx = oi;
             }
         }
-        float final_val = subgroupMax(w_val);
+        uint final_val = subgroupMax(w_val);
         uint final_idx = subgroupMin((w_val == final_val) ? w_idx : 0xffffffffu);
         if (subgroupElect()) {
             pbuf.v[gl_WorkGroupID.x].val = final_val;
@@ -91,7 +96,7 @@ void main() {
     barrier();
     for (uint st = 128u; st > 0u; st >>= 1u) {
         if (lid < st) {
-            float ov = svals[lid + st];
+            uint ov = svals[lid + st];
             uint oi = sidxs[lid + st];
             if (ov > svals[lid] || (ov == svals[lid] && oi < sidxs[lid])) {
                 svals[lid] = ov;

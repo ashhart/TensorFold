@@ -24,6 +24,9 @@ pub fn steps(b: *std.Build) void {
     residency.dependOn(&run.step);
     residency.dependOn(&first_touch_run.step);
     residency.dependOn(&epoch_run.step);
+    const chooser = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_residency.zig"), .target = b.graph.host, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) chooser.linkSystemLibrary("objc", .{});
+    residency.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = chooser })).step);
     const automatic_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/native/automatic_lanes.zig"), .target = b.graph.host });
     b.step("test-automatic-lanes-host", "Family ceilings clamp automatic lane requests without hiding explicit refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = automatic_lanes })).step);
     const timeline_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_timeline.zig"), .target = b.graph.host, .link_libc = true });
@@ -92,6 +95,7 @@ pub fn compileTarget(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
     host.addImport("muse_glimmer_metallib", bytes);
     host.addImport("glm_loop", @import("metal_glm_loop.zig").module(b, target, .Debug, metal, engine, lanes));
     host.addImport("glm_loop_metallib", bytes);
+    host.addImport("ling", @import("metal_targets.zig").lingModule(b, target, .Debug, metal, engine, lanes));
     if (target.result.os.tag == b.graph.host.result.os.tag) {
         b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
         b.step("test-flashnext-vision-host", "Flash Next Metal pre-load vision refusals and image builder host contracts without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "openFlashNext refuses", "flashnext_images " } })).step);

@@ -207,19 +207,17 @@ test "branch row threshold falls back to the main stream above its limit" {
     for (program) |call| try std.testing.expect(!call.side and !call.fork and !call.join);
 }
 
-/// Every `_plain` launch of a float projection (`<prefix>.plain`), by its weight's name.
+/// Every `glue.plain_linear` launch of a float projection (`<prefix>.plain`), by its weight's name.
 fn plainLaunches(a: std.mem.Allocator, cs: []const calls.Call) !std.StringArrayHashMapUnmanaged(calls.Call) {
     var out: std.StringArrayHashMapUnmanaged(calls.Call) = .empty;
     for (cs) |call| {
-        if (!std.mem.eql(u8, call.name, "_plain")) continue;
-        const name = call.args[2].arg.t.role.weight;
+        if (!std.mem.eql(u8, call.name, "glue.plain_linear")) continue;
+        const name = call.args[1].arg.t.role.weight;
         if (!std.mem.endsWith(u8, name, ".plain")) continue;
         try out.put(a, name, call);
-        // N is the row stride `_plain` stores with, and the grid's second dimension gives the outputs
-        try t.expectEqual(call.args[4].arg.t.stride[0], call.args[6].arg.i);
-        try t.expectEqual(@as(i64, 256), call.args[7].arg.i);
-        try t.expect(!call.args[8].arg.b and call.args[9].arg.b);
-        try t.expectEqual(call.args[4].arg.t.shape[1], call.grid[1]);
+        try t.expectEqual(call.args[0].arg.t.stride[0], call.args[6].arg.i);
+        try t.expectEqual(call.args[2].arg.t.stride[0], call.args[7].arg.i);
+        try t.expectEqual(call.args[2].arg.t.shape[1], call.args[4].arg.i);
     }
     return out;
 }
@@ -243,7 +241,7 @@ fn expectNoExl3(floats: []const []const u8, arg: calls.Arg) anyerror!void {
         try t.expect(std.mem.endsWith(u8, name, ".plain"));
 }
 
-test "a float projection runs on `_plain` into its own columns, in a decode window and in a prompt segment" {
+test "a float projection runs on `glue.plain_linear` into its own columns, in a decode window and in a prompt segment" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -262,10 +260,10 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     try t.expectEqual(@as(usize, 5), window.count());
     const gate = window.get("L2.attn.comp_wgate.plain").?;
     // the compressor's two projections share one row: the gate's half starts at its own column, with the row's stride
-    try t.expectEqual(2 * hd, gate.args[6].arg.i);
-    try t.expectEqual(2 * hd, gate.args[4].arg.t.offset);
-    try t.expectEqual(hd, gate.grid[1]);
-    try t.expectEqual(@as(i64, 0), window.get("L2.attn.comp_wkv.plain").?.args[4].arg.t.offset);
+    try t.expectEqual(2 * hd, gate.args[7].arg.i);
+    try t.expectEqual(2 * hd, gate.args[2].arg.t.offset);
+    try t.expectEqual(hd, gate.args[4].arg.i);
+    try t.expectEqual(@as(i64, 0), window.get("L2.attn.comp_wkv.plain").?.args[2].arg.t.offset);
     try t.expectEqual(@as(i64, c.hidden), window.get("L2.attn.wq_a.plain").?.args[5].arg.i);
     try w.gm.put(a, 2, .{ (1 << 4) | (1 << 6) | (1 << 8), (1 << 4) | (1 << 10) });
     const segment_calls = try @import("block_prefill.zig").emitPrefill(a, &c, &w, .{}, &.{2}, 64, 0, false);
@@ -278,7 +276,7 @@ test "a float projection runs on `_plain` into its own columns, in a decode wind
     try t.expectEqual(@as(usize, 0), kept.count());
 }
 
-test "a float Engram wkv runs on `_plain` over the hashed rows, in a decode window and in a prompt segment" {
+test "a float Engram wkv runs on `glue.plain_linear` over the hashed rows, in a decode window and in a prompt segment" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -298,15 +296,15 @@ test "a float Engram wkv runs on `_plain` over the hashed rows, in a decode wind
         try t.expectEqual(@as(usize, 1), launches.count());
         const wkv = launches.get("L14.engram.wkv.plain") orelse return error.TestUnexpectedResult;
         try t.expectEqualStrings("L.engram.rows", wkv.args[0].arg.t.role.buf);
-        try t.expectEqualStrings("L.engram.kv", wkv.args[4].arg.t.role.buf);
+        try t.expectEqualStrings("L.engram.kv", wkv.args[2].arg.t.role.buf);
         try t.expectEqual(K, wkv.args[5].arg.i);
-        try t.expectEqual(N, wkv.args[6].arg.i);
-        try t.expectEqual(@as(i64, 0), wkv.args[4].arg.t.offset);
+        try t.expectEqual(N, wkv.args[4].arg.i);
+        try t.expectEqual(@as(i64, 0), wkv.args[2].arg.t.offset);
         for (program) |call| for (call.args) |named| try expectNoExl3(&.{"L14.engram.wkv"}, named.arg);
     }
 }
 
-test "a float projection's L2 prefetch source is its fp32 matrix whole, never its EXL3 parts" {
+test "a float projection's L2 prefetch source is its 16-bit half matrix whole, never its EXL3 parts" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -317,10 +315,10 @@ test "a float projection's L2 prefetch source is its fp32 matrix whole, never it
     const srcs = try e.l2pfSources(2, .x);
     // the x and q groups' float members; ix_wk has no prefetch site
     const want = [_]struct { []const u8, u64 }{
-        .{ "L2.attn.wq_a", @as(u64, 4) * c.hidden * c.q_lora },
-        .{ "L2.attn.comp_wkv", @as(u64, 4) * c.hidden * c.head_dim },
-        .{ "L2.attn.comp_wgate", @as(u64, 4) * c.hidden * c.head_dim },
-        .{ "L2.attn.ix_wq_b", @as(u64, 4) * c.q_lora * c.index_heads * c.index_dim },
+        .{ "L2.attn.wq_a", @as(u64, 2) * c.hidden * c.q_lora },
+        .{ "L2.attn.comp_wkv", @as(u64, 2) * c.hidden * c.head_dim },
+        .{ "L2.attn.comp_wgate", @as(u64, 2) * c.hidden * c.head_dim },
+        .{ "L2.attn.ix_wq_b", @as(u64, 2) * c.q_lora * c.index_heads * c.index_dim },
     };
     for (want) |x| {
         var found = false;
@@ -348,7 +346,7 @@ test "with `r1` a float ix_wq_b reads the q rows its own `_rms` launch normed" {
             try t.expectEqualStrings("L.qa", call.args[0].arg.t.role.buf);
             normed = call.args[3].arg.t.role.buf;
         }
-        if (std.mem.eql(u8, call.name, "_plain") and std.mem.eql(u8, call.args[2].arg.t.role.weight, "L2.attn.ix_wq_b.plain")) {
+        if (std.mem.eql(u8, call.name, "glue.plain_linear") and std.mem.eql(u8, call.args[1].arg.t.role.weight, "L2.attn.ix_wq_b.plain")) {
             try t.expect(normed != null);
             plain_x = call.args[0].arg.t.role.buf;
         }
@@ -368,6 +366,7 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
         }
         for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
     }
+    try w.release.put(a, "head", .bf16);
     var exl3_e: block.Emitter = .{ .a = a, .cfg = &.{}, .w = &w, .o = .{}, .n = 1, .start = 0 };
     try t.expectEqual(@as(i64, 256), exl3_e.ticketLen());
 
@@ -390,8 +389,26 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
         }
         if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.fp8") and std.mem.eql(u8, call.args[4].arg.t.role.buf, "w.recv.attn")) saw_recv_attn = true;
         if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.combine") and std.mem.eql(u8, call.args[3].arg.t.role.buf, "w.recv.moe")) saw_recv_moe = true;
+        if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.run")) {
+            try t.expectEqual(@as(usize, 26), call.args.len);
+            try t.expectEqual(@as(i64, 8000), call.args[24].arg.i);
+            try t.expectEqual(@as(i64, 0), call.args[25].arg.i);
+        }
+        try t.expect(!std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.coef"));
     }
     try t.expect(saw_ticket1024 and saw_split and saw_recv_attn and saw_recv_moe);
+
+    // Release FP8 with mhc_defer enabled splits mixing coefficients onto the deferred stream.
+    const cs_dfr = try block.emit(a, &c, &w, .{ .format = .release_fp8, .world = 4, .mhc_defer = true }, &.{0}, 4, 0, true);
+    var coef_defer: usize = 0;
+    for (cs_dfr) |call| {
+        if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.coef")) {
+            try t.expect(call.defer_side);
+            coef_defer += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 2), coef_defer);
+    try t.expectEqual(@as(usize, 0), (try @import("branches.zig").sharedDeferred(a, cs_dfr)).len);
 
     // Non-backbone layer 40 keeps f32 L.moe + glue.exchange_f32 on world=1 and world=4 (no dtype mismatch).
     for ([_]u32{ 1, 4 }) |world| {
@@ -402,6 +419,50 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
             saw_ex_f32 = true;
         };
         try t.expect(saw_ex_f32);
+    }
+}
+
+test "dspark_emit at release_fp8 emits split attention (qrope=0) and final mHC tail arguments" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dspark_emit = @import("dspark_emit.zig");
+    const moe = @import("block_moe.zig");
+    const bi = @import("batch_invariance.zig");
+    const c: Config = .{ .format = .release_fp8 };
+    var w: block.Widths = .{};
+    var bs: [8]u32 = undefined;
+    for (dspark_emit.blocks(&c, &bs)) |L| {
+        for ([_][]const u8{ "attn.wq_a", "attn.wkv", "attn.wq_b", "attn.wo_b", "moe.shared.0.w1", "moe.shared.0.w2", "moe.shared.0.w3" }) |k| {
+            try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.{s}", .{ L, k }), .fp8);
+        }
+        for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
+    }
+    try w.release.put(a, "head", .bf16);
+    const n: i64 = @intCast(c.dspark_block);
+    for ([_]bool{ false, true }) |inv| {
+        const o: block.Options = .{ .format = .release_fp8, .world = 4, .batch_invariant = inv };
+        const cs = try dspark_emit.emitPass(a, &c, &w, o, n);
+        var saw_attn: usize = 0;
+        var saw_final = false;
+        const want_split: i64 = if (inv) bi.attnSplit(n, true) else block.Emitter.attnSplit(n);
+        for (cs) |call| {
+            if (std.mem.eql(u8, call.name, "tf_dsv41_attn_cuda_v1.attn")) {
+                try t.expectEqual(@as(usize, 25), call.args.len);
+                try t.expectEqual(@as(i64, 1024), call.args[18].arg.t.shape[0]);
+                try t.expectEqual(want_split, call.args[23].arg.i);
+                try t.expectEqual(@as(i64, 0), call.args[24].arg.i);
+                saw_attn += 1;
+            }
+            if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.run") and call.args[19].arg.i == @backingInt(moe.Mode.final)) {
+                try t.expectEqual(@as(usize, 26), call.args.len);
+                try t.expectEqual(@as(i64, o.mhc_spin), call.args[24].arg.i);
+                try t.expectEqual(@as(i64, 0), call.args[25].arg.i);
+                saw_final = true;
+            }
+        }
+        try t.expectEqual(dspark_emit.blocks(&c, &bs).len, saw_attn);
+        try t.expect(saw_final);
     }
 }
 

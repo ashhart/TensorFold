@@ -94,7 +94,7 @@ pub const Device = struct {
             fail_dtod = false;
             return abi.error_not_ready;
         }
-        @memcpy(bytes(dst, len), bytes(src, len));
+        @memmove(bytes(dst, len), bytes(src, len)); // a copy onto itself lands as a no-op, not a panic
         return 0;
     }
     // each buffer's length in the 16 bytes before it

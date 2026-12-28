@@ -5,6 +5,8 @@ const json = @import("json");
 const reply_code = @import("reply_code.zig");
 const reply_text = @import("reply_text.zig");
 const tool_specs = @import("tool_specs.zig");
+const tool_params = @import("tool_params.zig");
+const tool_closers = @import("tool_closers.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 const Split = reply_text.Split;
@@ -16,7 +18,7 @@ const ends = [_][]const u8{ "<|eom|>", "<|eot|>" };
 const closers = ends ++ [_][]const u8{start};
 const block = "<atem:function_calls>";
 const block_close = "</atem:function_calls>";
-const invoke = "<atem:invoke name=\"";
+const invoke_open = "<atem:invoke";
 const invoke_close = "</atem:invoke>";
 const parameter = "<atem:parameter name=\"";
 const parameter_close = "</atem:parameter>";
@@ -54,6 +56,30 @@ pub const Place = enum { header, thought, text };
 pub fn placeAfter(lead: []const u8) Place {
     const m = findTag(lead, 0, message) orelse return if (std.mem.eql(u8, lead, "assistant")) .header else .text;
     return if (kindOf(lead[0..m]) == .reasoning) .thought else .text;
+}
+
+/// `placeAfter` for a chat's rendered `prompt`.
+pub fn placeOf(a: Allocator, text: anytype, prompt: []const u32) Allocator.Error!Place {
+    return placeAfter((try Reading.of(a, text, prompt, &.{}, true)).lead);
+}
+
+/// What ends a thought early: the tokens the engine writes, the one that ends it, and the header it opened with.
+pub const Close = struct { tokens: []const u32 = &.{}, end: ?u32 = null, header: []const u32 = &.{} };
+
+/// `<|eom|><|start|>assistant`: the model writes the next header. None where `<|eom|>` ends the whole reply.
+pub fn thoughtClose(a: Allocator, text: anytype, eos: []const u32) !Close {
+    const end = text.tokenId(ends[0]) orelse return .{};
+    const next = text.tokenId(start) orelse return .{};
+    const open = text.tokenId(message) orelse return .{};
+    if (std.mem.indexOfScalar(u32, eos, end) != null) return .{};
+    const role = try text.encode(a, "assistant", false);
+    const to_self = try text.encode(a, " to=self", false);
+    if (role.len == 0 or to_self.len == 0) return .{};
+    return .{
+        .tokens = try std.mem.concat(a, u32, &.{ &.{ end, next }, role }),
+        .end = end,
+        .header = try std.mem.concat(a, u32, &.{ to_self, &.{open} }),
+    };
 }
 
 /// The template's attribute escapes (`esc_attr`) undone.
@@ -135,7 +161,7 @@ fn extractInline(a: Allocator, tail: []const u8, has_prose_before: bool, tools: 
             try out.appendSlice(a, between);
             has_prose = true;
         }
-        const close = findTag(tail, s + block.len, block_close);
+        const close = tool_closers.found(tool_closers.pastValues(tail, s + block.len, block_close, parameter, parameter_close, true));
         const block_end = if (close) |c| c + block_close.len else tail.len;
         const slice = tail[s..block_end];
         if (try calls(a, slice, "", tools, as)) |tc| {
@@ -155,22 +181,73 @@ fn extractInline(a: Allocator, tail: []const u8, has_prose_before: bool, tools: 
     return if (found_call) out.items else null;
 }
 
+/// Next `<atem:invoke` opening tag followed by whitespace or `>`; null: none.
+fn findInvoke(text: []const u8, from: usize) ?usize {
+    var p = from;
+    while (findTag(text, p, invoke_open)) |s| {
+        const next = s + invoke_open.len;
+        if (next >= text.len) return s;
+        const c = text[next];
+        if (c == ' ' or c == '\t' or c == '\r' or c == '\n' or c == '>') return s;
+        p = next;
+    }
+    return null;
+}
+
+/// Offered `name="..."` from the last attribute inside `<atem:invoke ...>`, tolerating stuttered prefixes.
+fn invokeTagName(a: Allocator, tag_inner: []const u8, tools: []const Value) Allocator.Error!?[]const u8 {
+    const attr = "name=\"";
+    const at = std.mem.lastIndexOf(u8, tag_inner, attr) orelse return null;
+    const val_start = at + attr.len;
+    const val_end = std.mem.indexOfScalarPos(u8, tag_inner, val_start, '"') orelse return null;
+    return offered(a, try unescape(a, tag_inner[val_start..val_end]), tools);
+}
+
 /// A call message as the `<tool_call>` markup tool_parse reads, a cut one left open; null: keep the model's text.
 pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []const Value, end: End) Allocator.Error!?[]const u8 {
     if (tools.len == 0 or end == .stopped) return null; // no tools offered, or a stop string inside the call
     const cut = end == .cut;
     const lead = reply_text.pyLstrip(body);
-    if (!std.mem.startsWith(u8, lead, block) and !(cut and std.mem.startsWith(u8, block, lead))) return null;
+    const has_open = std.mem.startsWith(u8, lead, block) or
+        (recipient.len > 0 and std.mem.startsWith(u8, lead, invoke_open));
+    const cut_open = cut and (std.mem.startsWith(u8, block, lead) or
+        (recipient.len > 0 and std.mem.startsWith(u8, invoke_open, lead)));
+    if (!has_open and !cut_open) return null;
     var out: std.ArrayList(u8) = .empty;
     var pos: usize = 0;
-    while (findTag(body, pos, invoke)) |s| {
-        const q = std.mem.indexOfPos(u8, body, s + invoke.len, "\">") orelse break; // its name is still being written
-        const name = (try offered(a, try unescape(a, body[s + invoke.len .. q]), tools)) orelse return null;
-        const close = std.mem.indexOfPos(u8, body, q, invoke_close);
+    while (findInvoke(body, pos)) |s| {
+        const inner_start = s + invoke_open.len;
+        // Its tag is still being written unless another tag starts before '>'.
+        const gt = std.mem.indexOfScalarPos(u8, body, inner_start, '>') orelse {
+            if (std.mem.indexOfScalarPos(u8, body, inner_start, '<') != null) return null;
+            break;
+        };
+        const tag_inner = body[inner_start..gt];
+        if (std.mem.indexOfScalar(u8, tag_inner, '<') != null) return null;
+        const close = tool_closers.found(tool_closers.pastValues(
+            body,
+            gt + 1,
+            invoke_close,
+            parameter,
+            parameter_close,
+            !cut,
+        ));
         const stop = close orelse body.len;
+        const name = (try invokeTagName(a, tag_inner, tools)) orelse blk: {
+            if (std.mem.indexOf(u8, tag_inner, "name=\"") != null) return null;
+            const fallback = (try offered(a, recipient, tools)) orelse return null;
+            if (findTag(body[0..stop], gt + 1, parameter) == null) return null;
+            break :blk fallback;
+        };
         if (out.items.len > 0) try out.append(a, '\n');
+        // a value Qwen's XML cannot hold
+        if (!cut and std.ascii.findIgnoreCase(body[gt + 1 .. stop], "</parameter>") != null) {
+            try out.appendSlice(a, try jsonCall(a, name, body[0..stop], gt + 1, tools));
+            pos = if (close) |c| c + invoke_close.len else stop;
+            continue;
+        }
         try out.print(a, "<tool_call>\n<function={s}>\n", .{name});
-        var p = q + 2;
+        var p = gt + 1;
         while (findTag(body[0..stop], p, parameter)) |ps| {
             const pq = std.mem.indexOfPos(u8, body[0..stop], ps + parameter.len, "\">") orelse break; // a cut name
             const pe = std.mem.indexOfPos(u8, body[0..stop], pq + 2, parameter_close);
@@ -183,7 +260,8 @@ pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []con
         if (close == null and cut) return out.items; // cut between its parameters
         try out.appendSlice(a, "</function>\n");
         pos = if (close) |c| c + invoke_close.len else stop;
-        if (cut and findTag(body, pos, invoke) == null and findTag(body, pos, block_close) == null) return out.items; // block open
+        // block open
+        if (cut and findInvoke(body, pos) == null and findTag(body, pos, block_close) == null) return out.items;
         try out.appendSlice(a, "</tool_call>");
     }
     if (out.items.len == 0 and cut and findTag(body, 0, block_close) == null) { // cut before its invoke names it
@@ -191,6 +269,22 @@ pub fn calls(a: Allocator, body: []const u8, recipient: []const u8, tools: []con
         return try std.fmt.allocPrint(a, "<tool_call>\n<function={s}>\n", .{name});
     }
     return if (out.items.len > 0) out.items else null;
+}
+
+/// One invoke as a JSON envelope, its values decoded by schema as tool_parse decodes the XML form's.
+fn jsonCall(a: Allocator, name: []const u8, body: []const u8, from: usize, tools: []const Value) Allocator.Error![]const u8 {
+    const schemas = try tool_params.schemas(a, tools);
+    const arguments = try json.newObject(a);
+    var p = from;
+    while (findTag(body, p, parameter)) |ps| {
+        const pq = std.mem.indexOfPos(u8, body, ps + parameter.len, "\">") orelse break;
+        const pe = std.mem.indexOfPos(u8, body, pq + 2, parameter_close) orelse body.len;
+        const key = reply_text.pyStrip(try unescape(a, body[ps + parameter.len .. pq]));
+        try arguments.put(a, key, try tool_params.decode(a, body[pq + 2 .. pe], try tool_params.schemaOf(&schemas, name, key, a), true));
+        p = @min(pe + parameter_close.len, body.len);
+    }
+    const object = try json.stringify(a, .{ .object = arguments }, .{ .ascii = false });
+    return std.fmt.allocPrint(a, "<tool_call>\n{{\"name\": {s}, \"arguments\": {s}}}\n</tool_call>", .{ try json.quote(a, name, .{ .ascii = false }), object });
 }
 
 /// The open message of a reply being read: its kind, recipient and body start, how far it was scanned and sent.

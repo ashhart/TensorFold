@@ -54,9 +54,19 @@ pub const Reply = struct {
     logit_sha256: ?[64]u8 = null,
     prompt_tokens: u64 = 0,
     completion_tokens: u64 = 0,
-    cached_tokens: u64 = 0,
+    /// Prompt tokens served from the cache; null when the reply does not report them.
+    cached_tokens: ?u64 = null,
+    finish_reason: ?[]const u8 = null,
     drafts_enabled: ?bool = null,
     drafted_tokens: ?u64 = null,
+    accepted_tokens: ?u64 = null,
+    /// The server's own decode seconds for this reply, in nanoseconds (`tensorfold.seconds`).
+    decode_ns: ?u64 = null,
+    /// When the client sent the request and read the whole reply, on one monotonic clock.
+    sent_ns: ?u64 = null,
+    received_ns: ?u64 = null,
+    /// Logprob entries naming neither raw bytes nor a token ID: their identity is display text alone.
+    logprob_unverified: u64 = 0,
 };
 
 pub const DiffKind = enum {
@@ -68,6 +78,7 @@ pub const DiffKind = enum {
     empty_reply,
     request_error,
     missing_evidence,
+    incomplete_reply,
 
     pub fn label(self: DiffKind) []const u8 {
         return switch (self) {
@@ -79,6 +90,7 @@ pub const DiffKind = enum {
             .empty_reply => "empty_reply",
             .request_error => "request_error",
             .missing_evidence => "missing_evidence",
+            .incomplete_reply => "incomplete_reply",
         };
     }
 
@@ -91,6 +103,7 @@ pub const DiffKind = enum {
         if (std.mem.eql(u8, text, "empty_reply")) return .empty_reply;
         if (std.mem.eql(u8, text, "request_error")) return .request_error;
         if (std.mem.eql(u8, text, "missing_evidence")) return .missing_evidence;
+        if (std.mem.eql(u8, text, "incomplete_reply")) return .incomplete_reply;
         return null;
     }
 };
@@ -122,8 +135,25 @@ pub const CheckResult = struct {
     baseline_logit_sha256: ?[]const u8 = null,
     candidate_logit_sha256: ?[]const u8 = null,
     cached_tokens: ?u64 = null,
+    /// Equal replies without positive evidence that the checked mode ran: neither PASS nor FAIL.
+    unproven: ?[]const u8 = null,
+    fresh_cached_tokens: ?u64 = null,
+    drafted_tokens: ?u64 = null,
+    accepted_tokens: ?u64 = null,
+    /// A lower bound on the decode time concurrent lanes provably shared, in nanoseconds.
+    overlap_ns: ?u64 = null,
     diff: ?Diff = null,
 };
+
+/// How one enabled check counts toward the verdict.
+pub const Outcome = enum { pass, fail, unproven };
+
+/// A diff or token diff fails a check; equal replies without coverage evidence leave it unproven.
+pub fn outcomeOf(c: CheckResult) Outcome {
+    if (c.diff != null or c.token_diffs != 0) return .fail;
+    if (c.unproven != null) return .unproven;
+    return if (c.passed) .pass else .fail;
+}
 
 pub const SealReceipt = struct {
     schema_version: u32 = current_schema_version,
@@ -233,6 +263,9 @@ pub fn requireDraftEvidence(plain: Reply, drafted: Reply) ?Diff {
     if (drafted.drafts_enabled == false) return missingDraftDiff(plain, drafted, "server has drafting disabled");
     const count = drafted.drafted_tokens orelse return missingDraftDiff(plain, drafted, "missing speculative.drafted telemetry");
     if (count == 0) return missingDraftDiff(plain, drafted, "zero tokens drafted; drafting was inactive");
+    if ((drafted.accepted_tokens orelse 0) > count) {
+        return missingDraftDiff(plain, drafted, "speculative.accepted exceeds speculative.drafted");
+    }
     if (plain.drafts_enabled == true or (plain.drafted_tokens orelse 0) > 0) {
         return missingDraftDiff(plain, drafted, "baseline plain request unexpectedly used drafting");
     }
@@ -450,6 +483,12 @@ pub fn computeSealSha256(r: SealReceipt) [64]u8 {
         hashOptStr(&h, "check.baseline_logit_sha256", c.baseline_logit_sha256);
         hashOptStr(&h, "check.candidate_logit_sha256", c.candidate_logit_sha256);
         hashOptU64(&h, "check.cached_tokens", c.cached_tokens);
+        // coverage fields came after schema 1's first seals: each is bound only when set, so those still verify
+        if (c.unproven) |u| hashBytes(&h, "check.unproven", u);
+        if (c.fresh_cached_tokens) |v| hashU64(&h, "check.fresh_cached_tokens", v);
+        if (c.drafted_tokens) |v| hashU64(&h, "check.drafted_tokens", v);
+        if (c.accepted_tokens) |v| hashU64(&h, "check.accepted_tokens", v);
+        if (c.overlap_ns) |v| hashU64(&h, "check.overlap_ns", v);
         if (c.diff) |d| {
             hashBool(&h, "check.has_diff", true);
             hashBytes(&h, "diff.kind", d.kind.label());
@@ -469,7 +508,7 @@ pub fn computeSealSha256(r: SealReceipt) [64]u8 {
     return std.fmt.bytesToHex(h.finalResult(), .lower);
 }
 
-/// Builds a finalized SealReceipt with computed summary counts, PASS/FAIL verdict, and seal_sha256.
+/// Builds a finalized SealReceipt: counts, a PASS, FAIL or UNPROVEN verdict, and seal_sha256.
 pub fn buildReceipt(
     url: []const u8,
     model: []const u8,
@@ -487,16 +526,16 @@ pub fn buildReceipt(
         enabled += 1;
         // saturates: a crafted seal can hold counts whose sum passes 2^64
         total_diffs +|= c.token_diffs;
-        if (c.passed and c.token_diffs == 0 and c.diff == null) {
-            passed += 1;
-        } else {
-            failed += 1;
+        switch (outcomeOf(c)) {
+            .pass => passed += 1,
+            .fail => failed += 1,
+            .unproven => {},
         }
     }
-    const all_ok = enabled > 0 and failed == 0 and total_diffs == 0;
+    const any_fail = enabled == 0 or failed > 0 or total_diffs > 0;
     var receipt: SealReceipt = .{
         .schema_version = current_schema_version,
-        .verdict = if (all_ok) "PASS" else "FAIL",
+        .verdict = if (any_fail) "FAIL" else if (passed < enabled) "UNPROVEN" else "PASS",
         .url = url,
         .model = model,
         .prompt_sha256 = prompt_sha256,

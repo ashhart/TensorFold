@@ -16,6 +16,8 @@ const tool_params = @import("tool_params.zig");
 const tool_policy = @import("tool_policy.zig");
 const tool_specs = @import("tool_specs.zig");
 const tool_parse = @import("tool_parse.zig");
+const tool_closers = @import("tool_closers.zig");
+const bounds = @import("tool_parse_bounds.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 pub const TextFilter = tool_policy.TextFilter;
@@ -124,16 +126,13 @@ pub const Streamer = struct {
                         }
                     }
                     if (s.dsml_start) |start| {
-                        const from = @max(s.pos, s.dsml_searched -| (s.dsml_close.len - 1));
-                        const end = reply_text.findTag(text, from, s.dsml_close) orelse {
-                            s.dsml_searched = text.len;
-                            return;
-                        };
-                        s.pos = end + s.dsml_close.len;
+                        const read = tool_dsml_stream.refused(s, text, start);
+                        if (read == .wait) return;
+                        s.pos = if (read == .named) read.named else read.closed;
                         s.searched = s.pos;
                         s.dsml_start = null;
-                        const parsed = try tool_parse.parse(s.a, text[start..s.pos], s.tools, null);
-                        if (parsed.calls) |calls| try s.emitCalls(calls, out);
+                        // prose naming the opener is text, as tool_parse reads it: a later block may be the call
+                        if (read == .closed) if ((try tool_parse.parse(s.a, text[start..s.pos], s.tools, null)).calls) |calls| try s.emitCalls(calls, out);
                     }
                     s.code.jumpTo(s.pos);
                     if (text.len < s.searched) s.searched = s.pos;
@@ -246,15 +245,14 @@ pub const Streamer = struct {
                 },
                 .buffered => {
                     const tail = s.buffered_close;
-                    const json_envelope = std.mem.eql(u8, tail, "</tool_call>");
-                    const found: ?usize = if (json_envelope) s.json_closer.next(text, s.finished) else blk: {
+                    // Gemma's closer outside its strings, any other envelope's as tool_parse.envelopes finds it
+                    const gemma = std.mem.eql(u8, tail, "<tool_call|>");
+                    const end = (if (!gemma) s.json_closer.next(text, s.finished) else blk: {
                         const from = @max(s.pos, s.dsml_searched -| (tail.len - 1));
-                        break :blk std.ascii.findIgnoreCasePos(text, from, tail);
-                    };
-                    const end = found orelse {
-                        if (!json_envelope) s.dsml_searched = text.len;
-                        return;
-                    };
+                        s.dsml_searched = text.len; // read again only once another closer arrives, or at the end
+                        if (!s.finished and reply_text.findTag(text, from, tail) == null) break :blk null;
+                        break :blk tool_closers.found(bounds.gemmaClose(text, s.pos, s.finished));
+                    }) orelse if (s.textAtEnd()) continue else return;
                     s.pos = end + tail.len;
                     s.searched = s.pos;
                     s.state = .outside;
@@ -390,14 +388,25 @@ pub const Streamer = struct {
             return false;
         }
         s.state = .buffered;
-        s.json_closer = .{ .at = s.buffered_start + "<tool_call>".len };
+        // ``</NAME:tool_call>``: no data spans
+        const ns = std.mem.indexOfScalar(u8, s.buffered_close, ':') != null;
+        s.json_closer = .{ .at = if (ns) s.pos else s.buffered_start + "<tool_call>".len, .tag = s.buffered_close, .spans = !ns };
+        return true;
+    }
+
+    /// At the reply's end (no length cut) an unclosed envelope is text as tool_parse reads it: a later one counts.
+    fn textAtEnd(s: *Streamer) bool {
+        if (!s.finished or s.cutting) return false;
+        s.pos = s.buffered_start + 1;
+        s.searched = s.pos;
+        s.state = .outside;
         return true;
     }
 
     /// One GLM state-machine step: whether ``feed`` goes on with the state the step left.
     fn glmStep(s: *Streamer, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!bool {
         if (!s.cutting and tool_glm_stream.candidate(s.glm, text)) {
-            const end = tool_glm_stream.complete(&s.glm, text, s.finished) orelse return false;
+            const end = tool_glm_stream.complete(&s.glm, text, s.finished) orelse return s.textAtEnd();
             const parsed = try tool_parse.parse(s.a, text[s.buffered_start..end], s.tools, null);
             if (parsed.calls != null) {
                 const before = out.items.len;

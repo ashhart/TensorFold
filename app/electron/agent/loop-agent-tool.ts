@@ -5,7 +5,7 @@ import { assertThreadChildSupported } from '../../shared/thread-child-policy'
 import { botToolBlockReason } from '../../shared/bot-tool-policy'
 import { outboundActionPreview } from './connector-action-safety'
 import { toolLabel, isReadOnlyTool } from './tools'
-import { webFetchNeedsApproval } from './web-fetch-vetting'
+import { localComposerTexts, webFetchNeedsApproval } from './web-fetch-vetting'
 import { coerceToolArgs } from './tool-arg-coercion'
 import { approvalPolicyScope, commandClass, externalEffectApprovalReason, requiresSavedApprovalPolicy } from './approval-policy'
 import { fullAccessAutoAllows, riskBandForClassification } from './approval-risk'
@@ -149,7 +149,7 @@ export async function executeRequestedCall(context: LoopAgentContext, turn: Loop
                 runOneChild: async (input) => {
                   try {
                     const parentOffered = new Set<string>(turnSchemas.map((schema: any) => schema.function?.name).filter(Boolean))
-                    const userTexts = thread.timeline.filter((entry) => entry.kind === 'user').map((entry) => entry.text ?? '')
+                    const userTexts = localComposerTexts(thread.timeline)
                     const tools = delegateChildToolSchemas(input.toolNames, parentOffered)
                     const result = await runDelegateChild(provider, model, cwd, input.task, signal, tools, input.maxSteps, userTexts, deps.toolContext, assertRequestAllowed)
                     return { result }
@@ -204,7 +204,7 @@ export async function executeRequestedCall(context: LoopAgentContext, turn: Loop
         // Approval gate.
         // web_fetch to a host the user never typed can leak data in its URL, so it is gated.
         const unvettedFetch = call.function.name === 'web_fetch'
-          && webFetchNeedsApproval(args, thread.timeline.filter((entry) => entry.kind === 'user').map((entry) => entry.text ?? ''))
+          && webFetchNeedsApproval(args, localComposerTexts(thread.timeline))
         const isRead = isReadOnlyTool(call.function.name, deps.toolContext?.mcpTools, deps.approvalMode) && !unvettedFetch
         const approvalPolicy = approvalPolicyScope('tool', call.function.name, args)
         // A non-null reason forces the approval prompt even in Full Auto. Full Auto auto-runs

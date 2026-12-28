@@ -29,6 +29,7 @@ pub const Args = struct {
     metrics_open: bool = false,
     dashboard: bool = false,
     log_json: bool = false, // --log-json: access, ended and refused lines as one JSON object each
+    trace_boot: bool = false, // --trace-boot: a line of startup phase times once serving (boot_trace.zig)
     stall_ns: u64 = 0,
     stall_exit: bool = false,
     context: ?i64 = null,
@@ -168,6 +169,7 @@ pub const Args = struct {
     myelin_day0: bool = false, // --myelin-day0: Day-0 for a model type no Metal engine claims (off: main's refusal)
     allow_myelin_install: bool = false, // --allow-myelin-install: opt in to POST /v1/myelin/install (off by default)
     auto_serve_tuner: api.AutoServeMode = .off, // --auto-serve-tuner: off|shadow|canary (opt-in closed-loop tuner)
+    image_pubkey: ?[]const u8 = null, // --image-pubkey: trusted Ed25519 key (64 hex or file) for .tfimage models
 
     /// Whether `--allow-switch` was given at all: its presence publishes `POST /v1/switch`, its values where it may go.
     pub fn switching(a: Args) bool {

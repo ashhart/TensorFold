@@ -1,6 +1,7 @@
 //! Bit-exact lossless LBF11 BF16 weight codec with O(1) tile random access and IEEE CRC32 integrity verification.
 
 const std = @import("std");
+const simd = @import("lbf11_simd.zig");
 
 pub const magic = [4]u8{ 'L', 'B', '1', '1' };
 pub const format_version: u16 = 1;
@@ -139,10 +140,10 @@ fn expectedBlobLen(tile_count: u32, payload_bytes: u32) Error!usize {
 }
 
 fn computeCrc32(blob: []const u8) u32 {
-    var hasher = std.hash.Crc32.init();
-    hasher.update(blob[0..28]);
-    hasher.update(blob[header_bytes..]);
-    return hasher.final();
+    var crc: u32 = 0xFFFF_FFFF;
+    crc = simd.crc32Update(crc, blob[0..28]);
+    crc = simd.crc32Update(crc, blob[header_bytes..]);
+    return crc ^ 0xFFFF_FFFF;
 }
 
 /// Verifies header bounds, tile directory integrity, and container-wide IEEE CRC32.
@@ -197,6 +198,12 @@ pub fn encode(gpa: std.mem.Allocator, weights: []const u16, tile_elems: u32) (Er
 
     var payload: std.ArrayList(u8) = .empty;
     defer payload.deinit(gpa);
+    if (weights.len > 0) {
+        const est_half = weights.len + (weights.len >> 1);
+        const est_hdr = @as(usize, tile_count) * 24;
+        const est = std.math.add(usize, est_half, est_hdr) catch weights.len;
+        try payload.ensureTotalCapacity(gpa, est);
+    }
 
     const te: usize = tile_elems;
     var t: u32 = 0;
@@ -295,28 +302,9 @@ fn packedBitsBytes(n: usize, bits_per_elem: usize) usize {
 
 fn encodeTile(gpa: std.mem.Allocator, tile: []const u16, out: *std.ArrayList(u8)) !void {
     const n = tile.len;
-    var freq: [256]u32 = @splat(0);
-    for (tile) |w| freq[splitBf16(w).exp] += 1;
-
-    // Pick top 15 exponents deterministically (highest count first, lowest exponent value on ties).
-    var top_exp: [15]u8 = @splat(0);
-    var top_cnt: [15]u32 = @splat(0);
-    var distinct: usize = 0;
-    for (freq, 0..) |cnt, e_idx| {
-        if (cnt == 0) continue;
-        distinct += 1;
-        var pos: usize = 15;
-        while (pos > 0 and cnt > top_cnt[pos - 1]) : (pos -= 1) {}
-        if (pos < 15) {
-            var j: usize = 14;
-            while (j > pos) : (j -= 1) {
-                top_cnt[j] = top_cnt[j - 1];
-                top_exp[j] = top_exp[j - 1];
-            }
-            top_cnt[pos] = cnt;
-            top_exp[pos] = @intCast(e_idx);
-        }
-    }
+    var top_exp: [15]u8 = undefined;
+    var top_cnt: [15]u32 = undefined;
+    const distinct = simd.rankTop15Exponents(tile, &top_exp, &top_cnt);
 
     var covered7: usize = 0;
     for (top_cnt[0..7]) |c| covered7 += c;
@@ -347,35 +335,37 @@ fn encodeTile(gpa: std.mem.Allocator, tile: []const u16, out: *std.ArrayList(u8)
     }
 
     try out.ensureUnusedCapacity(gpa, best);
+    const base_off = out.items.len;
+    out.items.len = base_off + best;
+    const dst = out.items[base_off..][0..best];
     switch (mode) {
         .raw => {
-            out.appendAssumeCapacity(@backingInt(TileMode.raw));
-            for (tile) |w| {
-                var le: [2]u8 = undefined;
-                std.mem.writeInt(u16, &le, w, .little);
-                out.appendSliceAssumeCapacity(&le);
+            dst[0] = @backingInt(TileMode.raw);
+            if (simd.is_little_endian) {
+                @memcpy(dst[1..], std.mem.sliceAsBytes(tile));
+            } else {
+                for (tile, 0..) |w, idx| std.mem.writeInt(u16, dst[1 + idx * 2 ..][0..2], w, .little);
             }
         },
         .const_exp => {
-            out.appendAssumeCapacity(@backingInt(TileMode.const_exp));
-            const exp_val: u8 = if (n > 0) top_exp[0] else 0;
-            out.appendAssumeCapacity(exp_val);
-            for (tile) |w| out.appendAssumeCapacity(splitBf16(w).sm);
+            dst[0] = @backingInt(TileMode.const_exp);
+            dst[1] = if (n > 0) top_exp[0] else 0;
+            simd.encodeConstSm(tile, dst[2..]);
         },
-        .exp3_escape => try emitPaletteTile(out, tile, .exp3_escape, 7, 3, top_exp[0..7], esc7),
-        .exp4_escape => try emitPaletteTile(out, tile, .exp4_escape, 15, 4, top_exp[0..15], esc15),
+        .exp3_escape => emitPaletteTile(dst, tile, .exp3_escape, 7, 3, top_exp[0..7], esc7),
+        .exp4_escape => emitPaletteTile(dst, tile, .exp4_escape, 15, 4, top_exp[0..15], esc15),
     }
 }
 
 fn emitPaletteTile(
-    out: *std.ArrayList(u8),
+    dst: []u8,
     tile: []const u16,
     mode: TileMode,
     comptime pal_len: usize,
     comptime code_bits: u4,
     palette: []const u8,
     esc_count: usize,
-) !void {
+) void {
     const n = tile.len;
     const esc_code: u8 = pal_len;
     var lut: [256]u8 = @splat(esc_code);
@@ -383,55 +373,20 @@ fn emitPaletteTile(
         if (lut[e] == esc_code) lut[e] = @intCast(idx);
     }
 
-    out.appendAssumeCapacity(@backingInt(mode));
-    out.appendSliceAssumeCapacity(palette[0..pal_len]);
-    var esc_le: [4]u8 = undefined;
-    std.mem.writeInt(u32, &esc_le, @intCast(esc_count), .little);
-    out.appendSliceAssumeCapacity(&esc_le);
+    dst[0] = @backingInt(mode);
+    @memcpy(dst[1 .. 1 + pal_len], palette[0..pal_len]);
+    std.mem.writeInt(u32, dst[1 + pal_len ..][0..4], @intCast(esc_count), .little);
 
-    // Emit contiguous 8-bit sign+mantissa plane first for coalesced GPU loads.
-    for (tile) |w| out.appendAssumeCapacity(splitBf16(w).sm);
-
-    // Emit tightly packed 3-bit or 4-bit exponent selector codes.
+    const meta_len = 1 + pal_len + 4;
     const code_bytes = packedBitsBytes(n, code_bits);
-    const code_start = out.items.len;
-    out.items.len += code_bytes;
-    @memset(out.items[code_start .. code_start + code_bytes], 0);
-    const codes_slice = out.items[code_start .. code_start + code_bytes];
-
-    var written_esc: usize = 0;
-    for (tile, 0..) |w, i| {
-        const exp = splitBf16(w).exp;
-        const code = lut[exp];
-        writePackedCode(codes_slice, i, code_bits, code);
-        if (code == esc_code) {
-            out.appendAssumeCapacity(exp);
-            written_esc += 1;
-        }
-    }
+    const sm_dst = dst[meta_len .. meta_len + n];
+    const codes_dst = dst[meta_len + n .. meta_len + n + code_bytes];
+    const esc_dst = dst[meta_len + n + code_bytes ..];
+    const written_esc = if (code_bits == 3)
+        simd.encodeExp3Planes(tile, &lut, esc_count, sm_dst, codes_dst, esc_dst)
+    else
+        simd.encodeExp4Planes(tile, &lut, esc_count, sm_dst, codes_dst, esc_dst);
     std.debug.assert(written_esc == esc_count);
-}
-
-inline fn writePackedCode(buf: []u8, elem_idx: usize, comptime bits: u4, code: u8) void {
-    const bit_pos = elem_idx * bits;
-    const byte_idx = bit_pos >> 3;
-    const shift: u3 = @intCast(bit_pos & 7);
-    const val: u16 = @as(u16, code) << shift;
-    buf[byte_idx] |= @truncate(val);
-    if (@as(usize, shift) + bits > 8) {
-        buf[byte_idx + 1] |= @truncate(val >> 8);
-    }
-}
-
-inline fn readPackedCode(buf: []const u8, elem_idx: usize, comptime bits: u4) u8 {
-    const bit_pos = elem_idx * bits;
-    const byte_idx = bit_pos >> 3;
-    const shift: u3 = @intCast(bit_pos & 7);
-    const lo: u16 = buf[byte_idx];
-    const hi: u16 = if (@as(usize, shift) + bits > 8) buf[byte_idx + 1] else 0;
-    const word: u16 = lo | (hi << 8);
-    const mask: u8 = (@as(u8, 1) << bits) - 1;
-    return @as(u8, @truncate(word >> shift)) & mask;
 }
 
 fn decodeTileBytes(tile_bytes: []const u8, out: []u16) Error!void {
@@ -448,15 +403,15 @@ fn decodeTileBytes(tile_bytes: []const u8, out: []u16) Error!void {
         .raw => {
             if (tile_bytes.len != 1 + n * 2) return error.CorruptTile;
             const raw = tile_bytes[1..];
-            for (out, 0..) |*dst, i| {
-                dst.* = std.mem.readInt(u16, raw[i * 2 ..][0..2], .little);
+            if (simd.is_little_endian) {
+                @memcpy(std.mem.sliceAsBytes(out), raw);
+            } else {
+                for (out, 0..) |*dst, i| dst.* = std.mem.readInt(u16, raw[i * 2 ..][0..2], .little);
             }
         },
         .const_exp => {
             if (tile_bytes.len != 2 + n) return error.CorruptTile;
-            const exp_val = tile_bytes[1];
-            const sm_plane = tile_bytes[2..];
-            for (out, sm_plane) |*dst, sm| dst.* = mergeBf16(sm, exp_val);
+            simd.decodeConstExp(tile_bytes[2..], tile_bytes[1], out);
         },
         .exp3_escape => try decodePaletteTile(tile_bytes[1..], 7, 3, out),
         .exp4_escape => try decodePaletteTile(tile_bytes[1..], 15, 4, out),
@@ -481,18 +436,9 @@ fn decodePaletteTile(body: []const u8, comptime pal_len: usize, comptime code_bi
     const escapes = body[esc_off..expected_len];
     const rem_bits = (n * code_bits) & 7;
     if (rem_bits != 0 and (codes[code_bytes - 1] >> @intCast(rem_bits)) != 0) return error.CorruptTile;
-    const esc_code: u8 = pal_len;
-
-    var esc_cursor: usize = 0;
-    for (out, 0..) |*dst, i| {
-        const code = readPackedCode(codes, i, code_bits);
-        const exp: u8 = if (code == esc_code) blk: {
-            if (esc_cursor >= escapes.len) return error.CorruptTile;
-            const e = escapes[esc_cursor];
-            esc_cursor += 1;
-            break :blk e;
-        } else palette[code];
-        dst.* = mergeBf16(sm_plane[i], exp);
+    if (code_bits == 3) {
+        try simd.decodeExp3Planes(palette, sm_plane, codes, escapes, out);
+    } else {
+        try simd.decodeExp4Planes(palette, sm_plane, codes, escapes, out);
     }
-    if (esc_cursor != escapes.len) return error.CorruptTile;
 }

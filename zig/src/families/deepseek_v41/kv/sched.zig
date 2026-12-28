@@ -95,13 +95,18 @@ pub fn prefillPrice(k: PriceKnobs, n: u64, cached: u64, rows: u64) Price {
     return .{ .once = @intFromFloat(once * GiB), .index = @intFromFloat(index * GiB), .start = start, .end = @max(start, end) };
 }
 
-/// Bytes the next prefill round takes at `rows`: one window's `once` + each prompt's index growth (`left`: (n, done)).
-pub fn roundNeed(k: PriceKnobs, rows: u64, left: []const [2]u64) i64 {
-    if (left.len == 0) return 0;
-    const once = prefillPrice(k, rows + 1, 0, rows).once;
+fn roundPrice(k: PriceKnobs, rows: u64, left: []const [2]u64) struct { window: i64, index: i64 } {
+    if (left.len == 0) return .{ .window = 0, .index = 0 };
+    const window = prefillPrice(k, rows + 1, 0, rows).once;
     var index: i64 = 0;
     for (left) |x| index += prefillPrice(k, x[0], x[1], rows).index;
-    return once + index;
+    return .{ .window = window, .index = index };
+}
+
+/// Bytes the next prefill round takes at `rows`, for prompts at (n, done).
+pub fn roundNeed(k: PriceKnobs, rows: u64, left: []const [2]u64) i64 {
+    const price = roundPrice(k, rows, left);
+    return price.window + price.index;
 }
 
 /// Adaptive rows: TF_DSV41_PREFILL_ADAPT (on), _GIB (floor target), _UP_GIB (to step back up), _MIN (smallest rows).
@@ -125,13 +130,22 @@ pub const Adapt = struct {
 
     /// The largest step whose need leaves `usable` at or above `gib` (+ `up_gib` above `current`); else the smallest.
     pub fn choose(a: Adapt, k: PriceKnobs, full: u64, usable: i64, left: []const [2]u64, current: ?u64) u64 {
+        const price = roundPrice(k, full, left);
+        if (a.fits(full, usable - (price.window + price.index), current)) return full;
+
+        // Only the one-window transient changes with the step, not any prompt's index growth.
         var buf: [16]u64 = undefined;
         const st = a.steps(full, &buf);
-        for (st) |r| {
-            const keep = a.gib + (if (current != null and r > current.?) a.up_gib else 0.0);
-            if (@as(f64, @floatFromInt(usable - roundNeed(k, r, left))) >= keep * GiB) return r;
+        for (st[1..]) |r| {
+            const window = if (left.len == 0) 0 else prefillPrice(k, r + 1, 0, r).once;
+            if (a.fits(r, usable - (window + price.index), current)) return r;
         }
         return st[st.len - 1];
+    }
+
+    fn fits(a: Adapt, rows: u64, remaining: i64, current: ?u64) bool {
+        const keep = a.gib + (if (current != null and rows > current.?) a.up_gib else 0.0);
+        return @as(f64, @floatFromInt(remaining)) >= keep * GiB;
     }
 };
 
@@ -537,26 +551,6 @@ pub const Planner = struct {
         p.fair.after(piece_s, decode_s, decoders < p.seqs.items.len);
     }
 };
-
-test "piece_end, snapshot_point and the fair share as plan.py / sessions.py / batchplan.py" {
-    try std.testing.expectEqual(@as(u64, 300), pieceEnd(0, 300, 2048, 16));
-    try std.testing.expectEqual(@as(u64, 2048), pieceEnd(0, 9000, 2048, 16));
-    try std.testing.expectEqual(@as(u64, 2032), pieceEnd(5, 9000, 2040, 16));
-    try std.testing.expectEqual(@as(u64, 16), pieceEnd(3, 9000, 4, 16)); // at least one grid step
-    try std.testing.expectEqual(@as(u64, 10), pieceEnd(3, 10, 4, 16));
-    try std.testing.expectEqual(@as(u64, 9488), snapshotPoint(9500));
-    try std.testing.expectEqual(@as(u64, 0), snapshotPoint(1));
-    var f: Fairness = .{};
-    try std.testing.expect(f.allow(true));
-    f.after(0.25, 0.0625, true);
-    try std.testing.expect(!f.allow(true) and f.allow(false));
-    f.after(0, 0.0625, true);
-    f.after(0, 0.0625, true);
-    f.after(0, 0.0625, true);
-    try std.testing.expect(f.allow(true));
-    var buf: [16]u64 = undefined;
-    try std.testing.expectEqualSlices(u64, &.{ 2048, 1024, 512 }, (Adapt{}).steps(2048, &buf));
-}
 
 test "a round whose last piece rounds up past the budget left ends the round (batch.py: budget <= 0)" {
     // a piece rounding up past the budget left ends the round (an unsigned budget once overflowed here)

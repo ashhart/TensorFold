@@ -7,6 +7,8 @@ import { execFile } from 'node:child_process'
 const HOST_GIT_OVERRIDES: Array<[string, string]> = [
   ['core.fsmonitor', 'false'],
   ['core.hooksPath', '/dev/null'],
+  // A bare repository planted inside a workspace is only used when named explicitly (--git-dir/GIT_DIR).
+  ['safe.bareRepository', 'explicit'],
 ]
 
 /** `base` plus the host git overrides, appended after any GIT_CONFIG_* entries it already carries. */

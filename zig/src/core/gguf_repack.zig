@@ -75,16 +75,34 @@ pub fn into(kind: Kind, src: []const u8, words: []u32, scales: []f32, biases: []
     blocks.write(kind, src, l.format.bits, l.format.group, words, scales, biases);
 }
 
+fn decodeQ6K(src: *const [210]u8, out: []f32) !void {
+    try blocks.validate(.q6_k, src);
+    const b = src.*; // Decode must still work if output overwrites the input.
+    const d: f32 = @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, b[208..210], .little))));
+    const Bytes = @Vector(16, u8);
+    const Signed = @Vector(16, i8);
+    const Floats = @Vector(16, f32);
+    inline for (0..16) |g| {
+        const half = g / 8;
+        const quarter = g / 2 % 4;
+        const lane = 16 * (g % 2);
+        const lo: Bytes = b[64 * half + 32 * (quarter % 2) + lane ..][0..16].*;
+        const hi: Bytes = b[128 + 32 * half + lane ..][0..16].*;
+        const codes = ((lo >> @as(Bytes, @splat(4 * (quarter / 2)))) & @as(Bytes, @splat(15))) |
+            (((hi >> @as(Bytes, @splat(2 * quarter))) & @as(Bytes, @splat(3))) << @as(Bytes, @splat(4)));
+        const centered = @as(Signed, @intCast(codes)) - @as(Signed, @splat(32));
+        const scale = d * @as(f32, @floatFromInt(@as(i8, @bitCast(b[192 + g]))));
+        out[g * 16 ..][0..16].* = @as(Floats, @splat(scale)) * @as(Floats, @floatFromInt(centered));
+    }
+}
+
 /// Decode one Q4_K, Q6_K or Q5_0 block to F32 with the source's rounding and signed zero.
 pub fn decodeBlock(comptime kind: Kind, src: []const u8, output: []f32) !void {
-    const zero_point: i32 = switch (kind) {
-        .q4_k => 0,
-        .q6_k => 32,
-        .q5_0 => 16,
-        else => return error.UnsupportedRepackType,
-    };
+    if (kind != .q4_k and kind != .q6_k and kind != .q5_0) return error.UnsupportedRepackType;
     const block = comptime kind.block();
     if (src.len != block.bytes or output.len != block.values) return error.InvalidBlockLength;
+    if (kind == .q6_k) return decodeQ6K(src[0..210], output);
+    const zero_point: i32 = if (kind == .q5_0) 16 else 0;
     const l = comptime layout(kind, block.bytes) catch unreachable;
     var words: [l.words]u32 = undefined;
     var scales: [l.groups]f32 = undefined;

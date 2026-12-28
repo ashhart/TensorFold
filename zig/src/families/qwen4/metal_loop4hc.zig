@@ -38,8 +38,17 @@ pub const CdHiddenParams = extern struct {
     eps: f32,
 };
 
+fn inlined(comptime text: []const u8, comptime name: []const u8, comptime part: []const u8) []const u8 {
+    @setEvalBranchQuota(1_000_000);
+    const include = "#include \"" ++ name ++ "\"\n";
+    const at = std.mem.indexOf(u8, text, include).?;
+    return text[0..at] ++ part ++ text[at + include.len ..];
+}
+
+const loop4hc_src = inlined(@embedFile("../../../kernels/metal/qwen4/loop4hc.metal"), "../core/bf16_round.metal", @embedFile("../../../kernels/metal/core/bf16_round.metal"));
+
 pub fn source() []const u8 {
-    return @embedFile("../../../kernels/metal/qwen4/loop4hc.metal");
+    return loop4hc_src;
 }
 
 pub fn Kernels(comptime M: type) type {

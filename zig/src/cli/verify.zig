@@ -5,6 +5,7 @@ pub const seal = @import("verify_seal.zig");
 pub const client = @import("verify_client.zig");
 pub const audit = @import("verify_audit.zig");
 pub const kl_pack = @import("verify_kl_pack.zig");
+pub const coverage = @import("verify_coverage.zig");
 const args_mod = @import("verify_args.zig");
 const Allocator = std.mem.Allocator;
 
@@ -82,11 +83,33 @@ fn dupeDiff(a: Allocator, d: seal.Diff) Allocator.Error!seal.Diff {
     };
 }
 
-/// Missing evidence fails the pair before comparison, so absent tokens or logprobs never read as equal.
-fn compareWithEvidence(opts: Options, baseline: seal.Reply, candidate: seal.Reply, lane: ?u32) seal.CompareOutcome {
-    if (seal.requireEvidence(baseline, candidate, opts.logprobs, lane)) |d| return .{ .token_diffs = 1, .diff = d };
+/// The first reason a pair fails before its replies are compared: missing evidence or a short reply.
+fn pairFailure(a: Allocator, opts: Options, baseline: seal.Reply, candidate: seal.Reply, lane: ?u32) !?seal.Diff {
+    if (seal.requireEvidence(baseline, candidate, opts.logprobs, lane)) |d| return d;
+    if (try coverage.requireBudget(a, baseline, opts.max_tokens, lane)) |d| return d;
+    return coverage.requireBudget(a, candidate, opts.max_tokens, lane);
+}
+
+/// Missing evidence or a short reply fails the pair before comparison, so neither ever reads as equal.
+fn compareWithEvidence(
+    a: Allocator,
+    opts: Options,
+    baseline: seal.Reply,
+    candidate: seal.Reply,
+    lane: ?u32,
+) !seal.CompareOutcome {
+    if (try pairFailure(a, opts, baseline, candidate, lane)) |d| return .{ .token_diffs = 1, .diff = d };
     return seal.compareReplies(baseline, candidate, lane);
 }
+
+/// What a check saw of its mode actually running, and why that falls short of proving it (null: proven).
+const Coverage = struct {
+    cached_tokens: ?u64 = null,
+    fresh_cached_tokens: ?u64 = null,
+    drafted_tokens: ?u64 = null,
+    accepted_tokens: ?u64 = null,
+    gap: ?[]const u8 = null,
+};
 
 fn pairResult(
     a: Allocator,
@@ -95,14 +118,18 @@ fn pairResult(
     runs: u32,
     baseline: seal.Reply,
     candidate: seal.Reply,
-    cached_tokens: ?u64,
+    cov: Coverage,
 ) Allocator.Error!seal.CheckResult {
-    const cmp: seal.CompareOutcome = if (seal.requireEvidence(baseline, candidate, opts.logprobs, null)) |d|
+    const draft_diff = if (name == .drafted_equals_plain) seal.requireDraftEvidence(baseline, candidate) else null;
+    const cmp: seal.CompareOutcome = if (try pairFailure(a, opts, baseline, candidate, null)) |d|
         .{ .token_diffs = 1, .diff = d }
-    else if (name == .drafted_equals_plain and seal.requireDraftEvidence(baseline, candidate) != null)
-        .{ .token_diffs = 1, .diff = seal.requireDraftEvidence(baseline, candidate) }
+    else if (draft_diff) |d|
+        .{ .token_diffs = 1, .diff = d }
     else
         seal.compareReplies(baseline, candidate, null);
+    const failed = cmp.token_diffs != 0 or cmp.diff != null;
+    const gaps = [_]?[]const u8{ try coverage.logprobGap(a, &.{ baseline, candidate }), cov.gap };
+    const gap = if (failed) null else try coverage.joinGaps(a, &gaps);
     const token_count: usize = if (baseline.token_ids.len > 0)
         baseline.token_ids.len
     else
@@ -110,7 +137,7 @@ fn pairResult(
     return .{
         .name = name,
         .enabled = true,
-        .passed = cmp.token_diffs == 0 and cmp.diff == null,
+        .passed = !failed and gap == null,
         .runs = runs,
         .token_count = token_count,
         .token_diffs = cmp.token_diffs,
@@ -120,7 +147,11 @@ fn pairResult(
         .candidate_content_sha256 = try dupeHex(a, candidate.content_sha256),
         .baseline_logit_sha256 = try dupeOptHex(a, baseline.logit_sha256),
         .candidate_logit_sha256 = try dupeOptHex(a, candidate.logit_sha256),
-        .cached_tokens = cached_tokens,
+        .cached_tokens = cov.cached_tokens,
+        .unproven = gap,
+        .fresh_cached_tokens = cov.fresh_cached_tokens,
+        .drafted_tokens = cov.drafted_tokens,
+        .accepted_tokens = cov.accepted_tokens,
         .diff = if (cmp.diff) |d| try dupeDiff(a, d) else null,
     };
 }
@@ -147,7 +178,7 @@ fn runRepeatCheck(a: Allocator, opts: Options, responder: client.Responder) Allo
     r2_req.draft = false;
     const first = responder.call(a, r1_req) catch |err| return errorCheckResult(a, .repeat_deterministic, 2, err);
     const second = responder.call(a, r2_req) catch |err| return errorCheckResult(a, .repeat_deterministic, 2, err);
-    return pairResult(a, opts, .repeat_deterministic, 2, first, second, null);
+    return pairResult(a, opts, .repeat_deterministic, 2, first, second, .{});
 }
 
 fn runDraftedCheck(a: Allocator, opts: Options, responder: client.Responder) Allocator.Error!seal.CheckResult {
@@ -158,7 +189,11 @@ fn runDraftedCheck(a: Allocator, opts: Options, responder: client.Responder) All
     draft_req.draft = true;
     const plain = responder.call(a, plain_req) catch |err| return errorCheckResult(a, .drafted_equals_plain, 2, err);
     const drafted = responder.call(a, draft_req) catch |err| return errorCheckResult(a, .drafted_equals_plain, 2, err);
-    return pairResult(a, opts, .drafted_equals_plain, 2, plain, drafted, null);
+    return pairResult(a, opts, .drafted_equals_plain, 2, plain, drafted, .{
+        .drafted_tokens = drafted.drafted_tokens,
+        .accepted_tokens = drafted.accepted_tokens,
+        .gap = try coverage.draftGap(a, drafted),
+    });
 }
 
 fn runResumedCheck(
@@ -179,35 +214,38 @@ fn runResumedCheck(
         .{ .role = "user", .content = resume_followup_ask },
     };
 
-    var use_salt = cold_opt == null;
     var cold_req = baseRequest(opts, &turn2_msgs, "resumed_fresh");
     cold_req.draft = false;
-    if (use_salt) cold_req.cache_salt = "tf-verify-cold-fresh";
-
-    const cold_responder = cold_opt orelse primary;
-    const fresh = cold_responder.call(a, cold_req) catch |err| blk: {
-        if (err == error.UnsupportedCacheSalt and use_salt) {
-            use_salt = false;
-            cold_req.cache_salt = null;
-            break :blk cold_responder.call(a, cold_req) catch |retry_err| {
-                return errorCheckResult(a, .resumed_equals_fresh, 3, retry_err);
-            };
-        }
+    cold_req.cache_salt = try std.fmt.allocPrint(a, "tf-verify-cold-{s}", .{opts.salt_nonce});
+    const fresh = callSalted(a, cold_opt orelse primary, &cold_req) catch |err| {
         return errorCheckResult(a, .resumed_equals_fresh, 3, err);
     };
 
     var prime_req = baseRequest(opts, &prime_msgs, "resumed_prime");
     prime_req.draft = false;
     prime_req.max_tokens = @min(opts.max_tokens, 16);
-    if (use_salt) prime_req.cache_salt = "tf-verify-warm-resume";
-    _ = primary.call(a, prime_req) catch |err| return errorCheckResult(a, .resumed_equals_fresh, 3, err);
+    prime_req.cache_salt = try std.fmt.allocPrint(a, "tf-verify-warm-{s}", .{opts.salt_nonce});
+    _ = callSalted(a, primary, &prime_req) catch |err| return errorCheckResult(a, .resumed_equals_fresh, 3, err);
 
     var warm_req = baseRequest(opts, &turn2_msgs, "resumed_warm");
     warm_req.draft = false;
-    if (use_salt) warm_req.cache_salt = "tf-verify-warm-resume";
+    warm_req.cache_salt = prime_req.cache_salt;
     const resumed = primary.call(a, warm_req) catch |err| return errorCheckResult(a, .resumed_equals_fresh, 3, err);
 
-    return pairResult(a, opts, .resumed_equals_fresh, 3, fresh, resumed, resumed.cached_tokens);
+    return pairResult(a, opts, .resumed_equals_fresh, 3, fresh, resumed, .{
+        .cached_tokens = resumed.cached_tokens,
+        .fresh_cached_tokens = fresh.cached_tokens,
+        .gap = try coverage.cacheGap(a, fresh, resumed),
+    });
+}
+
+/// Calls with the request's cache salt, then once without it when the server refuses salts.
+fn callSalted(a: Allocator, responder: client.Responder, req: *client.Request) client.CallError!seal.Reply {
+    return responder.call(a, req.*) catch |err| {
+        if (err != error.UnsupportedCacheSalt or req.cache_salt == null) return err;
+        req.cache_salt = null;
+        return responder.call(a, req.*);
+    };
 }
 
 const ConcurrentSlot = struct {
@@ -314,7 +352,7 @@ fn runConcurrentCheck(a: Allocator, opts: Options, responder: client.Responder) 
             solo_replies[i].token_ids.len
         else
             @intCast(solo_replies[i].completion_tokens);
-        const cmp = compareWithEvidence(opts, solo_replies[i], batch_replies[i], @intCast(i));
+        const cmp = try compareWithEvidence(a, opts, solo_replies[i], batch_replies[i], @intCast(i));
         total_diffs += cmp.token_diffs;
         if (first_diff == null and cmp.diff != null) {
             first_diff = try dupeDiff(a, cmp.diff.?);
@@ -327,11 +365,19 @@ fn runConcurrentCheck(a: Allocator, opts: Options, responder: client.Responder) 
     const batch_cnt = aggregateDigest(batch_replies, .content).?;
     const solo_log = aggregateDigest(solo_replies, .logit);
     const batch_log = aggregateDigest(batch_replies, .logit);
+    const failed = total_diffs != 0 or first_diff != null;
+    const shared = coverage.overlap(batch_replies);
+    const gaps = [_]?[]const u8{
+        try coverage.logprobGap(a, solo_replies),
+        try coverage.logprobGap(a, batch_replies),
+        shared.gap,
+    };
+    const gap = if (failed) null else try coverage.joinGaps(a, &gaps);
 
     return .{
         .name = .concurrent_equals_solo,
         .enabled = true,
-        .passed = total_diffs == 0 and first_diff == null,
+        .passed = !failed and gap == null,
         .runs = total_runs,
         .token_count = total_tokens,
         .token_diffs = total_diffs,
@@ -341,6 +387,8 @@ fn runConcurrentCheck(a: Allocator, opts: Options, responder: client.Responder) 
         .candidate_content_sha256 = try dupeHex(a, batch_cnt),
         .baseline_logit_sha256 = try dupeOptHex(a, solo_log),
         .candidate_logit_sha256 = try dupeOptHex(a, batch_log),
+        .unproven = gap,
+        .overlap_ns = shared.ns,
         .diff = first_diff,
     };
 }
@@ -431,7 +479,13 @@ pub fn runWithResponders(
     primary: client.Responder,
     cold_opt: ?client.Responder,
 ) !u8 {
-    const receipt = try runSuite(a, opts, primary, cold_opt);
+    var run_opts = opts;
+    var nonce: [16]u8 = undefined;
+    if (run_opts.salt_nonce.len == 0) {
+        io.random(&nonce);
+        run_opts.salt_nonce = try a.dupe(u8, &std.fmt.bytesToHex(nonce, .lower));
+    }
+    const receipt = try runSuite(a, run_opts, primary, cold_opt);
     const encoded = try seal.encodeJsonAlloc(a, receipt);
     if (opts.out_path) |path| {
         const with_nl = try std.fmt.allocPrint(a, "{s}\n", .{encoded});
@@ -445,8 +499,12 @@ pub fn runWithResponders(
     } else {
         try renderSummary(out, receipt);
     }
-    return if (std.mem.eql(u8, receipt.verdict, "PASS")) 0 else 1;
+    if (std.mem.eql(u8, receipt.verdict, "PASS")) return 0;
+    return if (std.mem.eql(u8, receipt.verdict, "UNPROVEN")) unproven_exit else 1;
 }
+
+/// Exit status of a run whose replies matched without proving every checked mode ran.
+pub const unproven_exit: u8 = 3;
 
 /// CLI entrypoint for `tensorfold verify`.
 pub fn run(

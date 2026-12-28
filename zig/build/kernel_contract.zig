@@ -30,6 +30,8 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     if (b.top_level_steps.get("test-lfm-metal-argmax-host")) |lfm_argmax| step.dependOn(&lfm_argmax.step);
     @import("clef_cuda_contract.zig").hostTest(b, step);
     @import("rms_norm_test.zig").hostTest(b, step);
+    @import("bf16_round_test.zig").hostTest(b, step);
+    @import("split_k_merge_test.zig").hostTest(b, step);
     const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
         .target = b.graph.host,
@@ -137,11 +139,22 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .optimize = .debug,
         .imports = &.{
             .{ .name = "contract", .module = contract },
-            .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling/sources.zig") }) },
+            .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling_sources.zig") }) },
         },
     }) }));
     b.step("test-ling-mla-controls-host", "Ling MLA source controls plant one fault without a device or shader compiler").dependOn(&ling_mla_controls.step);
     step.dependOn(&ling_mla_controls.step);
+    const ling_tfq6 = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_ling_tfq6_controls.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "contract", .module = contract },
+            .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling_sources.zig") }) },
+        },
+    }) }));
+    b.step("test-ling-tfq6-contract-host", "Ling TFQ6 source controls and the host side of its gates, no device").dependOn(&ling_tfq6.step);
+    step.dependOn(&ling_tfq6.step);
     const mapping_tf = b.createModule(.{ .root_source_file = b.path("zig/lfm2_mapping_tf.zig"), .imports = &.{
         .{ .name = "metal", .module = mapping_stub },
         .{ .name = "kernel_sources", .module = mapping_stub },
@@ -323,7 +336,7 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "h3_image_encoder_kernels", .module = image[0].module },
             .{ .name = "h3_prompt_kernels", .module = image[1].module },
             .{ .name = "h3_image_decoder_kernels", .module = image[2].module },
-            .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling/sources.zig") }) },
+            .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling_sources.zig") }) },
             .{ .name = "ling_route", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/ling/route.zig") }) },
             .{ .name = "masked_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/masked_value_sources.zig"), .imports = &.{.{ .name = "kernel_sources", .module = sources }} }) },
             .{ .name = "inkling2_metal", .module = inkling2_metal },
@@ -462,6 +475,8 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     q4_wide_paired_run.has_side_effects = true;
     b.step("test-qwen4-wide-paired", "Paired wide vs scalar Metal weight-only projection bytes across Qwen4 geometry and edges on this GPU").dependOn(&q4_wide_paired_run.step);
     @import("rms_norm_test.zig").metalTest(b, target, optimize, metal_mod, sources);
+    @import("bf16_round_test.zig").metalTest(b, target, optimize, metal_mod, sources);
+    @import("split_k_merge_test.zig").metalTest(b, target, optimize, metal_mod, sources);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,

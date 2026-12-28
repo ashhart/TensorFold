@@ -195,11 +195,14 @@ test "the drafter's chances reach the lane facts: rows by chances and holds by g
     defer cfg.deinit(gpa);
     try std.testing.expectEqual(@as(i64, 2), cfg.k.draft_slack); // the depth rule's own
     try std.testing.expect(cfg.k.grant_slack == 1 and cfg.k.short_slack == 0); // a granted width's own
+    try std.testing.expect(!cfg.k.keep_probes);
     p.head.facts_.slack = 1;
+    p.head.facts_.keep_probes = true;
     var one = try Config.init(gpa, wrapped.facts(base()), 16, 15);
     defer one.deinit(gpa);
     try std.testing.expectEqual(@as(i64, 1), one.k.draft_slack); // a drafter's own slack past its grant
     try std.testing.expect(one.k.grant_slack == 1 and one.k.short_slack == 1); // short or not
+    try std.testing.expect(one.k.keep_probes);
     p.head.facts_.confidence_floor = 0;
     const f = wrapped.facts(base());
     try std.testing.expect(!f.draft_probabilities and !f.granted_depth and f.draft_confidence.? == 0);
