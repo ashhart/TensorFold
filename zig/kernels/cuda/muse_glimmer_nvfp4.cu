@@ -1,4 +1,4 @@
-// Muse Glimmer 1.5 ModelOpt NVFP4 embedding rows: bf16(e2m1 * (e4m3 block scale * fp32 scale2)), groups of 16.
+// Muse Glimmer 1.5 ModelOpt NVFP4: embedding rows, and draft-tree K and V rows into the KV cache.
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
@@ -55,4 +55,25 @@ extern "C" __global__ void __launch_bounds__(NT) tf_mg_embed_nvfp4(
     __nv_bfloat16* row = out + r * d + g * 16;
     *reinterpret_cast<uint4*>(row) = o0;
     *reinterpret_cast<uint4*>(row + 8) = o1;
+}
+
+// Draft-tree rows into the KV cache: 16-bit K and V rows verbatim to slot kv_base_dev[0] + row (a ring's: modulo).
+extern "C" __global__ void __launch_bounds__(NT) tf_mg_kv_rows_write(
+    const uint16_t* __restrict__ k_in,
+    const uint16_t* __restrict__ v_in,
+    uint16_t* __restrict__ k_cache,
+    uint16_t* __restrict__ v_cache,
+    const int64_t* __restrict__ kv_base_dev,
+    int64_t kv_slots,
+    int ring_window,
+    int kv_elems) {
+    const int64_t row = blockIdx.x;
+    const int64_t base = kv_base_dev[0];
+    if (base < 0 || kv_slots <= 0) return;
+    const int64_t slot = ring_window > 0 ? (base + row) % kv_slots : base + row;
+    if (slot >= kv_slots) return;
+    for (int c = threadIdx.x; c < kv_elems; c += NT) {
+        k_cache[slot * kv_elems + c] = k_in[row * kv_elems + c];
+        v_cache[slot * kv_elems + c] = v_in[row * kv_elems + c];
+    }
 }
