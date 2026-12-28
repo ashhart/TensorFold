@@ -21,7 +21,8 @@ def _client(tmp_path, monkeypatch):
     cat = Catalog()
     cat.refresh_sizes_async = lambda: None
     app = create_app(settings=s, engine=Engine(s), catalog=cat)
-    return TestClient(app, raise_server_exceptions=False), s
+    owner = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    return owner, s
 
 
 def _raises(exc):

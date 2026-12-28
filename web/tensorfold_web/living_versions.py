@@ -17,12 +17,16 @@ from pathlib import Path
 from . import living
 
 CHUNK = 8 * 1024 * 1024
+MAX_FETCH_FILE = 256 * 1024**3     # one file of a copy fetched from another machine
+MAX_FETCH_EXTRA = 16 * 1024 * 1024  # its facts or lessons file
+MAX_LESSONS = 100_000
+KEEP_FREE = 5 * 1024**3
 
 
 _MAX_JSON_DEPTH = 128
 
 
-def _saved_document(raw: object) -> dict | None:
+def _saved_document(raw: object, want: type = dict):
     try:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode(json.detect_encoding(raw), "surrogatepass")
@@ -46,7 +50,7 @@ def _saved_document(raw: object) -> dict | None:
             elif char in "]}":
                 depth -= 1
         doc = json.loads(raw)
-        return doc if isinstance(doc, dict) else None
+        return doc if isinstance(doc, want) else None
     except (ValueError, RecursionError):
         return None
 
@@ -412,20 +416,45 @@ def recover_unfinished() -> list[str]:
     return said
 
 
+def _extra(kind: str, text: object) -> str:
+    """A facts or lessons file from another machine, checked against its format and rewritten before it is kept."""
+
+    doc = _saved_document(text, list if kind == "lessons" else dict) \
+        if isinstance(text, str) and len(text) <= MAX_FETCH_EXTRA else None
+    if kind == "lessons" and doc is not None and (len(doc) > MAX_LESSONS or not all(
+            isinstance(x, dict) and all(isinstance(x.get(k), (str, type(None))) for k in ("fact", "outcome", "job"))
+            for x in doc)):
+        doc = None
+    if doc is None:
+        raise ValueError(f"the other machine sent a {kind} file this TensorFold Web refuses (not its format, "
+                         "or over 16 MB)")
+    return json.dumps(doc, ensure_ascii=False)
+
+
 def fetch(get_manifest, get_file, new: str, origin: str) -> dict:
 
     m = get_manifest()
-    if not m.get("base"):
+    if not isinstance(m, dict) or not m.get("base"):
         raise ValueError("the other machine does not know which model this copy came from")
-    for rel, f in (m.get("files") or {}).items():         # every path judged before anything is made
+    files, extras = m.get("files") or {}, m.get("extras") or {}
+    if not isinstance(files, dict) or not isinstance(extras, dict) or set(extras) - {"facts", "lessons"}:
+        raise ValueError("the other machine sent a copy description this TensorFold Web refuses")
+    for rel, f in files.items():                          # every path, hash and size judged before anything is made
         if not safe_rel(rel) or not isinstance(f, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha"))):
             raise ValueError(f"the other machine sent a path or hash this TensorFold Web refuses: {rel[:80]!r}")
+        if type(f.get("size")) is not int or not 0 <= f["size"] <= MAX_FETCH_FILE:
+            raise ValueError(f"the other machine sent a size this TensorFold Web refuses: {rel[:80]!r}")
+    kept_extras = {kind: _extra(kind, text) for kind, text in extras.items()}
     living.create(new, m["base"], finish=False)          # marked unfinished until the end: until then, not a copy
     target = living.folder(new)
     fetched = 0
     try:
         base_hashes = _base_hashes(new, _base_dir(new))
-        for rel, f in m["files"].items():
+        need = sum(f["size"] for rel, f in files.items() if base_hashes.get(rel) != f["sha"])
+        if need > shutil.disk_usage(target).free - KEEP_FREE:
+            raise RuntimeError(f"fetching this copy takes {need / 1024**3:.1f} GB and there is not that much room "
+                               "(5 GB kept free)")
+        for rel, f in files.items():
             if base_hashes.get(rel) == f["sha"]:
                 continue
             dest = target / rel
@@ -433,25 +462,28 @@ def fetch(get_manifest, get_file, new: str, origin: str) -> dict:
                 raise ValueError(f"refused path {rel}")
             tmp = dest.with_name(dest.name + ".part")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            h = hashlib.sha256()
+            h, got = hashlib.sha256(), 0
             with open(tmp, "wb") as out:
                 for chunk in get_file(rel):
+                    got += len(chunk)
+                    if got > f["size"]:                     # stopped at the declared size, not after the disk fills
+                        raise RuntimeError(f"{rel} arrived altered (larger than declared); nothing of the copy is kept")
                     h.update(chunk)
                     out.write(chunk)
-            if h.hexdigest() != f["sha"]:
+            if got != f["size"] or h.hexdigest() != f["sha"]:
                 tmp.unlink(missing_ok=True)
                 raise RuntimeError(f"{rel} arrived altered (its hash differs); nothing of the copy is kept")
             tmp.replace(dest)
             fetched += f["size"]
         for rel, p in _files(target).items():
-            if rel not in m["files"]:
+            if rel not in files:
                 p.unlink()
         again = get_manifest()                        # a lesson on the other machine meanwhile: its shards moved
-        if {k: v.get("sha") for k, v in (again.get("files") or {}).items()} != {k: v["sha"] for k, v in m["files"].items()}:
+        if {k: v.get("sha") for k, v in (again.get("files") or {}).items()} != {k: v["sha"] for k, v in files.items()}:
             raise RuntimeError("the copy changed on the other machine while it was fetched (a lesson?); try again")
         for kind, path in (("facts", living.graph_path(new)), ("lessons", living.meta_dir(new) / "lessons.json")):
-            if kind in m["extras"]:
-                _private(path, m["extras"][kind])
+            if kind in kept_extras:
+                _private(path, kept_extras[kind])
         meta_path = living.meta_dir(new) / "meta.json"
         meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
         meta["fetched_from"] = origin
@@ -460,4 +492,4 @@ def fetch(get_manifest, get_file, new: str, origin: str) -> dict:
     except Exception:
         living.remove(new)
         raise
-    return {"copy": new, "fetched_bytes": fetched, "files": len(m["files"])}
+    return {"copy": new, "fetched_bytes": fetched, "files": len(files)}

@@ -29,6 +29,8 @@ from .server_http import (
 )
 from .server_security import probes
 
+MANIFEST_LIMIT = 64 * 1024 * 1024  # a peer's copy description; its files are capped by their declared sizes
+
 
 def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gate, launch, looked_for_base, no_store, peers, run_chore, runner, served_copy, served_name, settled, teacher, view_cookie, wait_running) -> None:
     @app.get("/api/living")
@@ -215,8 +217,15 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
         h = {fleet.TOKEN_HEADER: peer["token"]} if peer.get("token") else {}
 
         def manifest() -> dict:
-            with httpx.Client(trust_env=False, timeout=httpx.Timeout(1800.0, connect=10.0)) as c:
-                return c.get(f"{peer['url']}/api/living/copies/{src}/manifest", headers=h).raise_for_status().json()
+            with httpx.Client(trust_env=False, timeout=httpx.Timeout(1800.0, connect=10.0)) as c, \
+                    c.stream("GET", f"{peer['url']}/api/living/copies/{src}/manifest", headers=h) as r:
+                r.raise_for_status()
+                body = bytearray()
+                for chunk in r.iter_bytes(1024 * 1024):
+                    body += chunk
+                    if len(body) > MANIFEST_LIMIT:
+                        raise ValueError("the other machine's copy description is over 64 MB")
+                return json.loads(body)
 
         def file(rel: str):
             with httpx.Client(trust_env=False, timeout=httpx.Timeout(600.0, connect=10.0)) as c, \
