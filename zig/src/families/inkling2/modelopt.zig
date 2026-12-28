@@ -215,12 +215,6 @@ pub fn combine(k: *const Kernels, s: cuda.Stream, pick: u64, weights: u64, down:
     try cuda.launch.launch(k.combine, .{ .grid = .{ .x = @intCast((count + 255) / 256), .y = 1, .z = 1 }, .block = .{ .x = 256 } }, s, &ca);
 }
 
-fn put(e: anytype, bytes: []const u8) !u64 {
-    const p = try e.alloc(bytes.len);
-    try e.arena.upload(p - e.arena.ptr, bytes);
-    return p;
-}
-
 fn loadProjection(e: anytype, ck: *core.Checkpoint, prefix: []const u8, name: []const u8, format: Format, count: usize, n: usize, k: usize) !Projection {
     var wb: [256]u8 = undefined;
     var sb: [256]u8 = undefined;
@@ -234,14 +228,14 @@ fn loadProjection(e: anytype, ck: *core.Checkpoint, prefix: []const u8, name: []
         .nvfp4 => try ck.expect(scale_name, .f8_e4m3, &.{ count, n, k / 16 }),
         .mxfp8 => try ck.expect(scale_name, .u8, &.{ count, n, k / 32 }),
     };
-    var p: Projection = .{ .codes = try put(e, w.bytes), .scales = try put(e, scales.bytes), .n = @intCast(n), .k = @intCast(k) };
+    var p: Projection = .{ .codes = try e.put(w.bytes), .scales = try e.put(scales.bytes), .n = @intCast(n), .k = @intCast(k) };
     if (format == .nvfp4) {
         var ab: [256]u8 = undefined;
         var db: [256]u8 = undefined;
         const amax = try ck.expect(try std.fmt.bufPrint(&ab, "{s}{s}_weight_amax", .{ prefix, name }), .f32, &.{count});
         const denominator = try ck.expect(try std.fmt.bufPrint(&db, "{s}{s}_weight_outer_scale_denominator", .{ prefix, name }), .f32, &.{1});
-        p.amax = try put(e, amax.bytes);
-        p.denominator = try put(e, denominator.bytes);
+        p.amax = try e.put(amax.bytes);
+        p.denominator = try e.put(denominator.bytes);
     }
     return p;
 }
