@@ -1,4 +1,4 @@
-// Planted control for muse_glimmer_nvfp4.cu: tf_mg_embed_nvfp4 omitting scale2 (drops global FP32 tensor scale).
+// Planted controls for muse_glimmer_nvfp4.cu: tf_mg_embed_nvfp4 without scale2, tf_mg_kv_rows_write without the modulo.
 #pragma once
 
 #include <cuda_bf16.h>
@@ -44,4 +44,25 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_mg_embed_nvfp4(
     __nv_bfloat16* row = out + r * d + g * 16;
     *reinterpret_cast<uint4*>(row) = o0;
     *reinterpret_cast<uint4*>(row + 8) = o1;
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ctl_mg_kv_rows_write(
+    const uint16_t* __restrict__ k_in,
+    const uint16_t* __restrict__ v_in,
+    uint16_t* __restrict__ k_cache,
+    uint16_t* __restrict__ v_cache,
+    const int64_t* __restrict__ kv_base_dev,
+    int64_t kv_slots,
+    int ring_window,
+    int kv_elems) {
+    (void)ring_window;
+    const int64_t row = blockIdx.x;
+    const int64_t base = kv_base_dev[0];
+    if (base < 0 || kv_slots <= 0) return;
+    const int64_t slot = base + row;
+    if (slot >= kv_slots) return;
+    for (int c = threadIdx.x; c < kv_elems; c += 256) {
+        k_cache[slot * kv_elems + c] = k_in[row * kv_elems + c];
+        v_cache[slot * kv_elems + c] = v_in[row * kv_elems + c];
+    }
 }
