@@ -1,12 +1,9 @@
-//! Model-agnostic FITQ 2.0 Metal 4 INT8 / Metal 3.2 runtime planner, ABI contract, and dispatch encoders.
+//! Model-agnostic FITQ 2.0 Metal 3.2 lossless FP32 decode GEMV planner, ABI, and dispatch encoders.
 const std = @import("std");
 
 pub const alignment: u64 = 256;
-pub const max_w8_scratch_bytes: u64 = 15 * 1024 * 1024;
 pub const plain8_code_id: u32 = 15;
 pub const tile_dim: u32 = 16;
-pub const panel_n: u32 = 128;
-pub const panel_k: u32 = 128;
 
 pub const Spec = struct {
     name: []const u8,
@@ -53,15 +50,8 @@ pub const GemvArgs = extern struct {
     code: u32 = 0,
 };
 
-pub const QuantArgs = extern struct { rows: u32, k: u32, has_sign_in: u32, do_fwht: u32 };
-pub const DecodeArgs = extern struct { n_tiles: u32, k_tiles: u32, n_panel0: u32, n_panels: u32 };
-pub const PrefillArgs = extern struct { m: u32, n: u32, k: u32, out_f32: u32, n_panel0: u32, code: u32 = 0 };
-
 comptime {
     if (@sizeOf(GemvArgs) != 32 or @alignOf(GemvArgs) != 4) @compileError("GemvArgs ABI mismatch");
-    if (@sizeOf(QuantArgs) != 16 or @alignOf(QuantArgs) != 4) @compileError("QuantArgs ABI mismatch");
-    if (@sizeOf(DecodeArgs) != 16 or @alignOf(DecodeArgs) != 4) @compileError("DecodeArgs ABI mismatch");
-    if (@sizeOf(PrefillArgs) != 24 or @alignOf(PrefillArgs) != 4) @compileError("PrefillArgs ABI mismatch");
 }
 
 pub const Entry = struct {
@@ -69,8 +59,6 @@ pub const Entry = struct {
     threads: u32 = 128,
     tg_bytes: u32 = 0,
     buffers: u8,
-    prefill: bool = false,
-    nax: bool = false,
 };
 
 pub const entries = [_]Entry{
@@ -100,63 +88,9 @@ pub const entries = [_]Entry{
     .{ .symbol = "tf_fitq2_gemv_bw_fq6_4", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_gen_1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_bw_gen_4", .buffers = 6 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq2_1", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq2_2", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq2_4", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3_1", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3_2", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3_4", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3p5_1", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3p5_2", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq3p5_4", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq4_1", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq4_2", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_fq4_4", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_gen_1", .buffers = 8 },
-    .{ .symbol = "tf_fitq2_gemv_a8_gen_4", .buffers = 8 },
     .{ .symbol = "tf_fitq2_gemv_plain8_1", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_plain8_2", .buffers = 6 },
     .{ .symbol = "tf_fitq2_gemv_plain8_4", .buffers = 6 },
-    .{ .symbol = "tf_fitq2_quant_a8", .buffers = 6, .prefill = true },
-    .{ .symbol = "tf_fitq2_quant_a8_row", .tg_bytes = 32, .buffers = 6, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_fq2", .buffers = 3, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_fq3", .buffers = 3, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_fq3p5", .buffers = 3, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_fq4", .buffers = 3, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_gen", .buffers = 4, .prefill = true },
-    .{ .symbol = "tf_fitq2_decode_w8_panel_plain8", .buffers = 3, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_fq2_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_fq3_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_fq3p5_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_fq4_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_fq5_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_fq6_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_gen_64x128", .threads = 256, .tg_bytes = 16896, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_fq2_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_fq3_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_fq3p5_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_fq4_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_gen_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_plain8_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_fq2_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_fq3_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_fq3p5_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_fq4_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_gen_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_panel_row_plain8_64x64", .tg_bytes = 16384, .buffers = 7, .prefill = true, .nax = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_fq2", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_fq3", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_fq3p5", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_fq4", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_gen", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-    .{ .symbol = "tf_fitq2_prefill_m32_plain8", .tg_bytes = 20480, .buffers = 5, .prefill = true },
-};
-
-pub const W8Plan = struct {
-    chunk_panels: u32,
-    total_panels: u32,
-    scratch_bytes: u64,
-    n_chunks: u32,
 };
 
 pub fn signBytes(n: u64) !u64 {
@@ -174,9 +108,8 @@ pub fn payloadBytes(n: u32, k: u32, code: u32) !u64 {
     return std.math.mul(u64, tiles, @as(u64, specs[code].W) * 4) catch error.Overflow;
 }
 
-pub fn validateShape(n: u32, k: u32, rot_in: u32, rot_out: u32, is_prefill: bool) !void {
+pub fn validateShape(n: u32, k: u32, rot_in: u32, rot_out: u32) !void {
     if (n == 0 or k == 0 or (n % tile_dim) != 0 or (k % tile_dim) != 0) return error.BadShape;
-    if (is_prefill and (k % panel_k) != 0) return error.BadShape;
     if (rot_in != 1 and rot_in != 128) return error.BadRotation;
     if (rot_out != 1 and rot_out != 128) return error.BadRotation;
     if ((k % rot_in) != 0 or (n % rot_out) != 0) return error.BadRotation;
@@ -193,7 +126,7 @@ pub fn validateLayout(
     rot_in: u32,
     rot_out: u32,
 ) !void {
-    try validateShape(n, k, rot_in, rot_out, false);
+    try validateShape(n, k, rot_in, rot_out);
     if (weight_bytes < try payloadBytes(n, k, code)) return error.ShortWeights;
     const want_s = std.math.mul(u64, n, 4) catch return error.Overflow;
     if (scale_bytes < want_s) return error.ShortScales;
@@ -201,38 +134,10 @@ pub fn validateLayout(
     if (rot_out == 128 and sign_out_bytes < try signBytes(n)) return error.BadSigns;
 }
 
-/// Plans N-chunked panel-major `W8` scratch (`<= budget_bytes`, default 15 MiB `< 16 MB`).
-pub fn planW8Scratch(n: u32, k: u32, budget_bytes: u64) !W8Plan {
-    if (n == 0 or k == 0 or (n % tile_dim) != 0 or (k % panel_k) != 0) return error.BadShape;
-    const total_panels = (n + panel_n - 1) / panel_n;
-    const pbytes = std.math.mul(u64, panel_n, k) catch return error.Overflow;
-    if (budget_bytes < pbytes) return error.ScratchBudgetTooSmall;
-    const fit = budget_bytes / pbytes;
-    const chunk_panels: u32 = @intCast(@min(@as(u64, total_panels), fit));
-    const scratch_bytes = std.math.mul(u64, chunk_panels, pbytes) catch return error.Overflow;
-    const n_chunks = (total_panels + chunk_panels - 1) / chunk_panels;
-    return .{
-        .chunk_panels = chunk_panels,
-        .total_panels = total_panels,
-        .scratch_bytes = scratch_bytes,
-        .n_chunks = n_chunks,
-    };
-}
-
-pub fn chooseSplitK(n: u32, k: u32, rows: u32, is_plain8: bool) u32 {
+/// Deterministic K-split strictly from `(n, k)` so `M = 1, 2, 4` match byte-for-byte per row.
+pub fn chooseSplitK(n: u32, k: u32) u32 {
     const k_tiles = @max(1, k / tile_dim);
-    if (is_plain8) return @min(k_tiles, if (n <= 1536 and k >= 4096) @as(u32, 4) else 1);
-    const raw: u32 = if (rows > 1) blk: {
-        if (n <= 1536) break :blk 32;
-        if (k <= 1536) break :blk 16;
-        break :blk 32;
-    } else blk: {
-        if (k <= 1536) break :blk 8;
-        if (n <= 1536) break :blk 24;
-        if (k >= 22528) break :blk 16;
-        if (n >= 22528) break :blk 12;
-        break :blk 16;
-    };
+    const raw: u32 = if (k <= 1536) 8 else if (n <= 1536) 24 else if (k >= 22528) 16 else if (n >= 22528) 12 else 16;
     return @min(k_tiles, raw);
 }
 
@@ -243,103 +148,100 @@ pub fn gemvGridX(n: u32, rows: u32, code: u32) u32 {
     return (n_tiles + nt_tg - 1) / nt_tg;
 }
 
-pub fn gemvKernel(code: u32, rows: u32, a8: bool, split_k: u32) ![]const u8 {
+pub fn gemvKernel(code: u32, rows: u32, split_k: u32) ![]const u8 {
     if (rows == 0 or rows > 4) return error.BadRows;
     if (code == plain8_code_id) {
-        if (a8) return error.UnsupportedMode;
         return if (rows == 1) "tf_fitq2_gemv_plain8_1" else if (rows == 2) "tf_fitq2_gemv_plain8_2" else "tf_fitq2_gemv_plain8_4";
     }
     if (code >= specs.len) return error.BadCode;
-    if (!a8) {
-        if (rows == 1 and split_k == 1) {
-            return switch (code) {
-                6 => "tf_fitq2_gemv_bw_fq2_1_sk1",
-                8 => "tf_fitq2_gemv_bw_fq3_1_sk1",
-                9 => "tf_fitq2_gemv_bw_fq3p5_1_sk1",
-                10 => "tf_fitq2_gemv_bw_fq4_1_sk1",
-                12 => "tf_fitq2_gemv_bw_fq5_1",
-                14 => "tf_fitq2_gemv_bw_fq6_1",
-                else => "tf_fitq2_gemv_bw_gen_1",
-            };
-        }
+    if (rows == 1 and split_k == 1) {
         return switch (code) {
-            6 => if (rows == 1) "tf_fitq2_gemv_bw_fq2_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq2_2" else "tf_fitq2_gemv_bw_fq2_4",
-            8 => if (rows == 1) "tf_fitq2_gemv_bw_fq3_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3_2" else "tf_fitq2_gemv_bw_fq3_4",
-            9 => if (rows == 1) "tf_fitq2_gemv_bw_fq3p5_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3p5_2" else "tf_fitq2_gemv_bw_fq3p5_4",
-            10 => if (rows == 1) "tf_fitq2_gemv_bw_fq4_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq4_2" else "tf_fitq2_gemv_bw_fq4_4",
-            12 => if (rows == 1) "tf_fitq2_gemv_bw_fq5_1" else "tf_fitq2_gemv_bw_fq5_4",
-            14 => if (rows == 1) "tf_fitq2_gemv_bw_fq6_1" else "tf_fitq2_gemv_bw_fq6_4",
-            else => if (rows == 1) "tf_fitq2_gemv_bw_gen_1" else "tf_fitq2_gemv_bw_gen_4",
+            6 => "tf_fitq2_gemv_bw_fq2_1_sk1",
+            8 => "tf_fitq2_gemv_bw_fq3_1_sk1",
+            9 => "tf_fitq2_gemv_bw_fq3p5_1_sk1",
+            10 => "tf_fitq2_gemv_bw_fq4_1_sk1",
+            12 => "tf_fitq2_gemv_bw_fq5_1",
+            14 => "tf_fitq2_gemv_bw_fq6_1",
+            else => "tf_fitq2_gemv_bw_gen_1",
         };
     }
     return switch (code) {
-        6 => if (rows == 1) "tf_fitq2_gemv_a8_fq2_1" else if (rows == 2) "tf_fitq2_gemv_a8_fq2_2" else "tf_fitq2_gemv_a8_fq2_4",
-        8 => if (rows == 1) "tf_fitq2_gemv_a8_fq3_1" else if (rows == 2) "tf_fitq2_gemv_a8_fq3_2" else "tf_fitq2_gemv_a8_fq3_4",
-        9 => if (rows == 1) "tf_fitq2_gemv_a8_fq3p5_1" else if (rows == 2) "tf_fitq2_gemv_a8_fq3p5_2" else "tf_fitq2_gemv_a8_fq3p5_4",
-        10 => if (rows == 1) "tf_fitq2_gemv_a8_fq4_1" else if (rows == 2) "tf_fitq2_gemv_a8_fq4_2" else "tf_fitq2_gemv_a8_fq4_4",
-        else => if (rows == 1) "tf_fitq2_gemv_a8_gen_1" else "tf_fitq2_gemv_a8_gen_4",
+        6 => if (rows == 1) "tf_fitq2_gemv_bw_fq2_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq2_2" else "tf_fitq2_gemv_bw_fq2_4",
+        8 => if (rows == 1) "tf_fitq2_gemv_bw_fq3_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3_2" else "tf_fitq2_gemv_bw_fq3_4",
+        9 => if (rows == 1) "tf_fitq2_gemv_bw_fq3p5_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq3p5_2" else "tf_fitq2_gemv_bw_fq3p5_4",
+        10 => if (rows == 1) "tf_fitq2_gemv_bw_fq4_1" else if (rows == 2) "tf_fitq2_gemv_bw_fq4_2" else "tf_fitq2_gemv_bw_fq4_4",
+        12 => if (rows == 1) "tf_fitq2_gemv_bw_fq5_1" else "tf_fitq2_gemv_bw_fq5_4",
+        14 => if (rows == 1) "tf_fitq2_gemv_bw_fq6_1" else "tf_fitq2_gemv_bw_fq6_4",
+        else => if (rows == 1) "tf_fitq2_gemv_bw_gen_1" else "tf_fitq2_gemv_bw_gen_4",
     };
 }
 
-pub fn decodePanelKernel(code: u32) ![]const u8 {
-    if (code == plain8_code_id) return "tf_fitq2_decode_w8_panel_plain8";
-    if (code >= specs.len) return error.BadCode;
-    return switch (code) {
-        6 => "tf_fitq2_decode_w8_panel_fq2",
-        8 => "tf_fitq2_decode_w8_panel_fq3",
-        9 => "tf_fitq2_decode_w8_panel_fq3p5",
-        10 => "tf_fitq2_decode_w8_panel_fq4",
-        else => "tf_fitq2_decode_w8_panel_gen",
-    };
-}
-
-pub fn prefillFusedKernel(code: u32) ![]const u8 {
-    if (code >= specs.len) return error.BadCode;
-    return switch (code) {
-        6 => "tf_fitq2_prefill_fq2_64x128",
-        8 => "tf_fitq2_prefill_fq3_64x128",
-        9 => "tf_fitq2_prefill_fq3p5_64x128",
-        10 => "tf_fitq2_prefill_fq4_64x128",
-        12 => "tf_fitq2_prefill_fq5_64x128",
-        14 => "tf_fitq2_prefill_fq6_64x128",
-        else => "tf_fitq2_prefill_gen_64x128",
-    };
-}
-
-pub fn prefillPanelKernel(code: u32, per_row: bool) ![]const u8 {
-    if (code == plain8_code_id) return if (per_row) "tf_fitq2_prefill_panel_row_plain8_64x64" else "tf_fitq2_prefill_panel_plain8_64x64";
-    if (code >= specs.len) return error.BadCode;
-    if (per_row) {
-        return switch (code) {
-            6 => "tf_fitq2_prefill_panel_row_fq2_64x64",
-            8 => "tf_fitq2_prefill_panel_row_fq3_64x64",
-            9 => "tf_fitq2_prefill_panel_row_fq3p5_64x64",
-            10 => "tf_fitq2_prefill_panel_row_fq4_64x64",
-            else => "tf_fitq2_prefill_panel_row_gen_64x64",
+fn bufIdentity(buf: anytype) u64 {
+    const T = @TypeOf(buf);
+    if (@typeInfo(T) == .pointer) return @intFromPtr(buf);
+    if (@hasDecl(T, "gpuAddress")) {
+        const addr = buf.gpuAddress();
+        if (addr != 0) return addr;
+    }
+    if (@hasField(T, "id")) {
+        const id = buf.id;
+        return switch (@typeInfo(@TypeOf(id))) {
+            .pointer => @intFromPtr(id),
+            .optional => if (id) |ptr| @intFromPtr(ptr) else 0,
+            .int, .comptime_int => @intCast(id),
+            else => 0,
         };
     }
-    return switch (code) {
-        6 => "tf_fitq2_prefill_panel_fq2_64x64",
-        8 => "tf_fitq2_prefill_panel_fq3_64x64",
-        9 => "tf_fitq2_prefill_panel_fq3p5_64x64",
-        10 => "tf_fitq2_prefill_panel_fq4_64x64",
-        else => "tf_fitq2_prefill_panel_gen_64x64",
-    };
+    return 0;
 }
 
-pub fn prefillM32Kernel(code: u32) ![]const u8 {
-    if (code == plain8_code_id) return "tf_fitq2_prefill_m32_plain8";
-    if (code >= specs.len) return error.BadCode;
-    return switch (code) {
-        6 => "tf_fitq2_prefill_m32_fq2",
-        8 => "tf_fitq2_prefill_m32_fq3",
-        9 => "tf_fitq2_prefill_m32_fq3p5",
-        10 => "tf_fitq2_prefill_m32_fq4",
-        else => "tf_fitq2_prefill_m32_gen",
-    };
+/// Refuses overlapping byte ranges on the same backing buffer; adjacent ranges are allowed.
+pub fn validateNoAlias(
+    a_buf: anytype,
+    a_off: usize,
+    a_len: usize,
+    b_buf: anytype,
+    b_off: usize,
+    b_len: usize,
+) error{AliasedBuffer}!void {
+    if (a_len == 0 or b_len == 0) return;
+    const ka = bufIdentity(a_buf);
+    const kb = bufIdentity(b_buf);
+    if (ka == 0 or kb == 0 or ka != kb) return;
+    const a_end = std.math.add(usize, a_off, a_len) catch return error.AliasedBuffer;
+    const b_end = std.math.add(usize, b_off, b_len) catch return error.AliasedBuffer;
+    if (a_off < b_end and b_off < a_end) return error.AliasedBuffer;
 }
 
-pub fn encodeGemvG1(enc: anytype, pipe: anytype, w: anytype, s: anytype, x: anytype, y: anytype, p: anytype, args: GemvArgs, tg_x: u32, sk: u32, tg_size: anytype) void {
+pub fn encodeGemvG1(
+    enc: anytype,
+    pipe: anytype,
+    w: anytype,
+    s: anytype,
+    x: anytype,
+    y: anytype,
+    p: anytype,
+    args: GemvArgs,
+    tg_x: u32,
+    sk: u32,
+    tg_size: anytype,
+) error{AliasedBuffer}!void {
+    const sk_eff = @max(1, sk);
+    const w_len: usize = std.math.cast(usize, payloadBytes(args.n, args.k, args.code) catch 0) orelse std.math.maxInt(usize);
+    const s_len: usize = std.math.mul(usize, args.n, 4) catch std.math.maxInt(usize);
+    const x_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.k) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize);
+    const elem_b: usize = if (args.out_f32 != 0) 4 else 2;
+    const y_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), elem_b) catch std.math.maxInt(usize);
+    const p_len: usize = std.math.mul(usize, sk_eff, std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize)) catch std.math.maxInt(usize);
+    if (sk_eff == 1) {
+        try validateNoAlias(y.buf, y.off, y_len, w.buf, w.off, w_len);
+        try validateNoAlias(y.buf, y.off, y_len, s.buf, s.off, s_len);
+        try validateNoAlias(y.buf, y.off, y_len, x.buf, x.off, x_len);
+    } else {
+        try validateNoAlias(p.buf, p.off, p_len, w.buf, w.off, w_len);
+        try validateNoAlias(p.buf, p.off, p_len, s.buf, s.off, s_len);
+        try validateNoAlias(p.buf, p.off, p_len, x.buf, x.off, x_len);
+    }
     enc.setPipeline(pipe);
     enc.setBuffer(w.buf, w.off, 0);
     enc.setBuffer(s.buf, s.off, 1);
@@ -347,98 +249,55 @@ pub fn encodeGemvG1(enc: anytype, pipe: anytype, w: anytype, s: anytype, x: anyt
     enc.setBuffer(y.buf, y.off, 3);
     enc.setBuffer(p.buf, p.off, 4);
     enc.setValue(args, 5);
-    enc.dispatchGroups(.{ .width = tg_x, .height = @max(1, sk), .depth = 1 }, tg_size);
+    enc.dispatchGroups(.{ .width = tg_x, .height = sk_eff, .depth = 1 }, tg_size);
 }
 
-pub fn encodeGemvA8(enc: anytype, pipe: anytype, w: anytype, s: anytype, a8: anytype, as: anytype, az: anytype, y: anytype, p: anytype, args: GemvArgs, tg_x: u32, sk: u32, tg_size: anytype) void {
-    enc.setPipeline(pipe);
-    enc.setBuffer(w.buf, w.off, 0);
-    enc.setBuffer(s.buf, s.off, 1);
-    enc.setBuffer(a8.buf, a8.off, 2);
-    enc.setBuffer(as.buf, as.off, 3);
-    enc.setBuffer(az.buf, az.off, 4);
-    enc.setBuffer(y.buf, y.off, 5);
-    enc.setBuffer(p.buf, p.off, 6);
-    enc.setValue(args, 7);
-    enc.dispatchGroups(.{ .width = tg_x, .height = @max(1, sk), .depth = 1 }, tg_size);
-}
-
-pub fn encodeQuantA8(enc: anytype, pipe: anytype, x: anytype, sign_in: anytype, a8: anytype, as: anytype, az: anytype, args: QuantArgs, per_row: bool, tg_size: anytype) void {
+pub fn encodeRot128In(
+    enc: anytype,
+    pipe: anytype,
+    x: anytype,
+    sign_in: anytype,
+    out: anytype,
+    rows: u32,
+    k: u32,
+    has_sign_in: u32,
+    tg_size: anytype,
+) error{AliasedBuffer}!void {
+    const x_len: usize = std.math.mul(usize, std.math.mul(usize, rows, k) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize);
+    const si_len: usize = if (has_sign_in != 0) std.math.cast(usize, signBytes(k) catch 0) orelse std.math.maxInt(usize) else 0;
+    try validateNoAlias(out.buf, out.off, x_len, x.buf, x.off, x_len);
+    try validateNoAlias(out.buf, out.off, x_len, sign_in.buf, sign_in.off, si_len);
     enc.setPipeline(pipe);
     enc.setBuffer(x.buf, x.off, 0);
     enc.setBuffer(sign_in.buf, sign_in.off, 1);
-    enc.setBuffer(a8.buf, a8.off, 2);
-    enc.setBuffer(as.buf, as.off, 3);
-    enc.setBuffer(az.buf, az.off, 4);
-    enc.setValue(args, 5);
-    if (per_row) {
-        enc.dispatchGroups(.{ .width = args.rows, .height = 1, .depth = 1 }, tg_size);
-    } else {
-        const kb = args.k / panel_k;
-        enc.dispatchGroups(.{ .width = (kb + 3) / 4, .height = args.rows, .depth = 1 }, tg_size);
-    }
+    enc.setBuffer(out.buf, out.off, 2);
+    enc.setValue([4]u32{ rows, k, has_sign_in, 0 }, 3);
+    enc.dispatchGroups(.{ .width = (k / 128 + 3) / 4, .height = rows, .depth = 1 }, tg_size);
 }
 
-pub fn encodePrefillChunked(
-    enc: anytype,
-    dec_pipe: anytype,
-    panel_pipe: anytype,
-    a8: anytype,
-    as: anytype,
-    az: anytype,
-    w: anytype,
-    w8: anytype,
-    s: anytype,
-    y: anytype,
-    m: u32,
-    n: u32,
-    k: u32,
-    out_f32: u32,
-    code: u32,
-    plan: W8Plan,
-    tg_size: anytype,
-) void {
-    const is_gen = (code != plain8_code_id and code != 6 and code != 8 and code != 9 and code != 10);
-    var p0: u32 = 0;
-    while (p0 < plan.total_panels) : (p0 += plan.chunk_panels) {
-        const np = @min(plan.chunk_panels, plan.total_panels - p0);
-        const da = DecodeArgs{ .n_tiles = n / tile_dim, .k_tiles = k / tile_dim, .n_panel0 = p0, .n_panels = np };
-        enc.setPipeline(dec_pipe);
-        enc.setBuffer(w.buf, w.off, 0);
-        enc.setBuffer(w8.buf, w8.off, 1);
-        enc.setValue(da, 2);
-        if (is_gen) enc.setValue(code, 3);
-        enc.dispatchGroups(.{ .width = np * 2, .height = k / tile_dim, .depth = 1 }, tg_size);
-        const pa = PrefillArgs{ .m = m, .n = n, .k = k, .out_f32 = out_f32, .n_panel0 = p0, .code = code };
-        enc.setPipeline(panel_pipe);
-        enc.setBuffer(a8.buf, a8.off, 0);
-        enc.setBuffer(as.buf, as.off, 1);
-        enc.setBuffer(az.buf, az.off, 2);
-        enc.setBuffer(w8.buf, w8.off, 3);
-        enc.setBuffer(s.buf, s.off, 4);
-        enc.setBuffer(y.buf, y.off, 5);
-        enc.setValue(pa, 6);
-        enc.dispatchGroups(.{ .width = (m + 63) / 64, .height = np * 2, .depth = 1 }, tg_size);
-    }
-}
-
-pub fn encodePrefillM32(enc: anytype, pipe: anytype, x: anytype, w: anytype, s: anytype, y: anytype, args: PrefillArgs, tg_size: anytype) void {
-    enc.setPipeline(pipe);
-    enc.setBuffer(x.buf, x.off, 0);
-    enc.setBuffer(w.buf, w.off, 1);
-    enc.setBuffer(s.buf, s.off, 2);
-    enc.setBuffer(y.buf, y.off, 3);
-    enc.setValue(args, 4);
-    enc.dispatchGroups(.{ .width = (args.n + 63) / 64, .height = (args.m + 63) / 64, .depth = 1 }, tg_size);
-}
-
-/// Loads one Metal library with explicit options; callers pass `kernel_sources.core_fitq2_*`.
+/// Loads one Metal library with explicit options; callers pass `kernel_sources.core_fitq2_gemv`.
 pub fn loadLibrary(comptime Library: type, device: anytype, source: []const u8, options: anytype) @TypeOf(Library.fromSource(device, source, options)) {
     return Library.fromSource(device, source, options);
 }
 
-pub fn encodeReduce(enc: anytype, reduce_pipe: anytype, rot_pipe: anytype, p: anytype, out_signs: anytype, y: anytype, args: GemvArgs, tg_size: anytype) void {
+pub fn encodeReduce(
+    enc: anytype,
+    reduce_pipe: anytype,
+    rot_pipe: anytype,
+    p: anytype,
+    out_signs: anytype,
+    y: anytype,
+    args: GemvArgs,
+    tg_size: anytype,
+) error{AliasedBuffer}!void {
+    const sk_eff = @max(1, args.split_k);
+    const p_len: usize = std.math.mul(usize, sk_eff, std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize)) catch std.math.maxInt(usize);
+    const elem_b: usize = if (args.out_f32 != 0) 4 else 2;
+    const y_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), elem_b) catch std.math.maxInt(usize);
+    try validateNoAlias(y.buf, y.off, y_len, p.buf, p.off, p_len);
     if (args.rot_out == 128) {
+        const so_len: usize = if (args.has_out_signs != 0) std.math.cast(usize, signBytes(args.n) catch 0) orelse std.math.maxInt(usize) else 0;
+        try validateNoAlias(y.buf, y.off, y_len, out_signs.buf, out_signs.off, so_len);
         const blocks = args.rows * (args.n / 128);
         enc.setPipeline(rot_pipe);
         enc.setBuffer(p.buf, p.off, 0);
