@@ -228,12 +228,8 @@ __global__ void combine_kernel(const float* __restrict__ y, const float* __restr
     out[(size_t)r * D + d] = acc;
 }
 
-// out[r][d] (bf16) = RNE(combine_kernel's chain + sy[r][d]): combine_kernel and add_bf16_kernel in one pass
-__global__ void combine_add_kernel(const float* __restrict__ y, const float* __restrict__ wts,
-                                   const float* __restrict__ sy, __nv_bfloat16* __restrict__ out, int D, int slots) {
-    const int r = blockIdx.x;
-    const int d = (blockIdx.y * blockDim.x + threadIdx.x) * 4;
-    if (d >= D) return;
+__device__ __forceinline__ void combine_at(const float* y, const float* wts, const float* sy,
+                                           __nv_bfloat16* out, int D, int slots, int r, int d) {
     float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
     for (int k = 0; k < slots; ++k) {
         const float w = wts[r * slots + k];
@@ -247,6 +243,20 @@ __global__ void combine_add_kernel(const float* __restrict__ y, const float* __r
     __nv_bfloat162* o = reinterpret_cast<__nv_bfloat162*>(out + (size_t)r * D + d);
     o[0] = __halves2bfloat162(__float2bfloat16_rn(__fadd_rn(a0, s.x)), __float2bfloat16_rn(__fadd_rn(a1, s.y)));
     o[1] = __halves2bfloat162(__float2bfloat16_rn(__fadd_rn(a2, s.z)), __float2bfloat16_rn(__fadd_rn(a3, s.w)));
+}
+
+// out[r][d] (bf16) = RNE(combine_kernel's chain + sy[r][d]): combine_kernel and add_bf16_kernel in one pass
+__global__ void combine_add_kernel(const float* __restrict__ y, const float* __restrict__ wts,
+                                   const float* __restrict__ sy, __nv_bfloat16* __restrict__ out, int D, int slots) {
+    // On 2048 synthetic TP2 rows, grouping five CTAs per row saved 2.15-2.57% on W2 + combine.
+    if (D == 5120 && slots == 6 && gridDim.x >= 128 && gridDim.y == 5 && blockDim.x == 256) {
+        // Unrolling alone regressed. Keep the six weights local without changing slot order or rounding.
+        const unsigned id = blockIdx.y * gridDim.x + blockIdx.x;
+        combine_at(y, wts, sy, out, 5120, 6, id / 5, ((id % 5) * 256 + threadIdx.x) * 4);
+        return;
+    }
+    const int d = (blockIdx.y * blockDim.x + threadIdx.x) * 4;
+    if (d < D) combine_at(y, wts, sy, out, D, slots, blockIdx.x, d);
 }
 
 // down_epilogue_kernel then combine_kernel in one launch, the same arithmetic in the same order (the same bits).

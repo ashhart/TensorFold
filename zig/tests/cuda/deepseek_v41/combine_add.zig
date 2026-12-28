@@ -132,11 +132,11 @@ fn cell(gpu: Gpu, k: *const dsv41.Kernels, rows: usize, D: usize, slots: usize, 
 
 pub fn run(gpu: Gpu, k: *const dsv41.Kernels) !void {
     for ([_]bool{ false, true }) |ordered| {
-        for ([_]usize{ 17, 129, 4096, 8192, 16384, 32768 }) |rows| try cell(gpu, k, rows, 5120, 6, ordered);
+        for ([_]usize{ 17, 127, 128, 129, 2048, 4096, 8192, 16384, 32768 }) |rows| try cell(gpu, k, rows, 5120, 6, ordered);
         for ([_]usize{ 1, 17 }) |rows| for ([_]usize{ 4, 1028 }) |D| for ([_]usize{ 1, 6, 32 }) |slots| {
             try cell(gpu, k, rows, D, slots, ordered);
         };
     }
-    check.pass("combine-add: 36 cells, ordered FMA, BF16 ties and offset guards", .{});
-    check.pass("combine-add graph: 36 captures, 72 replays with changed shared input", .{});
+    check.pass("combine-add: 42 cells, ordered FMA, BF16 ties and offset guards", .{});
+    check.pass("combine-add graph: 42 captures, 84 replays with changed shared input", .{});
 }
