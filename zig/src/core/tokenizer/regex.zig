@@ -461,6 +461,30 @@ const Parser = struct {
 
     const Escape = union(enum) { char: u21, item: Item };
 
+    fn hexByte(p: *Parser) Error!u8 {
+        const start = p.i;
+        while (p.i - start < 2 and p.i < p.src.len and std.ascii.isHex(p.src[p.i])) p.i += 1;
+        return std.fmt.parseInt(u8, p.src[start..p.i], 16) catch error.UnsupportedRegex;
+    }
+
+    /// Oniguruma reads \xHH as a byte, but \x{...} as a code point.
+    fn hexCharacter(p: *Parser) Error!u21 {
+        if (p.eat("{")) {
+            const end = std.mem.indexOfScalarPos(u8, p.src, p.i, '}') orelse return error.UnsupportedRegex;
+            const cp = std.fmt.parseInt(u21, p.src[p.i..end], 16) catch return error.UnsupportedRegex;
+            p.i = end + 1;
+            return cp;
+        }
+        var bytes: [4]u8 = undefined;
+        bytes[0] = try p.hexByte();
+        const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return error.UnsupportedRegex;
+        for (bytes[1..len]) |*byte| {
+            if (!p.eat("\\x")) return error.UnsupportedRegex;
+            byte.* = try p.hexByte();
+        }
+        return unicode.scan(bytes[0..len], 0).cp orelse error.UnsupportedRegex;
+    }
+
     fn escape(p: *Parser) Error!Escape {
         const c = p.peek() orelse return error.UnsupportedRegex;
         p.i += 1;
@@ -489,13 +513,7 @@ const Parser = struct {
                 const m = unicode.propertyMask(name) orelse return error.UnsupportedRegex;
                 return .{ .item = if (negate) .{ .not_cats = m } else .{ .cats = m } };
             },
-            'x' => {
-                const braced = p.eat("{");
-                const end = if (braced) std.mem.indexOfScalarPos(u8, p.src, p.i, '}') orelse return error.UnsupportedRegex else @min(p.i + 2, p.src.len);
-                const cp = std.fmt.parseInt(u21, p.src[p.i..end], 16) catch return error.UnsupportedRegex;
-                p.i = end + @intFromBool(braced);
-                return .{ .char = cp };
-            },
+            'x' => .{ .char = try p.hexCharacter() },
             'u' => {
                 if (p.i + 4 > p.src.len) return error.UnsupportedRegex;
                 const cp = std.fmt.parseInt(u21, p.src[p.i .. p.i + 4], 16) catch return error.UnsupportedRegex;
