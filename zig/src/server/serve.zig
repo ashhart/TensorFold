@@ -158,6 +158,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 1;
     };
     defer store.deinit();
+    if (env(s, "TENSORFOLD_ROUTER_CALLER_KEY")) |key| store.trustRouterKey(key); // serve --router: router_caller.zig
     if (witness.refusal(args, store.enabled())) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
         return 2;

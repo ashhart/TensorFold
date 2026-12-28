@@ -1,6 +1,7 @@
 //! One request forwarded to a child, and its reply relayed to the client byte for byte as the bytes arrive.
 const std = @import("std");
 const http_conn = @import("../http_conn.zig");
+const router_caller = @import("../router_caller.zig");
 const Conn = http_conn.Conn;
 const Allocator = std.mem.Allocator;
 const posix = std.posix;
@@ -25,15 +26,16 @@ pub fn forward(conn: *Conn, a: Allocator, port: u16, key: []const u8, body: []co
     return relay(conn, fd, limits);
 }
 
-/// The forwarded head: the client's method, target, version and end-to-end headers, the child's host and key.
+/// The forwarded head: the client's request and end-to-end headers, the child's host and key, and the admitted caller.
 pub fn requestHead(a: Allocator, conn: *const Conn, port: u16, key: []const u8, length: usize) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "{s} {s} {s}\r\nHost: 127.0.0.1:{d}\r\n", .{ conn.method, conn.path, conn.version, port });
     for (conn.headers) |h| {
-        if (listed(&dropped, h.name) or connectionNames(conn, h.name)) continue;
+        if (listed(&dropped, h.name) or connectionNames(conn, h.name) or router_caller.isCallerHeader(h.name)) continue;
         try out.print(a, "{s}: {s}\r\n", .{ h.name, h.value });
     }
     try out.print(a, "Authorization: Bearer {s}\r\nContent-Length: {d}\r\n", .{ key, length });
+    try router_caller.write(&out, a, .{ .scopes = conn.key_scopes, .digest = conn.key_digest });
     if (conn.close) try out.appendSlice(a, "Connection: close\r\n");
     try out.appendSlice(a, "\r\n");
     return out.items;

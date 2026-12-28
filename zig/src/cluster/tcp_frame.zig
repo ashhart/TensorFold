@@ -174,6 +174,12 @@ pub const Listener = struct {
         return .{ .stream = Stream.init(fd, &proven.session, false), .proven = proven };
     }
 
+    /// A connection the rank gate proved on this listener, tuned and sealed as `accept` makes one.
+    pub fn adopt(got: auth.gate.Accepted) Accepted {
+        tuneSocket(got.fd);
+        return .{ .stream = Stream.init(got.fd, &got.proven.session, false), .proven = got.proven };
+    }
+
     pub fn close(l: *Listener) void {
         if (l.fd < 0) return;
         _ = posix.system.shutdown(l.fd, posix.SHUT.RDWR);

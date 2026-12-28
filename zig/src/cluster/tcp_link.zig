@@ -200,23 +200,19 @@ const AcceptState = struct {
 
     fn run(st: *AcceptState) void {
         const until = auth.nowMs() +| st.timeout_ms;
+        // unproven connections prove side by side: one that stalls holds no rank out of bring-up
+        var gate: auth.gate.Gate = .{ .listen = st.listener.fd, .secret = st.secret, .allowed = &.{.disagg_control}, .name = "tcp cluster: bring-up" };
+        defer gate.deinit();
         var accepted: usize = 0;
         while (accepted < st.expected) {
-            const rem = until -| auth.nowMs();
-            if (rem == 0) {
-                st.err = error.Timeout;
+            const proven = gate.next(until) catch |e| {
+                st.err = switch (e) {
+                    error.RankAuthTimeout => error.Timeout,
+                    error.AcceptFailed => error.Closed,
+                };
                 return;
-            }
-            var got = st.listener.accept(st.secret, &.{.disagg_control}, rem) catch |e| switch (e) {
-                error.Timeout, error.Closed, error.NoRandom => {
-                    st.err = e;
-                    return;
-                },
-                else => {
-                    if (!@import("builtin").is_test) std.log.warn("tcp cluster: rejected peer during bring-up: {s}", .{auth.explain(e) orelse @errorName(e)});
-                    continue;
-                },
             };
+            var got = tcp_frame.Listener.adopt(proven);
             if (got.proven.world != st.world or got.proven.rank <= st.rank or got.proven.rank >= st.world) {
                 got.stream.close();
                 if (!@import("builtin").is_test) std.log.warn("tcp cluster: rejected peer claiming rank {d} of {d} during bring-up", .{ got.proven.rank, got.proven.world });
@@ -525,6 +521,36 @@ test "tcp_link: AcceptState tolerates unauthenticated probes and wrong keys unti
     var peer = try tcp_frame.Stream.connect(std.testing.io, "127.0.0.1", listener.port, &secret, .disagg_control, 1, 2, 2_000);
     defer peer.close();
     accepting.join();
+    try std.testing.expectEqual(@as(?anyerror, null), accept_state.err);
+    try std.testing.expect(streams[1] != null);
+}
+
+test "tcp_link: silent probes that connect first do not delay a valid peer's bring-up" {
+    if (comptime platform.windows) return error.SkipZigTest;
+    const secret = try auth.Secret.fromBytes("tensorfold-accept-silent-probe-key-2026");
+    var listener = try tcp_frame.Listener.open(std.testing.io, "127.0.0.1", 0, &secret);
+    defer listener.close();
+    var streams = [_]?tcp_frame.Stream{ null, null };
+    defer for (&streams) |*s| if (s.*) |*st| st.close();
+    var accept_state: AcceptState = .{ .listener = &listener, .secret = &secret, .rank = 0, .world = 2, .expected = 1, .timeout_ms = 5_000, .streams = &streams };
+    const accepting = try std.Thread.spawn(.{}, AcceptState.run, .{&accept_state});
+    const addr = try tcp_frame.resolveAddress(std.testing.io, "127.0.0.1", listener.port);
+    var storage: std.Io.Threaded.PosixAddress = undefined;
+    const slen = std.Io.Threaded.addressToPosix(&addr, &storage);
+    var silent: [3]platform.posix.socket_t = undefined;
+    for (&silent) |*fd| {
+        fd.* = @intCast(platform.posix.system.socket(platform.posix.AF.INET, platform.posix.SOCK.STREAM, 0));
+        try std.testing.expect(platform.posix.errno(platform.posix.system.connect(fd.*, &storage.any, slen)) == .SUCCESS);
+    }
+    defer for (silent) |fd| {
+        _ = platform.posix.system.close(fd);
+    };
+    const t0 = auth.nowMs();
+    var peer = try tcp_frame.Stream.connect(std.testing.io, "127.0.0.1", listener.port, &secret, .disagg_control, 1, 2, 2_000);
+    defer peer.close();
+    accepting.join();
+    // each silent probe's hello window is first_ms: an acceptor serving them in turn would still be waiting
+    try std.testing.expect(auth.nowMs() - t0 < auth.first_ms / 2);
     try std.testing.expectEqual(@as(?anyerror, null), accept_state.err);
     try std.testing.expect(streams[1] != null);
 }
