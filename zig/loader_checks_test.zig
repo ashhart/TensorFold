@@ -2,4 +2,5 @@
 test {
     _ = @import("src/families/step5/config.zig");
     _ = @import("src/families/step5/image.zig");
+    _ = @import("src/families/zonos3/aligner_manifest.zig");
 }
