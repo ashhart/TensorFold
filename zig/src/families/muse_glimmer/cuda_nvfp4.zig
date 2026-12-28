@@ -13,25 +13,27 @@ const part = core.modelopt.part;
 /// Rows packed per staging strip: a whole number of the lane's 128-row blocks.
 pub const strip_rows: usize = 4096;
 
-/// The shared kernels NVFP4 serving takes: the lane (decode rows), the prompt GEMM, the packer and the embed gather.
+/// The kernels NVFP4 serving takes: the lane (decode rows), the prompt GEMM, the packer, the embed and tree KV rows.
 pub const Ops = struct {
     lane: cuda.qmmf.Lane,
     prompt: cuda.nvfp4.Prompt,
     pack: cuda.modelopt.Packer,
     mod: cuda.Module,
     embed_fn: cuda.Function,
+    kv_rows_fn: cuda.Function,
 
     pub fn load(ctx: *const cuda.Context) !Ops {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var mod = try cuda.Module.load(ctx.d, cuda.kernels.muse_glimmer_nvfp4);
         errdefer mod.unload();
         const embed_fn = try mod.function("tf_mg_embed_nvfp4");
+        const kv_rows_fn = try mod.function("tf_mg_kv_rows_write");
         var lane = try cuda.qmmf.Lane.load(ctx.d, (try ctx.capability()) / 10);
         errdefer lane.unload();
         var prompt = try cuda.nvfp4.Prompt.load(ctx.d);
         errdefer prompt.unload();
         const pack = try cuda.modelopt.Packer.load(ctx.d);
-        return .{ .lane = lane, .prompt = prompt, .pack = pack, .mod = mod, .embed_fn = embed_fn };
+        return .{ .lane = lane, .prompt = prompt, .pack = pack, .mod = mod, .embed_fn = embed_fn, .kv_rows_fn = kv_rows_fn };
     }
 
     pub fn unload(o: *Ops) void {
@@ -58,6 +60,17 @@ pub const Ops = struct {
         const groups = d / cfg_mod.nvfp4_group_size;
         const grid: cuda.Dim3 = .{ .x = @intCast(rows), .y = @intCast((groups + 255) / 256), .z = 1 };
         try cuda.launch.launch(o.embed_fn, .{ .grid = grid, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// Copy `rows` tree rows of K and V (`kv_elems` 16-bit values each) to the slots from the device's `base_dev` on.
+    pub fn writeKvRows(o: *const Ops, s: cuda.Stream, rows: u32, k: u64, v: u64, k_cache: u64, v_cache: u64, base_dev: u64, kv_slots: u64, ring_window: u32, kv_elems: u32) !void {
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        for ([_]u64{ k, v, k_cache, v_cache, base_dev }) |p| a.add(p);
+        a.add(@as(i64, @intCast(kv_slots)));
+        a.add(@as(i32, @intCast(ring_window)));
+        a.add(@as(i32, @intCast(kv_elems)));
+        try cuda.launch.launch(o.kv_rows_fn, .{ .grid = .{ .x = rows }, .block = .{ .x = 256 } }, s, &a);
     }
 
     /// Lane slice partials one call over at most `rows` decode rows of `w` needs (0: none).

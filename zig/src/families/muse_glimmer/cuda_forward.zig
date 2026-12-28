@@ -435,10 +435,19 @@ pub const Engine = struct {
         return prefill_mod.prefill(e, slot, start_pos, tokens, Pick);
     }
 
+    /// Nodes a lone NVFP4 stream's draft walk may grow when `d` drafts are asked for (0: draft the chain instead).
+    pub fn treeNodes(e: *const Engine, pos0: u64, d: usize, most: usize) usize {
+        if (e.tree_ops == null or e.w.nvfp4 == null) return 0;
+        // The NVFP4 lane runs a 16-row tile for any narrower window, so the walk fills it where rows and context allow.
+        const room: usize = @intCast(@min(@as(u64, e.nv.rows), @as(u64, e.kv.plan.context) -| pos0) -| 1);
+        const nodes = @min(most, room);
+        return if (nodes < d) 0 else nodes;
+    }
+
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
     pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
         const n = tokens.len;
-        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or (e.w.q4 == null and e.w.exl3 == null)) return error.BadWindow;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
         if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
         for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
         try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);
