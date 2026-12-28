@@ -1,5 +1,4 @@
 //! A stream's caches (sliding layers: a ring; full layers: every position, region summaries), and a window's scratch.
-const std = @import("std");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
 
@@ -44,9 +43,7 @@ pub const Cache = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn setResident(self: *Cache, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| mtl.resident.fields.apply(self, f, false);
-        self.follow = hook;
-        if (hook) |f| mtl.resident.fields.apply(self, f, true);
+        mtl.kv_cache.setResident(self, hook);
     }
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize) !Cache {
@@ -135,9 +132,7 @@ fn sizes(c: *const cfg.Config, capacity: usize, rows: usize) [fields.len]usize {
 
 /// Bytes a Scratch for `rows` rows holds, its router buffers included.
 pub fn scratchBytes(c: *const cfg.Config, capacity: usize, rows: usize) usize {
-    var total: usize = 7 * (@as(usize, c.experts) * window_rows * 4 + 4096);
-    for (sizes(c, capacity, rows)) |n| total += n;
-    return total;
+    return 7 * (@as(usize, c.experts) * window_rows * 4 + 4096) + mtl.kv_cache.sumBytes(&sizes(c, capacity, rows));
 }
 
 pub const Scratch = struct {
@@ -182,15 +177,9 @@ pub const Scratch = struct {
 
     /// Buffers for `rows` rows at once (window_rows for decode, prompt_rows for prompt chunks).
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize, rows: usize) !Scratch {
-        @setEvalBranchQuota(10000);
-        const sizes_ = sizes(c, capacity, rows);
         var s: Scratch = undefined;
-        var made: usize = 0;
-        errdefer inline for (fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
-        inline for (fields, 0..) |f, i| {
-            @field(s, f) = try device.buffer(sizes_[i], mtl.ResourceOptions.shared);
-            made += 1;
-        }
+        try mtl.kv_cache.initFields(&fields, &s, device, sizes(c, capacity, rows), mtl.ResourceOptions.shared);
+        errdefer mtl.kv_cache.deinitFields(&fields, &s);
         var routed: usize = 0;
         errdefer for (s.route[0..routed]) |b| b.deinit();
         for (&s.route) |*b| {
@@ -202,7 +191,7 @@ pub const Scratch = struct {
     }
 
     pub fn deinit(s: *Scratch) void {
-        inline for (fields) |f| @field(s, f).deinit();
+        mtl.kv_cache.deinitFields(&fields, s);
         for (s.route) |b| b.deinit();
     }
 };
