@@ -81,6 +81,17 @@ pub const Coded = struct {
         return t;
     }
 
+    /// Whether a group codes `name`.
+    pub fn holds(c: *const Coded, name: []const u8) bool {
+        return c.names.contains(name);
+    }
+
+    /// A coded tensor asked for by byte range: its stored bytes are not its plain ones, so it is refused by name.
+    pub fn refuseRange(_: *const Coded, name: []const u8) error{CodedRange} {
+        refuse("{s} is DFloat11-coded: its plain bytes come only from get, not from a range of its file", .{name});
+        return error.CodedRange;
+    }
+
     /// Frees every decoded group: tensors `get` returned are gone, and the next `get` decodes again.
     pub fn drop(c: *Coded, gpa: std.mem.Allocator) void {
         for (c.groups.items) |*g| if (g.decoded) |bytes| {

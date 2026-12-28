@@ -228,7 +228,6 @@ pub const Metadata = struct {
 };
 
 pub const Location = @import("safetensors_location.zig").Location;
-
 /// A file mapped read-only with its header indexed.
 pub const File = struct {
     path: [:0]const u8,
@@ -312,6 +311,11 @@ pub const File = struct {
 
     /// The file with every name indexed and nothing mapped, for an address space smaller than the file.
     pub fn openLazy(gpa: std.mem.Allocator, io: Io, path: []const u8) !File {
+        return openLazyPrefixes(gpa, io, path, &.{});
+    }
+
+    /// As `openLazy`, with only names under `prefixes` indexed (an empty list: every name).
+    pub fn openLazyPrefixes(gpa: std.mem.Allocator, io: Io, path: []const u8, prefixes: []const []const u8) !File {
         if (comptime !Lazy.supported) return error.LazyMapsUnsupported;
         var file = try Io.Dir.cwd().openFile(io, path, .{});
         errdefer file.close(io);
@@ -324,14 +328,14 @@ pub const File = struct {
         errdefer arena.deinit();
         const text = try arena.allocator().alloc(u8, header_len);
         if (try file.readPositionalAll(io, text, 8) != text.len) return error.BadSafetensors;
-        const names = try parseHeader(arena.allocator(), text, len - 8 - header_len);
+        const names = try parseHeaderPrefixes(arena.allocator(), text, len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, path, 0);
         const lazy = try arena.allocator().create(Lazy);
         lazy.* = .{};
         lazy.clock = &lazy.ticks;
         const map: Io.File.MemoryMap = .{ .file = file, .offset = 0, .memory = Lazy.none, .section = null };
         @import("boot_progress/root.zig").mapped(path);
-        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena, .lazy = lazy };
+        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .filtered = prefixes.len > 0, .arena = arena, .lazy = lazy };
     }
 
     /// Bytes [from, from + dest.len) of tensor `name`, read and not mapped; false when this file does not hold it.
