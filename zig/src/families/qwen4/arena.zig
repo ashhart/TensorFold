@@ -43,8 +43,10 @@ pub fn Arena(comptime B: type) type {
                 return std.math.mul(usize, try std.math.mul(usize, t.rows, t.width), t.kind.bytes());
             }
             pub fn allocatedElements(t: Tensor, buffer_bytes: usize) !u32 {
-                if (t.offset > buffer_bytes or t.allocation_bytes > buffer_bytes - t.offset or try t.bytes() != t.allocation_bytes) return error.Qwen4RouterExtent;
-                return std.math.cast(u32, @divExact(t.allocation_bytes, t.kind.bytes())) orelse error.Qwen4RouterExtent;
+                // Engine-created views leave allocation_bytes == 0; fall back to rows * width * kind.bytes().
+                const extent = if (t.allocation_bytes == 0) try t.bytes() else t.allocation_bytes;
+                if (t.offset > buffer_bytes or extent > buffer_bytes - t.offset or try t.bytes() != extent) return error.Qwen4RouterExtent;
+                return std.math.cast(u32, @divExact(extent, t.kind.bytes())) orelse error.Qwen4RouterExtent;
             }
             pub fn row(t: Tensor, index: usize) !Tensor {
                 return t.subRows(index, 1);
@@ -135,6 +137,17 @@ test "routed element counts use the tensor dtype and reject partial elements" {
     try std.testing.expectEqual(@as(u32, 24), try pick.allocatedElements(112));
     pick.allocation_bytes -= 1;
     try std.testing.expectError(error.Qwen4RouterExtent, pick.allocatedElements(112));
+}
+
+test "engine-created views with unset allocation extent use their logical extent" {
+    const Tensor = Arena(struct {
+        pub const Buffer = u8;
+    }).Tensor;
+    const view: Tensor = .{ .buffer = 0, .offset = 16, .rows = 2, .width = 8, .kind = .bf16 };
+    try std.testing.expectEqual(@as(u32, 16), try view.allocatedElements(48));
+    try std.testing.expectError(error.Qwen4RouterExtent, view.allocatedElements(47));
+    const tail = try view.subRows(1, 1);
+    try std.testing.expectEqual(@as(u32, 8), try tail.allocatedElements(48));
 }
 
 test "scratch ranges respect an explicit backend descriptor alignment when allocation rewinds" {

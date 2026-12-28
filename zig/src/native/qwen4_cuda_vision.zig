@@ -31,6 +31,7 @@ pub const Vision = struct {
     rows: cuda.DeviceBuffer,
     spans: []E.State.VisionSpan,
     pos3: []i32 = &.{},
+    rope3: ?cuda.DeviceBuffer = null,
 
     fn check(settings: qwen.Settings, hidden: usize, slots: usize, o: Api.VisionOpen, p: *F.Problem) !qwen.media.Limits {
         const c = settings.tower;
@@ -86,6 +87,7 @@ pub const Vision = struct {
     }
 
     pub fn deinitDrained(v: *Vision) void {
+        if (v.rope3) |*r3| r3.free();
         v.a.free(v.pos3);
         v.a.free(v.spans);
         v.rows.free();
@@ -123,6 +125,11 @@ pub const Vision = struct {
     fn releaseSlot(ctx: *anyopaque, slot: usize) void {
         if (slot != 0) return;
         const v: *Vision = @ptrCast(@alignCast(ctx));
+        if (v.rope3) |*r3| {
+            v.storage.drain() catch {};
+            r3.free();
+            v.rope3 = null;
+        }
         v.a.free(v.pos3);
         v.pos3 = &.{};
     }
@@ -139,11 +146,17 @@ pub const Vision = struct {
         const pos3 = try v.a.alloc(i32, 3 * @as(usize, end));
         errdefer v.a.free(pos3);
         interleave(plan.pos, pos3);
+        const axes_host = try v.a.alloc(i32, 3 * @as(usize, end));
+        defer v.a.free(axes_host);
+        const full_n = plan.pos.len / 3;
+        for (0..3) |ax| @memcpy(axes_host[ax * end ..][0..end], plan.pos[ax * full_n ..][0..end]);
+        try v.storage.enter();
+        var rope3 = try cuda.DeviceBuffer.fromHost(v.storage.driver, std.mem.sliceAsBytes(axes_host));
+        errdefer rope3.free();
         var row: u32 = 0;
         var span_count: usize = 0;
         for (s.images) |im| {
             if (@as(usize, im.at) + im.tokens <= from) continue;
-            if (span_count == 0) try v.storage.enter();
             const out = v.rows.ptr + row * tower.c.out_hidden * 2;
             try tower.encode(im.pixels, &.{.{ .h = im.gh, .w = im.gw }}, out);
             v.spans[span_count] = .{ .at = im.at, .n = im.tokens, .row = row };
@@ -151,10 +164,12 @@ pub const Vision = struct {
             row += im.tokens;
         }
         v.pos3 = pos3;
+        v.rope3 = rope3;
         return .{
             .rows = v.rows,
             .spans = v.spans[0..span_count],
             .pos3 = pos3,
+            .rope3 = rope3,
             .frame_end = end,
             .delta = plan.delta,
         };

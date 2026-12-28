@@ -77,4 +77,23 @@ struct SegTab {
 // A8 epilogue z = (float(acc) - c float(xsum)) (xamax g s_row): one function for decode, prompt and the CPU mirror.
 FQ_DEV float epi_z(int acc, float cx, float mg, uint16_t srow) { return fmul(fsub(i2f(acc), cx), fmul(mg, h2f_bits(srow))); }
 
+// sm_90+ Programmatic Dependent Launch (PDL) grid-dependency triggers (no-op below sm_90).
+FQ_DEV void fitq_pdl_wait() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    asm volatile("griddepcontrol.wait;" ::: "memory");
+#endif
+}
+FQ_DEV void fitq_pdl_launch() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+#endif
+}
+template <class T>
+FQ_DEV const T* fitq_pdl_dep(const T* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    asm volatile("" : "+l"(p) :: "memory");
+#endif
+    return p;
+}
+
 }  // namespace tf_fitq

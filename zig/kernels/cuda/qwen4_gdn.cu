@@ -143,3 +143,5 @@ extern "C" __global__ void __launch_bounds__(1024) qwen4_gdn_chain(
         }
     }
 }
+
+#include "qwen4_gdn_wy.cuh"

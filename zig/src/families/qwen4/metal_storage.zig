@@ -4,6 +4,7 @@ pub fn Backend(comptime metal: type) type {
         const Self = @This();
         pub const Metal = metal;
         pub const Buffer = metal.Buffer;
+        pub const supports_fitq = true;
         pub const supports_utq = @hasDecl(metal, "Pipeline") and @hasDecl(@import("core"), "utq_metal");
         device: metal.Device,
         queue: metal.Queue,
@@ -107,6 +108,12 @@ pub fn Backend(comptime metal: type) type {
             buffer.deinit();
         }
         /// After the command session finished: the held stages go.
+        pub fn enableNaxKernels(self: *Self) void {
+            const has_tu = comptime @hasDecl(metal, "Device") and @hasDecl(metal.Device, "tensorUnits");
+            if (comptime has_tu) {
+                if (self.device.tensorUnits()) self.metal4_kernels = true;
+            }
+        }
         pub fn isMetal4Queue(self: *const Self) bool {
             const has_m4 = comptime @hasDecl(metal, "Queue") and @hasDecl(metal.Queue, "isMetal4");
             return has_m4 and self.queue.isMetal4();

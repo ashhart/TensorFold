@@ -27,11 +27,12 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             const last_only = g.last_state_only and x.rows > 1;
             const p: @import("cuda_gdn.zig").Params = .{ .final_only = prompt, .rows = x.rows, .keys = g.c.key_heads, .values = g.c.value_heads, .eps = g.c.eps, .gate = if (g.c.gate == .silu) .silu else .sigmoid, .row_stride = if (last_only) 0 else state.layout.state_bytes, .weight_flags = @import("cuda_gdn.zig").weightFlags(w.conv_bf16, w.norm.mid_bf16) };
             const gd = if (prompt) &g.prompt.?.gdn else &g.gdn.?;
-            try gd.encodeLastOnly(g.backend.stream, p, .{
+            const wy_sc = if (@hasDecl(@TypeOf(g.*), "gdnWyScratch")) g.gdnWyScratch() else null;
+            try gd.encodeMode(g.backend.stream, p, .{
                 try g.range(x.buffer, x.offset, try x.bytes()),          try g.range(cs.buffer, cs.offset, cs.len),    try g.range(w.conv, 0, w.conv.len),               try g.range(input.buffer, input.offset, input.len),
                 try g.range(w.alog, 0, w.alog.len),                      try g.range(w.dt, 0, w.dt.len),               try g.range(w.norm.buffer, 0, w.norm.buffer.len), try g.range(y.buffer, y.offset, try y.bytes()),
                 try g.range(sums.buffer, sums.offset, try sums.bytes()), try g.range(out.buffer, out.offset, out.len),
-            }, last_only);
+            }, last_only, wy_sc);
             if (last_only) try @import("cuda_gdn.zig").saveConvMode(g.backend, p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs, last_only) else try g.saveConv(p, try state.rowSpan(l.conv), .{ .buffer = x.buffer, .offset = x.offset, .len = try x.bytes() }, cs);
             if (g.trace != null) for (0..x.rows) |r| {
                 const conv = try state.row(r, l.conv);
@@ -80,6 +81,7 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
             const y = output orelse return;
             if (g.trace != null) try @import("cuda_attention.zig").traceIndexed(g, layer, geometry, p, z, state.base_pos, x.rows, y.width, views);
             const attn_out: Tensor = .{ .buffer = views[20].buffer.*, .offset = views[20].offset, .rows = x.rows, .width = y.width, .kind = .bf16 };
+            if (@hasDecl(@TypeOf(g.*), "wideOutputGate")) if (try g.wideOutputGate(attn_out, x, w.qn.buffer, y)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);

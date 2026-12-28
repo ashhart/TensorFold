@@ -48,8 +48,15 @@ pub fn isQwen4On(a: Allocator, io: std.Io, o: api.Open, on_volta: bool) bool {
     const flashnext = tfq5 and @import("cuda").kernels.flashnext_qwen4_moe and qwen4.moe_quant.mlxDense(a, io, o.dir);
     const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
     const safetensors = sf != .none and !((@import("cuda").kernels.flashnext_qwen4_moe or on_volta) and sf == .nvfp4);
+    const fitq2_type = std.mem.eql(u8, o.model_type, "qwen4_exp") or std.mem.eql(u8, o.model_type, "qwen4_exp_text") or
+        std.mem.eql(u8, o.model_type, "qwen4_moe") or std.mem.eql(u8, o.model_type, "qwen4_moe_text");
+    const fitq2 = fitq2_type and isFitq2Dir(io, o.dir);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        tfp6 or qwen4_exl3 or qwen4_utq or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
+        tfp6 or qwen4_exl3 or qwen4_utq or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors or fitq2;
+}
+
+fn isFitq2Dir(io: std.Io, dir: []const u8) bool {
+    if (@import("core").checkpoint.fitq_model.format.v2.isDir(io, dir)) |ok| return ok else |err| return err == error.AmbiguousFolder;
 }
 
 /// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a supported 35B qwen4_moe checkpoint).
@@ -222,4 +229,8 @@ test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 12
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body125 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    // FITQ 2.0 manifest routes qwen4_exp and qwen4_exp_text checkpoints to qwen4.
+    try tmp.dir.writeFile(io, .{ .sub_path = "fitq_manifest.json", .data = "{}" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp_text" }));
 }

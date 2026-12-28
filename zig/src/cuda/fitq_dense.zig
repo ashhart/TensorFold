@@ -220,7 +220,9 @@ pub const Kit = struct {
         for (t.l[0..t.count], 0..) |*l, li| {
             if (l.produce) {
                 const shared_next = (li + 1 < t.count and !t.l[li + 1].produce);
-                if (rows == 1 and !shared_next and l.rot_in == 2048 and (l.k == 2048 or l.k == 4096) and l.isign != 0) {
+                const rot_m1_2048 = l.rot_in == 2048 and (l.k == 2048 or l.k == 4096) and l.isign != 0;
+                const rot_m1_128 = l.rot_in == 128 and l.code == .fq6 and (l.k == 512 or l.k == 2048 or l.k == 4096);
+                if (rows == 1 and !shared_next and (rot_m1_2048 or rot_m1_128)) {
                     if (try kit.tryExecRotDecodeM1(s, k, l, in, outs, ldo)) continue;
                 }
                 if (l.rot_in == 2048 and l.k == 4096 and l.isign != 0) {
@@ -254,7 +256,7 @@ pub const Kit = struct {
 
     fn tryExecRotDecodeM1(kit: *const Kit, s: Stream, k: *const Kernels, l: *const Launch, in: u64, outs: ?[]const u64, ldo: ?[]const u32) !bool {
         var tmp: Tab = undefined;
-        const p5_skip_narrow = fitq.p5.on() and (l.code == .t5 or l.code == .t6);
+        const p5_skip_narrow = fitq.p5.on() and (l.code == .t5 or l.code == .t6 or l.code == .fq6);
         const skip_narrow = p5_skip_narrow or (p4On() and l.blocks > narrow_blocks_cap and l.code.fq10());
         if (l.narrow and !skip_narrow and 1 >= l.narrow_from) {
             if (l.code == .plain8 and l.k == 4096) {
@@ -267,6 +269,9 @@ pub const Kit = struct {
             if (!(l.code == .plain8 and l.k == 2048)) return false;
         }
         const segs = patchSegs(kit.tabs.items[l.decodeTab(1)][0..l.nseg], l, outs, ldo, &tmp);
+        if (l.code == .fq6 and l.rot_in == 128) {
+            return k.p5k.tryLaunchRotSkFq6M1R128(s, segs, in, l.isign);
+        }
         if (l.code == .plain8 and l.k == 2048) {
             return k.p5k.tryLaunchRotSkPlain8M1(s, segs, in, l.isign);
         }
@@ -322,11 +327,11 @@ pub const Kit = struct {
             const segs_wn = patchSegs(kit.tabs.items[wn][0..l.nseg], l, outs, ldo, &tmp);
             return k.decodeNarrowWn(s, l.code, segs_wn, r);
         };
-        if (r >= 2 and (l.code == .t5 or l.code == .t6)) {
+        if (r >= 2 and (l.code == .t5 or l.code == .t6 or l.code == .fq6)) {
             const segs_tab = patchSegs(kit.tabs.items[l.tab][0..l.nseg], l, outs, ldo, &tmp);
             if (try k.p5k.tryLaunchPre4w16(s, l.code, segs_tab, l.blocks, l.k_most, r)) return;
         }
-        const p5_skip_narrow = fitq.p5.on() and (l.code == .t5 or l.code == .t6) and r <= 8;
+        const p5_skip_narrow = fitq.p5.on() and (l.code == .t5 or l.code == .t6 or l.code == .fq6) and r <= 8;
         const skip_narrow = p5_skip_narrow or (p4On() and l.blocks > narrow_blocks_cap and l.code.fq10());
         if (l.narrow and !skip_narrow and r >= l.narrow_from) {
             var ns = if (r > wide_rows) l.narrow_seg5 orelse l.narrow_seg else l.narrow_seg;

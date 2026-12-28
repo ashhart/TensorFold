@@ -11,6 +11,8 @@ pub fn HcOpt(comptime C: type) type {
         hc_norm: ?C.Function = null,
         hc_wb_norm: ?C.Function = null,
         embed_bcast: ?C.Function = null,
+        gdn_ba: ?C.Function = null,
+        wide_enabled: bool = false,
         argmax_part: ?C.Function = null,
         argmax_final: ?C.Function = null,
         scratch: ?C.DeviceBuffer = null,
@@ -30,6 +32,9 @@ pub fn HcOpt(comptime C: type) type {
             }
             if (optFn(module, "tf_qwen4_embed_broadcast")) |f| {
                 if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.embed_bcast = f;
+            }
+            if (optFn(module, "tf_qwen4_gdn_ba_m1")) |f| {
+                if ((f.attribute(.max_threads_per_block) catch 0) >= 256) out.gdn_ba = f;
             }
             if (optFn(module, "tf_qwen4_argmax_bf16_part")) |fp| {
                 if (optFn(module, "tf_qwen4_argmax_bf16_final")) |ff| {
@@ -119,6 +124,25 @@ pub fn HcOpt(comptime C: type) type {
             a.add(src_ptr);
             a.add(dst_ptr);
             try C.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &a);
+            return true;
+        }
+
+        pub fn launchGdnBa(self: *const Self, stream: C.Stream, wb: anytype, wa: anytype, x: anytype, out: anytype, col_start: usize) !bool {
+            const f = self.gdn_ba orelse return false;
+            if (x.rows != 1 or x.width != 2048 or col_start + 64 > out.width) return false;
+            if (wb.isFitq() or wa.isFitq() or wb.exl3_halves != 0 or wa.exl3_halves != 0) return false;
+            if (wb.params.format != .bf16 or wa.params.format != .bf16) return false;
+            if (wb.params.n != 32 or wb.params.k != 2048 or wa.params.n != 32 or wa.params.k != 2048) return false;
+            if (wb.weight.ptr == 0 or wa.weight.ptr == 0 or (wb.weight.ptr | wa.weight.ptr) & 15 != 0) return false;
+            if (wb.weight.len < 32 * 2048 * 2 or wa.weight.len < 32 * 2048 * 2) return false;
+            const x_addr = checkView(x, 1, 2048, 16) catch return false;
+            const out_base = checkView(out, 1, out.width, 2) catch return false;
+            var a: C.Args = .{};
+            a.add(x_addr);
+            a.add(wb.weight.ptr);
+            a.add(wa.weight.ptr);
+            a.add(out_base + col_start * 2);
+            try C.launch.launch(f, .{ .grid = .{ .x = 64 }, .block = .{ .x = 256 } }, stream, &a);
             return true;
         }
 

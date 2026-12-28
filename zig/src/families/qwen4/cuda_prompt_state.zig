@@ -15,7 +15,8 @@ pub fn specialize(a: std.mem.Allocator, base: []const u8) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
-    const named = try edit.once(mem, base, "qwen4_gdn_chain(", "qwen4_gdn_prompt(");
+    const trimmed = try std.mem.replaceOwned(u8, mem, base, "\n#include \"qwen4_gdn_wy.cuh\"\n", "\n");
+    const named = try edit.once(mem, trimmed, "qwen4_gdn_chain(", "qwen4_gdn_prompt(");
     const signature = try edit.once(mem, named, ", unsigned long long STATE_STRIDE) {", ") {");
     const store =
         \\        if (state_out != nullptr) {

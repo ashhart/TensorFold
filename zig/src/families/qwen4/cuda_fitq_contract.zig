@@ -33,7 +33,6 @@ pub fn rawBytes(r: *const Record) []const u8 {
     return if (r.kind == .plain8) r.parts.u8 else r.parts.streams;
 }
 pub fn matrix(index: fq.Index, r: *const Record, n: usize, k: usize) !void {
-    if (index.isFitq2() or r.isFitq2()) return error.UnsupportedFitqVersion;
     if (!coded(r)) return error.UnsupportedFitqKind;
     if (r.rank != 2 or r.shape[0] != n or r.shape[1] != k) return error.FitqShape;
     if (n == 0 or n > std.math.maxInt(i32) - 127 or k == 0 or k > 32768 or n % 16 != 0 or k % 16 != 0)
@@ -42,8 +41,14 @@ pub fn matrix(index: fq.Index, r: *const Record, n: usize, k: usize) !void {
     const ro = r.rot_out;
     if (ri == 0 or ri > 8192 or !std.math.isPowerOfTwo(ri) or k % ri != 0 or
         ro == 0 or ro > 128 or !std.math.isPowerOfTwo(ro) or n % ro != 0) return error.FitqShape;
-    const words: usize = if (r.kind == .plain8) 64 else 4 * (r.code orelse return error.UnsupportedFitqCode).spec().half_bits;
-    if (rawBytes(r).len != n / 16 * (k / 16) * words * 4 or r.parts.s_row.len != n * 2)
+    const words: usize = if (r.kind == .plain8)
+        64
+    else if (r.isFitq2()) blk: {
+        if (!r.input_major) return error.UnsupportedFitqCode;
+        break :blk (r.code2 orelse return error.UnsupportedFitqCode).spec().W;
+    } else 4 * (r.code orelse return error.UnsupportedFitqCode).spec().half_bits;
+    const srow_bytes: usize = if (r.s_row_f32) n * 4 else n * 2;
+    if (rawBytes(r).len != n / 16 * (k / 16) * words * 4 or r.parts.s_row.len != srow_bytes)
         return error.FitqMissingPart;
     if (ro > 1 and r.parts.out_signs.len != (n + 31) / 32 * 4) return error.FitqMissingPart;
     if (ri > 1) {
@@ -61,7 +66,6 @@ pub fn projection(index: fq.Index, name: []const u8, n: usize, k: usize) !*const
 }
 
 pub fn rows(r: *const Record) !void {
-    if (r.isFitq2()) return error.UnsupportedFitqVersion;
     if (r.rank != 2) return error.FitqShape;
     if (r.kind == .int8row or r.kind == .packedrow) return;
     if (coded(r) and r.rot_in == 1 and r.rot_out == 1) return;
@@ -76,19 +80,26 @@ fn sameSign(a: ?[]const u8, b: ?[]const u8) bool {
 pub fn fuse(index: fq.Index, gate: *const Record, up: *const Record, width: usize, dims: usize) !Projection {
     try matrix(index, gate, width, dims);
     try matrix(index, up, width, dims);
-    if (width % 128 != 0 or gate.kind != up.kind or gate.code != up.code or gate.unit != up.unit or
-        gate.rot_in != up.rot_in or gate.rot_out != up.rot_out or !sameSign(gate.sign_in, up.sign_in))
+    if (width % 128 != 0 or gate.kind != up.kind or gate.code != up.code or gate.code2 != up.code2 or
+        gate.isFitq2() != up.isFitq2() or gate.s_row_f32 != up.s_row_f32 or gate.input_major != up.input_major or
+        gate.unit != up.unit or gate.rot_in != up.rot_in or gate.rot_out != up.rot_out or !sameSign(gate.sign_in, up.sign_in))
         return error.FitqIncompatibleGateUp;
     return .{ .first = gate, .second = up };
 }
 
 fn expertRecord(index: fq.Index, buf: []u8, pre: []const u8, layer: usize, id: usize, part: []const u8, alias: []const u8) !?*const Record {
-    const full = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}.weight", .{ pre, layer, id, part });
-    const a = try lookup(index, full);
-    const short = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}.weight", .{ pre, layer, id, alias });
-    const b = try lookup(index, short);
-    if (a != null and b != null) return error.FitqAmbiguousExpert;
-    return a orelse b;
+    // Accept either HF `.<stem>.weight` or fused FITQ `.<stem>` expert names, refusing distinct duplicates.
+    var found: ?*const Record = null;
+    for ([_][]const u8{ part, alias }) |stem| {
+        for ([_][]const u8{ ".weight", "" }) |suffix| {
+            const full = try std.fmt.bufPrint(buf, "{s}layers.{d}.mlp.experts.{d}.{s}{s}", .{ pre, layer, id, stem, suffix });
+            if (try lookup(index, full)) |r| {
+                if (found) |f| if (f != r) return error.FitqAmbiguousExpert;
+                found = r;
+            }
+        }
+    }
+    return found;
 }
 
 pub fn expert(index: fq.Index, pre: []const u8, layer: usize, id: usize, width: usize, dims: usize) !Expert {
@@ -107,8 +118,7 @@ pub fn expert(index: fq.Index, pre: []const u8, layer: usize, id: usize, width: 
 }
 
 pub fn inventory(a: std.mem.Allocator, index: fq.Index, c: *const cfg.Config, ns: schema.Namespace, header: st.Header, p: *cfg.Problem) !Inventory {
-    if (index.isFitq2()) return error.UnsupportedFitqVersion;
-    if (c.quant.mode != .bf16) return p.reject("FITQ records require the original unquantized config");
+    if (c.quant.mode != .bf16 and c.quant.mode != .fitq2) return p.reject("FITQ records require the original unquantized config");
     if (c.experts > 0) {
         try @import("moe_quant.zig").geometry(c);
         if (c.intermediate % 128 != 0) return error.FitqShape;
@@ -203,14 +213,15 @@ const Sink = struct {
     }
 };
 
-test "Qwen4 CUDA FITQ 1.0 contract refuses FITQ 2.0 plain8 and packed records" {
+test "Qwen4 CUDA FITQ contract accepts FITQ 2.0 plain8 and packed records" {
     var ck = try core.checkpoint.fitq_model.open(std.testing.allocator, std.testing.io, "zig/tests/fixtures/fitq2_golden/mixed16");
     defer ck.close();
     const index = ck.fitq orelse return error.TestUnexpectedResult;
     const p8 = index.find("m.plain8") orelse return error.TestUnexpectedResult;
     const fq4 = index.find("m.fq4") orelse return error.TestUnexpectedResult;
-    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, p8, 16, 16));
-    try std.testing.expectError(error.UnsupportedFitqVersion, matrix(index, fq4, 32, 32));
-    try std.testing.expectError(error.UnsupportedFitqVersion, rows(p8));
-    try std.testing.expectError(error.UnsupportedFitqVersion, rows(fq4));
+    try matrix(index, p8, 16, 16);
+    try matrix(index, fq4, 32, 32);
+    try std.testing.expectError(error.FitqShape, matrix(index, p8, 32, 32));
+    try std.testing.expectError(error.UnsupportedFitqKind, rows(p8));
+    try std.testing.expectError(error.UnsupportedFitqKind, rows(fq4));
 }

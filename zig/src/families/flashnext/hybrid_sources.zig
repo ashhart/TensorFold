@@ -77,6 +77,6 @@ pub const Gdn = struct {
             \\}
             \\
         );
-        return a.dupe(u8, text);
+        return std.mem.concat(a, u8, &.{ text, "\n#include \"qwen4_gdn_wy.cuh\"\n" });
     }
 };

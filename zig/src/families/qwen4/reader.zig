@@ -33,8 +33,8 @@ pub const Reader = struct {
     pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {
         if (c.quant.mode == .utq) try @import("utq_serve.zig").verifyOpen(a, io, dir, c, p);
         const release = @import("exlr8_release.zig");
-        if (lazy and (release.is(io, dir) or c.quant.mode == .utq or (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir))))
-            return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders, UTQ checkpoints and EXL3 sidecar checkpoints are mapped whole");
+        if (lazy and (release.is(io, dir) or c.quant.mode == .utq or c.quant.mode == .fitq2 or (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir))))
+            return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders, UTQ, FITQ 2.0 and EXL3 sidecar checkpoints are mapped whole");
         var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else blk: {
             const result = if (lazy) checkpoint.Checkpoint.openModelLazy(a, io, dir) else checkpoint.Checkpoint.openModel(a, io, dir);
             break :blk result catch |err| {

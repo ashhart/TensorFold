@@ -9,9 +9,11 @@ pub fn wire(b: *std.Build, module: *std.Build.Module) void {
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_gdn_cuda_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
 pub fn generate(a: std.mem.Allocator) ![]const u8 {
-    const serving = try gen.Gdn.cuda(a, @embedFile("../kernels/cuda/flashnext_gdn.cu"));
+    var serving = try gen.Gdn.cuda(a, @embedFile("../kernels/cuda/flashnext_gdn.cu"));
+    serving = try std.mem.replaceOwned(u8, a, serving, "\n#include \"qwen4_gdn_wy.cuh\"\n", "\n");
     var text = try ctl.cuda(a, serving);
     text = try edit.once(a, text, "#include \"common/act.cuh\"", @embedFile("../kernels/cuda/common/act.cuh"));
+    text = try std.mem.replaceOwned(u8, a, text, "#pragma once\n", "");
     text = try edit.once(a, text, "#include \"flashnext_shape.cuh\"", @embedFile("../kernels/cuda/flashnext_shape.cuh"));
     const update = try edit.function(text, "void update(");
     const start = (std.mem.indexOfScalar(u8, update, '{') orelse return error.GdnUpdate) + 1;

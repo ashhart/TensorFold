@@ -9,7 +9,7 @@ pub fn Functions(comptime C: type) type {
 }
 
 pub fn Pair(comptime C: type) type {
-    return struct { down: C.Function, up: C.Function, down_gs64: bool = false, up_gs64: bool = false };
+    return struct { down: C.Function, up: C.Function, qmmf: bool = false, down_gs64: bool = false, up_gs64: bool = false };
 }
 
 pub fn load(comptime C: type, m: *const C.Module) ?Functions(C) {

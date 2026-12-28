@@ -12,9 +12,14 @@ pub fn qualified(c: anytype, ctx: anytype) !bool {
     return std.mem.eql(u8, try ctx.name(&buf), "NVIDIA GB10");
 }
 
-/// UTQ checkpoints keep BF16 routers, readouts and hyper-connections, so unset selects their exact-order kernels.
+/// Unset selects fast exact-order kernels for FITQ 2.0 and UTQ BF16 routers, readouts, and hyper-connections.
 pub fn selected(c: anytype, override: ?bool) bool {
-    return override orelse (c.quant.mode == .utq);
+    return override orelse (c.quant.mode == .utq or c.quant.mode == .fitq2);
+}
+
+pub fn planFast(comptime Projection: type, c: anytype) !bool {
+    const fast_override = try Projection.Kernels.fastOverride(@import("sys").environment.rawText("TF_QWEN4_FAST_PROJ"));
+    return selected(c, fast_override);
 }
 
 pub fn loadKernels(comptime C: type, comptime Projection: type, b: anytype, out: anytype, image: []const u8) !void {
@@ -47,12 +52,31 @@ pub fn prepareAuto(g: anytype, reader: anytype) !void {
     std.log.info("Qwen4 CUDA FAST_PROJ auto GB10 FP8 BF16 M=1 {s}", .{if (ready) "enabled" else "scalar (fast image unavailable)"});
 }
 
-test "Qwen4 fast projection: unset selects UTQ alone and an explicit value always wins" {
+pub fn projectArgmax(comptime C: type, comptime Projection: type, g: anytype, scratch: anytype, w: anytype, x: anytype, out_buffer: C.DeviceBuffer, out_offset: usize) !void {
+    var p = w.params;
+    p.rows = @intCast(x.rows);
+    if (x.width != w.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+    const xv: Projection.View = .{ .buffer = &x.buffer, .offset = x.offset, .len = try x.bytes() };
+    const wv: Projection.View = .{ .buffer = &w.weight, .len = w.weight.len };
+    const rx: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(x.buffer.ptr), x.offset), .len = xv.len };
+    const rw: core.weight_only.Range = .{ .address = @intCast(w.weight.ptr), .len = wv.len };
+    const plan = try core.weight_only.argmaxPlan(p, rx, rw);
+    const mark = scratch.used;
+    defer scratch.rewind(mark) catch unreachable;
+    const parts = try scratch.take(1, plan.parts_u32_cuda, .i32);
+    const out_bytes = try std.math.mul(usize, x.rows, 4);
+    const ob = out_buffer;
+    const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
+    const pv: Projection.View = .{ .buffer = &parts.buffer, .offset = parts.offset, .len = try parts.bytes() };
+    try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, pv, ov);
+}
+
+test "Qwen4 fast projection: unset selects UTQ and FITQ 2.0 and an explicit value always wins" {
     const Fake = struct { quant: struct { mode: @FieldType(@FieldType(@import("config.zig").Config, "quant"), "mode") } };
     const t = std.testing;
     for (std.enums.values(@FieldType(@FieldType(Fake, "quant"), "mode"))) |mode| {
         const c: Fake = .{ .quant = .{ .mode = mode } };
-        try t.expectEqual(mode == .utq, selected(&c, null));
+        try t.expectEqual(mode == .utq or mode == .fitq2, selected(&c, null));
         try t.expect(!selected(&c, false));
         try t.expect(selected(&c, true));
     }

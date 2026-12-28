@@ -48,7 +48,7 @@ fn fitqShim(
 pub fn steps(b: *std.Build, all: *std.Build.Step) void {
     const step = b.step(
         "test-qwen4-metal-fitq-host",
-        "Qwen4 Metal FITQ 1.0 contract, reader, unified-memory budget, dispatch and oracle",
+        "Qwen4 Metal FITQ 1.0/2.0 contract, reader, unified-memory budget, dispatch and oracle",
     );
     all.dependOn(step);
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
@@ -92,7 +92,33 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
             },
         });
         root.addImport("fitq_plan", fitq_plan);
-        const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 Metal FITQ:"} }));
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 Metal FITQ"} }));
         step.dependOn(&run.step);
     }
+}
+
+/// Registers the macOS Qwen4 Metal evaluator (`tf-qwen4-eval`) for logits, bench, and FITQ 2.0 selftest.
+pub fn qwen4EvalTarget(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    metal: *std.Build.Module,
+    engine: *std.Build.Module,
+    sources: *std.Build.Module,
+) void {
+    const mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/qwen4/eval.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "kernel_sources", .module = sources },
+        },
+    });
+    @import("qwen4.zig").metalNative(b, target, mod);
+    const exe = b.addExecutable(.{ .name = "tf-qwen4-eval", .root_module = mod });
+    b.step("tf-qwen4-eval", "Qwen4 / Qwen4-MoE Metal evaluator: logits, bench, and live FITQ 2.0 GPU selftest")
+        .dependOn(&b.addInstallArtifact(exe, .{}).step);
 }

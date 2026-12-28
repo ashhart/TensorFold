@@ -203,6 +203,9 @@ fn qwen4MoeConfig(c: *cfg.Config) void {
 test "Qwen4 CUDA wide prefill: ModelOpt NVFP4 candidate gating and 32 GiB admission ladder" {
     const Mode = @TypeOf((quant.Config{}).mode);
     try t.expect(prompt_rows.cudaWidePrefill(256, Mode.modelopt, false));
+    try t.expect(prompt_rows.cudaWidePrefill(256, Mode.fitq2, false));
+    try t.expect(!prompt_rows.cudaWidePrefill(0, Mode.fitq2, false));
+    try t.expect(!prompt_rows.cudaWidePrefill(256, Mode.fitq2, true));
     try t.expect(!prompt_rows.cudaWidePrefill(0, Mode.modelopt, false));
     try t.expect(!prompt_rows.cudaWidePrefill(256, Mode.modelopt, true));
     try t.expect(!prompt_rows.cudaWidePrefill(256, Mode.exl3, false));

@@ -8,6 +8,7 @@ const st = @import("safetensors.zig");
 const json = @import("fitq_json.zig");
 const check = @import("fitq_check.zig");
 const payload = @import("fitq_payload.zig");
+const verify = @import("fitq2_verify.zig");
 
 pub const codes = @import("fitq2_codes.zig");
 pub const Code = codes.Code;
@@ -240,9 +241,10 @@ fn allowedKeyV2(k: check.Kind, key: []const u8) bool {
     const extra: []const []const u8 = switch (k) {
         .@"packed" => &.{ "L", "V", "centre", "code", "effort", "kS", "rot_in", "rot_out", "sign_in", "tile_order", "unit" },
         .plain8 => &.{ "effort", "rot_in", "rot_out", "sign_in" },
+        .int8row => &.{},
+        .packedrow => &.{ "L", "V", "centre", "code", "effort", "kS", "unit" },
         .exact => &.{"dtype"},
         .signs => &.{ "block", "n" },
-        else => &.{},
     };
     for (extra) |c| if (std.mem.eql(u8, c, key)) return true;
     return false;
@@ -296,7 +298,6 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
     const members = node.object() orelse return refuse(why, error.BadFieldType, "tensors['{s}']: not object", .{name});
     const kt = try reqStr(node, "kind", name, why);
     const kind = check.Kind.parse(kt) orelse return refuse(why, error.UnknownKind, "tensors['{s}'].kind: unknown '{s}'", .{ name, kt });
-    if (kind == .int8row or kind == .packedrow) return refuse(why, error.UnknownKind, "tensors['{s}'].kind: '{s}' not in FITQ 2.0", .{ name, kt });
     for (members) |m| if (!allowedKeyV2(kind, m.key)) return refuse(why, error.UnknownRecordKey, "tensors['{s}']: unknown key '{s}'", .{ name, m.key });
     var r: check.Record = .{ .name = name, .kind = kind, .layer = (try reqField(node, "layer", name, why)).int() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].layer: not int", .{name}), .role = try reqStr(node, "role", name, why), .rank = 0, .shape = @splat(1) };
     try check.parseShape(&r, node, why);
@@ -312,9 +313,17 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
             r.s_row_f32 = true;
             if (node.get("effort")) |ef| r.effort = ef.string() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].effort: not string", .{name});
         },
+        .int8row => {
+            if (r.rank != 2 or r.shape[0] < 1 or r.shape[1] < 1)
+                return refuse(why, error.BadShape, "tensors['{s}'].shape: not [R, d] with R, d >= 1", .{name});
+        },
+        .packedrow => {
+            if (r.rank != 2 or r.shape[0] < 1 or r.shape[1] < 32 or r.shape[1] % 32 != 0)
+                return refuse(why, error.BadShape, "tensors['{s}'].shape: not [R, d] with R >= 1 and d a positive multiple of 32", .{name});
+            try parsePackedCodeV2(&r, node, why);
+        },
         .exact => try check.checkExact(&r, node, why),
         .signs => try check.checkSigns(&r, node, why),
-        else => unreachable,
     }
     var pbuf: [3]check.PartRef = undefined;
     const want = check.expectedParts(&r, &pbuf) orelse return refuse(why, error.BadShape, "tensors['{s}'].shape: overflow", .{name});
@@ -407,9 +416,10 @@ fn checkPartEntry(r: *const check.Record, logical: []const u8, e: st.Entry, why:
     const ok: bool = switch (r.kind) {
         .@"packed" => if (std.mem.eql(u8, logical, "streams")) e.dtype == .u32 and e.rank == 3 and e.shape[0] == k / 16 and e.shape[1] == n / 16 and e.shape[2] == r.code2.?.spec().W else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .plain8 => if (std.mem.eql(u8, logical, "u8")) e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
+        .int8row => if (std.mem.eql(u8, logical, "scale")) e.dtype == .f16 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "u8") and e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k,
+        .packedrow => if (std.mem.eql(u8, logical, "scale")) e.dtype == .f16 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "streams") and e.dtype == .u32 and e.rank == 2 and e.shape[0] == n and e.shape[1] >= 1,
         .signs => std.mem.eql(u8, logical, "bits") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .exact => std.mem.eql(u8, logical, "data") and e.dtype == r.dtype.? and e.rank == r.rank and std.mem.eql(usize, e.shape[0..e.rank], r.shape[0..r.rank]),
-        else => false,
     };
     if (!ok) return refuse(why, error.BadPartSize, "tensors['{s}'].parts['{s}']: safetensors dtype/shape mismatch", .{ r.name, logical });
 }
@@ -476,66 +486,6 @@ pub fn readHeader(gpa: Allocator, io: Io, dir: []const u8, why: ?*check.Why) !He
     return .{ .arena = arena, .head = pm.head };
 }
 
-fn hashBytes(h: *Sha256, bytes: []const u8) void {
-    var i: usize = 0;
-    while (i < bytes.len) : (i += 1 << 24) h.update(bytes[i..@min(bytes.len, i + (1 << 24))]);
-}
-
-fn checkEntryValues(ent: *const Entry2, why: *check.Why) ?Refusal {
-    var h = Sha256.init(.{});
-    for (ent.part_slices) |s| hashBytes(&h, s);
-    if (!std.mem.eql(u8, &h.finalResult(), &ent.digest))
-        return refuse(why, error.TensorHashMismatch, "meta.tensor_sha256['{s}']: part hash mismatch", .{ent.name});
-    const r = ent.record orelse return null;
-    if (r.kind == .@"packed" or r.kind == .plain8) {
-        var i: usize = 0;
-        while (i < r.parts.s_row.len) : (i += 4) if (!codes.isNormalPositiveF32(std.mem.readInt(u32, r.parts.s_row[i..][0..4], .little)))
-            return refuse(why, error.BadRowScale, "tensors['{s}'].parts['s_row']: row {d} not normal positive FP32", .{ r.name, i / 4 });
-    }
-    for ([_][]const u8{ "out_signs", "bits" }) |pn| {
-        const s = if (std.mem.eql(u8, pn, "out_signs")) r.parts.out_signs else r.parts.bits;
-        if (s.len > 0 and r.shape[0] % 32 != 0 and std.mem.readInt(u32, s[s.len - 4 ..][0..4], .little) >> @intCast(r.shape[0] % 32) != 0)
-            return refuse(why, error.BadSignBits, "tensors['{s}'].parts['{s}']: non-zero unused sign bits", .{ r.name, pn });
-    }
-    if (r.kind == .exact and r.dtype.? == .bool) for (r.parts.data, 0..) |b, i| if (b > 1)
-        return refuse(why, error.BadBool, "tensors['{s}'].parts['data']: BOOL byte {d} is {d}", .{ r.name, i, b });
-    return null;
-}
-
-const VerifyJob = struct {
-    entries: []const Entry2,
-    next: std.atomic.Value(usize) = .init(0),
-    results: []?Refusal,
-    whys: []check.Why,
-    fn run(job: *VerifyJob) void {
-        while (true) {
-            const idx = job.next.fetchAdd(1, .monotonic);
-            if (idx >= job.entries.len) return;
-            job.results[idx] = checkEntryValues(&job.entries[idx], &job.whys[idx]);
-        }
-    }
-};
-
-fn verifyShardsAndEntries(gpa: Allocator, files: []const st.File, shards: []const ShardMeta, entries: []const Entry2, threads: usize, why: ?*check.Why) !void {
-    for (files, shards, 0..) |*f, sh, si| {
-        var h = Sha256.init(.{});
-        hashBytes(&h, f.map.memory);
-        if (!std.mem.eql(u8, &h.finalResult(), &sh.sha256))
-            return refuse(why, error.ShardHashMismatch, "meta.shards[{d}] '{s}': sha256 mismatch", .{ si, sh.file });
-    }
-    const results = try gpa.alloc(?Refusal, entries.len);
-    defer gpa.free(results);
-    const whys = try gpa.alloc(check.Why, entries.len);
-    defer gpa.free(whys);
-    var job: VerifyJob = .{ .entries = entries, .results = results, .whys = whys };
-    const pool = try gpa.alloc(?std.Thread, @min(@max(threads, 1), @max(entries.len, 1)) - 1);
-    defer gpa.free(pool);
-    for (pool) |*t| t.* = std.Thread.spawn(.{}, VerifyJob.run, .{&job}) catch null;
-    job.run();
-    for (pool) |t| if (t) |th| th.join();
-    for (results, whys) |res, *w| if (res) |err| return refuse(why, err, "{s}", .{w.text()});
-}
-
 /// Opens a FITQ 2.0 folder, mmaps all shards, binds `Record.parts` slices, and runs full integrity/value checks.
 pub fn open(gpa: Allocator, io: Io, dir: []const u8, options: Options) !Container {
     const why = options.why;
@@ -583,7 +533,7 @@ pub fn open(gpa: Allocator, io: Io, dir: []const u8, options: Options) !Containe
         }
         if (ent.record) |r| r.refs = refs;
     }
-    if (options.verify_payload) try verifyShardsAndEntries(gpa, files, pm.head.shards, pm.entries, options.threads orelse payload.default_threads, why);
+    if (options.verify_payload) try verify.shardsAndEntries(Refusal, refuse, gpa, files, pm.head.shards, pm.entries, options.threads orelse payload.default_threads, why);
     return .{ .gpa = gpa, .files = files, .head = pm.head };
 }
 

@@ -47,6 +47,10 @@ const P = struct {
         } else try device.queue();
         p.commands = M.CommandSession.init(a, queue);
         p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
+        if (try @import("sys").environment.read(bool, "TF_QWEN4_NAX_KERNELS", false)) {
+            p.storage.enableNaxKernels();
+            if (p.storage.metal4_kernels) std.log.info("qwen4 metal: Metal 4 NAX kernels enabled (TF_QWEN4_NAX_KERNELS=1)", .{});
+        }
         return p;
     }
     /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.
@@ -121,7 +125,7 @@ const P = struct {
     }
 };
 pub const Native = F.native_host.Host(P, Api, L);
-/// Returns true when `dir` is a Qwen4 MoE (`qwen4_moe`/`qwen4_moe_text`) checkpoint in BF16, EXL3, or UTQ format.
+/// Returns true when `dir` is a Qwen4 MoE (`qwen4_moe`/`qwen4_moe_text`) checkpoint in BF16, EXL3, UTQ, or FITQ 2.0.
 pub fn ownsQwen4Moe(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
@@ -130,7 +134,7 @@ pub fn ownsQwen4Moe(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     var p: F.Problem = .{};
     var c = F.config.parse(a, bytes, &p) catch return false;
     defer c.deinit();
-    return c.experts > 0 and (c.quant.mode == .bf16 or c.quant.mode == .exl3 or c.quant.mode == .utq);
+    return c.experts > 0 and (c.quant.mode == .bf16 or c.quant.mode == .exl3 or c.quant.mode == .utq or c.quant.mode == .fitq2);
 }
 /// TF_PLE_READAHEAD: 0 keeps PLE rows' pages unadvised; the startup check refuses any text but 0 or 1.
 fn pleReadahead() bool {

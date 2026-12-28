@@ -3,6 +3,90 @@
 
 namespace tf_fitq {
 
+// 4-warp warp-shuffle rot_128 for K_DIM in {512, 2048, 4096} (zero float SMEM; r_mx[4], r_sum[4] scratch).
+template <int K_DIM>
+__device__ __noinline__ void rot_128_4w_one(
+    const uint16_t* __restrict__ row_in, const uint32_t* __restrict__ isign,
+    int8_t* __restrict__ dst_xq, float* __restrict__ dst_amax, int* __restrict__ dst_sum,
+    float* __restrict__ r_mx, int* __restrict__ r_sum)
+{
+    static_assert(K_DIM == 512 || K_DIM == 2048 || K_DIM == 4096, "rot_128_4w_one requires K_DIM=512/2048/4096");
+    constexpr int E = K_DIM / 128;
+    const int tid = int(threadIdx.x), lane = tid & 31, w = tid >> 5, base = tid * E;
+    float x[E];
+    if constexpr (E == 4) {
+        const uint2 u = __ldg(reinterpret_cast<const uint2*>(row_in + base));
+        x[0] = bf2f_bits(uint16_t(u.x)); x[1] = u2f(u.x & 0xFFFF0000u);
+        x[2] = bf2f_bits(uint16_t(u.y)); x[3] = u2f(u.y & 0xFFFF0000u);
+    } else {
+        const uint4* src = reinterpret_cast<const uint4*>(row_in + base);
+#pragma unroll
+        for (int k = 0; k < E / 8; ++k) {
+            const uint4 u = __ldg(src + k);
+            const uint32_t ww[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                x[8 * k + 2 * i] = bf2f_bits(uint16_t(ww[i]));
+                x[8 * k + 2 * i + 1] = u2f(ww[i] & 0xFFFF0000u);
+            }
+        }
+    }
+    if (isign) {
+        const uint32_t sw = __ldg(isign + (base >> 5)) >> (base & 31);
+#pragma unroll
+        for (int j = 0; j < E; ++j) x[j] = fneg_if(x[j], (sw >> j) & 1u);
+    }
+#pragma unroll
+    for (int h = 1; h < E; h <<= 1)
+#pragma unroll
+        for (int j = 0; j < E; ++j)
+            if (!(j & h)) {
+                const float a = x[j], b = x[j + h];
+                x[j] = fadd(a, b);
+                x[j + h] = fsub(a, b);
+            }
+#pragma unroll
+    for (int dl = 1; dl < (128 / E); dl <<= 1) {
+        const uint32_t up = (lane & dl) ? 1u : 0u;
+#pragma unroll
+        for (int j = 0; j < E; ++j) {
+            const float y = __shfl_xor_sync(0xffffffffu, x[j], dl);
+            x[j] = fadd(y, fneg_if(x[j], up));
+        }
+    }
+    float m = 0.f;
+#pragma unroll
+    for (int j = 0; j < E; ++j) {
+        const float a = fabsf(x[j]);
+        m = fmaxf(m, a == a ? a : __int_as_float(0x7F800000));
+    }
+    m = warp_max(m);
+    if (lane == 0) r_mx[w] = m;
+    __syncthreads();
+    const float amax = fmaxf(fmaxf(r_mx[0], r_mx[1]), fmaxf(r_mx[2], r_mx[3]));
+    const bool bad = amax == __int_as_float(0x7F800000);
+    const float s = (amax > 0.f && !bad) ? fdiv(127.f, amax) : 0.f;
+    int sum = 0;
+    uint32_t* dst = reinterpret_cast<uint32_t*>(dst_xq + base);
+#pragma unroll
+    for (int k = 0; k < E / 4; ++k) {
+        uint32_t q[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            q[i] = f2u(fadd(fmul(bad ? 0.f : x[4 * k + i], s), 12582912.f));
+            sum += int(int8_t(q[i] & 255u));
+        }
+        dst[k] = __byte_perm(__byte_perm(q[0], q[1], 0x0040), __byte_perm(q[2], q[3], 0x0040), 0x5410);
+    }
+    sum = warp_isum(sum);
+    if (lane == 0) r_sum[w] = sum;
+    __syncthreads();
+    if (tid == 0) {
+        *dst_amax = bad ? __int_as_float(0x7FFFFFFF) : amax;
+        *dst_sum = r_sum[0] + r_sum[1] + r_sum[2] + r_sum[3];
+    }
+}
+
 // 4-warp Q4X rot_2048 for K_DIM in {2048, 4096} (tmp >= 2048 floats; r_mx[4], r_sum[4] scratch).
 template <int K_DIM>
 __device__ __noinline__ void rot_2048_4w_one(

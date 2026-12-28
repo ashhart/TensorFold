@@ -24,6 +24,7 @@ pub fn checkBackendExl3(comptime backend: Backend, b: anytype, c: *const cfg.Con
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.quant.mode == .exl3 and backend != .cuda and backend != .metal) return p.reject("EXL3 backend");
     if (c.quant.mode == .utq and !((cuda_utq_enabled and backend == .cuda) or (metal_utq_enabled and backend == .metal))) return p.reject("UTQ backend");
+    if (c.quant.mode == .fitq2 and backend != .cuda and backend != .metal) return p.reject("FITQ 2.0 backend");
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
     if (c.hidden == 0 or c.hidden % 256 != 0 or c.hidden > std.math.maxInt(i32) / (128 * c.streams)) return p.reject("hidden_size");
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");

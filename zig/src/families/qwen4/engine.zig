@@ -59,7 +59,7 @@ pub fn Engine(comptime G: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
-            const fitq_marked = G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir);
+            const fitq_marked = (G.kind == .cuda and try @import("cuda_fitq_reader.zig").marked(io, dir)) or (G.kind == .metal and try @import("core").checkpoint.fitq_model.format.v2.isDir(io, dir));
             const e = try a.create(Self);
             e.* = .{ .a = a, .backend = b, .o = o };
             errdefer {
@@ -145,8 +145,8 @@ pub fn Engine(comptime G: type) type {
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
-            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const use_safetensors_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_fitq and !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const effective_cache_bytes: u64 = if (!use_fitq and use_exl3) try @import("metal_exl3_lru.zig").resolveCacheBytes(&e.c, G.kind, bytes, o, placement.embedding, p) else 0;
             const expert_bytes = if (use_fitq and @hasDecl(G, "fitqBytes")) try G.fitqBytes(b, a, &e.reader, &e.c, try admission.maxBatchRows(o), p) else if (use_exl3) blk: {
                 const max_rows = try admission.maxBatchRows(o);
@@ -162,10 +162,7 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
-            const mapped = if (G.kind == .metal and o.mapped != null)
-                try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
-            else
-                0;
+            const mapped = if (G.kind == .metal and o.mapped != null) try @import("core").safetensors.mapped_tables.bytes(e.reader.header) else 0;
             if (loop_plan == null and hc_plan == null and G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
                 const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
                 const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);
@@ -201,7 +198,10 @@ pub fn Engine(comptime G: type) type {
             if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (use_fitq and @hasDecl(G, "loadFitq")) try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p) else if (use_utq) try @import("utq_serve.zig").loadGpu(&e.gpu, &e.reader.checkpoint, &e.model, a, io, dir, b, &e.c, e.plan.rows, p) else if (use_exl3) {
+            if (use_fitq and @hasDecl(G, "loadFitq")) {
+                try e.gpu.loadFitq(a, &e.reader, e.plan.rows, p);
+                if (@hasDecl(G, "prepareFitqBf16")) try e.gpu.prepareFitqBf16(a, &e.weights.matrices, e.plan.rows);
+            } else if (use_utq) try @import("utq_serve.zig").loadGpu(&e.gpu, &e.reader.checkpoint, &e.model, a, io, dir, b, &e.c, e.plan.rows, p) else if (use_exl3) {
                 if (effective_cache_bytes > 0 and @hasDecl(G, "loadExl3Budgeted")) try e.gpu.loadExl3Budgeted(a, &e.reader, &e.weights.matrices, e.plan.rows, effective_cache_bytes, p) else if (@hasDecl(G, "loadExl3")) try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p) else return error.Qwen4RoutedLayer;
                 @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             } else if (e.c.experts > 0) {

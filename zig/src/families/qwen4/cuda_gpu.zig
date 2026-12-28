@@ -17,6 +17,8 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const Exlr8 = if (@hasDecl(C, "exlr8")) @import("cuda_exlr8.zig").Experts(C) else void;
     const Exl3 = if (@hasDecl(C, "exl3_experts")) @import("cuda_exl3.zig").Weights(C) else void;
     const Fitq = if (@hasDecl(C, "fitq")) @import("cuda_fitq_weights.zig").Weights(C) else void;
+    const QmmfMod = @import("cuda_qmmf_bf16.zig");
+    const Qmmf = if (@hasDecl(C, "qmmf") and @hasDecl(C, "qmmf_group") and @hasDecl(C, "modelopt")) QmmfMod.Bf16Qmmf(C) else void;
     const SafetensorsMoe = if (@hasDecl(C, "experts") and @hasDecl(C, "grouped") and @hasDecl(C, "modelopt")) @import("cuda_safetensors_experts.zig").Experts(C) else void;
     const Norms = if (@hasDecl(C, "norms")) C.norms.Norms else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
@@ -50,6 +52,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
         fitq: ?Fitq = null,
+        qmmf: ?Qmmf = null,
         utq: ?UtqWeights = null,
         hc_opt: HcOpt = .{},
         decode_graph: if (DecodeGraph == void) void else ?DecodeGraph = if (DecodeGraph == void) {} else null,
@@ -95,7 +98,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         /// Fused rows by weight type, log2 height and projection direction.
         hcn_rows: ?HcnRows.Functions(C) = null,
         pub fn supportsLastStateOnly(g: *const Self) bool {
-            return (UtqWeights != void and g.utq != null) or (SafetensorsMoe != void and g.safetensors_moe != null);
+            return (UtqWeights != void and g.utq != null) or (SafetensorsMoe != void and g.safetensors_moe != null) or (Fitq != void and g.fitq != null);
         }
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {
             try b.enter();
@@ -112,9 +115,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             try out.hc.?.bindDense(try out.activation.?.module.function("qwen4_dense_act"));
             var linear = false;
             var sparse = false;
-            for (c.kinds[0..c.layers]) |layer_kind| {
-                linear = linear or layer_kind == .linear_attention;
-                sparse = sparse or layer_kind == .indexed_attention;
+            for (c.kinds[0..c.layers]) |k| {
+                linear = linear or k == .linear_attention;
+                sparse = sparse or k == .indexed_attention;
             }
             if (linear) out.gdn = try Gdn.load(b.driver, images.gdn);
             if (sparse) {
@@ -140,6 +143,23 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn loadFitq(g: *Self, a: std.mem.Allocator, r: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
             g.fitq = if (Fitq == void) return error.MissingFitq else try Fitq.load(a, r, g, rows, p);
+        }
+        pub fn prepareFitqBf16(g: *Self, a: std.mem.Allocator, matrices: anytype, rows: usize) !void {
+            if (Fitq == void or g.fitq == null) return;
+            g.hc_opt = HcOpt.init(&g.activation.?.module);
+            g.hc_opt.wide_enabled = true;
+            if (Qmmf != void) g.qmmf = try Qmmf.init(a, g.backend.driver, g.backend.stream, &g.activation.?.module, matrices, rows);
+        }
+        fn hasQmmf(g: *const Self, w: Model.Matrix) bool {
+            return if (Qmmf != void) if (g.qmmf) |*q| q.has(w) else false else false;
+        }
+        pub fn takesFullRows(g: *const Self, w: Model.Matrix) bool {
+            if (w.isFitq()) return true;
+            return if (Qmmf != void) if (g.qmmf) |*q| q.takesFullRows(w) else false else false;
+        }
+        pub fn gdnWyScratch(g: *const Self) ?@import("cuda_gdn.zig").WyScratch {
+            if (Fitq != void) if (g.fitq) |*f| return f.gdnWyScratch();
+            return null;
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
             g.experts = if (Routed == void) return error.Qwen4RoutedLayer else try Routed.load(a, io, dir, g, rows, p);
@@ -212,21 +232,15 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
-            const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
-            try packed_experts.shared(g, layer, x, acts, out);
+            try (if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer).shared(g, layer, x, acts, out);
         }
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (UtqWeights != void) if (g.utq) |*u| return u.routedExperts(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
-            if (Fitq != void) if (g.fitq) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, expert_out, y);
-            if (Exl3 != void) if (g.exl3) |*v|
-                return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
-            if (SafetensorsMoe != void) if (g.safetensors_moe) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
-            if (Exlr8 != void) if (g.exlr8) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
-            if (Tfp6 != void) if (g.tfp6) |*v|
-                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Fitq != void) if (g.fitq) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, expert_out, y);
+            if (Exl3 != void) if (g.exl3) |*v| return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
+            if (SafetensorsMoe != void) if (g.safetensors_moe) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Exlr8 != void) if (g.exlr8) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Tfp6 != void) if (g.tfp6) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Routed == void) return error.Qwen4RoutedLayer;
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
@@ -239,8 +253,9 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (SafetensorsMoe != void) if (g.safetensors_moe) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit();
             if (UtqWeights != void) if (g.utq) |*u| u.deinit();
-            if (Fitq != void) if (g.fitq) |*e| e.deinit();
             if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.deinit();
+            if (Fitq != void) if (g.fitq) |*e| e.deinit();
+            if (Qmmf != void) if (g.qmmf) |*q| q.deinit();
             g.hc_opt.deinit();
             if (Norms != void) if (g.norms) |*n| n.unload();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
@@ -267,6 +282,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             try g.backend.enter();
         }
         pub fn submit(_: *Self) !void {}
+        pub fn discard(_: *Self) void {}
         pub fn profileNow(_: *Self) f64 {
             const c = @import("sys").c;
             var ts: c.timespec = undefined;
@@ -289,7 +305,6 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             try m[1].synchronize();
             return @as(f64, try C.Event.elapsedMs(m[0], m[1])) * 1e-3;
         }
-        pub fn discard(_: *Self) void {}
         fn view(comptime V: type, t: *const Tensor) !V {
             return .{ .buffer = &t.buffer, .offset = t.offset, .len = try t.bytes() };
         }
@@ -305,21 +320,41 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (g.copy_cols != null) return g.copyCols(out, col, y);
             try b.driver.check(b.driver.api.cuMemcpy2DAsync_v2(&copy, b.stream.handle), "qwen4 projection pack");
         }
-        /// Group two compatible EXL3 projections. A refusal queues no work.
+        /// Overlap routed experts with shared projections on a side stream. A refusal queues no work.
         pub fn pairedExperts(g: *Self, arena: *Scratch, layer: usize, l: *const Model.Layer, x: Tensor, logits: Tensor) !?Tensor {
             try g.backend.checkHealthy();
-            if (Exl3 == void or g.trace != null or g.profile != null or x.rows == 0 or x.rows > 16) return null;
-            const e = if (g.exl3) |*v| v else return null;
-            if (e.lane == null) return null;
-            return e.parallel(g, arena, layer, l.dense orelse return null, l.shared_router orelse return null, x, logits);
+            if (g.trace != null or g.profile != null or x.rows == 0) return null;
+            const dense = l.dense orelse return null;
+            const router = l.shared_router orelse return null;
+            if (Fitq != void) if (g.fitq) |*v| return v.parallel(g, arena, layer, dense, router, x, logits);
+            if (Exl3 != void and x.rows <= 16) if (g.exl3) |*v| if (v.lane != null) return v.parallel(g, arena, layer, dense, router, x, logits);
+            return null;
         }
         pub fn utqSharedSwiglu(g: *Self, gate: Model.Matrix, up: Model.Matrix, x: Tensor, out: Tensor) !bool {
             return if (UtqWeights != void) (if (g.utq) |*u| u.sharedGateUpSwigluM1(g.backend.stream, gate, up, x, out) else false) else false;
         }
+        pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (g.prompt_active) return g.projectPackedPrompt(matrices, x, out);
+            if (Fitq != void or Qmmf != void) if (try QmmfMod.projectPacked(g, matrices, x, out)) return true;
+            return g.projectPackedUtq(matrices, x, out);
+        }
+        pub fn stageEmbedQmmf(g: *Self, weights: anytype, name: []const u8, tokens: []const u32, hidden: usize, streams: usize, h: Tensor, problem: *cfg.Problem) !bool {
+            return if (Fitq != void) QmmfMod.stageEmbed(C, g, weights, name, tokens, hidden, streams, h, problem) else false;
+        }
         pub fn projectPair(g: *Self, a: Model.Matrix, b: Model.Matrix, x: Tensor, ya: Tensor, yb: Tensor) !bool {
+            if (ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
             if (UtqWeights != void) if (g.utq) |*u| if (try u.projectPair(g.backend.stream, a, b, x, ya, yb)) return true;
-            if (Exl3 == void or a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16 or ya.rows != x.rows or yb.rows != x.rows or ya.width != a.params.n or yb.width != b.params.n) return false;
-            return if (g.exl3) |*v| v.projectPair(g.backend.stream, a, b, x, ya, yb) else false;
+            if (Fitq != void and a.isFitq() and b.isFitq()) return (if (g.fitq) |*v| v else return false).projectPair(g.backend.stream, a, b, x, ya, yb);
+            if (Qmmf != void) if (g.qmmf) |*q| if (try q.projectPair(g.backend.stream, a, b, x, ya, yb)) return true;
+            if (Exl3 == void or a.exl3_halves == 0 or b.exl3_halves == 0 or x.rows > 16) return false;
+            return (if (g.exl3) |*v| v else return false).projectPair(g.backend.stream, a, b, x, ya, yb);
+        }
+        pub fn projectPackedPrefix(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !usize {
+            if (Fitq != void) if (g.fitq) |*v| {
+                const n = try v.projectPackedPrefix(g.backend.stream, matrices, x, out);
+                if (n > 0) return n;
+            };
+            return if (Qmmf != void) if (g.qmmf) |*q| q.projectPackedRun(g.backend.stream, matrices, x, out, 0) else 0 else 0;
         }
         pub fn planFor(b: *B, c: *const cfg.Config, weights: u64, o: @import("native_admission.zig").Options, p: *cfg.Problem) !@import("native_admission.zig").Plan {
             var plan = try @import("native_admission.zig").Plan.make(c, .cuda, weights, o, p);
@@ -339,17 +374,18 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         fn regroupedFor(g: *Self, w: *const Model.Matrix, p: core.weight_only.Params) !?*const C.DeviceBuffer {
             return @import("cuda_projection_memory.zig").regroupedFor(C, Projection.View, g, &w.weight, p);
         }
-        pub fn projectPacked(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
-            if (g.prompt_active) {
-                const prompt = if (g.prompt) |*k| k else return error.Qwen4PromptFormat;
-                var col: usize = 0;
-                for (matrices) |w| {
-                    try prompt.encode(g.backend, w, x, out, col);
-                    col += @intCast(w.params.n);
-                }
-                if (col != out.width) return error.Qwen4ProjectionShape;
-                return true;
+        fn projectPackedPrompt(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
+            if (!g.prompt_active) return false;
+            const prompt = if (g.prompt) |*k| k else return error.Qwen4PromptFormat;
+            var col: usize = 0;
+            for (matrices) |w| {
+                try prompt.encode(g.backend, w, x, out, col);
+                col += @intCast(w.params.n);
             }
+            if (col != out.width) return error.Qwen4ProjectionShape;
+            return true;
+        }
+        pub fn projectPackedUtq(g: *Self, matrices: []const Model.Matrix, x: Tensor, out: Tensor) !bool {
             return if (UtqWeights != void and g.trace == null) (if (g.utq) |*u| u.projectPacked(g, matrices, x, out) else false) else false;
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
@@ -360,6 +396,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             if (UtqWeights != void and w.isUtq()) return (if (g.utq) |*v| v else return error.MissingUtqWeights).project(g.backend.stream, w, x, y);
             if (UtqWeights != void and w.params.format == .bf16) if (g.utq) |*u| if (!u.in_verify and try u.projectBf16Wide(g.backend.stream, w, x, y)) return;
             if (Fitq != void and w.isFitq()) return (if (g.fitq) |*v| v else return error.MissingFitq).project(g.backend.stream, w, x, y);
+            if (Qmmf != void) if (g.qmmf) |*q| if (try q.project(g.backend.stream, w, x, y)) return;
             if (Exl3 != void and w.exl3_halves != 0) return (if (g.exl3) |*v| v else return error.Qwen4RoutedLayer).project(g.backend.stream, w, x, y);
             if (x.rows > projection_rows) return error.Qwen4ProjectionShape;
             const input, const out = .{ try view(Projection.View, &x), try view(Projection.View, &y) };
@@ -380,7 +417,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         const HcnRows = @import("cuda_hcn_rows.zig");
         const HcnPair = HcnRows.Pair(C);
         pub fn hasHcnRows(g: *const Self) bool {
-            return g.hcn_rows != null;
+            return g.hcn_rows != null or (Qmmf != void and g.qmmf != null);
         }
         fn utqPrefill(g: *const Self) bool {
             return UtqWeights != void and g.utq != null and !g.utq.?.in_verify;
@@ -388,51 +425,40 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         /// Select both stages before normalization so a rejected pair uses the original graph from the start.
         pub fn hcnPair(g: *const Self, w: *const Model.Hc, h: Tensor, scratch: *const Scratch, inject: bool) ?HcnPair {
             if (g.utqPrefill()) return null;
+            if (Qmmf != void) if (g.qmmf) |*q| if (q.selectHcn(w, h, scratch, inject)) |pair| return pair;
+            if (g.hasQmmf(w.down) or g.hasQmmf(w.up)) return null;
             const utq_verify = UtqWeights != void and g.utq != null and g.utq.?.in_verify;
-            return HcnRows.select(C, g.hcn_rows.?, w, h, scratch, inject, utq_verify);
+            return if (g.hcn_rows) |fns| HcnRows.select(C, fns, w, h, scratch, inject, utq_verify) else null;
         }
         pub fn hcnRows(g: *Self, pair: HcnPair, w: *const Model.Hc, normed: Tensor, low: Tensor, gates: ?Tensor, mixed: Tensor) !void {
+            if (Qmmf != void and pair.qmmf) return g.qmmf.?.launchHcn(g.backend.stream, pair, w, normed, low, gates, mixed);
             return HcnRows.launchPair(C, g.backend.stream, pair, w, normed, low, gates, mixed);
         }
         pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
-            return !g.prompt_active and !g.utqPrefill() and HcnRows.canDownAct(g.hcn_downact != null, projection_rows, w, normed, streams);
+            return !g.prompt_active and !g.utqPrefill() and !g.hasQmmf(w) and HcnRows.canDownAct(g.hcn_downact != null, projection_rows, w, normed, streams);
         }
         pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
             return HcnRows.launchDownAct(C, g.hcn_downact.?, g.backend.stream, w, normed, low);
         }
         pub fn canHcnDownInject(g: *const Self, w_down: Model.Matrix, w_inj: Model.Matrix, normed: Tensor, streams: usize) bool {
-            return !g.prompt_active and !g.utqPrefill() and HcnRows.canDownInject(g.hcn_down_inject != null, projection_rows, w_down, w_inj, normed, streams);
+            return !g.prompt_active and !g.utqPrefill() and !g.hasQmmf(w_down) and !g.hasQmmf(w_inj) and HcnRows.canDownInject(g.hcn_down_inject != null, projection_rows, w_down, w_inj, normed, streams);
         }
         pub fn hcnDownInject(g: *Self, w_down: Model.Matrix, w_inj: Model.Matrix, normed: Tensor, low: Tensor, inj: Tensor) !void {
             return HcnRows.launchDownInject(C, g.hcn_down_inject.?, g.backend.stream, w_down, w_inj, normed, low, inj);
         }
         pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
-            return !g.prompt_active and !g.utqPrefill() and HcnRows.canUpMix(g.hcn_k256 != null, projection_rows, w, low, normed, streams);
+            return !g.prompt_active and !g.utqPrefill() and !g.hasQmmf(w) and HcnRows.canUpMix(g.hcn_k256 != null, projection_rows, w, low, normed, streams);
         }
         pub fn hcnUpMix(g: *Self, w: Model.Matrix, low: Tensor, normed: Tensor, mixed: Tensor) !void {
             return HcnRows.launchUpMix(C, g.hcn_k256.?, g.backend.stream, w, low, normed, mixed);
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
-            if (w.isFitq() or w.isUtq()) return false;
+            if (w.isFitq() or w.isUtq() or g.hasQmmf(w)) return false;
             const proj = g.projection orelse return false;
             return proj.supportsFusedArgmax(w.params);
         }
         pub fn projectArgmax(g: *Self, scratch: *Scratch, w: Model.Matrix, x: Tensor, out_buffer: C.DeviceBuffer, out_offset: usize) !void {
-            var p = w.params;
-            p.rows = @intCast(x.rows);
-            if (x.width != w.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
-            const xv = try view(Projection.View, &x);
-            const wv = raw(Projection.View, &w.weight);
-            const rx: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(x.buffer.ptr), x.offset), .len = xv.len };
-            const rw: core.weight_only.Range = .{ .address = @intCast(w.weight.ptr), .len = wv.len };
-            const plan = try core.weight_only.argmaxPlan(p, rx, rw);
-            const mark = scratch.used;
-            defer scratch.rewind(mark) catch unreachable;
-            const parts = try scratch.take(1, plan.parts_u32_cuda, .i32);
-            const out_bytes = try std.math.mul(usize, x.rows, 4);
-            const ob = out_buffer;
-            const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
-            try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, try view(Projection.View, &parts), ov);
+            return @import("cuda_fast_projection.zig").projectArgmax(C, Projection, g, scratch, w, x, out_buffer, out_offset);
         }
         pub fn copyCols(g: *Self, out: Tensor, col: usize, y: Tensor) !void {
             if (y.rows > 1 and y.kind == .bf16 and out.kind == .bf16) if (g.copy_cols) |f| {
@@ -460,14 +486,14 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             }
         }
         pub fn rmsNorm(g: *Self, n: Model.Norm, x: Tensor, y: Tensor, eps: f32) !void {
-            if (Norms == void) return error.Qwen4NormNotPrepared;
-            if (!n.prepared) return error.Qwen4NormNotPrepared;
+            if (Norms == void or !n.prepared) return error.Qwen4NormNotPrepared;
             if (x.kind != .bf16 or y.kind != .bf16 or x.rows != y.rows or x.width != y.width) return error.Qwen4HcGeometry;
             if (g.norms == null) g.norms = try Norms.load(g.backend.driver);
             try g.norms.?.rms(g.backend.stream, try x.buffer.at(x.offset), .bf16, n.buffer.ptr, try y.buffer.at(y.offset), .bf16, x.rows, x.width, eps);
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
             if (g.prompt_active) return WideHc.hcActivation(g, x, y, streams, injection);
+            if (Qmmf != void and g.hc_opt.wide_enabled and x.rows > 128) return Qmmf.launchActWide(g.backend.stream, g.activation.?.fns[0], x, y, streams, injection);
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
@@ -477,6 +503,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn hcMix(g: *Self, up: Tensor, x: Tensor, y: Tensor, sums: Tensor) !void {
             if (g.prompt_active) return WideHc.hcMix(g, up, x, y, sums);
+            if (Qmmf != void and g.hc_opt.wide_enabled and x.rows > 128) return Qmmf.launchMixWide(g.backend.stream, g.hc.?.f[2], up, x, y, sums, g.c.hidden, g.c.streams);
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
@@ -486,6 +513,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
         }
         pub fn writeback(g: *Self, x: Tensor, branch: Tensor, injection: Tensor, y: Tensor) !void {
             if (g.prompt_active) return WideHc.writeback(g, x, branch, injection, y);
+            if (Qmmf != void and g.hc_opt.wide_enabled and x.rows > 128) return Qmmf.launchPointwiseWide(g.backend.stream, g.pointwise.?.f[0], x, branch, injection, y, g.c.hidden, g.c.streams, 0, @intCast(@backingInt(g.rounding)), 0, 0);
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
@@ -493,8 +521,14 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
                 try g.pointwise.?.encode(g.backend.stream, .{ .rows = @intCast(chunk), .hidden = @intCast(g.c.hidden), .streams = @intCast(g.c.streams), .op = .branch, .round_mid = g.rounding }, .{ try view(Pointwise.View, &xs), try view(Pointwise.View, &bs), try view(Pointwise.View, &is), try view(Pointwise.View, &ys) });
             }
         }
+        pub fn wideOutputGate(g: *Self, attn_out: Tensor, x: Tensor, gate: C.DeviceBuffer, y: Tensor) !bool {
+            if (Qmmf == void or !g.hc_opt.wide_enabled or x.rows <= 128) return false;
+            try Qmmf.launchPointwiseWide(g.backend.stream, g.pointwise.?.f[0], attn_out, x, Tensor{ .buffer = gate, .offset = 0, .rows = 1, .width = 1, .kind = .bf16 }, y, y.width, 1, 1, @intCast(@backingInt(g.rounding)), @intCast(x.width), 256);
+            return true;
+        }
         pub fn swiglu(g: *Self, gate: Tensor, up: Tensor, y: Tensor) !void {
             if (g.prompt_active) return WideHc.swiglu(g, gate, up, y);
+            if (Qmmf != void and g.hc_opt.wide_enabled and gate.rows > 128) return Qmmf.launchSwigluWide(g.backend.stream, g.hc.?.f[3], gate, up, y);
             var from: usize = 0;
             while (from < gate.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), gate.rows - from);

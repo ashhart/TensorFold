@@ -25,7 +25,8 @@ pub fn stage(comptime C: type, g: anytype, a: std.mem.Allocator, weights: anytyp
     var upload = try C.copy_source.Stage.temporary(g.backend.driver, bytes);
     defer upload.deinit();
     const dst = std.mem.bytesAsSlice(u16, upload.buf.?.bytes[0..bytes]);
-    try fill(a, weights, w.table, ids, tokens.len, heads, width, dst, problem, g.ple_bound, if (g.ple_readahead) .{} else null);
+    const use_advise = g.ple_readahead and (g.ple_bound != null or tokens.len < 32 or g.fitq == null);
+    try fill(a, weights, w.table, ids, tokens.len, heads, width, dst, problem, g.ple_bound, if (use_advise) .{} else null);
     try upload.copyTo(embedding.buffer, to, g.backend.stream);
     upload.abandon();
 }

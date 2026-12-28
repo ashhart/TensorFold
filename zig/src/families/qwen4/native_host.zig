@@ -242,7 +242,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 // Clef requires one complete recurrence tile even when a wider prefill would fit.
                 const decision_window = if (@hasDecl(E.Gpu, "decision_window")) E.Gpu.decision_window else 0;
                 const tile: usize = if (decision_bytes != 0) decision_window else 0;
-                const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and c.experts > 0 and (c.quant.mode == .utq or (is_metal4 and (c.quant.mode == .exl3 or (uses_tfp6 and tfp6_rows == 0)))));
+                const wide_prefill = tile != 0 or ((comptime E.Gpu.kind == .metal) and c.experts > 0 and (c.quant.mode == .utq or (is_metal4 and (c.quant.mode == .exl3 or c.quant.mode == .fitq2 or (uses_tfp6 and tfp6_rows == 0)))));
                 const cuda_wide = (comptime E.Gpu.kind == .cuda) and @import("prompt_rows.zig").cudaWidePrefill(c.experts, c.quant.mode, uses_tfp6);
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, tile };
                 const cap_floor: usize = if (cap > 262144) 2 else 0;
@@ -388,6 +388,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             return sc.estimate(admission.streamRoom(e.plan, e.o), costs, admission.max_streams);
         }
         fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
+            if (c.quant.mode == .fitq2) return "Qwen4 FITQ 2.0 projections and routed experts with bf16 activations";
             if (e.reader.checkpoint.fitq != null) return "Qwen4 FITQ 1.0 projections and routed experts with A8 activations";
             if (c.quant.mode == .utq) return "Qwen4 MoE, UTQ projections and experts with BF16 activations and NF4 PLE";
             if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
