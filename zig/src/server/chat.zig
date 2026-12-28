@@ -230,13 +230,13 @@ fn lastExchange(a: Allocator, messages: Value) ?Exchange {
     return .{ .prev_assistant = prev_asst, .user = user_txt };
 }
 
-test "Server recovery: token staging allocation failure ends the loop without consuming tokens" {
-    for (0..2) |fail_index| {
-        var m: Mailbox = .{ .io = std.testing.io, .gpa = std.testing.allocator, .finished = true };
+test "Server recovery: token staging allocation failure, a lost event or short rows end the loop without consuming tokens" {
+    for (0..4) |fail_index| { // 2: an event the mailbox lost; 3: a chunk with no logprob rows
+        var m: Mailbox = .{ .io = std.testing.io, .gpa = std.testing.allocator, .finished = true, .oom = fail_index == 2 };
         defer m.deinit();
         try m.tokens.append(std.testing.allocator, 42);
         try m.chunks.append(std.testing.allocator, 1);
-        try m.rows.append(std.testing.allocator, .{ .token = 42, .logprob = -1 });
+        if (fail_index != 3) try m.rows.append(std.testing.allocator, .{ .token = 42, .logprob = -1 });
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
         var g: Generation = undefined;
         g.a = failing.allocator();
@@ -249,7 +249,7 @@ test "Server recovery: token staging allocation failure ends the loop without co
                 return false;
             }
         };
-        try std.testing.expectError(error.OutOfMemory, g.loop(Gone{}));
+        try std.testing.expectError(if (fail_index == 3) error.Failed else error.OutOfMemory, g.loop(Gone{}));
         try std.testing.expectEqual(@as(usize, 0), g.consumed);
         try std.testing.expectEqual(@as(usize, 0), g.chunk_index);
     }

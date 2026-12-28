@@ -193,3 +193,26 @@ test "security: rsplit and list provenance stay linear and exact on large inputs
     defer a.free(prov.spans);
     try std.testing.expect(prov.s.len > 0);
 }
+
+test "security: a macro's defaults and a chain of maps stop at the recursion limit, and the stack never overflows" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const deep = "recursion depth exceeded|of stack deep";
+    // a default that calls its own macro recursed before the depth was counted: no body ever ran to count it
+    try rendered("{% macro f(a=f()) %}{% endmacro %}{{ f() }}", null, "", deep);
+    try rendered("{% macro f(a=f()) %}{% endmacro %}{{ f() }}", .{ .stack = 256 << 10 }, "", "recursion depth exceeded|256 KiB of stack deep");
+    try rendered("{% macro g() %}x{% endmacro %}{% macro f(a=g()) %}{{ a }}{% endmacro %}{{ f() }}", null, "x", null);
+    try rendered("{% macro f(n, s='.') %}{% if n > 0 %}{{ f(n - 1) }}{% else %}{{ s }}{% endif %}{% endmacro %}{{ f(50) }}", null, ".", null);
+    // each map applies the next as its filter, one level a name: past the limit the innermost is a failed generator
+    const chain = try nested(a, "{{ 'a' | map(", "'map', ", 100_000, "'upper'", "", ") | list }}");
+    try rendered(chain, null, "", deep ++ "|printing a generator is not supported");
+    try rendered("{{ 'ab' | map('map', 'upper') | map('list') | list }}", null, "[['A'], ['B']]", null);
+}
+
+test "security: a template that is not valid UTF-8 is refused before it is lexed" {
+    try refused("{{ '\xff' }}", "not valid UTF-8");
+    try refused("abc\xe2\x82", "not valid UTF-8");
+    try refused("{% if x %}\xed\xa0\x80{% endif %}", "not valid UTF-8");
+    try rendered("{{ 'caf\xc3\xa9' | upper }}", null, "CAF\xc3\x89", null);
+}

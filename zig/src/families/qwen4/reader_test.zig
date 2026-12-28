@@ -38,3 +38,44 @@ test "Qwen4 reader: an MLX namespace needs an explicit normalization convention,
     c.norm_weights = .hf_gamma;
     try check(.mlx, &c, &p);
 }
+test "Qwen4 MTP scales: an mtp. scale no loader walks is read only when it holds one f32, mapped or lazy" {
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    c.mtp_layers = 1; // only the drafter's loader walks `mtp.`: open admits those names and reads none but the scales
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const one = std.mem.toBytes(@as(f32, 1));
+    const inf = std.mem.toBytes(std.math.inf(f32));
+    const Case = struct { tail: []const u8, dtype: []const u8, shape: @import("weights.zig").Shape, bytes: []const u8, ok: bool };
+    const cases = [_]Case{
+        .{ .tail = "input_scale", .dtype = "F32", .shape = .{ .rank = 0 }, .bytes = &one, .ok = true },
+        .{ .tail = "weight_scale_2", .dtype = "F32", .shape = .{ .rank = 1 }, .bytes = &one, .ok = true },
+        .{ .tail = "weight_scale", .dtype = "BF16", .shape = .{ .rank = 1 }, .bytes = one[0..2], .ok = true },
+        .{ .tail = "input_scale", .dtype = "BF16", .shape = .{ .rank = 1 }, .bytes = one[0..2], .ok = false },
+        .{ .tail = "input_scale_2", .dtype = "F16", .shape = .{ .rank = 0 }, .bytes = one[0..2], .ok = false },
+        .{ .tail = "weight_scale_2", .dtype = "F32", .shape = .{ .rank = 1, .dims = .{ 2, 1, 1 } }, .bytes = &(one ++ one), .ok = false },
+        .{ .tail = "weight_scale", .dtype = "F32", .shape = .{ .rank = 1, .dims = .{ 3, 1, 1 } }, .bytes = &(one ++ one ++ one), .ok = false },
+        .{ .tail = "input_scale", .dtype = "I32", .shape = .{ .rank = 0 }, .bytes = &one, .ok = false },
+        .{ .tail = "input_scale", .dtype = "F32", .shape = .{ .rank = 0 }, .bytes = &inf, .ok = false },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |lazy| {
+        const name = try std.fmt.allocPrint(mem, "mtp.layers.0.self_attn.q_proj.{s}", .{case.tail});
+        // last in the file: a 4-byte read of a shorter tensor runs past the file's last byte
+        try fixture.writeExtra(tmp, mem, &c, &.{.{ .name = name, .shape = case.shape, .bytes = case.bytes, .dtype = case.dtype }});
+        if (Reader.openMaps(a, std.testing.io, dir, &c, .safetensors, lazy, &p)) |opened| {
+            var reader = opened;
+            reader.close();
+            try std.testing.expect(case.ok);
+        } else |err| {
+            try std.testing.expectEqual(error.UnsupportedQwen4, err);
+            try std.testing.expect(!case.ok);
+            try std.testing.expectEqualStrings(name, p.name());
+        }
+    };
+}

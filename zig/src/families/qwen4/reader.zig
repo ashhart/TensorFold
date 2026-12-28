@@ -117,8 +117,15 @@ pub const Reader = struct {
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
     }
-    fn readU32(r: *Reader, name: []const u8) !u32 {
-        if (!r.lazy) return std.mem.readInt(u32, (try r.get(name)).bytes[0..4], .little);
+    /// A 4-byte tensor's value; any other size is refused by name before a byte is read.
+    fn readU32(r: *Reader, name: []const u8, p: *cfg.Problem) !u32 {
+        const e = r.header.get(name) orelse return p.reject(name);
+        if (e.end -| e.begin != 4) return p.reject(name);
+        if (!r.lazy) {
+            const bytes = (try r.get(name)).bytes;
+            if (bytes.len != 4) return p.reject(name);
+            return std.mem.readInt(u32, bytes[0..4], .little);
+        }
         var b4: [4]u8 = undefined;
         try r.checkpoint.readAt(name, 0, &b4);
         return std.mem.readInt(u32, &b4, .little);
@@ -127,17 +134,18 @@ pub const Reader = struct {
         for (r.header.keys()) |name| {
             const e = r.header.get(name).?;
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {
-                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name) != @import("core").exl3_format.Mul1Mul)
+                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name, p) != @import("core").exl3_format.Mul1Mul)
                     return p.reject(name);
             }
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mcg")) {
-                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name) != @import("core").exl3_format.McgMul)
+                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name, p) != @import("core").exl3_format.McgMul)
                     return p.reject(name);
             }
             if (std.mem.endsWith(u8, name, ".input_scale") or std.mem.endsWith(u8, name, ".input_scale_2") or std.mem.endsWith(u8, name, ".weight_scale_2") or
                 (std.mem.endsWith(u8, name, ".weight_scale") and e.dtype == .f32))
             {
-                const value: f32 = @bitCast(try r.readU32(name));
+                if (e.dtype != .f32) return p.reject(name);
+                const value: f32 = @bitCast(try r.readU32(name, p));
                 if (!std.math.isFinite(value)) return p.reject(name);
             }
         }

@@ -160,6 +160,7 @@ fn report(gpa: Allocator, diag: ?*Diag, comptime fmt: []const u8, args: anytype)
 
 /// Lexes, parses and scopes `source`; unknown filters and tests fail here, as Jinja2's compiler does.
 pub fn compile(gpa: Allocator, source: []const u8, diag: ?*Diag) Error!Compiled {
+    if (!std.unicode.utf8ValidateSlice(source)) return report(gpa, diag, "template is not valid UTF-8", .{});
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
