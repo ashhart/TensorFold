@@ -387,3 +387,37 @@ test "combine_add falls back to combine + moe_sum when hidden is not divisible b
         }
     }
 }
+
+test "the 32-member plan selects both expert kernels, including replay-sized segments, on both ranks" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const cfg: Config = .{};
+    const layers = [_]u32{ 1, 2, 3 };
+    for ([_]u32{ 0, 1 }) |rank| {
+        for ([_]i64{ 1, 15, 16, 32, 127, 128, 129, 512 }) |n| {
+            for ([_]bool{ false, true }) |enabled| {
+                const opts: block.Options = .{ .rank = rank, .gm_v2 = .one, .pf_gm32 = enabled };
+                const cs = try bp.emitPrefill(a, &cfg, &w, opts, &layers, n, 0, false);
+                const small = enabled and n <= 128;
+                const pass: i64 = if (small) 32 else 64;
+                const plans = count(cs, "glue.gm_plan");
+                try testing.expect(plans > 0);
+                try testing.expectEqual(if (small) plans else 0, count(cs, "tf_dsv41_x3gm_v1.gateup32"));
+                try testing.expectEqual(if (small) plans else 0, count(cs, "tf_dsv41_x3gm_v1.down32"));
+                try testing.expectEqual(if (small) 0 else plans, count(cs, "tf_dsv41_x3gm_v1.gateup2"));
+                try testing.expectEqual(if (small) 0 else plans, count(cs, "tf_dsv41_x3gm_v1.down2"));
+                for (cs) |c| {
+                    if (!std.mem.eql(u8, c.name, "glue.gm_plan")) continue;
+                    try testing.expectEqual(pass, c.args[8].arg.i);
+                    for (c.args[2..5]) |arg| {
+                        const capacity = arg.arg.t.shape[0];
+                        try testing.expect(capacity >= @divFloor(n * 6, pass) + 384 + 1);
+                        if (enabled) try testing.expect(capacity >= 409);
+                    }
+                }
+            }
+        }
+    }
+}

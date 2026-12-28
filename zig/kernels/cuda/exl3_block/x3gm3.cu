@@ -355,6 +355,9 @@ DSV41_X3GM3(1, 1, 2, 8, 4, 4, 8, 1)
 DSV41_X3GM3(1, 1, 1, 8, 4, 4, 8, 0)
 DSV41_X3GM3(1, 1, 1, 8, 4, 4, 8, 1)
 DSV41_X3GM3(1, 1, 1, 8, 2, 6, 8, 1)
+// PF_GM32 uses a separate 32-member plan. Both kernels keep eight warps per CTA.
+DSV41_X3GM3(2, 2, 2, 4, 2, 4, 4, 1)
+DSV41_X3GM3(1, 1, 1, 4, 4, 4, 4, 1)
 
 // v2's gate/up at the 128-member tile GU2 (TF_DSV41_GM_GU2), never built by x3gm.cu's bindings; tiles move data only
 template __global__ void dsv41_x3gm::gm2_kernel<2, 2, GM_GU2>(const dsv41_x3gm::Args);

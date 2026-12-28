@@ -53,7 +53,7 @@ pub fn ofLaunches(names: anytype) Mode {
     var gu2: usize = 0;
     while (names.next()) |n| {
         if (std.mem.eql(u8, n, "tf_dsv41_x3gm_v1.rot")) rot += 1;
-        if (std.mem.eql(u8, n, "tf_dsv41_x3gm_v1.gateup2")) gu2 += 1;
+        if (std.mem.eql(u8, n, "tf_dsv41_x3gm_v1.gateup2") or std.mem.eql(u8, n, "tf_dsv41_x3gm_v1.gateup32")) gu2 += 1;
     }
     if (gu2 == 0) return .off;
     return if (gu2 > rot) .split else .one;
@@ -86,7 +86,15 @@ pub fn emit(e: *E, m: Mode, r: Routed) !void {
     std.debug.assert(m != .off);
     if (r.widths) |w| if ((w[0] | w[1]) & ~k2s != 0 or w[0] == 0 or w[1] == 0) return error.Unsupported;
     const L = r.L;
-    const tmax = @divFloor(r.P, bm) + r.Et + 1;
+    // Generated routes project 0.18–0.20 ms saved per replay. Both projections need the same cap to cover every pick.
+    const eligible = e.o.pf_gm32 and m == .one and e.o.world == 2 and
+        !e.o.pf_tbo and !e.o.pf4k and e.o.image_rows == 0 and r.D == 5120 and r.I == 1152 and
+        r.Et == 384 and r.P == 6 * e.n;
+    const small = eligible and e.n > 0 and e.n <= 128;
+    const pass: i64 = if (small) 32 else bm;
+    // A 129-row template needs 12 full passes, but a shorter 128-row replay can need 24. Reserve the larger table.
+    const slots = @divFloor(r.P, pass);
+    const tmax = (if (e.o.pf_gm32 and m == .one) @max(slots, 128 * 6 / 32) else slots) + r.Et + 1;
     const tab = [3]Arg{
         try e.buf("s.L{d}.gm.tg", .{L}, .i64, &.{r.Et}),
         try e.buf("s.L{d}.gm.tu", .{L}, .i64, &.{r.Et}),
@@ -95,13 +103,13 @@ pub fn emit(e: *E, m: Mode, r: Routed) !void {
     const k2g = try e.buf("s.L{d}.gm.k2g", .{L}, .i32, &.{r.Et + 1});
     const k2d = try e.buf("s.L{d}.gm.k2d", .{L}, .i32, &.{r.Et + 1});
     if (m == .one) {
-        const p = try planOf(e, r, "g", 0, 0, false, tmax, bm);
+        const p = try planOf(e, r, "g", 0, 0, false, tmax, pass);
         if (gu2On(e, r)) {
             // TF_DSV41_GM_GU2: 128-member passes over their own plan (same stable expert order as down's plan)
             const h = try planOf(e, r, "h", 0, 0, false, @divFloor(r.P, bm2) + r.Et + 1, bm2);
-            try gateupCfg(e, r, tab, k2g, h, 0, cfg_gu2);
-        } else try gateup(e, r, tab, k2g, p, 0);
-        return down(e, r, tab[2], k2d, p, 0);
+            try gateupCfg(e, r, tab, k2g, h, 0, cfg_gu2, false);
+        } else try gateupCfg(e, r, tab, k2g, p, 0, cfg_gu, small);
+        return down(e, r, tab[2], k2d, p, 0, small);
     }
     const w = r.widths orelse return error.NoWidth;
     for (0..2) |dn| {
@@ -109,7 +117,7 @@ pub fn emit(e: *E, m: Mode, r: Routed) !void {
         for (0..32) |kk| {
             if (w[dn] >> @intCast(kk) & 1 == 0) continue;
             const p = try planOf(e, r, if (dn == 1) "d" else "g", j, @intCast(kk), dn == 1, tmax, bm);
-            if (dn == 0) try gateup(e, r, tab, k2g, p, j) else try down(e, r, tab[2], k2d, p, j);
+            if (dn == 0) try gateupCfg(e, r, tab, k2g, p, j, cfg_gu, false) else try down(e, r, tab[2], k2d, p, j, false);
             j += 1;
         }
     }
@@ -133,12 +141,8 @@ fn ticketAt(e: *E, r: Routed, i: i64) !Arg {
 }
 
 /// x3gm.cpp gateup2 (inputs, tables, plan, ticket, scales, xd, K, N, shx, cfg, use_ticket, limit, tables)
-fn gateup(e: *E, r: Routed, tab: [3]Arg, k2g: Arg, p: [5]Arg, j: i64) !void {
-    return gateupCfg(e, r, tab, k2g, p, j, cfg_gu);
-}
-
-fn gateupCfg(e: *E, r: Routed, tab: [3]Arg, k2g: Arg, p: [5]Arg, j: i64, cfg: i64) !void {
-    try e.ext("tf_dsv41_x3gm_v1.gateup2", &.{
+fn gateupCfg(e: *E, r: Routed, tab: [3]Arg, k2g: Arg, p: [5]Arg, j: i64, cfg: i64, small: bool) !void {
+    try e.ext(if (small) "tf_dsv41_x3gm_v1.gateup32" else "tf_dsv41_x3gm_v1.gateup2", &.{
         r.xg,                                                        r.xu,
         tab[0],                                                      tab[1],
         k2g,                                                         p[0],
@@ -154,8 +158,8 @@ fn gateupCfg(e: *E, r: Routed, tab: [3]Arg, k2g: Arg, p: [5]Arg, j: i64, cfg: i6
 }
 
 /// x3gm.cpp down2(xd, td, k2e, order, pe, poff, pcnt, npass, ticket, svh_d, y, K, N, cfg, use_ticket, tables)
-fn down(e: *E, r: Routed, td: Arg, k2d: Arg, p: [5]Arg, j: i64) !void {
-    try e.ext("tf_dsv41_x3gm_v1.down2", &.{
+fn down(e: *E, r: Routed, td: Arg, k2d: Arg, p: [5]Arg, j: i64, small: bool) !void {
+    try e.ext(if (small) "tf_dsv41_x3gm_v1.down32" else "tf_dsv41_x3gm_v1.down2", &.{
         r.xd,                               td,
         k2d,                                p[0],
         p[1],                               p[2],

@@ -26,8 +26,12 @@ fn hashValue(h: *std.crypto.hash.sha2.Sha256, item: anytype) void {
     switch (@typeInfo(T)) {
         .@"struct" => if (@hasDecl(T, "items")) hashValue(h, item.items()) else {
             inline for (@typeInfo(T).@"struct".field_names) |field| {
-                bytes(h, field);
-                hashValue(h, @field(item, field));
+                // Only an active short plan extends the digest. Existing sessions used the 64-member plan.
+                const include = if (comptime std.mem.eql(u8, field, "pf_gm32")) @field(item, field) else true;
+                if (include) {
+                    bytes(h, field);
+                    hashValue(h, @field(item, field));
+                }
             }
         },
         .pointer => |p| {
@@ -64,4 +68,12 @@ pub fn semantics(item: anytype) [32]u8 {
     var out: [32]u8 = undefined;
     h.final(&out);
     return out;
+}
+
+test "disabled pf_gm32 keeps the original session identity" {
+    const original = semantics(.{ .rows = @as(u32, 512) });
+    const off = semantics(.{ .rows = @as(u32, 512), .pf_gm32 = false });
+    const on = semantics(.{ .rows = @as(u32, 512), .pf_gm32 = true });
+    try std.testing.expectEqualSlices(u8, &original, &off);
+    try std.testing.expect(!std.mem.eql(u8, &original, &on));
 }

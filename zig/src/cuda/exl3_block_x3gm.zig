@@ -75,7 +75,12 @@ pub const v3_variants = [_]V3{
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 4, 4, 8 }, .lean = 0 }, // 8-warp CTAs: 16 warps an SM
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 4, 4, 8 }, .lean = 1 },
     .{ .mats = 1, .xm = 1, .t = .{ 1, 8, 2, 6, 8 }, .lean = 1 },
+    // Only for plans capped at 32. Keep v3Of's 64-member sweep separate.
+    .{ .mats = 2, .xm = 2, .t = .{ 2, 4, 2, 4, 4 }, .lean = 1 },
+    .{ .mats = 1, .xm = 1, .t = .{ 1, 4, 4, 4, 4 }, .lean = 1 },
 };
+
+pub const v3_small = .{ .gu = v3_variants.len - 2, .dn = v3_variants.len - 1 };
 
 pub fn gm3Symbol(comptime v: V3) [:0]const u8 {
     return std.fmt.comptimePrint("_ZN10dsv41_x3gm10gm3_kernelILi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}ELi{d}EEEvNS_4ArgsE", .{ v.mats, v.xm, v.t[0], v.t[1], v.t[2], v.t[3], v.t[4], v.lean });
@@ -84,7 +89,7 @@ pub fn gm3Symbol(comptime v: V3) [:0]const u8 {
 /// v3's variants for one projection: gate / up at one or two inputs (xm), or down.
 pub fn v3Of(mats: u32, xm: u32, out: []usize) []usize {
     var n: usize = 0;
-    for (v3_variants, 0..) |v, i| if (v.mats == mats and v.xm == xm) {
+    for (v3_variants, 0..) |v, i| if (v.mats == mats and v.xm == xm and v.t[1] == 8) {
         out[n] = i;
         n += 1;
     };
@@ -350,4 +355,16 @@ pub fn gmDequant(o: Ops, t: u64, out: u64, K: usize, N: usize, k2: u32) !void {
     a.add(out);
     a.add(int(N));
     try go(o.f.gm_dequant[ki], o.s, .{ K / 16, N / 16, 1 }, 32, 0, false, &a);
+}
+
+test "32-member v3 tiles stay out of 64-member plan sweeps" {
+    for ([_]usize{ v3_small.gu, v3_small.dn }) |i| {
+        const v = v3_variants[i];
+        var indices: [v3_variants.len]usize = undefined;
+        try std.testing.expect(std.mem.indexOfScalar(usize, v3Of(v.mats, v.xm, &indices), i) == null);
+        const shape = gm2Shape(v.mats, v.xm, v.t);
+        try std.testing.expectEqual(@as(u32, 32), v.t[1] * 8);
+        try std.testing.expectEqual(@as(u32, 256), shape.threads);
+        try std.testing.expectEqual(@as(u32, 36864), shape.smem);
+    }
 }

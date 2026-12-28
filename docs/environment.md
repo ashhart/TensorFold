@@ -771,6 +771,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_SESSIONS_DISK_URING` | 0 or 1 (0 keeps the sequential chunk preads; unset or blank: batched reads on one io_uring) |
 | `TF_DSV41_ENGRAM_WARM` | 0 or 1 |
 | `TF_DSV41_STALL_EXIT_S` | whole watchdog seconds from 0 to 18446744073 (unset: no stall watchdog; blank refused) |
+| `TF_DSV41_PF_GM32` | 0 or 1, default 0. Use paired 32-member v3 expert kernels for 1–128 row TP2 EXL3 pieces with GM_V2=1 and GM_V3=1. Larger pieces retain the existing plan. |
 | `TF_DSV41_GM_GU2` | 0 or 1 |
 | `TF_DSV41_PF_4K` | 0 or 1 |
 | `TF_DSV41_PF_4K_MEMORY_OK` | 0 or 1 |

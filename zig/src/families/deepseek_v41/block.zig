@@ -3,7 +3,6 @@
 const std = @import("std");
 const dk = @import("dsv41_kernels");
 const calls = @import("block_calls.zig");
-const config = @import("config.zig");
 const knob_types = @import("knob_types.zig");
 const moe = @import("block_moe.zig");
 const block_prefetch = @import("block_prefetch.zig");
@@ -11,7 +10,7 @@ const float_linear = @import("float_linear.zig");
 const partition = @import("partition.zig");
 const block_attn = @import("block_attn.zig");
 const block_index = @import("block_index.zig");
-const Config = config.Config;
+const Config = @import("config.zig").Config;
 const Arg = calls.Arg;
 const Named = calls.Named;
 const Dt = calls.Dt;
@@ -125,6 +124,7 @@ pub const Options = struct {
     gm_v2: knob_types.GmMode = .off,
     /// TF_DSV41_GM_GU2 (with gm_v2 `one`): a 4,096-row segment's gate / up at the 128-member tile GU2
     gm_gu2: bool = false,
+    pf_gm32: bool = false,
     /// TF_DSV41_INDEX_BUDGET_MIB (bytes): indexer scores + sort keys a launch; past it, row blocks (same bits)
     index_budget: i64 = 256 << 20,
     /// a row-mode program (batch.zig, rowmode.zig): row blocks score the context bucket's keys; no streamed top-k

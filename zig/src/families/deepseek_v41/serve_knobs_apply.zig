@@ -77,6 +77,12 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
         return error.BadKnob;
     }
     if (f.opts.gm_gu2) std.log.scoped(.dsv41).info("x3gm: gate / up at 128-member passes (GU2) in >=3,072-row segments", .{});
+    if (try @import("sys").environment.read(bool, "TF_DSV41_PF_GM32", false)) {
+        const ex = &f.runner.kernels.exl3;
+        f.opts.pf_gm32 = f.opts.world == 2 and f.opts.gm_v2 == .one and !f.opts.pf_tbo and !big and
+            try dk.exl3.gmV3() and ex.gm3[dk.exl3.v3_small.gu].per_sm > 0 and ex.gm3[dk.exl3.v3_small.dn].per_sm > 0;
+        std.log.scoped(.dsv41).info("32-member expert plan available for short segments: {}", .{f.opts.pf_gm32});
+    }
     if (f.opts.pf_overlap_site and f.opts.pf_overlap < 2) {
         std.log.scoped(.dsv41).err("TF_DSV41_PF_OVERLAP_SITE=1 needs TF_DSV41_PF_OVERLAP=2..8 (the pieces it overlaps)", .{});
         return error.BadKnob;
