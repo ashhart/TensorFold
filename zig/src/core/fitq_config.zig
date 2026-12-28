@@ -23,6 +23,8 @@ pub fn matchesOriginal(cfg: @This(), expected: [32]u8) bool {
     }
     out.endObject() catch return false;
     hash.writer.flush() catch return false;
+    if (std.mem.eql(u8, &hash.hasher.peek(), &expected)) return true;
+    hash.hasher.update("\n");
     return std.mem.eql(u8, &hash.hasher.finalResult(), &expected);
 }
 
