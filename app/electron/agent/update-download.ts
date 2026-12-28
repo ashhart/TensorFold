@@ -119,6 +119,23 @@ async function writeResponseBody(
   return { bytes, sha256: hash.digest('hex') }
 }
 
+/** After a newer artifact verifies, best-effort removal of older `vontra-update-*` directories (never symlinks). */
+export async function pruneStaleUpdateDownloads(downloadRoot: string, keepDir: string): Promise<string[]> {
+  const removed: string[] = []
+  const keep = path.resolve(keepDir)
+  const entries = await fs.readdir(downloadRoot, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !entry.name.startsWith('vontra-update-')) continue
+    const target = path.join(downloadRoot, entry.name)
+    if (path.resolve(target) === keep) continue
+    try {
+      await fs.rm(target, { recursive: true, force: true })
+      removed.push(target)
+    } catch { /* best-effort cleanup */ }
+  }
+  return removed
+}
+
 /**
  * Download one artifact whose URL/checksum are bound by a verified manifest signature.
  * Every redirect hop is re-resolved, checked for globally-routable addresses, and socket-pinned.
@@ -177,6 +194,7 @@ export async function downloadVerifiedUpdate(
       partialPath = null
       const finalStat = await fs.lstat(finalPath, { bigint: true })
       if (!finalStat.isFile() || finalStat.isSymbolicLink()) throw new Error('Downloaded update did not become a regular file.')
+      await pruneStaleUpdateDownloads(input.downloadRoot, uniqueDir)
       return {
         path: finalPath,
         finalUrl: current.toString(),

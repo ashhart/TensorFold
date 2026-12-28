@@ -1,6 +1,6 @@
 // Run: jiti electron/agent/slack-live.test.ts
 import assert from 'node:assert/strict'
-import { extractSlackFileRefs, editSlackMessage, isLiveSlackSource, postSlackMessage, validateLiveSlackSource } from './slack-live.ts'
+import { extractSlackFileRefs, editSlackMessage, isLiveSlackSource, isSlackFileUrl, postSlackMessage, validateLiveSlackSource } from './slack-live.ts'
 import { parseLiveSlackId } from './slack-connector.ts'
 import type { SlackSourceConfig } from './types.ts'
 
@@ -75,32 +75,45 @@ console.log('slack-live tests:')
 {
   // A message with a real file: url_private is captured along with name + mimetype. The example
   // host is example.com (never a real Slack host) so the leak scanner stays happy.
-  const refs = extractSlackFileRefs({ files: [{ id: 'F1', name: 'design.pdf', mimetype: 'application/pdf', url_private: 'https://files.example.com/F1/design.pdf' }] })
-  assert.deepEqual(refs, [{ urlPrivate: 'https://files.example.com/F1/design.pdf', name: 'design.pdf', mimetype: 'application/pdf' }])
+  const refs = extractSlackFileRefs({ files: [{ id: 'F1', name: 'design.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.com/F1/design.pdf' }] })
+  assert.deepEqual(refs, [{ urlPrivate: 'https://files.slack.com/F1/design.pdf', name: 'design.pdf', mimetype: 'application/pdf' }])
   ok('extractSlackFileRefs: captures url_private + name + mimetype')
 }
 
 {
   // url_private_download (the force-download variant) wins over url_private when both are present.
-  const refs = extractSlackFileRefs({ files: [{ name: 'a.png', mimetype: 'image/png', url_private: 'https://files.example.com/a-inline.png', url_private_download: 'https://files.example.com/a-dl.png' }] })
-  assert.equal(refs[0].urlPrivate, 'https://files.example.com/a-dl.png')
+  const refs = extractSlackFileRefs({ files: [{ name: 'a.png', mimetype: 'image/png', url_private: 'https://files.slack.com/a-inline.png', url_private_download: 'https://files.slack.com/a-dl.png' }] })
+  assert.equal(refs[0].urlPrivate, 'https://files.slack.com/a-dl.png')
   ok('extractSlackFileRefs: prefers url_private_download over url_private')
 }
 
 {
   // Tombstoned/hidden files and files without a url_private are skipped; duplicates are de-duped.
   const refs = extractSlackFileRefs({ files: [
-    { id: 'F1', mode: 'tombstone', url_private: 'https://files.example.com/F1' },
+    { id: 'F1', mode: 'tombstone', url_private: 'https://files.slack.com/F1' },
     { id: 'F2', name: 'no-url' },
-    { id: 'F3', name: 'dupe.png', mimetype: 'image/png', url_private: 'https://files.example.com/dupe.png' },
-    { id: 'F4', name: 'dupe-again.png', mimetype: 'image/png', url_private: 'https://files.example.com/dupe.png' },
+    { id: 'F3', name: 'dupe.png', mimetype: 'image/png', url_private: 'https://files.slack.com/dupe.png' },
+    { id: 'F4', name: 'dupe-again.png', mimetype: 'image/png', url_private: 'https://files.slack.com/dupe.png' },
   ] })
-  assert.deepEqual(refs.map((r) => r.urlPrivate), ['https://files.example.com/dupe.png'], 'tombstone + url-less skipped, dupes collapsed')
+  assert.deepEqual(refs.map((r) => r.urlPrivate), ['https://files.slack.com/dupe.png'], 'tombstone + url-less skipped, dupes collapsed')
   // No files array / non-message shape => no refs (and never throws).
   assert.deepEqual(extractSlackFileRefs({}), [])
   assert.deepEqual(extractSlackFileRefs(null), [])
   assert.deepEqual(extractSlackFileRefs({ files: 'nope' as unknown as [] }), [])
   ok('extractSlackFileRefs: skips tombstones/url-less, de-dupes, tolerates missing files')
+}
+
+{
+  // The bot token travels with url_private, so only Slack's HTTPS file hosts are kept.
+  for (const url of ['https://files.slack.com/F1/a.png', 'https://acme.slack.com/files/a.png', 'https://slack.com/files/a.png', 'https://FILES.SLACK.COM./a.png']) assert.equal(isSlackFileUrl(url), true, url)
+  for (const url of ['http://files.slack.com/a.png', 'https://files.slack.com.evil.example/a.png', 'https://evilslack.com/a.png', 'https://files.slack.com:8443/a.png', 'https://user:pw@files.slack.com/a.png', 'https://files.example.com/a.png', 'file:///etc/passwd', 'not a url']) assert.equal(isSlackFileUrl(url), false, url)
+  const refs = extractSlackFileRefs({ files: [
+    { name: 'ok.png', url_private: 'https://files.slack.com/ok.png' },
+    { name: 'leak.png', url_private: 'https://attacker.example/collect.png' },
+    { name: 'plain.png', url_private_download: 'http://files.slack.com/plain.png' },
+  ] })
+  assert.deepEqual(refs.map((r) => r.urlPrivate), ['https://files.slack.com/ok.png'])
+  ok('extractSlackFileRefs: drops file URLs outside Slack HTTPS hosts')
 }
 
 // ---- write-path allowlist (postSlackMessage / editSlackMessage) -----------------------

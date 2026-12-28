@@ -223,11 +223,15 @@ export async function runSandboxedCommand(command: string, options: SandboxedCom
   const cwd = prepareSandboxExecutionCwd(hostCwd, profile)
   // Only sandbox-owned package-install scratch is removed after artifact capture.
   const ephemeralCwd = cwd === hostCwd ? null : cwd
+  let privateTmp: string | null = null
   try {
     const baseline = captureSandboxArtifactBaseline(cwd, Date.now(), SANDBOX_PROFILES[profile].allowCwdWrite)
     if (canUseMacSandbox()) {
-      const result = await runShell(['/usr/bin/sandbox-exec', '-p', macSandboxProfile(cwd, profile, [], allowNetwork), commandShell(), ...commandShellArgs(), command], {
+      // Each run gets its own temp dir, so one run cannot read or plant files for the next.
+      privateTmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vontra-sandbox-tmp-')))
+      const result = await runShell(['/usr/bin/sandbox-exec', '-p', macSandboxProfile(cwd, profile, [], allowNetwork, privateTmp), commandShell(), ...commandShellArgs(), command], {
         cwd,
+        tmpDir: privateTmp,
         timeoutMs: options.timeoutMs,
         maxBuffer: options.maxBuffer,
         sandboxed: true,
@@ -289,6 +293,9 @@ export async function runSandboxedCommand(command: string, options: SandboxedCom
     if (ephemeralCwd) {
       try { rmSync(ephemeralCwd, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
     }
+    if (privateTmp) {
+      try { rmSync(privateTmp, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+    }
   }
 }
 
@@ -306,12 +313,12 @@ function prepareSandboxExecutionCwd(hostCwd: string, profile: SandboxProfileId):
   return realpathSync(sandboxCwd)
 }
 
-function runShell(argv: string[], opts: { cwd: string; timeoutMs?: number; maxBuffer?: number; sandboxed: boolean; profile: SandboxedCommandResult['profile']; implementation: SandboxedCommandResult['implementation']; signal?: AbortSignal }): Promise<SandboxedCommandResult> {
+function runShell(argv: string[], opts: { cwd: string; timeoutMs?: number; maxBuffer?: number; sandboxed: boolean; profile: SandboxedCommandResult['profile']; implementation: SandboxedCommandResult['implementation']; signal?: AbortSignal; tmpDir?: string }): Promise<SandboxedCommandResult> {
   return new Promise((resolve) => {
     const [cmd, ...args] = argv
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
-      env: sandboxCommandEnv(opts.cwd),
+      env: sandboxCommandEnv(opts.cwd, opts.tmpDir),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })
@@ -490,15 +497,16 @@ function patchLines(text: string): string[] {
   return lines
 }
 
-export function sandboxCommandEnv(cwd: string): NodeJS.ProcessEnv {
+export function sandboxCommandEnv(cwd: string, tmpDir?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
     SHELL: commandShell(),
     HOME: cwd,
-    TMPDIR: process.env.TMPDIR || os.tmpdir(),
+    TMPDIR: tmpDir || process.env.TMPDIR || os.tmpdir(),
     LANG: process.env.LANG || 'C.UTF-8',
     LC_ALL: process.env.LC_ALL || process.env.LANG || 'C.UTF-8',
   }
+  if (tmpDir) { env.TMP = tmpDir; env.TEMP = tmpDir }
   return env
 }
 

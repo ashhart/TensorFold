@@ -217,6 +217,15 @@ async function resolveUserName(token: string, userId: string, cache: Map<string,
   }
 }
 
+/** Whether a file URL may carry the bot token: HTTPS, default port, slack.com or a subdomain (files.slack.com). */
+export function isSlackFileUrl(raw: string): boolean {
+  let url: URL
+  try { url = new URL(raw) } catch { return false }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  return host === 'slack.com' || host.endsWith('.slack.com')
+}
+
 // Pull file attachment refs off a raw Slack message. The live API attaches a `files` array where
 // each file exposes `url_private` (an AUTHENTICATED URL needing the bot token as a Bearer header)
 // plus name + mimetype. We carry url_private (NOT the thumbnails) so the host can download the
@@ -229,7 +238,8 @@ export function extractSlackFileRefs(raw: Record<string, unknown> | null | undef
   for (const f of files) {
     if (f?.mode === 'tombstone' || f?.mode === 'hidden_by_limit') continue
     const urlPrivate = typeof f?.url_private_download === 'string' ? f.url_private_download : typeof f?.url_private === 'string' ? f.url_private : null
-    if (!urlPrivate || seen.has(urlPrivate)) continue
+    // The bot token goes with this URL, so only Slack's own HTTPS file hosts are kept.
+    if (!urlPrivate || seen.has(urlPrivate) || !isSlackFileUrl(urlPrivate)) continue
     seen.add(urlPrivate)
     out.push({
       urlPrivate,

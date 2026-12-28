@@ -38,6 +38,8 @@ async function main() {
     assert.equal(manifest.latest.assets[0].arch, 'arm64')
     assert.match(manifest.latest.releaseNotes, /Update checks are safer/)
     assert.equal(manifest.latest.releaseNotesUrl, 'https://example.com/vontra/0.2.0')
+    const validity = Date.parse(manifest.latest.expiresAt) - Date.parse(manifest.latest.publishedAt)
+    assert.equal(validity, 60 * 24 * 60 * 60 * 1000, 'manifests carry a signed 60-day expiry by default')
     assert.equal(manifest.latest.signature, undefined, 'explicit dev manifest is visibly unsigned')
 
     const zip = path.join(tmp, 'TensorFold-Studio-0.2.0-arm64.zip')

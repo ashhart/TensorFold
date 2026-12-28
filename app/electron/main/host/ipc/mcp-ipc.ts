@@ -6,7 +6,7 @@ import { store } from '../../state'
 import { auditEvent, requireSecurityRole } from '../audit'
 import { handle } from '../ipc'
 import { persistMcpServers } from '../persistence'
-import { requireNativeConfirmation, type ConfirmSensitiveAction } from '../sensitive-confirmation'
+import { requireNativeConfirmation, type ConfirmSensitiveAction, type NativeConfirmationRequest } from '../sensitive-confirmation'
 export { mcpSpawnFingerprint } from '../../../agent/mcp-client'
 
 export interface McpIpcDeps {
@@ -25,12 +25,7 @@ export function registerMcpIpc(deps: McpIpcDeps) {
     const config = normalizeServerConfig(stored)
     const fingerprint = mcpSpawnFingerprint(config)
     if (confirmedSpawnFingerprints.get(id) !== fingerprint) {
-      await requireNativeConfirmation(confirmSensitiveAction, {
-        title: 'Start MCP server',
-        message: `Start the MCP server "${config.name}"?`,
-        detail: launchDetails(config),
-        confirmLabel: 'Start server',
-      })
+      await requireNativeConfirmation(confirmSensitiveAction, mcpLaunchConfirmation(config))
     }
     const current = store.mcpServers.find((server) => server.id === id)
     if (!current || mcpSpawnFingerprint(normalizeServerConfig(current)) !== fingerprint) {
@@ -109,6 +104,16 @@ handle('mcp:testTool', async (_e, { callName, args }: { callName: string; args?:
   return mcpHost.callTool(callName, args ?? {})
 })
 
+}
+
+/** The native prompt shown before a saved MCP server is launched, manually or at startup. */
+export function mcpLaunchConfirmation(config: McpServerConfig): NativeConfirmationRequest {
+  return {
+    title: 'Start MCP server',
+    message: `Start the MCP server "${config.name}"?`,
+    detail: launchDetails(config),
+    confirmLabel: 'Start server',
+  }
 }
 
 function launchDetails(config: McpServerConfig): string {

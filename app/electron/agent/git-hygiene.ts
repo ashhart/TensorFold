@@ -3,6 +3,7 @@ import path from 'node:path'
 import { exec } from 'node:child_process'
 import { atomicWriteWorkspaceFile, workspaceContentSha256 } from './atomic-file-write'
 import { readHygieneFile } from './git-hygiene-files'
+import { hostGitEnvForWorkspace } from './host-git-env'
 import type { GitHygieneFinding, GitHygieneKind, GitHygieneReport, GitHygieneSanitizeResult, GitHygieneSeverity, GitHygieneSource } from './types'
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'dist-electron', '.next', 'build', '.cache', 'vendor', '.venv', '.turbo', 'coverage'])
@@ -28,8 +29,11 @@ const SENSITIVE_FILENAME_RE = /(^|\/)(?:\.env(?:\.[\w.-]+)?|id_rsa|id_dsa|id_ecd
 const RESERVED_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.net', 'example.test', 'localhost', 'test.invalid', 'invalid.test'])
 const PLACEHOLDER_PATH_USERS = new Set(['example', 'demo', 'sample', 'placeholder', 'test'])
 
-function shell(cmd: string, cwd: string, timeout = 30_000): Promise<string> {
-  return new Promise((resolve) => exec(cmd, { cwd, timeout, maxBuffer: 40 * 1024 * 1024 }, (err, stdout) => resolve(err ? '' : (stdout || ''))))
+async function shell(cmd: string, cwd: string, timeout = 30_000): Promise<string> {
+  // History scans run host git: a failed config inspection is treated like a failed command.
+  const env = await hostGitEnvForWorkspace(cwd).catch(() => null)
+  if (!env) return ''
+  return new Promise((resolve) => exec(cmd, { cwd, timeout, maxBuffer: 40 * 1024 * 1024, env }, (err, stdout) => resolve(err ? '' : (stdout || ''))))
 }
 
 function qq(value: string): string {

@@ -136,7 +136,7 @@
   "This model is unavailable. Check Models or this bot’s configuration; your draft is still here.": "このモデルは利用できません。「モデル」またはボット構成を確認してください。下書きは残っています。",
   "This needs granted Calendar write access and a calendar where your account is an owner or writer.": "Calendar の書き込み権限と、このアカウントが所有者または編集者であるカレンダーが必要です。",
   "This new profile takes effect when you choose Save &amp; apply.": "「保存して適用」を選ぶと新しいプロファイルが有効になります。",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s": "TensorFold ホストが提供するページです。ホストの次の画面からリンクかコードを貼り付けてください：",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s": "TensorFold ホストが提供するページです。ホストの次の画面からリンクかコードを貼り付けてください：",
   "This project is local-only, but no local providers are configured.": "このプロジェクトはローカル限定ですが、ローカルプロバイダーが未設定です。",
   "This project is marked for Orchestrator execution. Remote rooms and missions use the selected host when remote routing is enabled.": "このプロジェクトは Orchestrator 実行です。リモートルーティングが有効なら選択ホストでルームとミッションを実行します。",
   "This records your review; it never resends a message or repeats an action.": "これはレビューの記録のみです。メッセージの再送や操作の繰り返しはしません。",

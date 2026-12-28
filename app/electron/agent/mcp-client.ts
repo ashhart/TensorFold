@@ -1,7 +1,7 @@
 import { StringDecoder } from 'node:string_decoder'
 import { isMcpEnvelope, isRecord } from './mcp-envelope'
 import { normalizeTool, normalizeMcpResource, normalizeMcpPrompt, formatToolResult } from './mcp-catalog'
-import { normalizeServerConfig, verifyConfiguredManifest, mcpSignatureRequired, mcpSpawnSpec, commandProvenance, mcpSpawnFingerprint } from './mcp-process'
+import { normalizeServerConfig, verifyConfiguredManifest, mcpSignatureRequired, mcpSpawnSpec, commandProvenance, mcpSpawnFingerprint, connectApprovedAutoStart, type McpAutoStartApproval } from './mcp-process'
 export { normalizeMcpResource, normalizeMcpPrompt } from './mcp-catalog'
 export { normalizeServerConfig, createMcpServer, verifyConfiguredManifest, mcpSpawnSpec, canonicalMcpManifest, splitShellArgs, mcpSpawnFingerprint } from './mcp-process'
 export type { McpSpawnSpec, McpSpawnSpecOptions } from './mcp-process'
@@ -93,8 +93,8 @@ export class McpHost {
     return this.snapshot().tools
   }
 
-  async connectEnabled() {
-    await Promise.all(this.configs.filter((config) => config.enabled && config.autoConnect).map((config) => this.connect(config.id).catch(() => null)))
+  async connectEnabled(approve?: McpAutoStartApproval) {
+    await connectApprovedAutoStart(this.configs, (id, fingerprint) => this.connect(id, fingerprint), approve)
   }
 
   async connect(id: string, expectedFingerprint?: string): Promise<McpServerRuntime> {

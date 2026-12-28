@@ -18,5 +18,6 @@ try {
   assert.equal(settings.get('commit.gpgSign'), 'false')
   assert.equal(settings.get('core.fsmonitor'), 'false')
   assert.equal(settings.get('core.hooksPath'), '/dev/null')
+  assert.equal(settings.get('safe.bareRepository'), 'explicit')
 } finally { await fs.rm(root, { recursive: true, force: true }) }
 console.log('host Git filter isolation tests passed')

@@ -14,7 +14,9 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
 const lookup = async () => [{ address: '93.184.216.34', family: 4 }]
 
-function signedJsonRelease<T extends Record<string, unknown>>(release: T): T & { signature: string } {
+function signedJsonRelease<T extends Record<string, unknown>>(input: T): T & { signature: string } {
+  // Signed manifests carry a signed publish time; fixtures that set their own keep it.
+  const release = { publishedAt: new Date().toISOString(), ...input }
   return { ...release, signature: sign(null, Buffer.from(canonicalJson(release)), privateKey).toString('base64') }
 }
 
