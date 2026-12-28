@@ -127,3 +127,32 @@ test "Residency rollback: promotion rollback respects a file evicted by a commit
 test "Residency rollback: promotion rollback preserves a file still in the Disk registry" {
     try run(false);
 }
+
+test "idle chats with a hot shared prefix evict the least recently used leaf" {
+    var pool = try pm.Pool.init(a, .{ .families = &fams, .page = 4 }, 64, 1, 0);
+    defer pool.deinit();
+    var host = try ps.HostPool.init(a, &pool);
+    defer host.deinit();
+    var bounds: [4]Bound = @splat(.{});
+    var s = try sm.Store.init(a, std.testing.io, &pool, host.store(), null, .{ .chats = 1 });
+    defer s.deinit();
+    const slot = try pool.newSlot(8);
+    defer _ = slot.releaseAll() catch {};
+    var ids: [4]u32 = undefined;
+    for ([_][]const i32{ &.{1}, &.{ 1, 2 }, &.{ 1, 3 }, &.{ 1, 4 } }, 0..) |tokens, i| {
+        // Restore the shared prefix after touching one sibling, then force eviction of the older leaf.
+        if (i == 3) {
+            _ = try s.restoreRam(ids[1], slot);
+            _ = try slot.releaseAll();
+            _ = try s.restoreRam(ids[0], slot);
+        }
+        try slot.ensure(tokens.len);
+        ids[i] = (try s.save(slot, bounds[i].value(), tokens, 7, 0)).?;
+        _ = try slot.releaseAll();
+    }
+    try std.testing.expectEqual(@as(u32, 2), s.resident().chats);
+    try std.testing.expectEqual(@as(usize, 0), bounds[0].released); // shared
+    try std.testing.expectEqual(@as(usize, 0), bounds[1].released); // revisited
+    try std.testing.expectEqual(@as(usize, 1), bounds[2].released); // oldest
+    try std.testing.expectEqual(@as(usize, 0), bounds[3].released); // new
+}

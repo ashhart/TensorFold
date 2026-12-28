@@ -497,7 +497,8 @@ pub const Store = struct {
     const Chat = struct { leaf: u32, recency: u64 };
 
     fn chatLess(_: void, a: Chat, b: Chat) bool {
-        return a.recency < b.recency or (a.recency == b.recency and a.leaf < b.leaf);
+        // A shared prefix can tie recency scores. Stable sorting preserves the oldest-first walk on ties.
+        return a.recency < b.recency;
     }
 
     /// A chat is live while a slot maps its leaf's first page.
