@@ -280,17 +280,19 @@ pub fn executePull(a: Allocator, io: std.Io, out: ?*std.Io.Writer, src: Source, 
         const re = t.findRate(r2) orelse return error.RateNotAvailable;
         const rp = try plan.planTensorRanges(a, t, re, o.node);
         const w_bytes = try fetchOrResumeWeights(&tr, parts_dir, t.name, re, rp, o.node);
-        const sc_bytes = try tr.fetchRanges(re.shard, rp.scales, rp.scales_total);
-        if (rp.slice.isFull()) _ = try plan.verifyHash(sc_bytes, re.scales_xxh64);
+        // scales, su and sv are fetched whole (2 bytes a block, column or row), so every node checks them by hash
+        const sc_whole = try tr.fetchRange(re.shard, re.scales_byte_off, re.scales_bytes);
+        _ = try plan.verifyHash(sc_whole, re.scales_xxh64);
+        const sc_bytes = try plan.localScales(a, sc_whole, rp.slice);
         const su_bytes: []const u8 = if (rp.su) |sr| blk: {
-            const b = try tr.fetchRange(re.shard, sr.off, sr.len);
-            if (rp.slice.bc0 == 0 and rp.slice.bc1 == rp.slice.nbc_total) _ = try plan.verifyHash(b, re.su_xxh64);
-            break :blk b;
+            const whole = try tr.fetchRange(re.shard, re.su_byte_off.?, re.su_bytes);
+            _ = try plan.verifyHash(whole, re.su_xxh64);
+            break :blk try plan.cut(whole, sr.off - re.su_byte_off.?, sr.len);
         } else &.{};
         const sv_bytes: []const u8 = if (rp.sv) |sr| blk: {
-            const b = try tr.fetchRange(re.shard, sr.off, sr.len);
-            if (rp.slice.br0 == 0 and rp.slice.br1 == rp.slice.nbr_total) _ = try plan.verifyHash(b, re.sv_xxh64);
-            break :blk b;
+            const whole = try tr.fetchRange(re.shard, re.sv_byte_off.?, re.sv_bytes);
+            _ = try plan.verifyHash(whole, re.sv_xxh64);
+            break :blk try plan.cut(whole, sr.off - re.sv_byte_off.?, sr.len);
         } else &.{};
         const local_rb: ?[]const u8 = if (re.per_rowblk_rate) re.rowblk_rates[rp.slice.br0..rp.slice.br1] else null;
         try shard_items.append(a, .{
@@ -349,7 +351,7 @@ fn fetchVerifiedFile(tr: *Transport, out_dir: []const u8, parts_dir: []const u8,
     const cwd = std.Io.Dir.cwd();
     const dst = try std.fs.path.join(tr.a, &.{ out_dir, fe.filename });
     if (try hashFileOnDisk(tr.a, tr.io, dst, fe.bytes)) |existing_hash| {
-        if (fe.xxh64 == null or existing_hash == fe.xxh64.?) {
+        if (fe.xxh64 != null and existing_hash == fe.xxh64.?) {
             tr.stats.resumed_bytes += fe.bytes;
             return;
         }
@@ -361,10 +363,14 @@ fn fetchVerifiedFile(tr: *Transport, out_dir: []const u8, parts_dir: []const u8,
         cwd.deleteFile(tr.io, part) catch {};
         return error.SizeMismatch;
     }
-    if (fe.xxh64) |exp| if (res.hash != exp) {
+    const exp = fe.xxh64 orelse {
+        cwd.deleteFile(tr.io, part) catch {};
+        return error.ChecksumMissing;
+    };
+    if (res.hash != exp) {
         cwd.deleteFile(tr.io, part) catch {};
         return error.ChecksumMismatch;
-    };
+    }
     try cwd.rename(part, cwd, dst, tr.io);
 }
 

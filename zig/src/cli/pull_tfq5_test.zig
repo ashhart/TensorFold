@@ -10,20 +10,20 @@ fn makeFilled(a: std.mem.Allocator, len: usize, seed: u8) ![]u8 {
     return buf;
 }
 
-const FixtureRepo = struct {
+pub const FixtureRepo = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     q_r6_words: []u8,
     d_r6_words: []u8,
     m_words: []u8,
 
-    fn deinit(self: *FixtureRepo) void {
+    pub fn deinit(self: *FixtureRepo) void {
         self.tmp.cleanup();
     }
 };
 
 /// Builds a synthetic multi-tier TFQ5 repo (rates 4/6/8 + FLAG_PER_ROWBLK_RATE mixed [4,8]) with `tfq_profiles.json`.
-fn buildFixtureRepo(a: std.mem.Allocator, io: std.Io) !FixtureRepo {
+pub fn buildFixtureRepo(a: std.mem.Allocator, io: std.Io) !FixtureRepo {
     var tmp = std.testing.tmpDir(.{});
     errdefer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -566,4 +566,8 @@ test "security: TFQ5 validates Content-Range start on 206 and checks tfq_profile
     var err3: std.Io.Writer.Allocating = .init(a);
     const c3 = try pull_tfq5.run(a, io, &out3.writer, &err3.writer, &env, "Org/Tfq", .{ .profile = "2.0b", .dir = try std.fs.path.join(a, &.{ fx.root, "out_http_ok" }) });
     try std.testing.expectEqual(@as(u8, 0), c3);
+}
+
+test {
+    _ = @import("pull_tfq5_hash_test.zig");
 }
