@@ -34,6 +34,7 @@ pub const DConfig = struct {
     pub fn parse(gpa: std.mem.Allocator, text: []const u8) !DConfig {
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
         defer parsed.deinit();
+        if (parsed.value != .object) return error.BadField;
         const top = parsed.value.object;
         const arch = if (top.get("architectures")) |a| (if (a == .array and a.array.items.len > 0 and a.array.items[0] == .string) a.array.items[0].string else "") else "";
         if (!std.mem.eql(u8, arch, "DFlash2DraftModel")) return error.NotDFlash2;
@@ -44,14 +45,14 @@ pub const DConfig = struct {
             .layers = try need(top, "num_hidden_layers"),
             .heads = try need(top, "num_attention_heads"),
             .kv_heads = try need(top, "num_key_value_heads"),
-            .head_dim = int(top, "head_dim") orelse return error.MissingField,
+            .head_dim = try need(top, "head_dim"),
             .eps = num(top.get("rms_norm_eps") orelse return error.MissingField),
             .theta = 0,
-            .window = int(top, "sliding_window") orelse 2048,
+            .window = try int(top, "sliding_window") orelse 2048,
             .block = try pick(df, top, "block_size"),
             .mask_id = try pick(df, top, "mask_token_id"),
-            .conv_k = pickOr(df, top, "conv_kernel_size", 2),
-            .conv_g = pickOr(df, top, "conv_group_size", 16),
+            .conv_k = try pickOr(df, top, "conv_kernel_size", 2),
+            .conv_g = try pickOr(df, top, "conv_group_size", 16),
             .sel_rank = try pick(df, top, "selector_rank"),
             .sel_k = try pick(df, top, "selector_top_k"),
             .out_mult = pickNum(df, top, "output_multiplier", 1.0),
@@ -70,14 +71,17 @@ pub const DConfig = struct {
         const causal = if (top.get("is_causal")) |v| (v == .bool and v.bool) else true;
         if (causal) return error.CausalDrafter;
         const lt = top.get("layer_types") orelse return error.LayerPattern;
-        if (lt.array.items.len != c.layers) return error.LayerPattern;
-        for (lt.array.items) |t| if (!std.mem.eql(u8, t.string, "sliding_attention")) return error.LayerPattern;
+        if (lt != .array or lt.array.items.len != c.layers) return error.LayerPattern;
+        for (lt.array.items) |t| if (t != .string or !std.mem.eql(u8, t.string, "sliding_attention")) return error.LayerPattern;
         if (pickNum(df, top, "input_embedding_scale", 1.0) != 1.0) return error.Unsupported;
-        if (pickOr(df, top, "tap_shift", 0) != 0) return error.Unsupported; // DFlash2: hidden_states[id + 1] = layer id's output
+        const shift = try pickOr(df, top, "tap_shift", 0);
+        if (shift != 0) return error.Unsupported; // DFlash2: hidden_states[id + 1] = layer id's output
         const ids = (if (df) |d| d.get("target_layer_ids") else null) orelse top.get("target_layer_ids") orelse return error.MissingField;
+        if (ids != .array) return error.BadField;
         for (ids.array.items) |v| {
             if (c.ntaps == c.taps.len) return error.TooManyTaps;
-            c.taps[c.ntaps] = @intCast(v.integer);
+            if (v != .integer or v.integer < 0) return error.BadField;
+            c.taps[c.ntaps] = std.math.cast(usize, v.integer) orelse return error.BadField;
             if (c.ntaps > 0 and c.taps[c.ntaps] <= c.taps[c.ntaps - 1]) return error.TapsOutOfOrder;
             c.ntaps += 1;
         }
@@ -86,7 +90,7 @@ pub const DConfig = struct {
         if (c.sel_k != 16) return error.SelectorTopK; // dfl_walk: a warp a candidate, 16 warps
         if (c.block < 2 or c.block > 16) return error.BlockSize;
         if (c.conv_k == 0 or c.conv_k > c.block or c.conv_k > 4) return error.ConvKernel;
-        if (c.hidden % c.conv_g != 0) return error.ConvGroups;
+        if (c.conv_g == 0 or c.hidden % c.conv_g != 0) return error.ConvGroups;
         if (c.sel_rank % 32 != 0 or c.sel_rank > 1024) return error.SelectorRank;
         return c;
     }
@@ -148,12 +152,16 @@ fn str(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
     const v = o.get(k) orelse return null;
     return if (v == .string) v.string else null;
 }
-fn int(o: std.json.ObjectMap, k: []const u8) ?usize {
+/// An integer key as usize; absent or another JSON kind is null, a negative or oversized integer is refused.
+fn int(o: std.json.ObjectMap, k: []const u8) !?usize {
     const v = o.get(k) orelse return null;
-    return if (v == .integer) @intCast(v.integer) else null;
+    if (v != .integer) return null;
+    return std.math.cast(usize, v.integer) orelse error.BadField;
 }
+/// A required size: a positive integer (a zero would divide below).
 fn need(o: std.json.ObjectMap, k: []const u8) !usize {
-    return int(o, k) orelse error.MissingField;
+    const n = try int(o, k) orelse return error.MissingField;
+    return if (n == 0) error.BadField else n;
 }
 fn num(v: std.json.Value) f64 {
     return switch (v) {
@@ -168,13 +176,13 @@ fn boolean(o: std.json.ObjectMap, k: []const u8) bool {
     return v == .bool and v.bool;
 }
 /// dflash_config->key first, then the top level (the reference's _draft_value).
-fn pickOr(df: ?std.json.ObjectMap, top: std.json.ObjectMap, k: []const u8, default: usize) usize {
-    if (df) |d| if (int(d, k)) |v| return v;
-    return int(top, k) orelse default;
+fn pickOr(df: ?std.json.ObjectMap, top: std.json.ObjectMap, k: []const u8, default: usize) !usize {
+    if (df) |d| if (try int(d, k)) |v| return v;
+    return try int(top, k) orelse default;
 }
 fn pick(df: ?std.json.ObjectMap, top: std.json.ObjectMap, k: []const u8) !usize {
-    if (df) |d| if (int(d, k)) |v| return v;
-    return int(top, k) orelse error.MissingField;
+    if (df) |d| if (try int(d, k)) |v| return v;
+    return try int(top, k) orelse error.MissingField;
 }
 fn pickNum(df: ?std.json.ObjectMap, top: std.json.ObjectMap, k: []const u8, default: f64) f64 {
     if (df) |d| if (d.get(k)) |v| return num(v);
@@ -226,6 +234,35 @@ test "DConfig.parse refuses what the drafter does not wire" {
         defer a.free(t);
         try std.testing.expect(std.meta.isError(DConfig.parse(a, t)));
     }
+}
+
+test "DConfig.parse checks JSON kinds before reading them and integer ranges before casting" {
+    const a = std.testing.allocator;
+    const bad = [_][2][]const u8{
+        .{ "[1, 16, 30, 44, 59]", "[-1, 16, 30, 44, 59]" },
+        .{ "[1, 16, 30, 44, 59]", "[1.5, 16]" },
+        .{ "[1, 16, 30, 44, 59]", "59" },
+        .{ "\"num_key_value_heads\": 8", "\"num_key_value_heads\": 0" },
+        .{ "\"conv_group_size\": 16", "\"conv_group_size\": -16" },
+        .{ "\"sliding_window\": 2048", "\"sliding_window\": -1" },
+    };
+    for (bad) |b| {
+        const t = try std.mem.replaceOwned(u8, a, fixture, b[0], b[1]);
+        defer a.free(t);
+        try std.testing.expect(!std.mem.eql(u8, t, fixture));
+        try std.testing.expectError(error.BadField, DConfig.parse(a, t));
+    }
+    const kinds = [_][2][]const u8{
+        .{ "\"conv_group_size\": 16", "\"conv_group_size\": 0" },
+        .{ "[\"sliding_attention\", \"sliding_attention\",", "[1, \"sliding_attention\"," },
+        .{ "\"layer_types\": [", "\"layer_types\": 5, \"lt\": [" },
+    };
+    for (kinds) |b| {
+        const t = try std.mem.replaceOwned(u8, a, fixture, b[0], b[1]);
+        defer a.free(t);
+        try std.testing.expect(std.meta.isError(DConfig.parse(a, t)));
+    }
+    try std.testing.expectError(error.BadField, DConfig.parse(a, "[]"));
 }
 
 test "drafter cuts at TP=2 sit on 128-column blocks" {

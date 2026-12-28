@@ -176,11 +176,11 @@ fn parseQuant(obj: std.json.ObjectMap) !?Quant {
 fn addEos(c: *Config, v: std.json.Value) void {
     switch (v) {
         .integer => |n| {
-            if (n >= 0) pushEos(c, @intCast(n));
+            if (std.math.cast(u32, n)) |id| pushEos(c, id);
         },
         .array => |arr| {
             for (arr.items) |it| {
-                if (it == .integer and it.integer >= 0) pushEos(c, @intCast(it.integer));
+                if (it == .integer) if (std.math.cast(u32, it.integer)) |id| pushEos(c, id);
             }
         },
         else => {},
@@ -252,4 +252,7 @@ test "Config.parse reads Muse Glimmer 1.5 30B config" {
     try std.testing.expectEqual(@as(f32, 500000.0), c.rope_theta[0]);
     try std.testing.expectEqual(@as(f32, 0.0), c.rope_theta[3]);
     try std.testing.expectEqualSlices(u32, &.{ 200001, 200008 }, c.eos[0..c.eos_len]);
+    // ids outside u32 are skipped like negative ones, never cast
+    const odd = try Config.parse(std.testing.allocator, sample, "{\"eos_token_id\": [-1, 4294967296, 200008]}");
+    try std.testing.expectEqualSlices(u32, &.{ 200001, 200008 }, odd.eos[0..odd.eos_len]);
 }

@@ -33,6 +33,7 @@ test "refusals: another activation, M-RoPE sections not spanning the head, biase
     const cases = [_][3][]const u8{
         .{ "\"activation_function\": \"gelu\"", "\"activation_function\": \"relu\"", "UnsupportedQwen3AsrConfig" },
         .{ "[24, 20, 20]", "[24, 20, 16]", "UnsupportedQwen3AsrRotary" },
+        .{ "[24, 20, 20]", "[9223372036854775807, 9223372036854775807, 2]", "BadQwen3AsrConfig" }, // a sum past usize
         .{ "\"attention_bias\": false", "\"attention_bias\": true", "UnsupportedQwen3AsrConfig" },
         .{ "\"num_mel_bins\": 128", "\"num_mel_bins\": 80", "UnsupportedQwen3AsrGeometry" },
         .{ "\"n_window\": 50", "\"n_window\": 40", "UnsupportedQwen3AsrGeometry" },
