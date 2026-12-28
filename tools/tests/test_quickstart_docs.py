@@ -439,7 +439,7 @@ def test_all_documented_command_forms_validate_against_zig_parsers() -> None:
                 seen_forms.add("quoted_archive_posix")
             elif exe == "tensorfold":
                 seen_forms.add(f"bare:{args[0]}")
-    for expected in ("windows_exe", "source_build_posix", "quoted_archive_posix", "bare:start", "bare:setup", "bare:fit", "bare:chat", "bare:mcp"):
+    for expected in ("windows_exe", "source_build_posix", "bare:start", "bare:setup", "bare:fit", "bare:chat", "bare:mcp"):
         assert expected in seen_forms, f"expected documented command form was not examined: {expected!r}"
 
 
@@ -504,7 +504,9 @@ def test_archive_path_and_persistent_hero_workflow_contracts() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     quickstart = (ROOT / "docs/quickstart.md").read_text(encoding="utf-8")
     path_export = 'export PATH="$HOME/.local/bin:$PATH"'
-    assert 'ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"' in readme
+    assert 'sh install.sh --version "$V" --modify-path' in readme
+    assert 'packaging/install.sh' in readme
+    assert 'sh install.sh --version "$V" --modify-path' in quickstart
     for name, doc in (("README.md", readme), ("docs/quickstart.md", quickstart)):
         t1 = _extract_terminal_block(doc, "Terminal 1")
         t2 = _extract_terminal_block(doc, "Terminal 2")
