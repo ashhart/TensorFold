@@ -76,54 +76,8 @@ const Host = struct {
         const limits = pic.effectiveLimits();
         try limits.fits(rgb.width, rgb.height);
 
-        const size = try family.vision.smartResize(vc, @intCast(rgb.height), @intCast(rgb.width), max_tokens);
-        const th = size[0];
-        const tw = size[1];
-        const gh = th / vc.patch_size;
-        const gw = tw / vc.patch_size;
-        const merge = vc.spatial_merge_size;
-        const tokens = (gh / merge) * (gw / merge);
-
-        const resized = try pic.resample.resize(a, .torch, .of(rgb.pixels, rgb.width, rgb.height), tw, th);
-        defer a.free(resized);
-        const lut = pic.normalize.table(.fused, 1.0 / 255.0, vc.mean, vc.std_dev);
-
-        const pw = vc.patchWidth();
-        const ps = vc.patch_size;
-        const temp = vc.temporal_patch_size;
-        const pixels = try a.alloc(f32, @as(usize, gh) * gw * pw);
-        var p_idx: usize = 0;
-        for (0..gh / merge) |bh| {
-            for (0..gw / merge) |bw| {
-                for (0..merge) |mh| {
-                    for (0..merge) |mw| {
-                        const py = bh * merge + mh;
-                        const px = bw * merge + mw;
-                        var dst_i: usize = p_idx * pw;
-                        for (0..3) |ch| {
-                            for (0..temp) |_| {
-                                for (0..ps) |y| {
-                                    for (0..ps) |x| {
-                                        const v = resized[((py * ps + y) * tw + px * ps + x) * 3 + ch];
-                                        pixels[dst_i] = lut[ch][v];
-                                        dst_i += 1;
-                                    }
-                                }
-                            }
-                        }
-                        p_idx += 1;
-                    }
-                }
-            }
-        }
-        const bhash = pic.identity.ofBytes(0x474C3534, bytes);
-        return .{
-            .pixels = pixels,
-            .gh = gh,
-            .gw = gw,
-            .tokens = tokens,
-            .hash = pic.identity.withGrid(bhash, .{ gh, gw }),
-        };
+        const p = try pic.glm5_next.prepare(a, rgb, pic.identity.ofBytes(0x474C3534, bytes), .{ .resize = .torch, .values = .fused, .mean = vc.mean, .std = vc.std_dev, .min_tokens = vc.min_image_tokens, .max_tokens = @min(max_tokens, vc.max_image_tokens) });
+        return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
     }
 
     fn healthy(ptr: *anyopaque) bool {
@@ -184,6 +138,11 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     }
     const streams = requestedLanes(o);
     const load_vision = try api.visionGate(o.vision != null, c.vision != null);
+    if (load_vision) {
+        const vc = c.vision.?;
+        const next = tf.picture.glm5_next; // the one patch layout prepareImage cuts
+        if (vc.patch_size != next.patch or vc.spatial_merge_size != next.merge or vc.temporal_patch_size != next.temporal or vc.in_channels != 3) return error.UnsupportedGlmLoopShape;
+    }
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa, .io = io };
