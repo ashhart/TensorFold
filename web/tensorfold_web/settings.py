@@ -125,6 +125,8 @@ def validate(patch: dict) -> dict:
         elif key == "extra_args":
             if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
                 raise ValueError("extra_args must be a list of strings")
+            if len(value) > 64 or any(len(a) > 1024 or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in a) for a in value):
+                raise ValueError("extra_args takes at most 64 one-line values without control characters")
             from . import native  # whatever engine runs them: TensorFold Web sets these itself
 
             for a in value:
@@ -142,9 +144,15 @@ def _engine_url(value: object) -> str:
 
     if not isinstance(value, str) or not value.startswith(("http://", "https://")):
         raise ValueError("engine_url must start with http:// or https://")
+    if len(value) > 2048 or any(ord(ch) <= 0x20 or ord(ch) == 0x7f or not ch.isascii() for ch in value):
+        raise ValueError("engine_url must be one line of plain ASCII, without spaces or control characters")
     parts = urlsplit(value)
     if not parts.hostname:
         raise ValueError("engine_url needs a host, such as http://spark.local:8080")
+    if not re.fullmatch(r"[a-z0-9._-]+|[0-9a-f:.]+", parts.hostname):
+        raise ValueError("engine_url's host must be a name or an IP address, such as http://spark.local:8080")
+    if "?" in value or "#" in value or not re.fullmatch(r"[A-Za-z0-9._~/-]*", parts.path):
+        raise ValueError("engine_url takes a scheme, host, port and plain path only, such as http://spark.local:8080")
     if parts.username or parts.password:
         raise ValueError("engine_url must not carry a user or password: put the key in the API key field")
     try:
@@ -196,7 +204,12 @@ def load() -> Settings:
         return Settings()
     if not isinstance(data, dict):
         return Settings()
-    return Settings(**{k: v for k, v in data.items() if k in Settings.__dataclass_fields__})
+    s = Settings(**{k: v for k, v in data.items() if k in Settings.__dataclass_fields__})
+    try:
+        _engine_url(s.engine_url)                       # checked as the settings API checks it; kept as saved
+    except ValueError:                                  # a file edited by hand: the default address, not a broken one
+        s.engine_url = Settings().engine_url
+    return s
 
 
 def secure_config_dir() -> Path:
