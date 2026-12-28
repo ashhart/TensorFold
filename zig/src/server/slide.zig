@@ -92,7 +92,7 @@ pub fn learn(srv: *Server, conn: *Conn, a: Allocator) void {
         .err => |message| return refuse(conn, a, 400, message),
     };
     const text = @import("slide_input.zig").read(body) catch |e|
-        return refuse(conn, a, 400, @import("slide_input.zig").message(e));
+        return refuse(conn, a, if (e == error.TooLarge) 413 else 400, @import("slide_input.zig").message(e));
     const source = body.strField("source") orelse "chat";
     if (srv.info.folded_memory) {
         const replace_id: ?u32 = if (body.field("replace_id")) |v| blk: {

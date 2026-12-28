@@ -62,6 +62,7 @@ pub fn stopOptions(cx: *Cx, fields: Value) errors.Refused!Stops {
     }
     const stops = fields.field("stop") orelse return out;
     if (stops == .string) {
+        if (stops.string.len > 4096) return cx.refuse("stop strings are limited to 4096 bytes");
         if (strict.enabled() and stops.string.len > 256) return cx.refuse("strict stop strings are limited to 256 bytes");
         if (stops.string.len == 0) return cx.refuse("stop must be a nonempty string, a list of nonempty strings, or null");
         const one = try cx.a.alloc([]const u8, 1);
@@ -70,11 +71,13 @@ pub fn stopOptions(cx: *Cx, fields: Value) errors.Refused!Stops {
         return out;
     }
     if (stops != .array) return cx.refuse("stop must be a nonempty string, a list of nonempty strings, or null");
+    if (stops.array.len > 64) return cx.refuse("requests are limited to 64 stop strings");
     if (strict.enabled() and stops.array.len > 16) return cx.refuse("strict requests are limited to 16 stop strings");
     const list = try cx.a.alloc([]const u8, stops.array.len);
     for (stops.array, list) |s, *slot| {
         if (s != .string or s.string.len == 0) return cx.refuse("stop must be a nonempty string, a list of nonempty strings, or null");
         if (strict.enabled() and s == .string and s.string.len > 256) return cx.refuse("strict stop strings are limited to 256 bytes");
+        if (s.string.len > 4096) return cx.refuse("stop strings are limited to 4096 bytes");
         slot.* = s.string;
     }
     out.strings = list;

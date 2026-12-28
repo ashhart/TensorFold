@@ -198,3 +198,72 @@ test "ideogram46 host: cancel after dequeue stops diffusion loop promptly and ke
     const next_slot = h.queue.admit(10) orelse return error.NotAdmitted;
     try std.testing.expectEqual(slot, next_slot);
 }
+
+test "ideogram46 host: invalid reference decoding never breaks subsequent submissions" {
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const pa = arena.allocator();
+    const raw = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/tests/fixtures/picture/edges.json", pa, .limited(4 << 20));
+    const Edge = struct { name: []const u8, b64: []const u8 };
+    const edges = try std.json.parseFromSliceLeaky(struct { cases: []const Edge }, pa, raw, .{ .ignore_unknown_fields = true });
+    var cmyk: []const u8 = &.{};
+    for (edges.cases) |edge| if (std.mem.eql(u8, edge.name, "jpeg_cmyk")) {
+        const bytes = try pa.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(edge.b64));
+        try std.base64.standard.Decoder.decode(bytes, edge.b64);
+        cmyk = bytes;
+    };
+    try std.testing.expect(cmyk.len > 0);
+    for ([_][]const u8{ cmyk, "bad image", "\x89PNG\r\n\x1a\n", "GIF89a", "\xff\xd8\xff" }) |bytes| {
+        try std.testing.expectError(error.InvalidReferenceImage, id46_host.decodeReference(std.testing.io, a, bytes));
+        try expectReferenceRecovery(error.InvalidReferenceImage, "InvalidReferenceImage");
+    }
+}
+
+fn decodeReferenceOutcome(a: std.mem.Allocator, bytes: []const u8) !void {
+    var rgb = try id46_host.decodeReference(std.testing.io, a, bytes);
+    defer rgb.deinit(a);
+}
+
+test "ideogram46 host: reference decode allocation failures preserve OutOfMemory and engine admission" {
+    const a = std.testing.allocator;
+    const b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    var bytes: [69]u8 = undefined;
+    try std.base64.standard.Decoder.decode(&bytes, b64);
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    try decodeReferenceOutcome(counting.allocator(), &bytes);
+    try std.testing.expect(counting.alloc_index > 0);
+    for (0..counting.alloc_index) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
+        const outcome = decodeReferenceOutcome(failing.allocator(), &bytes);
+        try std.testing.expectError(error.OutOfMemory, outcome);
+        try std.testing.expect(failing.has_induced_failure);
+        try expectReferenceRecovery(outcome, "OutOfMemory");
+    }
+}
+
+fn expectReferenceRecovery(outcome: anyerror!void, message: []const u8) !void {
+    const a = std.testing.allocator;
+    var result: api.ImageResult = .{};
+    var png: std.ArrayList(u8) = .empty;
+    var box: SinkBox = .{};
+    const req: api.ImageRequest = .{ .prompt = &.{1}, .width = 64, .height = 64, .steps = 1, .guidance = 1.0, .seed = 0, .result = &result, .png = &png, .alloc = a };
+    var h = dummyIdeogramHost();
+    h.info_.image = .{ .max_side = 64, .max_pixels = 4096, .max_steps = 1, .max_prompt_tokens = 32 };
+    const slot = h.queue.admit(1) orelse return error.NotAdmitted;
+    h.jobs[slot] = .{ .id = 1, .request = &req, .sink = box.sink() };
+    h.complete(slot, outcome);
+    try std.testing.expect(!h.broken);
+    try std.testing.expectEqualStrings(message, box.message);
+    try std.testing.expectEqual(api.Reason.failed, result.reason);
+    try std.testing.expectEqual(@as(usize, 1), box.events);
+    try std.testing.expectEqual(@as(usize, 0), h.queue.held());
+    try id46_host.Host.vtable.submit_image.?(&h, 2, &req, box.sink());
+    try std.testing.expect(h.queue.find(2) != null);
+}
+
+test "ideogram46 host: decoder library failures leave the engine usable" {
+    for ([_]anyerror{ error.NoJpegLibrary, error.JpegLibraryVersion, error.NoWebpLibrary, error.WebpLibraryVersion }) |err| {
+        try expectReferenceRecovery(err, @errorName(err));
+    }
+}

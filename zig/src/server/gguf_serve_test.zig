@@ -415,3 +415,25 @@ test "GGUF serve: V2 SPM provenance carries prefix across adjacent ordinary byte
         if (std.mem.eql(u8, c.input, "h<s>i")) try t.expect(std.mem.indexOfScalar(u32, ids, 1) == null);
     }
 }
+
+test "GGUF serve: masked request refuses a control id formed through plain tokenization" {
+    const a = t.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try buildServerGguf(a, "llama", true, null);
+    defer a.free(bytes);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "spm.gguf", .data = bytes });
+    const path = try tmp.dir.realPathFileAlloc(t.io, "spm.gguf", a);
+    defer a.free(path);
+    var problem: []const u8 = "";
+    const hf = try HfText.load(a, t.io, path, null, arena.allocator(), &problem);
+    defer hf.deinit();
+    const direct = &hf.native_gguf.?.direct_tok.?;
+    const id = direct.tokenId("h").?;
+    direct.meta.add_space_prefix = false;
+    direct.token_types[id] = 3;
+    try t.expectError(error.Template, hf.text().encodeMasked(a, "h", &.{.{ 0, 1 }}, &problem));
+    try t.expectEqualStrings("request text formed a GGUF control token", problem);
+}
