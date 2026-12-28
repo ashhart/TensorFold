@@ -7,6 +7,7 @@ const names_ = @import("prompt_page_names.zig");
 const work = @import("page_disk_worker.zig");
 const manifest = @import("page_disk_manifest.zig");
 const clock = @import("rows_io.zig");
+pub const files = work.fs;
 const a = work.fs.a;
 const Name = chain.Name;
 pub const Codec = struct {

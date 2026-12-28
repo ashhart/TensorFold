@@ -211,7 +211,11 @@ test "page disk GLM: registered switch defaults off and enables only the approve
         try t.expectEqual(@as(c_int, 0), env.setenv(variable, v, 1));
         try t.expect(!codec.wanted(glm.native, true, o));
     }
+    try t.expectEqual(@as(c_int, 0), env.setenv(variable, "rank", 1));
+    try t.expect(api.profile.pageTier() and api.profile.localPageDisk());
+    try t.expect(codec.wanted(glm.native, true, o));
     try t.expectEqual(@as(c_int, 0), env.setenv(variable, "1", 1));
+    try t.expect(!api.profile.localPageDisk());
     try t.expect(codec.wanted(glm.native, true, o));
     try t.expect(codec.wanted(glm.native_dsa, true, o));
     try t.expect(!codec.wanted(struct {}, true, o));
@@ -258,4 +262,29 @@ test "page disk GLM: private buffer budgets fit startup free memory and keep a t
         try t.expect(limits.staging + limits.reads <= free -| (2 << 30));
     }
     try t.expectEqual(@as(u64, 9 << 30), codec.memoryLimits(12 << 30).reads);
+}
+
+test "page disk GLM: follower-local blocks survive reopen, enforce limits and reject wrong-rank data" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const Store = raw.shards.Store;
+    const cfg: raw.shards.Config = .{ .root = root, .limits = .{ .cap = 1 << 20, .daily = 1 << 20, .floor = 0 } };
+    var first = try Store.init(cfg, 1);
+    const bytes: [8192]u8 = @splat(0x6d);
+    const key = try first.put(1, &bytes);
+    var reopened = try Store.init(cfg, 1);
+    var out: [bytes.len]u8 = @splat(0);
+    try reopened.get(1, key, &out);
+    try t.expectEqualSlices(u8, &bytes, &out);
+    @memset(&out, 0);
+    try t.expectError(error.Corrupt, reopened.get(2, key, &out));
+    var wrong = key;
+    wrong[0] ^= 1;
+    try t.expectError(error.NoPage, reopened.get(1, wrong, &out));
+    try t.expect(std.mem.allEqual(u8, &out, 0));
+    reopened.limits.cap = 0;
+    try t.expectError(error.Budget, reopened.put(1, &out));
+    try t.expectEqual(key, try reopened.put(1, &bytes));
 }

@@ -12,11 +12,16 @@ const H = raw.Header;
 const front_max = 8 + 8 * @sizeOf(H);
 pub const Bridge = struct {
     e: *Engine,
+    rank_local: bool = false,
     headers: [8]H = undefined,
     read_id: u64 = 0,
     write_id: u64 = 0,
     writing: u64 = 0,
     total: u64 = 0,
+    fn pageBytes(b: *const Bridge) u64 {
+        const page = b.e.pages.?.page;
+        return if (b.rank_local) page + (b.e.share.world - 1) * 32 else page * b.e.share.world;
+    }
     fn of(p: *anyopaque) *Bridge {
         return @ptrCast(@alignCast(p));
     }
@@ -31,16 +36,26 @@ pub const Bridge = struct {
         const pg = e.pages orelse return error.NoPages;
         const asleep = glm.disk_ranks.asleep(e);
         defer rest(e, asleep);
-        if (out.len != pg.page * e.share.world) return error.PageDiskRange;
-        for (0..e.share.world) |rank| try raw.transfer(e, @intCast(rank), .page_take, id, 0, out[rank * pg.page ..][0..pg.page]);
+        if (out.len != of(p).pageBytes()) return error.PageDiskRange;
+        for (0..e.share.world) |rank| {
+            if (rank != 0 and of(p).rank_local) {
+                const off = pg.page + (rank - 1) * 32;
+                out[off..][0..32].* = try raw.shards.exchange(e, @intCast(rank), id, null);
+            } else try raw.transfer(e, @intCast(rank), .page_take, id, 0, out[rank * pg.page ..][0..pg.page]);
+        }
     }
     fn writePage(p: *anyopaque, id: u32, in: []const u8) !void {
         const e = of(p).e;
         const pg = e.pages orelse return error.NoPages;
         const asleep = glm.disk_ranks.asleep(e);
         defer rest(e, asleep);
-        if (in.len != pg.page * e.share.world) return error.PageDiskRange;
-        for (0..e.share.world) |rank| try raw.transfer(e, @intCast(rank), .page_put, id, 0, @constCast(in[rank * pg.page ..][0..pg.page]));
+        if (in.len != of(p).pageBytes()) return error.PageDiskRange;
+        for (0..e.share.world) |rank| {
+            if (rank != 0 and of(p).rank_local) {
+                const off = pg.page + (rank - 1) * 32;
+                _ = try raw.shards.exchange(e, @intCast(rank), id, in[off..][0..32].*);
+            } else try raw.transfer(e, @intCast(rank), .page_put, id, 0, @constCast(in[rank * pg.page ..][0..pg.page]));
+        }
     }
     fn stateSize(p: *anyopaque, saved: api.prompt_cache.Saved) !u64 {
         const b = of(p);
@@ -130,7 +145,7 @@ pub const Bridge = struct {
         b.write_id = 0;
     }
     pub fn codec(b: *Bridge) disk.Codec {
-        return .{ .ctx = b, .page_bytes = b.e.pages.?.page * b.e.share.world, .read_page = readPage, .write_page = writePage, .state_size = stateSize, .read_state = readState, .state_blank = blank, .write_state = writeState, .state_finish = finish };
+        return .{ .ctx = b, .page_bytes = b.pageBytes(), .read_page = readPage, .write_page = writePage, .state_size = stateSize, .read_state = readState, .state_blank = blank, .write_state = writeState, .state_finish = finish };
     }
 };
 /// Worker buffers consume the free startup reserve, leaving at least 2 GiB outside this tier.
@@ -164,6 +179,11 @@ pub fn attach(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *En
     errdefer a.destroy(b);
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     const checkpoint = try identify(a, io, ctx, e, kernels, o, &hash);
+    if (api.profile.localPageDisk()) {
+        if (e.rank_disk == null or e.share.world < 2) return error.PageDiskRank;
+        hash.update("glm-page-follower-references-v1");
+        b.rank_local = true;
+    }
     var problem: []const u8 = "";
     const memory = try @import("cuda_family_memory.zig").pool(a, io, ctx, &problem) orelse return error.PageDiskMemory;
     const buffers = memoryLimits(memory.free);
@@ -177,7 +197,7 @@ pub fn free(a: std.mem.Allocator, p: *anyopaque) void {
 }
 
 fn onDisk(o: api.Open) bool {
-    return o.learn_conversations and o.learn != null and std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1");
+    return o.learn_conversations and o.learn != null and (api.profile.localPageDisk() or std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1"));
 }
 /// Whether the paged store gets a tier: files (TF_KV_PAGE_DISK), shared memory (TF_KV_PAGE_SHM) or both.
 pub fn wanted(comptime F: type, share: bool, o: api.Open) bool {
@@ -195,6 +215,10 @@ pub fn install(h: anytype, io: std.Io, ctx: *const cuda.Context, e: *Engine, ker
 }
 
 pub fn accepts(comptime F: type, share: bool, o: api.Open, problem: *[]const u8) bool {
+    if (api.profile.localPageDisk() and @import("cuda_glm_disk.zig").serves(F) and !share) {
+        problem.* = "TF_KV_PAGE_DISK=rank needs TF_KV_SHARE";
+        return false;
+    }
     if (shared.refusal(F, share, o)) |why| {
         problem.* = why;
         return false;

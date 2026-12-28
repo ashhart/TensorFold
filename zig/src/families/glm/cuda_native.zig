@@ -54,6 +54,7 @@ pub const Options = struct {
     drafter: ?[]const u8 = null, // --drafter: DFlash2's folder (the same on every rank; needs drafts on)
     drafter_bits: u8 = 4, // --drafter-bits: 4 (default) or 0 (bf16)
     mtp_confidence: ?f64 = null, // --mtp-confidence: rank 0's lanes stop an MTP chain where its chance falls under it
+    rank_disk: ?@import("cuda_rank_disk.zig").Config = null,
     learn_conversations: bool = false, // --learn-conversations: with TF_GLM_REQUEST_STARTS=1, whole-state tier only
     rank: u32 = 0, // the launch's, resolved from --tp/--rank and TF_GLM_* (native/cuda_launch.zig)
     tp: u32 = 1,
@@ -284,6 +285,7 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
     own.progress.enter(.weights);
     own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, &own.group.lib, own.group.comm, p.rank, p.world, .{ .capacity = cap, .mtp = o.drafts, .settings = set, .vision = o.vision, .drafter = o.drafter != null, .owner = &own.group });
     errdefer own.e.deinit();
+    if (o.rank_disk) |cfg| own.e.rank_disk = try @import("cuda_rank_disk.zig").Store.init(cfg, p.rank);
     if (a.share != 0 and own.e.settings.pages and @import("core").profile.pageTier())
         try @import("cuda_page_disk.zig").capture(own.e, a.kernels);
     if (o.vision) |lim| { // before the rooms: the tower's bytes count against rank 0's

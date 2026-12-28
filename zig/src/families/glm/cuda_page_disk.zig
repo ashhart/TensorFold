@@ -19,7 +19,8 @@ pub fn header(e: *const Engine, id: u64) !Header {
     for (s.cur, 0..) |bit, i| cur |= @as(u64, bit) << @intCast(i);
     return .{ .len = s.len, .at = s.pos, .mtp = s.mtp_len, .base = s.bases[0], .mtp_base = s.bases[1], .cur = cur, .shared = s.shared, .world = e.share.world };
 }
-fn pageCopy(e: *Engine, id: u64, off: u64, host: []u8, out: bool) !void {
+pub const shards = @import("cuda_rank_disk.zig");
+pub fn pageCopy(e: *Engine, id: u64, off: u64, host: []u8, out: bool) !void {
     const p = e.pages orelse return error.NoPages;
     const arena = p.arena orelse return error.PageDiskHostPages;
     if (id >= p.pool.total() or off > p.page or host.len > p.page - off) return error.PageDiskRange;

@@ -881,7 +881,16 @@ requests ahead, extends the available prefix, and recomputes any cut with a miss
 or invalid file. Checkpoint content, serving code, kernels, device and driver,
 arithmetic settings, chunk schedule and exact optional cache salt separate files.
 
-File writes run on a background thread. Disk cap, daily-write cap and free-space
+For multiple ranks, `TF_KV_PAGE_DISK=rank` keeps every follower's KV pages on its own filesystem.
+Enable it on every rank with the same page sharing settings and a private, persistent local
+`--prompt-cache-disk DIR` per host. Keep the same rank placement across restarts. Each follower uses
+its own disk, daily-write and free-space budgets. Rank zero stores the page names beside its own
+bytes and still owns recurrence snapshots. It uses a different cache identity from mode `1`.
+A missing, invalid or over-budget shard prevents publication or restoration of that cut.
+The follower performs file I/O synchronously at the disk step. Do not combine this mode with shared
+memory or confidential serving. Remove obsolete files separately on each host when stopped.
+
+Rank zero's file writes run on a background thread. Disk cap, daily-write cap and free-space
 floor use the existing learned-cache budgets. Incomplete staging yields to request
 memory pressure. The prompt-cache log counts restored cuts and misses from missing
 pages, key mismatch, budget, corrupt files and I/O errors. Host KV pages remain

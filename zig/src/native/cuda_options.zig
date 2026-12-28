@@ -91,6 +91,13 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
     };
     if (@hasField(F.Options, "loop_cd_omega")) opts.loop_cd_omega = o.loop_cd_omega;
     if (@hasField(F.Options, "loop_cd_ref_first")) opts.loop_cd_ref_first = o.loop_cd_ref_first;
+    if (@hasField(F.Options, "rank_disk") and api.profile.localPageDisk()) {
+        if (!o.learn_conversations or o.learn == null or o.confidential or (std.fmt.parseInt(u16, api.profile.given(.TF_KV_PAGE_SHM) orelse "0", 10) catch 0) != 0) {
+            problem.* = "TF_KV_PAGE_DISK=rank needs disk learning on every rank, without confidential mode or shared memory";
+            return false;
+        }
+        opts.rank_disk = .{ .root = o.learn.?, .limits = .{ .cap = @intFromFloat(o.learn_gib * (1 << 30)), .daily = @intFromFloat(o.learn_daily_gib * (1 << 30)), .floor = @intFromFloat(o.learn_min_free_gib * (1 << 30)) } };
+    }
     if (@hasField(F.Options, "learn_conversations")) opts.learn_conversations = o.learn_conversations;
     return true;
 }
