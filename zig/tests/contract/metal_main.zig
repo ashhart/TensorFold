@@ -89,7 +89,6 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (o.gates) try @import("metal_fitq.zig").run(a, device, queue, o.only);
-    const fitq2_ran = if (o.gates) try @import("metal_fitq2.zig").run(a, device, queue, o.only) else false;
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
     if (o.gates) try @import("metal_qwen4_dflash2.zig").run(a, device, queue, o.only);
     try gemma.requireComplete(gemma.entries);
@@ -560,7 +559,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer utq_proj.destroy();
     const sioq_hi6 = try @import("metal_sioq_hi6.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer sioq_hi6.destroy();
-    if (!fitq2_ran) try @import("metal_selection.zig").validate(o.only, kernels.items);
+    const fitq2_suite = try @import("metal_fitq2.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer fitq2_suite.destroy();
+    try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
     if (o.gates) {
