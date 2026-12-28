@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: a tokenizer.json vocabulary piece named `Metaspace` no longer switches a ByteLevel tokenizer into SentencePiece mode; the mode comes from the pre-tokenizer and decoder types, including sequences (#12323). Thanks to @joshuaswarren.
+
 - Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
 
 - Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
