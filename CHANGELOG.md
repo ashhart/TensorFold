@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Release, installers, Web, and macOS build: isolate runtime-feed signing and verify fresh perf receipts, harden `install.sh`/`install.ps1` and `tensorfold update` output, bound Web `engine_url`/peer Living Weights fetches/`extra_args`, and restore `day0_metal.checkOptInAndGates` and `af_dot16_u6`.
+
 - SiOQ v0.9.8 kernels: add shared Metal, CUDA and HIP kernels (HI6_LUT64, HI6 uniform, HSQ4-G16, FWHT-128 quantization and ReSET helpers) with Gate 1-5 contract coverage, including Volta sm_70 HSQ4 records; no serving path calls them yet (#11007). Thanks to @gilby.
 
 - qmmf: pack BF16 weights tile by tile across host threads (#12302). Thanks to @lotar.
