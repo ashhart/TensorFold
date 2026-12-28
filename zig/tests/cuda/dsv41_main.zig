@@ -43,11 +43,11 @@ const usage =
     \\  mhc-alloc [windows]  the 16-row mHC boundary's time with buffers per cuMemAlloc / arena / VMM (TF_DSV41_ARENA)
     \\  stream-rb <aot dir> [--reps N]  _stream_rb2 / _rb4 against _stream (Triton AOT set): bits and time (synthetic)
     \\  lin2 [reps]        TF_DSV41_LIN2's two-tile linears against the originals: bits at 17-32 rows, time (synthetic data)
-    \\  engram-bits <shard> <offset> <x8.cubin> <bf16|f16>  compare packed engram.wkv against serving at 2-16 rows
     \\  scores-b <aot dir> [--reps N]   _scores_b against _scores (Triton AOT set): bits and time, mixed 131K / short rows
     \\  topk-b <aot dir> [--reps N]     TF_DSV41_INDEX_BOUND's top-k twins (topk_b.cu, _dtopk_b) against topk_cuda.cu /
     \\                                  _dtopk: every output byte and time, mixed 154K / short rows (fatbins + AOT set)
     \\  release-bench [reps] [name]  release projections and experts at the world-4 shapes, 1-2048 rows: GB/s, TFLOPS
+    \\  engram-bits <shard> <offset> <x8.cubin> <bf16|f16>  compare packed engram.wkv against serving at 2-16 rows
     \\  router-eps         the router's weight denominator sum + eps: zero sums at 0 and 1e-20, ordinary bytes equal
     \\  topk-keys          the logits top-k against a host sort: fp32, sub-bf16 near ties, bf16 ties, flat bands
     \\  linear-ref         linear.cu, x3seg and dense3 linears and rot_in against a float64 host reference (no fixture)
