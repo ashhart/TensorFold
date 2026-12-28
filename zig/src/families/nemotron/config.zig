@@ -101,6 +101,13 @@ pub const Config = struct {
         return self.mamba_heads * self.mamba_head_dim;
     }
 
+    /// Whether every id is a row of the embedding (ids from a living-weights file are checked before the GPU reads).
+    pub fn tokensInVocab(self: Config, ids: []const u32) bool {
+        return for (ids) |id| {
+            if (id >= self.vocab) break false;
+        } else true;
+    }
+
     pub fn convDim(self: Config) usize {
         return self.inner() + 2 * self.groups * self.state;
     }
