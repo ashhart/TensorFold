@@ -98,7 +98,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         s.ring.note(prompt[0..n], at, .not_kept);
         return s.fail(at, error.CachePromised);
     }
-    if (s.entries.items.len == 0) if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| bytes);
+    if (s.entries.items.len == 0) if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| bytes);
     const e = s.gpa.create(Entry) catch return s.fail(at, error.OutOfMemory);
     const last = s.gpa.dupe(u32, prompt) catch { // one copy: the state's tokens are its prefix
         s.gpa.destroy(e);

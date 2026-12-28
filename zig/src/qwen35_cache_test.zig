@@ -192,11 +192,20 @@ const Harness = struct {
     fn init(h: *Harness) void {
         h.metal.gpa = a;
         h.metal.caches = .empty;
+        h.metal.snap_pool = .{};
         const S = q.Snaps;
-        h.store = pc.Store.init(a, .{ .ptr = &h.metal, .vtable = &.{ .bytes = S.bytes, .save = S.save, .restore = S.restore, .drop = S.drop } }, .{ .planned = true, .grid = 128, .chunk = 128 }, 128 << 20);
+        h.store = pc.Store.init(a, .{ .ptr = &h.metal, .vtable = &.{ .bytes = S.bytes, .save = S.save, .restore = S.restore, .drop = S.drop, .charged = S.charged, .spare = S.spare, .trim = S.trim, .reuses = S.reuses } }, .{ .planned = true, .grid = 128, .chunk = 128 }, 128 << 20);
+        h.metal.snap_room = .{ .ctx = &h.store, .read = struct {
+            fn room(ptr: *anyopaque) u64 {
+                const s: *pc.Store = @ptrCast(@alignCast(ptr));
+                const promised = if (s.reservation_guard) |guard| guard.promised.bytes else 0;
+                return s.budget -| promised -| s.held;
+            }
+        }.room };
     }
     fn deinit(h: *Harness) void {
         h.store.deinit();
+        h.metal.snap_pool.deinit(a);
         h.metal.caches.deinit(a);
     }
     fn kept(ptr: *anyopaque, stream: *lanes.Stream, at: u32) void {
@@ -234,6 +243,33 @@ const Harness = struct {
         return stream.cached;
     }
 };
+
+test "Qwen retained: oversized backing cannot spend another lane's promise beside a live entry" {
+    const at = 1;
+    const want: usize = @intCast(snap.bytes(at));
+    const promised = 1100;
+    var allocations: mtl.Allocations = .{};
+    var cache = try st.Cache.init(a, .{ .allocations = &allocations }, at);
+    defer cache.deinit();
+    cache.len = at;
+    var h: Harness = .{};
+    h.init();
+    defer h.deinit();
+    var stream: lanes.Stream = undefined;
+    try h.metal.caches.put(a, &stream, &cache);
+    try t.expect(h.store.keepBorn(&.{1}, at, at, &stream, &.{}, &.{}));
+    h.store.budget = h.store.held + want + promised;
+    h.metal.snap_pool.give(a, try a.alloc(u8, want + 224));
+    h.store.reservation_guard = .{ .ctx = &h, .needed = struct {
+        fn needed(_: *anyopaque, _: *const pc.Entry) bool {
+            return true;
+        }
+    }.needed, .promised = .{ .bytes = promised } };
+    defer h.store.reservation_guard = null;
+    try t.expect(h.store.keepBorn(&.{2}, at, at, &stream, &.{}, &.{}));
+    try t.expectEqual(@as(usize, 2), h.store.entries.items.len);
+    try t.expectEqual(h.store.budget, h.store.held + h.store.spare() + promised);
+}
 
 test "Qwen retained: store resume equals fresh sentinel tokens, and incompatible cuts run fresh" {
     var allocations: mtl.Allocations = .{};

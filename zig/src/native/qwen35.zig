@@ -202,9 +202,16 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
             const S = q.backend.Snaps;
             h.cache = api.prompt_cache.Store.init(gpa, .{
                 .ptr = h.metal,
-                .vtable = &.{ .bytes = S.bytes, .save = S.save, .restore = S.restore, .drop = S.drop },
+                .vtable = &.{ .bytes = S.bytes, .save = S.save, .restore = S.restore, .drop = S.drop, .charged = S.charged, .spare = S.spare, .trim = S.trim, .reuses = S.reuses },
             }, .{ .planned = true, .grid = chunk_u32, .chunk = chunk_u32, .warm = .waits, .warm_usable = true, .tail = reuse }, plan.budget_bytes);
             h.host.cache = &h.cache.?;
+            h.metal.snap_room = .{ .ctx = &h.cache.?, .read = struct {
+                fn room(ptr: *anyopaque) u64 {
+                    const store: *const api.prompt_cache.Store = @ptrCast(@alignCast(ptr));
+                    const promised = if (store.reservation_guard) |guard| guard.promised.bytes else 0;
+                    return store.budget -| promised -| store.held;
+                }
+            }.room };
         }
     }
     h.host.advertiseCache(if (h.cache) |*store| store else null);

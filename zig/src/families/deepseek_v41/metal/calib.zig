@@ -196,6 +196,7 @@ fn wipe(t: *target_.Target) Wiped {
         s.rows = 0;
         s.ptaps_rows = 0;
         s.resumed = 0;
+        s.kept_len = 0;
         s.open = false;
         s.live = false;
         s.whole = false;

@@ -6,6 +6,8 @@ const device_mod = @import("device.zig");
 const command_mod = @import("command.zig");
 const residency_mod = @import("residency.zig");
 
+pub const kv_copy = @import("kv_copy.zig");
+
 const Root = @This();
 
 const RealMetal = struct {
@@ -53,6 +55,7 @@ pub fn For(comptime M: type) type {
         pub const Piece = Root.Piece;
         pub const RingSpans = Root.RingSpans;
         pub const ringSpans = Root.ringSpans;
+        pub const kv_copy = Root.kv_copy;
 
         /// One kept prompt state: its private GPU bytes, token count, and residency ownership.
         pub const Snap = struct {
