@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server & Living Weights: lease background learning against unload/switch, bound Living Weights store writes and `tool_reference`/stop/audio/Kimi request work, fix `/v1/models` template retention and `str.find()`, and keep Ideogram 4.6 reference-image errors non-fatal.
+
 - Vulkan: use the sampling seed once per stream (#12304). Thanks to @joshuaswarren.
 
 - pdl: cover the router and qmmf kernels in the SASS fixtures (#12301). Thanks to @lotar.
