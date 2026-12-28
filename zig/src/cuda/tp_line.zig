@@ -114,11 +114,7 @@ pub fn gather(server: posix.socket_t, secret: *const auth.Secret, world: usize, 
 
 const NativeLines = struct {
     const nowMs = auth.nowMs;
-    const poll = posix.poll;
-    const accept = posix.system.accept;
-    const errno = posix.errno;
-    const prove = auth.accept;
-    const peerText = auth.peerText;
+    const Gate = auth.gate.Gate;
     const close = posix.system.close;
     const gpa = seal_heap;
 };
@@ -132,22 +128,18 @@ fn gatherWith(comptime Ops: type, server: posix.socket_t, secret: *const auth.Se
         fd.* = -1;
         dispose(Ops.gpa, s);
     };
+    // unproven connections prove side by side: one that stalls holds no rank's line back
+    var gate: Ops.Gate = .{ .listen = server, .secret = secret, .allowed = &.{.liveness}, .name = "tp: the liveness port" };
+    defer gate.deinit();
     var until = Ops.nowMs() + ms;
     while (count < world - 1) {
-        const left = until -| Ops.nowMs();
-        if (left == 0) return error.RankNeverCame;
-        var fds = [_]posix.pollfd{.{ .fd = server, .events = posix.POLL.IN, .revents = 0 }};
-        if ((Ops.poll(&fds, @intCast(@min(left, 1000))) catch 0) == 0) continue;
-        const rc = Ops.accept(server, null, null);
-        if (Ops.errno(rc) != .SUCCESS) return error.AcceptFailed;
-        const fd: posix.socket_t = @intCast(rc);
         // a connection that proves no key, or claims a rank already in, is closed: no line, and sent no NCCL id
-        const who = Ops.prove(fd, secret, &.{.liveness}, left) catch |e| {
-            var at: [64]u8 = undefined;
-            std.log.warn("tp: a connection from {s} to the liveness port proved no key and is ignored: {s}", .{ Ops.peerText(fd, &at), auth.explain(e) orelse @errorName(e) });
-            _ = Ops.close(fd);
-            continue;
+        const got = gate.next(until) catch |e| return switch (e) {
+            error.RankAuthTimeout => error.RankNeverCame,
+            error.AcceptFailed => error.AcceptFailed,
         };
+        const fd = got.fd;
+        const who = got.proven;
         if (who.world != world or seen & (@as(u32, 1) << @intCast(who.rank)) != 0) {
             std.log.warn("tp: a second line for rank {d} of {d} is ignored", .{ who.rank, who.world });
             _ = Ops.close(fd);
@@ -353,12 +345,14 @@ const GatherFixture = struct {
     const Mode = enum { timeout, accept_error, success };
     var mode: Mode = .timeout;
     var accepted: usize = 0;
+    var proven: usize = 0;
     var closed: [max_lines]posix.socket_t = undefined;
     var closes: usize = 0;
     var tick: u64 = 0;
     fn reset(m: Mode) void {
         mode = m;
         accepted = 0;
+        proven = 0;
         closes = 0;
         tick = 0;
     }
@@ -366,33 +360,53 @@ const GatherFixture = struct {
         tick += 1;
         return tick;
     }
-    fn poll(_: []posix.pollfd, _: i32) !usize {
-        if (accepted == 1 and mode == .timeout) {
-            tick += 100;
-            return 0;
-        }
-        return 1;
-    }
-    fn accept(_: posix.socket_t, _: ?*posix.sockaddr, _: ?*posix.socklen_t) c_int {
-        if (accepted == 1 and mode == .accept_error) return -1;
-        accepted += 1;
-        return @intCast(100 + accepted);
-    }
-    fn errno(rc: c_int) posix.E {
-        return if (rc < 0) .NOBUFS else .SUCCESS;
-    }
-    fn prove(_: posix.socket_t, _: *const auth.Secret, _: []const auth.Purpose, _: u64) auth.Error!auth.Proven {
-        return .{ .purpose = .liveness, .rank = @intCast(accepted), .world = 3, .session = @splat(0) };
-    }
-    fn peerText(_: posix.socket_t, _: *[64]u8) []const u8 {
-        return "a fixture peer";
-    }
     fn close(fd: posix.socket_t) c_int {
         closed[closes] = fd;
         closes += 1;
         return 0;
     }
     const gpa = SealHeap.gpa;
+    const Gate = auth.gate.GateOf(Ops);
+    /// The gate's operations: every connection proves at once, as rank `fd - 100` of 3.
+    const Ops = struct {
+        pub const nowMs = GatherFixture.nowMs;
+        pub fn poll(fds: []posix.pollfd, _: i32) usize {
+            if (proven == 1 and mode == .timeout) {
+                tick += 100;
+                return 0;
+            }
+            for (fds) |*f| f.revents = f.events;
+            return fds.len;
+        }
+        pub fn accept(_: posix.socket_t) auth.gate.Error!?posix.socket_t {
+            if (accepted == 1 and mode == .accept_error) return error.AcceptFailed;
+            accepted += 1;
+            return @intCast(100 + accepted);
+        }
+        pub fn close(fd: posix.socket_t) void {
+            _ = GatherFixture.close(fd);
+        }
+        pub fn refused(_: []const u8, _: posix.socket_t, _: anyerror) void {}
+        pub const Pending = struct {
+            fd: posix.socket_t,
+            pub fn begin(fd: posix.socket_t, _: u64) Pending {
+                return .{ .fd = fd };
+            }
+            pub fn events(_: *const Pending) i16 {
+                return posix.POLL.IN;
+            }
+            pub fn deadline(_: *const Pending) u64 {
+                return std.math.maxInt(u64);
+            }
+            pub fn failed(_: *const Pending, _: *const auth.Secret, e: auth.Error) auth.Error {
+                return e;
+            }
+            pub fn step(p: *Pending, _: *const auth.Secret, _: []const auth.Purpose) auth.Error!?auth.Proven {
+                proven += 1;
+                return .{ .purpose = .liveness, .rank = @intCast(p.fd - 100), .world = 3, .session = @splat(0) };
+            }
+        };
+    };
 };
 
 /// The fixture's seal allocator: live and freed seals, those all zero when freed, and a refusal to make the next one.

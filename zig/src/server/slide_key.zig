@@ -60,12 +60,13 @@ test "--slide refuses before any load a key file or a key the server's store wou
     const missing = (try slideKeyless(a, keyed, "")) orelse return error.TestExpectedRefusal;
     try std.testing.expect(has(missing, file));
     try tmp.dir.writeFile(io, .{ .sub_path = "keys", .data = "ops: sk-file\n" });
-    if (comptime @import("builtin").os.tag != .windows) { // Windows files have no mode bits for others to read through
-        try std.testing.expectEqual(@as(c_int, 0), platform.c.fchmodat(platform.c.AT.FDCWD, file, 0o644, 0));
-        const open = (try slideKeyless(a, keyed, "")) orelse return error.TestExpectedRefusal;
-        try std.testing.expect(has(open, file) and has(open, "chmod 600"));
-        try std.testing.expectEqual(@as(c_int, 0), platform.c.fchmodat(platform.c.AT.FDCWD, file, 0o600, 0));
-    }
+    // a file other users can read is refused: mode 0644, or on Windows an ACL that lets Everyone read
+    const acl = @import("file_acl.zig");
+    if (comptime @import("builtin").os.tag == .windows) try acl.shareForTest(file, 0x120089) else try std.testing.expectEqual(@as(c_int, 0), platform.c.fchmodat(platform.c.AT.FDCWD, file, 0o644, 0));
+    const open = (try slideKeyless(a, keyed, "")) orelse return error.TestExpectedRefusal;
+    try std.testing.expect(has(open, file) and has(open, "chmod 600"));
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.fchmodat(platform.c.AT.FDCWD, file, 0o600, 0));
+    try acl.restrictToOwner(file);
     try std.testing.expect(try slideKeyless(a, keyed, "") == null);
     try tmp.dir.writeFile(io, .{ .sub_path = "keys", .data = "" });
     const empty = (try slideKeyless(a, keyed, "")) orelse return error.TestExpectedRefusal;

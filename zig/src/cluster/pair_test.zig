@@ -593,4 +593,5 @@ test "cluster up: real coordinator fixture exiting 42 fails closed with coordina
 
 test {
     _ = @import("pair_plan_test.zig");
+    _ = @import("pair_exchange_test.zig");
 }

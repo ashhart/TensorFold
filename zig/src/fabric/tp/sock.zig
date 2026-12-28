@@ -95,6 +95,13 @@ pub fn accept(fd: Fd, deadline_ns: u64) Error!Fd {
     }
 }
 
+/// A connection the rank gate accepted and proved: sealed by its own proof only, and tuned as `accept` tunes one.
+pub fn adopt(conn: Fd) void {
+    sealed.drop(conn);
+    _ = c.fcntl(conn, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
+    tune(conn);
+}
+
 /// Connects to `host:port`, retrying every 50 ms (the master may not listen yet) until `deadline_ns`.
 pub fn connect(host: []const u8, port: u16, deadline_ns: u64) Error!Fd {
     if (host.len >= 256) return error.AddressUnresolved;

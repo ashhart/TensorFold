@@ -19,7 +19,7 @@ pub fn meta(fd: posix.fd_t, path: ?[*:0]const u8) ?Meta {
         return .{ .mode = sx.mode, .size = sx.size, .dev = dev, .ino = sx.ino, .mtime_ns = @as(i128, sx.mtime.sec) * std.time.ns_per_s + sx.mtime.nsec };
     }
     if (builtin.os.tag == .windows) {
-        // NTFS keeps access in ACLs, not mode bits: the type and size are checked, and the profile's ACL is the guard
+        // NTFS keeps access in ACLs, not mode bits: what the ACL lets anyone else read or write reads as 0o044 or 0o022
         var st: platform.c.Stat = undefined;
         const f = if (path) |p| platform.c.open(p, .{ .ACCMODE = .RDONLY }) else fd;
         if (f < 0) return null;
@@ -28,7 +28,8 @@ pub fn meta(fd: posix.fd_t, path: ?[*:0]const u8) ?Meta {
         };
         if (platform.c.fstat(f, &st) != 0) return null;
         const t = st.mtime();
-        return .{ .mode = (st.mode & platform.c.S.IFMT) | 0o600, .size = @intCast(st.size), .dev = st.dev, .ino = st.ino, .mtime_ns = @as(i128, t.nsec) + @as(i128, t.sec) * std.time.ns_per_s };
+        const others: u32 = @import("file_acl.zig").otherModeBits(f);
+        return .{ .mode = (st.mode & platform.c.S.IFMT) | 0o600 | others, .size = @intCast(st.size), .dev = st.dev, .ino = st.ino, .mtime_ns = @as(i128, t.nsec) + @as(i128, t.sec) * std.time.ns_per_s };
     }
     var st: posix.Stat = undefined;
     const rc = if (path) |p| posix.system.stat(p, &st) else posix.system.fstat(fd, &st);
