@@ -7,6 +7,7 @@ pub const symbol: [:0]const u8 = "tf_thor_vl1_mask_picks";
 pub const capability: u32 = 110;
 pub const threads: u32 = 256;
 pub const max_rows: usize = 1024;
+pub const max_grid_x: u32 = std.math.maxInt(i32);
 pub const max_tau: f32 = 0.99;
 
 /// True only when TF_THOR_VL1_MASK=1 is opted in and device/geometry satisfy fail-closed bounds.
@@ -14,17 +15,24 @@ pub fn requested(cap: u32, rows: usize, top_k: usize, slots: usize) !bool {
     return try sys.environment.read(bool, flag, false) and admits(cap, rows, top_k, slots);
 }
 
-/// Admits only Jetson AGX Thor (sm_110) with bounded rows and `1 <= top_k <= slots`.
+/// Admits only Jetson AGX Thor (sm_110) with bounded rows, c_int slots, and a representable grid.
 pub fn admits(cap: u32, rows: usize, top_k: usize, slots: usize) bool {
-    return cap == capability and rows > 0 and rows <= max_rows and top_k > 0 and slots >= top_k;
+    if (cap != capability or rows == 0 or rows > max_rows) return false;
+    if (top_k == 0 or slots < top_k or slots > std.math.maxInt(i32)) return false;
+    _ = std.math.mul(usize, rows, slots) catch return false;
+    _ = gridBlocks(rows, top_k) catch return false;
+    return true;
 }
 
 /// Grid X blocks for `rows * top_k` masked pick elements at 256 threads per CTA.
 pub fn gridBlocks(rows: usize, top_k: usize) !u32 {
-    if (rows == 0 or top_k == 0 or rows > max_rows) return error.InvalidShape;
+    if (rows == 0 or top_k == 0 or rows > max_rows or top_k > std.math.maxInt(i32)) {
+        return error.InvalidShape;
+    }
     const total = std.math.mul(usize, rows, top_k) catch return error.InvalidShape;
-    const blocks = (total + threads - 1) / threads;
-    return std.math.cast(u32, blocks) orelse error.InvalidShape;
+    const blocks = 1 + (total - 1) / threads;
+    if (blocks > max_grid_x) return error.InvalidShape;
+    return @intCast(blocks);
 }
 
 fn parseOneTau(raw: []const u8) f32 {
@@ -90,10 +98,30 @@ test "Thor VL1 mask: TF_THOR_VL1_MASK defaults OFF and admits only sm_110 within
     try t.expect(!admits(capability, max_rows + 1, 8, 9));
     try t.expect(!admits(capability, 40, 0, 9));
     try t.expect(!admits(capability, 40, 10, 9));
+    try t.expect(!admits(capability, 1, std.math.maxInt(usize), std.math.maxInt(usize)));
+    try t.expect(!admits(capability, 1, 1, @as(usize, std.math.maxInt(i32)) + 1));
+    try t.expect(!admits(capability, max_rows, 536_870_912, 536_870_912));
+    try t.expect(admits(capability, max_rows, 536_870_911, std.math.maxInt(i32)));
     _ = sys.env.setenv(flag, "1", 1);
     defer _ = sys.env.unsetenv(flag);
     try t.expect(try requested(capability, 40, 8, 9));
     try t.expect(!try requested(120, 40, 8, 9));
+}
+
+test "Thor VL1 mask: gridBlocks uses overflow-free ceiling and rejects unrepresentable grids" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 1), try gridBlocks(1, 1));
+    try t.expectEqual(@as(u32, 1), try gridBlocks(1, threads));
+    try t.expectEqual(@as(u32, 2), try gridBlocks(1, threads + 1));
+    try t.expectEqual(@as(u32, 8_388_608), try gridBlocks(1, std.math.maxInt(i32)));
+    try t.expectEqual(@as(u32, 2_147_483_644), try gridBlocks(max_rows, 536_870_911));
+    try t.expectError(error.InvalidShape, gridBlocks(0, 8));
+    try t.expectError(error.InvalidShape, gridBlocks(8, 0));
+    try t.expectError(error.InvalidShape, gridBlocks(max_rows + 1, 1));
+    try t.expectError(error.InvalidShape, gridBlocks(1, @as(usize, std.math.maxInt(i32)) + 1));
+    try t.expectError(error.InvalidShape, gridBlocks(1, std.math.maxInt(usize)));
+    try t.expectError(error.InvalidShape, gridBlocks(std.math.maxInt(usize), 1));
+    try t.expectError(error.InvalidShape, gridBlocks(max_rows, 536_870_912));
 }
 
 test "Thor VL1 mask: batch-tiered tau parser and cumulative confidence horizon cap" {
@@ -109,14 +137,24 @@ test "Thor VL1 mask: batch-tiered tau parser and cumulative confidence horizon c
     try t.expectEqual(@as(u32, 0), computeKCap(&.{ std.math.nan(f32), 0.9 }, 0.25));
 }
 
-test "Thor VL1 mask: reference masks dead rows only and preserves alive rows and trailing slot" {
+test "Thor VL1 mask: reference masks dead rows and preserves exceptional bit patterns on live and trailing slots" {
     const t = std.testing;
-    var picks = [_]i32{ 1, 2, 3, 99, 4, 5, 6, 88, 7, 8, 9, 77 };
-    var wts = [_]f32{ 0.5, 0.3, 0.2, 1.0, 0.6, 0.3, 0.1, 1.0, 0.4, 0.4, 0.2, 1.0 };
-    const alive = [_]u8{ 1, 0, 1 };
-    try referenceMaskPicks(&picks, &wts, &alive, 3, 3, 4);
-    try t.expectEqualSlices(i32, &.{ 1, 2, 3, 99, -1, -1, -1, 88, 7, 8, 9, 77 }, &picks);
-    try t.expectEqualSlices(f32, &.{ 0.5, 0.3, 0.2, 1.0, 0.0, 0.0, 0.0, 1.0, 0.4, 0.4, 0.2, 1.0 }, &wts);
-    try t.expectError(error.InvalidShape, referenceMaskPicks(&picks, &wts, &alive, 3, 5, 4));
-    try t.expectError(error.BufferTooSmall, referenceMaskPicks(picks[0..8], &wts, &alive, 3, 3, 4));
+    const nan_live: f32 = @bitCast(@as(u32, 0x7fc1_2345));
+    const nan_dead: f32 = @bitCast(@as(u32, 0x7fc2_3456));
+    const nan_trail: f32 = @bitCast(@as(u32, 0x7fc3_4567));
+    const pos_inf: f32 = std.math.inf(f32);
+    const neg_inf: f32 = -std.math.inf(f32);
+    const neg_zero: f32 = -0.0;
+    var picks = [_]i32{ 1, 2, 3, 4, 99, 5, 6, 7, 8, 88 };
+    var wts = [_]f32{ nan_live, pos_inf, neg_inf, neg_zero, nan_trail, nan_dead, pos_inf, neg_inf, neg_zero, neg_zero };
+    const alive = [_]u8{ 1, 0 };
+    try referenceMaskPicks(&picks, &wts, &alive, 2, 4, 5);
+    try t.expectEqualSlices(i32, &.{ 1, 2, 3, 4, 99, -1, -1, -1, -1, 88 }, &picks);
+    const want_bits = [_]u32{
+        0x7fc1_2345, @bitCast(pos_inf), @bitCast(neg_inf), @bitCast(neg_zero), 0x7fc3_4567,
+        0,           0,                 0,                 0,                  @bitCast(neg_zero),
+    };
+    for (wts, want_bits) |got, want| try t.expectEqual(want, @as(u32, @bitCast(got)));
+    try t.expectError(error.InvalidShape, referenceMaskPicks(&picks, &wts, &alive, 2, 6, 5));
+    try t.expectError(error.BufferTooSmall, referenceMaskPicks(picks[0..6], &wts, &alive, 2, 4, 5));
 }
