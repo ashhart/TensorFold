@@ -107,11 +107,11 @@ fn run(other_media: bool) !void {
     }
     Fake.launches = 0;
     Fake.ordered_uploads = 0;
-    try v.take(7, &.{ 2048, 2, 0 });
+    try v.take(7, &.{ 2048, 2, 0, 1 });
     try v.splice(stream, 7, 0, 2048, 0x3000, 4);
     try std.testing.expectEqual(@as(usize, 0), Fake.launches);
     // A's image is past its first 2048-row chunk. B is a shorter text or different-media prompt.
-    try v.take(8, if (other_media) &.{ 1, 1, 0 } else &.{});
+    try v.take(8, if (other_media) &.{ 1, 1, 0, 1 } else &.{});
     try v.splice(stream, 7, 2048, 2050, 0x3000, 4);
     try std.testing.expectEqual(@as(usize, 1), Fake.launches);
     try std.testing.expectEqual(@as(usize, 1), Fake.ordered_uploads);
@@ -124,12 +124,12 @@ fn run(other_media: bool) !void {
         try std.testing.expectEqual(a_rows, Fake.feature);
     }
     v.release(7);
-    try v.take(7, &.{ 2050, 1, 0 });
+    try v.take(7, &.{ 2050, 1, 0, 1 });
     try v.splice(stream, 7, 2050, 2051, 0x3000, 4);
     try std.testing.expect(Fake.feature != a_rows);
     try std.testing.expectEqual(@as(i32, 0), map[0]);
     // A restored prefix needs only the suffix's spans; a failed B admission does not clear A.
-    try std.testing.expectError(error.ImageRows, v.take(8, &.{ 1, 2, 4 }));
+    try std.testing.expectError(error.ImageRows, v.take(8, &.{ 1, 2, 4, 1 }));
     try v.splice(stream, 7, 2048, 2051, 0x3000, 4);
     try std.testing.expectEqualSlices(i32, &.{ -1, -1, 0 }, map[0..3]);
 }
@@ -178,14 +178,14 @@ test "slot 0's stream released while another slot is bound leaves that slot's ow
         v.rows.free();
         v.spans.deinit(a);
     }
-    try v.take(0, &.{ 1, 2, 0 });
-    try v.take(5, &.{ 3, 1, 0 }); // slot 0's rows and spans are put aside
+    try v.take(0, &.{ 1, 2, 0, 1 });
+    try v.take(5, &.{ 3, 1, 0, 1 }); // slot 0's rows and spans are put aside
     v.release(0); // slot 0's stream ends first: its rows go
     v.release(5); // then slot 5's: its buffer is slot 0's from here
     try std.testing.expectEqual(@as(u32, 0), v.slot);
     try std.testing.expectEqual(@as(usize, 0), v.spans.items.len);
     try std.testing.expectEqual(@as(usize, 0), v.saved.count());
-    try v.take(0, &.{ 1, 2, 0 });
+    try v.take(0, &.{ 1, 2, 0, 1 });
     try v.splice(stream, 0, 0, 4, 0x3000, 1);
     try std.testing.expectEqualSlices(i32, &.{ -1, 0, 1, -1 }, map[0..4]);
 }

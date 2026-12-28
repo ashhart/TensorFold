@@ -99,6 +99,7 @@ pub const Kernels = struct {
     lat_write_fp8: cuda.Function,
     lat_write_fp8_paged: cuda.Function,
     index_write: cuda.Function,
+    index_write_axes: cuda.Function, // GLM-5.4's image rows
     pool_keys: cuda.Function,
     select_rows: cuda.Function,
     select_rows_wide: cuda.Function,

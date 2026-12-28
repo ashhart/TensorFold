@@ -129,7 +129,7 @@ const BatchState = struct {
     pub fn setMtpLen(_: *BatchState, _: cuda.Stream, _: usize) !void {}
 };
 const BatchSeq = struct { st: BatchState = .{} };
-const BatchSeg = struct { st: *BatchState, row0: usize, rows: usize };
+const BatchSeg = struct { st: *BatchState, row0: usize, rows: usize, image_slot: u32 = 0 };
 const BatchBuffers = struct { logits: u64 = 0x1000, fnormed: u64 = 0x2000 };
 const BatchRank = struct { w: *u8, st: *BatchState, b: *BatchBuffers, segs: []const BatchSeg = &.{} };
 const BatchDrafter = struct {

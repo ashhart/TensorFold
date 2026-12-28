@@ -13,6 +13,11 @@ static __device__ __noinline__ void turn(int64_t pos, const float* inv, int i, f
   sincosf(__fmul_rn((float)pos, inv[i]), s, c);
 }
 
+// The axis (time, height, width) of GLM-5.4's pair i: 0, 1, 2 in turn, each until its section of [8, 12, 12] is spent.
+__device__ __forceinline__ int axis(int i) {
+  return i < 24 ? i % 3 : (0xa965 >> (2 * (i - 24))) & 3;  // pairs 24 to 31: 1 1 2 1 1 2 2 2
+}
+
 // A pair turned by (s, c): (x0 c - x1 s, x1 c + x0 s).
 __device__ __forceinline__ void apply(float& x0, float& x1, float s, float c) {
   const float y0 = __fmaf_rn(x0, c, -__fmul_rn(x1, s)), y1 = __fmaf_rn(x1, c, __fmul_rn(x0, s));

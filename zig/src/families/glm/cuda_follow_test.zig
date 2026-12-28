@@ -13,8 +13,8 @@ const indexSplit = follow.indexSplit;
 test "128 video pairs cross the span serializer and a follower's receiver; one word short is refused" {
     const a = std.testing.allocator;
     var spans: [128]images_mod.Span = undefined;
-    for (&spans, 0..) |*sp, i| sp.* = .{ .at = @intCast(i * 2), .n = 1, .row = @intCast(i) };
-    const words = try spanWords(a, &spans, 3 * spans.len);
+    for (&spans, 0..) |*sp, i| sp.* = .{ .at = @intCast(i * 2), .n = 1, .row = @intCast(i), .w = 1 };
+    const words = try spanWords(a, &spans, 4 * spans.len);
     defer a.free(words);
     var v: images_mod.Images = undefined;
     v.gpa = a;
@@ -27,7 +27,7 @@ test "128 video pairs cross the span serializer and a follower's receiver; one w
     try std.testing.expectEqualSlices(images_mod.Span, &spans, v.spans.items);
     try std.testing.expectEqual(@as(u32, 9), v.slot);
     try std.testing.expectEqual(@as(usize, 128), v.rowCount());
-    try std.testing.expectError(error.TooManyIds, spanWords(a, &spans, 3 * spans.len - 1));
+    try std.testing.expectError(error.TooManyIds, spanWords(a, &spans, 4 * spans.len - 1));
 }
 
 test "a link whose host allocation fails frees its device buffer" {

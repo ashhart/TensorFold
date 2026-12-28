@@ -12,8 +12,19 @@ const video_mod = @import("video_core.zig").For(@import("core").picture);
 /// What a request may hold: image tokens in all (the rows buffer), and images.
 pub const Limits = struct { image_tokens: u32, max_images: u32, video_tokens: u32 = 0, max_videos: u32 = 0, max_frames: u32 = 0 };
 
-/// Prompt rows [at, at + n) take image rows [row, row + n).
-pub const Span = struct { at: u32, n: u32, row: u32 };
+/// Prompt rows [at, at + n) take image rows [row, row + n), `w` a line; `held`: none, a kept state has them.
+pub const Span = struct {
+    at: u32,
+    n: u32,
+    row: u32,
+    w: u32,
+
+    pub const held = std.math.maxInt(u32);
+
+    fn before(_: void, a: Span, b: Span) bool {
+        return a.at < b.at;
+    }
+};
 
 const Saved = struct {
     rows: cuda.DeviceBuffer,
@@ -32,7 +43,9 @@ pub const Images = struct {
     run: vision.Run,
     tower: ?vision.Tower = null, // rank 0's; the other ranks receive the rows
     cfg: ?vcfg.Config = null,
-    rows: cuda.DeviceBuffer, // bf16 [limits.image_tokens][out_hidden]
+    rows: cuda.DeviceBuffer, // bf16 [limits.image_tokens][width]
+    width: u32 = vcfg.out_hidden, // the language model's
+    axes: ?struct { buf: cuda.DeviceBuffer, host: [][3]i32 } = null, // GLM-5.4: a pass's shifts (cuda_axes.zig)
     map: cuda.DeviceBuffer, // i32 [max_rows]: a splice's feature row per prompt row
     host_map: []i32,
     limits: Limits,
@@ -64,19 +77,33 @@ pub const Images = struct {
         errdefer gpa.destroy(v);
         var module = try cuda.Module.load(d, cuda.kernels.glm_vision);
         errdefer module.unload();
-        v.* = .{ .gpa = gpa, .io = io, .d = d, .module = module, .run = .{ .stream = stream, .f = try vision.Funcs.load(module) }, .cfg = cfg, .rows = undefined, .map = undefined, .host_map = undefined, .limits = limits };
+        v.* = .{ .gpa = gpa, .io = io, .d = d, .module = module, .run = .{ .stream = stream, .f = try vision.Funcs.load(module) }, .cfg = cfg, .width = cfg.out, .rows = undefined, .map = undefined, .host_map = undefined, .limits = limits };
         v.video_ids = cfg.video;
-        v.rows = try cuda.DeviceBuffer.alloc(d, @as(usize, try v.rowLimit()) * vcfg.out_hidden * 2);
+        v.rows = try cuda.DeviceBuffer.alloc(d, @as(usize, try v.rowLimit()) * v.width * 2);
         errdefer v.rows.free();
         v.map = try cuda.DeviceBuffer.alloc(d, max_rows * 4);
         errdefer v.map.free();
         v.host_map = try gpa.alloc(i32, max_rows);
         errdefer gpa.free(v.host_map);
-        if (tower) v.tower = try vision.Tower.load(gpa, io, d, dir, ql);
+        if (cfg.axes) {
+            var buf = try cuda.DeviceBuffer.alloc(d, max_rows * 3 * 4);
+            errdefer buf.free();
+            v.axes = .{ .buf = buf, .host = try gpa.alloc([3]i32, max_rows) };
+        }
+        errdefer v.freeAxes();
+        if (tower) v.tower = try vision.Tower.load(gpa, io, d, dir, ql, &cfg);
         v.marks = .{ .image = cfg.image_token, .open = cfg.image_start, .close = cfg.image_end };
         v.mark_ids = .{ cfg.image_start, cfg.image_token, cfg.image_end };
-        if (tower and v.video_ids != null) noteVideo(a, io, limits.video_tokens);
+        if (tower and v.video_ids != null) noteVideo(a, io, limits.video_tokens, cfg.out);
         return v;
+    }
+
+    fn freeAxes(v: *Images) void {
+        if (v.axes) |*x| {
+            x.buf.free();
+            v.gpa.free(x.host);
+        }
+        v.axes = null;
     }
 
     // A mixed request holds both budgets; validate the addition before allocating or receiving rows.
@@ -91,6 +118,7 @@ pub const Images = struct {
         v.saved.deinit(v.gpa);
         v.spans.deinit(v.gpa);
         if (v.tower) |*t| t.deinit();
+        v.freeAxes();
         v.gpa.free(v.host_map);
         v.map.free();
         v.rows.free();
@@ -100,7 +128,7 @@ pub const Images = struct {
 
     /// Device bytes the tower and the buffers hold.
     pub fn bytes(v: *const Images) u64 {
-        var total: u64 = (if (v.tower) |t| t.bytes else 0) + v.rows.len + v.map.len;
+        var total: u64 = (if (v.tower) |t| t.bytes else 0) + v.rows.len + v.map.len + if (v.axes) |x| x.buf.len else 0;
         var it = v.saved.valueIterator();
         while (it.next()) |owner| total += owner.rows.len;
         return total;
@@ -111,7 +139,7 @@ pub const Images = struct {
         if (v.slot == slot) return;
         if (!v.saved.contains(slot)) try v.saved.ensureUnusedCapacity(v.gpa, 1);
         const next = if (v.saved.fetchRemove(slot)) |entry| entry.value else Saved{
-            .rows = try cuda.DeviceBuffer.alloc(v.d, @as(usize, try v.rowLimit()) * vcfg.out_hidden * 2),
+            .rows = try cuda.DeviceBuffer.alloc(v.d, @as(usize, try v.rowLimit()) * v.width * 2),
         };
         v.saved.putAssumeCapacity(v.slot, .{ .rows = v.rows, .spans = v.spans });
         v.rows = next.rows;
@@ -142,7 +170,7 @@ pub const Images = struct {
     }
 
     pub fn streamBytes(v: *const Images) usize {
-        return @as(usize, v.rowLimit() catch unreachable) * vcfg.out_hidden * 2;
+        return @as(usize, v.rowLimit() catch unreachable) * v.width * 2;
     }
 
     /// No rows splice into any pass until another begins (each request's prompt pass starts here).
@@ -164,25 +192,32 @@ pub const Images = struct {
         var row: u32 = 0;
         for (images) |img| {
             if (img.gh * img.gw != img.tokens * vcfg.patches_per_token) return error.ImageOutOfStep;
-            if (img.at + img.tokens <= from) continue; // in the kept state already
+            const w = img.gw / vcfg.merge;
+            if (w == 0) return error.ImageOutOfStep;
+            if (img.at + img.tokens <= from) { // in the kept state already: its rows' places count, on GLM-5.4
+                if (v.axes != null) try v.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = Span.held, .w = w });
+                continue;
+            }
             if (img.tokens > (try v.rowLimit()) -| row) return error.ImageRows; // the server holds a request to its limits
-            try encode(t, &v.run, img.pixels, .{ 1, img.gh, img.gw }, v.rows.ptr + @as(u64, row) * vcfg.out_hidden * 2);
-            try v.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row });
+            try encode(t, &v.run, img.pixels, .{ 1, img.gh, img.gw }, v.rows.ptr + @as(u64, row) * v.width * 2);
+            try v.spans.append(v.gpa, .{ .at = img.at, .n = img.tokens, .row = row, .w = w });
             row += img.tokens;
         }
+        std.mem.sort(Span, v.spans.items, {}, Span.before);
         v.slot = slot;
     }
 
-    /// The other ranks: rank 0's spans (as `words`: at, n, row a span) on `slot`; the rows arrive into `rows` next.
+    /// The other ranks: rank 0's spans (as `words`: at, n, row, w a span) on `slot`; the rows arrive into `rows` next.
     pub fn take(v: *Images, slot: u32, words: []const u32) !void {
         try v.activate(slot);
         v.clear();
         errdefer v.clear();
-        if (words.len % 3 != 0) return error.BadStep;
+        if (words.len % 4 != 0) return error.BadStep;
         var i: usize = 0;
-        while (i < words.len) : (i += 3) {
-            const sp: Span = .{ .at = words[i], .n = words[i + 1], .row = words[i + 2] };
-            if (sp.row > try v.rowLimit() or sp.n > (try v.rowLimit()) - sp.row) return error.ImageRows;
+        while (i < words.len) : (i += 4) {
+            const sp: Span = .{ .at = words[i], .n = words[i + 1], .row = words[i + 2], .w = words[i + 3] };
+            if (sp.w == 0) return error.BadStep;
+            if (sp.row != Span.held) if (sp.row > try v.rowLimit() or sp.n > (try v.rowLimit()) - sp.row) return error.ImageRows;
             try v.spans.append(v.gpa, sp);
         }
         v.slot = slot;
@@ -191,7 +226,9 @@ pub const Images = struct {
     /// Image rows the spans hold (what crosses to the other ranks).
     pub fn rowCount(v: *const Images) usize {
         var n: usize = 0;
-        for (v.spans.items) |sp| n = @max(n, sp.row + sp.n);
+        for (v.spans.items) |sp| if (sp.row != Span.held) {
+            n = @max(n, sp.row + sp.n);
+        };
         return n;
     }
 
@@ -204,7 +241,7 @@ pub const Images = struct {
         var any = false;
         for (v.host_map[0..n], lo..) |*m, p| {
             m.* = -1;
-            for (v.spans.items) |sp| if (p >= sp.at and p < sp.at + sp.n) {
+            for (v.spans.items) |sp| if (sp.row != Span.held and p >= sp.at and p < sp.at + sp.n) {
                 m.* = @intCast(sp.row + (p - sp.at));
                 any = true;
             };
@@ -216,9 +253,16 @@ pub const Images = struct {
         a.add(emb);
         a.add(v.map.ptr);
         a.add(@as(c_int, @intCast(n)));
-        a.add(@as(c_int, @intCast(vcfg.out_hidden)));
+        a.add(@as(c_int, @intCast(v.width)));
         a.add(@as(c_int, @intCast(copies)));
         try cuda_pdl.launch(v.run.f.inject, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 256 } }, s, &a);
+    }
+
+    /// `slot`'s rows [lo, lo + out.len) as cuda_axes.shifts has them; false, and zeros, where it holds no image.
+    pub fn shifted(v: *const Images, slot: u32, out: [][3]i32, lo: usize) bool {
+        const spans: []const Span = if (slot == v.slot) v.spans.items else if (v.saved.getPtr(slot)) |s| s.spans.items else &.{};
+        @import("cuda_axes.zig").shifts(out, spans, lo);
+        return spans.len > 0;
     }
 
     /// The words for a prepare error the server cannot word (a JPEG library this machine lacks).
@@ -236,7 +280,7 @@ pub const Images = struct {
 };
 
 /// Rank 0 with a checkpoint that reads videos: when no video library loads, the rows set aside for them say so.
-fn noteVideo(a: std.mem.Allocator, io: std.Io, tokens: u32) void {
+fn noteVideo(a: std.mem.Allocator, io: std.Io, tokens: u32, width: u32) void {
     if (tokens <= 64) return; // the flag's floor
     const sys = @import("sys");
     const libs = sys.optional_libraries;
@@ -244,20 +288,20 @@ fn noteVideo(a: std.mem.Allocator, io: std.Io, tokens: u32) void {
     if (libs.found(libs.spec(.video), a, sys, exe)) return;
     var buf: [256]u8 = undefined;
     std.log.warn("{s}", .{libs.spec(.video).message}); // native open's boundary mutes libs.warn here
-    std.log.warn("{s}", .{videoRows(&buf, tokens)});
+    std.log.warn("{s}", .{videoRows(&buf, tokens, width)});
 }
 
 /// The rows note: `tokens` bf16 rows of the language model's width a stream, and the 64 of the flag's floor.
-fn videoRows(buf: []u8, tokens: u32) []const u8 {
-    const row = vcfg.out_hidden * 2;
-    const text = "GLM-5.3-Flash on CUDA: no video library loads, so no request fills the {d} MiB each stream's plan sets " ++
+fn videoRows(buf: []u8, tokens: u32, width: u32) []const u8 {
+    const row = @as(usize, width) * 2;
+    const text = "GLM on CUDA: no video library loads, so no request fills the {d} MiB each stream's plan sets " ++
         "aside for --vision-video-tokens {d}'s rows; --vision-video-tokens 64 on every rank sets aside {d} KiB";
     return std.fmt.bufPrint(buf, text, .{ (@as(usize, tokens) * row) >> 20, tokens, (64 * row) >> 10 }) catch buf[0..0];
 }
 
 test "a splice's map: rows inside a span take its rows, others keep their embedding" {
     var host: [8]i32 = undefined;
-    const spans = [_]Span{ .{ .at = 3, .n = 2, .row = 0 }, .{ .at = 6, .n = 4, .row = 2 } };
+    const spans = [_]Span{ .{ .at = 3, .n = 2, .row = 0, .w = 1 }, .{ .at = 6, .n = 4, .row = 2, .w = 2 } };
     for (&host, 2..) |*m, p| {
         m.* = -1;
         for (spans) |sp| if (p >= sp.at and p < sp.at + sp.n) {
@@ -278,8 +322,8 @@ test "a request with images and a video holds the sum of both row budgets" {
 
 test "a follower's failed image admission clears its partial spans, and the same admission then succeeds" {
     const a = std.testing.allocator;
-    var words: [3 * 128]u32 = undefined;
-    for (0..128) |i| words[3 * i ..][0..3].* = .{ @intCast(i), 1, @intCast(i) };
+    var words: [4 * 128]u32 = undefined;
+    for (0..128) |i| words[4 * i ..][0..4].* = .{ @intCast(i), 1, @intCast(i), 1 };
     for (0..8) |offset| {
         var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = offset, .resize_fail_index = 0 });
         var v: Images = undefined;
@@ -303,8 +347,8 @@ test "a follower's failed image admission clears its partial spans, and the same
 
 test "with no video library, the rows note names the MiB --vision-video-tokens sets aside a stream and the floor's" {
     var buf: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("GLM-5.3-Flash on CUDA: no video library loads, so no request fills the 128 MiB each stream's plan sets aside for --vision-video-tokens 16384's rows; --vision-video-tokens 64 on every rank sets aside 512 KiB", videoRows(&buf, 16384));
-    try std.testing.expectEqualStrings("GLM-5.3-Flash on CUDA: no video library loads, so no request fills the 8 MiB each stream's plan sets aside for --vision-video-tokens 1024's rows; --vision-video-tokens 64 on every rank sets aside 512 KiB", videoRows(&buf, 1024));
+    try std.testing.expectEqualStrings("GLM on CUDA: no video library loads, so no request fills the 128 MiB each stream's plan sets aside for --vision-video-tokens 16384's rows; --vision-video-tokens 64 on every rank sets aside 512 KiB", videoRows(&buf, 16384, vcfg.out_hidden));
+    try std.testing.expectEqualStrings("GLM on CUDA: no video library loads, so no request fills the 8 MiB each stream's plan sets aside for --vision-video-tokens 1024's rows; --vision-video-tokens 64 on every rank sets aside 512 KiB", videoRows(&buf, 1024, vcfg.out_hidden));
 }
 
 test "a row budget whose image and video sum overflows is refused" {

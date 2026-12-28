@@ -6,6 +6,7 @@ const glm = @import("glm_cuda");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const index = @import("contract_glm_index.zig");
+const axes_ = @import("contract_glm_axes.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
@@ -33,6 +34,9 @@ pub const IndexWrite = struct {
     f: cuda.Function,
     name: []const u8,
     fault: index.Fault = .none,
+    axes: bool = false, // tf_glm_index_write_axes: each pair at its row's own time, height or width (GLM-5.4)
+    shift: []const [3]i32 = &.{},
+    shift_d: u64 = 0,
     arena: ?std.heap.ArenaAllocator = null,
     rows: usize = 0,
     at: usize = 0,
@@ -101,6 +105,8 @@ pub const IndexWrite = struct {
         self.b = b;
         self.freqs = if (fill == .stress) @splat(0) else cuda.mla.ropeFreqs(theta);
         self.extra = try a.alloc(f64, shape.rows * dk);
+        self.shift = try axes_.shifts(a, rng, shape.rows);
+        self.shift_d = try self.rig.input(std.mem.sliceAsBytes(self.shift));
         const p: i32 = @intCast(self.at);
         const out = try self.rig.output(shape.rows * dk * 2);
         const ig = try self.rig.scratch(shape.rows * dk * 2);
@@ -115,6 +121,7 @@ pub const IndexWrite = struct {
         const d = self.dev;
         const roped: c_int = if (self.fault == .unroped) 0 else rope;
         inline for (.{ d[0], @as(i64, k_stride), d[1], d[2], d[3], d[4], d[5], d[6], eps, roped, self.inv }) |v| a.add(v);
+        if (self.axes) a.add(self.shift_d + @as(u64, if (self.fault == .late) 3 * 4 else 0));
         try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(self.rows) }, .block = .{ .x = 32 } }, self.rig.s, &a);
         try self.rig.s.synchronize();
     }
@@ -149,8 +156,8 @@ pub const IndexWrite = struct {
                 // the divisions (2 ulp each), sqrt.approx, the eps add and the fma after the sums
                 e[i] = 12 * 0x1p-24 * (@abs(term) + @abs(bi));
             }
-            const pos: f32 = @floatFromInt(self.at + r);
             for (0..rope / 2) |i| {
+                const pos: f32 = @floatFromInt(@as(i64, @intCast(self.at + r)) + if (self.axes) self.shift[r][axes_.axis[i]] else 0);
                 const angle: f64 = self.freqs[i] * pos; // the fp32 product, as the kernel forms it
                 const co = @cos(angle);
                 const si = @sin(angle);
@@ -216,6 +223,9 @@ pub const Full = struct {
     pool_of_4: index.Scores,
     late: index.Tokens,
     write_unroped: IndexWrite,
+    write_axes: IndexWrite,
+    write_axes_late: IndexWrite,
+    ropes: [3]axes_.Rope,
 
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, fns: glm.glue.Kernels, kernels: *std.ArrayList(g.Kernel)) !*Full {
         const self = try a.create(Full);
@@ -238,13 +248,16 @@ pub const Full = struct {
             .pool_of_4 = .{ .rig = r, .f = fns.scores, .pool = 1, .rope = rope, .fault = .pool_of_4, .label = "control: GLM scores read full GLM-5.3's keys as pools of 4" },
             .late = .{ .rig = r, .f = toks, .pool = 1, .fault = .late, .label = "control: GLM token lists of pools of 1 one position late" },
             .write_unroped = .{ .rig = r, .f = fns.index_write, .name = "control: GLM index write leaves full GLM-5.3's keys unroped", .fault = .unroped },
+            .write_axes = .{ .rig = r, .f = fns.index_write_axes, .axes = true, .name = "cuda glm tf_glm_index_write_axes, each pair at its row's time, height or width" },
+            .write_axes_late = .{ .rig = r, .f = fns.index_write_axes, .axes = true, .name = "control: GLM-5.4 index write takes each image row's axes a row late", .fault = .late },
+            .ropes = .{ .{ .rig = r, .ops = ops, .fused = false }, .{ .rig = r, .ops = ops, .fused = true }, .{ .rig = r, .ops = ops, .fused = false, .late = true } },
         };
-        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped }) |x| try kernels.append(a, x.kernel());
+        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2] }) |x| try kernels.append(a, x.kernel());
         return self;
     }
 
     pub fn destroy(self: *Full, a: std.mem.Allocator) void {
-        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped }) |x| x.deinit();
+        inline for (.{ &self.scores, &self.fast, &self.tokens, &self.write, &self.unroped, &self.pool_of_4, &self.late, &self.write_unroped, &self.write_axes, &self.write_axes_late, &self.ropes[0], &self.ropes[1], &self.ropes[2] }) |x| x.deinit();
         self.ops.unload();
         self.idx.unload();
         a.destroy(self);

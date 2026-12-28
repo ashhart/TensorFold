@@ -11,6 +11,7 @@ const sparse = @import("cuda_sparse.zig");
 const prof = @import("cuda_prof.zig");
 const kv_host = @import("cuda_kv_host.zig");
 const shard = @import("cuda_shard.zig");
+const Axes = @import("cuda_axes.zig").Axes;
 
 /// A prompt chunk's rows one dense latent attention call takes (geometry.MLA_PROMPT_ATT_ROWS).
 pub const prompt_att_rows = 512;
@@ -105,6 +106,7 @@ pub const Scratch = struct {
     counts: u64, // i32 [rows]
     mm_part: u64, // fp32 split-K partials
     at: u64, // an i32: a prompt block's first position (pos + its first row)
+    axes: ?Axes = null, // GLM-5.4: the rows' shifts where a stream holds an image
 };
 
 /// One projection's column exchange, on the same stream as its matmul.
@@ -281,6 +283,7 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     v.qa += r0 * l.heads * l.row() * 2;
     v.ol += r0 * l.heads * l.lw * 2;
     v.qi += r0 * ix.heads * ix.d * 2;
+    if (v.axes) |x| v.axes = x.from(r0);
     if (ix.apart) { // each sequence's token lists at its own rows: a shared layer reads them after every one has picked
         v.tokens += r0 * ix.geom.width() * 4;
         v.counts += r0 * 4;
@@ -301,7 +304,7 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     }
     if (sparseRows(l, host_pos, rows)) {
         // a shared layer's rows attend the lists its indexed layer chose for these rows (left in v.tokens, v.counts)
-        if (ix.own) try sparse.selectTokensProfile(set, k.ops, stream, v.qi, v.ikr + ix.d * 2, kw_rows, c.pk, tk, t, pos, host_pos, rows, ix.heads, ix.d, ix.geom, c.pk_rows - 2, v.select, v.tokens, v.counts, k.split, k.prof);
+        if (ix.own) try sparse.selectTokensProfile(set, k.ops, stream, v.qi, v.ikr + ix.d * 2, kw_rows, c.pk, tk, t, pos, host_pos, rows, ix.heads, ix.d, try indexQueries(stream, ix, v, rows, pos), c.pk_rows - 2, v.select, v.tokens, v.counts, k.split, k.prof);
         const stamp = prof.span(k.prof, stream, .mla);
         defer stamp.end();
         if (c.pks != 0) if (kv_host.active) |*g| { // host rows: gather the picks into device slots, attend there
@@ -327,7 +330,7 @@ pub fn blockLastRow(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scr
     try writeLatent(k.set, stream, l, c, s, t, pos, rows); // all rows, at pos, before any of them attends
     stamp.end();
     stamp = prof.span(k.prof, stream, .index_update);
-    try sparse.indexUpdate(k.set, stream, s.ikr, kw_rows, s.igr, ix.ln_w, ix.ln_b, ix.ape, c.ik, c.ig, c.pk, tk, pos, rows, ix.geom);
+    try sparse.indexUpdateAxes(k.set, stream, s.ikr, kw_rows, s.igr, ix.ln_w, ix.ln_b, ix.ape, c.ik, c.ig, c.pk, tk, pos, rows, ix.geom, if (s.axes) |sh| sh.at else 0);
     stamp.end();
     try attendLastRow(k, stream, l, c, s, rows, pos, host_pos, nch, t, tk);
     const pstamp = prof.span(k.prof, stream, .projections);
@@ -346,6 +349,7 @@ fn attendLastRow(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratc
     v.qa += r0 * l.heads * l.row() * 2;
     v.ol += r0 * l.heads * l.lw * 2;
     v.qi += r0 * ix.heads * ix.d * 2;
+    if (v.axes) |x| v.axes = x.from(r0);
     var at = pos; // the last row's own position on the device: pos + r0, so its causal limit is unchanged
     if (r0 > 0) {
         var a: cuda.Args = .{};
@@ -364,7 +368,7 @@ fn attendLastRow(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratc
     }
     if (sparseRows(l, host_pos, rows)) {
         // one row at host_pos + r0: the same pool bucket, score columns and token list its block computed for it
-        try sparse.selectTokensProfile(k.set, k.ops, stream, v.qi, s.ikr + r0 * (ix.d + ix.heads) * 2 + ix.d * 2, ix.d + ix.heads, c.pk, tk, t, at, host_pos + r0, 1, ix.heads, ix.d, ix.geom, c.pk_rows - 2, v.select, v.tokens, v.counts, null, k.prof);
+        try sparse.selectTokensProfile(k.set, k.ops, stream, v.qi, s.ikr + r0 * (ix.d + ix.heads) * 2 + ix.d * 2, ix.d + ix.heads, c.pk, tk, t, at, host_pos + r0, 1, ix.heads, ix.d, try indexQueries(stream, ix, v, 1, at), c.pk_rows - 2, v.select, v.tokens, v.counts, null, k.prof);
         var stamp = prof.span(k.prof, stream, .mla);
         defer stamp.end();
         try latent.sparseAttentionFormat(k.set, stream, v.qa, c.lc, c.ls, t, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, 1, l.heads, l.row(), scale);
@@ -410,7 +414,7 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
     stamp.end();
     if (!ix.own) return; // a shared layer keeps no index keys
     stamp = prof.span(k.prof, stream, .index_update);
-    try sparse.indexUpdate(set, stream, s.ikr, kw_rows, s.igr, ix.ln_w, ix.ln_b, ix.ape, c.ik, c.ig, c.pk, tk, pos, rows, ix.geom);
+    try sparse.indexUpdateAxes(set, stream, s.ikr, kw_rows, s.igr, ix.ln_w, ix.ln_b, ix.ape, c.ik, c.ig, c.pk, tk, pos, rows, ix.geom, if (s.axes) |sh| sh.at else 0);
     stamp.end();
 }
 
@@ -418,7 +422,7 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
 pub fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, t: latent.Table, pos: u64, rows: usize) !void {
     if (l.rope != 0) {
         const kpe: latent.RopeRows = .{ .x = s.dp + (l.q_lora + l.lw) * 2, .x_row = l.q_lora + l.row(), .x_head = 0, .out = s.lat + l.lw * 2, .o_row = l.row(), .o_head = 0 };
-        try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);
+        if (s.axes) |x| try x.rope(stream, kpe, rows, 1, pos, l.rope_inv, false) else try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);
     }
     try latent.latentWriteFormat(set, stream, s.lat, l.row(), c.lc, c.ls, t, pos, rows, l.row());
 }
@@ -427,7 +431,20 @@ pub fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: S
 pub fn ropeQueries(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, rows: usize, pos: u64) !void {
     if (l.rope == 0) return;
     const q: latent.RopeRows = .{ .x = s.q + l.qk * 2, .x_row = l.heads * l.qHead(), .x_head = l.qHead(), .out = s.qa + l.lw * 2, .o_row = l.heads * l.row(), .o_head = l.row() };
+    if (s.axes) |x| return x.rope(stream, q, rows, l.heads, pos, l.rope_inv, false);
     try latent.rope(set, stream, q, rows, l.heads, pos, l.rope_inv);
+}
+
+/// The geometry the index scores take: image rows' queries are roped here, at their axes, and the scores rope none.
+fn indexQueries(stream: cuda.Stream, ix: Index, s: Scratch, rows: usize, pos: u64) !sparse.Geometry {
+    var g = ix.geom;
+    const x = s.axes orelse return g;
+    if (g.rope != 64) return error.IndexShape;
+    const q: latent.RopeRows = .{ .x = s.qi, .x_row = ix.heads * ix.d, .x_head = ix.d, .out = s.qi, .o_row = ix.heads * ix.d, .o_head = ix.d };
+    try x.rope(stream, q, rows, ix.heads, pos, g.inv, true);
+    g.rope = 0;
+    g.inv = 0;
+    return g;
 }
 
 /// Latent/index cache writes only: query projections and attention are unread on this path.
@@ -451,6 +468,7 @@ pub fn writeKeysAt(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scra
     v.lat += r0 * l.row() * 2;
     v.ikr += r0 * (l.index.d + l.index.heads) * 2;
     v.igr += r0 * l.index.d * 4;
+    if (v.axes) |x| v.axes = x.from(r0);
     try writeKeys(k, stream, l, c, v, rows, pos);
 }
 

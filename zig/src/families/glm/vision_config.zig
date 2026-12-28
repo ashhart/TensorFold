@@ -1,4 +1,4 @@
-//! The image tower of GLM-5.3-Flash and GLM-5.4: its shape and config reading, Metal-free (every backend's image.zig reads it).
+//! GLM-5.3-Flash's and GLM-5.4's image tower: its shape and config reading, Metal-free (every image.zig reads it).
 const std = @import("std");
 
 // The tower this file reads; `Config.parse` refuses a checkpoint whose vision_config differs.

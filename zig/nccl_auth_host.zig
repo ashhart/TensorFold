@@ -74,6 +74,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "nccl", .why = .single_process },
     .{ .path = "zig/tests/cuda/glm_shared_starts_tests.zig", .func = "sharedCheck", .why = .single_process },
     .{ .path = "zig/tests/cuda/glm_twin_tests.zig", .func = "one", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_loop_tests.zig", .func = "imagesRun", .why = .single_process },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "init", .why = .single_process },
     // main's multi-rank tools and runner checks with no key proof (an id file, a TCP id or NCCL_COMM_ID alone)
     .{ .path = "zig/src/families/minimax_m3/cuda_dump_main.zig", .func = "everyRow", .why = .unauthenticated },

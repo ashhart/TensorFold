@@ -40,7 +40,7 @@ pub fn pass(e: anytype, parts: []const engine.Prompt, firsts: []u32, comptime Fo
     for (parts, 0..) |p, k| {
         try e.bind(p.slot);
         if (e.cur.st.pos != 0 or e.cur.st.mtp_len != 0) return error.BadPrompts;
-        segs[k] = .{ .st = &e.cur.st, .row0 = rows, .rows = p.ids.len };
+        segs[k] = .{ .st = &e.cur.st, .row0 = rows, .rows = p.ids.len, .image_slot = p.slot };
         @memcpy(ids[rows..][0..p.ids.len], p.ids);
         rows += p.ids.len;
     }

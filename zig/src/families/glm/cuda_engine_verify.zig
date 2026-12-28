@@ -27,7 +27,7 @@ pub fn verifyShared(e: *Engine, parts: []const Part) !void {
         for (parts[0..i]) |q| if (q.slot == p.slot) return error.SlotTwice;
         try e.bind(p.slot);
         if (e.cur.st.pos == 0) @import("cuda_snapshots.zig").copyOut(e, p.slot, null);
-        own[i] = .{ .st = &e.cur.st, .row0 = 0, .rows = p.ids.len };
+        own[i] = .{ .st = &e.cur.st, .row0 = 0, .rows = p.ids.len, .image_slot = p.slot };
         pages[i] = e.cur.st.pages;
         if (!e.structured) {
             if (e.cur.sampling) |r| rules[i] = sampler.rule(r);
