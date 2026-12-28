@@ -1,5 +1,6 @@
 //! The forced aligner's weights from web/aligner (a manifest and shards) in fp32: 8-bit matrices times their scales.
 const std = @import("std");
+const manifest = @import("../aligner_manifest.zig");
 const cuda = @import("cuda");
 
 const A = std.mem.Allocator;
@@ -53,8 +54,7 @@ const Loader = struct {
     io: std.Io,
     dev: *const cuda.Driver,
     dir: []const u8,
-    tensors: std.json.ObjectMap,
-    shards: []const std.json.Value,
+    manifest: manifest.Manifest,
     held: ?usize = null,
     shard: []u8 = &.{},
     out: *Weights,
@@ -64,7 +64,7 @@ const Loader = struct {
             l.gpa.free(l.shard);
             l.shard = &.{};
             l.held = null;
-            const path = try std.fs.path.join(l.gpa, &.{ l.dir, l.shards[index].string });
+            const path = try std.fs.path.join(l.gpa, &.{ l.dir, l.manifest.shards[index] });
             defer l.gpa.free(path);
             l.shard = try std.Io.Dir.cwd().readFileAlloc(l.io, path, l.gpa, .limited(1 << 30));
             l.held = index;
@@ -73,36 +73,27 @@ const Loader = struct {
         return l.shard[offset..][0..n];
     }
 
-    fn int(o: std.json.ObjectMap, key: []const u8) !usize {
-        const v = o.get(key) orelse return error.BadAlignerManifest;
-        return if (v == .integer and v.integer >= 0) @intCast(v.integer) else error.BadAlignerManifest;
-    }
-
     /// A tensor's values in fp32, row-major (caller frees): `count` of them, 8-bit ones dequantized.
     fn get(l: *Loader, comptime f: []const u8, args: anytype, count: usize) ![]f32 {
         var nb: [64]u8 = undefined;
         const name = std.fmt.bufPrint(&nb, f, args) catch unreachable;
-        const e = (l.tensors.get(name) orelse return error.MissingAlignerTensor).object;
-        var n: usize = 1;
-        for ((e.get("shape") orelse return error.BadAlignerManifest).array.items) |d| n *= @intCast(d.integer);
-        if (n != count) return error.ShapeMismatch;
-        const kind = (e.get("dtype") orelse return error.BadAlignerManifest).string;
-        const index = try int(e, "shard");
+        const e = try l.manifest.entry(name, count);
+        const n = count;
         const out = try l.gpa.alloc(f32, n);
         errdefer l.gpa.free(out);
-        if (std.mem.eql(u8, kind, "f32")) {
-            const raw = try l.bytesOf(index, try int(e, "offset"), n * 4);
-            @memcpy(std.mem.sliceAsBytes(out), raw);
-        } else if (std.mem.eql(u8, kind, "q8")) {
-            if (n % 32 != 0) return error.BadAlignerManifest;
-            const q = try l.bytesOf(index, try int(e, "offset"), n);
-            for (out, q) |*o, v| o.* = @floatFromInt(@as(i8, @bitCast(v)));
-            const scales = try l.bytesOf(index, try int(e, "scales_offset"), n / 32 * 4);
-            for (0..n / 32) |block| {
-                const scale: f32 = @bitCast(std.mem.readInt(u32, scales[block * 4 ..][0..4], .little));
-                for (out[block * 32 ..][0..32]) |*o| o.* *= scale;
-            }
-        } else return error.BadAlignerManifest;
+        switch (e.dtype) {
+            .f32 => @memcpy(std.mem.sliceAsBytes(out), try l.bytesOf(e.shard, e.offset, n * 4)),
+            .q8 => {
+                if (n % 32 != 0) return error.BadAlignerManifest;
+                const q = try l.bytesOf(e.shard, e.offset, n);
+                for (out, q) |*o, v| o.* = @floatFromInt(@as(i8, @bitCast(v)));
+                const scales = try l.bytesOf(e.shard, e.scales_offset, n / 32 * 4);
+                for (0..n / 32) |block| {
+                    const scale: f32 = @bitCast(std.mem.readInt(u32, scales[block * 4 ..][0..4], .little));
+                    for (out[block * 32 ..][0..32]) |*o| o.* *= scale;
+                }
+            },
+        }
         for (out) |v| if (!std.math.isFinite(v)) return error.BadAlignerWeights;
         return out;
     }
@@ -163,14 +154,11 @@ pub fn load(gpa: A, io: std.Io, dev: *const cuda.Driver, dir: []const u8) !Weigh
     defer arena.deinit();
     const a = arena.allocator();
     const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "manifest.json" }), a, .limited(1 << 24));
-    const root = (try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{})).object;
-    const meta = (root.get("meta") orelse return error.BadAlignerManifest).object;
     const wants = .{ .{ "dim", dim }, .{ "n_layers", layers }, .{ "n_heads", 16 }, .{ "ffn_dim", ffn }, .{ "feat_dim", feat }, .{ "patch_window", 2 * hop }, .{ "patch_hop", hop }, .{ "n_upsample", ups }, .{ "dia_hidden", dim }, .{ "dia_layers", layers }, .{ "dia_heads", 16 }, .{ "dia_head_dim", 128 }, .{ "dia_intermediate", ffn } };
-    inline for (wants) |want| if (try Loader.int(meta, want[0]) != want[1]) return error.UnsupportedAligner;
-    if (!std.mem.eql(u8, (meta.get("format") orelse return error.BadAlignerManifest).string, "fusealign-gguf/1")) return error.UnsupportedAligner;
+    const m = try manifest.Manifest.parse(a, text, wants);
     var out: Weights = .{ .gpa = gpa };
     errdefer out.deinit();
-    var l: Loader = .{ .gpa = gpa, .io = io, .dev = dev, .dir = dir, .tensors = (root.get("tensors") orelse return error.BadAlignerManifest).object, .shards = (root.get("shards") orelse return error.BadAlignerManifest).array.items, .out = &out };
+    var l: Loader = .{ .gpa = gpa, .io = io, .dev = dev, .dir = dir, .manifest = m, .out = &out };
     defer gpa.free(l.shard);
     out.embedding = try l.get("dia.embedding", .{}, 256 * dim);
     for (&out.dia, 0..) |*L, i| {
