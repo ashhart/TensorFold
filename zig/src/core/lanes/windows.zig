@@ -239,6 +239,8 @@ pub fn copyAhead(ptr: *anyopaque, w: *const depth.Who) bool {
     const e: *Engine = @ptrCast(@alignCast(ptr));
     const s: *Stream = @ptrCast(@alignCast(w.stream.?));
     if (e.cfg.root_copies) return false;
+    // Do not cache a priced copy before the neural predictions it compares have arrived.
+    if (s.proposer) |p| if (p.preview != null) return false;
     const copied = copyProposal(e, s) catch return false;
     // a copy its price leaves off takes no round: the head drafts its own depth
     if (lone_copy.enabled(e, s)) return (lone_copy.rows(e, s, copied, false) catch copied.tokens.len) > 0;
