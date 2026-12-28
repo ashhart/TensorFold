@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan: check the affine layout before reusing QK4 tiles (#12295). Thanks to @joshuaswarren.
+
 - **GGUF (CPU)**: Project 16 quantized affine rows per vector batch with bit-identical output across all quantized formats (#12022). Thanks to @joshuaswarren.
 
 - server: add the opt-in SiOQ-Switch multi-model scheduler for `.sioq` checkpoints (`TF_SIOQ_SWITCH=1` with `--allow-switch`), with routing-cost, stats, config and bounded prefetch routes; when unset or `0`, serving, routes and auth are unchanged (#10998). Thanks to @gilby.
