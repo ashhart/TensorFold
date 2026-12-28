@@ -2,7 +2,7 @@ import { beginProjectMemoryPurge, endProjectMemoryPurge, purgeProjectMemoryState
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import type { JobApprovalDecision, Project, SecurityPurgeResult } from '../../agent/types'
-import { ensureTensorFoldStudioHome, overwriteAndUnlink, saveArtifacts, saveAutomations, saveBotControlSessions, saveCliSessions, closeSessionSearchIndexes, saveConnectorEvents, saveContactDirectory, saveIncidents, saveJobs, saveMissions, saveProjectMemory, saveProjectMemoryCandidates, saveProjects, saveRooms, saveSettings, saveSubAgents, saveSuggestions, saveThreads, saveTickets, shredPurgedStateFiles, vontraPath } from '../../store'
+import { ensureTensorFoldStudioHome, overwriteAndUnlink, saveArtifacts, saveAutomations, saveBotControlSessions, saveCliSessions, closeSessionSearchIndexes, saveConnectorEvents, saveContactDirectory, saveIncidents, saveJobs, saveMissions, saveProjectMemory, saveProjectMemoryCandidates, saveProjects, saveRooms, saveSettings, saveSubAgents, saveSuggestions, saveThreads, saveTickets, saveWebhooks, shredPurgedStateFiles, purgeRecoveryCopies, vontraPath } from '../../store'
 import { emptyContactDirectory } from '../../agent/contact-directory'
 import { store } from '../state'
 import { auditEvent, runAuditBarrier } from './audit'
@@ -13,15 +13,11 @@ import { killAllTerminals } from './terminal-runtime'
 import { stopAllWhatsAppBridges } from '../../agent/whatsapp-bridge'
 import { beginWhatsAppAuthStatePurge, endWhatsAppAuthStatePurge, quiesceWhatsAppAuthStateWrites } from './whatsapp-auth-state'
 import type { WorkspaceMutationGuard, WorkspaceMutationLease } from './workspace-mutation-guard'
-import type { EventSpineHost } from '../../agent/event-spine-host'
-import type { PairingRegistry } from '../../agent/pairing-sessions'
-import { purgeBrowserAutomationSessions } from './browser-automation'
-import { quiesceOrchestrationJournal, enableOrchestrationJournal } from '../../agent/orchestration-journal'
 import { sendToRenderer } from './renderer-events'
-import { durablePairingMutation } from './durable-pairing'
+export { buildSecurityPurgeConfig, type SecurityPurgeConfigDeps } from './security-purge-config'
 import { beginComposerDraftPurge, endComposerDraftPurge, purgeComposerDrafts } from '../../store/composer-drafts'
 
-interface SecurityPurgeRuntimeDeps {
+export interface SecurityPurgeRuntimeDeps {
   aborters: Map<string, AbortController>
   roomAborters: Map<string, AbortController>
   missionAborters: Map<string, AbortController>
@@ -52,6 +48,7 @@ interface SecurityPurgeRuntimeDeps {
   purgeLearningData(): Promise<{ removedPaths: string[]; files: number }>
   endLearningPurge(): void
   purgeBrowserAutomation(): Promise<void>
+  purgeGoogleWorkspaceDrafts?(): Promise<void>
   quiesceOrchestrationJournal(): Promise<void>
   resumeOrchestrationJournal(): void
   quiesceProviderStatus(): Promise<void>
@@ -64,7 +61,7 @@ interface SecurityPurgeRuntimeDeps {
 const PRESERVED_CREDENTIALS_AND_SETTINGS = [
   'App settings and provider, cloud-connector, remote-control, and remote-Orchestrator credentials (linked WhatsApp device credentials are removed)',
   'MCP server configuration and protected environment secrets',
-  'Webhook endpoint configuration and signing secrets',
+  'Webhook endpoint configuration and signing secrets (delivery history and payload previews are removed)',
   'Original downloaded models in the shared model cache; private Living Weights copies are removed',
 ] as const
 
@@ -145,6 +142,8 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
       vontraPath('worktrees'),
       vontraPath('mission-attempts'),
       vontraPath('whatsapp-auth'),
+      vontraPath('state', 'workspace-managed-attachments'),
+      vontraPath('state', 'workspace-restore-staging'),
     ]
       const preservedResiduals = await collectManagedWorktreeResiduals()
       const preservedByPath = new Map(preservedResiduals.map((item) => [path.resolve(item.path), item]))
@@ -185,6 +184,7 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
       contacts: store.contacts,
       cliSessions: store.cliSessions,
       suggestions: store.suggestions,
+      webhooks: store.webhooks,
     }
     deps.aborters.clear()
     deps.roomAborters.clear()
@@ -219,6 +219,8 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
     // file we're about to shred) and tears down the PTYs; shredPurgedStateFiles() wipes the bytes.
     store.cliSessions = []
     store.suggestions = []
+    // Endpoint configuration and secrets stay; delivery history carries event payload previews.
+    store.webhooks = store.webhooks.map((endpoint) => ({ ...endpoint, deliveries: [] }))
 
     // Persist the now-empty collections. Promise.allSettled never throws and silently
     // swallows rejections — so we MUST inspect every result. If any save rejected
@@ -243,6 +245,7 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
       ['contacts', saveContactDirectory(store.contacts)],
       ['cliSessions', saveCliSessions(store.cliSessions)],
       ['suggestions', saveSuggestions(store.suggestions)],
+      ['webhookDeliveries', saveWebhooks(store.webhooks)],
     ]
     const saveResults = await Promise.allSettled(saves.map(([, promise]) => promise))
     const failed = saveResults
@@ -280,6 +283,7 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
       ['providerStatus', deps.clearProviderStatus()],
       ['usageMemory', Promise.resolve(deps.clearUsageMemory())],
       ['browserAutomation', deps.purgeBrowserAutomation()],
+      ['googleWorkspaceDrafts', deps.purgeGoogleWorkspaceDrafts?.() ?? Promise.resolve()],
       ['whatsappAuthWrites', quiesceWhatsAppAuthStateWrites()],
     ]
     const externalResults = await Promise.allSettled(externalClears.map(([, promise]) => promise))
@@ -310,6 +314,18 @@ export function createSecurityPurgeRuntime(deps: SecurityPurgeRuntimeDeps) {
         errors: [auditPreview(error instanceof Error ? error.message : String(error))],
       })
       throw new Error('Local memory purge failed while shredding protected state. Sensitive data may remain on disk.')
+    }
+
+    // Recovery copies of webhook and Google Workspace state can hold previews or draft text; clear them or fail.
+    try {
+      await purgeRecoveryCopies()
+    } catch (error) {
+      await auditEvent('security.purge_local_memory_failed', {
+        counts,
+        failedLabels: ['recoveryCopies'],
+        errors: [auditPreview(error instanceof Error ? error.message : String(error))],
+      })
+      throw new Error('Local memory purge failed while clearing recovery copies. Sensitive data may remain on disk.')
     }
 
     // A local-state purge is also the paired-device credential-wipe boundary. Persist an
@@ -545,121 +561,4 @@ async function shredPath(
     if (error?.code !== 'ENOENT') throw error
   }
   return true
-}
-
-export interface SecurityPurgeConfigDeps {
-  quiesceDocumentLibrary?(): Promise<void>
-  purgeDocumentLibrary?(): Promise<void>
-  resumeDocumentLibrary?(): void
-  quiescePhoneControl?(): Promise<void>
-  quiesceBotVms?(): Promise<void>
-  purgeBotVmData?(): Promise<void>
-  resumeBotVms?(): void
-  quiesceUserQuestions?(): Promise<void>
-  resumeUserQuestions?(): void
-  aborters: Map<string, AbortController>
-  roomAborters: Map<string, AbortController>
-  missionAborters: Map<string, AbortController>
-  pendingApprovals: Map<string, (d: JobApprovalDecision) => void>
-  pendingApprovalMeta: Map<string, unknown>
-  missionApprovalResolvers: Map<string, (d: JobApprovalDecision) => void>
-  workspaceMutationGuard: Pick<WorkspaceMutationGuard, 'acquireGlobal'>
-  // Late-bound collaborators — the purge happens at runtime, well after boot assigns these.
-  automationRuntime(): { abortAll(): void }
-  clearThreadCues(): void
-  checkpoints(): { recordCount(): number; clearAll(): Promise<void> }
-  pairingRegistry: PairingRegistry
-  persistPairingSessions(): Promise<void>
-  spineHost(): EventSpineHost | null
-  providerStatusRuntime(): { status(): { statuses: Record<string, unknown> }; clear(): Promise<void>; quiesce(): Promise<void>; resume(): void }
-  loopHost(): { quiesceAndClear(): Promise<void>; resumeAfterPurge(): void }
-  engineService(): {
-    beginLearningPurge(): Promise<void>
-    purgeLearningData(): Promise<{ removedPaths: string[]; files: number }>
-    endLearningPurge(): void
-  } | null
-}
-
-/**
- * Builds the `SecurityPurgeRuntimeDeps` config consumed by `createSecurityPurgeRuntime`.
- *
- * Pure relocation of the ~39-line inline blob from main-app.ts. The computed entries
- * (record counters, clear closures that wrap collaborators) are assembled here from the same
- * collaborators the inline closures used; the collection references are forwarded verbatim.
- */
-export function buildSecurityPurgeConfig(deps: SecurityPurgeConfigDeps): SecurityPurgeRuntimeDeps {
-  const {
-    aborters,
-    roomAborters,
-    missionAborters,
-    pendingApprovals,
-    pendingApprovalMeta,
-    missionApprovalResolvers,
-    workspaceMutationGuard,
-    automationRuntime,
-    clearThreadCues,
-    checkpoints,
-    pairingRegistry,
-    persistPairingSessions,
-    spineHost,
-    providerStatusRuntime,
-    loopHost,
-    engineService,
-  } = deps
-
-  return {
-    quiesceDocumentLibrary: deps.quiesceDocumentLibrary,
-    purgeDocumentLibrary: deps.purgeDocumentLibrary,
-    resumeDocumentLibrary: deps.resumeDocumentLibrary,
-    quiescePhoneControl: deps.quiescePhoneControl,
-    quiesceBotVms: deps.quiesceBotVms,
-    purgeBotVmData: deps.purgeBotVmData,
-    resumeBotVms: deps.resumeBotVms,
-    quiesceUserQuestions: deps.quiesceUserQuestions,
-    resumeUserQuestions: deps.resumeUserQuestions,
-    aborters,
-    roomAborters,
-    missionAborters,
-    pendingApprovals,
-    pendingApprovalMeta,
-    missionApprovalResolvers,
-    abortAutomations: () => automationRuntime().abortAll(),
-    clearThreadCues,
-    checkpointRecordCount: () => checkpoints().recordCount(),
-    pairingRecordCount: () => {
-      const snapshot = pairingRegistry.snapshot()
-      return snapshot.links.length + snapshot.sessions.length
-    },
-    eventSpineRecordCount: () => spineHost()?.recordCount() ?? 0,
-    providerStatusRecordCount: () => Object.keys(providerStatusRuntime().status().statuses).length,
-    clearCheckpoints: () => checkpoints().clearAll(),
-    clearPairingSessions: async () => {
-      await durablePairingMutation(
-        pairingRegistry,
-        () => pairingRegistry.clearAll(),
-        persistPairingSessions,
-        { rollbackOnFailure: false },
-      )
-    },
-    clearEventSpine: () => spineHost()?.purge() ?? Promise.resolve(),
-    clearProviderStatus: () => providerStatusRuntime().clear(),
-    beginLearningPurge: () => engineService()?.beginLearningPurge() ?? Promise.resolve(),
-    purgeLearningData: () => {
-      const engine = engineService()
-      if (!engine) throw new Error('The engine service is unavailable; private learning data could not be removed.')
-      return engine.purgeLearningData()
-    },
-    endLearningPurge: () => engineService()?.endLearningPurge(),
-    clearUsageMemory: () => {
-      sendToRenderer('usage:cleared')
-    },
-    purgeBrowserAutomation: () => purgeBrowserAutomationSessions(),
-    quiesceOrchestrationJournal,
-    resumeOrchestrationJournal: () => enableOrchestrationJournal(true),
-    quiesceProviderStatus: () => providerStatusRuntime().quiesce(),
-    resumeProviderStatus: () => providerStatusRuntime().resume(),
-    quiesceLoops: () => loopHost().quiesceAndClear(),
-    resumeLoops: () => loopHost().resumeAfterPurge(),
-    workspaceMutationGuard,
-  }
 }

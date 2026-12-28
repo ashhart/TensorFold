@@ -4,7 +4,7 @@ import { normalizeAttachments } from './attachment-policy'
 import { parseTerminalStart, parseTerminalWrite, parseTerminalResize, parseTerminalRename } from './terminal-forward'
 import { readJson, writeJson, writeArchiveMutation } from './remote-control-http'
 import type { RemoteControlServerDeps } from './remote-control-types'
-import type { MissionStatus, Project, Room, RoomManualMemoryCommand, Ticket, TicketRemoteLifecycleCommand } from './types'
+import type { MissionStatus, Project, RemoteControlEvent, Room, RoomManualMemoryCommand, Ticket, TicketRemoteLifecycleCommand } from './types'
 
 const MISSION_STATUSES = new Set<MissionStatus>(['draft', 'queued', 'running', 'waiting_approval', 'paused', 'stalled', 'completed', 'failed', 'cancelled'])
 
@@ -34,6 +34,14 @@ function rejectsArchiveStateMutation(body: Record<string, unknown>, update = fal
 
 export async function handleRemoteMutation(context: RemoteMutationContext): Promise<void> {
   const { deps, req, res, url, ownerAuthed, workspaceScope } = context
+  // A paired (non-owner) caller sees mutation results through the same redaction as its snapshots and events.
+  const pairedRecord = <T>(kind: RemoteControlEvent['kind'], record: T): unknown => {
+    if (ownerAuthed || !record || typeof record !== 'object') return record
+    if (deps.redactPairedEvent) return deps.redactPairedEvent({ kind, data: record as RemoteControlEvent['data'] }).data
+    const id = (record as { id?: unknown }).id
+    return typeof id === 'string' ? { id } : {}
+  }
+  const pairedJson = (code: number, kind: RemoteControlEvent['kind'], record: unknown) => writeJson(res, code, pairedRecord(kind, record))
   const body = await readJson(req)
   if (url.pathname === '/v1/projects') {
     const protectedFieldError = rejectsArchiveStateMutation(body)
@@ -51,24 +59,24 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
         return
       }
     }
-    writeJson(res, 201, await deps.createProject(body as Partial<Project> & { name?: string; cwd?: string }, workspaceScope))
+    pairedJson(201, 'project', await deps.createProject(body as Partial<Project> & { name?: string; cwd?: string }, workspaceScope))
     return
   }
   const projectUpdate = /^\/v1\/projects\/([^/]+)\/update$/.exec(url.pathname)
   if (projectUpdate) {
     const protectedFieldError = rejectsArchiveStateMutation(body, true)
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
-    writeJson(res, 202, await deps.updateProject(decodeURIComponent(projectUpdate[1]), body as Partial<Project>))
+    pairedJson(202, 'project', await deps.updateProject(decodeURIComponent(projectUpdate[1]), body as Partial<Project>))
     return
   }
   const projectDelete = /^\/v1\/projects\/([^/]+)\/delete$/.exec(url.pathname)
   if (projectDelete) {
-    await writeArchiveMutation(res, deps.deleteProject(decodeURIComponent(projectDelete[1])))
+    await writeArchiveMutation(res, deps.deleteProject(decodeURIComponent(projectDelete[1])), (record) => pairedRecord('project', record))
     return
   }
   const projectRestore = /^\/v1\/projects\/([^/]+)\/restore$/.exec(url.pathname)
   if (projectRestore) {
-    await writeArchiveMutation(res, deps.restoreProject(decodeURIComponent(projectRestore[1])))
+    await writeArchiveMutation(res, deps.restoreProject(decodeURIComponent(projectRestore[1])), (record) => pairedRecord('project', record))
     return
   }
   if (url.pathname === '/v1/threads') {
@@ -80,7 +88,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
       writeJson(res, 403, { error: 'paired_sessions_are_limited_to_home_workspaces' })
       return
     }
-    writeJson(res, 201, await deps.createThread({
+    pairedJson(201, 'thread', await deps.createThread({
       cwd: requestedCwd,
       kind,
       projectId: typeof body.projectId === 'string' ? body.projectId : null,
@@ -92,7 +100,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
     const projectId = String(body.projectId || '').trim()
     if (!projectId) { writeJson(res, 400, { error: 'projectId_required' }); return }
-    writeJson(res, 201, await deps.createRoom({ projectId, name: typeof body.name === 'string' ? body.name : undefined }))
+    pairedJson(201, 'room', await deps.createRoom({ projectId, name: typeof body.name === 'string' ? body.name : undefined }))
     return
   }
   if (url.pathname === '/v1/tickets') {
@@ -100,7 +108,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
     const projectId = String(body.projectId || '').trim()
     if (!projectId) { writeJson(res, 400, { error: 'projectId_required' }); return }
-    writeJson(res, 201, await deps.createTicket(body as Partial<Ticket> & { projectId: string }))
+    pairedJson(201, 'ticket', await deps.createTicket(body as Partial<Ticket> & { projectId: string }))
     return
   }
   if (url.pathname === '/v1/terminals') {
@@ -162,7 +170,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     const userText = String(body.userText || '').trim()
     const attachments = normalizeAttachments(body.attachments)
     if (!userText && !attachments?.length) { writeJson(res, 400, { error: 'userText_required' }); return }
-    writeJson(res, 202, await deps.startThread({
+    pairedJson(202, 'thread', await deps.startThread({
       threadId: decodeURIComponent(threadStart[1]),
       userText,
       attachments,
@@ -175,7 +183,7 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     const userText = String(body.userText || '').trim()
     if (!userText) { writeJson(res, 400, { error: 'userText_required' }); return }
     const attachments = normalizeAttachments(body.attachments)
-    writeJson(res, 202, await deps.guideThread({
+    pairedJson(202, 'thread', await deps.guideThread({
       threadId: decodeURIComponent(threadGuide[1]),
       userText,
       attachments,
@@ -190,12 +198,12 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
   }
   const threadArchive = /^\/v1\/threads\/([^/]+)\/archive$/.exec(url.pathname)
   if (threadArchive) {
-    await writeArchiveMutation(res, deps.deleteThread(decodeURIComponent(threadArchive[1])))
+    await writeArchiveMutation(res, deps.deleteThread(decodeURIComponent(threadArchive[1])), (record) => pairedRecord('thread', record))
     return
   }
   const threadRestore = /^\/v1\/threads\/([^/]+)\/restore$/.exec(url.pathname)
   if (threadRestore) {
-    await writeArchiveMutation(res, deps.restoreThread(decodeURIComponent(threadRestore[1])))
+    await writeArchiveMutation(res, deps.restoreThread(decodeURIComponent(threadRestore[1])), (record) => pairedRecord('thread', record))
     return
   }
   const roomStart = /^\/v1\/rooms\/([^/]+)\/start$/.exec(url.pathname)
@@ -203,43 +211,43 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
     const problem = String(body.problem || '').trim()
     if (!problem) { writeJson(res, 400, { error: 'problem_required' }); return }
     const attachments = normalizeAttachments(body.attachments)
-    writeJson(res, 202, await deps.startRoom(decodeURIComponent(roomStart[1]), problem, attachments, workspaceScope))
+    pairedJson(202, 'room', await deps.startRoom(decodeURIComponent(roomStart[1]), problem, attachments, workspaceScope))
     return
   }
   const roomSteer = /^\/v1\/rooms\/([^/]+)\/steer$/.exec(url.pathname)
   if (roomSteer) {
     const text = typeof body.text === 'string' ? body.text : ''
     if (!text.trim()) { writeJson(res, 400, { error: 'text_required' }); return }
-    writeJson(res, 202, await deps.steerRoom(decodeURIComponent(roomSteer[1]), text, workspaceScope))
+    pairedJson(202, 'room', await deps.steerRoom(decodeURIComponent(roomSteer[1]), text, workspaceScope))
     return
   }
   const roomRename = /^\/v1\/rooms\/([^/]+)\/rename$/.exec(url.pathname)
   if (roomRename) {
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!name) { writeJson(res, 400, { error: 'name_required' }); return }
-    writeJson(res, 202, await deps.renameRoom(decodeURIComponent(roomRename[1]), name))
+    pairedJson(202, 'room', await deps.renameRoom(decodeURIComponent(roomRename[1]), name))
     return
   }
   const roomMemory = /^\/v1\/rooms\/([^/]+)\/memory$/.exec(url.pathname)
   if (roomMemory) {
-    writeJson(res, 202, await deps.mutateRoomMemory(decodeURIComponent(roomMemory[1]), body as RoomManualMemoryCommand))
+    pairedJson(202, 'room', await deps.mutateRoomMemory(decodeURIComponent(roomMemory[1]), body as RoomManualMemoryCommand))
     return
   }
   const roomUpdate = /^\/v1\/rooms\/([^/]+)\/update$/.exec(url.pathname)
   if (roomUpdate) {
     const protectedFieldError = rejectsArchiveStateMutation(body, true)
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
-    writeJson(res, 202, await deps.updateRoom(decodeURIComponent(roomUpdate[1]), body as Partial<Room>))
+    pairedJson(202, 'room', await deps.updateRoom(decodeURIComponent(roomUpdate[1]), body as Partial<Room>))
     return
   }
   const roomDelete = /^\/v1\/rooms\/([^/]+)\/delete$/.exec(url.pathname)
   if (roomDelete) {
-    await writeArchiveMutation(res, deps.deleteRoom(decodeURIComponent(roomDelete[1])))
+    await writeArchiveMutation(res, deps.deleteRoom(decodeURIComponent(roomDelete[1])), (record) => pairedRecord('room', record))
     return
   }
   const roomRestore = /^\/v1\/rooms\/([^/]+)\/restore$/.exec(url.pathname)
   if (roomRestore) {
-    await writeArchiveMutation(res, deps.restoreRoom(decodeURIComponent(roomRestore[1])))
+    await writeArchiveMutation(res, deps.restoreRoom(decodeURIComponent(roomRestore[1])), (record) => pairedRecord('room', record))
     return
   }
   const roomCancel = /^\/v1\/rooms\/([^/]+)\/cancel$/.exec(url.pathname)
@@ -252,19 +260,19 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
   if (missionStatus) {
     const status = String(body.status || '')
     if (!isMissionStatus(status)) { writeJson(res, 400, { error: 'valid_status_required' }); return }
-    writeJson(res, 202, await deps.setMissionStatus(decodeURIComponent(missionStatus[1]), status, typeof body.message === 'string' ? body.message : undefined))
+    pairedJson(202, 'mission', await deps.setMissionStatus(decodeURIComponent(missionStatus[1]), status, typeof body.message === 'string' ? body.message : undefined))
     return
   }
   const missionHeartbeat = /^\/v1\/missions\/([^/]+)\/heartbeat$/.exec(url.pathname)
   if (missionHeartbeat) {
-    writeJson(res, 202, await deps.recordMissionHeartbeat(decodeURIComponent(missionHeartbeat[1]), typeof body.message === 'string' ? body.message : 'Remote heartbeat.'))
+    pairedJson(202, 'mission', await deps.recordMissionHeartbeat(decodeURIComponent(missionHeartbeat[1]), typeof body.message === 'string' ? body.message : 'Remote heartbeat.'))
     return
   }
   const ticketStart = /^\/v1\/tickets\/([^/]+)\/start$/.exec(url.pathname)
   if (ticketStart) {
     const userText = typeof body.userText === 'string' ? body.userText.trim() : ''
     if (!userText) { writeJson(res, 400, { error: 'userText_required' }); return }
-    writeJson(res, 202, await deps.startTicketExecution(decodeURIComponent(ticketStart[1]), {
+    pairedJson(202, 'ticket', await deps.startTicketExecution(decodeURIComponent(ticketStart[1]), {
       hostId: typeof body.hostId === 'string' ? body.hostId : '',
       userText,
     }, workspaceScope))
@@ -274,22 +282,22 @@ export async function handleRemoteMutation(context: RemoteMutationContext): Prom
   if (ticketUpdate) {
     const protectedFieldError = rejectsArchiveStateMutation(body, true)
     if (protectedFieldError) { writeJson(res, 400, { error: protectedFieldError }); return }
-    writeJson(res, 202, await deps.updateTicket(decodeURIComponent(ticketUpdate[1]), body as Partial<Ticket>))
+    pairedJson(202, 'ticket', await deps.updateTicket(decodeURIComponent(ticketUpdate[1]), body as Partial<Ticket>))
     return
   }
   const ticketLifecycle = /^\/v1\/tickets\/([^/]+)\/lifecycle$/.exec(url.pathname)
   if (ticketLifecycle) {
-    writeJson(res, 202, await deps.transitionTicket(decodeURIComponent(ticketLifecycle[1]), body as TicketRemoteLifecycleCommand))
+    pairedJson(202, 'ticket', await deps.transitionTicket(decodeURIComponent(ticketLifecycle[1]), body as TicketRemoteLifecycleCommand))
     return
   }
   const ticketDelete = /^\/v1\/tickets\/([^/]+)\/delete$/.exec(url.pathname)
   if (ticketDelete) {
-    await writeArchiveMutation(res, deps.deleteTicket(decodeURIComponent(ticketDelete[1])))
+    await writeArchiveMutation(res, deps.deleteTicket(decodeURIComponent(ticketDelete[1])), (record) => pairedRecord('ticket', record))
     return
   }
   const ticketRestore = /^\/v1\/tickets\/([^/]+)\/restore$/.exec(url.pathname)
   if (ticketRestore) {
-    await writeArchiveMutation(res, deps.restoreTicket(decodeURIComponent(ticketRestore[1])))
+    await writeArchiveMutation(res, deps.restoreTicket(decodeURIComponent(ticketRestore[1])), (record) => pairedRecord('ticket', record))
     return
   }
 

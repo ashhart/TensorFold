@@ -72,7 +72,9 @@ export interface BootStateDeps {
   durablePairingMutation<T>(registry: PairingRegistry, mutate: () => T, persist: () => Promise<void>, options?: { changed?: (r: T) => boolean; rollbackOnFailure?: boolean }): Promise<T>
   checkpoints: { restorePersisted(): Promise<unknown> }
   providerStatusRuntime: { setStatus(state: any): void }
-  mcpHost: { setConfigs(servers: any[]): void; connectEnabled(): Promise<void> }
+  mcpHost: { setConfigs(servers: any[]): void; connectEnabled(approve?: (config: any, fingerprint: string) => Promise<boolean>): Promise<void> }
+  // Native confirmation before a saved auto-connect MCP server is launched; absent means none start.
+  confirmMcpAutoStart?(config: any): Promise<boolean>
   remoteServer: { syncFromSettings(): Promise<void>; status(): { listening: boolean; url: string | null; lastError: string | null } }
   webhookServer: { syncFromEndpoints(): Promise<void> }
   prepareHeadlessRemoteControl(settings: any, opts: { newToken: () => string }): any
@@ -321,7 +323,7 @@ export async function bootAppState(deps: BootStateDeps): Promise<void> {
     deps.initializeDesktopMode?.()
     createWindow()
   }
-  void mcpHost.connectEnabled()
+  void mcpHost.connectEnabled(deps.confirmMcpAutoStart ? (config) => deps.confirmMcpAutoStart!(config) : undefined)
   void webhookServer.syncFromEndpoints() // self-disables when no inbound endpoint is enabled
   if (headlessBootstrap) {
     await remoteServer.syncFromSettings()

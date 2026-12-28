@@ -21,6 +21,7 @@ import { createRoomJobRuntime, type RoomJobRuntime } from './main/host/room-job-
 import { createJobMissionCore } from './main/host/job-mission-core'
 import { createMissionRuntime, type MissionRuntime } from './main/host/mission-runtime'
 import { createSecurityPurgeRuntime, buildSecurityPurgeConfig } from './main/host/security-purge-runtime'
+import { googleWorkspaceService } from './main/host/google-workspace-runtime'
 import { createToolContextRuntime, type ToolContextRuntime } from './main/host/tool-context-runtime'
 import { createProjectSkillsRuntime, type ProjectSkillsRuntime } from './main/host/project-skills-runtime'
 import { createApprovalRuntime, isHighRiskTool } from './main/host/approval-runtime'
@@ -316,6 +317,7 @@ const securityPurgeRuntime = createSecurityPurgeRuntime(buildSecurityPurgeConfig
   quiescePhoneControl: async () => { await phoneHost()?.service.disconnect() },
   quiesceBotVms: async () => { await getBotVmHost()?.quiesce() },
   purgeBotVmData: async () => { await getBotVmHost()?.purgeOwnedData() },
+  purgeGoogleWorkspaceDrafts: () => googleWorkspaceService().purgeLocalDrafts(),
   resumeBotVms: () => { getBotVmHost()?.resume() },
   quiesceUserQuestions: async () => { await getUserQuestionHost()?.quiesce(); await getQuestionPersistence().drain() },
   resumeUserQuestions: () => { getUserQuestionHost()?.resume() },

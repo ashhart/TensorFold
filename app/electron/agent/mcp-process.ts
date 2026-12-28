@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { mcpHttpHeaders, verifyMcpHttpManifest } from './mcp-http-config'
 import { canUseMacSandbox, macSandboxProfile } from './sandbox'
-export { mcpSpawnFingerprint } from './mcp-launch-identity'
+import { mcpSpawnFingerprint } from './mcp-launch-identity'
+export { mcpSpawnFingerprint }
 import type { McpDockerGatewayConfig, McpDockerMount, McpDockerNetworkMode, McpServerConfig, McpServerProvenance } from './types'
 
 const TRUSTED_MCP_ENV = 'VONTRA_ALLOW_TRUSTED_MCP'
@@ -162,6 +163,21 @@ export async function verifyConfiguredManifest(config: McpServerConfig): Promise
     return { ok: true, digest, error: null }
   } catch (error: any) {
     return { ok: false, digest: null, error: `MCP manifest verification failed: ${String(error?.message || error)}` }
+  }
+}
+
+export type McpAutoStartApproval = (config: McpServerConfig, fingerprint: string) => Promise<boolean>
+
+/** Starts saved auto-connect servers the local user approves; without an approval callback nothing is launched. */
+export async function connectApprovedAutoStart(
+  configs: McpServerConfig[],
+  connect: (id: string, fingerprint: string) => Promise<unknown>,
+  approve?: McpAutoStartApproval,
+): Promise<void> {
+  if (!approve) return
+  for (const config of configs.filter((candidate) => candidate.enabled && candidate.autoConnect)) {
+    const fingerprint = mcpSpawnFingerprint(config)
+    if (await approve(config, fingerprint).catch(() => false)) await connect(config.id, fingerprint).catch(() => null)
   }
 }
 

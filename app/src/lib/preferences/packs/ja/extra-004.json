@@ -224,7 +224,7 @@
   "This model cannot load right now.": "このモデルは現在読み込めません。",
   "This model needs more available memory": "このモデルにはさらに空きメモリが必要",
   "This new profile takes effect when you choose Save & apply.": "「保存して適用」で新しいプロファイルが有効になります。",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "TensorFold ホストが提供するページです。ホストの次の画面からリンクかコードを貼り付けてください： ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "TensorFold ホストが提供するページです。ホストの次の画面からリンクかコードを貼り付けてください： ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "このプロジェクトは Orchestrator を使いますが、未設定です。「設定 → Orchestrator」で追加するか、ローカルに切り替えてください。",
   "This provider": "このプロバイダー",
   "This question ended before it could be saved.": "保存前に質問が終了しました。",

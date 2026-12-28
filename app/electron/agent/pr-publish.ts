@@ -8,6 +8,8 @@
 // (execFile-style argv, NEVER a shell string) so the PR body/title can't inject shell, and so
 // the sequence is testable without a live push.
 
+import { hostGitEnvForWorkspace } from './host-git-env'
+
 export interface PrPublishInput {
   branch: string
   baseBranch?: string | null // omit → gh uses the repo's default branch
@@ -102,14 +104,20 @@ export async function publishLocalPr(
  */
 export function nodeExecFilePrRunner(): PrPublishRunner {
   return {
-    run: (argv: string[], cwd: string) =>
-      new Promise((resolve) => {
+    run: async (argv: string[], cwd: string) => {
+      // git and gh (which shells out to git) run on the host: repository config must not run code through them.
+      let env: NodeJS.ProcessEnv
+      try { env = await hostGitEnvForWorkspace(cwd) } catch (error) {
+        return { ok: false, stdout: '', stderr: error instanceof Error ? error.message : String(error) }
+      }
+      return new Promise((resolve) => {
         // Lazy require so importing this module never pulls in child_process where unused.
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { execFile } = require('node:child_process') as typeof import('node:child_process')
-        execFile(argv[0], argv.slice(1), { cwd, maxBuffer: 8 * 1024 * 1024, timeout: 120_000 }, (err, stdout, stderr) => {
+        execFile(argv[0], argv.slice(1), { cwd, maxBuffer: 8 * 1024 * 1024, timeout: 120_000, env }, (err, stdout, stderr) => {
           resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || (err ? err.message : '')) })
         })
-      }),
+      })
+    },
   }
 }

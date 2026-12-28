@@ -130,7 +130,7 @@
   "This model cannot load right now.": "Сейчас модель не может загрузиться.",
   "This model needs more available memory": "Модели нужно больше свободной памяти",
   "This new profile takes effect when you choose Save & apply.": "Новый профиль действует после выбора «Сохранить и применить».",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "Страницу обслуживает хост TensorFold. Вставьте ссылку или код сопряжения из его ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "Страницу обслуживает хост TensorFold. Вставьте ссылку или код сопряжения из его ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "Проект использует Orchestrator, но он не настроен. Добавьте в Настройки → Orchestrator или переключитесь на локальный запуск.",
   "This provider": "Этот провайдер",
   "This question ended before it could be saved.": "Вопрос завершился до возможности сохранения.",

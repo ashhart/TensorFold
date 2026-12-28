@@ -224,7 +224,7 @@
   "This model cannot load right now.": "지금은 이 모델을 로드할 수 없습니다.",
   "This model needs more available memory": "이 모델에는 더 많은 여유 메모리 필요",
   "This new profile takes effect when you choose Save & apply.": "저장 및 적용을 선택하면 새 프로필이 적용됩니다.",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "이 페이지는 TensorFold 호스트가 제공합니다. 호스트의 다음 화면에서 페어링 링크나 코드를 붙여 넣으세요: ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "이 페이지는 TensorFold 호스트가 제공합니다. 호스트의 다음 화면에서 페어링 링크나 코드를 붙여 넣으세요: ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "Orchestrator 대상 프로젝트지만 구성된 호스트가 없습니다. 설정 → Orchestrator에서 추가하거나 로컬로 전환하세요.",
   "This provider": "이 공급자",
   "This question ended before it could be saved.": "질문이 저장되기 전에 종료되었습니다.",

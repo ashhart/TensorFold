@@ -1,4 +1,5 @@
 import { useAuthoredText } from '../lib/preferences/useAuthoredText'
+import { useState } from 'react'
 import { useStore } from '../lib/store'
 import { swatchTextColor } from '../lib/theme'
 import { highlight } from '../lib/highlight'
@@ -166,13 +167,14 @@ export function ThemePanel() {
     commit({ preset: 'custom', [mode]: { ...settings[mode], ...patch } } as Partial<Settings>)
 
   const copyTheme = (mode: 'light' | 'dark') => { navigator.clipboard?.writeText(JSON.stringify(settings[mode], null, 2))?.catch(() => {}) }
-  const importTheme = (mode: 'light' | 'dark') => {
-    const raw = window.prompt(tx("Paste {value0} theme JSON", { value0: mode }))
-    if (!raw) return
-    try {
-      const p = JSON.parse(raw)
-      if (p && typeof p.accent === 'string') commit({ preset: 'custom', [mode]: { ...settings[mode], ...p } } as Partial<Settings>)
-    } catch { /* ignore malformed */ }
+  // Theme JSON is pasted into an in-app dialog; the palette only applies after an explicit Import.
+  const [importing, setImporting] = useState<{ mode: 'light' | 'dark'; text: string } | null>(null)
+  const importTheme = (mode: 'light' | 'dark') => setImporting({ mode, text: '' })
+  const importedPalette = importing ? parseThemePalette(importing.text) : null
+  const applyImport = () => {
+    if (!importing || !importedPalette) return
+    commit({ preset: 'custom', [importing.mode]: { ...settings[importing.mode], ...importedPalette } } as Partial<Settings>)
+    setImporting(null)
   }
 
   const previewPalette = resolved === 'dark' ? settings.dark : settings.light
@@ -224,6 +226,36 @@ export function ThemePanel() {
         </div>
         <Toggle label={tx("Bold plan progress")} checked={settings.doomTodos !== false} onChange={(v) => commit({ doomTodos: v })} />
       </div>
+      {importing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onKeyDown={(e) => { if (e.key === 'Escape') setImporting(null) }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="theme-import-title" className="w-full max-w-[480px] rounded-2xl border border-line bg-card p-4 shadow-pop">
+            <h3 id="theme-import-title" className="mb-2 text-[14px] font-semibold text-ink">{tx("Paste {value0} theme JSON", { value0: importing.mode })}</h3>
+            <textarea
+              autoFocus
+              value={importing.text}
+              onChange={(e) => setImporting({ ...importing, text: e.target.value })}
+              rows={8}
+              spellCheck={false}
+              aria-labelledby="theme-import-title"
+              className="scroll-thin w-full resize-none rounded-lg border border-line bg-card-2 px-3 py-2 font-mono text-[12px] text-ink outline-none focus:border-accent"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button onClick={() => setImporting(null)} className="rounded-lg px-3 py-1 text-[13px] text-ink-3 transition-colors hover:text-ink">{tx("Cancel")}</button>
+              <button onClick={applyImport} disabled={!importedPalette} className="rounded-lg bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink transition-opacity disabled:opacity-40">{tx("Import")}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
+}
+
+/** A pasted theme applies only when it is a JSON object with a string accent colour. */
+export function parseThemePalette(raw: string): Partial<ThemePalette> | null {
+  try {
+    const value = JSON.parse(raw)
+    return value && typeof value === 'object' && !Array.isArray(value) && typeof value.accent === 'string' ? value : null
+  } catch {
+    return null
+  }
 }

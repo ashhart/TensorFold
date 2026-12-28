@@ -16,6 +16,8 @@ export function SkillsCommands() {
   const [editCmd, setEditCmd] = useState<Partial<Command> | null>(null)
 
   const [diffs, setDiffs] = useState<Record<string, SkillSuggestionDiff>>({})
+  // A suggestion is saved only after its complete body has been shown for review.
+  const [reviewing, setReviewing] = useState<string | null>(null)
   const reload = () => { api.getSkills().then(setSkills); api.getCommands().then(setCommands); api.getSuggestions().then(setSuggestions) }
   // What accepting each pending suggestion would DO (VST-010) — diffs for update proposals.
   useEffect(() => {
@@ -31,8 +33,13 @@ export function SkillsCommands() {
   const saveSkill = async () => { if (!editSkill) return; await api.saveSkill(editSkill); setEditSkill(null); reload() }
   const saveCmd = async () => { if (!editCmd) return; await api.saveCommand(editCmd); setEditCmd(null); reload() }
   const pending = suggestions.filter((s) => s.status === 'pending')
-  const acceptSuggestion = async (id: string) => { await api.acceptSuggestion(id); reload() }
-  const dismissSuggestion = async (id: string) => { await api.dismissSuggestion(id); reload() }
+  const acceptSuggestion = async (id: string) => {
+    if (reviewing !== id) { setReviewing(id); return }
+    setReviewing(null)
+    await api.acceptSuggestion(id)
+    reload()
+  }
+  const dismissSuggestion = async (id: string) => { if (reviewing === id) setReviewing(null); await api.dismissSuggestion(id); reload() }
 
   return (
     <div className="space-y-6">
@@ -63,8 +70,16 @@ export function SkillsCommands() {
                     ))}
                   </div>
                 </div>
+                {reviewing === s.id && (
+                  <div data-testid="suggestion-full-body" className="mt-2 rounded-md border border-line bg-card-2 p-2">
+                    <div className="mb-0.5 text-[11px] font-semibold uppercase tracking-wide text-warn">{tx("Review before continuing")}</div>
+                    <div className="mb-1 text-[12px] font-medium text-ink-3">{tx("Instructions")}</div>
+                    {s.kind === 'command' && s.argHint && <div className="mb-1 text-[12px] text-ink-3">{tx("Arguments")}: <span className="font-mono">{s.argHint}</span></div>}
+                    <pre className="max-h-64 overflow-y-auto scroll-thin whitespace-pre-wrap break-words font-sans text-[13px] leading-snug text-ink-2">{s.body}</pre>
+                  </div>
+                )}
                 <div className="mt-2 flex items-center gap-1.5">
-                  <Button variant="primary" size="sm" icon="check" onClick={() => acceptSuggestion(s.id)}>{tx("Save ")}{s.kind}</Button>
+                  <Button variant="primary" size="sm" icon="check" onClick={() => acceptSuggestion(s.id)}>{reviewing === s.id ? tx("Save") : <>{tx("Save ")}{s.kind}</>}</Button>
                   <button onClick={() => { setEditSkill(null); s.kind === 'command' ? setEditCmd({ name: s.name, description: s.description, prompt: s.body, argHint: s.argHint }) : setEditSkill({ ...(s.targetSkillId ? { id: s.targetSkillId } : { enabled: true }), name: s.name, description: s.description, body: s.body }); dismissSuggestion(s.id) }} className="rounded-lg border border-line px-2.5 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-hover">{tx("Edit first")}</button>
                   <button onClick={() => dismissSuggestion(s.id)} className="rounded-lg px-2 py-1 text-[13px] text-ink-3 transition-colors hover:text-danger">{tx("Dismiss")}</button>
                 </div>
