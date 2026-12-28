@@ -537,6 +537,7 @@ test "a W4A16_NVFP4 linear reads without an input_scale, which NVFP4's W4A4 reci
     defer ck.close();
     try testing.expectError(error.NoInputScale, plainLinear(&ck, "m", .nvfp4));
     try testing.expectError(error.NoInputScale, plainLinear(&ck, "m", .{ .mixed = .nvfp4 }));
+    try testing.expectError(error.NoInputScale, plainLinear(&ck, "m", .{ .mixed = null }));
     const got = try plainLinear(&ck, "m", .{ .mixed = .w4a16_nvfp4 });
     try testing.expectEqual(@as(usize, 4), got.n);
     try testing.expectEqual(@as(usize, 32), got.k);
