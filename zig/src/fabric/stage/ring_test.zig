@@ -188,6 +188,22 @@ test "stage ring: a stray closed, junk or silent connection before the neighbour
     }
 }
 
+test "stage ring: silent strangers that connect first do not delay the neighbour's proof" {
+    var s: Setup = undefined;
+    try s.init(2);
+    const deadline = net.nowNs() + 2 * std.time.ns_per_s;
+    var strangers: [3]net.Fd = undefined;
+    for (&strangers) |*fd| fd.* = try net.connect("127.0.0.1", s.peers[1].port, deadline);
+    defer for (strangers) |fd| net.close(fd);
+    const t0 = net.nowNs();
+    var j: [most]Joined = @splat(.{});
+    try joinAll(&s, 2, &j);
+    for (j[0..2]) |x| try t.expect(x.err == null);
+    defer closePair(&j);
+    // each stranger's own hello window is 2 s: an acceptor that served them in turn would not have formed yet
+    try t.expect(net.nowNs() - t0 < std.time.ns_per_s);
+}
+
 test "stage ring: a peer that sends a wrong proof reads zero proof bytes before the rank closes" {
     var s: Setup = undefined;
     try s.init(2);

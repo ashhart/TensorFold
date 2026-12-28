@@ -273,7 +273,7 @@ pub fn pairCmd(env: IoEnv, args: []const []const u8) !u8 {
                 .host = bind_host,
                 .backend = backend,
                 .transport = transport,
-            }, &used, 8, exchange.default_timeout_ms) catch |e| return explainStoreErr(env.err, bind_host, e)) orelse {
+            }, &used, exchange.default_window_ms, exchange.default_timeout_ms) catch |e| return explainStoreErr(env.err, bind_host, e)) orelse {
                 try env.err.writeAll("refused: no valid peer completed authenticated pairing\n");
                 return 1;
             };

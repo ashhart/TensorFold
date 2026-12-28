@@ -6,6 +6,8 @@ pub const key = @import("rank_key.zig");
 pub const seal = @import("rank_seal.zig");
 /// The account's own key, which ranks with no key file prove.
 pub const host_key = @import("rank_host_key.zig");
+/// Rank 0's accept loop, where unproven connections prove the key side by side.
+pub const gate = @import("rank_gate.zig");
 const environment = @import("environment.zig");
 const windows = builtin.os.tag == .windows;
 const posix = if (windows) @import("win_posix.zig") else std.posix;
@@ -171,34 +173,110 @@ pub fn accept(fd: posix.socket_t, secret: *const Secret, allowed: []const Purpos
 }
 
 fn acceptAs(fd: posix.socket_t, secret: *const Secret, allowed: []const Purpose, ms: u64, local: bool) Error!Proven {
-    const until = nowMs() +| @min(ms, budget_ms);
-    const stranger = !secret.keyed and !local; // no key here, and the peer is on another host
-    var h: [hello_len]u8 = undefined;
-    // the hello's own short budget: a silent connection holds the serial acceptor 2 s, not the whole budget
-    recvAll(fd, &h, @min(until, nowMs() +| first_ms)) catch |e| return if (stranger) error.RankAuthKeyRequired else e;
-    if (!std.mem.eql(u8, h[0..8], magic) or read32(h[8..12]) != version) return error.RankAuthNotARank;
-    const purpose = std.enums.fromInt(Purpose, read32(h[12..16])) orelse return error.RankAuthBadClaim;
-    if (std.mem.indexOfScalar(Purpose, allowed, purpose) == null) return error.RankAuthBadClaim;
-    const rank = read32(h[16..20]);
-    const world = read32(h[20..24]);
-    if (world < 2 or world > max_world or rank == 0 or rank >= world) return error.RankAuthBadClaim;
-    const their_keyed = read32(h[24..28]) != 0;
-    const theirs: *const key.Nonce = h[28..60];
-    const mine = try key.nonce();
-    var ch: [challenge_len]u8 = undefined;
-    @memcpy(ch[0..8], answer_magic);
-    ch[8..12].* = word(@intFromBool(secret.keyed));
-    ch[12..44].* = mine;
-    ch[44..76].* = proof(&secret.key, .acceptor, purpose, rank, world, theirs, &mine);
-    // The challenge tells a connector with a key that this end has none.
-    try sendAll(fd, &ch, @min(until, nowMs() +| first_ms));
-    if (stranger) return error.RankAuthKeyRequired;
-    if (their_keyed != secret.keyed) return if (their_keyed) error.RankAuthPeerHasKey else error.RankAuthPeerHasNoKey;
-    var got: key.Proof = undefined;
-    try recvAll(fd, &got, @min(until, nowMs() +| first_ms));
-    if (!key.same(&got, &proof(&secret.key, .connector, purpose, rank, world, &mine, theirs))) return error.RankAuthWrongKey;
-    return .{ .purpose = purpose, .rank = rank, .world = world, .session = session(&secret.key, purpose, theirs, &mine) };
+    var p = Pending.beginAs(fd, ms, local);
+    while (true) {
+        wait(fd, p.events(), p.deadline()) catch |e| return p.failed(secret, e);
+        if (try p.step(secret, allowed)) |proven| return proven;
+    }
 }
+
+/// The acceptor's half in steps: each `step` moves only the bytes the socket takes now, so one acceptor holds many.
+pub const Pending = struct {
+    fd: posix.socket_t,
+    local: bool,
+    phase: Phase = .hello,
+    at: usize = 0,
+    /// The whole proof's end, `budget_ms` at most after it began.
+    until: u64,
+    /// This phase's end: an honest peer answers each phase at once, so each gets `first_ms`.
+    phase_until: u64,
+    in: [hello_len]u8 = undefined,
+    out: [challenge_len]u8 = undefined,
+    got: key.Proof = undefined,
+    mine: key.Nonce = undefined,
+    purpose: Purpose = .tp_control,
+    rank: u32 = 0,
+    world: u32 = 0,
+    their_keyed: bool = false,
+
+    /// A proof for the connection just accepted on `fd`, within `ms` and `budget_ms`.
+    pub fn begin(fd: posix.socket_t, ms: u64) Pending {
+        return beginAs(fd, ms, sameHost(fd));
+    }
+
+    fn beginAs(fd: posix.socket_t, ms: u64, local: bool) Pending {
+        const now = nowMs();
+        const until = now +| @min(ms, budget_ms);
+        return .{ .fd = fd, .local = local, .until = until, .phase_until = @min(until, now +| first_ms) };
+    }
+
+    /// The poll events the next step waits for.
+    pub fn events(p: *const Pending) i16 {
+        return if (p.phase == .challenge) posix.POLL.OUT else posix.POLL.IN;
+    }
+
+    /// When the step being waited for has run out of time.
+    pub fn deadline(p: *const Pending) u64 {
+        return p.phase_until;
+    }
+
+    /// The error a failed read or an expired wait reports: a stranger's silence names the key it lacks.
+    pub fn failed(p: *const Pending, secret: *const Secret, e: Error) Error {
+        return if (p.phase == .hello and p.stranger(secret)) error.RankAuthKeyRequired else e;
+    }
+
+    fn stranger(p: *const Pending, secret: *const Secret) bool {
+        return !secret.keyed and !p.local; // no key here, and the peer is on another host
+    }
+
+    const Phase = enum { hello, challenge, proof };
+
+    fn next(p: *Pending, phase: Phase) void {
+        p.phase = phase;
+        p.at = 0;
+        p.phase_until = @min(p.until, nowMs() +| first_ms);
+    }
+
+    /// Moves what the socket takes now; null until the peer's proof is verified. On error the caller closes `fd`.
+    pub fn step(p: *Pending, secret: *const Secret, allowed: []const Purpose) Error!?Proven {
+        switch (p.phase) {
+            .hello => {
+                p.at += recvSome(p.fd, p.in[p.at..]) catch |e| return p.failed(secret, e);
+                if (p.at < hello_len) return null;
+                const h = &p.in;
+                if (!std.mem.eql(u8, h[0..8], magic) or read32(h[8..12]) != version) return error.RankAuthNotARank;
+                p.purpose = std.enums.fromInt(Purpose, read32(h[12..16])) orelse return error.RankAuthBadClaim;
+                if (std.mem.indexOfScalar(Purpose, allowed, p.purpose) == null) return error.RankAuthBadClaim;
+                p.rank = read32(h[16..20]);
+                p.world = read32(h[20..24]);
+                if (p.world < 2 or p.world > max_world or p.rank == 0 or p.rank >= p.world) return error.RankAuthBadClaim;
+                p.their_keyed = read32(h[24..28]) != 0;
+                p.mine = try key.nonce();
+                @memcpy(p.out[0..8], answer_magic);
+                p.out[8..12].* = word(@intFromBool(secret.keyed));
+                p.out[12..44].* = p.mine;
+                // The challenge tells a connector with a key that this end has none.
+                p.out[44..76].* = proof(&secret.key, .acceptor, p.purpose, p.rank, p.world, h[28..60], &p.mine);
+                p.next(.challenge);
+            },
+            .challenge => {
+                p.at += try sendSome(p.fd, p.out[p.at..]);
+                if (p.at < challenge_len) return null;
+                if (p.stranger(secret)) return error.RankAuthKeyRequired;
+                if (p.their_keyed != secret.keyed) return if (p.their_keyed) error.RankAuthPeerHasKey else error.RankAuthPeerHasNoKey;
+                p.next(.proof);
+            },
+            .proof => {
+                p.at += try recvSome(p.fd, p.got[p.at..]);
+                if (p.at < p.got.len) return null;
+                const theirs: *const key.Nonce = p.in[28..60];
+                if (!key.same(&p.got, &proof(&secret.key, .connector, p.purpose, p.rank, p.world, &p.mine, theirs))) return error.RankAuthWrongKey;
+                return .{ .purpose = p.purpose, .rank = p.rank, .world = p.world, .session = session(&secret.key, p.purpose, theirs, &p.mine) };
+            },
+        }
+        return null;
+    }
+};
 
 /// What a failed proof or an unusable key file means, naming the setting; null for any other error.
 pub fn explain(e: anyerror) ?[]const u8 {
@@ -244,16 +322,18 @@ fn recvAll(fd: posix.socket_t, out: []u8, until: u64) Error!void {
     var at: usize = 0;
     while (at < out.len) {
         try wait(fd, posix.POLL.IN, until);
-        const rc = if (windows) posix.system.read(fd, out[at..].ptr, out.len - at) else c.recv(fd, out[at..].ptr, out.len - at, posix.MSG.DONTWAIT);
-        switch (posix.errno(rc)) {
-            .SUCCESS => {
-                if (rc == 0) return error.RankAuthClosed;
-                at += @intCast(rc);
-            },
-            .INTR, .AGAIN => {},
-            else => return error.RankAuthClosed,
-        }
+        at += try recvSome(fd, out[at..]);
     }
+}
+
+/// One read of what has arrived, without waiting: 0 when nothing has.
+fn recvSome(fd: posix.socket_t, out: []u8) Error!usize {
+    const rc = if (windows) posix.system.read(fd, out.ptr, out.len) else c.recv(fd, out.ptr, out.len, posix.MSG.DONTWAIT);
+    return switch (posix.errno(rc)) {
+        .SUCCESS => if (rc == 0) error.RankAuthClosed else @intCast(rc),
+        .INTR, .AGAIN => 0,
+        else => error.RankAuthClosed,
+    };
 }
 
 /// Sends without SIGPIPE: a peer that left during the proof must not end this process.
@@ -261,16 +341,18 @@ fn sendAll(fd: posix.socket_t, bytes: []const u8, until: u64) Error!void {
     var at: usize = 0;
     while (at < bytes.len) {
         try wait(fd, posix.POLL.OUT, until);
-        const rc = if (windows) posix.system.write(fd, bytes[at..].ptr, bytes.len - at) else c.send(fd, bytes[at..].ptr, bytes.len - at, posix.MSG.NOSIGNAL | posix.MSG.DONTWAIT);
-        switch (posix.errno(rc)) {
-            .SUCCESS => {
-                if (rc == 0) return error.RankAuthClosed;
-                at += @intCast(rc);
-            },
-            .INTR, .AGAIN => {},
-            else => return error.RankAuthClosed,
-        }
+        at += try sendSome(fd, bytes[at..]);
     }
+}
+
+/// One send of what the socket takes now, without waiting or SIGPIPE: 0 when it takes nothing.
+fn sendSome(fd: posix.socket_t, bytes: []const u8) Error!usize {
+    const rc = if (windows) posix.system.write(fd, bytes.ptr, bytes.len) else c.send(fd, bytes.ptr, bytes.len, posix.MSG.NOSIGNAL | posix.MSG.DONTWAIT);
+    return switch (posix.errno(rc)) {
+        .SUCCESS => if (rc == 0) error.RankAuthClosed else @intCast(rc),
+        .INTR, .AGAIN => 0,
+        else => error.RankAuthClosed,
+    };
 }
 
 const Address = [128]u8;
@@ -419,4 +501,5 @@ test {
     _ = fixture;
     _ = key;
     _ = seal;
+    _ = gate;
 }

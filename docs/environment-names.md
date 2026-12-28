@@ -284,6 +284,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_RESTORE_PREFETCH` | release, tool, test | other |
 | `TENSORFOLD_RESTORE_PREFETCH_GIB` | release, tool, test | other |
 | `TENSORFOLD_RESTORE_PREFETCH_MS` | release, tool, test | other |
+| `TENSORFOLD_ROUTER_CALLER_KEY` | release, tool, test | other |
 | `TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB` | release, tool, test | other |
 | `TENSORFOLD_ROWS_SECOND_SIGHT` | release, tool, test | other |
 | `TENSORFOLD_ROWS_SYNC` | release, tool, test | other |

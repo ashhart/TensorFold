@@ -143,6 +143,14 @@ pub fn tryRecv(fd: Fd, out: []u8) Error!usize {
     return error.Closed;
 }
 
+/// Non-blocking send of what the socket takes now, without SIGPIPE; returns 0 if it takes nothing.
+pub fn trySend(fd: Fd, bytes: []const u8) Error!usize {
+    const n = c.send(fd, bytes.ptr, bytes.len, nosignal | posix.MSG.DONTWAIT);
+    if (n > 0) return @intCast(n);
+    if (n < 0 and (posix.errno(n) == .INTR or posix.errno(n) == .AGAIN)) return 0;
+    return error.Closed;
+}
+
 /// Connects to `host:port`, retrying every 50 ms (the peer may not listen yet) until `deadline`.
 pub fn connect(host: []const u8, to: u16, deadline: u64) Error!Fd {
     const ip = try resolve(host);

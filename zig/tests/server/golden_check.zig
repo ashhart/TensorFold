@@ -426,6 +426,7 @@ fn spawnServer(a: std.mem.Allocator, io: Io, binary: []const u8, fixtures: []con
             try fw.interface.flush();
             const kpz = try std.fmt.allocPrintSentinel(a, "{s}", .{kp}, 0);
             _ = platform.c.fchmodat(posix.AT.FDCWD, kpz, 0o600, 0);
+            if (builtin.os.tag == .windows) try @import("file_acl").restrictToOwner(kpz); // NTFS: an owner-only ACL
         }
     }
     const child = try a.create(std.process.Child);

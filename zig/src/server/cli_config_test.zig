@@ -2,6 +2,7 @@
 const std = @import("std");
 const cli = @import("cli.zig");
 const config = @import("cli_config.zig");
+const file_acl = @import("file_acl.zig");
 const t = std.testing;
 /// Owner-only fixtures on POSIX, whatever the umask; Windows files have no mode bits.
 const owner_only: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
@@ -267,6 +268,7 @@ test "serve --config: expand reads the file, passes other commands through and n
     const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     try tmp.dir.writeFile(t.io, .{ .sub_path = "serve.toml", .data = "model = \"org/Model\"\nport = 9000\n", .flags = .{ .permissions = owner_only } });
     const path = try std.fs.path.join(a, &.{ dir, "serve.toml" });
+    try file_acl.restrictToOwner(try a.dupeSentinel(u8, path, 0)); // NTFS: an inherited ACL may let others write
     const read = try config.expand(a, &.{ "--config", path, "--dashboard" }, &f.u);
     try t.expectEqual(@as(usize, 3), read.argv.len);
     for ([_][]const u8{ "org/Model", "--port=9000", "--dashboard" }, read.argv) |w, g| try t.expectEqualStrings(w, g);
@@ -307,6 +309,16 @@ test "serve --config: expand reads the file, passes other commands through and n
         try t.expectError(error.Usage, config.expand(a, &.{ "--config", folder }, &f.u));
         try t.expectEqualStrings(try std.fmt.allocPrint(a, "argument --config: {s} is not a regular file", .{folder}), f.u.message);
     }
+    // NTFS: an ACL that lets Everyone read the file is accepted; one that lets Everyone write it is refused unread
+    if (@import("builtin").os.tag == .windows) {
+        const pathz = try a.dupeSentinel(u8, path, 0);
+        try file_acl.shareForTest(pathz, 0x120089); // FILE_GENERIC_READ
+        try t.expectEqual(@as(usize, 2), (try config.expand(a, &.{ "--config", path }, &f.u)).options);
+        try file_acl.shareForTest(pathz, 0x120116); // FILE_GENERIC_WRITE
+        try t.expectError(error.Usage, config.expand(a, &.{ "--config", path }, &f.u));
+        try t.expectEqualStrings(try std.fmt.allocPrint(a, "argument --config: {s} can be written by other users (mode 0622): it chooses what is served; use chmod go-w", .{path}), f.u.message);
+        try file_acl.restrictToOwner(pathz);
+    }
 
     const missing = try std.fs.path.join(a, &.{ dir, "none.toml" });
     try t.expectError(error.Usage, config.expand(a, &.{ "m", "--config", missing }, &f.u));
@@ -319,6 +331,7 @@ test "serve --config: expand reads the file, passes other commands through and n
     for ([_]usize{ config.limit, config.limit + 1, 3 * config.limit }) |size| {
         try tmp.dir.writeFile(t.io, .{ .sub_path = "big.toml", .data = filler[0..size], .flags = .{ .permissions = owner_only } });
         const big = try std.fs.path.join(a, &.{ dir, "big.toml" });
+        try file_acl.restrictToOwner(try a.dupeSentinel(u8, big, 0));
         if (size == config.limit) {
             try t.expectEqual(@as(usize, 0), (try config.expand(a, &.{ "m", "--config", big }, &f.u)).options);
         } else {
