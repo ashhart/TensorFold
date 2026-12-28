@@ -104,9 +104,11 @@ pub fn dense(f: dk.dense.Functions) void {
     note(f.to_strips, 256, 0, 1);
 }
 pub fn lin2(f: dk.dense.Lin2) void {
-    for (f.lanes) |row| for (row, 0..) |fun, i| {
+    for (f.lanes, f.wide) |row, wide| for (row, 0..) |fun, i| {
         const wk: u32 = if (i == 0) 4 else 8;
         note(fun, wk * 32, wk * 4096, 1);
+        // The second row pass reuses the same tile. Record the same launch limits for each available wide entry.
+        if (wide[i]) |w| note(w, wk * 32, wk * 4096, 1);
     };
     for (f.linear) |row| for (row, 0..) |fun, i| {
         const wk: u32 = if (i == 0) 2 else if (i == 1) 4 else 8;
