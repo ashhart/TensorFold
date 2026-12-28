@@ -222,7 +222,7 @@ pub const Forward = struct {
         return if (f.ranks.len == 1 and !f.ranks[0].b.prefill) f.l2pf else null;
     }
     pub fn set(f: *const Forward) glue.Set {
-        return .{ .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .mla_ovn = f.m.mla_ovn, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
+        return .{ .tfq6 = if (f.m.tfq6) |*x| x else null, .glue = &f.m.glue, .index = if (f.m.index) |*x| x else null, .mm = if (f.m.tiled) &f.m.mm else null, .packs = f.m.packs, .prompt = f.ranks[0].b.prefill, .linear = .{ .lane = &f.m.lane }, .copy_rows = f.m.copy_rows, .dsel = f.m.dsel, .dscore = if (f.m.dscore) |*x| x else null, .mla = if (f.m.mla) |*x| x else null, .mla_ovn = f.m.mla_ovn, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_grouped = f.m.tfq3_grouped, .tfq5 = if (f.m.tfq5) |*x| x else null, .tfq5_prefill = f.m.tfq5_prefill, .mul1 = if (f.m.mul1) |*r| r else null };
     }
     /// The layer sums' boundary (cuda_boundary.zig): every rank's fp32 partial into every gathered buffer.
     pub fn resolve(f: *const Forward, rows: usize) !void {
