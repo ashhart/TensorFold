@@ -68,6 +68,7 @@ pub const dflash2_bits = @import("../../../tests/contract/qwen4_dflash2_bits.zig
 pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
+pub const dflash2_ops = @import("dflash2_ops.zig");
 pub const reader = @import("reader.zig");
 pub const reader_fixture = @import("reader_fixture.zig");
 pub const ple_rows = @import("ple_rows.zig");

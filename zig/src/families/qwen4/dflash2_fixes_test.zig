@@ -6,6 +6,7 @@ const L = @import("core").lanes;
 const op = @import("qwen27_dflash").operators;
 const execution = @import("qwen27_dflash").execution;
 const fixtures = @import("qwen27_dflash").fixtures;
+const dcfg = @import("qwen27_dflash").config;
 const lt = @import("dflash2_lanes_test.zig");
 const ops_ = @import("dflash2_ops.zig");
 const n = @import("../../../tests/qwen4/numeric_gpu.zig");
@@ -43,6 +44,139 @@ const Drafting = struct {
         try execution.append(x.s.o.ops(), &x.graph, .{ .mode = .bf16_reference }, context, view, positions[0..rows], next);
     }
 };
+
+fn draftConfig64() dcfg.Config {
+    var c = fixtures.toy;
+    c.hidden = 256;
+    c.target_layers = 2;
+    c.taps = .{ 0, 1, 0, 0, 0, 0, 0, 0 };
+    c.tap_count = 2;
+    return c;
+}
+
+fn openFx64(streams: usize) !lt.Fx {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    errdefer arena.deinit();
+    const mem = arena.allocator();
+    const base = @embedFile("fixtures/native-dense.json");
+    const text = try std.mem.replaceOwned(u8, mem, base, "\"vocab_size\": 32", "\"vocab_size\": 64");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    errdefer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeNonzero(tmp, mem, &c);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const b = try mem.create(n.B);
+    b.* = .{};
+    const e = try @import("engine.zig").Engine(n.G).open(a, t.io, path, b, .{ .capacity = 48, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
+    return .{ .arena = arena, .tmp = tmp, .b = b, .e = e };
+}
+
+fn putBf16(bytes: []u8, element: usize, bits: u16) void {
+    std.mem.writeInt(u16, bytes[element * 2 ..][0..2], bits, .little);
+}
+
+test "Qwen4 DFlash2 budget: the pruned draft-head copy is charged in admission" {
+    const env_name = "TF_QWEN4_DFLASH_VOCAB";
+    const sys = @import("sys");
+    const saved = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = sys.env.setenv(env_name, v, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(env_name);
+    }
+    _ = sys.env.unsetenv(env_name);
+    var store = try fixtures.Store.init(a);
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    const full = ops_.deviceBytes(&graph, 1);
+    try t.expectEqual(@as(usize, 0), ops_.prunedHeadBytes(graph.config.vocab, graph.config.hidden, true));
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "32", 1));
+    const pruned = @as(usize, 32) * graph.config.hidden * 2;
+    try t.expectEqual(pruned, ops_.prunedHeadBytes(graph.config.vocab, graph.config.hidden, true));
+    try t.expectEqual(@as(usize, 0), ops_.prunedHeadBytes(graph.config.vocab, graph.config.hidden, false));
+    try t.expectEqual(full + pruned, ops_.deviceBytes(&graph, 1));
+    try t.expectEqual(full, ops_.deviceBytesHead(&graph, 1, false));
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "98592", 1));
+    try t.expectEqual(@as(usize, 403_832_832), ops_.prunedHeadBytes(248320, 2048, true));
+    try t.expectEqual(@as(usize, 0), ops_.prunedHeadBytes(248320, 2048, false));
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "0", 1));
+    try t.expectEqual(full, ops_.deviceBytes(&graph, 1));
+}
+
+test "Qwen4 DFlash2 pruned head: scalar and batched lattice candidates are remapped to full target IDs" {
+    const env_name = "TF_QWEN4_DFLASH_VOCAB";
+    const sys = @import("sys");
+    const saved = if (sys.getenv(env_name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = sys.env.setenv(env_name, v, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(env_name);
+    }
+    _ = sys.env.unsetenv(env_name);
+    var f = try openFx64(1);
+    defer f.deinit();
+    var store = try fixtures.Store.initConfig(a, draftConfig64());
+    defer store.deinit();
+    lt.seed(&store);
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var drawer: D = .{};
+    var adapter = try A.init(a, f.e, &drawer);
+    defer adapter.deinitDrained();
+    var platform: lt.Platform = .{ .b = f.b };
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(env_name, "32", 1));
+    const serve = try lt.Serve.open(a, &platform, f.e, &adapter, &graph, 7, 0.01);
+    defer serve.deinit();
+    _ = sys.env.unsetenv(env_name);
+
+    const c = graph.config;
+    const ph = &(serve.o.pruned_head orelse return error.TestExpectedPrunedHead);
+    try t.expectEqual(@as(c_int, 32), ph.params.n);
+    try t.expectEqual(@as(c_int, @intCast(c.hidden)), ph.params.k);
+    // Keep the prefix plan's 32-row shape, but test a two-span mapping: compact 5 -> full 9, compact 0 -> full 2.
+    serve.o.pruned_plan = .{ .spans = .{ .{ 2, 7 }, .{ 9, 36 } }, .width = 32 };
+    @memset(ph.weight, 0);
+    putBf16(ph.weight, 0 * c.hidden, 0x4080); // compact row 0: 4.0
+    putBf16(ph.weight, 5 * c.hidden, 0x4100); // compact row 5: 8.0
+
+    var ops = serve.o.ops();
+    const frame = try ops.vtable.begin(ops.ptr);
+    defer ops.vtable.release(ops.ptr, frame);
+    var x = try serve.o.take(1, c.hidden);
+    @memset(x.buffer[x.offset..][0 .. c.hidden * 2], 0);
+    putBf16(x.buffer[x.offset..], 0, 0x3f80);
+    const xv = try serve.o.view(x);
+    var projected = try serve.o.take(1, c.rank);
+    @memset(projected.buffer[projected.offset..][0 .. c.rank * 2], 0);
+    const pv = try serve.o.view(projected);
+    const h = try ops.vtable.head(ops.ptr, frame, xv);
+    try t.expect(h.token_ids != null);
+    try t.expectEqual(@as(u32, 32), h.logits.width);
+    var lattice = try ops.vtable.lattice(ops.ptr, frame, h, pv, c);
+    defer lattice.deinit();
+    try t.expectEqualSlices(u32, &.{ 9, 2 }, lattice.candidates);
+
+    const frame_batch = try ops.vtable.begin(ops.ptr);
+    defer ops.vtable.release(ops.ptr, frame_batch);
+    var xb = try serve.o.take(2, c.hidden);
+    @memset(xb.buffer[xb.offset..][0 .. 2 * c.hidden * 2], 0);
+    putBf16(xb.buffer[xb.offset..], c.hidden, 0x3f80); // row 1: batched lattices skip each block's anchor row
+    const xbv = try serve.o.view(xb);
+    var projected_b = try serve.o.take(2, c.rank);
+    @memset(projected_b.buffer[projected_b.offset..][0 .. 2 * c.rank * 2], 0);
+    const pbv = try serve.o.view(projected_b);
+    const hb = try ops.vtable.head(ops.ptr, frame_batch, xbv);
+    var out: [1]op.Lattice = undefined;
+    try ops.vtable.lattices(ops.ptr, frame_batch, hb, pbv, c, 2, &out);
+    defer out[0].deinit();
+    try t.expectEqualSlices(u32, &.{ 9, 2 }, out[0].candidates);
+}
 
 test "Qwen4 DFlash2 context: a failed append submit fails, keeps the kept range, and later draft use fails closed" {
     var x: Drafting = .{ .f = try lt.Fx.open(1), .store = try fixtures.Store.initConfig(a, lt.draftConfig()) };
@@ -376,4 +510,5 @@ test "Qwen4 DFlash2 drafter: sampled hold wires keyed-Gumbel noise while greedy 
 
 comptime {
     _ = @import("dflash2_startup_test.zig");
+    _ = @import("dflash2_pruned_head.zig");
 }
