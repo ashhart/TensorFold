@@ -18,7 +18,7 @@ pub const Options = struct { capacity: usize, streams: u32 = 4, budget: u64, ver
 pub const max_drafts = 3;
 
 /// The prompt cache's room beside the streams: its kept states fit in `bytes`, never evicting `restoring`.
-pub const Room = struct { ctx: *anyopaque, fit: *const fn (ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void };
+pub const Room = mtl.lane_backend.Room;
 
 pub const Metal = struct {
     gpa: std.mem.Allocator,
@@ -61,17 +61,7 @@ pub const Metal = struct {
     }
 
     pub fn setResident(self: *Metal, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, false);
-            mtl.resident.fields.apply(&self.prompt, f, false);
-        }
-        self.follow = hook;
-        if (hook) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, true);
-            mtl.resident.fields.apply(&self.prompt, f, true);
-        }
-        var it = self.caches.valueIterator();
-        while (it.next()) |cache| cache.*.setResident(hook);
+        mtl.lane_backend.setResident(&self.follow, &self.scratch, &self.prompt, &self.caches, hook);
     }
 
     pub fn createCache(self: *Metal, capacity: usize) !*st.Cache {
@@ -144,7 +134,7 @@ pub const Metal = struct {
         const capacity = ids.len + stream.max_new + 1;
         const need = st.cacheBytes(&self.model.config, capacity);
         if (self.held + need > self.options.budget) {
-            std.log.warn("step5: a {d}-token stream needs {d:.1} GiB of caches; {d:.1} of {d:.1} GiB are held", .{ capacity, gib(need), gib(self.held), gib(self.options.budget) });
+            std.log.warn("step5: a {d}-token stream needs {d:.1} GiB of caches; {d:.1} of {d:.1} GiB are held", .{ capacity, mtl.lane_backend.gib(need), mtl.lane_backend.gib(self.held), mtl.lane_backend.gib(self.options.budget) });
             return error.Step5CachesFull;
         }
         self.held += need;
@@ -302,7 +292,7 @@ pub const Metal = struct {
     fn firstRowFn(ptr: *anyopaque, stream: *lanes.Stream) !lanes.LogprobRow {
         const self = cast(ptr);
         const l = self.logits(try self.cacheOf(stream));
-        return row(l, @intCast(argmax(l)), stream.logprobs orelse 0);
+        return row(l, @intCast(mtl.lane_backend.argmaxBf16(l)), stream.logprobs orelse 0);
     }
 
     fn readFn(ptr: *anyopaque, handle: u64) !u32 {
@@ -430,7 +420,7 @@ pub const Metal = struct {
             var pos = first + kept - 1;
             var k: usize = 0;
             while (k < depth) : (k += 1) {
-                const d: u32 = @intCast(argmax(s.logits_all.slice(u16, c.vocab)));
+                const d: u32 = @intCast(mtl.lane_backend.argmaxBf16(s.logits_all.slice(u16, c.vocab)));
                 cache.held[k] = d;
                 cache.nheld = k + 1;
                 if (k + 1 == depth) break;
@@ -484,17 +474,3 @@ pub const Metal = struct {
         cast(ptr).gpa.destroy(snap);
     }
 };
-
-fn gib(bytes: u64) f64 {
-    return @as(f64, @floatFromInt(bytes)) / (1 << 30);
-}
-
-const logit = @import("bf16_round").value;
-
-fn argmax(l: []const u16) usize {
-    var best: usize = 0;
-    for (l, 0..) |w, i| if (logit(w) > logit(l[best])) {
-        best = i;
-    };
-    return best;
-}
