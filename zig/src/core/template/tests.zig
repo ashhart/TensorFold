@@ -249,3 +249,10 @@ test "a render leaves only its text and spans in the caller's allocator" {
     try std.testing.expectEqualStrings(want.items, out.s);
     try std.testing.expect(fba.end_index <= out.s.len + (out.spans.len + 1) * @sizeOf(template.Span));
 }
+
+test "find and rfind return minus one while index and rindex raise on absence" {
+    try expect("{{ 'abc'.find('x') }} {{ 'abc'.rfind('x') }}", "{}", .{ .text = "-1 -1", .raised = null });
+    try expect("{{ 'abc'.index('x') }}", "{}", .{ .text = null, .raised = null });
+    try expect("{{ 'abc'.rindex('x') }}", "{}", .{ .text = null, .raised = null });
+    try expect("{{ 'ababa'.find('ba', 2) }} {{ 'ababa'.rfind('ba') }}", "{}", .{ .text = "3 3", .raised = null });
+}

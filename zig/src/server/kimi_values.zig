@@ -162,40 +162,53 @@ pub fn matched(calls: []const V, id: V) ?Match {
 /// A fully matched run is ordered by call id; unmatched runs keep their original order and names.
 pub fn orderResults(a: A, messages: []const V) ![]const V {
     var out: std.ArrayList(V) = .empty;
-    var calls: []const V = &.{};
+    var index: std.StringHashMapUnmanaged(Match) = .empty;
+    defer index.deinit(a);
     var at: usize = 0;
     while (at < messages.len) {
         const m = messages[at];
-        if (fieldIs(m, "role", "assistant")) calls = if (m.get("tool_calls")) |v| v.items() orelse &.{} else &.{};
+        if (fieldIs(m, "role", "assistant")) {
+            index.clearRetainingCapacity();
+            const calls = if (m.get("tool_calls")) |v| v.items() orelse &.{} else &.{};
+            for (calls, 0..) |call, i| {
+                const id = call.strField("id") orelse continue;
+                const entry = try index.getOrPut(a, id);
+                if (!entry.found_existing) entry.value_ptr.* = .{
+                    .position = i + 1,
+                    .name = (call.get("function") orelse call).strField("name"),
+                };
+            }
+        }
         if (!fieldIs(m, "role", "tool")) {
             try out.append(a, m);
             at += 1;
             continue;
         }
         const start = at;
+        const Ranked = struct {
+            item: V,
+            hit: Match,
+            ordinal: usize,
+            fn less(_: void, x: @This(), y: @This()) bool {
+                return if (x.hit.position == y.hit.position) x.ordinal < y.ordinal else x.hit.position < y.hit.position;
+            }
+        };
+        var run: std.ArrayList(Ranked) = .empty;
+        defer run.deinit(a);
         var all = true;
-        while (at < messages.len and fieldIs(messages[at], "role", "tool")) : (at += 1)
-            all = all and matched(calls, messages[at].get("tool_call_id") orelse messages[at].get("id") orelse .null) != null;
+        while (at < messages.len and fieldIs(messages[at], "role", "tool")) : (at += 1) {
+            const id = messages[at].get("tool_call_id") orelse messages[at].get("id") orelse .null;
+            const hit = if (id == .string) index.get(id.string) else null;
+            if (hit) |h| try run.append(a, .{ .item = messages[at], .hit = h, .ordinal = at }) else all = false;
+        }
         if (!all) {
             try out.appendSlice(a, messages[start..at]);
             continue;
         }
-        const run = try a.dupe(V, messages[start..at]);
-        const Context = struct {
-            calls: []const V,
-            fn less(c: @This(), x: V, y: V) bool {
-                return matched(c.calls, x.get("tool_call_id") orelse x.get("id").?).?.position <
-                    matched(c.calls, y.get("tool_call_id") orelse y.get("id").?).?.position;
-            }
-        };
-        for (1..run.len) |i| {
-            const item = run[i];
-            var j = i;
-            while (j > 0 and Context.less(.{ .calls = calls }, item, run[j - 1])) : (j -= 1) run[j] = run[j - 1];
-            run[j] = item;
-        }
-        for (run) |item| {
-            const hit = matched(calls, item.get("tool_call_id") orelse item.get("id").?).?;
+        std.mem.sort(Ranked, run.items, {}, Ranked.less);
+        for (run.items) |ranked| {
+            const item = ranked.item;
+            const hit = ranked.hit;
             var resolved = item;
             if (hit.name) |name| {
                 resolved = .{ .object = try json.copyObject(a, item.object) };

@@ -12,11 +12,13 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const nanbeige = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{ "Nanbeige4.3-3B on CUDA:", "keep others:" } }));
     b.step("test-nanbeige43-refusal-host", "Nanbeige4.3-3B CUDA flags refused by name and its host prompt cache row").dependOn(&nanbeige.step);
     step.dependOn(&nanbeige.step);
-    const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = host, .optimize = test_optimize, .link_libc = true });
+    const template_checks = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/tests.zig"), .target = host, .optimize = test_optimize, .link_libc = true });
+    b.step("test-template-host", "Template string methods and rendering on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = template_checks })).step);
     const server_tests = b.createModule(.{
         .root_source_file = b.path("zig/src/server/root.zig"),
         .target = host,
-        .optimize = .debug,
+        .optimize = test_optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core } },
     });
@@ -26,7 +28,14 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const pair_server = b.createModule(.{ .root_source_file = b.path("zig/pair_health_tests.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "engine_api", .module = native_modules.api }, .{ .name = "tokenizer", .module = mods.tokenizer }, .{ .name = "template", .module = template }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core }, .{ .name = "fabric", .module = pair_fabric }, .{ .name = "lanes", .module = mods.lanes } } });
     _ = @import("server.zig").addTo(b, pair_server, host, .debug);
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
-    const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
+    const server_json = @import("server.zig").addTo(b, server_tests, host, test_optimize);
+    b.step("test-request-hardening-host", "Request limits, reference decode failures and recovery without a GPU")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{
+        "request_hardening_test.", "deferred_tools_test.", "slide_key.",      "slide_input.",
+        "slide_audit_cli.",        "images_edits_test.",   "GGUF serve:",     "audio_literal_test.",
+        "fields.",                 "status_routes.",       "kimi_text_test.", "kimi_http_test.",
+        "kimi_reply_test.",
+    } })).step);
     b.step("test-http-deadline-speech-host", "Pipelined request budgets, HTTP limits and X-Cfg-Gamma for every f32").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "http deadline:", "HTTP limits:", "speech metadata:" } })).step);
     b.step("test-serve-capacity-host", "--decode-gap and --queue-depth flags, startup capacity and /health capacity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "serve capacity:", "admission CLI:", "health" } })).step);
     b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);

@@ -278,6 +278,17 @@ fn parseJsonEdit(srv: *Server, cx: *Cx, cap: api.ImageInfo, body: []const u8) er
     };
 }
 
+pub fn validateReferences(io: std.Io, cx: *Cx, refs: []const []const u8) errors.Refused!void {
+    for (refs) |bytes| {
+        var rgb = core.picture.decode(io, cx.a, bytes) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid, error.Oversized, error.Animated, error.CmykJpeg => return cx.fail(.request, "invalid reference image ({s})", .{@errorName(e)}),
+            else => return cx.fail(.server, "cannot decode reference image ({s})", .{@errorName(e)}),
+        };
+        rgb.deinit(cx.a);
+    }
+}
+
 pub fn post(srv: *Server, c: *Conn, a: Allocator) !void {
     const cap = srv.info.image orelse {
         _ = try http_body.read(c, a, http_body.limit);
@@ -305,6 +316,7 @@ pub fn post(srv: *Server, c: *Conn, a: Allocator) !void {
         break :blk parseJsonEdit(srv, &cx, cap, body) catch |e| return images.refused(c, a, &cx, id, e);
     };
 
+    validateReferences(srv.io, &cx, parsed.refs) catch |e| return images.refused(c, a, &cx, id, e);
     var png: std.ArrayList(u8) = .empty;
     defer png.deinit(srv.gpa);
     const data = a.alloc(Value, parsed.plan.count) catch |e| return images.refused(c, a, &cx, id, e);
