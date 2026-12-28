@@ -97,7 +97,7 @@ pub fn gmV3() !bool {
 }
 
 /// v3's default variant of a projection (from per-shape timing).
-pub const v3_default: struct { gu: [2]usize, dn: usize } = .{ .gu = .{ 4, 1 }, .dn = 9 };
+pub const v3_default: struct { gu: [2]usize, dn: usize } = .{ .gu = .{ 5, 3 }, .dn = 9 };
 
 /// x3gm.tuned2: (gate/up cfg, down cfg) of a v2 block: forced ids where built, else 0 / 1 by rotated inputs; down 0.
 pub fn gmTuned2(force_gu: ?usize, force_dn: ?usize, shx: bool) [2]usize {

@@ -781,6 +781,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_EMBED_MMAP` | 0 or 1 (default automatic on Linux unified-memory ATS GPUs: maps this rank's BF16 `embed.weight` shard read-only from the checkpoint file as reclaimable page-cache memory instead of device allocation; `0` restores `cuMemAlloc` upload) |
 | `TF_DSV41_X3LD_EPI` | 0 or 1 |
 | `TF_DSV41_PF_DENSE` | off or 0 or no or false or fused (case-insensitive) |
+| `TF_DSV41_GM_V3` | 0 or 1, default 0. Select lean v3 for ordinary 64-member 5120 × 1152 GM v2 replay. GU2 and unsupported shapes retain v2. |
 | `TF_DSV41_GM_V2` | 0 or 1 or split |
 | `TF_DSV41_PF_DENSE_CFG` | configuration id 0-7, optionally followed by group 1-1024 (default 8) |
 | `TF_DSV41_PF_OVERLAP` | a whole count 0..8 (default 0) |

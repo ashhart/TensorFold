@@ -292,6 +292,16 @@ pub fn x3ldEpiExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []co
     return false;
 }
 
+// Jay Leaton's GB10 data: 20.517 ms at 2048 Zipf rows, 3.1% below v2. The older v3 pair took 21.659 ms.
+fn replayVariant(enabled: bool, gate: bool, shx: bool, cfg: usize, k: usize, n: usize) ?usize {
+    if (!enabled) return null;
+    if (!gate) return if (cfg == 0 and k == 1152 and n == 5120) exl3.v3_default.dn else null;
+    // Only the ordinary 64-member plan fits. GU2 consumes twice that many picks per pass.
+    if (cfg == exl3.gu2_cfg or k != 5120 or n != 1152) return null;
+    if (std.mem.indexOfScalar(usize, &exl3.v2_gu, cfg) == null) return null;
+    return exl3.v3_default.gu[if (shx) 0 else 1];
+}
+
 // tf_dsv41_x3gm_v1 (x3gm.cpp)
 pub fn x3gmExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "gateup")) {
@@ -306,12 +316,20 @@ pub fn x3gmExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []const
     }
     if (is(func, "gateup2")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xg", "xu", "tg", "tu", "k2e", "order", "pe", "poff", "pcnt", "npass", "ticket", "svh_g", "svh_u", "suh_d", "xd", "K", "N", "shx", "cfg", "use_ticket", "limit", "tables" } };
-        try o.gm2Gateup(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), try c.boolean(17, false), try c.usz(18), try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
+        const choice = replayVariant(o.f.replay_v3, true, try c.boolean(17, false), try c.usz(18), try c.usz(15), try c.usz(16));
+        if (choice != null and o.f.gm3[choice.?].per_sm > 0) {
+            const v = choice.?;
+            try o.gm3Gateup(v, try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), try c.boolean(17, false), try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
+        } else try o.gm2Gateup(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.ptr(11), try c.ptr(12), try c.ptr(13), try c.ptr(14), try c.usz(15), try c.usz(16), try c.boolean(17, false), try c.usz(18), try c.boolean(19, true), @floatCast(try c.float(20)), try c.boolean(21, false));
         return true;
     }
     if (is(func, "down2")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xd", "td", "k2e", "order", "pe", "poff", "pcnt", "npass", "ticket", "svh_d", "y", "K", "N", "cfg", "use_ticket", "tables" } };
-        try o.gm2Down(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.usz(13), try c.boolean(14, true), try c.boolean(15, false));
+        const choice = replayVariant(o.f.replay_v3, false, false, try c.usz(13), try c.usz(11), try c.usz(12));
+        if (choice != null and o.f.gm3[choice.?].per_sm > 0) {
+            const v = choice.?;
+            try o.gm3Down(v, try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.boolean(14, true), try c.boolean(15, false));
+        } else try o.gm2Down(try c.ptr(0), try c.ptr(1), try c.ptr(2), try c.ptr(3), try c.ptr(4), try c.ptr(5), try c.ptr(6), try c.ptr(7), try c.ptr(8), try c.ptr(9), try c.ptr(10), try c.usz(11), try c.usz(12), try c.usz(13), try c.boolean(14, true), try c.boolean(15, false));
         return true;
     }
     if (is(func, "rot")) {
@@ -327,4 +345,18 @@ pub fn x3gmExt(o: exl3.Ops, func: []const u8, args: []const Arg, kwargs: []const
         return true;
     }
     return false;
+}
+
+test "DeepSeek bounds: replay selects lean v3 for either rotation count and keeps GU2 on v2" {
+    for ([_]bool{ true, false }) |shx| {
+        const variant = replayVariant(true, true, shx, 1, 5120, 1152).?;
+        const v = exl3.v3_variants[variant];
+        try std.testing.expectEqual(@as(u32, if (shx) 1 else 2), v.xm);
+        try std.testing.expect(v.mats == 2 and v.lean == 1);
+        try std.testing.expectEqual([5]u32{ 1, 8, 4, 3, 4 }, v.t);
+    }
+    try std.testing.expectEqual(@as(?usize, 9), replayVariant(true, false, false, 0, 1152, 5120));
+    try std.testing.expect(replayVariant(true, true, false, exl3.gu2_cfg, 5120, 1152) == null);
+    try std.testing.expect(replayVariant(true, true, false, 1, 5120, 2304) == null);
+    try std.testing.expect(replayVariant(false, false, false, 0, 1152, 5120) == null);
 }

@@ -148,11 +148,13 @@ pub const Functions = struct {
     gm2_dn: Gm,
     /// gm2_kernel at GU2 (128-member gate / up, two inputs): x3gm3.cu's instance (TF_DSV41_GM_GU2)
     gm2_gu2: Gm,
+    replay_v3: bool,
     gm3: [v3_variants.len]Gm,
     epi: [3][epi_pds.len][ranges.len]cuda.Function, // [EpiKind][pd - 1][range]
 
     pub fn resolveBase(experts: cuda.Module) !Functions {
         var f: Functions = undefined;
+        f.replay_v3 = false;
         inline for (grouped_cfgs, 0..) |c, ci| inline for (upstream_ranges, 0..) |r, ri| {
             f.grouped[ci][ri] = try experts.function(groupedSymbol(c[0], c[1], c[2], r[0], r[1]));
         };
