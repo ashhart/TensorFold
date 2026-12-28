@@ -26,6 +26,20 @@ test "GLM5-Next: the canvas and the content are the release processor's, off the
     try t.expectError(error.ImageTooSmall, next.geometry(40, 800, 16, 0));
 }
 
+test "GLM5-Next: a side of zero and a canvas past the integers are refused, not a panic" {
+    const most = std.math.maxInt(u32);
+    try t.expectError(error.Invalid, next.geometry(0, 28, 16, 8000));
+    try t.expectError(error.Invalid, next.geometry(28, 0, 16, 8000));
+    try t.expectError(error.Invalid, next.geometry(0, 0, 16, 8000));
+    try t.expectError(error.Oversized, next.geometry(most, most, 16, 8000)); // its area past 64 bits
+    try t.expectError(error.Oversized, next.geometry(1, most, 16, most)); // its width past 32 bits once rounded up
+    try t.expectError(error.Oversized, next.geometry(1, 1 << 31, 1 << 31, most)); // and once grown to the least tokens
+    const long = try next.geometry(1, most, 16, 8000); // the same strip under a real budget
+    try t.expect(long.target_h == 28 and long.target_w <= 8000 * 28 and long.content_w <= long.target_w);
+    const none: picture.Rgb = .{ .width = 0, .height = 0, .pixels = &.{} };
+    try t.expectError(error.Invalid, next.prepare(t.allocator, none, 1, .{ .resize = .torch, .values = .fused, .mean = @splat(0.5), .std = @splat(0.5), .min_tokens = 16, .max_tokens = 8000 }));
+}
+
 test "GLM5-Next: a strip 800 x 40 keeps every pixel, and black fills the canvas to 812 x 56" {
     const a = t.allocator;
     const w = 800;
