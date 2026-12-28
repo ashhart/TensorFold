@@ -50,4 +50,6 @@ test {
     _ = @import("cuda_round_costs.zig");
     _ = cuda_pack;
     _ = @import("cuda_vision_test.zig");
+    _ = @import("loop_scratch.zig");
+    _ = @import("loop_scratch_test.zig");
 }

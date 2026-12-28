@@ -62,6 +62,8 @@ pub const Fixture = struct {
         f.kernels.draft = null;
         var next: usize = 100;
         functions(engine.Kernels, &f.kernels, d, &next);
+        f.kernels.glue.prompt_64x16 = null; // optional handles are not plain Functions: functions() leaves them unset
+        f.kernels.glue.prompt_64x16_served = false;
         f.kernels.moe.resident = 8;
         f.kernels.attn.sliding_v2 = 0;
         @import("loop_graph_recording.zig").conv = f.kernels.glue.conv.handle;
