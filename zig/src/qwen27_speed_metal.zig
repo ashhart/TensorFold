@@ -1,6 +1,7 @@
 //! Recording device facade; recurrent arithmetic is deliberately a host sentinel, never a GPU receipt.
 const std = @import("std");
 pub const pass_metrics = @import("metal/pass_metrics.zig");
+pub const kv_copy = @import("metal/kv_copy.zig");
 const Facade = @This();
 pub const objc = struct {
     pub const Id = usize;

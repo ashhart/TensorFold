@@ -47,6 +47,7 @@ const Host = struct {
     dflash2: ?*family.dflash2.Drafter = null,
     drafted: ?lanes.drafted.Drafted = null,
     cache: ?api.prompt_cache.Store = null,
+    snap_pool: mtl.kv_copy.BufferPool = .{},
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
@@ -164,6 +165,7 @@ const Host = struct {
             b.deinit();
         }
         if (h.cache) |*store| store.deinit();
+        h.snap_pool.deinit(h.a);
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
         if (h.drafted) |*d| d.deinit();
@@ -196,10 +198,10 @@ const Host = struct {
         const slot = try m.find(stream);
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.NemochonkSnapshotPosition;
         try m.flushLinearCommit(slot);
-        const saved = try family.snapshot.save(h.a, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
+        const saved = try family.snapshot.savePooled(h.a, &h.snap_pool, &m.state, slot, at, m.hLastBytes(slot), m.logits(slot), m.slots[slot].last_argmax);
         if (h.dflash2) |d| {
             saved.df2 = d.snapSave(h.a, stream, at, if (m.taps) |*ts| ts else null, slot) catch |err| {
-                saved.deinit(h.a);
+                saved.deinitPooled(h.a, &h.snap_pool);
                 return err;
             };
         }
@@ -232,12 +234,31 @@ const Host = struct {
     fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
-        snap.deinit(h.a);
+        snap.deinitPooled(h.a, &h.snap_pool);
     }
 
     fn snapCharge(_: *anyopaque, saved: api.prompt_cache.Saved) u64 {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         return snap.charge();
+    }
+
+    fn snapSpare(ptr: *anyopaque) u64 {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        return h.snap_pool.spare();
+    }
+
+    fn snapTrim(ptr: *anyopaque, room: u64) void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        h.snap_pool.trim(h.a, @intCast(@min(room, std.math.maxInt(usize))));
+    }
+
+    fn snapReuses(ptr: *anyopaque, at: u32) bool {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const m = h.metal.?;
+        const store = &h.cache.?;
+        const promised = if (store.reservation_guard) |g| g.promised.bytes else 0;
+        const want = family.snapshot.blobBytes(&h.graph.?.c, at, m.use_mtp);
+        return h.snap_pool.fitsSave(want, want, snapBytes(ptr, at) - want, store.budget -| promised -| store.held);
     }
 };
 
@@ -438,6 +459,9 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
                 .restore = Host.snapRestore,
                 .drop = Host.snapDrop,
                 .charged = Host.snapCharge,
+                .spare = Host.snapSpare,
+                .trim = Host.snapTrim,
+                .reuses = Host.snapReuses,
             } },
             .{ .chunk = family.backend.prefillRowsEx(&c, has_exl3), .min_prompt = 0, .warm = .on, .repeat_min = 1 },
             cache,

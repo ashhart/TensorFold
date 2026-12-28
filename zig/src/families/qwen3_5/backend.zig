@@ -44,6 +44,8 @@ pub const Metal = struct {
     pages: ?*kvp.Pages = null, // TF_QWEN35_METAL_KV_PAGES=1: the streams' keys and values in the core pool's pages
     taken: []bool = &.{}, // a lane a paged stream holds
     fills: std.AutoHashMapUnmanaged(*lanes.Stream, usize) = .empty, // each stepped prompt pass's next row (#3021)
+    snap_pool: mtl.kv_copy.BufferPool = .{},
+    snap_room: ?struct { ctx: *anyopaque, read: *const fn (*anyopaque) u64 } = null,
 
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
         const out = try gpa.create(Metal);
@@ -76,6 +78,7 @@ pub const Metal = struct {
         }
         self.caches.deinit(self.gpa);
         self.fills.deinit(self.gpa);
+        self.snap_pool.deinit(self.gpa);
         if (self.pages) |p| p.deinit();
         self.gpa.free(self.taken);
         self.scratch.deinit();
@@ -288,13 +291,31 @@ pub const Snaps = struct {
     pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
         const self = metal(ptr);
         const cache = try self.cacheOf(@ptrCast(@alignCast(owner orelse return error.NoStream)));
-        return @ptrCast(try snapshot.save(self.gpa, cache, at));
+        return @ptrCast(try snapshot.savePooled(self.gpa, &self.snap_pool, cache, at));
     }
     pub fn restore(_: *anyopaque, _: ?*anyopaque, _: *anyopaque) anyerror!void {
         return error.RestoredInPrefill;
     }
     pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
-        snapshot.drop(metal(ptr).gpa, @ptrCast(@alignCast(saved)));
+        const self = metal(ptr);
+        snapshot.dropPooled(self.gpa, &self.snap_pool, @ptrCast(@alignCast(saved)));
+    }
+    pub fn charged(_: *anyopaque, saved: *anyopaque) u64 {
+        const snap: *const snapshot.Snap = @ptrCast(@alignCast(saved));
+        return snap.charge();
+    }
+    pub fn spare(ptr: *anyopaque) u64 {
+        return metal(ptr).snap_pool.spare();
+    }
+    pub fn trim(ptr: *anyopaque, room: u64) void {
+        const self = metal(ptr);
+        self.snap_pool.trim(self.gpa, @intCast(@min(room, std.math.maxInt(usize))));
+    }
+    pub fn reuses(ptr: *anyopaque, at: u32) bool {
+        const self = metal(ptr);
+        const room = self.snap_room orelse return false;
+        const want: usize = @intCast(snapshot.bytes(at));
+        return self.snap_pool.fitsSave(want, want, 0, room.read(room.ctx));
     }
 };
 

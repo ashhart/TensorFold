@@ -47,4 +47,5 @@ test {
     _ = @import("backend_test.zig");
     _ = shard_stage;
     _ = moe_compact;
+    _ = snapshot;
 }
