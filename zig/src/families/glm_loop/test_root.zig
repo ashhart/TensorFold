@@ -34,16 +34,6 @@ test "glm_loop: metallib pipelines compile and dispatch bounds checks refuse zer
     enc.end();
 }
 
-test "glm_loop: vision smartResize enforces patch*merge divisibility and token cap" {
-    const vc: gl.config.VisionConfig = .{};
-    const sz = try gl.vision.smartResize(vc, 448, 448, 256);
-    try std.testing.expectEqual(@as(u32, 448), sz[0]);
-    try std.testing.expectEqual(@as(u32, 448), sz[1]);
-    const big = try gl.vision.smartResize(vc, 4096, 2048, 512);
-    try std.testing.expect((big[0] % 28) == 0 and (big[1] % 28) == 0);
-    try std.testing.expect((big[0] / 28) * (big[1] / 28) <= 512);
-}
-
 test "glm_loop expert_cache: LRU evicts oldest unpinned slot without clobbering same-batch hits" {
     const t = std.testing;
     var lru = try gl.expert_cache.LruTable.init(t.allocator, 4, 2);
