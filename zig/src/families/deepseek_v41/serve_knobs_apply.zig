@@ -32,6 +32,8 @@ pub fn apply(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32) !void {
 /// Applies served knobs with the caller's resolved `own_prefill` and staged state (`front_stage`/`stage_rank`).
 pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_prefill: bool) !void {
     try @import("layer_hash_forward.zig").attach(f, io, env("TF_DSV41_LAYER_HASH"), rank);
+    const x_mib = try @import("sys").environment.read(u32, "TF_DSV41_L2PF_X_MB", 0);
+    f.opts.l2pf_x_bytes = @as(u64, x_mib) << 20;
     f.opts.kv_norm_store = try kvNormStore(&env);
     f.opts.router_group_rot = try routerGroupRot(&env);
     f.opts.x3ld_epi = try x3ldEpi(&env);

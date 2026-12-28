@@ -746,6 +746,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_LIN2_WK` | a whole count 4 / 8 (default both) |
 | `TF_DSV41_L2PF` | 0 or off or none or false or 1 or on or true or bulk (case-insensitive) |
 | `TF_DSV41_L2PF_ROWS` | a whole count 0..4294967295 (default 16) |
+| `TF_DSV41_L2PF_X_MB` | Whole MiB of the next block’s X and Q weights to prefetch after MoE. Zero or unset inherits the site default (12 MiB). Requires active L2 prefetch. |
 | `TF_DSV41_L2PF_MB` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_CHUNK_KB` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_PACE_GBPS` | any finite number (default emitter value) |

@@ -525,3 +525,25 @@ test "MTP mixed expert widths (routed k2=8, shared k2=16) fall back cleanly to b
     try w.experts.put(a, 40, .{ .{ 8, 17 }, .{ 8, 16 } });
     try t.expectError(error.NoInstance, block.emit(a, &c, &w, .{}, &.{40}, 1, 0, false));
 }
+
+test "X prefetch budget sizes the emitted table independently of attention and shared weights" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    const cfg: Config = .{};
+    const pf = @import("block_prefetch.zig");
+    for ([_]u64{ 0, 1, 9, 16 }) |mb| {
+        var e: block.Emitter = .{ .a = a, .cfg = &cfg, .w = &w, .o = .{ .l2pf_x_bytes = mb << 20 }, .n = 1, .start = 0 };
+        try t.expectEqual(e.o.l2pf_budget, pf.budget(e.o, .o));
+        try t.expectEqual(e.o.l2pf_budget, pf.budget(e.o, .f));
+        const bytes = if (mb == 0) e.o.l2pf_budget else mb << 20;
+        try t.expectEqual(bytes, pf.budget(e.o, .x));
+        const sources = try e.l2pfSources(2, .x);
+        var reference = e;
+        reference.o.l2pf_budget = bytes;
+        const expected = reference.take(try e.srcSizes(sources));
+        try e.prefetchX(2);
+        try t.expectEqual(expected, e.out.items[0].args[0].arg.opaque_table.shape[0]);
+    }
+}

@@ -7,7 +7,6 @@ const config = @import("config.zig");
 const knob_types = @import("knob_types.zig");
 const moe = @import("block_moe.zig");
 const block_prefetch = @import("block_prefetch.zig");
-const float_linear = @import("float_linear.zig");
 const partition = @import("partition.zig");
 const block_attn = @import("block_attn.zig");
 const block_index = @import("block_index.zig");
@@ -71,6 +70,7 @@ pub const Options = struct {
     mhc_pf_rows: i64 = 0,
     /// TF_DSV41_L2PF_MB (bytes), _CHUNK_KB, _PACE_GBPS, _PACE_CTAS; the GPU's SMs (a segments launch's grid bound)
     l2pf_budget: u64 = 12 << 20,
+    l2pf_x_bytes: u64 = 0,
     l2pf_chunk: i64 = 32768,
     l2pf_pace_gbps: f64 = 150,
     l2pf_pace_ctas: i64 = 2,
@@ -343,7 +343,7 @@ pub const Emitter = struct {
     pub const Norm = struct { w: Arg, eps: f64 };
 
     /// TF_DSV41_FLOAT_LINEAR: one float projection, on `_plain` (float_linear.zig).
-    pub const plain = float_linear.plain;
+    pub const plain = @import("float_linear.zig").plain;
 
     /// x3seg rot_in, then dense3 a width: the group's projections in one rot_in launch, one linear launch a K2.
     pub fn fused(e: *Emitter, tag: []const u8, ps: []const Proj) !void {

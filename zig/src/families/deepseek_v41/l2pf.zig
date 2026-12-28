@@ -130,8 +130,10 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         const at = try a.alloc(?Located, srcs.len);
         for (srcs, at) |x, *y| y.* = try locate(r, weights, x);
         var spans: std.ArrayList(Span) = .empty;
-        try take(&spans, a, srcs, at, f.opts.l2pf_budget);
-        const want = rowsOf(srcs, f.opts.l2pf_budget);
+        // The opaque table is sized during emission. A different budget here can overrun the next scratch role.
+        const bytes = @import("block_prefetch.zig").budget(f.opts, site);
+        try take(&spans, a, srcs, at, bytes);
+        const want = rowsOf(srcs, bytes);
         if (spans.items.len != want) {
             log.err("l2pf: {s} resolves {d} spans, the emitter's table holds {d}", .{ role, spans.items.len, want });
             return error.L2pfTable;
@@ -146,7 +148,7 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         p.tables += 1;
     };
     r.l2pf = &p.side;
-    log.info("l2pf: bulk, {d} MiB a site, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ f.opts.l2pf_budget >> 20, p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
+    log.info("l2pf: bulk, {d} MiB default, {d} MiB X, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ f.opts.l2pf_budget >> 20, @import("block_prefetch.zig").budget(f.opts, .x) >> 20, p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
     return p;
 }
 

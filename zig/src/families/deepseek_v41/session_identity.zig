@@ -26,6 +26,8 @@ fn hashValue(h: *std.crypto.hash.sha2.Sha256, item: anytype) void {
     switch (@typeInfo(T)) {
         .@"struct" => if (@hasDecl(T, "items")) hashValue(h, item.items()) else {
             inline for (@typeInfo(T).@"struct".field_names) |field| {
+                // Side-stream prefetch volume changes neither KV contents nor persisted session layout.
+                if (comptime std.mem.eql(u8, field, "l2pf_x_bytes")) continue;
                 bytes(h, field);
                 hashValue(h, @field(item, field));
             }
