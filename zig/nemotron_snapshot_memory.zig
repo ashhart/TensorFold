@@ -1,6 +1,7 @@
 //! Host storage for the real Nemotron cache and snapshot copier; no Metal driver or shader arithmetic.
 const std = @import("std");
 const Self = @This();
+pub const kv_copy = @import("src/metal/kv_copy.zig");
 pub const ResourceOptions = struct {
     pub const shared = 1;
     pub const untracked = 2;

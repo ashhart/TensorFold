@@ -1,5 +1,7 @@
 //! Prompt-cache KV snapshots for Muse Glimmer 1.5 (lossless 0-ULP ExpPack target KV + BF16 DFlash-2 KV).
 const std = @import("std");
+const mtl = @import("metal");
+const kv_copy = mtl.kv_copy;
 const config = @import("config.zig");
 const State = @import("state.zig").State;
 const dflash2 = @import("dflash2.zig");
@@ -27,18 +29,39 @@ pub const Snap = struct {
     df_kept: u32,
     last_argmax: u32,
     kv_bytes: []u8,
+    kv_cap: usize = 0,
     chunk_offs: []u64,
     df_bytes: []u8,
+    df_cap: usize = 0,
     logits: []f32,
 
+    fn kvBacking(s: *const Snap) []u8 {
+        return s.kv_bytes.ptr[0..if (s.kv_cap > 0) s.kv_cap else s.kv_bytes.len];
+    }
+
+    fn dfBacking(s: *const Snap) []u8 {
+        return s.df_bytes.ptr[0..if (s.df_cap > 0) s.df_cap else s.df_bytes.len];
+    }
+
     pub fn charge(s: *const Snap) u64 {
-        return s.kv_bytes.len + s.chunk_offs.len * @sizeOf(u64) + s.df_bytes.len + s.logits.len * @sizeOf(f32);
+        return s.kvBacking().len + s.chunk_offs.len * @sizeOf(u64) + s.dfBacking().len + s.logits.len * @sizeOf(f32);
     }
 
     pub fn deinit(s: *const Snap, a: std.mem.Allocator) void {
-        a.free(s.kv_bytes);
+        s.deinitPooled(a, null);
+    }
+
+    pub fn deinitPooled(s: *const Snap, a: std.mem.Allocator, pool: ?*kv_copy.BufferPool) void {
+        const kv_raw = s.kvBacking();
+        const df_raw = s.dfBacking();
+        if (pool) |p| {
+            p.give(a, kv_raw);
+            p.give(a, df_raw);
+        } else {
+            a.free(kv_raw);
+            a.free(df_raw);
+        }
         a.free(s.chunk_offs);
-        a.free(s.df_bytes);
         a.free(s.logits);
         a.destroy(s);
     }
@@ -253,76 +276,29 @@ fn RestoreWorker(comptime StateT: type) type {
     };
 }
 
-fn DfSaveWorker(comptime DrafterT: type) type {
-    return struct {
-        dr: *const DrafterT,
-        slot: u32,
-        at: u32,
-        df_kept: u32,
-        df_row_elems: usize,
-        per_tensor_bytes: usize,
-        df_bytes: []u8,
-        t_start: usize,
-        t_end: usize,
-
-        fn run(w: *@This()) void {
-            const slot_elems = @as(usize, w.dr.ring_size) * w.df_row_elems;
-            for (w.t_start..w.t_end) |t| {
-                const li = t >> 1;
-                const is_v = (t & 1) != 0;
-                const buf = if (is_v) w.dr.vc[li] else w.dr.kc[li];
-                const base = buf.slice(u16, @as(usize, w.dr.allocated_slots) * slot_elems)[@as(usize, w.slot) * slot_elems ..][0..slot_elems];
-                const rp = ringPairConst(base, w.dr.ring_size, w.df_row_elems, w.at, w.df_kept);
-                const dst = w.df_bytes[t * w.per_tensor_bytes ..][0..w.per_tensor_bytes];
-                const a_bytes = rp.a.len * 2;
-                if (a_bytes > 0) @memcpy(dst[0..a_bytes], std.mem.sliceAsBytes(rp.a));
-                if (rp.b.len > 0) @memcpy(dst[a_bytes..], std.mem.sliceAsBytes(rp.b));
-            }
-        }
-    };
-}
-
-fn DfRestoreWorker(comptime DrafterT: type) type {
-    return struct {
-        dr: *DrafterT,
-        slot: u32,
-        at: u32,
-        df_kept: u32,
-        df_row_elems: usize,
-        per_tensor_bytes: usize,
-        df_bytes: []const u8,
-        t_start: usize,
-        t_end: usize,
-        err: ?anyerror = null,
-
-        fn run(w: *@This()) void {
-            const slot_elems = @as(usize, w.dr.ring_size) * w.df_row_elems;
-            for (w.t_start..w.t_end) |t| {
-                const li = t >> 1;
-                const is_v = (t & 1) != 0;
-                const buf = if (is_v) w.dr.vc[li] else w.dr.kc[li];
-                const base = buf.slice(u16, @as(usize, w.dr.allocated_slots) * slot_elems)[@as(usize, w.slot) * slot_elems ..][0..slot_elems];
-                const rp = ringPairMut(base, w.dr.ring_size, w.df_row_elems, w.at, w.df_kept);
-                const src = w.df_bytes[t * w.per_tensor_bytes ..][0..w.per_tensor_bytes];
-                const a_bytes = rp.a.len * 2;
-                const b_bytes = rp.b.len * 2;
-                if (src.len != a_bytes + b_bytes) {
-                    w.err = error.CorruptSnapshot;
-                    return;
-                }
-                if (a_bytes > 0) @memcpy(std.mem.sliceAsBytes(rp.a), src[0..a_bytes]);
-                if (b_bytes > 0) @memcpy(std.mem.sliceAsBytes(rp.b), src[a_bytes..]);
-            }
-        }
-    };
-}
-
 pub fn save(a: std.mem.Allocator, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
-    return saveAny(a, st, dr, slot, at, last_logits, last_argmax);
+    return saveAnyPooled(a, null, st, dr, slot, at, last_logits, last_argmax);
+}
+
+pub fn savePooled(a: std.mem.Allocator, pool: *kv_copy.BufferPool, st: *const State, dr: ?*const dflash2.Drafter, slot: u32, at: u32, last_logits: []const f32, last_argmax: u32) !*Snap {
+    return saveAnyPooled(a, pool, st, dr, slot, at, last_logits, last_argmax);
 }
 
 pub fn saveAny(
     a: std.mem.Allocator,
+    st: anytype,
+    dr: anytype,
+    slot: u32,
+    at: u32,
+    last_logits: []const f32,
+    last_argmax: u32,
+) !*Snap {
+    return saveAnyPooled(a, null, st, dr, slot, at, last_logits, last_argmax);
+}
+
+fn saveAnyPooled(
+    a: std.mem.Allocator,
+    pool: ?*kv_copy.BufferPool,
     st: anytype,
     dr: anytype,
     slot: u32,
@@ -341,10 +317,11 @@ pub fn saveAny(
     const logits = try a.dupe(f32, last_logits);
     errdefer a.free(logits);
 
+    var kv_raw: []u8 = &.{};
     var kv_bytes: []u8 = &.{};
     var chunk_offs: []u64 = &.{};
     errdefer {
-        a.free(kv_bytes);
+        if (pool) |p| p.give(a, kv_raw) else a.free(kv_raw);
         a.free(chunk_offs);
     }
 
@@ -401,50 +378,58 @@ pub fn saveAny(
         }
         chunk_offs[lay.n_total_chunks] = @intCast(total_bytes);
 
-        kv_bytes = try a.alloc(u8, total_bytes);
+        kv_raw = if (pool) |p| try p.takeReuse(a, total_bytes) else try a.alloc(u8, total_bytes);
+        kv_bytes = kv_raw[0..total_bytes];
+        var stage_runs: [max_workers]kv_copy.ConstRun = undefined;
+        var n_runs: usize = 0;
         var write_off: usize = 0;
         for (0..n_workers) |wi| {
             const wb = workers[wi].out_buf[0..workers[wi].out_len];
             if (wb.len > 0) {
-                @memcpy(kv_bytes[write_off .. write_off + wb.len], wb);
+                stage_runs[n_runs] = kv_copy.ConstRun.fromSlice(wb);
+                n_runs += 1;
                 write_off += wb.len;
             }
         }
         std.debug.assert(write_off == total_bytes);
+        kv_copy.saveConstRuns(stage_runs[0..n_runs], kv_bytes);
     }
 
+    var df_raw: []u8 = &.{};
     var df_bytes: []u8 = &.{};
-    errdefer a.free(df_bytes);
+    errdefer if (pool) |p| p.give(a, df_raw) else a.free(df_raw);
     if (@TypeOf(dr) != @TypeOf(null)) {
         if (dr) |d| {
-            const DrafterT = @typeInfo(@TypeOf(d)).pointer.child;
             if (df_kept > 0 and d.c.layers > 0) {
                 const df_row_elems: usize = @as(usize, d.c.n_kv) * d.c.head_dim;
                 const total_df: usize = @intCast(dfBytesFor(d.c.layers, df_kept, df_row_elems));
-                df_bytes = try a.alloc(u8, total_df);
+                df_raw = if (pool) |p| try p.takeReuse(a, total_df) else try a.alloc(u8, total_df);
+                df_bytes = df_raw[0..total_df];
                 const n_tensors: usize = @as(usize, d.c.layers) * 2;
-                const per_tensor: usize = total_df / n_tensors;
-                const total_df_elems = n_tensors * @as(usize, df_kept) * df_row_elems;
-                const n_workers = workerCount(total_df_elems, n_tensors);
-                const Worker = DfSaveWorker(DrafterT);
-                var workers: [max_workers]Worker = undefined;
-                const per = (n_tensors + n_workers - 1) / n_workers;
-                for (0..n_workers) |wi| {
-                    const t_start = @min(wi * per, n_tensors);
-                    const t_end = @min(t_start + per, n_tensors);
-                    workers[wi] = .{
-                        .dr = d,
-                        .slot = slot,
-                        .at = at,
-                        .df_kept = df_kept,
-                        .df_row_elems = df_row_elems,
-                        .per_tensor_bytes = per_tensor,
-                        .df_bytes = df_bytes,
-                        .t_start = t_start,
-                        .t_end = t_end,
+                const slot_elems = @as(usize, d.ring_size) * df_row_elems;
+                var runs: [256]kv_copy.ConstRun = undefined;
+                var n_runs: usize = 0;
+                var start: usize = 0;
+                var off: usize = 0;
+                for (0..n_tensors) |t| {
+                    const li = t >> 1;
+                    const buf = if ((t & 1) != 0) d.vc[li] else d.kc[li];
+                    const base = buf.slice(u16, @as(usize, d.allocated_slots) * slot_elems)[@as(usize, slot) * slot_elems ..][0..slot_elems];
+                    const rp = ringPairConst(base, d.ring_size, df_row_elems, at, df_kept);
+                    for ([_][]const u16{ rp.a, rp.b }) |part| if (part.len > 0) {
+                        if (n_runs == runs.len) {
+                            kv_copy.saveConstRuns(runs[0..n_runs], df_bytes[start..off]);
+                            n_runs = 0;
+                            start = off;
+                        }
+                        const bs = std.mem.sliceAsBytes(part);
+                        runs[n_runs] = kv_copy.ConstRun.fromSlice(bs);
+                        n_runs += 1;
+                        off += bs.len;
                     };
                 }
-                runWorkers(Worker, workers[0..n_workers]);
+                if (n_runs > 0) kv_copy.saveConstRuns(runs[0..n_runs], df_bytes[start..off]);
+                std.debug.assert(off == total_df);
             }
         }
     }
@@ -455,8 +440,10 @@ pub fn saveAny(
         .df_kept = df_kept,
         .last_argmax = last_argmax,
         .kv_bytes = kv_bytes,
+        .kv_cap = kv_raw.len,
         .chunk_offs = chunk_offs,
         .df_bytes = df_bytes,
+        .df_cap = df_raw.len,
         .logits = logits,
     };
     return snap;
@@ -501,7 +488,6 @@ pub fn restoreAny(st: anytype, dr: anytype, slot: u32, snap: *const Snap, dst_lo
 
     if (@TypeOf(dr) != @TypeOf(null)) {
         if (dr) |d| {
-            const DrafterT = @typeInfo(@TypeOf(d)).pointer.child;
             if (snap.df_kept > snap.at or snap.df_kept > d.ring_size or snap.df_kept > d.c.sliding_window) return error.CorruptSnapshot;
             const df_kept = snap.df_kept;
             if (df_kept == 0) {
@@ -511,29 +497,30 @@ pub fn restoreAny(st: anytype, dr: anytype, slot: u32, snap: *const Snap, dst_lo
                 const n_tensors: usize = @as(usize, d.c.layers) * 2;
                 const expected_df: usize = @intCast(dfBytesFor(d.c.layers, df_kept, df_row_elems));
                 if (snap.df_bytes.len != expected_df) return error.CorruptSnapshot;
-                const per_tensor: usize = expected_df / n_tensors;
-                const total_df_elems = n_tensors * @as(usize, df_kept) * df_row_elems;
-                const n_workers = workerCount(total_df_elems, n_tensors);
-                const Worker = DfRestoreWorker(DrafterT);
-                var workers: [max_workers]Worker = undefined;
-                const per = (n_tensors + n_workers - 1) / n_workers;
-                for (0..n_workers) |wi| {
-                    const t_start = @min(wi * per, n_tensors);
-                    const t_end = @min(t_start + per, n_tensors);
-                    workers[wi] = .{
-                        .dr = d,
-                        .slot = slot,
-                        .at = snap.at,
-                        .df_kept = df_kept,
-                        .df_row_elems = df_row_elems,
-                        .per_tensor_bytes = per_tensor,
-                        .df_bytes = snap.df_bytes,
-                        .t_start = t_start,
-                        .t_end = t_end,
+                const slot_elems = @as(usize, d.ring_size) * df_row_elems;
+                var runs: [256]kv_copy.Run = undefined;
+                var n_runs: usize = 0;
+                var start: usize = 0;
+                var off: usize = 0;
+                for (0..n_tensors) |t| {
+                    const li = t >> 1;
+                    const buf = if ((t & 1) != 0) d.vc[li] else d.kc[li];
+                    const base = buf.slice(u16, @as(usize, d.allocated_slots) * slot_elems)[@as(usize, slot) * slot_elems ..][0..slot_elems];
+                    const rp = ringPairMut(base, d.ring_size, df_row_elems, snap.at, df_kept);
+                    for ([_][]u16{ rp.a, rp.b }) |part| if (part.len > 0) {
+                        if (n_runs == runs.len) {
+                            kv_copy.restoreRuns(runs[0..n_runs], &.{}, snap.df_bytes[start..off]);
+                            n_runs = 0;
+                            start = off;
+                        }
+                        const bs = std.mem.sliceAsBytes(part);
+                        runs[n_runs] = kv_copy.Run.fromSlice(bs);
+                        n_runs += 1;
+                        off += bs.len;
                     };
                 }
-                runWorkers(Worker, workers[0..n_workers]);
-                for (0..n_workers) |wi| if (workers[wi].err) |e| return e;
+                if (off != expected_df) return error.CorruptSnapshot;
+                if (n_runs > 0) kv_copy.restoreRuns(runs[0..n_runs], &.{}, snap.df_bytes[start..off]);
             }
         }
     }

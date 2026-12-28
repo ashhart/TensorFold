@@ -32,6 +32,9 @@ pub const Slot = struct {
     image_rows: ?vrows.Rows = null,
     /// the rows the last prompt took from kept state
     resumed: u32 = 0,
+    /// prefix length kept intact in this slot after a clean release (zero-copy reuse)
+    kept_len: u32 = 0,
+    kept_replay: bool = false,
     /// a prompt begun in pieces (prompt_steps.zig) and not yet finished: its rows from `tail.end` are still to run
     filling: bool = false,
     /// a begun prompt's choice logits when a kept state held the whole prompt (its entry may go before `finish`)
