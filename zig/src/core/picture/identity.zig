@@ -21,6 +21,11 @@ pub fn withGrid(bytes_id: u64, grid: [2]u32) u64 {
     return first(&h) & ((1 << bits) - 1);
 }
 
+/// An audio clip's identity: a family's tag and the clip's sample bytes hashed as `ofBytes` does, in `bits` bits.
+pub fn ofClip(tag: u64, samples: []const f32) u64 {
+    return ofBytes(tag, std.mem.sliceAsBytes(samples)) & ((1 << bits) - 1);
+}
+
 fn first(h: *Sha256) u64 {
     var d: [Sha256.digest_length]u8 = undefined;
     h.final(&d);
@@ -34,4 +39,22 @@ test "an identity names the bytes and the grid, in 62 bits" {
     try std.testing.expect(a != withGrid(ofBytes(2, "abc"), .{ 4, 6 })); // another family's tag
     try std.testing.expect(a != withGrid(ofBytes(1, "abc"), .{ 6, 4 }));
     try std.testing.expect(a < 1 << bits);
+}
+
+test "a clip identity separates finite samples that an unkeyed 64-bit hash folds together" {
+    const t = std.testing;
+    var x: [36]f32 = @splat(0.125);
+    const bytes = std.mem.sliceAsBytes(&x);
+    // Wyhash zeroes a lane whose first word equals that lane's public secret, dropping every earlier block.
+    const secrets = [_]u64{ 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3 };
+    for (secrets, 0..) |s, lane| std.mem.writeInt(u64, bytes[48 + 16 * lane ..][0..8], s, .little);
+    var y = x;
+    y[0] = -0.125;
+    for (x ++ y) |v| try t.expect(std.math.isFinite(v)); // a 32-bit float WAV admits every sample
+    const seed: u64 = 0x6e656d6f61756469;
+    try t.expectEqual(std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(&x)), std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(&y)));
+    try t.expect(ofClip(seed, &x) != ofClip(seed, &y));
+    try t.expectEqual(ofClip(seed, &x), ofClip(seed, &x));
+    try t.expect(ofClip(seed, &x) != ofClip(seed + 1, &x));
+    try t.expect(ofClip(seed, &x) < 1 << bits and ofClip(seed, &y) < 1 << bits);
 }

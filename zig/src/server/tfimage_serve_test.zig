@@ -1,5 +1,6 @@
 //! End-to-end live server admission and byte-exact `.tfimage` staging mount tests without a GPU.
 const std = @import("std");
+const builtin = @import("builtin");
 const tfimage = @import("tfimage");
 const checkpoint_config = @import("checkpoint_config");
 const hub = @import("hub.zig");
@@ -146,6 +147,14 @@ test "tfimage serve loader: Mount.open stages verified checkpoint byte-for-byte 
     try t.expectEqualStrings(w1_bytes, w1_read);
     const w2_read = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ mount.serve_path, "model-00002-of-00002.safetensors" }), a, .limited(4096));
     try t.expectEqualStrings(w2_bytes, w2_read);
+    if (builtin.os.tag != .windows) {
+        const dir_stat = try std.Io.Dir.cwd().statFile(io, mount.root_dir, .{});
+        try t.expectEqual(@as(std.posix.mode_t, 0o700), dir_stat.permissions.toMode() & 0o777);
+        for ([_][]const u8{ "config.json", "tokenizer.json", "model-00001-of-00002.safetensors" }) |name| {
+            const file_stat = try std.Io.Dir.cwd().statFile(io, try std.fs.path.join(a, &.{ mount.serve_path, name }), .{});
+            try t.expectEqual(@as(std.posix.mode_t, 0o600), file_stat.permissions.toMode() & 0o777);
+        }
+    }
 
     mount.deinit(io);
     try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, staged_root_copy, .{}));

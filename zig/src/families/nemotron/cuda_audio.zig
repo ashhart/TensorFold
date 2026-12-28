@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const radio = @import("radio");
 const nemo_audio = @import("nemo_audio");
+const identity = @import("core").picture.identity;
 
 /// A clip in a prompt: its samples (16 kHz mono) and the prompt position of its first `<|audio|>` row.
 pub const Clip = @import("lanes").stream.Audio;
@@ -36,7 +37,7 @@ pub fn prepare(a: std.mem.Allocator, data: []const u8) !Prepared {
     errdefer a.free(samples);
     if (samples.len / nemo_audio.Config.hop < 2) return error.AudioTooShort;
     if (samples.len > nemo_audio.Config.max_seconds * nemo_audio.Config.rate) return error.AudioTooLong;
-    const hash = std.hash.Wyhash.hash(0x6e656d6f61756469, std.mem.sliceAsBytes(samples));
+    const hash = identity.ofClip(0x6e656d6f61756469, samples);
     return .{ .samples = samples, .rows = @intCast(nemo_audio.Config.rows(samples.len)), .hash = hash };
 }
 
@@ -195,4 +196,44 @@ test "audio covers and set: near-u32 boundary spans are overflow-safe" {
     a.spans = &.{};
     const two_rows: [16]u8 = @splat(0);
     try std.testing.expectError(error.AudioSpans, a.set(undefined, std.math.maxInt(u32) - 1, &two_rows));
+}
+
+/// A 16 kHz mono IEEE float32 WAV file holding `samples`.
+fn floatWav(buf: []u8, samples: []const f32) []const u8 {
+    const data = std.mem.sliceAsBytes(samples);
+    @memcpy(buf[0..4], "RIFF");
+    std.mem.writeInt(u32, buf[4..8], @intCast(36 + data.len), .little);
+    @memcpy(buf[8..16], "WAVEfmt ");
+    std.mem.writeInt(u32, buf[16..20], 16, .little);
+    std.mem.writeInt(u16, buf[20..22], 3, .little);
+    std.mem.writeInt(u16, buf[22..24], 1, .little);
+    std.mem.writeInt(u32, buf[24..28], nemo_audio.Config.rate, .little);
+    std.mem.writeInt(u32, buf[28..32], nemo_audio.Config.rate * 4, .little);
+    std.mem.writeInt(u16, buf[32..34], 4, .little);
+    std.mem.writeInt(u16, buf[34..36], 32, .little);
+    @memcpy(buf[36..40], "data");
+    std.mem.writeInt(u32, buf[40..44], @intCast(data.len), .little);
+    @memcpy(buf[44..][0..data.len], data);
+    return buf[0 .. 44 + data.len];
+}
+
+test "audio identity: clips an unkeyed 64-bit hash folds together keep distinct prompt-cache identities" {
+    const t = std.testing;
+    var samples: [336]f32 = @splat(0.125);
+    const bytes = std.mem.sliceAsBytes(&samples);
+    // The second 48-byte block zeroes every Wyhash lane with its public secrets, so the first block is lost.
+    for ([_]u64{ 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3 }, 0..) |s, lane| std.mem.writeInt(u64, bytes[48 + 16 * lane ..][0..8], s, .little);
+    var other = samples;
+    other[0] = -0.125;
+    var one: [44 + 336 * 4]u8 = undefined;
+    var two: [44 + 336 * 4]u8 = undefined;
+    var x = try prepare(t.allocator, floatWav(&one, &samples));
+    defer x.deinit(t.allocator);
+    var y = try prepare(t.allocator, floatWav(&two, &other));
+    defer y.deinit(t.allocator);
+    const seed: u64 = 0x6e656d6f61756469;
+    try t.expectEqual(std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(x.samples)), std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(y.samples)));
+    try t.expect(x.hash != y.hash);
+    try t.expectEqual(identity.ofClip(seed, x.samples), x.hash);
+    try t.expectEqual(identity.ofClip(seed, &other), y.hash);
 }
