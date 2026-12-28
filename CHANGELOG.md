@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA DFlash2: detect FITQ target checkpoints at drafter startup and skip the incompatible host lm_head borrow (#12043). Thanks to @abliter8-ai.
+
 - Desktop app: harden workspace git environment overrides, macOS sandbox `.git` and private temp isolation, paired-device redaction/scope/provenance, Slack token URL checks, full local-memory and recovery-copy purge, MCP auto-connect confirmation, sandboxed loop verification, signed update freshness/pruning, and UI confirmation dialogs.
 
 - vulkan: check the affine layout before reusing QK4 tiles (#12295). Thanks to @joshuaswarren.
