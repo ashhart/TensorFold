@@ -181,13 +181,13 @@ pub fn unitsBytes(chunks: usize) usize {
     return 8 * 24 * chunks * (8 + 128 * 4);
 }
 
-fn bind(e: mtl.ComputeEncoder, refs: []const Ref) void {
+pub fn bind(e: mtl.ComputeEncoder, refs: []const Ref) void {
     for (refs, 0..) |r, slot| e.setBuffer(r.buf, r.off, slot);
 }
-fn groups(e: mtl.ComputeEncoder, count: usize, width: usize) void {
+pub fn groups(e: mtl.ComputeEncoder, count: usize, width: usize) void {
     e.dispatchGroups(mtl.Size.of(count, 1, 1), mtl.Size.of(width, 1, 1));
 }
-fn threads(e: mtl.ComputeEncoder, count: usize, width: usize) void {
+pub fn threads(e: mtl.ComputeEncoder, count: usize, width: usize) void {
     e.dispatchThreads(mtl.Size.of(count, 1, 1), mtl.Size.of(width, 1, 1));
 }
 

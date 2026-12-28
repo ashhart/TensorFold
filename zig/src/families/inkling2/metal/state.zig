@@ -401,7 +401,7 @@ pub const Cache = struct {
     }
 };
 
-fn copyGpu(queue: mtl.Queue, from: mtl.Buffer, from_off: usize, to: mtl.Buffer, to_off: usize, bytes: usize, comptime what: []const u8) !void {
+pub fn copyGpu(queue: mtl.Queue, from: mtl.Buffer, from_off: usize, to: mtl.Buffer, to_off: usize, bytes: usize, comptime what: []const u8) !void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = queue.commandBuffer();
