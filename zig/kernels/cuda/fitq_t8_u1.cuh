@@ -1,6 +1,4 @@
-// FITQ compact 1-row (1u) plain8 (T8Pipe) decode bodies:
-// - t8_u1_body<8>: 8 warps (128 regs, 4 KiB SMEM, 0 spills), 2-half PDL prefetch + fitq_pdl_launch()
-// - t8_u1_qtr_body<4>: 32-row quarter-block (4 warps, 87 regs, 512 B SMEM, 0 spills, 0 atomics, 4x CTAs for SM wave-fill)
+// FITQ 1-row plain8 (T8Pipe) decode bodies: t8_u1_body<8> (PDL 2-half) and t8_u1_qtr_body<4> (32-row wave-fill).
 #pragma once
 #include "fitq_gemv.cuh"
 
@@ -147,7 +145,7 @@ FQ_DEV void t8_u1_body(const SegTab& segs, int nseg) {
     }
 }
 
-// 32-row quarter-block 1-row plain8 body (4x CTAs for SM wave-fill, 0 atomics, 512 B SMEM, 0 spills, bo == 1 & nks == 1).
+// 32-row quarter-block 1-row plain8 body (4x CTAs, 0 atomics, 512 B SMEM, bo == 1 & nks == 1).
 template <int NW>
 FQ_DEV void t8_u1_qtr_body(const SegTab& segs, int nseg) {
     __shared__ int sm[NW][32];

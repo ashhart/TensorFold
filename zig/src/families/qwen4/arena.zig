@@ -43,9 +43,7 @@ pub fn Arena(comptime B: type) type {
                 return std.math.mul(usize, try std.math.mul(usize, t.rows, t.width), t.kind.bytes());
             }
             pub fn allocatedElements(t: Tensor, buffer_bytes: usize) !u32 {
-                // Tensors built by engine views may leave allocation_bytes unset (0); their logical
-                // extent is then rows * width * kind.bytes(). Sliced/taken tensors carry the exact
-                // byte extent and are checked against it.
+                // Engine-created views leave allocation_bytes == 0; fall back to rows * width * kind.bytes().
                 const extent = if (t.allocation_bytes == 0) try t.bytes() else t.allocation_bytes;
                 if (t.offset > buffer_bytes or extent > buffer_bytes - t.offset or try t.bytes() != extent) return error.Qwen4RouterExtent;
                 return std.math.cast(u32, @divExact(extent, t.kind.bytes())) orelse error.Qwen4RouterExtent;

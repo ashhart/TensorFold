@@ -12,7 +12,7 @@ pub fn qualified(c: anytype, ctx: anytype) !bool {
     return std.mem.eql(u8, try ctx.name(&buf), "NVIDIA GB10");
 }
 
-/// FITQ 2.0 and UTQ checkpoints keep BF16 routers, readouts and hyper-connections, so unset selects their fast/exact-order kernels.
+/// Unset selects fast exact-order kernels for FITQ 2.0 and UTQ BF16 routers, readouts, and hyper-connections.
 pub fn selected(c: anytype, override: ?bool) bool {
     return override orelse (c.quant.mode == .utq or c.quant.mode == .fitq2);
 }
