@@ -234,3 +234,12 @@ test "a config with wrong JSON types or out-of-range integers is refused as BadC
     var why: Why = .{};
     try std.testing.expectError(error.BadConfig, parse(a, "[1]", &why));
 }
+
+test "token ids past the vocabulary are refused before the memory adapter's GPU passes read them" {
+    var why: Why = .{};
+    const c = try parse(std.testing.allocator, lightning, &why);
+    try std.testing.expect(c.tokensInVocab(&.{}));
+    try std.testing.expect(c.tokensInVocab(&.{ 0, @intCast(c.vocab - 1) }));
+    try std.testing.expect(!c.tokensInVocab(&.{ 0, @intCast(c.vocab) }));
+    try std.testing.expect(!c.tokensInVocab(&.{std.math.maxInt(u32)}));
+}

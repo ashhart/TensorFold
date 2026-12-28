@@ -101,6 +101,7 @@ pub const Adapter = struct {
         const b = self.metal;
         const c = b.m.config;
         if (ids.len == 0) return;
+        if (!c.tokensInVocab(ids)) return error.TokenOutOfVocab;
         std.debug.assert(out_lex.len == ids.len * c.hidden and out_sem.len == ids.len * c.hidden);
 
         try b.drain();
@@ -203,6 +204,7 @@ pub const Adapter = struct {
     /// Prefills `ids` into `cache`; the optional MTP head absorbs each row, `follow_token` after the last.
     fn runForwardIntoCache(self: *Adapter, cache: *st.Cache, ids: []const u32, follow_token: u32) !void {
         const b = self.metal;
+        if (!b.m.config.tokensInVocab(ids) or !b.m.config.tokensInVocab(&.{follow_token})) return error.TokenOutOfVocab;
         try self.ensureIdsBuf(ids.len + 1);
         const id_slice = self.ids_buf.slice(u32, ids.len + 1);
         @memcpy(id_slice[0..ids.len], ids);
