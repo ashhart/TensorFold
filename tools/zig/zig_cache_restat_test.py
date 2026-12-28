@@ -237,6 +237,82 @@ class RestatTests(unittest.TestCase):
         self.assertGreaterEqual(grown["pruned"], 1)
         self.assertEqual(self.blob_steps(), {"make": True, "check": False})
 
+    def outputs(self):
+        return {path.name for path in (self.cache / "o").iterdir()}
+
+    def c_output(self):
+        return {path.parent.name for path in (self.cache / "o").glob("*/from_c.o")}
+
+    def test_prune_sweeps_a_rebuilt_steps_orphaned_output(self):
+        self.run_zig([self.zig, "build"])
+        all_cached = {"c": True, "zig": True, "run": True}
+        self.assertEqual(self.restat_then_build("--prune"), all_cached)
+        self.assertNotIn("orphaned", self.restat_line, "a fresh build leaves no orphan")
+        (self.cache / "o/keep-me").mkdir()
+        (self.cache / "o" / ("A" * 32)).mkdir()
+        before = self.outputs()
+        [old] = self.c_output()
+        (self.root / "src/hello.c").write_text("int hello(void) { return 8; }\n", newline="\n")
+        self.run_zig([self.zig, "build"])
+        [new] = self.c_output() - {old}
+        rebuilt = self.outputs()
+        self.assertIn(old, rebuilt, "Zig rewrote h/<name> in place and left the old folder behind")
+        self.restat_counts()
+        self.assertIn(old, self.outputs(), "only --prune sweeps")
+        self.assertEqual(self.restat_then_build("--prune"), all_cached, "only orphans went")
+        swept = int(re.search(r"(\d+) orphaned output folders", self.restat_line)[1])
+        after = self.outputs()
+        self.assertEqual(self.c_output(), {new})
+        self.assertNotIn(old, after)
+        self.assertLessEqual({"keep-me", "A" * 32}, after, "a folder Zig didn't name stays")
+        self.assertEqual(len(after), len(before), "the rebuilt steps' old folders went, so the cache didn't grow")
+        self.assertEqual(swept, len(rebuilt - after), self.restat_line)
+
+    def test_prune_sweeps_no_orphan_unless_every_manifest_was_read(self):
+        self.run_zig([self.zig, "build"])
+        orphan = self.cache / "o" / ("0123456789abcdef" * 2)
+        unknown = self.cache / "h" / ("fedcba9876543210" * 2)
+        notes = self.cache / "h/notes"
+        plants = (
+            ("a corrupt manifest", unknown, lambda path: path.write_bytes(b"\xff" * 7), 1),
+            ("a file not named like a manifest", notes, lambda path: path.write_bytes(b"\0"), 0),
+            ("a zero-byte file not named like a manifest", notes, lambda path: path.write_bytes(b""), 1),
+            ("an upper-case zero-byte manifest", unknown.with_name(unknown.name.upper()), lambda path: path.touch(), 1),
+            ("a folder in h/", unknown, Path.mkdir, 0),
+        )
+        for name, planted, plant, unreadable in plants:
+            with self.subTest(name):
+                orphan.mkdir()
+                (orphan / "out.bin").write_bytes(b"out")
+                plant(planted)
+                counts = self.restat_counts("--prune")
+                self.assertEqual((counts["unreadable"], counts["pruned"]), (unreadable, 0))
+                self.assertNotIn("orphaned output folders", counts)
+                self.assertTrue(orphan.is_dir(), "an output of a manifest it couldn't read may be live")
+                self.assertTrue(planted.exists(), "only a zero-byte manifest Zig named is deleted")
+                if planted.is_dir():
+                    planted.rmdir()
+                else:
+                    planted.unlink()
+                self.assertEqual(self.restat_counts("--prune")["orphaned output folders"], 1, "once all are read")
+                self.assertFalse(orphan.exists())
+
+    def test_prune_deletes_a_failed_steps_zero_byte_manifest(self):
+        self.run_zig([self.zig, "build"])
+        orphan = self.cache / "o" / ("0123456789abcdef" * 2)
+        orphan.mkdir()
+        (orphan / "out.bin").write_bytes(b"out")
+        empty = self.cache / "h" / ("fedcba9876543210" * 2)
+        empty.touch()
+        kept = self.restat_counts()
+        self.assertEqual(kept["unreadable"], 1, "without --prune it is only counted")
+        self.assertTrue(empty.exists())
+        self.assertTrue(orphan.is_dir())
+        swept = self.restat_counts("--prune")
+        self.assertEqual((swept["unreadable"], swept["pruned"], swept["orphaned output folders"]), (0, 1, 1))
+        self.assertFalse(empty.exists(), "a zero-byte manifest records nothing that can hit")
+        self.assertFalse(orphan.exists(), "so it no longer stops the sweep")
+        self.assertEqual(self.restat_then_build("--prune"), {"c": True, "zig": True, "run": True})
 
 if __name__ == "__main__":
     unittest.main()

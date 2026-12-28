@@ -7,6 +7,7 @@
 // workspace-ipc.ts (which owns `handle`); thread-runtime calls `capture` per turn.
 
 import { exec as cpExec } from 'node:child_process'
+import { hostGitEnvForWorkspace } from '../../agent/host-git-env'
 import {
   checkpointRef,
   createCheckpoint,
@@ -35,12 +36,19 @@ import {
 // Local host git runner — captures the exit code (mirrors workspace-ipc's
 // localGitRunner; checkpoints need the code to gate each step).
 export const localCheckpointRunner: GitRunner = {
-  exec: (command, opts) => new Promise((resolve) => {
-    cpExec(command, { cwd: opts?.cwd, timeout: 25_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as NodeJS.ErrnoException).code === 'number' ? (err as { code: number }).code : 1) : 0
-      resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+  exec: async (command, opts) => {
+    // Repository config (fsmonitor, hooks, filters, drivers) must not run code through host git.
+    let env: NodeJS.ProcessEnv
+    try { env = await hostGitEnvForWorkspace(opts?.cwd) } catch (error) {
+      return { code: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }
+    }
+    return new Promise((resolve) => {
+      cpExec(command, { cwd: opts?.cwd, timeout: 25_000, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
+        const code = err ? (typeof (err as NodeJS.ErrnoException).code === 'number' ? (err as { code: number }).code : 1) : 0
+        resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+      })
     })
-  }),
+  },
 }
 
 // A connected SSH git backend: an exec runner plus the remote root cwd fallback.

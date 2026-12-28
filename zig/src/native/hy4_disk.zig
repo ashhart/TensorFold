@@ -70,7 +70,7 @@ pub fn identity(self: *hy4.Metal, io: std.Io, a: Allocator, dir: []const u8) !u6
         kernel_hash,
         hy4.key_width,
         hy4.window,
-        hy4.prompt_rows,
+        self.chunk,
         hy4.max_window,
         hy4.draft_stride,
         self.capacity,

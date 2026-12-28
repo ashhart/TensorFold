@@ -19,6 +19,8 @@ const model_switch = @import("model_switch.zig");
 
 /// With keys on, health names nothing about the model.
 pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
+    const keyed = if (srv.keys) |keys| keys.enabled() else false;
+    if (srv.draining.load(.seq_cst) and keyed) return routes.sendDraining(conn, "{\"status\": \"draining\"}");
     // draining: the engine is not asked, it may be stopping
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, try std.fmt.allocPrint(a, "{{\"status\": \"draining\", \"requests_in_progress\": {d}}}", .{srv.generating.load(.seq_cst)}));
     var code: u16 = 200;
@@ -27,7 +29,6 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
     {
         const held = model_switch.lockRead(srv);
         defer model_switch.unlockRead(srv);
-        const keyed = if (srv.keys) |keys| keys.enabled() else false;
         if (held) {
             const sw = srv.switch_state.?;
             // a keyed /health names nothing about the model in any state, a switch's included (#4816)
@@ -181,6 +182,7 @@ fn scrape(srv: *Server, out: *std.Io.Writer.Allocating, snap: api.load_ledger.Sn
     if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return false;
     if (srv.switch_state) |sw| model_switch.renderMetric(&out.writer, sw) catch return false;
     @import("load_metrics.zig").renderConnections(&out.writer, srv.open_connections.load(.acquire)) catch return false;
+    @import("session_park_live.zig").render(srv, &out.writer) catch return false;
     return true;
 }
 

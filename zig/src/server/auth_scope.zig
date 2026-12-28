@@ -26,6 +26,19 @@ pub fn maySwitch(scopes: Scopes) bool {
     return scopes.listed and (scopes.admin or scopes.switching);
 }
 
+/// Session snapshots and their reference runs need an explicitly listed `[admin]`, never an unscoped key (as switch).
+pub fn mayAdminSessions(scopes: Scopes) bool {
+    return scopes.listed and scopes.admin;
+}
+
+/// `POST /v1/sessions/{freeze,thaw,fork,resume,control}`: every session route but verify.
+pub fn sessionAdminRoute(route: []const u8) bool {
+    for ([_][]const u8{ "freeze", "thaw", "fork", "resume", "control" }) |op| {
+        if (route.len == "/v1/sessions/".len + op.len and std.mem.startsWith(u8, route, "/v1/sessions/") and std.mem.endsWith(u8, route, op)) return true;
+    }
+    return false;
+}
+
 /// Automatic learning takes an admin key's turns (no keys: every turn), any key's only with TF_SLIDE_AUTO_ALL.
 pub fn learnsFrom(scopes: Scopes) bool {
     return scopes.admin or (@import("sys").environment.read(bool, "TF_SLIDE_AUTO_ALL", false) catch false);
@@ -97,6 +110,8 @@ const reading = [_][]const u8{
     "/.well-known/oecp",
     "/v1/oecp/capabilities",
     "/v1/oecp/stats",
+    "/v1/sioq/switch/cost",
+    "/v1/sioq/switch/stats",
 };
 const inferring = [_][]const u8{
     "/chat/completions",    "/v1/chat/completions", "/completions",            "/v1/completions",
@@ -107,16 +122,16 @@ const inferring = [_][]const u8{
     "/v1/decisions",        "/systemone",           "/v1/systemone",           "/rerank",
     "/v1/rerank",           "/ocr",                 "/v1/ocr",                 "/v2/rerank",
     "/score",               "/v1/score",            "/api/chat",               "/api/generate",
-    "/api/embed",           "/api/embeddings",      "/api/show",               "/v1/sessions/freeze",
-    "/v1/sessions/thaw",    "/v1/sessions/fork",    "/v1/sessions/control",    "/v1/sessions/verify",
+    "/api/embed",           "/api/embeddings",      "/api/show",               "/v1/sessions/verify",
     "/apply-template",      "/v1/apply-template",   "/responses/input_tokens", "/v1/responses/input_tokens",
 } ++ [_][]const u8{ "/chat/completions/render", "/v1/chat/completions/render" };
 
 /// A gated request a key may make: the route as the dispatcher reads it, matched exactly, never by suffix.
 pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     const route = routePath(raw_path);
-    // an explicit switch grant reaches only the switch route; an unscoped key's admin bit does not switch
-    if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
+    // an explicit switch grant reaches only switch control routes; an unscoped key's admin bit does not switch
+    if (std.mem.eql(u8, route, "/v1/switch") or std.mem.eql(u8, route, "/v1/switch/prefetch") or std.mem.eql(u8, route, "/v1/sioq/switch/config")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
+    if (sessionAdminRoute(route)) return std.mem.eql(u8, method, "POST") and mayAdminSessions(scopes);
     if (scopes.admin) return true;
     if (std.mem.startsWith(u8, route, "/v1/images/jobs/")) {
         if (std.mem.eql(u8, method, "GET")) return scopes.inference or scopes.read;

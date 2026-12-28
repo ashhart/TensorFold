@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const cuda = @import("cuda");
 const tp = @import("tp");
 const sys = @import("sys");
+const shardName = @import("checkpoint_config").index.shardName;
 
 pub const Options = struct { rank: u32, world: u32 = 2, master: []const u8 = "", master_port: u16 = 29551, device: u32 = 0 };
 
@@ -129,7 +130,7 @@ pub fn weightsDigest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, head_w
     const map = if (root == .object) root.object.get("weight_map") orelse return error.Clef2BadIndex else return error.Clef2BadIndex;
     if (map != .object) return error.Clef2BadIndex;
     var names: std.ArrayList([]const u8) = .empty;
-    for (map.object.values()) |v| if (v == .string) try names.append(a, v.string) else return error.Clef2BadIndex;
+    for (map.object.values()) |v| if (v == .string and shardName(v.string)) try names.append(a, v.string) else return error.Clef2BadIndex;
     std.mem.sort([]const u8, names.items, {}, struct {
         fn less(_: void, x: []const u8, y: []const u8) bool {
             return std.mem.order(u8, x, y) == .lt;
@@ -492,6 +493,14 @@ test "Clef-2 weight digest follows the sampled bytes of each weight file and of 
     try std.testing.expectEqualSlices(u8, &digests[0], &digests[1]);
     try std.testing.expect(!std.mem.eql(u8, &digests[0], &digests[2]));
     try std.testing.expect(!std.mem.eql(u8, &digests[2], &digests[3]));
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    for ([_][]const u8{ "../m0.safetensors", "/etc/passwd" }) |name| { // shard names outside the folder are never read
+        const bad = try std.fmt.allocPrint(gpa, "{{\"weight_map\":{{\"a\":\"{s}\"}}}}", .{name});
+        defer gpa.free(bad);
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = bad });
+        try std.testing.expectError(error.Clef2BadIndex, weightsDigest(gpa, io, dir, "head.safetensors"));
+    }
 }
 
 test "Clef-2 ranks refuse to meet on every rank when one rank's fast tier, --tp, weights, versions or GPU differ" {

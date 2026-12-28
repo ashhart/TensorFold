@@ -48,3 +48,41 @@ fn options(b: *std.Build, enabled: bool, bridge: bool) *std.Build.Module {
     o.addOption([]const u8, "package", "tf_myelin");
     return o.createModule();
 }
+
+/// Always type-check Q4_K. The optional companion adds the real Myelin host.
+pub fn compileMetalHosts(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    mods: anytype,
+    empty: std.Build.LazyPath,
+    has_bridge: bool,
+) void {
+    @import("muse_glimmer_q4k_host.zig").compileMetal(b, target, mods.metal, mods.engine, mods.lanes);
+    if (!has_bridge) return;
+    const bytes = @import("metal_targets.zig").embedded(b, empty, "muse_glimmer.metallib");
+    const api = mods.engine.import_table.get("engine_api").?;
+    const family = @import("metal_muse_glimmer.zig").module(b, target, .debug, mods.metal, mods.engine, mods.lanes);
+    const native = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/muse_glimmer_metal.zig"),
+        .target = target,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = mods.metal },
+            .{ .name = "muse_glimmer", .module = family },
+            .{ .name = "muse_glimmer_metallib", .module = bytes },
+            .{ .name = "engine_api", .module = api },
+            .{ .name = "tensorfold", .module = mods.engine },
+            .{ .name = "automatic_lanes", .module = mods.engine.import_table.get("automatic_lanes").? },
+        },
+    });
+    const root = b.createModule(.{
+        .root_source_file = b.path("zig/tests/muse_glimmer_myelin_compile.zig"),
+        .target = target,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "native", .module = native }, .{ .name = "engine_api", .module = api } },
+    });
+    const object = b.addObject(.{ .name = "muse-glimmer-myelin", .root_module = root });
+    b.step("compile-muse-glimmer-myelin-metal", "Type-check Muse Glimmer with the real tf-myelin bridge for macOS").dependOn(&object.step);
+}

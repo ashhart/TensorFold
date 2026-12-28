@@ -224,7 +224,7 @@
   "This model cannot load right now.": "โมเดลนี้โหลดไม่ได้ตอนนี้",
   "This model needs more available memory": "โมเดลนี้ต้องมีหน่วยความจำว่างเพิ่ม",
   "This new profile takes effect when you choose Save & apply.": "โปรไฟล์ใหม่มีผลเมื่อเลือกบันทึกและใช้",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s ": "หน้านี้มาจากโฮสต์ TensorFold วางลิงก์หรือรหัสจับคู่จากหน้าของโฮสต์: ",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s ": "หน้านี้มาจากโฮสต์ TensorFold วางลิงก์หรือรหัสจับคู่จากหน้าของโฮสต์: ",
   "This project targets an Orchestrator, but none is configured. Add one in Settings → Orchestrator, or switch to Local.": "โครงการใช้ Orchestrator แต่ยังไม่ตั้ง เพิ่มในการตั้งค่า → Orchestrator หรือสลับในเครื่อง",
   "This provider": "ผู้ให้บริการนี้",
   "This question ended before it could be saved.": "คำถามจบก่อนบันทึก",

@@ -10,6 +10,11 @@ fn isSpace(cp: u21) bool {
 
 fn appendCodepoint(out: *std.ArrayList(u8), a: Allocator, cp: u21) Allocator.Error!void {
     if (cp == 0 or (cp >= 0xd800 and cp <= 0xdfff) or cp > 0x10ffff) return out.appendSlice(a, "\u{fffd}");
+    // Python's html.unescape drops these controls and the last two code points of every plane.
+    switch (cp) {
+        1...8, 11, 14...31, 0x7f, 0xfdd0...0xfdef => return,
+        else => if (cp & 0xffff >= 0xfffe) return,
+    }
     try unicode.appendCodepoint(out, a, cp);
 }
 

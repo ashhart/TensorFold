@@ -84,7 +84,7 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
             const acts = try o.take(x.rows, top * o.model.c.intermediate);
             try moe.geometry(o.model.c);
             try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
-            try moe.shape(logits, x.rows, moe.experts, .bf16);
+            try moe.shape(logits, x.rows, o.model.c.experts, .bf16);
             try moe.shape(shared_gate, x.rows, 1, .bf16);
             try moe.shape(shared, x.rows, x.width, .bf16);
             try o.at(.experts);
@@ -154,4 +154,93 @@ test "Clef-2 Metal routed output keeps FP32 only for target decisions and reuses
     mtp.offset = 4096;
     try t.expectEqual(mtp, try routedOutput(&o, x, mtp));
     try t.expectEqual(@as(usize, 2), o.scratch.calls);
+}
+
+test "Qwen4 routed dense path validates logits width against model expert count for 512-expert checkpoints" {
+    const std = @import("std");
+    const t = std.testing;
+    const cfg = @import("config.zig");
+    const arena = @import("arena.zig");
+    const FakeB = struct {
+        pub const Buffer = u32;
+    };
+    const Model = @import("model.zig").Model(FakeB);
+    const FakeTensor = struct { rows: usize, width: usize, kind: arena.Kind, offset: usize = 0 };
+    const FakeG = struct {
+        pub const Storage = FakeB;
+        calls: usize = 0,
+        last_logits_width: usize = 0,
+        last_picks_width: usize = 0,
+        pub fn expertsForward(g: *@This(), _: usize, _: FakeTensor, logits: FakeTensor, _: FakeTensor, _: FakeTensor, picks: FakeTensor, _: FakeTensor, _: FakeTensor, _: FakeTensor, _: FakeTensor) !void {
+            g.calls += 1;
+            g.last_logits_width = logits.width;
+            g.last_picks_width = picks.width;
+        }
+    };
+    const FakeOps = struct {
+        const Self = @This();
+        pub const Tensor = FakeTensor;
+        const Scratch = struct {
+            fn take(_: *@This(), rows: usize, width: usize, kind: arena.Kind) !FakeTensor {
+                return .{ .rows = rows, .width = width, .kind = kind };
+            }
+        };
+        const FakeModel = struct { c: *const cfg.Config, layers: []Model.Layer };
+        gpu: *FakeG,
+        model: *FakeModel,
+        scratch: Scratch = .{},
+        trace: ?void = null,
+        fn take(o: *Self, rows: usize, width: usize) !FakeTensor {
+            return o.scratch.take(rows, width, .bf16);
+        }
+        fn at(_: *Self, _: anytype) !void {}
+        fn project(_: *Self, w: Model.Matrix, x: FakeTensor) !FakeTensor {
+            return .{ .rows = x.rows, .width = @intCast(w.params.n), .kind = .bf16 };
+        }
+        fn projectTwo(o: *Self, a: Model.Matrix, b: Model.Matrix, x: FakeTensor) ![2]FakeTensor {
+            return .{ try o.project(a, x), try o.project(b, x) };
+        }
+        fn swiglu(_: *Self, a: FakeTensor, _: FakeTensor) !FakeTensor {
+            return a;
+        }
+    };
+    const R = Routed(FakeG, FakeOps);
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    c.hidden = 2560;
+    c.intermediate = 640;
+    c.experts = 512;
+    c.top_k = 10;
+    const mat = struct {
+        fn of(n: i32, k: i32) Model.Matrix {
+            var m = std.mem.zeroes(Model.Matrix);
+            m.params.n = n;
+            m.params.k = k;
+            return m;
+        }
+    }.of;
+    var layers = [_]Model.Layer{.{
+        .attention = std.mem.zeroes(Model.Hc),
+        .mlp = std.mem.zeroes(Model.Hc),
+        .dense = .{ .gate = mat(640, 2560), .up = mat(640, 2560), .down = mat(2560, 640) },
+        .router = mat(512, 2560),
+        .shared_router = mat(1, 2560),
+        .mixer = .{ .linear = std.mem.zeroes(Model.Linear) },
+        .ple = null,
+    }};
+    var fm: FakeOps.FakeModel = .{ .c = &c, .layers = &layers };
+    var gpu: FakeG = .{};
+    var ops: FakeOps = .{ .gpu = &gpu, .model = &fm };
+    const x: FakeTensor = .{ .rows = 14, .width = 2560, .kind = .bf16 };
+    const ok_logits: FakeTensor = .{ .rows = 14, .width = 512, .kind = .bf16 };
+    const bad_logits: FakeTensor = .{ .rows = 14, .width = 256, .kind = .bf16 };
+    try t.expectError(error.Qwen4RouterShape, R.routedWithLogits(&ops, 0, x, bad_logits));
+    try t.expectEqual(@as(usize, 0), gpu.calls);
+    const y = try R.routedWithLogits(&ops, 0, x, ok_logits);
+    try t.expectEqual(@as(usize, 14), y.rows);
+    try t.expectEqual(@as(usize, 2560), y.width);
+    try t.expectEqual(@as(usize, 1), gpu.calls);
+    try t.expectEqual(@as(usize, 512), gpu.last_logits_width);
+    try t.expectEqual(@as(usize, 10), gpu.last_picks_width);
 }

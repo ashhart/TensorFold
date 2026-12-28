@@ -308,10 +308,26 @@ test "MXFP8 rows widen to bf16 exactly, and a value bf16 cannot hold is refused"
     try testing.expectEqual(@as(u16, 0x3ff0), out[2]); // 1.875
     try testing.expectEqual(@as(u16, 0x3b00), out[3]); // 2^-9, e4m3's least subnormal
     try testing.expectEqual(@as(u16, 0), out[4]);
+    for ([_]struct { u8, u16 }{ .{ 128, 0x4000 }, .{ 126, 0x3f00 } }) |x| { // the scale multiplies: 2.0, then 0.5
+        sc[0] = x[0];
+        try bf16Rows(p, 0, 1, &out);
+        try testing.expectEqual(x[1], out[0]);
+    }
     sc[0] = 0; // 2^-127: e4m3's subnormals fall below bf16's
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
     sc[0] = 0xff;
     try testing.expectError(error.NotExact, bf16Rows(p, 0, 1, &out));
+}
+
+test "MXFP8 rows widen each 32-input block by its own scale, a row alone as among others" {
+    const codes: [2 * 64]u8 = @splat(0x38); // 1.0
+    const p: Mxfp8 = .{ .n = 2, .k = 64, .codes = &codes, .scales = &.{ 127, 128, 126, 129 } };
+    const want = [4]u16{ 0x3f80, 0x4000, 0x3f00, 0x4080 }; // 1, 2, 0.5 and 4
+    var out: [2 * 64]u16 = undefined;
+    try bf16Rows(p, 0, 2, &out);
+    for (out, 0..) |v, i| try testing.expectEqual(want[i / 32], v);
+    try bf16Rows(p, 1, 2, out[0..64]);
+    for (out[0..64], 0..) |v, i| try testing.expectEqual(want[2 + i / 32], v);
 }
 
 test "MXFP8 shares reject reversed bounds and overflowing stacked or padded geometry before packing" {

@@ -12,6 +12,16 @@ pub const Id = u32;
 /// A byte the vocabulary has no token for.
 pub const missing: Id = std.math.maxInt(Id) - 1;
 
+/// One past the largest token id a tokenizer.json may name: far above released vocabularies, below the sentinels.
+pub const max_ids: usize = 1 << 22;
+
+/// A vocabulary or added-token id: an integer in 0..max_ids, checked before any cast or index.
+fn jsonId(v: ?std.json.Value) error{InvalidTokenizer}!Id {
+    const x = v orelse return error.InvalidTokenizer;
+    if (x != .integer or x.integer < 0 or x.integer >= max_ids) return error.InvalidTokenizer;
+    return @intCast(x.integer);
+}
+
 // code point classes the pre-tokenizer reads
 pub const L: u8 = 1;
 pub const M: u8 = 2;
@@ -179,13 +189,12 @@ pub const Tokenizer = struct {
 
         var size: usize = 0;
         var it = vocab.object.iterator();
-        while (it.next()) |e| {
-            if (e.value_ptr.* != .integer or e.value_ptr.integer < 0) return error.InvalidTokenizer;
-            size = @max(size, @as(usize, @intCast(e.value_ptr.integer)) + 1);
-        }
+        while (it.next()) |e| size = @max(size, @as(usize, try jsonId(e.value_ptr.*)) + 1);
         for (added.array.items) |x| {
-            const id = (x.object.get("id") orelse return error.InvalidTokenizer).integer;
-            size = @max(size, @as(usize, @intCast(id)) + 1);
+            if (x != .object) return error.InvalidTokenizer;
+            const content = x.object.get("content") orelse return error.InvalidTokenizer;
+            if (content != .string) return error.InvalidTokenizer;
+            size = @max(size, @as(usize, try jsonId(x.object.get("id"))) + 1);
         }
         const strings = try a.alloc([]const u8, size);
         @memset(strings, "");
@@ -199,8 +208,8 @@ pub const Tokenizer = struct {
         const special = try a.alloc(bool, size);
         @memset(special, false);
         for (added.array.items) |x| {
-            const content = (x.object.get("content") orelse return error.InvalidTokenizer).string;
-            const id: Id = @intCast(x.object.get("id").?.integer);
+            const content = x.object.get("content").?.string; // kinds and ids checked in the sizing pass above
+            const id = try jsonId(x.object.get("id"));
             const is_special = if (x.object.get("special")) |v| v == .bool and v.bool else false;
             const norm = if (x.object.get("normalized")) |v| v == .bool and v.bool else !is_special;
             if (x.object.get("single_word")) |v| if (v == .bool and v.bool) return error.InvalidTokenizer;
@@ -451,6 +460,34 @@ test "byte-level BPE with merges in rank order, added tokens in two passes, and 
     const text = try t.decodeAlloc(a, ids);
     defer a.free(text);
     try std.testing.expectEqualStrings("ab ab<s>121<u>", text);
+}
+
+test "added and vocabulary ids are checked before they size or index the tables" {
+    const a = std.testing.allocator;
+    const ok = "{\"added_tokens\":[{\"id\":3,\"content\":\"<s>\",\"special\":true}],\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}}";
+    const t = try Tokenizer.parse(a, ok);
+    t.deinit();
+    const Case = struct { from: []const u8, to: []const u8 };
+    const cases = [_]Case{
+        .{ .from = "\"id\":3", .to = "\"id\":-1" },
+        .{ .from = "\"id\":3", .to = "\"id\":4294967295" },
+        .{ .from = "\"id\":3", .to = "\"id\":4194304" },
+        .{ .from = "\"id\":3", .to = "\"id\":1.5" },
+        .{ .from = "\"id\":3", .to = "\"id\":\"3\"" },
+        .{ .from = "\"id\":3,", .to = "" },
+        .{ .from = "\"a\":0", .to = "\"a\":-1" },
+        .{ .from = "\"a\":0", .to = "\"a\":9223372036854775807" },
+        .{ .from = "\"a\":0", .to = "\"a\":\"0\"" },
+        .{ .from = "\"content\":\"<s>\"", .to = "\"content\":7" },
+        .{ .from = "\"content\":\"<s>\",", .to = "" },
+        .{ .from = "[{\"id\":3,\"content\":\"<s>\",\"special\":true}]", .to = "[3]" },
+    };
+    for (cases) |c| {
+        const text = try std.mem.replaceOwned(u8, a, ok, c.from, c.to);
+        defer a.free(text);
+        try std.testing.expect(!std.mem.eql(u8, text, ok));
+        try std.testing.expectError(error.InvalidTokenizer, Tokenizer.parse(a, text));
+    }
 }
 
 test "the detokenizer holds a split character and replaces invalid bytes as from_utf8_lossy does" {

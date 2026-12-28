@@ -108,6 +108,9 @@ const P = struct {
     pub fn isMetal4(p: *const Self) bool {
         return p.storage.metal4_kernels;
     }
+    pub fn hasTensorUnits(p: *const Self) bool {
+        return p.storage.device.tensorUnits();
+    }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
         p.storage.deinit();

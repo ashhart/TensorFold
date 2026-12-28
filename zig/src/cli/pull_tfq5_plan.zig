@@ -442,11 +442,27 @@ pub fn xxh64(data: []const u8) u64 {
     return std.hash.XxHash64.hash(0, data);
 }
 
-/// Verifies `data` against optional expected XXH64 hash.
+/// Verifies `data` against the manifest's XXH64 hash; a part the manifest gives no hash for is refused, not trusted.
 pub fn verifyHash(data: []const u8, expected: ?u64) !u64 {
     const got = xxh64(data);
-    if (expected) |exp| if (got != exp) return error.ChecksumMismatch;
+    const exp = expected orelse return error.ChecksumMissing;
+    if (got != exp) return error.ChecksumMismatch;
     return got;
+}
+
+/// `len` bytes at `off` of a verified whole part, refused when the manifest's ranges fall outside it.
+pub fn cut(whole: []const u8, off: u64, len: u64) ![]const u8 {
+    if (off > whole.len or len > whole.len - off) return error.InvalidTfq5Manifest;
+    return whole[@intCast(off)..][0..@intCast(len)];
+}
+
+/// This node's block scales (2 bytes a block, rows of `nbc_total`) cut from the whole tensor's verified scales.
+pub fn localScales(a: Allocator, whole: []const u8, sl: TpSlice) ![]u8 {
+    if (whole.len != @as(u64, sl.nbr_total) * sl.nbc_total * 2) return error.InvalidTfq5Manifest;
+    const row: usize = @as(usize, sl.bc1 - sl.bc0) * 2;
+    const out = try a.alloc(u8, (sl.br1 - sl.br0) * row);
+    for (sl.br0..sl.br1, 0..) |br, i| @memcpy(out[i * row ..][0..row], whole[(br * sl.nbc_total + sl.bc0) * 2 ..][0..row]);
+    return out;
 }
 
 /// Strictly verifies pulled TFQ5 weight bytes against `weight_xxh64`, `block_xxh64`, or `rowblk_xxh64`.
@@ -459,10 +475,10 @@ pub fn verifyTensorWords(w_bytes: []const u8, re: RateEntry, sl: TpSlice) !u64 {
     }
     if (w_bytes.len != expected_len) return error.ChecksumMismatch;
     const local_hash = xxh64(w_bytes);
-    if (sl.isFull()) {
-        if (re.weight_xxh64) |exp| if (local_hash != exp) return error.ChecksumMismatch;
+    if (sl.isFull()) if (re.weight_xxh64) |exp| {
+        if (local_hash != exp) return error.ChecksumMismatch;
         return local_hash;
-    }
+    };
     if (re.block_xxh64.len == @as(usize, sl.nbr_total) * sl.nbc_total) {
         var pos: usize = 0;
         for (sl.br0..sl.br1) |br| {
@@ -484,5 +500,5 @@ pub fn verifyTensorWords(w_bytes: []const u8, re: RateEntry, sl: TpSlice) !u64 {
         }
         return local_hash;
     }
-    return local_hash;
+    return error.ChecksumMissing; // no whole, block or row-block hash covers these bytes
 }

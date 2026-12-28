@@ -90,7 +90,7 @@ pub const hooks_table: @import("forward_hooks.zig").Branches = .{ .close = close
 /// With TF_DSV41_BRANCHES and / or TF_DSV41_MHC_DEFER on: emitter options, side streams, runner; null when both off.
 pub fn install(gpa: std.mem.Allocator, f: *fwd.Forward, rank: u32) !?*Branches {
     const s = try settings();
-    const dfr = (try mhcDefer()) and f.opts.r1;
+    const dfr = (try mhcDefer()) and (f.opts.r1 or f.opts.format == .release_fp8);
     if (!s.on and !dfr) return null;
     const r = f.runner;
     const b = try gpa.create(Branches);

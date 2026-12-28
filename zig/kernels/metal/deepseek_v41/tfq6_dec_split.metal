@@ -25,7 +25,7 @@ inline float3 tfq6_dot_m23_t(
     for (uint bc = bc0; bc < bc1; ++bc) {
         const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(TW);
         const uint xoff = bc * 128u + col8;
-        half4 h0 = half4(0.0h), h1 = half4(0.0h), h2 = half4(0.0h);
+        TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h), h2 = TFQ6_SUM4(0.0h);
         TF_UNROLL2 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
             const uint2 pk = tfq6_decode_adj_u2_t<R2>(wblk + ulong(tc8) * (8ul * ulong(TW)), lc);
             const half4 w0 = half4(as_type<char4>(pk.x));

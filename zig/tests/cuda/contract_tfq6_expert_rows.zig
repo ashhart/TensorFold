@@ -197,6 +197,16 @@ const Fix = struct {
     }
 };
 
+/// The kernels a8Layer's windows take in this file's own workspace: both smem ones, by rows and width.
+fn a8Kinds(f: *const Fix) !void {
+    var l = f.l;
+    for ([_]struct { u32, usize, plan.MoeDispatchKind }{ .{ 256, 1, .smem_solo }, .{ 256, 2, .smem_solo }, .{ 256, 8, .smem_solo }, .{ 256, 9, .smem_dedup }, .{ 256, 16, .smem_dedup }, .{ 1536, 1, .smem_solo }, .{ 1536, 2, .smem_dedup }, .{ 1536, 16, .smem_dedup } }) |c| {
+        l.inter = c[0];
+        const kind = plan.planMoeDispatch(l, c[1], 8, f.act.len, true, true).kind;
+        try check.expect(kind == c[2], "tfq6-expert-rows: {d} A8 rows at inter {d} take {t}, not {t}", .{ c[1], c[0], kind, c[2] });
+    }
+}
+
 fn fill(f: *Fix, seed: u64, nonfinite: bool) ![]u16 {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
@@ -250,16 +260,16 @@ fn layer(f: *Fix, inter: u32) !void {
     try check.expect(ok, "tfq6-expert-rows: 33 slots were not refused", .{});
 }
 
-/// A8 windows of 2-16 rows on a narrow layer and a wide one, gate and up at unlike rates.
-fn a8Layer(f: *Fix, inter: u32) !void {
-    const own = try shard(f.a, 0xa8 + inter, inter, 11);
+/// A8 windows of 2-16 rows on a narrow layer or a wide one, gate and up at unlike rates.
+fn a8Layer(f: *Fix, inter: u32, up_x2: u32) !void {
+    const own = try shard(f.a, 0xa8 + inter, inter, up_x2);
     defer f.a.free(own);
     var owned = try upload(f.a, f.d, own, inter);
     defer owned.deinit();
     f.l = owned.layer;
     f.l.prefers_a8 = true;
     f.a.free(try fill(f, 0xa8 + inter, false));
-    for ([_]struct { usize, u32 }{ .{ 2, 8 }, .{ 4, 8 }, .{ 3, 10 }, .{ 8, 8 }, .{ 16, 8 } }) |sh| try f.case(.a8, sh[0], sh[1], false);
+    for ([_]struct { usize, u32 }{ .{ 2, 8 }, .{ 4, 8 }, .{ 3, 10 }, .{ 8, 8 }, .{ 9, 8 }, .{ 16, 8 } }) |sh| try f.case(.a8, sh[0], sh[1], false);
     try f.case(.a8_shifted, 1, 8, true);
     try f.case(.a8_shifted, 4, 8, true);
 }
@@ -282,9 +292,11 @@ pub fn run(gpu: check.Gpu) !void {
     var f: Fix = .{ .a = gpu.gpa, .d = gpu.d, .k = &k, .s = s, .l = undefined, .x = x, .picks = picks, .ey = ey, .act = act };
     try layer(&f, 256);
     try layer(&f, 1536);
-    try a8Layer(&f, 256);
-    try a8Layer(&f, 1536);
+    try a8Layer(&f, 256, 11);
+    try a8Layer(&f, 256, 3); // no fine bits
+    try a8Layer(&f, 1536, 11);
     const t = f.t;
     std.debug.print("SUMMARY tfq6 expert rows {d} cases: {d} equal the one-row launches, {d} differ; {d} controls: {d} red as planted, {d} missed\n", .{ t.cases, t.passed, t.cases - t.passed, t.controls, t.red, t.controls - t.red });
+    try a8Kinds(&f);
     if (t.passed != t.cases or t.red != t.controls) return error.TestFailed;
 }

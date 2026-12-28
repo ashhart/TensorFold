@@ -178,11 +178,9 @@ pub const Host = struct {
     fn unlock(h: *Host) void {
         h.mutex.unlock(h.io);
     }
-
     fn info(p: *anyopaque) api.Info {
         return self(p).info_;
     }
-
     fn submitText(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
         return error.Closed;
     }
@@ -334,7 +332,7 @@ pub const Host = struct {
         var ref_grids: std.ArrayList([2]usize) = .empty;
         for (r.reference_images) |ref_bytes| {
             try h.checkStop(slot);
-            var rgb = try core.picture.decode(h.io, a, ref_bytes);
+            var rgb = try decodeReference(h.io, a, ref_bytes);
             defer rgb.deinit(a);
             const rw_f: f64 = @floatFromInt(rgb.width);
             const rh_f: f64 = @floatFromInt(rgb.height);
@@ -453,18 +451,17 @@ pub const Host = struct {
     }
 
     fn fail(h: *Host, slot: usize, e: anyerror) void {
-        if (e == error.PromptTooLong or e == error.TooManyReferenceTokens or e == error.InvalidReferenceSize or e == error.Invalid or e == error.Oversized or e == error.Animated) {
-            return h.finish(slot, .failed, @errorName(e));
-        }
-        if (e != error.OutOfMemory and e != error.OutOfDeviceMemory) {
-            h.lock();
-            h.broken = true;
-            h.unlock();
-            std.log.err("ideogram46: pass failed ({s}); serving stopped", .{@errorName(e)});
+        switch (e) {
+            error.InvalidReferenceImage, error.PromptTooLong, error.TooManyReferenceTokens, error.InvalidReferenceSize, error.Invalid, error.Oversized, error.Animated, error.OutOfMemory, error.OutOfDeviceMemory, error.NoJpegLibrary, error.JpegLibraryVersion, error.NoWebpLibrary, error.WebpLibraryVersion => {},
+            else => {
+                h.lock();
+                h.broken = true;
+                h.unlock();
+                std.log.err("ideogram46: pass failed ({s}); serving stopped", .{@errorName(e)});
+            },
         }
         h.finish(slot, .failed, @errorName(e));
     }
-
     fn drain(p: *anyopaque) void {
         const h = self(p);
         h.lock();
@@ -474,7 +471,6 @@ pub const Host = struct {
         if (h.worker) |t| t.join();
         h.worker = null;
     }
-
     pub fn close(p: *anyopaque) void {
         const h = self(p);
         drain(p);
@@ -491,7 +487,6 @@ pub const Host = struct {
         h.gpa.destroy(h);
     }
 };
-
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (@import("moss_image_spec.zig").refusal(o)) |why| {
         problem.* = why;
@@ -594,4 +589,12 @@ test "ideogram46 logit-normal schedule matches 1024x1024 12-step fixture" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.48026735), pairs[9][0], 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 0.8198251), pairs[11][0], 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, 0.9994472), pairs[11][1], 1e-6);
+}
+
+/// Malformed references are request errors; resource and library failures keep their original errors.
+pub fn decodeReference(io: std.Io, a: Allocator, bytes: []const u8) !core.picture.Rgb {
+    return core.picture.decode(io, a, bytes) catch |e| switch (e) {
+        error.Invalid, error.Oversized, error.Animated, error.CmykJpeg => error.InvalidReferenceImage,
+        else => e,
+    };
 }

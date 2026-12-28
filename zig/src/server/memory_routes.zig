@@ -49,7 +49,9 @@ fn memoryBody(srv: *Server, a: Allocator) !One {
         device = srv.engine.memory(false);
         srv.engine.status(&status, &.{});
     }
-    return .{ .code = 200, .value = try withEnergy(a, try snapshotWithCache(a, info, process.read(), device, status.prompt_cache), energy.read()) };
+    const value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache);
+    try @import("session_park_live.zig").put(srv, a, value);
+    return .{ .code = 200, .value = try withEnergy(a, value, energy.read()) };
 }
 
 /// Adds kernel process energy counters when available; platforms without a sample omit the field.

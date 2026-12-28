@@ -27,16 +27,18 @@ Go from zero to a running local model wired into your coding agent in two steps.
 brew install ashhart/tensorfold/tensorfold
 ```
 
-**macOS & Linux (`curl` verified v1.5.0 release archive + `PATH` setup):**
+**macOS & Linux (signature-verifying installer for the v1.5.0 release archive + `PATH` setup):**
 
 ```sh
-sh -c 'set -e
 V=1.5.0
-OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m); case "$OS:$ARCH" in darwin:arm64) P=macos-arm64;; linux:aarch64|linux:arm64) P=linux-aarch64;; linux:x86_64) P=linux-x86_64;; *) echo "Unsupported platform" >&2; exit 1;; esac; U="https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"; curl -fLO "$U" && curl -fLO "$U.sha256" && (sha256sum -c "tensorfold-$V-$P.tar.gz.sha256" || shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256") && tar -xzf "tensorfold-$V-$P.tar.gz" && mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"'
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc` so future shells find `tensorfold` automatically.
+The installer checks the Ed25519 signature on the [v1.5.0 release](https://github.com/ashhart/TensorFold/releases/tag/v1.5.0) `.sha256` file against the TensorFold release key, then the archive's SHA-256, before it extracts anything. The Ed25519 signature is the integrity control: a `.sha256` file downloaded beside the archive (`shasum -c` alone) only detects a damaged download, not a replaced one.
+
+`--modify-path` adds the install directory to your shell profile so future shells find `tensorfold`; leave it out to edit `~/.zshrc` or `~/.bashrc` yourself.
 
 **Windows (PowerShell) & Linux AMD (ROCm / HIP):** see [Quick Start: Windows PowerShell](docs/quickstart.md#windows-powershell) ([Windows guide](docs/WINDOWS.md)) and [Quick Start: AMD ROCm / HIP](docs/quickstart.md#linux-with-an-amd-gpu-rocm--hip) ([ROCm / HIP runbook](RUNBOOK.md#linux-and-amd-rocm--hip)). Linux NVIDIA archives require glibc 2.28+ and NVIDIA driver R580+ (CUDA 13.0; see [platform setup](docs/run-guide.md#platform-setup)). Release packaging definitions, Homebrew formula templates, and archive verifiers live in [packaging/](packaging/README.md).
 

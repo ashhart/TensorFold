@@ -28,9 +28,7 @@ fn onStop(sig: posix.SIG) callconv(.c) void {
     stop_requested.store(true, .release);
 }
 fn signalName(sig: i32) []const u8 {
-    if (sig == @backingInt(posix.SIG.TERM)) return "SIGTERM";
-    if (sig == @backingInt(posix.SIG.INT)) return "SIGINT";
-    return "a stop signal";
+    return if (sig == @backingInt(posix.SIG.TERM)) "SIGTERM" else if (sig == @backingInt(posix.SIG.INT)) "SIGINT" else "a stop signal";
 }
 /// SIGTERM and SIGINT stop the server cleanly; SIGHUP rereads the key file; SIGPIPE is ignored, as Python ignores it.
 pub fn installSignals(keys: bool) void {
@@ -267,6 +265,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .journal = journal,
         .phase_metrics = if (env(s, "TENSORFOLD_PHASE_METRICS")) |v| std.mem.eql(u8, v, "1") else false,
         .cache_why = @import("sys").environment.value(bool, "TF_CACHE_WHY", env(s, "TF_CACHE_WHY"), false) catch return 1,
+        .session_auto_park_ms = @import("sys").environment.value(u32, "TF_SESSION_AUTO_PARK_MS", env(s, "TF_SESSION_AUTO_PARK_MS"), 0) catch return 1,
         .spark_stats = spark_stats,
         .dashboard = args.dashboard,
         .compact_at = if (args.compact_auto) .{ .auto = {} } else if (args.compact_fraction) |f| .{ .fraction = f } else null,
@@ -279,6 +278,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .allow_myelin_install = args.allow_myelin_install,
+        .session_dir = args.session_dir,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = cli.savedConversations(args),
         .confidential = args.confidential,

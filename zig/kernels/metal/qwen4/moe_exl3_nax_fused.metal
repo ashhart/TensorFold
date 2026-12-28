@@ -69,8 +69,8 @@ inline void q4_nax_hadamard128(thread float (&v)[4], ushort lane) {
     v[0] = e + g; v[1] = f + h; v[2] = e - g; v[3] = f - h;
 }
 
-// Eliminates the separate rot_gu_in DRAM round-trip for rows >= 32 by rotating each 128-wide K-slice in TG SRAM.
-template <bool IS_MCG, uint BPW_MODE, bool IS_P64>
+// Eliminates rot_gu_in DRAM round-trip for rows >= 32 while keeping exact SK=8 split-K reduction order.
+template <bool IS_MCG, uint BPW_MODE, bool IS_P64, uint SK>
 static inline void q4_nax_moe_prefill_gu_fused_impl(
     const device ushort* x_raw, const device Qwen4Exl3NaxExpert* desc, const device Qwen4Exl3Bucket* buckets,
     const device uint* bucket_pairs, const device uint* bucket_count, device float* sums,
@@ -89,6 +89,7 @@ static inline void q4_nax_moe_prefill_gu_fused_impl(
     constexpr uint TILE_B = (BPW_MODE == 1u) ? 512u : ((BPW_MODE == 2u) ? 160u : 256u);
     constexpr uint XLD = 132u;
     const device Qwen4Exl3NaxExpert* d = desc + b.expert;
+    const uint k_tiles = k_dim >> 4;
     const short2 home = q4_nax_frag_home(lane);
     const uint hx = uint(home.x), hy = uint(home.y);
     const uint s0 = (4u * hy + 2u * (uint(lane) & 1u) + 31u) & 31u, s1 = (s0 + 1u) & 31u, s2 = (s0 + 2u) & 31u;
@@ -110,8 +111,36 @@ static inline void q4_nax_moe_prefill_gu_fused_impl(
     auto acc1 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
     auto acc2 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
     auto acc3 = op.template get_destination_cooperative_tensor<metal::remove_addrspace_t<decltype(left)>, metal::remove_addrspace_t<decltype(right)>, float>();
-    #pragma clang loop unroll(full)
-    for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; if constexpr (IS_P64) { acc2[e] = 0.0f; acc3[e] = 0.0f; } }
+    auto zero_acc = [&]() {
+        #pragma clang loop unroll(full)
+        for (short e = 0; e < 16; ++e) { acc0[e] = 0.0f; acc1[e] = 0.0f; if constexpr (IS_P64) { acc2[e] = 0.0f; acc3[e] = 0.0f; } }
+    };
+    zero_acc();
+    auto store_pair = [&](uint row_in_b, const thread decltype(acc0)& cc, short lo_base, short hi_base, bool first) {
+        if (row_in_b >= count) return;
+        device float* out = sums + ulong(b_off + row_in_b) * n_dim + w0 + hx;
+        if (first) {
+            *(device float4*)out = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
+            *(device float4*)(out + 16u) = float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
+        } else {
+            *(device float4*)out += float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
+            *(device float4*)(out + 16u) += float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
+        }
+    };
+    uint seg = 0u, seg_end = k_tiles / SK;
+    auto finish_kt = [&](uint done_kt) {
+        while (seg < SK && done_kt == seg_end) {
+            const bool first = (seg == 0u);
+            store_pair(hy, acc0, 0, 8, first); store_pair(hy + 8u, acc0, 4, 12, first);
+            if (has_m1) { store_pair(hy + 16u, acc1, 0, 8, first); store_pair(hy + 24u, acc1, 4, 12, first); }
+            if constexpr (IS_P64) {
+                if (has_m2) { store_pair(hy + 32u, acc2, 0, 8, first); store_pair(hy + 40u, acc2, 4, 12, first); }
+                if (has_m3) { store_pair(hy + 48u, acc3, 0, 8, first); store_pair(hy + 56u, acc3, 4, 12, first); }
+            }
+            zero_acc(); ++seg; seg_end = (k_tiles * (seg + 1u)) / SK;
+        }
+    };
+    if (active_sg) finish_kt(0u);
 
     auto run_m = [&](uint mb, uint bk_off, thread decltype(acc0)& cc) {
         const half4 lx0 = *(const threadgroup half4*)(Xs + (mb + hy) * XLD + bk_off + hx);
@@ -154,23 +183,10 @@ static inline void q4_nax_moe_prefill_gu_fused_impl(
                 if (has_m1) run_m(16u, sub * 16u, acc1);
                 if (has_m2) run_m(32u, sub * 16u, acc2);
                 if (has_m3) run_m(48u, sub * 16u, acc3);
+                finish_kt((kb >> 4) + sub + 1u);
             }
         }
         if (kb + 128u < k_dim) threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    if (!active_sg) return;
-    auto store_pair = [&](uint row_in_b, const thread decltype(acc0)& cc, short lo_base, short hi_base) {
-        if (row_in_b >= count) return;
-        device float* out = sums + ulong(b_off + row_in_b) * n_dim + w0 + hx;
-        *(device float4*)out = float4(cc[lo_base], cc[lo_base + 1], cc[lo_base + 2], cc[lo_base + 3]);
-        *(device float4*)(out + 16u) = float4(cc[hi_base], cc[hi_base + 1], cc[hi_base + 2], cc[hi_base + 3]);
-    };
-    store_pair(hy, acc0, 0, 8); store_pair(hy + 8u, acc0, 4, 12);
-    if (has_m1) { store_pair(hy + 16u, acc1, 0, 8); store_pair(hy + 24u, acc1, 4, 12); }
-    if constexpr (IS_P64) {
-        if (has_m2) { store_pair(hy + 32u, acc2, 0, 8); store_pair(hy + 40u, acc2, 4, 12); }
-        if (has_m3) { store_pair(hy + 48u, acc3, 0, 8); store_pair(hy + 56u, acc3, 4, 12); }
     }
 }
 
@@ -184,8 +200,8 @@ static inline void q4_nax_moe_prefill_gu_fused_impl(
     uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]], uint tid [[thread_index_in_threadgroup]]) { \
     threadgroup half Xs[(MAX_M) * 132u]; \
     threadgroup uint row_ids[MAX_M]; \
-    if (tg.z == 0u) q4_nax_moe_prefill_gu_fused_impl<IS_MCG, BPW_MODE, IS_P64>(x_raw, desc_g, buckets, bucket_pairs, bucket_count, sums_g, a.hidden, a.moe_inter, a.top_k, tg.x, tg.y, sg, lane, tid, Xs, row_ids); \
-    else q4_nax_moe_prefill_gu_fused_impl<IS_MCG, BPW_MODE, IS_P64>(x_raw, desc_u, buckets, bucket_pairs, bucket_count, sums_u, a.hidden, a.moe_inter, a.top_k, tg.x, tg.y, sg, lane, tid, Xs, row_ids); \
+    if (tg.z == 0u) q4_nax_moe_prefill_gu_fused_impl<IS_MCG, BPW_MODE, IS_P64, 8u>(x_raw, desc_g, buckets, bucket_pairs, bucket_count, sums_g, a.hidden, a.moe_inter, a.top_k, tg.x, tg.y, sg, lane, tid, Xs, row_ids); \
+    else q4_nax_moe_prefill_gu_fused_impl<IS_MCG, BPW_MODE, IS_P64, 8u>(x_raw, desc_u, buckets, bucket_pairs, bucket_count, sums_u, a.hidden, a.moe_inter, a.top_k, tg.x, tg.y, sg, lane, tid, Xs, row_ids); \
 }
 
 Q4_NAX_GU_PFUSED_KERNEL(qwen4_moe_exl3_nax_gu_p32_mcg_fused, true, 0u, false, 32u)

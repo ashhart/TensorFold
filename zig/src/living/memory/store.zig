@@ -1,5 +1,6 @@
 //! Safetensors reader and atomic writer for Folded Memory Weights: numeric tensors and metadata, no plaintext.
 const std = @import("std");
+pub const max_file_bytes: u64 = 8 * 1024 * 1024 * 1024;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -94,6 +95,7 @@ pub fn writeFileAtomicWithSync(gpa: Allocator, io: Io, path: []const u8, meta: [
         try hdr.append(gpa, ':');
         try appendJsonString(gpa, &hdr, kv.value);
     }
+    try checkPayload(tensors);
     try appendCrc(gpa, &hdr, meta.len > 0, tensors);
     try hdr.append(gpa, '}');
 
@@ -126,6 +128,7 @@ pub fn writeFileAtomicWithSync(gpa: Allocator, io: Io, path: []const u8, meta: [
 
     const data_start = std.math.add(usize, 8, hdr.items.len) catch return error.FileTooBig;
     const byte_count = std.math.cast(u64, std.math.add(usize, data_start, offset) catch return error.FileTooBig) orelse return error.FileTooBig;
+    if (byte_count > max_file_bytes) return error.FileTooBig;
     var staged = try Io.Dir.cwd().createFileAtomic(io, path, .{ .permissions = private_file, .replace = true });
     defer staged.deinit(io);
     var len_le: [8]u8 = undefined;
@@ -262,6 +265,7 @@ pub fn serializeToBytes(
         try hdr.append(gpa, ':');
         try appendJsonString(gpa, &hdr, kv.value);
     }
+    try checkPayload(tensors);
     try appendCrc(gpa, &hdr, meta.len > 0, tensors);
     try hdr.append(gpa, '}');
 
@@ -292,6 +296,7 @@ pub fn serializeToBytes(
 
     const data_start = std.math.add(usize, 8, hdr.items.len) catch return error.FileTooBig;
     const out_len = std.math.add(usize, data_start, offset) catch return error.FileTooBig;
+    if (out_len > max_file_bytes) return error.FileTooBig;
     const out = try gpa.alloc(u8, out_len);
     errdefer gpa.free(out);
     std.mem.writeInt(u64, out[0..8], @intCast(hdr.items.len), .little);
@@ -334,7 +339,7 @@ pub fn readFile(gpa: Allocator, io: Io, path: []const u8) !LoadedFile {
     const f = try Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false });
     defer f.close(io);
     const total_len = std.math.cast(usize, try f.length(io)) orelse return error.BadSafetensors;
-    if (total_len < 16 or total_len > 8 * 1024 * 1024 * 1024) return error.BadSafetensors;
+    if (total_len < 16 or total_len > max_file_bytes) return error.BadSafetensors;
 
     const raw = try gpa.alloc(u8, total_len);
     errdefer gpa.free(raw);
@@ -346,7 +351,7 @@ pub fn readFile(gpa: Allocator, io: Io, path: []const u8) !LoadedFile {
 /// Parses an owned safetensors byte buffer (takes ownership of `raw` on success; caller frees on error).
 pub fn parseOwnedBytes(gpa: Allocator, raw: []u8) !LoadedFile {
     const total_len = raw.len;
-    if (total_len < 16) return error.BadSafetensors;
+    if (total_len < 16 or total_len > max_file_bytes) return error.BadSafetensors;
     const hlen_u64 = std.mem.readInt(u64, raw[0..8], .little);
     const hlen = std.math.cast(usize, hlen_u64) orelse return error.BadSafetensors;
     if (hlen == 0 or hlen > 100_000_000 or 8 + hlen > total_len) return error.BadSafetensors;
@@ -511,4 +516,31 @@ test "store: atomic safetensors write + read roundtrip with metadata and all dty
     const got_bf16 = try loaded.copyBf16(gpa, "t.bf16", 2);
     defer gpa.free(got_bf16);
     try std.testing.expectEqualSlices(u16, &bf16_vals, got_bf16);
+}
+
+fn checkPayload(tensors: []const TensorSpec) error{FileTooBig}!void {
+    var total: u64 = 8;
+    for (tensors) |t| {
+        total = std.math.add(u64, total, t.bytes.len) catch return error.FileTooBig;
+        if (total > max_file_bytes) return error.FileTooBig;
+    }
+}
+
+test "store refuses oversized writes before reading payload or replacing a bank" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "bank" });
+    defer a.free(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bank", .data = "previous" });
+    const oversized: []const u8 = @as([*]const u8, @ptrFromInt(1))[0..max_file_bytes];
+    const tensors = [_]TensorSpec{.{ .name = "large", .dtype = .u8, .shape = &.{max_file_bytes}, .bytes = oversized }};
+    try std.testing.expectError(error.FileTooBig, writeFileAtomic(a, io, path, &.{}, &tensors));
+    try std.testing.expectError(error.FileTooBig, serializeToBytes(a, &.{}, &tensors));
+    const old = try tmp.dir.readFileAlloc(io, "bank", a, .limited(32));
+    defer a.free(old);
+    try std.testing.expectEqualStrings("previous", old);
 }

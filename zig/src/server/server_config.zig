@@ -73,6 +73,8 @@ pub const Config = struct {
     /// TENSORFOLD_PHASE_METRICS=1: /metrics adds the queue phase's histogram; unset, its families are as before.
     phase_metrics: bool = false,
     cache_why: bool = false, // TF_CACHE_WHY=1: each reply's tensorfold block says why its prompt resumed no further
+    /// TF_SESSION_AUTO_PARK_MS: idle agent sessions park at a turn boundary after this long (0: off, the default).
+    session_auto_park_ms: u32 = 0,
     /// The Spark server's keys in each reply's ``tensorfold`` block (spark_wire.zig): DeepSeek-V4, or TENSORFOLD_WIRE.
     spark_stats: bool = false,
     /// Null keeps every reply identical to a server that has no compaction.
@@ -91,6 +93,7 @@ pub const Config = struct {
     cortheon: bool = false,
     /// --allow-myelin-install: opt in to POST /v1/myelin/install (disabled by default even with --myelin).
     allow_myelin_install: bool = false,
+    session_dir: ?[]const u8 = null, // --session-dir: the /v1/sessions routes answer only with it, never under --confidential
     /// BRAVE_SEARCH_API_KEY: Cortheon searches through Brave instead of DuckDuckGo.
     cortheon_search_key: ?[]const u8 = null,
     /// --learn-conversations: /v1/imprint answers; without it each of its routes refuses and names the flag.

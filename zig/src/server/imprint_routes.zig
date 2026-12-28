@@ -105,7 +105,7 @@ fn reply(a: Allocator, ask: *const Ask) !Value {
     try o.put(a, "object", .{ .string = switch (ask.op) {
         .where => "imprint.resume",
         .load => "imprint.load",
-        .forget, .forget_one => "imprint.forget",
+        .forget, .forget_one, .park_one => "imprint.forget",
         .flush => "prompt_cache.flush",
         .scope_open, .scope_drop, .export_state, .import_state => "imprint.handover",
     } });

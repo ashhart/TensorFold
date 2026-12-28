@@ -67,13 +67,25 @@ Standalone CLI (`tensorfold-native session`; CPU dense-GQA GGUF checkpoints `lla
 - `tensorfold-native session control --model M.gguf --prompt TEXT --prefix N --steps M [--extra-prompt TEXT]`
 - `tensorfold-native session verify --receipt r.json [--tfsnap state.tfsnap] [--pubkey HEX]`
 
-Live server HTTP routes (`tensorfold-native serve M.gguf`; loopback/admin gated, CPU dense-GQA GGUF runner
-via `srv.config.model_dir` in `v1.4.10` — live Metal/CUDA `srv.engine` integration is planned for `v1.5.0`):
-- `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write (loopback/admin gated).
+Live server HTTP routes (`tensorfold-native serve M.gguf --session-dir DIR`; CPU dense-GQA GGUF runner on the
+served checkpoint in `v1.4.10` — live Metal/CUDA `srv.engine` integration is planned for `v1.5.0`):
+- **Off by default.** Without `--session-dir` every `/v1/sessions/*` route answers 404. `--confidential` refuses
+  `--session-dir` at start-up.
+- **Admin only.** Freeze, thaw, fork, resume and control need an API key that lists `[admin]` explicitly; an unscoped
+  key is not enough, as for `/v1/switch`. A server without keys answers only a direct loopback caller. Verify of an
+  inline receipt needs `[inference]`; reading a kept receipt by name needs the admin rule.
+- **Names, not paths.** A request names its session with `name` (and thaw's optional `receipt_name`): 1 to 128
+  letters, digits, `_` or `-`. The files are `DIR/<name>.tfsnap` and `DIR/<name>.receipt.json`, created exclusively
+  with mode `0600` (an existing name is a 409) and never read through a symlink. `model_path`, `key_path`,
+  `tfsnap_path` and `receipt_path` are refused with 400: the routes run the served checkpoint and sign with
+  `DIR/receipt.key`, created mode `0600` on first use.
+- **Bounded numbers.** `freeze_ms` must be a finite, non-negative number of milliseconds; anything else is a 400.
+- `POST /v1/sessions/freeze` — prefill + mid-stream decode + lossless `.tfsnap` write.
 - `POST /v1/sessions/thaw` — verify digests, decompress KV/logits/RNG/tool state, continue decode, return signed receipt.
 - `POST /v1/sessions/fork` — thaw once into shared `CowPagePool`, fork `1..64` branches in `O(1)` page retentions.
-- `POST /v1/sessions/resume`: admission-gated thaw or recompute from the snapshot's stored tokens (loopback/admin gated).
-- `POST /v1/sessions/control` — uninterrupted reference run on the served checkpoint.
+- `POST /v1/sessions/resume`: thaw or recompute from the snapshot's stored tokens, by the admission gate below.
+- `POST /v1/sessions/control` — uninterrupted reference run on the served checkpoint; it takes an admission slot
+  (`--max-inflight` and the other limits) like any inference request.
 - `POST /v1/sessions/verify` — strict Ed25519 signature verification over receipt JSON.
 
 ## Admission gate
@@ -152,6 +164,6 @@ The economics (`zig/src/core/agent_hibernate/bench.zig`):
 - **Live CUDA path:** `--learn` on the NemoChonk CUDA server writes kept prompt states as `.tfsnap` files
   (`tfsnap_learn.zig`) and reads them back through the same checks. Its directory is keyed by the checkpoint
   and build digest and by the lane contract. It serves one rank, without `--drafter`, with a prompt cache.
-- **Current scope limits:** Live `/v1/sessions/*` routes currently support dense GQA GGUF checkpoints on CPU
-  and serialize file paths only for loopback/admin callers. Metal lanes, other CUDA families and multi-rank
+- **Current scope limits:** Live `/v1/sessions/*` routes currently support dense GQA GGUF checkpoints on CPU,
+  only with `--session-dir`, and only for explicitly listed `[admin]` keys or keyless loopback callers. Metal lanes, other CUDA families and multi-rank
   TP/EP lane eviction remain follow-up slices on the same `.tfsnap` v1 container and lane part table.

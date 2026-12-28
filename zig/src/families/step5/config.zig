@@ -63,6 +63,9 @@ fn int(o: std.json.ObjectMap, key: []const u8) !u32 {
     return cf.int(u32, o, key, config_fields.positive_u32);
 }
 
+/// Layer counts are bounded before any sum, so a count near 2^32 cannot wrap past `max_layers`.
+const layer_count: config_fields.Ints = .{ .min = 0, .max = max_layers };
+
 /// Indexer heads: sparse_indexer_num_heads, provider groups being the KV groups.
 fn indexHeads(sp: std.json.ObjectMap, kv: u32) !u32 {
     const groups = try int(sp, "num_provider_groups");
@@ -94,10 +97,8 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     const t = tv.object;
     var c = Config{};
     c.hidden = try int(t, "hidden_size");
-    c.layers = try int(t, "num_hidden_layers");
-    if (t.get("num_nextn_predict_layers")) |v| if (v == .integer and v.integer > 0) {
-        c.mtp = @intCast(v.integer);
-    };
+    c.layers = try cf.int(u32, t, "num_hidden_layers", .{ .min = 1, .max = max_layers });
+    c.mtp = try cf.optInt(u32, t, "num_nextn_predict_layers", .absent, layer_count, 0);
     c.vocab = try int(t, "vocab_size");
     c.eps = @floatCast(try number(try field(t, "rms_norm_eps")));
     c.heads = try int(t, "num_attention_heads");
@@ -112,7 +113,8 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     c.window = try int(t, "sliding_window");
     c.context = try int(t, "max_position_embeddings");
     try validateExperts(&c);
-    if (c.layers + c.mtp > max_layers or c.heads % c.kv_heads != 0 or c.head_dim % 32 != 0 or c.head_dim > 256) return error.BadStep5Config;
+    const all = std.math.add(u32, c.layers, c.mtp) catch return error.BadStep5Config;
+    if (all > max_layers or c.heads % c.kv_heads != 0 or c.head_dim % 32 != 0 or c.head_dim > 256) return error.BadStep5Config;
     const norm = try field(t, "norm_expert_weight");
     if (norm != .bool or !norm.bool) return error.UnsupportedStep5Router;
     const sparse = try field(t, "sparse_config");
@@ -128,16 +130,20 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     if (c.region != 8 or c.proxy != 256 or c.index_heads != 4 * c.kv_heads or c.index_span % 2 != 0 or c.index_span > c.proxy) return error.UnsupportedStep5Indexer;
     const eos = try field(t, "eos_token_id");
     if (eos == .array and eos.array.items.len == 2) {
-        for (&c.eos, eos.array.items) |*e, v| e.* = @intCast(v.integer);
+        for (&c.eos, eos.array.items) |*e, v| {
+            if (v != .integer or v.integer < 0 or v.integer >= c.vocab) return error.BadStep5Config;
+            e.* = @intCast(v.integer);
+        }
     }
-    const all = c.layers + c.mtp;
     const kinds = try list(t, "layer_types", all);
     const factors = try list(t, "partial_rotary_factors", all);
     const thetas = try list(t, "rope_theta", all);
     const limits = try list(t, "swiglu_limits", all);
     const shared = try list(t, "swiglu_limits_shared", all);
     var moe: std.StaticBitSet(max_layers) = .empty;
-    for ((try field(t, "moe_layer_list")).array.items) |v| {
+    const moe_list = try field(t, "moe_layer_list");
+    if (moe_list != .array) return error.BadStep5Config;
+    for (moe_list.array.items) |v| {
         if (v != .integer or v.integer < 0 or v.integer >= max_layers) return error.BadStep5Config;
         moe.set(@intCast(v.integer));
     }
@@ -223,4 +229,49 @@ test "step5 host: expert endpoints and released rotary refusals stay admitted or
         defer std.testing.allocator.free(bytes);
         try std.testing.expectError(error.BadStep5Config, parse(std.testing.allocator, bytes));
     }
+}
+
+/// The fixture with `from` replaced by `to`, parsed (the bytes are freed before returning).
+fn parseEdited(from: []const u8, to: []const u8) !Config {
+    const a = std.testing.allocator;
+    const bytes = try std.mem.replaceOwned(u8, a, @embedFile("config_fixture.json"), from, to);
+    defer a.free(bytes);
+    if (std.mem.eql(u8, bytes, @embedFile("config_fixture.json"))) return error.TestFixtureUnchanged;
+    return parse(a, bytes);
+}
+
+test "step5 host: layer counts are bounded before their sum, so a wrapping count is refused" {
+    const c = try parseEdited("\"num_hidden_layers\": 4", "\"num_hidden_layers\": 3, \"num_nextn_predict_layers\": 1");
+    try std.testing.expectEqual(@as(u32, 3), c.layers);
+    try std.testing.expectEqual(@as(u32, 1), c.mtp);
+    const bad = [_][]const u8{
+        "\"num_hidden_layers\": 4294967295, \"num_nextn_predict_layers\": 2",
+        "\"num_hidden_layers\": 2, \"num_nextn_predict_layers\": 4294967295",
+        "\"num_hidden_layers\": 4, \"num_nextn_predict_layers\": -1",
+        "\"num_hidden_layers\": 4, \"num_nextn_predict_layers\": 1099511627776",
+        "\"num_hidden_layers\": 4, \"num_nextn_predict_layers\": \"2\"",
+        "\"num_hidden_layers\": 120, \"num_nextn_predict_layers\": 9",
+        "\"num_hidden_layers\": 0",
+        "\"num_hidden_layers\": 129",
+    };
+    for (bad) |to| try std.testing.expectError(error.BadStep5Config, parseEdited("\"num_hidden_layers\": 4", to));
+}
+
+test "step5 host: JSON kinds are checked before a union is read and ranges before a cast" {
+    const Case = struct { from: []const u8, to: []const u8 };
+    const cases = [_]Case{
+        .{ .from = "\"moe_layer_list\": [3]", .to = "\"moe_layer_list\": 123" },
+        .{ .from = "\"moe_layer_list\": [3]", .to = "\"moe_layer_list\": {\"3\": true}" },
+        .{ .from = "\"moe_layer_list\": [3]", .to = "\"moe_layer_list\": [-1]" },
+        .{ .from = "\"eos_token_id\": [1, 2]", .to = "\"eos_token_id\": [\"a\", \"b\"]" },
+        .{ .from = "\"eos_token_id\": [1, 2]", .to = "\"eos_token_id\": [1.5, 2]" },
+        .{ .from = "\"eos_token_id\": [1, 2]", .to = "\"eos_token_id\": [-1, 2]" },
+        .{ .from = "\"eos_token_id\": [1, 2]", .to = "\"eos_token_id\": [1, 4294967297]" },
+        .{ .from = "\"eos_token_id\": [1, 2]", .to = "\"eos_token_id\": [1, 128896]" },
+        .{ .from = "\"hidden_size\": 4096", .to = "\"hidden_size\": -4096" },
+        .{ .from = "\"hidden_size\": 4096", .to = "\"hidden_size\": 4294967296" },
+        .{ .from = "\"vocab_size\": 128896", .to = "\"vocab_size\": 1e30" },
+        .{ .from = "\"vocab_size\": 128896", .to = "\"vocab_size\": 99999999999999999999999" },
+    };
+    for (cases) |c| try std.testing.expectError(error.BadStep5Config, parseEdited(c.from, c.to));
 }

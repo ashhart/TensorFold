@@ -332,6 +332,10 @@ pub fn main(init: std.process.Init) !u8 {
     if (problem.len > 0) return fail(problem);
     const default_sampling = try sampling(a, io, dir, args, model_type, penalties, repetition, &problem);
     if (problem.len > 0) return fail(problem);
+    if (comptime myelin_contributions != void and @hasDecl(myelin_contributions, "firstRun")) {
+        if (args.listen_fd == null and args.check_request == null and up.engine.engine.myelinApi() != null)
+            myelin_contributions.firstRun(init, args.confidential);
+    }
     fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len });
     return serve.run(gpa, io, args, .{
         .engine = up.engine.engine,

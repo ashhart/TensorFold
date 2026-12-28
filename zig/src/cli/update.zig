@@ -9,7 +9,7 @@ pub const usage =
     \\usage: tensorfold update [--check] [--version VER] [--base-url URL] [--allow-prerelease] [--json]
     \\
     \\Options:
-    \\  --check             Check whether an update is available without applying it
+    \\  --check             Plan the update to --version VER without applying it
     \\  --version VER       Target a specific SemVer version (e.g. 1.4.5 or v1.4.5)
     \\  --base-url URL      Override release base URL (HTTPS required)
     \\  --allow-prerelease  Consider pre-release tags when planning updates
@@ -434,7 +434,7 @@ fn stoppedPlan(action: UpdateAction, cur: []u8, lat: []u8, method: InstallMethod
     return .{ .action = action, .current_version = cur, .target_version = lat, .install_method = method, .target = input.target, .can_self_update = false, .check_only = input.check_only, .command_hint = hint, .message = message };
 }
 
-/// Produce a verified self-update plan without modifying disk or performing network I/O.
+/// Produce a self-update plan for a requested version without modifying disk or performing network I/O.
 pub fn planUpdate(a: Allocator, input: PlanInput) !UpdatePlan {
     const cur = try SemVer.parse(input.current_version);
     const lat = try SemVer.parse(input.latest_version);
@@ -444,7 +444,7 @@ pub fn planUpdate(a: Allocator, input: PlanInput) !UpdatePlan {
     errdefer a.free(lat_str);
     const method = detectInstallMethod(input.probe);
 
-    if (lat.order(cur) != .gt) return stoppedPlan(.up_to_date, cur_str, lat_str, method, input, null, "TensorFold is already up to date.");
+    if (lat.order(cur) != .gt) return stoppedPlan(.up_to_date, cur_str, lat_str, method, input, null, "The requested version is not newer than this build.");
     if (lat.isPrerelease() and !input.allow_prerelease) {
         return stoppedPlan(.prerelease_skipped, cur_str, lat_str, method, input, try a.dupe(u8, "tensorfold update --allow-prerelease"), "Skipping pre-release version because --allow-prerelease is not enabled.");
     }
@@ -476,7 +476,7 @@ pub fn planUpdate(a: Allocator, input: PlanInput) !UpdatePlan {
                 .check_only = input.check_only,
                 .asset = spec,
                 .verification = .{ .enforce_https = std.mem.startsWith(u8, clean_url, "https://"), .preserve_grammar_library = spec.grammar_library != null, .archive_url = archive_url, .checksum_url = checksum_url, .signature_url = signature_url },
-                .message = "Verified standalone archive update is available.",
+                .message = "Standalone archive update planned for the requested version; nothing was downloaded or verified.",
             };
         },
     }
@@ -533,7 +533,7 @@ pub fn writeHuman(plan: UpdatePlan, w: *std.Io.Writer) !void {
     if (plan.asset) |spec| {
         if (spec.grammar_library) |lib| try w.print("Asset:    {s} -> {s} (+ {s})\n", .{ spec.asset_name, spec.installed_binary, lib }) else try w.print("Asset:    {s} -> {s}\n", .{ spec.asset_name, spec.installed_binary });
     }
-    if (plan.verification) |v| try w.print("Archive:   {s}\nChecksum:  {s} (SHA-256 verified before extraction)\nSignature: {s} (Ed25519 release key verified before trusting SHA-256)\n", .{ v.archive_url, v.checksum_url, v.signature_url });
+    if (plan.verification) |v| try w.print("Archive:   {s}\nChecksum:  {s} (SHA-256 to check before extraction)\nSignature: {s} (Ed25519 release signature to check before trusting SHA-256)\n", .{ v.archive_url, v.checksum_url, v.signature_url });
     if (plan.command_hint) |cmd| try w.print("Run:      {s}\n", .{cmd});
 }
 

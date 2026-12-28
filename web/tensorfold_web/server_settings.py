@@ -14,15 +14,16 @@ from .server_http import (
     owner_request,
 )
 
-# Engine target, sharing, and API key settings change from this machine only.
+# Engine target, sharing, API key and extra engine flags change from this machine only.
 OWNER_SETTINGS = (
     "engine_url",
     "remote",
     "api_key",
     "share",
+    "extra_args",
 )
 OWNER_ONLY_DETAIL = (
-    "Engine target, sharing, and API key settings change from this machine only, "
+    "Engine target, sharing, API key and extra engine flag settings change from this machine only, "
     "not through a share link or a proxy"
 )
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Verify PR performance receipts from trusted git objects and publish the commit status."""
 import argparse
+from fnmatch import fnmatch
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -13,6 +15,7 @@ SHA40 = re.compile(r"^[0-9a-f]{40}$")
 RECEIPT_PATHSPECS = ("docs/receipts/perf-receipt*.json", "docs/receipts/**/perf-receipt*.json")
 MAX_RECEIPTS = 32
 MAX_RECEIPT_BYTES = 1_048_576
+MAX_COMMITTED_RECEIPTS = 4096
 STATUS_CONTEXT = "ci/perf-golden-hash"
 PERF_RECEIPT_SCRIPT = Path(__file__).resolve().parent / "perf_receipt.py"
 
@@ -27,6 +30,32 @@ def _git(repo, *args, check=False, text=True):
     )
 
 
+def run_fingerprint(doc):
+    """What only a fresh measurement produces: the timed rounds, their order and the planted control."""
+    run = {key: doc.get(key) for key in ("rounds", "order", "control")}
+    return hashlib.sha256(json.dumps(run, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def committed_runs(repo, base_sha):
+    """Fingerprints of every perf receipt already in the base tree, or None when the tree cannot be read."""
+    listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", base_sha, "--", "docs/receipts")
+    if listing.returncode != 0:
+        return None
+    paths = [p for p in listing.stdout.split("\0") if p and fnmatch(PurePosixPath(p).name, "perf-receipt*.json")]
+    runs = set()
+    for rel in paths[:MAX_COMMITTED_RECEIPTS]:
+        blob = _git(repo, "show", f"{base_sha}:{rel}", text=False)
+        if blob.returncode != 0 or len(blob.stdout) > MAX_RECEIPT_BYTES:
+            continue
+        try:
+            doc = json.loads(blob.stdout)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            runs.add(run_fingerprint(doc))
+    return runs
+
+
 def evaluate_golden_bundle(
     repo,
     bundle_dir,
@@ -36,6 +65,7 @@ def evaluate_golden_bundle(
     fetch_head=True,
     golden_env=None,
     verifier_script=PERF_RECEIPT_SCRIPT,
+    attest_pubkey=None,
 ):
     """Evaluate changed receipts on head_sha without trusting artifact metadata or checking out PR code.
 
@@ -86,14 +116,32 @@ def evaluate_golden_bundle(
     if len(receipt_paths) > MAX_RECEIPTS:
         return "failure", f"Too many performance receipts in PR diff (limit {MAX_RECEIPTS})"
 
+    committed = committed_runs(repo, base_sha)
+    if committed is None:
+        return "failure", "Could not read the receipts already committed on the base"
+    if attest_pubkey is None:
+        attest_pubkey = os.environ.get("TF_PERF_ATTEST_PUBKEY", "")
     env = dict(os.environ)
     env["TF_GOLDEN_TOKEN_HASHES"] = str(golden_env)
     checkpoints = []
     with tempfile.TemporaryDirectory(prefix="tf-golden-receipts-") as tmp_dir:
+        signed = []
+        if str(attest_pubkey).strip():
+            key_path = Path(tmp_dir) / "attest.pem"
+            key_path.write_text(str(attest_pubkey).strip() + "\n", encoding="utf-8")
+            signed = ["--pubkey", str(key_path), "--require-signed"]
         for idx, rel_path in enumerate(receipt_paths):
             blob = _git(repo, "show", f"{head_sha}:{rel_path}", text=False)
             if blob.returncode != 0 or len(blob.stdout) > MAX_RECEIPT_BYTES:
                 continue
+            try:
+                doc = json.loads(blob.stdout)
+            except ValueError:
+                continue
+            if not isinstance(doc, dict):
+                continue
+            if run_fingerprint(doc) in committed:
+                return "failure", "A receipt repeats the measured rounds of a receipt already on main; rerun it"
             out_path = Path(tmp_dir) / f"{idx:04d}_receipt.json"
             out_path.write_bytes(blob.stdout)
             res = subprocess.run(
@@ -106,19 +154,21 @@ def evaluate_golden_bundle(
                     base_sha,
                     "--expect-head",
                     head_sha,
+                    *signed,
                 ],
                 cwd=str(repo),
                 env=env,
             )
             if res.returncode == 0:
-                checkpoints.append((json.loads(blob.stdout).get("environment") or {}).get("checkpoint_id", ""))
+                checkpoints.append((doc.get("environment") or {}).get("checkpoint_id", ""))
 
     if len(checkpoints) != len(receipt_paths):
         return "failure", "Receipt failed golden token_sha256 verification"
     golden = json.loads(golden_env)
     if missing := sorted({repr(c) for c in checkpoints if not golden.get(c)}):
         return "skip", f"No golden token_sha256 reference for {', '.join(missing)}; skipping commit status."
-    return "success", "Receipt schema and golden token_sha256 verified"
+    proof = " with a signed hardware attestation" if signed else ""
+    return "success", f"Receipt schema and golden token_sha256 verified{proof}"
 
 
 def publish_status(repo_slug, head_sha, state, description, run_url):

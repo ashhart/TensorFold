@@ -10,6 +10,7 @@ const imports: Record<string, unknown> = {
   './audit': { auditEvent: async () => {}, requireSecurityRole() {} },
   './ipc': { handle: (name: string, fn: any) => handlers.set(name, fn) },
   '../../agent/suggestions': { skillSuggestionDiff() {} },
+  '../../agent/web-fetch-vetting': { markLocalComposerPayload: (payload: object) => payload },
   '../../agent/artifacts': {
     MAX_INLINE_ARTIFACT_CHARS: 1_000,
     artifactPathAccessKind: () => 'local',

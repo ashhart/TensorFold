@@ -5,6 +5,10 @@ using namespace metal;
 
 #define TF_UNROLL  _Pragma("clang loop unroll(full)")
 #define TF_UNROLL2 _Pragma("clang loop unroll_count(2)")
+// The type of a block's sums; a family that sums in FP32 defines it before this file.
+#ifndef TFQ6_SUM4
+#define TFQ6_SUM4 half4
+#endif
 
 constant uint  TFQ6_SEED           = 0x9E375A5Au;
 constant uint  TFQ6_NO_VEC         = 0xFFFFFFFFu;
@@ -240,7 +244,7 @@ inline float tfq6_dot_m1_t(
     for (uint bc = bc0; bc < bc1; ++bc) {
         const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(TW);
         const device half* xb = X_e + bc * 128u + col8;
-        half4 hacc = half4(0.0h);
+        TFQ6_SUM4 hacc = TFQ6_SUM4(0.0h);
         TF_UNROLL2 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
             const uint2 pk = tfq6_decode_adj_u2_t<R2>(wblk + ulong(tc8) * (8ul * ulong(TW)), lc);
             const ulong2 xv = *reinterpret_cast<const device ulong2*>(xb + tc8 * 16u);
@@ -279,7 +283,7 @@ inline float tfq6_dispatch_m1(
             for (uint bc = bc0; bc < bc1; ++bc) {
                 const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(tw);
                 const device half* xb = X_e + bc * 128u + col8;
-                half4 hacc = half4(0.0h);
+                TFQ6_SUM4 hacc = TFQ6_SUM4(0.0h);
                 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
                     const uint2 pk = tfq6_decode_low_dyn(wblk + ulong(tc8) * (8ul * ulong(tw)), r2, lane);
                     const device half4* xp = reinterpret_cast<const device half4*>(xb + tc8 * 16u);
@@ -314,7 +318,7 @@ inline float2 tfq6_dot_m2_t(
     for (uint bc = bc0; bc < bc1; ++bc) {
         const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(TW);
         const uint xoff = bc * 128u + col8;
-        half4 h0 = half4(0.0h), h1 = half4(0.0h);
+        TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h);
         TF_UNROLL2 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
             const uint2 pk = tfq6_decode_adj_u2_t<R2>(wblk + ulong(tc8) * (8ul * ulong(TW)), lc);
             const half4 w0 = half4(as_type<char4>(pk.x));
@@ -358,7 +362,7 @@ inline float2 tfq6_dispatch_m2(
             for (uint bc = bc0; bc < bc1; ++bc) {
                 const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(tw);
                 const uint xoff = bc * 128u + col8;
-                half4 h0 = half4(0.0h), h1 = half4(0.0h);
+                TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h);
                 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
                     const uint2 pk = tfq6_decode_low_dyn(wblk + ulong(tc8) * (8ul * ulong(tw)), r2, lane);
                     const half4 w0 = half4(as_type<char4>(pk.x));
@@ -406,7 +410,7 @@ inline float4 tfq6_dot_multi_t(
         for (uint bc = bc0; bc < bc1; ++bc) {
             const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(TW);
             const uint xoff = bc * 128u + col8;
-            half4 h0 = half4(0.0h), h1 = half4(0.0h), h2 = half4(0.0h);
+            TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h), h2 = TFQ6_SUM4(0.0h);
             TF_UNROLL2 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
                 const uint2 pk = tfq6_decode_adj_u2_t<R2>(wblk + ulong(tc8) * (8ul * ulong(TW)), lc);
                 const half4 w0 = half4(as_type<char4>(pk.x));
@@ -437,7 +441,7 @@ inline float4 tfq6_dot_multi_t(
     for (uint bc = bc0; bc < bc1; ++bc) {
         const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(TW);
         const uint xoff = bc * 128u + col8;
-        half4 h0 = half4(0.0h), h1 = half4(0.0h), h2 = half4(0.0h), h3 = half4(0.0h);
+        TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h), h2 = TFQ6_SUM4(0.0h), h3 = TFQ6_SUM4(0.0h);
         TF_UNROLL2 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
             const uint2 pk = tfq6_decode_adj_u2_t<R2>(wblk + ulong(tc8) * (8ul * ulong(TW)), lc);
             const half4 w0 = half4(as_type<char4>(pk.x));
@@ -489,7 +493,7 @@ inline float4 tfq6_dispatch_multi(
             for (uint bc = bc0; bc < bc1; ++bc) {
                 const device uint* wblk = W_rb + (ulong(bc) * 64ul + ulong(tr8)) * ulong(tw);
                 const uint xoff = bc * 128u + col8;
-                half4 h0 = half4(0.0h), h1 = half4(0.0h), h2 = half4(0.0h), h3 = half4(0.0h);
+                TFQ6_SUM4 h0 = TFQ6_SUM4(0.0h), h1 = TFQ6_SUM4(0.0h), h2 = TFQ6_SUM4(0.0h), h3 = TFQ6_SUM4(0.0h);
                 for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
                     const uint2 pk = tfq6_decode_low_dyn(wblk + ulong(tc8) * (8ul * ulong(tw)), r2, lane);
                     const half4 w0 = half4(as_type<char4>(pk.x));

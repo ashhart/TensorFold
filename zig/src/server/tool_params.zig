@@ -370,7 +370,9 @@ const Literal = struct {
                 'x', 'u', 'U' => blk: {
                     const n: usize = if (e == 'x') 2 else if (e == 'u') 4 else 8;
                     if (p.i + n > p.s.len) return error.Invalid;
-                    const v = std.fmt.parseInt(u21, p.s[p.i .. p.i + n], 16) catch return error.Invalid;
+                    const hex = p.s[p.i .. p.i + n];
+                    for (hex) |digit| if (!std.ascii.isHex(digit)) return error.Invalid;
+                    const v = std.fmt.parseInt(u21, hex, 16) catch return error.Invalid;
                     p.i += n;
                     try appendCode(p.a, out, v);
                     break :blk null;
@@ -488,4 +490,17 @@ pub fn normalizeArguments(a: Allocator, s: *const Schemas, name: []const u8, arg
     if (args != .object) return args;
     const tool = s.get(try std.ascii.allocLowerString(a, name)) orelse return args;
     return if (tool.normalize_arguments) normalize.normalize(a, args, tool.root) else args;
+}
+
+test "invalid Python hex escapes keep the original array text" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const schema = try parseSchema(a, "{\"type\":\"array\"}");
+    for ([_][]const u8{ "['\\x+1']", "['\\u0_41']", "['\\U0000_041']" }) |text| {
+        try std.testing.expect(try pythonLiteral(a, text) == null);
+        try std.testing.expectEqualStrings(text, (try decode(a, text, schema, true)).string);
+    }
+    const valid = try decode(a, "['\\x41\\u00e9\\U0001F600']", schema, true);
+    try std.testing.expectEqualStrings("Aé😀", valid.array[0].string);
 }

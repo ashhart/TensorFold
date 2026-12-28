@@ -3,6 +3,8 @@ import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import { store } from './main/state'
 import { bootAppState } from './main/host/boot-sequence'
+import { confirmSensitiveAction } from './main/host/sensitive-action'
+import { mcpLaunchConfirmation } from './main/host/ipc/mcp-ipc'
 import { ensureCliPath } from './agent/cli-path'
 import { migrateLegacyUserData } from './main/host/boot-helpers'
 import { ensureTensorFoldStudioHome, loadSettings, saveSettings, loadThreads, loadProjects, loadRooms, loadTickets, loadAutomations, loadConnectorEvents, loadContactDirectory, loadCliSessions, loadMissions, loadJobs, loadSubAgents, loadSkills, loadCommands, loadSuggestions, loadBotControlSessions, loadProjectMemory, loadProjectMemoryCandidates, loadWebhooks, loadIncidents, loadMcpServers, loadArtifacts, loadPairingSessions, loadProviderStatus, loadSchedulerLease, writeTensorFoldStudioStateJson, purgeLegacyUserDataState, vontraPath, vontraHomeDir, makeRemoteControlToken, readProtectedJson, writeProtectedJson } from './store'
@@ -141,6 +143,7 @@ app.whenReady().then(() => bootAppState({
   checkpoints,
   providerStatusRuntime,
   mcpHost,
+  confirmMcpAutoStart: (config) => confirmSensitiveAction(mcpLaunchConfirmation(config)),
   remoteServer,
   webhookServer,
   prepareHeadlessRemoteControl,

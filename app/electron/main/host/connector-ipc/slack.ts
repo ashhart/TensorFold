@@ -1,4 +1,4 @@
-import { listSlackChannels, postSlackMessage, verifySlackToken } from '../../../agent/slack-live'
+import { isSlackFileUrl, listSlackChannels, postSlackMessage, verifySlackToken } from '../../../agent/slack-live'
 import { makeSlackSource, readSlackMessage, scanSlackMessages, summarizeSlack, syncSlackConnector } from '../../../agent/slack-connector'
 import { mergeConnectorSyncSources } from '../../../agent/connector-sync-state'
 import { recordConnectorInteraction } from '../../../agent/connector-spine'
@@ -144,7 +144,8 @@ function slackMediaItemsFor(event: ConnectorEvent): { url: string; headers?: Rec
   const items: { url: string; headers?: Record<string, string> }[] = []
   for (const ref of refs as { urlPrivate?: unknown }[]) {
     const url = typeof ref?.urlPrivate === 'string' ? ref.urlPrivate : null
-    if (url) items.push({ url, headers })
+    // Stored events are re-checked: the bot token is only ever sent to Slack's HTTPS file hosts.
+    if (url && isSlackFileUrl(url)) items.push({ url, headers })
   }
   return items
 }

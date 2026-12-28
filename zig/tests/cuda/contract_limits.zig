@@ -143,6 +143,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "fn_int4")) return kk.fn_int4;
     inline for (.{ "fitq_load", "fitq_rot", "fitq_dec", "fitq_pre", "fitq_fuse", "fitq_moe", "fitq_mix" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "utq")) return kk.utq;
+    inline for (.{ "sioq_hi6_decode", "sioq_hi6_prefill", "sioq_hi6_quant", "sioq_hi6_reset", "sioq_hsq4_decode", "sioq_hsq4_moe", "sioq_hsq4_prefill", "sioq_hsq4_quant" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "hy4_engram_fp8")) return kk.hy4_engram_fp8;
     inline for (.{ "hy4_mla_paged", "hy4_mla_attn_paged", "hy4_mla_c2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "hy4_index_paged")) return kk.hy4_index_paged;

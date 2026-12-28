@@ -65,15 +65,25 @@ fn manifestParts(srv: *Server, a: Allocator, env: *const std.process.Environ.Map
 pub fn models(srv: *Server, conn: *Conn, a: Allocator) !void {
     // --allow-switch: the listing names the served model only while READY, from one coherent read
     _ = model_switch.lockRead(srv);
-    const built = modelsBody(srv, a);
+    const owned = if (srv.switch_state != null and srv.switch_sched != null) try srv.switch_sched.?.listModelIds(a) else null;
+    defer if (owned) |list| {
+        for (list) |s| a.free(s);
+        a.free(list);
+    };
+    const built = modelsBody(srv, a, owned);
     model_switch.unlockRead(srv);
     routes.sendValue(conn, a, 200, try built);
 }
 
-fn modelsBody(srv: *Server, a: Allocator) !json.Value {
+fn modelsBody(srv: *Server, a: Allocator, owned_ids: ?[]const []const u8) !json.Value {
     const o = try json.newObject(a);
     try o.put(a, "object", .{ .string = "list" });
-    const ids = if (srv.switch_state) |sw| model_switch.modelIds(sw) else srv.config.model_ids;
+    const ids: []const []const u8 = if (owned_ids) |list|
+        list
+    else if (srv.switch_state) |sw|
+        model_switch.modelIds(sw)
+    else
+        srv.config.model_ids;
     try o.put(a, "data", .{ .array = try entries(srv, a, ids) });
     return .{ .object = o };
 }

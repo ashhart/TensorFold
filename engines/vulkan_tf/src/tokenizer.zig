@@ -99,15 +99,13 @@ pub const Tokenizer = struct {
         }
         if (max_id > max_vocab_size) return error.InvalidTokenizer;
 
-        const has_meta_marker = std.mem.indexOf(u8, raw, "\"Metaspace\"") != null;
-        const has_sp_space = std.mem.indexOf(u8, raw, "\xE2\x96\x81") != null;
-        const has_byte_level = std.mem.indexOf(u8, raw, "\"ByteLevel\"") != null;
+        const is_metaspace = try usesMetaspace(a, root, vocab_obj);
 
         var tok = Tokenizer{
             .a = a,
             .vocab_size = max_id,
             .max_digit_run = if (std.mem.indexOf(u8, raw, "\\p{N}{1,3}") != null) 3 else 1,
-            .is_metaspace = has_meta_marker or (has_sp_space and !has_byte_level),
+            .is_metaspace = is_metaspace,
             .id_to_bytes = try a.alloc([]u8, max_id),
         };
         for (tok.id_to_bytes) |*slot| slot.* = &.{};
@@ -395,6 +393,32 @@ pub const testAppendGgufStr = @import("tokenizer_test.zig").testAppendGgufStr;
 test {
     _ = @import("tokenizer_test.zig");
 }
+
+fn usesMetaspace(a: std.mem.Allocator, root: std.json.ObjectMap, vocab: std.json.ObjectMap) !bool {
+    var pending: std.ArrayList(std.json.Value) = .empty;
+    defer pending.deinit(a);
+    var byte_level = false;
+    inline for (.{ "pre_tokenizer", "decoder" }, .{ "pretokenizers", "decoders" }) |field, sequence| {
+        if (root.get(field)) |component| try pending.append(a, component);
+        while (pending.pop()) |value| {
+            const obj = jsonObj(value) orelse continue;
+            const kind = jsonStr(obj.get("type")) orelse continue;
+            if (std.mem.eql(u8, kind, "Metaspace")) return true;
+            if (std.mem.eql(u8, kind, "ByteLevel")) byte_level = true;
+            if (!std.mem.eql(u8, kind, "Sequence")) continue;
+            const children = obj.get(sequence) orelse continue;
+            if (children == .array) try pending.appendSlice(a, children.array.items);
+        }
+    }
+    if (byte_level) return false;
+
+    // SentencePiece exports can omit both components and store the space marker only in the vocabulary.
+    for (vocab.keys()) |piece| {
+        if (std.mem.indexOf(u8, piece, "▁") != null) return true;
+    }
+    return false;
+}
+
 pub fn jsonObj(v: ?std.json.Value) ?std.json.ObjectMap {
     const x = v orelse return null;
     return if (x == .object) x.object else null;

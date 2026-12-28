@@ -1,6 +1,10 @@
 //! Ed25519 signed JSON execution receipts for exact agent hibernation, thawing, and COW branch forks.
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+
+/// 2^64 as f64: a rounded value must stay below it before `@intFromFloat` to u64.
+const u64_bound: f64 = 18446744073709551616.0;
 
 pub const Ed25519 = std.crypto.sign.Ed25519;
 pub const domain = "tensorfold-hibernation-receipt-v1\n";
@@ -65,13 +69,23 @@ pub fn ratioE6(uncompressed: u64, compressed: u64) u64 {
 /// Converts a non-negative finite float temperature to fixed 1e6 integer units for canonical signing.
 pub fn floatToE6(v: f64) u64 {
     if (!std.math.isFinite(v) or v <= 0.0) return 0;
-    return @intFromFloat(@round(v * 1_000_000.0));
+    const scaled = @round(v * 1_000_000.0);
+    if (!(scaled < u64_bound)) return std.math.maxInt(u64);
+    return @intFromFloat(scaled);
+}
+
+/// `v * scale` rounded to u64, or null when `v` is NaN, infinite, negative or the result leaves u64.
+pub fn scaledU64(v: f64, scale: f64) ?u64 {
+    if (!std.math.isFinite(v) or v < 0.0) return null;
+    const scaled = @round(v * scale);
+    if (!std.math.isFinite(scaled) or !(scaled < u64_bound)) return null;
+    return @intFromFloat(scaled);
 }
 
 /// Loads an Ed25519 signing key from a 32-byte raw or 64-hex seed file, or generates and saves a fresh key.
 pub fn loadOrCreateKeyPair(gpa: Allocator, io: std.Io, key_path: ?[]const u8) !Ed25519.KeyPair {
     const path = key_path orelse return Ed25519.KeyPair.generate(io);
-    if (std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(256))) |raw| {
+    if (readKeyFile(io, gpa, path)) |raw| {
         defer gpa.free(raw);
         const trimmed = std.mem.trim(u8, raw, " \t\r\n");
         var seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
@@ -88,11 +102,27 @@ pub fn loadOrCreateKeyPair(gpa: Allocator, io: std.Io, key_path: ?[]const u8) !E
             const kp = Ed25519.KeyPair.generate(io);
             const seed = kp.secret_key.seed();
             const hex = std.fmt.bytesToHex(seed, .lower);
-            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = &hex });
+            var f = try std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true, .permissions = key_permissions });
+            defer f.close(io);
+            try f.writeStreamingAll(io, &hex);
             return kp;
         },
         else => return err,
     }
+}
+
+/// A new key file is owner read and write only (0o600) where the platform has POSIX modes.
+const key_permissions: std.Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
+
+/// The key file's bytes, never through a final symlink.
+fn readKeyFile(io: std.Io, gpa: Allocator, path: []const u8) ![]u8 {
+    var f = try std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false, .allow_directory = false });
+    defer f.close(io);
+    var r = f.reader(io, &.{});
+    return r.interface.allocRemaining(gpa, .limited(256)) catch |e| switch (e) {
+        error.ReadFailed => r.err.?,
+        else => |x| x,
+    };
 }
 
 fn appendCanonicalMessage(gpa: Allocator, out: *std.ArrayList(u8), f: ReceiptFields, pub_key: [32]u8) !void {
@@ -288,8 +318,7 @@ fn parseScaledDecimal(obj: std.json.ObjectMap, key: []const u8, scale: f64) Veri
         .integer => |i| @floatFromInt(i),
         else => return error.InvalidReceiptJson,
     };
-    if (!std.math.isFinite(f) or f < 0.0) return error.InvalidReceiptJson;
-    return @intFromFloat(@round(f * scale));
+    return scaledU64(f, scale) orelse error.InvalidReceiptJson;
 }
 
 /// Strictly verifies a signed JSON hibernation receipt with Ed25519 `verifyStrict` over every bound field.

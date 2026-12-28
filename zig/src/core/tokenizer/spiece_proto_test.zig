@@ -39,6 +39,29 @@ test "a synthetic model parses its pieces, trainer and normalizer exactly" {
     try std.testing.expect(parsed.normalizer.add_dummy_prefix and parsed.normalizer.escape_whitespaces);
 }
 
+test "split SentencePiece specs keep omitted fields and replace explicit ones" {
+    const a = std.testing.allocator;
+    const first = try spiece.buildModel(a, &.{.{ .text = "a" }}, .{
+        .model_type = 2,
+        .byte_fallback = true,
+    }, .{
+        .add_dummy_prefix = false,
+        .remove_extra_whitespaces = false,
+    });
+    defer a.free(first);
+    const trainer = "\x12\x03\x98\x02\x00"; // byte_fallback = false
+    const normalizer = "\x1a\x02\x20\x01"; // remove_extra_whitespaces = true
+    const bytes = try std.mem.concat(a, u8, &.{ first, trainer, normalizer });
+    defer a.free(bytes);
+    const parsed = try proto.parse(a, bytes);
+    defer parsed.deinit(a);
+    try std.testing.expectEqual(@as(u8, 2), parsed.trainer.model_type);
+    try std.testing.expect(!parsed.trainer.byte_fallback);
+    try std.testing.expect(!parsed.normalizer.add_dummy_prefix);
+    try std.testing.expect(parsed.normalizer.remove_extra_whitespaces);
+    try std.testing.expectError(error.UnsupportedModel, tokenizer.parseSpiece(a, bytes));
+}
+
 test "a parsed model tokenizes through the tokenizer with its charsmap, bytes and Metaspace" {
     const a = std.testing.allocator;
     const entries = [_]fixture.Entry{.{ .key = "Ａ", .text = "A" }};

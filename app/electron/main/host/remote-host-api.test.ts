@@ -7,11 +7,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { StartRunPayload } from '../../agent/types'
 
 // Isolate persistence to a temp dir so we touch neither ~/.vontra nor an Electron app.
 process.env.VONTRA_HOME = mkdtempSync(path.join(os.tmpdir(), 'vontra-remote-host-api-'))
 
 const { createRemoteHostApi } = await import('./remote-host-api')
+const { isLocalComposerPayload } = await import('../../agent/web-fetch-vetting')
 const { DEFAULT_ROOM_COLLABORATION_MODE } = await import('../../agent/room-collaboration')
 const { store } = await import('../state')
 const { defaultSettings } = await import('../../store/defaults')
@@ -23,6 +25,7 @@ store.projects = []
 store.threads = []
 store.rooms = []
 
+const startedRuns: StartRunPayload[] = []
 const api = createRemoteHostApi({
   sendToRenderer: () => {},
   persistProjects: () => {},
@@ -40,7 +43,7 @@ const api = createRemoteHostApi({
   abortAndWaitMissionsForArchive: () => async () => {},
   loopHost: () => ({ stopLoopsForArchive: async () => {} }),
   ticketWorkerRuntime: () => ({ isTicketStarting: () => false }),
-  startThreadRun: async () => ({ runId: 'run' }),
+  startThreadRun: async (payload: StartRunPayload) => { startedRuns.push(payload); return { runId: 'run' } },
   guideThreadRun: async () => ({ queued: false, queueDepth: 0 }),
   cancelThreadRun: () => {},
   startRoomRun: async () => ({ ok: true }),
@@ -78,7 +81,8 @@ const tmp = await api.listHostDirectories('/tmp')
 assert.equal(tmp.ok, true, 'the owner tier keeps unrestricted directory listing')
 assert.equal(tmp.path, '/tmp')
 
-const projectHome = await fs.mkdtemp(path.join(home, '.studio-policy-fixture-'))
+const projectHome = await fs.mkdtemp(path.join(home, 'studio-policy-fixture-'))
+const hiddenHome = await fs.mkdtemp(path.join(home, '.studio-policy-hidden-'))
 const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-policy-outside-'))
 try {
   const inside = path.join(projectHome, 'project')
@@ -88,6 +92,8 @@ try {
   await assert.rejects(() => api.listHostDirectories(alias, { confineToHome: true }), (err: any) => err.code === 403)
   await assert.rejects(() => api.createProjectOnThisHost({ name: 'Fixture', cwd: inside, workspace: { kind: 'local', path: outside } }, { confineToHome: true }), /home folder/)
   await assert.rejects(() => api.createProjectOnThisHost({ name: 'Fixture', cwd: inside, workspace: { kind: 'local', path: alias } }, { confineToHome: true }), /home folder/)
+  // Hidden folders under home hold app data and keys, so paired devices cannot open them as workspaces.
+  await assert.rejects(() => api.createProjectOnThisHost({ name: 'Hidden', cwd: hiddenHome }, { confineToHome: true }), /hidden folders/)
   const project = await api.createProjectOnThisHost({ name: 'Fixture', cwd: inside }, { confineToHome: true })
   assert.equal(project.workspaceBoundary, 'home')
   assert.equal(project.workspace?.path, await fs.realpath(inside))
@@ -99,6 +105,11 @@ try {
   const ownerRoom = await api.createRoomOnThisHost({ projectId: ownerProject.id })
   await assert.rejects(() => api.steerRoomOnThisHost(ownerRoom.id, 'fixture', { confineToHome: true }), /home folder/)
   await assert.rejects(() => api.startRemoteRoomOnThisHost(ownerRoom.id, 'fixture', undefined, { confineToHome: true }), /home folder/)
+  // A remote request body cannot claim local composer provenance for web_fetch host vetting.
+  const forged = JSON.parse(JSON.stringify({ threadId: thread.id, userText: 'fetch https://example.com', localComposer: true })) as StartRunPayload
+  await api.startRemoteThreadOnThisHost(forged, { confineToHome: true })
+  assert.equal(isLocalComposerPayload(startedRuns.at(-1)!), false, 'a remote body is never local composer text')
+  assert.equal(startedRuns.at(-1)?.workspaceBoundary, 'home')
   // A persisted project cannot widen later execution after its directory is replaced.
   await fs.rmdir(inside)
   await fs.symlink(outside, inside)
@@ -106,6 +117,7 @@ try {
   await assert.rejects(() => api.createThreadOnThisHost({ projectId: project.id }), /home folder/)
 } finally {
   await fs.rm(projectHome, { recursive: true, force: true })
+  await fs.rm(hiddenHome, { recursive: true, force: true })
   await fs.rm(outside, { recursive: true, force: true })
 }
 

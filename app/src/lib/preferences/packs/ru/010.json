@@ -136,7 +136,7 @@
   "This model is unavailable. Check Models or this bot’s configuration; your draft is still here.": "Модель недоступна. Проверьте раздел «Модели» или настройки бота; черновик остаётся здесь.",
   "This needs granted Calendar write access and a calendar where your account is an owner or writer.": "Нужны право записи календаря и календарь, где ваша запись — владелец или редактор.",
   "This new profile takes effect when you choose Save &amp; apply.": "Новый профиль вступит в силу после «Сохранить и применить».",
-  "This page is served by a TensorFold host. Paste a pairing link or code from the host&rsquo;s": "Эту страницу обслуживает хост TensorFold. Вставьте ссылку или код сопряжения из его",
+  "This page is served by a TensorFold host. Paste a pairing link or code from the host’s": "Эту страницу обслуживает хост TensorFold. Вставьте ссылку или код сопряжения из его",
   "This project is local-only, but no local providers are configured.": "Проект только локальный, но локальные провайдеры не настроены.",
   "This project is marked for Orchestrator execution. Remote rooms and missions use the selected host when remote routing is enabled.": "Проект настроен на Orchestrator. Удалённые комнаты и миссии используют выбранный хост при включённой удалённой маршрутизации.",
   "This records your review; it never resends a message or repeats an action.": "Записывает вашу проверку; никогда не отправляет сообщение и не повторяет действие.",

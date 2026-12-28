@@ -36,6 +36,7 @@ import { recordPreTurnCheckpoint, resolveThreadRunCwd, assertSshThreadTransportS
 import { createThreadRouteRunner, type ThreadRouteContext, type ThreadRunReview } from './thread-run-execution'
 import { settleThreadExecution } from './thread-run-settlement'
 import { botRunReasoningEffort } from '../../../shared/bot-reasoning'
+import { isLocalComposerPayload } from '../../agent/web-fetch-vetting'
 
 export interface ThreadRunSupport extends Pick<ThreadRuntime,
   'addThreadNotice' | 'applyEventToThread' | 'drainThreadCues' | 'waitForThreadCue' |
@@ -267,7 +268,7 @@ export function createThreadRunStarter(deps: ThreadRuntimeDeps, support: ThreadR
     if (quotes.length && provider.transport && provider.transport !== 'chat-completions') throw new Error('Quoted replies need a model using the TensorFold chat API.')
     resolveMessageQuotes(thread, quotes)
     const userContent = buildUserContent(payload.userText, attachments, quotes)
-    const userItem = { id: randomUUID(), kind: 'user' as const, apiMessageRef: apiUserMessageRef(thread.apiMessages, userContent, thread.compactions?.length ?? 0), memorySource: payload.sourceThreadKey ? 'external' as const : 'user' as const, text: payload.userText, attachments, ...(quotes.length ? { quotedMessages: quotes } : {}), createdAt: Date.now() }
+    const userItem = { id: randomUUID(), kind: 'user' as const, apiMessageRef: apiUserMessageRef(thread.apiMessages, userContent, thread.compactions?.length ?? 0), memorySource: payload.sourceThreadKey ? 'external' as const : 'user' as const, text: payload.userText, attachments, ...(quotes.length ? { quotedMessages: quotes } : {}), ...(isLocalComposerPayload(payload) && !payload.sourceThreadKey ? { localComposer: true as const } : {}), createdAt: Date.now() }
     thread.timeline.push(userItem)
     thread.apiMessages.push({ role: 'user', content: userContent })
     thread.status = 'running'

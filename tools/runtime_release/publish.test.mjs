@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +10,8 @@ import { fixture, keys, release } from './fixtures.mjs';
 import { hash, signCatalog, trust } from './crypto.mjs';
 import { mergeCatalog, preserve, verifyCatalog } from './contract.mjs';
 import { prepare, verifyPrepared } from './prepare.mjs';
-import { publish } from './publish.mjs';
+import { publish, upload } from './publish.mjs';
+import { childEnv, takeSigningKey } from './secrets.mjs';
 
 async function world() {
   const key = keys(), root = await mkdtemp(path.join(tmpdir(), 'tf-publication-fixture-'));
@@ -117,5 +118,45 @@ test('wrong signatures, missing assets and altered prepared files stop before pu
     await writeFile(path.join(second, 'package.json'), JSON.stringify(pkg));
     await assert.rejects(publish(second, f.publishing));
     assert.deepEqual(f.writes, []);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+test('python children never see the signing key or the GitHub token', async () => {
+  const f = await world(), shim = await mkdtemp(path.join(tmpdir(), 'tf-env-shim-')), log = path.join(shim, 'env.txt');
+  const real = execFileSync('sh', ['-c', 'command -v python3']).toString().trim();
+  await writeFile(path.join(shim, 'python3'), `#!/bin/sh\nenv >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const saved = ['PATH', 'GH_TOKEN', 'TF_RUNTIME_SIGNING_KEY'].map(name => [name, process.env[name]]);
+  process.env.PATH = `${shim}:${process.env.PATH}`; process.env.GH_TOKEN = 'token-sentinel';
+  try {
+    await prepare('v1.2.4', f.candidate, f.options);
+    process.env.TF_RUNTIME_SIGNING_KEY = 'key-sentinel';
+    assert.equal((await publish(f.candidate, f.publishing)).state, 'published');
+    const seen = await readFile(log, 'utf8');
+    assert.match(seen, /^PATH=/m);
+    assert.doesNotMatch(seen, /sentinel/);
+  } finally {
+    for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    await rm(f.root, { recursive: true, force: true }); await rm(shim, { recursive: true, force: true });
+  }
+});
+test('the key leaves the environment at start and the upload job refuses one', () => {
+  const env = { TF_RUNTIME_SIGNING_KEY: 'pem', GH_TOKEN: 't', PATH: '/bin' };
+  assert.equal(takeSigningKey(env), 'pem');
+  assert.equal('TF_RUNTIME_SIGNING_KEY' in env, false);
+  assert.deepEqual(childEnv(env), { PATH: '/bin' });
+  const script = fileURLToPath(new URL('./publish.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, path.join(tmpdir(), 'tf-absent-candidate'), '--upload'],
+    { env: { PATH: process.env.PATH, TF_RUNTIME_SIGNING_KEY: 'pem' }, encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /must not receive the signing key/);
+});
+test('the signing job signs only an asset the upload job already published', async () => {
+  const f = await world();
+  try {
+    await prepare('v1.2.4', f.candidate, f.options);
+    await assert.rejects(publish(f.candidate, { ...f.publishing, uploadAsset: false }), /absent/);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(await upload(f.candidate, f.publishing), { state: 'uploaded', version: '1.2.4', uploaded: true });
+    assert.equal((await publish(f.candidate, { ...f.publishing, uploadAsset: false })).state, 'published');
+    assert.deepEqual(f.writes, ['asset', 'feed']);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });

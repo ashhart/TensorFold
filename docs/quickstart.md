@@ -13,45 +13,34 @@ Install with Homebrew (creates `tensorfold` and `tensorfold-native` on `PATH`):
 brew install ashhart/tensorfold/tensorfold
 ```
 
-Or download, verify, extract, and symlink the signed macOS release archive onto `PATH`:
+Or install the signed macOS release archive with the signature-verifying installer:
 
 ```sh
-sh -c 'set -e
-V=1.4.4
-P=macos-arm64
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz"
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$P.tar.gz.sha256"
-shasum -a 256 -c "tensorfold-$V-$P.tar.gz.sha256"
-tar -xzf "tensorfold-$V-$P.tar.gz"
-mkdir -p "$HOME/.local/bin"
-ln -sf "$PWD/tensorfold-$V-$P/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"
-"$PWD/tensorfold-$V-$P/bin/tensorfold-native" start --check'
+V=1.5.0
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
+tensorfold start --check
 ```
 
-Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc` so future terminals find `tensorfold` automatically.
+The installer verifies the Ed25519 signature on the release's `.sha256` file with the TensorFold release key before it
+trusts that file's SHA-256, then checks the archive against it before extracting. The Ed25519 signature is the integrity
+control: `shasum -a 256 -c` on a `.sha256` file fetched beside the archive only catches a damaged download, not a
+replaced one. `--modify-path` adds the install directory to your shell profile; leave it out to edit `~/.zshrc` or
+`~/.bashrc` yourself.
 
 ### Linux with an NVIDIA GPU
 
 Needs glibc 2.28 or newer and NVIDIA driver R580 or newer (CUDA 13.0). See [platform setup](run-guide.md#platform-setup)
-for archive requirements.
+for archive requirements. The same installer picks the `linux-x86_64` or `linux-aarch64` archive and verifies its
+Ed25519 signature and SHA-256 before extracting:
 
 ```sh
-sh -c 'set -e
-V=1.4.4
-case "$(uname -m)" in
-  aarch64|arm64) PLATFORM=linux-aarch64 ;;
-  x86_64) PLATFORM=linux-x86_64 ;;
-  *) echo "No release archive for this CPU" >&2; exit 1 ;;
-esac
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz"
-curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz.sha256"
-sha256sum -c "tensorfold-$V-$PLATFORM.tar.gz.sha256"
-tar -xzf "tensorfold-$V-$PLATFORM.tar.gz"
-mkdir -p "$HOME/.local/bin"
-ln -sf "$PWD/tensorfold-$V-$PLATFORM/bin/tensorfold-native" "$HOME/.local/bin/tensorfold"
-"$PWD/tensorfold-$V-$PLATFORM/bin/tensorfold-native" start --check'
+V=1.5.0
+curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
+sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
+tensorfold start --check
 ```
 
 ### Linux with an AMD GPU (ROCm / HIP)

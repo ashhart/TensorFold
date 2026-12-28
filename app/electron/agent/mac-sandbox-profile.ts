@@ -124,16 +124,19 @@ export function sandboxProfileAllowsNetwork(profile: SandboxProfileId, override?
 // The global network toggle only applies to commands already classified as network-bearing.
 export function taskSandboxNetworkOverride(profile: SandboxProfileId, enabled: boolean | undefined, command?: string): boolean | undefined {
   if (profile === 'package-install') {
-    return command === undefined || isStandalonePackageInstallCommand(command) ? true : false
+    // The user's network toggle still decides; it opens network only for a standalone install command.
+    return enabled === true && (command === undefined || isStandalonePackageInstallCommand(command))
   }
   if (profile === 'network-fetch') return enabled === true
   return undefined
 }
 
-export function macSandboxProfile(cwd: string, profileOrNetwork: SandboxProfileId | boolean = 'build-test', extraReadRoots: Array<string | null | undefined> = [], allowNetworkOverride?: boolean): string {
+export function macSandboxProfile(cwd: string, profileOrNetwork: SandboxProfileId | boolean = 'build-test', extraReadRoots: Array<string | null | undefined> = [], allowNetworkOverride?: boolean, privateTmp?: string | null): string {
   const profile = typeof profileOrNetwork === 'boolean' ? (profileOrNetwork ? 'network-fetch' : 'build-test') : profileOrNetwork
   const definition = SANDBOX_PROFILES[profile]
   const allowNetwork = allowNetworkOverride ?? definition.allowNetwork
+  // With a per-run temp dir, the shared user temp dirs are neither readable nor writable (xcrun's cache excepted).
+  const sharedTmp = privateTmp ? [privateTmp] : [os.tmpdir(), process.env.TMPDIR, darwinUserTempDir()]
   const readRoots = uniqueExistingPaths([
     cwd,
     '/bin',
@@ -149,17 +152,14 @@ export function macSandboxProfile(cwd: string, profileOrNetwork: SandboxProfileI
     '/usr/local',
     // /usr/bin/git, make, clang… are xcrun shims that load from the selected developer dir.
     developerDir(),
-    os.tmpdir(),
-    process.env.TMPDIR,
-    darwinUserTempDir(),
+    ...sharedTmp,
     ...extraReadRoots,
   ])
   const writeRoots = uniqueExistingPaths([
     ...(definition.allowCwdWrite ? [cwd] : []),
-    os.tmpdir(),
-    process.env.TMPDIR,
-    darwinUserTempDir(),
+    ...sharedTmp,
   ])
+  const xcrunCache = privateTmp ? xcrunCacheRules() : ''
   const readRules = readRoots.map((root) => `(subpath ${sbplString(root)})`).join('\n      ')
   const writeRules = writeRoots.map((root) => `(subpath ${sbplString(root)})`).join('\n      ')
   // Deny network-adjacent mach services after the broad lookup allowance, preserving runtime and compiler access.
@@ -194,26 +194,54 @@ export function macSandboxProfile(cwd: string, profileOrNetwork: SandboxProfileI
       (literal "/dev/urandom"))
 (allow file-write*
       ${writeRules}
-      (literal "/dev/null"))${definition.allowCwdWrite ? gitControlWriteDeny(cwd) : ''}${machNetworkDeny}
+      (literal "/dev/null"))${xcrunCache}${definition.allowCwdWrite ? gitControlWriteDeny(cwd) : ''}${machNetworkDeny}
 ${allowNetwork ? '(allow network*)' : ''}`
 }
 
-// Deny git control-file writes at any depth because host-side git runs outside the sandbox.
+// Git data a sandboxed commit or checkout writes; nothing here is read back as config, hooks or pointers.
+const GIT_DATA_DIRS = ['objects', 'refs', 'logs']
+const GIT_DATA_FILES = ['index', 'index.lock', 'HEAD', 'HEAD.lock', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'COMMIT_EDITMSG', 'packed-refs', 'packed-refs.lock']
+// Object alternates would point host git at object stores outside the workspace.
+const GIT_ALTERNATES = ['objects/info/alternates', 'objects/info/http-alternates']
+
+// Host-side git runs outside the sandbox, so every .git entry is read-only except the data paths above.
 export function gitControlWriteDeny(cwd: string): string {
   let root: string
   try { root = realpathSync(path.resolve(cwd)) } catch { return '' }
-  const literal = `
-      (literal ${sbplString(path.join(root, '.git'))})
-      (subpath ${sbplString(path.join(root, '.git', 'config'))})
-      (subpath ${sbplString(path.join(root, '.git', 'config.worktree'))})
-      (subpath ${sbplString(path.join(root, '.git', 'hooks'))})
-      (subpath ${sbplString(path.join(root, '.git', 'info'))})`
+  const gitDir = path.join(root, '.git')
+  const allow = [
+    ...GIT_DATA_DIRS.map((dir) => `(subpath ${sbplString(path.join(gitDir, dir))})`),
+    ...GIT_DATA_FILES.map((file) => `(literal ${sbplString(path.join(gitDir, file))})`),
+  ]
+  const reDeny = GIT_ALTERNATES.map((file) => `(literal ${sbplString(path.join(gitDir, file))})`)
   // A quote would end the #"..." literal; such a root keeps the top-level rules only.
-  const nested = root.includes('"') ? '' : `
-      (regex #"^${sbplRegexEscape(root)}/.+/\\.git$")
-      (regex #"^${sbplRegexEscape(root)}/(.+/)?\\.git/(config|config\\.worktree|hooks|info|modules/.+/(config|hooks|info))(/.*)?$")`
+  const escaped = sbplRegexEscape(root)
+  const nestedPrefix = `^${escaped}/(.+/)?\\.git/(modules/[^/]+/)*`
+  const nestedDeny = root.includes('"') ? '' : `
+      (regex #"^${escaped}/.+/\\.git(/.*)?$")`
+  const nestedAllow = root.includes('"') ? '' : `
+      (regex #"${nestedPrefix}(${GIT_DATA_DIRS.join('|')})(/.*)?$")
+      (regex #"${nestedPrefix}(${GIT_DATA_FILES.map(sbplRegexEscape).join('|')})$")`
+  const nestedReDeny = root.includes('"') ? '' : `
+      (regex #"${nestedPrefix}objects/info/(http-)?alternates$")
+      (regex #"^${escaped}/.+/\\.git$")`
+  // Later SBPL rules win: deny the trees, re-allow data paths, then deny alternates and nested .git entries again.
   return `
-(deny file-write*${literal}${nested})`
+(deny file-write*
+      (subpath ${sbplString(gitDir)})${nestedDeny})
+(allow file-write*
+      ${allow.join('\n      ')}${nestedAllow})
+(deny file-write*
+      ${reDeny.join('\n      ')}${nestedReDeny})`
+}
+
+// xcrun caches its lookups in the shared user temp dir; only those cache files stay writable there.
+function xcrunCacheRules(): string {
+  const dirs = uniqueExistingPaths([os.tmpdir(), process.env.TMPDIR, darwinUserTempDir()]).filter((dir) => !dir.includes('"'))
+  if (!dirs.length) return ''
+  return `
+(allow file-read* file-write*
+      ${dirs.map((dir) => `(regex #"^${sbplRegexEscape(dir)}/xcrun_db[^/]*$")`).join('\n      ')})`
 }
 
 let cachedDeveloperDir: string | null | undefined

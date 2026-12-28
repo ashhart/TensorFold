@@ -4,6 +4,59 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: merge repeated `trainer_spec` and `normalizer_spec` records when parsing SentencePiece ModelProto files so later records update only the fields they set and BPE models are not misread as Unigram (#12326). Thanks to @joshuaswarren.
+
+- CUDA: enable embedded MTP speculative decode for Qwen4-35B-A3B (`--tp 1/2/4`) and Flash Next 125B (`--tp 4`) NVFP4 on `sm_70`, refusing external `--drafter` and `--mtp-drafts` (#7665). Thanks to @jkyamog.
+
+- Vulkan: a tokenizer.json vocabulary piece named `Metaspace` no longer switches a ByteLevel tokenizer into SentencePiece mode; the mode comes from the pre-tokenizer and decoder types, including sequences (#12323). Thanks to @joshuaswarren.
+
+- Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
+
+- Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
+
+- CUDA graphs: when the device runs out of memory during a capture, drop the graphs unused for longest and try once more, and pause new captures after a failed one instead of turning graphs off for the rest of the run (#12200). Thanks to @nvmmonkey.
+
+- Server: gate `/v1/sessions/*` behind opt-in `--session-dir` with validated names, explicit `[admin]` scope, exclusive `0600` no-symlink I/O, and `--confidential` refusal; close connections on unread request bodies, trim framing headers with RFC 9110 OWS only, and bound receipt float conversions.
+
+- Desktop app: pin the bundled macOS ARM64 engine manifest to `1.5.0` and admit `1.5.0` benchmark receipts while keeping `1.2.8` receipts readable.
+
+- SiOQ v0.9.8 kernels: add shared Metal, CUDA and HIP kernels (HI6_LUT64, HI6 uniform, HSQ4-G16, FWHT-128 quantization and ReSET helpers) with Gate 1-5 contract coverage, including Volta sm_70 HSQ4 records; no serving path calls them yet (#11007). Thanks to @gilby.
+
+- qmmf: pack BF16 weights tile by tile across host threads (#12302). Thanks to @lotar.
+
+- Vulkan: use the sampling seed once per stream (#12304). Thanks to @joshuaswarren.
+
+- pdl: cover the router and qmmf kernels in the SASS fixtures (#12301). Thanks to @lotar.
+
+- Qwen4 CUDA DFlash2: detect FITQ target checkpoints at drafter startup and skip the incompatible host lm_head borrow (#12043). Thanks to @abliter8-ai.
+
+- Desktop app: harden workspace git environment overrides, macOS sandbox `.git` and private temp isolation, paired-device redaction/scope/provenance, Slack token URL checks, full local-memory and recovery-copy purge, MCP auto-connect confirmation, sandboxed loop verification, signed update freshness/pruning, and UI confirmation dialogs.
+
+- vulkan: check the affine layout before reusing QK4 tiles (#12295). Thanks to @joshuaswarren.
+
+- **GGUF (CPU)**: Project 16 quantized affine rows per vector batch with bit-identical output across all quantized formats (#12022). Thanks to @joshuaswarren.
+
+- server: add the opt-in SiOQ-Switch multi-model scheduler for `.sioq` checkpoints (`TF_SIOQ_SWITCH=1` with `--allow-switch`), with routing-cost, stats, config and bounded prefetch routes; when unset or `0`, serving, routes and auth are unchanged (#10998). Thanks to @gilby.
+- Lanes: hold only each conversation's newest idle-only warm pass, and at most 32 in all, so warm passes queued under steady traffic stay memory-bounded (#12161, Fixes #12160). Thanks to @laidick.
+
+- **Server (Agent Sessions)**: Automatically park idle agent sessions at turn boundaries and resume them bit-exactly (#11964).
+
+- **CUDA & static checks**: add `pr_check` CUDA device-0, static-cache, and 32-bit index safety gate with allowlist and unit tests.
+
+- **Muse Glimmer (Metal 4 NAX):** Add 0-ULP direct-device-KV FlashAttention prefill (#10962).
+
+- qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
+
+- GLM CUDA: test that MXFP8 rows widened to bf16 multiply by their block scale at scales 2.0 and 0.5 (#12213). Thanks to @Bizuayeu.
+
+- Metal flash EXL3 prefill: process 1,024-token prompt chunks and stage the next chunk's lookup rows while the GPU runs, preserving exact windows and cache identity (#12192). Thanks to @ajensenwaud.
+
+- Ling Metal: run TFQ6 packs (6-bit dense matrices, 2.5-bit routed experts with FP32 block sums), mapped without a copy; BF16 and FP8 checkpoints take their existing paths, and `--speed-up` with a pack is refused (#12153). Thanks to @spavlenko.
+
+- fix(ling/metal): unwind partially constructed Metal pipelines in `Bf16NaxPipes.load` and `initKernels` on init error and add host leak tests (`test-ling-metal-init-host`) (#12266). Thanks to @cantkow.
+
+- cuda: serve Qwen4-35B-A3B NVFP4 on sm_70 at --tp 1/2/4 (#7663). Thanks to @jkyamog.
+
 - Metal flash context index: screen candidate blocks past 8K tokens on Apple tensor units and rescore survivors with the portable kernel for exact group selection (#12191). Thanks to @ajensenwaud.
 
 - Muse Glimmer CUDA: with ModelOpt NVFP4 weights, the prompt cache no longer keeps reply-end snapshots that hold decoded rows, so a continued conversation gives the same greedy reply as a cold run; the prompt (and a reply still waiting on its first token) stays reusable, and other weight formats are unchanged (#12252). Thanks to @kelchm.
@@ -62,9 +115,13 @@ fix(dist,metal): target macOS 26.2 for Metal 4.0 cooperative-input metallibs (fi
 
 - perf(lanes): find suffix-graft candidates in one shared scan of the context instead of one scan per match length, stopping at the proposal cap as before; proposals are unchanged (11.2x-13.1x at 65,536 tokens with the default match length of 8) (#12152). Thanks to @joshuaswarren.
 
+- CUDA: one-row launches of TFQ v6 A8 experts run gate and up side by side in one block where a GB10's 48 SMs take every block at once, each asking for its next weights ahead; GLM-5.4 decodes 10% faster on three GB10s and the output is unchanged (#12229).
+
 - CI perf golden: a receipt whose checkpoint has no golden token hashes, or an entry that lists no prompt, now gets no `ci/perf-golden-hash` status and is named in the workflow log instead of turning red; broken receipts and hash mismatches stay red, and green still needs every receipt compared (#12207). Thanks to @Bizuayeu.
 
 - GLM on CUDA: a prompt chunk's TFQ v6 experts transform and quantize each input once, not once for every 128 outputs; GLM-5.4's prompts are 14 to 16% faster on three GB10s and the output is unchanged (#12232).
+
+- dsv41/tp: enable bit-exact mHC tail, deferred coefficients, and DSpark split attention on `release_fp8`, add slim `KG=8` MXFP4 decode MoE tiles with active-warp `rel_group` launch bounds, and allow chunked four-rank RoCE relay `allGatherV` when `slot_bytes` fits `TF_TP_ROCE_RELAY_MAX_KB` (#12237).
 
 ## 1.5.0
 

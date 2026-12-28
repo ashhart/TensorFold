@@ -74,12 +74,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  upload:
     needs: prepare
-    if: needs.prepare.outputs.state != 'current'
+    if: needs.prepare.outputs.state == 'prepared'
     runs-on: ubuntu-24.04
-    environment: runtime-release
     timeout-minutes: 15
+    # the only job with a write token; it never receives the signing key
     permissions:
       contents: write
     steps:
@@ -97,7 +97,43 @@ jobs:
         with:
           name: verified-desktop-runtime
           path: ${{ runner.temp }}/runtime-candidate/
-      - name: Reverify, publish immutable runtime, sign feed and verify live discovery
+      - name: Reverify and upload the immutable runtime asset without the signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            if node tools/runtime_release/publish.mjs "$RUNNER_TEMP/runtime-candidate" --upload; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 15
+          done
+
+  publish:
+    needs: [prepare, upload]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.state != 'current' &&
+      (needs.upload.result == 'success' || needs.upload.result == 'skipped')
+    runs-on: ubuntu-24.04
+    environment: runtime-release
+    timeout-minutes: 15
+    # the signing job reads releases with a read-only token and writes only the signed feed
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-desktop-runtime
+          path: ${{ runner.temp }}/runtime-candidate/
+      - name: Reverify the uploaded runtime, sign the feed and verify live discovery
         env:
           GH_TOKEN: ${{ github.token }}
           TF_RUNTIME_SIGNING_KEY: ${{ secrets.TF_RUNTIME_SIGNING_KEY }}

@@ -212,6 +212,7 @@ pub fn verifyHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
     const step = b.step("test-verify-host", "Bit-exactness seal CLI, diff localization, tamper checks and HTTP");
     step.dependOn(&verify_tests.step);
     test_step.dependOn(step);
+    @import("loader_checks_host.zig").tests(b, test_step); // checkpoint loaders' refusals in all three optimize modes
 }
 
 /// Host tests for `tensorfold prove`: Ed25519 parity receipts over verify seals, Merkle leaves, tamper classes.

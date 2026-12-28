@@ -18,6 +18,7 @@ const Impl = if (myelin_opts.enabled) @import("tf_myelin_server").Handler(struct
 }) else struct {};
 
 fn disabled(conn: *Conn) void {
+    conn.close = true; // the stub reads no body, so unread bytes must not become the next request
     conn.sendJson(404, "{\"error\":\"not_found\"}");
 }
 

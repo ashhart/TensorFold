@@ -572,3 +572,7 @@ test "Qwen4 native host: invalid MTP metadata fails closed before platform open 
     try t.expectEqual(@as(usize, 1), P.opens);
     try t.expect(opened.engine.info().draft_sources.mtp);
 }
+
+test {
+    _ = @import("native_host_metal4_test.zig");
+}

@@ -43,6 +43,54 @@ test "bf16 packing puts each lane's b0 and b1 pairs where the m16n8k16 B fragmen
     try std.testing.expectEqual(@as(u16, 0), out[(((2 * 8 + 1) * 4 + 0) * 32 + 31) * 4]); // row 64 + 8 + 7: padding
 }
 
+/// packBf16's layout as one index formula per output word: the oracle every packing path must match bit for bit.
+pub fn packBf16Oracle(out: []u16, w: []const u16, n: usize, k: usize) void {
+    const group = qmmf.group;
+    for (out, 0..) |*o, i| {
+        const e = i % 4;
+        const lane = (i / 4) % 32;
+        const kt = (i / 128) % 4;
+        const jj = (i / 512) % 8;
+        const tg = i / 4096;
+        const row = (tg / (k / group)) * 64 + jj * 8 + lane / 4;
+        const col = (tg % (k / group)) * group + kt * 16 + 2 * (lane % 4) + (e & 1) + 8 * (e >> 1);
+        o.* = if (row < n) w[row * k + col] else 0;
+    }
+}
+
+// splitmix64 of the word index, top 16 bits kept: no period, so no two rows or tiles hold the same words
+fn mix(i: usize) u64 {
+    var z = @as(u64, i) *% 0x9E3779B97F4A7C15 +% 0x9E3779B97F4A7C15;
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+    return z ^ (z >> 31);
+}
+
+/// Packs a mixed [n, k] with `pack(out, w, n, k, extra...)` and checks every word against packBf16Oracle.
+pub fn expectPackBf16(n: usize, k: usize, pack: anytype, extra: anytype) !void {
+    const gpa = std.testing.allocator;
+    const w = try gpa.alloc(u16, n * k);
+    defer gpa.free(w);
+    for (w, 0..) |*x, i| x.* = @truncate(mix(i) >> 48);
+    const want = try gpa.alloc(u16, (n + 127) / 128 * 128 * k);
+    defer gpa.free(want);
+    const got = try gpa.alloc(u16, want.len);
+    defer gpa.free(got);
+    packBf16Oracle(want, w, n, k);
+    for (got, want) |*g, v| g.* = ~v; // a word the packer skips keeps its complement and fails the compare
+    @call(.auto, pack, .{ got, w, n, k } ++ extra);
+    try std.testing.expectEqualSlices(u16, want, got);
+}
+
+test "bf16 packing matches the serial oracle on empty, odd, threaded and model shapes" {
+    const shapes = [_][2]usize{
+        .{ 0, 64 },    .{ 0, 0 },      .{ 64, 0 },    .{ 1, 64 },     .{ 3, 64 },      .{ 63, 64 },
+        .{ 64, 64 },   .{ 65, 64 },    .{ 70, 128 },  .{ 127, 64 },   .{ 128, 64 },    .{ 129, 128 },
+        .{ 257, 512 }, .{ 1001, 192 }, .{ 65, 4096 }, .{ 1025, 512 }, .{ 3072, 3072 }, .{ 4096, 1024 },
+    };
+    for (shapes) |s| try expectPackBf16(s[0], s[1], packBf16, .{});
+}
+
 test "tile shared bytes, slices and row tiles as the Python host picks them" {
     try std.testing.expectEqual(@as(u32, 25600), sharedBytes(.fp8g, 16));
     try std.testing.expectEqual(@as(u32, 33792), sharedBytes(.fp8g, 32));

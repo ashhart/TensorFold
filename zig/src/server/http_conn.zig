@@ -50,6 +50,7 @@ pub const Conn = struct {
     /// Per request, reset by ``readRequest``.
     close: bool = true,
     response_complete: bool = false,
+    body_read: bool = false, // http_body.read took this request's whole body; Server.dispatch closes otherwise
     version: []const u8 = "HTTP/0.9",
     method: []const u8 = "",
     path: []const u8 = "",
@@ -242,6 +243,7 @@ pub const Conn = struct {
         c.id = null;
         c.counted = false;
         c.response_complete = false;
+        c.body_read = false;
         c.hidden.serial = output.nextSerial();
         c.request_id = "";
         log.requestId("");

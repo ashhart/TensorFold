@@ -469,20 +469,84 @@ pub const Lane = struct {
     }
 };
 
-/// bf16 [n, k] in the BF16 mode's order [npad/64][k/64][8][4][32][4]: n8 tile, k16 step, lane, b0 then b1 halves.
+/// bf16 [n, k] into out, never overlapping w, in BF16 order [npad/64][k/64][8][4][32][4]: n8 tile, k16, lane, b0/b1.
 pub fn packBf16(out: []u16, w: []const u16, n: usize, k: usize) void {
+    const want = out.len / (4096 * pack_grain);
+    const workers = if (want <= 1 or @import("builtin").single_threaded) 1 else @min(want, std.Thread.getCpuCount() catch 1);
+    packBf16Workers(out, w, n, k, workers);
+}
+const pack_workers = 32;
+const pack_grain = 32; // tiles a worker takes at least: 256 KiB of output, so small tensors stay on the caller
+// each 64-row x 64-input tile is a disjoint 4096-word span of out, so workers own contiguous tile ranges
+fn packBf16Workers(out: []u16, w: []const u16, n: usize, k: usize, max_threads: usize) void {
     const npad = (n + 127) / 128 * 128;
     std.debug.assert(out.len == npad * k and w.len == n * k and k % group == 0);
-    for (out, 0..) |*o, i| {
-        const e = i % 4;
-        const lane = (i / 4) % 32;
-        const kt = (i / 128) % 4;
-        const jj = (i / 512) % 8;
-        const tg = i / 4096;
-        const row = (tg / (k / group)) * 64 + jj * 8 + lane / 4;
-        const col = (tg % (k / group)) * group + kt * 16 + 2 * (lane % 4) + (e & 1) + 8 * (e >> 1);
-        o.* = if (row < n) w[row * k + col] else 0;
+    if (out.len == 0) return;
+    const out_lo = @intFromPtr(out.ptr);
+    const out_hi = out_lo + out.len * @sizeOf(u16);
+    const w_lo = @intFromPtr(w.ptr);
+    const w_hi = w_lo + w.len * @sizeOf(u16);
+    std.debug.assert(w.len == 0 or out_hi <= w_lo or w_hi <= out_lo);
+    const workers = @min(std.math.clamp(max_threads, 1, pack_workers), out.len / 4096);
+    var pool: [pack_workers]?std.Thread = @splat(null);
+    for (1..workers) |i| {
+        if (@import("builtin").single_threaded) break;
+        pool[i] = std.Thread.spawn(.{ .stack_size = 1 << 20 }, packBf16Part, .{ out, w, n, k, workers, i }) catch null;
     }
+    packBf16Part(out, w, n, k, workers, 0);
+    for (1..workers) |i| {
+        if (pool[i]) |t| t.join() else packBf16Part(out, w, n, k, workers, i);
+    }
+}
+// end of worker idx's tiles; split as total * (idx + 1) / workers without the product overflowing
+fn tileRangeEnd(total: usize, workers: usize, idx: usize) usize {
+    return total / workers * (idx + 1) + total % workers * (idx + 1) / workers;
+}
+fn packBf16Part(out: []u16, w: []const u16, n: usize, k: usize, workers: usize, idx: usize) void {
+    const kg = k / group;
+    const tiles = out.len / 4096;
+    const from = if (idx == 0) 0 else tileRangeEnd(tiles, workers, idx - 1);
+    for (from..tileRangeEnd(tiles, workers, idx)) |tg| {
+        const t = tg / kg;
+        const col = tg % kg * group;
+        const dst = out[tg * 4096 ..][0..4096];
+        if (t * 64 >= n) {
+            @memset(dst, 0);
+            continue;
+        }
+        var i: usize = 0;
+        for (0..8) |jj| for (0..4) |kt| for (0..8) |lr| {
+            const row = t * 64 + jj * 8 + lr;
+            if (row >= n) {
+                @memset(dst[i..][0..16], 0);
+                i += 16;
+                continue;
+            }
+            const src = w[row * k + col + kt * 16 ..][0..16];
+            for (0..4) |lc| {
+                dst[i..][0..4].* = .{ src[2 * lc], src[2 * lc + 1], src[2 * lc + 8], src[2 * lc + 9] };
+                i += 4;
+            }
+        };
+    }
+}
+
+test "bf16 packing matches the serial oracle across worker counts, and tile ranges cover each total evenly" {
+    const expectPack = @import("qmmf_test.zig").expectPackBf16;
+    for ([_][2]usize{ .{ 257, 192 }, .{ 65, 4096 } }) |s| for ([_]usize{ 1, 2, 3, 7, 16, 32 }) |workers| {
+        try expectPack(s[0], s[1], packBf16Workers, .{workers});
+    };
+    for ([_]usize{ 1, 2, 3, 7, 31, 32, 33, 1000, std.math.maxInt(usize) }) |total| for (1..pack_workers + 1) |workers| {
+        const lo = total / workers;
+        const hi = lo + @intFromBool(total % workers != 0);
+        var at: usize = 0;
+        for (0..workers) |i| {
+            const end = tileRangeEnd(total, workers, i);
+            try std.testing.expect(end >= at and end - at >= lo and end - at <= hi);
+            at = end;
+        }
+        try std.testing.expectEqual(total, at);
+    };
 }
 
 test {

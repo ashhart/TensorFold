@@ -7,6 +7,7 @@ import shlex
 import time
 from dataclasses import dataclass, field
 from threading import Event
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -75,6 +76,14 @@ def _yaml(value: str) -> str:
         and not value.endswith((" ", ":")) else json.dumps(value)
 
 
+def _port(base: str) -> str:
+    """The engine's port and plain path for comments that name them: rebuilt from the parsed address, never pasted."""
+
+    parts = urlsplit(base)
+    path = parts.path.rstrip("/") if re.fullmatch(r"[A-Za-z0-9._~/-]*", parts.path) else ""
+    return f"{parts.port or (443 if parts.scheme == 'https' else 80)}{path}"
+
+
 def _env(value: str) -> str:
     """A single-line .env or UI scalar: plain for safe tokens, JSON-quoted otherwise."""
 
@@ -97,7 +106,7 @@ SNIPPETS = {
         f"  -e {_sh('OPENAI_API_BASE_URL=' + c.base + '/v1')} -e {_sh('OPENAI_API_KEY=' + c.key)} \\\n"
         "  -e ENABLE_OLLAMA_API=false -v tensorfold-open-webui:/app/backend/data ghcr.io/open-webui/open-webui:main\n"
         "# then http://localhost:3000; on a Mac, use -p 3000:8080 and http://host.docker.internal:"
-        f"{c.base.rsplit(':', 1)[-1]}/v1 instead of --network host"),
+        f"{_port(c.base)}/v1 instead of --network host"),
     "librechat": lambda c: (
         "# librechat.yaml, in the custom endpoints\nendpoints:\n  custom:\n    - name: \"TensorFold\"\n"
         f"      apiKey: {json.dumps(c.key)}\n      baseURL: {json.dumps((c.docker_base or c.base) + '/v1')}\n"
@@ -299,7 +308,7 @@ def compose(c: Ctx) -> str:
            "# (the first account made is the admin).\n" if c.key != "local" else
            "# docker compose up -d, then http://localhost:3000 (the first account made is the admin).\n") +
         "# On a Mac (Docker Desktop has no host networking): drop network_mode, add ports: [\"3000:8080\"], drop PORT,\n"
-        f"# and use http://host.docker.internal:{c.base.rsplit(':', 1)[-1]}/v1 as OPENAI_API_BASE_URL.\n")
+        f"# and use http://host.docker.internal:{_port(c.base)}/v1 as OPENAI_API_BASE_URL.\n")
 
 
 # -- the checks: the calls a tool makes ------------------------------------------------------------------------------

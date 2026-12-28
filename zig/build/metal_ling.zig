@@ -7,6 +7,12 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .target = target,
         .optimize = optimize,
     });
+    const tfq6 = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/core_tfq6.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "core", .module = engine }},
+    });
     const ling = b.createModule(.{
         .root_source_file = b.path("zig/src/families/ling/ling.zig"),
         .target = target,
@@ -21,6 +27,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
                 .optimize = optimize,
                 .imports = &.{.{ .name = "core", .module = engine }},
             }) },
+            .{ .name = "tfq6", .module = tfq6 },
             .{ .name = "lanes", .module = lanes },
         },
     });
@@ -51,7 +58,8 @@ pub fn addTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     b.installArtifact(worker_exe);
     b.step("tf-ling-worker", "Ling-3.3 Rank-1 Thunderbolt 5 RDMA EP=2 FP8 MoE worker").dependOn(&b.addInstallArtifact(worker_exe, .{}).step);
 
-    b.step("test-ling-metal-host", "Lossless Ling Metal host-side refusal, LRU, RDMA, and layout unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ling })).step);
+    const host_step = b.step("test-ling-metal-host", "Lossless Ling Metal host-side refusal, LRU, RDMA, and layout unit tests");
+    host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ling })).step);
 
     const exact_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling/exactness_test.zig"),
@@ -61,4 +69,21 @@ pub fn addTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling", .module = ling } },
     });
     b.step("test-ling-metal-exactness", "Live Metal GPU 0-ULP exactness suite for lossless Ling-3.3 (Metal 3 and Metal 4 NAX)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exact_mod })).step);
+    // TFQ6 packs: shard views, expert descriptors and refusals on tiny files, through core's reader; no device
+    const tfq6_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/native_tfq6.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tfq6", .module = ling.import_table.get("tfq6").? } },
+    });
+    host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tfq6_mod })).step);
+    const tfq6_device_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ling/native_kernels_tfq6_device_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "ling_sources", .module = ling.import_table.get("ling_sources").? }, .{ .name = "tfq6", .module = ling.import_table.get("tfq6").? } },
+    });
+    b.step("test-ling-metal-tfq6", "Ling's TFQ6 kernels: rows together against rows alone and a float64 product (needs a Metal device)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tfq6_device_mod })).step);
 }

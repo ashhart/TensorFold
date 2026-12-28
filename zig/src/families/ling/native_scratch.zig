@@ -3,6 +3,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const Config = @import("config.zig").Config;
 const kernels = @import("native_kernels.zig");
+const tfq6_kernels = @import("native_kernels_tfq6.zig");
+const tfq6 = @import("native_tfq6.zig");
 const State = @import("native_state.zig").State;
 const Ref = kernels.Ref;
 
@@ -142,12 +144,16 @@ pub const Scratch = struct {
     sample_cfg: mtl.Buffer,
     sample_kcap: mtl.Buffer,
     part: mtl.Buffer,
+    rot: mtl.Buffer,
+
+    /// What a TFQ6 pack adds: the rotation scratch for its widest step, and the routed experts' room in `work_sc`.
+    pub const Tfq6Need = struct { widest: tfq6.Rotations.Step = .{}, routed: bool = false };
 
     pub fn init(device: mtl.Device, c: *const Config, rows_max: u32) !Scratch {
-        return initOpts(device, c, rows_max, rows_max, rows_max, true);
+        return initOpts(device, c, rows_max, rows_max, rows_max, true, .{});
     }
 
-    pub fn initOpts(device: mtl.Device, c: *const Config, rows_max: u32, logits_rows: u32, partial_rows: u32, need_part: bool) !Scratch {
+    pub fn initOpts(device: mtl.Device, c: *const Config, rows_max: u32, logits_rows: u32, partial_rows: u32, need_part: bool, tfq6_need: Tfq6Need) !Scratch {
         const R: usize = (rows_max + 31) / 32 * 32;
         const LR: usize = @max(@as(usize, logits_rows), 1);
         const PR: usize = @max(@as(usize, partial_rows), 1);
@@ -161,7 +167,8 @@ pub const Scratch = struct {
         const fp8_moe_bytes = align16(fp8_max_tiles * @sizeOf(kernels.Fp8Tile)) + align16(P * 4) + 16 + align16(P * H * 2) + 256;
         const kda_pf_bytes = align16(R * W * 4) * 5 + align16(R * c.kda_heads * 4) + 256;
         const kda_dec_bytes = align16(R * W * 4) * 3 + align16(R * 3 * W * 2) + align16(R * 9 * W * 2) + 256;
-        const work_bytes = @max(fp8_moe_bytes, @max(kda_pf_bytes, kda_dec_bytes));
+        const tfq6_moe_bytes = if (tfq6_need.routed) tfq6_kernels.Scratch.bytes(R, c.topk, H, c.moe_inter) else 0;
+        const work_bytes = @max(@max(fp8_moe_bytes, @max(kda_pf_bytes, kda_dec_bytes)), tfq6_moe_bytes);
 
         const has_csa = c.hasCsaIndexer();
         const idx_h: usize = if (has_csa) c.index_n_heads else 0;
@@ -226,13 +233,19 @@ pub const Scratch = struct {
             .{ "sample_cfg", LR * 4 * 4 },
             .{ "sample_kcap", LR * 4 },
             .{ "part", if (need_part) kernels.partFloats(rows_max) * 4 else 16 },
+            .{ "rot", tfq6.Rotations.scratchBytes(R, tfq6_need.widest) },
         };
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        var made: [sizes.len]mtl.Buffer = undefined;
+        var n: usize = 0;
+        errdefer for (made[0..n]) |b| b.deinit();
         inline for (sizes) |b| {
             const sz = @max(b[1], 16);
             const buf = try device.buffer(sz, opts);
             @memset(buf.slice(u8, sz), 0);
             @field(s, b[0]) = buf;
+            made[n] = buf;
+            n += 1;
         }
         return s;
     }
@@ -265,6 +278,11 @@ pub const Scratch = struct {
             .tile_count = .{ .buf = b, .off = tc_off },
             .slot_out = .{ .buf = b, .off = slot_out_off },
         };
+    }
+
+    /// The routed TFQ6 experts' working memory for `rows_n` rows, laid out in `work_sc` as FP8's is.
+    pub fn tfq6ScratchRows(s: *const Scratch, c: *const Config, rows_n: u32) tfq6_kernels.Scratch {
+        return tfq6_kernels.Scratch.of(s.work_sc, rows_n, c.topk, c.hidden, c.moe_inter);
     }
 
     fn computeInvFreqs(s: *const Scratch, c: *const Config, inv_freqs: *[64]f64) void {

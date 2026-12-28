@@ -366,6 +366,7 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
         }
         for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
     }
+    try w.release.put(a, "head", .bf16);
     var exl3_e: block.Emitter = .{ .a = a, .cfg = &.{}, .w = &w, .o = .{}, .n = 1, .start = 0 };
     try t.expectEqual(@as(i64, 256), exl3_e.ticketLen());
 
@@ -388,8 +389,26 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
         }
         if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.fp8") and std.mem.eql(u8, call.args[4].arg.t.role.buf, "w.recv.attn")) saw_recv_attn = true;
         if (std.mem.eql(u8, call.name, "tf_dsv41_rel_v1.combine") and std.mem.eql(u8, call.args[3].arg.t.role.buf, "w.recv.moe")) saw_recv_moe = true;
+        if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.run")) {
+            try t.expectEqual(@as(usize, 26), call.args.len);
+            try t.expectEqual(@as(i64, 8000), call.args[24].arg.i);
+            try t.expectEqual(@as(i64, 0), call.args[25].arg.i);
+        }
+        try t.expect(!std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.coef"));
     }
     try t.expect(saw_ticket1024 and saw_split and saw_recv_attn and saw_recv_moe);
+
+    // Release FP8 with mhc_defer enabled splits mixing coefficients onto the deferred stream.
+    const cs_dfr = try block.emit(a, &c, &w, .{ .format = .release_fp8, .world = 4, .mhc_defer = true }, &.{0}, 4, 0, true);
+    var coef_defer: usize = 0;
+    for (cs_dfr) |call| {
+        if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.coef")) {
+            try t.expect(call.defer_side);
+            coef_defer += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 2), coef_defer);
+    try t.expectEqual(@as(usize, 0), (try @import("branches.zig").sharedDeferred(a, cs_dfr)).len);
 
     // Non-backbone layer 40 keeps f32 L.moe + glue.exchange_f32 on world=1 and world=4 (no dtype mismatch).
     for ([_]u32{ 1, 4 }) |world| {
@@ -400,6 +419,50 @@ test "release_fp8 sizes s.attn.ticket to 1024 words, enables ATTN_SPLIT, and ski
             saw_ex_f32 = true;
         };
         try t.expect(saw_ex_f32);
+    }
+}
+
+test "dspark_emit at release_fp8 emits split attention (qrope=0) and final mHC tail arguments" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dspark_emit = @import("dspark_emit.zig");
+    const moe = @import("block_moe.zig");
+    const bi = @import("batch_invariance.zig");
+    const c: Config = .{ .format = .release_fp8 };
+    var w: block.Widths = .{};
+    var bs: [8]u32 = undefined;
+    for (dspark_emit.blocks(&c, &bs)) |L| {
+        for ([_][]const u8{ "attn.wq_a", "attn.wkv", "attn.wq_b", "attn.wo_b", "moe.shared.0.w1", "moe.shared.0.w2", "moe.shared.0.w3" }) |k| {
+            try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.{s}", .{ L, k }), .fp8);
+        }
+        for (0..8) |i| try w.release.put(a, try std.fmt.allocPrint(a, "L{d}.attn.wo_a.{d}", .{ L, i }), .fp8);
+    }
+    try w.release.put(a, "head", .bf16);
+    const n: i64 = @intCast(c.dspark_block);
+    for ([_]bool{ false, true }) |inv| {
+        const o: block.Options = .{ .format = .release_fp8, .world = 4, .batch_invariant = inv };
+        const cs = try dspark_emit.emitPass(a, &c, &w, o, n);
+        var saw_attn: usize = 0;
+        var saw_final = false;
+        const want_split: i64 = if (inv) bi.attnSplit(n, true) else block.Emitter.attnSplit(n);
+        for (cs) |call| {
+            if (std.mem.eql(u8, call.name, "tf_dsv41_attn_cuda_v1.attn")) {
+                try t.expectEqual(@as(usize, 25), call.args.len);
+                try t.expectEqual(@as(i64, 1024), call.args[18].arg.t.shape[0]);
+                try t.expectEqual(want_split, call.args[23].arg.i);
+                try t.expectEqual(@as(i64, 0), call.args[24].arg.i);
+                saw_attn += 1;
+            }
+            if (std.mem.eql(u8, call.name, "tf_dsv41_mhc_cuda_v1.run") and call.args[19].arg.i == @backingInt(moe.Mode.final)) {
+                try t.expectEqual(@as(usize, 26), call.args.len);
+                try t.expectEqual(@as(i64, o.mhc_spin), call.args[24].arg.i);
+                try t.expectEqual(@as(i64, 0), call.args[25].arg.i);
+                saw_final = true;
+            }
+        }
+        try t.expectEqual(dspark_emit.blocks(&c, &bs).len, saw_attn);
+        try t.expect(saw_final);
     }
 }
 

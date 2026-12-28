@@ -8,8 +8,24 @@ pub const slots: u32 = 16384;
 /// Rows moved to the front when it fills: enough to rewind most of a reply, too few for the copy to overlap.
 const kept: u32 = slots / 2 - 1024;
 
+comptime {
+    // a full buffer keeps under kept + 512 rows, and they start past the end of where they go
+    if (slots - serve.prompt_rows - (kept + 511) < kept + 511) @compileError("the move to the front overlaps");
+}
+
 pub fn capacity(stream: u32) u32 {
     return @min(stream, slots);
+}
+
+/// Bytes of layer `l`'s keys in one stream.
+pub fn bytes(self: *const serve.Metal, l: usize) usize {
+    const held = if (self.sliding[l]) capacity(self.capacity) else self.capacity;
+    return @as(usize, held) * serve.key_width * @sizeOf(u16);
+}
+
+/// Slots `sparse` whole layers and the other sliding ones hold together.
+pub fn slotsHeld(sparse: u64, layers: usize, stream: u32) u64 {
+    return sparse * stream + (layers - sparse) * capacity(stream);
 }
 
 /// Whether a stream cut back to `at` rows still holds what its next row attends.

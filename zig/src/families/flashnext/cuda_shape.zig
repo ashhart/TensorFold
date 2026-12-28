@@ -222,9 +222,11 @@ pub fn isQwen4Moe(s: Shape) bool {
     return s.experts == qwen4_moe.experts and s.dims == qwen4_moe.dims;
 }
 
-/// What the qwen4_moe shape serves: NVFP4 or TFQ checkpoints on one GPU with our own glue; text, images and video.
-pub fn qwen4MoeServes(format: bool, tp: usize, slide: bool, captured: bool) bool {
-    return format and tp == 1 and !slide and !captured;
+/// What the qwen4_moe shape serves: NVFP4, EXL3 or TFQ on 1 GPU, or ModelOpt NVFP4 at --tp 2/4 on sm_70.
+pub fn qwen4MoeServes(format: bool, modelopt: bool, on_volta: bool, tp: usize, slide: bool, captured: bool) bool {
+    if (!format or slide or captured) return false;
+    if (tp == 1) return true;
+    return modelopt and on_volta and (tp == 2 or tp == 4);
 }
 
 comptime {
@@ -271,10 +273,20 @@ test "hasFp8Export is true only for qwen4_moe" {
     try std.testing.expect(isQwen4Moe(qwen4_moe));
 }
 
-test "qwen4MoeServes admits ModelOpt NVFP4 or TFQ on one GPU, images included, and nothing else" {
-    try std.testing.expect(qwen4MoeServes(true, 1, false, false));
-    try std.testing.expect(!qwen4MoeServes(false, 1, false, false));
-    try std.testing.expect(!qwen4MoeServes(true, 2, false, false));
-    try std.testing.expect(!qwen4MoeServes(true, 1, true, false));
-    try std.testing.expect(!qwen4MoeServes(true, 1, false, true));
+test "qwen4MoeServes admits ModelOpt NVFP4, EXL3 or TFQ on 1 GPU and ModelOpt NVFP4 at --tp 2/4 on sm_70" {
+    try std.testing.expect(qwen4MoeServes(true, true, false, 1, false, false));
+    try std.testing.expect(qwen4MoeServes(true, false, false, 1, false, false));
+    try std.testing.expect(qwen4MoeServes(true, true, true, 1, false, false));
+    try std.testing.expect(qwen4MoeServes(true, true, true, 2, false, false));
+    try std.testing.expect(qwen4MoeServes(true, true, true, 4, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, true, true, 3, false, false));
+    // EXL3, TFQ and non-Volta GPUs stay refused past --tp 1.
+    try std.testing.expect(!qwen4MoeServes(true, false, true, 2, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, false, true, 4, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, true, false, 2, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, true, false, 4, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, false, false, 2, false, false));
+    try std.testing.expect(!qwen4MoeServes(false, false, true, 1, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, true, true, 1, true, false));
+    try std.testing.expect(!qwen4MoeServes(true, true, true, 1, false, true));
 }

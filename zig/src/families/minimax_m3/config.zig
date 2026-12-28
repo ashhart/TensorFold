@@ -131,7 +131,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     c.swiglu_limit = @floatCast(try number(try field(t, "swiglu_limit")));
     c.context = try int(t, "max_position_embeddings");
     if (root.get("image_token_index")) |v| if (v == .integer and v.integer > 0) {
-        c.image_token = @intCast(v.integer);
+        c.image_token = std.math.cast(u32, v.integer) orelse return error.BadMiniMaxConfig;
     };
     if (c.layers > max_layers) return error.BadMiniMaxConfig;
     // the release's arithmetic: Gemma norms on every head, sigmoid scores with the correction bias, one shared expert
@@ -178,6 +178,14 @@ pub fn validate(c: *const Config) error{ UnsupportedMiniMaxAttention, Unsupporte
         c.topk_blocks == 0 or c.topk_blocks > 32) return error.UnsupportedMiniMaxAttention;
     if (c.hidden == 0 or c.hidden % 1024 != 0 or c.experts == 0 or c.experts % 8 != 0 or c.experts > 256 or c.topk == 0 or c.topk > 8 or
         c.moe_topk > c.topk or c.moe_intermediate % 64 != 0 or c.shared_intermediate % 64 != 0 or c.dense_intermediate % 64 != 0) return error.UnsupportedMiniMaxExperts;
+}
+
+test "minimax_m3 config: an image token past 32 bits is refused, not cast" {
+    const fixture = @embedFile("config_fixture.json");
+    const bytes = try std.mem.replaceOwned(u8, std.testing.allocator, fixture, "\"image_token_index\": 200025", "\"image_token_index\": 4294967296");
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(!std.mem.eql(u8, bytes, fixture));
+    try std.testing.expectError(error.BadMiniMaxConfig, parse(std.testing.allocator, bytes));
 }
 
 test "minimax_m3 config: the release's shape, three dense layers, every layer sparse" {
