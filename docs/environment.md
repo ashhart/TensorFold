@@ -797,6 +797,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_MHC_TAIL` | 0 or 1 |
 | `TF_DSV41_MOE_BF16` | 0 or 1 |
 | `TF_DSV41_PRUNE_KIT` | 0 or 1 |
+| `TF_DSV41_ROUTER_EXACT` | 0 or 1, default 0. Use the 32 × 32 tiled FP32 router at 64 or more rows. Guarded and grouped calls keep their own selection paths. Older images fall back to GEMV. |
 | `TF_DSV41_RG_PRUNE` | 0 or 1 |
 | `TF_DSV41_RMS_FOLD` | 0 or 1 |
 | `TF_DSV41_CALIB` | cached or default or real or measure or zig (case-insensitive) |

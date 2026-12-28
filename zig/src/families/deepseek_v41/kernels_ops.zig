@@ -30,6 +30,7 @@ pub const Functions = struct {
     mhc_coef: cuda.Function,
     mhc_pf: [mhc_pf.instances.len]cuda.Function,
     gemv: [rg.rts.len][rg.wide.len]cuda.Function,
+    router_tiled: ?cuda.Function,
     narrow: [rg.rts.len][rg.narrow.len]cuda.Function,
     pfd: [pfd.k2s.len][2][pfd.cfgs.len]?cuda.Function, // [k2][lanes][cfg]; K2 16 has no lanes kernels
     pfd_dequant: [pfd.k2s.len][2]?cuda.Function,
@@ -92,6 +93,7 @@ pub const Functions = struct {
             f.mhc_pf[i] = try m_mhc_pf.function(mhc_pf.symbol(i));
             if (!try fitShared(f.mhc_pf[i], mhc_pf.symbol(i), mhc_pf.smem(mhc_pf.instances[i].fn32), optin)) return error.SharedMemoryTooSmall;
         }
+        f.router_tiled = try @import("kernels_tiled_router.zig").resolve(m_rg, optin);
         inline for (rg.rts, 0..) |rt, i| {
             inline for (rg.wide, 0..) |c, j| f.gemv[i][j] = try m_rg.function(rg.gemvSymbol(rt, c[0], c[1]));
             inline for (rg.narrow, 0..) |nw, j| f.narrow[i][j] = try m_rg.function(rg.narrowSymbol(rt, nw));
@@ -355,25 +357,7 @@ pub const Ops = struct {
         try o.go(o.f.mhc_pf[i], .{ mhc_pf.NB, (R + mhc_pf.BM - 1) / mhc_pf.BM, 1 }, mhc_pf.NT, mhc_pf.smem(mhc_pf.instances[i].fn32), null, &args);
     }
 
-    /// dsv41_rg_route_cuda: (rt, nw, ew) a wide instance, or ew 0 the narrow kernel (default carveout).
-    pub fn route(o: Ops, a: rg.Args, rt: u32, nw: u32, ew: u32, lg_len: usize, cnt_len: usize) !void {
-        try rg.check(a, rt, nw, ew, lg_len, cnt_len);
-        if (a.R == 0) return;
-        const ri = std.mem.indexOfScalar(u32, &rg.rts, rt).?;
-        const E: usize = @intCast(a.E);
-        const R: usize = @intCast(a.R);
-        var args: cuda.Args = .{};
-        args.add(a);
-        if (ew == 0) {
-            const ni = std.mem.indexOfScalar(u32, &rg.narrow, nw).?;
-            return o.go(o.f.narrow[ri][ni], .{ (E + nw - 1) / nw, (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
-        }
-        var wi: usize = 0;
-        for (rg.wide, 0..) |c, j| if (c[0] == nw and c[1] == ew) {
-            wi = j;
-        };
-        try o.go(o.f.gemv[ri][wi], .{ (E + nw * ew - 1) / (nw * ew), (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
-    }
+    pub const route = @import("kernels_tiled_router.zig").route;
 
     /// pfdense.cpp gemm: out [M, N] = xh [M, K] (rotated, fp16) through the trellis decoded in the kernel.
     pub fn pfdGemm(o: Ops, a: pfd.Args, k2: u32, lanes: bool, cfg: usize, words: usize) !void {

@@ -47,6 +47,7 @@ const usage =
     \\                                  _dtopk: every output byte and time, mixed 154K / short rows (fatbins + AOT set)
     \\  release-bench [reps] [name]  release projections and experts at the world-4 shapes, 1-2048 rows: GB/s, TFLOPS
     \\  router-eps         the router's weight denominator sum + eps: zero sums at 0 and 1e-20, ordinary bytes equal
+    \\  router-tiled      TF_DSV41_ROUTER_EXACT=1, compare tiled logits, picks and weights with GEMV
     \\  topk-keys          the logits top-k against a host sort: fp32, sub-bf16 near ties, bf16 ties, flat bands
     \\  linear-ref         linear.cu, x3seg and dense3 linears and rot_in against a float64 host reference (no fixture)
     \\  all <fixtures>     every case directory under <fixtures> by its manifest's "kind"
@@ -106,6 +107,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "combine-add")) return combine_add.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "topk-b")) return topk_b_bench.run(gpu, &k, rest);
     if (std.mem.eql(u8, cmd, "release-bench")) return release_bench.run(gpu, &k, rest);
+    if (std.mem.eql(u8, cmd, "router-tiled")) {
+        if (k.ops.router_tiled == null) return error.MissingTiledRouter;
+        return router_eps.run(gpu, &k);
+    }
     if (std.mem.eql(u8, cmd, "router-eps")) return router_eps.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "topk-keys")) return topk_keys.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "linear-ref")) return linear_ref.run(gpu, &k);

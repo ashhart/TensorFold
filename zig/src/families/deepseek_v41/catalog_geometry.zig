@@ -20,6 +20,10 @@ pub fn operators(f: dk.ops.Functions) void {
     note(f.mhc_coef, o.mhc.NT, 0, 1);
     for (f.mhc_pf, 0..) |fun, i| note(fun, o.mhc_pf.NT, o.mhc_pf.smem(o.mhc_pf.instances[i].fn32), 1);
     for (f.gemv) |row| for (row, 0..) |fun, i| note(fun, o.rg.wide[i][0] * 32, 0, 1);
+    if (f.router_tiled) |fun| {
+        note(fun, 512, 65536, 1);
+        catalog.entries[@intFromPtr(fun.handle.?) - 1].optional_shared = true;
+    }
     for (f.narrow) |row| for (row, 0..) |fun, i| note(fun, o.rg.narrow[i] * 32, 0, 1);
     for (f.pfd, 0..) |width, ki| for (width) |row| for (row, 0..) |fun, i| if (fun) |value| {
         note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);

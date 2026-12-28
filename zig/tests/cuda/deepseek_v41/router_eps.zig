@@ -12,6 +12,9 @@ const Gpu = check.Gpu;
 const Case = struct { e: u32, k: u32, rows: u32, rt: u32, nw: u32, ew: u32 };
 
 const cases = [_]Case{
+    .{ .e = 384, .k = 6, .rows = 64, .rt = 8, .nw = 8, .ew = 2 },
+    .{ .e = 129, .k = 3, .rows = 65, .rt = 8, .nw = 4, .ew = 1 },
+    .{ .e = 128, .k = 3, .rows = 127, .rt = 8, .nw = 4, .ew = 1 },
     .{ .e = 384, .k = 6, .rows = 1, .rt = 1, .nw = 2, .ew = 0 },
     .{ .e = 384, .k = 6, .rows = 20, .rt = 8, .nw = 8, .ew = 2 },
     .{ .e = 128, .k = 3, .rows = 1, .rt = 1, .nw = 2, .ew = 0 },
@@ -69,6 +72,9 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels) !void {
     defer stream.deinit();
     const o = k.others(stream);
     const a = gpu.gpa;
+    var baseline = k.ops;
+    baseline.router_tiled = null;
+    const gemv: dsv41.ops.Ops = .{ .f = &baseline, .s = stream };
     var prng = std.Random.DefaultPrng.init(0x5eed_e95);
     const rnd = prng.random();
     for (cases) |c| {
@@ -123,6 +129,18 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels) !void {
         try b.bias.upload(0, std.mem.sliceAsBytes(bias));
         const plain = try route(gpu, o, stream, b, c, 0);
         defer for (plain) |z| a.free(z);
+        if (k.ops.router_tiled != null and c.rows >= 64) {
+            const logits = try check.download(gpu, b.lg);
+            defer a.free(logits);
+            try b.lg.fill8(0xff, stream.handle);
+            const reference = try route(gpu, gemv, stream, b, c, 0);
+            defer for (reference) |z| a.free(z);
+            const wanted = try check.download(gpu, b.lg);
+            defer a.free(wanted);
+            try check.sameBytes("tiled router logits", logits, wanted);
+            try check.sameBytes("tiled router picks", plain[0], reference[0]);
+            try check.sameBytes("tiled router weights", plain[1], reference[1]);
+        }
         const guarded = try route(gpu, o, stream, b, c, 1e-20);
         defer for (guarded) |z| a.free(z);
         try check.sameBytes("router eps: ordinary picks equal at eps 0 and 1e-20", guarded[0], plain[0]);
