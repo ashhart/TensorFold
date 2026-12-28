@@ -593,4 +593,8 @@ test {
     _ = @import("oecp_test.zig");
     _ = @import("server_gpa.zig");
     _ = @import("gguf_serve_test.zig");
+    _ = @import("unread_body_test.zig");
+    _ = @import("session_gate_test.zig");
+    _ = @import("session_json.zig");
+    _ = @import("session_files.zig");
 }

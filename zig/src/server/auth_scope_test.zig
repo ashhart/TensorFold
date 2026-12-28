@@ -267,10 +267,16 @@ test "auth scopes: POST /api/embeddings requires inference scope and refuses rea
     try t.expect(scope.allows(scope.full, "POST", "/api/embeddings"));
 }
 
-test "security: POST /v1/sessions/resume requires admin scope" {
-    try t.expect(scope.allows(scope.full, "POST", "/v1/sessions/resume"));
-    try t.expect(scope.allows(.{ .admin = true, .listed = true }, "POST", "/v1/sessions/resume"));
-    for ([_]scope.Scopes{ .{}, .{ .inference = true }, .{ .read = true }, .{ .inference = true, .read = true } }) |sc| {
-        try t.expect(!scope.allows(sc, "POST", "/v1/sessions/resume"));
+test "security: session admin routes need an explicitly listed admin scope, never an unscoped key" {
+    for ([_][]const u8{ "freeze", "thaw", "fork", "resume", "control" }) |op| {
+        const route = try std.fmt.allocPrint(t.allocator, "/v1/sessions/{s}", .{op});
+        defer t.allocator.free(route);
+        try t.expect(scope.allows(.{ .admin = true, .listed = true }, "POST", route));
+        try t.expect(!scope.allows(.{ .admin = true, .listed = true }, "GET", route));
+        for ([_]scope.Scopes{ scope.full, .{}, .{ .inference = true, .listed = true }, .{ .read = true, .listed = true }, .{ .switching = true, .listed = true } }) |sc|
+            try t.expect(!scope.allows(sc, "POST", route));
     }
+    try t.expect(!scope.sessionAdminRoute("/v1/sessions/verify"));
+    try t.expect(!scope.sessionAdminRoute("/v1/sessions/xfreeze"));
+    try t.expect(scope.allows(.{ .inference = true, .listed = true }, "POST", "/v1/sessions/verify"));
 }

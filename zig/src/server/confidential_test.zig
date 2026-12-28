@@ -80,6 +80,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ "--workspace or --workspace-state", .{ .confidential = true, .workspace = "/tmp/workspace" } },
         .{ "--workspace or --workspace-state", .{ .confidential = true, .workspace_state = "/tmp/workspace-state" } },
         .{ "--media-jobs-dir", .{ .confidential = true, .media_jobs_dir = "/tmp/jobs" } },
+        .{ "--session-dir", .{ .confidential = true, .session_dir = "/tmp/sessions" } },
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .url = "http://127.0.0.1:9" } } },
         .{ "--prefill-from or --mcdma-link", .{ .confidential = true, .remote_prefill = .{ .link = "en7" } } },
         .{ "--mcdma-produce", .{ .confidential = true, .remote_prefill = .{ .produce = "en7" } } },

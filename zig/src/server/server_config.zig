@@ -93,6 +93,7 @@ pub const Config = struct {
     cortheon: bool = false,
     /// --allow-myelin-install: opt in to POST /v1/myelin/install (disabled by default even with --myelin).
     allow_myelin_install: bool = false,
+    session_dir: ?[]const u8 = null, // --session-dir: the /v1/sessions routes answer only with it, never under --confidential
     /// BRAVE_SEARCH_API_KEY: Cortheon searches through Brave instead of DuckDuckGo.
     cortheon_search_key: ?[]const u8 = null,
     /// --learn-conversations: /v1/imprint answers; without it each of its routes refuses and names the flag.

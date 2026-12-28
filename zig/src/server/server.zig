@@ -528,6 +528,7 @@ pub const Server = struct {
     pub fn dispatch(srv: *Server, conn: *http_conn.Conn, a: Allocator) void {
         routes.dispatch(srv, conn, a);
         if (!conn.response_complete) conn.close = true;
+        @import("http_body.zig").closeUnread(conn); // unread body bytes never parse as a request
     }
 
     fn countReply(ctx: *anyopaque, conn: *http_conn.Conn, code: u16) void {
