@@ -6,6 +6,7 @@ pub const alignment: u64 = 256;
 pub const threads: u32 = 128;
 pub const m_tile: u32 = 8;
 pub const max_tg_bytes: u32 = 12 * 1024;
+pub const max_dim: u32 = 0xFFFF_FC00;
 pub const code_count: u32 = 16;
 pub const plain8_code: u32 = 15;
 pub const flag_input_rotated: u32 = 1 << 0;
@@ -213,21 +214,22 @@ pub fn signBytes(dim: u32) u64 {
 
 pub fn payloadBytes(code: u32, n: u32, k: u32) Error!u64 {
     if (code >= code_count) return error.BadCode;
-    if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0) return error.BadShape;
+    if (n == 0 or k == 0 or n > max_dim or k > max_dim or n % 16 != 0 or k % 16 != 0) return error.BadShape;
     if (code == plain8_code) return mul(n, k);
     const tiles = try mul(n / 16, k / 16);
     return mul(tiles, @as(u64, code_specs[code].w) * 4);
 }
 
 pub fn scaleBytes(n: u32) Error!u64 {
-    if (n == 0 or n % 16 != 0) return error.BadShape;
+    if (n == 0 or n > max_dim or n % 16 != 0) return error.BadShape;
     return mul(n, @sizeOf(f32));
 }
 
 fn validateDescCore(desc: Desc) Error!void {
     if (desc.pad != 0 or (desc.flags & ~flag_mask) != 0) return error.BadFlags;
     if (desc.code >= code_count) return error.BadCode;
-    if (desc.n == 0 or desc.k == 0 or desc.n % 16 != 0 or desc.k % 16 != 0) return error.BadShape;
+    if (desc.n == 0 or desc.k == 0 or desc.n > max_dim or desc.k > max_dim or desc.n % 16 != 0 or desc.k % 16 != 0)
+        return error.BadShape;
     if (!rotationValid(desc.rot_in, desc.k) or !rotationValid(desc.rot_out, desc.n)) return error.BadRotation;
     if (!std.math.isFinite(desc.unit)) return error.BadUnit;
     if (desc.code == plain8_code) {
@@ -313,7 +315,7 @@ pub fn validateRotDispatch(
     y_f32_bytes: u64,
 ) Error!RotDispatch {
     if (call.tokens == 0) return error.BadDispatch;
-    if (call.k == 0 or call.k % 16 != 0) return error.BadShape;
+    if (call.k == 0 or call.k > max_dim or call.k % 16 != 0) return error.BadShape;
     if (!rotationValid(call.rot_in, call.k)) return error.BadRotation;
     if (call.x_stride < call.k) return error.BadStride;
 
@@ -448,7 +450,7 @@ pub fn validateMixDispatch(
     out_bytes: u64,
 ) Error!MixDispatch {
     if (call.pad != 0) return error.BadFlags;
-    if (call.hidden == 0 or call.topk == 0 or call.tokens == 0) return error.BadDispatch;
+    if (call.hidden == 0 or call.hidden > max_dim or call.topk == 0 or call.tokens == 0) return error.BadDispatch;
     const slots = try mul(call.tokens, call.topk);
     const exp_need = try mul(try mul(slots, call.hidden), @sizeOf(u16));
     const w_need = try mul(slots, @sizeOf(u16));
