@@ -202,6 +202,7 @@ pub const Stream = struct {
     audios: []const Audio = &.{},
     key: []const u32 = &.{},
     cache_salt: ?u64 = null,
+    scope: u64 = 0, // the handover scope whose own store keeps its states (Request.scope; 0: the shared cache)
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
     rebuilt: ?u32 = null, // a restored stream's pass re-ran the kept rows from here: a fresh_only drafter's taps
     cache_why: ?@import("why.zig").Why = null, // the backend's account of why it resumed no deeper (#3686)

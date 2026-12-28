@@ -318,3 +318,34 @@ test "optimized VM preserves backtracking, deep inline-stack spill, and OOM safe
     }
     try std.testing.expect(i >= 1);
 }
+
+test "security: backtrack frames a pattern leaves stop at the text's frame allowance, not at the heap's end" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 32 lazy optionals skipped for each `a` taken: 33 frames a byte, each found missing only once `b` is not there
+    const re = try Regex.compile(a, "(?:" ++ comptime lazy32() ++ "a)+b");
+    const text = try a.alloc(u8, 20_000);
+    @memset(text, 'a');
+    var m = Matcher{ .a = std.testing.allocator };
+    defer m.deinit();
+    try std.testing.expectError(error.RegexBudget, re.find(&m, text, 0));
+    try std.testing.expect(m.stack.capacity <= 2 * @import("regex_opt.zig").maxFrames(text.len));
+    try std.testing.expectEqual(@as(usize, 0), m.stack.items.len);
+    // a long run a real pattern takes one frame a byte for still splits as before
+    const qwen = try Regex.compile(a, "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+");
+    const spaces = try a.alloc(u8, 300_001);
+    @memset(spaces, ' ');
+    spaces[spaces.len - 1] = 'x';
+    const got = try splitAll(&qwen, spaces);
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqual(@as(usize, 299_999), got[0].len);
+    try std.testing.expectEqualStrings(" x", got[1]);
+}
+
+fn lazy32() []const u8 {
+    var out: []const u8 = "";
+    for (0..32) |_| out = out ++ "a??";
+    return out;
+}

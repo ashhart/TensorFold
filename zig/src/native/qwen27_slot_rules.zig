@@ -13,9 +13,9 @@ pub fn adaptiveBlockEnv() !bool {
     return @import("sys").environment.read(bool, "TF_Q27_DFLASH_ADAPTIVE_BLOCK", false);
 }
 
-/// A stream the prompt cache would look up: no images, no prompt logprobs (they start at 0), taught rows.
+/// A stream slot 0's shared standing state serves: no images or prompt logprobs, taught rows, no salt or scope.
 pub fn plain(s: *const lanes.Stream) bool {
-    return s.images.len == 0 and s.prompt_logprobs == null and !s.untaught and !s.memory_active and s.embedding == null and resume_rules.plain(s.cache_salt);
+    return s.images.len == 0 and s.prompt_logprobs == null and !s.untaught and !s.memory_active and s.embedding == null and resume_rules.plain(s.cache_salt, s.scope);
 }
 
 /// Whether the cache keeps the state at the end of `s`'s prompt (a background pass's: the cache planned that mark).

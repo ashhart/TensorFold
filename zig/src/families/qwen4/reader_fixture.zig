@@ -103,6 +103,14 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     try weights.walk(c, .causal, &sink, &p);
     return save(dir, io, a, sink.list.items, "model.safetensors");
 }
+/// As `write`, with `extra` tensors after the walked ones: names the walk leaves to another loader.
+pub fn writeExtra(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config, extra: []const Item) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walk(c, .causal, &sink, &p);
+    try sink.list.appendSlice(a, extra);
+    return save(tmp.dir, std.testing.io, a, sink.list.items, "model.safetensors");
+}
 /// A routed pack with packed experts beside it and the MTP head's tensors in the same checkpoint.
 pub fn writeRouted(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool) !void {
     return writeRoutedValues(dir, io, a, c, mtp, false);
