@@ -503,3 +503,7 @@ test "a failed round ends the prompts whose finals it never ran: their lanes fre
     try std.testing.expectEqual(@as(usize, 0), pl.seqs.items.len); // the planner heard both leave
     try std.testing.expectEqual(@as(u32, 0), target.lanes.count()); // no stream holds a lane
 }
+
+test {
+    _ = @import("lane_fair_time_test.zig");
+}

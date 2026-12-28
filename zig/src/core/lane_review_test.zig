@@ -240,3 +240,246 @@ test "failed repeated pieces drop their job once and skip its remaining batches"
     try std.testing.expectEqual(@as(usize, 12), b3.tokens);
     try std.testing.expectEqual(@as(usize, 3), target.runs);
 }
+
+const EarlyDeliverTag = enum { deliver_a, done_a, finish_call, deliver_b, done_b };
+
+const EarlyDeliverHarness = struct {
+    const Trace = struct {
+        gpa: std.mem.Allocator,
+        items: std.ArrayList(EarlyDeliverTag) = .empty,
+        fn push(self: *@This(), tag: EarlyDeliverTag) void {
+            self.items.append(self.gpa, tag) catch unreachable;
+        }
+    };
+    const Wrap = struct {
+        inner: lanes.backend.Backend,
+        trace: *Trace,
+        fn backend(w: *@This()) lanes.backend.Backend {
+            var b = w.inner;
+            b.ptr = w;
+            b.vtable = &vtable;
+            return b;
+        }
+        const vtable: lanes.backend.Backend.VTable = .{
+            .prefill = prefill,
+            .first = first,
+            .queue = queue,
+            .read = read,
+            .verify = verify,
+            .keep = keep,
+            .draft = draft,
+            .release = release,
+            .begin = begin,
+            .piece = piece,
+            .finish = finish,
+            .join = join,
+            .pieces = pieces,
+        };
+        fn self_(ptr: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ptr));
+        }
+        fn prefill(p_: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.prefill(w.inner.ptr, s);
+        }
+        fn first(p_: *anyopaque, s: *lanes.Stream, pos: u64) anyerror!u64 {
+            const w = self_(p_);
+            return w.inner.vtable.first(w.inner.ptr, s, pos);
+        }
+        fn queue(p_: *anyopaque, s: *lanes.Stream, f: lanes.backend.Feed, pos: u64) anyerror!u64 {
+            const w = self_(p_);
+            return w.inner.vtable.queue(w.inner.ptr, s, f, pos);
+        }
+        fn read(p_: *anyopaque, h_: u64) anyerror!u32 {
+            const w = self_(p_);
+            return w.inner.vtable.read(w.inner.ptr, h_);
+        }
+        fn verify(p_: *anyopaque, ws: []const lanes.backend.Window, out: []lanes.backend.Verified) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.verify(w.inner.ptr, ws, out);
+        }
+        fn keep(p_: *anyopaque, ws: []const lanes.backend.Window, ps: []const []const u32) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.keep(w.inner.ptr, ws, ps);
+        }
+        fn draft(p_: *anyopaque, rs: []const lanes.backend.DraftRequest) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.draft(w.inner.ptr, rs);
+        }
+        fn release(p_: *anyopaque, s: *lanes.Stream) void {
+            const w = self_(p_);
+            w.inner.vtable.release(w.inner.ptr, s);
+        }
+        fn begin(p_: *anyopaque, s: *lanes.Stream) anyerror!lanes.backend.Backend.Begun {
+            const w = self_(p_);
+            return w.inner.vtable.begin.?(w.inner.ptr, s);
+        }
+        fn piece(p_: *anyopaque, s: *lanes.Stream, a: u64, b: u64, sv: bool) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.piece.?(w.inner.ptr, s, a, b, sv);
+        }
+        fn join(p_: *anyopaque, s: *lanes.Stream) anyerror!bool {
+            const w = self_(p_);
+            return w.inner.vtable.join.?(w.inner.ptr, s);
+        }
+        fn pieces(p_: *anyopaque, list: []const lanes.backend.Backend.Piece) anyerror!void {
+            const w = self_(p_);
+            return w.inner.vtable.pieces.?(w.inner.ptr, list);
+        }
+        fn finish(p_: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const w = self_(p_);
+            w.trace.push(.finish_call);
+            return w.inner.vtable.finish.?(w.inner.ptr, s);
+        }
+    };
+    const Plan = struct {
+        const Seq = struct { key: usize, n: u64, done: bool = false };
+        gpa: std.mem.Allocator,
+        seqs: std.ArrayList(Seq) = .empty,
+        left_count: usize = 0,
+        fn self_(ctx: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ctx));
+        }
+        fn beginAdmit(_: *anyopaque) void {}
+        fn admit(ctx: *anyopaque, ask: api.Rounds.Ask, _: *[]const u8) api.Rounds.Verdict {
+            const pl = self_(ctx);
+            pl.seqs.append(pl.gpa, .{ .key = ask.key, .n = ask.prompt.len }) catch return .refuse;
+            return .admit;
+        }
+        fn admitted(_: *anyopaque) anyerror!void {}
+        fn arm(_: *anyopaque, _: usize) void {}
+        fn began(_: *anyopaque, _: usize, _: bool) void {}
+        fn plan(ctx: *anyopaque, pieces_: *std.ArrayList(api.Rounds.Piece), finals: *std.ArrayList(usize)) anyerror!void {
+            pieces_.clearRetainingCapacity();
+            finals.clearRetainingCapacity();
+            for (self_(ctx).seqs.items) |*x| if (!x.done) {
+                try pieces_.append(std.heap.page_allocator, .{ .key = x.key, .start = 0, .end = x.n - 1, .save = false });
+                try finals.append(std.heap.page_allocator, x.key);
+                x.done = true;
+            };
+        }
+        fn left(ctx: *anyopaque, key: usize) void {
+            const pl = self_(ctx);
+            pl.left_count += 1;
+            for (pl.seqs.items, 0..) |x, i| if (x.key == key) {
+                _ = pl.seqs.orderedRemove(i);
+                return;
+            };
+        }
+        fn after(_: *anyopaque, _: f64, _: f64) void {}
+        fn rounds(pl: *@This()) api.Rounds {
+            return .{ .ctx = pl, .vtable = &.{ .begin_admit = beginAdmit, .admit = admit, .admitted = admitted, .arm = arm, .began = began, .plan = plan, .left = left, .after = after } };
+        }
+    };
+    const Sink = struct {
+        trace: *Trace,
+        tok_tag: EarlyDeliverTag,
+        done_tag: EarlyDeliverTag,
+        tokens: usize = 0,
+        done: ?Reason = null,
+        fn event(ctx: *anyopaque, _: Id, e: *const Event) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            switch (e.*) {
+                .tokens => |t| {
+                    s.tokens += t.len;
+                    s.trace.push(s.tok_tag);
+                },
+                .finished => |f| {
+                    s.done = f.reason;
+                    s.trace.push(s.done_tag);
+                },
+                else => {},
+            }
+        }
+    };
+};
+
+test "round delivers active decode tokens before running non-join finals" {
+    const gpa = std.testing.allocator;
+    var costs: [16]lanes.config.Cost = undefined;
+    for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + 0.8 * @as(f64, @floatFromInt(w)) };
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 16, .gpu_tokens = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .window_costs = &costs, .mtp_step_ms = 0.5, .hidden_rows = true, .batch_rows = 32, .max_streams = 8, .draft_streams = true, .join_tail = false }, 16, 15);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var trace: EarlyDeliverHarness.Trace = .{ .gpa = gpa };
+    defer trace.items.deinit(gpa);
+    var wrap: EarlyDeliverHarness.Wrap = .{ .inner = target.runBackend(), .trace = &trace };
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, wrap.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(std.heap.page_allocator, std.testing.io, &core, .{ .lanes = 4 });
+    var pl: EarlyDeliverHarness.Plan = .{ .gpa = gpa };
+    defer pl.seqs.deinit(gpa);
+    host.rounds = pl.rounds();
+    defer api.Rounds.Test.close(&host);
+
+    const p_a = [_]u32{ 1, 2, 3, 4 };
+    const p_b = [_]u32{ 5, 6, 7, 8 };
+    var sa: EarlyDeliverHarness.Sink = .{ .trace = &trace, .tok_tag = .deliver_a, .done_tag = .done_a };
+    var sb: EarlyDeliverHarness.Sink = .{ .trace = &trace, .tok_tag = .deliver_b, .done_tag = .done_b };
+    const ra: Request = .{ .prompt = &p_a, .max_tokens = 20 };
+    const rb: Request = .{ .prompt = &p_b, .max_tokens = 4 };
+    const e = host.engine();
+
+    try e.submit(1, &ra, .{ .ctx = &sa, .event = EarlyDeliverHarness.Sink.event });
+    try std.testing.expect(api.Rounds.Test.step(&host));
+    try std.testing.expectEqual(@as(usize, 1), sa.tokens);
+
+    trace.items.clearRetainingCapacity();
+    try e.submit(2, &rb, .{ .ctx = &sb, .event = EarlyDeliverHarness.Sink.event });
+    try std.testing.expect(api.Rounds.Test.step(&host));
+    try std.testing.expectEqualSlices(EarlyDeliverTag, &.{ .deliver_a, .finish_call, .deliver_b }, trace.items.items);
+    try std.testing.expectEqual(@as(usize, 1), sb.tokens);
+
+    while (sa.done == null or sb.done == null) try std.testing.expect(api.Rounds.Test.step(&host));
+    try std.testing.expectEqual(Reason.length, sa.done.?);
+    try std.testing.expectEqual(Reason.length, sb.done.?);
+    try std.testing.expectEqual(@as(usize, 20), sa.tokens);
+    try std.testing.expectEqual(@as(usize, 4), sb.tokens);
+    try std.testing.expectEqual(@as(usize, 2), pl.left_count);
+}
+
+test "finishing decode stream delivers and leaves before non-join final without disturbing finals" {
+    const gpa = std.testing.allocator;
+    var costs: [16]lanes.config.Cost = undefined;
+    for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + 0.8 * @as(f64, @floatFromInt(w)) };
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 16, .gpu_tokens = true, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 4, .window_costs = &costs, .mtp_step_ms = 0.5, .hidden_rows = true, .batch_rows = 32, .max_streams = 8, .draft_streams = true, .join_tail = false }, 16, 15);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var trace: EarlyDeliverHarness.Trace = .{ .gpa = gpa };
+    defer trace.items.deinit(gpa);
+    var wrap: EarlyDeliverHarness.Wrap = .{ .inner = target.runBackend(), .trace = &trace };
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, wrap.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(std.heap.page_allocator, std.testing.io, &core, .{ .lanes = 4 });
+    var pl: EarlyDeliverHarness.Plan = .{ .gpa = gpa };
+    defer pl.seqs.deinit(gpa);
+    host.rounds = pl.rounds();
+    defer api.Rounds.Test.close(&host);
+
+    const p_a = [_]u32{ 1, 2, 3, 4 };
+    const p_b = [_]u32{ 5, 6, 7, 8 };
+    var sa: EarlyDeliverHarness.Sink = .{ .trace = &trace, .tok_tag = .deliver_a, .done_tag = .done_a };
+    var sb: EarlyDeliverHarness.Sink = .{ .trace = &trace, .tok_tag = .deliver_b, .done_tag = .done_b };
+    const ra: Request = .{ .prompt = &p_a, .max_tokens = 2 };
+    const rb: Request = .{ .prompt = &p_b, .max_tokens = 1 };
+    const e = host.engine();
+
+    try e.submit(1, &ra, .{ .ctx = &sa, .event = EarlyDeliverHarness.Sink.event });
+    try std.testing.expect(api.Rounds.Test.step(&host));
+    try std.testing.expectEqual(@as(usize, 1), sa.tokens);
+    try std.testing.expectEqual(@as(?Reason, null), sa.done);
+
+    trace.items.clearRetainingCapacity();
+    try e.submit(2, &rb, .{ .ctx = &sb, .event = EarlyDeliverHarness.Sink.event });
+    try std.testing.expect(api.Rounds.Test.step(&host));
+    try std.testing.expectEqualSlices(EarlyDeliverTag, &.{ .deliver_a, .done_a, .finish_call, .deliver_b, .done_b }, trace.items.items);
+    try std.testing.expectEqual(Reason.length, sa.done.?);
+    try std.testing.expectEqual(Reason.length, sb.done.?);
+    try std.testing.expectEqual(@as(usize, 2), sa.tokens);
+    try std.testing.expectEqual(@as(usize, 1), sb.tokens);
+    try std.testing.expectEqual(@as(usize, 2), pl.left_count);
+}

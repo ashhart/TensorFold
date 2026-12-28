@@ -49,8 +49,10 @@ pub const Rounds = struct {
         plan: *const fn (ctx: *anyopaque, pieces: *std.ArrayList(Piece), finals: *std.ArrayList(usize)) anyerror!void,
         /// A request left: finished, cancelled, failed or refused, started or not.
         left: *const fn (ctx: *anyopaque, key: usize) void,
-        /// After the round: the pieces' seconds and the decode round's (finals included).
+        /// After the round: the pieces' seconds and the decode round's. Prompt finals belong to piece_s.
         after: *const fn (ctx: *anyopaque, piece_s: f64, decode_s: f64) void,
+        /// Finish pending prompt work before measuring decode on the same stream.
+        sync: ?*const fn (ctx: *anyopaque) anyerror!void = null,
     };
 };
 
@@ -175,13 +177,21 @@ fn round(h: *LaneHost, rd: Rounds) bool {
             dropPiece(h, job, h.words(e));
         };
     }
+    // Wait here so the writer does not absorb prompt GPU time when it synchronizes the same stream.
+    if (h.pieces.items.len > 0 and h.core.activeCount() > 0 and !syncRound(h, rd)) return true;
     const t1 = std.Io.Clock.awake.now(h.io).toNanoseconds();
     // Config.join_tail: a joined prompt's last token decodes in this round's window; else its own runs after
     const join = h.core.cfg.join_tail;
+    // A replay final consumes prompt rows, so billing it to the writer would repay the joining prompt's debt.
+    var finals_ns: i96 = 0;
     if (join and h.finals.items.len > 0) {
         did = true;
+        const f0 = std.Io.Clock.awake.now(h.io).toNanoseconds();
         runFinals(h);
+        if (h.core.activeCount() > 0 and !syncRound(h, rd)) return true;
+        finals_ns = std.Io.Clock.awake.now(h.io).toNanoseconds() - f0;
     }
+    var stepped = false;
     if (h.core.activeCount() > 0) {
         did = true;
         const lt = @import("lane_trace.zig");
@@ -192,20 +202,40 @@ fn round(h: *LaneHost, rd: Rounds) bool {
             return true;
         };
         if (h.trace) |t| t.end(&traced);
+        stepped = true;
     }
     if (!join and h.finals.items.len > 0) {
         did = true;
+        // Flush ready writers before a slow final and retain the jobs whose finals still hold pointers.
+        if (stepped) deliverReady(h, h.finals.items);
+        const f0 = std.Io.Clock.awake.now(h.io).toNanoseconds();
         runFinals(h);
+        finals_ns = std.Io.Clock.awake.now(h.io).toNanoseconds() - f0;
     }
     const t2 = std.Io.Clock.awake.now(h.io).toNanoseconds();
+    deliverReady(h, &.{});
+    rd.vtable.after(rd.ctx, seconds(t1 - t0 + finals_ns), seconds(t2 - t1 - finals_ns));
+    return did;
+}
+
+fn syncRound(h: *LaneHost, rd: Rounds) bool {
+    const wait = rd.vtable.sync orelse return true;
+    wait(rd.ctx) catch |err| {
+        ends.failed(h, err);
+        ends.failAll(h, h.words(err));
+        return false;
+    };
+    return true;
+}
+
+/// Deliver ready tokens while keeping the jobs in `skip` alive until their final pass consumes them.
+fn deliverReady(h: *LaneHost, skip: []const usize) void {
     var i: usize = 0;
     while (i < h.admitted.items.len) {
         const job = h.admitted.items[i];
-        if (job.started and h.deliver(job)) continue; // it left the list: the next job slid into slot i
+        if (job.started and std.mem.indexOfScalar(usize, skip, @intFromPtr(job)) == null and h.deliver(job)) continue; // it left the list: the next job slid into slot i
         i += 1;
     }
-    rd.vtable.after(rd.ctx, seconds(t1 - t0), seconds(t2 - t1));
-    return did;
 }
 
 /// A job whose piece failed: dropped and taken out of this round's finals (`drop` frees the job).
