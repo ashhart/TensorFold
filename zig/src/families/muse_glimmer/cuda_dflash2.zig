@@ -401,8 +401,7 @@ pub const Drafter = struct {
                 try dr.q4_ops.launchQkvgEx(s, dr.c16, qm.mma, qm.so, dr.q, Q, km.mma, km.so, dr.k_tmp, KV, vm.mma, vm.so, dr.v_tmp, KV, 0, 0, 0, 0, dr.splitk_buf, B, H, 4);
             } else {
                 try dr.runMat(s, dr.c16, ly.q_proj, dr.q, B, Q, H, false);
-                try dr.runMat(s, dr.c16, ly.k_proj, dr.k_tmp, B, KV, H, false);
-                try dr.runMat(s, dr.c16, ly.v_proj, dr.v_tmp, B, KV, H, false);
+                try dr.mats.runPair(s, dr.c16, .{ ly.k_proj, ly.v_proj }, .{ dr.k_tmp, dr.v_tmp }, B, KV, H);
             }
             try dr.df_ops.launchQkNormRopeKv(
                 s,
@@ -443,8 +442,7 @@ pub const Drafter = struct {
                     try dr.q4_ops.launchGateUpSwiglu(s, dr.c16, gm.mma, gm.so, um.mma, um.so, dr.mlp_act, B, I, H);
                 },
                 .bf16, .nv => {
-                    try dr.runMat(s, dr.c16, ly.mlp_gate, dr.mlp_gate, B, I, H, false);
-                    try dr.runMat(s, dr.c16, ly.mlp_up, dr.mlp_up, B, I, H, false);
+                    try dr.mats.runPair(s, dr.c16, .{ ly.mlp_gate, ly.mlp_up }, .{ dr.mlp_gate, dr.mlp_up }, B, I, H);
                     try dr.base_ops.launchSwiglu(s, dr.mlp_gate, dr.mlp_up, dr.mlp_act, @as(u64, B) * I, .bf16);
                 },
             }

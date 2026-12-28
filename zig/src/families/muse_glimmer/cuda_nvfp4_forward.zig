@@ -53,7 +53,7 @@ fn projMany(e: *const Engine, ops: *const nv.Ops, ws: []const Proj, x: u64, outs
         for (ws, outs) |w, out| try proj(e, ops, w, x, out, rows);
         return;
     }
-    try ops.linear().decodeMany(e.s, ws, .{ .x = x, .part = e.nv.part }, outs, rows);
+    try ops.decodeMany(e.s, ws, .{ .x = x, .part = e.nv.part }, outs, rows);
 }
 
 /// One batched NVFP4 pass over `chains`: prompt rows by the prompt GEMM, decode and verify rows by the lane.

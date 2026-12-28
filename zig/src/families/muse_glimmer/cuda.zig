@@ -38,5 +38,6 @@ test {
     _ = @import("cuda_kept_skip_test.zig");
     _ = @import("kvqsa.zig");
     _ = @import("cuda_nvfp4_test.zig");
+    _ = @import("cuda_nvfp4_lane_test.zig");
 }
 pub const tree = @import("cuda_tree.zig");
