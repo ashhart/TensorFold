@@ -31,6 +31,23 @@ test "basic_clean decodes named, decimal and hex references" {
     }
 }
 
+test "basic_clean drops numeric references to controls and noncharacters like html.unescape" {
+    const a = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "red&#11;blue&#x7f;!", "redblue!" },
+        .{ "a&#1;&#8;&#14;&#31;b", "ab" },
+        .{ "a&#xFDD0;&#xFDEF;&#xFFFE;&#x1FFFF;&#x10FFFF;b", "ab" },
+        .{ "a&amp;#x1fffe;b", "ab" },
+        .{ "a&#9;&#10;&#12;&#13;&#32;&#128;&#129;b", "a\t\n\x0c\r \u{20ac}\u{81}b" },
+        .{ "a&#xFDCF;&#xFDF0;&#x10FFFD;b", "a\u{fdcf}\u{fdf0}\u{10fffd}b" },
+    };
+    for (cases) |case| {
+        const out = try basic(a, case[0]);
+        defer a.free(out);
+        try std.testing.expectEqualStrings(case[1], out);
+    }
+}
+
 test "basic_clean unescapes twice and trims" {
     const a = std.testing.allocator;
     const out = try basic(a, "  &amp;lt;tag&amp;gt;  ");
