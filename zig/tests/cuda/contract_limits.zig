@@ -44,6 +44,10 @@ const thor_union_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_thor_union").*;
 };
 
+const thor_vl1_mask_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_thor_vl1_mask").*;
+};
+
 const ling_glue_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_ling_glue").*;
 };
@@ -115,6 +119,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;
     if (std.mem.eql(u8, name, "thor_union")) return &thor_union_image.bytes;
+    if (std.mem.eql(u8, name, "thor_vl1_mask")) return &thor_vl1_mask_image.bytes;
     inline for (.{ "exlr8", "exlr8_dense", "affine8" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "q4wide_dense")) return @import("q4wide_kernels").q4wide_dense;
