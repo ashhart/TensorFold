@@ -98,6 +98,11 @@ pub fn analyze(a: std.mem.Allocator, prog: anytype, classes: anytype) ![]const S
     return info;
 }
 
+/// The backtrack frames a search over `bytes` of text may hold: a fixed part and a few for each byte, as its budget is.
+pub fn maxFrames(bytes: usize) usize {
+    return (1 << 16) +| 4 *| bytes;
+}
+
 /// Runs the backtracking VM from `(pc, pos)` using a 64-frame stack buffer before spilling to `m.stack`.
 pub fn runVm(m: anytype, re: anytype, s: []const u8, pc: u32, pos: usize) !?usize {
     const Frame = @TypeOf(m.stack.items[0]);
@@ -191,6 +196,7 @@ pub fn runVm(m: anytype, re: anytype, s: []const u8, pc: u32, pos: usize) !?usiz
                         inline_buf[inline_len] = .{ .pc = to[1], .pos = f.pos };
                         inline_len += 1;
                     } else {
+                        if (m.stack.items.len >= maxFrames(s.len)) return error.RegexBudget;
                         try m.stack.append(m.a, .{ .pc = to[1], .pos = f.pos });
                     }
                     f.pc = to[0];

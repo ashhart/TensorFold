@@ -277,6 +277,7 @@ pub const Generation = struct {
             m.mutex.lockUncancelable(m.io);
             var chunk: ?[]u32 = null;
             var ended = false;
+            try m.sound(g.chunk_index, g.lp != null); // never a reply cut short, nor rows read past their end
             if (g.chunk_index < m.chunks.items.len) {
                 const end = m.chunks.items[g.chunk_index];
                 chunk = g.a.dupe(u32, m.tokens.items[g.consumed..end]) catch |e| {

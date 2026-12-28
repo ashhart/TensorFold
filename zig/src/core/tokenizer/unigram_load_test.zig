@@ -205,3 +205,31 @@ test "a directory's spiece.model loads directly and never shadows tokenizer.json
     try std.testing.expectEqual(tokenizer.Kind.wordlevel, json.model.kind);
     try expectEncode(&json, a, "hi", &.{1});
 }
+
+test "security: a tokenizer.json or spiece.model of 128 MiB or more is refused, not read whole" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    const cap: u64 = 128 << 20;
+    // sparse files: the length is the test, no byte of either is written
+    for ([_][]const u8{ "tokenizer.json", "spiece.model" }, [_][]const u8{ "", "/spiece.model" }) |name, suffix| {
+        var file = try tmp.dir.createFile(io, name, .{});
+        try file.setLength(io, cap);
+        file.close(io);
+        const path = try std.fmt.allocPrint(a, "{s}{s}", .{ dir, suffix });
+        defer a.free(path);
+        try std.testing.expectError(error.StreamTooLong, tokenizer.loadTokenizer(io, a, path));
+    }
+    // one byte less is read and then refused for what it holds, not for its size
+    var file = try tmp.dir.openFile(io, "tokenizer.json", .{ .mode = .read_write });
+    try file.setLength(io, cap - 1);
+    file.close(io);
+    if (tokenizer.loadTokenizer(io, a, dir)) |opened| {
+        var t = opened;
+        t.deinit();
+        return error.TestUnexpectedResult;
+    } else |err| try std.testing.expect(err != error.StreamTooLong);
+}

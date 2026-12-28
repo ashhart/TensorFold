@@ -181,6 +181,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         @import("lane_hint.zig").close(h.gpa, reply_hint);
         return !h.drop(job, "out of memory");
     };
+    job.stream.scope = r.scope;
     const wiring = @import("agent_loop/runtime_wiring.zig");
     const engine_meta: lanes.stream.CheckpointMeta = .{
         .weight_revision_hash = wiring.modelRevisionHash(h.info_),

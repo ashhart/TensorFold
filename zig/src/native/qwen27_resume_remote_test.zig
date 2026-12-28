@@ -10,7 +10,7 @@ var pulled_state: u8 = 0; // a pulled copy's stand-in: these rules never read it
 
 /// As qwen27_standing.takeStanding: the record taken by its plan; a pass that resumes there stands on its rows.
 fn open(st: *rules.Standing, s: *Stream, kept_at: u32) rules.Resume {
-    const plan = if (rules.eligible(s) and rules.plain(s.cache_salt)) st.plan(s.prompt(), s.decode_spans, kept_at) else .none;
+    const plan = if (rules.eligible(s) and rules.plain(s.cache_salt, s.scope)) st.plan(s.prompt(), s.decode_spans, kept_at) else .none;
     st.take(t.allocator, plan);
     rules.inherit(&s.reuse, plan, st.remote); // the rule decides which plans take the rows' origin, as there
     return plan;
@@ -163,4 +163,26 @@ test "qwen27 resume: a pass from 0 on slot 0 after a remote record leaves its ow
     try t.expect(!cold.reuse.remote and !st.remote and st.rewind_at == 0);
     try leave(&st, &cold, &.{ 10, 11 }, 4, .stop);
     try t.expect(!st.remote and st.rewind_at == 4 and st.tokens.len == 6);
+}
+
+test "qwen27 resume: an unsalted handover-scoped stream neither resumes from slot 0's shared rows nor leaves its own there" {
+    try t.expect(rules.plain(null, 0) and !rules.plain(null, 7) and !rules.plain(5, 0) and !rules.plain(5, 7));
+    for ([_]u64{ 0, 7 }) |scope| {
+        var st: rules.Standing = .{};
+        defer st.deinit(t.allocator);
+        var shared = try Stream.init(t.allocator, .{ .id = "shared", .prompt = &p1, .max_new = 3, .history_len = 8 });
+        defer shared.deinit(t.allocator);
+        _ = open(&st, &shared, 0);
+        try leave(&st, &shared, &reply1, 8, .stop);
+        try t.expect(st.tokens.len == 11 and st.rewind_at == 8); // an unscoped turn stands in slot 0
+        var next = try Stream.init(t.allocator, .{ .id = "next", .prompt = &p2, .max_new = 2, .history_len = 13 });
+        defer next.deinit(t.allocator);
+        next.scope = scope; // --handover: the scope's own store, and no cache_salt
+        try t.expect(next.cache_salt == null);
+        const want: rules.Resume = if (scope == 0) .{ .back = 8 } else .none;
+        try t.expectEqual(want, open(&st, &next, 0));
+        try t.expectEqual(@as(u32, if (scope == 0) 13 else 0), st.point(&next, 8));
+        try leave(&st, &next, &.{ 50, 51 }, 13, .stop);
+        try t.expectEqual(@as(usize, if (scope == 0) 15 else 0), st.tokens.len); // none of its rows stay
+    }
 }

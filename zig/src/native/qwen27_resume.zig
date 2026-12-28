@@ -2,9 +2,9 @@
 const std = @import("std");
 const modes = @import("engine_api").cache_modes;
 const pc = @import("engine_api").prompt_cache;
-/// A stream with no separate salt identity may use standing slot state.
-pub fn plain(salt: ?u64) bool {
-    return salt == null;
+/// A stream with no salt identity and no handover scope may use slot 0's standing state, shared by all such streams.
+pub fn plain(salt: ?u64, scope: u64) bool {
+    return salt == null and scope == 0;
 }
 
 /// Where a prompt resumes in slot 0: where the slot stands (`here`), back at its rewind point (`back`), or not.
@@ -84,7 +84,7 @@ pub const Standing = struct {
 
     /// What stream `s` leaves in slot 0 at `at` (`stands`: the slot and its drafter stand there, nothing failed).
     pub fn left(st: *Standing, gpa: std.mem.Allocator, s: anytype, at: u32, stands: bool) void {
-        if (!stands or !eligible(s) or !plain(s.cache_salt)) return st.deinit(gpa);
+        if (!stands or !eligible(s) or !plain(s.cache_salt, s.scope)) return st.deinit(gpa);
         const ended = s.finished and s.reason != .cancelled and s.reason != .@"error";
         const l: Leaving = .{ .at = at, .prompt_len = @intCast(s.prompt_len), .context_len = @intCast(s.context.items.len), .fill_at = s.fill_at.load(.monotonic), .ended = ended, .remote = leftRemote(s) };
         st.leave(gpa, l, s.context.items, s.decode_spans);
@@ -92,7 +92,7 @@ pub const Standing = struct {
 
     /// Where `s`'s pass from `at` keeps slot 0's rewind point, by `rewindAt`: none for rows slot 0 would not keep.
     pub fn point(st: *const Standing, s: anytype, at: usize) u32 {
-        if (!eligible(s) or !plain(s.cache_salt) or !st.keeps(leftRemote(s))) return 0;
+        if (!eligible(s) or !plain(s.cache_salt, s.scope) or !st.keeps(leftRemote(s))) return 0;
         return rewindAt(s.history_len, at, s.prompt().len);
     }
 
@@ -509,7 +509,9 @@ test "qwen27 resume: message starts reach Qwen3.8-27B under the switch, never a 
     try t.expectEqual(@as(u8, 0), startsFor(false, true));
 }
 
-test "qwen27 resume: a salted stream never uses standing slot state" {
-    try t.expect(plain(null));
-    try t.expect(!plain(1));
+test "qwen27 resume: a salted or handover-scoped stream never uses standing slot state" {
+    try t.expect(plain(null, 0));
+    try t.expect(!plain(1, 0));
+    try t.expect(!plain(null, 7));
+    try t.expect(!plain(1, 7));
 }
