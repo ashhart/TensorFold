@@ -225,10 +225,9 @@ pub fn windowsCompile(b: *std.Build) *std.Build.Step {
 /// The development `native-hip` server for one arch.
 fn hipServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options, arch: []const u8) *std.Build.Step.Compile {
     const hip_build = @import("hip.zig");
-    const hipcc = o.hip_options.hipcc orelse "hipcc";
-    const hipcc_resolved = b.findProgram(.{ .names = &.{hipcc} }) orelse hipcc;
+    const hipcc_resolved = hip_build.resolveHipcc(b, o.hip_options.hipcc);
     const hip_include = o.hip_options.hip_include orelse b.pathResolve(&.{ std.fs.path.dirname(hipcc_resolved) orelse "/opt/rocm/bin", "..", "include" });
-    const objects = hip_build.kernelObjects(b, hipcc, hipcc_resolved, o.hip_options.device_lib, o.hip_options.relax_branches, arch);
+    const objects = hip_build.kernelObjects(b, hipcc_resolved, o.hip_options.device_lib, o.hip_options.relax_branches, arch);
     const e = hip_build.engineModules(b, o.target, o.optimize, objects, hip_include);
     return hip_build.server(b, o.target, e, build_options);
 }

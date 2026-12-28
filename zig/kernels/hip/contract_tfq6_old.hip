@@ -227,7 +227,7 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
     if (nrows_i <= 0 || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
 
     __shared__ Tfq6MoeA8Sm<BM> sm;
-    __shared__ alignas(16) float y_up[BM][128];
+    alignas(16) __shared__ float y_up[BM][128];
     __shared__ Tfq6ExpertMeta s_em;
     __shared__ uint32_t s_src[BM], s_dst[BM];
 

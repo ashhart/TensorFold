@@ -317,7 +317,7 @@ __global__ void __launch_bounds__(128)
 tf_draft_attn_partial(const float* Q, const float* KB, const uint16_t* VB, const unsigned* mask,
                       const DraftSegment* segments, int kind, int block_rows, int heads, int kv_heads, int W, int window,
                       int layer, float* PM, float* PL, float* PO) {
-    __shared__ alignas(16) uint16_t skv[kKTile][kStride16];
+    alignas(16) __shared__ uint16_t skv[kKTile][kStride16];
     if (kind == 2) {
         draft_attn_partial_impl<2>(Q, KB, VB, mask, segments, block_rows, heads, kv_heads, W, window, layer, PM, PL, PO,
                                    skv);

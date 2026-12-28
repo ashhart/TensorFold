@@ -266,10 +266,9 @@ fn hipTarget(
     o: hip_build.Options,
 ) void {
     const arch = o.hip_arch orelse "gfx1151";
-    const hipcc = o.hipcc orelse "hipcc";
-    const resolved = b.findProgram(.{ .names = &.{hipcc} }) orelse hipcc;
+    const resolved = hip_build.resolveHipcc(b, o.hipcc);
     const include = o.hip_include orelse b.pathResolve(&.{ std.fs.path.dirname(resolved) orelse "/opt/rocm/bin", "..", "include" });
-    const objects = hip_build.kernelObjects(b, hipcc, resolved, o.device_lib, o.relax_branches, arch);
+    const objects = hip_build.kernelObjects(b, resolved, o.device_lib, o.relax_branches, arch);
     const e = hip_build.engineModules(b, target, optimize, objects, include);
     const exe = hip_build.server(b, target, e, build_options);
     const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "native-hip/bin" } } });
