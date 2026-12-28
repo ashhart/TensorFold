@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Server (Agent Sessions)**: Automatically park idle agent sessions at turn boundaries and resume them bit-exactly (#11964).
+
 - **CUDA & static checks**: add `pr_check` CUDA device-0, static-cache, and 32-bit index safety gate with allowlist and unit tests.
 
 - **Muse Glimmer (Metal 4 NAX):** Add 0-ULP direct-device-KV FlashAttention prefill (#10962).
