@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server & cluster: forward caller key scopes/digests across `serve --router`, accept rank-link proofs concurrently via `rank_gate`/`ring_accept`, bound cluster incarnation jumps and authenticate pairing metadata (wire v2) while surviving aborted accepts, and check Windows key-file DACLs in `file_meta`.
+
 - Vulkan: a tokenizer.json vocabulary piece named `Metaspace` no longer switches a ByteLevel tokenizer into SentencePiece mode; the mode comes from the pre-tokenizer and decoder types, including sequences (#12323). Thanks to @joshuaswarren.
 
 - Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
