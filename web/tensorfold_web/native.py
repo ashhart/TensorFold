@@ -52,6 +52,8 @@ MANAGED = {"--host": "TensorFold Web sets it (Settings, Share on the network)", 
 # Living Weights: learning is turned on by TensorFold Web for a copy that learns, bound to loopback; never by hand
 LEARNING = ("--slide",)
 PLUGIN_FLAGS = ("--myelin-", "--hive-")
+# a flag naming the engine's own files, folders or sockets (sessions, keys, caches, configs) moves its state elsewhere
+PATH_FLAG = re.compile(r"--[a-z0-9-]+-(dir|file|path|socket|config|disk)")
 
 
 def managed(flag: str) -> str | None:
@@ -63,6 +65,8 @@ def managed(flag: str) -> str | None:
         return "Teach turns learning on for a copy, kept on this machine; not an extra flag"
     if flag.startswith(PLUGIN_FLAGS):
         return MANAGED["--myelin"]
+    if PATH_FLAG.fullmatch(flag):
+        return "it points the engine at files or folders of its own; set it on the engine CLI, never via extra_args"
     return None
 SECRET = {"--api-key": "the engine key goes in Settings and reaches the engine through its environment",
           "--api-key-file": "the engine key goes in Settings and reaches the engine through its environment"}
