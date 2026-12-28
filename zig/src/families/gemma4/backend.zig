@@ -70,17 +70,7 @@ pub const Metal = struct {
     }
 
     pub fn setResident(self: *Metal, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, false);
-            mtl.resident.fields.apply(&self.prompt_scratch, f, false);
-        }
-        self.follow = hook;
-        if (hook) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, true);
-            mtl.resident.fields.apply(&self.prompt_scratch, f, true);
-        }
-        var it = self.caches.valueIterator();
-        while (it.next()) |cache| cache.*.setResident(hook);
+        mtl.lane_backend.setResident(&self.follow, &self.scratch, &self.prompt_scratch, &self.caches, hook);
     }
 
     pub fn createCache(self: *Metal, capacity: usize) !*st.Cache {

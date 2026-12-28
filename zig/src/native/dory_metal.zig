@@ -229,7 +229,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         try list.appendSlice(gpa, model.weights.owned.items);
         try list.appendSlice(gpa, &model.inv);
         if (model.exl3_m3) |em| try list.append(gpa, em.lut);
-        try list.append(gpa, h.metal.tokens);
+        try list.append(gpa, h.metal.ring.tokens);
         h.resident = try mtl.resident.Resident.hold(gpa, io, model.device, model.queue, list.items, "dory");
         if (h.resident) |*r| {
             h.metal.setResident(r.follow());

@@ -24,7 +24,7 @@ const shared_widths = [_]usize{ 24, 32 };
 const ring = 4096;
 
 /// The prompt cache gets the bytes left by live streams and never evicts the state being restored.
-pub const Room = struct { ctx: *anyopaque, fit: *const fn (ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void };
+pub const Room = mtl.lane_backend.Room;
 
 /// Small's DSpark ABI is fixed: eight target taps in checkpoint order.
 pub fn validateTaps(c: *const cfg.Config, taps: []const u32) !void {
