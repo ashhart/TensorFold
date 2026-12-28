@@ -12,7 +12,7 @@ const dflash2 = @import("dflash2.zig");
 const dflash2_tree = @import("dflash2_tree.zig");
 const backend_tree = @import("backend_tree.zig");
 const vision = @import("vision.zig");
-const snapshot = @import("snapshot.zig");
+pub const snapshot = @import("snapshot.zig").WithKvCopy(mtl.kv_copy);
 const exl3 = @import("exl3.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
 

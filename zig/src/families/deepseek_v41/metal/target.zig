@@ -10,6 +10,7 @@ const forward = @import("forward.zig");
 const prompt = @import("prompt.zig");
 const pipelines = @import("pipelines.zig");
 const snapshots = @import("snapshots.zig");
+const startup = @import("target_startup.zig");
 const tree_ = @import("tree.zig");
 const steps = @import("prompt_steps.zig");
 const logprob = @import("target_logprob.zig");
@@ -306,27 +307,7 @@ pub const Target = struct {
         s.hit_on = false;
         t.pr.?.rewind(); // a cleared, restored or other prompt's slot: its input sets hold no row of this one
         t.stats.prompts += 1;
-        var hit = if (t.cache.on() and !s.prompt_rows_mode) t.cache.best(ids, t.opt.prompt.isReplay()) else null;
-        if (hit) |e| for (images) |im| if (e.ids.len > im.at and e.ids.len < im.at + im.tokens) {
-            hit = null;
-        };
-        const at: u32 = if (hit) |e| @intCast(e.ids.len) else 0;
-        if (hit) |e| {
-            t.cache.restore(c, e, &s.kv, s.high, s.ring);
-            t.stats.hits += 1;
-            t.stats.cached_rows += at;
-        } else snapshots.clear(c, &s.kv, s.high);
-        // rows a failed whole prompt left are freed; the shared prompt runner reads this slot's rows, or none
-        if (s.image_rows) |*r| r.deinit();
-        s.image_rows = null;
-        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.pr.?.max_chunk, at);
-        t.pr.?.images = if (s.image_rows) |*r| r else null;
-        s.resumed = at;
-        s.tail.end = at;
-        s.tail.done = at;
-        s.hist.clearRetainingCapacity();
-        try s.hist.appendSlice(t.a, ids);
-        s.high = @max(at, ids.len);
+        const hit = try startup.resumeSlot(t, s, ids, images);
         return .{ .s = s, .hit = hit };
     }
 
@@ -584,9 +565,10 @@ pub const Target = struct {
         if (!s.live) return;
         t.tree.forget(slot);
         s.live = false;
+        const was_open = s.open;
         if (s.open) t.commitTaps(s, s.rows);
         s.open = false;
-        if (s.whole and t.cache.on() and !s.prompt_rows_mode) t.cache.save(t.env.c, &s.kv, s.hist.items, s.ring, null, t.opt.prompt.isReplay()) catch {};
+        startup.saveReleased(t, s, was_open);
     }
 
     /// The serial reference without lanes: the prompt, then one row a step, each drawn at its own position.
