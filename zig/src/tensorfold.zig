@@ -111,6 +111,7 @@ pub const exl3_projection_wave = @import("core/exl3_projection_wave.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 /// The Metal `utq.v1` launchers and shard store Qwen4's UTQ checkpoints serve from.
 pub const utq_metal = @import("metal/utq/utq.zig");
+pub const fitq2_metal = @import("metal/fitq2_metal.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");

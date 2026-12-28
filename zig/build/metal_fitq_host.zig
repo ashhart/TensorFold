@@ -32,6 +32,9 @@ pub fn fitqShim(
     const src = wf.add("fitq_shim.zig",
         \\const f = @import("core").fitq;
         \\pub const codes = f.codes;
+        \\pub const codes2 = f.codes2;
+        \\pub const v2 = f.v2;
+        \\pub const metal_v2 = @import("core").fitq2_metal;
         \\pub const decode = f.decode;
         \\pub const folder = f.folder;
         \\pub const fixture = f.fixture;
