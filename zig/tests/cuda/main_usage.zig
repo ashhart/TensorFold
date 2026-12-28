@@ -135,7 +135,7 @@ pub const usage =
     \\  tfq6-project              dense TFQ6 at 6 bits under A8: 1 to 8 rows in one launch bit-equal to one-row launches; full GLM's o_proj cut by heads, the ranks summed
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
     \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
-    \\  tfq6-rows-contract        TFQ6 A16 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
+    \\  tfq6-rows-contract        TFQ6 dense decode, A16 and 6-bit A8: each row bit-equal to its single-row launch, gates 1-4, a control of each and a bf16 sum red
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
     \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
     \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
