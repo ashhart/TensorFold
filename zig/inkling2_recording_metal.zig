@@ -69,6 +69,7 @@ pub const residency_policy = real.residency_policy;
 pub const keepalive = struct {
     pub const Target = real.keepalive.TargetFor(Self);
 };
+pub const lane_backend = real.lane_backend.For(Self);
 pub const resident = struct {
     pub const Resident = real.resident.Owner(Self);
     pub const fields = real.resident.Fields(Self);
