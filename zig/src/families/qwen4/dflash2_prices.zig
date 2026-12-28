@@ -23,7 +23,7 @@ pub fn Prices(comptime L: type) type {
         }
 
         pub fn install(self: *const @This(), m: *L.Model, d: anytype) void {
-            if (!d.lone_only or d.entries.len != 1 or m.window_costs.len != 0 or m.shared_costs.len != 0) return;
+            if (!d.lone_only or m.window_costs.len != 0 or m.shared_costs.len != 0) return;
             std.debug.assert(d.depth == 7 and m.exact_width >= 8);
             m.window_costs = &self.forward;
             m.window_costs_lone = true;

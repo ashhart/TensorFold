@@ -110,7 +110,7 @@ fn startup(streams: usize, input: ?[]const u8) !void {
     defer core.deinit();
     try config.checkSharedPrices();
     try t.expect(config.shared_costs.empty() and config.lone_copies and config.max_copy == 7);
-    if (input != null and streams == 1) {
+    if (input != null) {
         try t.expect(facts.window_costs_lone and facts.fixed_draft_block);
         for ([_]f64{ 35, 39, 44, 48, 54, 59, 61, 65 }, 1..) |ms, w| {
             const depth: i64 = @intCast(w - 1);
@@ -170,7 +170,7 @@ test "Qwen4 DFlash2 startup: actual lane host boots at one and four slots; lone 
     try startup(4, null);
 }
 
-test "Qwen4 DFlash2 startup: lone measured prices charge a full block once, multi-slot stays unpriced" {
+test "Qwen4 DFlash2 startup: lone measured prices charge a full block once at one and four slots; shared rounds stay unpriced" {
     try startup(1, example);
     try startup(4, example);
 }
