@@ -47,12 +47,12 @@ assert.deepEqual({
   url: engineManifest.url,
   sha256: engineManifest.sha256,
 }, {
-  version: '1.2.8',
-  archive: 'tensorfold-1.2.8-macos-arm64.tar.gz',
-  root: 'tensorfold-1.2.8-macos-arm64',
-  url: 'https://github.com/ashhart/TensorFold/releases/download/v1.2.8/tensorfold-1.2.8-macos-arm64.tar.gz',
-  sha256: '7b7977d7b6a2c723e10217378cf026eac1f925c4895d3b1fe1194d695c8e0df2',
-}, 'Desktop stages the pinned 1.2.8 macOS ARM64 engine release')
+  version: '1.5.0',
+  archive: 'tensorfold-1.5.0-macos-arm64.tar.gz',
+  root: 'tensorfold-1.5.0-macos-arm64',
+  url: 'https://github.com/ashhart/TensorFold/releases/download/v1.5.0/tensorfold-1.5.0-macos-arm64.tar.gz',
+  sha256: '3bd4eadafbeb5686bb3448cbdf863cdcc8e0368138f417c65d91f99757a6c81b',
+}, 'Desktop stages the pinned 1.5.0 macOS ARM64 engine release')
 const ignore = await readFile(path.join(root, '.gitignore'), 'utf8')
 assert.match(ignore, /^build\/engine\/$/m, 'the staged engine is never committed')
 
