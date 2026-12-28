@@ -68,6 +68,10 @@ test "Qwen4 MTP scales: an mtp. scale no loader walks is read only when it holds
         const name = try std.fmt.allocPrint(mem, "mtp.layers.0.self_attn.q_proj.{s}", .{case.tail});
         // last in the file: a 4-byte read of a shorter tensor runs past the file's last byte
         try fixture.writeExtra(tmp, mem, &c, &.{.{ .name = name, .shape = case.shape, .bytes = case.bytes, .dtype = case.dtype }});
+        if (lazy and !@import("core").safetensors.File.Lazy.supported) {
+            try std.testing.expectError(error.LazyMapsUnsupported, Reader.openMaps(a, std.testing.io, dir, &c, .safetensors, true, &p));
+            continue;
+        }
         if (Reader.openMaps(a, std.testing.io, dir, &c, .safetensors, lazy, &p)) |opened| {
             var reader = opened;
             reader.close();
