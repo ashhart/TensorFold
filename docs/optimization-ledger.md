@@ -144,7 +144,7 @@ decode speed gate.
 | 15. MTP | no (no head) | no (no head) | no (no head) | no (DSpark) | no (DSpark) |
 | 16. DFlash(2) | yes | yes | yes | done¹ | yes |
 | 17. DSpark | yes | yes | yes | done¹ | done [#1751] |
-| 18. Copy drafts | done [#2022] | done [#2022] | done [#2022] | done [#2022] | done¹ |
+| 18. Copy drafts | done [#2022] | done [#2022] | done [#2022] | done [#2022] | done¹; priced JSON shadow on CUDA, device receipt pending |
 | 19. Shared drafts | no (copies) | no (copies) | no (copies) | done [#1426] | done¹ (opt-in) |
 | 20. Solo chunks | yes | yes | yes | yes | done M[#2950] |
 | 21. Read-ahead | done [#2033] | done [#2033] | yes | done [#2033] | done [#2033] |

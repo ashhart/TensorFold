@@ -277,6 +277,11 @@ pub const Kind = enum { serial, dspark, lookup };
 /// One request's drafting state (the lookup part).
 pub const Request = struct {
     index: SuffixIndex,
+    json: lanes.json_copy.JsonCopy,
+    codec: ?lanes.proposer.TextCodec = null,
+    prompt_len: usize,
+    last_json: bool = false,
+    cursor: ?struct { end: usize, history_len: usize } = null,
     acc: [bands.len]f64 = @splat(0.0),
     tri: [bands.len]f64 = @splat(0.0),
     skipped: [bands.len]u32 = @splat(0),
@@ -289,6 +294,7 @@ pub const Request = struct {
     out: std.ArrayList(u32) = .empty,
 
     pub fn deinit(r: *Request) void {
+        r.json.deinit();
         r.index.deinit();
         r.out.deinit(r.index.gpa);
     }
@@ -311,9 +317,43 @@ pub const Planner = struct {
     }
 
     pub fn start(p: *const Planner, gpa: Allocator, prompt: []const u32) !Request {
-        var r: Request = .{ .index = SuffixIndex.init(gpa, p.n) };
+        var r: Request = .{
+            .index = SuffixIndex.init(gpa, p.n),
+            .prompt_len = prompt.len,
+            .json = .{ .gpa = gpa, .prompt_limit = 65536, .position_limit = 256 },
+        };
+        errdefer r.deinit();
         if (p.set.lookup) try r.index.extend(prompt);
         return r;
+    }
+
+    fn jsonOffer(p: *const Planner, r: *Request, count: usize, raw_length: i64) !?i64 {
+        const codec = r.codec orelse return null;
+        const history = r.index.tokens.items;
+        if (!r.json.built) {
+            if (!r.json.checkCue(codec, history, &.{}, r.prompt_len)) return null;
+            r.json.build(codec, history[0..r.prompt_len], p.n);
+        }
+        // A saturated match keeps its maximum score while committed tokens agree within one source segment.
+        var match: lanes.json_copy.Match = .{};
+        if (r.cursor) |cursor| {
+            const added = history[cursor.history_len..];
+            if (r.json.silent_for == 0 and added.len <= extend_to and
+                std.mem.eql(u32, added, r.json.continuation(cursor.end, added.len)))
+                match = .{ .len = extend_to, .end = cursor.end + added.len };
+        }
+        if (match.len == 0 or r.json.continuation(match.end, 1).len == 0)
+            match = r.json.match(history, &.{}, p.n, p.set.min_match, extend_to);
+        r.cursor = if (match.len == extend_to) .{ .end = match.end, .history_len = history.len } else null;
+        if (match.len == 0 or match.len < p.set.min_match or (r.out.items.len > 0 and match.len <= raw_length)) return null;
+        var tokens = r.json.continuation(match.end, count);
+        for (tokens, 0..) |id, i| if (id >= vbase) {
+            tokens = tokens[0..i];
+            break;
+        };
+        if (tokens.len == 0) return null;
+        try r.out.replaceRange(r.index.gpa, 0, r.out.items.len, tokens);
+        return match.len;
     }
 
     pub fn pOf(r: *const Request, b: usize) f64 {
@@ -350,15 +390,23 @@ pub const Planner = struct {
     pub fn window(p: *const Planner, r: *Request, left: i64, drafts: bool, eos: []const u32) ![]const u32 {
         const room: i64 = @max(0, left - 1);
         r.kind = .serial;
+        r.last_json = false;
         r.out.clearRetainingCapacity();
         if (!drafts or room <= 0) return &.{};
         if (p.set.lookup) {
             const cap: usize = @intCast(@min(p.set.max_rows - 1, room));
             const count: usize = if (p.set.copy_drafter and !r.doubled) @min(cap, initial_offer) else cap;
-            const length = if (p.set.copy_drafter)
+            var length = if (p.set.copy_drafter)
                 try r.index.proposeRanked(count, p.set.min_match, &r.out)
             else
                 try r.index.propose(count, p.set.min_match, &r.out);
+            // Escapes split raw matches below the eight-token price band, where a longer shadow match can pay.
+            if (p.set.copy_drafter and (r.out.items.len == 0 or length < bands[1].least)) {
+                if (try p.jsonOffer(r, count, length)) |matched| {
+                    length = matched;
+                    r.last_json = true;
+                }
+            }
             var ds = r.out.items;
             for (ds, 0..) |d, i| if (std.mem.indexOfScalar(u32, eos, d) != null) {
                 ds = ds[0..i];
@@ -404,6 +452,8 @@ pub const Planner = struct {
         const drafts = rows -| 1;
         const k: f64 = @floatFromInt(kept);
         if (r.kind == .lookup) {
+            if (r.last_json) r.json.observe(@intCast(drafts), @intCast(kept), 4, 16);
+            r.last_json = false;
             const b = r.band;
             r.acc[b] = r.acc[b] * decay + k;
             r.tri[b] = r.tri[b] * decay + k + @as(f64, if (kept < drafts) 1.0 else 0.0);
@@ -444,6 +494,10 @@ pub const Proposer = struct {
 
     fn self(p: *anyopaque) *Proposer {
         return @ptrCast(@alignCast(p));
+    }
+
+    pub fn setCodec(proposal: lanes.proposer.Proposer, codec: lanes.proposer.TextCodec) void {
+        self(proposal.ptr).req.codec = codec;
     }
 
     fn propose(p: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32 {
@@ -491,4 +545,8 @@ test "lookup plan: a repeated span is drafted when its band pays, priced against
     defer r2.deinit();
     try std.testing.expectEqual(@as(usize, 0), (try pl.window(&r2, 100, true, &.{})).len);
     try std.testing.expect(r2.kind == .dspark);
+}
+
+test {
+    _ = @import("json_lookup_test.zig");
 }

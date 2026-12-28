@@ -229,7 +229,7 @@ pub const Served = struct {
             const pl = try gpa.create(lookup.Planner);
             pl.* = lookup.Planner.init(ls, &s.x.policy.depth.costs, dspark_on);
             s.lookup = pl;
-            s.host.proposers = .{ .ctx = pl, .make = makeLookup, .free = freeLookup };
+            s.host.proposers = .{ .ctx = pl, .make = makeLookup, .set_codec = lookup.Proposer.setCodec, .free = freeLookup };
             std.log.info("dsv41 lookup: Python's priced plan (min match {d}, up to {d} rows{s}{s})", .{ ls.min_match, ls.max_rows, if (ls.copy_drafter) ", copy drafter" else "", if (ls.lookup) "" else ", lookup off" });
         }
         try s.host.start();

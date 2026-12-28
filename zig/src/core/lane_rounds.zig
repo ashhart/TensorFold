@@ -58,6 +58,7 @@ pub const Rounds = struct {
 pub const Proposers = struct {
     ctx: *anyopaque,
     make: *const fn (ctx: *anyopaque, gpa: Allocator, prompt: []const u32, eos: []const u32) anyerror!lanes.proposer.Proposer,
+    set_codec: ?*const fn (lanes.proposer.Proposer, lanes.proposer.TextCodec) void = null,
     free: *const fn (ctx: *anyopaque, p: lanes.proposer.Proposer) void,
 };
 

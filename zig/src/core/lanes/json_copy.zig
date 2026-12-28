@@ -4,7 +4,6 @@ const Allocator = std.mem.Allocator;
 const proposer = @import("proposer.zig");
 const Key = [proposer.max_ngram]u32;
 
-const max_prompt_tokens: usize = 16384;
 const source_break: u32 = 0xFFFF_FFFE;
 const min_numbered_run: usize = 3;
 
@@ -28,6 +27,8 @@ pub const JsonCopy = struct {
     recent: std.ArrayList(i64) = .empty,
     silent_for: i64 = 0,
     built: bool = false,
+    prompt_limit: usize = 16384,
+    position_limit: usize = std.math.maxInt(usize),
     cue_scanned: usize = 0,
     prev_backslash: bool = false,
 
@@ -104,10 +105,7 @@ pub const JsonCopy = struct {
     pub fn build(j: *JsonCopy, codec: proposer.TextCodec, prompt_src: []const u32, ngram: usize) void {
         j.built = true;
         if (prompt_src.len < ngram + 1) return;
-        const slice = if (prompt_src.len > max_prompt_tokens)
-            prompt_src[prompt_src.len - max_prompt_tokens ..]
-        else
-            prompt_src;
+        const slice = prompt_src[prompt_src.len -| j.prompt_limit..];
         const decoded = codec.decode(codec.ctx, j.gpa, slice) catch return;
         defer j.gpa.free(decoded);
         var tok_buf: std.ArrayList(u32) = .empty;
@@ -227,7 +225,8 @@ pub const JsonCopy = struct {
         var best_end: usize = 0;
         var best_len: i64 = 0;
         var i = positions.len;
-        while (i > 0) {
+        const oldest = positions.len -| j.position_limit;
+        while (i > oldest) {
             i -= 1;
             const end: usize = positions[i] + 1;
             if (end >= j.tokens.len or j.tokens[end] == source_break) continue;
