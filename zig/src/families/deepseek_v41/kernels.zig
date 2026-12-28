@@ -8,6 +8,7 @@ pub const exl3 = @import("cuda").qlinear.block.experts;
 pub const dense = @import("cuda").qlinear.block.dense;
 pub const kv_glue = @import("kernels_kv_glue.zig");
 pub const replay = @import("kernels_replay.zig");
+pub const stream_search = @import("kernels_stream_search.zig");
 pub const ops = @import("kernels_ops.zig");
 pub const release = @import("kernels_release.zig");
 /// sampling.cu (its own module, loaded by the keyed sampler)
@@ -132,6 +133,10 @@ pub const Kernels = struct {
         k.dense = try dense.Functions.resolve(k.mods[4], k.mods[5], k.mods[6]);
         const m = k.mods;
         k.ops = try ops.Functions.resolve(m[7], m[8], m[9], m[10], m[11], .{ m[12], m[13], m[14], m[15] }, m[16], m[17], m[18], m[20], m[21], m[22], m[23], m[25], m[29], optin);
+        if (try @import("sys").environment.read(bool, "TF_DSV41_STREAM_SEARCH", false)) {
+            if (try ctx.capability() != 121) return error.StreamSearchRequiresSm121;
+            if (k.ops.stream_search == null) return error.MissingStreamSearchKernel;
+        } else k.ops.stream_search = null;
         if (try @import("sys").environment.read(bool, "TF_DS_NON_BOS_GUARD", false))
             k.ops.non_bos_guard = try @import("kernels_non_bos_guard.zig").Set.load(d, if (available) &Blob("dsv41_fatbin_dsv41_router_guard").bytes else &.{});
         errdefer if (k.ops.non_bos_guard) |*g| g.mod.unload();
@@ -388,6 +393,7 @@ test {
 
 test {
     _ = ops;
+    _ = stream_search;
     _ = replay;
     _ = dense;
     _ = exl3;

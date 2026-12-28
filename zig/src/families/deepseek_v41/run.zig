@@ -338,6 +338,10 @@ pub const Runner = struct {
             for (r.triton.variants) |v| if (std.mem.eql(u8, v.spec.@"fn", c.name)) try mine.append(a, v.spec);
             const sp = try tc.split(a, c, mine.items, .{ .ctx = @constCast(r), .of = addrOf });
             const g = c.grid;
+            if (r.kernels.ops.stream_search) |search| {
+                if (std.mem.eql(u8, c.name, "_stream_rb2") and
+                    try dk.stream_search.launch(search, stream, sp.args, sp.consts)) return;
+            }
             return r.triton.run(stream, c.name, .{ @intCast(g[0]), @intCast(g[1]), @intCast(g[2]) }, sp.args, sp.consts);
         }
         const dot = std.mem.lastIndexOfScalar(u8, c.name, '.') orelse return error.BadName;

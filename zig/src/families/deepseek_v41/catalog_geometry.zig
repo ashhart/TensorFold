@@ -41,6 +41,7 @@ pub fn operators(f: dk.ops.Functions) void {
         note(fun, 256, 0, 1);
     };
     for (f.glue) |fun| note(fun, 256, 0, 1);
+    if (f.stream_search) |fun| note(fun, 256, 0, 1);
     for (f.pfglue, 0..) |fun, i| note(fun, if (i == 0) 1024 else 256, 0, 1);
     if (f.ds_cands) |fun| note(fun, 1024, 0, 1);
     if (f.plain_linear) |fun| note(fun, 128, 0, 1);

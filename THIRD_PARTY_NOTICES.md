@@ -749,3 +749,10 @@ musl took these functions from FreeBSD's msun, with this notice:
 
 `ropeFrequencies` in `exact_math.js` is TensorFold's own code. It repeats the operation order of Zig's `std.math.pow`,
 which was ported from Go (BSD-3-Clause, Copyright (c) 2009 The Go Authors).
+
+## DeepSeek streamed context search
+
+[DeepSeek-V4.1-Flash-1214 EXL3 on 2x DGX Sparks with TensorFold](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/pull/318),
+Copyright 2026 MiaAI-Lab. Apache License, Version 2.0. See [LICENSE](LICENSE).
+Adapted hackenschere's CUDA search kernel to a native TensorFold entry with
+an eight-row grid and a common ABI for one and many splits.

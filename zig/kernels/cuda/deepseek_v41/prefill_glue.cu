@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include "stream_search.cuh"
 
 namespace dsv41_pfglue {
 

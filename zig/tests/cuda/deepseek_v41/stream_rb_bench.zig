@@ -59,6 +59,7 @@ fn common(c: *std.ArrayList(aot.Const), a: std.mem.Allocator) !void {
 }
 
 const Case = struct {
+    native: ?cuda.Function,
     set: *const aot.Set,
     stream: cuda.Stream,
     qi: u64,
@@ -88,6 +89,11 @@ const Case = struct {
             return c.set.run(c.stream, "_stream", .{ @intCast(c.rows), ns, 1 }, args.items, consts.items);
         }
         try args.append(a, aot.int("R", @intCast(c.rows)));
+        if (rb == 8) {
+            if (!try @import("dsv41_kernels").stream_search.launch(c.native.?, c.stream, args.items, consts.items))
+                return error.BadSearchShape;
+            return;
+        }
         const blocks: u32 = @intCast(@divFloor(c.rows + rb - 1, rb));
         return c.set.run(c.stream, twinName(rb), .{ blocks, ns, 1 }, args.items, consts.items);
     }
@@ -144,7 +150,7 @@ fn compare(name: []const u8, got: []const i64, want: []const i64, rows: i64, ns:
     return true;
 }
 
-pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
+pub fn run(gpu: Gpu, rest: []const [:0]const u8, native: ?cuda.Function) !void {
     const gpa = gpu.gpa;
     const d = gpu.d;
     if (rest.len < 1) return error.MissingArgument;
@@ -220,7 +226,8 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
 
     var failed: usize = 0;
     var skipped: usize = 0;
-    for (starts) |start| for (row_counts) |R| {
+    const cases: []const i64 = if (native != null) &.{ 2048, 32768, 131072 - 2048 } else &starts;
+    for (cases) |start| for (row_counts) |R| {
         _ = arena_state.reset(.retain_capacity);
         const nk = @max(@divFloor(start + R, RATIO), 1);
         const ns = @divFloor(nk + SPLIT - 1, SPLIT);
@@ -235,9 +242,24 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
         defer gpa.free(want);
         const got = try gpa.alloc(i64, n);
         defer gpa.free(got);
-        const c: Case = .{ .set = &set, .stream = stream, .qi = qi.ptr, .w = w.ptr, .ik = ik.ptr, .pos = pos.ptr, .pt = pt.ptr, .rows = R, .nk = nk, .ns = ns };
+        const c: Case = .{ .native = native, .set = &set, .stream = stream, .qi = qi.ptr, .w = w.ptr, .ik = ik.ptr, .pos = pos.ptr, .pt = pt.ptr, .rows = R, .nk = nk, .ns = ns };
         std.debug.print("start {d}, rows {d}: {d} keys, {d} splits\n", .{ start, R, nk, ns });
 
+        if (native != null) {
+            if (!try once(&c, a, 2, bref, 0, want)) return error.MissingTritonVariant;
+            if (!try once(&c, a, 8, brb, 0xA5, got)) return error.MissingStreamSearchKernel;
+            // The merge consumes a multiset. Sort each list separately, keeping all score and position bits.
+            for (0..@intCast(R * ns)) |j| {
+                const offset = j * CAP;
+                std.mem.sort(i64, got[offset..][0..K], {}, std.sort.asc(i64));
+                std.mem.sort(i64, want[offset..][0..K], {}, std.sort.asc(i64));
+            }
+            if (!compare("native", got, want, R, ns)) failed += 1;
+            const ref = try c.time(a, d, 2, bref.ptr, reps);
+            const fast = try c.time(a, d, 8, brb.ptr, reps);
+            std.debug.print("  _stream_rb2 {d:.3} ms, native {d:.3} ms\n", .{ ref, fast });
+            continue;
+        }
         const have_ref = try once(&c, a, 0, bref, 0x00, want);
         var t_ref: f32 = 0;
         if (have_ref) {

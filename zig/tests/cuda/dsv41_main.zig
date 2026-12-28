@@ -40,6 +40,7 @@ const usage =
     \\  combine-add        routed combine plus shared add: eager/graph bytes, rounding, bounds and time
     \\  x3ld-epi [rows,..] [reps]  TF_DSV41_X3LD_EPI: fused x3ld + epilogues against the four launches (bits, time)
     \\  mhc-alloc [windows]  the 16-row mHC boundary's time with buffers per cuMemAlloc / arena / VMM (TF_DSV41_ARENA)
+    \\  stream-search <aot dir>  TF_DSV41_STREAM_SEARCH=1, native split winners against _stream_rb2
     \\  stream-rb <aot dir> [--reps N]  _stream_rb2 / _rb4 against _stream (Triton AOT set): bits and time (synthetic)
     \\  lin2 [reps]        TF_DSV41_LIN2's two-tile linears against the originals: bits at 17-32 rows, time (synthetic data)
     \\  scores-b <aot dir> [--reps N]   _scores_b against _scores (Triton AOT set): bits and time, mixed 131K / short rows
@@ -81,10 +82,12 @@ fn arg(rest: []const [:0]const u8, i: usize) ![]const u8 {
 
 fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     // Triton AOT kernels only: no fatbins needed
-    if (std.mem.eql(u8, cmd, "stream-rb")) return stream_rb_bench.run(gpu, rest);
+    if (std.mem.eql(u8, cmd, "stream-rb")) return stream_rb_bench.run(gpu, rest, null);
     if (std.mem.eql(u8, cmd, "scores-b")) return scores_b_bench.run(gpu, rest);
     var k = try dsv41.Kernels.load(gpu.ctx);
     defer k.deinit();
+    if (std.mem.eql(u8, cmd, "stream-search"))
+        return stream_rb_bench.run(gpu, rest, k.ops.stream_search orelse return error.MissingStreamSearchKernel);
     if (std.mem.eql(u8, cmd, "symbols")) {
         check.pass("dsv41 symbols: every instance resolved ({d} SMs)", .{k.sms});
         return;
