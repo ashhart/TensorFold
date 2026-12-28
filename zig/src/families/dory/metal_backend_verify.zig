@@ -56,8 +56,7 @@ fn firstSlot(self: *Metal, stream: *lanes.Stream, position: u64, mask: []const u
     try self.drain();
     const cache = try self.cacheOf(stream);
     if (position != cache.len) return error.InvalidDoryPosition;
-    const h = self.take(1);
-    self.tokens.slice(u32, parent.ring)[h % parent.ring] = try self.draw(self.logits(cache), stream.sampling, position, mask);
+    const h = self.ring.putNext(try self.draw(self.logits(cache), stream.sampling, position, mask));
     return h;
 }
 
@@ -69,8 +68,7 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64
         .handle => |h| h,
         .value => |v| blk: {
             if (v >= self.model.config.vocab) return error.InvalidDoryToken;
-            const h = self.take(1);
-            self.tokens.slice(u32, parent.ring)[h % parent.ring] = v;
+            const h = self.ring.putNext(v);
             break :blk h;
         },
     };
@@ -133,9 +131,9 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64
                 .skip_logits = true,
             });
         }
-        try self.flights.ensureUnusedCapacity(self.gpa, 1); // room before the commit: nothing after it can fail
+        try self.ring.ensurePushCapacity(self.gpa); // room before the commit: nothing after it can fail
         cb.commit();
-        self.flights.appendAssumeCapacity(.{ .end = out_h + 1, .cb = cb });
+        self.ring.pushAssumeCapacity(out_h + 1, cb);
         cache.len += 1;
         return out_h;
     }
@@ -154,8 +152,8 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64
         return error.GpuFailed;
     }
     cache.len += 1;
-    self.tokens.slice(u32, parent.ring)[out_h % parent.ring] = try self.draw(self.logits(cache), stream.sampling, position, &.{});
-    self.landed = @max(self.landed, out_h + 1);
+    self.ring.put(out_h, try self.draw(self.logits(cache), stream.sampling, position, &.{}));
+    self.ring.markLanded(out_h + 1);
     return out_h;
 }
 
@@ -168,8 +166,7 @@ pub fn firstRowFn(ptr: *anyopaque, stream: *lanes.Stream) !lanes.LogprobRow {
 
 pub fn readFn(ptr: *anyopaque, handle: u64) !u32 {
     const self = Metal.cast(ptr);
-    while (handle >= self.landed and self.flights.items.len > 0) try self.land();
-    const token = self.tokens.slice(u32, parent.ring)[handle % parent.ring];
+    const token = try self.ring.read("dory step failed", handle);
     if (token >= self.model.config.vocab) return error.InvalidDoryToken;
     return token;
 }

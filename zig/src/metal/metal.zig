@@ -44,6 +44,7 @@ pub const lfm = @import("lfm.zig");
 pub const kv_snapshot = @import("kv_snapshot.zig");
 pub const vision_ops = @import("vision_ops.zig");
 pub const fitq2_plan = @import("fitq2_plan.zig");
+pub const lane_backend = @import("lane_backend.zig");
 
 test {
     std.testing.refAllDecls(@This());
