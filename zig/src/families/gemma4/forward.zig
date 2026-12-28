@@ -346,6 +346,8 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
         const kv_off = at * nk * dh * 2; // this stream's keys and values [nk, n, dh] in s.k, s.v
         const q_off = at * geo.query_heads * dh * 2;
         const prep = !(fused and rows == 1 and !global); // a fused sliding layer's attention kernel preps its own heads
+        // That kernel writes K/V into this layer's cache: fusion stays off where a layer reads another's (Model.fuse).
+        std.debug.assert(prep or owner == i);
         if (prep) {
             e.setPipeline(kd.qkv);
             e.setBuffer(s.qkv, at * width * 2, 0);

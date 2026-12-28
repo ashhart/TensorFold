@@ -133,7 +133,8 @@ pub const Ple = struct {
         defer lib.deinit();
         var k: Ple = undefined;
         var made: usize = 0;
-        errdefer inline for (fields, 0..) |field, i| if (i < made) @field(k, field).deinit(); // a failed init frees what it made
+        // a failed init frees what it made
+        errdefer inline for (fields, 0..) |field, i| if (i < made) @field(k, field).deinit();
         inline for (.{ "embed", "combine" }, .{ "gemma_ple_embed", "gemma_ple_combine" }) |field, name| {
             @field(k, field) = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
@@ -161,15 +162,20 @@ pub const Kernels = struct {
     shared: ?[2]Kind = null,
     ple: ?Ple = null,
 
+    /// The optional pipelines `init` builds: q-only glue reads a q-wide qkv row, which only MLX shared layers have.
+    pub fn wants(geo: cfg.Geometry, mlx_ple: bool) struct { shared: bool, ple: bool } {
+        return .{ .shared = mlx_ple and (geo.shared_layers != 0 or geo.layer_input != 0), .ple = mlx_ple and geo.layer_input != 0 };
+    }
+
     /// `mlx_ple`: bf16 per-layer pipelines. Shared q-only kinds stay when a layer reads another's cache.
     pub fn init(a: std.mem.Allocator, device: mtl.Device, geo: cfg.Geometry, embed_bits: u8, mlx_ple: bool) !Kernels {
         const s = try Kind.init(a, device, geo, false, false, embed_bits);
         errdefer s.deinit();
         const g = try Kind.init(a, device, geo, true, false, embed_bits);
         errdefer g.deinit();
-        // q-only glue reads a q-wide qkv row: MLX shared layers have no k/v linears, EXLR8's keep q|k|v.
-        const want_shared = mlx_ple and (geo.shared_layers != 0 or geo.layer_input != 0);
-        const want_ple = mlx_ple and geo.layer_input != 0;
+        const want = wants(geo, mlx_ple);
+        const want_shared = want.shared;
+        const want_ple = want.ple;
         if (!want_shared and !want_ple) return .{ .sliding = s, .global = g };
         var shared: ?[2]Kind = null;
         errdefer if (shared) |q| for (q) |x| x.deinit();
