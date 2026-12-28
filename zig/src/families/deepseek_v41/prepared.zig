@@ -61,6 +61,7 @@ pub const Cache = struct {
     root: []u8,
     write: bool,
     verify: bool,
+    direct: bool = false,
     only: bool = false,
     /// The pack's content identity the key holds for other owners (``packDigest`` reuses verified digests)
     pack_digest: [32]u8,
@@ -110,6 +111,7 @@ pub const Cache = struct {
 
     /// Asks the kernel to read `<tag>.bin` ahead (POSIX_FADV_WILLNEED); a missing file is ignored, nothing waits.
     pub fn willNeed(c: *const Cache, tag: []const u8) void {
+        if (c.direct) return; // Avoid populating the very cache we intend to bypass.
         var pbuf: [std.fs.max_path_bytes]u8 = undefined;
         const p = c.path(pbuf[0 .. pbuf.len - 1], tag, "") catch return;
         pbuf[p.len] = 0;
@@ -132,8 +134,11 @@ pub const Cache = struct {
         };
         defer file.close(c.io);
         defer @import("core").checkpoint.cache.drop(file);
-        @import("prepared_read.zig").adviseSequential(file);
-        const got = readInto(b.gpa, c.io, file, b, c.verify or c.only, expected) catch |e| {
+        const reader = @import("prepared_read.zig");
+        var payload = if (c.direct) reader.reopenDirect(file) else null;
+        defer if (payload) |*d| d.close();
+        if (payload == null) reader.adviseSequential(file);
+        const got = readInto(b.gpa, c.io, file, payload, b, c.verify or c.only, expected) catch |e| {
             if (c.only) return @import("prepared_only.zig").entryFailure(tag);
             if (!quiet) std.log.warn("dsv41 prepared: {s} unusable ({t}); building it from the pack", .{ pbuf[0 .. c.root.len + tag.len + 5], e });
             c.stats.misses += 1;
@@ -265,7 +270,7 @@ fn writeOut(gpa: Allocator, io: Io, file: Io.File, b: *const named.Builder) !voi
 }
 
 /// Reads every tensor of a file into `b` (each into its own buffer); returns payload bytes. On error `b` gets nothing.
-fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bool, expected: []const named.Named) !u64 {
+fn readInto(gpa: Allocator, io: Io, file: Io.File, payload: ?@import("core").direct_io.File, b: *named.Builder, verify: bool, expected: []const named.Named) !u64 {
     var fixed: [16]u8 = undefined;
     if (try file.readPositionalAll(io, &fixed, 0) != 16) return error.Truncated;
     if (!std.mem.eql(u8, fixed[0..8], magic)) return error.BadMagic;
@@ -317,7 +322,7 @@ fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bo
         }
         const data = try gpa.alignedAlloc(u8, .@"16", e.len);
         errdefer gpa.free(data);
-        try @import("prepared_read.zig").readPayload(file, io, data, e.offset, b.readers);
+        try @import("prepared_read.zig").readPayload(file, payload, io, data, e.offset, b.readers);
         if (verify) {
             var sha: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(data, &sha, .{});
@@ -552,7 +557,7 @@ test "prepared digest: v3 identity moves the folder and images keep their versio
     {
         const f = try Io.Dir.cwd().openFile(io, path, .{});
         defer f.close(io);
-        try std.testing.expectError(error.BadVersion, readInto(a, io, f, &back, false, b.out.items));
+        try std.testing.expectError(error.BadVersion, readInto(a, io, f, null, &back, false, b.out.items));
     }
     try std.testing.expectEqual(@as(usize, 0), back.out.items.len);
     c.verify = false;

@@ -279,7 +279,11 @@ pub const Model = struct {
         // O_DIRECT bypasses page cache, so skip buffered read-ahead under direct IO.
         const prefetch_readers = if (@import("core").direct_io.enabled()) 0 else readers;
         const stage_readers: usize = if (readers > 0) @min(readers, 8) else 8;
-        if (cache) |*c| @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
+        if (cache) |*c| {
+            const enabled = try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_DIRECT", false);
+            c.direct = @import("builtin").os.tag == .linux and enabled and @import("core").direct_io.enabled();
+            @import("prepared_read.zig").warmStart(c, m.pl.layers.len);
+        }
         const layer_timing = try @import("layer_load.zig").run(m, gpa, io, &cache, ssd_state, stage_readers, prefetch_readers, world);
         t_build += layer_timing.build_ns;
         t_upload += layer_timing.upload_ns;

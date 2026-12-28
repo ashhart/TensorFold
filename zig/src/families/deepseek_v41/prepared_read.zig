@@ -1,6 +1,19 @@
 //! Parallel pread, sequential fadvise, and 2-layer readahead for DeepSeek V4.1 prepared cache files.
 const std = @import("std");
 const builtin = @import("builtin");
+const direct_io = @import("core").direct_io;
+
+// PLI Labs measured 1.6 vs 2.5 GiB/s with four buffered vs direct readers on one x86 weight file.
+pub fn reopenDirect(file: std.Io.File) ?direct_io.File {
+    if (comptime builtin.os.tag != .linux) return null;
+    // A concurrent writer may replace the path. Read the payload from the same inode as the header.
+    var buf: [64]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&buf, "/proc/self/fd/{d}", .{file.handle}, 0) catch return null;
+    var d = direct_io.File.open(path) catch return null;
+    if (d.direct) return d;
+    d.close();
+    return null;
+}
 
 pub const min_parallel_bytes: usize = 4 << 20;
 pub const min_chunk_bytes: usize = 1 << 20;
@@ -25,12 +38,16 @@ pub fn adviseSequential(file: std.Io.File) void {
 }
 
 /// Reads a prepared tensor payload into `data`, using parallel page-aligned pread on Linux when beneficial.
-pub fn readPayload(file: std.Io.File, io: std.Io, data: []u8, offset: u64, readers: usize) !void {
+pub fn readPayload(file: std.Io.File, payload: ?direct_io.File, io: std.Io, data: []u8, offset: u64, readers: usize) !void {
     if (comptime builtin.os.tag == .linux) {
+        // Hold worker count fixed to separate the page cache effect from the older serial-to-parallel speedup.
         const nw = effectiveWorkers(readers, data.len);
         const end = std.math.add(u64, offset, data.len) catch return error.Truncated;
-        if (nw > 1 and file.handle >= 0 and end <= std.math.maxInt(i64)) {
-            return readParallelLinux(file.handle, data, offset, nw);
+        if (file.handle >= 0 and end <= std.math.maxInt(i64)) {
+            if (payload) |d| {
+                if (offset % direct_io.alignment == 0) return readParallelLinux(d, data, offset, nw);
+            }
+            if (nw > 1) return readParallelLinux(file.handle, data, offset, nw);
         }
     }
     if (try file.readPositionalAll(io, data, offset) != data.len) return error.Truncated;
@@ -56,8 +73,9 @@ pub fn warmStep(c: anytype, i: usize, layers: usize) void {
     }
 }
 
-fn readParallelLinux(fd: i32, data: []u8, offset: u64, nw: usize) !void {
+fn readParallelLinux(fd: anytype, data: []u8, offset: u64, nw: usize) !void {
     if (comptime builtin.os.tag != .linux) unreachable;
+    const readSlice = if (@TypeOf(fd) == direct_io.File) directSlice else preadSliceLinux;
     const SliceTask = struct {
         off: u64,
         dst: []u8,
@@ -76,19 +94,40 @@ fn readParallelLinux(fd: i32, data: []u8, offset: u64, nw: usize) !void {
     var threads: [max_workers]?std.Thread = @splat(null);
     var inline_mask: [max_workers]bool = @splat(false);
     for (1..task_count) |idx| {
-        threads[idx] = std.Thread.spawn(.{}, preadSliceLinux, .{ fd, tasks[idx].dst, tasks[idx].off, &failed }) catch blk: {
+        threads[idx] = std.Thread.spawn(.{}, readSlice, .{ fd, tasks[idx].dst, tasks[idx].off, &failed }) catch blk: {
             inline_mask[idx] = true;
             break :blk null;
         };
     }
-    preadSliceLinux(fd, tasks[0].dst, tasks[0].off, &failed);
+    readSlice(fd, tasks[0].dst, tasks[0].off, &failed);
     for (1..task_count) |idx| {
-        if (inline_mask[idx]) preadSliceLinux(fd, tasks[idx].dst, tasks[idx].off, &failed);
+        if (inline_mask[idx]) readSlice(fd, tasks[idx].dst, tasks[idx].off, &failed);
     }
     for (1..task_count) |idx| {
         if (threads[idx]) |t| t.join();
     }
     if (failed.load(.acquire)) return error.Truncated;
+}
+
+fn directSlice(d: direct_io.File, dst: []u8, base_off: u64, failed: *std.atomic.Value(bool)) void {
+    // Builder owns 16-byte aligned buffers. Only whole, aligned pages may be widened in place.
+    var stage: [64 << 10]u8 align(direct_io.alignment) = undefined;
+    const aligned = std.mem.isAligned(@intFromPtr(dst.ptr), direct_io.alignment);
+    var done: usize = 0;
+    while (done < dst.len and !failed.load(.monotonic)) {
+        const left = dst.len - done;
+        const whole = aligned and left >= direct_io.alignment;
+        const n = if (whole) @min(direct_io.chunk, std.mem.alignBackward(usize, left, direct_io.alignment)) else @min(stage.len, left);
+        const out = dst[done..][0..n];
+        const buf: direct_io.Buffer = if (whole) @alignCast(out) else &stage;
+        const bytes = d.read(buf, base_off + done, n) catch {
+            failed.store(true, .release);
+            return;
+        };
+        // A rounded read of the last partial page must never overwrite a neighbour or the next slice.
+        if (!whole) @memcpy(out, bytes);
+        done += n;
+    }
 }
 
 fn preadSliceLinux(fd: i32, dst: []u8, base_off: u64, failed: *std.atomic.Value(bool)) void {
@@ -199,15 +238,18 @@ test "multi-MiB prepared payloads round-trip bit-exactly across parallel and ser
         .bytes = small,
     });
     try c.put(&src, "L0");
-    for ([_]usize{ 4, 1, 0 }) |readers| {
-        for ([_]bool{ true, false }) |verify| {
-            c.verify = verify;
-            var back: named.Builder = .{ .gpa = a, .io = io, .pack = &p, .readers = readers };
-            defer back.deinit();
-            try std.testing.expect(try c.get(&back, "L0", src.out.items));
-            try std.testing.expectEqual(@as(usize, 2), back.out.items.len);
-            try std.testing.expectEqualSlices(u8, src.out.items[0].bytes, back.out.items[0].bytes);
-            try std.testing.expectEqualSlices(u8, src.out.items[1].bytes, back.out.items[1].bytes);
+    for ([_]bool{ false, true }) |direct| {
+        c.direct = direct;
+        for ([_]usize{ 4, 1, 0 }) |readers| {
+            for ([_]bool{ true, false }) |verify| {
+                c.verify = verify;
+                var back: named.Builder = .{ .gpa = a, .io = io, .pack = &p, .readers = readers };
+                defer back.deinit();
+                try std.testing.expect(try c.get(&back, "L0", src.out.items));
+                try std.testing.expectEqual(@as(usize, 2), back.out.items.len);
+                try std.testing.expectEqualSlices(u8, src.out.items[0].bytes, back.out.items[0].bytes);
+                try std.testing.expectEqualSlices(u8, src.out.items[1].bytes, back.out.items[1].bytes);
+            }
         }
     }
 }
@@ -247,9 +289,43 @@ test "parallel readPayload rejects a truncated tail chunk cleanly" {
     try f.setLength(io, full_len - 1);
     const scratch = try a.alignedAlloc(u8, .@"16", big.len);
     defer a.free(scratch);
-    try std.testing.expectError(error.Truncated, readPayload(f, io, scratch, full_len - big.len, 4));
+    try std.testing.expectError(error.Truncated, readPayload(f, null, io, scratch, full_len - big.len, 4));
+    if (reopenDirect(f)) |d| {
+        var payload = d;
+        defer payload.close();
+        try std.testing.expectError(error.Truncated, readPayload(f, d, io, scratch, full_len - big.len, 4));
+    }
     var back: named.Builder = .{ .gpa = a, .io = io, .pack = &p, .readers = 4 };
     defer back.deinit();
     try std.testing.expect(!try c.get(&back, "L0", src.out.items));
     try std.testing.expectEqual(@as(usize, 0), back.out.items.len);
+}
+
+test "direct prepared slices preserve both guards and use the original inode after replacement" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const len = min_parallel_bytes + 37;
+    const a = std.testing.allocator;
+    const src = try a.alloc(u8, len);
+    defer a.free(src);
+    for (src, 0..) |*b, i| b.* = @truncate((i *% 17) ^ (i >> 12));
+    try tmp.dir.writeFile(io, .{ .sub_path = "old", .data = src });
+    const file = try tmp.dir.openFile(io, "old", .{});
+    defer file.close(io);
+    try tmp.dir.rename("old", tmp.dir, "saved", io);
+    try tmp.dir.writeFile(io, .{ .sub_path = "old", .data = "replacement" });
+    var d = reopenDirect(file) orelse return error.SkipZigTest;
+    defer d.close();
+    const buf = try a.alignedAlloc(u8, .fromByteUnits(page_bytes), len + page_bytes + 2);
+    defer a.free(buf);
+    for ([_]usize{ page_bytes, 1 }) |start| {
+        @memset(buf, 0xad);
+        const out = buf[start..][0..len];
+        try readPayload(file, d, io, out, 0, 4);
+        try std.testing.expectEqualSlices(u8, src, out);
+        try std.testing.expectEqual(@as(u8, 0xad), buf[start - 1]);
+        try std.testing.expectEqual(@as(u8, 0xad), buf[start + len]);
+    }
 }

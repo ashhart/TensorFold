@@ -749,3 +749,11 @@ musl took these functions from FreeBSD's msun, with this notice:
 
 `ropeFrequencies` in `exact_math.js` is TensorFold's own code. It repeats the operation order of Zig's `std.math.pow`,
 which was ported from Go (BSD-3-Clause, Copyright (c) 2009 The Go Authors).
+
+## DeepSeek direct reads of prepared weights
+
+Adapted from [PLI Labs, patch 0212](https://github.com/ProprietaryLegal/MegaSpeed-Honeypot-DeepSeek-V4.1-Flash-1214-EXL3-2xDGX-Spark-TP2/tree/e11724004f26c1e15cebb565368796c858b4a8b3)
+via the [Spark recipe](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks).
+Mega Speed Honeypot, Copyright 2026 PLI Labs. Spark recipe, Copyright 2026 MiaAI-Lab.
+Apache License, Version 2.0. See [LICENSE](LICENSE). Adapted the aligned read and staged tail strategy to
+TensorFold’s existing per-tensor workers and prepared cache integrity checks.

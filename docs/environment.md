@@ -757,6 +757,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PROMPT_PROF` | 0 or 1 |
 | `TF_DSV41_PHASES` | 0 (off), 1 (wall phases), or sync (synchronized phases); unset or blank: off |
 | `TF_DSV41_PREPARED_WRITE` | 0 or 1 |
+| `TF_DSV41_PREPARED_DIRECT` | 0 or 1, default 0. Request Linux direct reads for prepared CUDA payloads. TF_LOAD_DIRECT=0 or unsupported direct I/O uses buffered reads. Reader limits and verification stay unchanged. |
 | `TF_DSV41_PREPARED_VERIFY` | 0 or 1 |
 | `TF_DSV41_ROUND_GRAPH` | 0, 1 or split and gate separated by comma or space |
 | `TF_DSV41_ROUND_GRAPH_HEAD` | a whole count 1..4294967295 (default existing head) |
