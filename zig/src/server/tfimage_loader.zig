@@ -9,6 +9,10 @@ pub const Ed25519 = tfimage.signature.Ed25519;
 
 var mount_seq: std.atomic.Value(u64) = .init(0);
 
+/// Staged payloads can be private weights: owner-only where modes exist, else the platform's default access.
+const stage_dir_mode: Io.File.Permissions = if (@hasDecl(Io.File.Permissions, "fromMode")) .fromMode(0o700) else .default_dir;
+const stage_file_mode: Io.File.Permissions = if (@hasDecl(Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file;
+
 /// True when `path` ends with `.tfimage` (case-insensitive).
 pub fn isTfimage(path: []const u8) bool {
     if (path.len <= 8) return false;
@@ -217,7 +221,7 @@ fn extractVerifiedSection(
             return false;
         };
     }
-    var file = stage_dir.createFile(io, section.name, .{ .exclusive = true }) catch |e| {
+    var file = stage_dir.createFile(io, section.name, .{ .exclusive = true, .permissions = stage_file_mode }) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "cannot stage '{s}' ({s})", .{ section.name, @errorName(e) });
         return false;
     };
@@ -263,7 +267,7 @@ fn createUniqueStageDir(
     while (attempt < 64) : (attempt += 1) {
         const seq = mount_seq.fetchAdd(1, .monotonic);
         const name = try std.fmt.allocPrint(a, "tfimage-serve-{s}-{x}-{d}", .{ id_hex[0..16], now_ns ^ seq, attempt });
-        parent_dir.createDir(io, name, .default_dir) catch |e| switch (e) {
+        parent_dir.createDir(io, name, stage_dir_mode) catch |e| switch (e) {
             error.PathAlreadyExists => continue,
             else => {
                 problem.* = try std.fmt.allocPrint(a, "cannot create staging directory in '{s}' ({s})", .{ stage_parent, @errorName(e) });

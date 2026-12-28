@@ -7,7 +7,14 @@ const Image = lanes.stream.Image;
 const Audio = lanes.stream.Audio;
 
 fn descriptor(clip: Audio) Image {
-    return .{ .pixels = &.{}, .at = clip.at, .tokens = clip.tokens, .gh = std.math.maxInt(u32), .gw = std.math.maxInt(u32), .hash = if (clip.hash != 0) clip.hash else std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(clip.samples)) };
+    return .{ .pixels = &.{}, .at = clip.at, .tokens = clip.tokens, .gh = std.math.maxInt(u32), .gw = std.math.maxInt(u32), .hash = if (clip.hash != 0) clip.hash else samplesIdentity(clip.samples) };
+}
+
+/// A clip with no identity of its own: SHA-256 of its samples, in the 62 bits an image identity keeps.
+fn samplesIdentity(samples: []const f32) u64 {
+    var d: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(samples), &d, .{});
+    return std.mem.readInt(u64, d[0..8], .little) & ((1 << 62) - 1);
 }
 
 /// Borrow the image-only query; allocate one scoped metadata query when audio is present.
