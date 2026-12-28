@@ -66,7 +66,9 @@ pub fn load(L: anytype, i: u32, span: shard.Span) !?cuda.tfq6.DenseWeight {
     const m = &parsed.metas[0];
     var want: [96]u8 = undefined;
     if (!std.mem.endsWith(u8, m.nameSlice(), try std.fmt.bufPrint(&want, "layers.{d}.self_attn.o_proj", .{i}))) return error.InvalidTfq6Shard;
-    if (m.rate_x2 != 12 or m.r != c.hidden or m.c != c.mla_heads * c.v_dim or !m.hasSu() or !m.hasSv() or m.flags & tfq6.flag_a8_hadamard == 0 or span.lo % 128 != 0 or span.hi % 128 != 0) return error.InvalidTfq6Geometry;
+    const inputs = c.mla_heads * c.v_dim;
+    if (m.r != c.hidden or m.c != inputs or m.origR() != c.hidden or m.origC() != inputs) return error.InvalidTfq6Geometry; // the padded and the logical size
+    if (m.rate_x2 != 12 or !m.hasSu() or !m.hasSv() or m.flags & tfq6.flag_a8_hadamard == 0 or span.lo % 128 != 0 or span.hi % 128 != 0) return error.InvalidTfq6Geometry;
     const blocks = m.c / 128;
     const lo = span.lo / 128;
     const n = span.len() / 128;
@@ -118,4 +120,63 @@ test "GLM o_proj: any shard asks for every body layer's, layer 0's too; other mo
     defer out.deinit(gpa);
     try cut(gpa, &out, "aabbccddeeffgghh", 2, 2, 4, 1, 2);
     try std.testing.expectEqualStrings("bbccffgg", out.items);
+}
+
+/// Layer 1's shard of zeros, `r` by `c` as stored, with the logical size its meta gives.
+fn shardOf(a: std.mem.Allocator, r: u32, c: u32, orig_r: u32, orig_c: u32) ![]u8 {
+    const at = tfq6.align_16k; // the scales, the vectors and the words each start on one
+    const count = try tfq6.tensorU32Words(r, c, 12);
+    const out = try a.alloc(u8, @intCast(tfq6.alignUp16k(3 * at + count * 4)));
+    @memset(out, 0);
+    var m = std.mem.zeroes(tfq6.Tfp6TensorMeta);
+    _ = try std.fmt.bufPrint(&m.name, "model.layers.1.self_attn.o_proj", .{});
+    m.r = r;
+    m.c = c;
+    m.orig_r = orig_r;
+    m.orig_c = orig_c;
+    m.rate_x2 = 12;
+    m.flags = tfq6.flag_has_su | tfq6.flag_has_sv | tfq6.flag_a8_hadamard;
+    m.sv_off = c;
+    m.word_count = count;
+    m.weight_xxh64 = std.hash.XxHash64.hash(0, out[3 * at ..][0..@intCast(count * 4)]);
+    const h: tfq6.Tfp6Header = .{ .magic = tfq6.magic_tfp6, .version = tfq6.format_version, .num_tensors = 1, .flags = tfq6.flag_a8_hadamard, .off_meta = 64, .off_scales = at, .off_su_sv = 2 * at, .off_weights = 3 * at, .total_scale_halfs = tfq6.matScales(r, c), .total_weight_words = count };
+    @memcpy(out[0..64], std.mem.asBytes(&h));
+    @memcpy(out[64..][0..128], std.mem.asBytes(&m));
+    return out;
+}
+
+test "GLM o_proj: a shard's logical size is the checkpoint's, or 0 for the padded one; a row or a column short is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const Put = struct {
+        gpa: std.mem.Allocator,
+        tfq6: ?Source,
+        w: struct { config: @import("config.zig").Config },
+        host: std.ArrayList(u8) = .empty,
+        puts: u64 = 0,
+        fn put(L: *@This(), comptime _: []const u8, _: anytype) !u64 {
+            L.host.clearRetainingCapacity();
+            L.puts += 1;
+            return L.puts;
+        }
+    };
+    var L: Put = .{ .gpa = a, .tfq6 = .{ .io = io, .dir = dir }, .w = .{ .config = .{ .layers = 3, .dsa = true, .oproj = true, .hidden = 256, .mla_heads = 4, .v_dim = 128 } } };
+    const rank: shard.Span = .{ .lo = 128, .hi = 384 };
+    const Size = struct { u32, u32, u32, u32 }; // stored rows and columns, then logical ones
+    for ([_]Size{ .{ 256, 512, 256, 512 }, .{ 256, 512, 0, 0 }, .{ 256, 512, 0, 512 }, .{ 256, 512, 256, 0 } }) |z| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "o_proj_L01.tffp6", .data = try shardOf(a, z[0], z[1], z[2], z[3]) });
+        const w = (try load(&L, 1, rank)).?;
+        try std.testing.expectEqual([4]u32{ 256, 256, 256, 256 }, [4]u32{ w.n, w.k, w.orig_n, w.orig_k });
+    }
+    try std.testing.expectEqual(4 * 4, L.puts);
+    for ([_]Size{ .{ 256, 512, 255, 512 }, .{ 256, 512, 256, 511 }, .{ 256, 512, 255, 0 }, .{ 256, 512, 0, 511 }, .{ 128, 512, 0, 0 }, .{ 256, 384, 0, 0 } }) |z| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "o_proj_L01.tffp6", .data = try shardOf(a, z[0], z[1], z[2], z[3]) });
+        try std.testing.expectError(error.InvalidTfq6Geometry, load(&L, 1, rank));
+    }
+    try std.testing.expectEqual(4 * 4, L.puts); // refused before any upload
 }
