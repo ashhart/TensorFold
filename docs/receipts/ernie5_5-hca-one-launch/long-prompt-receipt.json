@@ -1,0 +1,193 @@
+{
+  "claim": "On ERNIE 5.5 at TP=2 HCA's attention and its sink merge run in one launch, up to each row's last tile, with identical tokens on two GB10s.",
+  "control": {
+    "alt_token_sha256": "9edd405346254ada94b8215e25f95cef97a4934c5dca6fc377005ddef7206e75",
+    "base_token_sha256": "559509b9da358da95dae4ac38ae94a94c3cfdf40ab3512888d377db753dbd3f5",
+    "diverged": true,
+    "prompt_id": "cold2k_seeded"
+  },
+  "draft_check": null,
+  "environment": {
+    "arch": "aarch64",
+    "base_binary_sha256": "f7eefbe447b1969febf444890e8cc810db8a4cc612d09d364b15ea53c8bd27f5",
+    "checkpoint_id": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7",
+    "chip": "gb10",
+    "draft": false,
+    "head_binary_sha256": "118d6320f0f667c43eeecf0bc940c46b301c65661ef8b3b2de75af349be45b94",
+    "os": "linux",
+    "rank_groups": [
+      "gb10-pair"
+    ],
+    "topology": "2x GB10 (sm_121), TP=2 over RoCE",
+    "world_size": 2
+  },
+  "exactness_sha256": "e0f7440015d8a9770674b50348ee86bdf4272f37dac4ce37b7d41bf3af0baafb",
+  "generated_at_utc": "2026-12-28T04:00:51Z",
+  "git": {
+    "base_sha": "280db243dda97ab5b34641ae2db30e8b9a73b49c",
+    "head_sha": "670e939ff7c924a90455f715a59f3b172fad7021"
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "pack_id": "tf-ernie5_5-cold-2k-v1",
+  "pack_sha256": "f6185394052162635378e01466f8ed277f3b7552e9b09d3492e0e1d2122b9fd3",
+  "prompts": {
+    "cold2k_greedy_a": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "b0108fe30601a75bf9db8d232d1f958817bb946d3d964532fca97b9cf1704136",
+        "prompt_tokens": 1968,
+        "tok_s": 19.871,
+        "token_sha": "a8af899bb90a",
+        "token_sha256": "a8af899bb90acf00f2f2d8a75ea53e2b44277eb17ebfcaea6ff2337fa5943cc4",
+        "tokens": 38,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.5694,
+        "wall_s": 3.4817
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "b0108fe30601a75bf9db8d232d1f958817bb946d3d964532fca97b9cf1704136",
+        "prompt_tokens": 1968,
+        "tok_s": 20.001,
+        "token_sha": "a8af899bb90a",
+        "token_sha256": "a8af899bb90acf00f2f2d8a75ea53e2b44277eb17ebfcaea6ff2337fa5943cc4",
+        "tokens": 38,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.4771,
+        "wall_s": 3.377
+      },
+      "token_equal": true
+    },
+    "cold2k_greedy_b": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "d8461bddeebb50fad8480fb9b7d77ce273611a8f4c3409fa77e7692f6492be01",
+        "prompt_tokens": 1932,
+        "tok_s": 19.87,
+        "token_sha": "b4c0757f0180",
+        "token_sha256": "b4c0757f0180f57cf65cca619542abbe0bd17099ca4032ad21707508cf809c0d",
+        "tokens": 44,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.5419,
+        "wall_s": 3.7563
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "d8461bddeebb50fad8480fb9b7d77ce273611a8f4c3409fa77e7692f6492be01",
+        "prompt_tokens": 1932,
+        "tok_s": 19.982,
+        "token_sha": "b4c0757f0180",
+        "token_sha256": "b4c0757f0180f57cf65cca619542abbe0bd17099ca4032ad21707508cf809c0d",
+        "tokens": 44,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.4511,
+        "wall_s": 3.6531
+      },
+      "token_equal": true
+    },
+    "cold2k_seeded": {
+      "base": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "2d70c0e2392d3fc9a12550a5097be66e3332c6db2ad7af45352aef3f28253e87",
+        "prompt_tokens": 1976,
+        "tok_s": 18.237,
+        "token_sha": "559509b9da35",
+        "token_sha256": "559509b9da358da95dae4ac38ae94a94c3cfdf40ab3512888d377db753dbd3f5",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.5642,
+        "wall_s": 5.0734
+      },
+      "head": {
+        "cache_state": "cold",
+        "cached_tokens": 0,
+        "complete": true,
+        "output_sha256": "2d70c0e2392d3fc9a12550a5097be66e3332c6db2ad7af45352aef3f28253e87",
+        "prompt_tokens": 1976,
+        "tok_s": 18.333,
+        "token_sha": "559509b9da35",
+        "token_sha256": "559509b9da358da95dae4ac38ae94a94c3cfdf40ab3512888d377db753dbd3f5",
+        "tokens": 64,
+        "tool_calls": 0,
+        "tool_sha256": null,
+        "ttft_s": 1.4689,
+        "wall_s": 4.96
+      },
+      "token_equal": true
+    }
+  },
+  "rank_group_digests": {
+    "gb10-pair:base": "747d21a8026c8b0878e2ffa5888bf1cf660ae0d07709d191276c671e12b69cdd",
+    "gb10-pair:base:2": "edd9a60773a93d119c10e4339917983683905e1fcf28407904e4a0406a8a4e62",
+    "gb10-pair:head": "858aa9b73b87859c388dee350caaca9b8768041aa0ebd58e771d917ba21ea0c0",
+    "gb10-pair:head:2": "632be421230ba36c2cc618d6530d2b45af0dbd371b47bfc65885876d8d999cdc"
+  },
+  "receipt_sha256": "5c613f7ce685305d05f87026ca1a4af4a1dd747e7404ec0b1fd21fb3eaa0e90f",
+  "rounds": [
+    {
+      "agg_tok_s": 11.8572,
+      "arm": "base",
+      "index": 0,
+      "started_at_utc": "2026-12-28T03:11:15.031539Z"
+    },
+    {
+      "agg_tok_s": 12.1753,
+      "arm": "head",
+      "index": 1,
+      "started_at_utc": "2026-12-28T03:22:53.022921Z"
+    },
+    {
+      "agg_tok_s": 12.232,
+      "arm": "head",
+      "index": 2,
+      "started_at_utc": "2026-12-28T03:41:31.834918Z"
+    },
+    {
+      "agg_tok_s": 11.8235,
+      "arm": "base",
+      "index": 3,
+      "started_at_utc": "2026-12-28T03:52:54.057108Z"
+    }
+  ],
+  "schema": 1,
+  "summary": {
+    "base_noise_pct": 0.285,
+    "gain_pct": 3.068,
+    "mean_base_tok_s": 11.84,
+    "mean_head_tok_s": 12.204
+  },
+  "workload": {
+    "base_median_prefill_tok_s": 476.5348,
+    "base_median_ttft_s": 1.5665,
+    "cold_cache": true,
+    "concurrency": 1,
+    "head_median_prefill_tok_s": 491.1541,
+    "head_median_ttft_s": 1.4681,
+    "profile": "prefill",
+    "prompt_lengths": {
+      "cold2k_greedy_a": 1968,
+      "cold2k_greedy_b": 1932,
+      "cold2k_seeded": 1976
+    }
+  }
+}

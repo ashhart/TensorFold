@@ -1,0 +1,247 @@
+{
+ "schema": 1,
+ "what": "TP=2 on two GB10s: time to first token of cold prompts (cached_tokens 0), every request of tools/bench_cache.py --require-cold --repeats 3 --streams 1, by prompt length in tokens, in the order the starts ran, and the makespan of four distinct prompts sent at once",
+ "checkpoint": "Bizuayeu/ERNIE-5.5-Flash-Preview-TFQ6-Uniform4-A8@cced8660ebc62149fcdd4fd0edcd78ad8285f9a7 routed experts, the rest baidu/ERNIE-5.5-Flash-Preview@ace1100dcde7bf4eb06add6ae11ce4f43a11ddfe",
+ "base_sha": "280db243dda97ab5b34641ae2db30e8b9a73b49c",
+ "head_sha": "670e939ff7c924a90455f715a59f3b172fad7021",
+ "base_binary_sha256": "f7eefbe447b1969febf444890e8cc810db8a4cc612d09d364b15ea53c8bd27f5",
+ "head_binary_sha256": "118d6320f0f667c43eeecf0bc940c46b301c65661ef8b3b2de75af349be45b94",
+ "starts": [
+  {
+   "arm": "base",
+   "drafter": false,
+   "first_token_s_256": [
+    0.377,
+    0.362,
+    0.367,
+    0.361,
+    0.36
+   ],
+   "first_token_s_2000": [
+    1.599,
+    1.583,
+    1.584,
+    1.589,
+    1.585
+   ],
+   "first_token_s_2001": [
+    1.595,
+    1.582,
+    1.589,
+    1.581,
+    1.587
+   ],
+   "first_token_s_8000": [
+    6.562,
+    6.546,
+    6.548,
+    6.499,
+    6.388
+   ],
+   "first_token_s_32000": [
+    28.974,
+    29.143,
+    29.103,
+    28.955,
+    28.962
+   ],
+   "four_prompts_at_once_makespan_s": 25.21
+  },
+  {
+   "arm": "head",
+   "drafter": false,
+   "first_token_s_256": [
+    0.366,
+    0.349,
+    0.349,
+    0.349,
+    0.348
+   ],
+   "first_token_s_2000": [
+    1.497,
+    1.487,
+    1.482,
+    1.486,
+    1.486
+   ],
+   "first_token_s_2001": [
+    1.494,
+    1.483,
+    1.487,
+    1.491,
+    1.486
+   ],
+   "first_token_s_8000": [
+    6.174,
+    6.16,
+    6.165,
+    6.165,
+    6.168
+   ],
+   "first_token_s_32000": [
+    27.893,
+    27.901,
+    27.915,
+    27.906,
+    27.912
+   ],
+   "four_prompts_at_once_makespan_s": 23.98
+  },
+  {
+   "arm": "head",
+   "drafter": false,
+   "first_token_s_256": [
+    0.368,
+    0.35,
+    0.348,
+    0.351,
+    0.349
+   ],
+   "first_token_s_2000": [
+    1.497,
+    1.486,
+    1.483,
+    1.49,
+    1.492
+   ],
+   "first_token_s_2001": [
+    1.499,
+    1.482,
+    1.486,
+    1.483,
+    1.481
+   ],
+   "first_token_s_8000": [
+    6.171,
+    6.151,
+    6.162,
+    6.154,
+    6.163
+   ],
+   "first_token_s_32000": [
+    27.886,
+    27.863,
+    27.821,
+    27.811,
+    27.813
+   ],
+   "four_prompts_at_once_makespan_s": 23.86
+  },
+  {
+   "arm": "base",
+   "drafter": false,
+   "first_token_s_256": [
+    0.377,
+    0.361,
+    0.366,
+    0.361,
+    0.362
+   ],
+   "first_token_s_2000": [
+    1.601,
+    1.59,
+    1.593,
+    1.597,
+    1.589
+   ],
+   "first_token_s_2001": [
+    1.605,
+    1.589,
+    1.596,
+    1.592,
+    1.593
+   ],
+   "first_token_s_8000": [
+    6.573,
+    6.549,
+    6.57,
+    6.565,
+    6.566
+   ],
+   "first_token_s_32000": [
+    28.972,
+    28.936,
+    28.933,
+    28.943,
+    28.925
+   ],
+   "four_prompts_at_once_makespan_s": 25.33
+  },
+  {
+   "arm": "base",
+   "drafter": true,
+   "first_token_s_8000": [
+    6.56,
+    6.548,
+    6.554,
+    6.56,
+    6.55
+   ],
+   "first_token_s_32000": [
+    28.771,
+    28.932,
+    29.053,
+    28.978,
+    28.894
+   ],
+   "four_prompts_at_once_makespan_s": 25.32
+  },
+  {
+   "arm": "head",
+   "drafter": true,
+   "first_token_s_8000": [
+    6.2,
+    6.177,
+    6.188,
+    6.184,
+    6.198
+   ],
+   "first_token_s_32000": [
+    27.903,
+    27.935,
+    27.924,
+    27.941,
+    27.926
+   ],
+   "four_prompts_at_once_makespan_s": 23.99
+  },
+  {
+   "arm": "head",
+   "drafter": true,
+   "first_token_s_8000": [
+    6.187,
+    6.182,
+    6.184,
+    6.183,
+    6.19
+   ],
+   "first_token_s_32000": [
+    27.939,
+    27.988,
+    27.977,
+    27.953,
+    27.914
+   ],
+   "four_prompts_at_once_makespan_s": 23.94
+  },
+  {
+   "arm": "base",
+   "drafter": true,
+   "first_token_s_8000": [
+    6.579,
+    6.572,
+    6.575,
+    6.576,
+    6.587
+   ],
+   "first_token_s_32000": [
+    29.038,
+    29.053,
+    29.038,
+    29.03,
+    28.971
+   ],
+   "four_prompts_at_once_makespan_s": 25.42
+  }
+ ]
+}
