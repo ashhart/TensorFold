@@ -144,3 +144,37 @@ test "coalesced affine kernels keep the per-element reference FMA and no factore
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, src, "af_qmv_1(X, W, scales, biases, Y, p, "));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, src, "af_qmv_1_argmax(X, W, scales, biases, chunk_val, chunk_idx, p, "));
 }
+
+/// Line index of the first line defining `name` (an `inline` helper or a kernel), or null.
+fn definedAt(src: []const u8, name: []const u8) ?usize {
+    var it = std.mem.splitScalar(u8, src, '\n');
+    var i: usize = 0;
+    while (it.next()) |raw| : (i += 1) {
+        const line = std.mem.trimStart(u8, raw, " ");
+        const at = std.mem.indexOf(u8, line, name) orelse continue;
+        if (at == 0 or line[at - 1] != ' ' or at + name.len >= line.len or line[at + name.len] != '(') continue;
+        if (std.mem.startsWith(u8, line, "inline ") or std.mem.indexOf(u8, line, "void ") != null) return i;
+    }
+    return null;
+}
+
+test "the turbo GEMV library defines every af_ and turbo_ helper before its first call" {
+    const src = shaders.turbo_gemv;
+    var it = std.mem.splitScalar(u8, src, '\n');
+    var line_no: usize = 0;
+    var calls: usize = 0;
+    while (it.next()) |line| : (line_no += 1) {
+        var pos: usize = 0;
+        while (std.mem.indexOfPos(u8, line, pos, "(")) |paren| : (pos = paren + 1) {
+            var start = paren;
+            while (start > 0 and (std.ascii.isAlphanumeric(line[start - 1]) or line[start - 1] == '_')) start -= 1;
+            const name = line[start..paren];
+            if (!std.mem.startsWith(u8, name, "af_") and !std.mem.startsWith(u8, name, "turbo_")) continue;
+            const def = definedAt(src, name) orelse return error.UndefinedMetalHelper;
+            try std.testing.expect(def <= line_no);
+            calls += 1;
+        }
+    }
+    try std.testing.expect(calls > 0);
+    try std.testing.expect(definedAt(src, "af_dot16_u6") != null);
+}
