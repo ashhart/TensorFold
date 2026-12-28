@@ -177,7 +177,7 @@ test "a chat whose role tokens are normalized keeps its messages in the memo, wh
         _ = try kept.encodeMasked(a, text.items, spans.items);
         try t.expectEqual(before + 2 * turn + 1, kept.memo.?.hits);
     }
-    // the second message without its mask is read whole: its <S> is the token, and the kept ordinary reading is not used
+    // Without the mask, <S> is a special token and must bypass the cached ordinary reading.
     const second = text.items[spans.items[1][0]..spans.items[1][1]];
     const open = try kept.encode(a, second);
     try t.expectEqualSlices(u32, try fresh.encode(a, second), open);
