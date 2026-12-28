@@ -65,7 +65,8 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const wk = try L.put("layers.{d}.dsa.absorb.wk", .{i});
     for (h.lo..h.hi) |head| try absorbRows(L, kv_wide, kv_b, kv_name, head * per + qk, (head + 1) * per, total);
     const wv = try L.put("layers.{d}.dsa.absorb.wv", .{i});
-    const o: projection.Proj = if (c.exl3_mul1) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.o_proj", .{i}, c.mla_heads * c.v_dim, c.hidden) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
+    const o6 = try @import("cuda_oproj.zig").load(L, i, .{ .lo = h.lo * c.v_dim, .hi = h.hi * c.v_dim });
+    const o: projection.Proj = if (o6) |q| .{ .tfq6 = q } else if (c.exl3_mul1) .{ .exl3 = try mul1.single(L, "layers.{d}.self_attn.o_proj", .{i}, c.mla_heads * c.v_dim, c.hidden) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = .{ h.lo * c.v_dim, h.hi * c.v_dim } }}, wants, "layers.{d}.dsa.o");
     const inv = try ropeInv(L);
     return .{
         .proj = proj,

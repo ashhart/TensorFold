@@ -31,6 +31,7 @@ pub const Config = struct {
     head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3/TFQ, whose matrices split at 128 columns
     exl3_mul1: bool = false, // all-mul1 projections, kept separate from the routed-only mcg checkpoints
     exl3: bool = false, // EXL3 routed experts; mul1 additionally stores non-expert projections packed
+    oproj: bool = false, // o_proj from cuda_oproj.zig's shards beside the checkpoint
     tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
     eps: f32 = 1e-5,
     dense_layers: u32 = 3,

@@ -149,6 +149,8 @@ pub const Engine = struct {
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
         const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
+        c.oproj = try @import("cuda_oproj.zig").wanted(io, checkpoint, &c, is_tfq6);
+        if (c.oproj) std.log.info("glm: every layer's o_proj from its TFQ v6 shard, 6 bits", .{});
         if (is_tfq3 or is_tfq6) c.enableTfqAlign();
         var stream = try cuda.Stream.init(d, false);
         errdefer stream.deinit();
@@ -185,6 +187,7 @@ pub const Engine = struct {
         const block32 = if (is_tfq3 or exl3.isExl3(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
         var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden } else null);
         errdefer m.deinit();
+        if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
         const joint_experts = pair and o.settings.pair_experts;
