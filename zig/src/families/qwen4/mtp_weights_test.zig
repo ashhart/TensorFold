@@ -399,3 +399,112 @@ test "Qwen4 MTP weights: split block128 refuses missing, malformed and ambiguous
         try t.expectEqualStrings(case.name, p.name());
     }
 }
+
+test "Qwen4 MTP weights: split BF16 per-expert layout admits all experts and rejects malformed or mixed headers" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var c = try routed();
+    defer c.deinit();
+    var sink: Sink = .{ .a = mem };
+    var p: cfg.Problem = .{};
+    try weights.walkMtp(&c, &sink, &p);
+    try t.expect(sink.map.swapRemove(experts ++ "gate_up_proj"));
+    try t.expect(sink.map.swapRemove(experts ++ "down_proj"));
+    for (0..c.experts) |id| {
+        for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, i| {
+            const name = try std.fmt.allocPrint(mem, experts ++ "{d}.{s}_proj.weight", .{ id, proj });
+            const dims: [2]usize = if (i == 2) .{ c.hidden, c.intermediate } else .{ c.intermediate, c.hidden };
+            try sink.map.put(mem, name, entry(.bf16, &dims));
+        }
+    }
+    try t.expect(weights.mtpSplit(&c, sink.map));
+    try weights.admitMtp(a, &c, sink.map, &p);
+    // Block-FP8 and UTQ keep their own MTP admission paths even when split keys exist.
+    var other = c;
+    other.quant.mode = .fp8_block;
+    try t.expect(!weights.mtpSplit(&other, sink.map));
+    other.quant.mode = .utq;
+    try t.expect(!weights.mtpSplit(&other, sink.map));
+    // Missing, wrong-shape, wrong-dtype, or mixed stacked+split headers are refused by name.
+    const bad = experts ++ "3.down_proj.weight";
+    var missing = try sink.map.clone(mem);
+    try t.expect(missing.swapRemove(bad));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, missing, &p));
+    try t.expectEqualStrings(bad, p.name());
+    var bad_shape = try sink.map.clone(mem);
+    try bad_shape.put(mem, bad, entry(.bf16, &.{ c.hidden, c.intermediate + 1 }));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, bad_shape, &p));
+    try t.expectEqualStrings(bad, p.name());
+    var bad_dtype = try sink.map.clone(mem);
+    try bad_dtype.put(mem, bad, entry(.f16, &.{ c.hidden, c.intermediate }));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, bad_dtype, &p));
+    try t.expectEqualStrings(bad, p.name());
+    var mixed = try sink.map.clone(mem);
+    try mixed.put(mem, experts ++ "down_proj", entry(.bf16, &.{ c.experts, c.hidden, c.intermediate }));
+    try t.expect(!weights.mtpSplit(&c, mixed));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, mixed, &p));
+    try t.expectEqualStrings(experts ++ "gate_up_proj", p.name());
+    var extra = try sink.map.clone(mem);
+    const stray = experts ++ "0.gate_proj.weight_scale_inv";
+    try extra.put(mem, stray, entry(.f32, &.{ 1, 1 }));
+    try t.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, extra, &p));
+    try t.expectEqualStrings(stray, p.name());
+}
+
+test "Qwen4 MTP weights: split BF16 placement keeps every expert's gate, up and down bytes" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var c = try routed();
+    defer c.deinit();
+    const fx = @import("reader_fixture.zig");
+    const ItemSink = struct {
+        a: std.mem.Allocator,
+        list: std.ArrayList(fx.Item) = .empty,
+        pub fn take(s: *@This(), name: []const u8, w: weights.Want) !void {
+            const matrix = w.role == .matrix or w.role == .embedding;
+            const key = try std.fmt.allocPrint(s.a, "{s}{s}", .{ name, if (matrix) ".weight" else "" });
+            var n: usize = 1;
+            for (w.shape.dims[0..w.shape.rank]) |d| n *= d;
+            const bytes = try s.a.alloc(u8, n * 2);
+            const tag: u8 = @truncate(s.list.items.len + 1);
+            for (bytes, 0..) |*b, idx| b.* = tag ^ @as(u8, @truncate(idx));
+            try s.list.append(s.a, .{ .name = key, .dtype = "BF16", .shape = w.shape, .bytes = bytes });
+        }
+    };
+    var sink: ItemSink = .{ .a = mem };
+    var p: cfg.Problem = .{};
+    try weights.walkMtpLayout(&c, true, &sink, &p);
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = try fx.image(mem, sink.list.items, null) });
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const ck = try @import("core").checkpoint.Checkpoint.openModel(a, t.io, path);
+    var r: @import("reader.zig").Reader = .{ .a = a, .checkpoint = ck, .header = .empty, .namespace = .causal, .stats = .{} };
+    defer r.close();
+    r.header = try r.checkpoint.files.items[0].names.clone(a);
+    try t.expect(weights.mtpSplit(&c, r.header));
+    try weights.admitMtp(a, &c, r.header, &p);
+    const P = @import("device_weights.zig").Placed(fake.B);
+    const bytes = try P.measurePart(a, &r, &c, .mtp, &p);
+    var b: fake.B = .{};
+    try t.expectError(error.Qwen4WeightsDoNotFit, P.openPart(a, &b, &r, &c, .mtp, bytes - 1, &p));
+    try t.expectEqual(@as(usize, 0), b.held);
+    var w = try P.openPart(a, &b, &r, &c, .mtp, bytes, &p);
+    defer w.deinitDrained();
+    var m = try @import("model.zig").Model(fake.B).mtp(a, &w, &p);
+    defer m.deinit();
+    try t.expectEqual(c.experts, m.experts.len);
+    for ([_]usize{ 0, 3, c.experts - 1 }) |e| {
+        const x = m.experts[e];
+        const g = (try r.get(try std.fmt.allocPrint(mem, experts ++ "{d}.gate_proj.weight", .{e}))).bytes;
+        const u = (try r.get(try std.fmt.allocPrint(mem, experts ++ "{d}.up_proj.weight", .{e}))).bytes;
+        const d = (try r.get(try std.fmt.allocPrint(mem, experts ++ "{d}.down_proj.weight", .{e}))).bytes;
+        try t.expectEqualSlices(u8, g, x.gate.weight);
+        try t.expectEqualSlices(u8, u, x.up.weight);
+        try t.expectEqualSlices(u8, d, x.down.weight);
+        try t.expectEqual(@as(c_int, @intCast(c.intermediate)), x.gate.params.n);
+        try t.expectEqual(@as(c_int, @intCast(c.hidden)), x.down.params.n);
+    }
+}
