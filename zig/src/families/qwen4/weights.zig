@@ -96,14 +96,19 @@ pub fn walkLayoutK(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, s
 pub fn walkMtp(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
     return walkMtpLayout(c, false, sink, p);
 }
-/// An EXL3 pack may keep the head's experts apart, a 16-bit matrix a projection, where others fuse them in stacks.
+/// A checkpoint may keep the head's experts apart, one matrix per projection, where others fuse them in stacks.
 pub fn mtpSplit(c: *const cfg.Config, map: st.Header) bool {
     const pre = "mtp.layers.0.mlp.experts.";
-    return c.quant.mode == .exl3 and !map.contains(pre ++ "gate_up_proj") and
-        map.contains(pre ++ "0.gate_proj.weight");
+    if (map.contains(pre ++ "gate_up_proj") or map.contains(pre ++ "down_proj")) return false;
+    const first = map.get(pre ++ "0.gate_proj.weight") orelse return false;
+    return switch (c.quant.mode) {
+        .exl3 => true,
+        .fp8_block, .utq => false,
+        else => first.dtype == .bf16,
+    };
 }
 pub fn walkMtpLayout(c: *const cfg.Config, split: bool, sink: anytype, p: *cfg.Problem) !void {
-    return walkMtpMode(c, if (split) .split_exl3 else .fused, sink, p);
+    return walkMtpMode(c, if (split) .split else .fused, sink, p);
 }
 /// The packed FP8 layer owns the routed experts separately from the common MTP weights.
 pub fn walkMtpFp8(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
@@ -111,7 +116,7 @@ pub fn walkMtpFp8(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
     return walkMtpMode(c, .skip_experts, sink, p);
 }
 const mtp_experts = "mtp.layers.0.mlp.experts";
-fn walkMtpMode(c: *const cfg.Config, layout: enum { fused, split_exl3, skip_experts }, sink: anytype, p: *cfg.Problem) !void {
+fn walkMtpMode(c: *const cfg.Config, layout: enum { fused, split, skip_experts }, sink: anytype, p: *cfg.Problem) !void {
     if (c.experts == 0) return p.reject("mtp");
     // Pinned V2b packs keep the MTP head's routers and hyper-connection mixers in BF16 beside Q8 projections.
     var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = c.tfq_v2b };
@@ -128,7 +133,7 @@ fn walkMtpMode(c: *const cfg.Config, layout: enum { fused, split_exl3, skip_expe
     try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
     try w.shared(layer);
     if (layout == .skip_experts) return;
-    if (layout == .split_exl3) {
+    if (layout == .split) {
         for (0..c.experts) |id| {
             var b: [96]u8 = undefined;
             try w.proj(layer, try std.fmt.bufPrint(&b, "mlp.experts.{d}.gate_proj", .{id}), c.intermediate, c.hidden);
@@ -146,7 +151,14 @@ pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *
     var sink = HeaderSink{ .a = a, .map = map, .p = p };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
-    try walkMtpLayout(c, mtpSplit(c, map), &sink, p);
+    const split = mtpSplit(c, map);
+    try walkMtpLayout(c, split, &sink, p);
+    if (split) {
+        // Any extra expert tensor under mtp.layers.0.mlp.experts. makes the split layout ambiguous.
+        for (map.keys()) |name| {
+            if (std.mem.startsWith(u8, name, mtp_experts ++ ".") and !sink.used.contains(name)) return p.reject(name);
+        }
+    }
 }
 pub fn admitMtpFp8(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *cfg.Problem) !void {
     var sink = HeaderSink{ .a = a, .map = map, .p = p };
