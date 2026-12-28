@@ -92,6 +92,16 @@ inline void turbo_q4_g64_gemv(const device bfloat* X,
   }
 }
 
+// q . x over 16 six-bit weights packed little-endian in three words; the caller applies scale and bias.
+inline float af_dot16_u6(uint w0, uint w1, uint w2, float4 x0, float4 x1, float4 x2, float4 x3) {
+  const uint4 a = uint4(w0, w0 >> 6, w0 >> 12, w0 >> 18);
+  const uint4 b = uint4(w0 >> 24, (w0 >> 30) | (w1 << 2), w1 >> 4, w1 >> 10);
+  const uint4 c = uint4(w1 >> 16, w1 >> 22, (w1 >> 28) | (w2 << 4), w2 >> 2);
+  const uint4 d = uint4(w2 >> 8, w2 >> 14, w2 >> 20, w2 >> 26);
+  const float4 q0 = float4(a & 63u), q1 = float4(b & 63u), q2 = float4(c & 63u), q3 = float4(d & 63u);
+  return (dot(q0, x0) + dot(q1, x1)) + (dot(q2, x2) + dot(q3, x3));
+}
+
 template <uint RB>
 inline void turbo_q6_g64_gemv(const device bfloat* X,
                             const device uint* W,
