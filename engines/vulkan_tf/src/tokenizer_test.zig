@@ -437,6 +437,50 @@ test "tokenizer SentencePiece Metaspace GGUF with scores, byte fallback, and loa
     try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, hf_ids);
 }
 
+test "tokenizer.json vocabulary names do not override ByteLevel" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"pre_tokenizer":{"type":"Sequence","pretokenizers":[
+        \\   {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":true}]},
+        \\ "decoder":{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":true},
+        \\ "model":{"type":"BPE","vocab":{"Metaspace":0,"Ġ":1,"▁":2},"merges":[]}}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, raw);
+    defer tok.deinit();
+    const ids = try tok.encode(a, " ");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{1}, ids);
+    try std.testing.expectEqualStrings(" ", tok.decodeToken(1));
+    try std.testing.expectEqualStrings("▁", tok.decodeToken(2));
+}
+
+test "tokenizer.json infers Metaspace from decoded vocabulary pieces" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"normalizer":{"type":"Replace","pattern":{"String":" "},"content":"\u2581"},
+        \\ "decoder":{"type":"Replace","pattern":{"String":"\u2581"},"content":" "},
+        \\ "model":{"type":"BPE","vocab":{"ByteLevel":0,"\u2581":1,"a":2},"merges":[]}}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, raw);
+    defer tok.deinit();
+    const ids = try tok.encode(a, " a");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, ids);
+    try std.testing.expectEqualStrings(" ", tok.decodeToken(1));
+}
+
+test "tokenizer.json decoder sequence selects Metaspace without a space piece" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"decoder":{"type":"Sequence","decoders":[{"type":"ByteFallback"},
+        \\   {"type":"Metaspace","replacement":"\u2581","prepend_scheme":"never","split":true}]},
+        \\ "model":{"type":"BPE","vocab":{"<0x41>":0},"merges":[]}}
+    ;
+    var tok = try Tokenizer.loadFromSlice(a, raw);
+    defer tok.deinit();
+    try std.testing.expectEqualStrings("A", tok.decodeToken(0));
+}
+
 test "tokenizer.json malformed shapes refuse instead of panicking" {
     const a = std.testing.allocator;
     const io = std.testing.io;
