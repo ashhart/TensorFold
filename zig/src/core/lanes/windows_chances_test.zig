@@ -1,10 +1,12 @@
-//! windows.allocate's shared-round commit of a stream's cached draft chances and their cut marker, per window kind.
+//! What windows.zig prices drafts by: planChances' copies and held trees, and the chances and cuts allocate commits.
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const Cost = @import("config.zig").Cost;
 const Model = @import("config.zig").Model;
 const Engine = @import("engine.zig").Engine;
 const Stream = @import("stream.zig").Stream;
 const be = @import("backend.zig");
+const bonus = @import("bonus_sample.zig");
 const fake = @import("fake.zig");
 const win = @import("windows.zig");
 
@@ -39,6 +41,10 @@ fn markThenFail(_: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
     _ = out;
     s.draft_chances_cut = 3;
     return error.NoDraftProbabilities;
+}
+
+fn heldTokens(_: *anyopaque, _: *Stream, out: []u32) anyerror!void {
+    @memset(out, 5);
 }
 
 /// A head with no chances to give, which a confidence floor turns into a refusal.
@@ -221,4 +227,93 @@ test "cached draft cuts: a head without chances under a floor restores the previ
     try std.testing.expectError(error.NoDraftProbabilities, win.allocate(&r.engine, &plans));
     try std.testing.expectEqualSlices(f64, &earlier, s.draft_chances.items);
     try std.testing.expectEqual(@as(?usize, 1), s.draft_chances_cut);
+}
+
+test "shared tree chances: a shared round's held tree alone asks the head; a lone tree or any chain keeps the depth rule" {
+    const chain_rates = [_]f64{ 0.5, 0.25, 0.125 };
+    const parents = [_]i32{ -1, -1, 0 };
+    const tokens = [_]u32{ 11, 12, 13 };
+    const Cell = struct { fact: bool = true, alone: bool = false, tree: bool = true, hook: ?Hook = chainChances, asked: bool = false };
+    for ([_]Cell{ .{ .asked = true }, .{ .alone = true }, .{ .tree = false }, .{ .fact = false }, .{ .hook = noChances }, .{ .hook = null } }) |cell| {
+        var r: Round = .{};
+        try r.start(.{ .exact_width = 32, .drafts = 5, .batch_rows = 32, .draft_prior = &.{0.5}, .shared_tree_chances = cell.fact }, 5, cell.hook);
+        defer r.finish();
+        try std.testing.expect(!r.cfg.node_probabilities);
+        r.engine.alone = cell.alone;
+        var s = try Stream.init(a, .{ .id = "tree", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+        defer s.deinit(a);
+        const p: win.Plan = .{ .stream = &s, .position = 3, .kind = .head, .tokens = &tokens, .parents = if (cell.tree) &parents else null };
+        try std.testing.expectEqualSlices(f64, if (cell.asked) &chain else &chain_rates, try win.planChances(&r.engine, p, 3));
+        if (!cell.fact) try std.testing.expect(!(Model{}).shared_tree_chances);
+    }
+}
+
+test "copy rows: each priced at its parent's chance times the stream's copy rate, which follows its copies" {
+    var cfg = try Config.init(a, .{ .exact_width = 64, .drafts = 15, .batch_rows = 128 }, 64, 15);
+    defer cfg.deinit(a);
+    var target: fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var clock: fake.FixedClock = .{};
+    var e = Engine.init(a, &cfg, target.backend(), clock.clock());
+    defer e.deinit();
+    var s = try Stream.init(a, .{ .id = "copy", .prompt = &.{ 1, 2 }, .max_new = 64 });
+    defer s.deinit(a);
+    // two drafts, then a copy of two rows from the second draft (row parents -1, 0, 1, 2)
+    const parents = [_]i32{ -1, 0, 1, 2 };
+    const ids = [_]u32{ 5, 6, 7, 8 };
+    const p: win.Plan = .{ .stream = &s, .position = 2, .kind = .head, .tokens = &ids, .parents = &parents, .branch_from = 3, .context_copy = true };
+    const drafts = try win.nodeChances(&e, &s, 2);
+    const out = try win.planChances(&e, p, 4);
+    const rate = win.copyRate(&e, &s, true);
+    try std.testing.expectApproxEqAbs(cfg.copy_rate, rate, 1e-12);
+    try std.testing.expectApproxEqAbs(drafts[1], out[1], 1e-12);
+    try std.testing.expectApproxEqAbs(rate * drafts[1], out[2], 1e-12);
+    try std.testing.expectApproxEqAbs(rate * rate * drafts[1], out[3], 1e-12);
+    // copies that land whole raise the rate toward 1; copies that break lower it below the prior
+    for (0..30) |_| win.observeCopy(&e, &s, true, 12, 12);
+    try std.testing.expect(win.copyRate(&e, &s, true) > 0.99);
+    for (0..80) |_| win.observeCopy(&e, &s, true, 1, 12); // one row landed, then a miss: toward 1 / (1 + 1)
+    try std.testing.expect(win.copyRate(&e, &s, true) < 0.55);
+    // an untrusted copy starts from short_rate; trusted copies teach both histories, untrusted ones only their own
+    var fresh = try Stream.init(a, .{ .id = "short", .prompt = &.{ 1, 2 }, .max_new = 64 });
+    defer fresh.deinit(a);
+    const short: win.Plan = .{ .stream = &fresh, .position = 2, .kind = .head, .tokens = &ids, .parents = &parents, .branch_from = 3, .context_copy = true, .copy_trusted = false };
+    try std.testing.expectApproxEqAbs(win.short_rate * drafts[1], (try win.planChances(&e, short, 4))[2], 1e-12);
+    for (0..3) |_| win.observeCopy(&e, &fresh, true, 12, 12);
+    try std.testing.expect(win.copyRate(&e, &fresh, false) > 0.6);
+    for (0..60) |_| win.observeCopy(&e, &fresh, false, 0, 12);
+    try std.testing.expect(win.copyRate(&e, &fresh, false) < 0.1 and win.copyRate(&e, &fresh, true) > 0.95);
+    // a window without a copy keeps the head's own chances
+    const plain: win.Plan = .{ .stream = &s, .position = 2, .kind = .head, .tokens = ids[0..2] };
+    try std.testing.expectEqualSlices(f64, try win.nodeChances(&e, &s, 2), try win.planChances(&e, plain, 2));
+}
+
+test "shared tree chances: a sampled stream's due probe keeps a held tree's first nodes, and no bonus scores a tree" {
+    const costs = [_]Cost{ .{ .width = 1, .ms = 5 }, .{ .width = 2, .ms = 50 }, .{ .width = 32, .ms = 1400 } };
+    const tokens = [_]u32{ 11, 12, 13 };
+    var r: Round = .{};
+    try r.start(.{ .exact_width = 32, .drafts = 5, .batch_rows = 32, .draft_prior = &.{ 0.5, 0.25 }, .window_costs = &costs, .shared_costs = &costs, .draft_probabilities = true, .granted_depth = true, .plain_guard = true, .keep_probes = true, .shared_tree_chances = true }, 5, chainChances);
+    defer r.finish();
+    r.vtable.held = heldTokens;
+    r.engine.alone = false;
+    r.engine.rule.k.depth_probe_every = 1;
+    for ([_]bool{ false, true }) |on_host| {
+        var s = try Stream.init(a, .{ .id = "tree", .prompt = &.{ 7, 13, 29 }, .max_new = 64, .sampling = .{ .seed = 7 } });
+        defer s.deinit(a);
+        s.granted = 0;
+        _ = try r.engine.rule.rates(win.who(&s));
+        const tree: win.Plan = .{ .stream = &s, .position = 3, .kind = .head, .held = if (on_host) 0 else 3, .tokens = if (on_host) &tokens else &.{}, .parents = &.{ -1, -1, 0 }, .probe_rows = 2 };
+        var plans = [_]win.Plan{ tree, .{ .stream = &s, .position = 3, .kind = .none } };
+        try win.allocate(&r.engine, &plans);
+        const p = plans[0];
+        try std.testing.expectEqual(.{ @as(u32, 0), @as(usize, 2), @as(?u32, 2) }, .{ s.granted.?, p.count(), p.probe_rows });
+        try std.testing.expectEqualSlices(i32, &.{ -1, -1 }, p.parents.?);
+        // a grant of one that leaves a second draft held: a chain's bonus scores it, a tree's next node is a sibling
+        s.granted = 1;
+        var grown = tree;
+        grown.probe_rows = null;
+        try std.testing.expectEqual(null, try bonus.extra(&r.engine, &grown, 1));
+        grown.parents = null;
+        try std.testing.expectEqual(!on_host, try bonus.extra(&r.engine, &grown, 1) != null);
+    }
 }

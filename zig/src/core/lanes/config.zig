@@ -83,6 +83,7 @@ pub const Model = struct {
     absorb_ms: f64 = 0, // a lazy drafter's absorb pass (Facts.absorb_ms): paid by rounds that hold drafts
     head_trees: bool = false, // the head drafts trees of lanes (DraftRequest.lanes) and holds them
     shared_trees: bool = true, // shared forwards accept trees (false: lone trees, shared chains)
+    shared_tree_chances: bool = false, // a shared round prices a held tree by Backend.probabilities; lone rounds never do
     join_tail: bool = false, // a prompt in pieces leaves its last token for the next shared round's window (Backend.join)
     piece_runs: bool = false, // a round's pieces go to the backend in one call (Backend.pieces: one forward over them)
     join_drafts: bool = false, // with join_tail: a round's joined prompts' first drafts in one call (Engine.finishStreams)
@@ -154,6 +155,7 @@ pub const Config = struct {
     zero_streams: bool,
     head_trees: bool,
     shared_trees: bool = true, // Model.shared_trees
+    shared_tree_chances: bool = false, // Model.shared_tree_chances
     /// a prompt in pieces leaves its last token as the pending row of its first shared round's window
     join_tail: bool = false,
     /// a round's pieces of several streams in one backend call (Backend.pieces), which may run them as one forward
@@ -267,6 +269,7 @@ pub const Config = struct {
             .zero_streams = m.zero_streams,
             .head_trees = m.head_trees,
             .shared_trees = m.shared_trees,
+            .shared_tree_chances = m.shared_tree_chances,
             .join_tail = m.join_tail,
             .piece_runs = m.piece_runs,
             .join_drafts = m.join_drafts,
