@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling2 Metal/EXL3 DSpark & state deduplication**: share identical DSpark kernel helpers and state geometry declarations between `inkling2/metal` and `inkling2/metal_exl3` (#12407).
+
 - glm: align GLM-5.4 Metal image preprocessing with aspect-preserving right/bottom black padding (#12371, fixes #12363). Thanks to @Bizuayeu.
 
 - **Inkling2 CUDA forward scratch arena reuse**: pack 29 non-overlapping forward scratch slices into a single 256-byte-aligned arena buffer (`48 -> 20` allocations, ~`1.23 GB` lower transient allocation at `R=8192`) (#12419).
