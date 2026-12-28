@@ -415,8 +415,8 @@ pub fn kdaGeometry(c: *const Config, why: *config.Why) error{KdaGeometry}!void {
     };
 }
 
-/// load() from a checkpoint directory: config.json (and hf_quant_config.json, if any) read there too.
-pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Why) !struct { ck: core.Checkpoint, c: Config } {
+/// Parse config.json (plus optional hf_quant_config.json) and validate KDA geometry without opening shards.
+pub fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Why) !Config {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -425,9 +425,22 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     const hf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "hf_quant_config.json" }), a, .limited(1 << 22)) catch null;
     var c = try config.parseWith(gpa, json, hf, why);
     try kdaGeometry(&c, why);
+    return c;
+}
+
+pub const Opened = struct { ck: core.Checkpoint, c: Config };
+
+/// Open checkpoint shards for an already-parsed Config and populate `mtp` when omitted in config.json.
+pub fn openModel(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, parsed: Config) !Opened {
+    var c = parsed;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     if (!c.mtp_given) c.mtp = mtpLayers(&ck, c.layers);
     return .{ .ck = ck, .c = c };
+}
+
+/// load() from a checkpoint directory: config.json (and hf_quant_config.json, if any) read there too.
+pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Why) !Opened {
+    return openModel(gpa, io, dir, try readConfig(gpa, io, dir, why));
 }
 
 pub const AbsorbedWkcWvc = struct { wk: u64, wv: u64 };
