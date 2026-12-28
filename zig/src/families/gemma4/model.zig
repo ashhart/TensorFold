@@ -326,3 +326,13 @@ test "the E-series is refused on a chip with tensor units, the dense models are 
     try admitChip(cfg.e4b, false);
     for ([_]cfg.Geometry{ cfg.dense31b, cfg.unified12b }) |g| for ([_]bool{ true, false }) |units| try admitChip(g, units);
 }
+
+test "an EXLR8 E4B chunk nothing reads goes through run's EXLR8 branch, not the E-series pass" {
+    const prompt = @import("prompt.zig");
+    var m: Model = undefined;
+    m.config.geo = cfg.e4b;
+    m.exlr8 = @ptrFromInt(4096); // tested for null only: run refuses the image before it reaches the runtime
+    const span: prompt.Span = .{ .at = 0, .n = 1, .rows = undefined };
+    // pass would answer BadChunk (layer_input != 0); NoGemmaVision is run's EXLR8 branch.
+    try std.testing.expectError(error.NoGemmaVision, prompt.fill(&m, undefined, undefined, &.{ 1, 2 }, &.{span}));
+}

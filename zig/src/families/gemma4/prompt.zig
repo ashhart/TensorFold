@@ -117,6 +117,7 @@ pub fn run(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []
 
 /// run for a chunk nothing reads: the cache and the taps fill; Model.deepFrom's layers and the head are left out.
 pub fn fill(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []const Span) !void {
+    if (m.exlr8 != null) return run(m, s, c, ids, images); // EXLR8 steps its chunks through fwd.run, as on main
     return pass(m, s, c, ids, images, false);
 }
 
