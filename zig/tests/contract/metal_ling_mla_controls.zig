@@ -86,3 +86,7 @@ test "ling mla source control: each edit hits once" {
     defer a.free(unchanged);
     try std.testing.expectEqualStrings(plain, unchanged);
 }
+
+test {
+    _ = @import("metal_ling_sparse_controls.zig");
+}

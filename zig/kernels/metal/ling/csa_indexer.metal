@@ -398,9 +398,9 @@ inline uint ling_csa_float_key(float v) {
             dot = fma(qr.x, kr.x, dot);
             dot = fma(qr.y, kr.y, dot);
             const float s = simd_sum(dot) * a.mla_scale;
-            // of the two factors exp(old max - new max) and exp(s - new max) one is always 1
+            // exp(old max - new max) and exp(s - new max): one is always 1, or NaN when s is +inf (s - s is NaN)
             const float x = precise::exp(-abs(m - s));
-            const float decay = m == -INFINITY ? 0.0f : (s > m ? x : 1.0f), p = s > m ? 1.0f : x;
+            const float decay = m == -INFINITY ? 0.0f : (s > m ? x : 1.0f), p = s > m ? 1.0f + (s - s) : x;
             l = fma(l, decay, p);
 #pragma clang loop unroll(full)
             for (uint j = 0u; j < 16u; ++j) o[j] = fma(o[j], decay, p * k[j]);
