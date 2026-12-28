@@ -37,6 +37,8 @@ pub const Store = struct {
     valid: bool = true,
     stamp: [5]i128 = .{ 0, 0, 0, 0, 0 },
     checked_ns: ?i96 = null,
+    /// The digest of the key a router relays under (router_caller.zig): only its requests may name their caller.
+    router_key: ?[32]u8 = null,
 
     /// ``keys`` from --api-key, ``environment`` from TENSORFOLD_API_KEY; errors carry Python's message.
     pub fn init(gpa: Allocator, keys: []const []const u8, environment: []const u8, path: ?[]const u8, metrics_open: bool, problem: *[]const u8) !Store {
@@ -79,6 +81,17 @@ pub const Store = struct {
     fn fail(problem: *[]const u8, message: []const u8) error{KeyFile} {
         problem.* = message;
         return error.KeyFile;
+    }
+
+    /// Trusts ``key``, the one the router started this child with, to name the client it relays for; blank trusts none.
+    pub fn trustRouterKey(s: *Store, key: []const u8) void {
+        s.router_key = digest(std.mem.trim(u8, key, " \t\r\n\x0b\x0c"));
+    }
+
+    /// Whether ``d`` is the router's key, compared in constant time.
+    pub fn isRouterKey(s: *const Store, d: [32]u8) bool {
+        const mine = s.router_key orelse return false;
+        return std.crypto.timing_safe.eql([32]u8, mine, d);
     }
 
     pub fn enabled(s: *const Store) bool {

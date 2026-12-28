@@ -19,6 +19,16 @@ pub const Config = struct {
     max_hops: u8 = 8,
 };
 
+/// The most one message may raise a member's incarnation: a node adds one per refutation, so a bigger rise is a lie.
+pub const max_jump: u64 = 1 << 20;
+/// The highest incarnation taken from the wire: far below the top of the range, so a refutation always has room.
+pub const max_incarnation: u64 = std.math.maxInt(u64) >> 1;
+
+/// Whether a member last known at `known` may now be at `claimed`: a small rise that stays under `max_incarnation`.
+pub fn plausible(known: u64, claimed: u64) bool {
+    return claimed <= max_incarnation and claimed -| known <= max_jump;
+}
+
 /// What every node gossips about each member, itself included.
 pub const Entry = struct {
     id: NodeId,
@@ -236,8 +246,9 @@ pub const Membership = struct {
         const inc = try in.int(u64);
         const inv = try wire.getInventory(in);
         if (inv.id != from) return; // a hello introduces its sender and no one else
+        if (inc > max_incarnation) return;
         if (m.find(from)) |x| {
-            if (inc > x.entry.incarnation) {
+            if (inc > x.entry.incarnation and plausible(x.entry.incarnation, inc)) {
                 if (x.entry.state != .alive and x.entry.state != .suspect) m.note(.{ .joined = from });
                 x.entry = .{ .id = from, .incarnation = inc };
             }
@@ -267,10 +278,12 @@ pub const Membership = struct {
 
     fn merge(m: *Membership, e: Entry, link: LinkId, now: u64) !void {
         if (e.id == m.me.id) {
-            if ((e.state == .suspect or e.state == .dead) and e.incarnation >= m.me.incarnation) m.me.incarnation = e.incarnation +| 1;
+            // a refutation rises past the claim; a claim too far up to rise past is a lie that would pin this node
+            if ((e.state == .suspect or e.state == .dead) and e.incarnation >= m.me.incarnation and plausible(m.me.incarnation, e.incarnation +| 1)) m.me.incarnation = e.incarnation + 1;
             return;
         }
         const x = m.find(e.id) orelse {
+            if (!plausible(0, e.incarnation)) return;
             const fresh = e.state == .alive or e.state == .suspect;
             var y = try m.add(e, now, if (fresh) link else null);
             if (fresh) {
@@ -281,6 +294,7 @@ pub const Membership = struct {
         };
         const gone = e.state == .dead or e.state == .left;
         if (e.incarnation > x.entry.incarnation) {
+            if (!plausible(x.entry.incarnation, e.incarnation)) return;
             const was = x.entry.state;
             x.entry = e;
             x.entry.state = if (gone) e.state else .alive;

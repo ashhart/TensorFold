@@ -307,7 +307,7 @@ test "security: a hello or an inventory speaks only for its sender" {
     try std.testing.expectEqual(512 * node.gib, at_a.find(110).?.inv.memory);
 }
 
-test "security: a peer's incarnation or epoch at the top of its range overflows nothing" {
+test "security: a peer's incarnation or epoch at the top of its range overflows nothing and pins no one" {
     const gpa = std.testing.allocator;
     const top = std.math.maxInt(u64);
     for ([_]bool{ false, true }) |closed| {
@@ -319,13 +319,39 @@ test "security: a peer's incarnation or epoch at the top of its range overflows 
         try s.beat(Seat.to_a, 120, &.{ .{ .id = 120, .incarnation = 1, .counter = 9, .epoch = top }, .{ .id = 100, .incarnation = top, .state = .dead } });
         try s.run(100 * ms);
         const at_a = &s.nodes[Seat.a];
-        try std.testing.expectEqual(@as(u64, top), at_a.me.incarnation);
+        // pinned at the top, a could never refute a later death: the claim is refused and a stays where it was
+        try std.testing.expectEqual(@as(u64, 1), at_a.me.incarnation);
+        try std.testing.expectEqual(membership.State.alive, s.nodes[Seat.b].find(100).?.entry.state);
         // a leads; b's goodbye changes the view, so a takes the epoch after the highest it has heard
         try s.nodes[Seat.b].leave(s.net.transport(Seat.b));
         try s.run(100 * ms);
         try std.testing.expectEqual(@as(u64, top), at_a.me.epoch);
         try std.testing.expectEqual(@as(u64, 100), at_a.leader);
     }
+}
+
+test "security: an incarnation claim past a refutable rise is refused, and a near one is still refuted" {
+    const gpa = std.testing.allocator;
+    const s = try Seat.init(gpa, false, false);
+    defer s.deinit(gpa);
+    try s.run(300 * ms);
+    try s.hello(Seat.to_a, 120, .{ .id = 120, .name = .of("c") });
+    const at_a = &s.nodes[Seat.a];
+    // claims a could not rise past within the range, or that jump further than any run of refutations
+    for ([_]u64{ std.math.maxInt(u64) - 1, membership.max_incarnation, 1 + membership.max_jump }) |inc| {
+        try s.beat(Seat.to_a, 120, &.{ .{ .id = 120, .incarnation = 1, .counter = inc }, .{ .id = 100, .incarnation = inc, .state = .suspect } });
+        try s.run(50 * ms);
+        try std.testing.expectEqual(@as(u64, 1), at_a.me.incarnation);
+    }
+    // a stale death from an earlier life is near: a rises past it, as a restarted node must
+    try s.beat(Seat.to_a, 120, &.{ .{ .id = 120, .incarnation = 1, .counter = 1 << 40 }, .{ .id = 100, .incarnation = 5, .state = .dead } });
+    try s.run(50 * ms);
+    try std.testing.expectEqual(@as(u64, 6), at_a.me.incarnation);
+    // and in an open cluster c's word about b at the top neither pins b nor makes it die
+    try s.beat(Seat.to_a, 120, &.{.{ .id = 110, .incarnation = std.math.maxInt(u64) - 1, .state = .dead }});
+    try s.run(50 * ms);
+    try std.testing.expect(at_a.find(110).?.entry.incarnation < membership.max_jump);
+    try std.testing.expectEqual(membership.State.alive, at_a.find(110).?.entry.state);
 }
 
 test "security: a body that does not parse under a valid CRC is dropped alone, and the cluster stays up" {

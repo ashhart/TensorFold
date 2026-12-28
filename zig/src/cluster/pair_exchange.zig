@@ -10,8 +10,13 @@ const Allocator = std.mem.Allocator;
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 
 pub const default_timeout_ms: u32 = 5_000;
+/// How long a coordinator takes pairing peers: time to run `cluster pair` on the other node.
+pub const default_window_ms: u32 = 10 * 60 * 1000;
+/// The pause after a connection that did not pair: junk is slowed, and never closes the listener early.
+const failed_pause_ms: u32 = 100;
 const wire_magic = "TFPR";
-const wire_version: u8 = 1;
+/// 2: both proofs cover the coordinator's name, backend and transport as well as the peer's.
+const wire_version: u8 = 2;
 const max_host_len: usize = 253;
 const max_name_len: usize = 20;
 
@@ -87,30 +92,35 @@ fn byteToTransport(v: u8) ExchangeError!store.PairTransport {
     };
 }
 
-fn computeProof(
-    code: []const u8,
-    label: []const u8,
-    nonce_a: *const [32]u8,
-    nonce_b: *const [32]u8,
+/// What both proofs cover: the peer's identity as it asked, and the coordinator's as it answered.
+const Transcript = struct {
     peer_name: []const u8,
     peer_host: []const u8,
     peer_backend: node.Backend,
     peer_transport: store.PairTransport,
-) [32]u8 {
+    coord_name: []const u8,
+    coord_backend: node.Backend,
+    coord_transport: store.PairTransport,
+};
+
+fn computeProof(code: []const u8, label: []const u8, nonce_a: *const [32]u8, nonce_b: *const [32]u8, t: Transcript) [32]u8 {
     var h = Hmac.init(code);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&h));
-    var nlen: [2]u8 = undefined;
-    var hlen: [2]u8 = undefined;
-    std.mem.writeInt(u16, &nlen, @intCast(peer_name.len), .little);
-    std.mem.writeInt(u16, &hlen, @intCast(peer_host.len), .little);
     h.update(label);
     h.update(nonce_a);
     h.update(nonce_b);
-    h.update(&nlen);
-    h.update(peer_name);
-    h.update(&hlen);
-    h.update(peer_host);
-    h.update(&[_]u8{ backendByte(peer_backend), transportByte(peer_transport) });
+    for ([_][]const u8{ t.peer_name, t.peer_host }) |field| {
+        var len: [2]u8 = undefined;
+        std.mem.writeInt(u16, &len, @intCast(field.len), .little);
+        h.update(&len);
+        h.update(field);
+    }
+    h.update(&[_]u8{ backendByte(t.peer_backend), transportByte(t.peer_transport) });
+    var clen: [2]u8 = undefined;
+    std.mem.writeInt(u16, &clen, @intCast(t.coord_name.len), .little);
+    h.update(&clen);
+    h.update(t.coord_name);
+    h.update(&[_]u8{ backendByte(t.coord_backend), transportByte(t.coord_transport) });
     var out: [32]u8 = undefined;
     h.final(&out);
     return out;
@@ -257,11 +267,13 @@ pub fn connectPair(
         return error.PairAuthFailed;
     }
 
-    var want_srv = computeProof(code, "TFPAIR-srv-v1\x00", &cli_nonce, &srv_nonce, local.name, local.host, local.backend, local.transport);
+    // the coordinator's name, backend and transport are in its proof: one changed on the way fails it
+    const t: Transcript = .{ .peer_name = local.name, .peer_host = local.host, .peer_backend = local.backend, .peer_transport = local.transport, .coord_name = srv_name, .coord_backend = srv_backend, .coord_transport = srv_transport };
+    var want_srv = computeProof(code, "TFPAIR-srv-v2\x00", &cli_nonce, &srv_nonce, t);
     defer std.crypto.secureZero(u8, &want_srv);
     if (!std.crypto.timing_safe.eql([32]u8, srv_proof, want_srv)) return error.PairAuthFailed;
 
-    var cli_proof = computeProof(code, "TFPAIR-cli-v1\x00", &srv_nonce, &cli_nonce, local.name, local.host, local.backend, local.transport);
+    var cli_proof = computeProof(code, "TFPAIR-cli-v2\x00", &srv_nonce, &cli_nonce, t);
     defer std.crypto.secureZero(u8, &cli_proof);
     try writeAll(stream, io, &cli_proof, deadline);
 
@@ -363,7 +375,8 @@ pub fn serveStream(
         writeStatus(stream, io, .auth_failed, deadline);
         return null;
     }
-    var srv_proof = computeProof(code, "TFPAIR-srv-v1\x00", &cli_nonce, &srv_nonce, peer_name, peer_host, peer_backend, peer_transport);
+    const t: Transcript = .{ .peer_name = peer_name, .peer_host = peer_host, .peer_backend = peer_backend, .peer_transport = peer_transport, .coord_name = coord.name, .coord_backend = coord.backend, .coord_transport = coord.transport };
+    var srv_proof = computeProof(code, "TFPAIR-srv-v2\x00", &cli_nonce, &srv_nonce, t);
     defer std.crypto.secureZero(u8, &srv_proof);
 
     var resp: [1 + 32 + 32 + 2 + max_name_len + 2]u8 = undefined;
@@ -389,7 +402,7 @@ pub fn serveStream(
     defer std.crypto.secureZero(u8, &cli_proof);
     readExact(stream, io, &cli_proof, deadline) catch return null;
 
-    var want_cli = computeProof(code, "TFPAIR-cli-v1\x00", &srv_nonce, &cli_nonce, peer_name, peer_host, peer_backend, peer_transport);
+    var want_cli = computeProof(code, "TFPAIR-cli-v2\x00", &srv_nonce, &cli_nonce, t);
     defer std.crypto.secureZero(u8, &want_cli);
     if (!std.crypto.timing_safe.eql([32]u8, cli_proof, want_cli)) {
         writeStatus(stream, io, .auth_failed, deadline);
@@ -409,7 +422,7 @@ pub fn serveStream(
     };
 }
 
-/// Accepts up to `max_attempts` connections until one valid peer completes the single-use pairing.
+/// Accepts connections until one valid peer completes the single-use pairing, or `window_ms` runs out (null).
 pub fn acceptSingleUse(
     a: Allocator,
     io: std.Io,
@@ -417,15 +430,67 @@ pub fn acceptSingleUse(
     code: []const u8,
     coord: LocalIdentity,
     token_used: *std.atomic.Value(bool),
-    max_attempts: usize,
+    window_ms: u32,
     timeout_ms: u32,
 ) !?PeerOutcome {
-    var attempts: usize = 0;
-    while (attempts < max_attempts) : (attempts += 1) {
-        const stream = try server.accept(io);
+    return acceptSingleUseOn(a, io, server, code, coord, token_used, window_ms, timeout_ms);
+}
+
+/// `acceptSingleUse` on any listener whose `accept(io)` acts like `std.Io.net.Server.accept`.
+pub fn acceptSingleUseOn(
+    a: Allocator,
+    io: std.Io,
+    server: anytype,
+    code: []const u8,
+    coord: LocalIdentity,
+    token_used: *std.atomic.Value(bool),
+    window_ms: u32,
+    timeout_ms: u32,
+) !?PeerOutcome {
+    const window = makeDeadline(io, window_ms);
+    while (true) {
+        const left = remainingMs(io, window) orelse return null;
+        const stream = (try acceptWithin(server, io, left)) orelse continue;
         if (try serveStream(a, io, stream, code, coord, token_used, timeout_ms)) |outcome| return outcome;
+        // a connection that did not pair costs its sender a pause; only the window ends the listener
+        io.sleep(.fromMilliseconds(@min(failed_pause_ms, remainingMs(io, window) orelse 0)), .awake) catch {};
     }
-    return null;
+}
+
+fn remainingMs(io: std.Io, deadline: std.Io.Timeout) ?u32 {
+    const ts = deadline.deadline;
+    const rem_ns = ts.raw.nanoseconds - std.Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+    if (rem_ns <= 0) return null;
+    return @intCast(@min(@divTrunc(rem_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(u32)));
+}
+
+/// One connection within `ms`, or null when none came or its peer left before accept; other failures are fatal.
+fn acceptWithin(server: anytype, io: std.Io, ms: u32) !?std.Io.net.Stream {
+    const Listener = @TypeOf(server);
+    const Outcome = union(enum) { accepted: std.Io.net.Server.AcceptError!std.Io.net.Stream, timed_out: std.Io.Cancelable!void };
+    const H = struct {
+        fn accept(s: Listener, i: std.Io) std.Io.net.Server.AcceptError!std.Io.net.Stream {
+            return s.accept(i);
+        }
+        fn sleep(i: std.Io, d: u32) std.Io.Cancelable!void {
+            return i.sleep(.fromMilliseconds(d), .awake);
+        }
+    };
+    var buf: [2]Outcome = undefined;
+    var sel = std.Io.Select(Outcome).init(io, &buf);
+    defer while (sel.cancel()) |rem| {
+        if (rem == .accepted) if (rem.accepted) |st| st.close(io) else |_| {};
+    };
+    try sel.concurrent(.accepted, H.accept, .{ server, io });
+    try sel.concurrent(.timed_out, H.sleep, .{ io, @min(ms, 1000) });
+    return switch (try sel.await()) {
+        .accepted => |res| res catch |e| switch (e) {
+            // a peer that sent SYN then RST before accept (BSD, macOS, Windows) costs nothing; keep listening
+            error.ConnectionAborted, error.ProtocolFailure => null,
+            else => return e,
+        },
+        .timed_out => null,
+    };
 }
 
 fn statusToError(code: u8) ExchangeError {

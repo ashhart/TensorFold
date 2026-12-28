@@ -99,6 +99,7 @@ pub fn environ(a: Allocator, parent: *const std.process.Environ.Map) !std.proces
 pub fn environWithout(a: Allocator, parent: *const std.process.Environ.Map, drop: []const []const u8) !std.process.Environ.Map {
     var env = try parent.clone(a);
     for (drop) |k| _ = env.orderedRemove(k);
+    _ = env.orderedRemove("TENSORFOLD_ROUTER_CALLER_KEY"); // a child trusts a router's key only from its own router
     try env.put("TENSORFOLD_NO_LIVE", "1");
     try env.put("TENSORFOLD_NO_UPDATE_CHECK", "1");
     try env.put("HF_HUB_OFFLINE", "1");

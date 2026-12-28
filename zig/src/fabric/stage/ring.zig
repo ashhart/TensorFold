@@ -3,9 +3,7 @@ const std = @import("std");
 const net = @import("net.zig");
 const frame = @import("frame.zig");
 const secret = @import("secret.zig");
-const rank_auth = @import("sys").rank_auth;
-
-const first_ns: u64 = @as(u64, rank_auth.first_ms) * std.time.ns_per_ms;
+const ring_accept = @import("ring_accept.zig");
 
 pub const Peer = struct { host: []const u8, port: u16 };
 
@@ -26,7 +24,7 @@ pub const Options = struct {
 
 pub const Error = net.Error || frame.Error || secret.Error || error{ BadRing, NotNeighbour, OtherWorld, OtherFingerprint, BadSecret, OutOfOrder, WrongKind, Stopped, Broken };
 
-const hello_bytes = 40; // rank, world, fingerprint
+const hello_bytes = ring_accept.hello_bytes;
 
 pub const Ring = struct {
     rank: u32,
@@ -70,58 +68,39 @@ pub const Ring = struct {
         var next_len: usize = 0;
         var their_n: secret.Nonce = undefined;
         var next_proof: secret.Proof = undefined;
-        var last_err: ?Error = null;
-        while (true) {
-            const ready = try net.waitAcceptOrWatch(listener, next, deadline);
-            if (ready == .watch) {
-                if (!next_sent) {
-                    const n = net.tryRecv(next, their_n[next_len..]) catch return last_err orelse error.Closed;
-                    next_len += n;
-                    if (next_len == their_n.len) {
-                        const out_n = secret.proof(&o.key, .connector, o.rank, o.world, &o.fingerprint, &their_n, &mine_n);
-                        net.sendAll(next, &out_n, deadline) catch |err| return last_err orelse err;
-                        next_sent = true;
-                        next_len = 0;
-                    }
-                } else if (!next_done) {
-                    const n = net.tryRecv(next, next_proof[next_len..]) catch return last_err orelse error.Closed;
-                    next_len += n;
-                    if (next_len == next_proof.len) {
-                        if (!secret.same(&next_proof, &secret.proof(&o.key, .acceptor, nxt, o.world, &o.fingerprint, &mine_n, &their_n))) return error.BadSecret;
-                        next_done = true;
-                    }
-                } else {
-                    var junk: [1]u8 = undefined;
-                    _ = net.tryRecv(next, &junk) catch return last_err orelse error.Closed;
-                }
-                continue;
+        // the rank before may be any connection: each proves side by side, so a silent one holds none of the others
+        var prevs: ring_accept.Prevs = .{ .want = .{ .rank = o.rank, .world = o.world, .before = before, .key = &o.key, .fingerprint = &o.fingerprint } };
+        defer prevs.deinit();
+        errdefer if (r.prev >= 0) net.close(r.prev);
+        while (r.prev < 0 or !next_done) {
+            const ready = try prevs.poll(if (r.prev < 0) listener else -1, next, next_sent, deadline);
+            if (ready.prev) |fd| {
+                r.prev = fd;
+                prevs.deinit();
             }
-            const prev = (try net.tryAccept(listener)) orelse continue;
-            errdefer net.close(prev);
-            r.prev = prev;
-            const nonces = acceptHello(o, &r, prev, before, @min(deadline, net.nowNs() + first_ns)) catch |err| {
-                dropPeer(prev, err);
-                last_err = err;
-                continue;
-            };
+            if (!ready.watch) continue;
             if (!next_sent) {
-                try net.recvExact(next, their_n[next_len..], deadline);
-                const out_n = secret.proof(&o.key, .connector, o.rank, o.world, &o.fingerprint, &their_n, &mine_n);
-                try net.sendAll(next, &out_n, deadline);
-                next_sent = true;
-                next_len = 0;
+                const n = net.tryRecv(next, their_n[next_len..]) catch return prevs.last_err orelse error.Closed;
+                next_len += n;
+                if (next_len == their_n.len) {
+                    const out_n = secret.proof(&o.key, .connector, o.rank, o.world, &o.fingerprint, &their_n, &mine_n);
+                    net.sendAll(next, &out_n, deadline) catch |err| return prevs.last_err orelse err;
+                    next_sent = true;
+                    next_len = 0;
+                }
+            } else if (!next_done) {
+                const n = net.tryRecv(next, next_proof[next_len..]) catch return prevs.last_err orelse error.Closed;
+                next_len += n;
+                if (next_len == next_proof.len) {
+                    if (!secret.same(&next_proof, &secret.proof(&o.key, .acceptor, nxt, o.world, &o.fingerprint, &mine_n, &their_n))) return error.BadSecret;
+                    next_done = true;
+                }
+            } else {
+                var junk: [1]u8 = undefined;
+                _ = net.tryRecv(next, &junk) catch return prevs.last_err orelse error.Closed;
             }
-            acceptProof(o, prev, before, &nonces.mine, &nonces.theirs, @min(deadline, net.nowNs() + first_ns)) catch |err| {
-                dropPeer(prev, err);
-                last_err = err;
-                continue;
-            };
-            if (!next_done) {
-                try net.recvExact(next, next_proof[next_len..], deadline);
-                if (!secret.same(&next_proof, &secret.proof(&o.key, .acceptor, nxt, o.world, &o.fingerprint, &mine_n, &their_n))) return error.BadSecret;
-            }
-            return r;
         }
+        return r;
     }
 
     pub fn open(o: Options) Error!Ring {
@@ -188,38 +167,6 @@ pub const Ring = struct {
         return h;
     }
 };
-
-const PairNonces = struct { mine: secret.Nonce, theirs: secret.Nonce };
-
-/// Reads and checks `prev`'s hello, sends a fresh nonce and reads `prev`'s nonce before any proof byte crosses.
-fn acceptHello(o: Options, r: *Ring, prev: net.Fd, before: u32, deadline: u64) Error!PairNonces {
-    var theirs: [hello_bytes]u8 = undefined;
-    _ = try r.take(.hello, 0, &theirs, deadline);
-    if (std.mem.readInt(u32, theirs[4..8], .little) != o.world) return error.OtherWorld;
-    if (std.mem.readInt(u32, theirs[0..4], .little) != before) return error.NotNeighbour;
-    if (!std.mem.eql(u8, theirs[8..40], &o.fingerprint)) return error.OtherFingerprint;
-    const mine_p = try secret.nonce();
-    try net.sendAll(prev, &mine_p, deadline);
-    var their_p: secret.Nonce = undefined;
-    try net.recvExact(prev, &their_p, deadline);
-    return .{ .mine = mine_p, .theirs = their_p };
-}
-
-/// Verifies `prev`'s connector proof before sending the acceptor's proof back on `prev`.
-fn acceptProof(o: Options, prev: net.Fd, before: u32, mine_p: *const secret.Nonce, their_p: *const secret.Nonce, deadline: u64) Error!void {
-    var got: secret.Proof = undefined;
-    try net.recvExact(prev, &got, deadline);
-    if (!secret.same(&got, &secret.proof(&o.key, .connector, before, o.world, &o.fingerprint, mine_p, their_p))) return error.BadSecret;
-    const out_p = secret.proof(&o.key, .acceptor, o.rank, o.world, &o.fingerprint, their_p, mine_p);
-    try net.sendAll(prev, &out_p, deadline);
-}
-
-fn dropPeer(prev: net.Fd, err: Error) void {
-    var peer_buf: [64]u8 = undefined;
-    const peer = rank_auth.peerText(prev, &peer_buf);
-    if (!@import("builtin").is_test) std.log.warn("stage ring: refusing connection from {s} ({t})", .{ peer, err });
-    net.close(prev);
-}
 
 fn check(o: Options) Error!void {
     if (o.world < 2 or o.rank >= o.world or o.peers.len != o.world) return error.BadRing;
