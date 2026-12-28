@@ -31,7 +31,8 @@ Every group uses 128 threads and declares `[[max_total_threads_per_threadgroup(1
 All six entry points use at most 4096 bytes of static threadgroup memory, well below Apple's 32768-byte limit.
 Buffers must be disjoint and remain alive until command completion.
 `validateDequantDispatch`, `validateRotDispatch`, `validateDenseDispatch`, `validateMoeDispatch` and
-`validateMixDispatch` perform overflow-checked U64 byte-bound and geometry checks before encoding.
+`validateMixDispatch` perform overflow-checked U64 byte-bound and geometry checks (including `max_dim = 0xFFFF_FC00`)
+before encoding, and all shader column loops use 64-bit `ulong` counters to prevent 32-bit increment wrap.
 
 ## Exact FP32 rounding order
 
@@ -69,7 +70,8 @@ of device probes, runtime source registry, and launch map) with:
 zig build test-metal-fitq2-host test-metal-fitq-host test-metal-source-registry-host test-gradient-serving
 ```
 
-Run the live Metal device exactness probes, pipeline reflection, and offline M1/M2 compiler-limit checks via:
+Run the live Metal device Gates 1-5 contract suite (non-finite, 5 repeats, served/edge shapes, FP32 sum
+discrimination, six planted shader controls, pipeline reflection, and offline M1/M2 compiler-limit checks) via:
 
 ```sh
 zig build tf-kernel-contract -Dcpu=apple_m1
