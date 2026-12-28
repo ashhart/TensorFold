@@ -38,6 +38,12 @@ pub const Entropy = struct {
         return e.names.contains(name);
     }
 
+    /// A coded tensor asked for by byte range: its stored bytes are not its plain ones, so it is refused by name.
+    pub fn refuseRange(_: *const Entropy, name: []const u8) error{EntropyCodedRange} {
+        refuse("{s} is entropy-coded: its plain bytes come only from get, not from a range of its file", .{name});
+        return error.EntropyCodedRange;
+    }
+
     fn add(e: *Entropy, ck: *const Checkpoint, f: *const st.File, base: []const u8) !void {
         const a = e.arena.allocator();
         var buf: [load.max_name + 16]u8 = undefined;
@@ -78,12 +84,6 @@ pub fn attach(ck: *Checkpoint, first: usize) !void {
     for (ck.files.items[first..]) |*f| for (f.names.keys()) |k| {
         if (e.holds(k)) return refused(k, error.EntropyNameStored);
     };
-}
-
-/// A coded tensor asked for by byte range: its stored bytes are not its plain ones, so it is refused by name.
-pub fn refuseRange(name: []const u8) error{EntropyCodedRange} {
-    refuse("{s} is entropy-coded: its plain bytes come only from get, not from a range of its file", .{name});
-    return error.EntropyCodedRange;
 }
 
 fn create(ck: *Checkpoint) !*Entropy {
