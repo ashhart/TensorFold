@@ -1,4 +1,4 @@
-//! Which lane launches the real NVFP4 target pass and draft block make, by kernel, K slices and outputs.
+//! Which lane launches the real NVFP4 target pass and draft block make, by kernel, K slices, rows, input and outputs.
 const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
@@ -108,18 +108,18 @@ const Trace = struct {
         const id = @intFromPtr(f.?);
         switch (id) {
             10...15, 20...25 => {
-                p.put("tile{s} sk{d}", .{ row_tiles[id % 10], arg(i32, args, 9) });
+                p.put("tile{s} sk{d} r{d} {s}:", .{ row_tiles[id % 10], arg(i32, args, 9), arg(i32, args, 6), p.output(arg(u64, args, 0)) });
                 p.single(args);
                 const part = arg(u64, args, 5);
                 if (part != 0) p.partials(part, @intCast(arg(i32, args, 9) * arg(i32, args, 6) * arg(i32, args, 7) * 4));
             },
             16, 30, 31 => {
-                p.put("fused{s} sk{d}", .{ if (id == 16) "64" else if (id == 30) "16" else "32", arg(i32, args, 9) });
+                p.put("fused{s} sk{d} r{d} {s}:", .{ if (id == 16) "64" else if (id == 30) "16" else "32", arg(i32, args, 9), arg(i32, args, 6), p.output(arg(u64, args, 0)) });
                 p.single(args);
             },
             40...45 => {
                 const parts = arg(Parts, args, 1);
-                p.put("many{s} sk{d}", .{ row_tiles[id - 40], arg(i32, args, 4) });
+                p.put("many{s} sk{d} r{d} {s}:", .{ row_tiles[id - 40], arg(i32, args, 4), arg(i32, args, 2), p.output(arg(u64, args, 0)) });
                 for (parts.p[0..@intCast(parts.count)]) |m| p.product(m.codes, m.scales, m.scale, m.out);
             },
             50 => {
@@ -127,7 +127,7 @@ const Trace = struct {
                 p.put(" {s}", .{p.output(arg(u64, args, 1))});
             },
             60 => {
-                p.put("prompt", .{});
+                p.put("prompt {s}:", .{p.output(arg(u64, args, 0))});
                 p.single(args);
             },
             else => return abi.success,
@@ -206,6 +206,10 @@ fn config() cfg_mod.Config {
     return c;
 }
 
+/// SM counts either side of the fused split: a GB10, then 53 and up to 188, where fused calls would leave SMs short.
+const fuses = [_]usize{ 1, 48, 52 };
+const keeps = [_]usize{ 53, 82, 96, 104, 132, 170, 188 };
+
 /// A one-layer engine of those shapes over the traced driver, with the scratch attach() gives it for 64-row rounds.
 const Target = struct {
     trace: Trace = .{},
@@ -217,11 +221,14 @@ const Target = struct {
     bufs: [1]cuda.DeviceBuffer = undefined,
     engine: fwd.Engine = undefined,
 
-    fn init(f: *Target, clusters: bool) !void {
+    fn init(f: *Target, clusters: bool, sms: usize) !void {
         const p = &f.trace;
         p.init();
         f.ops.lane = p.lane(clusters);
         f.ops.embed_fn = p.function(.glue, 0);
+        f.ops.prompt.lean = p.function(.prompt, 0);
+        f.ops.prompt.lean_f32 = p.function(.prompt, 0);
+        f.ops.prompt.sms = sms;
         p.fill(&f.glue);
         const q = 4096;
         const kv = 256;
@@ -257,36 +264,86 @@ const Target = struct {
         f.engine.buffers.deinit(t.allocator);
     }
 
-    fn pass(f: *Target, rows: usize) !void {
+    /// One pass over a chain of each of `lens` rows.
+    fn pass(f: *Target, lens: []const usize) !void {
         const tokens: [64]u32 = @splat(0);
-        try nv_fwd.run(&f.engine, &.{.{ .slot = 0, .p0 = 0, .tokens = tokens[0..rows] }}, rows, 0, rows, false, false);
+        var chains: [4]fwd.Chain = undefined;
+        var rows: usize = 0;
+        for (lens, 0..) |len, i| {
+            chains[i] = .{ .slot = 0, .p0 = @intCast(rows), .tokens = tokens[0..len] };
+            rows += len;
+        }
+        try nv_fwd.run(&f.engine, chains[0..lens.len], rows, 0, rows, false, false);
     }
 };
 
-test "muse_glimmer nvfp4 decode: q with gate, k with v and the MLP pair each take one launch at every row tile" {
-    var f: Target = .{};
-    try f.init(true);
-    defer f.deinit();
-    inline for (.{ .{ 1, "16" }, .{ 16, "16" }, .{ 17, "32" }, .{ 32, "32" }, .{ 64, "64" } }) |c| {
-        try f.pass(c[0]);
-        const bm = c[1];
-        try f.trace.expect("many" ++ bm ++ "c sk4 q gate\n" ++ "many" ++ bm ++ "c sk8 k v\n" ++
-            "tile" ++ bm ++ "c sk2 o>sublayer\n" ++ "many" ++ bm ++ " sk1 mlp_gate mlp_up\n" ++
-            "tile" ++ bm ++ "c sk2 down>sublayer\n" ++ "tile" ++ bm ++ " sk1 head>logits\n");
-    }
+/// A clustered decode pass of `rows` rows: `split` is the form o and down take.
+fn grouped(comptime rows: []const u8, comptime bm: []const u8, comptime split: []const u8) []const u8 {
+    return "many" ++ bm ++ "c sk4 r" ++ rows ++ " normed: q gate\n" ++ "many" ++ bm ++ "c sk8 r" ++ rows ++ " normed: k v\n" ++
+        split ++ " sk2 r" ++ rows ++ " attn_out: o>sublayer\n" ++ "many" ++ bm ++ " sk1 r" ++ rows ++ " normed: mlp_gate mlp_up\n" ++
+        split ++ " sk2 r" ++ rows ++ " mlp_act: down>sublayer\n" ++ "tile" ++ bm ++ " sk1 r" ++ rows ++ " normed: head>logits\n";
 }
 
 test "muse_glimmer nvfp4 decode: without clusters split projections stay separate and their partials fit the scratch" {
     var f: Target = .{};
-    try f.init(false);
+    try f.init(false, 48);
     defer f.deinit();
     inline for (.{ .{ 16, "16" }, .{ 64, "64" } }) |c| {
-        try f.pass(c[0]);
+        try f.pass(&.{c[0]});
         const tile = "tile" ++ c[1];
-        try f.trace.expect(tile ++ " sk4 q\nreduce sk4 q\n" ++ tile ++ " sk4 gate\nreduce sk4 gate\n" ++
-            tile ++ " sk8 k\nreduce sk8 k\n" ++ tile ++ " sk8 v\nreduce sk8 v\n" ++
-            tile ++ " sk2 o>sublayer\nreduce sk2 sublayer\n" ++ "many" ++ c[1] ++ " sk1 mlp_gate mlp_up\n" ++
-            tile ++ " sk2 down>sublayer\nreduce sk2 sublayer\n" ++ tile ++ " sk1 head>logits\n");
+        const r = " r" ++ c[1];
+        try f.trace.expect(tile ++ " sk4" ++ r ++ " normed: q\nreduce sk4 q\n" ++ tile ++ " sk4" ++ r ++ " normed: gate\nreduce sk4 gate\n" ++
+            tile ++ " sk8" ++ r ++ " normed: k\nreduce sk8 k\n" ++ tile ++ " sk8" ++ r ++ " normed: v\nreduce sk8 v\n" ++
+            tile ++ " sk2" ++ r ++ " attn_out: o>sublayer\nreduce sk2 sublayer\n" ++ "many" ++ c[1] ++ " sk1" ++ r ++ " normed: mlp_gate mlp_up\n" ++
+            tile ++ " sk2" ++ r ++ " mlp_act: down>sublayer\nreduce sk2 sublayer\n" ++ tile ++ " sk1" ++ r ++ " normed: head>logits\n");
+    }
+}
+
+test "muse_glimmer nvfp4 decode: equal K slices share a launch; o and down fuse in passes of at most 32 rows" {
+    for (fuses) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        inline for (.{ .{ 1, "1", "16" }, .{ 16, "16", "16" }, .{ 17, "17", "32" }, .{ 32, "32", "32" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], c[2], "fused" ++ c[2]));
+        }
+        inline for (.{ .{ 33, "33" }, .{ 64, "64" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], "64", "tile64c"));
+        }
+        // a shared pass is as wide as its chains together
+        try f.pass(&.{ 16, 16 });
+        try f.trace.expect(grouped("32", "32", "fused32"));
+        try f.pass(&.{ 16, 1, 16 });
+        try f.trace.expect(grouped("33", "64", "tile64c"));
+        try t.expectEqual(@as(usize, 0), f.ops.lane.fuse_split_n); // the shared lane itself never changes
+    }
+}
+
+test "muse_glimmer nvfp4 decode: a GPU the fused blocks would not fill twice keeps the cluster at every row tile" {
+    for (keeps) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        inline for (.{ .{ 1, "1", "16" }, .{ 16, "16", "16" }, .{ 32, "32", "32" }, .{ 64, "64", "64" } }) |c| {
+            try f.pass(&.{c[0]});
+            try f.trace.expect(grouped(c[1], c[2], "tile" ++ c[2] ++ "c"));
+        }
+    }
+}
+
+test "muse_glimmer nvfp4 prompt: every projection takes the prompt GEMM alone, whether decode would fuse or not" {
+    for ([_]usize{ 48, 170 }) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        f.engine.prompt_pass = true;
+        for ([_]usize{ 16, 64 }) |rows| {
+            try f.pass(&.{rows});
+            try f.trace.expect("prompt normed: q\nprompt normed: k\nprompt normed: v\nprompt normed: gate\nprompt attn_out: o>sublayer\n" ++
+                "prompt normed: mlp_gate\nprompt normed: mlp_up\nprompt mlp_act: down>sublayer\nprompt normed: head>logits\n");
+        }
     }
 }
 
@@ -340,20 +397,25 @@ fn draft(f: *Target) !void {
     try dr.encodeDraftBody(f.engine.s, &f.weights, 0, 0, 0);
 }
 
-test "muse_glimmer nvfp4 assistant: k with v and the MLP pair each take one launch, q its own" {
-    var f: Target = .{};
-    try f.init(true);
-    defer f.deinit();
-    try draft(&f);
-    try f.trace.expect("tile16c sk4 q\nmany16c sk8 k>k_tmp v>v_tmp\ntile16c sk2 o\n" ++
-        "many16 sk1 mlp_gate mlp_up\ntile16c sk2 down>o\ntile16 sk1 head>logits\n");
+test "muse_glimmer nvfp4 assistant: k with v and the MLP pair each take one launch, q its own, and never the fused split" {
+    for ([_]usize{ 48, 170 }) |sms| {
+        var f: Target = .{};
+        try f.init(true, sms);
+        defer f.deinit();
+        try f.pass(&.{16}); // a target pass that may fuse leaves the lane they share as it was
+        f.trace.used = 0;
+        try draft(&f);
+        try f.trace.expect("tile16c sk4 r16 c16: q\nmany16c sk8 r16 c16: k>k_tmp v>v_tmp\ntile16c sk2 r16 attn_out: o\n" ++
+            "many16 sk1 r16 c16: mlp_gate mlp_up\ntile16c sk2 r16 mlp_act: down>o\ntile16 sk1 r15 h: head>logits\n");
+    }
 }
 
 test "muse_glimmer nvfp4 assistant: without clusters k and v stay separate and their partials fit the scratch" {
     var f: Target = .{};
-    try f.init(false);
+    try f.init(false, 48);
     defer f.deinit();
     try draft(&f);
-    try f.trace.expect("tile16 sk4 q\nreduce sk4 q\ntile16 sk8 k>k_tmp\nreduce sk8 k_tmp\ntile16 sk8 v>v_tmp\nreduce sk8 v_tmp\n" ++
-        "tile16 sk2 o\nreduce sk2 o\nmany16 sk1 mlp_gate mlp_up\ntile16 sk2 down>o\nreduce sk2 o\ntile16 sk1 head>logits\n");
+    try f.trace.expect("tile16 sk4 r16 c16: q\nreduce sk4 q\ntile16 sk8 r16 c16: k>k_tmp\nreduce sk8 k_tmp\n" ++
+        "tile16 sk8 r16 c16: v>v_tmp\nreduce sk8 v_tmp\ntile16 sk2 r16 attn_out: o\nreduce sk2 o\n" ++
+        "many16 sk1 r16 c16: mlp_gate mlp_up\ntile16 sk2 r16 mlp_act: down>o\nreduce sk2 o\ntile16 sk1 r15 h: head>logits\n");
 }
