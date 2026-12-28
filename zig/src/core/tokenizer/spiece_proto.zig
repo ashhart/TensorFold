@@ -138,11 +138,11 @@ pub fn parse(a: Allocator, bytes: []const u8) (Error || Allocator.Error)!Model {
             },
             2 => {
                 if (tag.wire != 2) return error.BadWireType;
-                model.trainer = try parseTrainer(try r.bytes());
+                try mergeTrainer(&model.trainer, try r.bytes());
             },
             3 => {
                 if (tag.wire != 2) return error.BadWireType;
-                model.normalizer = try parseNormalizer(try r.bytes());
+                try mergeNormalizer(&model.normalizer, try r.bytes());
             },
             else => try r.skip(tag.wire),
         }
@@ -178,8 +178,7 @@ fn parsePiece(bytes: []const u8) Error!Piece {
     return piece;
 }
 
-fn parseTrainer(bytes: []const u8) Error!Trainer {
-    var t = Trainer{};
+fn mergeTrainer(t: *Trainer, bytes: []const u8) Error!void {
     var r = Reader{ .b = bytes };
     while (r.i < bytes.len) {
         const tag = try r.tag();
@@ -215,11 +214,9 @@ fn parseTrainer(bytes: []const u8) Error!Trainer {
             else => try r.skip(tag.wire),
         }
     }
-    return t;
 }
 
-fn parseNormalizer(bytes: []const u8) Error!Normalizer {
-    var n = Normalizer{};
+fn mergeNormalizer(n: *Normalizer, bytes: []const u8) Error!void {
     var r = Reader{ .b = bytes };
     while (r.i < bytes.len) {
         const tag = try r.tag();
@@ -244,5 +241,4 @@ fn parseNormalizer(bytes: []const u8) Error!Normalizer {
             else => try r.skip(tag.wire),
         }
     }
-    return n;
 }
