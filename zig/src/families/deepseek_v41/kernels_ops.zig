@@ -28,6 +28,7 @@ pub const Functions = struct {
     topk_b: cuda.Function,
     mhc: [2][mhc.instances.len]cuda.Function, // [tail][instance]
     mhc_coef: cuda.Function,
+    vector_stores: bool,
     mhc_pf: [mhc_pf.instances.len]cuda.Function,
     gemv: [rg.rts.len][rg.wide.len]cuda.Function,
     narrow: [rg.rts.len][rg.narrow.len]cuda.Function,
@@ -88,6 +89,7 @@ pub const Functions = struct {
             f.mhc[ti][i] = try m_mhc.function(mhc.symbol(i, tail));
         };
         f.mhc_coef = try m_mhc.function(mhc.coef_symbol);
+        f.vector_stores = try @import("sys").environment.read(bool, "TF_DSV41_PF_MHC_STORES", false);
         inline for (0..mhc_pf.instances.len) |i| {
             f.mhc_pf[i] = try m_mhc_pf.function(mhc_pf.symbol(i));
             if (!try fitShared(f.mhc_pf[i], mhc_pf.symbol(i), mhc_pf.smem(mhc_pf.instances[i].fn32), optin)) return error.SharedMemoryTooSmall;
@@ -345,8 +347,6 @@ pub const Ops = struct {
         args.add(a);
         try o.go(o.f.mhc_coef, .{ @intCast(a.R), 1, 1 }, mhc.NT, 0, null, &args);
     }
-
-    /// dsv41_mhc_pf_run_cuda: `tap` = a tap buffer is given.
     pub fn mhcSite(o: Ops, a: mhc_pf.Args, mode: u32, fn32: bool, tap: bool) !void {
         const i = try mhc_pf.instance(a, mode, fn32, tap);
         var args: cuda.Args = .{};

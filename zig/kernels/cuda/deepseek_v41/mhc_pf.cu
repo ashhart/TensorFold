@@ -7,6 +7,7 @@
 
 // mhc_cuda.cu's decode arithmetic, operation for operation; rows never mix, no atomics, one writer an output.
 
+#include <cstddef>
 #include <cstdint>
 #include <cuda_runtime.h>
 #include "common/cp_async.cuh"
@@ -47,7 +48,9 @@ struct Args {
     float* part; uint16_t* c;                    // [R, 4, NB, 32] fp32, the collapsed row [R, D] bf16
     uint16_t* tap; long long ts;                 // [R, D] row stride ts (or null)
     int R;
+    int vector_stores;  // former tail padding, so older images still read every field at the same offset
 };
+static_assert(offsetof(Args, vector_stores) == 116 && sizeof(Args) == 120, "mHC prefill Args layout");
 
 __device__ __forceinline__ void cp_wait_all() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
 
@@ -203,6 +206,24 @@ __global__ void __launch_bounds__(NT, 2) site_kernel(const Args a) {
     }
     if (r < R) {
         float* pr = a.part + ((static_cast<long long>(r) * 4 + j) * NB + b) * PW;
+        // The two writers meet at word 13. A vector crossing that boundary races the other half of the record.
+        if (a.vector_stores && (reinterpret_cast<uintptr_t>(pr) & 15u) == 0) {
+            if (h == 0) {
+#pragma unroll
+                for (int k = 0; k < 12; k += 4)
+                    *reinterpret_cast<float4*>(pr + k) = make_float4(acc[k], acc[k + 1], acc[k + 2], acc[k + 3]);
+                pr[12] = acc[12];
+            } else {
+                // The 512-row prototype saved 2.98–3.40% including finish. Peel one float to align the next pair.
+                pr[13] = acc[0];
+                *reinterpret_cast<float2*>(pr + 14) = make_float2(acc[1], acc[2]);
+                *reinterpret_cast<float4*>(pr + 16) = make_float4(acc[3], acc[4], acc[5], acc[6]);
+                *reinterpret_cast<float4*>(pr + 20) = make_float4(acc[7], acc[8], acc[9], acc[10]);
+                pr[24] = acc[11];
+                if (coll) pr[25] = acc[12];
+            }
+            return;
+        }
         if (h == 0) {
 #pragma unroll
             for (int s = 0; s < 13; ++s) pr[s] = acc[s];

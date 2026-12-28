@@ -202,6 +202,7 @@ pub fn mhcPfRun(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
         .tap = tp(tap),
         .ts = stride0(tap),
         .R = @intCast(try c.int(10)),
+        .vector_stores = @intFromBool(o.f.vector_stores),
     };
     try o.mhcSite(a, try c.u(11), f.dtype == .f32, numel(tap) > 0);
     return true;

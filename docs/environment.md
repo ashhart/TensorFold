@@ -784,6 +784,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_GM_V2` | 0 or 1 or split |
 | `TF_DSV41_PF_DENSE_CFG` | configuration id 0-7, optionally followed by group 1-1024 (default 8) |
 | `TF_DSV41_PF_OVERLAP` | a whole count 0..8 (default 0) |
+| `TF_DSV41_PF_MHC_STORES` | 0 or 1, default 0. Vectorize aligned mHC partial stores. A misaligned view uses scalar stores. Requires rebuilt mHC kernels to take effect. |
 | `TF_DSV41_MHC_SITE_ROWS` | a whole count 0 or 256..4096, a multiple of 16 (default 0) |
 | `TF_DSV41_PF_TBO_GM_SMS` | a whole count 0 or 8..48 (default 0) |
 | `TF_DSV41_STREAM_RB` | a whole count 0 / 1 / 2 / 4 (default 0) |

@@ -226,9 +226,11 @@ pub const mhc_pf = struct {
         tap: u64 = 0,
         ts: i64 = 0,
         R: c_int = 0,
+        vector_stores: c_int = 0,
     };
 
     comptime {
+        std.debug.assert(@offsetOf(Args, "vector_stores") == 116);
         std.debug.assert(@offsetOf(Args, "R") == 112 and @sizeOf(Args) == 120);
     }
 
