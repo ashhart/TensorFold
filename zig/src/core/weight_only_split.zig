@@ -56,13 +56,37 @@ fn params(rows: c_int, n: c_int, k: c_int, format: wo.Format) wo.Params {
     return .{ .rows = rows, .n = n, .k = k, .format = format, .group = 64, .scale_kind = .bf16 };
 }
 
+/// weight_only_split.metal's `threadgroup float part[4096]`, written out so a wrong `partial_floats` or `fits` shows.
+const kernel_partials = 4096;
+
+/// Floats the kernel indexes in `part`: its highest (local * rows + r) * G + g, plus one.
+fn held(pl: Plan, rows: usize) usize {
+    const groups: usize = @intCast(pl.meta.groups);
+    const columns = pl.threads / @min(groups, pl.threads) * @as(usize, @intCast(pl.meta.cpt));
+    return ((columns - 1) * rows + rows - 1) * groups + groups;
+}
+
+test "weight-only split plan: every launch stays inside the kernel's threadgroup partials" {
+    try t.expectEqual(@as(usize, kernel_partials), partial_floats);
+    var full = false;
+    for (1..max_rows + 1) |rows| for ([_]c_int{ 1, 33, 256, 8192, 248320 }) |n| for (1..513) |groups| {
+        const pl = plan(params(@intCast(rows), n, @intCast(groups * 64), .mlx8), aligned, aligned) orelse {
+            try t.expect(rows * groups > kernel_partials);
+            continue;
+        };
+        try t.expect(held(pl, rows) <= kernel_partials);
+        full = full or held(pl, rows) == kernel_partials;
+    };
+    try t.expect(full);
+}
+
 test "weight-only split plan: small outputs get many threadgroups, partials fit, every column covered" {
     for ([_]c_int{ 1, 2, 4, 8 }) |rows| {
         for ([_][2]c_int{ .{ 4, 8192 }, .{ 256, 8192 }, .{ 8192, 256 }, .{ 32, 2048 }, .{ 1, 2048 }, .{ 8192, 2048 }, .{ 248320, 2048 } }) |nk| {
             const pl = plan(params(rows, nk[0], nk[1], .mlx8), aligned, aligned).?;
             const groups: usize = @intCast(@divExact(nk[1], 64));
             const cpt: usize = @intCast(pl.meta.cpt);
-            try t.expect(pl.threads <= 256 and fits(pl.threads, groups, cpt, @intCast(rows)));
+            try t.expect(pl.threads <= 256 and held(pl, @intCast(rows)) <= kernel_partials);
             try t.expect(pl.grid * sets(pl.threads, groups) * cpt >= @as(usize, @intCast(nk[0])));
         }
     }
@@ -98,7 +122,7 @@ test "weight-only split plan: ragged widths and large dimensions keep bounded pa
             past_signed = past_signed or last > std.math.maxInt(c_int);
             try t.expect(last >= @as(u64, @intCast(n - 1)));
             try t.expect(last - @as(u64, @intCast(n - 1)) < per);
-            try t.expect(fits(pl.threads, @intCast(pl.meta.groups), @intCast(pl.meta.cpt), rows));
+            try t.expect(held(pl, rows) <= kernel_partials);
         }
     };
     try t.expect(past_signed);
