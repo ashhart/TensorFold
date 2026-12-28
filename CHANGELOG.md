@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: stage CUDA text weights through two pinned windows (#12358). Thanks to @lotar.
+
 - fix(qwen4): support TF_QWEN4_PLE_POPULATE=1 for exact-BF16 packed PLE tables (#12362). Thanks to @cantkow.
 
 - Qwen4 Metal: release a stopped host after a reported command fault retires (#12345). Thanks to @plotarmordev.
