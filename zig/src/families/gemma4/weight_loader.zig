@@ -333,7 +333,8 @@ pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const ckpt.Checkpoin
         }
         inline for (.{ "q_norm", "input_norm", "post_attention", "pre_feedforward", "post_feedforward", "scalar" }, .{ "self_attn.q_norm.weight", "input_layernorm.weight", "post_attention_layernorm.weight", "pre_feedforward_layernorm.weight", "post_feedforward_layernorm.weight", "layer_scalar" }) |field, t|
             @field(l, field) = try ref(c, try std.fmt.bufPrint(&name, "{s}{s}", .{ pre, t }));
-        l.k_norm = if (geo.layer_input == 0 or pl.k != null) try ref(c, try std.fmt.bufPrint(&name, "{s}self_attn.k_norm.weight", .{pre})) else l.q_norm; // an E-series reader of another's cache has none
+        // an E-series reader of another's cache has none
+        l.k_norm = if (geo.layer_input == 0 or pl.k != null) try ref(c, try std.fmt.bufPrint(&name, "{s}self_attn.k_norm.weight", .{pre})) else l.q_norm;
         l.ple = null;
         if (pl.layer_input) |li| {
             if (li.gate.width != null or li.project.width != null) return perLayerQuantized();
@@ -360,7 +361,8 @@ pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const ckpt.Checkpoin
     w.final_norm = try ref(c, plan.prefix ++ "norm.weight");
     if (pm.layer_table) |table| {
         const mp = pm.model_project.?;
-        if (table.width == null or !std.meta.eql(table.width.?, cfg.widths.fast)) { // the per-layer gather reads 4/64 codes
+        // the per-layer gather reads 4/64 codes
+        if (table.width == null or !std.meta.eql(table.width.?, cfg.widths.fast)) {
             std.log.warn("gemma4: embed_tokens_per_layer must be 4-bit in groups of 64", .{});
             return error.UnsupportedGemmaQuantization;
         }
@@ -464,7 +466,8 @@ test "load: linears staged once, row-path prompt views alias the pack's bytes, a
             const v = slot.?;
             const copy = try mlxCopy(gpa, device, r, &owned, pre, m, cfg.widths.fast);
             try std.testing.expectEqual(copy.n, v.n);
-            try std.testing.expectEqual(@as(u64, copy.w.buf.length()), try copyBytes(r, pre, m)); // what `aliased` counts
+            // what `aliased` counts
+            try std.testing.expectEqual(@as(u64, copy.w.buf.length()), try copyBytes(r, pre, m));
             for ([_][2]Ref{ .{ v.w, copy.w }, .{ v.s, copy.s }, .{ v.b, copy.b } }, [_]usize{ 512, 32, 32 }) |pair, n|
                 try std.testing.expectEqualSlices(u8, (pair[1].buf.contents() + pair[1].off)[0..n], (pair[0].buf.contents() + pair[0].off)[0..n]);
         }

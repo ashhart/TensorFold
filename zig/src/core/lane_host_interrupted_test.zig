@@ -367,7 +367,8 @@ test "interrupted prefill: a planned pass cancelled off its resume grid keeps no
 }
 
 test "interrupted prefill: a cancelled pass is kept where its own lookup resumes, for planned and unplanned families alike" {
-    const starts = [_]u32{ 4, 12 }; // the request's chunk starts; the fake steps every 4 rows, so 8 is a cut but no start
+    // the request's chunk starts; the fake steps every 4 rows, so 8 is a cut but no start
+    const starts = [_]u32{ 4, 12 };
     for ([_]bool{ false, true }) |planned| for ([_]bool{ false, true }) |stepped| for ([_]usize{ 4, 8, 12 }) |stop| {
         var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
         defer cfg.deinit(a);

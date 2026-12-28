@@ -45,7 +45,8 @@ pub fn main(init: std.process.Init) !void {
         if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
         const bytes = try dir.readFileAlloc(io, entry.name, gpa, .limited(1 << 24));
         defer gpa.free(bytes);
-        const parsed = std.json.parseFromSlice(Ref, gpa, bytes, .{ .ignore_unknown_fields = true }) catch continue; // not a prompt
+        // not a prompt
+        const parsed = std.json.parseFromSlice(Ref, gpa, bytes, .{ .ignore_unknown_fields = true }) catch continue;
         defer parsed.deinit();
         const r = parsed.value;
         if (only) |o| if (!std.mem.eql(u8, o, r.name)) continue;

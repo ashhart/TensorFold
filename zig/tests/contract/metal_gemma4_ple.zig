@@ -99,7 +99,8 @@ pub const Dense = struct {
         p.shape = shape;
         const d = try contract.dense.Dense.init(p.a, shape, 1);
         p.d = d;
-        d.fillX(fill, seed, 64); // gate 4: terms to 12,288, every partial sum under 2^24, so fp32 is exact and fp16 overflows
+        // gate 4: terms to 12,288, every partial sum under 2^24, so fp32 is exact and fp16 overflows
+        d.fillX(fill, seed, 64);
         p.wb = try p.a.alloc(u16, shape.n * shape.k);
         var prng = std.Random.DefaultPrng.init(seed ^ 0xde75e);
         const rng = prng.random();
