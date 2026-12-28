@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-28T21:45:24Z",
+  "claim": "Enable 15-node DFlash-2 speculative draft trees on single-stream CUDA ModelOpt NVFP4 Muse Glimmer decode, improving bit-exact decode throughput on GB10.",
+  "git": {
+    "base_sha": "6f000ca18c8413343502e7c58ddad0efa12c3cb0",
+    "head_sha": "d3afecf04a18f7e8b9b1fc56b32531c6706b0c83"
+  },
+  "environment": {
+    "chip": "gb10",
+    "os": "linux",
+    "arch": "aarch64",
+    "checkpoint_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4@10be8b0abc",
+    "draft": true,
+    "base_binary_sha256": "d246eda9ecb03aa2d357285ec5ad443d1378e8758c9f25094925a07e60116114",
+    "head_binary_sha256": "5db757f85c4b103ac2e20c5f3a41221a996dcd5a4ccfbfa325e07df3d4e7fd94"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "deb06cf818e962aeffd1b2050a8cd46cf4557b4e95c13951ecf0b5395f3047eb",
+    "alt_token_sha256": "7c8e4fe472d192e88fd6631ba4d65341d986ed3c2d8a787363508e7822627b1a",
+    "diverged": true
+  },
+  "draft_check": {
+    "prompt_id": "prose_greedy",
+    "plain_token_sha256": "5dcaa8a6fde12243f937075b3d300f3bab108dc66ca206e1f0cda421bfc160dc",
+    "draft_token_sha256": "5dcaa8a6fde12243f937075b3d300f3bab108dc66ca206e1f0cda421bfc160dc",
+    "equal": true
+  },
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 63.322
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 71.358
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 71.486
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 63.114
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 63.218,
+    "mean_head_tok_s": 71.422,
+    "gain_pct": 12.977,
+    "base_noise_pct": 0.33
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 169,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "5dcaa8a6fde12243f937075b3d300f3bab108dc66ca206e1f0cda421bfc160dc",
+        "output_sha256": "c6a27f9ec346790a73ef75b8d2a85a671bcc5d0b1e1280768f76d61d808eda0f",
+        "tok_s": 51.894,
+        "ttft_s": 0.5651
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 169,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "5dcaa8a6fde12243f937075b3d300f3bab108dc66ca206e1f0cda421bfc160dc",
+        "output_sha256": "c6a27f9ec346790a73ef75b8d2a85a671bcc5d0b1e1280768f76d61d808eda0f",
+        "tok_s": 56.08,
+        "ttft_s": 0.5582
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 178,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "156b8a1b37ea4a67b82f8e21becb15f9047306ee291a64c97c77a015438d6e7b",
+        "output_sha256": "c364e48c6a0abca431fc3d50710206babd022624ede5f5ba804c9ec1ce4df5c2",
+        "tok_s": 77.033,
+        "ttft_s": 0.5677
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 178,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "156b8a1b37ea4a67b82f8e21becb15f9047306ee291a64c97c77a015438d6e7b",
+        "output_sha256": "c364e48c6a0abca431fc3d50710206babd022624ede5f5ba804c9ec1ce4df5c2",
+        "tok_s": 71.499,
+        "ttft_s": 0.5634
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 187,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "d02717e6a786992f279a0d33c6ec06a3522fa071fb381f23bd2b9e115a4aae13",
+        "output_sha256": "fe936acf5e68f62436cf10408989a637761dcb325ef69d693dd64a934787c1de",
+        "tok_s": 81.645,
+        "ttft_s": 0.5597
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 187,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "d02717e6a786992f279a0d33c6ec06a3522fa071fb381f23bd2b9e115a4aae13",
+        "output_sha256": "fe936acf5e68f62436cf10408989a637761dcb325ef69d693dd64a934787c1de",
+        "tok_s": 100.827,
+        "ttft_s": 0.5632
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 164,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "deb06cf818e962aeffd1b2050a8cd46cf4557b4e95c13951ecf0b5395f3047eb",
+        "output_sha256": "b762aec4b71c3f49b1c54a69c763dd9f684ac4a8727f40dfa7a83113d8821a5f",
+        "tok_s": 45.638,
+        "ttft_s": 0.5588
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 164,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "deb06cf818e962aeffd1b2050a8cd46cf4557b4e95c13951ecf0b5395f3047eb",
+        "output_sha256": "b762aec4b71c3f49b1c54a69c763dd9f684ac4a8727f40dfa7a83113d8821a5f",
+        "tok_s": 69.207,
+        "ttft_s": 0.5496
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      },
+      "head": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      }
+    }
+  },
+  "exactness_sha256": "3cb82a729c4aae42b52235190446ed740cfad2552b1a40ccb954e9e43ea6cbcb",
+  "receipt_sha256": "a81e7cb67cf56807e0db093a631eba8e39bad0d75bed3525f732f7c1b6a2c166"
+}
