@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: merge repeated `trainer_spec` and `normalizer_spec` records when parsing SentencePiece ModelProto files so later records update only the fields they set and BPE models are not misread as Unigram (#12326). Thanks to @joshuaswarren.
+
 - Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
 
 - Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
