@@ -12,6 +12,7 @@ export fn tf_exlr8_metal_contract_compile(raw: *anyopaque) void {
     defer probes.destroy();
     var tally: contract.gates.Tally = .{};
     contract.gates.runAll(args.a, kernels.items, 1, &tally) catch return;
+    probes.checkSplit(args.device, args.queue) catch return;
 }
 
 export fn tf_exlr8_metal_check_compile(raw: *anyopaque) void {

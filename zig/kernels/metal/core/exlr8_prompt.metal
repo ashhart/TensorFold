@@ -32,7 +32,12 @@ kernel void tf_exlr8_prompt(const device float* X [[buffer(0)]], const device uc
         x += ulong(row0 + first) * a.x_stride;
         y += ulong(row0 + first) * a.y_stride * (j.raw || a.y_f32 ? 4u : 2u);
       }
-      if ((j.k & 0x3FF00u) == 0x10200u) tf_exlr8_job<1, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      if (j.k == 0x10204u) tf_exlr8_job<7, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      else if (j.k == 0x10206u) tf_exlr8_job<8, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      else if (j.k == 0x10208u) tf_exlr8_job<9, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      else if ((j.k & 0x3FF00u) == 0x10200u) tf_exlr8_job<1, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      else if ((j.k & 0x3FF00u) == 0x10100u) tf_exlr8_job<5, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      else if ((j.k & 0x3FF00u) == 0x10700u) tf_exlr8_job<6, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
       else tf_exlr8_job<0, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
       threadgroup_barrier(mem_flags::mem_threadgroup);
     }

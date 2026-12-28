@@ -103,6 +103,9 @@ const Backend = struct {
     }
 };
 const Context = cases.Context(contract, Backend);
+const exact = @import("exlr8_split_exact.zig");
+pub const exact_name = exact.name;
+
 pub const Suite = struct {
     a: std.mem.Allocator,
     pipelines: op.Pipelines,
@@ -110,6 +113,12 @@ pub const Suite = struct {
     pp: prompt.Pipelines,
     contexts: []Context,
     made: usize = 0,
+    pub fn checkSplit(suite: *const Suite, device: mtl.Device, queue: mtl.Queue) !void {
+        var rig: rig_.Rig = .{ .a = suite.a, .device = device, .queue = queue };
+        defer rig.deinit();
+        try exact.check(ex, op, &rig, &suite.pipelines);
+    }
+
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, list: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
         const suite = try a.create(Suite);
         errdefer a.destroy(suite);

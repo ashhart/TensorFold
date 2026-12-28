@@ -164,6 +164,11 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("EXLR8 Metal projections on {s}; synthetic weights, no model files\n", .{device.name()});
     try checkWeights(device, queue, &p, book);
     try checkV4(device, queue, &p);
+    {
+        var rig: @import("contract/rig.zig").Rig = .{ .a = a, .device = device, .queue = queue };
+        defer rig.deinit();
+        try @import("contract/exlr8_split_exact.zig").check(ex, op, &rig, &p);
+    }
     try checkBlocks(device, queue, &p, book);
     var check: ref.Check = .{};
     var pairs: usize = 0;

@@ -553,11 +553,13 @@ pub fn main(init: std.process.Init) !u8 {
     defer sioq_hi6.destroy();
     const fitq2_suite = try @import("metal_fitq2.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer fitq2_suite.destroy();
-    if (!(fitq2_moe_custom and kernels.items.len == 0)) try @import("metal_selection.zig").validate(o.only, kernels.items);
+    const exlr8_exact = o.gates and wanted(o, @import("metal_exlr8_v4.zig").exact_name);
+    if (!((fitq2_moe_custom or exlr8_exact) and kernels.items.len == 0)) try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
     if (o.gates) {
         try g.runAll(a, kernels.items, o.seed, &t);
+        if (exlr8_exact) try exlr8_v4.checkSplit(device, queue);
         if (try inkling2_suites.loop.multiRole(o.seed) != 0) return 1;
         for (flash_list[0..flash_made]) |*probe| try probe.rowCountInvariant();
         try dsv41_suites.gates(init.io, o.seed, &t);
