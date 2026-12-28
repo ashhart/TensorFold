@@ -10,6 +10,24 @@ import pdl_early_loads as p  # noqa: E402
 
 
 COPY = "LDGSTS.E.BYPASS.128 [R7], desc[UR10][R4.64]"
+COPIES = (COPY, "UBLKCP.S.G [UR8], [UR4], UR6", "UTMALDG.2D [UR8], [UR4]")
+LOAD = "LDG.E R4, desc[UR4][R2.64]"
+READS = (LOAD, "LDG.E.CONSTANT R4, desc[UR14][R2.64]", "LD.E R4, desc[UR4][R2.64]", "ULDG.E UR4, desc[UR6][UR8.64]")
+QMMF = "_ZN7tf_qmmf11qmmf_kernelILi%dELi%dELi%dELi%dELi%dELi%dELb%dELb%dELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii"
+# qmmf_kernel<MODE, BM, BN, WM, WN, STAGES, F32, CLUSTER, FUSE>: FP4, MXFP8, BF16 decode tiles and a 128x128 prompt tile
+WEIGHT_FIRST = ("tf_route_logits_w1", "tf_route_logits_eb2_k256", "tf_route_logits_eb4_k128",
+                QMMF % (0, 16, 64, 1, 4, 4, 0, 0), QMMF % (2, 16, 64, 1, 4, 4, 1, 1), QMMF % (4, 16, 16, 1, 2, 4, 0, 1),
+                QMMF % (2, 128, 128, 2, 4, 3, 1, 0))
+DEPENDENT = ("tf_route_logits", "tf_route_logits_wide", "tf_route_logits_few", "tf_route_topk", "tf_route_topk_plan_r8",
+             "tf_route_logits_w1_extra", "xtf_route_logits_w1", "tf_route_logits_eb2_k128", "tf_route_logits_eb4_k256",
+             "_ZN7tf_qmmf13reduce_kernelILb0EEEvPKfPvxif")
+PLAIN = ("tf_route_logits_m32", "tf_route_logits_m64", "tf_route_logits_slice", "tf_route_logits_topk_bm128",
+         "tf_route_topk_warp", "tf_route_topk_warp_ep", "tf_route_fused_decode", "tf_route_fused_decode_v2",
+         "_ZN7tf_qmmf22qmmf_prompt_k32_kernelILb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", "tf_qmmf_shared64",
+         "tf_qmmf_native_fp4_check", "tf_qmmf_bf16_narrow8_bm64", "tf_qmmf_bf16_narrow48_wk2",
+         "tf_qmmf_bf16_narrow48_wk4", "tf_qmmf_bf16_prompt_k64_smtot", "tf_qmmf_reduce_cols")
+NEAR_PLAIN = ("tf_route_topk_plan_r8", "tf_route_logits", "tf_qmmf_reduce_cols_extra", "tf_qmmf_bf16_narrow48_wk8",
+              "tf_route_fused_decode_v3")
 
 
 def dump(arch, fn, *lines):
@@ -65,6 +83,41 @@ class Scan(unittest.TestCase):
     def test_branch_to_exit_or_within_the_prologue_passes(self):
         self.check(dump(121, "tf_glm_a", "@P0 BRA 0x20", "ACQBULK", "EXIT"), 0)
         self.check(dump(121, "glm_mm16_rows", COPY, "BRA.U UP0, 0x0", "ACQBULK", "LDG.E R4, desc[UR4][R2.64]"), 0)
+
+    def test_router_and_qmmf_weight_copies_pass(self):
+        for fn in WEIGHT_FIRST:
+            for copy in COPIES:
+                with self.subTest(fn=fn, copy=copy):
+                    self.check(dump(121, fn, copy, "ACQBULK", LOAD), 0)
+
+    def test_router_and_qmmf_reads_before_wait_fail(self):
+        for fn in WEIGHT_FIRST:
+            for read in READS:
+                with self.subTest(fn=fn, read=read):
+                    self.check(dump(121, fn, COPY, read, "ACQBULK"), 1)
+
+    def test_router_and_qmmf_wait_a_path_can_skip_fails(self):
+        for fn in WEIGHT_FIRST:
+            with self.subTest(fn=fn):
+                self.check(dump(121, fn, COPY, LOAD), 1)
+                self.check(dump(121, fn, COPY, "@P0 ACQBULK", LOAD), 1)
+                self.check(dump(121, fn, COPY, "@P0 BRA 0x30", "ACQBULK", LOAD), 1)
+
+    def test_copies_in_other_router_and_qmmf_kernels_fail(self):
+        for fn in DEPENDENT:
+            for copy in COPIES:
+                with self.subTest(fn=fn, copy=copy):
+                    self.check(dump(121, fn, copy, "ACQBULK"), 1)
+
+    def test_plain_router_and_qmmf_entries_skipped(self):
+        for fn in PLAIN:
+            with self.subTest(fn=fn):
+                self.check(dump(121, fn, COPY, LOAD), 0, 0)
+
+    def test_names_near_plain_entries_checked(self):
+        for fn in NEAR_PLAIN:
+            with self.subTest(fn=fn):
+                self.check(dump(121, fn, LOAD), 1)
 
     def test_pre_pdl_targets_skipped(self):
         self.check(dump(80, "tf_glm_a", "LDG.E R4, desc[UR4][R2.64]"), 0, 0)
