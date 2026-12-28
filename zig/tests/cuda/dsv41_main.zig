@@ -17,6 +17,7 @@ const x3gm3_bench = @import("deepseek_v41/x3gm3_bench.zig");
 const combine_add = @import("deepseek_v41/combine_add.zig");
 const stream_rb_bench = @import("deepseek_v41/stream_rb_bench.zig");
 const lin2_bench = @import("deepseek_v41/lin2_bench.zig");
+const engram_bits = @import("deepseek_v41/engram_bits.zig");
 const scores_b_bench = @import("deepseek_v41/scores_b_bench.zig");
 const x3ld_epi_bench = @import("deepseek_v41/x3ld_epi_bench.zig");
 const topk_b_bench = @import("deepseek_v41/topk_b_bench.zig");
@@ -42,6 +43,7 @@ const usage =
     \\  mhc-alloc [windows]  the 16-row mHC boundary's time with buffers per cuMemAlloc / arena / VMM (TF_DSV41_ARENA)
     \\  stream-rb <aot dir> [--reps N]  _stream_rb2 / _rb4 against _stream (Triton AOT set): bits and time (synthetic)
     \\  lin2 [reps]        TF_DSV41_LIN2's two-tile linears against the originals: bits at 17-32 rows, time (synthetic data)
+    \\  engram-bits <shard> <offset> <x8.cubin> <bf16|f16>  compare packed engram.wkv against serving at 2-16 rows
     \\  scores-b <aot dir> [--reps N]   _scores_b against _scores (Triton AOT set): bits and time, mixed 131K / short rows
     \\  topk-b <aot dir> [--reps N]     TF_DSV41_INDEX_BOUND's top-k twins (topk_b.cu, _dtopk_b) against topk_cuda.cu /
     \\                                  _dtopk: every output byte and time, mixed 154K / short rows (fatbins + AOT set)
@@ -85,6 +87,10 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "scores-b")) return scores_b_bench.run(gpu, rest);
     var k = try dsv41.Kernels.load(gpu.ctx);
     defer k.deinit();
+    if (std.mem.eql(u8, cmd, "engram-bits")) {
+        if (rest.len != 4) return error.MissingArgument;
+        return engram_bits.run(gpu, &k, rest[0], rest[1], rest[2], rest[3]);
+    }
     if (std.mem.eql(u8, cmd, "symbols")) {
         check.pass("dsv41 symbols: every instance resolved ({d} SMs)", .{k.sms});
         return;
