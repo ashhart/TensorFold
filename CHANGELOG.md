@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tokenizer: read `\xHH` escapes in regex split patterns as UTF-8 bytes so consecutive escapes form one character, refusing invalid or incomplete sequences (#12317). Thanks to @joshuaswarren.
+
 - Tokenizer: drop numeric HTML references to control characters and Unicode noncharacters in UMT5 prompt cleaning, matching `html.unescape` (#12314). Thanks to @joshuaswarren.
 
 - Server: gate `/v1/sessions/*` behind opt-in `--session-dir` with validated names, explicit `[admin]` scope, exclusive `0600` no-symlink I/O, and `--confidential` refusal; close connections on unread request bodies, trim framing headers with RFC 9110 OWS only, and bound receipt float conversions.
