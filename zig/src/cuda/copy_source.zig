@@ -340,6 +340,13 @@ fn syncChunk(d: *const Driver, dst: u64, bytes: []const u8, _: std.mem.Allocator
     try d.check(result, "cuMemcpyHtoD");
 }
 
+/// Refuses temporary uploads during wrapper capture and clears failed custody before allocating.
+pub fn admit(d: *const Driver) @import("driver.zig").Error!void {
+    if (capture_scope.active(d, current_context)) return error.UnownedCaptureSource;
+    reap(d);
+    if (hasRetained(d, current_context)) try synchronizeContext(d);
+}
+
 /// Reusable pinned storage. take waits before mutation; close waits before release; deinit quarantines on failure.
 pub const Stage = struct {
     // Compatibility hint only: custody storage always uses the durable core allocator.
@@ -355,9 +362,7 @@ pub const Stage = struct {
     reusable: bool = false,
     /// A temporary upload the caller fills directly; abandon transfers its custody to stream completion.
     pub fn temporary(d: *const Driver, len: usize) !Stage {
-        if (capture_scope.active(d, current_context)) return error.UnownedCaptureSource;
-        reap(d);
-        if (hasRetained(d, current_context)) try synchronizeContext(d);
+        try admit(d);
         if (takeSpare(d, len)) |n| {
             const p = n.data.pinned;
             n.data = .none;
