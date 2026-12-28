@@ -265,7 +265,7 @@ test "Clef-2 Metal commits a 64-row tile and a one-row tail using one recurrent 
     try t.expectError(error.Qwen4StateCapacity, state.begin(tile_rows));
     const layer = state.layout.layers[0];
     for ([_][]const u32{ ids[0..tile_rows], ids[tile_rows..] }) |piece| {
-        try state.beginMode(piece.len, true);
+        try state.beginMode(piece.len, true, .full_or_zero);
         for ([_]@import("state_layout.zig").Range{ layer.conv, layer.recurrent, layer.ple }) |slot| {
             try t.expectEqual(slot.bytes, (try state.rowSpan(slot)).len);
         }

@@ -50,7 +50,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
             e.fail();
         }
     }
-    try state.beginMode(n, true);
+    try state.beginMode(n, true, .full_or_zero);
     for (0..40) |layer| {
         const l = e.model.layers[layer];
         o.finished = layer;
@@ -73,7 +73,7 @@ pub fn forward(e: anytype, state: anytype, stream: anytype, joint: anytype, req:
             if (layer == 0) {
                 var patches: [64]Ops.EmbedPatch = undefined;
                 var count: usize = 0;
-                if (lane.vision) |v| for (v.spans) |s| {
+                if (lane.visionValue()) |v| for (v.spans) |s| {
                     const lo = @max(start, s.at);
                     const hi = @min(start + len, @as(usize, s.at) + s.n);
                     if (lo >= hi) continue;
