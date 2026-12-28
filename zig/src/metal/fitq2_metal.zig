@@ -150,6 +150,7 @@ pub fn gemvGridX(n: u32, rows: u32, code: u32) u32 {
 
 pub fn gemvKernel(code: u32, rows: u32, split_k: u32) ![]const u8 {
     if (rows == 0 or rows > 4) return error.BadRows;
+    if (split_k == 0) return error.InvalidSplitK;
     if (code == plain8_code_id) {
         return if (rows == 1) "tf_fitq2_gemv_plain8_1" else if (rows == 2) "tf_fitq2_gemv_plain8_2" else "tf_fitq2_gemv_plain8_4";
     }
@@ -223,10 +224,10 @@ pub fn encodeGemvG1(
     p: anytype,
     args: GemvArgs,
     tg_x: u32,
-    sk: u32,
     tg_size: anytype,
-) error{AliasedBuffer}!void {
-    const sk_eff = @max(1, sk);
+) error{ AliasedBuffer, InvalidSplitK }!void {
+    if (args.split_k == 0) return error.InvalidSplitK;
+    const sk_eff = args.split_k;
     const w_len: usize = std.math.cast(usize, payloadBytes(args.n, args.k, args.code) catch 0) orelse std.math.maxInt(usize);
     const s_len: usize = std.math.mul(usize, args.n, 4) catch std.math.maxInt(usize);
     const x_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.k) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize);
@@ -289,8 +290,9 @@ pub fn encodeReduce(
     y: anytype,
     args: GemvArgs,
     tg_size: anytype,
-) error{AliasedBuffer}!void {
-    const sk_eff = @max(1, args.split_k);
+) error{ AliasedBuffer, InvalidSplitK }!void {
+    if (args.split_k == 0) return error.InvalidSplitK;
+    const sk_eff = args.split_k;
     const p_len: usize = std.math.mul(usize, sk_eff, std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), 4) catch std.math.maxInt(usize)) catch std.math.maxInt(usize);
     const elem_b: usize = if (args.out_f32 != 0) 4 else 2;
     const y_len: usize = std.math.mul(usize, std.math.mul(usize, args.rows, args.n) catch std.math.maxInt(usize), elem_b) catch std.math.maxInt(usize);

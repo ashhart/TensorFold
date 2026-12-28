@@ -534,3 +534,58 @@ test "Metal FITQ: v2 registry entries match exact shader symbols and reject muta
     try expect(!hasConcreteKernel(mut3, "tf_fitq2_gemv_bw_fq4_4"));
     try expect(!hasConcreteKernel(mut3, "tf_fitq2_gemv_bw_fq5_4"));
 }
+
+test "Metal FITQ: v2 encoders enforce single split_k source of truth and alias guards" {
+    const v2 = @import("fitq2_metal.zig");
+    const FakeBuf = struct { id: usize };
+    const FakeRef = struct { buf: FakeBuf, off: usize };
+    const MockEnc = struct {
+        dispatches: usize = 0,
+        last_height: u32 = 0,
+        last_split_k: u32 = 0,
+        pub fn setPipeline(_: *@This(), _: u8) void {}
+        pub fn setBuffer(_: *@This(), _: FakeBuf, _: usize, _: u32) void {}
+        pub fn setValue(self: *@This(), val: anytype, _: u32) void {
+            if (@TypeOf(val) == v2.GemvArgs) self.last_split_k = val.split_k;
+        }
+        pub fn dispatchGroups(self: *@This(), grid: anytype, _: u32) void {
+            self.dispatches += 1;
+            self.last_height = grid.height;
+        }
+    };
+    const pool = FakeBuf{ .id = 303 };
+    const rw = FakeRef{ .buf = pool, .off = 0 };
+    const rs = FakeRef{ .buf = pool, .off = 8192 };
+    const rx = FakeRef{ .buf = pool, .off = 8704 };
+    const rx_ov = FakeRef{ .buf = pool, .off = 8960 };
+    const ry = FakeRef{ .buf = pool, .off = 16384 };
+    const rp = FakeRef{ .buf = pool, .off = 24576 };
+    var enc = MockEnc{};
+    try std.testing.expectError(error.InvalidSplitK, v2.gemvKernel(10, 1, 0));
+    const ga0 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 0, .code = 10 };
+    try std.testing.expectError(error.InvalidSplitK, v2.encodeGemvG1(&enc, 0, rw, rs, rx, ry, rp, ga0, 1, 128));
+    try std.testing.expectError(error.InvalidSplitK, v2.encodeReduce(&enc, 0, 0, rp, rs, ry, ga0, 128));
+    try equal(@as(usize, 0), enc.dispatches);
+    const ga1 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
+    try std.testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&enc, 0, rw, rs, rx, rx, rp, ga1, 1, 128));
+    try std.testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&enc, 0, rw, rs, rx, rx_ov, rp, ga1, 1, 128));
+    try equal(@as(usize, 0), enc.dispatches);
+    try v2.encodeGemvG1(&enc, 0, rw, rs, rx, ry, rx, ga1, 1, 128);
+    try equal(@as(usize, 1), enc.dispatches);
+    try equal(@as(u32, 1), enc.last_height);
+    try equal(@as(u32, 1), enc.last_split_k);
+    const ga2 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 2, .code = 10 };
+    try std.testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&enc, 0, rw, rs, rx, ry, rx, ga2, 1, 128));
+    try std.testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&enc, 0, rw, rs, rx, ry, rx_ov, ga2, 1, 128));
+    try equal(@as(usize, 1), enc.dispatches);
+    try v2.encodeGemvG1(&enc, 0, rw, rs, rx, rx, rp, ga2, 1, 128);
+    try equal(@as(usize, 2), enc.dispatches);
+    try equal(@as(u32, 2), enc.last_height);
+    try equal(@as(u32, 2), enc.last_split_k);
+    try std.testing.expectError(error.AliasedBuffer, v2.encodeReduce(&enc, 0, 0, rp, rs, rp, ga2, 128));
+    try equal(@as(usize, 2), enc.dispatches);
+    try v2.encodeReduce(&enc, 0, 0, rp, rs, ry, ga2, 128);
+    try equal(@as(usize, 3), enc.dispatches);
+    try equal(@as(u32, 1), enc.last_height);
+    try equal(@as(u32, 2), enc.last_split_k);
+}
