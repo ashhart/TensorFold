@@ -8,8 +8,8 @@ test "streaming header handles arbitrary field order, escapes, padding, and extr
     const json =
         \\{"__metadata__":{"nested":[1,2,{"a":"b"}]},
         \\ "layer\u002e0.weight":{"data_offsets":[0,8],"extra":{"ignored":[true,null]},"shape":[2,2],"dtype":"BF16"},
-        \\ "layer.1.bias":{"shape":[4],"dtype":"U8","data_offsets":[8,12]}}   
-    ;
+        \\ "layer.1.bias":{"shape":[4],"dtype":"U8","data_offsets":[8,12]}}
+    ++ "   ";
     const h = try st.parseHeader(arena.allocator(), json, 12);
     try std.testing.expectEqual(@as(usize, 2), h.count());
     const w = h.get("layer.0.weight").?;
@@ -77,14 +77,45 @@ test "streaming header detects overlap in both sorted and unsorted orders" {
     ;
     try std.testing.expectError(error.OverlappingTensors, st.parseHeader(arena.allocator(), unsorted_overlap, 8));
 
-    const duplicate_replaces =
+    const duplicate =
         \\{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]},
         \\ "a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},
         \\ "b":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}
     ;
-    const h = try st.parseHeader(arena.allocator(), duplicate_replaces, 4);
-    try std.testing.expectEqual(@as(usize, 2), h.count());
-    try std.testing.expectEqual(@as(usize, 2), h.get("a").?.end);
+    try std.testing.expectError(error.DuplicateField, st.parseHeader(arena.allocator(), duplicate, 4));
+}
+
+test "streaming header rejects duplicate decoded keys even in ignored objects" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const options = st.ParseOptions{ .prefixes = &.{"a"}, .unsupported = .omit };
+    const duplicates = [_][]const u8{
+        "{\"a\":{\"dtype\":\"F4\"},\"\\u0061\":{}}",
+        "{\"__metadata__\":{},\"__metadata__\":{}}",
+        "{\"__metadata__\":[{\"x\":1,\"\\u0078\":2}]}",
+        "{\"other\":{\"x\":1,\"x\":2}}",
+        "{\"a\":{\"dtype\":\"U8\",\"dtyp\\u0065\":\"U8\"}}",
+        "{\"a\":{\"shape\":[],\"shape\":[]}}",
+        "{\"a\":{\"data_offsets\":[],\"data_offsets\":[]}}",
+        "{\"a\":{\"extra\":1,\"extra\":2}}",
+        "{\"a\":{\"extra\":[{\"x\":1,\"x\":2}]}}",
+    };
+    for (duplicates) |json| {
+        try std.testing.expectError(error.DuplicateField, st.parseHeaderOptions(arena.allocator(), json, 4, options));
+    }
+}
+
+test "streaming header rejects an object end inside numeric arrays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const malformed = [_][]const u8{
+        "{\"a\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1}}",
+        "{\"a\":{\"dtype\":\"U8\",\"shape\":[1},\"data_offsets\":[0,1]}}",
+        "{\"a\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1,2}}",
+    };
+    for (malformed) |json| {
+        try std.testing.expectError(error.SyntaxError, st.parseHeader(arena.allocator(), json, 1));
+    }
 }
 
 test "Metadata.read preserves __metadata__ while streaming tensor entries" {
