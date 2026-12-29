@@ -6,11 +6,9 @@ import os
 from pathlib import Path
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -419,17 +417,45 @@ class AgentStateProofTest(unittest.TestCase):
                     path.unlink()
 
     def test_wait_http_ready_fails_fast_on_early_server_exit(self):
-        proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(42)"])
-        t0 = time.perf_counter()
-        try:
-            with self.assertRaises(RuntimeError) as ctx:
-                proof.wait_http_ready("http://127.0.0.1:1", timeout_s=30.0, proc=proc)
-            elapsed = time.perf_counter() - t0
-            self.assertIn("exited early", str(ctx.exception))
-            self.assertIn("42", str(ctx.exception))
-            self.assertLess(elapsed, 2.0)
-        finally:
-            proc.wait(timeout=5)
+        url = "http://127.0.0.1:1"
+        proc = mock.Mock(returncode=42)
+        proc.poll.side_effect = [None, 42]
+        with mock.patch.object(proof.time, "perf_counter", return_value=0), \
+             mock.patch.object(proof.LOOPBACK_OPENER, "open", side_effect=TimeoutError) as probe:
+            with self.assertRaisesRegex(RuntimeError, "exited early with code 42"):
+                proof.wait_http_ready(url, proc=proc)
+        probe.assert_called_once_with(f"{url}/health", timeout=0.5)
+
+    def test_wait_http_ready_bounds_probe_and_sleep_to_remaining_budget(self):
+        url = "http://127.0.0.1:1"
+        remaining = 0.015625
+        for monitored in (False, True):
+            with self.subTest(monitored=monitored):
+                proc = mock.Mock(**{"poll.return_value": None}) if monitored else None
+                clock = [0, 0, 1 - remaining, 1 - remaining, 1]
+                with mock.patch.object(proof.time, "perf_counter", side_effect=clock), \
+                     mock.patch.object(proof.time, "sleep") as sleep, \
+                     mock.patch.object(proof.LOOPBACK_OPENER, "open", side_effect=TimeoutError) as probe:
+                    with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+                        proof.wait_http_ready(url, timeout_s=1, proc=proc)
+                probe.assert_called_once_with(f"{url}/health", timeout=remaining)
+                sleep.assert_called_once_with(remaining)
+
+    def test_wait_http_ready_skips_probe_when_poll_consumes_budget(self):
+        now = 0
+
+        def poll():
+            nonlocal now
+            now = 1
+
+        proc = mock.Mock(**{"poll.side_effect": poll})
+        with mock.patch.object(proof.time, "perf_counter", side_effect=lambda: now), \
+             mock.patch.object(proof.time, "sleep") as sleep, \
+             mock.patch.object(proof.LOOPBACK_OPENER, "open", side_effect=AssertionError) as probe:
+            with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+                proof.wait_http_ready("http://127.0.0.1:1", timeout_s=1, proc=proc)
+        probe.assert_not_called()
+        sleep.assert_not_called()
 
     def test_loopback_http_ignores_ambient_proxy(self):
         class Handler(BaseHTTPRequestHandler):
