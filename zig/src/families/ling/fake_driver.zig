@@ -190,6 +190,7 @@ const table = struct {
             .multiprocessor_count => 48,
             // discrete: downloads copy directly, no per-thread pinned bounce outliving a test's leak counts
             .integrated => 0,
+            .can_map_host_memory => 1,
             .l2_cache_size => 24 << 20,
             .compute_capability_major => 12,
             .compute_capability_minor => 1,

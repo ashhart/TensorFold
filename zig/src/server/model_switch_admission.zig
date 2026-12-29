@@ -181,6 +181,23 @@ test "admission: a switch credits only what its close returns above the pre-load
     try std.testing.expectEqual(@as(?u64, 4 * gib), deviceRoom(p, .cold, pre));
 }
 
+test "admission: a switch preserves the host reserve after crediting only releasable pins" {
+    const gib: u64 = 1 << 30;
+    var p: api.Plan = .{
+        .open = .{ .dir = "x", .model_type = "stub" },
+        .release = .cuda_process_ledger,
+        .device = .{ .capacity = 64 * gib, .available = 64 * gib },
+        .host = .{ .capacity = 64 * gib, .available = 8 * gib, .owned = 24 * gib, .reserve = 2 * gib },
+        .host_need = 26 * gib,
+    };
+    const baseline: api.Owned = .{ .host = 4 * gib };
+    try std.testing.expectEqual(@as(?u64, 6 * gib), hostRoom(p, .cold, baseline));
+    try std.testing.expectEqual(@as(?u64, 26 * gib), hostRoom(p, .switch_preflight, baseline));
+    try std.testing.expectEqual(Verdict.fit, verdict(p, .switch_preflight, baseline));
+    p.host_need += 1;
+    try std.testing.expectEqual(Verdict.too_large_host, verdict(p, .switch_preflight, baseline));
+}
+
 test "admission: a persistent pool in one domain never relaxes the other domain's credit or proof" {
     const gib: u64 = 1 << 30;
     const base: api.Plan = .{

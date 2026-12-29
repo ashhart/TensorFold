@@ -45,6 +45,7 @@ pub fn inverseFrequencies(is_global: bool, out: []f32) void {
 pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
+    stream: cuda.Stream,
     w: *const wts.Weights,
     geo: cfg.Geometry,
     layers: usize,
@@ -144,7 +145,7 @@ pub const Model = struct {
     }
 
     pub fn initPagedVOnlyCap(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool, cap: u32, v_only: bool) !Model {
-        var m = blank(gpa, d, w, context, if (paged) 1 else slots);
+        var m = blank(gpa, d, s, w, context, if (paged) 1 else slots);
         m.paged = paged;
         m.v_only = v_only;
         m.prompt_most = try solo.rowsFor(cap); // refused before anything allocates
@@ -167,7 +168,7 @@ pub const Model = struct {
     }
 
     pub fn openPagedBytesVOnlyCap(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize, paged: bool, cap: u32, v_only: bool) !usize {
-        var m = blank(gpa, d, w, context, if (paged) 1 else slots);
+        var m = blank(gpa, d, s, w, context, if (paged) 1 else slots);
         m.paged = paged;
         m.v_only = v_only;
         m.prompt_most = try solo.rowsFor(cap);
@@ -177,8 +178,8 @@ pub const Model = struct {
         return m.planned.?;
     }
 
-    fn blank(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const wts.Weights, context: usize, slots: usize) Model {
-        return .{ .gpa = gpa, .d = d, .w = w, .geo = w.config.geo, .layers = w.layers.len, .context = context, .slots = slots, .kc = &.{}, .vc = &.{}, .inv_sliding = 0, .inv_global = 0, .s = undefined };
+    fn blank(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, w: *const wts.Weights, context: usize, slots: usize) Model {
+        return .{ .gpa = gpa, .d = d, .stream = stream, .w = w, .geo = w.config.geo, .layers = w.layers.len, .context = context, .slots = slots, .kc = &.{}, .vc = &.{}, .inv_sliding = 0, .inv_global = 0, .s = undefined };
     }
 
     fn build(m: *Model, s: cuda.Stream) !void {
@@ -238,6 +239,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.planned == null) cuda.completion.drain(m.d, m.stream, "Gemma CUDA model did not drain before teardown");
         m.dropGraphs();
         if (m.lean) |*l| l.deinit();
         if (m.taps_buf) |*b| b.free();

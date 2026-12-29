@@ -235,4 +235,4 @@ pub const records = [_]Override{
     .{ .name = "nc_exl3_moe_prefill nc_xp_exl3_k3_w2_p64", .usage = .{ .{ .regs = 80, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 }, .{ .regs = 93, .static = 43008, .bound = 256 }, .{ .regs = 93, .static = 43008, .bound = 256 } } },
     .{ .name = "nc_exl3_moe_prefill nc_xp_exl3_w1_p64", .usage = .{ .{ .regs = 80, .static = 43008, .bound = 256 }, .{ .regs = 87, .static = 43008, .bound = 256 }, .{ .regs = 87, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 } } },
     .{ .name = "nc_exl3_moe_prefill nc_xp_exl3_w2_p64", .usage = .{ .{ .regs = 80, .static = 43008, .bound = 256 }, .{ .regs = 90, .static = 43008, .bound = 256 }, .{ .regs = 90, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 }, .{ .regs = 91, .static = 43008, .bound = 256 } } },
-};
+} ++ @import("../affine4_part_records.zig").nvcc_133;

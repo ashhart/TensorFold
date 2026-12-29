@@ -113,7 +113,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 38. Greedy readback | ? | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | done H[#4754] (carries [#4673]) | ? | ? | ? | ? |
 | Lossless BF16 device embeddings | done C [#6086] (opt-in, closed [#6073]) | ? | ? | ? | ? |
-| 40. Mapped host embeddings | yes | ? | ? | ? | ? |
+| 40. Mapped host embeddings | yes | ? | ? | open C[#5074] | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
 | 42. Small-row FP8 prompt tile | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) | no (no NVFP4 prompt) | done [#5244] (opt-in) |
 

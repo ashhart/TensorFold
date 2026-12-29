@@ -9,27 +9,37 @@ const Allocator = std.mem.Allocator;
 pub const Resolved = struct { open: api.Open, window: i64 };
 
 /// A family's weight plan and the device pool it would allocate into, with the host's own counters.
-pub const Weighed = struct { weights: u64, pool: budget.Pool, held: u64, host: ?budget.MemInfo = null };
+pub const Weighed = struct {
+    weights: u64,
+    load_stage: u64 = 0,
+    device_need: ?u64 = null,
+    host_plan: budget.HostEmbeddingPlan = .{},
+    host_need: u64 = 0,
+    pool: budget.Pool,
+    held: u64,
+    host: ?budget.MemInfo = null,
+};
 
-/// The typed plan: placement, window, weights and the per-domain pool; loading still establishes the KV and staging.
+/// The typed plan: placement, window, load-time device and host commitments, and the per-domain pools.
 pub fn shape(r: Resolved, w: Weighed) api.Plan {
     const usage = cuda.usage(false);
     return .{
         .open = r.open,
         .context = @intCast(@max(r.window, 0)),
         .weights = w.weights,
-        .device_need = w.weights, // the one device allocation the pre-load path can prove, as the cold path prices it
-        .host_need = 0,
+        .device_need = w.device_need orelse w.weights,
+        .host_need = w.host_need,
         .device = .{ .capacity = w.pool.total, .available = w.pool.free, .owned = w.held, .limit = w.pool.limit, .reserve = w.pool.reserve },
         // the host's own counters (meminfo, or GlobalMemoryStatusEx) and the pinned bytes this process holds
         .host = .{
             .capacity = if (w.host) |h| h.total else null,
             .available = if (w.host) |h| h.available else null,
             .owned = usage.host,
+            .reserve = if (w.host) |h| budget.hostReserveBytes(h.total) else 0,
         },
         .release = .cuda_process_ledger,
         .persistent = .{}, // the process ledger counts live buffers; a clean close returns them all
-        // nothing is left unestablished: the cold path admits these weights against this pool, and load prices the rest
+        // the switch preflights the same load-time bytes and fixed host commitments as the cold path
         .unavailable = "",
     };
 }
@@ -72,9 +82,11 @@ test "plan shape: the host domain carries the host's own counters, and none when
     const p = shape(r, w);
     try std.testing.expectEqual(@as(?u64, 64 << 30), p.host.capacity);
     try std.testing.expectEqual(@as(?u64, 20 << 30), p.host.available);
+    try std.testing.expectEqual(@as(u64, 2 << 30), p.host.reserve);
     const blind = shape(r, .{ .weights = 1 << 30, .held = 0, .pool = w.pool });
     try std.testing.expectEqual(@as(?u64, null), blind.host.capacity);
     try std.testing.expectEqual(@as(?u64, null), blind.host.available);
+    try std.testing.expectEqual(@as(u64, 0), blind.host.reserve);
 }
 
 test "plan shape: a device plan past its room is visible before any teardown" {
@@ -83,6 +95,12 @@ test "plan shape: a device plan past its room is visible before any teardown" {
     const p = shape(r, small);
     try std.testing.expectEqual(@as(?u64, 4 << 30), p.device.room());
     try std.testing.expect(p.device_need > p.device.room().?); // 5 GiB of weights against 4 GiB of room is refused
+}
+
+test "plan shape: CUDA load staging is included in the device startup commitment" {
+    const r: Resolved = .{ .open = .{ .dir = "x", .model_type = "stub" }, .window = 4096 };
+    const w: Weighed = .{ .weights = 3 << 30, .load_stage = 2 << 30, .device_need = 5 << 30, .held = 0, .pool = .{ .free = 20 << 30, .total = 24 << 30, .reserve = 2 << 30, .limit = null, .unified = false } };
+    try std.testing.expectEqual(@as(u64, 5 << 30), shape(r, w).device_need);
 }
 
 test "plan vision: --vision counts only where the checkpoint declares a tower" {

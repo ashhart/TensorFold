@@ -40,10 +40,14 @@ pub const Lean = struct {
 /// With the switch on, the model's staging: its widest forward's ids, positions and slots.
 pub fn enable(d: *const cuda.Driver, m: *fwd.Model) !void {
     if (!on()) return;
-    const words = 3 * @max(m.prompt_most, fwd.round_rows);
-    var host = try cuda.HostBuffer.alloc(d, words * 4);
+    var host = try cuda.HostBuffer.alloc(d, hostBytes(m.prompt_most));
     errdefer host.free();
     m.lean = .{ .host = host, .sent = try cuda.Event.init(d, false) };
+}
+
+/// Pinned staging bytes the enabled graph keeps for one forward's ids, positions, and slots.
+pub fn hostBytes(prompt_most: usize) usize {
+    return 3 * @max(prompt_most, fwd.round_rows) * @sizeOf(i32);
 }
 
 /// Whether a verify round's argmax goes into the target graph: the switch on, every window greedy and unmasked.
@@ -72,4 +76,10 @@ pub fn tokens(x: anytype, at: usize, out: []u32) !void {
 
 test {
     _ = @import("cuda_argmax_graph_test.zig");
+}
+
+test "argmax graph pin estimate matches its widest accepted prompt staging" {
+    try std.testing.expectEqual(@as(usize, 3 * fwd.round_rows * @sizeOf(i32)), hostBytes(1));
+    try std.testing.expectEqual(@as(usize, 3 * 512 * @sizeOf(i32)), hostBytes(512));
+    try std.testing.expectEqual(@as(usize, 3 * 4096 * @sizeOf(i32)), hostBytes(4096));
 }

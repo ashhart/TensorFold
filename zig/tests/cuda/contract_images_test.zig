@@ -18,6 +18,10 @@ test "contract image: qmm prefill launch fusion selects its own image" {
     try std.testing.expectEqualStrings("qmm_prefill", try resolve("qmm_prefill"));
 }
 
+test "contract image: affine4 pack launch selects its own image" {
+    try std.testing.expectEqualStrings("affine4_pack", try resolve("affine4_pack"));
+}
+
 test "contract image: only explicit controls select the controls image" {
     try std.testing.expectEqualStrings("contract_controls", try resolve("contract_controls"));
     try std.testing.expectEqualStrings("h3", try resolve("h3"));

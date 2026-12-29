@@ -28,7 +28,7 @@ test "CUDA lifecycle: weight sizing leaves no checkpoint scratch in the caller's
     var problem: []const u8 = "";
     const open: @import("engine_api").Open = .{ .dir = "d", .model_type = "test" };
     const before = process.queryCapacity();
-    const bytes = try @import("cuda_family_memory.zig").weights(Family, process.allocator(), std.testing.io, open, &problem);
+    const bytes = try @import("cuda_family_memory.zig").weights(Family, process.allocator(), std.testing.io, open, &problem, .{});
     try std.testing.expectEqual(@as(?u64, 4096), bytes);
     try std.testing.expectEqual(before, process.queryCapacity());
 }

@@ -159,6 +159,9 @@ pub const usage =
     \\  image-nvfp4               Qwen-Image and Ideogram 4.6 NVFP4 quant and SwiGLU kernels: codes and scales == host
     \\  fp8-mma-exact [--plant-bit] Old/new FP8 MMA u32 bits on sm_120a/sm_121a; planted mode must fail
     \\  affine4-decode            affine-4 decode at the Qwen3.5 shapes: row counts and segmented launches byte for byte
+    \\  affine4-host-embedding    mapped-host Gemma packing, scaled embedding gathers and production verify row widths
+    \\  affine4-host-embedding-smoke  small mapped-host Gemma packing and gather regression
+    \\  affine4-host-embedding-qualify  strict full-shape host-offload qualification; unsupported hardware fails
     \\  absorb-batch              DFlash2 absorb projections over 1/4/8/16 streams' rows in one pass vs each alone, byte for byte
     \\  wide-rounds               Nemotron Lightning dense calls at 17-32 rows vs 16-row calls (affine-4, NVFP4), byte for byte
     \\  w4a8                      int8-activation prompt matmuls on affine-4 tiles: float64 of their formula, rows (synthetic)

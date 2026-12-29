@@ -11,7 +11,7 @@ pub const Domain = struct {
     owned: u64 = 0,
     /// A configured ceiling for the domain (TENSORFOLD_CUDA_MEMORY_LIMIT_GB), when one applies.
     limit: ?u64 = null,
-    /// The bytes the backend keeps free in the domain for its own work.
+    /// The bytes the plan preserves as free in this domain.
     reserve: u64 = 0,
 
     /// What a plan may still allocate: the free bytes less the reserve, under the limit and the capacity.

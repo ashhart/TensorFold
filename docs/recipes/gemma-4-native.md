@@ -111,6 +111,31 @@ On one GB10 with 1.2.10, the startup line reports 47.5 GiB for the model at the 
 the 17.2 GiB download; leave room for it. The GB10 prefill and drafted-decode rates are in the
 [1.1.4 changes](../../CHANGELOG.md#114).
 
+On a discrete CUDA GPU, `--embedding-residency host` is an opt-in capacity mode for the packed MLX affine 4-bit,
+group-64 tied token table. The input embedding lookup and output head share this one table; for the 31B checkpoint it
+uses about 756 MiB of pinned host RAM, plus a small packing buffer. The table is read by the GPU over PCIe for token
+lookups and each full output projection, so decode can be materially slower. Loading also packs through mapped host
+memory and adds transfer traffic. Use it when the table must leave device memory, with enough pinned system RAM; it is
+not a performance option. The default `auto` and explicit `device` keep the table on the GPU. E-series per-layer
+embedding tables remain on the device, and checkpoint precision does not change.
+
+Before loading, startup admits the persistent table, its mapped packing chunk, and fixed pinned serving buffers
+against current host `MemAvailable`, keeping at least 1 GiB or one thirty-second of physical RAM free. Existing pinned
+allocations already reduce that reading; `cuMemHostAlloc` remains the final authority. Later host-cache sizing rechecks
+available RAM, preserves the same reserve, and leaves room for any fixed future commitment. The small mapped-host smoke test is
+`tf-cuda-test affine4-host-embedding-smoke`; the production 31B geometry and verification widths use
+`tf-cuda-test affine4-host-embedding`. Both report a skip when the CUDA device cannot map host memory.
+Before claiming hardware qualification, run `tf-cuda-test affine4-host-embedding-qualify` on the target device. It uses
+the production geometry and fails on integrated GPUs or devices that cannot map host memory. This strict synthetic gate
+does not replace real-checkpoint, full-model numerical and performance qualification. Because Gemma ties its output
+head to the mapped table, compare resident and host placement for physical VRAM recovered, persistent pinned RAM,
+startup peak, cold-prefill throughput, single-stream and concurrent decode, speculative verification where supported,
+and bitwise equality of complete logits.
+
+```bash
+tensorfold serve mlx-community/gemma-4-31B-it-4bit --embedding-residency host
+```
+
 ## Images
 
 `serve --vision` loads the checkpoint's image tower (`vision_tower.`, `embed_vision.`; 1.1 GB, bf16 but for the 4-bit

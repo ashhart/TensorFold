@@ -34,3 +34,12 @@ extern "C" __global__ void tf_transpose_pad16(const uint16_t* __restrict__ x, in
     const int g = static_cast<int>(idx / npad), col = static_cast<int>(idx % npad);
     out[idx] = col < n ? x[static_cast<long long>(col) * kg + g] : 0;
 }
+
+// A row-aligned chunk of (n, kg) metadata into rows [row0, row0+n) of the full (kg, npad) table.
+extern "C" __global__ void tf_transpose_part16(const uint16_t* __restrict__ x, int n, int kg, int npad, int row0,
+                                               uint16_t* __restrict__ out) {
+    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= static_cast<long long>(kg) * n) return;
+    const int g = static_cast<int>(idx / n), row = static_cast<int>(idx % n);
+    out[static_cast<long long>(g) * npad + row0 + row] = x[static_cast<long long>(row) * kg + g];
+}

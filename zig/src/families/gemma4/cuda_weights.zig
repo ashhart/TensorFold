@@ -3,9 +3,11 @@ const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
 const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
+const host_memory = cuda.host_memory;
 const kern = @import("cuda_kernels.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
+const HostBuffer = cuda.HostBuffer;
 const Affine4 = cuda.qlinear.Affine4;
 const AffineN = cuda.qlinear.AffineN;
 
@@ -79,6 +81,8 @@ pub const Weights = struct {
     embed_b: u64 = 0,
     /// The same table as the tied head's tiles; at 4 bits the token rows read these (the table is held once).
     head: Proj = undefined,
+    /// The tied Q4 embedding/head table when explicitly mapped to pinned host memory.
+    host_embed: ?HostBuffer = null,
     final_norm: u64 = 0,
     layers: []Layer = &.{},
     /// The E-series' per-layer inputs, null without.
@@ -102,6 +106,7 @@ pub const Weights = struct {
         if (w.exlr8) |kit| kit.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
+        if (w.host_embed) |*b| b.free();
         w.gpa.free(w.layers);
         w.* = undefined;
     }
@@ -226,9 +231,37 @@ const Ctx = struct {
         try x.k.moe.packInto(x.s, raw[0], raw[1], raw[2], out, count, n, k, m, mi);
         try x.s.synchronize();
     }
+
+    /// Pack the tied Q4 table a chunk at a time into its final mapped host allocation.
+    fn hostLinear(x: *Ctx, prefix: []const u8, n: usize, k: usize) !Proj {
+        if (n % host_chunk_rows != 0 or k % cfg.group != 0) return error.GemmaEmbeddingHostShapeUnsupported;
+        var buf: [192]u8 = undefined;
+        const weight = try x.ck.expect(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}), .u32, &.{ n, k / 8 });
+        const scales = try x.ck.expect(try std.fmt.bufPrint(&buf, "{s}.scales", .{prefix}), .bf16, &.{ n, k / cfg.group });
+        const biases = try x.ck.expect(try std.fmt.bufPrint(&buf, "{s}.biases", .{prefix}), .bf16, &.{ n, k / cfg.group });
+
+        const stage_bytes = cuda.qlinear.Affine4Kernels.mappedRowsStageBytes(host_chunk_rows, k) catch return error.GemmaEmbeddingHostShapeUnsupported;
+        var input = HostBuffer.allocMapped(x.d, stage_bytes) catch return error.GemmaEmbeddingHostAllocationFailed;
+        defer input.free();
+        const input_device = input.device() catch return error.GemmaEmbeddingHostMappingFailed;
+
+        const layout = Affine4.layout(n, k);
+        var output = HostBuffer.allocMapped(x.d, layout.words + 2 * layout.scales) catch return error.GemmaEmbeddingHostAllocationFailed;
+        errdefer output.free();
+        const output_device = output.device() catch return error.GemmaEmbeddingHostMappingFailed;
+
+        const full: Affine4 = .{ .w = output_device, .s = output_device + @as(u64, @intCast(layout.words)), .b = output_device + @as(u64, @intCast(layout.words + layout.scales)), .n = n, .k = k, .npad = layout.npad };
+        cuda.qlinear.Affine4Kernels.packMappedRows(&x.k.affine, x.s, input.bytes, input_device, weight.bytes, scales.bytes, biases.bytes, full, host_chunk_rows) catch |err| switch (err) {
+            error.Invalid => return error.GemmaEmbeddingHostShapeUnsupported,
+            else => return err,
+        };
+        x.w.host_embed = output;
+        return .{ .a4 = full };
+    }
 };
 
 const lm = "language_model.model.";
+const host_chunk_rows = 2048;
 
 /// Admission as Metal's (MLX affine 2-6 and 8 bits, groups of 64), every tensor checked. `layers` caps them (checks).
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, images: bool) !Weights {
@@ -245,9 +278,80 @@ pub fn loadVariant(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s:
     }
     if (variant != null) return error.GemmaVariantNeedsExlr8;
     const c = try cfg.Config.read(gpa, io, dir);
-    if (c.geo.isMoe()) try requireMoeAffine(c) else if (c.geo.layer_input != 0) try requireAffineInputs(c) else try c.requireDense();
+    try requireSupportedConfig(c);
     if (c.geo.layer_input != 0 and images) return error.GemmaESeriesImagesNotServed;
-    return loadConfig(gpa, io, d, s, k, dir, c, layers, images);
+    return loadConfig(gpa, io, d, s, k, dir, c, layers, images, false);
+}
+
+/// Load a variant or packed affine checkpoint, routing host-offloaded embeddings through the host-memory gate.
+pub fn loadVariantWithHostEmbedding(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, images: bool, variant: ?[]const u8, host_embed: bool, host_plan: host_memory.HostEmbeddingPlan) !Weights {
+    if (try @import("exlr8_reader.zig").open(core.exlr8, gpa, io, dir, variant)) |r| {
+        if (images) {
+            r.deinit(io);
+            return error.GemmaESeriesImagesNotServed;
+        }
+        if (host_embed) {
+            r.deinit(io);
+            return error.GemmaEmbeddingHostFormatUnsupported;
+        }
+        return @import("cuda_exlr8_weights.zig").load(gpa, io, ctx.d, k, dir, r, layers);
+    }
+    if (variant != null) return error.GemmaVariantNeedsExlr8;
+    return loadWithHostEmbedding(gpa, io, ctx, s, k, dir, layers, images, host_embed, host_plan);
+}
+
+/// Load with the tied 4-bit embedding/head packed directly into mapped host memory when requested.
+pub fn loadWithHostEmbedding(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, images: bool, host_embed: bool, host_plan: host_memory.HostEmbeddingPlan) !Weights {
+    const c = try cfg.Config.read(gpa, io, dir);
+    try requireSupportedConfig(c);
+    if (c.geo.layer_input != 0 and images) return error.GemmaESeriesImagesNotServed;
+    if (host_embed and !supportsHostEmbedding(c)) return error.GemmaEmbeddingHostFormatUnsupported;
+    if (host_embed) {
+        try requireHostEmbeddingDevice(ctx);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var problem: []const u8 = "";
+        if (!try host_memory.admitHostLoad(arena.allocator(), io, host_plan, false, &problem)) {
+            std.log.err("gemma4 host embedding preflight refused: {s}", .{problem});
+            return error.GemmaEmbeddingHostAdmissionRefused;
+        }
+    }
+    return loadConfig(gpa, io, ctx.d, s, k, dir, c, layers, images, host_embed);
+}
+
+/// The CUDA loader and its pre-load admission estimate must reject the same unsupported checkpoint widths.
+pub fn requireSupportedConfig(c: cfg.Config) !void {
+    if (c.geo.isMoe()) try requireMoeAffine(c) else if (c.geo.layer_input != 0) try requireAffineInputs(c) else try c.requireDense();
+}
+
+/// The explicit host path currently supports the checkpoint's packed affine-4/group-64 tied table.
+pub fn supportsHostEmbedding(c: cfg.Config) bool {
+    return c.widths.embed.bits == 4 and c.widths.embed.group == cfg.group and cfg.vocab % host_chunk_rows == 0 and c.geo.hidden % cfg.group == 0;
+}
+
+pub const requireHostEmbeddingDevice = @import("cuda_host_capability.zig").require;
+
+/// Bytes held by one mapped Q4 table; its output layout has the same size as MLX's stored table.
+pub fn hostEmbeddingBytes(c: cfg.Config) ?u64 {
+    if (!supportsHostEmbedding(c)) return null;
+    const layout = Affine4.layout(cfg.vocab, c.geo.hidden);
+    return @intCast(layout.words + 2 * layout.scales);
+}
+
+/// Peak mapped input staging for one chunk of the explicitly host-resident tied table.
+pub fn hostEmbeddingMappedStageBytes(c: cfg.Config) !u64 {
+    if (!supportsHostEmbedding(c)) return error.GemmaEmbeddingHostFormatUnsupported;
+    const words = c.geo.hidden / 2;
+    const group = c.geo.hidden / cfg.group;
+    const tables = std.math.mul(usize, group, 2 * @sizeOf(u16)) catch return error.GemmaEmbeddingHostShapeUnsupported;
+    const row = std.math.add(usize, words, tables) catch return error.GemmaEmbeddingHostShapeUnsupported;
+    return @intCast(std.math.mul(usize, host_chunk_rows, row) catch return error.GemmaEmbeddingHostShapeUnsupported);
+}
+
+/// Peak non-head device staging used while packing the rest of this checkpoint.
+pub fn hostEmbeddingStageBytes(c: cfg.Config, images: bool) !usize {
+    try requireSupportedConfig(c);
+    return @import("cuda_host_stage.zig").bytes(c, images, vision_width, tower_width);
 }
 
 /// The CUDA 26B-A4B MoE path packs 4-bit g64 experts; router.proj takes any MLX affine width or BF16.
@@ -269,25 +373,26 @@ pub fn requireAffineInputs(c: cfg.Config) !void {
         if (g == null or p == null) return error.GemmaLayerInputBf16NotServed;
 }
 
-fn loadConfig(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, c: cfg.Config, layers: ?usize, images: bool) !Weights {
+fn loadConfig(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, c: cfg.Config, layers: ?usize, images: bool, host_embed: bool) !Weights {
     const geo = c.geo;
     var w: Weights = .{ .gpa = gpa, .config = c };
     errdefer w.deinit();
     var ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
     const h = geo.hidden;
-    // the largest projection as stored: the tied head's table, or a 3D MoE expert bank if wider
+    // The normal path stages the tied head. Host offload stages only the largest remaining projection.
     const embed_stage = cfg.vocab * h * c.widths.embed.bits / 8 + 2 * cfg.vocab * (h / 64) * 2;
     const moe_stage = if (geo.isMoe()) blk: {
         const up = geo.num_experts * geo.moe_intermediate * (h / 2 + h / 16);
         const down = geo.num_experts * h * (geo.moe_intermediate / 2 + geo.moe_intermediate / 16);
         break :blk @max(up, down);
     } else 0;
-    var stage = try DeviceBuffer.alloc(d, @max(embed_stage, moe_stage));
+    const stage_bytes = if (host_embed) try hostEmbeddingStageBytes(c, images) else @max(embed_stage, moe_stage);
+    var stage = try DeviceBuffer.alloc(d, stage_bytes);
     defer stage.free();
     var x: Ctx = .{ .w = &w, .d = d, .s = s, .k = k, .ck = &ck, .stage = stage };
     w.embed_bits = c.widths.embed.bits;
-    w.head = try x.linear(lm ++ "embed_tokens", cfg.vocab, h, w.embed_bits);
+    w.head = if (host_embed) try x.hostLinear(lm ++ "embed_tokens", cfg.vocab, h) else try x.linear(lm ++ "embed_tokens", cfg.vocab, h, w.embed_bits);
     if (w.head != .a4) { // the token rows read the 4-bit tiles; other widths keep the table as stored too
         w.embed_w = try x.tensor(lm ++ "embed_tokens.weight", .u32, &.{ cfg.vocab, h * w.embed_bits / 32 });
         w.embed_s = try x.tensor(lm ++ "embed_tokens.scales", .bf16, &.{ cfg.vocab, h / 64 });
@@ -466,7 +571,17 @@ test "the CUDA E-series takes affine per-layer linears and refuses a BF16 one by
     try requireAffineInputs(c);
     c.widths.layer_gate[7] = null;
     try std.testing.expectError(error.GemmaLayerInputBf16NotServed, requireAffineInputs(c));
+    try std.testing.expectError(error.GemmaLayerInputBf16NotServed, hostEmbeddingStageBytes(c, false));
     c.widths.layer_gate[7] = cfg.widths.fast;
     c.widths.model_project = null;
     try std.testing.expectError(error.GemmaLayerInputBf16NotServed, requireAffineInputs(c));
+}
+
+test "host embedding admission uses the complete Gemma 4 31B table and one mapped chunk" {
+    const c = try cfg.parse(std.testing.allocator, @embedFile("fixtures/config.json"));
+    try std.testing.expectEqual(@as(usize, 5376), c.geo.hidden);
+    const layout = Affine4.layout(cfg.vocab, c.geo.hidden);
+    try std.testing.expectEqual(@as(u64, @intCast(layout.words + 2 * layout.scales)), hostEmbeddingBytes(c).?);
+    const expected_stage = host_chunk_rows * (c.geo.hidden / 2 + 2 * (c.geo.hidden / cfg.group) * @sizeOf(u16));
+    try std.testing.expectEqual(@as(u64, @intCast(expected_stage)), try hostEmbeddingMappedStageBytes(c));
 }

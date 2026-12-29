@@ -155,7 +155,8 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("gdn_vsplit_records.zig").records ++
     @import("tfq6_records.zig").pending ++
     @import("tfq3_grouped_pending.zig").records ++
-    @import("muse_glimmer_cuda_records.zig").pending;
+    @import("muse_glimmer_cuda_records.zig").pending ++
+    @import("affine4_part_records.zig").records;
 pub const metal_before = @import("fitq_metal_records.zig").metal ++
     @import("fitq2_metal_records.zig").metal ++
     @import("fitq_metal_records.zig").v2_metal ++
