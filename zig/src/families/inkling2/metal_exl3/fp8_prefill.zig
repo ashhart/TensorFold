@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const fp8m = @import("fp8_matmul.zig");
+const fp8_nax41 = @import("fp8_nax41.zig");
 const ck = @import("../../../core/checkpoint_metal.zig");
 
 pub const Ref = fp8m.Ref;
@@ -37,8 +38,11 @@ pub const Pipelines = struct {
     deq_proj5: mtl.Pipeline,
     gemm: mtl.Pipeline,
     proj6: mtl.Pipeline,
-    /// Shared private BF16 scratch; safe because all Model dispatches serialize FIFO on one MTLCommandQueue.
-    w_bf16: mtl.Buffer,
+    /// Optional Metal 4.1 direct FP8 NAX 128x128 prefill pipelines (zero BF16 scratch, zero deq pass).
+    gemm_nax41: ?mtl.Pipeline = null,
+    proj6_nax41: ?mtl.Pipeline = null,
+    /// Shared private BF16 scratch for Metal 4.0 fallback; omitted when both Metal 4.1 direct paths exist.
+    w_bf16: ?mtl.Buffer = null,
 
     pub fn load(device: mtl.Device, lib: mtl.Library) !Pipelines {
         const deq = try mtl.Pipeline.init(device, lib, "tf_ink2_fp8_deq_tl128_nax", false);
@@ -53,18 +57,29 @@ pub const Pipelines = struct {
         const proj6 = try mtl.Pipeline.init(device, lib, "tf_ink2_fp8_proj6_tl128_nax", false);
         errdefer proj6.deinit();
         if (proj6.maxThreads() < threads) return error.Inkling2GlueThreads;
-        const w_bf16 = try device.buffer(scratch_bytes, mtl.ResourceOptions.private);
+        const gemm_nax41 = fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_gemm_nax41_tl128", threads);
+        errdefer if (gemm_nax41) |gp| gp.deinit();
+        const proj6_nax41 = fp8_nax41.loadOne(device, lib, "tf_ink2_fp8_proj6_nax41_tl128", threads);
+        errdefer if (proj6_nax41) |pp| pp.deinit();
+        const w_bf16: ?mtl.Buffer = if (gemm_nax41 != null and proj6_nax41 != null)
+            null
+        else
+            try device.buffer(scratch_bytes, mtl.ResourceOptions.private);
         return .{
             .deq = deq,
             .deq_proj5 = deq_proj5,
             .gemm = gemm,
             .proj6 = proj6,
+            .gemm_nax41 = gemm_nax41,
+            .proj6_nax41 = proj6_nax41,
             .w_bf16 = w_bf16,
         };
     }
 
     pub fn deinit(p: *Pipelines) void {
-        p.w_bf16.deinit();
+        if (p.w_bf16) |buf| buf.deinit();
+        if (p.proj6_nax41) |pp| pp.deinit();
+        if (p.gemm_nax41) |gp| gp.deinit();
         p.proj6.deinit();
         p.gemm.deinit();
         p.deq_proj5.deinit();
@@ -73,7 +88,7 @@ pub const Pipelines = struct {
     }
 
     pub fn ownedBytes(p: *const Pipelines) u64 {
-        return p.w_bf16.length();
+        return if (p.w_bf16) |buf| buf.length() else 0;
     }
 
     pub fn canProject(rows: u32, n: u32, k: u32, row_block: u32) bool {
@@ -93,7 +108,7 @@ pub const Pipelines = struct {
         const nt = n / tile_n;
         e.setPipeline(p.deq);
         e.setBuffer(w.buffer, w.offset, 0);
-        e.setBuffer(p.w_bf16, 0, 1);
+        e.setBuffer(p.w_bf16.?, 0, 1);
         e.setValue(DeqArgs{ .n = n, .k = k, .kb = desc.kb }, 2);
         e.dispatchGroups(mtl.Size.of(desc.kb, nt, 1), mtl.Size.of(threads, 1, 1));
     }
@@ -114,7 +129,7 @@ pub const Pipelines = struct {
         const nt = n / tile_n;
         e.setPipeline(p.gemm);
         e.setBuffer(x.buf, x.off, 0);
-        e.setBuffer(p.w_bf16, 0, 1);
+        e.setBuffer(p.w_bf16.?, 0, 1);
         e.setBuffer(desc.ref.buf, desc.ref.off, 2);
         e.setBuffer(y.buf, y.off, 3);
         e.setValue(fp8m.Args{
@@ -130,6 +145,38 @@ pub const Pipelines = struct {
         e.dispatchGroups(mtl.Size.of(nt, (rows + tile_n - 1) / tile_n, 1), mtl.Size.of(threads, 1, 1));
     }
 
+    pub fn encodeGemmNax41Strided(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        x: Ref,
+        w: ck.Tensor,
+        desc: fp8m.ScaleDesc,
+        y: Ref,
+        rows: u32,
+        n: u32,
+        k: u32,
+        x_stride: u32,
+        y_stride: u32,
+    ) void {
+        std.debug.assert(n > 0 and k > 0 and x_stride >= k and y_stride >= n);
+        e.setPipeline(p.gemm_nax41.?);
+        e.setBuffer(x.buf, x.off, 0);
+        e.setBuffer(w.buffer, w.offset, 1);
+        e.setBuffer(desc.ref.buf, desc.ref.off, 2);
+        e.setBuffer(y.buf, y.off, 3);
+        e.setValue(fp8m.Args{
+            .rows = rows,
+            .n = n,
+            .k = k,
+            .kb = desc.kb,
+            .row_block = desc.row_block,
+            .scale_dtype = desc.scale_dtype,
+            .x_stride = x_stride,
+            .y_stride = y_stride,
+        }, 4);
+        e.dispatchGroups(mtl.Size.of(n / tile_n, (rows + tile_n - 1) / tile_n, 1), mtl.Size.of(threads, 1, 1));
+    }
+
     pub fn projectStrided(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
@@ -143,6 +190,10 @@ pub const Pipelines = struct {
         x_stride: u32,
         y_stride: u32,
     ) void {
+        if (p.gemm_nax41 != null) {
+            p.encodeGemmNax41Strided(e, x, w, desc, y, rows, n, k, x_stride, y_stride);
+            return;
+        }
         p.encodeDeq(e, w, desc, n, k);
         e.barrier();
         p.encodeGemmStrided(e, x, desc, y, rows, n, k, x_stride, y_stride);
@@ -154,6 +205,7 @@ pub const Pipelines = struct {
         const n: u32 = @intCast(w.shape[0]);
         const k: u32 = @intCast(w.shape[1]);
         if (!canProject(r_u32, n, k, desc.row_block)) return false;
+        if (p.gemm_nax41 != null) return true;
         p.encodeDeq(e, w, desc, n, k);
         return true;
     }
@@ -162,6 +214,10 @@ pub const Pipelines = struct {
         const desc = fp8m.describeScale(w, sc) catch unreachable;
         const n: u32 = @intCast(w.shape[0]);
         const k: u32 = @intCast(w.shape[1]);
+        if (p.gemm_nax41 != null) {
+            p.encodeGemmNax41Strided(e, x, w, desc, y, @intCast(rows), n, k, k, n);
+            return;
+        }
         p.encodeGemmStrided(e, x, desc, y, @intCast(rows), n, k, k, n);
     }
 
@@ -210,7 +266,7 @@ pub const Pipelines = struct {
         e.setBuffer(wv.buffer, wv.offset, 2);
         e.setBuffer(wr.buffer, wr.offset, 3);
         e.setBuffer(wg.buffer, wg.offset, 4);
-        e.setBuffer(p.w_bf16, 0, 5);
+        e.setBuffer(p.w_bf16.?, 0, 5);
         e.setValue(DeqProj5Args{
             .k = k,
             .kb = kb,
@@ -237,7 +293,7 @@ pub const Pipelines = struct {
             in.xq,
             in.xk,
             in.xv,
-            .{ .buf = p.w_bf16, .off = 0 },
+            .{ .buf = p.w_bf16.?, .off = 0 },
             .{ .buf = in.ws.buffer, .off = in.ws.offset },
             ds[0].ref,
             ds[1].ref,
@@ -259,6 +315,33 @@ pub const Pipelines = struct {
         );
     }
 
+    pub fn encodeProj6Nax41(
+        p: *const Pipelines,
+        e: mtl.ComputeEncoder,
+        in: fp8m.Proj6Inputs,
+        ds: [5]fp8m.ScaleDesc,
+        args: fp8m.Proj6Args,
+    ) void {
+        const fp8_tiles = args.nq / tile_n + args.nk / tile_n + args.nv / tile_n + args.nr / tile_n + args.ng / tile_n;
+        const sink_tiles = (args.ns + 31) / 32;
+        e.setPipeline(p.proj6_nax41.?);
+        const bufs = [_]Ref{
+            in.xq,                                         in.xk,                                         in.xv,
+            .{ .buf = in.wq.buffer, .off = in.wq.offset }, .{ .buf = in.wk.buffer, .off = in.wk.offset }, .{ .buf = in.wv.buffer, .off = in.wv.offset },
+            .{ .buf = in.wr.buffer, .off = in.wr.offset }, .{ .buf = in.wg.buffer, .off = in.wg.offset }, .{ .buf = in.ws.buffer, .off = in.ws.offset },
+            ds[0].ref,                                     ds[1].ref,                                     ds[2].ref,
+            ds[3].ref,                                     ds[4].ref,                                     in.yq,
+            in.yk,                                         in.yv,                                         in.yr,
+            in.yg,                                         in.ys,
+        };
+        for (bufs, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
+        e.setValue(args, 20);
+        e.dispatchGroups(
+            mtl.Size.of(fp8_tiles + sink_tiles, (args.rows + tile_n - 1) / tile_n, 1),
+            mtl.Size.of(threads, 1, 1),
+        );
+    }
+
     pub fn project6(
         p: *const Pipelines,
         e: mtl.ComputeEncoder,
@@ -266,6 +349,10 @@ pub const Pipelines = struct {
         ds: [5]fp8m.ScaleDesc,
         args: fp8m.Proj6Args,
     ) void {
+        if (p.proj6_nax41 != null) {
+            p.encodeProj6Nax41(e, in, ds, args);
+            return;
+        }
         p.encodeDeqProj5(e, in.wq, in.wk, in.wv, in.wr, in.wg, args.k, args.kb, args.nq, args.nk, args.nv, args.nr, args.ng);
         e.barrier();
         p.encodeProj6Gemm(e, in, ds, args);
@@ -296,6 +383,7 @@ pub const Pipelines = struct {
         const ng: u32 = @intCast(wg.shape[0]);
         if (!canProject6(r_u32, k, nq, nk, nv, nr, ng, .{ dq.row_block, dk.row_block, dv.row_block, dr.row_block, dg.row_block }))
             return false;
+        if (p.proj6_nax41 != null) return true;
         p.encodeDeqProj5(e, wq, wk, wv, wr, wg, k, dq.kb, nq, nk, nv, nr, ng);
         return true;
     }
@@ -327,6 +415,10 @@ pub const Pipelines = struct {
             .dt_r = dr.scale_dtype,
             .dt_g = dg.scale_dtype,
         };
+        if (p.proj6_nax41 != null) {
+            p.encodeProj6Nax41(e, in, .{ dq, dk, dv, dr, dg }, args);
+            return;
+        }
         p.encodeProj6Gemm(e, in, .{ dq, dk, dv, dr, dg }, args);
     }
 };
