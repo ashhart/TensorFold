@@ -237,3 +237,167 @@ test {
     _ = @import("boot_handoff_test.zig");
     _ = @import("boot_shutdown_socket_test.zig");
 }
+
+fn rawClient(endpoint: [:0]const u8) !std.c.fd_t {
+    const c = @import("sys").c;
+    const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
+    if (fd < 0) return error.SocketFailed;
+    errdefer _ = c.close(fd);
+    var address: c.sockaddr.un = .{ .path = @splat(0) };
+    if (endpoint.len >= address.path.len) return error.PathTooLong;
+    @memcpy(address.path[0..endpoint.len], endpoint);
+    if (c.connect(fd, @ptrCast(&address), @sizeOf(c.sockaddr.un)) != 0) return error.ConnectFailed;
+    return fd;
+}
+
+test "boot progress socket: an outstanding early read cannot outlive handoff and restart reuses the path" {
+    const platform = @import("sys");
+    if (comptime platform.windows) return error.SkipZigTest;
+    const c = platform.c;
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "boot.sock" }), 0);
+    const lis = try listener.openUnix(endpoint);
+    var closed = false;
+    defer if (!closed) lis.close();
+    var problem: []const u8 = "";
+    var e = try earlyOn(lis, &problem);
+    try e.start();
+    defer {
+        e.handed = true;
+        e.deinit();
+    }
+    const fd = try rawClient(endpoint);
+    var fd_closed = false;
+    defer if (!fd_closed) {
+        _ = c.close(fd);
+    };
+    const partial = "GET /health HTTP/1.1\r\nHost: localhost\r\n";
+    var sent: usize = 0;
+    while (sent < partial.len) {
+        const n = posix.system.write(fd, partial[sent..].ptr, partial.len - sent);
+        if (posix.errno(n) != .SUCCESS or n <= 0) return error.WriteFailed;
+        sent += @intCast(n);
+    }
+    const Watch = struct {
+        var socket_fd: c_int = -1;
+        var done: std.atomic.Value(bool) = .init(false);
+        fn run() void {
+            var waited: u32 = 0;
+            while (!done.load(.acquire) and waited < 3000) : (waited += 10) std.Io.sleep(t.io, .fromMilliseconds(10), .awake) catch break;
+            if (!done.load(.acquire)) _ = c.close(socket_fd);
+        }
+    };
+    Watch.socket_fd = fd;
+    Watch.done.store(false, .release);
+    const watchdog = try std.Thread.spawn(.{}, Watch.run, .{});
+    const started = std.Io.Clock.awake.now(t.io);
+    e.handoff();
+    Watch.done.store(true, .release);
+    watchdog.join();
+    try t.expect(started.durationTo(std.Io.Clock.awake.now(t.io)).toNanoseconds() < 3 * std.time.ns_per_s);
+    var engine: health.Idle = .{};
+    var text: health.Bytes = .{};
+    const srv = try Server.init(t.allocator, t.io, engine.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    var stop: std.atomic.Value(bool) = .init(false);
+    const accept = try std.Thread.spawn(.{}, Server.serve, .{ srv, lis, &stop });
+    var quiesced = false;
+    defer if (!quiesced) health.quiesce(srv, &stop, accept);
+    _ = e.state.transition(.ready);
+    const ready = try exchange(a, endpoint, "GET", "/health", "");
+    try code(ready, 200);
+    try t.expectEqualStrings("ok", (try object(a, ready)).get("status").?.string);
+    _ = c.close(fd);
+    fd_closed = true;
+    health.quiesce(srv, &stop, accept);
+    quiesced = true;
+    lis.close();
+    closed = true;
+    try t.expect(c.access(endpoint.ptr, c.F_OK) != 0);
+    const restarted = try listener.openUnix(endpoint);
+    restarted.close();
+    try t.expect(c.access(endpoint.ptr, c.F_OK) != 0);
+}
+
+test "boot progress socket: old owned cleanup leaves a replacement path and closes its descriptor once" {
+    const platform = @import("sys");
+    if (comptime platform.windows) return error.SkipZigTest;
+    const c = platform.c;
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "old.sock" }), 0);
+    const old = try listener.openUnix(endpoint);
+    var problem: []const u8 = "";
+    var e = try earlyOn(old, &problem);
+    try t.expectEqual(@as(c_int, 0), c.unlink(endpoint.ptr));
+    const replacement = try listener.openUnix(endpoint);
+    var rep_closed = false;
+    defer if (!rep_closed) replacement.close();
+    e.deinit();
+    try t.expect(c.fcntl(old.fd, c.F.GETFD) < 0);
+    try t.expectEqual(@as(c_int, 0), c.access(endpoint.ptr, c.F_OK));
+    replacement.close();
+    rep_closed = true;
+    try t.expect(c.access(endpoint.ptr, c.F_OK) != 0);
+}
+
+test "boot progress socket: a pending stop survives handoff and removes the owned path once" {
+    const platform = @import("sys");
+    if (comptime platform.windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const log_level = t.log_level;
+    t.log_level = .err;
+    defer t.log_level = log_level;
+    defer @import("stop_signals.zig").reset();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const endpoint = try a.dupeSentinel(u8, try std.fs.path.join(a, &.{ dir, "stop.sock" }), 0);
+    var problem: []const u8 = "";
+    const lis = try listener.openUnix(endpoint);
+    var e = try earlyOn(lis, &problem);
+    defer {
+        e.handed = true;
+        e.deinit();
+    }
+    const Fixture = struct {
+        var pending = false;
+        fn listening(_: u16) void {
+            const signals = @import("stop_signals.zig");
+            pending = signals.stopping() and signals.count.load(.acquire) == 1;
+            _ = std.c.raise(.INT);
+        }
+        fn run(early_ptr: *early.Early) !u8 {
+            try early_ptr.start();
+            @import("startup_stop.zig").serving.store(true, .release);
+            try t.expectEqual(@as(c_int, 0), std.c.raise(.TERM));
+            var engine: health.Idle = .{};
+            var text: health.Bytes = .{};
+            return @import("serve.zig").run(t.allocator, t.io, .{ .host = "127.0.0.1", .port = 0 }, .{
+                .early = early_ptr,
+                .engine = engine.engine(),
+                .text = text.text(),
+                .served = "m",
+                .listener = early_ptr.listener,
+                .on_listen = listening,
+            });
+        }
+    };
+    Fixture.pending = false;
+    try t.expectEqual(@as(u8, 0), try @import("startup_stop.zig").run(t.io, Fixture.run, .{&e}));
+    try t.expect(Fixture.pending);
+    try t.expect(e.handed and e.thread == null);
+    try t.expectEqual(@as(u32, 2), @import("stop_signals.zig").count.load(.acquire));
+    try t.expect(platform.c.access(endpoint.ptr, platform.c.F_OK) != 0);
+}
