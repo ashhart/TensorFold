@@ -6,6 +6,7 @@ pub const shards = @import("shards.zig");
 pub const exl3_weights = @import("exl3_weights.zig");
 pub const exl3 = @import("exl3.zig");
 pub const exl3_fuse = @import("exl3_fuse.zig");
+pub const nax_attn = @import("nax_attn.zig");
 pub const exl3_rows = @import("exl3_rows.zig");
 pub const exl3_tail = @import("exl3_tail.zig");
 pub const exl3_nax_launch = @import("core_bridge").exl3_nax.launch;
