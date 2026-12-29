@@ -134,6 +134,8 @@ pub const Matrix = struct {
     globals: u64 = 0,
     split_globals: bool = false,
     experts: u32 = 0,
+    /// Load-time repacked WMMA records (hip.nvfp4_wmma.pack), or 0 when unpacked.
+    records: u64 = 0,
 };
 
 pub const View = struct { n: u32, k: u32, matrix: Matrix };

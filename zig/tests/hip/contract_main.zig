@@ -34,6 +34,7 @@ const heads_rows_k = @import("contract_heads_rows.zig");
 const dense_k = @import("contract_dense.zig");
 const nvfp4_k = @import("contract_nvfp4.zig");
 const nvfp4_routed_k = @import("contract_nvfp4_routed.zig");
+const nvfp4_wmma_k = @import("contract_nvfp4_wmma.zig");
 const dense12_k = @import("contract_dense_wmma12.zig");
 const silu_k = @import("contract_silu_fuse.zig");
 const gate_k = @import("contract_moe_gate.zig");
@@ -397,6 +398,15 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         }
         for (&affine12) |*x| try kernels.append(a, x.kernel());
     } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
+    var nv4_wmma: [std.enums.values(nvfp4_wmma_k.Mode).len]nvfp4_wmma_k.Nv4 = undefined;
+    for (&nv4_wmma, std.enums.values(nvfp4_wmma_k.Mode)) |*x, mode| x.* = .init(a, &r, s, &l, mode);
+    defer for (&nv4_wmma) |*x| x.deinit();
+    if (wmma12) {
+        for (&nv4_wmma) |*x| {
+            if (x.mode.control() != null) x.planted = try ctl.function(x.mode.symbol());
+            try kernels.append(a, x.kernel());
+        }
+    } else std.debug.print("N/A  hip tf_nv4 NVFP4 W4A16 WMMA: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();
