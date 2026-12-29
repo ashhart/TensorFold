@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
+
 - Qwen4 CUDA: split final-only GDN prompt into preparation, warp recurrence, and gated norm (#8394). Thanks to @jschmied.
 
 - **Qwen3.5 CPU RoPE:** Reuse per-row FP64 RoPE phases across query/KV heads and attention layers (#12078).
