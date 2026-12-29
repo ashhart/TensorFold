@@ -290,6 +290,7 @@ pub fn encodeGemv(
     enc.dispatchGroups(.{ .width = grid[0], .height = grid[1], .depth = grid[2] }, .{ .width = entry.threads, .height = 1, .depth = 1 });
 }
 
+// Grouped jobs must use unique out_slots[m] (single writer); per_slot_x indexes X by out_slots[m].
 pub fn encodeGroupedGemv(
     enc: anytype,
     pipe: anytype,
@@ -312,10 +313,11 @@ pub fn encodeGroupedGemv(
     const y_len = try mulLen(try mulLen(slots, args.n), elem_b);
     const p_len = try mulLen(try mulLen(try mulLen(slots, args.split_k), args.n), 4);
     const j_len = try mulLen(num_jobs, @sizeOf(GroupedJob));
+    const x_rows: usize = if (args.per_slot_x != 0) slots else args.rows;
     var a = if (args.split_k == 1)
-        try checkGemvAliases(y, y_len, p, p_len, w0, w1, s, descs, jobs, x, j_len, args.rows, args)
+        try checkGemvAliases(y, y_len, p, p_len, w0, w1, s, descs, jobs, x, j_len, x_rows, args)
     else
-        try checkGemvAliases(p, p_len, y, y_len, w0, w1, s, descs, jobs, x, j_len, args.rows, args);
+        try checkGemvAliases(p, p_len, y, y_len, w0, w1, s, descs, jobs, x, j_len, x_rows, args);
     a.num_jobs = num_jobs;
     try checkAlign(s.off, 4);
     try checkAlign(descs.off, 8);
@@ -459,6 +461,7 @@ pub fn encodeReduceRot128(
     enc.dispatchGroups(.{ .width = cdiv(args.n / 128, 4), .height = @intCast(slots), .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
 }
 
+// Unique out_slots[m] per active job; rejected routes leave slots untouched; zero weights skip Y_dn reads.
 pub fn encodeWeightedCombine(
     enc: anytype,
     pipe: anytype,
