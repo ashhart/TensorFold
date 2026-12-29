@@ -400,6 +400,7 @@ pub const Generation = struct {
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
         }
+        if (native == null and g.tools.len > 0 and std.mem.eql(u8, reason, "length") and @import("tool_dsml.zig").bareOpener(content)) content = "";
         // Recover unclosed-think EOS text as content only with requested reasoning, no tools and no grammar.
         const recovered = g.recover and g.thinking and reasons and reasoning != null and
             reply_text.pyStrip(content).len == 0 and
