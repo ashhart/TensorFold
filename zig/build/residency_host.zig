@@ -1,7 +1,7 @@
 //! Residency accounting and owner inventories without shader compilation or device execution.
 const std = @import("std");
 
-pub fn steps(b: *std.Build) void {
+pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
     @import("inkling2_safety_host.zig").steps(b);
     const finish_wait = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/finish_wait.zig"), .target = b.graph.host });
     const finish_step = b.step("test-glm-finish-boundary-host", "Command completion fences CPU consumers in wait and spin modes");
@@ -10,32 +10,42 @@ pub fn steps(b: *std.Build) void {
     const arm_wait = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/finish_wait.zig"), .target = arm });
     const arm_root = b.createModule(.{ .root_source_file = b.addWriteFiles().add("finish-fence-export.zig", "export fn completionFence() void { @import(\"wait\").fence(); }\n"), .target = arm, .imports = &.{.{ .name = "wait", .module = arm_wait }} });
     finish_step.dependOn(&b.addObject(.{ .name = "glm-finish-fence-aarch64", .root_module = arm_root }).step);
-    const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
     const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));
-    const kv_copy_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_copy.zig"), .target = b.graph.host, .link_libc = true });
-    const kv_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_snapshot.zig"), .target = b.graph.host, .link_libc = true });
+    const kv_copy_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_copy.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
+    const kv_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/kv_snapshot.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) kv_snap_mod.linkSystemLibrary("objc", .{});
     const kv_copy_step = b.step("test-metal-kv-copy-host", "Parallel Metal KV snapshot copy, clearTail, and BufferPool host checks");
     kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv_copy_mod })).step);
     kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kv_snap_mod })).step);
-    const nc_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/snapshot.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} });
+    const nc_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/snapshot.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} });
     const snapshot_memory = b.createModule(.{ .root_source_file = b.path("zig/nemotron_snapshot_memory.zig"), .target = b.graph.host });
-    const kimi_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/kimi_k3/snapshot.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "metal", .module = snapshot_memory }} });
-    kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nc_snap_mod })).step);
+    const kimi_snap_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/kimi_k3/snapshot.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "metal", .module = snapshot_memory }} });
+    const nc_snap_run = b.addRunArtifact(b.addTest(.{ .root_module = nc_snap_mod }));
+    const nc_idle_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/nemochonk/idle_prefix.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    const nc_idle_run = b.addRunArtifact(b.addTest(.{ .root_module = nc_idle_mod }));
+    const nc_host = b.step("test-nemochonk-idle-prefix-host", "NemoChonk Metal idle prefix state and slot ownership");
+    nc_host.dependOn(&nc_snap_run.step);
+    nc_host.dependOn(&nc_idle_run.step);
+    kv_copy_step.dependOn(nc_host);
     kv_copy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kimi_snap_mod })).step);
-    const first_touch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/first_touch_test.zig"), .target = b.graph.host, .link_libc = true });
+    const first_touch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/first_touch_test.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) first_touch_mod.linkSystemLibrary("objc", .{});
     const first_touch_run = b.addRunArtifact(b.addTest(.{ .root_module = first_touch_mod, .filters = &.{"first touch:"} }));
     b.step("test-metal-first-touch-host", "Host-fenced first-touch weight residency without devices").dependOn(&first_touch_run.step);
-    const epoch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/queue_epoch_test.zig"), .target = b.graph.host, .link_libc = true });
+    const epoch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/queue_epoch_test.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     const epoch_run = b.addRunArtifact(b.addTest(.{ .root_module = epoch_mod, .filters = &.{"queue epoch:"} }));
     b.step("test-metal-queue-epoch-host", "Metal faulted command-queue epoch recovery and circuit breaker without devices").dependOn(&epoch_run.step);
     const residency = b.step("test-metal-residency-host", "Unique residency allocations, limits, flags and lifetimes without devices");
     residency.dependOn(&run.step);
     residency.dependOn(&first_touch_run.step);
     residency.dependOn(&epoch_run.step);
-    const chooser = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_residency.zig"), .target = b.graph.host, .link_libc = true });
+    const chooser = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_residency.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) chooser.linkSystemLibrary("objc", .{});
     residency.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = chooser })).step);
     const automatic_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/native/automatic_lanes.zig"), .target = b.graph.host });
@@ -46,11 +56,19 @@ pub fn steps(b: *std.Build) void {
     const wait_sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
     const wait_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_wait.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = wait_sys }} });
     b.step("test-metal4-wait-host", "Metal 4 opt-in event spin-wait bounds without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wait_mod })).step);
-    const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host, .link_libc = true });
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) recording.linkSystemLibrary("objc", .{});
     const recording_api_run = b.addRunArtifact(b.addTest(.{ .root_module = recording, .filters = &.{"residency recording metal:"} }));
     residency.dependOn(&recording_api_run.step);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
+    const nc_reclaim = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/nemochonk/backend_idle_reclaim_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "lanes", .module = lanes } },
+    });
+    nc_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = nc_reclaim, .filters = &.{"idle prefix: cold reclaim"} })).step);
     // the prompt cache's budget over the same residency limits, so its no-footprint branch runs off macOS too
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const admission = b.step("test-native-metal-admission-host", "Spark retained buffers and Inkling default contexts without devices");
