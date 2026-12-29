@@ -561,6 +561,7 @@ pub const LaneHost = struct {
         h.lock();
         const why = h.halt_reason;
         h.unlock();
+        @import("lane_host_status.zig").publish(h); // the job left the list before the event
         h.finish(job, if (why == null) .cancelled else .failed, why orelse "");
         return true;
     }
