@@ -228,7 +228,7 @@ test "muse_glimmer shared trees: a held tree is priced by its nodes in a shared 
 }
 
 /// A grammar with a step's own ids: after `at` tokens, any id but those `at` leaves mod 4.
-const Steps = struct {
+pub const Steps = struct {
     at: usize = 0,
 
     fn of(p: *anyopaque) *Steps {
@@ -259,7 +259,7 @@ const Steps = struct {
     }
     fn free(_: *anyopaque) void {}
 
-    fn constraint(g: *Steps) lanes.grammar.Constraint {
+    pub fn constraint(g: *Steps) lanes.grammar.Constraint {
         return .init(.{ .ptr = g, .vtable = &.{ .accept = accept, .rollback = rollback, .terminated = terminated, .fill = fill, .drafts = drafts, .free = free } }, (vocab + 31) / 32, null);
     }
 };

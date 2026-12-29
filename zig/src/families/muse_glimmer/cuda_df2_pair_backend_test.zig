@@ -15,7 +15,7 @@ const D = rig.D;
 const t = std.testing;
 
 /// Two or three real backend lanes over a rig, fed the state a verify round leaves.
-const Host = struct {
+pub const Host = struct {
     r: *Rig,
     engine: fwd.Engine,
     mg: backend.MuseGlimmer,
@@ -24,7 +24,7 @@ const Host = struct {
     ats: [slots]u32 = @splat(1),
     len: [slots]u64,
 
-    fn open(r: *Rig, lens: []const u64) !*Host {
+    pub fn open(r: *Rig, lens: []const u64) !*Host {
         const h = try t.allocator.create(Host);
         h.* = .{ .r = r, .engine = undefined, .mg = undefined, .streams = undefined, .len = undefined };
         h.engine.d = &r.g.drv;
@@ -42,7 +42,7 @@ const Host = struct {
         return h;
     }
 
-    fn close(h: *Host) void {
+    pub fn close(h: *Host) void {
         var it = h.mg.lanes_map.valueIterator();
         while (it.next()) |l| l.rows.deinit(t.allocator);
         h.mg.lanes_map.deinit(t.allocator);
@@ -50,7 +50,7 @@ const Host = struct {
         t.allocator.destroy(h);
     }
 
-    fn lane(h: *Host, i: usize) *backend.Lane {
+    pub fn lane(h: *Host, i: usize) *backend.Lane {
         return h.mg.lanes_map.getPtr(&h.streams[i]).?;
     }
 
@@ -72,7 +72,7 @@ const Host = struct {
         }
     }
 
-    fn draft(h: *Host, requests: []const lanes.backend.DraftRequest) !void {
+    pub fn draft(h: *Host, requests: []const lanes.backend.DraftRequest) !void {
         const b = h.mg.backend();
         return b.vtable.draft(b.ptr, requests);
     }
@@ -85,7 +85,7 @@ const Host = struct {
 
 const path = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 
-fn ask(h: *Host, i: usize, kept: []const u32, follow: []const u32, depth: u32) lanes.backend.DraftRequest {
+pub fn ask(h: *Host, i: usize, kept: []const u32, follow: []const u32, depth: u32) lanes.backend.DraftRequest {
     h.len[i] += kept.len;
     return .{ .stream = &h.streams[i], .follow = follow, .rows = kept, .start = h.len[i] - kept.len, .position = h.len[i] + 1, .depth = depth };
 }

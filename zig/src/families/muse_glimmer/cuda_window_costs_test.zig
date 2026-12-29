@@ -170,3 +170,72 @@ test "window costs: rounds teach the lanes the assistant's fixed pass, whatever 
         try t.expectApproxEqAbs(drafter_ms, (try settled(null, 0.87, drafter_ms)).fixed_ms, 0.35);
     }
 }
+
+/// A shared round's rows for both streams, the tokens it commits a stream, and its speed, once rates have settled.
+const Speed = struct { rows: f64 = 0, tokens: f64 = 0, per_second: f64 = 0, at: [33]u32 = @splat(0) }; // `at`: rounds by rows
+
+/// Two streams whose candidates land with the chance their walk gives them, the lanes starting from that chance.
+fn speed(odds: f64, trees: bool) !Speed {
+    const r = try tree.Rig.init(.{ .context = 640, .shares = true, .chains = !trees });
+    defer r.deinit();
+    r.gpu.odds = odds;
+    var real = try lanes.allocate.extendCosts(t.allocator, &costs.nvfp4_window_costs, 128);
+    defer real.deinit(t.allocator);
+    var clock: RoundClock = .{ .r = r, .prices = &real, .drafter_ms = 11 };
+    var cfg = try lanes.Config.init(t.allocator, r.mg.facts(), @intCast(r.mg.windowCap()), 15);
+    defer cfg.deinit(t.allocator);
+    var e = lanes.Engine.init(t.allocator, &cfg, r.mg.backend(), clock.clock());
+    defer e.deinit();
+    const prompts = [2][40]u32{ tree.promptOf(40, 3), tree.promptOf(40, 11) };
+    var wants: [2][]u32 = undefined;
+    var streams: [2]lanes.Stream = undefined;
+    for (&prompts, &wants, &streams, 0..) |*p, *want, *s, i| {
+        want.* = try tree.serial(p, 470);
+        r.gpu.refs[i] = want.*;
+        s.* = try lanes.Stream.init(t.allocator, .{ .id = "s", .prompt = p, .max_new = 440 });
+    }
+    defer for (&wants, &streams) |want, *s| {
+        s.deinit(t.allocator);
+        t.allocator.free(want);
+    };
+    for (&streams) |*s| {
+        @memset(try e.rule.rates(lanes.windows.who(s)), odds);
+        try e.addStream(s);
+    }
+    for (0..10) |_| try e.step();
+    const from = streams[0].emitted().len + streams[1].emitted().len;
+    var out: Speed = .{};
+    var rounds: f64 = 0;
+    var ms: f64 = 0;
+    while (streams[0].emitted().len < 400 and streams[1].emitted().len < 400) : (rounds += 1) {
+        try e.step();
+        out.at[r.gpu.pass_rows] += 1;
+        out.rows += @floatFromInt(r.gpu.pass_rows);
+        ms += clock.prices.get(@intCast(r.gpu.pass_rows)).? + clock.drafter_ms;
+    }
+    const got: f64 = @floatFromInt(streams[0].emitted().len + streams[1].emitted().len - from);
+    for (&streams, wants) |*s, want| try t.expectEqualSlices(u32, want[40..][0..s.emitted().len], s.emitted());
+    out.rows /= rounds;
+    out.tokens = got / rounds / 2;
+    out.per_second = got / ms * 1000;
+    return out;
+}
+
+test "window costs: two streams' trees fill the 32-row tile where chains fall back to 16 rows, and never stop just past 16" {
+    for ([_]struct { odds: f64, chains: [2]f64, trees: [2]f64 }{
+        .{ .odds = 0.9, .chains = .{ 32, 32 }, .trees = .{ 32, 32 } }, // so likely that the walk grows a chain
+        .{ .odds = 0.7, .chains = .{ 16, 24 }, .trees = .{ 30, 32 } },
+        .{ .odds = 0.5, .chains = .{ 12, 17 }, .trees = .{ 30, 32 } },
+        .{ .odds = 0.4, .chains = .{ 8, 16 }, .trees = .{ 18, 32 } }, // some rounds whole, some at 16
+        .{ .odds = 0.1, .chains = .{ 2, 8 }, .trees = .{ 4, 16 } },
+    }) |x| {
+        const chains = try speed(x.odds, false);
+        const trees = try speed(x.odds, true);
+        for ([_]Speed{ chains, trees }, [_][2]f64{ x.chains, x.trees }) |got, want| {
+            if (got.rows < want[0] or got.rows > want[1]) std.debug.print("{d}: {d} rows, not {any}\n", .{ x.odds, got.rows, want });
+            try t.expect(got.rows >= want[0] and got.rows <= want[1]);
+            for (got.at[17..21]) |n| try t.expectEqual(@as(u32, 0), n);
+        }
+        try t.expect(trees.per_second >= chains.per_second and trees.tokens >= chains.tokens);
+    }
+}

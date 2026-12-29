@@ -31,6 +31,7 @@ const Talk = struct {
 
 const Live = struct {
     r: *tree.Rig,
+    trees: bool, // shared passes give trees, not chains alone
     h: tree.Host = undefined,
 
     /// A prompt of `len` tokens by `seed`, its reference known to the walks as number `ref`.
@@ -52,40 +53,52 @@ const Live = struct {
         return if (v.r.dr.pair) |p| p.passes else 0;
     }
 
-    /// Runs `n` rounds that must, or must not, draft through shared passes and never grow a tree beside another stream.
+    /// Tree walks of lone rounds.
+    fn ownWalks(v: *Live) usize {
+        return v.r.gpu.walks.items.len - v.r.gpu.shared_trees;
+    }
+
+    /// Runs `n` rounds that must, or must not, draft through shared passes, which alone walk trees beside a stream.
     fn rounds(v: *Live, n: usize, shared: bool) !void {
         const before = v.passes();
-        const walks = v.r.gpu.walks.items.len;
+        const own = v.ownWalks();
+        const grown = v.r.gpu.shared_trees;
         try v.steps(n);
-        try t.expectEqual(walks, v.r.gpu.walks.items.len);
+        try t.expectEqual(own, v.ownWalks());
+        try t.expectEqual(grown + @as(usize, if (shared and v.r.dr.pair != null) 2 * n else 0), v.r.gpu.shared_trees);
         if (v.r.dr.pair != null) try t.expectEqual(before + @as(u64, if (shared) n else 0), v.passes());
     }
 
     /// Runs `k`, now alone, to its end, growing trees again and sharing nothing.
     fn alone(v: *Live, k: *Talk) !void {
         const before = v.passes();
-        const walks = v.r.gpu.walks.items.len;
+        const walks = v.ownWalks();
         while (!k.s.finished) try v.h.e.step();
-        try t.expect(v.r.gpu.walks.items.len > walks);
+        try t.expect(v.ownWalks() > walks);
         try t.expectEqual(before, v.passes());
         try k.expect(true);
     }
 };
 
-/// `play` with shared passes off and on, eagerly and through graphs, which make and keep the same drafts.
+const Setting = enum { apart, chains, trees };
+
+/// `play` without shared passes, with ones whose walks give chains or trees, eagerly and by graph: both draft alike.
 fn each(context: usize, comptime play: fn (*Live) anyerror!void) !void {
-    for ([_]bool{ false, true }) |shares| {
+    for (std.enums.values(Setting)) |setting| {
+        const shares = setting != .apart;
         var eager: [3]u64 = undefined;
         for ([_]bool{ false, true }) |graphs| {
-            const r = try tree.Rig.init(.{ .streams = 3, .context = context, .graphs = graphs, .shares = shares });
+            const r = try tree.Rig.init(.{ .streams = 3, .context = context, .graphs = graphs, .shares = shares, .chains = setting == .chains });
             defer r.deinit();
-            var v: Live = .{ .r = r };
+            var v: Live = .{ .r = r, .trees = setting == .trees };
             try v.h.init(r);
             defer v.h.deinit();
             try play(&v);
             try t.expectEqual(@as(usize, 0), r.gpu.corrupt);
             try t.expectEqual(shares, v.passes() > 0);
-            try t.expectEqual(@as(usize, 2 * v.passes()), r.gpu.shared_walks);
+            // both streams have room here, so every shared pass walks two trees; an empty one costs a chain's walk
+            try t.expectEqual(@as(usize, 2 * v.passes()), r.gpu.shared_trees);
+            try t.expectEqual(if (setting == .chains) r.gpu.shared_trees else 0, r.gpu.shared_walks);
             // the walks get some of a chain right, so rounds keep part of what they verified
             try t.expect(v.h.e.accepted > 0 and v.h.e.accepted < v.h.e.drafted);
             const made = [3]u64{ v.h.e.drafted, v.h.e.accepted, v.h.e.shared_rounds };
@@ -157,6 +170,7 @@ test "pair rounds: a cancelled stream's slot, freed in a round or in its prompt,
             defer b.close();
             for ([_]*Talk{ a, b }) |k| try v.h.e.addStream(&k.s);
             try v.rounds(4, true);
+            try t.expectEqual(v.trees, a.holdsTree());
             a.s.finished = true; // the host ends a cancelled reply between rounds
             try v.steps(1);
             try a.expect(false);
@@ -190,7 +204,8 @@ test "pair rounds: both streams aborted with drafts held leave nothing to the ne
                 for (gone) |k| try v.h.e.addStream(&k.s);
                 try v.rounds(4, true);
                 for (gone) |k| {
-                    try t.expect(v.r.mg.lanes_map.getPtr(&k.s).?.held_count > 0);
+                    const l = v.r.mg.lanes_map.getPtr(&k.s).?;
+                    try t.expect(l.held_count > 0 and l.held_is_tree == v.trees and k.holdsTree() == v.trees);
                     k.s.finished = true;
                 }
                 try v.steps(1);
@@ -203,7 +218,8 @@ test "pair rounds: both streams aborted with drafts held leave nothing to the ne
                     try v.h.e.addStream(&k.s);
                     const l = v.r.mg.lanes_map.getPtr(&k.s).?;
                     try t.expectEqual(slot, l.slot);
-                    try t.expect(l.len == k.prompt and l.rows.items.len == 0 and l.kept_applied);
+                    try t.expect(l.len == k.prompt and l.rows.items.len == 0 and l.kept_applied and !l.last_was_tree);
+                    try t.expectEqual(@TypeOf(l.ranks){}, l.ranks); // nor what its walks taught
                 }
                 try v.rounds(3, true);
                 while (!next[0].s.finished or !next[1].s.finished) try v.h.e.step();
@@ -295,10 +311,11 @@ test "pair rounds: a stream reading its prompt beside a held tree clears it, and
             try t.expect(try v.h.e.fillStream(&b.s, false));
             const verified = v.r.gpu.ran(.kv_rows);
             try v.rounds(4, true);
-            try t.expectEqual(verified, v.r.gpu.ran(.kv_rows));
+            // the first of the four verifies two chains, the others the trees each drafts: three layers' rows a tree
+            try t.expectEqual(verified + @as(usize, if (v.trees) 3 * 2 * 3 else 0), v.r.gpu.ran(.kv_rows));
             for ([_]*Talk{ a, b }) |k| {
                 const lane = v.r.mg.lanes_map.getPtr(&k.s).?;
-                try t.expect(!lane.held_is_tree and !lane.last_was_tree and k.s.next.?.tokens == null);
+                try t.expectEqual([3]bool{ v.trees, v.trees, v.trees }, .{ lane.held_is_tree, lane.last_was_tree, k.holdsTree() });
             }
             while (!b.s.finished) try v.h.e.step();
             try b.expect(true);
@@ -322,7 +339,7 @@ test "pair rounds: a tree held when the other stream joins at once goes in whole
             try v.rounds(1, true);
             // a tree's rows are stored once a layer, a chain's never
             try t.expectEqual(trees + @as(usize, if (v.r.dr.pair != null) 3 else 0), v.r.gpu.ran(.kv_rows));
-            try t.expect(!v.r.mg.lanes_map.getPtr(&a.s).?.held_is_tree);
+            try t.expectEqual(v.trees, v.r.mg.lanes_map.getPtr(&a.s).?.held_is_tree);
             while (!a.s.finished or !b.s.finished) try v.h.e.step();
             try a.expect(true);
             try b.expect(true);

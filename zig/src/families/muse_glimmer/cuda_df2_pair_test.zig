@@ -39,7 +39,7 @@ pub const Rig = struct {
         return b.ptr;
     }
 
-    fn open(g: *fake.Gpu, shares: bool) !*Rig {
+    pub fn open(g: *fake.Gpu, shares: bool) !*Rig {
         const r = try t.allocator.create(Rig);
         r.g = g;
         r.base_ops.rmsnorm = g.function(.norm);
@@ -64,7 +64,7 @@ pub const Rig = struct {
         dr.draft_graphs = .{};
         dr.ctx_graphs = .{};
         dr.pair = null;
-        const ops = .{ .{ "qk_norm_rope_kv", .ring }, .{ "conv_prep", .prep }, .{ "conv_finish_add", .finish }, .{ "attn", .attn }, .{ "softcap_topk_p1", .topk1 }, .{ "topk_p2", .topk2 }, .{ "walk", .walk } };
+        const ops = .{ .{ "qk_norm_rope_kv", .ring }, .{ "conv_prep", .prep }, .{ "conv_finish_add", .finish }, .{ "attn", .attn }, .{ "softcap_topk_p1", .topk1 }, .{ "topk_p2", .topk2 }, .{ "walk", .walk }, .{ "tree_walk", .tree_walk } };
         inline for (ops) |o| @field(dr.df_ops, o[0]) = g.function(o[1]);
         dr.fc = .{ .nv = .{ .nvfp4 = weight(13, c.hidden, c.hidden) } };
         inline for (.{ "hidden_norm", "norm", "sel_proj", "pred_cb", "succ_cb" }, 20..) |f, id| @field(dr, f) = id;
@@ -84,14 +84,15 @@ pub const Rig = struct {
         // Drafter.open's own scratch sizes
         const b1: usize = D;
         const sizes = .{
-            .{ "taps_buf", chunk * c.hidden * 2 },   .{ "ctx_raw", chunk * c.hidden * 2 },  .{ "ctx", chunk * c.hidden * 2 },
-            .{ "x", B * c.hidden * 2 },              .{ "h", B * c.hidden * 2 },            .{ "dyn", B * c.convDynDim() * 2 },
-            .{ "c16", B * c.hidden * 2 },            .{ "q", B * c.qDim() * 2 },            .{ "k_tmp", chunk * c.kvDim() * 2 },
-            .{ "v_tmp", chunk * c.kvDim() * 2 },     .{ "attn_out", B * c.qDim() * 2 },     .{ "o", B * c.hidden * 2 },
-            .{ "mlp_gate", B * c.intermediate * 2 }, .{ "mlp_up", B * c.intermediate * 2 }, .{ "mlp_act", B * c.intermediate * 2 },
-            .{ "logits", b1 * c.vocab * 4 },         .{ "sg_h", b1 * c.sel_rank * 2 },      .{ "p1_v", b1 * 64 * 16 * 4 },
-            .{ "p1_i", b1 * 64 * 16 * 4 },           .{ "uv", b1 * 16 * 4 },                .{ "ui", b1 * 16 * 4 },
-            .{ "anchor_dev", @as(usize, 256) },      .{ "pos0_dev", @as(usize, 256) },      .{ "out_drafts", @as(usize, 256) },
+            .{ "taps_buf", chunk * c.hidden * 2 },   .{ "ctx_raw", chunk * c.hidden * 2 },    .{ "ctx", chunk * c.hidden * 2 },
+            .{ "x", B * c.hidden * 2 },              .{ "h", B * c.hidden * 2 },              .{ "dyn", B * c.convDynDim() * 2 },
+            .{ "c16", B * c.hidden * 2 },            .{ "q", B * c.qDim() * 2 },              .{ "k_tmp", chunk * c.kvDim() * 2 },
+            .{ "v_tmp", chunk * c.kvDim() * 2 },     .{ "attn_out", B * c.qDim() * 2 },       .{ "o", B * c.hidden * 2 },
+            .{ "mlp_gate", B * c.intermediate * 2 }, .{ "mlp_up", B * c.intermediate * 2 },   .{ "mlp_act", B * c.intermediate * 2 },
+            .{ "logits", b1 * c.vocab * 4 },         .{ "sg_h", b1 * c.sel_rank * 2 },        .{ "p1_v", b1 * 64 * 16 * 4 },
+            .{ "p1_i", b1 * 64 * 16 * 4 },           .{ "uv", b1 * 16 * 4 },                  .{ "ui", b1 * 16 * 4 },
+            .{ "anchor_dev", @as(usize, 256) },      .{ "pos0_dev", @as(usize, 256) },        .{ "out_drafts", @as(usize, 256) },
+            .{ "out_parents", @as(usize, 256) },     .{ "tree_params_dev", @as(usize, 256) },
         };
         inline for (sizes) |f| @field(dr, f[0]) = try r.buffer(f[1]);
         const ids = try r.buffer(B * 4);
@@ -106,7 +107,7 @@ pub const Rig = struct {
         return r;
     }
 
-    fn close(r: *Rig) void {
+    pub fn close(r: *Rig) void {
         const dr = &r.dr;
         dr.draft_graphs.deinit();
         dr.ctx_graphs.deinit();
@@ -123,7 +124,7 @@ pub const Rig = struct {
         return r.g.span(u8, if (value) r.vc[li] else r.kc[li], slots * ring * c.kvDim() * 2);
     }
 
-    fn fillRings(r: *Rig, seed: u64) void {
+    pub fn fillRings(r: *Rig, seed: u64) void {
         var rng = std.Random.DefaultPrng.init(seed);
         for (0..c.layers) |li| for ([_]bool{ false, true }) |v| rng.random().bytes(r.ringBytes(li, v));
     }
@@ -139,26 +140,33 @@ pub const Rig = struct {
         return d;
     }
 
-    fn serial(r: *Rig, sides: [2]pair.Side, graph: bool) !Drafts {
-        var out: Drafts = undefined;
+    /// Each side as the stock drafter's own passes draft it.
+    pub fn serial(r: *Rig, sides: [2]pair.Side, graph: bool) !Drafts {
+        var out: Drafts = @splat(.{});
         for (sides, &out) |s, *o| {
+            if (s.tree) |tr| {
+                const n: usize = @intCast(tr.max_nodes);
+                try r.dr.runDraftTree(r.g.stream(), &r.w, s.slot, s.anchor, s.pos0, tr, graph);
+                o.count = try r.dr.readDraftTree(r.g.stream(), o.tokens[0..n], o.parents[0..n]);
+                if (o.count > 0) continue;
+            }
             try r.dr.runDraft(r.g.stream(), &r.w, s.slot, s.anchor, s.pos0, 0, 0, graph);
-            try r.dr.readDrafts(r.g.stream(), o);
+            try r.dr.readDrafts(r.g.stream(), &o.tokens);
         }
         return out;
     }
 
-    fn shared(r: *Rig, sides: [2]pair.Side, graph: bool) !Drafts {
+    pub fn shared(r: *Rig, sides: [2]pair.Side, graph: bool) !Drafts {
         return r.dr.pair.?.run(&r.dr, r.g.stream(), &r.w, sides, graph);
     }
 };
 
-fn side(slot: u32, anchor: u32, pos0: u64) pair.Side {
+pub fn side(slot: u32, anchor: u32, pos0: u64) pair.Side {
     return .{ .slot = slot, .anchor = anchor, .pos0 = pos0 };
 }
 
 /// Unequal depths, equal depths, position 0, the window's and the ring's edges, every slot order, equal anchors.
-const cases = [_][2]pair.Side{
+pub const cases = [_][2]pair.Side{
     .{ side(0, 7, 5), side(1, 9, 1000) },  .{ side(1, 7, 5), side(0, 9, 1000) },
     .{ side(2, 3, 0), side(0, 3, 0) },     .{ side(0, 3, 0), side(2, 499, 131_000) },
     .{ side(1, 1, 16), side(2, 2, 17) },   .{ side(0, 4, 15), side(1, 4, 31) },
