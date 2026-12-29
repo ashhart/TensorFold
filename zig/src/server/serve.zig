@@ -6,6 +6,7 @@ const json = @import("json");
 const auth = @import("auth.zig");
 const cli = @import("cli.zig");
 const log = @import("log.zig");
+const sampling_display = @import("serve_sampling.zig");
 const live = @import("live.zig");
 const listener_mod = @import("listener.zig");
 const model_text = @import("model_text.zig");
@@ -326,8 +327,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const profile_line = @import("profile_line.zig").format(a, args.profile, s.model_type, s.identity.backend, ProfileEnvironment{}) catch
         "profile: stable; registered overrides: unavailable (out of memory)";
     log.line("{s}", .{profile_line});
-    const sampling = shownSampling(a, s.sampling);
-    const instruct = shownInstruct(a, s.instruct);
+    const sampling = sampling_display.shownSampling(a, s.sampling);
+    const instruct = sampling_display.shownInstruct(a, s.instruct);
     const drafts = @import("draft_line.zig").shown(args.no_drafts, srv.info);
     const context = if (window > 0) std.fmt.bufPrint(&window_text, "{d}", .{window}) catch "?" else "unlimited";
     // the TCP line keeps its exact form: the benchmark server reads the port from it (benchmark_server_test.zig)
@@ -463,34 +464,6 @@ pub fn resolveHost(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddres
     if (std.Io.net.IpAddress.parse(clean, port)) |ip| return ip else |_| {}
     if (std.ascii.eqlIgnoreCase(clean, "localhost")) return .{ .ip4 = .loopback(port) };
     return std.Io.net.IpAddress.resolve(io, clean, port) catch null;
-}
-/// The serving line's thinking-off defaults when they differ from the sampling defaults: ``; thinking off: ...``.
-fn shownInstruct(a: Allocator, instruct: ?json.Value) []const u8 {
-    const v = instruct orelse return "";
-    return std.fmt.allocPrint(a, "; thinking off: {s}", .{shownSampling(a, v)}) catch "";
-}
-/// The serving line's sampling: greedy, or each default as ``name value``.
-fn shownSampling(a: Allocator, sampling: ?json.Value) []const u8 {
-    const v = sampling orelse return "greedy";
-    if (v != .object) return "greedy";
-    const t = v.get("temperature") orelse return "greedy";
-    const temp: f64 = switch (t) {
-        .float => |f| f,
-        .int => |i| std.fmt.parseFloat(f64, i) catch 0,
-        else => 0,
-    };
-    if (temp <= 0) return "greedy";
-    var parts: std.ArrayList([]const u8) = .empty;
-    for (v.object.keys(), v.object.values()) |k, x| {
-        var buf: [40]u8 = undefined;
-        const text = switch (x) {
-            .float => |f| json.floatRepr(&buf, f),
-            .int => |i| i,
-            else => "?",
-        };
-        parts.append(a, std.fmt.allocPrint(a, "{s} {s}", .{ k, text }) catch return "greedy") catch return "greedy";
-    }
-    return std.mem.join(a, ", ", parts.items) catch "greedy";
 }
 /// The live ticker's status reader: the CURRENT engine (the idle unload and a model switch swap engines).
 fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
