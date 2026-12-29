@@ -334,7 +334,7 @@ test "Snapshot save/restore bit-exactness across multi-chunk 8K + ring wrap, mul
     try std.testing.checkAllAllocationFailures(std.testing.allocator, OomCtx.run, .{OomCtx{ .st_ptr = &st, .logits = logits_src }});
 }
 
-test "Snapshot non-null BF16 Drafter round-trip, ring wrap, corruption checks, and multi-threaded OOM" {
+test "Snapshot non-null ExpPack Drafter round-trip, ring wrap, corruption checks, and multi-threaded OOM" {
     const a = std.testing.allocator;
     const c = Config{
         .layers = 4,
@@ -398,6 +398,16 @@ test "Snapshot non-null BF16 Drafter round-trip, ring wrap, corruption checks, a
 
         try std.testing.expectEqual(kept, sp.df_kept);
         try std.testing.expect(sp.charge() <= snap_mod.boundAny(&c, dr_const, at));
+        const raw_df: usize = @as(usize, dc.layers) * 2 * kept * df_row * 2;
+        if (kept == 0) {
+            try std.testing.expectEqual(@as(usize, 0), sp.df_bytes.len);
+            try std.testing.expectEqual(@as(usize, 0), sp.df_chunk_offs.len);
+        } else {
+            const per_t = (@as(usize, kept) * df_row + snap_mod.chunk_elems - 1) / snap_mod.chunk_elems;
+            const n_df_chunks = @as(usize, dc.layers) * 2 * per_t;
+            try std.testing.expectEqual(n_df_chunks + 1, sp.df_chunk_offs.len);
+            if (at >= 256) try std.testing.expect(sp.df_bytes.len * 100 < raw_df * 70);
+        }
 
         for (0..dc.layers) |li| {
             @memset(dr.kc[li].data[df_slot..], 0xbeef);
@@ -407,7 +417,6 @@ test "Snapshot non-null BF16 Drafter round-trip, ring wrap, corruption checks, a
         try snap_mod.restoreAny(&st, dr_mut, 1, sp, logits_dst);
         try std.testing.expectEqualSlices(f32, logits_src, logits_dst);
 
-        try std.testing.expectEqual(@as(usize, dc.layers) * 2 * kept * df_row * 2, sp.df_bytes.len);
         for (0..dc.layers) |li| {
             for (0..kept) |j| {
                 const cpos: usize = (start + @as(u32, @intCast(j))) & (ring_size - 1);
@@ -417,13 +426,35 @@ test "Snapshot non-null BF16 Drafter round-trip, ring wrap, corruption checks, a
         }
     }
 
-    // Corrupt drafter snapshot metadata fails closed.
+    // Corrupt drafter snapshot metadata and payloads fail closed.
     {
         const sp = try snap_mod.saveAny(a, &st, dr_const, 0, 256, logits_src, 3);
         defer sp.deinit(a);
         var bad = sp.*;
         bad.df_bytes = sp.df_bytes[0 .. sp.df_bytes.len - 2];
         try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad, logits_dst));
+        var bad_offs_len = sp.*;
+        bad_offs_len.df_chunk_offs = sp.df_chunk_offs[0 .. sp.df_chunk_offs.len - 1];
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_offs_len, logits_dst));
+        const offs_copy = try a.dupe(u64, sp.df_chunk_offs);
+        defer a.free(offs_copy);
+        offs_copy[0] = offs_copy[1] + 1;
+        var bad_order = sp.*;
+        bad_order.df_chunk_offs = offs_copy;
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_order, logits_dst));
+        offs_copy[0] = 0;
+        offs_copy[1] = sp.df_bytes.len + 1;
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_order, logits_dst));
+        const df_copy = try a.dupe(u8, sp.df_bytes);
+        defer a.free(df_copy);
+        df_copy[0] = 99;
+        var bad_mode = sp.*;
+        bad_mode.df_bytes = df_copy;
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_mode, logits_dst));
+        offs_copy[1] = sp.df_chunk_offs[1] - 1;
+        var bad_trunc = sp.*;
+        bad_trunc.df_chunk_offs = offs_copy;
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_trunc, logits_dst));
         var bad_kept = sp.*;
         bad_kept.df_kept = bad_kept.at + 1;
         try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_kept, logits_dst));
@@ -431,6 +462,34 @@ test "Snapshot non-null BF16 Drafter round-trip, ring wrap, corruption checks, a
         bad_win.at = 700;
         bad_win.df_kept = 513;
         try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_win, logits_dst));
+
+        const sp0 = try snap_mod.saveAny(a, &st, dr_const, 0, 0, logits_src, 3);
+        defer sp0.deinit(a);
+        var bad_z_bytes = sp0.*;
+        bad_z_bytes.df_bytes = sp.df_bytes[0..1];
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_z_bytes, logits_dst));
+        var bad_z_offs = sp0.*;
+        bad_z_offs.df_chunk_offs = sp.df_chunk_offs[0..1];
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_z_offs, logits_dst));
+    }
+
+    // Incompressible uniform random u16 drafter KV: charge() <= bound() and bit-exact restore across ring wrap.
+    for (0..dc.layers) |li| {
+        for (dr.kc[li].data[0..df_slot]) |*x| x.* = rand.int(u16);
+        for (dr.vc[li].data[0..df_slot]) |*x| x.* = rand.int(u16);
+    }
+    st.streams[0].pos = 700;
+    const rnd_df = try snap_mod.saveAny(a, &st, dr_const, 0, 700, logits_src, 11);
+    defer rnd_df.deinit(a);
+    try std.testing.expect(rnd_df.charge() <= snap_mod.boundAny(&c, dr_const, 700));
+    for (0..dc.layers) |li| {
+        @memset(dr.kc[li].data[df_slot..], 0xdead);
+        @memset(dr.vc[li].data[df_slot..], 0xdead);
+    }
+    try snap_mod.restoreAny(&st, dr_mut, 1, rnd_df, logits_dst);
+    for (0..dc.layers) |li| {
+        try std.testing.expectEqualSlices(u16, dr.kc[li].data[0..df_slot], dr.kc[li].data[df_slot..]);
+        try std.testing.expectEqualSlices(u16, dr.vc[li].data[0..df_slot], dr.vc[li].data[df_slot..]);
     }
 
     // Multi-threaded OOM check with non-null Drafter at at=256 proves zero races and zero leaks.
@@ -464,4 +523,7 @@ test "Snapshot eviction & budget accounting: bound scales monotonically with con
     const raw_2k: u64 = (13 * 2048 + 39 * 2048) * 512 * 2 + 202048 * 4;
     try std.testing.expect(b_no_dr >= raw_2k);
     try std.testing.expect(b_no_dr < raw_2k + 64 * 1024);
+    const raw_df_2k: u64 = 5 * 2048 * 2 * 1024 * 2;
+    try std.testing.expect(b_2k >= b_no_dr + raw_df_2k);
+    try std.testing.expect(b_2k < b_no_dr + raw_df_2k + 64 * 1024);
 }
