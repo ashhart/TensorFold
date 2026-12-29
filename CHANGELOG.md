@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling Metal: the DSpark drafter draws a sampled stream's drafts as the target does (#12474). Thanks to @spavlenko.
+
 - Lanes: skip the answer-loop guard on grammar-constrained answers and forward proposer head previews across copy proposers.
 
 - hip: prefer versioned Windows runtime libraries (#12501). Thanks to @kirakkk.
