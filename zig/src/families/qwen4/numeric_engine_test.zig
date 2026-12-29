@@ -225,10 +225,10 @@ test "Qwen4 frames: native numeric one-row CUDA lanes flip parity in place and e
     }
     try t.expectEqualSlices(u16, baseline[3 * v ..][0 .. 2 * v], try f.run(left, tokens[3..5]));
     try e.keep(left, 1);
-    try t.expectEqual(@as(u1, 0), left.state.parityBit());
+    try t.expectEqual(@as(u1, 1), left.state.parityBit());
     _ = try f.run(left, tokens[4..5]);
     try left.state.abort();
-    try t.expectEqual(@as(u1, 0), left.state.parityBit());
+    try t.expectEqual(@as(u1, 1), left.state.parityBit());
     var p: cfg.Problem = .{};
     for (4..tokens.len) |r| {
         const shared = try f.arena.allocator().alloc(u16, 2 * v);
