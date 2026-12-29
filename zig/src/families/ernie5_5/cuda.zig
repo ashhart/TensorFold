@@ -43,6 +43,7 @@ test {
     _ = dsa_local;
     _ = @import("draw_test.zig");
     _ = @import("state.zig");
+    _ = @import("hca_rows_test.zig");
     _ = @import("pages.zig");
     _ = @import("taps.zig");
     _ = @import("dspark.zig");
