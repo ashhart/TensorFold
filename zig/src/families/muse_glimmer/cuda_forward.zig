@@ -487,7 +487,7 @@ pub const Engine = struct {
         return prefill_mod.prefill(e, slot, start_pos, tokens, Pick);
     }
 
-    /// Nodes a lone NVFP4 stream's draft walk may grow when `d` drafts are asked for (0: draft the chain instead).
+    /// Nodes an NVFP4 stream's draft walk may grow when `d` drafts are asked for (0: draft the chain instead).
     pub fn treeNodes(e: *const Engine, pos0: u64, d: usize, most: usize) usize {
         if (e.tree_ops == null or e.w.nvfp4 == null or e.nv.tp != null) return 0; // --tp's ranks replay chains
         // The NVFP4 lane runs a 16-row tile for any narrower window, so the walk fills it where rows and context allow.

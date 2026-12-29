@@ -1,4 +1,4 @@
-//! Two streams' linear DFlash-2 drafts in one 32-row pass, for a ModelOpt NVFP4 target and assistant.
+//! Two streams' DFlash-2 draft trees or chains in one 32-row pass, for a ModelOpt NVFP4 target and assistant.
 const std = @import("std");
 const cuda = @import("cuda");
 const be = @import("lanes").backend;
@@ -6,6 +6,7 @@ const df2 = @import("cuda_dflash2.zig");
 const df2k = @import("cuda_df2_kernels.zig");
 const mat = @import("cuda_df2_mat.zig");
 const wts = @import("cuda_weights.zig");
+const tree_mod = @import("cuda_tree.zig");
 const backend = @import("cuda_backend.zig");
 
 const DConfig = df2.DConfig;
@@ -16,11 +17,15 @@ pub const width: u32 = 2;
 pub const block: u32 = 16;
 const drafts: u32 = block - 1;
 
-/// One stream's side of a pass: its KV ring slot, pending token and that token's position.
-pub const Side = struct { slot: u32, anchor: u32, pos0: u64 };
+/// One stream's side of a pass: its KV ring slot, pending token, that token's position and its tree (null: a chain).
+pub const Side = struct { slot: u32, anchor: u32, pos0: u64, tree: ?tree_mod.TreeParams = null };
 /// What a replayed graph reads fresh, uploaded in one copy before each pass.
-pub const Inputs = extern struct { pos0: [width]i64, anchor: [width]u32 };
-pub const Drafts = [width][drafts]u32;
+pub const Inputs = extern struct { pos0: [width]i64, anchor: [width]u32, tree: [width]tree_mod.TreeParams };
+/// What the walks write: each stream's tokens, and a tree walk's parents with its node count in the last word.
+pub const Outputs = extern struct { tokens: [width][drafts]u32, parents: [width][block]i32 };
+/// What a side drafted: a tree's `count` nodes with their parents, or (0) the chain of every token.
+pub const Drafted = struct { count: usize = 0, tokens: [drafts]u32 = @splat(0), parents: [drafts]i32 = @splat(-1) };
+pub const Drafts = [width]Drafted;
 
 /// The pass's own buffers: device addresses, or each one's bytes in sizes().
 const Scratch = struct {
@@ -74,7 +79,7 @@ fn sizes(c: DConfig) Scratch {
         .p1_i = part,
         .uv = top,
         .ui = top,
-        .out = heads * 4,
+        .out = @sizeOf(Outputs),
     };
 }
 
@@ -114,7 +119,7 @@ pub const Pair = struct {
     }
 
     /// The 32-row pass. NVFP4 projections, norms and glue take both blocks; what reads a stream's own state runs apart.
-    fn encode(p: *const Pair, dr: *const Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32) !void {
+    fn encode(p: *const Pair, dr: *const Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32, trees: bool) !void {
         const c = dr.c;
         const sc = p.sc;
         const rows = width * block;
@@ -161,10 +166,20 @@ pub const Pair = struct {
         try dr.mats.run(s, sc.h, head, sc.logits, width * drafts, c.vocab, H, true);
         try dense(dr, s, sc.h, dr.sel_proj, sc.sg_h, drafts, c.sel_rank, H);
         try dr.df_ops.launchTopk(s, sc.logits, sc.p1_v, sc.p1_i, sc.uv, sc.ui, c.vocab, width * drafts, dr.out_mult, dr.softcap);
-        for (0..width) |i| {
-            const top = [_]u64{ at(sc.uv, i, drafts, df2k.topk_k, 4), at(sc.ui, i, drafts, df2k.topk_k, 4) };
-            try dr.df_ops.launchWalk(s, top[0], top[1], at(sc.sg_h, i, drafts, c.sel_rank, 2), dr.pred_cb, dr.succ_cb, p.anchor(i), at(sc.out, i, drafts, 1, 4), drafts, c.sel_rank, c.sel_top_k, c.vocab);
-        }
+        for (0..width) |i| try p.walk(dr, s, i, trees);
+    }
+
+    /// Stream `i`'s walk over its own candidates and selector rows, which stay until the next pass.
+    fn walk(p: *const Pair, dr: *const Drafter, s: cuda.Stream, i: usize, tree: bool) !void {
+        const c = dr.c;
+        const uv = at(p.sc.uv, i, drafts, df2k.topk_k, 4);
+        const ui = at(p.sc.ui, i, drafts, df2k.topk_k, 4);
+        const sg_h = at(p.sc.sg_h, i, drafts, c.sel_rank, 2);
+        const out = p.sc.out + @offsetOf(Outputs, "tokens") + i * @sizeOf([drafts]u32);
+        if (!tree) return dr.df_ops.launchWalk(s, uv, ui, sg_h, dr.pred_cb, dr.succ_cb, p.anchor(i), out, drafts, c.sel_rank, c.sel_top_k, c.vocab);
+        const params = p.sc.in_dev + @offsetOf(Inputs, "tree") + i * @sizeOf(tree_mod.TreeParams);
+        const parents = p.sc.out + @offsetOf(Outputs, "parents") + i * @sizeOf([block]i32);
+        try tree_mod.launchTreeWalk(dr.df_ops.tree_walk, s, uv, ui, sg_h, dr.pred_cb, dr.succ_cb, p.anchor(i), params, out, parents, drafts, c.sel_rank, c.sel_top_k, c.vocab);
     }
 
     fn pos0(p: *const Pair, i: usize) u64 {
@@ -175,37 +190,57 @@ pub const Pair = struct {
         return p.sc.in_dev + @offsetOf(Inputs, "anchor") + i * @sizeOf(u32);
     }
 
-    /// Run one shared pass, through its slots' captured graph when graphs are on, and read both streams' 15 drafts.
+    /// Run one shared pass, through its slots' captured graph when graphs are on, and read what each side drafted.
     pub fn run(p: *Pair, dr: *Drafter, s: cuda.Stream, w: *const wts.Weights, sides: [width]Side, use_graph: bool) !Drafts {
         const slots = [width]u32{ sides[0].slot, sides[1].slot };
         if (slots[0] == slots[1] or @max(slots[0], slots[1]) >= dr.slots) return error.BadWindow;
+        const trees = sides[0].tree != null or sides[1].tree != null;
         for (sides, 0..) |side, i| {
             p.host.pos0[i] = @intCast(side.pos0);
             p.host.anchor[i] = side.anchor;
+            // beside a tree, a side without one walks no node and takes its chain below
+            p.host.tree[i] = side.tree orelse .{ .max_nodes = 0 };
         }
         try dr.d.check(dr.d.api.cuMemcpyHtoDAsync_v2(p.sc.in_dev, &p.host, @sizeOf(Inputs), s.handle), "cuMemcpyHtoDAsync");
-        try p.launch(dr, s, w, slots, use_graph);
-        var out: Drafts = undefined;
-        try s.synchronize();
-        try cuda.memory.download(dr.d, p.sc.out, std.mem.asBytes(&out));
+        try p.launch(dr, s, w, slots, trees, use_graph);
+        var got = try p.read(dr, s);
+        var out: Drafts = @splat(.{});
+        if (trees) {
+            for (&out, p.host.tree, got.parents) |*o, tr, words| o.count = @intCast(std.math.clamp(words[drafts], 0, @min(tr.max_nodes, drafts)));
+            // an empty walk's chain comes from the candidates this pass left, without a second pass
+            for (out, 0..) |o, i| if (o.count == 0) try p.walk(dr, s, i, false);
+            if (out[0].count == 0 or out[1].count == 0) got = try p.read(dr, s);
+        }
+        for (&out, got.tokens, got.parents) |*o, tokens, words| {
+            const n = if (o.count > 0) o.count else drafts;
+            @memcpy(o.tokens[0..n], tokens[0..n]);
+            @memcpy(o.parents[0..o.count], words[0..o.count]);
+        }
         p.passes += 1;
         return out;
     }
 
+    fn read(p: *const Pair, dr: *const Drafter, s: cuda.Stream) !Outputs {
+        var got: Outputs = undefined;
+        try s.synchronize();
+        try cuda.memory.download(dr.d, p.sc.out, std.mem.asBytes(&got));
+        return got;
+    }
+
     /// As the stock drafter: a new slot pair runs eagerly, which also makes the cuBLASLt plans, and is then captured.
-    fn launch(p: *const Pair, dr: *Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32, use_graph: bool) !void {
+    fn launch(p: *const Pair, dr: *Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32, trees: bool, use_graph: bool) !void {
         const graphs = &dr.draft_graphs;
-        if (!use_graph or !graphs.enabled) return p.encode(dr, s, w, slots);
-        const key: df2.DraftGraphKey = .{ .slot = slots[0], .beside = slots[1], .verify_ids = 0, .verify_pos = 0, .use_tree = false };
+        if (!use_graph or !graphs.enabled) return p.encode(dr, s, w, slots, trees);
+        const key: df2.DraftGraphKey = .{ .slot = slots[0], .beside = slots[1], .verify_ids = 0, .verify_pos = 0, .use_tree = trees };
         graphs.tick += 1;
         if (graphs.find(key)) |hit| {
             hit.used = graphs.tick;
             graphs.replays += 1;
             return hit.exec.launchOn(s);
         }
-        try p.encode(dr, s, w, slots);
+        try p.encode(dr, s, w, slots, trees);
         try s.synchronize();
-        const exec = p.capture(dr, s, w, slots) catch |err| {
+        const exec = p.capture(dr, s, w, slots, trees) catch |err| {
             if (err != error.GraphNotPermitted) return err;
             graphs.enabled = false;
             return;
@@ -214,9 +249,9 @@ pub const Pair = struct {
         graphs.captures += 1;
     }
 
-    fn capture(p: *const Pair, dr: *const Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32) !cuda.graph.Exec {
+    fn capture(p: *const Pair, dr: *const Drafter, s: cuda.Stream, w: *const wts.Weights, slots: [width]u32, trees: bool) !cuda.graph.Exec {
         try cuda.graph.beginCapture(s, .relaxed);
-        p.encode(dr, s, w, slots) catch |err| {
+        p.encode(dr, s, w, slots, trees) catch |err| {
             var aborted = cuda.graph.endCapture(s) catch null;
             if (aborted) |*g| g.deinit();
             return err;
@@ -249,6 +284,8 @@ fn plan(x: *backend.MuseGlimmer, requests: []const be.DraftRequest) ?Planned {
         l.* = x.lanes_map.getPtr(r.stream) orelse return null;
         const anchor = x.draftAnchor(r) catch return null;
         side.* = .{ .slot = @intCast(l.*.slot), .anchor = anchor, .pos0 = r.position - 1 };
+        const nodes = x.engine.treeNodes(side.pos0, @min(r.depth, drafts), drafts);
+        if (nodes > 0) side.tree = tree_mod.makeParams(side.pos0, r.stream.sampling, nodes);
     }
     return if (got.lanes[0] == got.lanes[1]) null else got;
 }
@@ -264,11 +301,14 @@ pub fn draft(x: *backend.MuseGlimmer, dr: *Drafter, requests: []const be.DraftRe
         x.invalidateSlot(l.slot);
         l.held_is_tree = false;
     }
+    errdefer x.engine.drain(); // a failed pass may still be reading its inputs
     const out = try p.run(dr, x.engine.s, x.engine.w, two.sides, x.engine.use_graphs);
-    for (two.lanes, requests, &out) |l, r, *toks| {
-        const d: usize = @min(r.depth, drafts);
-        @memcpy(l.held[0..d], toks[0..d]);
+    for (two.lanes, requests, &out) |l, r, *o| {
+        const d: usize = if (o.count > 0) o.count else @min(r.depth, drafts);
+        @memcpy(l.held[0..d], o.tokens[0..d]);
+        @memcpy(l.held_parents[0..o.count], o.parents[0..o.count]);
         l.held_count = d;
+        l.held_is_tree = o.count > 0;
     }
     return true;
 }

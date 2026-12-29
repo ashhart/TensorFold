@@ -90,13 +90,14 @@ pub fn expectState(r: *const Rig, slot: usize, text: []const u32, len: usize) !v
     for (0..r.w.config.layers) |li| {
         const slots = r.kv.slotsForLayer(li);
         const full = r.w.config.isFull(li);
-        for (if (full) 0 else len -| lone.window..len) |p| {
+        for (if (full) 0 else len -| r.w.config.sliding_window..len) |p| {
             const at = (if (full) p else p % slots) * 128;
             for ([_]u64{ r.kv.kPtr(slot, li), r.kv.vPtr(slot, li) }) |cache| try t.expectEqual(text[p], fk.ptrAs(u16, cache)[at]);
             try t.expectEqual(p, fk.ptrAs(u16, r.kv.kPtr(slot, li))[at + 1]);
         }
     }
-    for (text[0..len], r.gpu.context[slot][0..len]) |want, got| try t.expectEqual(want, got);
+    const ring = r.dr.ring_size;
+    for (len -| ring..len) |p| try t.expectEqual(text[p], r.gpu.context[slot][p % ring]);
     try t.expectEqual(@as(usize, 0), r.gpu.corrupt);
     try t.expectEqual(@as(usize, 0), r.gpu.overwritten);
 }

@@ -109,6 +109,29 @@ test "muse_glimmer paired trees: a verify or keep failing at any call waits for 
     gpu.fail_in = null;
 }
 
+test "muse_glimmer paired trees: a shared draft failing at any call waits for its uploads, and the next one drafts" {
+    var x: Round = undefined;
+    try x.init();
+    defer x.deinit();
+    const gpu = x.r.gpu;
+    for (x.want, gpu.refs[0..2]) |w, *ref| ref.* = w;
+    var asks: [2]be.DraftRequest = undefined;
+    for (&asks, &x.s, x.want, 0..) |*a, *s, text, i| {
+        const len = x.lane(i).len;
+        a.* = .{ .stream = s, .follow = text[@intCast(len)..][0..1], .rows = null, .start = len, .position = len + 1, .depth = 15 };
+    }
+    var failed: usize = 0;
+    while (true) : (failed += 1) {
+        gpu.fail_in = failed;
+        if (x.b.vtable.draft(x.b.ptr, &asks)) |_| break else |err| try t.expectEqual(error.NotReady, err);
+        try t.expectEqual(@as(usize, 0), gpu.uploads.items.len);
+        for (0..2) |i| try t.expectEqual(@as(usize, 0), x.lane(i).held_count);
+    }
+    try t.expect(failed > 20 and gpu.fail_in != null);
+    gpu.fail_in = null;
+    for (0..2) |i| try t.expect(x.lane(i).held_is_tree and x.lane(i).held_count == 15);
+}
+
 test "muse_glimmer paired trees: a round refused for its second window leaves both lanes and an unapplied keep alone" {
     const Bad = enum { stream, twice, held, outputs, wide, parents, orphan, positions, chain_positions, token, rows, context };
     var x: Round = undefined;

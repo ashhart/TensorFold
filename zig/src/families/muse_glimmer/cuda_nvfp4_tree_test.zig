@@ -25,7 +25,7 @@ pub const hidden = 64;
 pub const vocab = 251;
 const image align(8) = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
 pub const Format = enum { nvfp4, q4, exl3 };
-pub const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false };
+pub const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false, chains: bool = false, window: usize = window };
 
 pub fn config(format: Format) cfg_mod.Config {
     var c: cfg_mod.Config = .{
@@ -36,7 +36,7 @@ pub fn config(format: Format) cfg_mod.Config {
         .head_dim = 128,
         .intermediate = 128,
         .vocab = vocab,
-        .max_position = 4096,
+        .max_position = 8192,
         .sliding_window = window,
         .rms_norm_eps = 1e-5,
         .post_norm_eps = 1e-8,
@@ -84,6 +84,7 @@ pub const Rig = struct {
         r.nv_ops.lane = .{ .mod = mod, .fns = @splat(@splat(f)), .f32_fns = @splat(@splat(f)), .reduce = @splat(f), .half = @splat(@splat(@splat(f))), .many = @splat(f), .clusters = false };
         r.nv_ops.prompt = .{ .mod = mod, .fp4 = f, .fp8 = f, .fp4_f32 = f, .bf16 = f, .bf16_f32 = f, .lean = f, .lean_f32 = f, .lean_swiglu = f, .capability = 121, .sms = 20 };
         r.w = .{ .gpa = t.allocator, .config = config(o.format) };
+        r.w.config.sliding_window = @intCast(o.window);
         r.gpu.cfg = &r.w.config;
         const h = hidden;
         if (o.format == .nvfp4) {
@@ -139,6 +140,7 @@ pub const Rig = struct {
         r.dr.pair = if (o.shares) try pair.Pair.init(d, r.dr.c) else null;
         if (r.dr.pair) |p| {
             r.gpu.pair_in = p.sc.in_dev;
+            r.gpu.chains = o.chains;
             @memset(@as([*]u8, @ptrFromInt(p.buf.ptr))[0..p.buf.len], 0); // the assistant's kernels write nothing here
         }
         r.engine.drafter = &r.dr;
@@ -198,7 +200,13 @@ fn freeHeld(held: ?lanes.stream.Held) void {
 
 /// `prompt` and the model's own `more` tokens after it.
 pub fn serial(prompt: []const u32, more: usize) ![]u32 {
-    const c = config(.nvfp4);
+    return serialIn(window, prompt, more);
+}
+
+/// The same with sliding layers of `sliding` tokens.
+pub fn serialIn(sliding: usize, prompt: []const u32, more: usize) ![]u32 {
+    var c = config(.nvfp4);
+    c.sliding_window = sliding;
     const out = try t.allocator.alloc(u32, prompt.len + more);
     @memcpy(out[0..prompt.len], prompt);
     for (prompt.len..out.len) |i| out[i] = fake.nextToken(&c, out[0..i]);
