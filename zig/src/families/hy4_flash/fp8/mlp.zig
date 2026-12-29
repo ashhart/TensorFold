@@ -21,6 +21,7 @@ pub const Kernels = struct {
     lane: qmmf.Lane,
     fp8x: experts.Fp8Experts,
     fp4x: ?experts.Nvfp4Experts = null, // an NVFP4 build's routed experts; loaded for that build only
+    bf16x: ?experts.Bf16Experts = null, // a lossless BF16 build's routed experts; loaded for that build only
     plan_mod: cuda.Module, // experts.cu: the plan kernels
     router: grouped.Router,
     norms: cuda.norms.Norms,
@@ -36,6 +37,7 @@ pub const Kernels = struct {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         var k: Kernels = undefined;
         k.fp4x = null;
+        k.bf16x = null;
         k.lane = try qmmf.Lane.load(d, (try ctx.capability()) / 10);
         errdefer k.lane.unload();
         try k.lane.loadPrompt(d);
@@ -58,11 +60,15 @@ pub const Kernels = struct {
         errdefer k.act.unload();
         k.sum = try cuda.rank_scatter.RankScatter.load(d);
         errdefer k.sum.unload();
-        if (stored != .fp8) k.fp4x = try experts.Nvfp4Experts.load(d, @intCast(try ctx.attribute(.multiprocessor_count)));
+        const sms: usize = @intCast(try ctx.attribute(.multiprocessor_count));
+        if (stored == .nvfp4 or stored == .radix41) k.fp4x = try experts.Nvfp4Experts.load(d, sms);
+        errdefer if (k.fp4x) |*x| x.unload();
+        if (stored == .bf16) k.bf16x = try experts.Bf16Experts.load(d, sms);
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.bf16x) |*x| x.unload();
         if (k.fp4x) |*x| x.unload();
         k.sum.unload();
         k.act.unload();
@@ -246,7 +252,7 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     }
     if (prof) |p| p.mark(s, .moe_ds);
     const items = grouped.maxItems(pairs, c.experts, tile);
-    const gx: experts.Grouped = .{ .fp8g = &k.fp8x, .nvfp4 = if (k.fp4x) |*f| f else null };
+    const gx: experts.Grouped = .{ .fp8g = &k.fp8x, .nvfp4 = if (k.fp4x) |*f| f else null, .bf16 = if (k.bf16x) |*b| b else null };
     const up_in: experts.Rows = .{ .x = up_x, .stride = up_stride, .slots = c.top_k };
     const down_in: experts.Rows = .{ .x = x_.act, .stride = e.experts.width };
     if (prompt and e.experts.format == .nvfp4) {

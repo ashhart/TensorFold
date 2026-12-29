@@ -13,6 +13,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const fp8 = cuda.fp8;
 const qmmf = cuda.qmmf;
 const fx8 = cuda.experts.Fp8Experts;
+const fx16 = cuda.experts.Bf16Experts;
 const bfr = core.bf16_round;
 
 /// One rank of a tensor-parallel group: world 1, 2 or 4.
@@ -210,6 +211,43 @@ pub fn hostExperts(gpa: std.mem.Allocator, m: names.Moe, share: Share) !HostExpe
     return h;
 }
 
+/// Lossless BF16 experts packed into MMA fragment blocks for one rank's intermediate share.
+pub const HostBf16Experts = struct {
+    up: []u32, // [E][2][w/32][L/32][512]
+    down: []u32, // [E][L/32][w/32][512]
+
+    pub fn deinit(h: *HostBf16Experts, gpa: std.mem.Allocator) void {
+        gpa.free(h.up);
+        gpa.free(h.down);
+        h.* = undefined;
+    }
+};
+
+pub fn hostBf16Experts(gpa: std.mem.Allocator, m: names.Bf16Moe, share: Share) !HostBf16Experts {
+    const e = m.gate_up.dim(0);
+    const two = m.gate_up.dim(1);
+    const l = m.gate_up.dim(2);
+    const full = two / 2;
+    const w = share.len;
+    if (w == 0 or share.lo % 32 != 0 or w % 32 != 0 or share.lo + w > full or l % 32 != 0) return error.SplitNotOnBlocks;
+    if (m.down.dim(0) != e or m.down.dim(1) != l or m.down.dim(2) != full) return error.UnexpectedTensor;
+    const per = w * l / 2;
+    var h: HostBf16Experts = .{ .up = &.{}, .down = &.{} };
+    errdefer h.deinit(gpa);
+    h.up = try gpa.alloc(u32, e * 2 * per);
+    h.down = try gpa.alloc(u32, e * per);
+    const gu_stride = two * l * 2;
+    const dn_stride = l * full * 2;
+    for (0..e) |x| {
+        const gu = m.gate_up.bytes[x * gu_stride ..][0..gu_stride];
+        fx16.packOne(h.up[(2 * x) * per ..][0..per], gu, l, share.lo, 0, w, l);
+        fx16.packOne(h.up[(2 * x + 1) * per ..][0..per], gu, l, full + share.lo, 0, w, l);
+        const dn = m.down.bytes[x * dn_stride ..][0..dn_stride];
+        fx16.packOne(h.down[x * per ..][0..per], dn, full, 0, share.lo, l, w);
+    }
+    return h;
+}
+
 /// Device copies a rank's layers point into; freed together.
 pub const Weights = struct {
     gpa: std.mem.Allocator,
@@ -328,6 +366,52 @@ pub const Weights = struct {
                 .post_norm = try w.widen(m.post_norm),
                 .post_norm_bf16 = try w.upload(m.post_norm.bytes),
                 .body = .{ .dense = try w.ffn(m.gate, m.up, m.down, at) },
+            },
+            .moe_bf16 => |m| {
+                const share = try partition.expert(c, at.rank, at.world);
+                const ss = try partition.ffn(m.shared.gate.dim(0), at.rank, at.world);
+                const do_shard_ld = shard_replicated and at.world >= 2 and (c.latent % (64 * at.world) == 0);
+                const ld_part: Share = .{ .lo = at.rank * (c.latent / at.world), .len = c.latent / at.world };
+                const ds_part: ?qmmf.Weight = if (do_shard_ld)
+                    try w.projPin1(&.{
+                        .{ .p = .{ .bf16 = m.latent_down }, .rows = ld_part },
+                        .{ .p = .{ .bf16 = m.shared.gate }, .rows = ss },
+                        .{ .p = .{ .bf16 = m.shared.up }, .rows = ss },
+                    }, all)
+                else
+                    null;
+                var h = try hostBf16Experts(w.gpa, m, share);
+                defer h.deinit(w.gpa);
+                return .{
+                    .norm = try w.upload(l.post_attn_norm.bytes),
+                    .post_norm = try w.widen(m.shared.post_norm),
+                    .post_norm_bf16 = try w.upload(m.shared.post_norm.bytes),
+                    .body = .{ .moe = .{
+                        .router = try w.upload(m.router.bytes),
+                        .router_q = try w.proj(&.{.{ .p = .{ .bf16 = m.router }, .rows = .{ .lo = 0, .len = c.experts } }}, all),
+                        .bias = try w.upload(m.bias.bytes),
+                        .down_shared = try w.projPin1(&.{
+                            .{ .p = .{ .bf16 = m.latent_down }, .rows = .{ .lo = 0, .len = c.latent } },
+                            .{ .p = .{ .bf16 = m.shared.gate }, .rows = ss },
+                            .{ .p = .{ .bf16 = m.shared.up }, .rows = ss },
+                        }, all),
+                        .down_shared_part = ds_part,
+                        .ld_shards = if (do_shard_ld) at.world else 1,
+                        .latent_up = try w.projPin1(&.{.{ .p = .{ .bf16 = m.latent_up }, .rows = all }}, .{ .lo = 0, .len = c.latent }),
+                        .experts = .{
+                            .format = .bf16,
+                            .swiglu = true,
+                            .up = try w.upload(std.mem.sliceAsBytes(h.up)),
+                            .down = try w.upload(std.mem.sliceAsBytes(h.down)),
+                            .width = share.len,
+                            .dims = c.latent,
+                            .experts = c.experts,
+                            .limit = c.swiglu_limit,
+                        },
+                        .shared_down = try w.projPin1(&.{.{ .p = .{ .bf16 = m.shared.down }, .rows = .{ .lo = 0, .len = m.shared.down.dim(0) } }}, ss),
+                        .shared_width = ss.len,
+                    } },
+                };
             },
             .moe => |m| {
                 const share = try partition.expert(c, at.rank, at.world);

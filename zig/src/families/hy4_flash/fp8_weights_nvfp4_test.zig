@@ -63,3 +63,27 @@ test "the build's storage comes from hf_quant_config.json: absent is the FP8 rel
     try tmp.dir.writeFile(io, .{ .sub_path = "hf_quant_config.json", .data = "{\"quantization\":{\"quant_algo\":\"FP8\",\"group_size\":16}}" });
     try testing.expectError(error.UnsupportedHy4Quant, fp8_weights.Stored.read(testing.allocator, io, dir));
 }
+
+test "a lossless BF16 checkpoint maps its stacked BF16 routed experts and refuses FP8 map" {
+    const parsed = try tiny.release();
+    defer parsed.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try tiny.tinyText(a, parsed.value.text_config);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tiny.writeTinyAs(a, tmp, t, .none, .bf16);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"hy_v4_flash\",\"text_config\":{}}" });
+    const dir = try tiny.tmpPath(a, tmp);
+    try testing.expectEqual(fp8_weights.Stored.bf16, try fp8_weights.Stored.read(testing.allocator, io, dir));
+    var ck = try core.checkpoint.Checkpoint.openModel(testing.allocator, io, dir);
+    defer ck.close();
+    try testing.expectError(error.UnsupportedQuantization, fp8_weights.mapAs(testing.allocator, &ck, t, .fp8, null));
+    var why: core.modelopt.Why = .{};
+    var m = try fp8_weights.mapAs(testing.allocator, &ck, t, .bf16, &why);
+    defer m.deinit();
+    try testing.expect(m.layers[0].mlp == .dense and m.layers[1].mlp == .moe_bf16);
+    try testing.expectEqual(core.checkpoint.DType.bf16, m.layers[1].mlp.moe_bf16.gate_up.dtype);
+    try testing.expectEqual(core.checkpoint.DType.bf16, m.layers[2].engram.?.table.dtype);
+}

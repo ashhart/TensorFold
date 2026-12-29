@@ -321,9 +321,9 @@ fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stor
             try int(top, "dfly_num_hidden_layers", why) != 5 or
             !try flag(top, "dfly_enable_logit_correction", false))
             return error.UnsupportedQuantization;
-    } else if (stored == .nvfp4) {
+    } else if (stored == .nvfp4 or stored == .bf16) {
         if (q != null) {
-            why.set("an NVFP4 build (hf_quant_config.json) with a quantization_config in config.json: not a ModelOpt export", .{});
+            why.set("a {t} build with a quantization_config in config.json", .{stored});
             return error.UnsupportedQuantization;
         }
     } else if (!fp8 or !blocks) {
@@ -424,7 +424,7 @@ fn parseStored(allocator: std.mem.Allocator, json_text: []const u8, stored: Stor
         }
     }
     try engram(&c, text, why);
-    if (stored == .radix41) {
+    if (stored == .radix41 or (stored == .bf16 and string(top.get("dfly_mtp_fusion"), "fuse012"))) {
         // DFly2.1 has logit correction and fuse012. Never feed it to DFly2.
         c.dfly_layers = 0;
     } else try @import("dfly_config.zig").check(top, c, why);
