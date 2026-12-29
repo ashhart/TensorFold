@@ -1,4 +1,4 @@
-// FITQ 2.0 exact FP32 grouped MoE GEMV & epilogues; assemble after fitq2_decode.h.
+// FITQ 2.0 exact FP32 grouped MoE GEMV & epilogues; assemble after fitq2_decode header.
 #ifndef TF_FITQ2_MOE_GEMV_METAL
 #define TF_FITQ2_MOE_GEMV_METAL
 #pragma clang fp contract(off)
