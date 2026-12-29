@@ -133,3 +133,26 @@ test "empty and identical video aliases keep the token spelling protected and th
         }
     };
 }
+
+test "video parts: counted from the request, refused past two, and the template's placeholders checked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    var dummy: u8 = 0;
+    const offer: api.VideoOffer = .{ .prepare = noVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256 };
+    const v: api.Vision = .{ .ctx = &dummy, .prepare = noImage, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = offer };
+    const three = switch (try json.parseText(a,
+        \\[{"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}},
+        \\  {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}},
+        \\  {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}}]}]
+    )) {
+        .ok => |m| m,
+        .err => return error.TestUnexpectedResult,
+    };
+    try std.testing.expectError(error.Refused, images.expand(v, null, images.MarkText.text(), &cx, three, &[_]u32{ 8, 8, 8 }, 0));
+    try std.testing.expectEqualStrings("a request supports at most 2 videos", cx.message);
+    // a template that wrote fewer video placeholders than the request has parts is the server's fault
+    try std.testing.expectError(error.Refused, images.expand(v, null, images.MarkText.text(), &cx, three, &[_]u32{8}, 0));
+    try std.testing.expectEqual(@import("errors.zig").Kind.server, cx.kind);
+}

@@ -12,11 +12,12 @@ pub const Limits = struct {
     default_output_tokens: i64, // a request without max_tokens (--max-tokens): a default, not a limit
     tool_choice_required: bool, // checkFeatures: tool_choice "required" or a named function needs .structures
 
-    pub fn of(info: api.Info, default_max_tokens: i64) Limits {
+    pub fn of(info: api.Info, default_max_tokens: i64, video_available: bool) Limits {
         const v = info.vision;
+        const video = if (video_available and v != null) v.?.video else null;
         return .{
             .images = if (v) |x| x.max_images else null,
-            .videos = if (v) |x| if (x.video) |o| o.max_videos else null else null,
+            .videos = if (video) |o| o.max_videos else null,
             .context_window = info.context_window,
             .default_output_tokens = default_max_tokens,
             .tool_choice_required = info.capability(.structures),
@@ -64,10 +65,10 @@ fn count(w: *std.Io.Writer, n: ?u32) std.Io.Writer.Error!void {
 }
 
 test "request limits: a window's reply limit leaves the one-token prompt, and an unknown window lists none" {
-    const l: Limits = .of(.{ .context_window = 64 }, 16);
+    const l: Limits = .of(.{ .context_window = 64 }, 16, false);
     try std.testing.expectEqual(@as(?u32, 63), l.outputTokens());
     try std.testing.expectEqual(@as(?u32, null), l.images);
-    try std.testing.expectEqual(@as(?u32, null), Limits.of(.{}, 16).outputTokens());
+    try std.testing.expectEqual(@as(?u32, null), Limits.of(.{}, 16, false).outputTokens());
     var buf: [256]u8 = undefined;
     const line = try std.fmt.bufPrint(&buf, "{f}", .{l});
     try std.testing.expectEqualStrings("request limits: images none, videos none; context 64 tokens; reply at most 63 tokens (16 without max_tokens); tools accepted, tool_choice \"required\" refused", line);

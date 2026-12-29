@@ -37,6 +37,7 @@ pub const Media = struct {
     native_deepseek: bool = false,
     images: bool = false,
     videos: bool = false,
+    video_unavailable: ?[]const u8 = null,
     pdfs: bool = false,
     audio: bool = false,
     image_type: []const u8 = "image_url", // the part type the template reads (Vision.part_type)
@@ -168,7 +169,10 @@ pub fn normalizeWith(cx: *Cx, messages: ?Value, late_system: []const u8, needs_u
                     has_reference = true;
                     continue;
                 }
-                if (!std.mem.eql(u8, kind, "text") or fields.hasMedia(part)) return cx.refuse(if (media.audio) "content parts must be text, input_audio or audio_url; image and video inputs are unsupported" else if (media.videos) "content parts must be text, image_url or video_url; audio is unsupported" else if (images) "content parts must be text or image_url; audio and video inputs are unsupported" else "this server accepts text parts only; image, audio and video inputs are unsupported");
+                if (!std.mem.eql(u8, kind, "text") or fields.hasMedia(part)) {
+                    if (media.video_unavailable) |why| if (std.mem.eql(u8, kind, "video_url")) return cx.refuse(why);
+                    return cx.refuse(if (media.audio) "content parts must be text, input_audio or audio_url; image and video inputs are unsupported" else if (media.videos) "content parts must be text, image_url or video_url; audio is unsupported" else if (images) "content parts must be text or image_url; audio and video inputs are unsupported" else "this server accepts text parts only; image, audio and video inputs are unsupported");
+                }
                 const t = part.get("text") orelse return cx.refuse("a text content part must contain a text string");
                 if (t != .string) return cx.refuse("a text content part must contain a text string");
                 if (media.native_deepseek and part_index > 0) try text.appendSlice(cx.a, "\n\n");

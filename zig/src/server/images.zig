@@ -9,6 +9,7 @@ const media_fetch = @import("media_fetch.zig");
 const videos = @import("videos.zig");
 const image_key = @import("image_key.zig");
 const image_pieces = @import("image_pieces.zig");
+const layout = @import("image_layout.zig");
 const Value = json.Value;
 const Cx = errors.Cx;
 
@@ -229,7 +230,8 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
     var n_images: usize = 0;
     for (ps) |p| n_images += @intFromBool(!p.video);
     const n_videos = ps.len - n_images;
-    const video_token: ?u32 = if (v.video) |o| o.video_token else null;
+    const video_token = api.VideoOffer.separateToken(v.video);
+    const sequence = n_videos > 0 and v.video != null and video_token == null;
     // the template's placeholders alone, one per part (request text cannot match a marker)
     var marks: usize = 0;
     var video_marks: usize = 0;
@@ -237,10 +239,14 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
         marks += @intFromBool(t == v.image_token);
         video_marks += @intFromBool(video_token != null and t == video_token.?);
     }
-    // none at all: the template has no image path (it swaps media parts for text), a configuration problem
-    if (marks == 0 and n_images > 0) return cx.fail(.server, "the chat template wrote no image placeholder for {d} image part{s}; a template that turns media parts into text has no image path: serve with --chat-template naming one that writes the image token", .{ n_images, if (n_images == 1) "" else "s" });
-    if (marks != n_images) return cx.fail(.server, "the chat template wrote {d} image placeholders for {d} image parts", .{ marks, n_images });
-    if (video_marks != n_videos) return cx.fail(.server, "the chat template wrote {d} video placeholders for {d} video parts", .{ video_marks, n_videos });
+    if (sequence) {
+        if (marks != ps.len) return cx.fail(.server, "the chat template wrote {d} image placeholders for {d} image and video parts", .{ marks, ps.len });
+    } else {
+        // none at all: the template has no image path (it swaps media parts for text), a configuration problem
+        if (marks == 0 and n_images > 0) return cx.fail(.server, "the chat template wrote no image placeholder for {d} image part{s}; a template that turns media parts into text has no image path: serve with --chat-template naming one that writes the image token", .{ n_images, if (n_images == 1) "" else "s" });
+        if (marks != n_images) return cx.fail(.server, "the chat template wrote {d} image placeholders for {d} image parts", .{ marks, n_images });
+        if (video_marks != n_videos) return cx.fail(.server, "the chat template wrote {d} video placeholders for {d} video parts", .{ video_marks, n_videos });
+    }
     if (ps.len == 0) return null;
     if (n_images > v.max_images) return cx.refuse(try std.fmt.allocPrint(cx.a, "a request may hold at most {d} images (--vision-max-images); it has {d}", .{ v.max_images, n_images }));
     if (v.video) |o| if (n_videos > o.max_videos) return cx.refuse(try std.fmt.allocPrint(cx.a, "a request supports at most {d} videos", .{o.max_videos}));
@@ -293,6 +299,12 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
         frames[i] = prepared[i].frame;
     }
+    return try placeParts(v, text, cx, ids, history_len, ps, prepared, clips, frames);
+}
+
+fn placeParts(v: api.Vision, text: model_text.Text, cx: *Cx, ids: []const u32, history_len: usize, ps: []const Part, prepared: []const api.PreparedImage, clips: []const api.PreparedVideo, frames: []const ?api.Size) errors.Refused!Expanded {
+    const as_images = if (v.video) |o| o.as_images else false;
+    const video_token = api.VideoOffer.separateToken(v.video);
     var out_ids: std.ArrayList(u32) = .empty;
     var key: std.ArrayList(u32) = .empty;
     var imgs: std.ArrayList(api.Image) = .empty;
@@ -309,14 +321,17 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
             if (src < history_len) hist -= 1;
             continue;
         };
-        if (t == v.image_token and prepared[k].pieces.len > 0) {
+        if (as_images and t == v.image_token and ps[k + kv].video) {
+            try layout.placeClip(cx, text, &out_ids, &key, &imgs, t, clips[kv]);
+            kv += 1;
+        } else if (t == v.image_token and prepared[k].pieces.len > 0) {
             try image_pieces.place(cx.a, &out_ids, &key, &imgs, t, prepared[k]);
             k += 1;
         } else if (t == v.image_token) {
             const img = prepared[k];
             k += 1;
             if (v.wrap) |w| try both(cx.a, &out_ids, &key, w[0]);
-            try placeImage(cx.a, &out_ids, &key, &imgs, t, img, v.wrap != null or (src > 0 and image_key.isMarker(v, ids[src - 1])));
+            try layout.placeImage(cx.a, &out_ids, &key, &imgs, t, img, v.wrap != null or (src > 0 and image_key.isMarker(v, ids[src - 1])));
             if (v.wrap) |w| { // the server's own wrapper closes the image: its word carries the identity's other half
                 try out_ids.append(cx.a, w[1]);
                 try key.append(cx.a, image_key.close(img.hash));
@@ -334,7 +349,7 @@ pub fn expandWithLimits(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Tex
                 if (clip.labels.len == 0 and o.time_first != null) try appendTime(cx, text, &out_ids, &key, secs, true);
                 try out_ids.append(cx.a, o.group_open);
                 try key.append(cx.a, o.group_open);
-                try placeImage(cx.a, &out_ids, &key, &imgs, o.time_first orelse v.image_token, g, true);
+                try layout.placeImage(cx.a, &out_ids, &key, &imgs, o.time_first orelse v.image_token, g, true);
                 try out_ids.append(cx.a, o.group_close);
                 try key.append(cx.a, image_key.close(g.hash));
                 if (clip.labels.len > 0) continue;
@@ -364,39 +379,6 @@ fn appendTime(cx: *Cx, text: model_text.Text, ids: *std.ArrayList(u32), key: *st
 pub fn both(a: std.mem.Allocator, ids: *std.ArrayList(u32), key: *std.ArrayList(u32), t: u32) !void {
     try ids.append(a, t);
     try key.append(a, t);
-}
-
-/// Appends one image's rows, its engine entry and its cache words; `named`: the word before them is its marker's.
-fn placeImage(a: std.mem.Allocator, ids: *std.ArrayList(u32), key: *std.ArrayList(u32), imgs: *std.ArrayList(api.Image), token: u32, img: api.PreparedImage, named: bool) !void {
-    if (named) key.items[key.items.len - 1] = image_key.open(img.hash);
-    try imgs.append(a, .{ .pixels = img.pixels, .gh = img.gh, .gw = img.gw, .at = @intCast(ids.items.len), .tokens = img.tokens, .content_size = img.content_size, .hash = img.hash });
-    for (0..img.tokens) |j| {
-        try ids.append(a, token);
-        try key.append(a, image_key.row(img.hash, j));
-    }
-}
-
-test "data URLs decode; remote URLs are refused" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var cx: Cx = .{ .a = arena.allocator() };
-    try std.testing.expectEqualStrings("hi!", try dataBytes(&cx, "data:image/png;base64,aGkh"));
-    try std.testing.expectEqualStrings("a b", try dataBytes(&cx, "data:text/plain,a%20b"));
-    try std.testing.expectError(error.Refused, dataBytes(&cx, "data:image/png;base64,***"));
-    // without --vision-urls an https URL is refused with the flag's name; other schemes always
-    const never: std.Io.Timestamp = .{ .nanoseconds = 0 };
-    try std.testing.expectError(error.Refused, sourceBytes(&cx, null, "https://example.com/x.png", .{}, 0, never));
-    try std.testing.expectEqualStrings("image URLs are off on this server; send the image as a data URL, or start the server with --vision-urls", cx.message);
-    for ([_][]const u8{ "http://example.com/x.png", "ftp://example.com/x.png", "HTTPS://example.com/x.png", "file:///etc/passwd" }) |u| {
-        try std.testing.expectError(error.Refused, sourceBytes(&cx, null, u, .{}, 0, never));
-        try std.testing.expectEqualStrings("images require data URLs or public HTTPS URLs", cx.message);
-    }
-    // chat's limits keep images.py's words: 3 bytes past the 2 left of the request's 20 MB
-    try std.testing.expectError(error.Refused, sourceBytes(&cx, null, "data:,abc", .{}, max_request_bytes - 2, never));
-    try std.testing.expectEqualStrings("the request's images exceed 20 MB encoded", cx.message);
-    // a route with its own limits is told which limit it crossed
-    try std.testing.expectError(error.Refused, sourceBytes(&cx, null, "data:,abc", .{ .each = 2, .total = 32 << 20 }, 0, never));
-    try std.testing.expectEqualStrings("image is empty or exceeds the encoded byte limit of 2 bytes", cx.message);
 }
 
 fn fakePrepare(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
@@ -443,7 +425,7 @@ test "a picture between the template's markers keeps them when video groups repl
     const a = arena.allocator();
     var cx: Cx = .{ .a = a };
     var dummy: u8 = 0;
-    const qwen: api.VideoOffer = .{ .prepare = fakeVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256, .groups_replace_markers = true };
+    const qwen: api.VideoOffer = .{ .prepare = noVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256, .groups_replace_markers = true };
     var v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = qwen };
     const msgs = switch (try json.parseText(a,
         \\[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,%FF%D8%FFab"}}, {"type": "text", "text": "x"}]}]
@@ -561,40 +543,53 @@ pub const MarkText = @import("mark_text.zig").MarkText;
 test {
     _ = @import("images_sniff_test.zig");
 }
-fn fakeVideo(ctx: *anyopaque, a: std.mem.Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
-    _ = ctx;
-    _ = max_frames;
-    _ = max_tokens;
-    // the test's videos: one group a 10 frames, 2 tokens a group, each group 0.5 s after the last
-    const n: usize = @intCast(src.frames / 10);
-    const groups = try a.alloc(api.PreparedImage, n);
-    const times = try a.alloc(f64, n);
-    for (groups, times, 0..) |*g, *t, i| {
-        g.* = .{ .pixels = try a.alloc(f32, 0), .gh = 2, .gw = 4, .tokens = 2, .hash = 100 + i };
-        t.* = @as(f64, @floatFromInt(i)) * 0.5;
-    }
-    return .{ .groups = groups, .times = times };
+fn noVideo(_: *anyopaque, _: std.mem.Allocator, _: api.VideoSource, _: u32, _: u32) anyerror!api.PreparedVideo {
+    return error.UnexpectedVideoDecode;
 }
 
-test "video parts: counted from the request, refused past two, and the template's placeholders checked" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+test "DeepSeek chat: image placeholders place stills and labeled clips in part order" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var cx: Cx = .{ .a = a };
     var dummy: u8 = 0;
-    const offer: api.VideoOffer = .{ .prepare = fakeVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256 };
-    const v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = offer };
-    const three = switch (try json.parseText(a,
-        \\[{"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}},
-        \\  {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}},
-        \\  {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,YQ=="}}]}]
-    )) {
-        .ok => |m| m,
-        .err => return error.TestUnexpectedResult,
-    };
-    try std.testing.expectError(error.Refused, expand(v, null, MarkText.text(), &cx, three, &[_]u32{ 8, 8, 8 }, 0));
-    try std.testing.expectEqualStrings("a request supports at most 2 videos", cx.message);
-    // a template that wrote fewer video placeholders than the request has parts is the server's fault
-    try std.testing.expectError(error.Refused, expand(v, null, MarkText.text(), &cx, three, &[_]u32{8}, 0));
-    try std.testing.expectEqual(errors.Kind.server, cx.kind);
+    const v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 2, .video = .{ .prepare = noVideo, .as_images = true, .video_token = 9, .group_open = 0, .group_close = 0, .video_tokens = 64, .max_videos = 2, .max_frames = 16 } };
+    const messages = (try json.parseText(a,
+        \\[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:,A"}},
+        \\ {"type":"video_url","video_url":{"url":"data:,1"}},{"type":"video_url","video_url":{"url":"data:,2"}},
+        \\ {"type":"image_url","image_url":{"url":"data:,B"}}]}]
+    )).ok;
+    const ps = try parts(&cx, messages, v.part_type);
+    const stills = [_]api.PreparedImage{ try fakePrepare(&dummy, a, "...A", 64), try fakePrepare(&dummy, a, "...B", 64) };
+    var groups = [_]api.PreparedImage{ try fakePrepare(&dummy, a, "...1", 64), try fakePrepare(&dummy, a, "...2", 64), try fakePrepare(&dummy, a, "...3", 64) };
+    var times = [_]f64{ 0, 1.25, 0 };
+    const first = "\nFrame at 0.000 seconds: ";
+    const second = "\nFrame at 1.250 seconds: ";
+    const clips = [_]api.PreparedVideo{ .{ .groups = groups[0..2], .times = times[0..2], .labels = &.{ first, second } }, .{ .groups = groups[2..], .times = times[2..], .labels = &.{first} } };
+    const text = MarkText.text();
+    const open = try text.encodePlain(a, "\nVideo start:" ++ first);
+    const next = try text.encodePlain(a, second);
+    const shut = try text.encodePlain(a, "\nEnd of video.\n");
+    const want = try std.mem.concat(a, u32, &.{ &.{9}, open, &.{9}, next, &.{9}, shut, &.{42}, open, &.{9}, shut, &.{9} });
+    const ids = &[_]u32{ 9, 9, 42, 9, 9 };
+    const expanded = try placeParts(v, text, &cx, ids, 2, ps, &stills, &clips, &.{});
+    try t.expectEqualSlices(u32, want, expanded.ids);
+    try t.expectEqual(3 + open.len + next.len + shut.len, expanded.history_len);
+    const key = try a.dupe(u32, want);
+    try t.expectEqual(@as(usize, 5), expanded.images.len);
+    var k: usize = 0;
+    for (want, 0..) |token, pos| {
+        if (token != v.image_token) continue;
+        const tag = "A123B"[k];
+        try t.expectEqual(@as(u64, tag), expanded.images[k].hash);
+        try t.expectEqual(@as(u32, @intCast(pos)), expanded.images[k].at);
+        key[pos] = image_key.row(tag, 0);
+        k += 1;
+    }
+    try t.expectEqualSlices(u32, key, expanded.cache_key);
+    groups[1].hash = '4';
+    const changed = try placeParts(v, text, &cx, ids, 2, ps, &stills, &clips, &.{});
+    try t.expectEqualSlices(u32, expanded.ids, changed.ids);
+    try t.expect(!std.mem.eql(u32, expanded.cache_key, changed.cache_key));
 }

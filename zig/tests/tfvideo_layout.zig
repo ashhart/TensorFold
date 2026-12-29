@@ -21,9 +21,20 @@ pub fn main(init: std.process.Init) !void {
     }
     try std.testing.expectEqualStrings("9.0.2", video.version() orelse return error.NoLibrary);
     try std.testing.expectError(error.Invalid, video.Video.open("invalid"));
+    const limits: video.DecodeLimits = .{ .side = 1920, .pixels = 2073600, .packets = 1024 };
+    try std.testing.expectEqual(!old_library, video.boundedAvailable());
+    if (old_library) {
+        try std.testing.expectError(error.NoBoundedDecoder, video.Video.openBounded("stub", limits));
+    } else {
+        const bounded = try video.Video.openBounded("stub", limits);
+        defer bounded.close();
+        try std.testing.expectEqualSlices(f64, &.{0}, bounded.times);
+        try std.testing.expectError(error.VideoWorkLimit, video.Video.openBounded("stub", .{ .side = 1, .pixels = 1, .packets = 1 }));
+    }
     var v = try video.Video.open("stub");
     defer v.close();
     try std.testing.expectEqual(@as(i64, 1), v.info.frames);
+    try std.testing.expectEqual(@as(usize, 0), v.times.len);
     const Sink = struct {
         seen: bool = false,
         pub fn take(s: *@This(), k: usize, rgb: []const u8, width: usize, height: usize, stride: usize) !void {

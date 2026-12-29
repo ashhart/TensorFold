@@ -131,6 +131,40 @@ test "model discovery input types: a video_url part to a model that takes no vid
     _ = try messages.normalizeWith(&cx, body, "system", false, srv.media());
 }
 
+test "model discovery input types: DeepSeek video limits and refusals follow availability" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = (try json.parse(a,
+        \\[{"role":"user","content":[{"type":"video_url","video_url":{"url":"data:video/mp4;base64,YQ=="}}]}]
+    )).ok;
+    var v = offer(true);
+    v.video.?.as_images = true;
+    v.video.?.video_token = v.image_token;
+    const Case = struct { native_template: bool, decoder: bool, refusal: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .native_template = false, .decoder = false, .refusal = "DeepSeek video input requires the native chat template" },
+        .{ .native_template = true, .decoder = false, .refusal = @import("videos.zig").bounded_missing },
+        .{ .native_template = true, .decoder = true, .refusal = null },
+    };
+    for (cases) |c| {
+        var srv = server(v, c.decoder);
+        srv.text.native_deepseek = c.native_template;
+        for (try listed(a, &srv)) |model| {
+            const limit = model.get("capabilities").?.get("limits").?.get("max_videos_per_request").?;
+            if (c.decoder) try t.expectEqual(@as(?i64, 2), limit.int64()) else try t.expect(limit == .null);
+        }
+        var cx: Cx = .{ .a = a };
+        if (c.refusal) |why| {
+            try t.expectError(error.Refused, messages.normalizeWith(&cx, body, "system", false, srv.media()));
+            try t.expectEqual(@as(u16, 400), cx.status());
+            try t.expectEqualStrings(why, cx.message);
+        } else {
+            _ = try messages.normalizeWith(&cx, body, "system", false, srv.media());
+        }
+    }
+}
+
 test "model discovery input types: a video the decoder library cannot open is a 400 that names it, not a 500" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

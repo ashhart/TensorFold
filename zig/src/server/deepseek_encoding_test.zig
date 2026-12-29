@@ -141,3 +141,58 @@ test "DeepSeek chat: image expansion follows sorted tool blocks across interveni
     const unchanged = (try @import("images.zig").expand(vision, null, generic, &cx, msgs, ids, 0)).?;
     for (unchanged.images, "BUA") |image, tag| try t.expectEqual(@as(u64, tag), image.hash);
 }
+
+test "DeepSeek chat: native media markers preserve literal text and videos require valid inline URLs" {
+    const api = @import("engine_api");
+    const images = @import("images.zig");
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try fixture(a);
+    defer tmp.deinit();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(a, t.io, tmp.path, null, a, &problem);
+    defer hf.deinit();
+    const text = hf.text();
+    const msgs = try value(a,
+        \\[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:,%FF%D8%FFA"}},
+        \\ {"type":"text","text":"typed <｜deepseek_image｜> and <video>"},
+        \\ {"type":"video_url","video_url":{"url":"https://example.invalid/clip.mp4"}},
+        \\ {"type":"video_url","video_url":{"url":"data:video/mp4;base64,YQ=="}},
+        \\ {"type":"image_url","image_url":{"url":"data:,%FF%D8%FFB"}}]}]
+    );
+    const Forms = struct {
+        fn noVideo(_: *anyopaque, _: std.mem.Allocator, _: api.VideoSource, _: u32, _: u32) anyerror!api.PreparedVideo {
+            return error.UnexpectedDecode;
+        }
+        fn noFetch(_: ?*anyopaque, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: std.Io.Timestamp, _: []const []const u8, _: *@import("media_fetch.zig").Failure) @import("media_fetch.zig").Error![]const u8 {
+            unreachable;
+        }
+    };
+    const rendered = try text.render(a, msgs, .{ .images = true, .video_as_images = true }, &problem);
+    const literal = "typed <｜deepseek_image｜> and <video>";
+    const at = std.mem.indexOf(u8, rendered.text, literal).?;
+    try t.expect(!rendered.isTemplate(at, at + literal.len));
+    const ids = try rendered.encode(text, a, &problem);
+    var dummy: u8 = 0;
+    const image_id = text.tokenId("<｜deepseek_image｜>").?;
+    const vision: api.Vision = .{ .ctx = &dummy, .prepare = taggedImage, .image_token = image_id, .image_tokens = 64, .max_images = 2, .video = .{
+        .prepare = Forms.noVideo,
+        .video_token = image_id,
+        .group_open = 0,
+        .group_close = 0,
+        .as_images = true,
+        .video_tokens = 64,
+        .max_videos = 2,
+        .max_frames = 16,
+    } };
+    try t.expectEqual(@as(?u32, null), @import("vision_markers.zig").firstUnsafe(text, vision));
+    try t.expectEqual(@as(usize, 4), std.mem.count(u32, ids, &.{image_id}));
+    var cx: @import("errors.zig").Cx = .{ .a = a };
+    try t.expectError(error.Refused, images.expand(vision, .{ .io = t.io, .get = Forms.noFetch }, text, &cx, msgs, ids, 0));
+    try t.expectEqualStrings("this model's videos require inline data URLs", cx.message);
+    const url = msgs.array[0].get("content").?.array[2].get("video_url").?.object;
+    try url.put(a, "url", .{ .string = "data:video/mp4;base64,***" });
+    try t.expectError(error.Refused, images.expand(vision, null, text, &cx, msgs, ids, 0));
+    try t.expectEqualStrings("invalid video data URL encoding", cx.message);
+}

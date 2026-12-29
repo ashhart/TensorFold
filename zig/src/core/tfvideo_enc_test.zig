@@ -104,4 +104,47 @@ test "encoder: RGB24 frames round-trip through the decoder with BT.709 metadata"
     var sink: Sink = .{};
     try video.frames(&.{0}, &sink);
     try std.testing.expectEqual(@as(usize, 1), sink.seen);
+
+    if (!tfvideo.boundedAvailable() or std.mem.indexOf(u8, bytes, "avcC") == null) return;
+    const bounded = try tfvideo.Video.openBounded(bytes, tfvideo.sequence_limits);
+    defer bounded.close();
+    try std.testing.expectEqual(@as(usize, frames), bounded.times.len);
+    try std.testing.expect(bounded.times[frames - 1] < 0.25);
+    sink.seen = 0;
+    try bounded.frames(&.{0}, &sink);
+    try std.testing.expectEqual(@as(usize, 1), sink.seen);
+
+    const tail = try lastMp4SampleOffset(bytes, frames);
+    const damaged = try std.testing.allocator.dupe(u8, bytes);
+    defer std.testing.allocator.free(damaged);
+    // Break the last AVC packet's NAL length without changing the container's timeline.
+    std.mem.writeInt(u32, damaged[tail..][0..4], 0x7fff_ffff, .big);
+    const bad = try tfvideo.Video.openBounded(damaged, tfvideo.sequence_limits);
+    defer bad.close();
+    try std.testing.expectEqualSlices(f64, bounded.times, bad.times);
+    sink.seen = 0;
+    bad.frames(&.{0}, &sink) catch |err| {
+        try std.testing.expect(err == error.Decode or err == error.VideoTiming);
+        try std.testing.expectEqual(@as(usize, 1), sink.seen);
+        return;
+    };
+    return error.TestUnexpectedResult;
+}
+
+// The generated MP4 has one track with its last sample at the end of the media data box.
+fn lastMp4SampleOffset(bytes: []const u8, frames: usize) !usize {
+    const mdat = std.mem.indexOf(u8, bytes, "mdat") orelse return error.TestUnexpectedResult;
+    const stsz = std.mem.lastIndexOf(u8, bytes, "stsz") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(mdat >= 4 and stsz + 16 <= bytes.len);
+    const end = mdat - 4 + @as(usize, std.mem.readInt(u32, bytes[mdat - 4 ..][0..4], .big));
+    try std.testing.expect(end > mdat + 4 and end <= stsz);
+    try std.testing.expectEqual(frames, @as(usize, std.mem.readInt(u32, bytes[stsz + 12 ..][0..4], .big)));
+    var size: usize = std.mem.readInt(u32, bytes[stsz + 8 ..][0..4], .big);
+    if (size == 0) {
+        const off = stsz + 16 + (frames - 1) * 4;
+        try std.testing.expect(off + 4 <= bytes.len);
+        size = std.mem.readInt(u32, bytes[off..][0..4], .big);
+    }
+    try std.testing.expect(size >= 4 and size <= end - mdat - 4);
+    return end - size;
 }
