@@ -100,6 +100,7 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     store.reservation_guard.?.promise = &job.cache_promise;
     defer store.reservation_guard = before;
     errdefer job.cache_promise = .{};
+    errdefer job.fork = .{};
     const r = job.request;
     const previous_salt = store.salt;
     store.salt = r.cacheSalt();
@@ -118,6 +119,7 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const query = try media.query(h.gpa, r.images, r.audios);
     defer media.release(h.gpa, query, r.audios);
     const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), query, job.frame);
+    job.fork = out.fork;
     if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
     return out;
 }
@@ -227,6 +229,14 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
         return;
     };
     defer media.release(h.gpa, query, job.request.audios);
+    const previous_fork_at = store.active_fork_at;
+    const previous_fork_key = store.active_fork_key;
+    store.active_fork_at = job.fork.at;
+    store.active_fork_key = job.fork.key;
+    defer {
+        store.active_fork_at = previous_fork_at;
+        store.active_fork_key = previous_fork_key;
+    }
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), query, job.frame);
     if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;
