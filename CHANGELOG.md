@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ling(cuda): add Ling-3.3-flash CSA sparse attention, FP8 block-128, 1M context, and TP=2 (#11920).
+
 - Qwen4-35B-A3B: Faster prompt reads on M5 Max (Metal) (#7853). Thanks to @ajensenwaud.
 
 - hip: bit-exact 12-bit exponent-LUT BF16 Split-K FlashDecode (with compact raw fallback) (#12286). Thanks to @discochuck.
