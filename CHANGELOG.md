@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: wait for the KV spill disk-worker lock in spill tests (#12463).
+
 - inkling2(cuda): reuse non-overlapping forward scratch buffers in a single arena (#12419).
 
 - **Qwen4 CUDA:** Add 0-ULP wide GDN recurrence, 4-CTA HC writeback-norm, fused conv save, and 128-wide prompt kernels (#11595).
