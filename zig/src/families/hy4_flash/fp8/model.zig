@@ -262,7 +262,7 @@ pub const Model = struct {
                 dropCheckpointCache(&ck);
                 ck.close();
             }
-            const stored = try names.storedFor(gpa, io, dir, &ck, text_cfg, k.layer.mlp.fp4x != null);
+            const stored = try names.storedFor(gpa, io, dir, &ck, text_cfg, k.layer.mlp.fp4x != null, k.layer.mlp.bf16x != null);
             head = try cuda_head.Head.load(d, try names.topAs(&ck, text_cfg, stored), c, opts.at);
             errdefer head.deinit();
             // TF_HY4_SHARD_REP=0 keeps qkv_a and latent_down whole on every rank (on: world 4 gains 0.96 ms a token)
@@ -282,7 +282,7 @@ pub const Model = struct {
                     n_eng += 1;
                 }
                 loaded_layers = l_idx + 1;
-                if (loaded_layers % 4 == 0) dropCheckpointCache(&ck);
+                if (stored == .bf16 or loaded_layers % 4 == 0) dropCheckpointCache(&ck);
             }
             if (c.dfly_layers != 0 and try cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
                 dfly_w = try cuda_dfly.Weights.load(gpa, d, &ck, c, opts.at);

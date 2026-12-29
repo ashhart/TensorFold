@@ -12,11 +12,11 @@ constexpr int WV = 4;  // uint4 a lane a block
 __device__ __forceinline__ uint4 ld_w(const uint4* p) { return tf_common::ld_nc(p); }
 
 // RT row tiles of 16 pairs share each block's fragments; a unit is one item's 32-column block.
-template <int EPI, int RT, int WARPS>
+template <int EPI, int RT, int WARPS, bool HAS_LIMIT = false>
 __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_stride, int slots,
                                      const uint4* __restrict__ W, int KG, int NB, const int* __restrict__ items,
                                      const int* __restrict__ counts, const int* __restrict__ members,
-                                     void* __restrict__ out, int N, int skip) {
+                                     void* __restrict__ out, int N, int skip, float limit = 0.f) {
   const int lane = threadIdx.x & 31, gq = lane >> 2, t = lane & 3;
   const int units = __ldg(counts) * NB;
   constexpr int M = EPI == 2 ? 2 : 1;
@@ -72,7 +72,8 @@ __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_
       }
 #pragma unroll
       for (int r = 0; r < RT; ++r)
-        epilogue<EPI, M, RT>(acc, r, out, N, cb * COLS + 2 * t, pr[r][0], pr[r][1], v[r][0], v[r][1], 0.f);
+        epilogue<EPI, M, RT>(acc, r, out, N, cb * COLS + 2 * t, pr[r][0], pr[r][1], v[r][0], v[r][1],
+                             HAS_LIMIT ? limit : 0.f);
     }
   }
 }
@@ -95,6 +96,17 @@ TF_BF16_EXPERTS(tf_bf16_experts_prompt_down_f32, 0, 4, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_prompt_down_bf16, 3, 4, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_swiglu, 2, 1, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_prompt_swiglu, 2, 4, 4)
+
+#define TF_BF16_EXPERTS_LIM(NAME, EPI, RT, WARPS)                                                                     \
+  extern "C" __global__ void __launch_bounds__(WARPS * 32)                                                            \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint4* __restrict__ W, int KG, int NB, \
+           const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,            \
+           void* __restrict__ out, int N, float limit, int skip) {                                                    \
+    tf_bf16_experts::body<EPI, RT, WARPS, true>(X, x_stride, slots, W, KG, NB, items, counts, members, out, N, skip,  \
+                                                limit);                                                               \
+  }
+TF_BF16_EXPERTS_LIM(tf_bf16_experts_swiglu_lim, 2, 1, 4)
+TF_BF16_EXPERTS_LIM(tf_bf16_experts_prompt_swiglu_lim, 2, 4, 4)
 
 // The repack, one thread a uint4: matrix e's [k][n] (in_out, x @ W) or [n][k] (nn.Linear) rows into its blocks.
 extern "C" __global__ void tf_bf16_experts_pack(const __nv_bfloat16* __restrict__ src, long long e_stride, int ld,

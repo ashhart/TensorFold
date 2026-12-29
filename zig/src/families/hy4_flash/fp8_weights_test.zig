@@ -95,7 +95,7 @@ pub fn writeTinyAs(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, ba
     if (bad == .extra_tensor) try f.add("BF16", &.{2}, "model.layers.0.self_attn.q_norm.weight", .{});
     for (0..t.num_hidden_layers) |i| {
         const h = t.headShape(@intCast(i));
-        const q = i > 0 and !nv;
+        const q = i > 0 and stored == .fp8;
         for ([_][]const u8{ "input_layernorm", "post_attention_layernorm" }) |n| try f.add("BF16", &.{d}, "model.layers.{d}.{s}.weight", .{ i, n });
         for ([_][]const u8{ "hc_attn_layer", "hc_mlp_layer" }) |s| {
             try f.add("F32", &.{ 2 * m, m * d }, "model.layers.{d}.{s}.hc_pre.hc_fn", .{ i, s });
@@ -166,10 +166,15 @@ pub fn writeTinyAs(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, ba
             try f.add("F32", &.{e}, p ++ "gate.e_score_correction_bias", .{i});
             try f.add("BF16", &.{ l, d }, p ++ "routed_expert_down_proj.weight", .{i});
             try f.add("BF16", &.{ d, l }, p ++ "routed_expert_up_proj.weight", .{i});
-            try f.add("F8_E4M3", &.{ e, 2 * w, l }, p ++ "experts.gate_up_proj", .{i});
-            try f.add("BF16", &.{ e, 2 * w / 128, l / 128 }, p ++ "experts.gate_up_proj_scale_inv", .{i});
-            try f.add("F8_E4M3", &.{ e, l, w }, p ++ "experts.down_proj", .{i});
-            try f.add("BF16", &.{ e, l / 128, w / 128 }, p ++ "experts.down_proj_scale_inv", .{i});
+            if (stored == .bf16) {
+                try f.add("BF16", &.{ e, 2 * w, l }, p ++ "experts.gate_up_proj", .{i});
+                try f.add("BF16", &.{ e, l, w }, p ++ "experts.down_proj", .{i});
+            } else {
+                try f.add("F8_E4M3", &.{ e, 2 * w, l }, p ++ "experts.gate_up_proj", .{i});
+                try f.add("BF16", &.{ e, 2 * w / 128, l / 128 }, p ++ "experts.gate_up_proj_scale_inv", .{i});
+                try f.add("F8_E4M3", &.{ e, l, w }, p ++ "experts.down_proj", .{i});
+                try f.add("BF16", &.{ e, l / 128, w / 128 }, p ++ "experts.down_proj_scale_inv", .{i});
+            }
             try f.add("BF16", &.{ w, d }, p ++ "shared_experts.gate_proj.weight", .{i});
             try f.add("BF16", &.{ w, d }, p ++ "shared_experts.up_proj.weight", .{i});
             try f.add("BF16", &.{ d, w }, p ++ "shared_experts.down_proj.weight", .{i});

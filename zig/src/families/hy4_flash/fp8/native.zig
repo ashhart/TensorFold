@@ -17,7 +17,7 @@ const cvis = @import("vision.zig");
 const kp = core.kv_prompts;
 
 pub const model_type = "hy_v4_flash";
-pub const formats: []const []const u8 = &.{ "fp8-block128", "modelopt-nvfp4" };
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "modelopt-nvfp4" };
 pub const default_context: i64 = 32768;
 pub const default_image_tokens: u32 = 4224;
 pub const max_segments: u32 = 1;
@@ -89,7 +89,8 @@ pub fn admit(sm: u32, world: usize, rank: usize) !void {
 pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, _: bool) !u64 {
     if (world != 1 and world != 2 and world != 4) return error.Hy4UnsupportedWorld;
     if (rank >= world) return error.BadRank;
-    const c = config.Config.read(gpa, io, dir) catch return 0;
+    var c = config.Config.read(gpa, io, dir) catch return 0;
+    c.layers = knobs.parseLayersLimit(c.layers) catch c.layers;
     const stored = memory.Stored.read(gpa, io, dir) catch return 0;
     const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_, stored) catch return 0;
     const mode = knobs.parseEngramMode() catch .nvme;
