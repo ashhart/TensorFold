@@ -527,3 +527,65 @@ test "Snapshot eviction & budget accounting: bound scales monotonically with con
     try std.testing.expect(b_2k >= b_no_dr + raw_df_2k);
     try std.testing.expect(b_2k < b_no_dr + raw_df_2k + 64 * 1024);
 }
+
+test "Snapshot restore: exact [0, len] chunk span checks and late drafter failure invalidates slot" {
+    const a = std.testing.allocator;
+    const c = Config{ .layers = 4, .full_count = 1, .sliding_count = 3, .n_kv = 2, .head_dim = 128, .sliding_window = 512, .vocab = 64 };
+    const dc = DConfig{ .layers = 4, .n_kv = 4, .head_dim = 128, .sliding_window = 512, .vocab = 64 };
+    var st = try HostState.init(a, c, .{ .slots = 2, .max_ctx = 512, .ring_size = 512 });
+    defer st.deinit();
+    var dr = try HostDrafter.init(a, dc, 2, 512);
+    defer dr.deinit();
+    var logits_src: [64]f32 = @splat(1.5);
+    var logits_dst: [64]f32 = @splat(123.0);
+    for ([_][]HostBuf{ st.full_k, st.full_v, st.slide_k, st.slide_v, dr.kc, dr.vc }) |arr| {
+        for (arr) |b| @memset(b.data, 0x1111);
+    }
+    const sp = try snap_mod.saveAny(a, &st, @as(?*const HostDrafter, &dr), 0, 256, &logits_src, 5);
+    defer sp.deinit(a);
+    const dr_mut: ?*HostDrafter = &dr;
+    const full_off: usize = 512 * @as(usize, c.n_kv) * c.head_dim;
+    const df_off: usize = 512 * @as(usize, dc.n_kv) * dc.head_dim;
+    st.streams[1].pos = 77;
+    @memset(st.full_k[0].data[full_off..], 0xbeef);
+    @memset(dr.kc[0].data[df_off..], 0xface);
+    // 1. Shifted non-zero first offset (valid chunks) rejected before mutating slot 1.
+    inline for (.{ true, false }) |is_kv| {
+        const src_b = if (is_kv) sp.kv_bytes else sp.df_bytes;
+        const src_o = if (is_kv) sp.chunk_offs else sp.df_chunk_offs;
+        const pad_b = try a.alloc(u8, src_b.len + 1);
+        defer a.free(pad_b);
+        pad_b[0] = 0;
+        @memcpy(pad_b[1..], src_b);
+        const shift_o = try a.alloc(u64, src_o.len);
+        defer a.free(shift_o);
+        for (src_o, shift_o) |v, *d| d.* = v + 1;
+        var bad = sp.*;
+        if (is_kv) {
+            bad.kv_bytes = pad_b;
+            bad.chunk_offs = shift_o;
+        } else {
+            bad.df_bytes = pad_b;
+            bad.df_chunk_offs = shift_o;
+        }
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad, &logits_dst));
+        // 2. Trailing byte past last offset rejected before mutating slot 1.
+        @memcpy(pad_b[0..src_b.len], src_b);
+        pad_b[src_b.len] = 0;
+        if (is_kv) bad.chunk_offs = src_o else bad.df_chunk_offs = src_o;
+        try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad, &logits_dst));
+    }
+    try std.testing.expectEqual(@as(u32, 77), st.streams[1].pos);
+    try std.testing.expectEqual(@as(u16, 0xbeef), st.full_k[0].data[full_off]);
+    try std.testing.expectEqual(@as(u16, 0xface), dr.kc[0].data[df_off]);
+    try std.testing.expectEqual(@as(f32, 123.0), logits_dst[0]);
+    // 3. Late final drafter chunk decode failure invalidates slot 1 pos without clobbering logits.
+    const df_bad = try a.dupe(u8, sp.df_bytes);
+    defer a.free(df_bad);
+    df_bad[@intCast(sp.df_chunk_offs[sp.df_chunk_offs.len - 2])] = 99;
+    var bad_late = sp.*;
+    bad_late.df_bytes = df_bad;
+    try std.testing.expectError(error.CorruptSnapshot, snap_mod.restoreAny(&st, dr_mut, 1, &bad_late, &logits_dst));
+    try std.testing.expectEqual(@as(u32, 0), st.streams[1].pos);
+    try std.testing.expectEqual(@as(f32, 123.0), logits_dst[0]);
+}

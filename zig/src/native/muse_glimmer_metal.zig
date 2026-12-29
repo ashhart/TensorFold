@@ -170,6 +170,14 @@ const Host = struct {
         if (m.pending_commit) |pc| if (pc.slot == slot) {
             m.pending_commit = null;
         };
+        errdefer {
+            m.state.reset(slot);
+            m.slots[slot].last_argmax = 0;
+            m.slots[slot].held_count = 0;
+            m.slots[slot].verified = 0;
+            m.slots[slot].tree_verified = false;
+            m.slots[slot].has_tree_probs = false;
+        }
         try family.snapshot.restore(&m.state, h.drafter, slot, snap, m.logits(slot));
         m.slots[slot].last_argmax = snap.last_argmax;
         m.slots[slot].held_count = 0;
