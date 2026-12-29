@@ -196,6 +196,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
+    const utq_overlap_step = b.step("test-qwen4-utq-overlap-host", "UTQ routed overlap unwind across 512-borrow command-buffer rollover");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const utq_overlap = b.createModule(.{ .root_source_file = b.path("zig/qwen4_utq_overlap_host.zig"), .target = b.graph.host, .optimize = opt });
+        utq_overlap_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = utq_overlap, .filters = &.{"Qwen4 UTQ overlap:"} })).step);
+    }
+    step.dependOn(utq_overlap_step);
+    parent.dependOn(utq_overlap_step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
