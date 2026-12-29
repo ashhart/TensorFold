@@ -47,7 +47,7 @@ fn add(l: *std.ArrayList(Lin), gpa: std.mem.Allocator, field: *u64, n: usize, k:
 fn addProj(l: *std.ArrayList(Lin), gpa: std.mem.Allocator, p: *projection.Proj, n: usize, k: usize) !void {
     switch (p.*) {
         .bf16 => |*w| try add(l, gpa, w, n, k),
-        .exl3, .exl3_pair, .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6 => {},
+        .exl3, .exl3_pair, .exl3_beside, .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair, .tfq6 => {},
     }
 }
 

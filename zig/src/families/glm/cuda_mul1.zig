@@ -1,5 +1,7 @@
 //! One stream's bounded scratch around the shared EXL3 linear; composed outputs are copied after rounding.
 const cuda = @import("cuda");
+const glue = @import("cuda_glue.zig");
+const b16 = @import("cuda_b16.zig");
 
 pub const Runtime = struct {
     dense: cuda.exl3.Dense,
@@ -72,6 +74,23 @@ pub const Runtime = struct {
             const contiguous = if (ldy == w.n) dest else output.ptr;
             try r.dense.lin.matmul(stream, w, contiguous_in, .bf16, count, contiguous, if (wide) .f32 else .bf16, r.dense.xh.?.ptr, if (r.dense.z) |b| b.ptr else 0, r.dense.counters.?.ptr);
             if (ldy != w.n) try copy(stream, dest, ldy * elem, output.ptr, w.n * elem, w.n * elem, count);
+        }
+    }
+
+    /// bf16 weights' outputs into each row's columns from `at` on: beside packed ones, by way of `output` past one row.
+    pub fn besides(r: *const Runtime, set: glue.Set, stream: cuda.Stream, w: u64, x: u64, ldx: usize, out: u64, part: u64, rows: usize, ldy: usize, at: usize, k: usize, wide: bool) !void {
+        const elem: usize = if (wide) 4 else 2;
+        const n = ldy - at;
+        const dest = out + at * elem;
+        if (rows == 1) return b16.matmul(set, stream, x, ldx, w, dest, part, 1, n, k, wide);
+        const held = r.output orelse return error.Exl3Scratch;
+        const most = held.len / (n * elem) / 128 * 128;
+        if (most == 0) return error.Exl3Scratch;
+        var start: usize = 0;
+        while (start < rows) : (start += most) {
+            const count = @min(rows - start, most);
+            try b16.matmul(set, stream, x + start * ldx * 2, ldx, w, held.ptr, part, count, n, k, wide);
+            try copy(stream, dest + start * ldy * elem, ldy * elem, held.ptr, n * elem, n * elem, count);
         }
     }
 };

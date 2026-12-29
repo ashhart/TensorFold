@@ -3,6 +3,8 @@ const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
 const projection = @import("cuda_proj.zig");
+const Span = @import("cuda_shard.zig").Span;
+const mlp = @import("cuda_mlp.zig");
 
 /// Upload a complete projection, retaining its stored K-major tile order and its own Hadamard scales.
 pub fn single(L: anytype, comptime name: []const u8, args: anytype, k: usize, n: usize) !cuda.exl3.Weight {
@@ -46,6 +48,28 @@ pub fn single(L: anytype, comptime name: []const u8, args: anytype, k: usize, n:
 /// Two projections with independent rotations; their rounded outputs occupy consecutive columns of each row.
 pub fn pair(L: anytype, comptime first: []const u8, comptime second: []const u8, args: anytype, k: usize, n0: usize, n1: usize) !projection.Proj {
     return .{ .exl3_pair = .{ try single(L, first, args, k, n0), try single(L, second, args, k, n1) } };
+}
+
+/// A rank's inputs `ks` and outputs `ns` of a K x N projection: whole blocks of a FITQ record, all of an EXL3 trellis.
+pub fn cut(L: anytype, comptime name: []const u8, args: anytype, k: usize, n: usize, ks: Span, ns: Span) !cuda.exl3.Weight {
+    if (@hasField(@TypeOf(L.*), "fitq")) if (L.fitq) |p| return @import("cuda_fitq_load.zig").cut(L, p, name, args, k, n, ks, ns);
+    if (ks.len() != k or ns.len() != n) return error.Exl3Shape;
+    return single(L, name, args, k, n);
+}
+
+/// `pair` by one rank's outputs `ns` of each (gate and up).
+pub fn pairCut(L: anytype, comptime first: []const u8, comptime second: []const u8, args: anytype, k: usize, n: usize, ns: Span) !projection.Proj {
+    const all: Span = .{ .lo = 0, .hi = k };
+    return .{ .exl3_pair = .{ try cut(L, first, args, k, n, all, ns), try cut(L, second, args, k, n, all, ns) } };
+}
+
+/// Layer `i`'s dense MLP by this rank's rows.
+pub fn dense(L: anytype, i: u32) !mlp.Layer {
+    const c = &L.w.config;
+    const s = L.w.share.dense;
+    const gu = try pairCut(L, "layers.{d}.mlp.gate_proj", "layers.{d}.mlp.up_proj", .{i}, c.hidden, c.dense_inter, s);
+    const down = try cut(L, "layers.{d}.mlp.down_proj", .{i}, c.dense_inter, c.hidden, s, .{ .lo = 0, .hi = c.hidden });
+    return .{ .w = .{ .exl3 = .{ .gu = gu.exl3_pair, .down = down } }, .width = s.len(), .dims = c.hidden, .limit = c.swiglu_limit };
 }
 
 test {

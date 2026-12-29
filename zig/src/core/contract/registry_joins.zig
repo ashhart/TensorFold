@@ -118,6 +118,7 @@ pub const cuda_pending = @import("gemma_moe.zig").records ++ @import("nvfp4_pref
     @import("exl3_prompt_pending.zig").records ++
     @import("exl3_items_records.zig").cuda ++
     @import("exl3_mul1_prompt_records.zig").cuda ++
+    @import("fitq2_cuda_records.zig").cuda ++
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
     @import("glm_index_nan_pending.zig").records ++
@@ -354,6 +355,7 @@ test {
     _ = @import("qmmf_quarter_records.zig");
     _ = @import("exl3_items_records.zig");
     _ = @import("exl3_mul1_prompt_records.zig");
+    _ = @import("fitq2_cuda_records.zig");
     _ = @import("exl3_nax_records.zig");
     _ = @import("exl3_nax_int8_records.zig");
     _ = @import("muse_glimmer_exl3_records.zig");

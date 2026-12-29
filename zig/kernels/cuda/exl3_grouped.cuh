@@ -93,8 +93,8 @@ __device__ __forceinline__ void warp_tiles(const uint32_t* T, int ntiles, int kt
         for (int m = 0; m < MT; ++m) {
             a[m][0] = ok0[m] ? *reinterpret_cast<const uint32_t*>(x0[m] + k) : 0u;
             a[m][1] = ok1[m] ? *reinterpret_cast<const uint32_t*>(x1[m] + k) : 0u;
-            a[m][2] = ok0[m] ? *reinterpret_cast<const uint32_t*>(x0[m] + k + 8) : 0u;
-            a[m][3] = ok1[m] ? *reinterpret_cast<const uint32_t*>(x1[m] + k + 8) : 0u;
+            a[m][2] = ok0[m] ? *reinterpret_cast<const uint32_t*>(x0[m] + k + input_pair<K2>()) : 0u;
+            a[m][3] = ok1[m] ? *reinterpret_cast<const uint32_t*>(x1[m] + k + input_pair<K2>()) : 0u;
         }
 #pragma unroll
         for (int j = 0; j < NT; ++j) {
@@ -125,7 +125,17 @@ __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nbl
     const int k2 = mat ? a.k2_1[e] : a.k2_0[e];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int g = lane >> 2, t = lane & 3;
-    const int NTILES = a.ns > 0 ? a.ns : (a.n >> 4); // row stride of the trellis, in tiles
+    int NTILES = a.ns > 0 ? a.ns : (a.n >> 4); // row stride of the trellis, in tiles
+    int K = a.k;
+    if constexpr (FIXED_K2 > FITQ) { // an expert's own share: of its outputs (gate and up), or of its inputs (down)
+        const int held = blocks_held(k2);
+        if (a.mats == 2) {
+            if (nblock * NT >= 8 * held) return;
+            NTILES = 8 * held;
+        } else {
+            K = 128 * held;
+        }
+    }
 
     __shared__ int rows_sh[M];
     if (threadIdx.x < M) {
@@ -147,10 +157,10 @@ __device__ __forceinline__ void grouped_body(const GroupedArgs a, int u, int nbl
     const half* x1[MT];
 #pragma unroll
     for (int m = 0; m < MT; ++m) {
-        x0[m] = X + (size_t)(r0[m] < 0 ? 0 : r0[m]) * a.k + 2 * t;
-        x1[m] = X + (size_t)(r1[m] < 0 ? 0 : r1[m]) * a.k + 2 * t;
+        x0[m] = X + (size_t)(r0[m] < 0 ? 0 : r0[m]) * a.k + input_at<FIXED_K2>(t);
+        x1[m] = X + (size_t)(r1[m] < 0 ? 0 : r1[m]) * a.k + input_at<FIXED_K2>(t);
     }
-    const int per_warp = (a.k >> 4) / a.sk / W;
+    const int per_warp = (K >> 4) / a.sk / W;
     const int kt0 = split * (per_warp * W) + warp * per_warp;
     const int nt0 = nblock * NT;
 

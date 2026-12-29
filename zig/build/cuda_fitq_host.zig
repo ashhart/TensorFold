@@ -15,7 +15,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     });
     const contract_run = b.addRunArtifact(b.addTest(.{ .root_module = ref_mod }));
     step.dependOn(&contract_run.step);
+    const admit = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/fitq2_admit_test.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } },
+    }) }));
+    step.dependOn(&admit.step);
     if (b.top_level_steps.get("test-cuda-host")) |all| {
+        all.step.dependOn(&admit.step);
         all.step.dependOn(&run.step);
         all.step.dependOn(&contract_run.step);
     }

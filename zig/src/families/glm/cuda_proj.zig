@@ -9,6 +9,7 @@ const b16 = @import("cuda_b16.zig");
 pub const Proj = union(enum) {
     exl3: cuda.exl3.Weight,
     exl3_pair: [2]cuda.exl3.Weight,
+    exl3_beside: struct { first: cuda.exl3.Weight, rest: u64 }, // the first outputs packed, the rest bf16
     bf16: u64,
     fp8g: cuda.qmmf.Weight,
     mxfp8: cuda.qmmf.Weight,
@@ -32,6 +33,12 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
             const r = set.mul1 orelse return error.FormatNotLoaded;
             try r.run(stream, p[0], x, x_stride, out, n, m, wide, set.prompt);
             return r.run(stream, p[1], x, x_stride, out + @as(usize, p[0].n) * (if (wide) @as(usize, 4) else 2), n, m, wide, set.prompt);
+        },
+        .exl3_beside => |p| {
+            if (p.first.k != k or n <= p.first.n) return error.ShapeMismatch;
+            const r = set.mul1 orelse return error.FormatNotLoaded;
+            try r.run(stream, p.first, x, x_stride, out, n, m, wide, set.prompt);
+            return r.besides(set, stream, p.rest, x, x_stride, out, part, m, n, p.first.n, k, wide);
         },
         .bf16 => |p| return b16.matmul(set, stream, x, x_stride, p, out, part, m, n, k, wide),
         .fp8g, .mxfp8 => |q| {

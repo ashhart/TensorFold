@@ -342,6 +342,8 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
 
 }  // namespace tf_exl3
 
+#include "exl3_fitq_experts.cuh"
+
 extern "C" __global__ void tf_exl3_plan_rotate(const PlanStage a) {
     const int it = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
     if (it >= a.counts[0]) return;
@@ -534,3 +536,5 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_m8(cons
         float* __restrict__ y, int K, int D, int skip, const int* __restrict__ k2) {
     if (!other_width<8>(items, counts, k2, skip)) prompt_down<8>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
+
+#include "exl3_fitq_prompt.cuh"

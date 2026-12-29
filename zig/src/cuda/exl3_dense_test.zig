@@ -41,7 +41,12 @@ test "wcPick: 4- and 6-bit mul1 rows from min_rows to 128, the tile linear.cu's 
     try expectEqual(@as(?usize, null), exl3.wcPick(mcg, 64, p.sk, p.wk, 17));
 }
 
-test "groupable: two or three 4-bit mul1 layers of one K and one warp count, 1 to 16 rows" {
+test {
+    _ = exl3.fitq2_tiles;
+    _ = @import("fitq2_launch_test.zig");
+}
+
+test "groupable: two or three 4-bit layers of one format, K and one warp count, 1 to 16 rows" {
     const gate = weight(5120, 17408, 8);
     try std.testing.expect(exl3.groupable(&.{ gate, gate }, 1));
     try std.testing.expect(exl3.groupable(&.{ gate, gate }, 16));
@@ -54,6 +59,9 @@ test "groupable: two or three 4-bit mul1 layers of one K and one warp count, 1 t
     try std.testing.expect(!exl3.groupable(&.{ weight(5120, 12288, 8), weight(5120, 1024, 8) }, 8)); // 8 warps and 4
     try std.testing.expect(!exl3.groupable(&.{ gate, weight(5120, 17408, 12) }, 8)); // 6-bit
     try std.testing.expect(!exl3.groupable(&.{ gate, weight(6144, 17408, 8) }, 8)); // another K
+    const fitq = try @import("fitq2_launch_test.zig").testWeight(5120, 17408); // FITQ's 4 bits: a group of its own
+    try std.testing.expect(exl3.groupable(&.{ fitq, fitq }, 3));
+    try std.testing.expect(!exl3.groupable(&.{ gate, fitq }, 3));
 }
 
 fn release(de: *exl3.Dense) void {
