@@ -194,10 +194,29 @@ pub fn plainShardPlan(world: usize, rank: usize, m: usize, n: usize, kk: usize, 
     return .{ .n_part = n_part, .w_byte_off = rank * n_part * kk * 2 };
 }
 
-/// Per-rank column count needed in `f.send` / `f.gathered` to pre-size TP-sharded `engram.wkv` before graph capture.
+/// Per-rank columns for `f.send` / `f.gathered` when TP-sharded float `engram.wkv` is active (0 otherwise).
 pub fn plainShardCols(f: *const Forward) usize {
     const W = f.comm.world();
-    if (W <= 1 or f.engram == null) return 0;
+    const h = f.engram orelse return 0;
+    if (W <= 1) return 0;
+    var has_plain = false;
+    var nb: [32]u8 = undefined;
+    for (h.layer_ids) |L| {
+        const name = std.fmt.bufPrint(&nb, "L{d}.engram.wkv", .{L}) catch continue;
+        if (f.widths.plain(name)) {
+            has_plain = true;
+            break;
+        }
+    }
+    if (!has_plain) return 0;
     const n: usize = (@as(usize, f.cfg.engram_max_ngram) + 1) * @as(usize, f.cfg.hidden);
     return if (n >= 8192 and @rem(n, W) == 0 and @rem(n / W, 64) == 0) n / W else 0;
+}
+
+/// Extra send + gather scratch bytes reserved per rank when TP-sharded float `engram.wkv` is active (0 otherwise).
+pub fn plainShardScratchBytes(f: *const Forward, rows: usize) u64 {
+    const cols = plainShardCols(f);
+    if (cols == 0) return 0;
+    const W = f.comm.world();
+    return @as(u64, W + 1) * 2 * @as(u64, rows) * @as(u64, cols);
 }
