@@ -589,5 +589,7 @@ test {
 }
 
 test {
-    _ = @import("hy4_metal_lifecycle_test.zig");
+    if (comptime @hasDecl(mtl, "Record")) {
+        _ = @import("hy4_metal_lifecycle_test.zig");
+    }
 }

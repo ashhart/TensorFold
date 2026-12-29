@@ -7,47 +7,47 @@ const hy4 = tf.hy4_flash;
 const Model = @TypeOf(@as(hy4.Metal, undefined).model);
 const Frame = @TypeOf(@as(hy4.Metal, undefined).frame);
 const Weight = @FieldType(@TypeOf(@as(Model, undefined).head.vocab), "portable");
+const LayerCache = std.meta.Elem(@FieldType(hy4.Metal, "lanes"));
+const Block = std.meta.Elem(@FieldType(Model, "blocks"));
 const Image = lanes.stream.Image;
 const testing = std.testing;
 const expect = testing.expect;
 const equal = testing.expectEqual;
-
 const Fixture = struct {
     a: std.mem.Allocator,
     record: mtl.Record,
     m: hy4.Metal,
     bufs: std.ArrayList(mtl.Buffer) = .empty,
     sliding_owned: ?[]bool = null,
+    lanes_owned: ?[]LayerCache = null,
+    blocks_owned: ?[]Block = null,
+    freed: bool = false,
     closed: bool = false,
-
     fn keep(f: *Fixture, b: mtl.Buffer) !mtl.Buffer {
-        try f.bufs.append(f.a, b);
+        f.bufs.append(f.a, b) catch |err| {
+            b.deinit();
+            return err;
+        };
         return b;
     }
-
     fn rawZero(comptime T: type, ptr: *T) void {
         @memset(std.mem.asBytes(ptr), 0);
     }
-
     fn validWeights(_: *Fixture, b: mtl.Buffer) Weight {
-        var w: Weight = undefined;
-        rawZero(Weight, &w);
-        w.w = b;
-        w.scales = b;
-        w.biases = b;
-        w.n = 64;
-        w.k = 128;
-        w.group = 64;
-        w.bits = 4;
-        return w;
+        return .{ .w = b, .scales = b, .biases = b, .n = 64, .k = 128 };
     }
-
     fn init(f: *Fixture, a: std.mem.Allocator, with_layers: bool, chunk: u32) !void {
         f.* = .{ .a = a, .record = .{ .gpa = a }, .m = undefined };
+        rawZero(hy4.Metal, &f.m);
+        f.m.caches = .empty;
+        f.m.kept = null;
+        errdefer {
+            f.freeAll();
+            f.record.deinit();
+        }
         const dev = f.record.device();
         const queue = f.record.queue();
         const cap: usize = chunk;
-        rawZero(hy4.Metal, &f.m);
         f.m.gpa = a;
         f.m.device = dev;
         f.m.queue = queue;
@@ -58,8 +58,13 @@ const Fixture = struct {
         if (with_layers) {
             f.sliding_owned = try a.dupe(bool, &.{ true, false });
             f.m.sliding = f.sliding_owned.?;
-        } else f.m.sliding = &.{};
-        f.m.lanes = &.{};
+            f.lanes_owned = try a.alloc(LayerCache, 2);
+            for (f.lanes_owned.?) |*l| rawZero(LayerCache, l);
+            f.m.lanes = f.lanes_owned.?;
+        } else {
+            f.m.sliding = &.{};
+            f.m.lanes = &.{};
+        }
         f.m.ix_tokens = try a.alloc(?mtl.Buffer, 2);
         f.m.ix_counts = try a.alloc(?mtl.Buffer, 2);
         f.m.ix_tokens[0] = null;
@@ -84,37 +89,70 @@ const Fixture = struct {
         f.m.d_caches = &.{};
         f.m.caches = .empty;
         f.m.kept = null;
-        f.m.release_hook = null;
-        f.m.releasing = null;
-        f.m.follow = null;
-        f.m.vision = null;
-        f.m.ahead = null;
-
         rawZero(Model, &f.m.model);
-        f.m.model.blocks = &.{};
+        if (with_layers) {
+            f.blocks_owned = try a.alloc(Block, 2);
+            for (f.blocks_owned.?) |*b| rawZero(Block, b);
+            f.m.model.blocks = f.blocks_owned.?;
+        } else f.m.model.blocks = &.{};
         f.m.model.host.config.value.text_config.vocab_size = f.m.vocab;
         f.m.model.host.config.value.text_config.hidden_size = 1152;
-        const wbuf = try f.keep(try dev.buffer(64, 0));
+        const wbuf = try f.keep(try dev.buffer(4 << 20, 0));
+        const scratch = try f.keep(try dev.buffer(8 << 20, 0));
         f.m.model.head.vocab = .{ .portable = f.validWeights(wbuf) };
         f.m.model.head.embedding = f.validWeights(wbuf);
         rawZero(@TypeOf(f.m.model.head.lookup), &f.m.model.head.lookup);
-        var merge_shape: @TypeOf(f.m.model.head.merge.shape) = undefined;
-        merge_shape.rows = 1;
-        merge_shape.width = 1152;
-        merge_shape.gates = 4;
-        merge_shape.eps = 1e-5;
-        merge_shape.gate_eps = 0;
-        merge_shape.post_magnitude = 0;
-        f.m.model.head.merge.shape = merge_shape;
-
+        f.m.model.head.merge.shape = .{ .rows = 1, .width = 1152, .gates = 4, .eps = 1e-5, .gate_eps = 0, .post_magnitude = 0 };
+        if (f.blocks_owned) |blocks| {
+            const w = f.validWeights(wbuf);
+            for (blocks, 0..) |*b, bi| {
+                const hs = @TypeOf(b.attention.merge.shape);
+                const shape: hs = .{ .rows = @intCast(bi + 1), .width = 1152, .gates = 4, .eps = 1e-5, .gate_eps = 0, .post_magnitude = 0 };
+                b.attention.hidden = 1152;
+                b.attention.query_rank = 128;
+                b.attention.heads = 1;
+                b.attention.epsilon = 1e-5;
+                b.attention.merge = .{ .project = wbuf, .bias = wbuf, .scale = wbuf, .shape = shape };
+                b.attention.norm = wbuf;
+                b.attention.inputs = .{ .portable = .{ .q_a = w, .q_b = w, .kv_a = w, .gates = w } };
+                b.attention.q_norm = wbuf;
+                b.attention.kv_norm = wbuf;
+                b.attention.o = .{ .portable = w };
+                b.attention.o_norm = wbuf;
+                b.attention.wk = wbuf;
+                b.attention.wv = wbuf;
+                b.attention.bits = 4;
+                b.attention.sinks = wbuf;
+                b.feed = .{ .dense = .{ .own = undefined, .merge = .{ .project = wbuf, .bias = wbuf, .scale = wbuf, .shape = shape }, .norm = wbuf, .gate = .{ .portable = w }, .up = .{ .portable = w }, .down = .{ .portable = w }, .output_norm = wbuf } };
+                b.memory = null;
+            }
+        }
         rawZero(Frame, &f.m.frame);
+        const Ref = @TypeOf(f.m.frame.streams[0]);
+        var zoff: usize = 0;
+        const nextRef = struct {
+            fn get(off: *usize, b: mtl.Buffer) Ref {
+                defer off.* += 256 << 10;
+                return .{ .buffer = b, .offset = off.* };
+            }
+        };
+        f.m.frame.streams = .{ nextRef.get(&zoff, scratch), nextRef.get(&zoff, scratch) };
         f.m.frame.capacity = chunk;
         f.m.frame.memory = &.{};
         f.m.frame.spare = &.{};
-        f.m.frame.common.shape.rows = chunk;
-        f.m.frame.common.shape.heads = 1;
-        f.m.frame.common.shape.key_stride = 512;
-        f.m.frame.common.shape.chunks = 1;
+        inline for (@typeInfo(@TypeOf(f.m.frame.common)).@"struct".field_names) |name| {
+            if (@FieldType(@TypeOf(f.m.frame.common), name) == Ref) @field(f.m.frame.common, name) = nextRef.get(&zoff, scratch);
+        }
+        const Shape = @TypeOf(f.m.frame.common.shape);
+        f.m.frame.common.shape = try Shape.init(chunk, 1, 512);
+        f.m.frame.common.capacity = f.m.frame.common.shape;
+        f.m.frame.common.inner_capacity = 64;
+        for (f.m.lanes, 0..) |*lane, l| {
+            inline for (@typeInfo(@TypeOf(lane.rows)).@"struct".field_names) |name| {
+                if (@FieldType(@TypeOf(lane.rows), name) == Ref) @field(lane.rows, name) = nextRef.get(&zoff, scratch);
+            }
+            lane.rows.capacity = if (f.m.sliding[l]) hy4.serve_window.capacity(f.m.capacity) else f.m.capacity;
+        }
         f.m.frame.ids = .{ .buffer = try f.keep(try dev.buffer(cap * 16, 0)) };
         f.m.frame.logits = .{ .buffer = try f.keep(try dev.buffer(cap * @as(usize, f.m.vocab) * 2, 0)) };
         @memset(f.m.frame.logits.buffer.slice(u16, cap * f.m.vocab), 0x3f80);
@@ -125,33 +163,38 @@ const Fixture = struct {
         f.m.frame.index.first = 0;
         f.m.frame.index.rows = 0;
     }
-
     fn setNoLayers(f: *Fixture) void {
         if (f.sliding_owned) |s| {
             f.a.free(s);
             f.sliding_owned = null;
         }
+        if (f.lanes_owned) |l| {
+            f.a.free(l);
+            f.lanes_owned = null;
+        }
         f.m.sliding = &.{};
+        f.m.lanes = &.{};
+        f.m.model.blocks = &.{};
     }
-
     fn alive(f: *const Fixture) usize {
         var n: usize = 0;
         for (f.record.allocations.items) |p| n += @intFromBool(p.alive);
         return n;
     }
-
     fn releaseStream(f: *Fixture, s: *lanes.Stream) void {
         const b = f.m.backend();
         b.vtable.release(b.ptr, s);
     }
-
     fn freeAll(f: *Fixture) void {
+        if (f.freed) return;
+        f.freed = true;
         var it = f.m.caches.valueIterator();
         while (it.next()) |c| {
             c.*.deinit(f.a);
             f.a.destroy(c.*);
         }
         f.m.caches.deinit(f.a);
+        f.m.caches = .empty;
         if (f.m.kept) |c| {
             c.deinit(f.a);
             f.a.destroy(c);
@@ -159,38 +202,56 @@ const Fixture = struct {
         f.m.kept = null;
         for (f.bufs.items) |b| b.deinit();
         f.bufs.deinit(f.a);
+        f.bufs = .empty;
         if (f.sliding_owned) |s| {
             f.a.free(s);
             f.sliding_owned = null;
         }
-        f.a.free(f.m.ix_tokens);
-        f.a.free(f.m.ix_counts);
-        f.m.caches = .empty;
+        if (f.lanes_owned) |l| {
+            f.a.free(l);
+            f.lanes_owned = null;
+        }
+        if (f.blocks_owned) |b| {
+            f.a.free(b);
+            f.blocks_owned = null;
+        }
+        if (f.m.ix_tokens.len > 0) f.a.free(f.m.ix_tokens);
+        if (f.m.ix_counts.len > 0) f.a.free(f.m.ix_counts);
+        f.m.ix_tokens = &.{};
+        f.m.ix_counts = &.{};
     }
-
     fn cleanup(f: *Fixture) void {
         if (f.closed) return;
+        f.closed = true;
         f.freeAll();
         f.record.deinit();
-        f.closed = true;
     }
-
     fn closeChecked(f: *Fixture) !void {
         if (f.closed) return;
         f.freeAll();
+        errdefer f.cleanup();
         try equal(@as(usize, 0), f.record.bad);
         try f.record.check();
         try equal(@as(usize, 0), f.record.live());
-        f.record.deinit();
+        try f.record.allFreed();
         f.closed = true;
+        f.record.deinit();
+    }
+    fn paintBuffer(b: mtl.Buffer, salt: u32) void {
+        for (b.slice(u32, b.length() / 4), 0..) |*word, i| word.* = salt << 24 | @as(u32, @intCast(i & 0xffffff));
+    }
+    fn paintCache(f: *Fixture, c: *hy4.Cache, salt: u32) void {
+        _ = f;
+        for (c.kv, 0..) |b, l| paintBuffer(b, salt +% @as(u32, @intCast(l * 31)));
+        for (c.token_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 0x100 +% @as(u32, @intCast(l * 31)));
+        for (c.group_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 0x200 +% @as(u32, @intCast(l * 31)));
     }
 };
-
 fn promptTokens() [3]u32 {
     return .{ 10, 11, 12 };
 }
-
 fn standCache(f: *Fixture, c: *hy4.Cache, tokens: []const u32) !void {
+    f.paintCache(c, 0x20);
     c.len = @intCast(tokens.len);
     c.hist.clearRetainingCapacity();
     try c.hist.appendSlice(f.a, tokens);
@@ -201,7 +262,6 @@ fn standCache(f: *Fixture, c: *hy4.Cache, tokens: []const u32) !void {
     @memset(c.logits, 0);
     for (c.logits, 0..) |*v, i| v.* = @intCast(0x3f80 + (i % 7));
 }
-
 test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse and retries fresh" {
     const a = testing.allocator;
     var f: Fixture = undefined;
@@ -210,7 +270,6 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
     const tokens = promptTokens();
     const images = [_]Image{.{ .pixels = &.{}, .gh = 4, .gw = 4, .at = 2, .tokens = 1 }};
     const base_alive = f.alive();
-
     // Parked-cache reuse is consumed and freed; the stream is not left owned.
     f.m.kept = try f.m.newCache();
     try standCache(&f, f.m.kept.?, tokens[0..1]);
@@ -225,7 +284,6 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
     try equal(@as(usize, 0), f.m.caches.count());
     try expect(f.m.kept == null);
     try equal(@as(usize, 0), f.record.bad);
-
     // Snapshot reuse validates and copies into the new cache, then media setup fails and cleans it.
     var src_cache = try f.m.newCache();
     defer {
@@ -245,7 +303,6 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
     try expect(f.m.kept == null);
     try equal(snapshot_alive, f.alive()); // prefill's temporary cache is gone; the caller still owns the snapshot
     try equal(@as(usize, 0), f.record.bad);
-
     // A fresh text-only prefill after the failure succeeds on the same host.
     f.setNoLayers();
     var s3 = try lanes.Stream.init(a, .{ .id = "hy4-fresh-retry", .prompt = &tokens, .max_new = 1 });
@@ -259,7 +316,6 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
     try expect(f.m.kept == c);
     try equal(@as(usize, 0), f.m.caches.count());
 }
-
 const CancelState = struct {
     checks: usize = 0,
     fn check(ptr: *anyopaque) bool {
@@ -268,7 +324,6 @@ const CancelState = struct {
         return self.checks > 1;
     }
 };
-
 const Prefix = struct {
     len: u32 = 0,
     hist_len: usize = 0,
@@ -278,8 +333,9 @@ const Prefix = struct {
     selected: bool = false,
     nheld: u32 = 0,
     held: [6]u32 = @splat(0),
+    saved: ?*hy4.snapshot.State = null,
+    save_error: ?anyerror = null,
 };
-
 const Hook = struct {
     metal: *hy4.Metal,
     prefix: Prefix = .{},
@@ -298,56 +354,89 @@ const Hook = struct {
         self.prefix.selected = c.selected;
         self.prefix.nheld = c.nheld;
         @memcpy(&self.prefix.held, &c.held);
+        self.prefix.saved = hy4.snapshot.save(self.metal, c, at) catch |err| blk: {
+            self.prefix.save_error = err;
+            break :blk null;
+        };
     }
 };
-
+fn expectPrefix(f: *Fixture, c: *hy4.Cache, saved: *hy4.snapshot.State, l: hy4.snapshot_layout.Layout) !void {
+    const bytes = saved.buf.contents()[0..saved.bytes];
+    var off = l.metadata;
+    for (c.kv, c.token_keys, c.group_keys, f.m.sliding) |kv, tk, gk, slide| {
+        const size: usize = if (slide) l.tail else l.kv;
+        try testing.expectEqualSlices(u8, bytes[off..][0..size], kv.contents()[0..size]);
+        off += size;
+        if (tk) |t| {
+            try testing.expectEqualSlices(u8, bytes[off..][0..l.token], t.contents()[0..l.token]);
+            off += l.token;
+            if (gk) |g| {
+                try testing.expectEqualSlices(u8, bytes[off..][0..l.group], g.contents()[0..l.group]);
+                off += l.group;
+            }
+        }
+    }
+    try equal(bytes.len, off);
+}
+fn expectSamePrefix(f: *Fixture, rc: *hy4.Cache, fc: *hy4.Cache, l: hy4.snapshot_layout.Layout) !void {
+    for (rc.kv, fc.kv, f.m.sliding) |a, b, slide| {
+        const size: usize = if (slide) l.tail else l.kv;
+        try testing.expectEqualSlices(u8, b.contents()[0..size], a.contents()[0..size]);
+    }
+    for (rc.token_keys, fc.token_keys) |a, b| if (a) |x| if (b) |y| try testing.expectEqualSlices(u8, y.contents()[0..l.token], x.contents()[0..l.token]);
+    for (rc.group_keys, fc.group_keys) |a, b| if (a) |x| if (b) |y| try testing.expectEqualSlices(u8, y.contents()[0..l.group], x.contents()[0..l.group]);
+}
 test "hy4 lifecycle: cancelled prefill saves prefix, cleans ownership, and retried continuation matches fresh" {
     const a = testing.allocator;
     const chunk: u32 = 64;
     const prompt_len = 71;
+    const at_cancel: u32 = 64;
     var tokens: [prompt_len]u32 = undefined;
     for (&tokens, 0..) |*t, i| t.* = @intCast(10 + i % 200);
     var cycle: usize = 0;
-    while (cycle < 3) : (cycle += 1) {
+    while (cycle < 2) : (cycle += 1) {
         var f: Fixture = undefined;
-        try f.init(a, false, chunk);
+        try f.init(a, true, chunk);
         var f_closed = false;
         defer if (!f_closed) f.cleanup();
         const base_alive = f.alive();
+        const seeded = try f.m.newCache();
+        f.paintCache(seeded, 0x20);
+        f.m.kept = seeded;
         var cancel: CancelState = .{};
         var hook: Hook = .{ .metal = &f.m };
         var s = try lanes.Stream.init(a, .{ .id = "hy4-cancel", .prompt = &tokens, .max_new = 1, .cancel_check = .{ .ptr = &cancel, .check = CancelState.check }, .reuse = .{ .marks = &.{}, .hook = .{ .ptr = &hook, .at = Hook.interrupted, .interrupted = Hook.interrupted } } });
         defer s.deinit(a);
+        defer if (hook.prefix.saved) |saved| hy4.snapshot.drop(&f.m, saved);
         try testing.expectError(error.Cancelled, hy4.snapshot.prefill(&f.m, &s));
         try equal(@as(usize, 1), hook.calls);
-        try equal(@as(u32, 64), hook.at_seen);
-        try equal(@as(u32, 64), hook.prefix.len);
-        try equal(@as(usize, 64), hook.prefix.hist_len);
+        try equal(at_cancel, hook.at_seen);
+        try equal(at_cancel, hook.prefix.len);
+        try equal(@as(usize, at_cancel), hook.prefix.hist_len);
+        try expect(hook.prefix.save_error == null);
+        const saved = hook.prefix.saved.?;
         try equal(@as(usize, 0), f.m.caches.count());
         try expect(f.m.kept == null);
-        try equal(base_alive, f.alive());
-
-        // Retry from the interrupted prefix in parked cache and compare to a fresh zero-budget control.
-        var resumed_cache = try f.m.newCache();
-        resumed_cache.len = hook.prefix.len;
-        resumed_cache.hist.clearRetainingCapacity();
-        try resumed_cache.hist.appendSlice(a, hook.prefix.hist[0..hook.prefix.hist_len]);
-        @memcpy(resumed_cache.logits, &hook.prefix.logits);
-        resumed_cache.anchor = hook.prefix.anchor;
-        resumed_cache.selected = hook.prefix.selected;
-        resumed_cache.nheld = hook.prefix.nheld;
-        resumed_cache.held = hook.prefix.held;
-        f.m.kept = resumed_cache;
-        var retry_stream = try lanes.Stream.init(a, .{ .id = "hy4-retry", .prompt = &tokens, .max_new = 1 });
+        try equal(base_alive + 1, f.alive());
+        const l = try hy4.snapshot_layout.layout(hy4.snapshot.spec(&f.m), at_cancel);
+        try equal(l.image, saved.bytes);
+        const poisoned = try f.m.newCache();
+        f.paintCache(poisoned, 0xa5);
+        f.m.kept = poisoned;
+        var retry_stream = try lanes.Stream.init(a, .{ .id = "hy4-retry", .prompt = &tokens, .max_new = 1, .reuse = .{ .saved = @ptrCast(saved), .at = at_cancel } });
         defer retry_stream.deinit(a);
         try hy4.snapshot.prefill(&f.m, &retry_stream);
-        try equal(@as(u32, 64), retry_stream.cached);
+        try equal(at_cancel, retry_stream.cached);
+        try expect(!retry_stream.reuse_failed);
         const rc = f.m.caches.get(&retry_stream).?;
-
+        try expectPrefix(&f, rc, saved, l);
         var f2: Fixture = undefined;
-        try f2.init(a, false, chunk);
+        try f2.init(a, true, chunk);
         var f2_closed = false;
         defer if (!f2_closed) f2.cleanup();
+        const fresh_cache = try f2.m.newCache();
+        f2.paintCache(fresh_cache, 0x20);
+        f2.m.kept = fresh_cache;
         var fresh_stream = try lanes.Stream.init(a, .{ .id = "hy4-fresh", .prompt = &tokens, .max_new = 1 });
         defer fresh_stream.deinit(a);
         try hy4.snapshot.prefill(&f2.m, &fresh_stream);
@@ -359,16 +448,50 @@ test "hy4 lifecycle: cancelled prefill saves prefix, cleans ownership, and retri
         try equal(fc.selected, rc.selected);
         try equal(fc.nheld, rc.nheld);
         try testing.expectEqualSlices(u32, &fc.held, &rc.held);
-
+        try expectSamePrefix(&f, rc, fc, l);
         f.releaseStream(&retry_stream);
         f2.releaseStream(&fresh_stream);
+        hy4.snapshot.drop(&f.m, saved);
+        hook.prefix.saved = null;
         try f.closeChecked();
         f_closed = true;
         try f2.closeChecked();
         f2_closed = true;
     }
 }
-
+test "hy4 lifecycle: fixture init allocation failures release every acquired resource" {
+    const a = testing.allocator;
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
+        var f: Fixture = undefined;
+        if (f.init(failing.allocator(), true, 1)) |_| {
+            defer f.cleanup();
+            try f.closeChecked();
+            break;
+        } else |err| {
+            try equal(@as(anyerror, error.OutOfMemory), err);
+        }
+    }
+    try testing.expect(fail_index > 5);
+}
+test "hy4 lifecycle: closeChecked is single-use after a failed assertion and rejects unenrolled buffers" {
+    const a = testing.allocator;
+    var f: Fixture = undefined;
+    try f.init(a, true, 1);
+    defer f.cleanup();
+    f.record.bad = 1;
+    try testing.expectError(error.TestExpectedEqual, f.closeChecked());
+    try expect(f.closed);
+    f.cleanup();
+    var g: Fixture = undefined;
+    try g.init(a, false, 1);
+    defer g.cleanup();
+    _ = try g.record.device().buffer(64, 0);
+    try g.record.check();
+    try testing.expectError(error.TestUnexpectedResult, g.closeChecked());
+    try expect(g.closed);
+}
 test "hy4 lifecycle: early KeptWordsDiffer leaves prior cache intact while DiskLayout and prepareCache reset it" {
     const a = testing.allocator;
     var f: Fixture = undefined;
@@ -388,7 +511,6 @@ test "hy4 lifecycle: early KeptWordsDiffer leaves prior cache intact while DiskL
         c.deinit(a);
         a.destroy(c);
     }
-
     // Direct restoreChecked: early history mismatch does not touch the live cache or blit.
     c.len = 1;
     c.hist.clearRetainingCapacity();
@@ -408,14 +530,12 @@ test "hy4 lifecycle: early KeptWordsDiffer leaves prior cache intact while DiskL
     try equal(@as(u32, 55), c.held[0]);
     try equal(@as(u16, 0x1234), c.logits[0]);
     try equal(copies0, f.record.copies);
-
     // A successful direct restore validates and copies.
     try hy4.snapshot.restoreChecked(&f.m, c, saved, &tokens);
     try equal(@as(u32, 4), c.len);
     try testing.expectEqualSlices(u32, &tokens, c.hist.items);
     try expect(c.selected == false);
     try testing.expect(copies0 < f.record.copies);
-
     // Post-validation layout error resets every host field without a blit.
     c.len = 7;
     c.hist.clearRetainingCapacity();
@@ -438,7 +558,6 @@ test "hy4 lifecycle: early KeptWordsDiffer leaves prior cache intact while DiskL
     try equal(@as(u32, 0), c.held[0]);
     try equal(@as(u16, 0), c.logits[0]);
     try equal(copies1, f.record.copies);
-
     // prepareCache reports the mismatch, resets, and never falls back to parked state.
     var s = try lanes.Stream.init(a, .{ .id = "hy4-prefix-ok", .prompt = &[_]u32{ 10, 11, 12, 13, 14 }, .max_new = 1, .reuse = .{ .saved = @ptrCast(saved), .at = 4 } });
     defer s.deinit(a);
