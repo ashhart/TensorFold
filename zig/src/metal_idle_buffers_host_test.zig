@@ -182,7 +182,7 @@ test "Metal idle release: native requests spaced under the grace keep scratch an
     const allocations = state.calls;
     var now: i96 = 0;
     for (0..8) |_| {
-        try activity.restoreWork(&h);
+        _ = try activity.restoreWork(&h, null);
         o.poll(now, true);
         now += 50 * std.time.ns_per_ms;
         const idle_at = now;
@@ -197,7 +197,7 @@ test "Metal idle release: native requests spaced under the grace keep scratch an
     o.poll(now + 1, false);
     try t.expectEqual(@as(usize, 12), state.leaves);
     try t.expectEqual(@as(usize, 2 * 64), state.held);
-    try activity.restoreWork(&h);
+    _ = try activity.restoreWork(&h, null);
     try t.expectEqual(@as(usize, 12), state.joins);
     try t.expectEqual(full, state.held);
 }
