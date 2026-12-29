@@ -40,12 +40,8 @@ test "Metal FITQ: v2 chooseSplitK and gemvKernel cover all 16 codes and shapes" 
             const sk = v2.chooseSplitK(n, k, code);
             try expect(sk >= 1 and sk <= k / 16);
             try equal(sk, v2.chooseSplitK(n, k, code));
-            if (code == v2.plain8_code_id) {
-                try equal(@as(u32, 1), v2.chooseSplitKForRows(n, k, 2, code));
-                try equal(@as(u32, 1), v2.chooseSplitKForRows(n, k, 4, code));
-            } else {
-                try equal(sk, v2.chooseSplitKForRows(n, k, 2, code));
-            }
+            try equal(sk, v2.chooseSplitKForRows(n, k, 2, code));
+            try equal(sk, v2.chooseSplitKForRows(n, k, 4, code));
             for ([_]u32{ 1, 2, 4 }) |rows| {
                 const args = v2.GemvArgs{
                     .n = n,
@@ -65,26 +61,26 @@ test "Metal FITQ: v2 chooseSplitK and gemvKernel cover all 16 codes and shapes" 
             }
         }
     }
-    try equal(@as(u32, 1), v2.chooseSplitK(22528, 5632, v2.plain8_code_id));
-    try equal(@as(u32, 1), v2.chooseSplitK(5632, 5632, v2.plain8_code_id));
-    try equal(@as(u32, 4), v2.chooseSplitK(262144, 5632, 14));
-    try equal(@as(u32, 12), v2.chooseSplitK(15360, 5632, 12));
-    try equal(@as(u32, 12), v2.chooseSplitK(5632, 2560, 12));
-    try equal(@as(u32, 12), v2.chooseSplitK(5632, 22528, 12));
-    try equal(@as(u32, 8), v2.chooseSplitK(7168, 5632, 12));
-    try equal(@as(u32, 8), v2.chooseSplitK(8192, 5632, 12));
-    try equal(@as(u32, 12), v2.chooseSplitK(5120, 5632, 12));
-    try equal(@as(u32, 24), v2.chooseSplitK(2560, 5632, 12));
-    try equal(@as(u32, 32), v2.chooseSplitK(1536, 5632, 12));
+    try equal(@as(u32, 12), v2.chooseSplitK(22528, 5632, v2.plain8_code_id));
+    try equal(@as(u32, 16), v2.chooseSplitK(5632, 5632, v2.plain8_code_id));
+    try equal(@as(u32, 12), v2.chooseSplitK(262144, 5632, 14));
+    try equal(@as(u32, 16), v2.chooseSplitK(15360, 5632, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(5632, 2560, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(5632, 22528, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(7168, 5632, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(8192, 5632, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(5120, 5632, 12));
+    try equal(@as(u32, 16), v2.chooseSplitK(2560, 5632, 12));
+    try equal(@as(u32, 24), v2.chooseSplitK(1536, 5632, 12));
     const mk = struct {
         fn a(n: u32, k: u32, rows: u32, sk: u32, code: u32) v2.GemvArgs {
             return .{ .n = n, .k = k, .rows = rows, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = sk, .code = code };
         }
     }.a;
-    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq5_1_sg1", try v2.gemvKernel(mk(15360, 5632, 1, 12, 12))));
+    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq5_1_sg1", try v2.gemvKernel(mk(15360, 5632, 1, 16, 12))));
     try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq5_1_sg2", try v2.gemvKernel(mk(5632, 22528, 1, 16, 12))));
-    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq5_1", try v2.gemvKernel(mk(1536, 5632, 1, 32, 12))));
-    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq6_1_sg2", try v2.gemvKernel(mk(262144, 5632, 1, 4, 14))));
+    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq5_1", try v2.gemvKernel(mk(1536, 5632, 1, 24, 12))));
+    try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq6_1_sg2", try v2.gemvKernel(mk(262144, 5632, 1, 12, 14))));
     try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq3_1_sk1", try v2.gemvKernel(mk(22528, 5632, 1, 1, 8))));
     try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq3_1", try v2.gemvKernel(mk(22528, 5632, 1, 12, 8))));
     try expect(std.mem.eql(u8, "tf_fitq2_gemv_bw_fq4_1_sk1", try v2.gemvKernel(mk(22528, 5632, 1, 1, 10))));
@@ -100,6 +96,24 @@ test "Metal FITQ: v2 chooseSplitK and gemvKernel cover all 16 codes and shapes" 
     try equal(@as(u32, 4), try v2.gemvGridX(mk(512, 512, 2, 4, 12), "tf_fitq2_gemv_bw_fq5_2"));
     try equal(@as(u32, 4), try v2.gemvGridX(mk(512, 512, 4, 4, 12), "tf_fitq2_gemv_bw_fq5_4"));
     try expect(std.mem.eql(u8, "tf_fitq2_gemv_plain8_2", try v2.gemvKernel(mk(22528, 5632, 2, 1, 15))));
+}
+
+test "Metal FITQ: v2 chooseSplitK preserves the b89423d7c3 base schedule for every code" {
+    try equal(@as(u32, 8), v2.chooseSplitK(256, 512, 12));
+    try equal(@as(u32, 8), v2.chooseSplitK(256, 512, v2.plain8_code_id));
+    for (0..16) |ci| {
+        const code: u32 = @intCast(ci);
+        try equal(@as(u32, 8), v2.chooseSplitK(256, 512, code));
+        try equal(@as(u32, 24), v2.chooseSplitK(1536, 5632, code));
+        try equal(@as(u32, 16), v2.chooseSplitK(5632, 5632, code));
+        try equal(@as(u32, 16), v2.chooseSplitK(5632, 22528, code));
+        try equal(@as(u32, 12), v2.chooseSplitK(22528, 5632, code));
+        try equal(@as(u32, 12), v2.chooseSplitK(262144, 5632, code));
+        for ([_]u32{ 1, 2, 4 }) |rows| {
+            try equal(v2.chooseSplitK(256, 512, code), v2.chooseSplitKForRows(256, 512, rows, code));
+            try equal(v2.chooseSplitK(22528, 5632, code), v2.chooseSplitKForRows(22528, 5632, rows, code));
+        }
+    }
 }
 
 test "Metal FITQ: v2 planner refuses bad shapes codes layouts rotations and buffer aliasing" {
