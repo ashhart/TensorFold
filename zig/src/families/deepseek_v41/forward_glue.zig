@@ -182,12 +182,15 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     return glueMissing(step);
 }
 
+/// Maximum row count dispatched through the N-sharded TP `plain_linear` path (decode and <=128-row prefill).
+pub const plain_shard_max_rows: usize = 128;
+
 /// Output-shard geometry for N-sharded TP `plain_linear` (wide decode projections such as `engram.wkv`).
 pub const PlainShard = struct { n_part: usize, w_byte_off: usize };
 
 /// Returns this rank's N-shard for wide decode `plain_linear`, or null when unsharded execution applies.
 pub fn plainShardPlan(world: usize, rank: usize, m: usize, n: usize, kk: usize, o_rs: i64) ?PlainShard {
-    if (world <= 1 or rank >= world or m == 0 or m > 128 or n < 8192) return null;
+    if (world <= 1 or rank >= world or m == 0 or m > plain_shard_max_rows or n < 8192) return null;
     if (o_rs != @as(i64, @intCast(n)) or @rem(n, world) != 0) return null;
     const n_part = n / world;
     if (@rem(n_part, 64) != 0) return null;
@@ -217,5 +220,6 @@ pub fn plainShardScratchBytes(f: *const Forward, rows: usize) u64 {
     const cols = plainShardCols(f);
     if (cols == 0) return 0;
     const W = f.comm.world();
-    return @as(u64, W + 1) * 2 * @as(u64, rows) * @as(u64, cols);
+    const r = @min(rows, plain_shard_max_rows);
+    return @as(u64, W + 1) * 2 * @as(u64, r) * @as(u64, cols);
 }
