@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: support building the native server with the Windows HIP SDK (#12357). Thanks to @kirakkk.
+
 - Vulkan: Q4 projections whose grid exceeds the device's workgroup X limit now run in whole-row batches instead of failing with BadGroupCount; the reduction per output is unchanged (#12287). Thanks to @joshuaswarren.
 
 - GLM CUDA: a weight refused beside a `weight_scale_inv` now names that tensor as why it was read as MXFP8, not config.json (#12283). Thanks to @Bizuayeu.
