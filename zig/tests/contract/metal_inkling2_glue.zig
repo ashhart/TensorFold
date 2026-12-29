@@ -106,7 +106,7 @@ pub const Probe = struct {
         return self;
     }
     const split_shapes = blk: {
-        const widths = [_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 24, 31, 32, 33, 64 };
+        const widths = [_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 31, 32, 33, 64 };
         var list: [widths.len]c.Shape = undefined;
         for (widths, &list) |r, *shape| shape.* = .{ .rows = r, .n = 8, .k = p.hidden };
         break :blk list;
