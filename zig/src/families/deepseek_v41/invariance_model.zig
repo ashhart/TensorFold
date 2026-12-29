@@ -307,26 +307,49 @@ test "invariance target: terminal history error is retained and never replaces t
     try std.testing.expectError(error.TraceBufferTooSmall, sim.checkRecordingError());
 }
 
-test "invariance target: SimTarget accepts 17..=32-row windows and rejects 33 rows with SegmentRows" {
+test "invariance target: SimTarget accepts 17..=32-row windows with serial-exact oracle and rejects 33 rows" {
     const t = std.testing;
-    var sim: SimTarget = .{ .policy = .{}, .dispatch_opts = .{}, .drift = .sub_ulp_only, .row_cap = 64, .restore_at = 0 };
+    var sim: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
+    var oracle: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
     const tgt = sim.target();
-    _ = try tgt.prefill(0, &base_prompt, null, 0);
+    const otgt = oracle.target();
+    try t.expectEqual(try otgt.prefill(0, &base_prompt, null, 0), try tgt.prefill(0, &base_prompt, null, 0));
 
     var toks: [rowtab.seg_max + 1]u32 = undefined;
     var draws: [rowtab.seg_max + 1]u64 = undefined;
     var out_buf: [rowtab.seg_max + 1]u32 = undefined;
+    var keep_path: [rowtab.seg_max]u32 = undefined;
     for (0..toks.len) |i| {
-        toks[i] = @intCast(10 + i);
+        toks[i] = @intCast((10 + i) % vocab_size);
         draws[i] = @intCast(i + 1);
+        if (i < rowtab.seg_max) keep_path[i] = @intCast(i);
     }
     for ([_]usize{ 17, rowtab.seg_max }) |n| {
+        var o_recs: [rowtab.seg_max]StepRecord = undefined;
+        var o_toks: [rowtab.seg_max]u32 = undefined;
+        for (0..n) |r| {
+            var one_out = [_]u32{0};
+            var one_ch = [_][]u32{one_out[0..]};
+            const one: iface.Segment = .{ .slot = 0, .start = oracle.slots[0].len, .tokens = toks[r .. r + 1], .parents = null, .draws = draws[r .. r + 1], .sampling = null };
+            try otgt.window(&.{one}, &one_ch);
+            o_recs[r] = oracle.slots[0].pending_recs[0];
+            o_toks[r] = one_out[0];
+            try otgt.keep(0, &.{0});
+        }
         const seg: iface.Segment = .{ .slot = 0, .start = sim.slots[0].len, .tokens = toks[0..n], .parents = null, .draws = draws[0..n], .sampling = null };
         var choices = [_][]u32{out_buf[0..n]};
         try tgt.window(&.{seg}, &choices);
         try t.expectEqual(@as(u32, @intCast(n)), tgt.taps(0).rows);
-        try tgt.keep(0, &.{0});
+        try t.expectEqualSlices(u32, o_toks[0..n], out_buf[0..n]);
+        for (0..n) |r| {
+            try t.expectEqual(o_recs[r].token, sim.slots[0].pending_recs[r].token);
+            try t.expectEqual(o_recs[r].top1_logit, sim.slots[0].pending_recs[r].top1_logit);
+            try t.expectEqualSlices(u32, &o_recs[r].topk_ids, &sim.slots[0].pending_recs[r].topk_ids);
+            try t.expectEqualSlices(f32, &o_recs[r].topk_logits, &sim.slots[0].pending_recs[r].topk_logits);
+        }
+        try tgt.keep(0, keep_path[0..n]);
         try sim.checkRecordingError();
+        try t.expectEqualSlices(u32, oracle.slots[0].history[0..oracle.slots[0].len], sim.slots[0].history[0..sim.slots[0].len]);
     }
     const over: iface.Segment = .{ .slot = 0, .start = sim.slots[0].len, .tokens = &toks, .parents = null, .draws = &draws, .sampling = null };
     var over_choices = [_][]u32{out_buf[0..]};

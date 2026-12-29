@@ -181,6 +181,11 @@ pub const Served = struct {
         s.m = m;
         s.nd = .{};
         s.witness = null;
+        // Validate draft trees and hybrid row limits before acquiring owned cost tables or phase state.
+        const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
+        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
+        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
+        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, hybridSlotRows(m.rows != null, forward_rows), @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // draft pricing: the cached calibration and depth knobs (TF_DSV41_CALIB=measure: timed now, stored)
         const knobs = calib_env.Knobs.fromEnv();
         const want: calib_env.Shape = .{ .slots = m.slots, .world = m.f.comm.world(), .dspark = m.pass != null, .context = @import("kv_pool_auto.zig").resolvedWindow(context, m.f.opts.limit) };
@@ -196,10 +201,15 @@ pub const Served = struct {
             cal.path = got.path;
         }
         s.costs = cal.costs;
+        errdefer s.costs.deinit(gpa);
         std.log.info("dsv41 draft costs: {t}{s}{s}, verify 1 / 16 rows {d:.3} / {d:.3} ms, pass {d:.3} ms", .{ cal.source, if (cal.path != null) " " else "", cal.path orelse "", s.costs.windowMs(1), s.costs.windowMs(16), s.costs.draft });
         var pass = m.draftPass() orelse s.nd.pass();
         var tgt = m.gt.target();
         s.phases = try ph.Phases.fromEnv(gpa);
+        errdefer if (s.phases) |x| {
+            m.f.phases = null;
+            gpa.destroy(x);
+        };
         if (s.phases) |x| {
             x.sync = .{ .ctx = m, .run = syncStream };
             m.f.phases = x;
@@ -209,11 +219,6 @@ pub const Served = struct {
             tgt = s.tt.target();
             pass = s.tpass.pass();
         }
-        // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
-        const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
-        const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
-        const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
-        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, hybridSlotRows(m.rows != null, forward_rows), @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
         s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .step_rows = m.gt.prefill_rows, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
