@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Fabric:** check all participating ranks in the 3-rank stage-ring key-mismatch test so rank-2-first refusal does not flake.
+
 - core: wait for the KV spill disk-worker lock in spill tests (#12463).
 
 - inkling2(cuda): reuse non-overlapping forward scratch buffers in a single arena (#12419).
