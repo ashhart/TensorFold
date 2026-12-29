@@ -553,31 +553,10 @@ test "Metal launch map: every FITQ2 symbol exists in its resolved library" {
         try std.testing.expectEqual([2]u32{ 3, 2 }, launch.language.?);
         try std.testing.expectEqual(.precise, launch.math_functions);
         for ([_][]const u8{ launch.here, launch.pre_m5 }) |source| {
-            if (!fitq2Defines(source, symbol)) {
+            if (!@import("metal_fitq2_defines.zig").defines(source, symbol)) {
                 std.debug.print("missing FITQ2 kernel in resolved library: {s}\n", .{symbol});
                 return error.TestUnexpectedResult;
             }
         }
     }
-}
-
-fn fitq2Defines(source: []const u8, symbol: []const u8) bool {
-    var buf: [128]u8 = undefined;
-    const literal = std.fmt.bufPrint(&buf, "void {s}(", .{symbol}) catch return false;
-    if (std.mem.indexOf(u8, source, literal) != null) return true;
-
-    // Specialized GEMVs paste the quantization name into the kernel identifier.
-    const prefix = "tf_fitq2_gemv_bw_";
-    if (!std.mem.startsWith(u8, symbol, prefix)) return false;
-    const rest = symbol[prefix.len..];
-    const split = std.mem.indexOfScalar(u8, rest, '_') orelse return false;
-    const name = rest[0..split];
-    const macro = if (std.mem.eql(u8, name, "fq5") or std.mem.eql(u8, name, "fq6")) "TF_FQ2_DEF_NS56" else "TF_FQ2_DEF_FAST";
-    const invocation = std.fmt.bufPrint(&buf, "\n{s}({s},", .{ macro, name }) catch return false;
-    if (std.mem.indexOf(u8, source, invocation) == null) return false;
-    const define = std.fmt.bufPrint(&buf, "#define {s}(", .{macro}) catch return false;
-    const start = std.mem.indexOf(u8, source, define) orelse return false;
-    const end = std.mem.indexOfPos(u8, source, start, "\nTF_FQ2_DEF_") orelse return false;
-    const definition = std.fmt.bufPrint(&buf, "TF_FQ2_K void {s}##NAME##_{s}(", .{ prefix, rest[split + 1 ..] }) catch return false;
-    return std.mem.indexOf(u8, source[start..end], definition) != null;
 }
