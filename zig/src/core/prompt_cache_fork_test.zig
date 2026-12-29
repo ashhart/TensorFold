@@ -522,6 +522,42 @@ test "intervening lookup does not clear fork branch protection before the admitt
     try std.testing.expectEqual(fresh(&p3), f.pass(&s, &p3, q));
 }
 
+test "earlier optional shared mark does not displace learned fork under tight budget" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .gpa = gpa };
+    // Rewind 10 (110) + fork 20 (120) + history 22 (122) = 352 <= 355; mark 16 (116) must not displace fork.
+    var s = Store.init(gpa, f.snapshots(), .{ .min_prompt = 0, .min_gap = 0, .fork = true }, 355);
+    defer s.deinit();
+    _ = f.pass(&s, &p1, try s.begin(a, &p1, history, &.{}, &.{}, null, &.{}));
+
+    const l = try s.lookupRewind(a, &p2, @intCast(p2.len), history, 10, &.{16}, &.{}, &.{});
+    defer if (l.entry) |e| s.release(e);
+    try std.testing.expectEqual(@as(u32, 10), s.active_rewind_at);
+    try std.testing.expectEqual(@as(u32, fork), l.fork.at);
+    try std.testing.expectEqualSlices(u32, &.{ 10, fork, history }, l.marks);
+}
+
+test "coincident rewind and fork are charged once under an exact tight budget" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fake = .{ .gpa = gpa };
+    // Exact budget for rewind == fork == 20 (120) plus history 22 (122) = 242, with optional shared mark 16.
+    var s = Store.init(gpa, f.snapshots(), .{ .min_prompt = 0, .min_gap = 0, .fork = true }, 242);
+    defer s.deinit();
+    _ = f.pass(&s, &p1, try s.begin(a, &p1, history, &.{}, &.{}, null, &.{}));
+
+    const l = try s.lookupRewind(a, &p2, @intCast(p2.len), history, fork, &.{16}, &.{}, &.{});
+    defer if (l.entry) |e| s.release(e);
+    try std.testing.expectEqual(@as(u32, fork), s.active_rewind_at);
+    try std.testing.expectEqual(@as(u32, fork), l.fork.at);
+    try std.testing.expectEqualSlices(u32, &.{ fork, history }, l.marks);
+}
+
 test {
     _ = @import("prompt_cache_fork.zig");
 }
