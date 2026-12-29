@@ -37,7 +37,7 @@ const Block = struct {
         };
     }
 
-    fn deinit(self: *Block) void {
+    pub fn deinit(self: *Block) void {
         if (self.memory) |*v| v.deinit();
         switch (self.feed) {
             inline else => |*v| v.deinit(),
@@ -76,7 +76,7 @@ const Head = struct {
         return out;
     }
 
-    fn deinit(self: *Head) void {
+    pub fn deinit(self: *Head) void {
         self.lookup.deinit();
         self.owned.clear();
     }
@@ -91,6 +91,22 @@ const Head = struct {
         e.setValue(@as(i32, @intCast(w.k)), 4);
         e.setBuffer(out.buffer, out.offset, 5);
         e.dispatchThreads(mtl.Size.of(w.k / @as(usize, if (w.bits == 4) 2 else 1), rows, 1), mtl.Size.of(128, 1, 1));
+    }
+};
+
+const Upload = struct {
+    a: std.mem.Allocator,
+    device: mtl.Device,
+    host: *load.Loaded,
+    linears: bool,
+    tensors: bool,
+
+    pub fn uploadHead(self: Upload) !Head {
+        return Head.upload(self.a, self.device, try weights.Head.read(self.host, 1), self.linears);
+    }
+
+    pub fn uploadBlock(self: Upload, i: u32) !Block {
+        return Block.upload(self.a, self.device, self.host, i, self.tensors);
     }
 };
 
@@ -118,17 +134,19 @@ pub const Model = struct {
         errdefer mem.deinit();
         var ix = try index.Kernels.load(a, device);
         errdefer ix.deinit();
-        var head = try Head.upload(a, device, try weights.Head.read(&host, 1), common.linears != null);
-        errdefer head.deinit();
+        const upload = @import("metal_upload.zig");
+        const keep = try upload.retained(a, &host.checkpoint, t.engram_layer_ids, try memory.placement() == .nvme);
+        defer a.free(keep);
+        var head: Head = undefined;
         const blocks = try a.alloc(Block, t.num_hidden_layers);
         errdefer a.free(blocks);
-        var built: usize = 0;
-        errdefer for (blocks[0..built]) |*block| block.deinit();
-        for (blocks, 0..) |*block, i| {
-            block.* = try Block.upload(a, device, &host, @intCast(i), common.tensors != null);
-            built += 1;
-        }
-        host.checkpoint.release();
+        try upload.run(&host.checkpoint, keep, Upload{
+            .a = a,
+            .device = device,
+            .host = &host,
+            .linears = common.linears != null,
+            .tensors = common.tensors != null,
+        }, &head, blocks);
         return .{
             .allocator = a,
             .host = host,
