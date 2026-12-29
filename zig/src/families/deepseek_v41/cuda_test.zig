@@ -21,6 +21,7 @@ test {
     _ = @import("release_mxfp4_host_test.zig");
     inline for (.{ @import("block.zig").Emitter, @import("block_attn.zig"), @import("block_index.zig"), @import("block_moe.zig"), @import("block_prefetch.zig"), @import("block_wide.zig"), @import("buffers.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("catalog_test.zig");
+    _ = @import("engram_gate.zig");
     _ = @import("cuda_format.zig");
     std.testing.refAllDecls(@import("ssd_expert_cuda.zig"));
     std.testing.refAllDecls(@import("ssd_expert_graph.zig").CudaBackend);

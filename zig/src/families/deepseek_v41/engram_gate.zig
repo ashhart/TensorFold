@@ -350,31 +350,35 @@ pub const Gate = struct {
     fn run(g: *Gate, j: *Job) !void {
         _ = std.c.pthread_mutex_lock(&g.lock);
         defer _ = std.c.pthread_mutex_unlock(&g.lock);
+        if (j.n == 0) return; // empty warm
+        const layers = g.host.layer_ids.len;
+        const heads = g.host.headShard(g.rank, g.world)[1];
+        const per = @as(usize, j.n) * heads;
+        const indices = try g.a.alloc(i64, layers * per);
+        defer g.a.free(indices);
+        const width = layers * g.host.cols();
+        const hashes = try g.a.alloc(i64, j.n * width);
+        defer g.a.free(hashes);
         var at: [2]usize = .{ 0, 0 };
+        for (0..j.items()) |i| {
+            const first = at[0] * heads;
+            const it = j.item(i, &at);
+            if (it.ids.len == 0) continue;
+            // Hash each stream against its own lookback, into a contiguous span per layer.
+            var spans: [eh.max_layers][]i64 = undefined;
+            for (0..layers) |li| spans[li] = indices[li * per + first ..][0 .. it.ids.len * heads];
+            try g.host.shardIndexAll(it.ids, it.tail, g.rank, g.world, hashes[0 .. it.ids.len * width], spans[0..layers]);
+        }
         if (j.seq == 0) {
-            for (0..j.items()) |i| {
-                const it = j.item(i, &at);
-                g.host.prefetch(g.a, g.src, it.ids, it.tail, g.rank, g.world);
+            for (g.host.layer_ids, 0..) |layer, li| {
+                g.src.vtable.issue(g.src.ptr, li, indices[li * per ..][0..per]) catch |e| if (!quiet) log.warn("engram: prefetch of layer {d} failed ({t})", .{ layer, e });
             }
             return;
         }
-        // Issue and publish one Engram layer at a time so later layers never contend with layer 0's NVMe queue.
         for (g.layers, 0..) |L, k| {
-            if (j.items() > 1) {
-                at = .{ 0, 0 };
-                for (0..j.items()) |i| {
-                    const it = j.item(i, &at);
-                    g.host.prefetchLayer(g.a, g.src, it.ids, it.tail, L, g.rank, g.world);
-                }
-            }
+            const li = std.mem.indexOfScalar(u32, g.host.layer_ids, L) orelse return error.NotEngram;
             const out = g.stagingOf(j.seq, k);
-            var row: usize = 0;
-            at = .{ 0, 0 };
-            for (0..j.items()) |i| {
-                const it = j.item(i, &at);
-                try g.host.windowRows(g.a, g.src, it.ids, it.tail, L, g.rank, g.world, g.dim, out[row * g.cols ..][0 .. it.ids.len * g.cols]);
-                row += it.ids.len;
-            }
+            try g.src.vtable.rows(g.src.ptr, li, indices[li * per ..][0..per], g.dim, out[0 .. j.n * g.cols]);
             for (j.n..j.fill) |t| @memcpy(out[t * g.cols ..][0..g.cols], out[(j.n - 1) * g.cols ..][0..g.cols]);
             g.publish(j, k);
         }
@@ -415,6 +419,7 @@ const FakeRows = struct {
     fail: bool = false,
     ctl: ?[]const i64 = null,
     later_before_first_pub: std.atomic.Value(u32) = .init(0),
+    issues: std.atomic.Value(u32) = .init(0),
     reads: std.atomic.Value(u32) = .init(0),
     fn source(x: *FakeRows) eh.Source {
         return .{ .ptr = x, .vtable = &.{ .issue = issue, .rows = rows } };
@@ -429,6 +434,7 @@ const FakeRows = struct {
     fn issue(p: *anyopaque, li: usize, _: []const i64) anyerror!void {
         const x: *FakeRows = @ptrCast(@alignCast(p));
         x.noteLayer(li);
+        _ = x.issues.fetchAdd(1, .monotonic);
     }
     fn rows(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
         const x: *FakeRows = @ptrCast(@alignCast(p));
@@ -449,7 +455,8 @@ fn fixtureHost(a: std.mem.Allocator, ids_buf: []u32) !struct { h: eh.Host, bytes
     const head = 24 + 4 * L + 8 * L * M;
     const bytes = try a.alignedAlloc(u8, .@"4", head + 4 * @as(usize, V));
     @memcpy(bytes[0..head], fx[0..head]);
-    @memset(bytes[head..], 0); // every token maps to 0: the hashes still differ by position and layer
+    // Distinct tokens expose lookback crossing from one stream into the next.
+    for (0..V) |id| std.mem.writeInt(u32, bytes[head + 4 * id ..][0..4], @intCast((id * 131 + 17) % 99091), .little);
     return .{ .h = try eh.Host.loadLegacyFixture(bytes, 8, 2, 16_000_000, ids_buf), .bytes = bytes };
 }
 
@@ -476,10 +483,21 @@ test "engram gate: the worker stages the old path's rows (row mode padding inclu
     const tail_a = [_]u32{ 1, 2 };
     const ids_b = [_]u32{ 7, 7 };
     const tail_b = [_]u32{3};
-    const items = [_]Item{ .{ .ids = &ids_a, .tail = &tail_a }, .{ .ids = &ids_b, .tail = &tail_b } };
+    const items = [_]Item{ .{ .ids = &ids_a, .tail = &tail_a }, .{ .ids = &.{}, .tail = &tail_b }, .{ .ids = &ids_b, .tail = &tail_b } };
+    {
+        const warm_job = try g.job(0, &items, 0);
+        defer warm_job.free(a);
+        try g.run(warm_job);
+        try testing.expectEqual(layers.len, fake.issues.load(.acquire));
+        try testing.expectEqual(@as(u32, 0), fake.reads.load(.acquire));
+        for (0..layers.len) |k| try testing.expectEqual(@as(i64, 0), ctl[ctl_ready + k]);
+    }
     for (0..3) |round| {
+        const reads = fake.reads.load(.acquire);
         try g.arm(&items, 8);
         try g.check();
+        try testing.expectEqual(layers.len, fake.reads.load(.acquire) - reads);
+        try testing.expectEqual(layers.len, fake.issues.load(.acquire));
         try testing.expectEqual(@as(i64, @intCast(round + 1)), ctl[ctl_want]);
         for (layers, 0..) |L, k| {
             try testing.expectEqual(ctl[ctl_want], ctl[ctl_ready + k]);
