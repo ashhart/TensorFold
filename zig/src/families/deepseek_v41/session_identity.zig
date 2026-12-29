@@ -26,8 +26,12 @@ fn hashValue(h: *std.crypto.hash.sha2.Sha256, item: anytype) void {
     switch (@typeInfo(T)) {
         .@"struct" => if (@hasDecl(T, "items")) hashValue(h, item.items()) else {
             inline for (@typeInfo(T).@"struct".field_names) |field| {
-                bytes(h, field);
-                hashValue(h, @field(item, field));
+                // Counted only when on, so sessions saved without the setting stay valid.
+                const include = if (comptime std.mem.eql(u8, field, "pf_w2_combine")) @field(item, field) else true;
+                if (include) {
+                    bytes(h, field);
+                    hashValue(h, @field(item, field));
+                }
             }
         },
         .pointer => |p| {
@@ -64,4 +68,12 @@ pub fn semantics(item: anytype) [32]u8 {
     var out: [32]u8 = undefined;
     h.final(&out);
     return out;
+}
+
+test "disabled pf_w2_combine keeps the original session identity" {
+    const original = semantics(.{ .rows = @as(u32, 512) });
+    const off = semantics(.{ .rows = @as(u32, 512), .pf_w2_combine = false });
+    const on = semantics(.{ .rows = @as(u32, 512), .pf_w2_combine = true });
+    try std.testing.expectEqualSlices(u8, &original, &off);
+    try std.testing.expect(!std.mem.eql(u8, &original, &on));
 }

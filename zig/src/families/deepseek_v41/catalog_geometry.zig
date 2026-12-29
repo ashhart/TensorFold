@@ -24,6 +24,9 @@ pub fn operators(f: dk.ops.Functions) void {
     for (f.pfd, 0..) |width, ki| for (width) |row| for (row, 0..) |fun, i| if (fun) |value| {
         note(value, o.pfd.threads(i), o.pfd.smem(i, o.pfd.k2s[ki]), 1);
     };
+    for (f.pfd_w2, 0..) |fun, i| if (fun) |value| {
+        note(value, o.pfd.threads(0), o.pfd.smem(0, o.pfd.k2s[i + 1]), 1);
+    };
     for (f.pfd_dequant) |width| for (width) |fun| if (fun) |value| {
         note(value, 128, 0, 1);
     };

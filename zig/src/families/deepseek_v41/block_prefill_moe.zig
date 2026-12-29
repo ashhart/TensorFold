@@ -224,6 +224,17 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
         try s.proj(try e.fmt("{s}.w3", .{sh}), .stored, x, D, I, u);
         try e.glue("swiglu", &.{ g, u, act, .{ .f = lim } });
         try s.proj(try e.fmt("{s}.w2", .{sh}), .stored, act, I, D, sy);
+        // Only the whole, stored-trellis shared W2, never a split exchange or a BF16 routed buffer.
+        if (e.o.pf_w2_combine and routed == null and e.o.world == 2 and e.o.image_rows == 0 and e.o.pf_overlap == 0 and
+            !e.o.pf_tbo and !e.o.pf4k and !e.o.pf_overlap_site and n >= 128 and n <= 2048 and D == 5120 and I == 1152 and topk == 6 and
+            y.t.dt == .f32 and part.t.dt == .bf16 and e.out.items.len > 0)
+        {
+            const last = e.out.items[e.out.items.len - 1];
+            if (last.args.len == 11 and std.mem.eql(u8, last.name, "tf_dsv41_pfdense_v1.gemm") and
+                !last.side and !last.defer_side and !last.args[8].arg.b and last.args[9].arg.i == 0 and
+                (last.args[7].arg.i == 10 or last.args[7].arg.i == 12))
+                return e.appendLast(&.{ y, w6, part });
+        }
         try finishMoeOutput(e, routed, y, w6, sy, part, n, D, topk);
     } else try e.glue("moe_sum", &.{ routed.?, part });
 }

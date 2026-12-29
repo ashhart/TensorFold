@@ -32,6 +32,7 @@ pub const Functions = struct {
     gemv: [rg.rts.len][rg.wide.len]cuda.Function,
     narrow: [rg.rts.len][rg.narrow.len]cuda.Function,
     pfd: [pfd.k2s.len][2][pfd.cfgs.len]?cuda.Function, // [k2][lanes][cfg]; K2 16 has no lanes kernels
+    pfd_w2: [2]?cuda.Function = .{ null, null },
     pfd_dequant: [pfd.k2s.len][2]?cuda.Function,
     gate_copy: cuda.Function,
     paced: cuda.Function,
@@ -95,6 +96,12 @@ pub const Functions = struct {
         inline for (rg.rts, 0..) |rt, i| {
             inline for (rg.wide, 0..) |c, j| f.gemv[i][j] = try m_rg.function(rg.gemvSymbol(rt, c[0], c[1]));
             inline for (rg.narrow, 0..) |nw, j| f.narrow[i][j] = try m_rg.function(rg.narrowSymbol(rt, nw));
+        }
+        inline for (.{ "tf_exl3_pfd_w2_k10", "tf_exl3_pfd_w2_k12" }, 0..) |name, idx| {
+            f.pfd_w2[idx] = null;
+            if (pf[idx + 1].function(name) catch null) |fun| {
+                if (try fitShared(fun, name, pfd.smem(0, pfd.k2s[idx + 1]), optin)) f.pfd_w2[idx] = fun;
+            }
         }
         inline for (pfd.k2s, 0..) |k2, ki| inline for (.{ false, true }, 0..) |lanes, li| {
             inline for (0..pfd.cfgs.len) |c| {
@@ -456,24 +463,8 @@ pub const Ops = struct {
         try o.go(o.f.swiglu, .{ @min((n + 255) / 256, 64), rows, 1 }, 256, 0, null, &args);
     }
 
-    /// out += b over n fp32 elements (prefill_moe.forward: the routed partial plus the shared expert's).
-    pub fn addInto(o: Ops, out: u64, b: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(out);
-        args.add(b);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
-
-    /// y = bf16_rn(a + b) over n elements (torch.add(out, shared, out=bf16): TF_DSV41_PF_COPIES).
-    pub fn addBf16(o: Ops, a: u64, b: u64, y: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(a);
-        args.add(b);
-        args.add(y);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add_bf16, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
+    pub const addInto = glue_ops.addInto;
+    pub const addBf16 = glue_ops.addBf16;
 
     /// kvsplit dense: a split family's selected rows packed for the all-gather (`a` @bitCast from kv/split.zig).
     pub fn kvDense(o: Ops, a: kvsplit.DenseArgs) !void {

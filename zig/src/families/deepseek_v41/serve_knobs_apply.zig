@@ -36,6 +36,7 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
     f.opts.router_group_rot = try routerGroupRot(&env);
     f.opts.x3ld_epi = try x3ldEpi(&env);
     f.opts.cuda_fuse_dec = try cudaFuseDec(&env);
+    f.opts.pf_w2_combine = try @import("sys").environment.read(bool, "TF_DSV41_PF_W2_COMBINE", false);
     f.opts.pfd = try pk.pfDenseFor(a, io, &env, f.opts.format);
     // TF_DSV41_PF_4K / auto-wide: the forward's plan keeps 2,048-row segments; wider encoder segments use k4ws
     const big = try pf4k(&env);

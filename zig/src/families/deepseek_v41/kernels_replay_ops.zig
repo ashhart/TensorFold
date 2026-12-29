@@ -1,5 +1,7 @@
 //! Replays the other kernels' extension calls: attention, top-k, mHC, router, prefill dense GEMM and L2 prefetch.
 
+const std = @import("std");
+const cuda = @import("cuda");
 const ops = @import("kernels_ops.zig");
 const replay = @import("kernels_replay.zig");
 
@@ -268,9 +270,9 @@ pub fn route(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
 }
 
 // tf_dsv41_pfdense_v1 (pfdense.cpp)
-pub fn pfdenseExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
+pub fn pfdenseExt(o: ops.Ops, experts: cuda.qlinear.block.experts.Ops, func: []const u8, args: []const Arg, kwargs: []const Kw) !bool {
     if (is(func, "gemm")) {
-        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "out", "K2", "lanes", "cfg", "group" } };
+        const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "out", "K2", "lanes", "cfg", "group", "routed", "weights", "part" } };
         const xh = try c.tensor(0);
         const T = try c.tensor(1);
         const out = try c.tensor(6);
@@ -281,7 +283,30 @@ pub fn pfdenseExt(o: ops.Ops, func: []const u8, args: []const Arg, kwargs: []con
             else => return error.WrongArgument,
         };
         const a: ops.pfd.Args = .{ .xh = xh.ptr, .T = T.ptr, .stride_k = try c.int(2), .stride_nb = try c.int(3), .svh = try c.ptr(4), .bias = try c.ptrOrNull(5), .out = out.ptr, .o_stride = out.stride[0], .M = @intCast(try dim(xh, 0)), .K = @intCast(try dim(xh, 1)), .N = @intCast(try dim(out, 1)), .group = @intCast(try c.int(10)), .out_type = @backingInt(ot) };
-        try o.pfdGemm(a, try c.u(7), try c.boolean(8, false), try c.usz(9), @intCast(numel(T)));
+        const k2 = try c.u(7);
+        const lanes = try c.boolean(8, false);
+        const cfg = try c.usz(9);
+        const words: usize = @intCast(numel(T));
+        const combine = try w2Inputs(c, a, lanes);
+        if (combine) |x| {
+            try ops.pfd.check(a, k2, lanes, cfg, words);
+            if (cfg == 0 and (k2 == 10 or k2 == 12) and x.usable(@intCast(a.M))) {
+                if (o.f.pfd_w2[(k2 - 10) / 2]) |fun| {
+                    var fused = a;
+                    fused.out = x.part;
+                    fused.out_type = @backingInt(ops.pfd.OutType.bf16);
+                    var params: cuda.Args = .{};
+                    params.add(fused);
+                    params.add(x.routed);
+                    params.add(x.weights);
+                    const rows: usize = @intCast(a.M);
+                    try o.go(fun, .{ ((rows + 127) / 128) * 40, 1, 1 }, 256, ops.pfd.smem(0, k2), null, &params);
+                    return true;
+                }
+            }
+        }
+        try o.pfdGemm(a, k2, lanes, cfg, words);
+        if (combine) |x| try experts.combineAdd(x.routed, x.weights, a.out, x.part, @intCast(a.M), 5120, 6);
         return true;
     }
     if (is(func, "dequant")) {
@@ -341,4 +366,151 @@ pub fn engramFuseDec(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
         has_gate,
     );
     return true;
+}
+
+pub const W2Combine = struct {
+    routed: u64,
+    weights: u64,
+    part: u64,
+
+    // The kernel loads float2 from routed, and writes part while it still reads routed and weights.
+    pub fn usable(x: W2Combine, rows: usize) bool {
+        if (x.routed % 16 != 0 or x.weights % 4 != 0 or x.part % 4 != 0) return false;
+        const end = x.part + rows * 5120 * 2;
+        return (end <= x.routed or x.routed + rows * 5120 * 6 * 4 <= x.part) and
+            (end <= x.weights or x.weights + rows * 6 * 4 <= x.part);
+    }
+};
+
+test "shared W2 declines unaligned or overlapping views" {
+    var x: W2Combine = .{ .routed = 0x10000000, .weights = 0x30000000, .part = 0x40000000 };
+    try std.testing.expect(x.usable(2048));
+    x.part = x.routed + 2048 * 5120 * 6 * 4;
+    try std.testing.expect(x.usable(2048));
+    x.part -= 4;
+    try std.testing.expect(!x.usable(2048));
+    x.part = x.weights - 4;
+    try std.testing.expect(!x.usable(128));
+    x.part = 0x40000002;
+    try std.testing.expect(!x.usable(128));
+    x.part = 0x40000000;
+    x.routed += 4;
+    try std.testing.expect(!x.usable(128));
+}
+fn w2Matrix(t: Tensor, dtype: replay.DType, rows: i64, cols: i64) bool {
+    return t.ptr != 0 and t.dtype == dtype and std.mem.eql(i64, t.shape, &.{ rows, cols }) and
+        std.mem.eql(i64, t.stride, &.{ cols, 1 });
+}
+
+fn w2Inputs(c: Call, a: ops.pfd.Args, lanes: bool) !?W2Combine {
+    if (try c.opt(11) == null) return null;
+    const y = try c.tensor(11);
+    const w = try c.tensor(12);
+    const part = try c.tensor(13);
+    if (lanes or a.M < 128 or a.M > 2048 or a.K != 1152 or a.N != 5120 or a.o_stride != a.N or
+        !w2Matrix(try c.tensor(6), .f32, a.M, a.N) or !w2Matrix(y, .f32, a.M * 6, a.N) or
+        !w2Matrix(w, .f32, a.M, 6) or !w2Matrix(part, .bf16, a.M, a.N)) return error.WrongArgument;
+    return .{ .routed = y.ptr, .weights = w.ptr, .part = part.ptr };
+}
+
+test "shared W2 replay only takes contiguous FP32 routed views and BF16 output" {
+    var args: [14]Arg = @splat(.none);
+    args[6] = .{ .tensor = .{ .dtype = .f32, .ptr = 1, .shape = &.{ 128, 5120 }, .stride = &.{ 5120, 1 } } };
+    args[11] = .{ .tensor = .{ .dtype = .f32, .ptr = 2, .shape = &.{ 768, 5120 }, .stride = &.{ 5120, 1 } } };
+    args[12] = .{ .tensor = .{ .dtype = .f32, .ptr = 3, .shape = &.{ 128, 6 }, .stride = &.{ 6, 1 } } };
+    args[13] = .{ .tensor = .{ .dtype = .bf16, .ptr = 4, .shape = &.{ 128, 5120 }, .stride = &.{ 5120, 1 } } };
+    const a: ops.pfd.Args = .{ .M = 128, .K = 1152, .N = 5120, .o_stride = 5120 };
+    var c: Call = .{ .args = args[0..11], .kwargs = &.{}, .names = &.{} };
+    try std.testing.expect(try w2Inputs(c, a, false) == null);
+    c.args = &args;
+    const x = (try w2Inputs(c, a, false)).?;
+    try std.testing.expect(x.routed == 2 and x.weights == 3 and x.part == 4);
+    try std.testing.expectError(error.WrongArgument, w2Inputs(c, a, true));
+    args[11].tensor.dtype = .bf16;
+    try std.testing.expectError(error.WrongArgument, w2Inputs(c, a, false));
+    args[11].tensor.dtype = .f32;
+    args[12].tensor.stride = &.{ 7, 1 };
+    try std.testing.expectError(error.WrongArgument, w2Inputs(c, a, false));
+}
+
+const FakeLaunches = struct {
+    const Launch = struct { kernel: usize, x: c_uint, threads: c_uint, shared: c_uint, gemm: ops.pfd.Args = .{}, ptrs: [3]u64 = @splat(0) };
+    var seen: [4]Launch = undefined;
+    var n: usize = 0;
+
+    fn value(comptime T: type, args: ?[*]?*anyopaque, i: usize) T {
+        return @as(*const T, @ptrCast(@alignCast(args.?[i].?))).*;
+    }
+
+    // Kernels: 2 the plain projection, 3 the combined W2, 4 combine_add.
+    fn launch(f: cuda.abi.Function, x: c_uint, _: c_uint, _: c_uint, bx: c_uint, _: c_uint, _: c_uint, shared: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+        const kernel = @intFromPtr(f.?);
+        seen[n] = .{ .kernel = kernel, .x = x, .threads = bx, .shared = shared };
+        if (kernel == 2 or kernel == 3) {
+            seen[n].gemm = value(ops.pfd.Args, args, 0);
+        }
+        if (kernel == 3) for (seen[n].ptrs[0..2], 1..) |*p, i| {
+            p.* = value(u64, args, i);
+        };
+        if (kernel == 4) for (&seen[n].ptrs, 0..) |*p, i| {
+            p.* = value(u64, args, i);
+        };
+        n += 1;
+        return 0;
+    }
+};
+
+test "shared W2 launches: 11 arguments keep the projection alone, 14 take the combined kernel or both original ones" {
+    const t = std.testing;
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = FakeLaunches.launch;
+    var f: ops.Functions = undefined;
+    f.pfd[1][0][0] = .{ .d = &d, .handle = @ptrFromInt(2) };
+    var ef: cuda.qlinear.block.experts.Functions = undefined;
+    ef.combine_add = .{ .d = &d, .handle = @ptrFromInt(4) };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    const o: ops.Ops = .{ .f = &f, .s = s };
+    const M = 256;
+    const args = [14]Arg{
+        .{ .tensor = .{ .dtype = .f16, .ptr = 0x200_0000, .shape = &.{ M, 1152 }, .stride = &.{ 1152, 1 } } },
+        .{ .tensor = .{ .dtype = .i32, .ptr = 0x300_0000, .shape = &.{921600}, .stride = &.{1} } },
+        .{ .int = 12800 },
+        .{ .int = 320 },
+        .{ .tensor = .{ .dtype = .f16, .ptr = 0x400_0000, .shape = &.{5120}, .stride = &.{1} } },
+        .none,
+        .{ .tensor = .{ .dtype = .f32, .ptr = 0x500_0000, .shape = &.{ M, 5120 }, .stride = &.{ 5120, 1 } } },
+        .{ .int = 10 },
+        .{ .boolean = false },
+        .{ .int = 0 },
+        .{ .int = 8 },
+        .{ .tensor = .{ .dtype = .f32, .ptr = 0x1000_0000, .shape = &.{ M * 6, 5120 }, .stride = &.{ 5120, 1 } } },
+        .{ .tensor = .{ .dtype = .f32, .ptr = 0x700_0000, .shape = &.{ M, 6 }, .stride = &.{ 6, 1 } } },
+        .{ .tensor = .{ .dtype = .bf16, .ptr = 0x800_0000, .shape = &.{ M, 5120 }, .stride = &.{ 5120, 1 } } },
+    };
+    const experts: cuda.qlinear.block.experts.Ops = .{ .f = &ef, .s = s, .sms = 48 };
+    const seen = &FakeLaunches.seen;
+    for ([_]?cuda.Function{ null, .{ .d = &d, .handle = @ptrFromInt(3) } }) |w2| {
+        f.pfd_w2 = .{ w2, w2 };
+        FakeLaunches.n = 0;
+        try t.expect(try pfdenseExt(o, experts, "gemm", args[0..11], &.{}));
+        try t.expectEqual(@as(usize, 1), FakeLaunches.n);
+        const want: ops.pfd.Args = .{ .xh = 0x200_0000, .T = 0x300_0000, .stride_k = 12800, .stride_nb = 320, .svh = 0x400_0000, .bias = 0, .out = 0x500_0000, .o_stride = 5120, .M = M, .K = 1152, .N = 5120, .group = 8, .out_type = @backingInt(ops.pfd.OutType.f32) };
+        try t.expectEqual(FakeLaunches.Launch{ .kernel = 2, .x = 80, .threads = 256, .shared = ops.pfd.smem(0, 10), .gemm = want, .ptrs = .{ 0, 0, 0 } }, seen[0]);
+        const alone = seen[0];
+
+        FakeLaunches.n = 0;
+        try t.expect(try pfdenseExt(o, experts, "gemm", &args, &.{}));
+        if (w2 == null) {
+            try t.expectEqual(@as(usize, 2), FakeLaunches.n);
+            try t.expectEqual(alone, seen[0]);
+            try t.expectEqual(@as(usize, 4), seen[1].kernel);
+            try t.expectEqual([3]u64{ 0x1000_0000, 0x700_0000, 0x500_0000 }, seen[1].ptrs);
+        } else {
+            try t.expectEqual(@as(usize, 1), FakeLaunches.n);
+            var both = want;
+            both.out = 0x800_0000;
+            both.out_type = @backingInt(ops.pfd.OutType.bf16);
+            try t.expectEqual(FakeLaunches.Launch{ .kernel = 3, .x = 80, .threads = 256, .shared = ops.pfd.smem(0, 10), .gemm = both, .ptrs = .{ 0x1000_0000, 0x700_0000, 0 } }, seen[0]);
+        }
+    }
 }

@@ -17,3 +17,8 @@ template __global__ void dsv41_pfd::pfd_dequant_kernel<10, true>(const uint32_t*
     half* __restrict__, int);
 
 DSV41_PFD_WIDTH(10)
+
+extern "C" __global__ void __launch_bounds__(256, 1) tf_exl3_pfd_w2_k10(
+    const dsv41_pfd::Args a, const float* routed, const float* weights) {
+    dsv41_pfd::pfd_body<10, false, dsv41_pfd::Cfg<128, 2, 4, 2, 3>, true>(a, routed, weights);
+}

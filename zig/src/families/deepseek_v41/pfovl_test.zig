@@ -387,3 +387,39 @@ test "combine_add falls back to combine + moe_sum when hidden is not divisible b
         }
     }
 }
+
+test "shared W2 absorbs the six FP32 slots on both ranks for whole stored cfg 0 projections only" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const cfg: Config = .{};
+    const layers = [_]u32{ 1, 2, 3 };
+    const pfd: @import("knob_types.zig").PfDense = .{ .override = .{ 0, 8 } };
+    for ([_]u32{ 0, 1 }) |rank| {
+        for ([_]i64{ 127, 128, 512, 2048 }) |n| {
+            var opts: block.Options = .{ .pfd = &pfd, .rank = rank, .gm_v2 = .one };
+            const original = try bp.emitPrefill(a, &cfg, &w, opts, &layers, n, 0, false);
+            const sites = count(original, "tensorfold_exl3_experts_v1.combine_add");
+            try testing.expectEqual(layers.len, sites);
+            opts.pf_w2_combine = true;
+            const fused = try bp.emitPrefill(a, &cfg, &w, opts, &layers, n, 0, false);
+            const absorbed: usize = if (n >= 128) sites else 0;
+            try testing.expectEqual(original.len - absorbed, fused.len);
+            try testing.expectEqual(sites - absorbed, count(fused, "tensorfold_exl3_experts_v1.combine_add"));
+            var seen: usize = 0;
+            for (fused) |c| {
+                if (!std.mem.eql(u8, c.name, "tf_dsv41_pfdense_v1.gemm") or c.args.len != 14) continue;
+                try testing.expectEqualStrings("L.sh.y", roleOf(c.args[6].arg));
+                try testing.expectEqualStrings("s.ex.z", roleOf(c.args[11].arg));
+                try testing.expectEqualStrings("L.gm.wts", roleOf(c.args[12].arg));
+                try testing.expectEqualStrings("L.moe16", roleOf(c.args[13].arg));
+                seen += 1;
+            }
+            try testing.expectEqual(absorbed, seen);
+            opts.pf_tbo = true;
+            const separate = try bp.emitPrefill(a, &cfg, &w, opts, &layers, n, 0, false);
+            try testing.expectEqual(sites, count(separate, "tensorfold_exl3_experts_v1.combine_add"));
+        }
+    }
+}

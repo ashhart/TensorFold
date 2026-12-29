@@ -164,7 +164,9 @@ __device__ __forceinline__ void had_frag(uint32_t P, int kb, int nb, uint32_t (&
 }
 
 // the finished pair of outputs (columns col, col + 1 of one row): Triton's y * SCALE * svh (+ bias as one fma)
-__device__ __forceinline__ void store2(const Args& a, long long row, int col, float y0, float y1) {
+template <bool COMBINE>
+__device__ __forceinline__ void store2(const Args& a, long long row, int col, float y0, float y1,
+                                      const float* routed, const float* weights) {
     const half2 sv = *reinterpret_cast<const half2*>(static_cast<const half*>(a.svh) + col);
     const float s0 = __low2float(sv), s1 = __high2float(sv);
     float v0 = __fmul_rn(y0, HAD_SCALE), v1 = __fmul_rn(y1, HAD_SCALE);
@@ -177,7 +179,19 @@ __device__ __forceinline__ void store2(const Args& a, long long row, int col, fl
         v1 = __fmul_rn(v1, s1);
     }
     const long long at = row * a.o_stride + col;
-    if (a.out_type == OUT_F32) {
+    if constexpr (COMBINE) {
+        // Match combine_add's six ordered FMAs, then add the unrounded shared projection.
+        float x = 0.0f, y = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 6; ++i) {
+            const int slot = row * 6 + i;
+            const float2 v = *reinterpret_cast<const float2*>(routed + slot * 5120 + col);
+            x = __fmaf_rn(weights[slot], v.x, x);
+            y = __fmaf_rn(weights[slot], v.y, y);
+        }
+        *reinterpret_cast<__nv_bfloat162*>(static_cast<__nv_bfloat16*>(a.out) + at) =
+            __floats2bfloat162_rn(__fadd_rn(x, v0), __fadd_rn(y, v1));
+    } else if (a.out_type == OUT_F32) {
         *reinterpret_cast<float2*>(static_cast<float*>(a.out) + at) = make_float2(v0, v1);
     } else if (a.out_type == OUT_BF16) {
         *reinterpret_cast<__nv_bfloat162*>(static_cast<__nv_bfloat16*>(a.out) + at) = __floats2bfloat162_rn(v0, v1);
@@ -187,8 +201,8 @@ __device__ __forceinline__ void store2(const Args& a, long long row, int col, fl
 }
 
 // -- the kernel -----------------------------------------------------------------------------------------------------
-template <int K2, bool LANES, class C>
-__global__ void __launch_bounds__(C::THREADS, (Lay<K2, LANES, C>::MINB)) pfd_kernel(const Args a) {
+template <int K2, bool LANES, class C, bool COMBINE>
+__device__ __forceinline__ void pfd_body(const Args a, const float* routed, const float* weights) {
     using L = Lay<K2, LANES, C>;
     constexpr int BM = C::BM, KS = C::KS, NST = C::NST, CPR = C::CPR, LDA = C::LDA, MT = C::MT, NT = C::NT;
     constexpr int TW = L::TW;
@@ -343,7 +357,7 @@ __global__ void __launch_bounds__(C::THREADS, (Lay<K2, LANES, C>::MINB)) pfd_ker
 #pragma unroll
                 for (int hh = 0; hh < 2; ++hh) {
                     const int row = m0 + wm * C::EPR + grp * 16 + g + 8 * hh;
-                    if (row < M) store2(a, row, col, y[e][2 * hh], y[e][2 * hh + 1]);
+                    if (row < M) store2<COMBINE>(a, row, col, y[e][2 * hh], y[e][2 * hh + 1], routed, weights);
                 }
             }
         }
@@ -353,6 +367,11 @@ __global__ void __launch_bounds__(C::THREADS, (Lay<K2, LANES, C>::MINB)) pfd_ker
         bar_sync();
         bar_sync();
     }
+}
+
+template <int K2, bool LANES, class C>
+__global__ void __launch_bounds__(C::THREADS, (Lay<K2, LANES, C>::MINB)) pfd_kernel(const Args a) {
+    pfd_body<K2, LANES, C, false>(a, nullptr, nullptr);
 }
 
 // Tests: W_q [K, N] fp16 read back through the kernel's decode; one CTA a (k step pair, 128-column block), 4 warps

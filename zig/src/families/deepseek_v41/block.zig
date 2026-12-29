@@ -29,7 +29,6 @@ pub const Widths = struct {
     pub fn k2(w: *const Widths, name: []const u8) !u32 {
         return w.dense.get(name) orelse error.NoWidth;
     }
-
     /// A projection the pack keeps as a float matrix (`<name>.plain`, no trellis): the width table records 0.
     pub fn plain(w: *const Widths, name: []const u8) bool {
         return (w.dense.get(name) orelse return false) == 0;
@@ -87,6 +86,7 @@ pub const Options = struct {
     prefill_rows: i64 = 2048,
     /// TF_DSV41_PF_4K: prefill segments up to 4,096 rows, router in 2,048-row launches; off: 2,048 (longer refused)
     pf4k: bool = false,
+    pf_w2_combine: bool = false, // TF_DSV41_PF_W2_COMBINE
     /// TF_DSV41_PF_OVERLAP: a prefill layer's two exchanges in this many row pieces on the side stream (branches, TP=2)
     pf_overlap: i64 = 0,
     /// TF_DSV41_PF_OVERLAP_SITE (with pf_overlap): all exchange pieces on the side stream, the next site in row pieces

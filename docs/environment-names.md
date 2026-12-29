@@ -531,6 +531,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PF_OVERLAP_SITE` | tool, test | other |
 | `TF_DSV41_PF_TBO` | tool, test | other |
 | `TF_DSV41_PF_TBO_GM_SMS` | tool, test | other |
+| `TF_DSV41_PF_W2_COMBINE` | tool, test | other |
 | `TF_DSV41_PF_WS_FLOOR_GIB` | tool, test | other |
 | `TF_DSV41_PF_WS_SHARE` | tool, test | other |
 | `TF_DSV41_PHASES` | tool, test | logs |
