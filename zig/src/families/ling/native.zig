@@ -183,7 +183,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     };
 }
 
-/// What the ranks must agree on: config.json's bytes, context, drafter config, vision flag, checkpoint bytes.
+/// What the ranks must agree on: config.json, context, vision flag, drafter content identity, checkpoint bytes.
 fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes: [32]u8) ![32]u8 {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
@@ -191,16 +191,76 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     defer gpa.free(text);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
-    h.update(std.mem.asBytes(&[_]u64{ o.context, @intFromBool(o.vision != null) }));
-    if (o.drafts) if (o.drafter) |ddir| {
+    const has_drafter = o.drafts and o.drafter != null;
+    h.update(std.mem.asBytes(&[_]u64{ o.context, @intFromBool(o.vision != null), @intFromBool(has_drafter) }));
+    if (has_drafter) {
+        const ddir = o.drafter.?;
         const dp = try std.fs.path.join(gpa, &.{ ddir, "config.json" });
         defer gpa.free(dp);
         const dt = try std.Io.Dir.cwd().readFileAlloc(io, dp, gpa, .limited(8 << 20));
         defer gpa.free(dt);
         h.update(dt);
-    };
+        h.update(&try drafterIdentity(gpa, io, ddir));
+    }
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header
     h.update(&bytes);
+    return h.finalResult();
+}
+
+/// Complete checkpoint content identity for a DSpark drafter (draft_model.safetensors or standard shards).
+fn drafterIdentity(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const draft_path = try std.fs.path.join(a, &.{ dir, "draft_model.safetensors" });
+    const file = std.Io.Dir.cwd().openFile(io, draft_path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return core.checkpoint_identity.fullIdentity(gpa, io, dir),
+        else => return err,
+    };
+    defer file.close(io);
+    return draftModelIdentity(gpa, io, a, dir, draft_path, file);
+}
+
+/// Full content identity when DSpark weights live in draft_model.safetensors instead of model.safetensors.
+fn draftModelIdentity(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, dir: []const u8, draft_path: []const u8, file: std.Io.File) ![32]u8 {
+    var meta = std.crypto.hash.sha2.Sha256.init(.{});
+    const cfg = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
+    try core.checkpoint_identity.hashJsonValue(&meta, try std.json.parseFromSliceLeaky(std.json.Value, a, cfg, .{}), false);
+    const size = try file.length(io);
+    var head_len: [8]u8 = undefined;
+    if (try file.readPositionalAll(io, &head_len, 0) != 8) return error.BadHeader;
+    const hlen = core.safetensors.headerSize(std.mem.readInt(u64, &head_len, .little), size) catch return error.BadHeader;
+    const hdr = try a.alloc(u8, hlen);
+    if (try file.readPositionalAll(io, hdr, 8) != hdr.len) return error.BadHeader;
+    core.checkpoint_identity.hashShard(&meta, "draft_model.safetensors", size, hdr);
+
+    const root = try core.digest_cache.environmentRoot(gpa);
+    defer if (root) |p| gpa.free(p);
+    const Reader = struct {
+        io: std.Io,
+        pub fn read(self: @This(), f: std.Io.File, n: u64) !core.digest_cache.Value {
+            var buf: [256 * 1024]u8 = undefined;
+            var sh = std.crypto.hash.sha2.Sha256.init(.{});
+            var at: u64 = 0;
+            while (at < n) {
+                const got = try f.readPositionalAll(self.io, buf[0..@intCast(@min(buf.len, n - at))], at);
+                if (got == 0) return error.FileShrank;
+                sh.update(buf[0..got]);
+                at += got;
+            }
+            return .{ .sha256 = sh.finalResult() };
+        }
+    };
+    const cached = try (core.digest_cache.Cache{ .root = root }).get(gpa, io, draft_path, false, Reader{ .io = io });
+    if (!cached.key.equal(try core.digest_cache.Key.of(file, io))) return error.DigestFileChanged;
+    const want = try core.checkpoint_identity.blobHashes(a, io, dir, &.{"draft_model.safetensors"});
+    if (want[0]) |w| if (!std.mem.eql(u8, &cached.value.sha256, &w)) return error.ShardBytesDiffer;
+
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("TensorFold draft checkpoint v1");
+    const meta_digest = meta.finalResult();
+    h.update(&meta_digest);
+    h.update(&cached.value.sha256);
     return h.finalResult();
 }
 
@@ -385,4 +445,52 @@ test "the ranks' digest covers the weights: one config.json with two different p
     }
     try std.testing.expect(!std.mem.eql(u8, &got[0], &got[1]));
     try std.testing.expectEqualSlices(u8, &got[0], &got[2]);
+}
+
+test "the ranks' digest covers DSpark drafter weights for both model.safetensors and draft_model.safetensors" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root_dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, head.len, .little);
+    const target_dir = try std.fs.path.join(a, &.{ root_dir, "target" });
+    try tmp.dir.createDirPath(io, "target");
+    try tmp.dir.writeFile(io, .{ .sub_path = "target/config.json", .data = try @import("synth.zig").configJson(a, .bf16, 2) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "target/model.safetensors", .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+    const tc = try core.checkpoint_identity.Content.start(std.testing.allocator, io, target_dir, false);
+    const target_bytes = try tc.finish();
+    const draft_cfg = "{\"architectures\":[\"LingV3ForCausalLMDSparkMLA\"],\"num_hidden_layers\":1}";
+
+    for ([_][]const u8{ "model.safetensors", "draft_model.safetensors" }) |shard_name| {
+        const sub_a = try std.fmt.allocPrint(a, "draft_a_{s}", .{shard_name});
+        const sub_b = try std.fmt.allocPrint(a, "draft_b_{s}", .{shard_name});
+        const sub_c = try std.fmt.allocPrint(a, "draft_c_{s}", .{shard_name});
+        try tmp.dir.createDirPath(io, sub_a);
+        try tmp.dir.createDirPath(io, sub_b);
+        try tmp.dir.createDirPath(io, sub_c);
+        const dir_a = try std.fs.path.join(a, &.{ root_dir, sub_a });
+        const dir_b = try std.fs.path.join(a, &.{ root_dir, sub_b });
+        const dir_c = try std.fs.path.join(a, &.{ root_dir, sub_c });
+
+        for ([_][]const u8{ sub_a, sub_b, sub_c }) |sub| {
+            try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "config.json" }), .data = draft_cfg });
+        }
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_a, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_b, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x80\x3f" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub_c, shard_name }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+
+        const da = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_a }, target_bytes);
+        const db = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_b }, target_bytes);
+        const dc = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = dir_c }, target_bytes);
+        const no_draft = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = false, .drafter = dir_a }, target_bytes);
+        try std.testing.expect(!std.mem.eql(u8, &da, &db));
+        try std.testing.expectEqualSlices(u8, &da, &dc);
+        try std.testing.expect(!std.mem.eql(u8, &da, &no_draft));
+    }
 }
