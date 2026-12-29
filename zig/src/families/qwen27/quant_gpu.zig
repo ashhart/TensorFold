@@ -71,7 +71,7 @@ pub const Kernels = struct {
     /// Optional --myelin hot-swap dispatch hook; null leaves static baseline execution byte-for-byte unchanged.
     myelin: ?MyelinHook = null,
     myelin_open: ?MyelinOpenHook = null,
-    /// A stack's lane member writes its prompt rows here; `stack_pipeline` places them at the stack's stride.
+    /// A stack's lane member writes its rows here; `stack_pipeline` places them at the stack's stride.
     stage: ?mtl.Buffer = null,
     stage_bytes: usize = 0,
     stack_pipeline: ?mtl.Pipeline = null,

@@ -493,7 +493,7 @@ fn markPlain(layers: []Layer, head: *Linear) void {
     plainOne(head);
 }
 
-/// Mixed stacks keep their members in reg order: quantRuns takes them a row a launch on the lane kernels.
+/// Mixed stacks keep their members in reg order: quant_runs takes them on the lane kernels.
 fn plainOne(p: *Linear) void {
     if (p.runs.len == 0 and p.raw == null and p.bits == 4 and p.group == 64 and p.n % 32 == 0) p.plain = true;
 }

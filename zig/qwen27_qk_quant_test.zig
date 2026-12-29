@@ -1,8 +1,10 @@
-//! qk's one-row options at a recording Metal boundary: off, the shared pipeline's text and cache entry are unchanged.
+//! qk's one-row options and a mixed stack's decoded rows at a recording Metal boundary.
 const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const qk = @import("src/core/qk_projection.zig");
+const quant = @import("src/families/qwen27/quant_gpu.zig");
+const projection = @import("src/families/qwen27/projection.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
@@ -31,4 +33,38 @@ test "qwen27 quant: qk's one-row options reuse the shared pipeline when off and 
     try t.expect(compact.id != shared.id and fixed.id != shared.id and fixed.id != compact.id);
     try t.expectEqual(compact.id, (try q.specialized(4, 8, 1, 40)).id);
     try t.expectEqual(libraries + 2, r.libraries);
+}
+
+test "qwen27 quant: three or more decoded rows of a mixed stack share products of at most 128 rows" {
+    for ([_]u32{ 1, 2, 3, 128, 300 }) |rows| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device() };
+        defer k.deinit();
+        const member = projection.Linear{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = 128, .k = 5120, .tile = 32, .slices = 1, .bits = 5 };
+        const runs = [_]projection.Run{ .{ .linear = member, .first = 0 }, .{ .linear = member, .first = 128 } };
+        var stack = member;
+        stack.n = 256;
+        stack.runs = &runs;
+        const ref: quant.Ref = .{ .buffer = r.virtual() };
+        try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = rows }, ref, ref, rows);
+        const blocks: usize = if (rows > 2) (rows + 127) / 128 else 0;
+        var lane_rows: usize = 0;
+        var placed: usize = 0;
+        for (r.launches[0..r.count]) |call| {
+            if (std.mem.eql(u8, call.name, "q27_stack")) {
+                const first = placed / blocks * 128; // each member's blocks in turn, at its columns
+                try t.expectEqual((placed % blocks * 128 * 256 + first) * 2, call.bindings[2].?.offset);
+                placed += 1;
+            } else { // its rows of the input and of the input's group sums
+                const row = lane_rows % rows;
+                try t.expectEqual(if (rows > 2) @min(128, rows - row) else 1, @as(usize, call.rows)); // a block a call
+                try t.expectEqual(row * 5120 * 2, call.bindings[0].?.offset);
+                try t.expectEqual(row * 4, call.bindings[5].?.offset);
+                lane_rows += call.rows;
+            }
+        }
+        try t.expectEqual(2 * blocks, placed);
+        try t.expectEqual(@as(usize, 2 * rows), lane_rows);
+        try t.expectEqual(if (blocks > 0) @as(usize, 128 * 128 * 2) else 0, k.stage_bytes);
+    }
 }

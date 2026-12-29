@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const checkpoint = @import("core").checkpoint_metal;
 const projection = @import("projection.zig");
 const quant = @import("quant_gpu.zig");
+const quant_runs = @import("quant_runs.zig");
 const quant_stack = @import("quant_stack.zig");
 
 const opts = mtl.ResourceOptions.shared;
@@ -47,27 +48,32 @@ fn expectRowsEqual(device: mtl.Device, kern: *quant.Kernels, lin: projection.Lin
 
 /// `whole_lin` over every row as a prompt pass, `lin` one decoded row a call; both outputs' bytes must match.
 fn expectPassesEqual(device: mtl.Device, kern: *quant.Kernels, whole_lin: projection.Linear, lin: projection.Linear) !void {
+    return expectCallEqual(device, kern, whole_lin, lin, rows, true);
+}
+
+/// `whole_lin` over `count` rows in one prompt or decode call, `lin` one decoded row a call: the same bytes.
+fn expectCallEqual(device: mtl.Device, kern: *quant.Kernels, whole_lin: projection.Linear, lin: projection.Linear, count: u32, prompt: bool) !void {
     const queue = try device.queue();
     defer queue.deinit();
     const n: usize = lin.n;
-    const x = try device.buffer(rows * k * 2, opts);
+    const x = try device.buffer(count * k * 2, opts);
     defer x.deinit();
     var prng = std.Random.DefaultPrng.init(0x128);
-    for (x.slice(u16, rows * k)) |*v| v.* = toBf(prng.random().float(f32) * 2 - 1);
-    const whole = try device.buffer(rows * n * 2, opts);
+    for (x.slice(u16, count * k)) |*v| v.* = toBf(prng.random().float(f32) * 2 - 1);
+    const whole = try device.buffer(count * n * 2, opts);
     defer whole.deinit();
-    const single = try device.buffer(rows * n * 2, opts);
+    const single = try device.buffer(count * n * 2, opts);
     defer single.deinit();
-    @memset(whole.slice(u8, rows * n * 2), 0xff);
-    @memset(single.slice(u8, rows * n * 2), 0xff);
+    @memset(whole.slice(u8, count * n * 2), 0xff);
+    @memset(single.slice(u8, count * n * 2), 0xff);
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
     var open = true;
     errdefer if (open) e.end(); // a refused call still ends its encoder
-    kern.prompt = true;
-    try kern.quant(e, whole_lin, .{ .buffer = x }, null, .{ .buffer = x }, .{ .buffer = whole }, rows);
+    kern.prompt = prompt;
+    try kern.quant(e, whole_lin, .{ .buffer = x }, null, .{ .buffer = x }, .{ .buffer = whole }, count);
     kern.prompt = false;
-    for (0..rows) |r| try kern.quant(e, lin, .{ .buffer = x, .offset = r * k * 2 }, null, .{ .buffer = x }, .{ .buffer = single, .offset = r * n * 2 }, 1);
+    for (0..count) |r| try kern.quant(e, lin, .{ .buffer = x, .offset = r * k * 2 }, null, .{ .buffer = x }, .{ .buffer = single, .offset = r * n * 2 }, 1);
     e.end();
     open = false;
     cb.commit();
@@ -76,7 +82,7 @@ fn expectPassesEqual(device: mtl.Device, kern: *quant.Kernels, whole_lin: projec
         std.debug.print("GPU failed: {s}\n", .{why});
         return error.GpuFailed;
     }
-    try std.testing.expectEqualSlices(u16, single.slice(u16, rows * n), whole.slice(u16, rows * n));
+    try std.testing.expectEqualSlices(u16, single.slice(u16, count * n), whole.slice(u16, count * n));
 }
 
 /// The device's buffers and the kernels as the 27B's model sets them up on this chip.
@@ -117,6 +123,35 @@ test "a 300-row prompt pass through a 4/5-bit stack equals its rows one at a tim
     for ([_]bool{ false, true }) |on| {
         r.kern.stack_rows = on;
         try expectRowsEqual(r.device, &r.kern, stack);
+    }
+}
+
+test "decoded rows of a 4/5-bit stack take one product a lane member and equal their rows one at a time" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    var r = try Rig.init();
+    defer r.deinit();
+    // Lane members around a raw one; the wider one comes last, so the stage grows inside the first pass.
+    var runs = [_]projection.Run{
+        .{ .linear = try r.matrix(32, 5, 4), .first = 0 },
+        .{ .linear = try r.matrix(16, 5, 3), .first = 32 },
+        .{ .linear = try r.matrix(64, 4, 2), .first = 48 },
+    };
+    var stack = runs[0].linear;
+    stack.n = 112;
+    stack.gn = runs[0].linear.gn + runs[1].linear.gn + runs[2].linear.gn;
+    stack.raw = null;
+    stack.runs = &runs;
+    var widest: usize = 0;
+    for (runs) |run| if (run.linear.raw == null) {
+        widest = @max(widest, run.linear.n);
+    };
+    try expectCallEqual(r.device, &r.kern, stack, stack, 17, true);
+    try std.testing.expect(r.kern.stage == null); // prompt rows stay on their switch
+    for ([_]u32{ 1, 2, 3, 16, 17, 48, 49, 128, 300 }) |count| {
+        try expectCallEqual(r.device, &r.kern, stack, stack, count, false);
+        const staged = if (count > 2) quant_runs.decoded_rows * widest * 2 else 0;
+        try std.testing.expectEqual(staged, r.kern.stage_bytes); // 0 where a chip keeps every member raw
     }
 }
 
