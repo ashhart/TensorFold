@@ -19,6 +19,12 @@ pub fn eligible(e: *const Engine, plans: []const Plan) bool {
     return true;
 }
 
+/// The most rows a round's drafts may fill: one width while the shared calibration measures it.
+pub fn rowCap(e: *const Engine, plans: []const Plan, explicit: bool) u64 {
+    const most = @max(plans.len, e.cfg.batch_rows);
+    return if (explicit) most else e.rule.row_cost.capRowsAt(plans.len, ctx.ofPlans(plans), win.anySampled(plans), most);
+}
+
 /// The drafts of a round of several streams (or of an explicit floor): the rule's verify price when it has one.
 pub fn choose(e: *Engine, a: std.mem.Allocator, plans: []const Plan, fixed: []const u32, probs: []const []const f64, explicit: bool) ![]u32 {
     const untimed: @import("table.zig").Table = .{};
@@ -31,9 +37,9 @@ pub fn choose(e: *Engine, a: std.mem.Allocator, plans: []const Plan, fixed: []co
     const shared_rate = if (paired != null and eligible(e, plans)) e.rule.shared_price.verifyWorkRate(plans.len, bucket) else null;
     const token_rate = if (lone_rate != null) lone_rate else shared_rate;
     const counts = if (paired) |p|
-        try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .token_rate = token_rate, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) })
+        try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, rowCap(e, plans, explicit), .{ .plain_ms = p.plain, .row_ms = p.row, .token_rate = token_rate, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) })
     else
-        try alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .token_rate = token_rate, .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
+        try alloc.allocateDrafts(a, fixed, probs, costs, overhead, rowCap(e, plans, explicit), .{ .token_rate = token_rate, .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
     if (lone_rate != null) @import("window_price.zig").selected(e, plans[0].stream, counts[0], costs);
     if (shared_rate) |rate| if (try @import("price_log.zig").enabled(e)) {
         var drafts: u64 = 0;
