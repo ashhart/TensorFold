@@ -356,7 +356,7 @@ pub fn Engine(comptime G: type) type {
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             if (comptime G.kind == .cuda and @hasDecl(G, "has_decode_graph") and G.has_decode_graph) {
-                if (try @import("cuda_decode_graph.zig").tryForwardM1(e, items, selection, is_prefill, after, p)) return;
+                if (try @import("cuda_decode_graph.zig").tryForwardVerify(e, items, selection, is_prefill, skip_taps, after, p)) return;
             }
             const cuda_prompt = G.kind == .cuda and try cuda_prefill.lastOnly(e, items, selection, is_prefill, p);
             const last_only = cuda_prompt or (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
