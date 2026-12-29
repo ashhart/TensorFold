@@ -5,6 +5,14 @@ const std = @import("std");
 /// Rows per wide MoE chunk group (matches `dense.Shape.wide.rows()`).
 pub const wide_rows: usize = 16;
 
+/// Bitmask of `pairBit` indices supported by compiled Metal shaders.
+pub const supported_pair_mask: u32 = 0x0000_7FFF;
+
+/// Returns true iff `(bpw_x2, cb)` is supported by compiled Metal shaders.
+pub fn supportedRateCodebook(comptime utq: type, bpw_x2: u8, cb: utq.CodebookId) bool {
+    return utq.luts.core15RateCodebook(bpw_x2, cb);
+}
+
 /// Exact C-ABI per-expert descriptor matching `UtqExpertDesc` in `utq_moe.metal`.
 pub const ExpertDesc = extern struct {
     word_off: u64,

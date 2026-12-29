@@ -55,7 +55,7 @@ fn cast(v: usize) !u32 {
 pub fn makeArgs(s: Shape, rows: usize, gate: Code, up: Code, down: Code) !Args {
     if (rows == 0 or s.experts == 0 or s.experts > 256 or s.top_k == 0 or s.hidden == 0 or s.inter == 0) return error.InvalidUtqDispatch;
     if (pad128(@max(s.hidden, s.inter)) > dense.narrow_k_max) return error.InvalidUtqDispatch;
-    for ([_]Code{ gate, up, down }) |c| if (!utq.luts.validRateCodebook(c.bpw_x2, c.cb)) return error.InvalidRateCodebook;
+    for ([_]Code{ gate, up, down }) |c| if (!layout.supportedRateCodebook(utq, c.bpw_x2, c.cb)) return error.InvalidRateCodebook;
     const pairs = std.math.mul(usize, rows, s.top_k) catch return error.InvalidUtqDispatch;
     _ = try cast(std.math.mul(usize, pairs, pad128(@max(s.hidden, s.inter))) catch return error.InvalidUtqDispatch);
     return .{

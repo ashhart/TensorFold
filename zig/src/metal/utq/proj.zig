@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const utq = @import("core").utq;
+const layout = @import("layout.zig");
 const sources = @import("kernel_sources");
 
 pub const shader_source: []const u8 = sources.core_utq_proj;
@@ -55,7 +56,7 @@ pub fn makeRotArgs(orig_k: usize, k_pad: usize, rows: usize) !RotArgs {
 
 /// Validates packed trellis projection dimensions, `(bpw_x2, codebook)`, and shader u32 index products.
 pub fn makeProjArgs(n_rt: usize, n_cb: usize, eff_n: usize, rows: usize, bpw_x2: u8, cb: utq.CodebookId) !ProjArgs {
-    if (!utq.luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+    if (!layout.supportedRateCodebook(utq, bpw_x2, cb)) return error.InvalidRateCodebook;
     if (rows == 0 or n_rt == 0 or n_cb == 0 or eff_n == 0) return error.InvalidUtqDispatch;
     const n_pad = std.math.mul(usize, n_rt, utq.format.tile_rows) catch return error.InvalidUtqDispatch;
     if (eff_n > n_pad) return error.InvalidUtqDispatch;

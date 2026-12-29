@@ -44,12 +44,12 @@
   "layers": {
     "0": {
       "shard": "model-utq-L000.safetensors",
-      "bpw_x2": 5,
-      "codebook_id": 0,
-      "mixed_projection_rates": false,
+      "mixed_projection_bpw": false,
       "sha256": "6a6685ce62969aeabbd7d103d1ba39614253bc8e2b8d7023c6df09b14441de02",
       "file_bytes": 17808,
-      "projection_rates_x2": {
+      "bpw_x2": 5,
+      "codebook_id": 0,
+      "projection_bpw_x2": {
         "proj": 5
       },
       "projection_codebooks": {

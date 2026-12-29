@@ -213,6 +213,10 @@ pub fn StoreFor(comptime M: type) type {
                 const gop = try seen_local.getOrPut(self.gpa, ckey);
                 if (gop.found_existing) return error.DuplicateUtqTensor;
                 if (e.data_start != entries[0].data_start) return error.ManifestShardMismatch;
+                switch (e.rate) {
+                    .uniform => |u| if (!layout.supportedRateCodebook(utq, u.bpw_x2, u.codebook)) return error.InvalidRateCodebook,
+                    .per_expert => |p| if ((p.pair_mask & ~layout.supported_pair_mask) != 0) return error.InvalidRateCodebook,
+                }
                 if (try layout.entryNeedsRealign(e)) needs_realign = true;
             }
 
