@@ -29,6 +29,7 @@ fn group(comptime C: type, u: anytype, stream: C.Stream, ids: u64, slots: u32) !
 }
 
 fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Group, slots: u32, src: u64, dst: u64, gather: bool, rotate: bool, split: u32) !void {
+    if (w.pair_mask == 0) return error.InvalidUtqDispatch;
     if (rotate) {
         const token_map: u64 = if (gather) g.tokens else 0;
         const top: u32 = if (gather) moe.top else 1;
@@ -39,7 +40,6 @@ fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Grou
     const uc = C.utq.Backend(format);
     const lut_base = w.lut_i8 - w.codebook.offset();
     var mask = w.pair_mask;
-    if (mask == 0) return error.InvalidUtqDispatch;
     while (mask != 0) : (mask &= mask - 1) {
         const pair = uc.valid_pairs[@ctz(mask)];
         const lut = lut_base + pair.cb.offset();

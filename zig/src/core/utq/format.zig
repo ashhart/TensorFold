@@ -101,10 +101,6 @@ pub fn unpackTileLaneStates(tile_u32: []const u32, bpw_x2: u8, lane: u5) [8]u16 
     const w0: u64 = ringWord(tile_u32, nw, spec.word_idx);
     const w1: u64 = ringWord(tile_u32, nw, spec.word_idx + 1);
     const w2: u64 = ringWord(tile_u32, nw, spec.word_idx + 2);
-    return laneStates(bpw_x2, spec, w0, w1, w2);
-}
-
-inline fn laneStates(bpw_x2: u8, spec: LaneBitSpec, w0: u64, w1: u64, w2: u64) [8]u16 {
     const lo64: u64 = w0 | (w1 << 32);
     const bits: u64 = if (spec.bit_off == 0)
         lo64

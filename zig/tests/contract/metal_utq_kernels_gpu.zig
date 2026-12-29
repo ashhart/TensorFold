@@ -317,7 +317,7 @@ test "utq metal kernels gpu: routed experts match the reference per pair, narrow
         defer scratch.deinit();
         // Uniform descriptors (matching metal_utq_weights.writeMeta) must be 0-ULP bit-identical to uniform kernels.
         const synthMeta = struct {
-            fn build(gpu: Gpu, m: Matrix, count: usize) !mtl.Buffer {
+            fn build(gpu: Gpu, m: Packed, count: usize) !mtl.Buffer {
                 const buf = try gpu.buffer(count * @sizeOf(um.moe.ExpertDesc));
                 const dst: [*]um.moe.ExpertDesc = @ptrCast(@alignCast(buf.contents()));
                 const stride: u64 = @as(u64, m.n_rt) * m.n_cb * utq.format.tileWords(m.code.bpw_x2);
@@ -376,8 +376,9 @@ fn swigluMidpointOk(got: u16, gv: f32, uv: f32) bool {
     const ev_bits: u32 = @bitCast(ev);
     // Metal 32-bit exp is accurate to <= 3 FP32 ULPs; accept only BF16 outcomes reachable within +/- 3 ULPs of exp.
     for ([_]i32{ -3, -2, -1, 0, 1, 2, 3 }) |delta| {
-        const adj_bits: u32 = @intCast(@as(i64, ev_bits) + delta);
-        const e: f32 = @bitCast(adj_bits);
+        const adj = @as(i64, ev_bits) + delta;
+        if (adj < 0 or adj > std.math.maxInt(u32)) continue;
+        const e: f32 = @bitCast(@as(u32, @intCast(adj)));
         const silu = round((if (gr < 0) gr * e else gr) / (1.0 + e));
         if (bits(silu * ur) == got) return true;
     }
