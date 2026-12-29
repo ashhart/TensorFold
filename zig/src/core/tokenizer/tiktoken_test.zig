@@ -50,6 +50,33 @@ test "special index preserves longest-first and lowest-id matching across < and 
     try std.testing.expect(std.mem.indexOfScalar(u32, ids, 257) != null);
 }
 
+test "TikToken merges equal ranks from the left and never across a 25000-character cut" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeBaseModel(a, io, tmp, &.{"aa"});
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{}" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var tok = try TikToken.load(io, a, dir);
+    defer tok.deinit();
+
+    const tied = try tok.encode("aaa");
+    defer a.free(tied);
+    try std.testing.expectEqualSlices(u32, &.{ 256, 'a' }, tied);
+
+    var text: [25_001]u8 = @splat('b');
+    @memcpy(text[24_999..], "aa");
+    const whole = try tok.encode(&text);
+    defer a.free(whole);
+    const first = try tok.encode(text[0..25_000]);
+    defer a.free(first);
+    try std.testing.expectEqual(first.len + 1, whole.len);
+    try std.testing.expectEqualSlices(u32, first, whole[0..first.len]);
+    try std.testing.expectEqual(@as(u32, 'a'), whole[first.len]);
+}
+
 test "TikToken load, encodeAlloc, and decodeAlloc leak nothing on allocation failure" {
     const a = std.testing.allocator;
     const io = std.testing.io;
