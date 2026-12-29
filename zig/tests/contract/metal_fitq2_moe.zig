@@ -7,6 +7,7 @@ const v2 = plan.v2;
 const c2 = plan.format.codes2;
 const sources = @import("kernel_sources");
 const R = @import("rig.zig");
+const epi = @import("metal_fitq2_moe_epi.zig");
 const options = M.CompileOptions{ .language = M.types.languageVersion(3, 2), .math_functions = .precise };
 const inv_sqrt128: f32 = 0.08838834764831845;
 fn xs32(st: *u32) u32 {
@@ -19,18 +20,6 @@ fn xs32(st: *u32) u32 {
 }
 fn pipeOf(d: M.Device, lib: M.Library, sym: []const u8) !M.Pipeline {
     return M.Pipeline.init(d, lib, sym, false);
-}
-fn dot4(q: [4]f32, x: [4]f32) f32 {
-    @setFloatMode(.strict);
-    return @mulAdd(f32, q[3], x[3], @mulAdd(f32, q[2], x[2], @mulAdd(f32, q[1], x[1], q[0] * x[0])));
-}
-fn dot16(q: [16]f32, x: [16]f32) f32 {
-    @setFloatMode(.strict);
-    return (dot4(q[0..4].*, x[0..4].*) + dot4(q[4..8].*, x[4..8].*)) + (dot4(q[8..12].*, x[8..12].*) + dot4(q[12..16].*, x[12..16].*));
-}
-fn sum16(x: [16]f32) f32 {
-    @setFloatMode(.strict);
-    return (((x[0] + x[4]) + (x[8] + x[12])) + ((x[1] + x[5]) + (x[9] + x[13]))) + (((x[2] + x[6]) + (x[10] + x[14])) + ((x[3] + x[7]) + (x[11] + x[15])));
 }
 fn writeY(dst: []u8, at: usize, v: f32, f32_out: bool) void {
     if (f32_out) {
@@ -84,71 +73,8 @@ fn countNf(bytes: []const u8, f32_out: bool) usize {
     }
     return nf;
 }
-fn ftz(v: f32) f32 {
-    const u: u32 = @bitCast(v);
-    return if ((u & 0x7F800000) == 0 and (u & 0x007FFFFF) != 0) @bitCast(u & 0x80000000) else v;
-}
 fn a256(v: usize) usize {
     return (v + 255) & ~@as(usize, 255);
-}
-fn refGemv(a: std.mem.Allocator, raw: []const u8, s_row: []const f32, x: []const f32, code: u32, n: usize, k: usize, sks: u32, out_p: []f32) !void {
-    @setFloatMode(.strict);
-    const sn: usize = @max(1, sks);
-    if (code == v2.plain8_code_id) {
-        const cp = ((k / 16) + sn - 1) / sn;
-        for (0..n) |row| for (0..sn) |sk| {
-            const c0, const c1 = .{ (sk * cp) * 16, @min(k, ((sk + 1) * cp) * 16) };
-            var acc: [32]f32, var xs: [32]f32 = .{ @splat(0.0), @splat(0.0) };
-            for (0..32) |l| {
-                var c = c0 + l * 16;
-                while (c < c1) : (c += 512) {
-                    var q16: [16]f32, var x16: [16]f32 = .{ undefined, undefined };
-                    for (0..16) |j| {
-                        q16[j] = @floatFromInt(raw[row * k + c + j]);
-                        x16[j] = x[c + j];
-                    }
-                    acc[l] += dot16(q16, x16);
-                    xs[l] += sum16(x16);
-                }
-            }
-            var d: usize = 16;
-            while (d >= 1) : (d >>= 1) {
-                var na: [32]f32, var nx: [32]f32 = .{ undefined, undefined };
-                for (0..32) |l| {
-                    na[l] = acc[l] + acc[l ^ d];
-                    nx[l] = xs[l] + xs[l ^ d];
-                }
-                acc = na;
-                xs = nx;
-            }
-            out_p[sk * n + row] = (acc[0] - 128.0 * xs[0]) * s_row[row];
-        };
-        return;
-    }
-    const ce: c2.Code = @fromBackingInt(@intCast(code));
-    const sp, const nt, const kt = .{ ce.spec(), n / 16, k / 16 };
-    const tkp, const wb = .{ (kt + sn - 1) / sn, @as(usize, sp.W) * 4 };
-    const centre: f32, const unit: f32 = .{ @as(f32, @floatFromInt(sp.centre256)) * (1.0 / 256.0), @bitCast(sp.unit_bits) };
-    const dec = try a.alloc(u8, nt * kt * 256);
-    defer a.free(dec);
-    for (0..kt) |tk| for (0..nt) |tn| c2.decodeTile(ce, raw[(tk * nt + tn) * wb ..][0..wb], dec[(tk * nt + tn) * 256 ..][0..256]);
-    for (0..sn) |sk| {
-        const tk0 = @min(kt, sk * tkp);
-        const tk1 = @min(kt, tk0 + tkp);
-        for (0..nt) |tn| for (0..16) |rr| {
-            var acc: f32, var xs: f32 = .{ 0.0, 0.0 };
-            for (tk0..tk1) |tk| {
-                var q16: [16]f32, var x16: [16]f32 = .{ undefined, undefined };
-                for (0..16) |j| {
-                    q16[j] = @floatFromInt(dec[(tk * nt + tn) * 256 + rr * 16 + j]);
-                    x16[j] = ftz(x[tk * 16 + j]);
-                }
-                acc += dot16(q16, x16);
-                xs += sum16(x16);
-            }
-            out_p[sk * n + tn * 16 + rr] = ftz(ftz(acc - ftz(centre * xs)) * ftz(unit * ftz(s_row[tn * 16 + rr])));
-        };
-    }
 }
 fn fp64Err(a: std.mem.Allocator, raw: []const u8, s_row: []const f32, x: []const f32, code: u32, n: usize, k: usize, yf: []const f32) !f64 {
     const rb = try a.alloc(f64, n);
@@ -251,7 +177,7 @@ fn runCase(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig, cfg: 
         const ssrc: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, s_all[descs[eid].s_off..][0 .. cfg.n * 4]));
         const xr = if (cfg.per_slot_x) sl else sl / cfg.top_k;
         const psl = wp[sl * cfg.sk * cfg.n ..][0 .. cfg.sk * cfg.n];
-        try refGemv(a, wsrc, ssrc, x[xr * cfg.k ..][0..cfg.k], cfg.code, cfg.n, cfg.k, cfg.sk, psl);
+        try epi.refGemv(a, wsrc, ssrc, x[xr * cfg.k ..][0..cfg.k], cfg.code, cfg.n, cfg.k, cfg.sk, psl);
         if (cfg.sk == 1) {
             for (0..cfg.n) |c| writeY(want, sl * cfg.n + c, psl[c], cfg.out_f32);
             if (!cfg.nf and !cfg.sub and !cfg.cancel and cfg.out_f32) fp64_max.* = @max(fp64_max.*, try fp64Err(a, wsrc, ssrc, x[xr * cfg.k ..][0..cfg.k], cfg.code, cfg.n, cfg.k, psl[0..cfg.n]));
@@ -310,7 +236,7 @@ fn runGrouped(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig, bm
     const wp = try a.alloc(f32, slots * sk * n);
     defer a.free(wp);
     for (jobs) |jb| for (0..jb.count) |m| {
-        try refGemv(a, slab[descs[jb.expert_id].w_off..][0..wo], @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, sall[descs[jb.expert_id].s_off..][0 .. n * 4]))), x[jb.token_ids[m] * k ..][0..k], 9, n, k, sk, wp[jb.out_slots[m] * sk * n ..][0 .. sk * n]);
+        try epi.refGemv(a, slab[descs[jb.expert_id].w_off..][0..wo], @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, sall[descs[jb.expert_id].s_off..][0 .. n * 4]))), x[jb.token_ids[m] * k ..][0..k], 9, n, k, sk, wp[jb.out_slots[m] * sk * n ..][0 .. sk * n]);
     };
     const rw, const rs, const rd = .{ try r.input(slab), try r.input(sall), try r.input(std.mem.sliceAsBytes(&descs)) };
     const rj, const rx = .{ try r.input(std.mem.sliceAsBytes(&jobs)), try r.input(std.mem.sliceAsBytes(x)) };
@@ -323,7 +249,6 @@ fn runGrouped(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig, bm
     try r.finish(pass);
     return (try r.intact()) and std.mem.eql(u8, std.mem.sliceAsBytes(wp), r.bytes(rp, slots * sk * n * 4));
 }
-const epi = @import("metal_fitq2_moe_epi.zig");
 fn runRedComb(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig) !bool {
     r.reset();
     const n, const rows, const tk, const sk, const slots = .{ 256, 2, 2, 4, 4 };
@@ -392,10 +317,62 @@ fn checkRawAlias(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig)
     const pass = r.begin();
     pass.e.setPipeline(pg);
     for ([_]R.Ref{ rw, rw, rs, rd, rr, rx, rx, ry }, 0..) |ref, i| pass.e.setBuffer(ref.buf, ref.off, @intCast(i));
-    pass.e.setValue(moe.GroupedMoeArgs{ .n = 128, .k = 128, .rows = 1, .top_k = 1, .split_k = 1, .code = 9, .num_experts = 1 }, 8);
+    pass.e.setValue(moe.GroupedMoeArgs{ .n = 128, .k = 128, .rows = 1, .top_k = 1, .split_k = 1, .code = 9, .num_experts = 1, .w0_bytes = @intCast(wb), .w1_bytes = @intCast(wb), .s_bytes = 512, .x_bytes = 512, .y_bytes = 512, .p_bytes = 512 }, 8);
     pass.e.dispatchGroups(M.Size.of(4, 1, 1), M.Size.of(32, 1, 1));
     try r.finish(pass);
     return !std.mem.eql(u8, before, try r.inputBytes());
+}
+fn runBounds(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig) !bool {
+    const n, const k, const ne, const rows, const tk = .{ 256, 256, 2, 1, 1 };
+    const slots, const wo = .{ rows * tk, @as(usize, @intCast(try v2.payloadBytes(n, k, 9))) };
+    const ws, const ss = .{ a256(wo), a256(n * 4) };
+    for ([_]u32{ 0, 1, 2, 3, 4, 5 }) |kind| {
+        r.reset();
+        const slab, const sall, const x = .{ try a.alloc(u8, ne * ws), try a.alloc(f32, ne * ss / 4), try a.alloc(f32, rows * k) };
+        defer a.free(slab);
+        defer a.free(sall);
+        defer a.free(x);
+        var st: u32 = 0x243F6A88 + kind;
+        for (slab) |*b| b.* = @truncate(xs32(&st) >> 16);
+        for (0..ne) |e| {
+            for (sall[e * ss / 4 ..][0..n]) |*v| v.* = 0.02 + 0.001 * @as(f32, @floatFromInt(xs32(&st) % 17));
+        }
+        for (x) |*v| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(xs32(&st) & 0xFFFF)) - 32768)) / 32768.0;
+        var descs: [ne]moe.ExpertDesc = undefined;
+        for (0..ne) |e| descs[e] = .{ .w_off = @intCast(e * ws), .s_off = @intCast(e * ss), .sin_off = 0, .sout_off = 0 };
+        var route = [_]u32{0};
+        var jobs = [_]moe.GroupedJob{.{ .expert_id = 0, .count = 1, .token_ids = .{ 0, 0, 0, 0 }, .out_slots = .{ 0, 0, 0, 0 } }};
+        const rw = try r.input(slab);
+        switch (kind) {
+            0 => route[0] = ne,
+            1 => descs[0].slab_idx = 2,
+            2 => descs[0].w_off = @intCast(slab.len - 4),
+            3 => jobs[0].token_ids[0] = rows,
+            4 => jobs[0].out_slots[0] = tk,
+            else => descs[0].w_off = 1,
+        }
+        const wview = .{ .buf = rw.buf, .off = rw.off, .len = slab.len };
+        const rs, const rd = .{ try r.input(std.mem.sliceAsBytes(sall)), try r.input(std.mem.sliceAsBytes(&descs)) };
+        const rr, const rx = .{ try r.input(std.mem.sliceAsBytes(&route)), try r.input(std.mem.sliceAsBytes(x)) };
+        const rj = try r.input(std.mem.sliceAsBytes(&jobs));
+        const ry, const rp = .{ try r.output(slots * n * 4), try r.output(slots * n * 4) };
+        const sentinel = try a.dupe(u8, try r.outputBytes());
+        defer a.free(sentinel);
+        const args = moe.GroupedMoeArgs{ .n = n, .k = k, .rows = rows, .top_k = tk, .split_k = 1, .code = 9, .num_experts = ne };
+        const grouped = kind == 3 or kind == 4;
+        const sym = if (grouped) (try moe.groupedKernel(2, args)).symbol else "tf_fitq2_moe_gemv_fq3p5_ns_sg1";
+        const pipe = try pipeOf(dev, lib, sym);
+        defer pipe.deinit();
+        const pass = r.begin();
+        if (grouped) {
+            try moe.encodeGroupedGemv(pass.e, pipe, 2, wview, wview, rs, rd, rj, 1, rx, ry, rp, args);
+        } else {
+            try moe.encodeGemv(pass.e, pipe, sym, wview, wview, rs, rd, rr, rx, ry, rp, args);
+        }
+        try r.finish(pass);
+        if (!(try r.intact()) or !std.mem.eql(u8, sentinel, try r.outputBytes())) return false;
+    }
+    return true;
 }
 pub fn run(a: std.mem.Allocator, dev: M.Device, queue: M.Queue, only: ?[]const u8) !void {
     if (only) |s| if (std.mem.indexOf(u8, "Metal FITQ2 MOE FITQ2_MOE", s) == null and std.mem.indexOf(u8, s, "fitq") == null) return;
@@ -445,6 +422,13 @@ pub fn run(a: std.mem.Allocator, dev: M.Device, queue: M.Queue, only: ?[]const u
     const f_ep = failed;
     if ((try epi.runExact(a, dev, lib, &r, false)) and (try epi.runExact(a, dev, lib, &r, true)) and (try epi.runDomain(a, dev, lib, &r, false, false, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, false, true, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, true, false, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, true, true, &epi_fp64_max)) and (try runRedComb(a, dev, lib, &r))) passed += 1 else failed += 1;
     if (failed == f_ep) std.debug.print("PASS exact FITQ2_MOE epilogues: 0-byte mid clamped_relu2/swiglu + reduce_sk_rot128 + combine\n", .{});
+    const f_ss = failed;
+    if (try epi.runSingleSplit(a, dev, lib, &r)) passed += 1 else failed += 1;
+    if (failed == f_ss) std.debug.print("PASS exact FITQ2_MOE single-split GEMV -> mid epilogues + reduce_sk_rot128 + combine: 0-byte parity\n", .{});
+    if (try epi.runEdges(a, dev, &r)) passed += 1 else failed += 1;
+    const f_bd = failed;
+    if (try runBounds(a, dev, lib, &r)) passed += 1 else failed += 1;
+    if (failed == f_bd) std.debug.print("PASS exact FITQ2_MOE bounds: OOB route/slab/w_off/job rejected, sentinels intact\n", .{});
     if (!try runCase(a, dev, lib_rep, &r, .{ .sym = "tf_fitq2_moe_gemv_fq3p5_ns_sg1", .code = 9, .n = 256, .k = 256, .sk = 1, .reps = 5, .zero = true }, null, &fp64_max)) {
         caught += 1;
         std.debug.print("CONTROL FITQ2_MOE repeat: red as planted\n", .{});
