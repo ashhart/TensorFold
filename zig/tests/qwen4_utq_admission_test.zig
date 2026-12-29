@@ -217,7 +217,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
-    // 1. Valid synthetic Qwen4 with UTQ trellis embed + mapped input budget + stream KV scaling.
+    // 1. Valid synthetic Qwen4 with UTQ trellis embed + PLE materialized budget + stream KV scaling.
     {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -235,8 +235,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectEqual(@as(usize, 1), a1.moe_roles.len);
         try std.testing.expect(a1.moe_roles[0].has_shared_gate);
         try std.testing.expect(a1.moe_roles[0].gate_up_signs_shared);
-        try std.testing.expectEqual(@as(u64, 0), a1.embed_materialized_bytes);
-        try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), a1.host_mapped_bytes);
+        try std.testing.expectEqual(@as(u64, 32 * 128 * 2), a1.embed_materialized_bytes);
 
         const s4: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 4, .context = 256 };
         var a4 = try q4.admitQwen4(gpa, io, dir, &cp, s4, 4, false);
@@ -335,7 +334,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 4096), adm.excluded_non_text_bytes);
-        try std.testing.expectEqual(cp.budget.total_bytes - 4096 - adm.host_mapped_bytes, adm.weight_bytes);
+        try std.testing.expectEqual(cp.budget.total_bytes - 4096, adm.weight_bytes);
     }
     {
         var tmp = std.testing.tmpDir(.{});

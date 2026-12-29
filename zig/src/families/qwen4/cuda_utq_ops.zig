@@ -39,6 +39,7 @@ fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Grou
     const uc = C.utq.Backend(format);
     const lut_base = w.lut_i8 - w.codebook.offset();
     var mask = w.pair_mask;
+    if (mask == 0) return error.InvalidUtqDispatch;
     while (mask != 0) : (mask &= mask - 1) {
         const pair = uc.valid_pairs[@ctz(mask)];
         const lut = lut_base + pair.cb.offset();

@@ -13,6 +13,8 @@ fn alignUp16(v: usize) !usize {
     return added & ~@as(usize, 15);
 }
 
+pub const planBytes = @import("store_size.zig").planBytes;
+
 fn readRangeInto(io: std.Io, file: std.Io.File, file_off: u64, dst: []u8) !void {
     var done: usize = 0;
     while (done < dst.len) {
@@ -398,11 +400,13 @@ const MockM = struct {
         data: []u8,
         gpa: std.mem.Allocator,
         live: *usize,
+        live_bytes: *usize,
         pub fn contents(self: Buffer) [*]u8 {
             return self.data.ptr;
         }
         pub fn deinit(self: Buffer) void {
             self.live.* -= 1;
+            self.live_bytes.* -= self.data.len;
             self.gpa.free(self.data);
         }
     };
@@ -416,10 +420,12 @@ const MockM = struct {
     pub const Device = struct {
         gpa: std.mem.Allocator,
         live_buffers: usize = 0,
+        live_bytes: usize = 0,
         pub fn buffer(self: *Device, len: usize, _: u32) !Buffer {
             const mem = try self.gpa.alloc(u8, len);
             self.live_buffers += 1;
-            return .{ .data = mem, .gpa = self.gpa, .live = &self.live_buffers };
+            self.live_bytes += len;
+            return .{ .data = mem, .gpa = self.gpa, .live = &self.live_buffers, .live_bytes = &self.live_bytes };
         }
         pub fn bufferNoCopy(_: *Device, _: [*]u8, _: usize, _: u32) !Buffer {
             return error.Unsupported;
@@ -519,11 +525,10 @@ test "utq metal store host: alignment guard, realigned copy, expert addressing, 
         try std.testing.expectEqual(@as(u8, 8), (try mw.expertPair(1)).bpw_x2);
         try std.testing.expectEqual(mw.words.off + 16 * 24 * 4, (try mw.expertWords(1)).off);
 
-        // 2c. CheckpointPlan consumer boundary: loadPlan skips host-mapped embedding without extra buffers.
+        // 2c. CheckpointPlan consumer boundary + planBytes parity across realigned and buffered-fallback shards.
         const dir_path = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
         defer std.testing.allocator.free(dir_path);
         const before_emb = dev.live_buffers;
-
         var emb = base_entry;
         emb.prefix = "model.embed_tokens";
         emb.kind = .embedding;
@@ -536,6 +541,28 @@ test "utq metal store host: alignment guard, realigned copy, expert addressing, 
         try st.loadPlan(io, &dev, dir_path, &cp_emb);
         try std.testing.expect(st.get("embed_tokens") == null);
         try std.testing.expectEqual(before_emb, dev.live_buffers);
+
+        // Write an aligned shard with extra trailing bytes (e.g. on-disk tables/passthrough) to test buffered fallback.
+        try tmp.dir.writeFile(io, .{ .sub_path = "aligned.safetensors", .data = &payload });
+        var aligned = base_entry;
+        aligned.prefix = "model.aligned_proj";
+        aligned.shard_rel = "aligned.safetensors";
+        aligned.data_start = 64;
+        aligned.words_off = 64;
+        aligned.scales_off = 64 + 384;
+        aligned.signs_off = 64 + 384 + 256;
+        var cp_sz: utq.plan.CheckpointPlan = undefined;
+        cp_sz.shards = &.{ "misaligned.safetensors", "aligned.safetensors" };
+        cp_sz.trellis = .empty;
+        defer cp_sz.trellis.deinit(std.testing.allocator);
+        try cp_sz.trellis.put(std.testing.allocator, base_entry.prefix, base_entry);
+        try cp_sz.trellis.put(std.testing.allocator, aligned.prefix, aligned);
+        try cp_sz.trellis.put(std.testing.allocator, emb.prefix, emb);
+        var dev_sz = MockM.Device{ .gpa = std.testing.allocator };
+        var st_sz = try Store.init(std.testing.allocator, &dev_sz);
+        defer st_sz.deinit();
+        try st_sz.loadPlan(io, &dev_sz, dir_path, &cp_sz);
+        try std.testing.expectEqual(dev_sz.live_bytes, try planBytes(std.testing.allocator, io, dir_path, &cp_sz));
     }
 
     // 3. OOM sweep across mountShardEntries must never leave dangling entries or leaked buffers.

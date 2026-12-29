@@ -16,17 +16,33 @@ const Storage = struct {
         return n;
     }
 };
+const UtqMetal = if (@hasDecl(@import("core"), "utq_metal"))
+    @import("metal_utq_weights.zig").Weights(struct {
+        pub const Buffer = void;
+        pub const Device = void;
+        pub const Library = void;
+        pub const Pipeline = void;
+        pub const MappedFile = void;
+        pub const ComputeEncoder = void;
+        pub const ResourceOptions = struct {
+            pub const shared: u32 = 0;
+            pub const private: u32 = 0;
+        };
+    }, @import("core").utq_metal, @import("core").utq)
+else
+    void;
 pub const Inventory = struct {
     weights: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
     tfp6: bool = false,
     exl3: bool = false,
     utq: bool = false,
+    utq_k_max: usize = 0,
     pub fn at(i: Inventory, c: *const cfg.Config, rows: usize) !u64 {
         const extra: u64 = if (i.tfp6)
             tfp6.scratchBytes(rows)
         else if (i.utq)
-            try @import("utq_serve.zig").scratchBytes(c, rows)
+            if (comptime UtqMetal != void) try UtqMetal.scratchBytesForK(c, i.utq_k_max, rows) else return error.UnsupportedQwen4
         else if (i.exl3)
             try @import("metal_exl3_nax.zig").scratchBytes(c, rows)
         else
@@ -56,11 +72,18 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     var reader = try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
     const uses_bf16_moe = !uses_tfp6 and !uses_exl3 and !uses_utq and @import("metal_bf16_moe.zig").matches(&reader, c);
+    var utq_k_max: usize = 0;
     const experts = if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
-    else if (uses_utq)
-        try @import("utq_serve.zig").gpuBytes(a, io, dir, c, 0, p)
-    else if (uses_exl3)
+    else if (uses_utq) blk: {
+        if (comptime UtqMetal == void) return p.reject("UTQ backend unavailable");
+        const serve = @import("utq_serve.zig");
+        try serve.verifyOpen(a, io, dir, c, p);
+        var cp = serve.openPlan(a, io, dir, c) catch return p.reject("UTQ checkpoint plan failed");
+        defer cp.deinit();
+        utq_k_max = try UtqMetal.maxDenseK(&cp);
+        break :blk try UtqMetal.planBytes(a, io, dir, &cp, c, 0);
+    } else if (uses_exl3)
         try @import("metal_exl3_nax.zig").bytes(&reader, c, 0, p) - try @import("metal_exl3_nax.zig").scratchBytes(c, 0)
     else if (uses_bf16_moe)
         try @import("metal_bf16_moe.zig").bytes(&reader, c, p)
@@ -68,7 +91,7 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
         try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
     const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
-    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .utq = uses_utq, .embedding = embedding };
+    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .utq = uses_utq, .utq_k_max = utq_k_max, .embedding = embedding };
 }
 
 pub fn room(working_set: u64, allocated: u64, reserve: u64) !u64 {
