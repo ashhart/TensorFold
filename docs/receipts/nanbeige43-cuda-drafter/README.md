@@ -4,7 +4,7 @@ Grades: `served_speed`, `served_exactness`. Date: 2026-12-30. Source commit: `3a
 `4f75d896429cedaa22b8b21ff66f2b501879b245` without `--drafter` (main does not start with this drafter).
 
 One GB10, CUDA 13.3, Zig 0.17.0. `Nanbeige/Nanbeige4.3-3B` at `2840e39d4ab71e0b7fc34c9ee2b3acfcae134a12` (BF16) with
-`Nanbeige/Nanbeige4.3-3B-Dflash2` at `0cf2149218bd5ea806c0e7c0760b146b036bd2c4`, `--context 8192 --parallel 1 --prompt-cache-gib 0`.
+`Nanbeige/Nanbeige4.3-3B-Dflash2` at `0cf2149218bd5ea806c0e7c0760b146b036bd2c4` in BF16 (now `--drafter-bits 0`), `--context 8192 --parallel 1 --prompt-cache-gib 0`.
 
 [perf-receipt.json](perf-receipt.json), from `tools/perf_receipt.py run --draft --check-draft --pairs 2`: one stream, both servers up, the
 arms in the order base, head, head, base, twice.
