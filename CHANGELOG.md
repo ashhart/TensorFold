@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
+
 - Desktop app: type `engineShaped` as `ParsedBenchmarkReceipt` in `receipt.test.ts` so `npm run typecheck` passes (#12504).
 
 ## 1.5.1
