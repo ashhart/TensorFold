@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal parallel KV snapshots & buffer recycling:** Split large Metal KV snapshot saves/restores across up to 8 CPU workers with buffer recycling and zero-copy in-place DeepSeek-V4.1 slot reuse.
+
 - Ling Metal: the DSpark drafter draws a sampled stream's drafts as the target does (#12474). Thanks to @spavlenko.
 
 - hip: prefer versioned Windows runtime libraries (#12501). Thanks to @kirakkk.
