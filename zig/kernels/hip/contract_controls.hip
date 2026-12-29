@@ -378,3 +378,5 @@ extern "C" __global__ __launch_bounds__(256, 2) void tf_ctl_tfq6_moe_down_a8_bm8
 extern "C" __global__ void __launch_bounds__(32) tf_ctl_dense_dec1_fold64(tf::rocm::Affine a) {
     tf::rocm::dense_decode_wave_impl<tf::rocm::DotBF16, 1, true>(a);
 }
+
+#include "nvfp4_wmma_controls.hpp"

@@ -38,10 +38,58 @@ fn moeSelectHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Opti
     all.dependOn(&run.step);
 }
 
+fn nvfp4WmmaHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    const headers = b.addWriteFiles();
+    const hip_stub =
+        \\#pragma once
+        \\#include <cmath>
+        \\#include <cstdint>
+        \\#include <cstring>
+        \\#define __device__
+        \\#define __global__
+        \\#define __shared__
+        \\#define __forceinline__ inline
+        \\#define __launch_bounds__(...)
+        \\#define __bf16 uint16_t
+        \\struct dim3 { unsigned x, y, z; };
+        \\inline dim3 threadIdx{0, 0, 0}, blockIdx{0, 0, 0}, blockDim{1, 1, 1}, gridDim{1, 1, 1};
+        \\inline uint64_t __ballot(bool p) { return p ? 1ull : 0ull; }
+        \\inline int __builtin_amdgcn_readfirstlane(int v) { return v; }
+        \\inline float __builtin_amdgcn_cvt_f32_fp8(unsigned, int) { return 0.f; }
+        \\inline void __builtin_amdgcn_fence(int, const char*, const char*) {}
+        \\inline void __builtin_amdgcn_s_barrier() {}
+        \\inline void __builtin_amdgcn_s_sleep(int) {}
+        \\inline int min(int a, int b) { return a < b ? a : b; }
+        \\inline void __syncthreads() {}
+        \\inline unsigned __float_as_uint(float f) { unsigned u; std::memcpy(&u, &f, sizeof(u)); return u; }
+        \\inline float __uint_as_float(unsigned u) { float f; std::memcpy(&f, &u, sizeof(f)); return f; }
+        \\inline unsigned __builtin_amdgcn_perm(unsigned hi, unsigned lo, unsigned sel) {
+        \\    unsigned out = 0;
+        \\    for (int i = 0; i < 4; ++i) {
+        \\        unsigned s = (sel >> (i * 8)) & 0xffu;
+        \\        unsigned byte = (s < 4u) ? ((lo >> (s * 8u)) & 0xffu) : ((hi >> ((s - 4u) * 8u)) & 0xffu);
+        \\        out |= byte << (i * 8u);
+        \\    }
+        \\    return out;
+        \\}
+        \\
+    ;
+    _ = headers.add("hip/hip_runtime.h", hip_stub);
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/nvfp4_wmma_host.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(headers.getDirectory());
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/nvfp4_wmma_host.cpp"), .flags = &.{ "-std=c++20", "-ffp-contract=off", "-DTF_WAVE=32", "-DTF_MATRIX=1" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-nvfp4-wmma-host", "Production NVFP4 WMMA SwiGLU rounding, unscaled dequant and post-group scale placement without a GPU").dependOn(&run.step);
+    all.dependOn(&run.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&run.step);
+}
+
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
     prefillHost(b, o.test_step, o.prefill_negative);
     moeSelectHost(b, o.test_step, o.optimize);
+    nvfp4WmmaHost(b, o.test_step, o.optimize);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
@@ -290,6 +338,14 @@ pub fn steps(b: *std.Build, o: Options) void {
     if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&matrix.step);
     const reach = "TFQ6's scalar A8 contract shapes reach each strip path and both LDS capacity sides, without a GPU";
     b.step("test-hip-tfq6-matrix-host", reach).dependOn(&matrix.step);
+    const mg_pre_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_mg_prefill_ref.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "core", .module = o.host.import_table.get("core").? }},
+    }) }));
+    o.test_step.dependOn(&mg_pre_ref.step);
+    b.step("test-mg-prefill-contract-host", "Lossless Muse Glimmer NVFP4 prompt contract reference and records tests without a GPU").dependOn(&mg_pre_ref.step);
 }
 
 fn auditObjects(b: *std.Build, cc: hip.Hipcc, scope: @import("hip_audit_scope.zig").Scope) *std.Build.Step.WriteFile {

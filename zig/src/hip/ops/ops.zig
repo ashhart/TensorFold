@@ -49,6 +49,7 @@ pub const Ops = struct {
     pub const project = products.project;
     pub const projectSilu = products.projectSilu;
     pub const projectGroup = products.projectGroup;
+    pub const projectSwiglu = products.projectSwiglu;
     pub const projectRoutedAct = products.projectRoutedAct;
     pub const projectRouted = products.projectRouted;
     pub const projectRelu2 = products.projectRelu2;

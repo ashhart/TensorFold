@@ -11,6 +11,8 @@ const caps = @import("caps.zig");
 const affine = @import("launches/affine.zig");
 const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
+const nvfp4_wmma = @import("launches/nvfp4_wmma.zig");
+const mg_prefill = @import("launches/mg_prefill.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
 pub const item = @import("launches/matrix_item.zig");
@@ -127,6 +129,10 @@ pub const Launcher = struct {
     dense: dense.Kernels,
     /// ModelOpt NVFP4: one product kernel for a prompt's rows and a round's, weights decoded in flight.
     nvfp4: nvfp4.Kernels,
+    /// ModelOpt NVFP4 W4A16 gfx12 WMMA decode and verify kernels over load-time records.
+    nvfp4_wmma: nvfp4_wmma.Kernels,
+    /// Muse Glimmer's lossless NVFP4 W4A16 gfx12 prompt GEMMs.
+    mg_prefill: mg_prefill.Kernels,
     /// ModelOpt FP8: the same product, E4M3 codes decoded in flight and one scale a projection.
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
@@ -419,6 +425,8 @@ pub const Launcher = struct {
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
         l.dense.dot2_shapes = tuning.denseDot2Shapes(kernels.arch);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
+        l.nvfp4_wmma = try nvfp4_wmma.Kernels.load(tiles, chip.matrix == .wmma12);
+        l.mg_prefill = try mg_prefill.Kernels.load(l.mods[@backingInt(kernels.Group.mg_prefill)], kernels.arch);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];

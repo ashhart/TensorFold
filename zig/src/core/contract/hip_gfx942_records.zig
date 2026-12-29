@@ -63,6 +63,27 @@ const sioq_traps = [_]Row{
     affineTrap("tf_hip_sioq_hsq4_g16_prefill_blk128", 256),
 };
 
+// NVFP4 W4A16 WMMA (group 7) postdates the pinned TSV; same compiler: traps plus repack.
+const nv4_rows = [_]Row{
+    affineTrap("tf_nv4_r16", 128),
+    affineTrap("tf_nv4_r32", 256),
+    affineTrap("tf_nv4_r32_w4", 128),
+    affineTrap("tf_nv4_r32_pair", 256),
+    affineTrap("tf_nv4_r48", 256),
+    affineTrap("tf_nv4_r64", 256),
+    affineTrap("tf_nv4_d128", 256),
+    affineTrap("tf_nv4_d128_pair", 256),
+    .{ .symbol = "tf_nv4_pack", .usage = .{ .vgprs = 19, .sgprs = 26, .wave = 64, .bound = 256 }, .agprs = 0 },
+};
+
+// Muse Glimmer NVFP4 prompt GEMMs trap off gfx12, with wave64 trap resources.
+const mg_prefill_traps = [_]Row{
+    affineTrap("tf_mg_pre_gemm_bf16", 256),
+    affineTrap("tf_mg_pre_swiglu_bf16", 256),
+    affineTrap("tf_mg_pre_gemm_bf16_tall", 512),
+    affineTrap("tf_mg_pre_swiglu_bf16_tall", 512),
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -75,6 +96,8 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&affine_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&sioq_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&nv4_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&mg_prefill_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -188,6 +211,18 @@ pub const unserved = [_][]const u8{
     "tf_hip_sioq_hsq4_g16_moe_gu_silu_wmma",
     "tf_hip_sioq_hsq4_g16_prefill",
     "tf_hip_sioq_hsq4_g16_prefill_blk128",
+    nv4_rows[0].symbol,
+    nv4_rows[1].symbol,
+    nv4_rows[2].symbol,
+    nv4_rows[3].symbol,
+    nv4_rows[4].symbol,
+    nv4_rows[5].symbol,
+    nv4_rows[6].symbol,
+    nv4_rows[7].symbol,
+    mg_prefill_traps[0].symbol,
+    mg_prefill_traps[1].symbol,
+    mg_prefill_traps[2].symbol,
+    mg_prefill_traps[3].symbol,
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };
