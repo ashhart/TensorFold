@@ -92,3 +92,20 @@ test "EXL3 stage: CUDA stage APIs reject a wrong role before device work" {
     try std.testing.expectError(error.WrongModelRange, f.frontCache(0, &.{}, &.{}));
     try std.testing.expectError(error.WrongModelRange, f.frontReplayOutput(1, .{ .residual = &.{}, .premix = &.{} }));
 }
+
+test "plain_linear TP sharding: shards wide contiguous decode projections on 64-col boundaries" {
+    const t = std.testing;
+    const fg = @import("forward_glue.zig");
+    const r0 = fg.plainShardPlan(2, 0, 16, 25600, 6144, 25600).?;
+    const r1 = fg.plainShardPlan(2, 1, 16, 25600, 6144, 25600).?;
+    try t.expectEqual(@as(usize, 12800), r0.n_part);
+    try t.expectEqual(@as(usize, 0), r0.w_byte_off);
+    try t.expectEqual(@as(usize, 12800), r1.n_part);
+    try t.expectEqual(@as(usize, 12800 * 6144 * 2), r1.w_byte_off);
+    try t.expect(fg.plainShardPlan(1, 0, 16, 25600, 6144, 25600) == null);
+    try t.expect(fg.plainShardPlan(2, 0, 129, 25600, 6144, 25600) == null);
+    try t.expect(fg.plainShardPlan(2, 0, 16, 512, 5120, 512) == null);
+    try t.expect(fg.plainShardPlan(2, 0, 16, 25600, 6144, 25664) == null);
+    try t.expect(fg.plainShardPlan(3, 0, 16, 25600, 6144, 25600) == null);
+    try t.expect(fg.plainShardPlan(2, 2, 16, 25600, 6144, 25600) == null);
+}
