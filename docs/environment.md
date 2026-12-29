@@ -739,6 +739,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_ENGRAM_GATE_TIMEOUT_S` | a finite number from 0 to 9223372036 (default 30) |
 | `TF_DSV41_ENGRAM_WAIT_S` | a finite number from 0 to 18446744073 (default 300) |
 | `TF_DSV41_GRAPHS_MAX` | a whole graph-cache maximum from 0 to 2147483647 (unset: 48; blank refused) |
+| `TF_DSV41_GRAMMAR_MASK_CUDA` | Set to 1 to apply packed grammar masks to rank-local logits in place on CUDA. Unset, 0 or an older image without the kernel keeps the host mask path. |
 | `TF_DSV41_GRAPH_BUCKET` | a whole count 1..4294967295 (default 2048); graph capture refuses blank and padded text, while draft pricing trims text and treats blank as unset |
 | `TF_DSV41_GRAPH_BUCKET_GROW` | a finite graph bucket growth factor from 1 to 16 (unset: 1.25; blank refused) |
 | `TF_DSV41_GRAPH_ROWS_MAX` | a whole count 0..18446744073709551615 (default 64); graph capture requires 1–64 and refuses blank and padded text, while draft pricing trims text, treats blank as unset and clamps to 1–64 |

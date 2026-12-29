@@ -25,7 +25,7 @@ pub const Name = enum {
     @"draft.chain",
     /// inside `draft.pass`, the host step (DRAFT_GRAPHS off): the logits' download, the host candidates, their gather
     @"draft.host",
-    /// structured output (grammar_gpu.zig): a pick's masked rows copied out, masked on the host and copied back
+    /// structured output (grammar_gpu.zig): a pick's masks applied on the host or device
     grammar,
 };
 

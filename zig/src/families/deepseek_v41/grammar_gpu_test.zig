@@ -87,3 +87,46 @@ test "a pick copies the masked rows, not their span: adjacent rows go as one run
     st.done.items[1] = true;
     try std.testing.expectEqualDeep(@as([]const gg.Run, &.{ .{ .at = 0, .row = 0, .len = 1 }, .{ .at = 2, .row = 2, .len = 1 }, .{ .at = 3, .row = 5, .len = 1 }, .{ .at = 4, .row = 63, .len = 1 } }), gg.runs(&st, 0, 64, &buf));
 }
+
+test "grammar mask: device runs skip completed rows and retry failures with the original padded stride" {
+    var st: gg.Staged = .{};
+    defer st.deinit(gpa);
+    try st.set(gpa, &.{
+        .{ .row = 4, .bits = &.{ 1, 2, 99 } },
+        .{ .row = 5, .bits = &.{ 3, 4, 88 } },
+        .{ .row = 7, .bits = &.{ 5, 6, 77 } },
+    });
+    var buf: [gg.max_rows]gg.Run = undefined;
+    const Sink = struct {
+        at: usize = 0,
+        refuse: bool = true,
+        pub fn submit(s: *@This(), row: u32, count: u32, words: u32, bits: []const u32) !void {
+            const t = std.testing;
+            const rows = [_]u32{ 4, 5, 7 };
+            if (words == 3) {
+                try t.expectEqual(@as(u32, 4), row);
+                try t.expectEqual(@as(u32, 2), count);
+                try t.expectEqualSlices(u32, &.{ 1, 2, 99, 3, 4, 88 }, bits);
+            } else {
+                try t.expectEqual(rows[s.at], row);
+                try t.expectEqual(@as(u32, 1), count);
+                const first: u32 = @intCast(1 + 2 * s.at);
+                try t.expectEqualSlices(u32, &.{ first, first + 1 }, bits);
+                if (row == 5 and s.refuse) return error.UploadFailed;
+            }
+            s.at += 1;
+        }
+    };
+    var sink: Sink = .{};
+    try std.testing.expectError(error.UploadFailed, gg.applyRuns(&st, gg.runs(&st, 4, 4, &buf), 2, &sink));
+    try std.testing.expectEqualSlices(bool, &.{ true, false, false }, st.done.items);
+    sink.refuse = false;
+    try gg.applyRuns(&st, gg.runs(&st, 4, 4, &buf), 2, &sink);
+    try std.testing.expectEqual(@as(usize, 3), sink.at);
+    try std.testing.expectEqual(@as(usize, 0), gg.runs(&st, 4, 4, &buf).len);
+    @memset(st.done.items, false);
+    sink.at = 0;
+    try gg.applyRuns(&st, gg.runs(&st, 4, 2, &buf), 3, &sink);
+    try std.testing.expectEqual(@as(usize, 1), sink.at);
+    try std.testing.expectEqualSlices(bool, &.{ true, true, false }, st.done.items);
+}

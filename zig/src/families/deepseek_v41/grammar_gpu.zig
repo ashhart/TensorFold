@@ -139,7 +139,7 @@ pub fn segmentRows(out: []Row, segs: []const iface.Segment) ![]Row {
     return out[0..n];
 }
 
-/// Staged rows [at, at + len): "w.logits" rows from `row` and pinned slots from `at`, one copy each way.
+/// Staged rows [at, at + len): "w.logits" rows from `row` and mask slots from `at`.
 pub const Run = struct { at: u32, row: u32, len: u32 };
 
 /// The staged rows a pick of [row0, row0 + n) still masks, adjacent ones (staged and in "w.logits") as one run.
@@ -157,7 +157,44 @@ pub fn runs(st: *const Staged, row0: u32, n: u32, out: *[max_rows]Run) []Run {
     return out[0..k];
 }
 
-/// Every rank's grammar hook on its forward: the staged rows and the pinned copy their logits are masked in.
+/// Both ranks see global token masks. Preserve the original stride on padded inputs.
+pub fn applyRuns(st: *Staged, rs: []const Run, max_words: usize, sink: anytype) !void {
+    const words = @min(st.words, max_words);
+    if (words == 0) return error.InvalidGrammarMasks;
+    for (rs) |q| {
+        const count = if (words == st.words) q.len else 1;
+        var pos: u32 = 0;
+        while (pos < q.len) : (pos += count) {
+            const slot = q.at + pos;
+            const packed_bits = st.bits.items[slot * st.words ..][0 .. count * words];
+            try sink.submit(q.row + pos, count, @intCast(words), packed_bits);
+            @memset(st.done.items[slot..][0..count], true);
+        }
+    }
+}
+
+const Device = struct {
+    x: *Masks,
+    base: u64,
+    bits: u64,
+
+    fn submit(d: Device, row: u32, count: u32, words: u32, packed_bits: []const u32) !void {
+        const x = d.x;
+        const r = x.f.runner;
+        const ops = r.kernels.others(r.stream);
+        // enqueue owns a pinned copy until completion. Reuse device storage in stream order.
+        try cuda.copy_source.enqueue(r.d, d.bits, std.mem.sliceAsBytes(packed_bits), r.stream);
+        var args: cuda.Args = .{};
+        args.add(d.base + @as(u64, row) * x.width * @sizeOf(f32));
+        args.add(d.bits);
+        args.add(x.lo);
+        args.add(x.width);
+        args.add(words);
+        try ops.go(ops.f.grammar_mask_run.?, .{ count, 1, 1 }, 256, 0, null, &args);
+    }
+};
+
+/// Every rank masks its logits on the host by default, or on the device with a matching kernel.
 pub const Masks = struct {
     gpa: Allocator,
     f: *fwd.Forward,
@@ -165,15 +202,22 @@ pub const Masks = struct {
     width: u32, // its columns: a "w.logits" row
     st: Staged = .{},
     msg: std.ArrayList(i64) = .empty,
-    host: cuda.HostBuffer, // max_rows rows: a staged row's slot is its place in the staged list
+    host: ?cuda.HostBuffer = null,
+    device: ?cuda.DeviceBuffer = null,
 
-    /// Every rank, at load: the forward's grammar hook over this rank's part of the vocabulary, its pinned rows.
+    /// Every rank, at load: the forward's grammar hook over this rank's part of the vocabulary.
     pub fn init(gpa: Allocator, f: *fwd.Forward) !*Masks {
         const part = try partition.share(f.cfg.vocab, f.comm.rank(), f.comm.world());
-        var host = try cuda.HostBuffer.alloc(f.runner.d, max_rows * 4 * @as(usize, part.len));
-        errdefer host.free();
+        const on = try @import("sys").environment.read(bool, "TF_DSV41_GRAMMAR_MASK_CUDA", false);
         const x = try gpa.create(Masks);
-        x.* = .{ .gpa = gpa, .f = f, .lo = part.lo, .width = part.len, .host = host };
+        errdefer gpa.destroy(x);
+        x.* = .{ .gpa = gpa, .f = f, .lo = part.lo, .width = part.len };
+        if (on and f.runner.kernels.ops.grammar_mask_run != null) {
+            const words = (@as(usize, f.cfg.vocab) + 31) / 32;
+            x.device = try cuda.DeviceBuffer.alloc(f.runner.d, max_rows * words * @sizeOf(u32));
+        } else {
+            x.host = try cuda.HostBuffer.alloc(f.runner.d, max_rows * 4 * @as(usize, part.len));
+        }
         f.grammar = .{ .ptr = x, .follow = follow, .apply = apply };
         return x;
     }
@@ -182,7 +226,8 @@ pub const Masks = struct {
         x.f.grammar = null;
         x.st.deinit(x.gpa);
         x.msg.deinit(x.gpa);
-        x.host.free();
+        if (x.host) |*host| host.free();
+        if (x.device) |*dev| dev.free();
         x.gpa.destroy(x);
     }
 
@@ -205,7 +250,7 @@ pub const Masks = struct {
         try x.st.decode(x.gpa, msg);
     }
 
-    /// Before a pick of rows [row0, row0 + n): the staged rows there, masked once in the pinned copy and written back.
+    /// Before a pick of rows [row0, row0 + n): mask the staged rows there once.
     fn apply(ptr: *anyopaque, row0: u32, n: u32) anyerror!void {
         const x = self(ptr);
         const st = &x.st;
@@ -215,10 +260,14 @@ pub const Masks = struct {
         const tg = ph.start(x.f.phases, .grammar);
         defer tg.stop();
         const r = x.f.runner;
-        const row_bytes = 4 * @as(usize, x.width);
-        const host = x.host.bytes;
-        const logits: []f32 = @alignCast(std.mem.bytesAsSlice(f32, host));
         const base = r.addressOf("w.logits") orelse return error.Unbound;
+        if (x.device) |dev| {
+            const sink: Device = .{ .x = x, .base = base, .bits = dev.ptr };
+            return applyRuns(st, rs, dev.len / max_rows / @sizeOf(u32), sink);
+        }
+        const row_bytes = 4 * @as(usize, x.width);
+        const host = x.host.?.bytes;
+        const logits: []f32 = @alignCast(std.mem.bytesAsSlice(f32, host));
         for (rs) |q| {
             const dst = host[q.at * row_bytes ..][0 .. q.len * row_bytes];
             try r.d.check(r.d.api.cuMemcpyDtoHAsync_v2(dst.ptr, base + q.row * row_bytes, dst.len, r.stream.handle), "cuMemcpyDtoHAsync");

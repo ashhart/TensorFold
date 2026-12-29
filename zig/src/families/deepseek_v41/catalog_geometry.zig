@@ -44,7 +44,7 @@ pub fn operators(f: dk.ops.Functions) void {
     for (f.pfglue, 0..) |fun, i| note(fun, if (i == 0) 1024 else 256, 0, 1);
     if (f.ds_cands) |fun| note(fun, 1024, 0, 1);
     if (f.plain_linear) |fun| note(fun, 128, 0, 1);
-    inline for (.{ "pick_pack", "ds_stage", "ds_stage_rows", "vs_choose" }) |name| if (@field(f, name)) |fun| {
+    inline for (.{ "pick_pack", "ds_stage", "ds_stage_rows", "vs_choose", "grammar_mask_run" }) |name| if (@field(f, name)) |fun| {
         note(fun, 256, 0, 1);
     };
     if (f.pick_merge) |fun| note(fun, 1024, 0, 1);

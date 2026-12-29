@@ -9,7 +9,6 @@ const fitShared = @import("cuda").qlinear.block.experts.fitShared;
 fn dim(x: usize) u32 {
     return @intCast(x);
 }
-
 pub const Error = shapes.Error;
 pub const attn = shapes.attn;
 pub const topk = shapes.topk;
@@ -64,6 +63,7 @@ pub const Functions = struct {
     /// glue.cu's device keyed choice (vsample.choose; the sampled rounds' device start); optional
     vs_choose: ?cuda.Function = null,
     engram_fuse_dec: ?cuda.Function = null,
+    grammar_mask_run: ?cuda.Function = null,
     pfglue: [pfglue.syms.len]cuda.Function, // pfglue.syms order
 
     /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
@@ -130,11 +130,11 @@ pub const Functions = struct {
         f.ds_stage_rows = m_glue.function(glue.ds_stage_rows_sym) catch null;
         f.vs_choose = m_glue.function(glue.vs_choose_sym) catch null;
         f.engram_fuse_dec = m_glue.function("dsv41_engram_fuse_dec") catch null;
+        f.grammar_mask_run = m_glue.function("dsv41_grammar_mask_run") catch null;
         inline for (pfglue.syms, 0..) |name, i| f.pfglue[i] = try m_pfglue.function(name);
         return f;
     }
 };
-
 /// kvsplit.cu: split KV's exchange copies (kv/split.zig's DenseArgs, the same layout; HostKernels the reference).
 pub const kvsplit = struct {
     pub const DenseArgs = extern struct {
