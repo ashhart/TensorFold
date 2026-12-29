@@ -6,16 +6,20 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const ends = @import("lane_host_end.zig");
 const Reason = api.Reason;
 
-/// A request's finished events: how many came, and the last one's reason.
+/// A request's finished events: how many came, the last one's reason, and the status it read.
 const Box = struct {
     mutex: std.Io.Mutex = .init,
+    engine: ?api.Engine = null,
     finished: usize = 0,
     reason: ?Reason = null,
+    status: api.Status = .{},
+    contexts: [4]u32 = undefined,
     fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
         const b: *@This() = @ptrCast(@alignCast(ctx));
         b.mutex.lockUncancelable(std.testing.io);
         defer b.mutex.unlock(std.testing.io);
         if (e.* == .finished) {
+            if (b.engine) |x| x.status(&b.status, &b.contexts);
             b.finished += 1;
             b.reason = e.finished.reason;
         }
@@ -46,17 +50,23 @@ const Rig = struct {
     fn disarm(r: *Rig) void {
         r.failing.fail_index = std.math.maxInt(usize);
     }
-    fn expectEach(r: *Rig, reason: Reason) !void {
-        for (&r.boxes) |*b| {
+    /// Each of `boxes` ended once, and its event read a status with nothing but the `waiting` still queued.
+    fn expectEach(boxes: []const Box, reason: Reason, waiting: []const u32) !void {
+        for (boxes, waiting) |*b, queued| {
             try std.testing.expectEqual(@as(usize, 1), b.finished);
             try std.testing.expectEqual(reason, b.reason.?);
+            const s = b.status;
+            for ([_]u64{ s.running, s.prefilling orelse 1, s.decoding orelse 1, s.streams, s.generation_tokens, s.fill_run }) |n|
+                try std.testing.expectEqual(@as(u64, 0), n);
+            try std.testing.expect(s.fill_prompt_tokens == null and s.fill_tokens_left == null and !s.fill_unknown);
+            try std.testing.expectEqual(queued, s.waiting);
         }
     }
 };
 
 const End = enum { fail, cancel, close };
 
-/// Three requests submitted, the first admitted (its stream never opened), then `end` with every allocation failing.
+/// Three requests submitted, some admitted (no stream opened), then `end` with every allocation failing.
 fn endWithoutMemory(end: End) !void {
     var rig: Rig = .{ .failing = std.testing.FailingAllocator.init(std.testing.allocator, .{}) };
     const gpa = rig.failing.allocator();
@@ -70,13 +80,14 @@ fn endWithoutMemory(end: End) !void {
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 4 });
     defer host.stop();
     const e = host.engine();
+    for (&rig.boxes) |*b| b.engine = e;
     for (&rig.boxes, 1..) |*b, id| try e.submit(id, &request, .{ .ctx = b, .event = Box.event });
     try host.admitted.append(gpa, host.queued.orderedRemove(0));
     if (end == .fail) {
-        try host.admitted.appendSlice(gpa, host.queued.items);
-        host.queued.clearRetainingCapacity();
+        try host.admitted.append(gpa, host.queued.orderedRemove(0)); // the third stays queued through the failure
     }
     if (end == .cancel) for (1..rig.boxes.len + 1) |id| e.cancel(id);
+    @import("lane_host_status.zig").noteLive(&host); // what a poll read before the end
     rig.arm();
     switch (end) {
         .fail => ends.failAll(&host, "the planner refused"),
@@ -84,7 +95,11 @@ fn endWithoutMemory(end: End) !void {
         .close => ends.closeAll(&host),
     }
     rig.disarm();
-    try rig.expectEach(if (end == .fail) .failed else .cancelled);
+    if (end == .fail) {
+        try Rig.expectEach(rig.boxes[0..2], .failed, &.{ 1, 1 });
+        ends.closeAll(&host);
+        try Rig.expectEach(rig.boxes[2..], .cancelled, &.{0});
+    } else try Rig.expectEach(&rig.boxes, .cancelled, if (end == .cancel) &.{ 2, 1, 0 } else &.{ 0, 0, 0 });
     try std.testing.expectEqual(@as(usize, 0), host.queued.items.len + host.admitted.items.len + host.cancels.items.len);
 }
 
