@@ -10,8 +10,8 @@ test "Metal launch map: Muse Glimmer 0-ULP GQA=16 Split-K attention launches fit
         try launches.requireMapped(d);
         try std.testing.expectEqual(@as(u32, 4096), d.tg_memory);
         try std.testing.expect(d.offline);
-        try std.testing.expect(launches.supported(.{ .units = false }, d));
-        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        try std.testing.expect(launches.supported(.{ .units = false }, d, false));
+        try std.testing.expect(launches.supported(.{ .units = true }, d, false));
         count += 1;
     }
     try std.testing.expectEqual(@as(usize, 3), count);
