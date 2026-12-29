@@ -1,0 +1,132 @@
+{
+  "temperature": 0,
+  "tokens": 16,
+  "resume": false,
+  "rows": [
+    {
+      "context": 2048,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 2048,
+            "cached_tokens": 0,
+            "ttft_s": 11.693545583984815,
+            "decode_tps": 81.81037278764043,
+            "token_sha256": "0dcbb552aa5f59d2952ae157c8d0d86056c6526bea64bc9b1e887a071fce7af5",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 81.81037278764043,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 11.877107791980961,
+          "end_to_end_tps": 1.3471293079282047,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 175.1393523282527,
+      "passed": true
+    },
+    {
+      "context": 8192,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 8192,
+            "cached_tokens": 0,
+            "ttft_s": 46.556756625010166,
+            "decode_tps": 64.31035884245127,
+            "token_sha256": "110ca4f7b3bf27b59674033a0ccea0e2513df84a6ad6aad384238536675a6c9e",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 64.31035884245127,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 46.790131291985745,
+          "end_to_end_tps": 0.3419524493349839,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 175.95727438623334,
+      "passed": true
+    },
+    {
+      "context": 32768,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 32768,
+            "cached_tokens": 0,
+            "ttft_s": 188.22626254198258,
+            "decode_tps": 81.48164440174452,
+            "token_sha256": "83f496740c2fc13ce7c3cd985b745cdc033ea9d49cd404a279fda73703881bd8",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 81.48164440174452,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 188.41062283297651,
+          "end_to_end_tps": 0.08492090180171946,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 174.088352801944,
+      "passed": true
+    },
+    {
+      "context": 65504,
+      "cold": {
+        "passed": true,
+        "requests": [
+          {
+            "tokens": 16,
+            "prompt_tokens": 65504,
+            "cached_tokens": 0,
+            "ttft_s": 376.46445137500996,
+            "decode_tps": 98.12274829447723,
+            "token_sha256": "83f496740c2fc13ce7c3cd985b745cdc033ea9d49cd404a279fda73703881bd8",
+            "error": null
+          }
+        ],
+        "aggregate": {
+          "failed": 0,
+          "unmeasured": 0,
+          "aggregate_tps": 98.12274829447723,
+          "steady_overlap_s": null,
+          "measured_decode_requests": 1,
+          "requested_requests": 1,
+          "timed_requests": 1,
+          "makespan_s": 376.6178777500172,
+          "end_to_end_tps": 0.042483378897430125,
+          "timing_valid": true
+        }
+      },
+      "prompt_tokens_per_cold_ttft": 173.99783634484277,
+      "passed": true
+    }
+  ],
+  "passed": true
+}
