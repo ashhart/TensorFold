@@ -6,13 +6,41 @@ Main ignores `TF_QWEN4_EXPERT_BLOCKS` on M5 and does not read `TF_WO_SPLIT`, so 
 - Machine: Apple M5 Max, 40-core GPU, 128 GB, macOS 27, Xcode 27.2 Metal toolchain, Zig 0.17.0, `-Dcpu=native`.
 - Checkpoint: `TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@ecc9af014a43f7fe9d2774f008dae816544dfce4`.
 - Server: `tensorfold-native serve MODEL --prompt-cache-gib 0 --parallel 4`, one server at a time, temperature 0.
-- Base: main `77bd229122cdb13f4c0b0372fe4611f147197b2f`.
+
+## Current head in `resolved/`
+
+Main `da6ebd00647fcde3b5cd8fb9738ec903ce9c952d` against #7853's head `fa702319e89c2a21b16d7ff5c8c73592e2f2eb14`,
+29 December 2026, macOS 27.0.1, Xcode 27.3, `TF_QWEN4_WIDE_PROMPT` unset. Runs alternate base, head, head, base.
+**Every token hash is equal on base and head**, and every concurrent reply equals its run alone and `"draft": false`.
+The files are trimmed to rates and hashes.
+
+- `decode*.json`: `bench_openai.py --tokens 256 --reps 3 --temperatures 0`.
+- `concurrent*.json` and `sampled*.json`: `bench_concurrent.py --tokens 256 --reps 3 --levels 1,4 --alone --serial` at
+  temperature 0 and 0.7.
+- `prefill-head.json`: `bench_xpu_context.py` with `--context 65536`, one run. Its base is
+  [the wide-prompt receipts' main run](../qwen4-metal-wide-prompt/resolved/prefill-main.json), with no switches set.
+
+| Cell | Base | Head |
+| --- | --- | --- |
+| Decode, code, 1 stream (tok/s) | 34.1, 34.0 | 75.6, 75.6 |
+| Decode, chat, 1 stream (tok/s) | 34.5, 34.5 | 71.2, 71.3 |
+| Decode, code, 4 streams (aggregate tok/s) | 57.1, 57.0 | 143.3, 143.2 |
+| Decode, chat, 4 streams (aggregate tok/s) | 54.2, 54.2 | 132.7, 132.5 |
+| Sampled (0.7), code, 1 stream (tok/s) | 33.1, 33.1 | 71.9, 71.8 |
+| Sampled (0.7), code, 4 streams (aggregate tok/s) | 50.9, 50.9 | 115.5, 115.4 |
+| Sampled (0.7), chat, 1 stream (tok/s) | 35.1, 35.1 | 72.3, 72.1 |
+| Sampled (0.7), chat, 4 streams (aggregate tok/s) | 50.3, 50.2 | 114.1, 114.0 |
+| Cold TTFT, 2,048 tokens (s) | 19.9 | 11.7 |
+| Cold TTFT, 8,192 tokens (s) | 78.6 | 46.6 |
+| Cold TTFT, 32,768 tokens (s) | 315.4 | 188.2 |
+| Cold TTFT, 65,504 tokens (s) | 625.5 | 376.5 |
 
 ## Pre-rebase capture in `raw/`
 
+- Base: main `77bd229122cdb13f4c0b0372fe4611f147197b2f`.
+
 The surviving JSON files under `raw/` preserve the original pre-rebase M5 Max benchmark capture taken against
-base `77bd229122cdb13f4c0b0372fe4611f147197b2f`; fresh re-qualification on current `main` requires re-running on M5 Max
-hardware.
+base `77bd229122cdb13f4c0b0372fe4611f147197b2f`.
 
 `concurrent-*.json` and `sampled-*.json` keep each cell's and rep's rates and every token hash; per-chunk timings
 are trimmed.
