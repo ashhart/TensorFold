@@ -8,6 +8,7 @@ pub const synth = @import("synth.zig");
 pub const graph = @import("graph.zig");
 pub const ops = @import("ops.zig");
 pub const state = @import("state.zig");
+pub const block_mla = @import("block_mla.zig");
 pub const forward = @import("forward.zig");
 pub const engine = @import("engine.zig");
 pub const lanes = @import("lanes.zig");
