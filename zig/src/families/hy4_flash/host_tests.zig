@@ -335,3 +335,65 @@ test "a packed U32 affine weight without its scales and biases is refused" {
     };
     try std.testing.expectError(error.UnusedHy4Tensors, finishEntries(a, io, &entries, model));
 }
+
+test "Metal upload releases the head and each block before reading the next shared-shard weights" {
+    const plan = @import("metal_upload.zig");
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = [_][]const u8{
+        "head",                                                              "block0",                                                            "block1",
+        "model.layers.1.engram_layer.lookup_table",                          "model.layers.1.engram_layer.multi_head_embedding.embedding.weight", "model.layers.1.engram_layer.multi_head_embedding.embedding.scales",
+        "model.layers.1.engram_layer.multi_head_embedding.embedding.biases",
+    };
+    const values = [_]u8{ 11, 22, 33, 44, 55, 66, 77 };
+    const fixture = core.checkpoint_fixture;
+    var entries: [names.len]fixture.Entry = undefined;
+    for (&entries, names, 0..) |*entry, name, i| entry.* = .{ .name = name, .dtype = "U8", .shape = &.{1}, .bytes = values[i..][0..1] };
+    try fixture.write(a, io, tmp.dir, "model.safetensors", &entries);
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var ck = try core.Checkpoint.openModel(a, io, dir);
+    defer ck.close();
+    const Fixture = struct {
+        ck: *core.Checkpoint,
+        released: usize = 0,
+        const Copy = struct {
+            byte: u8,
+            pub fn deinit(_: *@This()) void {}
+        };
+        pub fn uploadHead(self: *@This()) !Copy {
+            return self.copy(0);
+        }
+        pub fn uploadBlock(self: *@This(), i: u32) !Copy {
+            return self.copy(i + 1);
+        }
+        fn copy(self: *@This(), i: usize) !Copy {
+            try std.testing.expectEqual(i, self.released);
+            return .{ .byte = (try self.ck.get(names[i])).bytes[0] };
+        }
+        pub fn releaseExcept(self: *@This(), keep: []const []const u8) void {
+            std.testing.expectEqual(@as(usize, 4), keep.len) catch @panic("missing Engram dependency");
+            for (keep, names[3..]) |bytes, name| {
+                const stored = self.ck.get(name) catch @panic("missing Engram tensor");
+                std.testing.expectEqual(stored.bytes.ptr, bytes.ptr) catch @panic("wrong retained range");
+            }
+            self.ck.releaseExcept(keep);
+            self.released += 1;
+        }
+    };
+    const keep = try plan.retained(a, &ck, &.{2}, true);
+    defer a.free(keep);
+    const copied_tables = try plan.retained(a, &ck, &.{2}, false);
+    defer a.free(copied_tables);
+    try std.testing.expectEqual(@as(usize, 1), copied_tables.len);
+    try std.testing.expectEqual(keep[0].ptr, copied_tables[0].ptr);
+    var recording: Fixture = .{ .ck = &ck };
+    var head: Fixture.Copy = undefined;
+    var blocks: [2]Fixture.Copy = undefined;
+    try plan.run(&recording, keep, &recording, &head, blocks[0..]);
+    try std.testing.expectEqual(@as(usize, 3), recording.released);
+    try std.testing.expectEqualSlices(u8, values[0..3], &.{ head.byte, blocks[0].byte, blocks[1].byte });
+    for (keep, values[3..]) |bytes, expected| try std.testing.expectEqual(expected, bytes[0]);
+}
