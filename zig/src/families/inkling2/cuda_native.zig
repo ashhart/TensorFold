@@ -274,6 +274,7 @@ pub fn refuseDrafter(gpa: std.mem.Allocator, io: std.Io, o: anytype, problem: *[
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
+    if (drafter_meta.classify(gpa, io, dir) == .semiar) return error.SemiARArchitectureUnsupported;
     if (o.boot_pack) |bp| bp.begin();
     defer if (o.boot_pack) |bp| bp.end();
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {

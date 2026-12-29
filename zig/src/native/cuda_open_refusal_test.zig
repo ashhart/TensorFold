@@ -77,6 +77,14 @@ test "cuda.open refuses each flag combination with an active Inkling 2 Semi-AR d
     var problem: []const u8 = "";
     try t.expect(try cuda.open(a, t.allocator, t.io, o, &problem) == null);
     try t.expectEqualStrings("Inkling 2 Mini on CUDA does not serve SemiARBlockCausalDFlash2 drafters", problem);
+    var target: F.Owned = undefined;
+    target.model.dflash2_active = false;
+    target.boot_pack = null;
+    target.kernels.draft = null;
+    target.dir = &.{};
+    target.weights.c.mtp = null;
+    target.model.w = &target.weights;
+    try t.expectError(error.SemiARArchitectureUnsupported, F.openDrafter(t.allocator, t.io, &target, dir, 4));
     o.drafts = false;
     try t.expect(!F.refuseDrafter(t.allocator, t.io, o, &problem));
 }
