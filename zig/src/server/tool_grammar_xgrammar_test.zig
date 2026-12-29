@@ -410,6 +410,36 @@ test "Hy4-flash compiled libtfgrammar: real marker token IDs agree across whole 
         "",
         &.{.{ .name = "tally", .args = "{\"count \":42}" }},
     );
+
+    // 6. Case-colliding offered tools fall back to canonical JSON; named Count alone stays native.
+    const colliding_tools = "[{\"type\":\"function\",\"function\":{\"name\":\"Count\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"count\",\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"n\":{\"type\":\"string\"}},\"required\":[\"n\"]}}}]";
+    const native_count_call = hy4.calls_open ++ hy4.call_open ++ "Count" ++ hy4.key_open ++ "n" ++ hy4.key_close ++ hy4.val_open ++ "7" ++ hy4.val_close ++ hy4.call_close ++ hy4.calls_close;
+    const colliding_req = "{\"model\":\"hy4-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":256,\"tools\":" ++ colliding_tools ++ ",\"tool_choice\":\"required\"}";
+    try hy4_fx.expectParity(
+        a,
+        &compiler,
+        &tok,
+        colliding_req,
+        "<tool_call>{\"name\":\"Count\",\"arguments\":{\"n\":7}}</tool_call>",
+        &.{ native_count_call, "<tool_call>{\"name\":\"Count\",\"arguments\":{\"n\":\"7\"}}</tool_call>" },
+        false,
+        "tool_calls",
+        "",
+        &.{.{ .name = "count", .args = "{\"n\":7}" }},
+    );
+    const named_count_req = "{\"model\":\"hy4-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":256,\"tools\":" ++ colliding_tools ++ ",\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"Count\"}}}";
+    try hy4_fx.expectParity(
+        a,
+        &compiler,
+        &tok,
+        named_count_req,
+        native_count_call,
+        &.{hy4.calls_open ++ hy4.call_open ++ "Count" ++ hy4.key_open ++ "n" ++ hy4.key_close ++ hy4.val_open ++ "seven" ++ hy4.val_close ++ hy4.call_close ++ hy4.calls_close},
+        true,
+        "tool_calls",
+        "",
+        &.{.{ .name = "Count", .args = "{\"n\":7}" }},
+    );
 }
 
 test {
