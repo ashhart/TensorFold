@@ -489,7 +489,6 @@ template <bool MAP>
   const float min_log = cfg[4 * row + 3];
   const uint kc = kcap[row];
   const ulong seed = ulong(seeds[2 * row]) | (ulong(seeds[2 * row + 1]) << 32);
-  const uint position = positions[row];
   for (uint x = t; x < PG * kc; x += TG) {
     const uint at = (x / kc) * KMAX + x % kc;
     const size_t from = size_t(row) * PG * KMAX + at;
@@ -516,7 +515,15 @@ template <bool MAP>
     }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  const float m = tf_val(ck[0]); // row_max: the row's largest value
+  float m = tf_val(ck[0]); // row_max: the row's largest value
+  bool skip_nan = false; // a NaN sorts above +inf: the max and first_block's window then come from the whole row
+  for (int w = 0; w < 3 && ck[0] > tf_key(INFINITY); w++) {
+    if (w == 0) m = row_max(r, s);
+    float n = 0.0f;
+    for (uint i = t; i < V; i += TG) n += r.v(i) >= m - cfg[4 * row + 2] / float(1 << w) ? 1.0f : 0.0f;
+    n = group_sum(n, r, s);
+    skip_nan = skip_nan || (n >= float(kc) && n <= float(C)); // the window holds enough numbers, and no NaN
+  }
   const float lo = max(m + min_log, m - NEVER);
   uint n_race = kc; // the nucleus's members: all of the top_k unless the sorted sum reaches top_p inside them
   if (top_p > 0.0f && top_p < 1.0f) {
@@ -539,8 +546,7 @@ template <bool MAP>
             if (c % TG == cls && (!any || c > prev) && c < i) i = c;
           }
           if (i == END.id) break;
-          prev = i;
-          any = true;
+          prev = i; any = true;
           const float norm1 = 1.0f, lo1 = -INFINITY;
           const float v = r.v(i);
           if (!(v >= lo1)) continue;
@@ -555,7 +561,7 @@ template <bool MAP>
       float cum = 0.0f;
       uint keep = 0u;
       for (uint j = 0; j < kc; j++) {
-        cum += metal::exp(tf_val(s.ck[j]) - m) / norm;
+        if (!skip_nan || s.ck[j] <= tf_key(INFINITY)) cum += metal::exp(tf_val(s.ck[j]) - m) / norm;
         if (cum >= top_p) { keep = j + 1; break; }
       }
       s.st[0] = keep;
@@ -571,7 +577,7 @@ template <bool MAP>
     const float v = r.v(i);
     if (!(v >= lo)) continue;
     const uint k = tf_key(v);
-    const float score = v - metal::log(-metal::log(race_uniform(seed, position, MAP ? IDS[i] : i)));
+    const float score = v - metal::log(-metal::log(race_uniform(seed, positions[row], MAP ? IDS[i] : i)));
     if (beats(score, k, i, bs, bk, bi)) { bs = score; bk = k; bi = i; }
   }
   for (ushort off = 16; off > 0; off >>= 1) {
