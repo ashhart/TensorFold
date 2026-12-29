@@ -329,15 +329,6 @@ test "engram lookback: the tail, then the kept rows of the window in flight" {
     try testing.expectEqualSlices(u32, &.{5}, eh.lookbackAt(&.{}, 0, &.{ 5, 6 }, 1, 3, &buf).?);
 }
 
-/// Slots of the record map that hold neither a key nor a tombstone: a lookup that misses probes until it finds one.
-fn freeSlots(r: *const er.Rows) usize {
-    const m = &r.tables[0].map;
-    const meta = m.metadata orelse return 0;
-    var n: usize = 0;
-    for (meta[0..m.capacity()]) |x| n += @intFromBool(x.isFree());
-    return n;
-}
-
 test "engram rows: a long run of bulk reads and evictions leaves the record map free slots (no probe of the whole map)" {
     // bulk reads past cap / 4 (inserted, then dropped) and evictions, as a long uncached prefill does
     const a = testing.allocator;
@@ -363,7 +354,7 @@ test "engram rows: a long run of bulk reads and evictions leaves the record map 
         for (ids[0..n]) |*x| x.* = @intCast(fx.lo + rng.random().uintLessThan(u64, fx.rows));
         try r.rows(0, ids[0..n], 256, out[0 .. n * 256]);
         const all = r.tables[0].map.capacity();
-        const free = freeSlots(r);
+        const free = r.tables[0].map.freeCount();
         if (free * worst[1] < worst[0] * all) worst = .{ free, all };
     }
     errdefer std.debug.print("record map: {d} free of {d} slots at the worst\n", .{ worst[0], worst[1] });

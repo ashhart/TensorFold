@@ -43,7 +43,7 @@ pub const Batch = struct {
     }
 };
 
-const Entry = union(enum) { ready: u32, pending: u32 };
+const RecordMap = @import("engram_record_map.zig").RecordMap;
 const none: u32 = std.math.maxInt(u32);
 
 /// One layer's shard and record cache.
@@ -52,7 +52,7 @@ pub const Table = struct {
     direct: bool,
     h: Header,
     size: u64,
-    map: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+    map: RecordMap = .empty,
     /// cap records, their ids, and the LRU links (head: most recent)
     recs: []u8,
     ids: []u64,
@@ -61,9 +61,6 @@ pub const Table = struct {
     used: u32 = 0,
     head: u32 = none,
     tail: u32 = none,
-    /// keys removed since the map was last rehashed: each left a tombstone that a missing key's probe walks past
-    dead: u32 = 0,
-
     pub fn unlink(t: *Table, s: u32) void {
         if (t.prev[s] != none) t.next[t.prev[s]] = t.next[s] else t.head = t.next[s];
         if (t.next[s] != none) t.prev[t.next[s]] = t.prev[s] else t.tail = t.prev[s];
@@ -89,13 +86,8 @@ pub const Table = struct {
         return s;
     }
 
-    /// std's tombstones never clear and keys fill 80 %: rehash at a tenth, so a tenth of the map always stays free.
     pub fn drop(t: *Table, x: u64) void {
-        if (!t.map.remove(x)) return;
-        t.dead += 1;
-        if (@as(u64, t.dead) * 10 < t.map.capacity()) return;
-        t.map.rehash(std.hash_map.AutoContext(u64){});
-        t.dead = 0;
+        _ = t.map.remove(x);
     }
 };
 
