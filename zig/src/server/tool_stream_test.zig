@@ -318,3 +318,127 @@ test "same-name functions and customs keep object arguments and raw input in str
     try std.testing.expect(malformed.calls == null);
     try std.testing.expectEqual(@as(usize, 1), malformed.kept_malformed);
 }
+
+test "Mistral rewrites stream every call after prose in order" {
+    const mistral = @import("tool_mistral.zig");
+    const prose = "Text.";
+    const first = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"a long first argument delivered byte by byte\"}";
+    const second = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"second\"}";
+    const third = "[TOOL_CALLS]lookup[ARGS]{\"q\":\"third\"}";
+    const long = "lookup_abcdefghijklmnopqrstuvwxyz_0123456789";
+    const bare_head = "lookup[CALL_ID]01234567890123456789012345678901234567890123456789012345678901234567890123456789[A";
+    const bare = bare_head ++ "RGS]{\"q\":\"second\"}";
+    const long_bare = long ++ "[ARGS]{\"q\":\"second\"}";
+    const bare_first = first[mistral.open.len..];
+    const short_split = (prose ++ "\n" ++ bare_first ++ bare_head).len;
+    const code_prose = prose ++ "\n`" ++ bare ++ "`\n";
+    const space = prose ++ "\nlookup call_0123456789ab[ARGS]{\"q\":\"space\"}";
+    const draft = prose ++ "\n[TOOL_CALLS]lookup[ARGS]{\"q\":\"first\"}\n";
+    const split_suffix = draft ++ long ++ " ca";
+    const drafted = split_suffix ++ "ll_0123456789ab[ARGS]{\"q\":\"second\"}";
+    const cases = [_]struct { []const u8, usize, usize, usize }{
+        .{ prose ++ first, "Text.[TOOL_".len, (prose ++ first).len - 1, 1 },
+        .{ prose ++ first ++ second, prose.len, (prose ++ first ++ second).len - 1, 2 },
+        .{ prose ++ first ++ second ++ third, prose.len, (prose ++ first).len - 1, 3 },
+        .{ "Text [literal] and [TOOL_C prose." ++ first, 6, 6, 1 },
+        .{ prose ++ "\n`" ++ first ++ "`" ++ second, prose.len, (prose ++ "\n`" ++ first).len, 1 },
+        .{ prose ++ "\n" ++ first[mistral.open.len..], prose.len, (prose ++ "\n" ++ first[mistral.open.len..]).len - 1, 1 },
+        .{ prose ++ "\n" ++ bare_first ++ bare, short_split, short_split, 2 },
+        .{ prose ++ first ++ long_bare, (prose ++ first).len + 40, (prose ++ first).len + 40, 2 },
+        .{ prose ++ first ++ bare, (prose ++ first).len, (prose ++ first ++ bare).len - 1, 2 },
+        .{ code_prose ++ bare_first ++ long_bare, prose.len, (code_prose ++ bare_first ++ long_bare).len - 1, 2 },
+        .{ prose ++ "\n" ++ bare_first ++ second ++ long_bare, prose.len, (prose ++ "\n" ++ bare_first ++ second ++ long_bare).len - 1, 3 },
+        .{ space, 0, space.len - 1, 1 },
+        .{ drafted, draft.len, split_suffix.len, 2 },
+        .{ "Text. `[TOOL_CALLS]`\nlookup[ARGS]{\"q\":\"second\"}", 0, 0, 1 },
+        .{ "Text.\nlookup[ARGS]{\"q\":\"literal [TOOL_CALLS]\"}", 0, 0, 1 },
+    };
+    for (cases) |case| {
+        const text, const start, const stop, const count = case;
+        try expectMistralSchedule(text, start, stop, count, long);
+        for (0..text.len) |split| try expectMistralSchedule(text, split, split, count, long);
+    }
+    // Reproduce the three drafted snapshots without intervening feeds.
+    try expectMistralScheduleImpl(drafted, &.{ draft.len, split_suffix.len }, 2, long, true);
+    try expectMistralScheduleImpl(space, &.{}, 1, long, true);
+}
+
+test "Mistral bare pending scan is linear across growing words" {
+    const bare = @import("tool_mistral_bare.zig");
+    const work = @import("tool_scan_work.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const tools = (try json.parse(arena.allocator(), "[{\"name\":\"lookup\"}]")).ok.array;
+    const prefix = "Text. [TOOL_CALLS]lookup";
+    var text: [prefix.len + 8192]u8 = undefined;
+    @memcpy(text[0..prefix.len], prefix);
+    @memset(text[prefix.len..], 'x');
+    const w4, const w8 = counts: {
+        var counts: [2]usize = undefined;
+        for ([_]usize{ 4096, 8192 }, &counts) |n, *count| {
+            work.reset();
+            for (1..n + 1) |extra| {
+                const end = prefix.len + extra;
+                try std.testing.expectEqual(end, bare.pendingStart(text[0..end], tools));
+            }
+            count.* = work.total();
+        }
+        break :counts counts;
+    };
+    try std.testing.expect(w4 > 0 and w8 <= w4 * 9 / 4);
+}
+
+fn expectMistralSchedule(text: []const u8, start: usize, stop: usize, count: usize, long: []const u8) !void {
+    var ends: [512]usize = undefined;
+    for (ends[0 .. stop - start + 1], start..) |*end, i| end.* = i;
+    const exact = std.mem.startsWith(u8, text, "Text.\nlookup call_");
+    try expectMistralScheduleImpl(text, ends[0 .. stop - start + 1], count, long, exact);
+}
+
+fn expectMistralScheduleImpl(text: []const u8, ends: []const usize, count: usize, long: []const u8, exact: bool) !void {
+    const mistral = @import("tool_mistral.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, try std.fmt.allocPrint(a, "[{{\"type\":\"function\",\"function\":{{\"name\":\"lookup\"}}}},{{\"type\":\"function\",\"function\":{{\"name\":\"{s}\"}}}}]", .{long}))).ok.array;
+    var s = try Streamer.init(a, tools);
+    var out: std.ArrayList(Value) = .empty;
+    var prose_buf: std.ArrayList(u8) = .empty;
+    var sent: std.ArrayList(u8) = .empty;
+    for (ends) |end| {
+        const snapshot = try mistral.rewrite(a, text[0..end], tools, false);
+        try s.feed(snapshot, &out);
+        try mistralProse(a, snapshot, tools, &prose_buf, &sent);
+    }
+    const full = try mistral.rewrite(a, text, tools, false);
+    try s.feed(full, &out);
+    try mistralProse(a, full, tools, &prose_buf, &sent);
+    try s.feed(full, &out); // repeating a snapshot must not send calls twice
+    const parsed = try tool_parse.parse(a, try mistral.rewrite(a, text, tools, true), tools, null);
+    if (exact) {
+        try std.testing.expectEqualStrings("Text.", sent.items);
+        try std.testing.expectEqualStrings(parsed.content, sent.items);
+    } else try std.testing.expect(std.mem.startsWith(u8, parsed.content, sent.items));
+    const expected = parsed.calls orelse return error.TestExpectedEqual;
+    try std.testing.expectEqual(@as(usize, count), expected.len);
+    try std.testing.expectEqual(expected.len * 2, out.items.len);
+    for (expected, 0..) |call, index| {
+        const head = out.items[index * 2].get("tool_calls").?.array[0];
+        try std.testing.expectEqualStrings("function", head.strField("type").?);
+        try std.testing.expect(head.strField("id").?.len > 0);
+        const args = out.items[index * 2 + 1].get("tool_calls").?.array[0];
+        for ([_]Value{ head, args }) |piece| try std.testing.expectEqual(@as(i64, @intCast(index)), piece.get("index").?.int64().?);
+        const want = call.get("function").?;
+        try std.testing.expectEqualStrings(want.strField("name").?, head.get("function").?.strField("name").?);
+        try std.testing.expectEqualStrings(want.strField("arguments").?, args.get("function").?.strField("arguments").?);
+    }
+}
+
+fn mistralProse(a: Allocator, snapshot: []const u8, tools: []const Value, buf: *std.ArrayList(u8), sent: *std.ArrayList(u8)) !void {
+    const text = @import("reply_text.zig");
+    const end = @import("tool_mistral_bare.zig").pendingStart(snapshot, tools);
+    const visible = try text.hideInto(a, buf, snapshot[0..end], false, true, text.openersOf(text.mistral_markers));
+    const shown = text.heldBack(visible, true);
+    try std.testing.expect(std.mem.startsWith(u8, shown, sent.items));
+    try sent.appendSlice(a, shown[sent.items.len..]);
+}
