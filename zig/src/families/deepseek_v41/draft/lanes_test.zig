@@ -11,7 +11,7 @@ const gpa = std.testing.allocator;
 
 const Case = struct { prompt: []const u32, max_new: u32 = 60, sampling: ?lanes.Sampling = null, drafts: bool = true, copies: bool = false };
 
-const Setup = struct { siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, spec_nucleus: bool = false, lane_alloc: bool = false, draft_temp_scale: f64 = 1.0, draft_temp_adapt: bool = false };
+const Setup = struct { priced: bool = false, copy_first: bool = false, siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, spec_nucleus: bool = false, lane_alloc: bool = false, draft_temp_scale: f64 = 1.0, draft_temp_adapt: bool = false };
 
 const Prices = enum { served, flat, cheap };
 
@@ -65,7 +65,7 @@ fn run(cases: []const Case, setup: Setup) !Run {
         set.joint = setup.joint;
         set.skip = setup.skip;
         break :d set;
-    }, .spec = .{ .on = setup.spec, .nucleus = setup.spec_nucleus }, .draft_temp_scale = setup.draft_temp_scale, .draft_temp_adapt = setup.draft_temp_adapt, .lane_alloc = setup.lane_alloc });
+    }, .spec = .{ .on = setup.spec, .nucleus = setup.spec_nucleus }, .draft_temp_scale = setup.draft_temp_scale, .draft_temp_adapt = setup.draft_temp_adapt, .copy_first = setup.copy_first, .lane_alloc = setup.lane_alloc });
     defer x.deinit();
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -79,9 +79,19 @@ fn run(cases: []const Case, setup: Setup) !Run {
     defer gpa.free(streams);
     const props = try gpa.alloc(lanes.SuffixLookup, cases.len);
     defer gpa.free(props);
-    for (cases, streams, props) |cs, *s, *p| {
+    const lookup = @import("lookup.zig");
+    const planner = lookup.Planner.init(.{ .plan = true, .copy_drafter = true }, &c, true);
+    const priced = try gpa.alloc(lookup.Proposer, if (setup.priced) cases.len else 0);
+    defer gpa.free(priced);
+    var owned: usize = 0;
+    defer for (priced[0..owned]) |*prop| prop.deinit();
+    for (cases, streams, props, 0..) |cs, *s, *p, i| {
+        if (setup.priced) {
+            priced[i] = try lookup.Proposer.init(&planner, gpa, cs.prompt, &.{});
+            owned += 1;
+        }
         p.* = try lanes.SuffixLookup.init(gpa, .{ .min_match = 4 });
-        s.* = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = cs.prompt, .max_new = cs.max_new, .sampling = cs.sampling, .drafts = cs.drafts, .proposer = if (cs.copies) p.proposer() else null });
+        s.* = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = cs.prompt, .max_new = cs.max_new, .sampling = cs.sampling, .drafts = cs.drafts, .proposer = if (setup.priced) priced[i].proposer() else if (cs.copies) p.proposer() else null });
     }
     defer for (streams, props) |*s, *p| {
         s.deinit(gpa);
@@ -424,4 +434,19 @@ test "roundPieces and roundFinals accept 33 to 64 slots and reject 65 with TooMa
     }
     try std.testing.expectError(error.TooManySlots, be.vtable.pieces.?(be.ptr, &pcs));
     try std.testing.expectError(error.TooManySlots, be.vtable.finals.?(be.ptr, &ptrs));
+}
+
+test "copy first skips neural proposals for priced lookup hits and preserves serial tokens" {
+    var repeated: [32]u32 = undefined;
+    for (&repeated, 0..) |*token, i| token.* = @intCast(10 * (1 + i % 4));
+    for ([_]?lanes.Sampling{ null, warm }) |sampling| {
+        const cases = [_]Case{.{ .prompt = &repeated, .sampling = sampling, .max_new = 50 }};
+        const off = try run(&cases, .{ .priced = true });
+        defer off.deinit();
+        const on = try run(&cases, .{ .priced = true, .copy_first = true });
+        defer on.deinit();
+        try expectSerial(&cases, on, .{});
+        try std.testing.expectEqualSlices(u32, off.out[0], on.out[0]);
+        try std.testing.expect(on.passes < off.passes);
+    }
 }
