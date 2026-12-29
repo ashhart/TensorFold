@@ -51,6 +51,7 @@ pub const Mock = struct {
     };
     pub const Device = struct {
         a: std.mem.Allocator,
+        id: usize = 1,
         st: *State,
         has_tensor_units: bool = true,
         has_metal4: bool = true,
@@ -72,6 +73,9 @@ pub const Mock = struct {
         }
     };
     pub const Buffer = struct {
+        pub fn deviceId(_: @This()) usize {
+            return 1;
+        }
         st: *State,
         addr: u64,
         pub fn gpuAddress(b: @This()) u64 {
@@ -126,6 +130,9 @@ pub const Mock = struct {
     pub const ComputeEncoder = struct {
         a: std.mem.Allocator,
         st: *State,
+        pub fn deviceId(_: @This()) usize {
+            return 1;
+        }
         pub fn useResource(e: @This(), b: Buffer, _: u32) void {
             e.st.note(e.a, "use", b.addr);
         }
@@ -185,13 +192,31 @@ const FakeExl3 = struct {
 
 pub const FakeGpu = struct {
     pub const Metal = Mock;
+    // Instantiate the production HC dispatch; this BF16 fixture has no MLX4 pipeline.
+    pub const ProjectionKernels = core.weight_only_metal_adapter(core.weight_only, Mock);
     pub const projection_rows: usize = 8192;
     const Backend = struct { device: Mock.Device, queue: Mock.Queue, metal4_kernels: bool = true };
-    const Cfg = struct { hidden: usize = 2048, streams: usize = 4, eps: f32 = 1e-6, experts: usize = 256, top_k: usize = 8, intermediate: usize = 512 };
+    const Cfg = struct {
+        hidden: usize = 2048,
+        streams: usize = 4,
+        eps: f32 = 1e-6,
+        experts: usize = 256,
+        top_k: usize = 8,
+        intermediate: usize = 512,
+        quant: struct {
+            mode: enum { bf16, exl3 } = .bf16,
+            default: struct { format: core.weight_only.Format = .bf16 } = .{},
+        } = .{},
+
+        pub fn wide(c: @This()) usize {
+            return c.hidden * c.streams;
+        }
+    };
     backend: Backend,
     c: Cfg = .{},
     rounding: core.hc_pointwise.Rounding = .hf,
     bf16: ?FakeBf16,
+    projection: ?struct { scalar: ProjectionKernels.Kernels } = null,
     exl3: ?FakeExl3,
     int8_prefill: fast_ops.Int8Prefill(Mock) = .{},
     pre_normed: ?Mock.Buffer,
@@ -202,7 +227,16 @@ pub const FakeGpu = struct {
     }
 };
 
-pub const Tensor = struct { buffer: Mock.Buffer, offset: usize = 0, rows: usize, width: usize };
+pub const Tensor = struct {
+    buffer: Mock.Buffer,
+    offset: usize = 0,
+    rows: usize,
+    width: usize,
+
+    pub fn bytes(t: @This()) !usize {
+        return t.rows * t.width * 2;
+    }
+};
 pub const Norm = struct { prepared: bool = true, buffer: Mock.Buffer };
 pub const Mat = struct {
     weight: Mock.Buffer,
@@ -280,6 +314,7 @@ test "Qwen4 INT8 prefill default-off: zero shaders loaded and bit-exact dispatch
     try std.testing.expectEqual(@as(usize, 0), off_st.live_pipes);
     try runAll(&off_gpu, &off_st);
     try std.testing.expectEqualStrings(base_st.log.items, off_st.log.items);
+    try std.testing.expectEqual(@as(usize, 0), off_st.libs_loaded);
     off_gpu.int8_prefill.deinit();
 
     // MoE EXL3 default-off: canGuFused stays true and all 4 routed stages stay on exact default NAX pipelines.
@@ -348,6 +383,7 @@ test "Qwen4 INT8 prefill default-off: zero shaders loaded and bit-exact dispatch
     moe_off.encodeSwigluRot(enc_o, &off_gpu, 0, 64, mp_o, true);
     moe_off.encodeDown(enc_o, &off_gpu, 0, 64, mp_o, true);
     try std.testing.expectEqualStrings(moe_base_st.log.items, moe_off_st.log.items);
+    try std.testing.expectEqual(@as(usize, 0), moe_off_st.libs_loaded);
 }
 
 test "Qwen4 INT8 prefill mode isolation: enabling one switch keeps the other two modes on default" {
