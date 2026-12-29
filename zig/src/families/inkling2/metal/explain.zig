@@ -197,6 +197,18 @@ pub fn reportDepth(launch: @import("decode_depth.zig").Plan) void {
     _ = depth(launch, core.enabled(), null);
 }
 
+pub fn reportWidePrompt(launch: @import("decode_depth.zig").Plan, rows: u32) void {
+    if (!core.enabled()) return;
+    _ = core.emit(true, .{ .group = .inkling_metal_attention, .shape = .{
+        .rows = core.rowClass(rows),
+        .context = core.contextClass(launch.live_keys),
+        .segments = launch.active_subs,
+        .format = 4,
+        .n = launch.raw_stride,
+        .k = 256,
+    } }, "tf_ink2_attn_prompt_m5_raw1k+tf_ink2_attn_depth_fold+tf_ink2_merge", "wide global prompt reads direct KV tiles and preserves both fold levels", null);
+}
+
 pub fn attentionSource(tensor_units: bool, on: bool, writer: ?*std.Io.Writer) bool {
     const key: core.Key = .{ .group = .inkling_metal_attention, .shape = .{
         .flags = @as(u32, @intFromBool(tensor_units)) | 2,

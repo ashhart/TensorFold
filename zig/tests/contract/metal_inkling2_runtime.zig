@@ -90,13 +90,6 @@ pub const Probe = struct {
                 .{ .rows = 16, .n = p.hidden, .k = 3 },
                 .{ .rows = 32, .n = p.hidden, .k = 3 },
             },
-            .stage_conv => .{
-                .{ .rows = 1, .n = p.hidden, .k = 1 },
-                .{ .rows = 2, .n = p.hidden, .k = 1 },
-                .{ .rows = 1, .n = 1024, .k = 3 },
-                .{ .rows = 7, .n = 1024, .k = 2 },
-                .{ .rows = 256, .n = p.hidden, .k = 1 },
-            },
             .stage_conv_segs, .stage_conv_static => .{
                 .{ .rows = 2, .n = 1024, .k = 1 },
                 .{ .rows = 5, .n = 1024, .k = 3 },
@@ -127,6 +120,21 @@ pub const Probe = struct {
         self.arena.deinit();
     }
 
+    const stage_shapes = [_]c.Shape{
+        .{ .rows = 1, .n = p.hidden, .k = 1 },
+        .{ .rows = 2, .n = p.hidden, .k = 1 },
+        .{ .rows = 1, .n = 1024, .k = 3 },
+        .{ .rows = 7, .n = 1024, .k = 2 },
+        .{ .rows = 256, .n = p.hidden, .k = 1 },
+        .{ .rows = 512, .n = 1024, .k = 3 },
+        .{ .rows = 513, .n = 1024, .k = 3 },
+        .{ .rows = 513, .n = p.hidden, .k = 0 },
+        .{ .rows = 1023, .n = 1024, .k = 2 },
+        .{ .rows = 1023, .n = p.hidden, .k = 1 },
+        .{ .rows = 1024, .n = 1024, .k = 3 },
+        .{ .rows = 1024, .n = p.hidden, .k = 1 },
+    };
+
     const vt_plain = blk: {
         var vt = g.hooks(Probe);
         vt.check = null;
@@ -145,7 +153,8 @@ pub const Probe = struct {
                 .copy_f32, .widen, .attention_partial => .f32,
             },
             .in_place = staged,
-            .served = &self.served,
+            .served = if (self.kind == .stage_conv) &stage_shapes else &self.served,
+            .replaces = if (self.kind == .stage_conv) "stageConvRef history and staged BF16 bytes" else null,
             .sums = if (self.kind == .stage_conv_static)
                 .{ .f16 = 0, .bf16 = 0, .exact = false, .why = "short convolution rounds to BF16 after a four-tap dot" }
             else
@@ -365,8 +374,21 @@ pub const Probe = struct {
                 e.setValue(p.args(self.kind, call), 3);
             },
         }
-        e.dispatchThreads(mtl.Size.of(p.dispatchCount(self.kind, call), n_segs, 1), mtl.Size.of(p.threads, 1, 1));
+        const height = if (self.kind == .stage_conv and call.rows > 512) (call.rows + 15) / 16 else n_segs;
+        e.dispatchThreads(mtl.Size.of(p.dispatchCount(self.kind, call), height, 1), mtl.Size.of(p.threads, 1, 1));
         try self.rig.finish(pass);
+    }
+
+    pub fn replaced(self: *Probe) ![]const u8 {
+        const w = self.shape.n;
+        const rows = self.shape.rows;
+        const result = try self.arena.allocator().alloc(u16, self.count());
+        for (0..p.stagePairs(self.shape.k)) |pair| {
+            const size = (6 + rows) * w;
+            const both = result[pair * size ..][0..size];
+            p.stageConvRef(self.stage_hist_before[pair], self.stage_raw[pair], w, rows, p.stageCommit(self.shape.k), both[0 .. 3 * w], both[3 * w ..]);
+        }
+        return std.mem.sliceAsBytes(result);
     }
 
     pub fn reference(self: *Probe, want: []f64, mag: []f64) !void {

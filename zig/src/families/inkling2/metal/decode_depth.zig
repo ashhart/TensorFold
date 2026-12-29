@@ -30,6 +30,18 @@ pub fn selectServed(request: Request, r: p.Rows, l: p.Layer, stride: u32, alloca
     return select(r, l, stride, allocated_stride);
 }
 
+/// Global prompts use direct M5 tiles and only their own row's partials. Rows.prompt selects sliding tiles instead.
+pub fn selectPrompt(request: Request, prompt: bool, units: bool, r: p.Rows, l: p.Layer, stride: u32, allocated_stride: u32) ?Plan {
+    if (!prompt or !units or request.decode or request.pending_rows != null or !request.original or request.segments != 1) return null;
+    if (r.rows <= 512 or r.rows > 1024 or r.streams != 1 or r.heads != 24 or r.kv_heads != 8) return null;
+    if (l.window != 0 or !l.tau or l.chunk != p.global_chunk or !p.tilesStayInRing(l) or r.last_pos >= l.ring) return null;
+    if (r.last_pos >= 65536 or r.last_pos + 1 < r.rows) return null;
+    var plan = geometry(r.last_pos, stride, allocated_stride) orelse return null;
+    plan.raw_grid[0] = (3 * r.rows + p.prompt_pairs - 1) / p.prompt_pairs;
+    plan.fold_grid[0] = r.rows * r.heads;
+    return plan;
+}
+
 /// The explicit capacity is the caller's real allocation, not the number of currently active chunks.
 pub fn geometry(last_pos: u32, original_stride: u32, capacity_stride: u32) ?Plan {
     if (last_pos >= max_context) return null;

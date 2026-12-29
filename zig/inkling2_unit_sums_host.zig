@@ -6,7 +6,6 @@ const experts = @embedFile("src/families/inkling2/metal/experts.zig");
 const forward = @embedFile("src/families/inkling2/metal/forward.zig");
 const forward_visit = @embedFile("src/families/inkling2/metal/forward_visit.zig");
 const forward_experts = @embedFile("src/families/inkling2/metal/forward_experts.zig");
-const forward_attention = @embedFile("src/families/inkling2/metal/forward_attention.zig");
 const glue = @embedFile("kernels/metal/inkling2/glue.metal");
 
 fn pin(text: []const u8, expected: []const u8) !void {
@@ -48,10 +47,9 @@ test "unit sums: without the loaded kernels every reduction takes main's launch"
     try once(forward, "} else {\n                glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(w), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);");
     try once(forward_visit, "if (prompt and m.experts.units != null) {");
     try once(forward_visit, "} else if (w.attn.wq == .affine4 or !projection.encodeMissingVisitProjections(");
-    try once(forward_attention, "const tiled = prompt and m.attention.units and m.experts.units != null and layer0.window > 0 and !seg_meta[si].is_tree;");
     try once(forward_experts, "if (m.experts.units != null) {");
     try once(forward_experts, "} else if (m.experts.mma != null and rows >= experts.mma_rows) {");
-    // and no tensor-unit launch stands outside those four guards
+    // and no tensor-unit launch stands outside those guards
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, forward, "experts.units != null"));
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, forward, "Units("));
     try t.expectEqual(@as(usize, 0), std.mem.count(u8, forward_visit, "nits("));
