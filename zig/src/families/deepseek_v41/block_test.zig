@@ -241,6 +241,34 @@ fn expectNoExl3(floats: []const []const u8, arg: calls.Arg) anyerror!void {
         try t.expect(std.mem.endsWith(u8, name, ".plain"));
 }
 
+test "X prefetch: only a paired query changes order and each shape travels with its source" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    const c: Config = .{};
+    var e: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{}, .n = 1, .start = 0 };
+    for ([_]u32{ 0, 2, 3, 24 }) |layer| {
+        e.o.l2pf_x_reorder = false;
+        const original = try e.l2pfSources(layer, .x);
+        e.o.l2pf_x_reorder = true;
+        const reordered = try e.l2pfSources(layer, .x);
+        if (layer == 0 or layer == 3) {
+            try t.expectEqualDeep(original, reordered);
+            continue;
+        }
+        const q = original.len - 6;
+        try t.expectEqualDeep(original[0..q], reordered[0..q]);
+        try t.expectEqual(original.len, reordered.len);
+        for ([_]usize{ 2, 3, 0, 1, 5, 4 }, 0..) |idx, i| try t.expectEqualDeep(original[q + idx], reordered[q + i]);
+        try t.expect(std.mem.endsWith(u8, reordered[q + 4].name, ".ix_wq_b"));
+    }
+    try w.dense.put(a, "L2.attn.ix_wq_b", 0);
+    const mixed = try e.l2pfSources(2, .x);
+    try t.expectEqualStrings("L2.attn.ix_wq_b.plain", mixed[mixed.len - 4].name);
+    try t.expectEqual(@as(u64, 2) * c.q_lora * c.index_heads * c.index_dim, mixed[mixed.len - 4].bytes);
+}
+
 test "a float projection runs on `glue.plain_linear` into its own columns, in a decode window and in a prompt segment" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();

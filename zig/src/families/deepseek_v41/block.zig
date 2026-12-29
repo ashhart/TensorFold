@@ -69,8 +69,8 @@ pub const Options = struct {
     mhc_defer_hold_rows: i64 = 0,
     /// TF_DSV41_MHC_PFDEC (0 = off): mixing sites of windows of at least this many rows on mhc_pf (block_wide.zig)
     mhc_pf_rows: i64 = 0,
-    /// TF_DSV41_L2PF_MB (bytes), _CHUNK_KB, _PACE_GBPS, _PACE_CTAS; the GPU's SMs (a segments launch's grid bound)
-    l2pf_budget: u64 = 12 << 20,
+    l2pf_x_reorder: bool = false, // TF_DSV41_L2PF_X_REORDER: index query weights first within the X-site query group
+    l2pf_budget: u64 = 12 << 20, // TF_DSV41_L2PF_MB (bytes), _CHUNK_KB, _PACE_GBPS, _PACE_CTAS, grid SM count
     l2pf_chunk: i64 = 32768,
     l2pf_pace_gbps: f64 = 150,
     l2pf_pace_ctas: i64 = 2,

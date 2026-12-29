@@ -44,6 +44,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_LIN2_WK", .scope = .dsv41, .kind = .u32, .only = &.{ 4, 8 }, .trim = " \t\r\n", .forms = "a whole count 4 / 8 (default both)" },
             .{ .name = "TF_DSV41_L2PF", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "none", "false", "1", "on", "true", "bulk" }, .word_values = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .fold = true, .trim = " \t", .forms = "0 or off or none or false or 1 or on or true or bulk" },
             .{ .name = "TF_DSV41_L2PF_ROWS", .scope = .dsv41, .kind = .u32, .trim = " \t", .forms = "a whole count 0..4294967295 (default 16)" },
+            .{ .name = "TF_DSV41_L2PF_X_REORDER", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
             .{ .name = "TF_DSV41_L2PF_MB", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
             .{ .name = "TF_DSV41_L2PF_CHUNK_KB", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },
             .{ .name = "TF_DSV41_L2PF_PACE_GBPS", .scope = .dsv41, .kind = .signed_real, .trim = " \t", .forms = "any finite number (default emitter value)" },

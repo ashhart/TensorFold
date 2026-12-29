@@ -53,7 +53,9 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
             const xg = try e.xGroup(L);
             try e.linSrcs(&out, xg.ws, xg.ks, xg.ns);
             const qg = try e.qGroup(L);
-            try e.linSrcs(&out, qg.ws, qg.ks, qg.ns);
+            if (e.o.l2pf_x_reorder and qg.ws.len == 2) {
+                try e.linSrcs(&out, &.{ qg.ws[1], qg.ws[0] }, &.{ qg.ks[1], qg.ks[0] }, &.{ qg.ns[1], qg.ns[0] });
+            } else try e.linSrcs(&out, qg.ws, qg.ks, qg.ns);
         },
     }
     return out.items;

@@ -34,6 +34,7 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
     try @import("layer_hash_forward.zig").attach(f, io, env("TF_DSV41_LAYER_HASH"), rank);
     f.opts.kv_norm_store = try kvNormStore(&env);
     f.opts.router_group_rot = try routerGroupRot(&env);
+    f.opts.l2pf_x_reorder = try @import("sys").environment.read(bool, "TF_DSV41_L2PF_X_REORDER", false);
     f.opts.x3ld_epi = try x3ldEpi(&env);
     f.opts.cuda_fuse_dec = try cudaFuseDec(&env);
     f.opts.pfd = try pk.pfDenseFor(a, io, &env, f.opts.format);
