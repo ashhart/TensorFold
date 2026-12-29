@@ -173,7 +173,6 @@ pub const Lanes = struct {
             .value => |v| v,
         };
     }
-
     const ingest = @import("lane_ingest.zig").ingest;
     pub fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
@@ -199,6 +198,8 @@ pub const Lanes = struct {
         x.target.admit(slot, s.max_new);
         if (s.images.len > 0) try x.target.setImages(slot, s.images);
         try x.target.firstMask(slot, try first_mask.take(x, st, s));
+        x.target.setCancel(s.cancel_check);
+        defer x.target.setCancel(null);
         if (s.prompt_logprobs) |k| {
             try s.prompt_rows.ensureTotalCapacity(x.gpa, ids.len -| 1);
             st.first = try x.target.promptRows(slot, ids, s.sampling, ids.len, k, &s.prompt_rows, if (s.logprobs != null) &st.first_row else null, s.logprobs orelse 0);

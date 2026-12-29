@@ -24,8 +24,15 @@ pub const Segment = struct {
 pub const Taps = struct { address: u64, rows: u32, stride: u32, map: ?[]const u32 = null };
 
 pub const Target = struct {
+    /// Set only while the lanes owner runs a synchronous whole-prompt pass.
+    cancel: ?*?lanes.stream.CancelCheck = null,
+
     ptr: *anyopaque,
     vtable: *const VTable,
+
+    pub fn setCancel(t: Target, hook: ?lanes.stream.CancelCheck) void {
+        if (t.cancel) |ptr| ptr.* = hook;
+    }
 
     pub const VTable = struct {
         /// Prompt plus its first raw logprob row; finish=true runs only the last row after pieces.

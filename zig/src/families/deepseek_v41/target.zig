@@ -41,6 +41,7 @@ pub const GpuTarget = struct {
     /// structured output (grammar_gpu.zig, every rank): masked rows staged before their picks; null refuses them
     grammar: ?*gg.Masks = null,
     /// each slot's next first token's bits (`first_mask`, taken by its prefill / finish / tail); empty: none
+    cancel: ?lanes.stream.CancelCheck = null,
     first_bits: [16][]const u32 = @splat(&.{}),
     /// a tree window's masks (its rows') while the resolver runs its chains
     tree_masks: []const u32 = &.{},
@@ -74,7 +75,7 @@ pub const GpuTarget = struct {
     pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
 
     pub fn target(t: *GpuTarget) iface.Target {
-        return .{ .ptr = t, .vtable = &vtable };
+        return .{ .ptr = t, .vtable = &vtable, .cancel = &t.cancel };
     }
 
     const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed, .scored_prompt = scoredPrompt };
@@ -131,6 +132,7 @@ pub const GpuTarget = struct {
 
     fn prefill(p: *anyopaque, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self_(p);
+        const run = @import("whole_prefill.zig").run;
         const bits = t.takeFirst(slot);
         if (!available(p, slot)) return error.SlotUnavailable;
         if (t.rows) |b| try b.beginPrefill(slot) else if (slot != 0) return error.Slots;
@@ -166,12 +168,12 @@ pub const GpuTarget = struct {
             const save_at: ?u64 = if (t.sessions != null) ced.savePoint(ids.len, at) else null;
             if (save_at) |s_at| {
                 const cut: usize = @intCast(s_at);
-                try t.f.prefill(ids[at..cut]);
+                try run(t.f, ids[at..cut], t.cancel);
                 // full mode (and cone, whose calls end full): the piece's last rows to the drafter before the snapshot
                 if (pf.state(t.f).mode != .replay) try t.handTaps(slot);
                 _ = try t.sessions.?.savePrompt();
-                try t.f.prefill(ids[cut .. at + sp.prefill]);
-            } else try t.f.prefill(rest[0..sp.prefill]);
+                try run(t.f, ids[cut .. at + sp.prefill], t.cancel);
+            } else try run(t.f, rest[0..sp.prefill], t.cancel);
             // the decoder replay over the prompt's tail (full mode: nothing)
             try t.f.finishPrompt();
             try t.handTaps(slot);

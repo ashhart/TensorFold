@@ -13,4 +13,5 @@ test {
 
 test {
     _ = @import("draft/review_release_test.zig");
+    _ = @import("whole_prefill.zig");
 }
