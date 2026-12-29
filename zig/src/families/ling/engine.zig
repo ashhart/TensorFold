@@ -205,13 +205,12 @@ pub const Engine = struct {
         if (e.seqs.items[slot] == null) {
             const q = try e.gpa.create(Seq);
             errdefer e.gpa.destroy(q);
-            q.* = .{
-                .st = try fw.State.init(e.gpa, e.d, &e.g, e.capacity),
-                .prompt_logits = try cuda.DeviceBuffer.alloc(e.d, e.c.vocab * 2),
-            };
-            errdefer q.prompt_logits.free();
-            errdefer q.st.deinit();
-            if (e.dspark) |ds| q.ds = try dspark_mod.SeqState.init(e.d, &ds.c);
+            var st = try fw.State.init(e.gpa, e.d, &e.g, e.capacity);
+            errdefer st.deinit();
+            var prompt_logits = try cuda.DeviceBuffer.alloc(e.d, e.c.vocab * 2);
+            errdefer prompt_logits.free();
+            const ds: ?dspark_mod.SeqState = if (e.dspark) |d| try dspark_mod.SeqState.init(e.d, &d.c) else null;
+            q.* = .{ .st = st, .ds = ds, .prompt_logits = prompt_logits };
             e.seqs.items[slot] = q;
         }
         e.cur = e.seqs.items[slot].?;
@@ -273,7 +272,7 @@ pub const Engine = struct {
     }
 
     /// Slot `slot`'s sequence gone, its arena freed (the stream has drained).
-    fn dropSeq(e: *Engine, slot: usize) void {
+    pub fn dropSeq(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
         if (q.ds) |*ds| ds.deinit();
         q.prompt_logits.free();
