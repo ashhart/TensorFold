@@ -3,6 +3,10 @@ const std = @import("std");
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_DSV41_BUS_PIECES", .scope = .dsv41, .kind = .u32, .max = 64, .forms = "0 (off) or 1 to 64" },
+    .{ .name = "TF_DSV41_BUS_LEAD_US", .scope = .dsv41, .kind = .u32, .max = 63, .forms = "0 to 63 (default 12)" },
+    .{ .name = "TF_DSV41_BUS_PREFETCH", .scope = .dsv41, .kind = .word, .words = &.{ "0", "mhc" }, .ignore_case = true, .forms = "0 (off) or mhc" },
+    .{ .name = "TF_DSV41_L2PF_O_PACE_GBPS", .scope = .dsv41, .kind = .real, .max = 10000, .forms = "a finite GB/s rate from 0 (no pace of its own) to 10000 for the L2 prefetch of backbone site .o" },
     .{ .name = "TF_DS_NON_BOS_GUARD", .scope = .dsv41, .kind = .flag, .empty_default_only = true, .forms = "0 or 1 (default 0; 1214 position-based routing guard)" },
     .{ .name = "TF_DSV41_PREPARED_ONLY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 0; 1 requires verified prepared images without a checkpoint)" },
     .{ .name = "TF_DSV41_PREPARED_KEY", .scope = .dsv41, .kind = .path, .blank_default = false, .forms = "a 64-digit hexadecimal prepared folder key" },

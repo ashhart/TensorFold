@@ -145,6 +145,7 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
         p.tables += 1;
     };
+    p.tables += try busTables(r, weights, &e, try f.backbone(a));
     r.l2pf = &p.side;
     log.info("l2pf: bulk, {d} MiB a site, {d} tables (o {d:.1} / f {d:.1} / x {d:.1} MiB), sites x / f paced at {d} GB/s on {d} CTAs, windows <= {d} rows, a side stream", .{ f.opts.l2pf_budget >> 20, p.tables, mib(p.bytes[0]), mib(p.bytes[1]), mib(p.bytes[2]), f.opts.l2pf_pace_gbps, f.opts.l2pf_pace_ctas, s.rows });
     return p;
@@ -220,4 +221,78 @@ test "l2pf.take: l2pf.py's spans (aligned starts, whole sources, the last one's 
     out.clearRetainingCapacity();
     try take(&out, a, &srcs, &all, 1 << 20);
     try std.testing.expectEqual(rowsOf(&srcs, 1 << 20), out.items.len);
+}
+
+test "l2pf.busWords: the mixing matrix's row first, then take's rows; other counts or a misaligned matrix refused" {
+    const a = std.testing.allocator;
+    const srcs = [_]block.Emitter.L2Src{
+        .{ .kind = .weight, .name = "a", .bytes = 64 },
+        .{ .kind = .weight, .name = "b", .bytes = 4096 },
+    };
+    const at = [_]?Located{ .{ .addr = 0x1000, .end = 0x1040 }, .{ .addr = 0x4000, .end = 0x9000 } };
+    const mix: Span = .{ .addr = 0x20000, .bytes = 983_040 };
+    var words: [3][2]i64 = undefined;
+    try busWords(a, &words, mix, &srcs, &at, 256);
+    try std.testing.expectEqual([3][2]i64{ .{ 0x20000, 983_040 }, .{ 0x1000, 64 }, .{ 0x4000, 192 } }, words);
+    const gone = [_]?Located{ null, at[1] };
+    try std.testing.expectError(error.L2pfTable, busWords(a, &words, mix, &srcs, &gone, 256));
+    const odd: Span = .{ .addr = 0x20008, .bytes = 983_040 };
+    try std.testing.expectError(error.L2pfTable, busWords(a, &words, odd, &srcs, &at, 256));
+}
+
+/// TF_DSV41_BUS_PREFETCH=mhc: decode's own .bus. tables, filled beside the .pf. tables; how many it filled.
+fn busTables(r: *run.Runner, w: *const load.Weights, e: *block.Emitter, backbone: []const u32) !usize {
+    const bus = @import("bus.zig");
+    if (!bus.set.mhc) return 0;
+    var n: usize = 0;
+    const lists = [_]bus.List{ .x, .f };
+    for (backbone) |L| for (lists) |list| {
+        const role = try bus.role(e, L, list);
+        const table = r.addressOf(role) orelse continue;
+        const words = try e.a.alloc([2]i64, @intCast(try bus.rowsOf(e, L, list)));
+        try busTable(r, w, e, L, list, words);
+        const to: cuda.DeviceBuffer = .{ .d = r.d, .ptr = table, .len = 16 * words.len };
+        try to.upload(0, std.mem.sliceAsBytes(words));
+        n += 1;
+    };
+    return n;
+}
+
+fn busTable(
+    r: *run.Runner,
+    w: *const load.Weights,
+    e: *block.Emitter,
+    L: u32,
+    list: @import("bus.zig").List,
+    words: [][2]i64,
+) !void {
+    const bus = @import("bus.zig");
+    const mix: ?Span = if (try bus.matrix(e, L, list)) |mr|
+        .{ .addr = r.addressOf(mr) orelse return error.L2pfTable, .bytes = bus.matrixBytes(e) }
+    else
+        null;
+    const srcs = try bus.sources(e, L, list);
+    const at = try e.a.alloc(?Located, srcs.len);
+    for (srcs, at) |x, *y| y.* = try locate(r, w, x);
+    try busWords(e.a, words, mix, srcs, at, e.o.l2pf_budget);
+}
+
+/// A .bus. table: the mixing matrix's row first, then take's rows; an error if the emitter counted other rows.
+fn busWords(
+    a: std.mem.Allocator,
+    words: [][2]i64,
+    mix: ?Span,
+    srcs: []const block.Emitter.L2Src,
+    at: []const ?Located,
+    budget: u64,
+) !void {
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(a);
+    if (mix) |m| {
+        if (m.addr % 16 != 0) return error.L2pfTable;
+        try spans.append(a, m);
+    }
+    try take(&spans, a, srcs, at, budget);
+    if (spans.items.len != words.len) return error.L2pfTable;
+    for (spans.items, words) |sp, *word| word.* = .{ @intCast(sp.addr), @intCast(sp.bytes) };
 }

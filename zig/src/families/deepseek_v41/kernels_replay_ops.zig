@@ -303,6 +303,17 @@ pub fn paced(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
     return true;
 }
 
+// tf_dsv41_l2pf_v1.fill (TF_DSV41_BUS_PIECES)
+pub fn fill(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
+    const names = [_][]const u8{ "table", "pieces", "chunk", "lead_ns", "ns_per_piece" };
+    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &names };
+    const t = try c.tensor(0);
+    const n = try dim(t, 0);
+    if (n == 0) return true;
+    try o.busFill(t.ptr, n, try c.usz(1), try c.u(2), @intCast(try c.int(3)), @intCast(try c.int(4)));
+    return true;
+}
+
 pub fn segments(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
     const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "table", "grid", "threads", "chunk", "bulk" } };
     const t = try c.tensor(0);

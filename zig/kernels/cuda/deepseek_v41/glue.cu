@@ -1,6 +1,7 @@
 // DeepSeek-V4.1 window glue: torch's CUDA arithmetic per element (fp32 opmath, bf16 / f16 rn casts, --fmad=false).
 
 #include <cstdint>
+#include "bus_fill.cuh"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 

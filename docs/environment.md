@@ -753,6 +753,10 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_L2PF_PACE_GBPS` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_PACE_CTAS` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_DELAY_US` | any finite number (default emitter value) |
+| `TF_DSV41_BUS_PIECES` | 0 (off, default) or 1 to 64: how many pieces of 32 KB a decode L2 prefetch may have on their way (`dsv41_bus_fill`), so that other reads do not wait behind a full queue. Needs `TF_DSV41_L2PF=1`. Same on both ranks |
+| `TF_DSV41_BUS_LEAD_US` | 0 to 63 microseconds (default 12), only with `TF_DSV41_BUS_PIECES`: how long a prefetch beside an exchange also keeps to `TF_DSV41_L2PF_PACE_GBPS`, plus 0.41 us for each further row of the window. Same on both ranks |
+| `TF_DSV41_BUS_PREFETCH` | 0 (off, default) or mhc (case-insensitive): decode's prefetches beside an exchange start with the mixing matrix that the launch behind the exchange reads. Needs `TF_DSV41_L2PF=1`. Same on both ranks |
+| `TF_DSV41_L2PF_O_PACE_GBPS` | 0 (off, default) to 10000 GB/s: the backbone's prefetch of the attention output projections (site `.o`) at a clock pace of its own, whatever `TF_DSV41_BUS_PIECES` is. Needs `TF_DSV41_L2PF=1`. Same on both ranks |
 | `TF_DSV41_L2PF_SITES` | comma-separated x, o or f, three entries (case-insensitive) |
 | `TF_DSV41_L2PF_PACE_SITES` | comma-separated x or f, two entries (case-insensitive) |
 | `TF_DSV41_L2PF_AT` | one comma-separated before entry (any case) (case-insensitive) |

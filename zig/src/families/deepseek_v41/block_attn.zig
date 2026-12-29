@@ -291,7 +291,7 @@ pub fn attention(e: *Emitter, L: u32) !void {
     // q group: wq_b
     const q = try e.buf("L.q", .{}, .bf16, &.{ n, H * hd });
     try e.fusedNorm("q", &.{.{ .w = try e.fmt("L{d}.attn.wq_b", .{L}), .x = if (e.o.r1) qa else qn, .y = q, .k = e.cfg.q_lora, .n = @intCast(H * hd) }}, qnorm);
-    try e.prefetchO(L);
+    try @import("block_prefetch.zig").prefetchODecode(e, L);
     const rel_attn_fast = !e.o.r1 and e.o.format == .release_fp8;
     if (!e.o.r1 and !rel_attn_fast) try e.rope(q, H, hd, hd - 64);
     if (indexer) try e.swaStore(L, kv, kvn);

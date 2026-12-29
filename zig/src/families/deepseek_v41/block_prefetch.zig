@@ -113,3 +113,20 @@ pub fn prefetchX(e: *Emitter, nxt: u32) !void {
     if (e.o.format == .release_fp8) return;
     try e.paced(try e.fmt("s.L{d}.pf.x", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x))));
 }
+
+const bus = @import("bus.zig");
+
+pub fn prefetchODecode(e: *Emitter, L: u32) !void {
+    if (e.o.format == .release_fp8 or (bus.set.pieces == 0 and bus.set.o_pace_gbps == 0)) return e.prefetchO(L);
+    try bus.o(e, L, true);
+}
+
+pub fn prefetchFDecode(e: *Emitter, L: u32) !void {
+    if (e.o.format == .release_fp8 or (bus.set.pieces == 0 and !bus.set.mhc)) return e.prefetchF(L);
+    try bus.f(e, L);
+}
+
+pub fn prefetchXDecode(e: *Emitter, L: u32) !void {
+    if (e.o.format == .release_fp8 or (bus.set.pieces == 0 and !bus.set.mhc)) return e.prefetchX(L);
+    try bus.x(e, L);
+}

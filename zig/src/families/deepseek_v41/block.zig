@@ -540,14 +540,14 @@ pub const Emitter = struct {
                 try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .site2);
             } else try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .boundary);
             try e.attention(L);
-            try e.prefetchF(L);
+            try block_prefetch.prefetchFDecode(e, L);
             const D: i64 = e.cfg.hidden;
             const rel_zero_copy = e.o.world == 1 and e.o.format == .release_fp8;
             if (!rel_zero_copy)
                 try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
             try moe.mhc(e, L, "hc_ffn", .boundary);
             try moe.moe(e, L);
-            if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
+            if (i + 1 < layers.len) try block_prefetch.prefetchXDecode(e, layers[i + 1]);
             const rel_moe_bf16 = e.o.format == .release_fp8 and e.cfg.isBackbone(L);
             if (!(rel_zero_copy and rel_moe_bf16)) {
                 if (e.o.r1 or rel_moe_bf16)

@@ -372,6 +372,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_BRANCHES` | tool, test | other |
 | `TF_DSV41_BRANCHES_PRIO` | tool, test | other |
 | `TF_DSV41_BRANCHES_ROWS` | tool, test | other |
+| `TF_DSV41_BUS_LEAD_US` | tool, test | other |
+| `TF_DSV41_BUS_PIECES` | tool, test | other |
+| `TF_DSV41_BUS_PREFETCH` | tool, test | other |
 | `TF_DSV41_C1_CONCAVE_COPY` | tool, test | other |
 | `TF_DSV41_CALIB` | tool, test | writes |
 | `TF_DSV41_CALIB_BUDGET_MS` | tool, test | other |
@@ -492,6 +495,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_L2PF_CHUNK_KB` | tool, test | other |
 | `TF_DSV41_L2PF_DELAY_US` | tool, test | other |
 | `TF_DSV41_L2PF_MB` | tool, test | other |
+| `TF_DSV41_L2PF_O_PACE_GBPS` | tool, test | other |
 | `TF_DSV41_L2PF_PACE_CTAS` | tool, test | other |
 | `TF_DSV41_L2PF_PACE_GBPS` | tool, test | other |
 | `TF_DSV41_L2PF_PACE_SITES` | tool, test | other |

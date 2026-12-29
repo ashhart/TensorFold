@@ -35,6 +35,8 @@ pub const Functions = struct {
     pfd_dequant: [pfd.k2s.len][2]?cuda.Function,
     gate_copy: cuda.Function,
     paced: cuda.Function,
+    /// bus_fill.cuh (TF_DSV41_BUS_PIECES); null: an image without it
+    bus_fill: ?cuda.Function = null,
     segments: [2]cuda.Function, // bulk false / true
     topk_keys: cuda.Function,
     /// the release's fp32 logits: 48-bit keys (topk_keys.cu's topk_kernel_wide)
@@ -121,6 +123,7 @@ pub const Functions = struct {
         f.kv_dedup = kvsplit.dedupFns(m_kv) catch null;
         f.kv_hist = kvsplit.histFns(m_kv) catch null;
         inline for (glue.syms, 0..) |name, i| f.glue[i] = try m_glue.function(name);
+        f.bus_fill = m_glue.function("dsv41_bus_fill") catch null;
         f.ds_cands = m_glue.function(glue.ds_cands_sym) catch null;
         f.plain_linear = m_glue.function("dsv41_plain_linear_wmma") catch null;
         f.pick_pack = m_glue.function(glue.pick_pack_sym) catch null;
@@ -418,16 +421,8 @@ pub const Ops = struct {
         try o.go(o.f.gate_copy, .{ blocks, 1, 1 }, 256, 0, null, &args);
     }
 
-    /// dsv41_l2pace launch_paced: (address, bytes) table prefetched to L2 at a paced rate on `ctas` warps.
-    pub fn l2Paced(o: Ops, table: u64, n: usize, ctas: usize, chunk: u32, ns_per_piece: u64, delay_ns: u64) !void {
-        var args: cuda.Args = .{};
-        args.add(table);
-        args.add(@as(c_int, @intCast(n)));
-        args.add(chunk);
-        args.add(ns_per_piece);
-        args.add(delay_ns);
-        try o.go(o.f.paced, .{ ctas, 1, 1 }, 32, 0, null, &args);
-    }
+    pub const l2Paced = glue_ops.l2Paced;
+    pub const busFill = glue_ops.busFill;
 
     /// pick.top (topk_keys.cu): each row's best k, value desc then column asc; `wide`: fp32 bits, else bf16-valued.
     pub fn topKeys(o: Ops, lg: u64, ld: usize, rows: usize, C: usize, k: usize, vals: u64, cols: u64, wide: bool) !void {

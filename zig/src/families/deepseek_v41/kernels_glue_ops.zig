@@ -373,3 +373,27 @@ pub fn plainLinear(o: Ops, x: u64, w: u64, out: u64, m: usize, n: usize, k: usiz
     const gy: u32 = @intCast((m + 15) / 16);
     try o.go(fun, .{ gx, gy, 1 }, 128, 0, null, &a);
 }
+
+/// dsv41_l2pace launch_paced: (address, bytes) table prefetched to L2 at a paced rate on `ctas` warps.
+pub fn l2Paced(o: Ops, table: u64, n: usize, ctas: usize, chunk: u32, ns_per_piece: u64, delay_ns: u64) !void {
+    var args: cuda.Args = .{};
+    args.add(table);
+    args.add(@as(c_int, @intCast(n)));
+    args.add(chunk);
+    args.add(ns_per_piece);
+    args.add(delay_ns);
+    try o.go(o.f.paced, .{ ctas, 1, 1 }, 32, 0, null, &args);
+}
+
+/// bus_fill.cuh: an (address, bytes) table into L2, at most `pieces` chunks on their way, paced until `lead_ns`.
+pub fn busFill(o: Ops, table: u64, n: usize, pieces: usize, chunk: u32, lead_ns: u64, ns_per_piece: u64) !void {
+    const f = o.f.bus_fill orelse return error.Unsupported;
+    if (pieces < 1 or pieces > 64 or chunk < 16 or chunk % 16 != 0) return error.Unsupported;
+    var args: cuda.Args = .{};
+    args.add(table);
+    args.add(@as(c_int, @intCast(n)));
+    args.add(chunk);
+    args.add(lead_ns);
+    args.add(ns_per_piece);
+    try o.go(f, .{ pieces, 1, 1 }, 32, 0, null, &args);
+}

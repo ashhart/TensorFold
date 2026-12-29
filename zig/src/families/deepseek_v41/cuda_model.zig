@@ -32,6 +32,7 @@ const samp = @import("sampling_gpu.zig");
 const gg = @import("grammar_gpu.zig");
 const dspark_rows = @import("dspark_rows.zig");
 const dspark_slots = @import("dspark_slots.zig");
+const bus = @import("bus.zig");
 const l2pf_mod = @import("l2pf.zig");
 const iface = @import("draft/iface.zig");
 const kv_auto = @import("kv_pool_auto.zig");
@@ -188,6 +189,8 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        bus.set = try bus.read();
+        if (bus.set.any()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};bus={d},{d}", .{ m.tcfg.family_settings, bus.set.packedBits(), bus.set.oPaceBits() });
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();
@@ -348,6 +351,11 @@ pub const Model = struct {
         var buckets: [64]u32 = undefined;
         const nb = @max(o.prefill_rows, m.cfg.dspark_block + 1);
         for (buckets[0..nb], 0..) |*b, i| b.* = @intCast(i + 1);
+        bus.configure((try l2pf_mod.settings(m.f.opts)).mode != .off);
+        if (bus.set.pieces > 0 and m.kernels.ops.bus_fill == null) {
+            std.log.err("TF_DSV41_BUS_PIECES requires dsv41_bus_fill in dsv41_glue", .{});
+            return error.Unsupported;
+        }
         const built = try @import("boot_plan.zig").make(&m.f, buckets[0..nb], m.slots, o);
         var bp = built.bp;
         const ingest_rows = built.ingest_rows;
@@ -376,6 +384,7 @@ pub const Model = struct {
         tr.step("forms", cuda.usage(false));
         // TF_DSV41_L2PF: build each rank's prefetch tables from its bound weights and forms.
         m.l2pf = try l2pf_mod.install(gpa, &m.f, &m.weights);
+        bus.afterL2pf(m.l2pf != null);
         // no size cap: a 1M limit + 2,048 rows is 538 MB
         const want: usize = @intCast(m.f.opts.rope_rows * 64 * 4);
         try cuda_stage.uploadRope(gpa, io, a, assets, asset_names.rope, want, &m.runner, &m.f, &m.driver);
