@@ -153,7 +153,7 @@ pub const Rows = struct {
             if (i < 0 or @as(u64, @intCast(i)) < t.h.lo or @as(u64, @intCast(i)) >= t.h.hi) return error.EngramRowOutsideShard;
             r.uniq.appendAssumeCapacity(@intCast(i));
         }
-        std.mem.sort(u64, r.uniq.items, {}, std.sort.asc(u64));
+        std.sort.pdq(u64, r.uniq.items, {}, std.sort.asc(u64));
         var m: usize = 0;
         for (r.uniq.items) |x| if (m == 0 or r.uniq.items[m - 1] != x) {
             r.uniq.items[m] = x;
@@ -260,18 +260,29 @@ pub const Rows = struct {
             b.taken = 0;
         }
         r.stats.wait_ns += nowNs() - t0;
-        for (u, 0..) |x, k| switch (t.map.get(x).?) {
-            .ready => {},
-            .pending => |bi| {
-                const b = &r.batches.items[bi];
-                r.recs.items[k] = b.record(std.sort.binarySearch(u64, b.rows, x, orderU64).?, t.h.lo).ptr;
-            },
-        };
+        // Bound the merge cost for scattered requests and small reads into a large prefetched batch.
+        const merge = r.want.items.len <= 4 and for (r.want.items) |bi| {
+            if (r.batches.items[bi].rows.len > 4 * u.len) break false;
+        } else true;
+        if (merge) {
+            for (r.want.items) |bi| r.batches.items[bi].resolve(u, r.recs.items, t.h.lo);
+        } else {
+            for (u, 0..) |x, k| switch (t.map.get(x).?) {
+                .ready => {},
+                .pending => |bi| {
+                    const b = &r.batches.items[bi];
+                    r.recs.items[k] = b.record(std.sort.binarySearch(u64, b.rows, x, orderU64).?, t.h.lo).ptr;
+                },
+            };
+        }
         // every position: its record's values through the table (scale byte of each 32 values, then the e4m3 byte)
         for (idx, 0..) |i, p| {
             const rec = r.recs.items[std.sort.binarySearch(u64, u, @as(u64, @intCast(i)), orderU64).?];
             const o = out[p * dim ..][0..dim];
-            for (o, 0..) |*v, j| v.* = r.lut[@as(usize, rec[values + j / 32]) << 8 | rec[j]];
+            for (0..dim / 32) |g| {
+                const row = r.lut[@as(usize, rec[values + g]) << 8 ..][0..256];
+                for (o[32 * g ..][0..32], rec[32 * g ..][0..32]) |*v, x| v.* = row[x];
+            }
         }
         r.settle(li);
     }

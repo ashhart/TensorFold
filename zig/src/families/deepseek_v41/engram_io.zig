@@ -37,9 +37,26 @@ pub const Batch = struct {
             const m = (a + z) / 2;
             if (b.ext[m].first <= k) a = m else z = m;
         }
+        return b.recordIn(a, k, lo);
+    }
+
+    fn recordIn(b: *const Batch, a: usize, k: usize, lo: u64) []const u8 {
         const e = b.ext[a];
         const at = e.at + @as(usize, @intCast(header_bytes + (b.rows[k] - lo) * row_bytes - e.off));
         return b.buf[at..][0..row_bytes];
+    }
+
+    /// Both row lists are sorted. Advance the extent cursor only when a requested record crosses a boundary.
+    pub fn resolve(b: *const Batch, ids: []const u64, recs: [][*]const u8, lo: u64) void {
+        var k: usize = 0;
+        var extent: usize = 0;
+        for (b.rows, 0..) |x, q| {
+            while (k < ids.len and ids[k] < x) k += 1;
+            if (k == ids.len) break;
+            if (ids[k] != x) continue;
+            while (extent + 1 < b.ext.len and b.ext[extent + 1].first <= q) extent += 1;
+            recs[k] = b.recordIn(extent, q, lo).ptr;
+        }
     }
 };
 

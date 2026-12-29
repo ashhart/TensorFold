@@ -124,6 +124,34 @@ test "engram rows: a packed shard read as the reference ShardRows.rows(...).to(b
     }
 }
 
+test "engram rows merge interleaved pending batches with misses, duplicates and cached rows" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var lut_sha: [32]u8 = undefined;
+    const fx = try parseFx(arena.allocator(), &lut_sha);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeShard(a, testing.io, tmp.dir, fx);
+    const r = try openRows(a, testing.io, &tmp, modes[0]);
+    defer r.close();
+    const lo: i64 = @intCast(fx.lo);
+    const idx = [_]i64{ lo + 63, lo + 1, lo + 17, lo, lo + 32, lo + 1, lo + 62, lo + 3 };
+    var out: [idx.len * 96]u16 = undefined;
+    try r.rows(0, idx[1..2], 96, out[0..96]);
+    try r.issue(0, &.{ lo, lo + 32, lo + 63 });
+    try r.issue(0, &.{ lo + 2, lo + 17, lo + 62 });
+    try r.rows(0, &idx, 96, &out);
+    for (idx, 0..) |id, k| {
+        const x: u64 = @intCast(id);
+        for (0..96) |j| {
+            const scale = recordByte(x, 256 + j / 32);
+            try testing.expectEqual(r.lut[@as(usize, scale) << 8 | recordByte(x, j)], out[k * 96 + j]);
+        }
+    }
+}
+
 test "engram rows: issued ahead, then waited for; bulk reads past the cache; eviction keeps the bits" {
     const a = testing.allocator;
     const io = testing.io;
