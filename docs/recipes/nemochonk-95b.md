@@ -238,6 +238,12 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"nemochonk-nano","messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":256}'
 ```
 
+For native chat with `"stream": true`, collect `delta.tool_calls` by `index` and concatenate each call's
+`function.arguments` fragments. Marked calls and bare `name[ARGS]{...}` calls for offered tools
+arrive once, in model order, even if a tool header or its `call_` suffix spans chunks, or drafted
+tokens complete several calls in one chunk (#12507). A `[TOOL_CALLS]` literal inside a bare
+call's JSON arguments stays part of those arguments.
+
 Use `--no-drafts` to compare against plain decode. For cold prompt measurements, pass
 `--prompt-cache-gib 0`. The native adapter accepts `--parallel` from 1 through 8. Budget memory
 for the requested context **per stream**.

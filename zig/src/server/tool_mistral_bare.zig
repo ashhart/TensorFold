@@ -10,6 +10,10 @@ const Allocator = std.mem.Allocator;
 const args_tag = "[ARGS]";
 const id_tag = "[CALL_ID]";
 
+// Cap speculative lookbehind without narrowing the final parser's grammar.
+const pending_id_bytes = 256;
+const pending_space_bytes = 32;
+
 fn skipSpaces(text: []const u8, start: usize) usize {
     var i = start;
     while (i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '\r' or text[i] == '\n')) : (i += 1) {}
@@ -118,8 +122,67 @@ fn appendJsonString(a: Allocator, out: *std.ArrayList(u8), s: []const u8) Alloca
     try out.append(a, '"');
 }
 
+/// Earliest suffix that can still become a bare header when more bytes arrive.
+pub fn pendingStart(text: []const u8, tools: []const Value) usize {
+    var max_name: usize = 0;
+    for (tools) |tool| {
+        if (toolNameOf(tool)) |name| max_name = @max(max_name, name.len);
+    }
+    if (max_name == 0) return text.len;
+    const end = text.len - reply_text.partialTag(text, args_tag);
+    const limit = max_name + id_tag.len + pending_id_bytes + 2 * pending_space_bytes;
+    // Include the byte before the window so truncation cannot invent a boundary.
+    const base = end -| (limit + 1);
+    const head = trimInlineEnd(text[base..end]);
+    var start = text.len;
+    var word_start = head.len;
+    while (word_start > 0 and !hasWhitespace(head[word_start - 1 .. word_start])) word_start -= 1;
+    const word = head[word_start..];
+    if (@import("builtin").is_test) @import("tool_scan_work.zig").add(word.len);
+    if (std.mem.lastIndexOf(u8, word, id_tag)) |rel| {
+        const id = word_start + rel;
+        if (matchDirectSuffix(trimInlineEnd(head[0..id]), tools)) |m| start = m.start;
+    }
+    const partial_id = reply_text.partialTag(head, id_tag);
+    if (partial_id != 0) if (matchDirectSuffix(trimInlineEnd(head[0 .. head.len - partial_id]), tools)) |m| {
+        start = @min(start, m.start);
+    };
+    if (std.mem.lastIndexOf(u8, word, "call_")) |rel| {
+        const at = word_start + rel;
+        for (head[at + "call_".len ..]) |ch| {
+            if (!isHex(ch)) break;
+        } else if (matchDirectSuffix(trimInlineEnd(head[0..at]), tools)) |m| {
+            start = @min(start, m.start);
+        }
+    }
+    const glued = reply_text.partialTag(head, "call_");
+    if (glued != 0) if (matchDirectSuffix(trimInlineEnd(head[0 .. head.len - glued]), tools)) |m| {
+        start = @min(start, m.start);
+    };
+
+    for (tools) |tool| {
+        const name = toolNameOf(tool) orelse continue;
+        var n = @min(name.len, head.len);
+        while (n > 0) : (n -= 1) {
+            const at = head.len - n;
+            if (at > 0 and !isBoundary(head[at - 1])) continue;
+            if (std.mem.eql(u8, head[at..], name[0..n])) {
+                start = @min(start, at);
+                break;
+            }
+        }
+    }
+    if (start == text.len) return start;
+    if (start == 0 and base != 0 and !isBoundary(text[base - 1])) return text.len;
+    return base + start;
+}
+
 /// Rewrite bare `offered_tool[ARGS]{...}` blocks outside code spans into `<tool_call>` JSON blocks.
 pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
+    return rewriteBefore(a, text, tools, finished, text.len);
+}
+
+pub fn rewriteBefore(a: Allocator, text: []const u8, tools: []const Value, finished: bool, cutoff: usize) Allocator.Error![]const u8 {
     if (tools.len == 0) return text;
     var args_at = reply_text.findTag(text, 0, args_tag) orelse return text;
     var out: std.ArrayList(u8) = .empty;
@@ -127,7 +190,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
     var rewrote = false;
     var code: reply_code.Scanner = .{};
 
-    while (true) {
+    while (args_at < cutoff) {
         switch (code.check(text, args_at, finished)) {
             .skip => |to| {
                 args_at = reply_text.findTag(text, to, args_tag) orelse break;

@@ -162,34 +162,41 @@ const bare_args = @import("tool_mistral_bare.zig");
 /// Rewrite complete Mistral `[TOOL_CALLS]` blocks for offered tools into `<tool_call>` JSON blocks.
 pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
     if (tools.len == 0) return text;
-    var at = reply_text.findTag(text, 0, open) orelse return bare_args.rewrite(a, text, tools, finished);
+    var next = reply_text.findTag(text, 0, open);
+    var pending: ?usize = null;
     var out: std.ArrayList(u8) = .empty;
     var pos: usize = 0;
     var rewrote = false;
     var code: reply_code.Scanner = .{};
 
-    while (true) {
+    while (next) |at| {
         switch (code.check(text, at, finished)) {
             .skip => |to| {
-                at = reply_text.findTag(text, to, open) orelse break;
+                next = reply_text.findTag(text, to, open);
                 continue;
             },
-            .pending => break,
+            .pending => break, // The bare scanner also checks Markdown spans.
             .outside => {},
         }
 
         const body_start = skipSpaces(text, at + open.len);
-        if (body_start >= text.len) break;
+        if (body_start >= text.len) {
+            if (!finished) pending = at;
+            break;
+        }
 
         // Legacy Mistral array syntax: `[TOOL_CALLS][{"name":...,"arguments":...}]`
         if (text[body_start] == '[') {
             const arr_end = switch (try scanJson(a, text, body_start)) {
                 .end => |v| v,
                 .broken => |next_tc| {
-                    at = reply_text.findTag(text, next_tc, open) orelse break;
+                    next = reply_text.findTag(text, next_tc, open);
                     continue;
                 },
-                .incomplete => break,
+                .incomplete => {
+                    if (!finished) pending = at;
+                    break;
+                },
             };
             const raw_arr = text[body_start..arr_end];
             if (json.parse(a, raw_arr)) |parsed| switch (parsed) {
@@ -203,7 +210,7 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
                         }
                     }
                     if (all_offered) {
-                        try out.appendSlice(a, text[pos..at]);
+                        try out.appendSlice(a, try bare_args.rewrite(a, text[pos..at], tools, true));
                         for (val.array) |item| {
                             const raw_n = item.object.get("name").?.string;
                             const name = offeredTool(tools, raw_n).?;
@@ -219,25 +226,28 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
                         }
                         pos = arr_end;
                         rewrote = true;
-                        at = reply_text.findTag(text, pos, open) orelse break;
+                        next = reply_text.findTag(text, pos, open);
                         continue;
                     }
                 },
                 else => {},
             } else |_| {}
-            at = reply_text.findTag(text, arr_end, open) orelse break;
+            next = reply_text.findTag(text, arr_end, open);
             continue;
         }
 
         switch (try scanSingle(a, text, body_start, finished)) {
-            .pending => break,
+            .pending => {
+                pending = at;
+                break;
+            },
             .skip => |next_from| {
-                at = reply_text.findTag(text, next_from, open) orelse break;
+                next = reply_text.findTag(text, next_from, open);
                 continue;
             },
             .parsed => |call| {
                 if (offeredTool(tools, call.name)) |resolved| {
-                    try out.appendSlice(a, text[pos..at]);
+                    try out.appendSlice(a, try bare_args.rewrite(a, text[pos..at], tools, true));
                     try out.appendSlice(a, "<tool_call>{\"name\":");
                     try appendJsonString(a, &out, resolved);
                     try out.appendSlice(a, ",\"arguments\":");
@@ -245,21 +255,19 @@ pub fn rewrite(a: Allocator, text: []const u8, tools: []const Value, finished: b
                     try out.appendSlice(a, "}</tool_call>");
                     pos = call.end;
                     rewrote = true;
-                    at = reply_text.findTag(text, pos, open) orelse break;
+                    next = reply_text.findTag(text, pos, open);
                     continue;
                 }
-                at = reply_text.findTag(text, call.end, open) orelse break;
+                next = reply_text.findTag(text, call.end, open);
                 continue;
             },
         }
     }
 
-    if (!rewrote) return text;
     const tail = text[pos..];
-    const fixed_tail = if (reply_text.findTag(tail, 0, open) == null)
-        try bare_args.rewrite(a, tail, tools, finished)
-    else
-        tail;
+    // Limit bare headers at unresolved markers, but let their JSON cross that limit.
+    const fixed_tail = try bare_args.rewriteBefore(a, tail, tools, finished, (pending orelse text.len) - pos);
+    if (!rewrote) return fixed_tail;
     try out.appendSlice(a, fixed_tail);
     return out.items;
 }
@@ -344,4 +352,28 @@ test "tool_mistral: standard, parallel, CALL_ID, parenthesized, bare JSON, and s
     // An unfinished quoted value never becomes a second standalone call.
     const unfinished = "[TOOL_CALLS]read[ARGS]{\"path\":\"literal [TOOL_CALLS]read[ARGS]{\\\"path\\\":\\\"example\\\"}";
     try std.testing.expectEqualStrings(unfinished, try rewrite(a, unfinished, tools.array, true));
+}
+
+test "tool_mistral: rejected markers do not hide bare calls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"name\":\"lookup\"}]")).ok.array;
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Text. `[TOOL_CALLS]`\nlookup[ARGS]{\"q\":\"second\"}", "Text. `[TOOL_CALLS]`", "{\"q\":\"second\"}" },
+        .{ "Text.\nlookup[ARGS]{\"q\":\"literal [TOOL_CALLS]\"}", "Text.", "{\"q\":\"literal [TOOL_CALLS]\"}" },
+        .{ "Text. [TOOL_CALLS]not a call\nlookup[ARGS]{\"q\":\"second\"}", "Text. [TOOL_CALLS]not a call", "{\"q\":\"second\"}" },
+    };
+    for (cases) |case| {
+        const text, const content, const args = case;
+        for ([_]bool{ false, true }) |finished| {
+            const parsed = try @import("tool_parse.zig").parse(a, try rewrite(a, text, tools, finished), tools, null);
+            try std.testing.expectEqualStrings(content, parsed.content);
+            const calls = parsed.calls orelse return error.TestExpectedEqual;
+            try std.testing.expectEqual(@as(usize, 1), calls.len);
+            const function = calls[0].get("function").?;
+            try std.testing.expectEqualStrings("lookup", function.strField("name").?);
+            try std.testing.expectEqualStrings(args, function.strField("arguments").?);
+        }
+    }
 }
