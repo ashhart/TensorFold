@@ -20,6 +20,7 @@ const timed = @import("phases_timed.zig");
 const Allocator = std.mem.Allocator;
 const sched_host = @import("sched_host.zig");
 const serve_line = @import("serve_line.zig");
+const rowtab = @import("rowtab.zig");
 const round_graph = @import("round_graph.zig");
 const Place = @import("rank_place.zig").Place;
 const cuda_witness = @import("cuda_witness.zig");
@@ -212,7 +213,7 @@ pub const Served = struct {
         const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
         const gs = if (m.rows) |b| b.settings else try @import("graphs.zig").Settings.fromEnvOr(m.f.graphs_default);
         const forward_rows: usize = if (m.rows) |b| b.cap else m.f.planned_rows;
-        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, forward_rows, @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
+        const dsettings = try calib_env.bootDepthSettings(&calib_env.env, hybridSlotRows(m.rows != null, forward_rows), @min(forward_rows, gs.rows_max), gs.on, trees.siblings);
         // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
         const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
         s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .step_rows = m.gt.prefill_rows, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = dsettings, .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
@@ -513,6 +514,10 @@ pub fn hostInfo(o: HostInfo) api.Info {
 
 fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
+}
+
+pub fn hybridSlotRows(row_mode: bool, forward_rows: usize) usize {
+    return if (row_mode) @min(forward_rows, rowtab.seg_max) else forward_rows;
 }
 
 test "host info: DeepSeek CUDA advertises warm_turns iff sessions and interruptible pieces are active" {
