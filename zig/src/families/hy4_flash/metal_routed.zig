@@ -10,6 +10,7 @@ const weights = @import("model_weights.zig");
 const config = @import("config.zig");
 const gpu_experts = @import("metal_tensor_experts.zig");
 const exl3 = @import("metal_exl3_experts.zig");
+const bf16_ops = @import("metal_bf16.zig");
 const Format = @import("weights.zig").ExpertFormat;
 const lane = @import("../../core/lane_projection.zig");
 
@@ -24,12 +25,13 @@ comptime {
 }
 
 /// The kernels a model's routed experts run on.
-pub const Path = enum { portable, tensor, exl3 };
+pub const Path = enum { portable, tensor, exl3, bf16 };
 
 const ExpertWeights = union(Path) {
     portable: struct { up: experts.Weights, down: experts.Weights, precision: experts.Precision },
     tensor: gpu_experts.Weights,
     exl3: exl3.Weights,
+    bf16: bf16_ops.ExpertWeights,
 };
 
 pub const Layer = struct {
@@ -100,6 +102,13 @@ pub const Layer = struct {
 fn uploadExperts(b: *dense.Buffers, stored: weights.Experts, t: config.Text, use_tensors: bool) !ExpertWeights {
     const w = switch (stored) {
         .exl3 => |list| return .{ .exl3 = try exl3.Weights.upload(b, list) },
+        .bf16 => |m| return .{ .bf16 = .{
+            .gate_up = try b.upload(m.gate_up.bytes),
+            .down = try b.upload(m.down.bytes),
+            .experts = t.n_routed_experts,
+            .width = t.routed_expert_hidden_size,
+            .inner = t.moe_intermediate_size,
+        } },
         .affine => |w| w,
     };
     if (w.ids.first != 0 or w.ids.count != t.n_routed_experts) return error.Hy4MetalNeedsWholeExpertSet;
@@ -133,6 +142,7 @@ pub const Scratch = struct {
     expert_rows: ?mtl.Buffer,
     tensors: ?gpu_experts.Scratch,
     exl3: ?exl3.Scratch,
+    bf16: ?bf16_ops.ExpertScratch,
     latent: Ref,
     weighted: Ref,
     pair_activations: Ref,
@@ -177,6 +187,7 @@ pub const Scratch = struct {
             .expert_rows = si,
             .tensors = if (path == .tensor) try gpu_experts.Scratch.init(&b, rows, slots, width, t.moe_intermediate_size) else null,
             .exl3 = if (path == .exl3) try exl3.Scratch.init(&b, rows, slots, width, t.moe_intermediate_size) else null,
+            .bf16 = if (path == .bf16) try bf16_ops.ExpertScratch.init(d, rows, slots) else null,
             .latent = try b.rows(rows, width),
             .weighted = try b.rows(rows, width),
             .pair_activations = try b.rows(total, t.moe_intermediate_size),
@@ -190,12 +201,14 @@ pub const Scratch = struct {
     }
 
     pub fn deinit(self: *Scratch) void {
+        if (self.bf16) |*x| x.deinit();
         self.own.clear();
         self.* = undefined;
     }
 };
 
 pub const Kernels = struct {
+    kind: Path,
     shape: route.Shape,
     logits: mtl.Pipeline,
     select: mtl.Pipeline,
@@ -214,11 +227,12 @@ pub const Kernels = struct {
     }
 
     pub fn loadForModel(a: std.mem.Allocator, device: mtl.Device, t: config.Text, bits: u8, format: Format) !Kernels {
-        return loadImpl(a, device, t, if (format == .exl3) .exl3 else if (device.tensorUnits()) .tensor else .portable, bits);
+        const kind: Path = if (format == .bf16) .bf16 else if (format == .exl3) .exl3 else if (device.tensorUnits()) .tensor else .portable;
+        return loadImpl(a, device, t, kind, bits);
     }
 
     pub fn path(self: *const Kernels) Path {
-        return if (self.exl3 != null) .exl3 else if (self.tensors != null) .tensor else .portable;
+        return self.kind;
     }
 
     fn loadImpl(a: std.mem.Allocator, device: mtl.Device, t: config.Text, kind: Path, bits: u8) !Kernels {
@@ -250,6 +264,7 @@ pub const Kernels = struct {
         var sum = try mtl.Pipeline.init(device, sums, "tf_hy4_routed_sum", false);
         errdefer sum.deinit();
         return .{
+            .kind = kind,
             .shape = shape,
             .logits = logits,
             .select = select,
@@ -346,6 +361,36 @@ pub const Kernels = struct {
                     .limit = shape.swiglu_limit,
                 });
             },
+            .bf16 => |mat| {
+                const ops = &(shared.bf16 orelse return error.Hy4Bf16KernelsMissing);
+                const scratch = &(s.bf16 orelse return error.ShortHy4Scratch);
+                const prompt = rows > max_rows;
+                const jobs = if (prompt)
+                    try ops.group(e, scratch, bf16Ref(s.select.pick), bf16Ref(s.group_ids), rows, shape.pairs, shape.experts)
+                else
+                    try ops.prepare(e, scratch, .{
+                        .pick = bf16Ref(s.select.pick),
+                        .ids = bf16Ref(s.select.ids),
+                        .members = bf16Ref(s.select.members),
+                        .count = bf16Ref(s.select.count),
+                    }, rows, shape.pairs, max_rows);
+                try shared.linear(e, w.shared_down, d.inner, s.shared, rows);
+                e.barrier();
+                try ops.expertsForward(
+                    e,
+                    mat,
+                    jobs,
+                    .{ .buffer = s.latent.buffer, .offset = s.latent.offset },
+                    .{ .buffer = s.pair_activations.buffer, .offset = s.pair_activations.offset },
+                    .{ .buffer = s.pair_outputs },
+                    rows,
+                    shape.pairs,
+                    if (prompt) shape.experts else shape.pairs,
+                    s.picks,
+                    shape.swiglu_limit,
+                    prompt,
+                );
+            },
             .tensor => |mat| {
                 const ops = self.tensors orelse return error.Hy4ExpertKernelsMissing;
                 const tensor_scratch = s.tensors orelse return error.ShortHy4Scratch;
@@ -381,4 +426,8 @@ pub const Kernels = struct {
 
 fn tensorRef(ref: RouteRef) lane.Ref {
     return .{ .buf = ref.buf, .off = ref.off };
+}
+
+fn bf16Ref(ref: RouteRef) bf16_ops.Ref {
+    return .{ .buffer = ref.buf, .offset = ref.off };
 }

@@ -51,6 +51,7 @@ fn direct(s: *Set) !void {
         "hy4_flash_affine_experts",
         "hy4_flash_expert_tiles",
         "hy4_flash_tensor_dispatch",
+        "hy4_flash_bf16",
     }) |name| try s.raw("hy4-flash", name, @field(ks, name));
     try s.raw("lfm3", "lfm3_vision", ks.lfm3_vision);
     try s.raw("uocr", "uocr", ks.uocr);

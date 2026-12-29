@@ -13,7 +13,7 @@ const rope = @import("rope.zig");
 const exl3 = @import("exl3_weights.zig");
 
 const Tensor = core.checkpoint_host.Tensor;
-const Affine = core.quant.mlx.Host;
+const Matrix = ranks.Matrix;
 const Allocator = std.mem.Allocator;
 const Rank = core.quant.Rank;
 
@@ -28,10 +28,10 @@ const Reader = struct {
         return self.model.checkpoint.expect(key, format, dims);
     }
 
-    fn affine(self: Reader, field: []const u8, dims: []const usize) !Affine {
+    fn matrix(self: Reader, field: []const u8, dims: []const usize) !Matrix {
         var scratch: [128]u8 = undefined;
         const key = try std.fmt.bufPrint(&scratch, "{s}{s}", .{ self.prefix, field });
-        return ranks.affine(self.model, key, dims);
+        return ranks.matrix(self.model, key, dims);
     }
 
     fn bf16(self: Reader, field: []const u8, dims: []const usize) !Tensor {
@@ -40,8 +40,8 @@ const Reader = struct {
 };
 
 pub const Head = struct {
-    embedding: Affine,
-    lm_head: Affine,
+    embedding: Matrix,
+    lm_head: Matrix,
     norm: Tensor,
     merge: ihc.Weights,
 
@@ -49,23 +49,23 @@ pub const Head = struct {
         const t = model.config.value.text_config;
         const r: Reader = .{ .model = model, .prefix = "" };
         return .{
-            .embedding = try r.affine("model.embed_tokens", &.{ t.vocab_size, t.hidden_size }),
-            .lm_head = try r.affine("lm_head", &.{ t.vocab_size, t.hidden_size }),
+            .embedding = try r.matrix("model.embed_tokens", &.{ t.vocab_size, t.hidden_size }),
+            .lm_head = try r.matrix("lm_head", &.{ t.vocab_size, t.hidden_size }),
             .norm = try r.bf16("model.norm.weight", &.{t.hidden_size}),
             .merge = try ihc.Weights.read(model, .head, rows),
         };
     }
 };
 
-fn Mlp(comptime Matrix: type) type {
-    return struct { gate: Matrix, up: Matrix, down: Matrix };
+fn Mlp(comptime Weight: type) type {
+    return struct { gate: Weight, up: Weight, down: Weight };
 }
 
-fn affineMlp(r: Reader, h: usize, inner: usize) !Mlp(Affine) {
+fn matrixMlp(r: Reader, h: usize, inner: usize) !Mlp(Matrix) {
     return .{
-        .gate = try r.affine("gate_proj", &.{ inner, h }),
-        .up = try r.affine("up_proj", &.{ inner, h }),
-        .down = try r.affine("down_proj", &.{ h, inner }),
+        .gate = try r.matrix("gate_proj", &.{ inner, h }),
+        .up = try r.matrix("up_proj", &.{ inner, h }),
+        .down = try r.matrix("down_proj", &.{ h, inner }),
     };
 }
 
@@ -78,10 +78,10 @@ fn draftMlp(r: Reader, h: usize, inner: usize) !Mlp(Tensor) {
 }
 
 pub const Index = struct {
-    token_keys: Affine,
+    token_keys: Matrix,
     token_norm: Tensor,
-    query: Affine,
-    head_weights: Affine,
+    query: Matrix,
+    head_weights: Matrix,
     group_values: Tensor,
     group_gates: Tensor,
     group_bias: Tensor,
@@ -91,10 +91,10 @@ pub const Index = struct {
         const width = t.compressed_indexer_head_dim;
         const heads = t.compressed_indexer_num_attention_heads;
         return .{
-            .token_keys = try r.affine("token_key_projection", &.{ width, t.hidden_size }),
+            .token_keys = try r.matrix("token_key_projection", &.{ width, t.hidden_size }),
             .token_norm = try r.bf16("token_key_norm.weight", &.{width}),
-            .query = try r.affine("query_projection", &.{ @as(usize, heads) * width, t.q_lora_rank }),
-            .head_weights = try r.affine("head_weight_projection", &.{ heads, t.hidden_size }),
+            .query = try r.matrix("query_projection", &.{ @as(usize, heads) * width, t.q_lora_rank }),
+            .head_weights = try r.matrix("head_weight_projection", &.{ heads, t.hidden_size }),
             .group_values = try r.tensor("key_value_projection.weight", .f32, &.{ width, width }),
             .group_gates = try r.tensor("key_gate_projection.weight", .f32, &.{ width, width }),
             .group_bias = try r.tensor("intra_group_ape", .f32, &.{ t.compressed_indexer_compress_ratio, width }),
@@ -107,30 +107,47 @@ pub const Index = struct {
 pub const Experts = union(weights.ExpertFormat) {
     affine: ranks.Experts,
     exl3: []exl3.Expert,
+    bf16: struct { gate_up: Tensor, down: Tensor },
 
     fn read(a: Allocator, model: *checkpoint.Loaded, layer: u32, rank: Rank) !Experts {
-        if (model.experts == .affine) return .{ .affine = try ranks.Experts.load(a, model, layer, rank) };
-        if (rank.world != 1) return error.Hy4Exl3NeedsOneRank;
         const t = model.config.value.text_config;
-        const list = try a.alloc(exl3.Expert, t.n_routed_experts);
-        errdefer a.free(list);
-        for (list, 0..) |*e, i| e.* = try exl3.readExpert(&model.checkpoint, layer, i, t.routed_expert_hidden_size, t.moe_intermediate_size);
-        return .{ .exl3 = list };
+        switch (model.experts) {
+            .affine => return .{ .affine = try ranks.Experts.load(a, model, layer, rank) },
+            .bf16 => {
+                if (rank.world != 1) return error.Hy4Bf16NeedsOneRank;
+                var name: [108]u8 = undefined;
+                const p = "model.layers.{d}.mlp.experts.";
+                const gate_up = try model.checkpoint.expect(try std.fmt.bufPrint(&name, p ++ "gate_up_proj", .{layer}), .bf16, &.{
+                    t.n_routed_experts, @as(usize, t.moe_intermediate_size) * 2, t.routed_expert_hidden_size,
+                });
+                const down = try model.checkpoint.expect(try std.fmt.bufPrint(&name, p ++ "down_proj", .{layer}), .bf16, &.{
+                    t.n_routed_experts, t.routed_expert_hidden_size, t.moe_intermediate_size,
+                });
+                return .{ .bf16 = .{ .gate_up = gate_up, .down = down } };
+            },
+            .exl3 => {
+                if (rank.world != 1) return error.Hy4Exl3NeedsOneRank;
+                const list = try a.alloc(exl3.Expert, t.n_routed_experts);
+                errdefer a.free(list);
+                for (list, 0..) |*e, i| e.* = try exl3.readExpert(&model.checkpoint, layer, i, t.routed_expert_hidden_size, t.moe_intermediate_size);
+                return .{ .exl3 = list };
+            },
+        }
     }
 };
 
 pub const Routed = struct {
     router: Tensor,
     correction: Tensor,
-    down: Affine,
-    up: Affine,
+    down: Matrix,
+    up: Matrix,
     experts: Experts,
-    shared: Mlp(Affine),
+    shared: Mlp(Matrix),
     norm: Tensor,
 };
 
 pub const Feed = union(enum) {
-    dense: struct { projections: Mlp(Affine), norm: Tensor },
+    dense: struct { projections: Mlp(Matrix), norm: Tensor },
     routed: Routed,
 
     fn read(a: Allocator, model: *checkpoint.Loaded, layer: u32, rank: Rank) !Feed {
@@ -141,7 +158,7 @@ pub const Feed = union(enum) {
         const h = t.hidden_size;
         if (t.mlp_layer_types[layer] == .dense) {
             return .{ .dense = .{
-                .projections = try affineMlp(r, h, t.intermediate_size),
+                .projections = try matrixMlp(r, h, t.intermediate_size),
                 .norm = try r.bf16("post_fc2_norm.weight", &.{h}),
             } };
         }
@@ -154,22 +171,22 @@ pub const Feed = union(enum) {
         return .{ .routed = .{
             .router = try r.bf16("gate.weight", &.{ t.n_routed_experts, h }),
             .correction = try r.tensor("gate.e_score_correction_bias", .f32, &.{t.n_routed_experts}),
-            .down = try r.affine("routed_expert_down_proj", &.{ latent, h }),
-            .up = try r.affine("routed_expert_up_proj", &.{ h, latent }),
+            .down = try r.matrix("routed_expert_down_proj", &.{ latent, h }),
+            .up = try r.matrix("routed_expert_up_proj", &.{ h, latent }),
             .experts = try Experts.read(a, model, layer, rank),
-            .shared = try affineMlp(shared, h, @as(usize, t.moe_intermediate_size) * t.n_shared_experts),
+            .shared = try matrixMlp(shared, h, @as(usize, t.moe_intermediate_size) * t.n_shared_experts),
             .norm = try r.bf16("combine_output_norm.weight", &.{h}),
         } };
     }
 };
 
 pub const Engram = struct {
-    const Stream = struct { key: Affine, bias: Tensor, key_norm: Tensor, query_norm: Tensor, residual_scale: Tensor };
+    const Stream = struct { key: Matrix, bias: Tensor, key_norm: Tensor, query_norm: Tensor, residual_scale: Tensor };
 
     table: engram_rows.Table,
     key: [ihc.streams]Stream,
     lookup_norm: [engram.columns]Tensor,
-    value: Affine,
+    value: Matrix,
     value_bias: Tensor,
     pre_gamma: Tensor,
 
@@ -188,7 +205,7 @@ pub const Engram = struct {
             .table = table,
             .key = undefined,
             .lookup_norm = undefined,
-            .value = try r.affine("value_proj", &.{ h, input }),
+            .value = try r.matrix("value_proj", &.{ h, input }),
             .value_bias = try r.bf16("value_proj.bias", &.{h}),
             .pre_gamma = try r.bf16("unified_pre_gamma", &.{h}),
         };
@@ -198,7 +215,7 @@ pub const Engram = struct {
         }
         for (&out.key, 0..) |*weight, i| {
             weight.* = .{
-                .key = try r.affine(try std.fmt.bufPrint(&name, "key_projs.{d}", .{i}), &.{ h, input }),
+                .key = try r.matrix(try std.fmt.bufPrint(&name, "key_projs.{d}", .{i}), &.{ h, input }),
                 .bias = try r.bf16(try std.fmt.bufPrint(&name, "key_projs.{d}.bias", .{i}), &.{h}),
                 .key_norm = try r.bf16(try std.fmt.bufPrint(&name, "norm_key.{d}.weight", .{i}), &.{h}),
                 .query_norm = try r.bf16(try std.fmt.bufPrint(&name, "norm_query.{d}.weight", .{i}), &.{h}),
@@ -210,8 +227,8 @@ pub const Engram = struct {
 };
 
 pub const TargetLayer = struct {
-    project_query: Affine,
-    project_kv: Affine,
+    project_query: Matrix,
+    project_kv: Matrix,
     norm_query: Tensor,
     norm_kv: Tensor,
     attention: ranks.Attention,
@@ -251,8 +268,8 @@ pub const TargetLayer = struct {
         @memcpy(packed_sinks[0..count], sink[first..][0..count]);
         const kind = t.layer_types[layer];
         return .{
-            .project_query = try r.affine("self_attn.q_a_proj", &.{ t.q_lora_rank, h }),
-            .project_kv = try r.affine("self_attn.kv_a_proj_with_mqa", &.{ @as(usize, t.kv_lora_rank) + shape.rotary, h }),
+            .project_query = try r.matrix("self_attn.q_a_proj", &.{ t.q_lora_rank, h }),
+            .project_kv = try r.matrix("self_attn.kv_a_proj_with_mqa", &.{ @as(usize, t.kv_lora_rank) + shape.rotary, h }),
             .norm_query = try r.bf16("self_attn.q_a_layernorm.weight", &.{t.q_lora_rank}),
             .norm_kv = try r.bf16("self_attn.kv_a_layernorm.weight", &.{t.kv_lora_rank}),
             .attention = attention,

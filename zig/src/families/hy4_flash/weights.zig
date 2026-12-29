@@ -41,13 +41,22 @@ fn checkLayerNorms(weights: anytype, layer: []const u8, t: config.Text) !void {
     try expect(weights, layer, "self_attn.kv_a_layernorm", ".weight", .bf16, &.{t.kv_lora_rank});
 }
 
-fn checkCompressedIndexer(weights: anytype, layer: []const u8, t: config.Text, affine: Affine) !void {
+fn checkLinear(weights: anytype, prefix: []const u8, name: []const u8, logical: []const usize, bits: u8) !void {
+    if (bits == 16) {
+        try expect(weights, prefix, name, ".weight", .bf16, logical);
+        return;
+    }
+    const affine: Affine = .{ .bits = bits, .group_size = 64 };
+    try affine.check(weights, prefix, name, logical);
+}
+
+fn checkCompressedIndexer(weights: anytype, layer: []const u8, t: config.Text, bits: u8) !void {
     const c = t.compressed_indexer_head_dim;
     const num_heads = t.compressed_indexer_num_attention_heads;
     const prefix = "self_attn.compressed_indexer.";
-    try affine.check(weights, layer, prefix ++ "token_key_projection", &.{ c, t.hidden_size });
-    try affine.check(weights, layer, prefix ++ "query_projection", &.{ @as(usize, num_heads) * c, t.q_lora_rank });
-    try affine.check(weights, layer, prefix ++ "head_weight_projection", &.{ num_heads, t.hidden_size });
+    try checkLinear(weights, layer, prefix ++ "token_key_projection", &.{ c, t.hidden_size }, bits);
+    try checkLinear(weights, layer, prefix ++ "query_projection", &.{ @as(usize, num_heads) * c, t.q_lora_rank }, bits);
+    try checkLinear(weights, layer, prefix ++ "head_weight_projection", &.{ num_heads, t.hidden_size }, bits);
     try expect(weights, layer, prefix, "key_value_projection.weight", .f32, &.{ c, c });
     try expect(weights, layer, prefix, "key_gate_projection.weight", .f32, &.{ c, c });
     try expect(weights, layer, prefix, "intra_group_ape", .f32, &.{ t.compressed_indexer_compress_ratio, c });
@@ -55,21 +64,25 @@ fn checkCompressedIndexer(weights: anytype, layer: []const u8, t: config.Text, a
     try expect(weights, layer, prefix, "token_key_norm.weight", .bf16, &.{c});
 }
 
-fn affineMlp(weights: anytype, layer: []const u8, comptime mlp: []const u8, affine: Affine, h: usize, inner: usize) !void {
-    try affine.check(weights, layer, mlp ++ "gate_proj", &.{ inner, h });
-    try affine.check(weights, layer, mlp ++ "up_proj", &.{ inner, h });
-    try affine.check(weights, layer, mlp ++ "down_proj", &.{ h, inner });
+fn checkMlp(weights: anytype, layer: []const u8, comptime mlp: []const u8, bits: u8, h: usize, inner: usize) !void {
+    try checkLinear(weights, layer, mlp ++ "gate_proj", &.{ inner, h }, bits);
+    try checkLinear(weights, layer, mlp ++ "up_proj", &.{ inner, h }, bits);
+    try checkLinear(weights, layer, mlp ++ "down_proj", &.{ h, inner }, bits);
 }
 
-fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32, affine: Affine) !void {
+fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32, bits: u8) !void {
     const orders = t.engram_max_ngram_size - 1;
     const rows = try t.engramRows(number);
     const head_width = t.engram_n_embed_per_ngram / t.engram_n_head_per_ngram;
     const input = @as(usize, orders) * t.engram_n_embed_per_ngram;
-    const table_affine: Affine = .{ .bits = affine.bits, .group_size = 32 };
-    try table_affine.check(weights, layer, "engram_layer.multi_head_embedding.embedding", &.{ rows, head_width });
+    if (bits == 16) {
+        try expect(weights, layer, "engram_layer.multi_head_embedding.embedding", ".weight", .bf16, &.{ rows, head_width });
+    } else {
+        const table_affine: Affine = .{ .bits = bits, .group_size = 32 };
+        try table_affine.check(weights, layer, "engram_layer.multi_head_embedding.embedding", &.{ rows, head_width });
+    }
     try expect(weights, layer, "engram_layer.lookup_table", "", .i32, &.{t.engram_lookup_table_size});
-    try affine.check(weights, layer, "engram_layer.value_proj", &.{ t.hidden_size, input });
+    try checkLinear(weights, layer, "engram_layer.value_proj", &.{ t.hidden_size, input }, bits);
     try expect(weights, layer, "engram_layer.value_proj", ".bias", .bf16, &.{t.hidden_size});
     try expect(weights, layer, "engram_layer.unified_pre_gamma", "", .bf16, &.{t.hidden_size});
     for (0..@as(usize, orders) * t.engram_n_head_per_ngram) |head| {
@@ -80,7 +93,7 @@ fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32,
     for (0..t.hc_mult) |stream| {
         var buffer: [68]u8 = undefined;
         const key = try std.fmt.bufPrint(&buffer, "engram_layer.key_projs.{d}", .{stream});
-        try affine.check(weights, layer, key, &.{ t.hidden_size, input });
+        try checkLinear(weights, layer, key, &.{ t.hidden_size, input }, bits);
         try expect(weights, layer, key, ".bias", .bf16, &.{t.hidden_size});
         const fields = [_][]const u8{ "norm_key", "norm_query", "unified_per_hc_scales" };
         for (fields, [_][]const u8{ ".weight", ".weight", "" }) |field, suffix| {
@@ -90,17 +103,16 @@ fn checkEngram(weights: anytype, t: config.Text, layer: []const u8, number: u32,
     }
 }
 
-/// How the routed experts are stored: two stacked affine tensors, or an EXL3 tuple a matrix (checked as it is read).
-pub const ExpertFormat = enum { affine, exl3 };
+/// How the routed experts are stored: stacked affine, EXL3 tuples, or official stacked BF16 tensors.
+pub const ExpertFormat = enum { affine, exl3, bf16 };
 
 pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFormat) !void {
     try model.validate();
     const t = model.text_config;
-    const affine: Affine = .{ .bits = bits, .group_size = 64 };
     const h = t.hidden_size;
     const hcs = t.hc_mult;
-    try affine.check(weights, "model.", "embed_tokens", &.{ t.vocab_size, h });
-    try affine.check(weights, "", "lm_head", &.{ t.vocab_size, h });
+    try checkLinear(weights, "model.", "embed_tokens", &.{ t.vocab_size, h }, bits);
+    try checkLinear(weights, "", "lm_head", &.{ t.vocab_size, h }, bits);
     try expect(weights, "model.", "norm.weight", "", .bf16, &.{h});
     try expect(weights, "model.hc_head.", "hc_head_fn", "", .f32, &.{ hcs, @as(usize, hcs) * h });
     try expect(weights, "model.hc_head.", "hc_head_base", "", .f32, &.{hcs});
@@ -111,12 +123,12 @@ pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFor
         const heads = t.headShape(@intCast(index));
         const values = @as(usize, heads.heads) * heads.value;
         try checkLayerNorms(weights, layer, t);
-        try affine.check(weights, layer, "self_attn.q_a_proj", &.{ t.q_lora_rank, h });
-        try affine.check(weights, layer, "self_attn.q_b_proj", &.{ heads.queryRows(), t.q_lora_rank });
-        try affine.check(weights, layer, "self_attn.kv_a_proj_with_mqa", &.{ @as(usize, t.kv_lora_rank) + heads.rotary, h });
-        try affine.check(weights, layer, "self_attn.kv_b_proj", &.{ heads.kvRows(), t.kv_lora_rank });
-        try affine.check(weights, layer, "self_attn.linear_gate", &.{ values, h });
-        try affine.check(weights, layer, "self_attn.o_proj", &.{ h, values });
+        try checkLinear(weights, layer, "self_attn.q_a_proj", &.{ t.q_lora_rank, h }, bits);
+        try checkLinear(weights, layer, "self_attn.q_b_proj", &.{ heads.queryRows(), t.q_lora_rank }, bits);
+        try checkLinear(weights, layer, "self_attn.kv_a_proj_with_mqa", &.{ @as(usize, t.kv_lora_rank) + heads.rotary, h }, bits);
+        try checkLinear(weights, layer, "self_attn.kv_b_proj", &.{ heads.kvRows(), t.kv_lora_rank }, bits);
+        try checkLinear(weights, layer, "self_attn.linear_gate", &.{ values, h }, bits);
+        try checkLinear(weights, layer, "self_attn.o_proj", &.{ h, values }, bits);
         try expect(weights, layer, "self_attn.learnable_sink_param", "", .f32, &.{heads.heads});
         for ([_][]const u8{ "hc_attn_layer.hc_pre.", "hc_mlp_layer.hc_pre." }) |hc| {
             try expect(weights, layer, hc, "hc_fn", .f32, &.{ @as(usize, hcs) * 2, @as(usize, hcs) * h });
@@ -124,7 +136,7 @@ pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFor
             try expect(weights, layer, hc, "hc_scale", .f32, &.{2});
         }
         if (t.layer_types[index] == .deepseek_sparse_attention) {
-            try checkCompressedIndexer(weights, layer, t, affine);
+            try checkCompressedIndexer(weights, layer, t, bits);
         }
         if (t.mlp_layer_types[index] == .sparse) {
             const expert = t.n_routed_experts;
@@ -132,20 +144,28 @@ pub fn check(weights: anytype, model: config.Model, bits: u8, experts: ExpertFor
             const latent = t.routed_expert_hidden_size;
             try expect(weights, layer, "mlp.gate.weight", "", .bf16, &.{ expert, h });
             try expect(weights, layer, "mlp.gate.e_score_correction_bias", "", .f32, &.{expert});
-            try affine.check(weights, layer, "mlp.routed_expert_down_proj", &.{ latent, h });
-            try affine.check(weights, layer, "mlp.routed_expert_up_proj", &.{ h, latent });
-            if (experts == .affine) {
-                try affine.check(weights, layer, "mlp.experts.gate_up_proj", &.{ expert, @as(usize, inner) * 2, latent });
-                try affine.check(weights, layer, "mlp.experts.down_proj", &.{ expert, latent, inner });
+            try checkLinear(weights, layer, "mlp.routed_expert_down_proj", &.{ latent, h }, bits);
+            try checkLinear(weights, layer, "mlp.routed_expert_up_proj", &.{ h, latent }, bits);
+            switch (experts) {
+                .affine => {
+                    const affine: Affine = .{ .bits = bits, .group_size = 64 };
+                    try affine.check(weights, layer, "mlp.experts.gate_up_proj", &.{ expert, @as(usize, inner) * 2, latent });
+                    try affine.check(weights, layer, "mlp.experts.down_proj", &.{ expert, latent, inner });
+                },
+                .bf16 => {
+                    try expect(weights, layer, "mlp.experts.gate_up_proj", "", .bf16, &.{ expert, @as(usize, inner) * 2, latent });
+                    try expect(weights, layer, "mlp.experts.down_proj", "", .bf16, &.{ expert, latent, inner });
+                },
+                .exl3 => {},
             }
-            try affineMlp(weights, layer, "mlp.shared_experts.", affine, h, @as(usize, inner) * t.n_shared_experts);
+            try checkMlp(weights, layer, "mlp.shared_experts.", bits, h, @as(usize, inner) * t.n_shared_experts);
             try expect(weights, layer, "mlp.combine_output_norm", ".weight", .bf16, &.{h});
         } else {
-            try affineMlp(weights, layer, "mlp.", affine, h, t.intermediate_size);
+            try checkMlp(weights, layer, "mlp.", bits, h, t.intermediate_size);
             try expect(weights, layer, "mlp.post_fc2_norm", ".weight", .bf16, &.{h});
         }
         if (std.mem.indexOfScalar(u32, t.engram_layer_ids, @intCast(index + 1)) != null) {
-            try checkEngram(weights, t, layer, @intCast(index + 1), affine);
+            try checkEngram(weights, t, layer, @intCast(index + 1), bits);
         }
     }
 
