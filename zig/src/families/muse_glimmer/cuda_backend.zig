@@ -8,6 +8,7 @@ const topk_mod = @import("cuda_topk.zig");
 const tree_mod = @import("cuda_tree.zig");
 const vis_mod = @import("cuda_vision.zig");
 const prefill_mod = @import("cuda_prefill.zig");
+const pair_mod = @import("cuda_df2_pair.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -21,7 +22,7 @@ pub const max_streams_cap: usize = 64;
 const handle_ring: usize = 2048;
 const snap_stage_bytes: usize = 16 << 20;
 
-const Lane = struct {
+pub const Lane = struct {
     slot: usize,
     len: u64 = 0,
     base: u64 = 0,
@@ -179,7 +180,7 @@ pub const MuseGlimmer = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
-    fn invalidateSlot(x: *MuseGlimmer, slot: usize) void {
+    pub fn invalidateSlot(x: *MuseGlimmer, slot: usize) void {
         x.slot_snap_id[slot] = 0;
         x.slot_snap_at[slot] = 0;
     }
@@ -488,7 +489,7 @@ pub const MuseGlimmer = struct {
         try @import("cuda_q4_forward.zig").finishVerifyDraws(x, windows, out, picks[0..total], total, prelaunched_w0);
     }
 
-    fn applyKept(x: *MuseGlimmer, l: *Lane, path: []const u32) !void {
+    pub fn applyKept(x: *MuseGlimmer, l: *Lane, path: []const u32) !void {
         if (l.kept_applied) return;
         if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
         if (l.last_was_tree) {
@@ -512,12 +513,19 @@ pub const MuseGlimmer = struct {
         }
     }
 
+    /// The pending token a request drafts from.
+    pub fn draftAnchor(x: *MuseGlimmer, req: be.DraftRequest) !u32 {
+        if (req.follow.len > 0) return req.follow[req.follow.len - 1];
+        return x.feedValue(req.first orelse return error.NoSuchToken);
+    }
+
     fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const x = self(ptr);
         const dr = x.engine.drafter orelse {
             for (requests) |r| if (r.depth != 0 or r.lanes != null) return error.NoDraftHead;
             return;
         };
+        if (try pair_mod.draft(x, dr, requests)) return;
         const max_d: usize = dr.c.block_size - 1;
         for (requests) |req| {
             if (req.lanes != null) return error.ChainsOnly;
@@ -526,12 +534,7 @@ pub const MuseGlimmer = struct {
             if (req.rows) |rows| try x.applyKept(l, rows);
             if (req.depth == 0) continue;
             const d: usize = @min(@as(usize, req.depth), max_d);
-            const anchor_tok: u32 = if (req.follow.len > 0)
-                req.follow[req.follow.len - 1]
-            else switch (req.first orelse return error.NoSuchToken) {
-                .value => |id| id,
-                .handle => |h| try read(ptr, h),
-            };
+            const anchor_tok = try x.draftAnchor(req);
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;

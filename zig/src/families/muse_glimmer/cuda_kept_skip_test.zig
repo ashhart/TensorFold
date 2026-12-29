@@ -68,6 +68,7 @@ fn checkKeptDraftSkip() !void {
     dr.ring_size = df2.default_ring_size;
     dr.draft_graphs = .{};
     dr.ctx_graphs = .{};
+    dr.pair = null;
     defer dr.ctx_graphs.deinit();
 
     var w: @import("cuda_weights.zig").Weights = undefined;

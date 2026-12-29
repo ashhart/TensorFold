@@ -15,6 +15,7 @@ const nv_fwd = @import("cuda_nvfp4_forward.zig");
 const wts = @import("cuda_weights.zig");
 const fwd = @import("cuda_forward.zig");
 const be = @import("cuda_backend.zig");
+const pair = @import("cuda_df2_pair.zig");
 const fake = @import("cuda_nvfp4_tree_fake_test.zig");
 const FakeCublas = @import("cuda_fake_lt_test.zig").FakeCublas;
 const t = std.testing;
@@ -24,7 +25,7 @@ const hidden = 64;
 const vocab = 251;
 const image align(8) = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
 const Format = enum { nvfp4, q4, exl3 };
-const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false };
+const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false };
 
 fn config(format: Format) cfg_mod.Config {
     var c: cfg_mod.Config = .{
@@ -51,7 +52,7 @@ fn config(format: Format) cfg_mod.Config {
 }
 
 /// The real engine, drafter and backend over the host GPU; the drafter has no layers, the walk's tokens are the GPU's.
-const Rig = struct {
+pub const Rig = struct {
     gpu: *fake.Gpu,
     lt: *FakeCublas,
     s: cuda.Stream,
@@ -66,7 +67,7 @@ const Rig = struct {
     mg: be.MuseGlimmer,
     buf: cuda.DeviceBuffer,
 
-    fn init(o: Options) !*Rig {
+    pub fn init(o: Options) !*Rig {
         const r = try t.allocator.create(Rig);
         r.gpu = try fake.Gpu.init(t.allocator);
         r.lt = try FakeCublas.init(t.allocator);
@@ -101,6 +102,7 @@ const Rig = struct {
         r.w.lm_head = r.buf.ptr;
         r.dr = undefined;
         r.dr.d = d;
+        r.dr.slots = @intCast(o.streams);
         r.dr.base_ops = &r.ops;
         r.dr.q4_ops = &r.q4;
         r.dr.df_ops = try df2k.Df2Ops.loadImage(d, &image);
@@ -109,6 +111,8 @@ const Rig = struct {
         r.dr.c = .{ .layers = 0, .hidden = h, .vocab = vocab, .sel_rank = 8, .ntaps = 1 };
         r.dr.fc = .{ .nv = weight(h, h) };
         r.dr.layers = &.{};
+        r.dr.kc = &.{};
+        r.dr.vc = &.{};
         r.dr.max_ctx_rows = @intCast(o.chunk);
         r.dr.ring_size = df2.default_ring_size;
         r.dr.draft_graphs = .{};
@@ -120,15 +124,21 @@ const Rig = struct {
         inline for (.{ "anchor_dev", "pos0_dev", "out_drafts", "out_parents", "tree_params_dev" }, 0..) |name, i| @field(r.dr, name) = r.buf.ptr + (1 << 18) + 256 * i;
         r.dr.block = .{ .d = d, .ids = r.buf.ptr + (1 << 18) + 256 * 5 };
         r.gpu.pos0_dev = r.dr.pos0_dev;
+        r.dr.pair = if (o.shares) try pair.Pair.init(d, r.dr.c) else null;
+        if (r.dr.pair) |p| {
+            r.gpu.pair_in = p.sc.in_dev;
+            @memset(@as([*]u8, @ptrFromInt(p.buf.ptr))[0..p.buf.len], 0); // the assistant's kernels write nothing here
+        }
         r.engine.drafter = &r.dr;
         r.mg = try be.MuseGlimmer.init(t.allocator, d, &r.engine);
         return r;
     }
 
-    fn deinit(r: *Rig) void {
+    pub fn deinit(r: *Rig) void {
         r.mg.deinit();
         r.dr.draft_graphs.deinit();
         r.dr.ctx_graphs.deinit();
+        if (r.dr.pair) |*p| p.deinit();
         r.dr.df_ops.unload();
         r.buf.free();
         r.engine.deinit();
@@ -173,7 +183,7 @@ fn freeHeld(held: ?lanes.stream.Held) void {
 }
 
 /// `prompt` and the model's own `more` tokens after it.
-fn serial(prompt: []const u32, more: usize) ![]u32 {
+pub fn serial(prompt: []const u32, more: usize) ![]u32 {
     const c = config(.nvfp4);
     const out = try t.allocator.alloc(u32, prompt.len + more);
     @memcpy(out[0..prompt.len], prompt);
@@ -181,23 +191,23 @@ fn serial(prompt: []const u32, more: usize) ![]u32 {
     return out;
 }
 
-fn promptOf(comptime n: usize, seed: u32) [n]u32 {
+pub fn promptOf(comptime n: usize, seed: u32) [n]u32 {
     var p: [n]u32 = undefined;
     for (&p, 0..) |*x, i| x.* = @intCast((i * 37 + seed) % vocab);
     return p;
 }
 
-const Host = struct {
+pub const Host = struct {
     cfg: lanes.Config,
     clock: lanes.fake.FixedClock = .{},
     e: lanes.Engine = undefined,
 
-    fn init(h: *Host, r: *Rig) !void {
+    pub fn init(h: *Host, r: *Rig) !void {
         h.* = .{ .cfg = try lanes.Config.init(t.allocator, r.mg.facts(), @intCast(r.mg.windowCap()), 15) };
         h.e = lanes.Engine.init(t.allocator, &h.cfg, r.mg.backend(), h.clock.clock());
     }
 
-    fn deinit(h: *Host) void {
+    pub fn deinit(h: *Host) void {
         h.e.deinit();
         h.cfg.deinit(t.allocator);
     }
@@ -244,7 +254,7 @@ test "muse_glimmer nvfp4 tree: a stream joins while the lone lane holds a tree, 
     for ([_]bool{ false, true }) |graphs| {
         const r = try Rig.init(.{ .graphs = graphs });
         defer r.deinit();
-        r.gpu.refs = .{ want0, want1 };
+        r.gpu.refs[0..2].* = .{ want0, want1 };
         var h: Host = undefined;
         try h.init(r);
         defer h.deinit();
@@ -283,7 +293,7 @@ test "muse_glimmer nvfp4 tree: a tree held when a stream enters the shared round
     defer t.allocator.free(want1);
     const r = try Rig.init(.{});
     defer r.deinit();
-    r.gpu.refs = .{ want0, want1 };
+    r.gpu.refs[0..2].* = .{ want0, want1 };
     var h: Host = undefined;
     try h.init(r);
     defer h.deinit();

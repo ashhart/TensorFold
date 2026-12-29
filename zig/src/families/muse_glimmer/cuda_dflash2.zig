@@ -116,6 +116,7 @@ pub const Drafter = struct {
     host_tree_params: [1]tree_mod.TreeParams = .{.{}},
     host_pos0: [1]i64 = .{0},
     ctx_graphs: CtxGraphCache = .{},
+    pair: ?@import("cuda_df2_pair.zig").Pair = null,
 
     pub fn open(
         gpa: std.mem.Allocator,
@@ -311,6 +312,7 @@ pub const Drafter = struct {
     pub fn deinit(dr: *Drafter) void {
         dr.draft_graphs.deinit();
         dr.ctx_graphs.deinit();
+        if (dr.pair) |*p| p.deinit();
         for (dr.buffers.items) |*b| b.free();
         dr.buffers.deinit(dr.gpa);
         if (dr.vc.len > 0) dr.gpa.free(dr.vc);
