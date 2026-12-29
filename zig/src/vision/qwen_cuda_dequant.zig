@@ -68,6 +68,26 @@ pub fn mxfp8(out: []u16, codes: []const u8, scales: []const u8, n: usize, k: usi
     };
 }
 
+/// bf16 [n, k] of FITQ plain8 (rot_in=1, rot_out=1): (code - 128) * s_row; refuses non-finite or overflowing values.
+pub fn fitqPlain8(out: []u16, codes: []const u8, scales: []const u8, s_f32: bool, n: usize, k: usize) error{InvalidPlain8Scale}!void {
+    for (0..n) |r| {
+        const scale: f32 = if (s_f32)
+            @bitCast(std.mem.readInt(u32, scales[r * 4 ..][0..4], .little))
+        else
+            @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, scales[r * 2 ..][0..2], .little))));
+        if (!std.math.isFinite(scale)) return error.InvalidPlain8Scale;
+        const src = codes[r * k ..][0..k];
+        const dst = out[r * k ..][0..k];
+        for (src, dst) |code, *v| {
+            const val = (@as(f32, @floatFromInt(code)) - 128.0) * scale;
+            if (!std.math.isFinite(val)) return error.InvalidPlain8Scale;
+            const bf = convert.bf16(val);
+            if ((bf & 0x7f80) == 0x7f80) return error.InvalidPlain8Scale;
+            v.* = bf;
+        }
+    }
+}
+
 fn bf16Value(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
@@ -165,4 +185,51 @@ test "Qwen tower weights: MXFP8 against hand-decoded values" {
     mxfp8(&out, &codes, &.{ 255, 0 }, 2, 32);
     try std.testing.expect(std.math.isNan(bf16Value(out[0])));
     try std.testing.expectEqual(@as(u16, 0x0040), out[33]);
+}
+
+test "Qwen tower weights: FITQ plain8 against hand-decoded f32 and f16 scales" {
+    const codes = [_]u8{ 0, 128, 255, 130, 126, 64 };
+    var f32_scales: [8]u8 = undefined;
+    std.mem.writeInt(u32, f32_scales[0..4], @bitCast(@as(f32, 0.25)), .little);
+    std.mem.writeInt(u32, f32_scales[4..8], @bitCast(@as(f32, -0.5)), .little);
+    var out: [6]u16 = undefined;
+    try fitqPlain8(&out, &codes, &f32_scales, true, 2, 3);
+    try std.testing.expectEqual(@as(f32, -32.0), bf16Value(out[0]));
+    try std.testing.expectEqual(@as(f32, 0.0), bf16Value(out[1]));
+    try std.testing.expectEqual(convert.bf16(127.0 * 0.25), out[2]);
+    try std.testing.expectEqual(@as(f32, -1.0), bf16Value(out[3]));
+    try std.testing.expectEqual(@as(f32, 1.0), bf16Value(out[4]));
+    try std.testing.expectEqual(@as(f32, 32.0), bf16Value(out[5]));
+
+    var f16_scales: [4]u8 = undefined;
+    std.mem.writeInt(u16, f16_scales[0..2], @bitCast(@as(f16, 0.5)), .little);
+    std.mem.writeInt(u16, f16_scales[2..4], @bitCast(@as(f16, 0.125)), .little);
+    try fitqPlain8(&out, &codes, &f16_scales, false, 2, 3);
+    try std.testing.expectEqual(@as(f32, -64.0), bf16Value(out[0]));
+    try std.testing.expectEqual(@as(f32, 0.0), bf16Value(out[1]));
+    try std.testing.expectEqual(convert.bf16(127.0 * 0.5), out[2]);
+    try std.testing.expectEqual(@as(f32, 0.25), bf16Value(out[3]));
+    try std.testing.expectEqual(@as(f32, -0.25), bf16Value(out[4]));
+    try std.testing.expectEqual(@as(f32, -8.0), bf16Value(out[5]));
+}
+
+test "Qwen tower weights: FITQ plain8 refuses non-finite and overflowing scales" {
+    const zero_codes = [_]u8{ 128, 128 };
+    const edge_codes = [_]u8{ 0, 255 };
+    var out: [2]u16 = undefined;
+    var f32_scale: [4]u8 = undefined;
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |bad| {
+        std.mem.writeInt(u32, &f32_scale, @bitCast(bad), .little);
+        try std.testing.expectError(error.InvalidPlain8Scale, fitqPlain8(&out, &zero_codes, &f32_scale, true, 1, 2));
+    }
+    var f16_scale: [2]u8 = undefined;
+    for ([_]u16{ 0x7e00, 0x7c00, 0xfc00 }) |bad_bits| {
+        std.mem.writeInt(u16, &f16_scale, bad_bits, .little);
+        try std.testing.expectError(error.InvalidPlain8Scale, fitqPlain8(&out, &zero_codes, &f16_scale, false, 1, 2));
+    }
+    // Finite scales overflowing f32 product (1e37) or bf16 rounding (2.654e36 * -128 -> bf16 -inf).
+    for ([_]f32{ 1.0e37, 2.654e36, -2.654e36 }) |big| {
+        std.mem.writeInt(u32, &f32_scale, @bitCast(big), .little);
+        try std.testing.expectError(error.InvalidPlain8Scale, fitqPlain8(&out, &edge_codes, &f32_scale, true, 1, 2));
+    }
 }
