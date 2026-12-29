@@ -63,6 +63,32 @@ test "active KV spill: blocked availability cannot stall pressure reclamation be
     try t.expect(snapshot.staged > 0 and snapshot.staged <= x.r.eviction.?.limit);
 }
 
+test "active KV spill: serving refuses at once while the worker holds the lock" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("refuse", 1 << 20);
+    defer x.close();
+    const p = [_][1100]u32{ support.fx.prompt(95), support.fx.prompt(96) };
+    try x.keep(&p[0], 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+    try x.keep(&p[1], 300);
+    try t.expect(!(tier_mod.Options{}).wait_lock);
+    tier.o.wait_lock = false;
+    {
+        while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
+        defer tier.mutex.unlock();
+        const skipped = tier.skipped.load(.acquire);
+        x.s.remove(0);
+        try t.expectEqual(skipped + 1, tier.skipped.load(.acquire));
+        try t.expect(tier.plan({}, all, 0) == null);
+        try t.expect(tier.recall({}, all, 0) == null);
+        try t.expect(tier.flight == null);
+    }
+    tier.o.wait_lock = true;
+    try t.expect(tier.plan({}, all, 0) != null); // the image was there to be found
+}
+
 test "active KV spill: six-hour expiry follows successful disk reuse and expires at the exact idle boundary" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("lru-expiry", 1 << 20);
@@ -314,7 +340,7 @@ test "active KV spill: daily allowance survives restart and refuses a second ima
     x.s.remove(0);
     try support.wait(x.r.eviction.?, written1);
     x.r.eviction.?.close();
-    x.r.eviction = try Store.open(x.r.dir, 1 << 20, 0, 10000, 1 << 22, .{ .clock = Clock.now });
+    x.r.eviction = try Store.open(x.r.dir, 1 << 20, 0, 10000, 1 << 22, .{ .clock = Clock.now, .wait_lock = true });
     const worker = x.r.eviction.?;
     try support.wait(worker, initialized);
     const q = support.fx.prompt(902);

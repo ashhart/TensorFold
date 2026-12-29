@@ -66,7 +66,7 @@ pub const Fixture = struct {
         Probe.current = &x.probe;
         x.s = pc.Store.init(a, x.f.snapshots(), .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 }, 1 << 26);
         var o: rows.Options = .{ .root = root, .identity = 871, .cap = cap, .floor = 0, .daily = 1 << 30, .spill = .evicted, .lookahead = 1, .staging_bytes = 1 << 22 };
-        if (comptime @hasField(rows.Options, "eviction")) o.eviction = .{ .ctx = &x.probe, .free = Probe.free, .clock = Clock.now, .io = .{ .ctx = &x.probe, .sync = Probe.sync, .unlink = Probe.unlink } };
+        if (comptime @hasField(rows.Options, "eviction")) o.eviction = .{ .ctx = &x.probe, .free = Probe.free, .clock = Clock.now, .wait_lock = true, .io = .{ .ctx = &x.probe, .sync = Probe.sync, .unlink = Probe.unlink } };
         x.r = try rows.attach(a, &x.s, o);
         x.r.admission.free = Probe.oldFree;
         x.r.file_io = .{ .ctx = &x.probe, .sync = Probe.sync };
