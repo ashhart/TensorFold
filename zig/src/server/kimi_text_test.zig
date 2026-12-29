@@ -23,6 +23,7 @@ pub fn synthetic(gpa: std.mem.Allocator) !*KimiText {
         const name = if (i < named.len) try gpa.dupe(u8, named[i]) else try std.fmt.allocPrint(gpa, "<|reserved_token_{d}|>", .{257 + i});
         try t.tok.specials.append(gpa, name);
     }
+    try t.tok.indexSpecials();
     for (t.tok.tokens.items, 0..) |_, id|
         try t.vocab_lookup.put(t.arena.allocator(), try t.tok.tokenString(t.arena.allocator(), @intCast(id)), @intCast(id));
     t.special_flags[0] = false;

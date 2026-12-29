@@ -178,6 +178,7 @@ pub const TikToken = struct {
     ranks: std.StringHashMapUnmanaged(u32) = .empty,
     tokens: std.ArrayList([]const u8) = .empty,
     specials: std.ArrayList([]const u8) = .empty,
+    indexed_specials: usize = 0,
     special_lt: []SpecialEntry = &.{},
     special_lb: []SpecialEntry = &.{},
     lt_second_mask: [4]u64 = .{ 0, 0, 0, 0 },
@@ -251,11 +252,17 @@ pub const TikToken = struct {
             } else null;
             try t.specials.append(a, if (name) |s| try a.dupe(u8, s) else try std.fmt.allocPrint(a, "<|reserved_token_{d}|>", .{id}));
         }
-        try t.buildSpecialIndex();
+        try t.indexSpecials();
         return t;
     }
 
-    fn buildSpecialIndex(t: *TikToken) !void {
+    /// Call after populating specials, before encoding structural tokens.
+    pub fn indexSpecials(t: *TikToken) !void {
+        t.lt_second_mask = @splat(0);
+        t.lb_second_mask = @splat(0);
+        t.lt_has_len1 = false;
+        t.lb_has_len1 = false;
+        t.indexed_specials = 0;
         var lt: std.ArrayList(SpecialEntry) = .empty;
         defer lt.deinit(t.a);
         var lb: std.ArrayList(SpecialEntry) = .empty;
@@ -278,8 +285,14 @@ pub const TikToken = struct {
         }.less;
         std.mem.sort(SpecialEntry, lt.items, {}, order);
         std.mem.sort(SpecialEntry, lb.items, {}, order);
-        t.special_lt = try lt.toOwnedSlice(t.a);
-        t.special_lb = try lb.toOwnedSlice(t.a);
+        const new_lt = try lt.toOwnedSlice(t.a);
+        errdefer t.a.free(new_lt);
+        const new_lb = try lb.toOwnedSlice(t.a);
+        t.a.free(t.special_lt);
+        t.a.free(t.special_lb);
+        t.special_lt = new_lt;
+        t.special_lb = new_lb;
+        t.indexed_specials = t.specials.items.len;
     }
 
     pub fn deinit(t: *TikToken) void {
@@ -371,6 +384,7 @@ pub const TikToken = struct {
 
     /// tiktoken's encode with every special allowed: the leftmost (then longest) special splits the text.
     fn withSpecials(t: *const TikToken, s: []const u8, out: *std.ArrayList(u32)) !void {
+        std.debug.assert(t.indexed_specials == t.specials.items.len);
         const has_lt = t.special_lt.len > 0;
         const has_lb = t.special_lb.len > 0;
         if (!has_lt and !has_lb) return t.ordinary(s, out);
@@ -462,7 +476,7 @@ pub const TikToken = struct {
         var total: usize = 0;
         for (ids) |id| {
             const bytes = t.tokenBytes(id) orelse return error.UnknownToken;
-            total += bytes.len;
+            total = std.math.add(usize, total, bytes.len) catch return error.OutOfMemory;
         }
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(t.a);
