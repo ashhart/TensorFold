@@ -121,7 +121,7 @@ pub const Batch = struct {
         const D: usize = f.cfg.hidden;
         const W: usize = f.comm.world();
         const most: usize = @max(cap, f.planned_rows);
-        _ = try f.sendBuffer(r, 2 * most * D);
+        _ = try f.sendBuffer(r, 2 * most * @max(D, @import("forward_glue.zig").plainShardCols(f)));
         if (f.engram) |h| {
             var la = std.heap.ArenaAllocator.init(gpa);
             defer la.deinit();
@@ -130,7 +130,7 @@ pub const Batch = struct {
                 try b.stages.ensureUnusedCapacity(gpa, 1);
                 b.stages.appendAssumeCapacity(try graphs.EngramStage.init(r.d, L, cap, cols));
             };
-            const bytes = W * 2 * most * cols;
+            const bytes = W * 2 * most * @max(cols, @import("forward_glue.zig").plainShardCols(f));
             _ = try @import("grow_device.zig").grow(&f.gathered, r.d, bytes);
         }
         if (s.on) {
