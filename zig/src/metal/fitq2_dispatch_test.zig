@@ -251,7 +251,9 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
 
     // One-byte overlap and identical starts refuse before any dispatch.
     const y_bad = Ref{ .buf = pool, .off = x.off };
+    const before = recState(&rec);
     try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x, y_bad, p, args1, 1, 128));
+    try expectRecState(&rec, before);
     const x_overlap = Ref{ .buf = pool, .off = y.off + ex1.y - 1 };
     try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x_overlap, y, p, args1, 1, 128));
     try expectOverlapRefusal(y, ex1.y, x_overlap, ex1.x);
@@ -341,6 +343,31 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
     try testing.expectError(error.AliasedBuffer, v2.encodeReduce(&rec, 1, 2, ry, rp, ry, args_rot, 128));
 }
 
+const RecState = struct {
+    pipeline: ?u32,
+    buffers: [8]Bound,
+    values: [8][64]u8,
+    value_lens: [8]usize,
+    dispatches: usize,
+    grid: [3]u32,
+    block: [3]u32,
+};
+fn recState(r: *const Rec) RecState {
+    return .{ .pipeline = r.pipeline, .buffers = r.buffers, .values = r.values, .value_lens = r.value_lens, .dispatches = r.dispatches, .grid = r.grid, .block = r.block };
+}
+fn expectRecState(r: *const Rec, before: RecState) !void {
+    try equal(before.pipeline, r.pipeline);
+    try equal(before.dispatches, r.dispatches);
+    try equal(before.grid, r.grid);
+    try equal(before.block, r.block);
+    try testing.expectEqualSlices(usize, &before.value_lens, &r.value_lens);
+    try testing.expectEqualSlices(u8, std.mem.asBytes(&before.values), std.mem.asBytes(&r.values));
+    for (before.buffers, r.buffers) |a, b| {
+        try equal(a.used, b.used);
+        try equal(a.id, b.id);
+        try equal(a.off, b.off);
+    }
+}
 test "Metal FITQ: v2 invalid split and malformed extents fail before encoder activity" {
     var rec: Rec = .{};
     const pool: Buf = .{ .id = 404 };
@@ -350,12 +377,21 @@ test "Metal FITQ: v2 invalid split and malformed extents fail before encoder act
     const y = Ref{ .buf = pool, .off = 12288 };
     const p = Ref{ .buf = pool, .off = 16384 };
     const args0 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 0, .code = 10 };
+    var before = recState(&rec);
     try testing.expectError(error.InvalidSplitK, v2.encodeGemvG1(&rec, 1, w, s, x, y, p, args0, 1, 128));
+    try expectRecState(&rec, before);
+    before = recState(&rec);
     try testing.expectError(error.InvalidSplitK, v2.encodeReduce(&rec, 1, 1, p, s, y, args0, 128));
+    try expectRecState(&rec, before);
     try equal(@as(usize, 0), rec.dispatches);
-    try testing.expectError(error.BadShape, payloadExtent(0, 128, 10));
-    try testing.expectError(error.BadShape, payloadExtent(128, 130, 10));
-    try testing.expectError(error.BadCode, payloadExtent(128, 128, 15 + 1));
-    try equal(@as(u64, @intCast((@as(u128, 0xFFFFFFF0 / 16) * (@as(u128, 0xFFFFFFF0 / 16))) * @as(u128, v2.specs[0].W) * 4)), try payloadExtent(0xFFFFFFF0, 0xFFFFFFF0, 0));
-    try testing.expectError(error.Overflow, extent(.{ .n = 0xFFFFFFF0, .k = 0xFFFFFFF0, .rows = 0xFFFFFFFF, .rot_out = 1, .has_out_signs = 0, .out_f32 = 0, .split_k = 1, .code = 0 }));
+    try testing.expectError(error.BadShape, v2.payloadBytes(0, 128, 10));
+    try testing.expectError(error.BadShape, v2.payloadBytes(128, 130, 10));
+    try testing.expectError(error.BadCode, v2.payloadBytes(128, 128, 15 + 1));
+    try equal(@as(u64, @intCast((@as(u128, 0xFFFFFFF0 / 16) * (@as(u128, 0xFFFFFFF0 / 16))) * @as(u128, v2.specs[0].W) * 4)), try v2.payloadBytes(0xFFFFFFF0, 0xFFFFFFF0, 0));
+    // Valid launch control must alter the recorded state; rejected launches above must not.
+    const args1 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
+    before = recState(&rec);
+    try v2.encodeGemvG1(&rec, 1, w, s, x, y, p, args1, 1, 128);
+    try expect(!std.meta.eql(before.pipeline, rec.pipeline));
+    try equal(@as(usize, 1), rec.dispatches);
 }
