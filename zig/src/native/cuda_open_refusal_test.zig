@@ -63,6 +63,24 @@ test "cuda.open refuses GLM-5.4 by name before any read; the registry does not l
     inline for (cuda.registry) |F| try std.testing.expect(!std.mem.eql(u8, F.model_type, "glm_loop"));
 }
 
+test "cuda.open refuses each flag combination with an active Inkling 2 Semi-AR drafter before target access" {
+    const t = std.testing;
+    const F = @import("inkling2").native;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = F.semi_ar_test_header });
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var o: api.Open = .{ .dir = "/missing-refusal-test-checkpoint", .model_type = F.model_type, .drafter = dir };
+    var problem: []const u8 = "";
+    try t.expect(try cuda.open(a, t.allocator, t.io, o, &problem) == null);
+    try t.expectEqualStrings("Inkling 2 Mini on CUDA does not serve SemiARBlockCausalDFlash2 drafters", problem);
+    o.drafts = false;
+    try t.expect(!F.refuseDrafter(t.allocator, t.io, o, &problem));
+}
+
 test "Inkling 2 Mini: --kv-cache fp8 is refused by its own reason before any read; without it nothing changes" {
     const F = @import("inkling2").native;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
