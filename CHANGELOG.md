@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: stage mapped PLE rows alongside wide prompt embedding (#8406). Thanks to @jschmied.
+
 - **Qwen4 UTQ per-expert rates (CUDA & Metal):** Serve per-expert mixed `K=2..5` UTQ rates, sync encoder tags, and allow passthrough formats (#12483).
 
 - Release CUDA checkpoint sizing scratch before loading weights (#12403). Thanks to @volfco.
