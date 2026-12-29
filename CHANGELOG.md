@@ -3,7 +3,8 @@
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
 ## Unreleased
-- **Native serve:** opt in to Linux OOM victim preference with `TF_OOM_SCORE_ADJ` or `--oom-score-adj`; unset leaves the kernel value unchanged (#11028).
+
+- CLI and server: opt-in Linux `oom_score_adj` setting via `--oom-score-adj` and `TF_OOM_SCORE_ADJ` (`-1000..1000`), with strict validation and safe non-Linux no-op (#11028).
 
 - Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
 
