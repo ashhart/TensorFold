@@ -523,9 +523,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     switch (mtp_load) {
         .none => {},
         .draft_only => w.draft_head = try @import("cuda_mtp_load.zig").draft(&L, &head_ck),
-        .full => if (c.mtp > 0) {
-            w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
-        },
+        .full => w.mtp = if (c.mtp > 0) try @import("cuda_mtp_load.zig").load(&L, &head_ck) else null,
     }
     return w;
 }
