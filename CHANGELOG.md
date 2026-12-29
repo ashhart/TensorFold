@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal EXLR8: specialize the v4 pmcgx, mul1 and pmul1x-f16 unpackers, read aligned activations straight from device memory for small row counts, vectorize the v4 dense formats, tile the dense prompt fallback and use four split-K sets for up to 40 long jobs at one or two rows. Output is bit-identical; decode is about 24% faster on Ornith-1.5-9B on Apple M5 Ultra (#12274). Thanks to @EugeneClaw.
+
 - cuda(sm_110): add opt-in bit-exact speculative dead-row MoE pick mask (thor_vl1_mask) (#12415). Thanks to @mcclanahanaman.
 
 - Qwen4-35B-A3B: Faster prompt reads on M5 Max (Metal) (#7853). Thanks to @ajensenwaud.
