@@ -19,12 +19,18 @@ const Track = struct {
     live: i64 = 0,
     made: usize = 0,
     next: u64 = 0x200_0000_0000, // past the test Vmm's 64 GiB from 0x100_0000_0000
+    intervals: [64][2]u64 = undefined,
+    count: usize = 0,
     fn alloc(ctx: *anyopaque, len: usize) ?u64 {
         const r: *Track = @ptrCast(@alignCast(ctx));
         const at = r.next;
         r.live += 1;
         r.made += 1;
         r.next += std.mem.alignForward(u64, len, 512);
+        if (r.count < r.intervals.len) {
+            r.intervals[r.count] = .{ at, at + len };
+            r.count += 1;
+        }
         return at;
     }
     fn free(ctx: *anyopaque, _: u64) bool {
@@ -316,4 +322,143 @@ test "Inkling scratch: Model.init refuses an unrepresentable context or window b
     try t.expectEqual(@as(usize, 0), track.made);
     try t.expectEqual(@as(i64, 0), track.live);
     try t.expectEqual(used.device, cuda.memory.usage(false).device);
+}
+
+const oracle = [_][]const scratch.Buf{
+    &.{ .messages, .raw, .zeta, .normalized },
+    &.{ .messages, .normalized, .q_raw, .k_raw, .v_raw, .rel_raw, .gate, .sink, .k_dynamic, .v_dynamic },
+    &.{ .messages, .q_raw, .rel_raw, .gate, .sink, .k_raw, .v_raw, .k_dynamic, .v_dynamic, .k_conv, .v_conv },
+    &.{ .messages, .q_raw, .k_conv, .v_conv, .rel_raw, .sink, .gate, .q_prepared, .rel_prepared, .rel_table, .part_o, .part_ml, .attn_heads },
+    &.{ .messages, .attn_heads, .attn_out },
+    &.{ .messages, .attn_out, .t },
+    &.{ .messages, .t, .raw, .zeta, .normalized },
+    &.{ .t, .normalized, .route_scores, .route_pick, .route_weights },
+    &.{ .t, .normalized, .route_pick, .route_weights, .moe_scratch, .moe_out },
+    &.{ .t, .moe_out },
+    &.{ .hidden, .logits },
+    &.{ .t, .logits },
+};
+
+fn liveMask(b: scratch.Buf, table: []const []const scratch.Buf) u32 {
+    var mask: u32 = 0;
+    for (table, 0..) |live, i| for (live) |x| {
+        if (x == b) mask |= @as(u32, 1) << @intCast(i);
+    };
+    return mask;
+}
+
+fn independent(ranges: std.EnumArray(scratch.Buf, [2]u64)) ?[2]scratch.Buf {
+    for (oracle) |live| for (live, 0..) |x, i| for (live[i + 1 ..]) |y| {
+        if (!scratch.Arena.disjoint(ranges.get(x), ranges.get(y))) return .{ x, y };
+    };
+    return null;
+}
+
+fn independentSound(sizes: scratch.Sizes, a: *const scratch.Arena) !void {
+    for (std.enums.values(scratch.Buf)) |b| {
+        try t.expectEqual(@as(usize, 0), a.off.get(b) % 256);
+        try t.expectEqual(@as(usize, 0), a.len.get(b) % 256);
+        try t.expect(a.len.get(b) >= sizes.get(b) and a.off.get(b) + a.len.get(b) <= a.bytes);
+    }
+    const ranges = a.ranges(0);
+    try t.expectEqual(@as(?[2]scratch.Buf, null), independent(ranges));
+    for (std.enums.values(scratch.Buf)) |x| for (std.enums.values(scratch.Buf)) |y| {
+        if (@backingInt(x) >= @backingInt(y)) continue;
+        if (!scratch.Arena.disjoint(ranges.get(x), ranges.get(y))) {
+            try t.expectEqual(@as(u32, 0), liveMask(x, &oracle) & liveMask(y, &oracle));
+        }
+    };
+}
+
+fn phaseCanaries(host: []u8, a: *const scratch.Arena, table: []const []const scratch.Buf) !void {
+    for (table) |live| {
+        @memset(host, 0);
+        for (live) |b| {
+            const range = a.ranges(0).get(b);
+            const lo: usize = @intCast(range[0]);
+            const hi: usize = @intCast(range[1]);
+            @memset(host[lo..hi], @backingInt(b) + 1);
+        }
+        for (live) |b| {
+            const range = a.ranges(0).get(b);
+            const lo: usize = @intCast(range[0]);
+            const hi: usize = @intCast(range[1]);
+            for (host[lo..hi]) |byte| try t.expectEqual(@as(u8, @backingInt(b) + 1), byte);
+        }
+    }
+}
+
+test "loop_scratch: independent consumer liveness rejects reuse before last use across boundaries" {
+    for (std.enums.values(scratch.Buf)) |b| {
+        try t.expectEqual(liveMask(b, &scratch.phases), liveMask(b, &oracle));
+    }
+    for ([_][2]usize{ .{ 255, 256 }, .{ 256, 257 }, .{ 511, 512 }, .{ 512, 513 }, .{ 0, 1023 } }) |pair| {
+        for (pair[0]..pair[1] + 1) |n| {
+            var sizes: scratch.Sizes = .initFill(64);
+            sizes.set(.logits, n);
+            sizes.set(.t, n +% 1);
+            const a = try scratch.planArena(sizes);
+            try independentSound(sizes, &a);
+        }
+    }
+    var arena_state: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena_state.deinit();
+    var why: config.Why = .{};
+    const mini = try config.parse(arena_state.allocator(), @import("config_test.zig").mini, &why);
+    const tiny = try config.parse(arena_state.allocator(), @import("config_test.zig").tiny_mini, &why);
+    for ([_]*const config.Text{ &mini.text, &tiny.text }) |c| for ([_]usize{ 2048, 2049, 4096 }) |rows| {
+        for ([_]usize{ 65535, 65536, 65537, 262143, 262144, 262145 }) |context| {
+            const sizes = try scratch.sizesFor(c, rows, 2048, 128, context);
+            const a = try scratch.planArena(sizes);
+            try independentSound(sizes, &a);
+        }
+    };
+    const sizes: scratch.Sizes = .initFill(64);
+    const a = try scratch.planArena(sizes);
+    const host = try t.allocator.alloc(u8, a.bytes);
+    defer t.allocator.free(host);
+    try phaseCanaries(host, &a, &oracle);
+    var mutated = a;
+    mutated.off.set(.raw, a.off.get(.messages));
+    try t.expect(independent(mutated.ranges(0)) != null);
+    mutated = a;
+    mutated.off.set(.logits, a.off.get(.t));
+    try t.expectEqual(@as(?[2]scratch.Buf, .{ .t, .logits }), independent(mutated.ranges(0)));
+}
+
+test "loop_scratch: recorded Model.init arena contains every planned buffer across taps and decode" {
+    var env = try EnvGuard.init();
+    defer env.restore();
+    rec.reset();
+    var d = driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    f.enableDSpark();
+    var track: Track = .{};
+    const before = cuda.memory.currentHook();
+    cuda.memory.setHook(track.hook());
+    defer cuda.memory.setHook(before);
+    rec.uploads = 0;
+    var m = try engine.Model.init(t.allocator, &d, s, &f.weights, 65536);
+    defer m.deinit();
+    const plan_ = try scratch.plan(&f.weights.c.text, m.pass_rows, engine.prompt_rows, engine.round_rows, 65536);
+    _ = try expectArena(&m, &plan_);
+    try t.expectEqual(@as(usize, 0), plan_.off.get(.t));
+    const base = m.s.t;
+    const arena_interval = [2]u64{ base, base + plan_.bytes };
+    var recorded_arena = false;
+    for (track.intervals[0..track.count]) |iv| {
+        if (iv[0] == arena_interval[0] and iv[1] == arena_interval[1]) recorded_arena = true;
+        if (iv[0] < arena_interval[1] and arena_interval[0] < iv[1] and !(iv[0] == arena_interval[0] and iv[1] == arena_interval[1])) return error.ArenaOverlapsAllocation;
+    }
+    try t.expect(recorded_arena);
+    try independentSound(try scratch.sizesFor(&f.weights.c.text, m.pass_rows, engine.prompt_rows, engine.round_rows, 65536), &plan_);
+    try m.prepareTaps();
+    try m.prepareDFlashTaps();
+    const taps = m.s.taps;
+    try t.expect(taps < base or taps >= base + plan_.bytes);
+    try t.expect(m.taps < base or m.taps >= base + plan_.bytes);
+    try t.expect(taps != 0 and m.taps != 0);
 }
