@@ -405,12 +405,20 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             return .{ .bytes = bytes, .offs = chunk_offs, .cap = backing.len };
         }
 
-        fn restoreChunks(dst: anytype, lay: anytype, slot: u32, total_elems: usize, bytes: []const u8, chunk_offs: []const u64) !void {
-            if (lay.n_total_chunks == 0) {
+        fn validateChunkOffs(n_total_chunks: usize, bytes: []const u8, chunk_offs: []const u64) !void {
+            if (n_total_chunks == 0) {
                 if (bytes.len != 0 or chunk_offs.len != 0) return error.CorruptSnapshot;
                 return;
             }
-            if (chunk_offs.len != lay.n_total_chunks + 1) return error.CorruptSnapshot;
+            if (chunk_offs.len != n_total_chunks + 1) return error.CorruptSnapshot;
+            if (chunk_offs[0] != 0 or chunk_offs[n_total_chunks] != @as(u64, bytes.len)) return error.CorruptSnapshot;
+            for (0..n_total_chunks) |ci| {
+                if (chunk_offs[ci] > chunk_offs[ci + 1]) return error.CorruptSnapshot;
+            }
+        }
+
+        fn restoreChunks(dst: anytype, lay: anytype, slot: u32, total_elems: usize, bytes: []const u8, chunk_offs: []const u64) !void {
+            if (lay.n_total_chunks == 0) return;
             const SourceT = @typeInfo(@TypeOf(dst)).pointer.child;
             const LayoutT = @TypeOf(lay);
             const n_workers = workerCount(total_elems, lay.n_total_chunks);
@@ -519,15 +527,27 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             if (dst_logits.len != snap.logits.len) return error.CorruptSnapshot;
             const c = st.c;
             const lay = TargetLayout.init(st, snap.at, snap.slide_kept);
+            try validateChunkOffs(lay.n_total_chunks, snap.kv_bytes, snap.chunk_offs);
+            var df_lay: ?DfLayout = null;
+            if (@TypeOf(dr) != @TypeOf(null)) {
+                if (dr) |d| {
+                    if (snap.df_kept > snap.at or snap.df_kept > d.ring_size or snap.df_kept > d.c.sliding_window) return error.CorruptSnapshot;
+                    const dl = DfLayout.init(d, snap.at, snap.df_kept);
+                    try validateChunkOffs(dl.n_total_chunks, snap.df_bytes, snap.df_chunk_offs);
+                    df_lay = dl;
+                }
+            }
+
+            // Invalidate slot position if any decode fails after destination KV buffers start mutating.
+            errdefer st.streams[slot].pos = 0;
             const total_target_elems = @as(usize, c.full_count) * 2 * lay.full_elems + @as(usize, c.sliding_count) * 2 * lay.slide_elems;
             try restoreChunks(st, lay, slot, total_target_elems, snap.kv_bytes, snap.chunk_offs);
 
             if (@TypeOf(dr) != @TypeOf(null)) {
                 if (dr) |d| {
-                    if (snap.df_kept > snap.at or snap.df_kept > d.ring_size or snap.df_kept > d.c.sliding_window) return error.CorruptSnapshot;
-                    const df_lay = DfLayout.init(d, snap.at, snap.df_kept);
-                    const total_df_elems = @as(usize, d.c.layers) * 2 * df_lay.elems;
-                    try restoreChunks(d, df_lay, slot, total_df_elems, snap.df_bytes, snap.df_chunk_offs);
+                    const dl = df_lay.?;
+                    const total_df_elems = @as(usize, d.c.layers) * 2 * dl.elems;
+                    try restoreChunks(d, dl, slot, total_df_elems, snap.df_bytes, snap.df_chunk_offs);
                 }
             }
 
@@ -535,7 +555,7 @@ pub fn WithKvCopy(comptime kv_copy: type) type {
             st.streams[slot].pos = snap.at;
         }
 
-        /// Encode a single chunk (split across optional ring wrap `a ++ b`, len <= chunk_elems) into a newly allocated slice.
+        /// Encode one chunk into new storage, including a chunk split by the ring wrap.
         pub fn encodeChunkAlloc(a: std.mem.Allocator, part_a: []const u16, part_b: []const u16) ![]u8 {
             const n = part_a.len + part_b.len;
             const sc = try a.create(ChunkScratch);
