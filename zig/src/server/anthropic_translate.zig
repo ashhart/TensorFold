@@ -339,10 +339,13 @@ pub fn translate(cx: *Cx, body: Value, count: bool) errors.Refused!Value {
     try chat.put(a, "chat_template_kwargs", .{ .object = kwargs });
     if (!enabled) try chat.put(a, "reasoning_effort", .{ .string = "none" });
     if (std.mem.eql(u8, t, "enabled")) {
-        const budget = positiveInt(thinking.get("budget_tokens"));
-        const limit = if (body.get("max_tokens")) |m| m.int64() orelse std.math.maxInt(i64) else 0;
-        if (budget == null or (!count and budget.? >= limit)) return cx.refuse("thinking.budget_tokens must be positive and less than max_tokens");
-        try chat.put(a, "thinking_budget", thinking.get("budget_tokens").?);
+        // Leave omitted and null budgets to the same server default as OpenAI requests.
+        if (thinking.get("budget_tokens")) |given| if (given != .null) {
+            const budget = positiveInt(given);
+            const limit = if (body.get("max_tokens")) |m| m.int64() orelse std.math.maxInt(i64) else 0;
+            if (budget == null or (!count and budget.? >= limit)) return cx.refuse("thinking.budget_tokens must be positive and less than max_tokens");
+            try chat.put(a, "thinking_budget", given);
+        };
     }
     return .{ .object = chat };
 }
@@ -389,5 +392,23 @@ test "max_tokens rejects overflow and nonpositive boundaries" {
     for ([_][]const u8{ "5", "9223372036854775808" }) |budget| {
         const text = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"max_tokens\":5,\"thinking\":{{\"type\":\"enabled\",\"budget_tokens\":{s}}},\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}", .{budget});
         try std.testing.expectError(error.Refused, translate(&cx, (try json.parse(cx.a, text)).ok, false));
+    }
+}
+
+test "enabled thinking inherits the server budget only for a missing or null field" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cx: Cx = .{ .a = arena.allocator() };
+    for ([_][]const u8{ "", ",\"budget_tokens\":null", ",\"budget_tokens\":4", ",\"budget_tokens\":0", ",\"budget_tokens\":-1", ",\"budget_tokens\":\"4\"" }, 0..) |field, i| {
+        const text = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"max_tokens\":5,\"thinking\":{{\"type\":\"enabled\"{s}}},\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}", .{field});
+        const body = (try json.parse(cx.a, text)).ok;
+        if (i >= 3) {
+            try std.testing.expectError(error.Refused, translate(&cx, body, false));
+        } else {
+            const chat = try translate(&cx, body, false);
+            if (i == 2) {
+                try std.testing.expectEqualStrings("4", chat.get("thinking_budget").?.int);
+            } else try std.testing.expect(chat.get("thinking_budget") == null);
+        }
     }
 }
