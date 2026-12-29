@@ -163,12 +163,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-prompt-state-host", "Single-frame CUDA prompt owners, exact history suffixes and verified-mode guards").dependOn(&prompt_state_run.step);
     step.dependOn(&prompt_state_run.step);
     const idle_release = b.step("test-metal-idle-buffer-release-host", "Drained Metal scratch and idle slots, exact restore and retained snapshots");
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Metal idle release:"} })).step);
+    const idle_filters: []const []const u8 = &.{"Metal idle release:"};
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = idle_filters })).step);
     const idle_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_idle_reclaim.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_core })).step);
+    idle_core.addImport("lanes", core.import_table.get("lanes").?);
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_core, .filters = idle_filters })).step);
     const idle_native = b.createModule(.{ .root_source_file = b.path("zig/src/metal_idle_buffers_host_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    idle_native.addImport("lanes", core.import_table.get("lanes").?);
     idle_native.addImport("metal", b.createModule(.{ .root_source_file = b.path("zig/src/metal/idle_buffers_fixture.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }));
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_native })).step);
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_native, .filters = idle_filters })).step);
     @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
