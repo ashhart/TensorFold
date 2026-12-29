@@ -17,9 +17,13 @@ pub fn fill(lg: []const f32, r0: usize, V: usize, picks: []const u32, k: u8, out
     for (picks, 0..) |pick, r| out[r] = lanes.logprob.f32Row(lg[(r0 + r) * V ..][0..V], pick, k);
 }
 
-/// A window segment's rows: the host gives one a token when it asks for rows, and none when it does not.
-pub fn windowRows(lg: []const f32, r0: usize, V: usize, g: iface.Segment, picks: []const u32) !void {
+/// A window segment gets one logprob row per token when requested, and none otherwise.
+pub fn checkWindow(g: iface.Segment) !void {
     if (g.logrows.len != (if (g.logprobs != null) g.tokens.len else 0)) return error.LogprobRow;
+}
+
+pub fn windowRows(lg: []const f32, r0: usize, V: usize, g: iface.Segment, picks: []const u32) !void {
+    try checkWindow(g);
     const k = g.logprobs orelse return;
     fill(lg, r0, V, picks, k, g.logrows);
 }

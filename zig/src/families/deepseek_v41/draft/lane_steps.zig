@@ -14,15 +14,16 @@ pub fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
     const ids = s.prompt();
     const step = if (x.streams.count() <= 1 and x.opts.solo_step_rows > x.opts.step_rows) x.opts.solo_step_rows else x.opts.step_rows;
     const rows: u64 = @max(1, if (max_rows > 0) max_rows else step);
-    try x.settle();
     const end = spanEnd(s, st.len + rows);
     if (ids.len > end) {
+        try x.settle();
         try x.target.piece(st.slot, ids, st.len, end, false);
         st.len = end;
         s.fill_at.store(@intCast(st.len), .monotonic);
         return false;
     }
-    try x.finished(st, ids, try x.target.finish(st.slot, ids, s.sampling, ids.len));
+    const b = x.backend();
+    try b.vtable.finish.?(b.ptr, s);
     s.fill_at.store(@intCast(ids.len), .monotonic);
     return true;
 }

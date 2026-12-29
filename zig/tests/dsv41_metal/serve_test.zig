@@ -173,6 +173,71 @@ test "dsv41 metal serve: (a) concurrent == solo == serial, (b) drafted == draft:
     try testing.expectEqual(@as(u64, 0), plain_drafted);
 }
 
+test "dsv41 metal serve: a forced grammar continuation stops at the context limit" {
+    const Grammar = host.lanes.grammar;
+    const Literal = struct {
+        const tokens = [_]i32{ 37, 83, 129, 175, 221, 17 }; // the last token is the stop
+
+        fn at(ptr: *anyopaque) *usize {
+            return @ptrCast(@alignCast(ptr));
+        }
+        fn matcher(ptr: *anyopaque) callconv(.c) ?*anyopaque {
+            return ptr;
+        }
+        fn free(_: *anyopaque) callconv(.c) void {}
+        fn accept(ptr: *anyopaque, token: i32) callconv(.c) c_int {
+            const pos = at(ptr);
+            if (pos.* == tokens.len or tokens[pos.*] != token) return 0;
+            pos.* += 1;
+            return 1;
+        }
+        fn rollback(ptr: *anyopaque, n: c_int) callconv(.c) c_int {
+            at(ptr).* -= @intCast(n);
+            return 0;
+        }
+        fn fill(ptr: *anyopaque, words: [*]i32, n: c_int) callconv(.c) c_int {
+            @memset(words[0..@intCast(n)], 0);
+            const id: u32 = @intCast(tokens[at(ptr).*]);
+            words[id / 32] = @bitCast(@as(u32, 1) << @as(u5, @truncate(id)));
+            return 0;
+        }
+        fn drafts(ptr: *anyopaque, out: [*]i32, n: c_int) callconv(.c) c_int {
+            const rest = tokens[at(ptr).* .. tokens.len - 1];
+            const take = @min(rest.len, @as(usize, @intCast(n)));
+            @memcpy(out[0..take], rest[0..take]);
+            return @intCast(take);
+        }
+    };
+    var compiler = host.lanes.grammar_fake.compiler();
+    compiler.words = (fs.config().vocab + 31) / 32;
+    compiler.f.matcher = Literal.matcher;
+    compiler.f.matcher_free = Literal.free;
+    compiler.f.accept = Literal.accept;
+    compiler.f.rollback = Literal.rollback;
+    compiler.f.fill = Literal.fill;
+    compiler.f.drafts = Literal.drafts;
+    const old = Grammar.swapLibrary(compiler.f);
+    defer _ = Grammar.swapLibrary(old);
+
+    const prompt = try untagged(fs.limit - 2, 1);
+    defer gpa.free(prompt);
+    var pos: usize = 0;
+    var box: Box = .{};
+    defer box.deinit();
+    const m = try fs.open(gpa, io, seed, .{ .slots = 1 });
+    const s = try Served.open(gpa, io, m.model(), ".", null);
+    defer Served.close(s);
+    const r: api.Request = .{
+        .prompt = prompt,
+        .max_tokens = 2,
+        .structure = .{ .kind = .choice, .compiler = &compiler, .compiled = .{ .f = compiler.f, .h = &pos } },
+    };
+    try s.engine().submit(1, &r, .{ .ctx = &box, .event = Box.event });
+    try box.wait();
+    try testing.expectEqual(api.Reason.length, box.reason.?);
+    try testing.expectEqualSlices(u32, &.{ 37, 83 }, box.out.items);
+}
+
 test "dsv41 metal serve: (c) prompt-cache hits (the same prompt, a later turn) == fresh runs" {
     const p = try ids(300, 3);
     defer gpa.free(p);

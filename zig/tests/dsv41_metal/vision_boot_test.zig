@@ -207,6 +207,63 @@ fn imagePrompt(a: std.mem.Allocator, image_token: u32, pre: usize, span: u32, po
     return ids;
 }
 
+test "dsv41 metal vision: a failed first grammar mask leaves no pending image on the reused slot" {
+    const Grammar = host.lanes.grammar;
+    const Rejected = struct {
+        got: Got = .{},
+        dead_end: bool = false,
+
+        fn fill(_: *anyopaque, words: [*]i32, n: c_int) callconv(.c) c_int {
+            @memset(words[0..@intCast(n)], 0);
+            return 0;
+        }
+
+        fn event(ctx: *anyopaque, id: api.Id, e: *const api.Event) void {
+            const r: *@This() = @ptrCast(@alignCast(ctx));
+            if (e.* == .finished) r.dead_end = e.finished.reason == .failed and std.mem.eql(u8, e.finished.message, "GrammarDeadEnd");
+            Got.event(&r.got, id, e);
+        }
+    };
+    const a = testing.allocator;
+    const io = testing.io;
+    var cfg = fv.config();
+    cfg.image_token_id = 300;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeWithVision(a, io, tmp.dir, cfg, 85);
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const pixels = try fv.patches(a, cfg, 5, 7, 86);
+    defer a.free(pixels);
+    const lg = prep.llmGrid(5, 7, cfg.ratio);
+    const image: api.Image = .{ .pixels = pixels, .gh = 5, .gw = 7, .at = 6, .tokens = prep.spanTokens(lg[0], lg[1]), .hash = 0x1234567 };
+    var image_ids = try imagePrompt(a, cfg.image_token_id, image.at, image.tokens, 4);
+    defer image_ids.deinit(a);
+    var compiler = host.lanes.grammar_fake.compiler();
+    compiler.f.fill = Rejected.fill;
+    const old = Grammar.swapLibrary(compiler.f);
+    defer _ = Grammar.swapLibrary(old);
+    var rejected: Rejected = .{};
+    defer rejected.got.out.deinit(a);
+    const m = try pkg.boot.Boot.open(a, io, dir, .{ .slots = 1, .context = 1024, .small = true, .vision = true, .drafts = false, .cache_bytes = 0 });
+    const s = try host.serve_lanes.Served.open(a, io, m.model(), dir, null);
+    defer host.serve_lanes.Served.close(s);
+    const e = s.engine();
+    const text = [_]u32{ 70, 71 };
+    const want = try ask(e, &text, &.{}, 3);
+    defer a.free(want[0]);
+    try testing.expectEqual(@as(usize, 3), want[0].len);
+    const bad: api.Request = .{ .prompt = image_ids.items, .max_tokens = 3, .drafts = false, .images = &.{image}, .structure = .{ .kind = .json, .compiler = &compiler } };
+    request_id += 1;
+    try e.submit(request_id, &bad, .{ .ctx = &rejected, .event = Rejected.event });
+    try rejected.got.wait();
+    try testing.expect(rejected.dead_end);
+    try testing.expectEqual(@as(usize, 0), rejected.got.out.items.len);
+    const recovered = try ask(e, &text, &.{}, 3);
+    defer a.free(recovered[0]);
+    try testing.expectEqualSlices(u32, want[0], recovered[0]);
+}
+
 test "dsv41 metal vision steps: a prompt filled in steps sees its image, a step that would cut its span, beside a text prompt" {
     const a = testing.allocator;
     const io = testing.io;

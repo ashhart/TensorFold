@@ -9,6 +9,7 @@ const round_prof = @import("round_prof.zig");
 const ctx_ = @import("ctx.zig");
 const pipelines = @import("pipelines.zig");
 const Target = @import("target.zig").Target;
+const pick_mask = @import("pick_mask.zig");
 const picks = @import("picks.zig");
 pub const pick_rows = picks.rows;
 const iface = host.iface;
@@ -102,8 +103,15 @@ pub fn serial(t: *Target, slot: u32, ids: []const u32, n: usize, smp: ?lanes.Sam
     return out.toOwnedSlice(t.a);
 }
 
-/// Picks a segment's choices using GPU argmax for greedy rows (falling back on NaN or sampled rows).
+/// Picks masked rows on the host; ordinary greedy rows can use the fused GPU argmax.
 pub fn chooseSegment(t: *const Target, lg: []const f32, r0: usize, n: usize, V: usize, g: iface.Segment, out: []u32) !void {
+    if (g.masks.len > 0) {
+        const words = try pick_mask.maskWords(V, n, g.masks);
+        for (out, 0..) |*id, r| {
+            id.* = try pick_mask.choose(t, lg[(r0 + r) * V ..][0..V], g.masks[r * words ..][0..words], g.draws[r], g.sampling);
+        }
+        return;
+    }
     if (t.env.p.decode_fused != null and (g.sampling == null or g.sampling.?.temperature <= 0)) {
         const ids = t.b.argmaxOf(r0 + n)[r0..][0..n];
         var ok = true;
@@ -117,4 +125,23 @@ pub fn chooseSegment(t: *const Target, lg: []const f32, r0: usize, n: usize, V: 
         }
     }
     try picks.chooseWindow(t, lg[r0 * V ..][0 .. n * V], g.draws, g.sampling, out);
+}
+
+test "Metal grammar picks: a later segment uses its own masks and the launch's logits" {
+    var t: Target = undefined;
+    var p: pipelines.Pipelines = undefined;
+    p.decode_fused = null;
+    t.env.p = &p;
+    var vals: [4]f64 = undefined;
+    var ids = [_]u64{ 0, 1, 2, 3 };
+    t.a = std.testing.allocator;
+    t.pick_vals = &vals;
+    t.pick_ids = &ids;
+    const logits = [_]f32{ 3, 2, 1, 0, 40, 11, 2, 1, 50, 1, 7, 8 };
+    var g: iface.Segment = .{ .slot = 1, .start = 8, .tokens = &.{ 0, 1 }, .parents = null, .draws = &.{ 9, 10 }, .sampling = null, .masks = &.{ 0b0110, 0b1100 } };
+    var out: [2]u32 = undefined;
+    try chooseSegment(&t, &logits, 1, 2, 4, g, &out);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 3 }, &out);
+    g.masks = g.masks[0..1];
+    try std.testing.expectError(error.InvalidGrammarMasks, chooseSegment(&t, &logits, 1, 2, 4, g, &out));
 }
