@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal EXL3: keep `walkWave` enabled for 1 to 15 rows when TensorOps prefill is loaded, sharing `exl3_tensorops.min_rows` across dispatch checks (#12049). Thanks to @amir-ag.
+
 - hip: support building the native server with the Windows HIP SDK (#12357). Thanks to @kirakkk.
 
 - Vulkan: Q4 projections whose grid exceeds the device's workgroup X limit now run in whole-row batches instead of failing with BadGroupCount; the reduction per output is unchanged (#12287). Thanks to @joshuaswarren.
