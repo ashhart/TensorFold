@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(gguf): vectorize CPU attention score and value accumulation lanes (credit @joshuaswarren)
+
 - DeepSeek-V4.1 Metal EXL3: keep `walkWave` enabled for 1 to 15 rows when TensorOps prefill is loaded, sharing `exl3_tensorops.min_rows` across dispatch checks (#12049). Thanks to @amir-ag.
 
 - vulkan: load indexed safetensors tensors from their weight_map shard (#12310).
