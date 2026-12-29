@@ -106,3 +106,51 @@ test "prefill heads: several segments preserve row0 and group strides before the
     try t.expectEqual(@as(usize, 2), seen);
     try t.expectEqual(seen, copied);
 }
+
+test "decode and direct prefill score just the rounded candidate prefix with the full row stride" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(a);
+    const opts: block.Options = .{ .limit = 32768, .rope_rows = 32768, .index_bound = true };
+    for ([_]i64{ 63, 64, 65, 511, 512, 513, 4096, 4097, 16383, 16384, 16385 }) |end| {
+        const expected = @min(16384, @divFloor(end + 63, 64) * 64);
+        for ([_]bool{ false, true }) |prefill| {
+            const cs = if (prefill)
+                try bp.emitPrefill(a, &cfg, &w, opts, &.{ 20, 24 }, 32, end - 32, false)
+            else
+                try block.emit(a, &cfg, &w, opts, &.{ 20, 24 }, 4, end - 4, false);
+            var found = false;
+            for (cs) |c| {
+                if (!std.mem.eql(u8, c.name, "_scores") or !arg(c, "GATHER").b) continue;
+                try t.expectEqual(expected, arg(c, "NK").i);
+                try t.expectEqual(expected, arg(c, "o_stride").i);
+                try t.expectEqual(2048, arg(c, "k_stride").i);
+                found = true;
+            }
+            try t.expect(found);
+        }
+    }
+}
+
+test "blocked prefill keeps the candidate table pitch across ragged blocks" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: Config = .{};
+    const w = try widths(a);
+    const opts: block.Options = .{ .index_budget = 16 * 16 * 576, .index_bound = true };
+    const cs = try bp.emitPrefill(a, &cfg, &w, opts, &.{ 20, 24 }, 65, 448, false);
+    var seen: i64 = 0;
+    for (cs) |c| {
+        if (!std.mem.eql(u8, c.name, "glue.cand_keys")) continue;
+        const table = c.args[0].arg.t;
+        try t.expectEqual(72, table.shape[1]);
+        try t.expectEqual(2048, table.stride[0]);
+        try t.expectEqual(seen * 2048 * 4, table.offset);
+        try t.expectEqual(576, c.args[1].arg.t.shape[1]);
+        seen += table.shape[0];
+    }
+    try t.expectEqual(65, seen);
+}

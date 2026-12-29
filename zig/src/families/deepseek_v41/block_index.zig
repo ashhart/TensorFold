@@ -19,6 +19,16 @@ fn topkPlan(nk: i64, cl_in: ?i64) [2]i64 {
     return .{ cl, ept };
 }
 
+/// Valid candidate blocks precede the -1 tail. Keep complete score tiles and the table's original row stride.
+pub fn reindexKeys(e: *const Emitter, layer: u32, visible: i64) i64 {
+    const cfg = e.cfg;
+    const full = @as(i64, cfg.candidate_blocks) * cfg.candidate_block_size;
+    if (!e.o.index_bound or cfg.candidate_block_size != 8 or cfg.candidate_blocks != 2048 or cfg.index_topk != 512) return full;
+    const src = cfg.kvSource(layer) orelse return full;
+    if (!cfg.isCandidateSource(src) or cfg.compressRatio(src) != 1 or cfg.compressRatio(layer) != 1) return full;
+    return @min(full, std.mem.alignForward(i64, @max(visible, 1), 64));
+}
+
 /// The window's index selection of layer `src` (reuse layers read the source's).
 pub fn selection(e: *Emitter, src: u32) ![2]Arg {
     const k: i64 = e.cfg.index_topk;
@@ -59,8 +69,8 @@ pub fn index(e: *Emitter, L: u32, qn: Arg, iw: Arg, qnorm: ?Norm) !void {
     const reindex = e.cfg.mode(L) == .reindex;
     const src = if (reindex) e.cfg.kvSource(L).? else L;
     const ratio: i64 = e.cfg.compressRatio(src);
-    const cbs: i64 = e.cfg.candidate_block_size;
-    const nk: i64 = if (reindex) @as(i64, e.cfg.candidate_blocks) * cbs else @divFloor(e.end(), ratio);
+    const visible = @divFloor(e.end(), ratio);
+    const nk = if (reindex) reindexKeys(e, L, visible) else visible;
     const cand = try e.buf("w.cand", .{}, .i32, &.{ n, e.cfg.candidate_blocks });
     // the materialised scores + sort keys within the index budget, else row blocks through `_keys`
     if (reindex) {

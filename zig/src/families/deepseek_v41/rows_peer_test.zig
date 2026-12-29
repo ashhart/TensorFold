@@ -532,3 +532,27 @@ test "row mode: batch.rowOptions pins attention split and router tile across eve
         };
     }
 }
+
+test "row mode: bounded candidate scoring covers the last peer and retains the original table stride" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    var o = served(true);
+    o.index_bound = true;
+    for ([_]u64{ 1000, 3000, 5000, 9000, 40_000 }) |last| {
+        const cs = try program(a, &w, o, 8, last);
+        const end = windowEnd(8, last);
+        const expected = @min(16384, @divFloor(end + 63, 64) * 64);
+        var found = false;
+        for (cs) |c| {
+            if (!isAny(c.name, &score_calls)) continue;
+            const g = c.args[try named(c, "GATHER")].arg;
+            if (g != .b or !g.b) continue;
+            try testing.expectEqual(expected, try intAt(c, try named(c, "NK")));
+            try testing.expectEqual(2048, try intAt(c, try named(c, "k_stride")));
+            found = true;
+        }
+        try testing.expect(found);
+    }
+}
