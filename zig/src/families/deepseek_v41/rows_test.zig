@@ -274,7 +274,7 @@ test "row mode: split KV's dense exchange reads the stacked split table; a union
 
 // -- 1M context, 4 slots, the served knobs ----
 
-/// The reference attention plan's entries a thread (512 threads, MAX_CL 8, 4096 a CTA); past 31 dtopk runs instead.
+/// The reference attention plan's entries a thread (512 threads, MAX_CL 8, 4096 a CTA); past 45 dtopk runs instead.
 fn pyEpt(nk: i64) i64 {
     const cl = @max(1, @min(8, std.math.divCeil(i64, nk, 4096) catch unreachable));
     var ept = @max(1, std.math.divCeil(i64, nk, cl * 512) catch unreachable);
@@ -305,12 +305,12 @@ fn pyExpect(cfg: *const Config, R: i64, end: i64, budget: i64) Counts {
             if (cand) x.block_keys += nb;
             x.counts += 1;
             if (nb > 1) x.blocks += nb;
-        } else if (pyEpt(nvis) <= 31) {
+        } else if (pyEpt(nvis) <= 45) {
             x.topk += 1; // attn_cuda.select (select_blocks: both jobs in one launch)
         } else {
             x.dtopk += 1; // dtopk.select
             if (cand) {
-                if (pyEpt(std.math.divCeil(i64, nvis, cfg.candidate_block_size) catch unreachable) <= 31) x.topk += 1 else x.dtopk += 1;
+                if (pyEpt(std.math.divCeil(i64, nvis, cfg.candidate_block_size) catch unreachable) <= 45) x.topk += 1 else x.dtopk += 1;
             }
         }
     }
@@ -565,4 +565,33 @@ test {
     _ = graphs; // graphs.zig's own tests (the room rule, the bucket ends)
     _ = @import("forms_inplace.zig"); // TF_DSV41_FORMS_INPLACE's binding
     _ = @import("ex_stacks.zig"); // TF_DSV41_EX_STACKS's pairs and binding
+}
+
+test "index top-k MAXEPT=45 keeps 126,977..184,320 keys in CUDA and falls back to dtopk at 184,321" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const cfg: Config = .{};
+    var backbone: [40]u32 = undefined;
+    for (&backbone, 0..) |*l, i| l.* = @intCast(i);
+    const o = servedOptions(1 << 20);
+    const pts = o.pool.?.pts;
+
+    const topk = @import("dsv41_kernels").ops.topk;
+    try testing.expectEqual(@as(usize, 45), topk.MAXEPT);
+    try testing.expectEqual(@as(u32, 92_160), topk.smem(topk.MAXEPT));
+
+    for ([_]i64{ 126_976, 126_977, 184_320, 184_321 }) |end| {
+        const one = try block.emit(a, &cfg, &w, o, &backbone, 1, end - 1, true);
+        const rows = try rowmode.transform(a, one, 1, .{ .slots = S, .rmax = rmax, .pts = pts });
+        const n = try checkProgram(one, rows, 1, pts);
+        try expectSelections(n, pyExpect(&cfg, 1, end, o.index_budget));
+        if (end > 184_320) {
+            try testing.expect(n.dtopk > 0);
+        } else {
+            try testing.expectEqual(@as(usize, 0), n.dtopk);
+            try testing.expect(n.topk > 0);
+        }
+    }
 }

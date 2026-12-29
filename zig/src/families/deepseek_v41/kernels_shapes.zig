@@ -108,7 +108,7 @@ pub const attn = struct {
 pub const topk = struct {
     pub const NT = 512;
     pub const MAXCL = 8;
-    pub const MAXEPT = 31;
+    pub const MAXEPT = 45; // 8 x 512 x 45 = 184,320 keys (odd ept; dynamic smem 92,160 B + static 3,232 B <= 101,376 B)
 
     pub const Job = extern struct { s: u64 = 0, ss: i64 = 0, cand: u64 = 0, cs: i64 = 0, out: u64 = 0, os: i64 = 0, cnt: u64 = 0, nk: c_int = 0, k: c_int = 0, mode: c_int = 0, ept: c_int = 0 };
     pub const Args = extern struct { job: [2]Job, pos: u64 = 0, pos64: c_int = 0, ratio: c_int = 0, bs: c_int = 0 };

@@ -16,7 +16,7 @@
 namespace dsv41_topk {
 namespace cg = cooperative_groups;
 
-constexpr int NT = 512, NW = NT / 32, MAXCL = 8, MAXEPT = 31;
+constexpr int NT = 512, NW = NT / 32, MAXCL = 8, MAXEPT = 45;  // 184,320 keys at MAXCL (odd ept); dynamic 92,160 B + static 3,232 B <= 101,376 B
 constexpr unsigned FULL = 0xffffffffu;
 
 struct Job {

@@ -8,8 +8,8 @@ const Arg = calls.Arg;
 const Emitter = block.Emitter;
 const Norm = block.Emitter.Norm;
 
-/// attn_cuda's MAX_EPT: past 8 CTAs x 512 threads x 31 entries a selection runs the Triton dtopk instead.
-const topk_max_ept: i64 = 31;
+/// Use Triton beyond the CUDA limit of 184,320 keys (8 CTAs of 512 threads, 45 entries each).
+const topk_max_ept: i64 = 45;
 
 /// topk.plan: (cluster CTAs, entries a thread) for `nk` entries.
 fn topkPlan(nk: i64, cl_in: ?i64) [2]i64 {
@@ -177,7 +177,7 @@ pub fn topkOf(e: *Emitter, L: u32, scores: Arg, cand: Arg, nk: i64, ratio: i64, 
     const k: i64 = e.cfg.index_topk;
     const pl = topkPlan(nk, null);
     if (pl[1] > topk_max_ept) {
-        // past attn_cuda's plan limit (8 x 512 x 31 entries): Triton _dtopk with counts, then candidate blocks
+        // past attn_cuda's plan limit (8 x 512 x 45 entries): Triton _dtopk with counts, then candidate blocks
         if (reindex) return error.Unsupported;
         try e.triton(dtopk, .{ n, 1, 1 }, &.{
             .{ .name = "S", .arg = scores },             .{ .name = "s_stride", .arg = .{ .i = scores.t.stride[0] } },
@@ -195,7 +195,7 @@ pub fn topkOf(e: *Emitter, L: u32, scores: Arg, cand: Arg, nk: i64, ratio: i64, 
         const nb = std.math.divCeil(i64, nk, cbs) catch unreachable;
         const bp = topkPlan(nb, null);
         if (bp[1] > topk_max_ept) {
-            // past 8 x 512 x 31 blocks too (positions past ~1,015,808): dtopk.blocks (_dtopk mode 2, no counts)
+            // past 8 x 512 x 45 blocks too (positions past ~1,474,560): dtopk.blocks (_dtopk mode 2, no counts)
             const cb: i64 = e.cfg.candidate_blocks;
             return e.triton(dtopk, .{ n, 1, 1 }, &.{
                 .{ .name = "S", .arg = scores },              .{ .name = "s_stride", .arg = .{ .i = scores.t.stride[0] } },
