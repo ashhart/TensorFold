@@ -2,6 +2,8 @@
 
 Each release's page on GitHub has its notes and measurements. See [the 1.0.0 release notes](docs/release-notes-1.0.0.md) for the native binary's supported models and migration details. For Desktop installers and changes awaiting a Desktop build, see the [Desktop changelog](app/CHANGELOG.md).
 
+## Unreleased
+
 ## 1.5.1
 
 - **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).
