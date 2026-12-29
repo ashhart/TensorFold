@@ -13,6 +13,7 @@ pub const vision_kernels = @import("cuda_vision_kernels.zig");
 pub const vision = @import("cuda_vision.zig");
 pub const cvec = @import("cuda_cvec.zig");
 pub const dflash2 = @import("cuda_dflash2.zig");
+pub const dflash2_pair = @import("cuda_df2_pair.zig");
 pub const graph = @import("cuda_graph.zig");
 pub const weights = @import("cuda_weights.zig");
 pub const kv = @import("cuda_kv.zig");
@@ -35,6 +36,9 @@ test {
     _ = @import("cuda_q4_test.zig");
     _ = @import("cuda_q4_e2e_test.zig");
     _ = @import("cuda_nvfp4_tree_test.zig");
+    _ = @import("cuda_df2_pair_test.zig");
+    _ = @import("cuda_df2_pair_backend_test.zig");
+    _ = @import("cuda_df2_pair_engine_test.zig");
     _ = @import("cuda_kept_test.zig");
     _ = @import("cuda_kept_skip_test.zig");
     _ = @import("kvqsa.zig");

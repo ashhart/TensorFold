@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const cfg_mod = @import("cuda_config.zig");
 const fwd = @import("cuda_forward.zig");
+const pair = @import("cuda_df2_pair.zig");
 const tree = @import("cuda_tree.zig");
 const base = @import("cuda_q4_fake_gpu_test.zig");
 const fk = @import("cuda_q4_fake_kernels_test.zig");
@@ -75,9 +76,12 @@ pub const Gpu = struct {
     cfg: *const cfg_mod.Config = undefined,
     sc: ?*const fwd.Scratch = null,
     pos0_dev: u64 = 0,
+    /// A shared draft pass's inputs (cuda_df2_pair.zig Inputs), whose walks take their own stream's position.
+    pair_in: u64 = 0,
+    shared_walks: usize = 0,
     pass_rows: usize = 0,
     state: [1024]u64 = undefined,
-    refs: [2][]const u32 = .{ &.{}, &.{} },
+    refs: [4][]const u32 = @splat(&.{}),
     shape: Shape = .branches,
     corrupt: usize = 0,
     linear_walks: usize = 0,
@@ -327,8 +331,11 @@ pub const Gpu = struct {
     }
 
     fn walk(g: *Gpu, c: Call) void {
-        g.linear_walks += 1;
-        const pos0: usize = @intCast(fk.ptrAs(i64, g.pos0_dev)[0]);
+        const anchors = g.pair_in + @offsetOf(pair.Inputs, "anchor");
+        const shared = g.pair_in != 0 and c.args[5] >= anchors and c.args[5] < anchors + pair.width * 4;
+        if (shared) g.shared_walks += 1 else g.linear_walks += 1;
+        const at = if (shared) g.pair_in + (c.args[5] - anchors) * 2 else g.pos0_dev;
+        const pos0: usize = @intCast(fk.ptrAs(i64, at)[0]);
         const right = 2 + pos0 % 7;
         for (0..c.size(7)) |i| {
             const tok = g.truth(pos0, fk.ptrAs(u32, c.args[5])[0], i + 1);
