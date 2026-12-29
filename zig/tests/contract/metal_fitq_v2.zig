@@ -35,6 +35,7 @@ const CaseCfg = struct {
     stress_cancel: bool = false,
     shared_backing: bool = false,
     sym: ?[]const u8 = null,
+    want_copy: ?[]u8 = null,
 };
 fn runCase(a: std.mem.Allocator, device: M.Device, lib_g: M.Library, r: *R.Rig, cfg: CaseCfg, out_copy: ?[]u8, fp64_max: *f64) !bool {
     r.reset();
@@ -72,6 +73,7 @@ fn runCase(a: std.mem.Allocator, device: M.Device, lib_g: M.Library, r: *R.Rig, 
     const want = try a.alloc(u8, out_bytes);
     defer a.free(want);
     try ref.refGemvExact(a, raw, s_row, x_eff, cfg.code, cfg.m, cfg.n, cfg.k, cfg.sk, cfg.ro, so_bytes, cfg.out_f32, want);
+    if (cfg.want_copy) |dst| @memcpy(dst, want);
     if (cfg.out_f32 and !cfg.non_finite and !cfg.corrupt_scale and !cfg.stress_cancel and cfg.n <= 512) {
         const d64 = try ref.auditFp64Bound(a, raw, s_row, x, cfg.code, cfg.m, cfg.n, cfg.k, cfg.ri, si_bytes, cfg.ro, so_bytes, @alignCast(std.mem.bytesAsSlice(f32, want)));
         if (d64 > fp64_max.*) fp64_max.* = d64;
@@ -334,6 +336,43 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
         }
     }
     if (failed == f_inv) std.debug.print("PASS exact FITQ2 row-invariance: M=1,2,4 byte-identical per row across fq2..fq6+plain8\n", .{});
+    const f_fq5 = failed;
+    {
+        const base_sk = v2.chooseSplitK(256, 512, 12);
+        if (base_sk != 8) {
+            failed += 1;
+            std.debug.print("FAIL exact FITQ2 FQ5 base chooseSplitK={d} expected 8\n", .{base_sk});
+        }
+        var all_codes_8 = true;
+        for (0..16) |ci| {
+            if (v2.chooseSplitK(256, 512, @intCast(ci)) != 8) all_codes_8 = false;
+        }
+        if (!all_codes_8) {
+            failed += 1;
+            std.debug.print("FAIL exact FITQ2 chooseSplitK(256,512) not 8 for every code\n", .{});
+        }
+        const y1 = try a.alloc(u8, 1024);
+        const y2 = try a.alloc(u8, 2048);
+        const y4 = try a.alloc(u8, 4096);
+        const w1 = try a.alloc(u8, 1024);
+        defer a.free(y1);
+        defer a.free(y2);
+        defer a.free(y4);
+        defer a.free(w1);
+        const ok1 = try runCase(a, device, lib_g, &r, .{ .code = 12, .m = 1, .dr = 1, .n = 256, .k = 512, .sk = 8, .want_copy = w1 }, y1, &fp64_max);
+        const ok2 = try runCase(a, device, lib_g, &r, .{ .code = 12, .m = 2, .dr = 2, .n = 256, .k = 512, .sk = 8 }, y2, &fp64_max);
+        const ok4 = try runCase(a, device, lib_g, &r, .{ .code = 12, .m = 4, .dr = 4, .n = 256, .k = 512, .sk = 8 }, y4, &fp64_max);
+        var diff_bytes: usize = 0;
+        for (y1, w1) |g, w| {
+            if (g != w) diff_bytes += 1;
+        }
+        const ok = ok1 and ok2 and ok4 and diff_bytes == 0 and std.mem.eql(u8, y1, y2[0..1024]) and std.mem.eql(u8, y1, y4[0..1024]);
+        if (ok) passed += 1 else {
+            failed += 1;
+            std.debug.print("FAIL exact FITQ2 FQ5 N=256 K=512 base split_k=8 diff_bytes={d}\n", .{diff_bytes});
+        }
+    }
+    if (failed == f_fq5) std.debug.print("PASS exact FITQ2 FQ5 N=256 K=512 base split_k=8: diff_bytes=0 vs CPU @mulAdd, M=1,2,4 row0 invariant\n", .{});
     const f_nf = failed;
     const nf1 = try runCase(a, device, lib_g, &r, .{ .code = 10, .m = 1, .dr = 1, .n = 256, .k = 512, .sk = 2, .ri = 128, .ro = 128, .non_finite = true }, null, &fp64_max);
     const nf2 = try runCase(a, device, lib_g, &r, .{ .code = 15, .m = 1, .dr = 1, .n = 256, .k = 512, .sk = 1, .out_f32 = false, .non_finite = true }, null, &fp64_max);
