@@ -389,29 +389,31 @@ def prove_tamper_rejection(binary, greedy_rcpt, snap, pubkey, fork1_chain):
 
 
 def wait_http_ready(base_url, timeout_s=60.0, proc=None):
-    """Poll GET /health via direct loopback until HTTP 200, failing fast on early exit."""
     t0 = time.perf_counter()
     deadline = t0 + timeout_s
     while time.perf_counter() < deadline:
         if proc is not None and proc.poll() is not None:
             raise RuntimeError(f"server at {base_url} exited early with code {proc.returncode}")
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        attempt_timeout = min(0.5 if proc is not None else 2.0, remaining)
         try:
-            with LOOPBACK_OPENER.open(f"{base_url}/health", timeout=2) as resp:
+            with LOOPBACK_OPENER.open(f"{base_url}/health", timeout=attempt_timeout) as resp:
                 if resp.status == 200:
                     return round((time.perf_counter() - t0) * 1000.0, 3)
         except OSError:
             pass
         if proc is not None and proc.poll() is not None:
             raise RuntimeError(f"server at {base_url} exited early with code {proc.returncode}")
-        time.sleep(0.1)
+        time.sleep(min(0.1, max(0.0, deadline - time.perf_counter())))
     raise RuntimeError(f"server at {base_url} did not become ready within {timeout_s}s")
 
 
 def http_post(url, payload):
     """Send JSON POST to local TensorFold server bypassing ambient proxy settings."""
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
-    )
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
     with LOOPBACK_OPENER.open(req, timeout=300) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
