@@ -13,38 +13,137 @@ pub const grid_side = 48;
 /// The actual tower load into a byte sink; `put` finishes using its source before it returns.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, sink: anytype) !void {
     var reader = try Reader.open(gpa, io, dir);
-    defer core.checkpoint.cache.close(&reader.ck);
+    defer reader.deinit();
     try reader.copy(gpa, c, sink);
 }
 
+const FitqV2 = struct {
+    container: core.fitq.v2.Container,
+    used: std.StringHashMapUnmanaged(void) = .empty,
+
+    fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !struct { v2: FitqV2, hf: bool } {
+        var why: core.fitq.Why = .{};
+        const container = core.fitq.v2.open(gpa, io, dir, .{ .why = &why, .check_config = false, .verify_payload = true }) catch |err| {
+            if (err != error.OutOfMemory) std.log.err("{s}: invalid FITQ 2.0 manifest ({s})", .{ dir, why.text() });
+            return err;
+        };
+        const hf = container.record(hf_prefix ++ "patch_embed.proj.weight") != null;
+        return .{ .v2 = .{ .container = container }, .hf = hf };
+    }
+
+    fn deinit(self: *FitqV2, gpa: std.mem.Allocator, io: std.Io) void {
+        self.used.deinit(gpa);
+        self.container.close(io);
+    }
+
+    fn unused(self: *const FitqV2, prefix: []const u8) usize {
+        var n: usize = 0;
+        for (self.container.records()) |rec| {
+            if (!std.mem.startsWith(u8, rec.name, prefix)) continue;
+            if (!self.used.contains(rec.name)) {
+                std.log.err("unused checkpoint tensor {s}", .{rec.name});
+                n += 1;
+            }
+        }
+        for (self.container.head.skipped) |sk| {
+            if (!std.mem.startsWith(u8, sk.name, prefix)) continue;
+            std.log.err("unused checkpoint tensor {s}", .{sk.name});
+            n += 1;
+        }
+        return n;
+    }
+};
+
 const Reader = struct {
-    ck: core.Checkpoint,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    ck: ?core.Checkpoint = null,
+    fitq: ?FitqV2 = null,
     prefix: []const u8,
     hf: bool,
 
     fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Reader {
+        if (try core.fitq.v2.isDir(io, dir)) {
+            const opened = try FitqV2.open(gpa, io, dir);
+            return .{ .gpa = gpa, .io = io, .fitq = opened.v2, .prefix = if (opened.hf) hf_prefix else mlx_prefix, .hf = opened.hf };
+        }
         var ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, hf_prefix);
         const hf = ck.has(hf_prefix ++ "patch_embed.proj.weight");
         if (!hf) {
             core.checkpoint.cache.close(&ck);
             ck = try core.Checkpoint.openModelPrefix(gpa, io, dir, mlx_prefix);
         }
-        return .{ .ck = ck, .prefix = if (hf) hf_prefix else mlx_prefix, .hf = hf };
+        return .{ .gpa = gpa, .io = io, .ck = ck, .prefix = if (hf) hf_prefix else mlx_prefix, .hf = hf };
+    }
+
+    fn deinit(r: *Reader) void {
+        if (r.fitq) |*v2| v2.deinit(r.gpa, r.io);
+        if (r.ck) |*ck| core.checkpoint.cache.close(ck);
+    }
+
+    fn expectTensor(r: *Reader, full: []const u8, dtype: core.safetensors.DType, shape: []const usize) !core.safetensors.Tensor {
+        if (r.fitq) |*v2| {
+            const rec = v2.container.record(full) orelse {
+                std.log.err("checkpoint has no tensor {s}", .{full});
+                return error.MissingTensor;
+            };
+            if (rec.kind != .exact) return refuseFitq(full);
+            const dt = rec.dtype orelse return refuseFitq(full);
+            if (dt != dtype or !std.mem.eql(usize, rec.shape[0..rec.rank], shape)) {
+                std.log.err("{s}: {t} {any}, expected {t} {any}", .{ full, dt, rec.shape[0..rec.rank], dtype, shape });
+                return error.UnexpectedTensor;
+            }
+            try v2.used.put(r.gpa, rec.name, {});
+            return .{ .dtype = dt, .rank = rec.rank, .shape = rec.shape, .bytes = rec.parts.data };
+        }
+        return r.ck.?.expect(full, dtype, shape);
     }
 
     fn get(r: *Reader, sink: anytype, name: []const u8, shape: []const usize) !u64 {
         var buf: [96]u8 = undefined;
-        const tn = try r.ck.expect(try std.fmt.bufPrint(&buf, "{s}{s}", .{ r.prefix, name }), .bf16, shape);
+        const tn = try r.expectTensor(try std.fmt.bufPrint(&buf, "{s}{s}", .{ r.prefix, name }), .bf16, shape);
         return sink.put(tn.bytes);
     }
 
-    /// A linear's weight as bf16: stored so, or ModelOpt's MXFP8 or NVFP4 planes and scales decoded on the host.
+    /// A linear's weight as bf16: stored so, or ModelOpt's MXFP8/NVFP4 or FITQ plain8 decoded on the host.
     fn linear(r: *Reader, gpa: std.mem.Allocator, sink: anytype, name: []const u8, shape: [2]usize) !u64 {
         const n = shape[0];
         const k = shape[1];
         var buf: [96]u8 = undefined;
         const full = try std.fmt.bufPrint(&buf, "{s}{s}", .{ r.prefix, name });
-        const stored = try r.ck.get(full);
+        if (r.fitq) |*v2| {
+            const rec = v2.container.record(full) orelse {
+                std.log.err("checkpoint has no tensor {s}", .{full});
+                return error.MissingTensor;
+            };
+            if (rec.kind == .exact) return sink.put((try r.expectTensor(full, .bf16, &shape)).bytes);
+            if (rec.kind != .plain8 or rec.rank != 2 or rec.shape[0] != n or rec.shape[1] != k) return refuseFitq(full);
+            if (rec.rot_in != 1 or rec.rot_out != 1 or rec.sign_in != null) return refuseFitq(full);
+            if (rec.parts.u8.len != n * k or rec.parts.s_row.len != n * @sizeOf(f32)) return refuseFitq(full);
+            const out = try gpa.alloc(u16, n * k);
+            defer gpa.free(out);
+            dequant.fitqPlain8(out, rec.parts.u8, rec.parts.s_row, true, n, k) catch return refuseFitqScale(full);
+            try v2.used.put(r.gpa, rec.name, {});
+            return sink.put(std.mem.sliceAsBytes(out));
+        }
+        const ck = &r.ck.?;
+        if (!ck.has(full)) {
+            var qb: [112]u8 = undefined;
+            var sb: [112]u8 = undefined;
+            const q_name = try std.fmt.bufPrint(&qb, "{s}.q", .{full});
+            const s_name = try std.fmt.bufPrint(&sb, "{s}.s_row", .{full});
+            if (ck.has(q_name) and ck.has(s_name)) {
+                const q = try ck.get(q_name);
+                const s = try ck.get(s_name);
+                const s_f32 = s.is(.f32, &.{n});
+                if (!q.is(.u8, &.{ n, k }) or (!s_f32 and !s.is(.f16, &.{n}))) return refuseFitq(full);
+                const out = try gpa.alloc(u16, n * k);
+                defer gpa.free(out);
+                dequant.fitqPlain8(out, q.bytes, s.bytes, s_f32, n, k) catch return refuseFitqScale(full);
+                return sink.put(std.mem.sliceAsBytes(out));
+            }
+        }
+        const stored = try ck.get(full);
         const kind: dequant.Kind = switch (stored.dtype) {
             .f8_e4m3 => .mxfp8,
             .u8 => .nvfp4,
@@ -55,7 +154,7 @@ const Reader = struct {
         if (!shaped) return refuse(full, kind);
         var sb: [112]u8 = undefined;
         const stem = full[0 .. full.len - ".weight".len];
-        const scale = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale", .{stem}));
+        const scale = try ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale", .{stem}));
         const scale_ok = switch (kind) {
             .mxfp8 => scale.is(.u8, &.{ n, k / 32 }) or scale.is(.f8_e8m0, &.{ n, k / 32 }),
             .nvfp4 => scale.is(.f8_e4m3, &.{ n, k / 16 }),
@@ -63,12 +162,12 @@ const Reader = struct {
         if (!scale_ok) return refuse(full, kind);
         var global: f32 = 1;
         if (kind == .nvfp4) {
-            const g = try r.ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_2", .{stem}));
+            const g = try ck.get(try std.fmt.bufPrint(&sb, "{s}.weight_scale_2", .{stem}));
             if (g.dtype != .f32 or g.bytes.len != 4) return refuse(full, kind);
             global = @bitCast(std.mem.readInt(u32, g.bytes[0..4], .little));
         }
         const activation = try std.fmt.bufPrint(&sb, "{s}.input_scale", .{stem});
-        if (r.ck.has(activation)) _ = try r.ck.get(activation); // W4A4's static activation scale; the tower runs bf16
+        if (ck.has(activation)) _ = try ck.get(activation); // W4A4's static activation scale; the tower runs bf16
         const out = try gpa.alloc(u16, n * k);
         defer gpa.free(out);
         switch (kind) {
@@ -83,15 +182,25 @@ const Reader = struct {
         return error.UnexpectedTensor;
     }
 
+    fn refuseFitq(name: []const u8) error{UnexpectedTensor} {
+        std.log.err("{s}: not a FITQ plain8 vision tensor of the tower's shape", .{name});
+        return error.UnexpectedTensor;
+    }
+
+    fn refuseFitqScale(name: []const u8) error{UnexpectedTensor} {
+        std.log.err("{s}: FITQ plain8 vision scale is non-finite or overflows bf16", .{name});
+        return error.UnexpectedTensor;
+    }
+
     fn copy(r: *Reader, gpa: std.mem.Allocator, c: anytype, sink: anytype) !void {
         const hidden = c.hidden;
         const intermediate = c.intermediate;
         const merged = c.merged();
         if (r.hf) { // HF: [hidden, C, T, P, P] already, uploaded as stored
-            const tn = try r.ck.expect(hf_prefix ++ "patch_embed.proj.weight", .bf16, &.{ hidden, channels, temporal, patch, patch });
+            const tn = try r.expectTensor(hf_prefix ++ "patch_embed.proj.weight", .bf16, &.{ hidden, channels, temporal, patch, patch });
             sink.patch_w = try sink.put(tn.bytes);
         } else { // [hidden, T, P, P, C] as stored (MLX) to [hidden, C, T, P, P]
-            const tn = try r.ck.expect(mlx_prefix ++ "patch_embed.proj.weight", .bf16, &.{ hidden, temporal, patch, patch, channels });
+            const tn = try r.expectTensor(mlx_prefix ++ "patch_embed.proj.weight", .bf16, &.{ hidden, temporal, patch, patch, channels });
             const host = try gpa.alloc(u16, hidden * patch_width);
             defer gpa.free(host);
             const stored: []align(1) const u16 = std.mem.bytesAsSlice(u16, tn.bytes);
@@ -101,7 +210,7 @@ const Reader = struct {
             sink.patch_w = try sink.put(std.mem.sliceAsBytes(host));
         }
         sink.patch_b = try r.get(sink, "patch_embed.proj.bias", &.{hidden});
-        sink.pos = try r.get(sink, "pos_embed.weight", &.{ grid_side * grid_side, hidden });
+        sink.pos = try r.linear(gpa, sink, "pos_embed.weight", .{ grid_side * grid_side, hidden });
         for (sink.blocks[0..c.depth], 0..) |*b, i| {
             const shapes = .{
                 .{ "norm1_w", "norm1.weight", .{hidden} },                        .{ "norm1_b", "norm1.bias", .{hidden} },
@@ -124,6 +233,7 @@ const Reader = struct {
         sink.fc1_b = try r.get(sink, "merger.linear_fc1.bias", &.{merged});
         sink.fc2_w = try r.linear(gpa, sink, "merger.linear_fc2.weight", .{ c.out_hidden, merged });
         sink.fc2_b = try r.get(sink, "merger.linear_fc2.bias", &.{c.out_hidden});
-        if (r.ck.unused() != 0) return error.UnusedVisionTensors;
+        const unused_count = if (r.fitq) |*v2| v2.unused(r.prefix) else r.ck.?.unused();
+        if (unused_count != 0) return error.UnusedVisionTensors;
     }
 };

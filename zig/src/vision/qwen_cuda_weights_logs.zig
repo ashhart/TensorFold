@@ -9,7 +9,10 @@ pub fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), compti
         const known = scope == .default and (std.mem.eql(u8, format, "checkpoint has no tensor {s}") or
             std.mem.eql(u8, format, "{s}: {t} {any}, expected {t} {any}") or
             std.mem.eql(u8, format, "unused checkpoint tensor {s}") or
-            std.mem.eql(u8, format, "{s}: not a ModelOpt {t} vision linear of the tower's shape"));
+            std.mem.eql(u8, format, "{s}: not a ModelOpt {t} vision linear of the tower's shape") or
+            std.mem.eql(u8, format, "{s}: not a FITQ plain8 vision tensor of the tower's shape") or
+            std.mem.eql(u8, format, "{s}: FITQ plain8 vision scale is non-finite or overflows bf16") or
+            std.mem.eql(u8, format, "{s}: invalid FITQ 2.0 manifest ({s})"));
         if (!known) unexpected += 1;
     }
     std.debug.print(format ++ "\n", args);

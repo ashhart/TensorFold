@@ -7,6 +7,7 @@ const diagnostics = @import("qwen_weights_diagnostics");
 comptime {
     _ = @import("qwen_cuda_dequant.zig");
     _ = @import("qwen_cuda_weights_quant_test.zig");
+    _ = @import("qwen_cuda_weights_fitq_test.zig");
 }
 
 fn run(a: std.mem.Allocator, dir: []const u8, fail_at: ?usize) !void {
