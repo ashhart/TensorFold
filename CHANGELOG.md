@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen3.5 CPU RoPE:** Reuse per-row FP64 RoPE phases across query/KV heads and attention layers (#12078).
+
 - Ling Metal: the DSpark drafter draws a sampled stream's drafts as the target does (#12474). Thanks to @spavlenko.
 
 - hip: prefer versioned Windows runtime libraries (#12501). Thanks to @kirakkk.
