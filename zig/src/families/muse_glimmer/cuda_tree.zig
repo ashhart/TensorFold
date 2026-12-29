@@ -244,6 +244,29 @@ pub const df_window_costs = [_]lanes.config.Cost{
     .{ .width = 32, .ms = 34.90 }, .{ .width = 64, .ms = 37.90 }, .{ .width = 128, .ms = 60.50 },
 };
 
+/// A ModelOpt NVFP4 target's forward ms by total rows (sm_121); 17 and 33 start the 32 and 64-row tiles.
+const nvfp4_timed = [_]lanes.config.Cost{
+    .{ .width = 1, .ms = 69.5 },  .{ .width = 16, .ms = 72.4 }, .{ .width = 17, .ms = 77.4 },
+    .{ .width = 32, .ms = 79.6 }, .{ .width = 33, .ms = 87.0 }, .{ .width = 64, .ms = 92.2 },
+};
+
+/// nvfp4_timed with every width of a lone 16-row block filled in.
+pub const nvfp4_window_costs = blk: {
+    const one, const block = nvfp4_timed[0..2].*;
+    var out: [block.width + nvfp4_timed.len - 2]lanes.config.Cost = undefined;
+    for (out[0..block.width], 0..) |*c, i| {
+        c.* = .{ .width = i + 1, .ms = one.ms + (block.ms - one.ms) * @as(f64, i) / @as(f64, block.width - 1) };
+    }
+    out[block.width..].* = nvfp4_timed[2..].*;
+    break :blk out;
+};
+
+/// The target's forward ms by window width for windows of at most `cap` rows beside a drafter of `block` rows.
+pub fn windowCosts(nvfp4: bool, cap: usize, block: usize) []const lanes.config.Cost {
+    const table: []const lanes.config.Cost = if (nvfp4) &nvfp4_window_costs else &df_window_costs;
+    return if (cap > block) table else table[0..@min(block, cap)];
+}
+
 pub const df_prior = [_]f64{
     0.92, 0.86, 0.80, 0.74, 0.68, 0.62, 0.56, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.16,
 };

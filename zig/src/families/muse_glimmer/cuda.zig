@@ -39,6 +39,7 @@ test {
     _ = @import("cuda_df2_pair_test.zig");
     _ = @import("cuda_df2_pair_backend_test.zig");
     _ = @import("cuda_df2_pair_engine_test.zig");
+    _ = @import("cuda_window_costs_test.zig");
     _ = @import("cuda_kept_test.zig");
     _ = @import("cuda_kept_skip_test.zig");
     _ = @import("kvqsa.zig");
