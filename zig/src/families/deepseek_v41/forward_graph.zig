@@ -190,19 +190,22 @@ pub const Graphed = struct {
         const W: usize = f.comm.world();
         // at the planned rows, so an eager window of more rows than a graph takes moves nothing (the fingerprint)
         const most: usize = f.planned_rows;
-        _ = try f.sendBuffer(r, 2 * most * @max(D, @import("forward_glue.zig").plainShardCols(f)));
+        const plain_cols = @import("forward_glue.zig").plainShardCols(f);
+        _ = try f.sendBuffer(r, 2 * most * @max(D, plain_cols));
         if (f.engram) |h| {
+            errdefer {
+                for (g.stages.items) |*st| st.deinit();
+                g.stages.deinit(f.gpa);
+            }
             var la = std.heap.ArenaAllocator.init(f.gpa);
             defer la.deinit();
             const cols = f.engramCols(h);
             for (try f.backbone(la.allocator())) |L| if (std.mem.indexOfScalar(u32, h.layer_ids, L) != null) {
-                try g.stages.append(f.gpa, try graphs.EngramStage.init(r.d, L, rows, cols));
+                try g.stages.ensureUnusedCapacity(f.gpa, 1);
+                g.stages.appendAssumeCapacity(try graphs.EngramStage.init(r.d, L, rows, cols));
             };
-            const bytes = W * 2 * most * @max(cols, @import("forward_glue.zig").plainShardCols(f));
-            if (f.gathered == null or f.gathered.?.len < bytes) {
-                if (f.gathered) |*b| b.free();
-                f.gathered = try cuda.DeviceBuffer.alloc(r.d, bytes);
-            }
+            const bytes = W * 2 * most * @max(cols, plain_cols);
+            _ = try @import("grow_device.zig").grow(&f.gathered, r.d, bytes);
         }
     }
 
