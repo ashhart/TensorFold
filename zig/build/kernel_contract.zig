@@ -16,9 +16,9 @@ fn runtimePlan(b: *std.Build, glue: *std.Build.Module) *std.Build.Module {
 }
 
 /// `test-kernel-contract` on every host: the gates' own tests and every registered launch against every chip's limits.
-pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
+pub fn hostTests(b: *std.Build, family: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
     // Share one contract module so shared_filtered_tests compiles test-kernel-contract, xpu-attn, and kernel-seed once.
-    const contract = module(b, b.graph.host, .debug);
+    const contract = module(b, b.graph.host, optimize);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = contract }));
     run.has_side_effects = true;
     const attn = b.addTest(.{ .root_module = contract, .filters = &.{"XPU attention:"} });

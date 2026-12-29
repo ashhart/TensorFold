@@ -410,7 +410,7 @@ pub fn build(b: *std.Build) void {
         else => {},
     }
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
-    @import("zig/build/hy4_flash.zig").tests(b, test_step);
+    @import("zig/build/hy4_flash.zig").tests(b, test_step, selected_optimize orelse .Debug);
     @import("zig/build/loader_corpus.zig").tests(b, test_step);
     const gemma4_host_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
     gemma4_host_sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("gemma4-host-empty.metallib", "") });
@@ -539,7 +539,7 @@ pub fn build(b: *std.Build) void {
     b.step("test-learn-warning", "CPU production-log refusal, backoff and recovery test").dependOn(&warning_run.step);
     grammar_build.steps(b, target, xgrammar, lanes_cpu);
     grammar_build.hostTests(b, test_step, lanes_cpu);
-    contract_build.hostTests(b, gemma4_contract_host);
+    contract_build.hostTests(b, gemma4_contract_host, selected_optimize orelse .Debug);
     @import("zig/build/startup_states_timing.zig").step(b);
     // the CPU-only fake server and engine-less CLI (zig build server-cpu), behind zig/tests/server/build.sh
     @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options);

@@ -1,17 +1,23 @@
 //! Host checks for native Hy4-flash tensor layouts, retained keys and draft inputs.
 const std = @import("std");
 
-pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
+pub fn tests(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    const shards = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
+    const shard_run = b.addRunArtifact(b.addTest(.{ .root_module = shards }));
+    test_step.dependOn(&shard_run.step);
+    b.step("test-safetensors-cache-host", "Safetensors parsing and checkpoint file-cache eviction").dependOn(&shard_run.step);
     const core = b.createModule(.{
         .root_source_file = b.path("zig/src/core/root.zig"),
         .target = b.graph.host,
+        .optimize = optimize,
         .link_libc = true,
     });
-    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
+    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, optimize, &.{});
     const hash = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig") });
     const module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/hy4_flash/host_tests.zig"),
         .target = b.graph.host,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = core },
