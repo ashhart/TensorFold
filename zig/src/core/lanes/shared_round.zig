@@ -59,7 +59,7 @@ pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime
     const ctx_before = ctx.ofStreams(entries);
     const measured = independent and e.rule.sharedPriceAt(entries.len, ctx_before, sampled_before) != null;
     if (!measured) e.clock.start();
-    try e.late.flush(e, ask);
+    try e.late.flushEarly(e, ask);
     // An unmeasured plain price retains the original clock boundary.
     if (measured) e.clock.start();
     const a = e.arena.allocator();
@@ -144,6 +144,8 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });
+    const early_keep = if (e.backend.vtable.keep_before_draft) |kb| kb(e.backend.ptr, windows, paths) else false;
+    if (early_keep) try e.backend.keep(windows, paths);
     const held = try a.dupe(i64, budgets); // the depths the holds took once resolved (serial drafts below)
     if (heads.items.len > 0 and e.cfg.draft_streams) {
         // every stream's head in one batch (the backend drafts a depth for all of them at once)
@@ -178,7 +180,7 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
             h.* = 0;
         };
     };
-    try e.backend.keep(windows, paths);
+    if (!early_keep) try e.backend.keep(windows, paths);
     if (timed and e.cfg.timed) {
         // the drafts budgets priced past each stream's first are no part of the round's overhead
         var steps: i64 = 0;

@@ -12,6 +12,7 @@ pub fn retire(x: *ln.Lanes, st: *ln.St) bool {
     }
     if (!x.target.available(st.slot)) return false;
     if (x.spec) |*sp| sp.forget(st.slot);
+    if (x.gap) |*g| g.forget(st.slot);
     x.pass.reset(st.slot);
     x.policy.depth.reset(st.slot);
     x.by_slot[st.slot] = null;

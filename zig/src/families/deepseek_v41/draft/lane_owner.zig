@@ -41,6 +41,7 @@ pub fn init(gpa: std.mem.Allocator, target: iface.Target, pass: iface.Pass, pric
     var spec_opts = opts.spec;
     spec_opts.draft_temp_scale = draft_temp_scale;
     if (spec_opts.on) x.spec = try Spec.init(gpa, spec_opts, opts.slots, b, c);
+    if (opts.gap.bits() != 0) x.gap = .{ .set = opts.gap };
     errdefer if (x.spec) |*sp| sp.deinit();
     errdefer x.free.deinit(gpa);
     try x.free.ensureTotalCapacity(gpa, opts.slots);

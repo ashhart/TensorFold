@@ -188,6 +188,8 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        const gap_bits = (try @import("draft/gap.zig").Settings.fromEnv()).bits();
+        if (gap_bits != 0) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};gap={d}", .{ m.tcfg.family_settings, gap_bits });
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();

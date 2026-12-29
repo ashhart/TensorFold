@@ -433,7 +433,7 @@ pub const Engine = struct {
         var w = win.who(s);
         const d = try @import("entropy_depth.zig").governHead(e, s, &w, budget);
         const request: be.DraftRequest = .{ .stream = s, .follow = follow, .rows = path, .start = start, .position = s.cache_len + 1, .depth = d };
-        if (!e.late.put(e.backend.defer_lone_draft and e.alone, request)) try e.askDrafts(&.{request});
+        if (!try e.late.deferRequest(e.backend, e.alone, e.cfg.timed, request)) try e.askDrafts(&.{request});
         return d;
     }
 
@@ -572,6 +572,7 @@ pub const Engine = struct {
 
     /// Every pipelined round in flight concluded, oldest first: before prompt work, cancels and releases.
     pub fn settle(e: *Engine) !void {
+        if (e.late.begun) try e.late.flushEarly(e, Engine.askDrafts); // a held draft comes first, as if never held
         return stage_rounds.drain(e, Engine.askDrafts);
     }
 

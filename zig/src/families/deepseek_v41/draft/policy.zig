@@ -38,6 +38,7 @@ pub const Policy = struct {
 
     fn choose(ptr: *anyopaque, windows: []const lt.Window, alone: bool, arena: Allocator, out: []lt.Choice) anyerror!void {
         try chooseRows(ptr, windows, alone, arena, out);
+        if (self(ptr).owner.gap) |*g| g.chosen(alone and windows.len == 1);
         if (@import("sys").environment.Process.get(.{}, "TF_DSV41_ACCEPT_LOG") != null) try logRound(self(ptr), windows, arena);
     }
 
@@ -171,6 +172,7 @@ pub const Policy = struct {
         const st = p.owner.state(c.stream) orelse return;
         defer st.shown_set = false;
         @import("lanes_autoskip.zig").observeCommit(p.owner, c);
+        if (p.owner.gap) |*g| g.commit();
         acclog.commit(st.slot, c.rows, c.path.len, c.drafted, c.stream.finished, c.stream.emitted().len, c.stream.max_new);
         if (!st.shown_set or !c.drafted) {
             try p.depth.record(st.slot, c.rows, c.path.len, null);

@@ -80,6 +80,74 @@ test "late draft: default and sampled paths keep their immediate scheduling" {
     }
 }
 
+test "late draft: a draft whose pass runs waits for the next round; other work, a detach or a cancel drafts it first" {
+    const be = @import("backend.zig");
+    const Hook = struct {
+        var yes: bool = true;
+        var asked: usize = 0;
+        fn begun(_: *anyopaque, r: be.DraftRequest, _: bool) anyerror!bool {
+            try std.testing.expect(r.rows != null);
+            asked += 1;
+            return yes;
+        }
+        fn refuse(_: *anyopaque, _: []const be.DraftRequest) anyerror!void {
+            return error.InjectedDraftFailure;
+        }
+    };
+    var cfg = try config();
+    defer cfg.deinit(a);
+    var target: fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var backend = target.backend();
+    var vtable = backend.vtable.*;
+    vtable.draft_begun = Hook.begun;
+    backend.vtable = &vtable;
+    var clock: fake.FixedClock = .{};
+    var e = Engine.init(a, &cfg, backend, clock.clock());
+    defer e.deinit();
+    var s = try Stream.init(a, .{ .id = "held", .prompt = &.{ 3, 1, 4 }, .max_new = 400, .sampling = .{ .seed = 9, .temperature = 1, .top_k = 0, .top_p = 1 } });
+    defer s.deinit(a);
+    try e.addStream(&s);
+    var calls = target.drafts_calls;
+    try e.step();
+    try std.testing.expect(e.late.begun and target.drafts_calls == calls);
+    try e.settle();
+    calls += 1;
+    try std.testing.expect(!e.late.begun and e.late.request == null and target.drafts_calls == calls);
+    try e.step();
+    try e.step(); // drafts the first of the two
+    calls += 1;
+    try std.testing.expect(e.late.begun and target.drafts_calls == calls);
+    try std.testing.expect(e.detach(&s));
+    calls += 1;
+    try std.testing.expect(e.late.request == null and !e.late.begun and target.drafts_calls == calls);
+    try e.adopt(&s);
+    Hook.yes = false;
+    defer Hook.yes = true;
+    try e.step();
+    calls += 1;
+    try std.testing.expect(e.late.request == null and target.drafts_calls == calls);
+    Hook.yes = true;
+    try e.step();
+    // a held draft that fails where no error returns fails the next step, as one in its own round would
+    vtable.draft = Hook.refuse;
+    e.settleOrKeep();
+    try std.testing.expect(e.late.request == null and !e.late.begun);
+    try std.testing.expectError(error.InjectedDraftFailure, e.step());
+    vtable.draft = target.backend().vtable.draft;
+    // two live streams whose rounds take turns: neither is alone, so each drafts in its own round
+    cfg.family_streams = false;
+    var other = try Stream.init(a, .{ .id = "other", .prompt = &.{ 2, 7 }, .max_new = 40 });
+    defer other.deinit(a);
+    try e.addStream(&other);
+    const asked = Hook.asked;
+    try e.step();
+    try std.testing.expect(e.late.request == null and Hook.asked == asked);
+    e.discard(&other);
+    e.discard(&s);
+    try std.testing.expect(e.late.request == null);
+}
+
 test "late draft: retained rows own their bytes and an ask failure clears the request" {
     const State = @import("late_draft.zig").State;
     const be = @import("backend.zig");

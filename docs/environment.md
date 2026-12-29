@@ -762,6 +762,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PREPARED_VERIFY` | 0 or 1 |
 | `TF_DSV41_ROUND_GRAPH` | 0, 1 or split and gate separated by comma or space |
 | `TF_DSV41_ROUND_GRAPH_HEAD` | a whole count 1..4294967295 (default existing head) |
+| `TF_DSV41_GAP` | 0, 1 (all) or count, collect, shared_keep and spec_warm separated by comma or space (default 0), the same on every rank |
 | `TF_DSV41_SAMP_STATS` | split (statistics over every SM) or row (one CTA a row); unset or blank: split |
 | `TF_DSV41_PIECES_FLOOR` | 0 or 1 |
 | `TF_DSV41_SESSION_DISK_MIN` | a whole count 0..18446744073709551615 (default existing minimum) |

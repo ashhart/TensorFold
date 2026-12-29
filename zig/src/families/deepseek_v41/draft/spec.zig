@@ -293,6 +293,21 @@ pub const Spec = struct {
         return w.start == start and w.gen == s.gen[slot] and w.matched == false;
     }
 
+    /// Whether the begun pass already ingested `path` for `slot` at `start`.
+    pub fn matchesIngest(s: *const Spec, slot: u32, start: u64, path: []const u32) bool {
+        if (!s.begun or slot >= s.wins.len) return false;
+        const w = s.wins[slot] orelse return false;
+        if (w.start != start or w.gen != s.gen[slot] or path.len != w.accepted + 1) return false;
+        for (path, 0..) |r, i| if (r != i) return false;
+        return true;
+    }
+
+    /// The begun pass is `ask`'s alone, over the window at `start` whose commit keeps `path`: `take` will hit.
+    pub fn covers(s: *const Spec, start: u64, path: []const u32, ask: iface.Ask) bool {
+        if (s.n != 1 or !s.matchesIngest(ask.slot, start, path)) return false;
+        return std.meta.eql(s.wins[ask.slot].?.ask, ask);
+    }
+
     /// At the draft: the speculated proposals into `out` (caller's ask order) and true, or false; the speculation ends.
     pub fn take(s: *Spec, asks: []const iface.Ask, out: []iface.Proposal) bool {
         if (!s.live) return false;

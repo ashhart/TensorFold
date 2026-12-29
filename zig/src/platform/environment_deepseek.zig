@@ -57,6 +57,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_PREPARED_WRITE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
             .{ .name = "TF_DSV41_PREPARED_VERIFY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
             .{ .name = "TF_DSV41_ROUND_GRAPH", .scope = .dsv41, .kind = .word_set, .words = &.{ "split", "gate" }, .set_switch = true, .split = ", ", .trim = " \t", .forms = "0, 1 or split and gate separated by comma or space" },
+            .{ .name = "TF_DSV41_GAP", .scope = .dsv41, .kind = .word_set, .words = &.{ "count", "collect", "shared_keep", "spec_warm" }, .set_switch = true, .split = ", ", .trim = " \t", .forms = "0, 1 (all) or count, collect, shared_keep and spec_warm separated by comma or space (default 0), the same on every rank" },
             .{ .name = "TF_DSV41_ROUND_GRAPH_HEAD", .scope = .dsv41, .kind = .u32, .min = 1, .trim = " \t", .forms = "a whole count 1..4294967295 (default existing head)" },
             .{ .name = "TF_DSV41_SAMP_STATS", .scope = .dsv41, .kind = .word, .words = &.{ "split", "row" }, .fold = false, .forms = "split (statistics over every SM) or row (one CTA a row); unset or blank: split" },
             .{ .name = "TF_DSV41_PIECES_FLOOR", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },

@@ -11,6 +11,7 @@ const depth = @import("depth.zig");
 const calib = @import("calib.zig");
 const costs_mod = @import("costs.zig");
 const Policy = @import("policy.zig").Policy;
+const gap = @import("gap.zig");
 const spec_mod = @import("spec.zig");
 const first_mask = @import("lanes_first.zig");
 pub const max_block = 16;
@@ -21,6 +22,7 @@ pub const Options = struct {
     sib_rows: u32 = 4, // a sibling branch's rows at most (TF_DSV41_TREE_ROWS)
     dup: tree.Dup = .{}, // sibling pricing: TF_DSV41_TREE_DUP_MS a sibling, its pending row counted
     slots: u32 = 4, // streams at once
+    gap: gap.Settings = .{},
     spec: spec_mod.Settings = .{}, // the speculative pass (TF_DSV41_SPEC_DRAFT / _SPEC_NUCLEUS)
     draft_temp_scale: f64 = 1.0, // TF_DSV41_DRAFT_TEMP_SCALE: scale for draft proposal temperature
     draft_temp_adapt: bool = false, // TF_DSV41_DRAFT_TEMP_ADAPT: relax scale on high-confidence slots
@@ -53,6 +55,7 @@ pub const St = struct {
     ring_end: ?u64 = null, // the drafter holds the committed rows before this position (null: none yet)
     conf_ema: ?f64 = null, // running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT
     autoskip: @import("autoskip.zig").State = .{},
+    warmed: bool = false,
     window_open: bool = false,
     /// Node i of the held tree: the main chain's drafts, then each sibling's rows.
     pub fn nodes(st: *const St) u32 {
@@ -80,6 +83,8 @@ pub const Lanes = struct {
     draft_temp_adapt: bool = false,
     /// the speculative pass (null: off)
     spec: ?spec_mod.Spec = null,
+    /// TF_DSV41_GAP's counters (null: off, no clock read)
+    gap: ?gap.Rounds = null,
     /// each slot's stream state (null: free)
     by_slot: []?*St,
     retired: [16]bool = @splat(false),
@@ -101,7 +106,7 @@ pub const Lanes = struct {
         if (x.target.vtable.prompt_rows != null) return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces_rows else &vtable_rows };
         return .{ .ptr = x, .vtable = if (pieces) &vtable_pieces else &vtable };
     }
-    const vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .tree = heldTree, .held = heldChain, .release = release, .first_masked = firstMasked, .first_row = firstRow };
+    const vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .tree = heldTree, .held = heldChain, .release = release, .first_masked = firstMasked, .first_row = firstRow, .draft_begun = @import("lane_gap.zig").begun, .keep_before_draft = @import("lane_gap.zig").keepBeforeDraft };
     /// a target that runs prompts in pieces (iface.Target begin / piece / finish): the round planner may use them
     const vtable_pieces: be.Backend.VTable = blk: {
         var v = vtable;
@@ -130,6 +135,7 @@ pub const Lanes = struct {
     }
     /// The speculative pass's counts on stderr when it is on (the gates' and the server's line).
     pub fn reportSpec(x: *const Lanes) void {
+        if (x.gap) |*g| g.report();
         const sp = x.spec orelse return;
         var buf: [256]u8 = undefined;
         std.debug.print("dsv41 spec: {s}\n", .{sp.describe(&buf)});
@@ -163,7 +169,7 @@ pub const Lanes = struct {
     fn self(ptr: *anyopaque) *Lanes {
         return @ptrCast(@alignCast(ptr));
     }
-    fn get(x: *Lanes, s: *Stream) !*St {
+    pub fn get(x: *Lanes, s: *Stream) !*St {
         return x.streams.get(s) orelse error.UnknownStream;
     }
 
@@ -193,6 +199,7 @@ pub const Lanes = struct {
         }
         try x.settle();
         if (x.spec) |*sp| sp.forget(slot);
+        if (x.gap) |*g| g.forget(slot);
         x.pass.reset(slot);
         x.policy.depth.reset(slot);
         const ids = s.prompt();
@@ -234,6 +241,7 @@ pub const Lanes = struct {
         }
         try x.settle();
         if (x.spec) |*sp| sp.forget(slot);
+        if (x.gap) |*g| g.forget(slot);
         x.pass.reset(slot);
         x.policy.depth.reset(slot);
         x.target.admit(slot, s.max_new);
@@ -373,6 +381,7 @@ pub const Lanes = struct {
             if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
         }
         if (x.spec != null) x.armSpec(windows, segs);
+        if (x.gap) |*g| g.window(windows.len == 1);
         var began: ?i96 = null;
         if (x.autoskip == 1 and !x.autoskip_measured) began = std.Io.Clock.awake.now(std.Options.debug_io).nanoseconds;
         try x.target.window(segs, choices);
@@ -384,7 +393,7 @@ pub const Lanes = struct {
             st.len += w.rows();
             st.window_open = true;
         }
-        if (x.spec != null) try x.speculate(a, windows, segs, choices);
+        if (x.spec != null) try @import("lane_gap.zig").speculate(x, a, windows, segs, choices);
     }
 
     /// Before the window: arm the slots `speculate` would launch, so passes start from the device pick (Pass.arm).
@@ -410,7 +419,7 @@ pub const Lanes = struct {
     }
 
     /// The plain switch fired: every drafted window of the round was cut to the pending row alone.
-    fn plainRound(x: *Lanes, windows: []const be.Window) bool {
+    pub fn plainRound(x: *Lanes, windows: []const be.Window) bool {
         return x.opts.depth.plain_streams > 0 and windows.len >= x.opts.depth.plain_streams;
     }
 
@@ -424,50 +433,15 @@ pub const Lanes = struct {
 
     /// Collects a speculative pass still running (before any other pass, target or ingest work).
     pub fn settle(x: *Lanes) !void {
-        if (x.spec) |*sp| try sp.settle(x.pass);
+        const sp = if (x.spec) |*sp| sp else return;
+        const from = if (x.gap != null and sp.begun) gap.nowNs() else return sp.settle(x.pass);
+        try sp.settle(x.pass);
+        x.gap.?.collected(from);
     }
 
     pub fn dsparkTreeRound(st: *const St, w: be.Window, parents: ?[]const i32) bool {
         return st.n > 0 and w.held == 0 and @import("lanes_siblings.zig").nonChainParents(parents) and w.tokens.len <= st.nodes();
     }
-
-    /// After a window: the next round's pass for its DSpark windows (spec.zig), their kept rows ingested first.
-    fn speculate(x: *Lanes, a: Allocator, windows: []const be.Window, segs: []const iface.Segment, choices: []const []u32) !void {
-        const sp = &x.spec.?;
-        var nucleus = false;
-        for (windows) |w| nucleus = nucleus or spec_mod.isNucleus(w.stream.sampling);
-        if (!sp.speculateAllowed(nucleus)) return sp.clear();
-        if (x.plainRound(windows)) return sp.clear(); // the plain switch: this round drafted none, the next won't
-        const cands = try a.alloc(spec_mod.Candidate, windows.len);
-        const path_pool = try a.alloc([spec_mod.max_path]u32, windows.len);
-        var n: usize = 0;
-        for (windows, segs, choices) |w, g, c| {
-            const st = try x.get(w.stream);
-            if ((!dsparkRound(st, w, g.parents) and !dsparkTreeRound(st, w, g.parents)) or st.autoskip.blocks(x.autoskip, windows.len)) continue;
-            const ts = dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema);
-            if (g.parents) |ps| {
-                const wp = @import("lanes_siblings.zig").treeWinPath(g.tokens, ps, c, &path_pool[n]);
-                if (!@import("lane_ingest.zig").tapsReady(x, st.slot, wp)) continue;
-                cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = @intCast(wp.len - 1), .bonus = c[wp[wp.len - 1]], .sampling = g.sampling, .temp_scale = ts, .path = wp };
-            } else {
-                var acc: u32 = 0;
-                while (acc + 1 < g.tokens.len and g.tokens[acc + 1] == c[acc]) acc += 1;
-                cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = acc, .bonus = c[acc], .sampling = g.sampling, .temp_scale = ts };
-            }
-            n += 1;
-        }
-        const asks = sp.launch(cands[0..n]);
-        if (asks.len == 0) return;
-        const rows = try a.alloc(u32, lanes_max_rows);
-        for (rows, 0..) |*r, i| r.* = @intCast(i);
-        for (asks) |ask| {
-            const st = x.by_slot[ask.slot] orelse return error.UnknownStream;
-            try x.ingest(st, st.base, sp.winPath(ask.slot) orelse rows[0 .. ask.start - st.base]);
-        }
-        try sp.run(x.pass, x.opts.siblings > 0 and asks.len == 1);
-    }
-
-    const lanes_max_rows = 64;
 
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
         const x = self(ptr);
@@ -479,7 +453,7 @@ pub const Lanes = struct {
     }
 
     /// The plain switch: plain_streams or more streams decoding (past their prompts), so the round's windows are plain.
-    fn wideRound(x: *const Lanes) bool {
+    pub fn wideRound(x: *const Lanes) bool {
         const at = x.opts.depth.plain_streams;
         if (at == 0) return false;
         var n: usize = 0;
@@ -489,8 +463,14 @@ pub const Lanes = struct {
         return n >= at;
     }
 
+    /// The pass a request asks for: its pending token `anchor` at `at`, the keyed draft parameters there.
+    pub fn askOf(x: *const Lanes, st: *const St, r: be.DraftRequest, anchor: u32, at: u64) iface.Ask {
+        return .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema)) };
+    }
+
     fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const x = self(ptr);
+        @import("lane_gap.zig").drafting(x, requests);
         try x.settle();
         _ = x.scratch.reset(.retain_capacity);
         const a = x.scratch.allocator();
@@ -523,7 +503,9 @@ pub const Lanes = struct {
             if (r.position != at + 1) return error.PositionMismatch;
             const anchor = if (r.first) |f| x.value(f) else r.follow[r.follow.len - 1];
             // commit warm: the next window's pending row, before the pass
-            if (x.target.vtable.warm != null and n_row0 < row0.len) {
+            const warmed = st.warmed;
+            st.warmed = false;
+            if (!warmed and x.target.vtable.warm != null and n_row0 < row0.len) {
                 row0_ids[n_row0] = anchor;
                 row0[n_row0] = .{ .slot = st.slot, .start = at, .ids = row0_ids[n_row0..][0..1] };
                 n_row0 += 1;
@@ -533,7 +515,7 @@ pub const Lanes = struct {
             st.start = at;
             if (!asks_now) continue; // no drafts asked, or the plain switch: a round this wide drafts none
             if (n == x.opts.slots) return error.TooManySlots;
-            asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema)) };
+            asks[n] = x.askOf(st, r, anchor, at);
             whose[n] = st;
             req_s[n] = r.stream;
             depths[n] = r.depth;

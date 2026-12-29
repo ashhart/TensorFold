@@ -57,6 +57,8 @@ test {
     _ = @import("golden_test.zig");
     _ = spec;
     _ = @import("spec_test.zig");
+    _ = gap;
+    _ = @import("gap_test.zig");
     _ = lookup;
     _ = hybrid_spark;
     _ = @import("lookup_test.zig");
@@ -66,3 +68,5 @@ test {
     _ = @import("autoskip_lanes_test.zig");
     _ = tree_cal;
 }
+
+pub const gap = @import("gap.zig");

@@ -73,6 +73,7 @@ pub const DraftRequest = struct {
     lanes: ?*const Shape = null, // a tree of drafts to hold, each lane its parent's rank-r head token (depth unused)
     plan: ?*const @import("proposal_head.zig").Plan = null,
     ranks: bool = false, // also keep each chained level's best tokens (alternatives(), for grafts)
+    early_flush: bool = false, // held draft flushed by Engine.settle or shared_round.open before its next lone round
     pub fn heldDepth(r: DraftRequest, b: Backend) u32 {
         return if (b.proposals()) r.stream.proposal_depth orelse r.depth else r.depth;
     }
@@ -154,6 +155,10 @@ pub const Backend = struct {
         keep: *const fn (ptr: *anyopaque, windows: []const Window, paths: []const []const u32) anyerror!void,
         /// Absorb kept rows and hold drafts for the next round (one batch for a shared round).
         draft: *const fn (ptr: *anyopaque, requests: []const DraftRequest) anyerror!void,
+        /// True when a lone stream's pass for `r` runs already: `draft` may then wait for the next round or other work.
+        draft_begun: ?*const fn (ptr: *anyopaque, r: DraftRequest, timed: bool) anyerror!bool = null,
+        /// Optional predicate: whether a shared round's keep may overlap before draft (null: keep after draft).
+        keep_before_draft: ?*const fn (ptr: *anyopaque, windows: []const Window, paths: []const []const u32) bool = null,
         draft_capacity: ?*const fn (*anyopaque, *Stream) u32 = null, // current per-stream proposal capacity
         proposal_draft: ?*const fn (*anyopaque, []const DraftRequest) anyerror!void = null,
         clear_proposals: ?*const fn (*anyopaque, *Stream) void = null,
