@@ -482,31 +482,3 @@ test "DFlash2 stream and scratch accounting fit fixed ring geometry" {
     try std.testing.expectError(error.InvalidDraftBatch, dflash2.Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, 0));
     try std.testing.expectError(error.InvalidDraftBatch, dflash2.Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, dflash2.max_batch_streams + 1));
 }
-
-test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sampled or cleared lanes" {
-    const t = std.testing;
-    var d: dflash2.Drafter = .{ .gpa = t.allocator, .target = undefined, .loaded = undefined, .pipelines = undefined, .scratch = undefined, .step_ms = 0.75 };
-    defer d.contexts.deinit(t.allocator);
-    const iface = d.drafter();
-    const f = iface.facts();
-    try t.expect(f.fixed_block and f.chances and f.copy_first and f.batched and !f.plain_guard);
-    try t.expectEqual(@as(u32, w.block_size - 1), f.slack);
-    try t.expect(iface.vtable.chances != null and iface.vtable.clear_proposals != null);
-    var stream = try lanes.Stream.init(t.allocator, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 16 });
-    defer stream.deinit(t.allocator);
-    var lane: @import("dflash2_state.zig").Lane = .{ .k = undefined, .v = undefined, .held_len = 3, .probs_valid = true, .sampled = false };
-    lane.probs[0] = 0.8;
-    lane.probs[1] = 0.5;
-    lane.probs[2] = 0.5;
-    try d.contexts.put(t.allocator, &stream, lane);
-    var got: [3]f64 = undefined;
-    try t.expect(try iface.chances(&stream, &got));
-    try t.expectApproxEqAbs(@as(f64, 0.8), got[0], 1e-6);
-    try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
-    try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
-    d.contexts.getPtr(&stream).?.sampled = true;
-    try t.expect(!try iface.chances(&stream, &got));
-    d.contexts.getPtr(&stream).?.sampled = false;
-    iface.vtable.clear_proposals.?(&d, &stream);
-    try t.expect(!try iface.chances(&stream, &got));
-}

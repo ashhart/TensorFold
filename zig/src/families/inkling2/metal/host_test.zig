@@ -41,6 +41,7 @@ test {
     _ = @import("drafter_snap.zig");
     _ = @import("snapshot.zig");
     _ = @import("dflash2.zig");
+    _ = @import("dflash2_batch.zig");
     _ = @import("dflash2_batch_test.zig");
     _ = @import("dflash2_fast_test.zig");
     _ = @import("dflash2_state_test.zig");
