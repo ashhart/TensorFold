@@ -39,6 +39,7 @@ zig/kernels/cuda/experts.cu	fbad805cb9f2f1a4093bbee7d4ae7ab1b4e498773c3c8febde16
 zig/kernels/cuda/flashnext_attn.cu	52a807d0cb4704a13d52bf53fe7fa94857ba793e253549f504665bb9b58b827b	0	1.1.2 increments 235 (#1046), 239 (#1046), 243 (#1046), 249 (#1046); approved 20 Oct 2026
 zig/kernels/cuda/glm_glue_attn.cuh	daabfe78a2e747575aadc07bcee7324ab7e5fa43d2871fbba4b31aae82e9eccc	0	1.1.2 increments 118; approved 20 Oct 2026
 zig/kernels/cuda/glm_glue_latent.cuh	85682ea59a41a5d4f6e07ee209bc51084b67a7aca20bd4b2be8fd3bab42c20a8	0	1.1.2 increments 118; approved 20 Oct 2026
+zig/kernels/cuda/glm_ops.cu	b5cbcf632efb4e37dc20b754525a175971457ffc21b84d3f3b41fd8dc6e65a9c	0	#12422: GLM-5.4's loop kernels join from glm_loop.cuh; the 13 earlier kernels have the same SASS on sm_121
 zig/kernels/cuda/glm_quant.cu	e27379a4192be52f390ad28f678157d592989af45b69d31f830671b2c54ca028	0	1.1.2 increments 126; approved 20 Oct 2026
 zig/kernels/cuda/norms.cu	0af0d9452803066422640857acc8509872dffe5ee5c029c6084ea7b22ddf8da8	0	1.1.2 increments 215 (#1056); approved 20 Oct 2026
 zig/kernels/cuda/route_rows.cu	5a9e47faffde28ebeaae28c7e6543fe4eec0c22203899d981c16aa46fdf1e79f	0	1.1.2 increments 234 (#1046), 241 (#1046), 243 (#1046); approved 20 Oct 2026; #1440 moves its shared helpers to common/ (SASS unchanged); #11377: tf_route_topk seeds its pick at NE
