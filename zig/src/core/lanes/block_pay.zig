@@ -28,6 +28,12 @@ fn bar(added: f64, tokens: f64, waiting: f64) f64 {
     return added * tokens * waiting / 2;
 }
 
+/// Whether a shared stream asks for a block: with `room` for less than a whole one, only once a head draft landed.
+pub fn worthwhile(e: *const Engine, s: *const Stream, room: i64) bool {
+    if (e.cfg.shared_most == 0 or room > e.cfg.most_drafts) return true;
+    return if (s.depth) |state| state.reprobe.landed else false;
+}
+
 /// Whether the serial blocks of `counts` pay in a shared round.
 pub fn pay(e: *const Engine, plans: []const win.Plan, fixed: []const u32, probs: []const []const f64, neural: []const bool, counts: []const u32) bool {
     if (e.rule.k.hold_costs.len == 0) return true;
@@ -63,8 +69,9 @@ pub fn pay(e: *const Engine, plans: []const win.Plan, fixed: []const u32, probs:
 }
 
 /// Whether one stream's block of `drafts` pays while `waiting` streams, it among them, wait for its round.
-pub fn payAlone(e: *Engine, s: *Stream, drafts: i64, waiting: usize) !bool {
+pub fn payAlone(e: *Engine, s: *Stream, room: i64, drafts: i64, waiting: usize) !bool {
     if (e.cfg.shared_most == 0 or e.rule.k.hold_costs.len == 0 or waiting < 2 or drafts <= 0) return true;
+    if (!worthwhile(e, s, room)) return false;
     const context: f64 = @floatFromInt(s.cache_len);
     const n: f64 = @floatFromInt(drafts);
     const r: Round = .{ .rows = 1, .drafts = @intCast(drafts), .blocks = 1, .behind_rows = context, .behind_drafts = context * n, .behind_blocks = context };
