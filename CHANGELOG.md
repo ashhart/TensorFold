@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
+
 - **FITQ2 Metal Apex GEMV & 4-SG lookahead split-K reduce:** Speed up FITQ2 Metal GEMV and split-K reduction while preserving the exact base split-K schedule and 0-ULP output parity across all 16 codes.
 
 - **Qwen3.5 CPU RoPE:** Reuse per-row FP64 RoPE phases across query/KV heads and attention layers (#12078).
