@@ -353,10 +353,11 @@ inline void tf_fq2_moe_fq3p5_grp_impl(const device uchar* Wbase0, const device u
       !tf_fq2_moe_span_ok(d.s_off, ulong(a.n) * 4ul, a.s_bytes)) return;
   for (uint m = 0u; m < job.count; ++m) {
     const uint to = job.token_ids[m]; const ulong oo = ulong(job.out_slots[m]);
+    const ulong xr = (a.per_slot_x != 0u) ? oo : ulong(to);
     const bool okp = (a.split_k == 1u) ? tf_fq2_moe_span_ok(oo * a.n * yeb, ulong(a.n) * yeb, a.y_bytes)
         : tf_fq2_moe_span_ok((oo * split_k + sk) * a.n * 4ul, ulong(a.n) * 4ul, a.p_bytes);
     if (to >= a.rows || oo >= ulong(a.rows) * a.top_k ||
-        !tf_fq2_moe_span_ok(ulong(to) * a.k * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !okp) return;
+        !tf_fq2_moe_span_ok(xr * a.k * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !okp) return;
   }
   const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d); const device uint* W = reinterpret_cast<const device uint*>(wb); const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint n_tile = tg.x * 32u + sg * 8u + nt_local;
@@ -382,11 +383,12 @@ inline void tf_fq2_moe_fq3p5_grp_impl(const device uchar* Wbase0, const device u
     for (uint rr = 0u; rr < 4u; ++rr) tf_fq2_moe_fq3p5_dec_rr(rr, pm, c0, c1, c2, fa[rr], q[rr][0], q[rr][1], q[rr][2], q[rr][3]);
     for (uint m = 0u; m < BM; ++m) {
       if (m >= job.count) continue;
-      const device float* xr = X + ulong(job.token_ids[m]) * a.k + (tk << 4u);
-      const float4 x0 = x_al ? reinterpret_cast<const device float4*>(xr)[0] : tf_fq2_moe_ld_f4(xr);
-      const float4 x1 = x_al ? reinterpret_cast<const device float4*>(xr)[1] : tf_fq2_moe_ld_f4(xr + 4u);
-      const float4 x2 = x_al ? reinterpret_cast<const device float4*>(xr)[2] : tf_fq2_moe_ld_f4(xr + 8u);
-      const float4 x3 = x_al ? reinterpret_cast<const device float4*>(xr)[3] : tf_fq2_moe_ld_f4(xr + 12u);
+      const ulong xrow = (a.per_slot_x != 0u) ? ulong(job.out_slots[m]) : ulong(job.token_ids[m]);
+      const device float* xp = X + xrow * a.k + (tk << 4u);
+      const float4 x0 = x_al ? reinterpret_cast<const device float4*>(xp)[0] : tf_fq2_moe_ld_f4(xp);
+      const float4 x1 = x_al ? reinterpret_cast<const device float4*>(xp)[1] : tf_fq2_moe_ld_f4(xp + 4u);
+      const float4 x2 = x_al ? reinterpret_cast<const device float4*>(xp)[2] : tf_fq2_moe_ld_f4(xp + 8u);
+      const float4 x3 = x_al ? reinterpret_cast<const device float4*>(xp)[3] : tf_fq2_moe_ld_f4(xp + 12u);
       xs[m] += tf_fq2_moe_sum16(x0, x1, x2, x3);
 #pragma clang loop unroll(full)
       for (uint rr = 0u; rr < 4u; ++rr)
@@ -541,7 +543,12 @@ void tf_fitq2_moe_weighted_combine(const device float* Y_dn [[buffer(0)]], const
       !tf_fq2_moe_span_ok(ulong(row) * a.top_k * 4ul, ulong(a.top_k) * 4ul, a.wt_bytes) ||
       !tf_fq2_moe_span_ok(ulong(row) * a.top_k * a.n * 4ul, ulong(a.top_k) * a.n * 4ul, a.y_bytes)) return;
   float acc = 0.0f;
-  for (uint es = 0u; es < a.top_k; ++es) acc = fma(weights[row * a.top_k + es] * a.routed_scale, Y_dn[(ulong(row) * a.top_k + es) * a.n + col], acc);
+  for (uint es = 0u; es < a.top_k; ++es) {
+    const float rw = weights[row * a.top_k + es];
+    if (rw == 0.0f) continue;
+    const float w = rw * a.routed_scale;
+    if (w != 0.0f) acc = fma(w, Y_dn[(ulong(row) * a.top_k + es) * a.n + col], acc);
+  }
   tf_fq2_moe_store_y(out_hidden, ulong(gid), acc, a.out_f32);
 }
 
