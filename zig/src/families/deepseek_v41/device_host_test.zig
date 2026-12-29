@@ -141,8 +141,13 @@ test "plain_linear TP sharding: shards wide contiguous decode projections on 64-
         .abort = undefined,
     } };
     try t.expectEqual(@as(usize, 0), fg.plainShardCols(&f));
-    try t.expectEqual(@as(u64, 0), fg.plainShardScratchBytes(&f, 64));
+    try t.expectEqual(@as(u64, 0), fg.plainShardScratchBytes(&f, fg.plain_shard_max_rows));
     try widths.dense.put(t.allocator, "L1.engram.wkv", 0);
     try t.expectEqual(@as(usize, 12800), fg.plainShardCols(&f));
-    try t.expectEqual(@as(u64, 3 * 2 * 64 * 12800), fg.plainShardScratchBytes(&f, 64));
+    // 128-row eager prefill regression: boot reservation covers the full plain_shard_max_rows dispatch bound.
+    const pf128 = fg.plainShardPlan(2, 0, fg.plain_shard_max_rows, 25600, 6144, 25600).?;
+    const pf128_bytes: u64 = 3 * 2 * @as(u64, fg.plain_shard_max_rows) * @as(u64, pf128.n_part);
+    try t.expectEqual(pf128_bytes, fg.plainShardScratchBytes(&f, fg.plain_shard_max_rows));
+    try t.expectEqual(pf128_bytes, fg.plainShardScratchBytes(&f, 256));
+    try t.expect(fg.plainShardPlan(2, 0, fg.plain_shard_max_rows + 1, 25600, 6144, 25600) == null);
 }
