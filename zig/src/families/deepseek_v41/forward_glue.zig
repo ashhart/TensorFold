@@ -197,17 +197,16 @@ pub fn plainShardPlan(world: usize, rank: usize, m: usize, n: usize, kk: usize, 
 /// Per-rank columns for `f.send` / `f.gathered` when TP-sharded float `engram.wkv` is active (0 otherwise).
 pub fn plainShardCols(f: *const Forward) usize {
     const W = f.comm.world();
-    const h = f.engram orelse return 0;
     if (W <= 1) return 0;
     var has_plain = false;
     var nb: [32]u8 = undefined;
-    for (h.layer_ids) |L| {
+    for (0..f.cfg.layers) |L| if (f.cfg.isEngram(@intCast(L))) {
         const name = std.fmt.bufPrint(&nb, "L{d}.engram.wkv", .{L}) catch continue;
         if (f.widths.plain(name)) {
             has_plain = true;
             break;
         }
-    }
+    };
     if (!has_plain) return 0;
     const n: usize = (@as(usize, f.cfg.engram_max_ngram) + 1) * @as(usize, f.cfg.hidden);
     return if (n >= 8192 and @rem(n, W) == 0 and @rem(n / W, 64) == 0) n / W else 0;
