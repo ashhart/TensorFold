@@ -93,19 +93,33 @@ pub fn rewindPriority(s: *const pc.Store, marks: []const u32, endpoint: u32) ?u3
     return priority(marks, s.active_rewind_at);
 }
 
-/// A guarded reservation makes room for the endpoint and, with message starts, the rewind state; nothing else.
+/// With the fork rule, the learned shared-prefix fork mark: reserved under pressure alongside the endpoint.
+pub fn forkPriority(s: *const pc.Store, marks: []const u32, endpoint: u32) ?u32 {
+    if (!s.rules.fork or s.active_fork_at == 0 or s.active_fork_at == endpoint or s.active_fork_at == s.active_rewind_at) return null;
+    return priority(marks, s.active_fork_at);
+}
+
+/// A guarded reservation makes room for the endpoint, repeating rewind state and learned fork; nothing else.
 pub fn reserve(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, marks: []const u32, spans: []const modes.Span, endpoint: u32) void {
     if (s.reservation_guard != null) {
         const end = priority(marks, endpoint);
-        reserveOne(s, prompt, born, from, end, spans, 0);
-        const ahead = if (end) |at| newBytes(s, prompt, at, spans) else 0;
+        reserveOneCount(s, prompt, born, from, end, spans, 0, 0);
+        var ahead = if (end) |at| newBytes(s, prompt, at, spans) else 0;
+        var ahead_slots: usize = @intFromBool(ahead > 0);
         // Other rewind states are protected too, so clients asking in turn never evict each other's.
         const outer = s.reservation_guard.?;
         var keep: KeepRewinds = .{ .outer = outer };
         // exact: whatever either guard needs stays, even beside a deeper needed copy (only ever protects more).
         s.reservation_guard = .{ .ctx = &keep, .needed = KeepRewinds.needed, .exact = true, .promised = outer.promised };
         defer s.reservation_guard = outer;
-        reserveOne(s, prompt, born, from, rewindPriority(s, marks, endpoint), spans, ahead);
+        const rw = rewindPriority(s, marks, endpoint);
+        reserveOneCount(s, prompt, born, from, rw, spans, ahead, ahead_slots);
+        if (rw) |at| {
+            const b = newBytes(s, prompt, at, spans);
+            ahead += b;
+            ahead_slots += @intFromBool(b > 0);
+        }
+        reserveOneCount(s, prompt, born, from, forkPriority(s, marks, endpoint), spans, ahead, ahead_slots);
         return;
     }
     var need: u64 = 0;
@@ -131,11 +145,11 @@ const KeepRewinds = struct {
     }
 };
 
-/// Evict for one guarded priority state at `at` (null: none), after `ahead` bytes an earlier priority state takes.
-fn reserveOne(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, place: ?u32, spans: []const modes.Span, ahead: u64) void {
+/// Evict for one guarded priority state at `at` (null: none), after `ahead` bytes and `ahead_slots` earlier states.
+fn reserveOneCount(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, place: ?u32, spans: []const modes.Span, ahead: u64, ahead_slots: usize) void {
     const at = place orelse return;
     if (exists(s, prompt, at, spans)) return;
-    makeRoom(s, prompt, born, from, .{ .bytes = s.family.vtable.bytes(s.family.ptr, at) + ahead, .slots = if (ahead > 0) 2 else 1 }, reclaimable(s, from, prompt, born));
+    makeRoom(s, prompt, born, from, .{ .bytes = s.family.vtable.bytes(s.family.ptr, at) + ahead, .slots = ahead_slots + 1 }, reclaimable(s, from, prompt, born));
 }
 
 fn makeRoom(s: *pc.Store, prompt: []const u32, born: u32, from: ?*pc.Entry, need: Room, credit: Room) void {
@@ -225,8 +239,10 @@ pub fn fitting(s: *pc.Store, a: std.mem.Allocator, prompt: []const u32, marks: [
     if (end) |at| try admit(s, a, &out, &room, prompt, at, spans);
     const rewind = rewindPriority(s, marks, endpoint); // with message starts: the next question's state
     if (rewind) |at| try admit(s, a, &out, &room, prompt, at, spans);
+    const fork = forkPriority(s, marks, endpoint); // with fork: the shared prefix this prompt parted at
+    if (fork) |at| try admit(s, a, &out, &room, prompt, at, spans);
     for ([_]bool{ false, true }) |rungs| for (marks) |at| { // ladder checkpoints take only what every other mark leaves
-        if (end == at or rewind == at or @import("prompt_intermediate.zig").is(s.rules, prompt.len, at) != rungs) continue;
+        if (end == at or rewind == at or fork == at or @import("prompt_intermediate.zig").is(s.rules, prompt.len, at) != rungs) continue;
         try admit(s, a, &out, &room, prompt, at, spans);
     };
     const fitted = try out.toOwnedSlice(a);
