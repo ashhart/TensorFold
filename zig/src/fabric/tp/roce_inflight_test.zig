@@ -120,3 +120,24 @@ test "the THP enabled file names the mode in force, and only never means no huge
     try std.testing.expect(!rv.thpEnabledFrom("madvise [never]"));
     try std.testing.expect(rv.thpEnabledFrom("always madvise never")); // malformed: the advice is attempted as before
 }
+
+test "two verbs rails post one flag for small gathers and two above 4 KiB" {
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
+    defer std.testing.allocator.free(region);
+    Fake.region = region;
+    Fake.slot_bytes = slot;
+    Fake.reset(1);
+    var hw: fake.Hw = .{};
+    var w = hw.wire(region);
+    w.small_single = true;
+    try w.post(1, 1, 16);
+    try w.post(0, 2, 4096);
+    try std.testing.expectEqual(2, w.hcas[0].posts.load(.acquire));
+    try std.testing.expectEqual(0, w.hcas[1].posts.load(.acquire));
+    try w.post(1, 3, 4112);
+    try std.testing.expectEqual(3, w.hcas[0].posts.load(.acquire));
+    try std.testing.expectEqual(1, w.hcas[1].posts.load(.acquire));
+    try std.testing.expectEqual(8224, w.inflight());
+    while (w.inflight() > 0) try w.reap();
+    try std.testing.expectEqual(0, Fake.inflight);
+}

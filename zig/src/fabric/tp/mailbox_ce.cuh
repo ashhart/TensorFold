@@ -319,7 +319,7 @@ struct RoceArgs {
     uint32_t rank;
     uint32_t mode;
     uint32_t n_hca;
-    uint32_t opts;  // TF_TP_ROCE_FAST: bit 0 fast, bits 8-15 pollers a flag, bits 16-31 start stagger ns; 0: classic
+    uint32_t opts;  // TF_TP_ROCE_FAST: bit 0 fast, bit 1 adaptive verbs, bits 8-15 pollers a flag, bits 16-31 start stagger ns; 0: classic
     // gather only (nullptr: every shard is nbytes): lens[r] = rank r's bytes, padded to 16 on the wire
     const int32_t *lens;
     uint64_t chunk;  // chunked gathers: this op's offset into each shard (at most a slot of each from there; else 0)
@@ -353,6 +353,7 @@ __device__ __forceinline__ uint64_t roce_part(const RoceArgs &a, uint64_t shard,
 
 // Present in images whose RoceArgs carry ``chunk`` (roce.zig refuses TF_TP_ROCE_CHUNKED_KB without it); never launched.
 extern "C" __global__ void tp_roce_chunk_abi() {}
+extern "C" __global__ void tp_roce_single_4k_abi() {}
 
 extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
     __shared__ uint32_t s_head[2];  // poison, seq
@@ -424,13 +425,16 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
                         var ? roce_span(a, mine) : a.nbytes, index, stride);
     }
 
-    // 2. every HCA's flag for this slot; fast: poller k of HCA h is thread 32 k + h, started k x stagger ns late
+    // 2. every active HCA's flag for this slot (single HCA when peer padded <= 4 KiB, matching roce_guard.activeHcas)
+    constexpr uint64_t kRoceSingleHcaBytes = 4096u;
+    const uint64_t their_padded = var ? (theirs < 16u ? 16u : (theirs + 15u) & ~uint64_t(15u)) : padded;
+    const uint32_t wait_hca = ((a.opts & 2u) != 0u && a.n_hca == 2u && their_padded <= kRoceSingleHcaBytes) ? 1u : a.n_hca;
     const uint32_t pollers = (a.opts >> 8) & 0xffu;
     const uint32_t stagger_ns = a.opts >> 16;
     if (fast) {
         const uint32_t lane = tid & 31u;
         const uint32_t k = tid >> 5;
-        if (lane < a.n_hca && k < (pollers == 0u ? 1u : pollers)) {
+        if (lane < wait_hca && k < (pollers == 0u ? 1u : pollers)) {
             if (k > 0u && stagger_ns != 0u) {
                 __nanosleep(k * stagger_ns);
             }
@@ -442,7 +446,7 @@ extern "C" __global__ void __launch_bounds__(512) tp_roce(RoceArgs a) {
             }
         }
     } else if (tid == 0) {
-        for (uint32_t h = 0; h < a.n_hca; h++) {
+        for (uint32_t h = 0; h < wait_hca; h++) {
             uint32_t seen = 0u, why = 0u, waited = 0u;
             if (!wait_flag(a.flags + (slot * kRoceHcas + h) * kFlagStride, seq, a.ctrl + kRoceAbort, a.timeout_ns, &seen,
                            &why, &waited)) {

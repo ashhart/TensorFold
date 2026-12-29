@@ -184,6 +184,7 @@ pub fn scanPorts(v: *const Verbs, out: []Port) usize {
 }
 
 pub const VerbsWire = struct {
+    small_single: bool = false,
     v: Verbs,
     hcas: [max_hcas]Hca = undefined,
     n_hca: u32 = 0,
@@ -332,7 +333,7 @@ pub const VerbsWire = struct {
     }
 
     pub fn record(w: *const VerbsWire) Record {
-        var r: Record = .{ .n_hca = w.n_hca, .region = @intFromPtr(w.region.ptr), .slot_bytes = w.slot_bytes, .region_len = w.region.len };
+        var r: Record = .{ .magic = if (w.small_single and w.n_hca == 2) record_magic + 1 else record_magic, .n_hca = w.n_hca, .region = @intFromPtr(w.region.ptr), .slot_bytes = w.slot_bytes, .region_len = w.region.len };
         for (w.hcas[0..w.n_hca], 0..) |h, i| {
             r.rkey[i] = h.mr.rkey;
             r.lid[i] = h.lid;
@@ -345,7 +346,7 @@ pub const VerbsWire = struct {
 
     /// The peer HCA for each of ours: the same IPv4 /24 (functions pair by subnet, names may differ), else position.
     pub fn pairing(mine: Record, peer: Record) ![max_hcas]u32 {
-        if (peer.magic != record_magic) return error.BadRecord;
+        if (peer.magic != mine.magic) return error.BadRecord;
         if (peer.n_hca != mine.n_hca or peer.slot_bytes != mine.slot_bytes or peer.region_len != mine.region_len) return error.BadRecord;
         var out: [max_hcas]u32 = undefined;
         for (0..mine.n_hca) |i| {
@@ -377,13 +378,14 @@ pub const VerbsWire = struct {
         }
     }
 
-    /// Slot `slot`'s first `padded` bytes to the peer, striped over the HCAs, each stripe's `seq` flag on the same QP.
+    /// Optional single-HCA small gathers. Each active stripe posts its data and then its flag on the same QP.
     pub fn post(w: *VerbsWire, slot: u32, seq: u32, padded: u32) !void {
+        const active_hca = if (w.small_single) guard.activeHcas(w.n_hca, padded) else w.n_hca;
         var plan: [max_hcas]guard.Stripe = undefined;
-        try guard.stripes(w.regionLayout(), w.n_hca, slot, padded, &plan);
+        try guard.stripes(w.regionLayout(), active_hca, slot, padded, &plan);
         while (w.inflight() + padded > max_inflight) try w.reapWait();
         var seq_copy = seq;
-        for (w.hcas[0..w.n_hca], plan[0..w.n_hca], 0..) |*h, s, i| {
+        for (w.hcas[0..active_hca], plan[0..active_hca], 0..) |*h, s, i| {
             while (h.outstanding >= ring_len) try w.reapHca(h);
             var flag_sge: abi.Sge = .{ .addr = @intFromPtr(&seq_copy), .length = 4, .lkey = 0 };
             var flag_wr: abi.SendWr = .{ .wr_id = seq, .sg_list = @ptrCast(&flag_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = abi.send_signaled | abi.send_inline, .remote_addr = w.peer_region + s.flag, .rkey = w.peer_rkey[i] };
@@ -471,6 +473,9 @@ test "HCA lists parse and subnets pair the functions" {
     try std.testing.expectEqual(@as(u32, 1), p[0]);
     try std.testing.expectEqual(@as(u32, 0), p[1]);
     try std.testing.expect(ipv4Mapped(sub100));
+    b.magic = record_magic + 1;
+    try std.testing.expectError(error.BadRecord, VerbsWire.pairing(a, b));
+    b.magic = a.magic;
     b.n_hca = 1;
     try std.testing.expectError(error.BadRecord, VerbsWire.pairing(a, b));
     b.n_hca = 2;

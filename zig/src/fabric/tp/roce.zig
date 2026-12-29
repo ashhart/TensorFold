@@ -65,6 +65,7 @@ pub const WireKind = enum {
 };
 
 pub const Options = struct {
+    small_single: bool = false,
     wire: WireKind = .verbs,
     hcas: []const rv.HcaSpec = &.{},
     traffic_class: u8 = 0,
@@ -97,6 +98,16 @@ const Wire = union(WireKind) {
             .verbs => |*v| try v.reap(),
             .shm => {},
         }
+    }
+
+    fn adaptive(w: *const Wire) bool {
+        return w.* == .verbs and w.verbs.small_single and w.hcas() == 2;
+    }
+
+    fn waitHcas(w: *const Wire, peer_bytes: usize) u32 {
+        if (!w.adaptive()) return w.hcas();
+        const padded = @max(16, std.mem.alignForward(usize, peer_bytes, 16));
+        return guard.activeHcas(w.hcas(), @intCast(padded));
     }
 
     fn hcas(w: *const Wire) u32 {
@@ -200,6 +211,7 @@ pub const Roce = struct {
                 errdefer posix.munmap(r.mapping);
                 try rv.prepareRegion(r.mapping);
                 r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, r.region, .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes }, o.traffic_class) };
+                r.wire.verbs.small_single = o.small_single;
             },
             .shm => {
                 r.mapping = try shm.sharedPair(b, len);
@@ -240,6 +252,13 @@ pub const Roce = struct {
         try r.state.?.fill8(0, null);
         r.module = try cuda.Module.load(d, image);
         r.func = try r.module.?.function("tp_roce");
+        // Old images would wait for a second flag that small two-HCA verbs posts no longer send.
+        if (r.wire.adaptive()) {
+            _ = r.module.?.function("tp_roce_single_4k_abi") catch {
+                r.closeDevice();
+                return false;
+            };
+        }
         r.chunk_abi = if (r.module.?.function("tp_roce_chunk_abi")) |_| true else |_| false;
         return true;
     }
@@ -406,7 +425,7 @@ pub const Roce = struct {
             .rank = r.me,
             .mode = @backingInt(mode),
             .n_hca = r.wire.hcas(),
-            .opts = r.fast,
+            .opts = r.fast | (if (r.wire.adaptive()) @as(u32, 2) else 0),
             .lens = lens,
             .chunk = chunk,
         };
@@ -505,7 +524,7 @@ pub const Roce = struct {
         r.word(w_seq).store(seq, .release);
         @memcpy(out[r.me * n + off ..][0..mine], in[off..][0..mine]);
         const t0 = sock.nowNs();
-        for (0..r.wire.hcas()) |h| {
+        for (0..r.wire.waitHcas(theirs)) |h| {
             const flag: *std.atomic.Value(u32) = @ptrCast(@alignCast(r.region[flag_off + (slot * 2 + h) * flag_stride ..].ptr));
             while (flag.load(.acquire) != seq) {
                 if (r.word(w_abort).load(.monotonic) != 0) return error.Aborted;
@@ -553,4 +572,20 @@ test "roce launch: a failed or poisoned transport refuses new launches instead o
     r.word(w_proxy_failed).store(0, .release);
     r.aborted.store(true, .release);
     try t.expectError(error.Aborted, r.allGatherBytes(0, 0, 4, null));
+}
+
+test "two verbs rails wait for flags according to the peer length, shared memory keeps every stripe" {
+    var v: Wire = .{ .verbs = undefined };
+    v.verbs.n_hca = 2;
+    v.verbs.small_single = false;
+    try std.testing.expectEqual(2, v.waitHcas(16));
+    v.verbs.small_single = true;
+    for ([_]usize{ 0, 1, 4081, 4096, 4097, 10240 }, [_]u32{ 1, 1, 1, 1, 2, 2 }) |size, count| {
+        try std.testing.expectEqual(count, v.waitHcas(size));
+    }
+    v.verbs.n_hca = 1;
+    try std.testing.expectEqual(1, v.waitHcas(4097));
+    var m: Wire = .{ .shm = undefined };
+    m.shm.stripes = 2;
+    try std.testing.expectEqual(2, m.waitHcas(16));
 }

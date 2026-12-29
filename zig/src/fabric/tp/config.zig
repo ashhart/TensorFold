@@ -72,6 +72,7 @@ pub const Config = struct {
     roce_tc: u8 = 0,
     /// TF_TP_ROCE_FAST as the RoCE kernel's `opts` word: bit 0 on, bits 8-15 pollers, bits 16-31 stagger ns (local).
     roce_fast: u32 = 0,
+    roce_small_single: bool = false,
     /// TF_TP_ROCE_BLOCKS: the largest RoCE grid, a power of two 1..16; launch shape only, the bytes are the same.
     roce_blocks: u32 = 16,
     /// TF_TP_ROCE_CPU: pin the proxy thread (it busy-spins one core between exchanges; auto: highest cpu_capacity).
@@ -149,6 +150,7 @@ pub const Config = struct {
         c.link = get("TF_TP_LINK");
         c.roce_hcas = try int(u8, get, "TF_TP_ROCE_HCAS", 2, 1, 2);
         c.roce_tc = try int(u8, get, "TF_TP_ROCE_TC", try int(u8, get, "NCCL_IB_TC", 0, 0, 255), 0, 255);
+        c.roce_small_single = try int(u8, get, "TF_TP_ROCE_SMALL_SINGLE", 0, 0, 1) == 1;
         if (try int(u8, get, "TF_TP_ROCE_FAST", 0, 0, 1) == 1) {
             const pollers = try int(u32, get, "TF_TP_ROCE_POLLERS", 1, 1, 8);
             const stagger = try int(u32, get, "TF_TP_ROCE_STAGGER_NS", 150, 0, 65535);
@@ -414,6 +416,12 @@ test "the plan link's spin and pin, the RoCE grid cap" {
     try std.testing.expectEqual(@as(u64, 200 * 1000), s.plan_spin_ns);
     try std.testing.expect(s.plan_pin == null);
     Fake.pairs = &.{.{ "TF_TP_PLAN_LINK", "udp" }};
+    try std.testing.expectError(error.BadSetting, Config.parse(&Fake.get));
+    Fake.pairs = &.{};
+    try std.testing.expect(!(try Config.parse(&Fake.get)).roce_small_single);
+    Fake.pairs = &.{.{ "TF_TP_ROCE_SMALL_SINGLE", "1" }};
+    try std.testing.expect((try Config.parse(&Fake.get)).roce_small_single);
+    Fake.pairs = &.{.{ "TF_TP_ROCE_SMALL_SINGLE", "2" }};
     try std.testing.expectError(error.BadSetting, Config.parse(&Fake.get));
     Fake.pairs = &.{}; // the RoCE grid cap: 16 unset, powers of two only
     try std.testing.expectEqual(@as(u32, 16), (try Config.parse(&Fake.get)).roce_blocks);

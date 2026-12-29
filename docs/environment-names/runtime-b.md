@@ -210,6 +210,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_TP_ROCE_POLLERS` | release, tool, test | other |
 | `TF_TP_ROCE_RELAY` | release, tool, test | other |
 | `TF_TP_ROCE_RELAY_MAX_KB` | release, tool, test | other |
+| `TF_TP_ROCE_SMALL_SINGLE` | release, tool, test | other |
 | `TF_TP_ROCE_STAGGER_NS` | release, tool, test | other |
 | `TF_TP_ROCE_TC` | release, tool, test | other |
 | `TF_TP_ROCE_WIRE` | release, tool, test | other |
