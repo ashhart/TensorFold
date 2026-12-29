@@ -35,8 +35,10 @@ fn start(a: Allocator, slot: *?*Work, model: anytype, history: anytype, tokens: 
         index = i;
     };
     const ple = model.layers[index orelse return null].ple.?;
-    const input = (try promptEmbedding(model.weights, model.embedding, c.hidden, problem)) orelse return null;
     const table = (try model.weights.mappedPle(ple.table, width)) orelse return null;
+    // BF16 tables keep the stock gather: no workspace, no token IDs.
+    if (table.is_bf16) return null;
+    const input = (try promptEmbedding(model.weights, model.embedding, c.hidden, problem)) orelse return null;
     if (slot.* == null) slot.* = try Work.create(a);
     const work = slot.*.?;
     const ids = work.ids[0 .. tokens.len * heads];
@@ -243,4 +245,70 @@ test "Qwen4 PLE read-ahead: CUDA prompt job preserves every selected BF16 value 
     try t.expectError(error.Qwen4LookupShape, w.prepare("layer.ple", table, input, &tokens, ids, .{}, true));
     table.rows_per_shard += 1;
     try t.expectError(error.Qwen4MoeTableShardShape, w.prepare("layer.ple", table, input, &tokens, ids, .{}, true));
+}
+
+test "Qwen4 PLE read-ahead: a BF16 PLE table allocates no staging worker" {
+    const t = std.testing;
+    const a = t.allocator;
+    const embeds = try a.alloc(u8, 64 * dim * 2);
+    defer a.free(embeds);
+    const shard = try a.alloc(u8, 64 * width * 2);
+    defer a.free(shard);
+    const Fake = struct {
+        const Weights = struct {
+            shards: []const []const u8,
+            embed: lookup.CachedEmbed,
+            is_bf16: bool,
+            reader: struct {
+                lazy: bool = false,
+                pub fn outline(_: @This(), _: []const u8) !struct { rank: usize, shape: [2]usize, dtype: enum { bf16 }, bytes: []const u8 } {
+                    return error.Unexpected;
+                }
+            } = .{},
+            input: struct { buffer: ?*u8 = null, mapped: ?*u8 = null } = .{},
+            embed_cache: struct {
+                e: lookup.CachedEmbed,
+                pub fn get(c: @This(), _: []const u8) ?lookup.CachedEmbed {
+                    return c.e;
+                }
+            },
+            c: struct {
+                quant: struct {
+                    pub fn of(_: @This(), _: []const u8, _: *cfg.Problem) !struct { format: enum { bf16 } } {
+                        return error.Unexpected;
+                    }
+                } = .{},
+            } = .{},
+            pub fn mappedPle(w: *const @This(), _: []const u8, cols: usize) !?lookup.CachedPle {
+                return .{ .shards = w.shards, .rows_per_shard = 64, .cols = cols, .is_bf16 = w.is_bf16, .fp8_lut = @splat(0) };
+            }
+        };
+        const Layer = struct { ple: ?struct { table: []const u8, policy: u8 } };
+        const History = struct {
+            pub fn ids(_: *const @This(), _: u8, _: usize, _: []const u32, out: []usize) !void {
+                @memset(out, 0);
+            }
+        };
+    };
+    const shards = [_][]const u8{shard};
+    const embed: lookup.CachedEmbed = .{ .bytes = embeds, .rows = 64, .cols = dim };
+    var model = .{
+        .c = .{ .ngram = 3, .hidden = @as(usize, dim), .ple_dim = @as(usize, dim), .ngram_heads = @as(usize, heads / 2) },
+        .layers = @as([]const Fake.Layer, &.{.{ .ple = .{ .table = "layer.ple", .policy = 0 } }}),
+        .weights = Fake.Weights{ .shards = &shards, .embed = embed, .is_bf16 = true, .embed_cache = .{ .e = embed } },
+        .embedding = "embed",
+    };
+    const history: Fake.History = .{};
+    const tokens: [256]u32 = @splat(0);
+    var problem: cfg.Problem = .{};
+    var slot: ?*Work = null;
+    defer if (slot) |w| w.destroy();
+    // expect, not expectEqual: a failure would print the whole 16 MiB workspace.
+    try t.expect((start(a, &slot, &model, &history, &tokens, &problem) catch null) == null);
+    try t.expect(slot == null);
+    // The FP8 control on the same fake does allocate and stage.
+    model.weights.is_bf16 = false;
+    const work = (try start(a, &slot, &model, &history, &tokens, &problem)).?;
+    work.release();
+    try t.expect(slot != null);
 }
