@@ -99,6 +99,8 @@ fn countedAtFinish(stepped: bool) !void {
         mutex: std.Io.Mutex = .init,
         done: ?Reason = null,
         running_at_finish: usize = 0,
+        streams_at_finish: usize = 0,
+        generated_at_finish: u64 = 0,
         fill_at_finish: bool = false,
 
         fn event(ctx: *anyopaque, _: Id, e: *const Event) void {
@@ -108,8 +110,11 @@ fn countedAtFinish(stepped: bool) !void {
             switch (e.*) {
                 .finished => |f| {
                     var status: api.Status = .{};
-                    w.engine.status(&status, &.{});
+                    var contexts: [2]u32 = undefined;
+                    w.engine.status(&status, &contexts);
                     w.running_at_finish = status.running;
+                    w.streams_at_finish = status.streams;
+                    w.generated_at_finish = status.generation_tokens;
                     w.fill_at_finish = status.fill_tokens_left != null;
                     w.done = f.reason;
                 },
@@ -143,6 +148,8 @@ fn countedAtFinish(stepped: bool) !void {
     second.engine.cancel(1);
     try std.testing.expectEqual(Reason.cancelled, second.wait());
     try std.testing.expectEqual(@as(usize, 0), second.running_at_finish); // a cancelled reply left before the event too
+    try std.testing.expectEqual(@as(usize, 0), second.streams_at_finish); // with its context and its tokens
+    try std.testing.expectEqual(@as(u64, 0), second.generated_at_finish);
 
     var third: Watch = .{ .engine = host.engine() };
     const filling: Request = .{ .prompt = &.{ cancel_word, 2, 3, 4 }, .max_tokens = 4 };
