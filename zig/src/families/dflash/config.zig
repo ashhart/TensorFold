@@ -1,5 +1,7 @@
 //! DFlash2 is a separate GQA contract (five layers over the 27B's taps, six over Ornith's eight), not the target's.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadDraftConfig);
 pub const repository = "z-lab/Qwen3.8-27B-DFlash2";
 pub const max_taps = 8;
 /// The 27B drafter's taps (five); `tap_count` says how many of a config's `taps` are in use.
@@ -145,26 +147,16 @@ pub const Config = struct {
         if (!std.meta.eql(c, pinned)) return error.NotStockDFlash2;
     }
 };
-fn object(v: std.json.Value) !std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadDraftConfig;
-}
+const object = cf.object;
 fn integer(o: std.json.ObjectMap, name: []const u8) !u32 {
-    const v = o.get(name) orelse return error.BadDraftConfig;
-    if (v != .integer or v.integer < 0 or v.integer > std.math.maxInt(u32)) return error.BadDraftConfig;
-    return @intCast(v.integer);
+    return cf.int(u32, o, name, .{});
 }
 fn number(o: std.json.ObjectMap, name: []const u8) !f64 {
-    const v = o.get(name) orelse return error.BadDraftConfig;
-    const value: f64 = switch (v) {
-        .integer => |n| @floatFromInt(n),
-        .float => |n| n,
-        else => return error.BadDraftConfig,
-    };
+    const value = try cf.floatField(o, name);
     return if (std.math.isFinite(value)) value else error.BadDraftConfig;
 }
 fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) !void {
-    const v = o.get(name) orelse return error.BadDraftConfig;
-    if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.BadDraftConfig;
+    if (!std.mem.eql(u8, try cf.string(o, name), wanted)) return error.BadDraftConfig;
 }
 /// The admitted parent a drafter's config is read against: its layer count is the one the config must name.
 pub const Target = struct { layers: u32, required_block: ?u32 = null };
