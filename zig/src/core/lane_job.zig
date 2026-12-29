@@ -44,6 +44,7 @@ pub const Job = struct {
     scoped: ?*@import("handover_stores.zig").Slot = null, // #2349: its handover scope's store, held while it runs
     handover_refused: bool = false, // #2349: its handed-over state failed to restore; nothing of a fresh prefill goes out
     fork_mark: bool = false,
+    fork: pc.forks.Mark = .{}, // admitted learned fork mark and key, applied when this job saves
     marks: []const u32 = &.{}, // where the pass keeps states (gpa-owned)
     frame: u32 = 0, // exact family frame, before its compact cache-word hash
     key: []u32 = &.{}, // the request's cache key with its image frame in the first word (gpa-owned); empty: its own

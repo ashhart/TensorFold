@@ -95,7 +95,7 @@ pub fn rewindPriority(s: *const pc.Store, marks: []const u32, endpoint: u32) ?u3
 
 /// With the fork rule, the learned shared-prefix fork mark: reserved under pressure alongside the endpoint.
 pub fn forkPriority(s: *const pc.Store, marks: []const u32, endpoint: u32) ?u32 {
-    if (!s.rules.fork or s.active_fork_at == 0 or s.active_fork_at == endpoint or s.active_fork_at == s.active_rewind_at) return null;
+    if (!s.rules.fork or s.active_fork_at == 0 or s.active_fork_at == endpoint or rewindPriority(s, marks, endpoint) == s.active_fork_at) return null;
     return priority(marks, s.active_fork_at);
 }
 
