@@ -6,6 +6,8 @@ const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snapshot.zig");
 const topk_mod = @import("cuda_topk.zig");
 const tree_mod = @import("cuda_tree.zig");
+const shared_trees = @import("cuda_shared_trees.zig");
+const windows_mod = @import("cuda_windows.zig");
 const vis_mod = @import("cuda_vision.zig");
 const prefill_mod = @import("cuda_prefill.zig");
 const pair_mod = @import("cuda_df2_pair.zig");
@@ -32,7 +34,9 @@ pub const Lane = struct {
     held_parents: [max_draft_held]i32 = @splat(-1),
     held_count: usize = 0,
     held_is_tree: bool = false,
+    ranks: shared_trees.Ranks = .{},
     last_was_tree: bool = false,
+    last_parents: [tree_mod.max_tree_rows]i32 = undefined, // the last tree's row parents, for its kept path's ranks
     last_row_off: u32 = 0,
     last_wrote_taps: bool = false,
     kept_applied: bool = true,
@@ -112,10 +116,14 @@ pub const MuseGlimmer = struct {
     pub fn backend(x: *MuseGlimmer) be.Backend {
         return .{
             .ptr = x,
-            .vtable = &vtable,
+            .vtable = if (x.sharesTrees()) &tree_vtable else &vtable,
             .chunk_invariant = true,
             .keep_full_lone = x.engine.drafter != null,
         };
+    }
+
+    pub fn sharesTrees(x: *const MuseGlimmer) bool {
+        return shared_trees.supported(x.engine);
     }
 
     pub fn windowCap(x: *const MuseGlimmer) usize {
@@ -135,7 +143,8 @@ pub const MuseGlimmer = struct {
             .copy_match = 6,
             .first_copy_rows = first_copy,
             .shared_copy_ramp = true,
-            .shared_trees = false,
+            .shared_trees = x.sharesTrees(),
+            .shared_tree_chances = x.sharesTrees(),
             .exact_width = @intCast(win_cap),
             .gpu_tokens = false,
             .hidden_rows = true,
@@ -175,6 +184,7 @@ pub const MuseGlimmer = struct {
         .release = release,
         .reports_fill = true,
     };
+    const tree_vtable = shared_trees.withChances(MuseGlimmer, vtable);
 
     fn self(ptr: *anyopaque) *MuseGlimmer {
         return @ptrCast(@alignCast(ptr));
@@ -442,39 +452,26 @@ pub const MuseGlimmer = struct {
         const x = self(ptr);
         const chains = try x.gpa.alloc(fwd.Chain, windows.len);
         defer x.gpa.free(chains);
-        var total: usize = 0;
-        if (windows.len != out.len) return error.BadWindow;
-        const is_tree = (windows.len == 1 and windows[0].parents != null);
-        for (windows, chains, out) |w, *c, o| {
-            if (w.held != 0 and x.engine.drafter == null) return error.NoHeldDrafts;
-            if (w.parents != null and !is_tree) return error.ChainsOnly;
-            const l = x.lanes_map.getPtr(w.stream) orelse return error.UnknownStream;
-            if (w.held > l.held_count) return error.BadWindow;
-            if (w.rows() > x.windowCap()) return error.WindowTooWide;
+        const total = try windows_mod.check(x, windows, out, round_rows);
+        var at: u32 = 0;
+        for (windows, chains) |w, *c| {
+            const l = x.lanes_map.getPtr(w.stream).?;
             x.invalidateSlot(l.slot);
             l.base = l.len;
             l.has_last_logits = false;
-            l.last_was_tree = is_tree;
-            l.last_row_off = @intCast(total);
+            l.last_was_tree = w.parents != null;
+            if (w.parents) |ps| @memcpy(l.last_parents[0..ps.len], ps);
+            l.last_row_off = at;
             l.kept_applied = false;
             l.rows.clearRetainingCapacity();
-            try l.rows.append(x.gpa, w.pending);
-            if (w.held > 0) try l.rows.appendSlice(x.gpa, l.held[0..w.held]);
-            if (w.tokens.len > 0) try l.rows.appendSlice(x.gpa, w.tokens);
-            const n = l.rows.items.len;
-            if (w.positions.len != n or o.sampled.len < n or o.drafts.len < n - 1) return error.BadWindow;
-            if (!is_tree) {
-                for (w.positions, 0..) |pos, r| if (pos != l.base + @as(u64, r) + 1) return error.PositionMismatch;
-            }
-            c.* = .{ .slot = l.slot, .p0 = l.base, .tokens = l.rows.items };
-            total += n;
+            l.rows.appendAssumeCapacity(w.pending);
+            l.rows.appendSliceAssumeCapacity(l.held[0..w.held]);
+            l.rows.appendSliceAssumeCapacity(w.tokens);
+            c.* = .{ .slot = l.slot, .p0 = l.base, .tokens = l.rows.items, .parents = w.parents };
+            at += @intCast(l.rows.items.len);
         }
-        if (total > round_rows) return error.RoundTooWide;
-        if (is_tree) {
-            try x.engine.forwardTree(chains[0].slot, chains[0].p0, chains[0].tokens, windows[0].parents.?);
-        } else {
-            try x.engine.forwardChains(chains, 0, total);
-        }
+        try x.engine.forwardChains(chains, 0, total);
+        errdefer x.engine.drain();
 
         var prelaunched_w0 = false;
         if (windows.len == 1 and windows[0].masks.len == 0) {
@@ -492,17 +489,18 @@ pub const MuseGlimmer = struct {
     pub fn applyKept(x: *MuseGlimmer, l: *Lane, path: []const u32) !void {
         if (l.kept_applied) return;
         if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
+        errdefer x.engine.drain();
         if (l.last_was_tree) {
-            try x.engine.compactTreePath(l.slot, l.base, l.rows.items.len, path);
+            try x.engine.compactTreePath(l.slot, l.base, l.last_row_off, l.rows.items.len, path);
         } else {
             for (path, 0..) |r, i| if (r != i) return error.ChainsOnly;
         }
         l.len = l.base + @as(u64, path.len);
         if (x.engine.drafter) |dr| if (l.last_wrote_taps) {
-            const off: u32 = if (l.last_was_tree) 0 else l.last_row_off;
-            try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), off, @intCast(path.len), x.engine.sc.positions);
+            try dr.encodeContextUpdateAt(x.engine.s, @intCast(l.slot), l.last_row_off, @intCast(path.len), x.engine.sc.positions);
         };
         l.kept_applied = true;
+        if (l.last_was_tree and x.sharesTrees()) l.ranks.note(l.last_parents[0..l.rows.items.len], path);
     }
 
     fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {

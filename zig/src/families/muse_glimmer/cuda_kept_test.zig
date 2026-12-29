@@ -168,9 +168,11 @@ fn checkKept(row_off: u32, tree: bool) !void {
     dr.splitk_buf = 0;
     dr.ring_size = df2.default_ring_size;
     dr.ctx_graphs = .{};
+    dr.pair = null;
     defer dr.ctx_graphs.deinit();
 
     var w: @import("cuda_weights.zig").Weights = undefined;
+    w.nvfp4 = null;
     w.config.layers = 1;
     w.config.kv_heads = 2;
     w.config.head_dim = 128;
@@ -184,6 +186,7 @@ fn checkKept(row_off: u32, tree: bool) !void {
     engine.w = &w;
     engine.kv = &kv;
     engine.drafter = &dr;
+    engine.nv.tp = null;
     engine.host_pos = &host_pos;
     engine.sc.positions = @intFromPtr(&positions);
     engine.sc.kv_layers = 0;
@@ -244,7 +247,7 @@ fn checkKept(row_off: u32, tree: bool) !void {
     }};
     Recorder.reset();
     try b.vtable.keep(b.ptr, &windows, &.{path});
-    const off: u64 = if (tree) 0 else row_off;
+    const off: u64 = row_off;
     try t.expectEqual(@as(usize, 1), Recorder.fc_calls);
     try t.expectEqual(off * tap_width * @sizeOf(u16), Recorder.taps - dr.taps_buf);
     try t.expectEqual(layers.len, Recorder.kv_calls);
@@ -256,9 +259,11 @@ fn checkKept(row_off: u32, tree: bool) !void {
     try t.expectEqual(@as(usize, @intFromBool(off == 0)), Recorder.graph_launches);
     try t.expectEqual(@as(usize, if (tree) 2 else 0), Recorder.compact_calls);
     if (tree) {
-        try t.expectEqualSlices(i64, &.{ 100, 101, 102 }, positions[0..path.len]);
+        try t.expectEqualSlices(i64, &.{ 100, 101, 102 }, positions[row_off..][0..path.len]);
+        for (positions[0..row_off], 1000..) |p, was| try t.expectEqual(@as(i64, @intCast(was)), p);
+        try t.expectEqualSlices(u16, original_taps[0 .. row_off * tap_width], tap_rows[0 .. row_off * tap_width]);
         for (path, 0..) |row, i| {
-            try t.expectEqualSlices(u16, original_taps[row * tap_width ..][0..tap_width], tap_rows[i * tap_width ..][0..tap_width]);
+            try t.expectEqualSlices(u16, original_taps[(row_off + row) * tap_width ..][0..tap_width], tap_rows[(row_off + i) * tap_width ..][0..tap_width]);
         }
     } else try t.expectEqualSlices(u16, &original_taps, &tap_rows);
     try t.expectEqual(@as(u64, 103), mg.lanes_map.getPtr(&second).?.len);
@@ -275,8 +280,8 @@ test "CUDA kept context offsets the second stream by five rows once" {
 test "CUDA kept context offsets the second stream by seventeen rows once" {
     try checkKept(17, false);
 }
-test "CUDA kept tree context aligns compacted taps and positions at row zero" {
-    try checkKept(17, true);
+test "CUDA kept tree context aligns compacted taps and positions at its window's first row" {
+    for ([_]u32{ 0, 5, 17 }) |row_off| try checkKept(row_off, true);
 }
 
 test "CUDA multi-stream DFlash-2 context graph cache avoids thrashing and promotes steady offsets" {

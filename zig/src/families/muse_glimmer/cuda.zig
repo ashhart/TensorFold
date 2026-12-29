@@ -36,6 +36,9 @@ test {
     _ = @import("cuda_q4_test.zig");
     _ = @import("cuda_q4_e2e_test.zig");
     _ = @import("cuda_nvfp4_tree_test.zig");
+    _ = @import("cuda_nvfp4_pair_tree_test.zig");
+    _ = @import("cuda_shared_trees_test.zig");
+    _ = @import("cuda_pair_failure_test.zig");
     _ = @import("cuda_df2_pair_test.zig");
     _ = @import("cuda_df2_pair_backend_test.zig");
     _ = @import("cuda_df2_pair_engine_test.zig");
