@@ -103,7 +103,10 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
     if (!e.cfg.granted_depth and !e.cfg.limit_shared_drafts) return null;
     const a = e.arena.allocator();
     const who = try a.alloc(depth.Who, heads.len);
-    for (heads, who) |i, *w| w.* = win.who(plans[i].stream);
+    for (heads, who) |i, *w| {
+        w.* = win.who(plans[i].stream);
+        w.streams = plans.len;
+    }
     const probe: depth.Probe = .{ .ptr = e, .copy = noCopy };
     const bucket = ctx.ofPlans(plans);
     if (e.cfg.granted_depth) {

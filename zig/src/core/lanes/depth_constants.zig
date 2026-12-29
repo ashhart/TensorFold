@@ -16,6 +16,7 @@ pub const Constants = struct {
     draft_slack: i64 = 2, // drafts a stream offers past what its last shared round granted it
     grant_slack: i64 = 1, // granted depths: drafts past a grant that verified every draft the stream held
     short_slack: i64 = 0, // granted depths: drafts past a grant that left some of them unverified
+    keep_wait_most: u64 = 64, // plain rounds before a kept probe at most, divided by the round's streams
     keep_probes: bool = false, // granted depths under plain_guard: a due probe after a grant of none is not priced away
     copy_first: bool = false, // a copy ahead takes the next round whole: the head drafts none for it (else one)
     floor_rates: bool = false, // a head keeps its rates' depth with a floor or node chances (else it drafts the most)

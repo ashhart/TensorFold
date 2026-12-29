@@ -342,6 +342,7 @@ pub const Engine = struct {
                     var chain_kept: usize = 0;
                     for (path[1..]) |r| chain_kept += @intFromBool((p.branch_from == 0 or r < p.branch_from) and r < own_end);
                     try e.rule.observeDepth(win.who(s), std.mem.max(u32, chain), @intCast(chain_kept));
+                    if (win.sampledProbes(e, s)) @import("kept_probes.zig").landed(&p, chain_kept);
                 }
                 var kept_branch: u64 = 0; // the context's graft rows kept, then Recall's
                 var kept_recall: u64 = 0;
@@ -409,6 +410,7 @@ pub const Engine = struct {
         const landed = try s.commit(e.gpa, committed.items, committed_rows);
         e.preempt.step_committed += landed;
         const got = committed.items[0..landed];
+        if (cut == null and landed == rows) @import("bonus_sample.zig").learn(&p, sampled, e.rule.k.depth_rate);
         if (s.finished and got.len < path.len) path = path[0 .. got.len + 1];
         const keep = path.len;
         if ((e.cfg.k.entropy_depth or s.entropy_gov != null) and p.kind != .forced and committed_rows.len >= keep and keep > 0) @import("entropy_depth.zig").observeRows(e, s, committed_rows[0..keep]);
