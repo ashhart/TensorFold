@@ -296,3 +296,61 @@ test "a DSML call max_tokens cuts gives the stream's reply whole, less the cut c
         }
     }
 }
+
+test "DSML opener alone at max_tokens stays out of the whole and streamed answer" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "<｜DSML｜ calls>\n", "<｜DSML｜ calls>\u{00a0}", "<｜DSML｜ calls>\u{3000}", "<｜DSML｜ calls>\x0b", "<｜DSML｜tool_calls>", " \n<｜DSML｜function_calls>\t" }) |opener| {
+        const thought = "Plan.</think>";
+        const emitted = try std.mem.concat(a, u8, &.{ thought, opener, "<｜DSML｜ invoke name=\"get_weather\">" });
+        for ([_]bool{ false, true }) |thinking| for ([_]bool{ false, true }) |single| {
+            const tokens = try TestText.encode(undefined, a, if (thinking) emitted else emitted[thought.len..], false);
+            const limit = opener.len + if (thinking) @as(usize, thought.len) else 0;
+            const body = try std.fmt.allocPrint(a, "{s},\"max_tokens\":{d},\"parallel_tool_calls\":{},\"chat_template_kwargs\":{{\"enable_thinking\":{}}}", .{ weather_body, limit, !single, thinking });
+            for ([_]bool{ false, true }) |batched| {
+                var backend: CallEngine = .{ .tokens = tokens, .batched = batched };
+                const whole = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":false}" }), .{});
+                const streamed = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
+                try std.testing.expectEqual(@as(?u16, 200), whole.status);
+                try std.testing.expect(streamed.opened and streamed.status == null);
+                for ([_]*const @TypeOf(whole){ &whole, &streamed }) |result| {
+                    try std.testing.expectEqual(.length, result.finish.?);
+                    try std.testing.expectEqual(@as(usize, 0), result.calls);
+                    try std.testing.expectEqualStrings("", result.content());
+                }
+            }
+        };
+    }
+}
+
+test "DSML opener in prose or without a length-limited tool request is still text" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const marker = "<｜DSML｜ calls>";
+    const plain = "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]";
+    const Case = struct { text: []const u8, request: []const u8 = weather_body, cut: bool = true };
+    for ([_]Case{
+        .{ .text = marker, .request = plain },
+        .{ .text = marker, .request = weather_body ++ ",\"tool_choice\":\"none\"" },
+        .{ .text = marker, .cut = false },
+        .{ .text = "A literal token " ++ marker },
+        .{ .text = "`" ++ marker ++ "`" },
+        .{ .text = marker ++ " and its meaning" },
+    }) |item| {
+        const text = if (item.cut) try std.mem.concat(a, u8, &.{ item.text, "x" }) else item.text;
+        const tokens = try TestText.encode(undefined, a, text, false);
+        const body = try std.fmt.allocPrint(a, "{s},\"max_tokens\":{d}", .{ item.request, item.text.len + @as(usize, @intFromBool(!item.cut)) });
+        var backend: CallEngine = .{ .tokens = tokens, .batched = false };
+        const whole = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":false}" }), .{});
+        const streamed = try sendWith(backend.engine(), .chat, try std.mem.concat(a, u8, &.{ body, ",\"stream\":true}" }), .{});
+        try std.testing.expectEqual(@as(?u16, 200), whole.status);
+        try std.testing.expect(streamed.opened and streamed.status == null);
+        try std.testing.expectEqualStrings(item.text, whole.content());
+        try std.testing.expectEqualStrings(whole.content(), streamed.content());
+        try std.testing.expectEqual(whole.finish, streamed.finish);
+        try std.testing.expectEqualStrings(if (item.cut) "length" else "stop", @tagName(whole.finish.?));
+        try std.testing.expectEqual(@as(usize, 0), whole.calls + streamed.calls);
+    }
+}

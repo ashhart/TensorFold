@@ -49,7 +49,7 @@ pub fn openersOf(m: Markers) Openers {
 /// Whether the text after an opener is a call's payload, may still become one, or is prose that names the opener.
 pub fn payloadOf(rest: []const u8, o: Openers, which: usize, finished: bool) enum { call, wait, prose } {
     if (o.leads[which].len == 0) return .call;
-    const body = std.mem.trimStart(u8, rest, " \t\r\n");
+    const body = pyLstrip(rest);
     for (o.leads[which]) |lead| if (std.mem.startsWith(u8, body, lead)) return .call;
     if (!finished) for (o.leads[which]) |lead| if (std.mem.startsWith(u8, lead, body)) return .wait;
     return .prose;
