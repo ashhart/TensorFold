@@ -241,6 +241,7 @@ test {
     _ = @import("metal_ple_rounding_test.zig");
     _ = cuda_gpu;
     _ = cuda_decode_graph;
+    _ = @import("cuda_decode_graph_test.zig");
     _ = @import("cuda_packed_copy.zig");
     _ = @import("rounding_bound.zig");
     _ = attention_plan;

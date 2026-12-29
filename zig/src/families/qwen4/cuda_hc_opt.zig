@@ -226,12 +226,12 @@ pub fn HcOpt(comptime C: type) type {
 
 /// Broadcast pre-staged graph embedding (or host-staged 1-stream rows) into `[rows, 4, 2048]`.
 pub fn stageEmbed(g: anytype, hidden: usize, streams: usize, tokens_len: usize, h: anytype) !bool {
-    if (hidden != 2048 or streams != 4 or g.hc_opt.embed_bcast == null or tokens_len != 1) return false;
+    if (hidden != 2048 or streams != 4 or g.hc_opt.embed_bcast == null or tokens_len == 0 or tokens_len > @import("cuda_decode_graph.zig").max_rows) return false;
     if (comptime !@hasField(@TypeOf(g.*), "decode_graph")) return false;
     const dg = if (g.decode_graph) |*v| v else return false;
     if (!dg.active) return false;
     const dst_addr = try h.buffer.at(h.offset);
-    return g.hc_opt.launchEmbedBroadcast(g.backend.stream, dg.d_embed.ptr, dst_addr, 1);
+    return g.hc_opt.launchEmbedBroadcast(g.backend.stream, dg.d_embed.ptr, dst_addr, tokens_len);
 }
 
 /// Copy all projected columns in one launch or fall back to row copies.

@@ -54,8 +54,8 @@ pub fn Operations(comptime C: type, comptime Self: type) type {
         pub fn indexedImpl(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, output: ?Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
-            const dg_on = (DecodeGraph != void) and if (g.decode_graph) |*dg| dg.active and x.rows == 1 else false;
-            const plan_start = if (dg_on) @import("cuda_decode_graph.zig").bucketStart(state.base_pos, state.layout.capacity, geometry.top, geometry.ratio) else state.base_pos;
+            const dg_on = (DecodeGraph != void) and if (g.decode_graph) |*dg| dg.active and x.rows <= @import("cuda_decode_graph.zig").max_rows else false;
+            const plan_start = if (dg_on) @import("cuda_decode_graph.zig").bucketStartRows(state.base_pos, x.rows, state.layout.capacity, geometry.top, geometry.ratio) else state.base_pos;
             const p: @import("cuda_attention.zig").Call = .{ .rows = x.rows, .start = plan_start, .capacity = state.layout.capacity, .eps = g.c.eps, .gate = false, .cache_only = output == null, .phase_scratch = true, .retain_scratch = g.trace != null };
             const z = try @import("cuda_attention.zig").sizes(geometry, p);
             const l = state.layout.layers[layer];
