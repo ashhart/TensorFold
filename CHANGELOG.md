@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA:** Add 0-ULP wide GDN recurrence, 4-CTA HC writeback-norm, fused conv save, and 128-wide prompt kernels (#11595).
+
 - Hunyuan-4 Flash (Metal): a saved chat whose anchor lies past the pack's own prompt chunk (512 rows on MLX packs) is refused, a failed lookup read-ahead no longer ends the reply (the next pass reads its own rows), a model with more than eight lookup layers is refused at load, and `--context` names the checkpoint's `max_position_embeddings` when it is the lower limit (#12205). Thanks to @ajensenwaud.
 
 - DeepSeek-V4.1 Metal EXL3: keep `walkWave` enabled for 1 to 15 rows when TensorOps prefill is loaded, sharing `exl3_tensorops.min_rows` across dispatch checks (#12049). Thanks to @amir-ag.
