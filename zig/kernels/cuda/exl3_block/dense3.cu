@@ -38,11 +38,54 @@ __device__ __forceinline__ uint64_t take_bits(const uint32_t (&R)[GW], int p, in
     return n == 64 ? x : (x << bo) >> (64 - n);
 }
 
+// Split an MSB-first trellis field across two registers without changing its bit order.
+template <int K2>
+__device__ __forceinline__ uint2 pair_word(const uint32_t (&r)[gwords<K2>()], int tile) {
+    constexpr int n = 4 * K2;
+    const int pos = tile * n, wi = pos >> 5, bo = pos & 31;
+    const uint32_t x = r[wi], y = wi + 1 < gwords<K2>() ? r[wi + 1] : 0u;
+    if constexpr (n <= 32) {
+        return make_uint2(__funnelshift_l(y, x, bo) >> (32 - n), 0u);
+    } else {
+        const int shift = 64 - n - bo;
+        return make_uint2(__funnelshift_r(y, x, shift), (x >> shift) & ((1u << (n - 32)) - 1));
+    }
+}
+
 // B fragments of tiles j, j + 1 of step g from group words R: own bits + 16 prefix bits of lane - 1 (one shuffle)
 template <int K2, int CB>
 __device__ __forceinline__ void pair_frags(const uint32_t (&R)[gwords<K2>()], int g, int j, int lane,
                                            uint32_t (&b)[2][2][2]) {
     constexpr int n = 4 * K2;
+    if constexpr (K2 == 4 || K2 == 6 || K2 == 8 || K2 == 10 || K2 == 12) {
+        const uint2 a = pair_word<K2>(R, g * 8 + j);
+        const uint2 c = pair_word<K2>(R, g * 8 + j + 1);
+        const uint32_t tails = __byte_perm(a.x, c.x, 0x5410);
+        const uint32_t pre = __shfl_sync(0xffffffffu, tails, (lane + 31) & 31);
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const uint2 field = h ? c : a;
+            const uint32_t prefix = h ? (pre >> 16) : (pre & 0xffffu);
+            uint32_t lo = field.x, hi = field.y;
+            if constexpr (n < 32) {
+                lo |= prefix << n;
+                hi = prefix >> (32 - n);
+            } else {
+                hi |= prefix << (n - 32);
+            }
+            uint32_t s[8];
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int sh = (7 - v) * K2 / 2;
+                s[v] = (sh < 32 ? __funnelshift_r(lo, hi, sh) : (hi >> (sh - 32))) & 0xffffu;
+            }
+            b[h][0][0] = decode2<CB>(s[0], s[1]);
+            b[h][0][1] = decode2<CB>(s[2], s[3]);
+            b[h][1][0] = decode2<CB>(s[4], s[5]);
+            b[h][1][1] = decode2<CB>(s[6], s[7]);
+        }
+        return;
+    }
     const uint64_t o0 = take_bits(R, (g * 8 + j) * n, n), o1 = take_bits(R, (g * 8 + j + 1) * n, n);
     const uint32_t tails = (uint32_t)(o0 & 0xffffu) | ((uint32_t)(o1 & 0xffffu) << 16);
     const uint32_t pre = __shfl_sync(0xffffffffu, tails, (lane + 31) & 31);
