@@ -102,3 +102,149 @@ test "boot progress: download counters are monotonic bounded and terminal failur
     defer roundtrip.deinit();
     try t.expectEqualStrings(escaped.status, roundtrip.value.object.get("status").?.string);
 }
+
+test "boot progress: delayed duplicate shard across phase advances and terminal outcomes" {
+    const paths = [_][]const u8{ "model-01.safetensors", "model-02.safetensors" };
+    var entries: [2]boot.Entry = undefined;
+    for (paths, &entries) |path, *entry| entry.* = .{ .id = boot.fileId(path), .bytes = 20 };
+    const plan: boot.Plan = .{ .entries = &entries };
+    var state: boot.State = .{ .started_ms = 0 };
+    state.totals(2, 40);
+    state.plan.store(&plan, .release);
+    try t.expect(state.transition(.loading_shards));
+    boot.active.store(&state, .release);
+    defer boot.active.store(null, .release);
+    boot.mapped(paths[0]);
+    boot.mapped(paths[0]);
+    try t.expect(state.transition(.warming_up));
+    boot.mapped(paths[0]);
+    var s = state.snapshot(5);
+    try t.expectEqual(boot.Phase.warming_up, s.phase);
+    try t.expectEqualStrings("loading", s.status);
+    try t.expect(!s.ready);
+    try t.expectEqual(@as(u64, 1), s.shards_loaded);
+    try t.expectEqual(@as(u64, 2), s.shards_total);
+    try t.expectEqual(@as(u64, 20), s.bytes_loaded);
+    try t.expectEqual(@as(u64, 40), s.bytes_total);
+    try t.expectEqual(@as(u8, 99), s.percent);
+    try t.expect(state.transition(.ready));
+    boot.mapped(paths[1]);
+    s = state.snapshot(6);
+    try t.expect(s.ready);
+    try t.expectEqualStrings("ok", s.status);
+    try t.expectEqual(boot.Phase.ready, s.phase);
+    try t.expectEqual(@as(u8, 100), s.percent);
+    try t.expectEqual(@as(u64, 1), s.shards_loaded);
+    try t.expectEqual(@as(u64, 20), s.bytes_loaded);
+    var zero: boot.State = .{ .started_ms = 0 };
+    try t.expect(zero.transition(.loading_shards));
+    try t.expect(zero.transition(.warming_up));
+    try t.expect(zero.transition(.ready));
+    boot.active.store(&zero, .release);
+    boot.mapped(paths[0]);
+    zero.download(50, 100);
+    s = zero.snapshot(10);
+    try t.expect(s.ready and s.status.len == 2);
+    try t.expectEqual(@as(u8, 100), s.percent);
+    try t.expectEqual(@as(u64, 0), s.shards_loaded);
+    try t.expectEqual(@as(u64, 0), s.bytes_loaded);
+    for (&entries) |*entry| entry.done.store(false, .release);
+    var failed = boot.State{ .started_ms = 0 };
+    failed.totals(2, 40);
+    failed.plan.store(&plan, .release);
+    try t.expect(failed.transition(.loading_shards));
+    boot.active.store(&failed, .release);
+    boot.mapped(paths[0]);
+    try t.expect(failed.transition(.warming_up));
+    try t.expect(failed.fail(.startup_failed));
+    boot.mapped(paths[1]);
+    failed.download(10, 100);
+    s = failed.snapshot(12);
+    try t.expectEqual(boot.Phase.failed, s.phase);
+    try t.expectEqualStrings("failed", s.status);
+    try t.expect(!s.ready);
+    try t.expectEqualStrings("startup_failed", s.error_code.?);
+    try t.expectEqual(@as(u64, 1), s.shards_loaded);
+    try t.expectEqual(@as(u64, 20), s.bytes_loaded);
+    try t.expectEqual(@as(u8, 99), s.percent);
+    var down = boot.State{ .started_ms = 0 };
+    try t.expect(down.transition(.downloading));
+    down.download(10, 100);
+    try t.expect(down.fail(.download_failed));
+    down.download(90, 100);
+    s = down.snapshot(3);
+    try t.expectEqual(boot.Phase.failed, s.phase);
+    try t.expectEqualStrings("download_failed", s.error_code.?);
+    try t.expectEqual(@as(u64, 10), s.bytes_loaded);
+    try t.expectEqual(@as(u64, 100), s.bytes_total);
+}
+
+const Event = enum { report, duplicate, advance, fail };
+
+test "boot progress: every linearization of shard report, duplicate, advance and failure matches a scalar model" {
+    const paths = [_][]const u8{"model-01.safetensors"};
+    const orders = [_][4]Event{
+        .{ .report, .duplicate, .advance, .fail }, .{ .report, .advance, .duplicate, .fail },
+        .{ .report, .advance, .fail, .duplicate }, .{ .advance, .report, .duplicate, .fail },
+        .{ .advance, .fail, .report, .duplicate }, .{ .fail, .report, .duplicate, .advance },
+    };
+    for (orders) |order| {
+        var entries = [_]boot.Entry{.{ .id = boot.fileId(paths[0]), .bytes = 40 }};
+        const plan: boot.Plan = .{ .entries = &entries };
+        var state: boot.State = .{ .started_ms = 0 };
+        state.totals(1, 40);
+        state.plan.store(&plan, .release);
+        try t.expect(state.transition(.loading_shards));
+        boot.active.store(&state, .release);
+        defer boot.active.store(null, .release);
+        var model = struct {
+            phase: boot.Phase = .loading_shards,
+            seen: bool = false,
+            failed: bool = false,
+            loaded: u64 = 0,
+            bytes: u64 = 0,
+        }{};
+        for (order) |event| switch (event) {
+            .report, .duplicate => {
+                if (model.phase == .loading_shards and !model.seen) {
+                    model.seen = true;
+                    model.loaded = 1;
+                    model.bytes = 40;
+                }
+                boot.mapped(paths[0]);
+            },
+            .advance => {
+                const ok = model.phase == .loading_shards;
+                if (ok) model.phase = .warming_up;
+                try t.expectEqual(ok, state.transition(.warming_up));
+            },
+            .fail => {
+                const ok = !model.failed and @backingInt(model.phase) < @backingInt(boot.Phase.ready);
+                if (ok) {
+                    model.failed = true;
+                    model.phase = .failed;
+                }
+                try t.expectEqual(ok, state.fail(.startup_failed));
+            },
+        };
+        const s = state.snapshot(7);
+        try t.expectEqual(model.phase, s.phase);
+        try t.expectEqual(model.loaded, s.shards_loaded);
+        try t.expectEqual(model.bytes, s.bytes_loaded);
+        try t.expectEqual(@as(u64, 1), s.shards_total);
+        try t.expectEqual(@as(u64, 40), s.bytes_total);
+        try t.expectEqual(model.failed, !s.ready and s.phase == .failed);
+        if (model.failed) {
+            try t.expectEqualStrings("startup_failed", s.error_code.?);
+            try t.expect(!state.transition(.ready));
+            try t.expect(!state.fail(.download_failed));
+        } else {
+            try t.expect(state.transition(.ready));
+            const ready = state.snapshot(8);
+            try t.expectEqual(@as(u8, 100), ready.percent);
+            try t.expect(ready.ready and ready.error_code == null);
+            boot.mapped(paths[0]);
+            try t.expectEqual(model.loaded, state.snapshot(9).shards_loaded);
+        }
+    }
+}
