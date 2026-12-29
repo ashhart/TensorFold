@@ -404,3 +404,4 @@ __global__ void __launch_bounds__(VS_NT) vs_choose_kernel(const float* __restric
 
 #include "engram_fuse_dec.cuh"
 #include "plain_linear.cuh"
+#include "index_prefix.cuh"

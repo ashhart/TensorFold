@@ -34,6 +34,18 @@ pub const Settings = struct {
     room: Room = .{},
     /// TF_DSV41_GRAPH_FLOOR=hold (default `shed`): under the floor a miss runs eagerly and held graphs stay
     floor_hold: bool = false,
+    short_index: bool = false,
+
+    pub fn windowBucket(s: Settings, last: u64) u32 {
+        if (!s.short_index or s.bucket != 2048) return bucketOf(last, s.bucket, s.grow);
+        return if (last < 512) 0 else if (last < 1024) 1 else bucketOf(last, s.bucket, s.grow) + 2;
+    }
+
+    pub fn windowLast(s: Settings, b: u32, limit: u64) u64 {
+        if (!s.short_index or s.bucket != 2048) return bucketEnd(b, s.bucket, limit, s.grow);
+        if (b < 2) return @min(limit, @as(u64, 512) * (b + 1)) - 1;
+        return bucketEnd(b - 2, s.bucket, limit, s.grow);
+    }
 
     pub fn validate(s: Settings) !void {
         if (s.bucket == 0 or s.rows_max == 0 or s.rows_max > 64 or s.max > std.math.maxInt(u32) / 2)
@@ -65,6 +77,7 @@ pub const Settings = struct {
         s.room = try Room.fromEnv();
         if (invalidLegacyBlank(@import("sys").environment.rawText("TF_DSV41_GRAPH_FLOOR"))) return error.BadGraphFloor;
         s.floor_hold = @import("sys").environment.read(bool, "TF_DSV41_GRAPH_FLOOR", false) catch return error.BadGraphFloor;
+        s.short_index = try @import("sys").environment.read(bool, "TF_DSV41_SHORT_IDX_SKIP", false);
         try s.validate();
         return s;
     }
@@ -103,7 +116,7 @@ pub const Cache = gc.Cache(Key);
 
 /// The window's start for emitting a graphed program: its end lands at the bucket's end (the indexer's NK).
 pub fn emitStart(n: u32, b: u32, s: Settings, limit: u64) i64 {
-    return @as(i64, @intCast(bucketEnd(b, s.bucket, limit, s.grow))) + 1 - n;
+    return @as(i64, @intCast(s.windowLast(b, limit))) + 1 - n;
 }
 
 /// Why a window's program cannot be captured (null: it can): a glue step that reads the device on the host.
@@ -509,4 +522,17 @@ test "Agreement: DeepSeek boot synchronizes ranks before session reconciliation 
     const barrier = std.mem.indexOfPos(u8, src, upload, "if (world > 1) try comm.barrier();") orelse return error.MissingBootBarrier;
     const sessions = std.mem.indexOfPos(u8, src, upload, "sg.Sessions.init(") orelse return error.MissingSessionsInit;
     try std.testing.expect(upload < barrier and barrier < sessions);
+}
+
+test "graphs: only opt-in default-size buckets split at the two short-index boundaries" {
+    for ([_]bool{ false, true }) |enabled| for ([_]u32{ 1024, 2048 }) |size| {
+        const s: Settings = .{ .short_index = enabled, .bucket = size };
+        for ([_]u64{ 0, 511, 512, 1023, 1024, 2047, 2048, 32767, 65535 }) |pos| {
+            const b = s.windowBucket(pos);
+            const classic = endOf(bucketOf(pos, size, s.grow), size, s.grow);
+            const want = if (enabled and size == 2048 and pos < 1024) @as(u64, if (pos < 512) 512 else 1024) else classic;
+            try std.testing.expectEqual(want - 1, s.windowLast(b, 131072));
+            try std.testing.expectEqual(want - 4, @as(u64, @intCast(emitStart(4, b, s, 131072))));
+        }
+    };
 }

@@ -5,7 +5,6 @@ const cuda = @import("cuda");
 const shapes = @import("kernels_shapes.zig");
 const glue_ops = @import("kernels_glue_ops.zig");
 const fitShared = @import("cuda").qlinear.block.experts.fitShared;
-
 fn dim(x: usize) u32 {
     return @intCast(x);
 }
@@ -37,6 +36,7 @@ pub const Functions = struct {
     paced: cuda.Function,
     segments: [2]cuda.Function, // bulk false / true
     topk_keys: cuda.Function,
+    index_prefix: ?cuda.Function = null,
     /// the release's fp32 logits: 48-bit keys (topk_keys.cu's topk_kernel_wide)
     topk_keys_wide: cuda.Function,
     swiglu: cuda.Function,
@@ -122,6 +122,7 @@ pub const Functions = struct {
         f.kv_hist = kvsplit.histFns(m_kv) catch null;
         inline for (glue.syms, 0..) |name, i| f.glue[i] = try m_glue.function(name);
         f.ds_cands = m_glue.function(glue.ds_cands_sym) catch null;
+        f.index_prefix = m_glue.function("dsv41_index_prefix") catch null;
         f.plain_linear = m_glue.function("dsv41_plain_linear_wmma") catch null;
         f.pick_pack = m_glue.function(glue.pick_pack_sym) catch null;
         f.pick_merge = m_glue.function(glue.pick_merge_sym) catch null;
@@ -285,7 +286,6 @@ pub const topk_keys = struct {
     pub const max_cols = 1 << 16;
     pub const max_k = 1024;
 };
-
 pub const Ops = struct {
     f: *const Functions,
     s: cuda.Stream,

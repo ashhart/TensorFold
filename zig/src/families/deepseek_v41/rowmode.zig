@@ -106,9 +106,10 @@ pub const Rewriter = struct {
                 if (b.a < 0 or b.n < 1 or b.a + b.n > w.R) return error.BadCall;
                 try w.blocks.put(w.a, args[0].arg.t.role.buf, b);
             }
-            if (eq(c.name, "glue.counts")) {
-                // [sel, counts, positions int64 [R], ratio]: each row's own position
-                if (args.len != 4) return error.BadCall;
+            const prefix = eq(c.name, "glue.index_prefix");
+            if (eq(c.name, "glue.counts") or prefix) {
+                // Each selection reads the window's own row positions.
+                if (args.len != @as(usize, if (prefix) 6 else 4)) return error.BadCall;
                 args[2].arg = w.col(.pos);
             }
             return out;

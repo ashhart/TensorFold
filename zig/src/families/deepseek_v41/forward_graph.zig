@@ -55,7 +55,7 @@ pub fn graphedWindow(f: *Forward, ids: []const u32) !bool {
     const n: u32 = @intCast(ids.len);
     const limit: u64 = @intCast(f.opts.limit);
     if (n > g.rows_max or f.slot.pos + n > limit) return false;
-    const key: graphs.Key = .{ .rows = n, .ctx = graphs.bucketOf(f.slot.pos + n - 1, g.settings.bucket, g.settings.grow) };
+    const key: graphs.Key = .{ .rows = n, .ctx = g.settings.windowBucket(f.slot.pos + n - 1) };
     const prog = try g.program(f, key);
     const cs = prog.calls;
     if (graphs.audit(cs) != null) return false;

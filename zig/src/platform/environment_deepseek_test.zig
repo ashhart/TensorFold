@@ -95,6 +95,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_PF_OVERLAP_SITE", "1" },
         .{ "TF_DSV41_PF_TBO", "1" },
         .{ "TF_DSV41_INDEX_BOUND", "1" },
+        .{ "TF_DSV41_SHORT_IDX_SKIP", "1" },
         .{ "TF_DSV41_X3LD_EPI", "1" },
         .{ "TF_DSV41_PF_DENSE", "off" },
         .{ "TF_DSV41_GM_V2", "0" },

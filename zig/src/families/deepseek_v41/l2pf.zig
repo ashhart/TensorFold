@@ -99,7 +99,7 @@ pub const L2pf = struct {
     }
 };
 
-/// Fills every "s.L<i>.pf.{o,f,x}" table and turns the side stream on; null when off; a bad table leaves it off.
+/// Fill the prefetch tables before enabling the side stream. A bad table leaves it off.
 pub fn install(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights) !?*L2pf {
     const s = try settings(f.opts);
     if (s.mode == .off) return null;
@@ -124,6 +124,7 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
     errdefer p.deinit();
     var nb: [64]u8 = undefined;
     for (try f.backbone(a)) |L| for (std.enums.values(block.Emitter.L2Site)) |site| {
+        if (site == .x_short and !f.opts.short_idx_skip) continue;
         const role = try std.fmt.bufPrint(&nb, "s.L{d}.pf.{t}", .{ L, site });
         const table = r.addressOf(role) orelse continue;
         const srcs = try e.l2pfSources(L, site);
@@ -140,7 +141,7 @@ fn fill(gpa: std.mem.Allocator, f: *fwd.Forward, weights: *const load.Weights, s
         for (spans.items, 0..) |sp, i| {
             words[2 * i] = @intCast(sp.addr);
             words[2 * i + 1] = @intCast(sp.bytes);
-            p.bytes[@backingInt(site)] += sp.bytes;
+            p.bytes[if (site == .x_short) 2 else @backingInt(site)] += sp.bytes;
         }
         try cuda.DeviceBuffer.upload(.{ .d = r.d, .ptr = table, .len = 16 * spans.items.len }, 0, std.mem.sliceAsBytes(words));
         p.tables += 1;

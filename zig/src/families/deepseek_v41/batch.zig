@@ -256,7 +256,7 @@ pub const Batch = struct {
         try k.dev.syncTables();
         pt.mark(.tables);
         const s = b.settings;
-        const key: graphs.Key = .{ .rows = R, .ctx = graphs.bucketOf(rowtab.lastPos(mix), s.bucket, s.grow) };
+        const key: graphs.Key = .{ .rows = R, .ctx = s.windowBucket(rowtab.lastPos(mix)) };
         const cs = try b.program(key, s);
         pt.mark(.program);
         const r = f.runner;

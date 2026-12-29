@@ -525,3 +525,69 @@ test "MTP mixed expert widths (routed k2=8, shared k2=16) fall back cleanly to b
     try w.experts.put(a, 40, .{ .{ 8, 17 }, .{ 8, 16 } });
     try t.expectError(error.NoInstance, block.emit(a, &c, &w, .{}, &.{40}, 1, 0, false));
 }
+
+test "decode prefetch switches x tables only when the next layer skips its indexer" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const c: Config = .{};
+    for ([_]bool{ false, true }) |enabled| for ([_]i64{ 0, 1023, 1024 }) |start| {
+        const cs = try block.emit(a, &c, &w, .{ .short_idx_skip = enabled }, &.{ 1, 2 }, 1, start, false);
+        const key: []const u8 = if (enabled and start < 1024) "s.L2.pf.x_short" else "s.L2.pf.x";
+        var plan: @import("buffers.zig").Plan = .{ .a = a };
+        try plan.add(cs);
+        try t.expect(plan.sizes.contains(key));
+    };
+}
+
+test "short table drops just the index query and keeps every ordinary projection" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    var c: Config = .{};
+    var e: block.Emitter = .{ .a = a, .cfg = &c, .w = &w, .o = .{ .short_idx_skip = true }, .n = 1, .start = 0 };
+    for ([_]bool{ false, true }) |plain| {
+        if (plain) try w.dense.put(a, "L2.attn.ix_wq_b", 0);
+        const full = try e.l2pfSources(2, .x);
+        const short = try e.l2pfSources(2, .x_short);
+        var i: usize = 0;
+        for (full) |src| {
+            if (std.mem.indexOf(u8, src.name, "ix_wq_b") != null) continue;
+            try t.expect(i < short.len);
+            try t.expectEqualStrings(src.name, short[i].name);
+            try t.expectEqual(src.bytes, short[i].bytes);
+            i += 1;
+        }
+        try t.expect(i == short.len and short.len < full.len);
+    }
+    try e.prefetchX(2);
+    try t.expectEqualStrings("s.L2.pf.x", e.out.items[0].args[0].arg.opaque_table.role.buf);
+    const prefix = @import("block_index.zig").prefixRatio;
+    try t.expect(prefix(&e, 24) != null);
+    e.o.front_stage = true;
+    try t.expect(prefix(&e, 24) == null);
+    e.o.front_stage = false;
+    c.candidate_block_size = 4;
+    try t.expect(prefix(&e, 24) == null and prefix(&e, 20) == null);
+    try t.expect(prefix(&e, 2) != null);
+    c.index_topk = 1024;
+    try t.expect(prefix(&e, 2) == null);
+}
+
+test "a last-window plan also binds the short decode table before first use" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const c: Config = .{};
+    for ([_]bool{ false, true }) |enabled| {
+        const opts: block.Options = .{ .short_idx_skip = enabled, .limit = 8192, .rope_rows = 8192 };
+        var f = @import("forward.zig").Forward.init(a, &c, &w, opts, undefined, undefined);
+        const plan = try f.plan(&.{1});
+        try t.expect(plan.sizes.contains("s.L2.pf.x"));
+        try t.expectEqual(enabled, plan.sizes.contains("s.L2.pf.x_short"));
+        try t.expect(!plan.sizes.contains("s.L3.pf.x_short"));
+    }
+}

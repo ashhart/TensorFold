@@ -8,6 +8,24 @@ const Arg = calls.Arg;
 const Emitter = block.Emitter;
 const Norm = block.Emitter.Norm;
 
+/// The top-k scan order is known when every visible key fits, including at every candidate consumer.
+pub fn prefixRatio(e: *const Emitter, layer: u32) ?i64 {
+    const c = e.cfg;
+    if (!e.o.short_idx_skip or e.o.front_stage or e.o.format != .exl3) return null;
+    const mode = c.mode(layer);
+    if (mode != .full and mode != .reindex) return null;
+    const src = c.kvSource(layer) orelse return null;
+    const ratio: i64 = c.compressRatio(src);
+    if (ratio == 0 or c.index_topk != 512 or e.end() > ratio * c.index_topk) return null;
+    if (mode == .reindex or c.isCandidateSource(layer)) {
+        if (!c.isCandidateSource(src) or c.candidate_block_size != 8 or c.candidate_blocks != 2048) return null;
+        for (c.index_sources.items()) |other| {
+            if (c.usesCandidates(other) and c.kvSource(other) != src) return null;
+        }
+    }
+    return ratio;
+}
+
 /// attn_cuda's MAX_EPT: past 8 CTAs x 512 threads x 31 entries a selection runs the Triton dtopk instead.
 const topk_max_ept: i64 = 31;
 

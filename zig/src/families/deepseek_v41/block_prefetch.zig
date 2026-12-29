@@ -49,11 +49,12 @@ pub fn l2pfSources(e: *Emitter, L: u32, site: L2Site) ![]const L2Src {
                 .{ .kind = .expert, .name = try e.fmt("s.L{d}.ex.tp_u", .{L}), .index = ex.count, .bytes = shared },
             });
         },
-        .x => {
+        .x, .x_short => {
             const xg = try e.xGroup(L);
             try e.linSrcs(&out, xg.ws, xg.ks, xg.ns);
             const qg = try e.qGroup(L);
-            try e.linSrcs(&out, qg.ws, qg.ks, qg.ns);
+            const count = if (site == .x_short) 1 else qg.ws.len;
+            try e.linSrcs(&out, qg.ws[0..count], qg.ks[0..count], qg.ns[0..count]);
         },
     }
     return out.items;
@@ -112,4 +113,23 @@ pub fn prefetchF(e: *Emitter, L: u32) !void {
 pub fn prefetchX(e: *Emitter, nxt: u32) !void {
     if (e.o.format == .release_fp8) return;
     try e.paced(try e.fmt("s.L{d}.pf.x", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x))));
+}
+
+/// Prefill always uses the full x table. Only decode can skip the index query projection.
+pub fn decodeX(e: *Emitter, nxt: u32) !void {
+    if (@import("block_index.zig").prefixRatio(e, nxt) == null) return prefetchX(e, nxt);
+    try e.paced(try e.fmt("s.L{d}.pf.x_short", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x_short))));
+}
+
+/// A plan normally sees just the last window, which may never request the short table.
+pub fn planShort(p: *@import("buffers.zig").Plan, f: anytype) !void {
+    if (!f.opts.short_idx_skip or f.stage_rank != null or f.front_stage or f.opts.format != .exl3) return;
+    var arena = std.heap.ArenaAllocator.init(f.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Emitter = .{ .a = a, .cfg = f.cfg, .w = f.widths, .o = f.opts, .n = 1, .start = 0 };
+    for (try f.backbone(a), 0..) |layer, i| {
+        if (i > 0 and @import("block_index.zig").prefixRatio(&e, layer) != null) try decodeX(&e, layer);
+    }
+    try p.add(e.out.items);
 }

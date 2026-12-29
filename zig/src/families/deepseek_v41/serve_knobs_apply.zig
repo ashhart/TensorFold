@@ -63,6 +63,8 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
     pf.state(f).k4_rows = if (ws_rows > 0) ws_rows else pf4k_rows;
     f.opts.stream_rb = try streamRb(&env);
     f.opts.index_bound = try indexBound(&env);
+    f.opts.short_idx_skip = try pk.shortIdxSkip(&env);
+    if (f.opts.short_idx_skip and f.runner.kernels.ops.index_prefix == null) return error.GlueNotBuilt;
     f.opts.index_tp_shard = try pk.indexTpShardFor(&env, f.opts.world);
     // TF_DSV41_BRANCHES: the side stream exists before any capture
     if (f.branches == null) f.branches = try @import("branches.zig").install(f.gpa, f, rank);

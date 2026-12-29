@@ -566,3 +566,35 @@ test {
     _ = @import("forms_inplace.zig"); // TF_DSV41_FORMS_INPLACE's binding
     _ = @import("ex_stacks.zig"); // TF_DSV41_EX_STACKS's pairs and binding
 }
+
+test "row mode: prefix selections use the row table only where every key fits" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = try widths(a);
+    const cfg: Config = .{};
+    var backbone: [40]u32 = undefined;
+    for (&backbone, 0..) |*l, i| l.* = @intCast(i);
+    var o = servedOptions(8192);
+    o.branches = true;
+    for ([_]bool{ false, true }) |enabled| {
+        o.short_idx_skip = enabled;
+        for ([_]i64{ 511, 512, 513, 1023, 1024, 1025 }) |end| {
+            const one = try block.emit(a, &cfg, &w, o, &backbone, 4, end - 4, true);
+            const rows = try rowmode.transform(a, one, 4, .{ .slots = S, .rmax = rmax, .pts = o.pool.?.pts });
+            var skipped: usize = 0;
+            var scored: usize = 0;
+            for (rows) |c| {
+                if (c.glue and std.mem.eql(u8, c.name, "glue.index_prefix")) {
+                    skipped += 1;
+                    try testing.expectEqualStrings(rowmode.table_role, c.args[2].arg.t.role.buf);
+                    try testing.expectEqual(@divFloor(end, c.args[3].arg.i), c.args[4].arg.i);
+                }
+                if (c.triton and (std.mem.eql(u8, c.name, "_scores") or std.mem.eql(u8, c.name, "_scores_b"))) scored += 1;
+            }
+            const want: usize = if (!enabled or end > 1024) 0 else if (end <= 512) 8 else 3;
+            try testing.expectEqual(want, skipped);
+            try testing.expectEqual(8 - want, scored);
+        }
+    }
+}

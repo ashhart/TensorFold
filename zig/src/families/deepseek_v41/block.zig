@@ -101,6 +101,7 @@ pub const Options = struct {
     stream_rb: i64 = 0,
     /// TF_DSV41_INDEX_BOUND: decode index scores and top-k as row-bounded twins that stop at each row's visible end
     index_bound: bool = false,
+    short_idx_skip: bool = false,
     /// TF_DSV41_INDEX_TP_SHARD: shard streamed prefill index selection across TP ranks, then all-gather (world > 1)
     index_tp_shard: bool = false,
     /// decode knob set (same bits): ATTN_SPLIT, ATTN_ROPE, MHC_TAIL, MHC_DEFER, RG_PRUNE, PRUNE_KIT, MOE_BF16, RMS_FOLD
@@ -304,7 +305,6 @@ pub const Emitter = struct {
         const s = std.fmt.bufPrint(&b, "{e}", .{x}) catch return x;
         return std.fmt.parseFloat(f64, s) catch x;
     }
-
     /// Positions after this window: the last row's + 1.
     pub fn end(e: *const Emitter) i64 {
         return e.start + e.n;
@@ -423,7 +423,7 @@ pub const Emitter = struct {
 
     /// What a site prefetches, in read order: a weight, a projection's trellis words, or an expert entry's trellis.
     pub const L2Src = struct { kind: enum { weight, words, expert }, name: []const u8, index: u32 = 0, bytes: u64 };
-    pub const L2Site = enum { o, f, x };
+    pub const L2Site = enum { o, f, x, x_short };
 
     pub const linSrcs = block_prefetch.linSrcs;
     pub const l2pfSources = block_prefetch.l2pfSources;
@@ -547,7 +547,7 @@ pub const Emitter = struct {
                 try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
             try moe.mhc(e, L, "hc_ffn", .boundary);
             try moe.moe(e, L);
-            if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
+            if (i + 1 < layers.len) try block_prefetch.decodeX(e, layers[i + 1]);
             const rel_moe_bf16 = e.o.format == .release_fp8 and e.cfg.isBackbone(L);
             if (!(rel_zero_copy and rel_moe_bf16)) {
                 if (e.o.r1 or rel_moe_bf16)

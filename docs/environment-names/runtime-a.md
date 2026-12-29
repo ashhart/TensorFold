@@ -30,6 +30,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_SESSION_SLOTS_TIERS` | tool | logs |
 | `TF_DSV41_SESSION_SLOTS_TURNS` | tool | other |
 | `TF_DSV41_SESSION_STAGING_MIB` | tool, test | other |
+| `TF_DSV41_SHORT_IDX_SKIP` | tool, test | other |
 | `TF_DSV41_SLOTS` | tool, test | other |
 | `TF_DSV41_SLOT_DRAFTS` | tool, test | other |
 | `TF_DSV41_SLOT_DRAFT_GROUP` | tool, test | other |

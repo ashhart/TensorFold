@@ -192,12 +192,13 @@ pub fn attention(e: *Emitter, L: u32) !void {
     const ID: i64 = e.cfg.index_dim;
     const x = try e.buf("w.out", .{}, .bf16, &.{ n, D });
     const indexer = md == .full or md == .reindex;
+    const prefix_ratio = @import("block_index.zig").prefixRatio(e, L);
     const own_kv = md == .full;
     // the indexer's head weights (a bf16 GEMV over the normed input)
     const iw = try e.buf("L.ix_w", .{}, .bf16, &.{ n, IH });
     // index layer: fork, side indexer chain, main q group, join, attn; other layers: side SWA store, main q group
-    if (indexer) e.fork();
-    if (indexer) try e.triton("_plain", .{ n, IH, 1 }, &.{
+    if (indexer and prefix_ratio == null) e.fork();
+    if (indexer and prefix_ratio == null) try e.triton("_plain", .{ n, IH, 1 }, &.{
         .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
         .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
         .{ .name = "OUT", .arg = iw },                                                     .{ .name = "K", .arg = .{ .i = D } },
@@ -282,7 +283,11 @@ pub fn attention(e: *Emitter, L: u32) !void {
             .{ .name = "ROWS", .arg = .{ .b = false } },                                     .{ .name = "PDL", .arg = .{ .b = false } },
         });
     }
-    if (indexer) try e.index(L, if (e.o.r1) qa else qn, iw, qnorm);
+    if (prefix_ratio) |r| {
+        const sel = try e.selection(L);
+        const bs: i64 = if (md == .reindex) e.cfg.candidate_block_size else 0;
+        try e.glue("index_prefix", &.{ sel[0], sel[1], try e.buf("w.pos64", .{}, .i64, &.{n}), .{ .i = r }, .{ .i = @divFloor(e.end(), r) }, .{ .i = bs } });
+    } else if (indexer) try e.index(L, if (e.o.r1) qa else qn, iw, qnorm);
     const early: ?Received = if (indexer and e.o.pool != null and e.o.pool.?.split and e.o.pool.?.early and (n <= 16 or e.o.rows))
         try e.exchange(kv_src.?, e.cfg.compressRatio(kv_src.?), (try e.selection(L))[0])
     else

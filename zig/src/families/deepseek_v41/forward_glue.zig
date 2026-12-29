@@ -27,6 +27,16 @@ pub fn selectionGlue(k: anytype, r: *run.Runner, c: *const calls.Call, step: []c
         try k.topPositions(try r.tensorAddr(keys), @intCast(keys.stride[0]), @intCast(keys.shape[0]), @intCast(keys.shape[1]), count, try r.tensorAddr(out));
         return true;
     }
+    if (std.mem.eql(u8, step, "index_prefix")) {
+        if (x.len != 6) return error.BadGlue;
+        const sel = x[0].arg.t;
+        var args: cuda.Args = .{};
+        for (x[0..3]) |arg| args.add(try r.tensorAddr(arg.arg.t));
+        args.add(@as(i32, @intCast(sel.shape[1])));
+        for (x[3..6]) |arg| args.add(@as(i32, @intCast(arg.arg.i)));
+        try k.go(k.f.index_prefix orelse return error.GlueNotBuilt, .{ @intCast(sel.shape[0]), 1, 1 }, 256, 0, null, &args);
+        return true;
+    }
     if (std.mem.eql(u8, step, "counts")) {
         const sel = x[0].arg.t;
         try k.visibleCounts(try r.tensorAddr(sel), @intCast(sel.shape[1]), try r.tensorAddr(x[2].arg.t), @intCast(x[3].arg.i), @intCast(sel.shape[0]), try r.tensorAddr(x[1].arg.t));

@@ -22,6 +22,7 @@ pub fn append(a: std.mem.Allocator, previous: []const u8, get: pk.Get) ![]const 
         .{ .name = "TF_DSV41_X3LD_EPI", .value = @intFromBool(try pk.x3ldEpi(get)) },
         .{ .name = "TF_DSV41_CUDA_FUSE_DEC", .value = @intFromBool(try pk.cudaFuseDec(get)) },
         .{ .name = "TF_DSV41_INDEX_BOUND", .value = @intFromBool(try pk.indexBound(get)) },
+        .{ .name = "TF_DSV41_SHORT_IDX_SKIP", .value = @intFromBool(try pk.shortIdxSkip(get)) },
         .{ .name = "TF_DSV41_MHC_PFDEC", .value = try pk.mhcPfRows(get) },
     };
     var out: std.Io.Writer.Allocating = .init(a);
