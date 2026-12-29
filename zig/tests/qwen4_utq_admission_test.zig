@@ -26,7 +26,10 @@ fn writeSyntheticShard(
 
 const SyntheticOpts = struct {
     embed_mode: enum { trellis, bf16, both } = .trellis,
+    embed_bpw_x2: u8 = 6,
+    embed_cb: utq.CodebookId = .gauss128_i8,
     up_bpw_x2: u8 = 6,
+    up_cb: utq.CodebookId = .gauss128_i8,
     inter: usize = 128,
     transpose_down: bool = true,
     include_vision: bool = false,
@@ -40,6 +43,7 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
     const vocab: usize = 32;
     const nw_g = utq.format.tileWords(6);
     const nw_u = utq.format.tileWords(opts.up_bpw_x2);
+    const nw_e = utq.format.tileWords(opts.embed_bpw_x2);
 
     // UTQ shard holds MoE gate/up/down, lm_head, and optional embed_tokens.
     const gu_rt = inter / 32;
@@ -56,6 +60,7 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
     const d_sbytes = experts * (d_rt * 32) * 4;
     const d_sgbytes = ((d_cb * 8) / 32) * 4;
     const lm_wbytes = 1 * gu_cb * nw_g * 4;
+    const e_wbytes = 1 * gu_cb * nw_e * 4;
     const lm_sbytes = vocab * 4;
     const lm_sgbytes = (hidden / 32) * 4;
 
@@ -85,7 +90,7 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
 
     const has_t_embed = opts.embed_mode == .trellis or opts.embed_mode == .both;
     const e_w0 = off;
-    if (has_t_embed) off += lm_wbytes;
+    if (has_t_embed) off += e_wbytes;
     const e_s0 = off;
     if (has_t_embed) off += lm_sbytes;
     const e_sg0 = off;
@@ -97,22 +102,28 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
         ",\"{s}.embed_tokens.trellis\":{{\"dtype\":\"U32\",\"shape\":[1,{d},{d}],\"data_offsets\":[{d},{d}]}}," ++
             "\"{s}.embed_tokens.scales\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}," ++
             "\"{s}.embed_tokens.signs\":{{\"dtype\":\"U32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}",
-        .{ pfx, gu_cb, nw_g, e_w0, e_w0 + lm_wbytes, pfx, vocab, e_s0, e_s0 + lm_sbytes, pfx, hidden / 32, e_sg0, e_sg0 + lm_sgbytes },
+        .{ pfx, gu_cb, nw_e, e_w0, e_w0 + e_wbytes, pfx, vocab, e_s0, e_s0 + lm_sbytes, pfx, hidden / 32, e_sg0, e_sg0 + lm_sgbytes },
     ) else try gpa.dupe(u8, "");
     defer gpa.free(embed_hdr);
 
-    const embed_prec = if (has_t_embed) ",\\\"model.language_model.embed_tokens\\\":6" else "";
-    const embed_cb = if (has_t_embed) ",\\\"model.language_model.embed_tokens\\\":0" else "";
+    const embed_prec = if (has_t_embed) try std.fmt.allocPrint(gpa, ",\\\"model.language_model.embed_tokens\\\":{d}", .{opts.embed_bpw_x2}) else try gpa.dupe(u8, "");
+    defer gpa.free(embed_prec);
+    const embed_cb = if (has_t_embed) try std.fmt.allocPrint(gpa, ",\\\"model.language_model.embed_tokens\\\":{d}", .{@backingInt(opts.embed_cb)}) else try gpa.dupe(u8, "");
+    defer gpa.free(embed_cb);
+    const need_high = opts.up_bpw_x2 >= 13 or (has_t_embed and opts.embed_bpw_x2 >= 13);
+    const need_r1 = opts.up_bpw_x2 == 2 or (has_t_embed and opts.embed_bpw_x2 == 2);
+    const req_shard = if (need_high and need_r1) "[\\\"lsb_ring\\\",\\\"embedding\\\",\\\"rate_1p0\\\",\\\"rate_high\\\"]" else if (need_high) "[\\\"lsb_ring\\\",\\\"embedding\\\",\\\"rate_high\\\"]" else if (need_r1) "[\\\"lsb_ring\\\",\\\"embedding\\\",\\\"rate_1p0\\\"]" else "[\\\"lsb_ring\\\",\\\"embedding\\\"]";
+    const req_cfg = if (need_high and need_r1) "[\"lsb_ring\",\"embedding\",\"rate_1p0\",\"rate_high\"]" else if (need_high) "[\"lsb_ring\",\"embedding\",\"rate_high\"]" else if (need_r1) "[\"lsb_ring\",\"embedding\",\"rate_1p0\"]" else "[\"lsb_ring\",\"embedding\"]";
     const meta_hdr = try std.fmt.allocPrint(
         gpa,
         "{{\"__metadata__\":{{" ++
             "\"schema_version\":\"utq.v1\",\"format\":\"utq.v1\",\"format_version\":\"1\",\"min_reader_version\":\"1\"," ++
             "\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\",\"hadamard_block\":\"128\"," ++
-            "\"rot_out\":\"false\",\"tail_bite\":\"true\",\"signs_dtype\":\"packed_1bit_u32\",\"codebook_id\":\"0\"," ++
+            "\"rot_out\":\"false\",\"tail_bite\":\"true\",\"signs_dtype\":\"packed_1bit_u32\",\"required_features_json\":\"{s}\"," ++
             "\"precision_map_json\":\"{{\\\"{s}.layers.0.mlp.experts.gate_proj\\\":6,\\\"{s}.layers.0.mlp.experts.up_proj\\\":{d},\\\"{s}.layers.0.mlp.experts.down_proj\\\":6,\\\"lm_head\\\":6{s}}}\"," ++
-            "\"codebook_map_json\":\"{{\\\"{s}.layers.0.mlp.experts.gate_proj\\\":0,\\\"{s}.layers.0.mlp.experts.up_proj\\\":0,\\\"{s}.layers.0.mlp.experts.down_proj\\\":0,\\\"lm_head\\\":0{s}}}\"," ++
+            "\"codebook_map_json\":\"{{\\\"{s}.layers.0.mlp.experts.gate_proj\\\":0,\\\"{s}.layers.0.mlp.experts.up_proj\\\":{d},\\\"{s}.layers.0.mlp.experts.down_proj\\\":0,\\\"lm_head\\\":0{s}}}\"," ++
             "\"signs_alias_json\":\"{{\\\"{s}.layers.0.mlp.experts.up_proj\\\":\\\"{s}.layers.0.mlp.experts.gate_proj.signs\\\"}}\"}},",
-        .{ pfx, pfx, opts.up_bpw_x2, pfx, embed_prec, pfx, pfx, pfx, embed_cb, pfx, pfx },
+        .{ req_shard, pfx, pfx, opts.up_bpw_x2, pfx, embed_prec, pfx, pfx, @backingInt(opts.up_cb), pfx, embed_cb, pfx, pfx },
     );
     defer gpa.free(meta_hdr);
     const moe_hdr = try std.fmt.allocPrint(
@@ -183,8 +194,8 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
 
     const embed_cfg = if (has_t_embed) try std.fmt.allocPrint(
         gpa,
-        ",\"{s}.embed_tokens\":{{\"kind\":\"embedding\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[{d},{d}],\"shard\":\"model-utq.safetensors\"}}",
-        .{ pfx, vocab, hidden },
+        ",\"{s}.embed_tokens\":{{\"kind\":\"embedding\",\"bpw_x2\":{d},\"codebook_id\":{d},\"shape\":[{d},{d}],\"shard\":\"model-utq.safetensors\"}}",
+        .{ pfx, opts.embed_bpw_x2, @backingInt(opts.embed_cb), vocab, hidden },
     ) else try gpa.dupe(u8, "");
     defer gpa.free(embed_cfg);
 
@@ -194,19 +205,19 @@ fn buildSyntheticQwen4Dir(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, o
         "{{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"mul_const\":\"0x6B859E4D\"," ++
             "\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false," ++
             "\"tail_bite\":true,\"signs_dtype\":\"packed_1bit_u32\",\"packaging_mode\":\"complete\",{s}" ++
-            "\"required_features\":[\"lsb_ring\",\"embedding\"]," ++
+            "\"required_features\":{s}," ++
             "\"passthrough_shards\":[\"model-pt.safetensors\"]," ++
             "\"shard_sha256\":{{\"model-utq.safetensors\":\"{s}\",\"model-pt.safetensors\":\"{s}\"}}," ++
             "\"tensors\":{{" ++
             "\"{s}.layers.0.mlp.experts.gate_proj\":{{\"kind\":\"moe\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[{d},{d},{d}],\"shard\":\"model-utq.safetensors\"}}," ++
-            "\"{s}.layers.0.mlp.experts.up_proj\":{{\"kind\":\"moe\",\"bpw_x2\":{d},\"codebook_id\":0,\"shape\":[{d},{d},{d}],\"shard\":\"model-utq.safetensors\",\"signs_alias\":\"{s}.layers.0.mlp.experts.gate_proj.signs\"}}," ++
+            "\"{s}.layers.0.mlp.experts.up_proj\":{{\"kind\":\"moe\",\"bpw_x2\":{d},\"codebook_id\":{d},\"shape\":[{d},{d},{d}],\"shard\":\"model-utq.safetensors\",\"signs_alias\":\"{s}.layers.0.mlp.experts.gate_proj.signs\"}}," ++
             "\"{s}.layers.0.mlp.experts.down_proj\":{{\"kind\":\"moe\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[{d},{d},{d}],\"shard\":\"model-utq.safetensors\"}}," ++
             "\"lm_head\":{{\"kind\":\"dense\",\"bpw_x2\":6,\"codebook_id\":0,\"shape\":[{d},{d}],\"shard\":\"model-utq.safetensors\"}}{s}" ++
             "}}}}",
         .{
-            prov,    utq_sha,        pt_sha,   pfx,   experts, inter,     hidden,
-            pfx,     opts.up_bpw_x2, experts,  inter, hidden,  pfx,       pfx,
-            experts, d_rt * 32,      d_cb * 8, vocab, hidden,  embed_cfg,
+            prov,    req_cfg,        utq_sha,                 pt_sha,  pfx,    experts,   inter, hidden,
+            pfx,     opts.up_bpw_x2, @backingInt(opts.up_cb), experts, inter,  hidden,    pfx,   pfx,
+            experts, d_rt * 32,      d_cb * 8,                vocab,   hidden, embed_cfg,
         },
     );
     defer gpa.free(cfg);
@@ -235,7 +246,8 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectEqual(@as(usize, 1), a1.moe_roles.len);
         try std.testing.expect(a1.moe_roles[0].has_shared_gate);
         try std.testing.expect(a1.moe_roles[0].gate_up_signs_shared);
-        try std.testing.expectEqual(@as(u64, 32 * 128 * 2), a1.embed_materialized_bytes);
+        try std.testing.expectEqual(@as(u64, 0), a1.embed_materialized_bytes);
+        try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), a1.host_mapped_bytes);
 
         const s4: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 4, .context = 256 };
         var a4 = try q4.admitQwen4(gpa, io, dir, &cp, s4, 4, false);
@@ -252,7 +264,9 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expect(mixed.moe_roles[0].down_rate == .uniform);
         up.rate.per_expert.bpw_x2 = &.{ 10, 7 };
         up.rate.per_expert.codebook = &.{ .gauss1024_i8, .gauss128_i8 };
-        try std.testing.expectError(error.UntiedGateUpRate, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+        var untied_pe = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false);
+        defer untied_pe.deinit(gpa);
+        try std.testing.expect(!untied_pe.moe_roles[0].gate_rate.eql(untied_pe.moe_roles[0].up_rate));
         up.rate = gate.rate;
 
         // Bogus shapes must fail closed.
@@ -267,6 +281,24 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var bad_vocab = s1;
         bad_vocab.vocab = 7;
         try std.testing.expectError(error.InvalidEmbedShape, q4.admitQwen4(gpa, io, dir, &cp, bad_vocab, 1, false));
+
+        // Padded text trellis (orig_n < nPad()) fails closed at admission before GPU load.
+        const head = cp.trellis.getPtr("lm_head").?;
+        const orig_n_saved = head.orig_n;
+        head.orig_n = 30;
+        var pad_s = s1;
+        pad_s.vocab = 30;
+        const emb = cp.trellis.getPtr("embed_tokens").?;
+        const emb_n_saved = emb.orig_n;
+        emb.orig_n = 30;
+        try std.testing.expectError(error.PaddedShapeUnsupported, q4.admitQwen4(gpa, io, dir, &cp, pad_s, 1, false));
+        head.orig_n = orig_n_saved;
+        emb.orig_n = emb_n_saved;
+
+        // Non-dense lm_head kind must fail closed.
+        head.kind = .embedding;
+        try std.testing.expectError(error.InvalidLmHeadShape, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+        head.kind = .dense;
 
         // MTP execution refused.
         try std.testing.expectError(error.UtqMtpUnsupported, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, true));
@@ -309,7 +341,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectError(error.AmbiguousEmbedTokens, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
     }
 
-    // 4. Untied gate/up rates and untransposed down_proj refused.
+    // 4. Independent gate/up rates are admitted and tracked separately on MoeLayerRole.
     {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -318,8 +350,11 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         defer gpa.free(dir);
         var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
         defer cp.deinit();
-        const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
-        try std.testing.expectError(error.UntiedGateUpRate, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+        const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 1, .context = 256 };
+        var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+        defer adm.deinit(gpa);
+        try std.testing.expectEqual(@as(u8, 6), adm.moe_roles[0].gate_rate.uniform.bpw_x2);
+        try std.testing.expectEqual(@as(u8, 5), adm.moe_roles[0].up_rate.uniform.bpw_x2);
     }
     // 5. Positive hidden != intermediate (128 vs 256) + vision tensor excluded from GPU weight budget.
     {
@@ -334,7 +369,8 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 4096), adm.excluded_non_text_bytes);
-        try std.testing.expectEqual(cp.budget.total_bytes - 4096, adm.weight_bytes);
+        try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), adm.host_mapped_bytes);
+        try std.testing.expectEqual(cp.budget.total_bytes - 4096, adm.weight_bytes + adm.host_mapped_bytes);
     }
     {
         var tmp = std.testing.tmpDir(.{});
@@ -346,5 +382,36 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         defer cp.deinit();
         const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 64, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
         try std.testing.expectError(error.InvalidMoeShape, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+    }
+
+    // 6. Extended 0.3.0 rates allowed on host-decoded embed_tokens, rejected on GPU-resident MoE before allocation.
+    for ([_]struct { bpw: u8, cb: utq.CodebookId }{
+        .{ .bpw = 2, .cb = .gauss128_i8 },
+        .{ .bpw = 13, .cb = .gauss512_i8 },
+    }) |tc| {
+        {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            try buildSyntheticQwen4Dir(gpa, io, tmp.dir, .{ .embed_mode = .trellis, .embed_bpw_x2 = tc.bpw, .embed_cb = tc.cb });
+            const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+            defer gpa.free(dir);
+            var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
+            defer cp.deinit();
+            const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
+            var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
+            defer adm.deinit(gpa);
+            try std.testing.expectEqual(q4.EmbedSource.utq_trellis, adm.embed_source);
+        }
+        {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            try buildSyntheticQwen4Dir(gpa, io, tmp.dir, .{ .embed_mode = .trellis, .up_bpw_x2 = tc.bpw, .up_cb = tc.cb });
+            const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+            defer gpa.free(dir);
+            var cp = try utq.plan.buildCheckpointPlan(gpa, io, dir, .{ .strict_utq = false });
+            defer cp.deinit();
+            const s: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .streams = 1, .context = 256 };
+            try std.testing.expectError(error.UnsupportedGpuRate, q4.admitQwen4(gpa, io, dir, &cp, s, 1, false));
+        }
     }
 }

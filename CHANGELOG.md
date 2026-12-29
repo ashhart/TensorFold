@@ -356,6 +356,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tools and docs: add reproducible v1.5.0 exact agent-state proof suite and tamper checks (#11916).
 
+- qwen4(utq): serve UTQ 0.3.0 trellis input embeddings, FP8/BF16 PLE dtypes, untied MoE checkpoints, and non-text tensor exclusion (#12827).
+
 ## 1.5.1
 
 - **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).

@@ -364,6 +364,12 @@ pub fn Placed(comptime B: type) type {
             try @import("core").exl3_ngram.decodeK(row, bias, &decoded, ngram_k);
             for (out, decoded) |*v, h| v.* = quant.convert.bf16(@floatCast(h));
         }
+        fn isEmbedStem(self: *const Self, name: []const u8) bool {
+            const pfx = self.reader.namespace.prefix();
+            return name.len == pfx.len + "embed_tokens".len and
+                std.mem.startsWith(u8, name, pfx) and
+                std.mem.endsWith(u8, name, "embed_tokens");
+        }
         /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.
         pub fn rowBytes(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
             // Lazy maps read a row and map none of its table: there is no page to name.
@@ -372,6 +378,7 @@ pub fn Placed(comptime B: type) type {
                 if (self.reader.stats.packed_ple == .exl3 or self.reader.stats.packed_ple == .utq_nf4_gs64) return null;
                 return (try self.packedRow(name, id, len, &.{})).row;
             }
+            if (self.reader.utq_embedding != null and self.isEmbedStem(name)) return null;
             const w = try self.tensor(name, "weight");
             if (w.rank != 2 or id >= w.shape[0] or w.shape[1] != len) return null;
             const size: usize = switch ((try self.c.quant.of(name, problem)).format) {
@@ -448,6 +455,7 @@ pub fn Placed(comptime B: type) type {
         }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
+            if (self.reader.utq_embedding) |table| if (self.isEmbedStem(name)) return table.lookup(id, out);
             // A lazy row is read into scratch: at most two bytes a value, on the heap past the stack's share.
             var small: [8192]u8 = undefined;
             const heap = if (self.reader.lazy and out.len * 2 > small.len) try self.a.alloc(u8, out.len * 2) else null;

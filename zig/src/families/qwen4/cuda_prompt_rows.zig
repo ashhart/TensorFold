@@ -48,7 +48,7 @@ fn start(a: Allocator, slot: *?*Work, model: anytype, history: anytype, tokens: 
 
 /// A BF16 input-embedding view for advice only; lookupEmbedBatch still owns every lookup.
 fn promptEmbedding(weights: anytype, name: []const u8, hidden: usize, p: *cfg.Problem) !?lookup.CachedEmbed {
-    if (weights.reader.lazy or weights.input.buffer != null or weights.input.mapped != null) return null;
+    if (weights.reader.lazy or weights.reader.utq_embedding != null or weights.input.buffer != null or weights.input.mapped != null) return null;
     if (weights.embed_cache.get(name)) |cached| return cached;
     if ((try weights.c.quant.of(name, p)).format != .bf16) return null;
     var buf: [320]u8 = undefined;
@@ -261,6 +261,7 @@ test "Qwen4 PLE read-ahead: a BF16 PLE table allocates no staging worker" {
             is_bf16: bool,
             reader: struct {
                 lazy: bool = false,
+                utq_embedding: ?u8 = null,
                 pub fn outline(_: @This(), _: []const u8) !struct { rank: usize, shape: [2]usize, dtype: enum { bf16 }, bytes: []const u8 } {
                     return error.Unexpected;
                 }
@@ -311,4 +312,33 @@ test "Qwen4 PLE read-ahead: a BF16 PLE table allocates no staging worker" {
     const work = (try start(a, &slot, &model, &history, &tokens, &problem)).?;
     work.release();
     try t.expect(slot != null);
+}
+
+test "promptEmbedding skips trellis embeddings without touching reader.outline" {
+    const t = std.testing;
+    const Stub = struct {
+        reader: struct {
+            lazy: bool = false,
+            utq_embedding: ?u8 = 1,
+            pub fn outline(_: @This(), _: []const u8) !struct { rank: usize, shape: [2]usize, dtype: enum { bf16 }, bytes: []const u8 } {
+                return error.Unexpected;
+            }
+        } = .{},
+        input: struct { buffer: ?*u8 = null, mapped: ?*u8 = null } = .{},
+        embed_cache: struct {
+            pub fn get(_: @This(), _: []const u8) ?lookup.CachedEmbed {
+                return null;
+            }
+        } = .{},
+        c: struct {
+            quant: struct {
+                pub fn of(_: @This(), _: []const u8, _: *cfg.Problem) !struct { format: enum { bf16 } } {
+                    return error.Unexpected;
+                }
+            } = .{},
+        } = .{},
+    };
+    const stub: Stub = .{};
+    var problem: cfg.Problem = .{};
+    try t.expect((try promptEmbedding(&stub, "model.embed_tokens", dim, &problem)) == null);
 }
