@@ -7,6 +7,7 @@ const block = @import("block.zig");
 const Arg = calls.Arg;
 const Emitter = block.Emitter;
 const Norm = block.Emitter.Norm;
+const search_late = @import("search_late.zig");
 
 /// attn_cuda's MAX_EPT: past 8 CTAs x 512 threads x 31 entries a selection runs the Triton dtopk instead.
 const topk_max_ept: i64 = 31;
@@ -39,8 +40,8 @@ pub fn attnSplit(n: i64) i64 {
     return if (n <= 2) 4 else 1;
 }
 
-/// The indexer: query projection and rope, scores over the keys, top-k (and a candidate source's blocks).
-pub fn index(e: *Emitter, L: u32, qn: Arg, iw: Arg, qnorm: ?Norm) !void {
+/// The indexer's query: projection and rope into "L.qi".
+pub fn indexQuery(e: *Emitter, L: u32, qn: Arg, qnorm: ?Norm) !void {
     const n = e.n;
     const IH: i64 = e.cfg.index_heads;
     const ID: i64 = e.cfg.index_dim;
@@ -56,6 +57,12 @@ pub fn index(e: *Emitter, L: u32, qn: Arg, iw: Arg, qnorm: ?Norm) !void {
         try e.plain(.{ .w = wq, .x = x, .y = qi, .k = e.cfg.q_lora, .n = @intCast(IH * ID) });
     } else try e.fusedNorm("qi", &.{.{ .w = wq, .x = qn, .y = qi, .k = e.cfg.q_lora, .n = @intCast(IH * ID) }}, qnorm);
     try e.rope(qi, IH, ID, ID - 64);
+}
+
+/// The indexer behind `indexQuery`: scores over the keys, top-k (and a candidate source's blocks).
+pub fn index(e: *Emitter, L: u32, iw: Arg) !void {
+    const n = e.n;
+    const qi = try e.buf("L.qi", .{}, .bf16, &.{ n, @as(i64, e.cfg.index_heads) * e.cfg.index_dim });
     const reindex = e.cfg.mode(L) == .reindex;
     const src = if (reindex) e.cfg.kvSource(L).? else L;
     const ratio: i64 = e.cfg.compressRatio(src);
@@ -72,6 +79,7 @@ pub fn index(e: *Emitter, L: u32, qn: Arg, iw: Arg, qnorm: ?Norm) !void {
     }
     const sc = try e.buf("L.scores", .{}, .f32, &.{ n, nk });
     try e.scoreRows(qi, iw, src, ratio, 0, n, try e.pos(), nk, sc, if (reindex) cand else null);
+    try search_late.after(e, L);
     try e.topkOf(L, sc, cand, nk, ratio, e.o.index_bound);
 }
 
@@ -130,6 +138,7 @@ pub fn blocked(e: *Emitter, L: u32, qi: Arg, iw: Arg, src: u32, ratio: i64, nvis
         const nk = if (st >= n or e.o.rows) nvis else @max(@divFloor(e.start + a + rows, ratio), 1);
         const sc = try e.buf("L.scores", .{}, .f32, &.{ rows, nk });
         try e.scoreRows(qi, iw, src, ratio, a, rows, p, nk, sc, null);
+        if (a + st >= n) try search_late.after(e, L);
         const keys = try e.buf("L.ix.keys", .{}, .i64, &.{ rows, nk });
         try e.triton("_keys", .{ rows, std.math.divCeil(i64, nk, 1024) catch unreachable, 1 }, &.{
             .{ .name = "S", .arg = sc },                   .{ .name = "s_stride", .arg = .{ .i = nk } },

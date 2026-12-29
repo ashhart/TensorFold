@@ -11,6 +11,9 @@ const Norm = block.Emitter.Norm;
 const Paging = block.Emitter.Paging;
 const Received = block.Emitter.Received;
 const attnSplit = block.Emitter.attnSplit;
+const block_index = @import("block_index.zig");
+const search = @import("search.zig");
+const search_late = @import("search_late.zig");
 
 // attention ----------------------------------------------------------------------------------------------------
 
@@ -180,6 +183,20 @@ pub fn join(e: *Emitter) void {
     e.br_side = false;
 }
 
+/// The indexer's head weights: a bf16 GEMV over the normed input.
+fn headWeights(e: *Emitter, L: u32, x: Arg, iw: Arg) !void {
+    const D: i64 = e.cfg.hidden;
+    const IH: i64 = e.cfg.index_heads;
+    const n = e.n;
+    try e.triton("_plain", .{ n, IH, 1 }, &.{
+        .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
+        .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
+        .{ .name = "OUT", .arg = iw },                                                     .{ .name = "K", .arg = .{ .i = D } },
+        .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
+        .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = true } },
+    });
+}
+
 pub fn attention(e: *Emitter, L: u32) !void {
     const n = e.n;
     const D: i64 = e.cfg.hidden;
@@ -196,14 +213,12 @@ pub fn attention(e: *Emitter, L: u32) !void {
     // the indexer's head weights (a bf16 GEMV over the normed input)
     const iw = try e.buf("L.ix_w", .{}, .bf16, &.{ n, IH });
     // index layer: fork, side indexer chain, main q group, join, attn; other layers: side SWA store, main q group
-    if (indexer) e.fork();
-    if (indexer) try e.triton("_plain", .{ n, IH, 1 }, &.{
-        .{ .name = "X", .arg = x },                                                        .{ .name = "x_rs", .arg = .{ .i = D } },
-        .{ .name = "W", .arg = try e.weight("L{d}.attn.ix_wp", .{L}, .f32, &.{ IH, D }) }, .{ .name = "w_rs", .arg = .{ .i = D } },
-        .{ .name = "OUT", .arg = iw },                                                     .{ .name = "K", .arg = .{ .i = D } },
-        .{ .name = "N", .arg = .{ .i = IH } },                                             .{ .name = "BK", .arg = .{ .i = 256 } },
-        .{ .name = "PDL", .arg = .{ .b = false } },                                        .{ .name = "BF16", .arg = .{ .b = true } },
-    });
+    const requery = md == .reindex and e.branching() and search.set.reindex_first != .off;
+    const lone_query = requery and search.set.reindex_first == .main;
+    if (indexer and !lone_query) {
+        e.fork();
+        try headWeights(e, L, x, iw);
+    }
     e.onMain();
     // x group: wq_a, wkv (+ the compressor's on a KV source)
     const xg = try e.xGroup(L);
@@ -249,6 +264,8 @@ pub fn attention(e: *Emitter, L: u32) !void {
         try e.swaStore(L, kv, kvn); // `r1` (RMS_FOLD): its kv_norm with it, on the side
         e.onMain();
     }
+    if (requery) try block_index.indexQuery(e, L, if (e.o.r1) qa else qn, qnorm);
+    if (lone_query) try headWeights(e, L, x, iw);
     if (indexer) e.fork();
     if (own_kv) {
         // the compressor: pooled rows, normed, into the pool; the indexer's keys from the same rows
@@ -282,7 +299,10 @@ pub fn attention(e: *Emitter, L: u32) !void {
             .{ .name = "ROWS", .arg = .{ .b = false } },                                     .{ .name = "PDL", .arg = .{ .b = false } },
         });
     }
-    if (indexer) try e.index(L, if (e.o.r1) qa else qn, iw, qnorm);
+    if (indexer) {
+        if (!requery) try block_index.indexQuery(e, L, if (e.o.r1) qa else qn, qnorm);
+        try e.index(L, iw);
+    }
     const early: ?Received = if (indexer and e.o.pool != null and e.o.pool.?.split and e.o.pool.?.early and (n <= 16 or e.o.rows))
         try e.exchange(kv_src.?, e.cfg.compressRatio(kv_src.?), (try e.selection(L))[0])
     else
@@ -291,7 +311,7 @@ pub fn attention(e: *Emitter, L: u32) !void {
     // q group: wq_b
     const q = try e.buf("L.q", .{}, .bf16, &.{ n, H * hd });
     try e.fusedNorm("q", &.{.{ .w = try e.fmt("L{d}.attn.wq_b", .{L}), .x = if (e.o.r1) qa else qn, .y = q, .k = e.cfg.q_lora, .n = @intCast(H * hd) }}, qnorm);
-    try e.prefetchO(L);
+    if (!search_late.takes(e, L)) try e.prefetchO(L);
     const rel_attn_fast = !e.o.r1 and e.o.format == .release_fp8;
     if (!e.o.r1 and !rel_attn_fast) try e.rope(q, H, hd, hd - 64);
     if (indexer) try e.swaStore(L, kv, kvn);

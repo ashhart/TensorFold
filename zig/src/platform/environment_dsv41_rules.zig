@@ -3,6 +3,8 @@ const std = @import("std");
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_DSV41_L2PF_O_LATE", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "full", "reindex", "1", "all" }, .word_values = &.{ 0, 0, 1, 2, 3, 3 }, .fold = true, .trim = " \t", .forms = "0 or off, full, reindex, 1 or all" },
+    .{ .name = "TF_DSV41_REINDEX_FIRST", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "1", "side", "main" }, .word_values = &.{ 0, 0, 1, 1, 2 }, .fold = true, .trim = " \t", .forms = "0 or off, 1 or side, or main" },
     .{ .name = "TF_DS_NON_BOS_GUARD", .scope = .dsv41, .kind = .flag, .empty_default_only = true, .forms = "0 or 1 (default 0; 1214 position-based routing guard)" },
     .{ .name = "TF_DSV41_PREPARED_ONLY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 0; 1 requires verified prepared images without a checkpoint)" },
     .{ .name = "TF_DSV41_PREPARED_KEY", .scope = .dsv41, .kind = .path, .blank_default = false, .forms = "a 64-digit hexadecimal prepared folder key" },

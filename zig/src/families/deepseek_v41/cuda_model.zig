@@ -28,6 +28,7 @@ const kvs = @import("cuda_kv.zig");
 const sg = @import("sessions_gpu.zig");
 const slots_mod = @import("slots.zig");
 const batch = @import("batch.zig");
+const search = @import("search.zig");
 const samp = @import("sampling_gpu.zig");
 const gg = @import("grammar_gpu.zig");
 const dspark_rows = @import("dspark_rows.zig");
@@ -188,6 +189,8 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        search.set = try search.read();
+        if (search.set.any()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};search_order={d}", .{ m.tcfg.family_settings, search.set.wire()[1] });
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();
@@ -348,6 +351,7 @@ pub const Model = struct {
         var buckets: [64]u32 = undefined;
         const nb = @max(o.prefill_rows, m.cfg.dspark_block + 1);
         for (buckets[0..nb], 0..) |*b, i| b.* = @intCast(i + 1);
+        if (search.set.any()) search.install(m.f.opts, (try l2pf_mod.settings(m.f.opts)).mode != .off);
         const built = try @import("boot_plan.zig").make(&m.f, buckets[0..nb], m.slots, o);
         var bp = built.bp;
         const ingest_rows = built.ingest_rows;

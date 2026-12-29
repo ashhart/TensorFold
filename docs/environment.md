@@ -753,6 +753,8 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_L2PF_PACE_GBPS` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_PACE_CTAS` | any finite number (default emitter value) |
 | `TF_DSV41_L2PF_DELAY_US` | any finite number (default emitter value) |
+| `TF_DSV41_L2PF_O_LATE` | 0 or off, full, reindex, 1 or all (case-insensitive; default off; the same value on both ranks). In a decode window, where the L2 prefetch of a search layer's output projections leaves: `full` behind the scores of the layers that make new search keys, `reindex` behind those that search older ones, `all` behind both. Off: behind `wq_b`, where it reads beside the search. It writes nothing. Needs `TF_DSV41_BRANCHES=1` and `TF_DSV41_L2PF=1`, else it has no effect and the log says why |
+| `TF_DSV41_REINDEX_FIRST` | 0 or off (default), 1 or side, or main (case-insensitive); the same value on both ranks. A layer that searches the keys of an earlier layer computes its query on the main stream in front of `wq_b`, so the search does not wait for `wq_b`'s SMs; side: its head weights stay on the early branch, main: they follow the query. The same launches in another order. Needs `TF_DSV41_BRANCHES=1`, else it has no effect and the log says why |
 | `TF_DSV41_L2PF_SITES` | comma-separated x, o or f, three entries (case-insensitive) |
 | `TF_DSV41_L2PF_PACE_SITES` | comma-separated x or f, two entries (case-insensitive) |
 | `TF_DSV41_L2PF_AT` | one comma-separated before entry (any case) (case-insensitive) |

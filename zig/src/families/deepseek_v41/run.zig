@@ -257,6 +257,7 @@ pub const Runner = struct {
                 const main = r.stream;
                 r.stream = b.stream;
                 defer r.stream = main;
+                if (std.mem.startsWith(u8, c.name, "tf_dsv41_l2p")) return r.prefetch(c);
                 try r.issueOn(b.stream, c, r.scratch);
                 if (c.mark > 0) try (b.marks[c.mark - 1] orelse return error.NoBranchMark).record(b.stream);
                 return;
@@ -275,19 +276,22 @@ pub const Runner = struct {
                 return r.issueOn(d.stream, c, r.scratch);
             }
         }
-        if (std.mem.startsWith(u8, c.name, "tf_dsv41_l2p")) {
-            const p = r.l2pf orelse return;
-            if (r.rows > p.rows) {
-                p.skipped_rows += 1;
-                return;
-            }
-            try p.fork.record(r.stream);
-            try p.stream.wait(p.fork);
-            p.open = true;
-            p.launches += 1;
-            return r.issueOn(p.stream, c, r.scratch);
-        }
+        if (std.mem.startsWith(u8, c.name, "tf_dsv41_l2p")) return r.prefetch(c);
         return r.issueOn(r.stream, c, r.scratch);
+    }
+
+    /// An L2 prefetch on its own stream, behind what the runner's stream (or the branch's) has issued so far.
+    fn prefetch(r: *Runner, c: *const calls.Call) !void {
+        const p = r.l2pf orelse return;
+        if (r.rows > p.rows) {
+            p.skipped_rows += 1;
+            return;
+        }
+        try p.fork.record(r.stream);
+        try p.stream.wait(p.fork);
+        p.open = true;
+        p.launches += 1;
+        return r.issueOn(p.stream, c, r.scratch);
     }
 
     /// The main stream waits for the deferred coefficients' stream (mhc.await_coefs).
