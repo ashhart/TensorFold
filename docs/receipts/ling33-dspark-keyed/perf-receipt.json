@@ -2,11 +2,11 @@
   "schema": 1,
   "pack_id": "tf-receipt-v1",
   "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
-  "generated_at_utc": "2026-12-29T06:34:04Z",
+  "generated_at_utc": "2026-12-29T09:29:19Z",
   "claim": "Ling-3.3-flash's DSpark drafter on Metal draws a sampled stream's drafts as the target draws: faster sampled decode, token hashes equal.",
   "git": {
     "base_sha": "cd1b44945aa0c16d89169ca4c226b175c1026cc4",
-    "head_sha": "42e0ccd3e95165e3f860ec470173967795277a60"
+    "head_sha": "02e77706b0c54e1a20794fd4cd89e0f9f6927c03"
   },
   "environment": {
     "chip": "apple-m5-ultra",
@@ -15,7 +15,7 @@
     "checkpoint_id": "spavl/Ling-3.3-flash-TFQ6-2.65bpw@1422bccaa3e516d00ebc0b6330d8c248fc512dac + inclusionAI/Ling-3.3-flash-dspark@75169994",
     "draft": true,
     "base_binary_sha256": "2f59c0fee06624793d40947dc52bf1d9bc0e373ccac409551bc9e48c442fe959",
-    "head_binary_sha256": "7728c48b93e3d46ce02bb3060e8d2140ae93bf7531eacf95b9f7e0f7146a76f9"
+    "head_binary_sha256": "2cf61268ed2a795a8ace095ad8af7d342af1b66f4ee123a60bfe1a272b28c645"
   },
   "control": {
     "prompt_id": "prose_seeded",
@@ -41,29 +41,29 @@
     {
       "index": 0,
       "arm": "base",
-      "agg_tok_s": 49.917
+      "agg_tok_s": 49.927
     },
     {
       "index": 1,
       "arm": "head",
-      "agg_tok_s": 50.54
+      "agg_tok_s": 50.609
     },
     {
       "index": 2,
       "arm": "head",
-      "agg_tok_s": 50.843
+      "agg_tok_s": 50.784
     },
     {
       "index": 3,
       "arm": "base",
-      "agg_tok_s": 49.925
+      "agg_tok_s": 49.896
     }
   ],
   "summary": {
-    "mean_base_tok_s": 49.921,
-    "mean_head_tok_s": 50.692,
-    "gain_pct": 1.543,
-    "base_noise_pct": 0.016
+    "mean_base_tok_s": 49.912,
+    "mean_head_tok_s": 50.697,
+    "gain_pct": 1.573,
+    "base_noise_pct": 0.062
   },
   "prompts": {
     "prose_greedy": {
@@ -74,8 +74,8 @@
         "complete": true,
         "token_sha256": "6b313a49df89428d8673b383167f4dbff06de67a9d52c333dd1796b603541b71",
         "output_sha256": "230c0310be4708574087d1fc492e18df7a7458bbbc36a1296ea4c8d5041ddcfe",
-        "tok_s": 45.386,
-        "ttft_s": 0.2596
+        "tok_s": 45.347,
+        "ttft_s": 0.2598
       },
       "head": {
         "tokens": 128,
@@ -84,8 +84,8 @@
         "complete": true,
         "token_sha256": "6b313a49df89428d8673b383167f4dbff06de67a9d52c333dd1796b603541b71",
         "output_sha256": "230c0310be4708574087d1fc492e18df7a7458bbbc36a1296ea4c8d5041ddcfe",
-        "tok_s": 45.517,
-        "ttft_s": 0.2596
+        "tok_s": 45.494,
+        "ttft_s": 0.2599
       },
       "token_equal": true
     },
@@ -97,7 +97,7 @@
         "complete": true,
         "token_sha256": "e27957299b8d1a763a9cc0d75dc7005233ec218404c9fcb0475c8b2fb292f2da",
         "output_sha256": "7237bd7f851a1d7f2275dc6bea85bbeaa4aede1b6ea3ac67bb4a5ca00c5b5299",
-        "tok_s": 50.649,
+        "tok_s": 50.63,
         "ttft_s": 0.302
       },
       "head": {
@@ -107,8 +107,8 @@
         "complete": true,
         "token_sha256": "e27957299b8d1a763a9cc0d75dc7005233ec218404c9fcb0475c8b2fb292f2da",
         "output_sha256": "7237bd7f851a1d7f2275dc6bea85bbeaa4aede1b6ea3ac67bb4a5ca00c5b5299",
-        "tok_s": 50.676,
-        "ttft_s": 0.3019
+        "tok_s": 50.586,
+        "ttft_s": 0.3021
       },
       "token_equal": true
     },
@@ -120,8 +120,8 @@
         "complete": true,
         "token_sha256": "2e1b7fc1a6cb2f3f0d2e72bef4999c4d63988e0f793f4b1c5298b7749a43bfeb",
         "output_sha256": "3f1f81465a1f02d159a6a881313a66a144455b06d4471483f8a9c0bec73eb565",
-        "tok_s": 60.159,
-        "ttft_s": 0.3487
+        "tok_s": 60.116,
+        "ttft_s": 0.3488
       },
       "head": {
         "tokens": 128,
@@ -130,8 +130,8 @@
         "complete": true,
         "token_sha256": "2e1b7fc1a6cb2f3f0d2e72bef4999c4d63988e0f793f4b1c5298b7749a43bfeb",
         "output_sha256": "3f1f81465a1f02d159a6a881313a66a144455b06d4471483f8a9c0bec73eb565",
-        "tok_s": 60.172,
-        "ttft_s": 0.3485
+        "tok_s": 60.104,
+        "ttft_s": 0.3489
       },
       "token_equal": true
     },
@@ -143,8 +143,8 @@
         "complete": true,
         "token_sha256": "97a17657ecfc089fd70b62bb28bbc435203113a5c15bdc08b8dccaa76f934c24",
         "output_sha256": "7ec900e62a204413acb17562bd35419f510150b87f8433dc1ff3e7e244c60130",
-        "tok_s": 42.716,
-        "ttft_s": 0.2395
+        "tok_s": 42.707,
+        "ttft_s": 0.2392
       },
       "head": {
         "tokens": 64,
@@ -153,8 +153,8 @@
         "complete": true,
         "token_sha256": "97a17657ecfc089fd70b62bb28bbc435203113a5c15bdc08b8dccaa76f934c24",
         "output_sha256": "7ec900e62a204413acb17562bd35419f510150b87f8433dc1ff3e7e244c60130",
-        "tok_s": 47.538,
-        "ttft_s": 0.2399
+        "tok_s": 47.48,
+        "ttft_s": 0.24
       },
       "token_equal": true
     },
@@ -168,5 +168,5 @@
     }
   },
   "exactness_sha256": "d1d9aaa247b1ca9c7cd231d135b088a6528e16fdf16dd2b89b4f93402589427c",
-  "receipt_sha256": "445f4e0cbcd87b5fdaa6518a2a06ceeb6a554b8f249cf68237fce8f6118b80b0"
+  "receipt_sha256": "6cad30391a365a1329f30424812d87f54331685e013a0eb7099da75635da6db3"
 }
