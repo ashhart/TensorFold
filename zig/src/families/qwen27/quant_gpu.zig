@@ -74,6 +74,7 @@ pub const Kernels = struct {
     /// A stack's lane member writes its rows here; `stack_pipeline` places them at the stack's stride.
     stage: ?mtl.Buffer = null,
     stage_bytes: usize = 0,
+    staged: usize = 0, // widths.Widths.staged: the columns the decoded rows' stage is sized for
     stack_pipeline: ?mtl.Pipeline = null,
     /// Byte-code matrices' kernels per [n, k, sk], their row sums' kernel, and the sums' buffer.
     byte_pipelines: std.AutoHashMapUnmanaged([3]u32, mtl.Pipeline) = .empty,

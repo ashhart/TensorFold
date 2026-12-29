@@ -5,6 +5,7 @@ const ks = @import("kernel_sources");
 const qk = @import("src/core/qk_projection.zig");
 const quant = @import("src/families/qwen27/quant_gpu.zig");
 const projection = @import("src/families/qwen27/projection.zig");
+const memory = @import("src/families/qwen27/prompt_memory.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
@@ -33,6 +34,23 @@ test "qwen27 quant: qk's one-row options reuse the shared pipeline when off and 
     try t.expect(compact.id != shared.id and fixed.id != shared.id and fixed.id != compact.id);
     try t.expectEqual(compact.id, (try q.specialized(4, 8, 1, 40)).id);
     try t.expectEqual(libraries + 2, r.libraries);
+}
+
+test "qwen27 quant: the decoded rows' stage is allocated once, at the bytes startup charges with prompt staging off" {
+    var r: mtl.Record = .{};
+    var k = quant.Kernels{ .allocator = a, .device = r.device(), .staged = 6144 };
+    defer k.deinit();
+    try t.expect(!k.stack_rows);
+    const c = @import("src/families/qwen27/config.zig").Config{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .heads = 24, .kv_heads = 4, .head_dim = 256, .k_heads = 16, .v_heads = 48, .dk = 128, .dv = 128, .conv_kernel = 4, .eps = 1e-6, .rope_dims = 64, .rope_theta = 1e7 };
+    const ref: quant.Ref = .{ .buffer = r.virtual() };
+    for ([_]u32{ 1024, 6144 }) |n| { // k_proj's columns, then in_proj_z's
+        const member = projection.Linear{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = n, .k = 5120, .tile = 32, .slices = 1, .bits = 5 };
+        const runs = [_]projection.Run{.{ .linear = member, .first = 0 }};
+        var stack = member;
+        stack.runs = &runs;
+        try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = 3 }, ref, ref, 3);
+        try t.expectEqual(memory.quantStageBytesFor(c, 512, false, false, k.staged), k.stage_bytes);
+    }
 }
 
 test "qwen27 quant: three or more decoded rows of a mixed stack share products of at most 128 rows" {
