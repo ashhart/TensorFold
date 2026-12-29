@@ -184,7 +184,8 @@ test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malforme
     const want_t = [_]i32{ 0, 1, 2, 3, 3, 3, 3, 3, 3, 6, 7, 8, 9, 9, 9, 9 };
     const want_h = [_]i32{ 0, 1, 2, 3, 3, 3, 4, 4, 4, 6, 7, 8, 9, 9, 9, 9 };
     const want_w = [_]i32{ 0, 1, 2, 3, 4, 5, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
-    var placed = try Placed.init(a, &runs, &images);
+    const initial_plan = try validatePlaceholders(c, 16, &ids, &images, 0);
+    var placed = try Placed.init(a, initial_plan.runs[0..initial_plan.count], &images);
     defer placed.deinit(a);
     try t.expectEqualSlices(i32, &want_src, placed.src);
     try t.expectEqualSlices(i32, &want_t, placed.pos3[0..16]);
@@ -268,11 +269,10 @@ test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malforme
     shifted_ids[12] = c.image_start;
     for (shifted_ids[13..17]) |*id| id.* = c.image_token;
     shifted_ids[17] = c.image_end;
-    const shifted_runs = [_]vcfg.Run{ runs[0], .{ .at = 13, .gh = 2, .gw = 6 } };
     const shifted_pic2 = ResumePic{ .at = 13, .tokens = 4, .gh = 2, .gw = 6, .pixels = px[0 .. 12 * vcfg.patch_width], .hash = 22 };
     const shifted_images = [_]ResumePic{ pic1, shifted_pic2 };
     const shifted_plan = try validatePlaceholders(c, 16, &shifted_ids, &shifted_images, 0);
-    var shifted = try Placed.init(a, &shifted_runs, &shifted_images);
+    var shifted = try Placed.init(a, shifted_plan.runs[0..shifted_plan.count], &shifted_images);
     defer shifted.deinit(a);
     try t.expectEqual(@as(usize, 2), shifted_plan.count);
     try t.expectEqual(@as(usize, 12), shared(&placed, &shifted_images));
@@ -292,6 +292,39 @@ test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malforme
     bad = ids;
     bad[16] = 1500;
     try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
+    // Validated placement runs drive a distinct-row partial-resume selection oracle.
+    const resume_plan = try validatePlaceholders(c, 16, &ids, &images, 9);
+    try t.expectEqual(@as(usize, 1), resume_plan.skip_imgs);
+    try t.expectEqual(@as(usize, 6), resume_plan.skip_feat_rows);
+    var resumed = try Placed.init(a, resume_plan.runs[0..resume_plan.count], &images);
+    defer resumed.deinit(a);
+    var features: [10]u16 = undefined;
+    for (&features, 0..) |*v, i| v.* = @intCast(1000 + i);
+    var selected: [10]u16 = undefined;
+    var selected_n: usize = 0;
+    for (resumed.src) |src_row| {
+        if (src_row < 0 or src_row < @as(i32, @intCast(resume_plan.skip_feat_rows))) continue;
+        selected[selected_n] = features[@intCast(src_row - @as(i32, @intCast(resume_plan.skip_feat_rows)))];
+        selected_n += 1;
+    }
+    try t.expectEqual(@as(usize, 4), selected_n);
+    try t.expectEqualSlices(u16, features[0..4], selected[0..4]);
+    try t.expectEqual(@as(i32, 6), resumed.src[12]);
+    try t.expect(resumed.touches(12, 1));
+    // Declared token count and pixel-slice mismatches are refused even when wholly reused.
+    var bad_count = images;
+    bad_count[0].tokens += 1;
+    try t.expectError(error.BadImagePatches, validatePlaceholders(c, 16, &ids, &bad_count, 18));
+    var bad_pixels = images;
+    bad_pixels[1] = .{ .at = pic2.at, .tokens = pic2.tokens, .gh = pic2.gh, .gw = pic2.gw, .pixels = px[0 .. 11 * vcfg.patch_width], .hash = pic2.hash };
+    try t.expectError(error.BadImagePatches, validatePlaceholders(c, 16, &ids, &bad_pixels, 18));
+    // A replaced interior placeholder is refused with both edge markers intact, reused or not.
+    var interior = ids;
+    interior[6] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &interior, &images, 18));
+    interior = ids;
+    interior[14] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &interior, &images, 18));
     // Empty and out-of-range caller contracts.
     var no_buf: [1]ResumePic = undefined;
     const no_pics: []const ResumePic = no_buf[0..0];
