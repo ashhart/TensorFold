@@ -91,6 +91,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/glm_split_tests.zig", .func = "splitCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_cap_tests.zig", .func = "capCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_loop_tests.zig", .func = "run", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_loop_tests.zig", .func = "resumeRun", .why = .unauthenticated }, // an id file
     .{ .path = "zig/tests/cuda/glm_multifill_check.zig", .func = "multifillCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "run", .why = .unauthenticated },
 };

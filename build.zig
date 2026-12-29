@@ -517,15 +517,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .debug,
     }) });
     b.step("test-comb-host", "Comb topology, target acceptance and allocation failure without a GPU").dependOn(&b.addRunArtifact(comb_tests).step);
-    const disk_cpu = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/src/glm_disk_tests.zig"),
-        .target = b.graph.host,
-        .optimize = .debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "lanes", .module = lanes_cpu }},
-    }) });
-    const learn_recovery = b.step("test-learn-recovery", "CPU learned-state recovery and admission tests");
-    for (@import("zig/build/shard_helper.zig").attach(b, learn_recovery, disk_cpu, 4)) |run| test_step.dependOn(&run.step);
+    @import("zig/build/learn_recovery.zig").steps(b, test_step, lanes_cpu);
     @import("zig/build/qwen27_required.zig").tests(b, lanes_cpu);
     glm_expiry_build.steps(b, test_step, lanes_cpu);
     const warning = b.addExecutable(.{ .name = "learned-warning-test", .root_module = b.createModule(.{
