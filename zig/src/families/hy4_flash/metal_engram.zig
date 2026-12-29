@@ -20,11 +20,23 @@ pub fn placement() !Placement {
     return @fromBackingInt(@intCast(try @import("sys").environment.read(u32, "TF_HY4_ENGRAM", 0)));
 }
 
+pub const Resident = union(enum) {
+    affine: struct { words: mtl.Buffer, scales: mtl.Buffer, biases: mtl.Buffer, gpu: bool },
+    bf16: struct { table: mtl.Buffer, rows: u32, gpu: bool },
+
+    fn isGpu(self: Resident) bool {
+        return switch (self) {
+            .affine => |r| r.gpu,
+            .bf16 => |r| r.gpu,
+        };
+    }
+};
+
 pub const Layer = struct {
     own: common.Buffers,
     table: row_table.Table,
     /// The tables in memory of ours (ram or gpu placement).
-    resident: ?struct { words: mtl.Buffer, scales: mtl.Buffer, biases: mtl.Buffer, gpu: bool } = null,
+    resident: ?Resident = null,
     lookup_gamma: mtl.Buffer,
     key: [ihc.streams]common.Linear,
     key_bias: mtl.Buffer,
@@ -62,16 +74,22 @@ pub const Layer = struct {
         };
         switch (try placement()) {
             .nvme => {},
-            .ram, .gpu => |where| {
-                const t = &out.table.affine;
-                const words = try b.upload(t.words.bytes);
-                const scales = try b.upload(t.scales.bytes);
-                const biases = try b.upload(t.biases.bytes);
-                // the host's gather reads the copies from here on
-                t.words.bytes = words.slice(u8, t.words.bytes.len);
-                t.scales.bytes = scales.slice(u8, t.scales.bytes.len);
-                t.biases.bytes = biases.slice(u8, t.biases.bytes.len);
-                out.resident = .{ .words = words, .scales = scales, .biases = biases, .gpu = where == .gpu };
+            .ram, .gpu => |where| switch (out.table.storage) {
+                .affine => |*t| {
+                    const words = try b.upload(t.words.bytes);
+                    const scales = try b.upload(t.scales.bytes);
+                    const biases = try b.upload(t.biases.bytes);
+                    // the host's gather reads the copies from here on
+                    t.words.bytes = words.slice(u8, t.words.bytes.len);
+                    t.scales.bytes = scales.slice(u8, t.scales.bytes.len);
+                    t.biases.bytes = biases.slice(u8, t.biases.bytes.len);
+                    out.resident = .{ .affine = .{ .words = words, .scales = scales, .biases = biases, .gpu = where == .gpu } };
+                },
+                .bf16 => |*t| {
+                    const buf = try b.upload(t.bytes);
+                    t.bytes = buf.slice(u8, t.bytes.len);
+                    out.resident = .{ .bf16 = .{ .table = buf, .rows = @intCast(t.shape[0]), .gpu = where == .gpu } };
+                },
             },
         }
         for (&out.key, w.key) |*dst, src| dst.* = try b.linear(src.key, use_tensors);
@@ -136,7 +154,7 @@ pub const Scratch = struct {
     pub fn stage(self: *const Scratch, a: std.mem.Allocator, layer: *const Layer, windows: []const [engram.order]u32, media: []const u32) !void {
         if (windows.len == 0 or windows.len > self.capacity or windows.len != media.len) return error.BadHy4EngramRows;
         const cells = windows.len * engram.columns * width;
-        if (layer.resident) |r| if (r.gpu) {
+        if (layer.resident) |r| if (r.isGpu()) {
             const out = self.table_rows.buffer.slice(u32, windows.len * engram.columns);
             for (windows, 0..) |window, t| out[t * engram.columns ..][0..engram.columns].* = layer.table.windowRows(window);
             @memcpy(self.media_mask.buffer.slice(u32, media.len), media);
@@ -170,17 +188,25 @@ pub const Kernels = struct {
 
     pub fn forward(self: Kernels, ops: *const common.Kernels, e: mtl.ComputeEncoder, w: *const Layer, s: *const Scratch, x: Ref, output: Ref, rows: u32) !void {
         if (rows == 0 or rows > s.capacity) return error.BadHy4EngramRows;
-        if (w.resident) |r| if (r.gpu) {
-            const cells: u32 = rows * engram.columns * width;
-            e.setPipeline(self.gather);
-            e.setBuffer(r.words, 0, 0);
-            e.setBuffer(r.scales, 0, 1);
-            e.setBuffer(r.biases, 0, 2);
-            e.setBuffer(s.table_rows.buffer, 0, 3);
-            e.setBuffer(s.raw.buffer, 0, 4);
-            e.setValue([2]u32{ w.table.affine.bits, cells }, 5);
-            e.dispatchThreads(mtl.Size.of(cells, 1, 1), mtl.Size.of(256, 1, 1));
-            e.barrier();
+        if (w.resident) |res| switch (res) {
+            .affine => |r| if (r.gpu) {
+                const cells: u32 = rows * engram.columns * width;
+                e.setPipeline(self.gather);
+                e.setBuffer(r.words, 0, 0);
+                e.setBuffer(r.scales, 0, 1);
+                e.setBuffer(r.biases, 0, 2);
+                e.setBuffer(s.table_rows.buffer, 0, 3);
+                e.setBuffer(s.raw.buffer, 0, 4);
+                e.setValue([2]u32{ w.table.storage.affine.bits, cells }, 5);
+                e.dispatchThreads(mtl.Size.of(cells, 1, 1), mtl.Size.of(256, 1, 1));
+                e.barrier();
+            },
+            .bf16 => |r| if (r.gpu) {
+                const cells: u32 = rows * engram.columns * width;
+                const bf16 = &(ops.bf16 orelse return error.Hy4Bf16KernelsMissing);
+                try bf16.engramGather(e, r.table, r.rows, s.table_rows.buffer, s.raw.buffer, cells);
+                e.barrier();
+            },
         };
         e.setPipeline(self.lookup);
         e.setBuffer(s.raw.buffer, 0, 0);

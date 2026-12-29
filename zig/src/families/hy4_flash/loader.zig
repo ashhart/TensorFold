@@ -20,15 +20,17 @@ pub const Loaded = struct {
         defer a.free(text);
         const parsed = try config.parse(a, text);
         errdefer parsed.deinit();
-        const q = parsed.value.quantization orelse return error.UnsupportedHy4Affine;
-        if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 8))
-            return error.UnsupportedHy4Affine;
+        const bits: u8 = if (parsed.value.quantization) |q| blk: {
+            if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 8))
+                return error.UnsupportedHy4Affine;
+            break :blk q.bits;
+        } else 16;
         var checkpoint = try core.Checkpoint.openModel(a, io, directory);
         errdefer checkpoint.close();
-        const experts = try expertFormat(&checkpoint, parsed.value.text_config);
+        const experts: weights.ExpertFormat = if (bits == 16) .bf16 else try expertFormat(&checkpoint, parsed.value.text_config);
         var validation: Validation = .{ .checkpoint = &checkpoint };
-        try weights.check(&validation, parsed.value, q.bits, experts);
-        return .{ .config = parsed, .checkpoint = checkpoint, .bits = q.bits, .experts = experts };
+        try weights.check(&validation, parsed.value, bits, experts);
+        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts };
     }
 
     pub fn close(self: *Loaded) void {

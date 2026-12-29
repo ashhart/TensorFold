@@ -300,7 +300,7 @@ pub const Draft = struct {
         const rows = lanes * self.width;
         const h = self.hidden;
         const ops = target.common.dense;
-        target.embedRows(e, ids, begin, rows);
+        try target.embedRows(e, ids, begin, rows);
         try self.norm(ops, e, anchors, self.hidden_norm, offset(s.concat, h), lanes, h, h, 2 * h);
         e.barrier();
         try self.norm(ops, e, begin, self.anchor_norm, s.concat, lanes, h, self.width * h, 2 * h);
@@ -380,7 +380,7 @@ pub const Draft = struct {
         const rows = s.lanes;
         const h = self.hidden;
         const draft = offset(s.normalized, @as(usize, column) * h);
-        target.embedRows(e, previous, s.previous, rows);
+        try target.embedRows(e, previous, s.previous, rows);
         try self.norm(ops, e, draft, self.correct_hidden, s.concat, rows, h, h * self.width, 2 * h);
         e.barrier();
         try self.norm(ops, e, s.previous, self.correct_embed, offset(s.concat, h), rows, h, h, 2 * h);

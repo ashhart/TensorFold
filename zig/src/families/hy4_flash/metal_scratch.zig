@@ -46,11 +46,11 @@ pub const Scratch = struct {
     inner: Ref,
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, layer: *const Attention, inner: u32, keys: u32, rows: u32) !Scratch {
-        return initForModel(a, device, layer, inner, keys, rows, false, rows);
+        return initForModel(a, device, layer, inner, keys, rows, false, false, rows);
     }
 
     /// `listed`: the most rows whose key lists the row kernels attend; the tensor units need no scratch.
-    pub fn initForModel(a: std.mem.Allocator, device: mtl.Device, layer: *const Attention, inner: u32, keys: u32, rows: u32, use_tensors: bool, listed: u32) !Scratch {
+    pub fn initForModel(a: std.mem.Allocator, device: mtl.Device, layer: *const Attention, inner: u32, keys: u32, rows: u32, use_qkv_tensors: bool, use_flash_nax: bool, listed: u32) !Scratch {
         var b: Buffers = .{ .a = a, .d = device };
         errdefer b.clear();
         const r = rows;
@@ -69,7 +69,7 @@ pub const Scratch = struct {
                 @memset(bars.slice(u8, ihc_gpu.Kernels.seam_rows * 8), 0);
                 break :blk .{ .buffer = bars };
             },
-            .qkv = if (use_tensors) try b.rows(r, layer.query_rank + shape_.absorbed_stride + heads * shape_.value_width) else null,
+            .qkv = if (use_qkv_tensors) try b.rows(r, layer.query_rank + shape_.absorbed_stride + heads * shape_.value_width) else null,
             .post = .{ .buffer = try b.alloc(@as(usize, r) * ihc.streams * @sizeOf(f32)) },
             .normalized = try b.rows(r, h),
             .query_a = try b.rows(r, layer.query_rank),
@@ -83,7 +83,7 @@ pub const Scratch = struct {
             .latent = try b.rows(r, heads * shape_.latent),
             .attention = .{ .buffer = try b.alloc((try mha.Shape.init(listed, heads, keys)).scratchBytes()) },
             .key_scores = .{ .buffer = try b.alloc(@as(usize, listed) * heads * keys * @sizeOf(f32)) },
-            .flash_parts = if (use_tensors) blk: {
+            .flash_parts = if (use_flash_nax) blk: {
                 const parts = try b.alloc(mla_gpu.Nax.partBytes(heads));
                 @memset(parts.slice(u8, mla_gpu.Nax.partBytes(heads)), 0);
                 break :blk .{ .buffer = parts };

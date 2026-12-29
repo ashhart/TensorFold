@@ -5,9 +5,15 @@ const loader = @import("loader.zig");
 const mla = @import("mla_weights.zig");
 
 const Affine = core.quant.mlx.Host;
+const Tensor = core.checkpoint_host.Tensor;
 const Span = core.quant.Span;
 const Rank = core.quant.Rank;
 const group = 64;
+
+pub const Matrix = union(enum) {
+    affine: Affine,
+    bf16: Tensor,
+};
 
 pub const Range = struct {
     first: usize,
@@ -27,9 +33,9 @@ pub const Range = struct {
 /// Q-B and the gate own this rank's output heads. The O projection owns those same input columns.
 pub const Attention = struct {
     heads: mla.HeadRange,
-    query: Affine,
-    gate: Affine,
-    output: Affine,
+    query: Matrix,
+    gate: Matrix,
+    output: Matrix,
     owns_output: bool,
 
     pub fn load(a: std.mem.Allocator, model: *loader.Loaded, layer: u32, rank: Rank) !Attention {
@@ -41,30 +47,33 @@ pub const Attention = struct {
         const value_width = shape.value;
         var buffer: [108]u8 = undefined;
         const prefix = "model.layers.{d}.self_attn.";
-        const query = try affine(model, try std.fmt.bufPrint(&buffer, prefix ++ "q_b_proj", .{layer}), &.{
+        const query = try matrix(model, try std.fmt.bufPrint(&buffer, prefix ++ "q_b_proj", .{layer}), &.{
             shape.heads * query_stride, config.q_lora_rank,
         });
-        const gate = try affine(model, try std.fmt.bufPrint(&buffer, prefix ++ "linear_gate", .{layer}), &.{
+        const gate = try matrix(model, try std.fmt.bufPrint(&buffer, prefix ++ "linear_gate", .{layer}), &.{
             @as(usize, shape.heads) * value_width, config.hidden_size,
         });
-        const output = try affine(model, try std.fmt.bufPrint(&buffer, prefix ++ "o_proj", .{layer}), &.{
+        const output = try matrix(model, try std.fmt.bufPrint(&buffer, prefix ++ "o_proj", .{layer}), &.{
             config.hidden_size, @as(usize, shape.heads) * value_width,
         });
         return .{
             .heads = .{ .first = @intCast(heads.first), .count = @intCast(heads.count) },
-            .query = try takeRows(a, query, heads.span(query_stride)),
-            .gate = try takeRows(a, gate, heads.span(value_width)),
-            .output = if (rank.world == 1) output else try takeCols(a, output, heads.span(value_width)),
+            .query = try takeRowsMatrix(a, query, heads.span(query_stride)),
+            .gate = try takeRowsMatrix(a, gate, heads.span(value_width)),
+            .output = if (rank.world == 1) output else try takeColsMatrix(a, output, heads.span(value_width)),
             .owns_output = rank.world != 1,
         };
     }
 
     pub fn deinit(self: *Attention, a: std.mem.Allocator) void {
-        if (self.owns_output) {
-            a.free(self.output.words.bytes);
-            a.free(self.output.scales.bytes);
-            a.free(self.output.biases.bytes);
-        }
+        if (self.owns_output) switch (self.output) {
+            .affine => |out| {
+                a.free(out.words.bytes);
+                a.free(out.scales.bytes);
+                a.free(out.biases.bytes);
+            },
+            .bf16 => |out| a.free(out.bytes),
+        };
         self.* = undefined;
     }
 };
@@ -95,6 +104,14 @@ pub const Experts = struct {
     }
 };
 
+pub fn matrix(model: *loader.Loaded, key: []const u8, dims: []const usize) !Matrix {
+    if (model.bits == 16) {
+        var name: [120]u8 = undefined;
+        return .{ .bf16 = try model.checkpoint.expect(try std.fmt.bufPrint(&name, "{s}.weight", .{key}), .bf16, dims) };
+    }
+    return .{ .affine = try affine(model, key, dims) };
+}
+
 pub fn affine(model: *loader.Loaded, key: []const u8, dims: []const usize) !Affine {
     if (dims.len < 2 or dims.len > 3) return error.BadHy4ProjectionWidth;
     var name: [120]u8 = undefined;
@@ -111,6 +128,20 @@ pub fn affine(model: *loader.Loaded, key: []const u8, dims: []const usize) !Affi
         .biases = try model.checkpoint.expect(try std.fmt.bufPrint(&name, "{s}.biases", .{key}), .bf16, shape[0..dims.len]),
         .bits = model.bits,
         .group = group,
+    };
+}
+
+fn takeRowsMatrix(a: std.mem.Allocator, p: Matrix, span: Span) !Matrix {
+    return switch (p) {
+        .affine => |m| .{ .affine = try takeRows(a, m, span) },
+        .bf16 => |t| .{ .bf16 = try core.quant.slice.takeRows(a, t, &.{span}) },
+    };
+}
+
+fn takeColsMatrix(a: std.mem.Allocator, p: Matrix, cols: Span) !Matrix {
+    return switch (p) {
+        .affine => |m| .{ .affine = try takeCols(a, m, cols) },
+        .bf16 => |t| .{ .bf16 = try core.quant.slice.takeCols(a, t, cols.from, cols.to) },
     };
 }
 

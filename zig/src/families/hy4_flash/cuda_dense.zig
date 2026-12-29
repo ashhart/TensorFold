@@ -9,7 +9,15 @@ const mla = @import("mla_cuda.zig");
 const shape_ = @import("mla_attention.zig");
 const dims = @import("mla_weights.zig");
 const model = @import("model_weights.zig");
+const ranks = @import("rank_weights.zig");
 const rope = @import("rope.zig");
+
+fn affineOf(m: ranks.Matrix) !core.quant.mlx.Host {
+    return switch (m) {
+        .affine => |w| w,
+        .bf16 => error.Hy4CudaDenseNeedsAffine,
+    };
+}
 
 pub const Hyper = struct {
     w: u64,
@@ -50,13 +58,13 @@ pub const Attention = struct {
         return .{
             .heads = heads,
             .position = w.position,
-            .q_a = try k.project.pack(a, s, w.project_query),
+            .q_a = try k.project.pack(a, s, try affineOf(w.project_query)),
             .q_norm = try a.upload(w.norm_query.bytes),
-            .q_b = try k.project.pack(a, s, w.attention.query),
-            .kv_a = try k.project.pack(a, s, w.project_kv),
+            .q_b = try k.project.pack(a, s, try affineOf(w.attention.query)),
+            .kv_a = try k.project.pack(a, s, try affineOf(w.project_kv)),
             .kv_norm = try a.upload(w.norm_kv.bytes),
-            .gate = try k.project.pack(a, s, w.attention.gate),
-            .output = try k.project.pack(a, s, w.attention.output),
+            .gate = try k.project.pack(a, s, try affineOf(w.attention.gate)),
+            .output = try k.project.pack(a, s, try affineOf(w.attention.output)),
             .output_norm = try a.upload(w.attention_output_norm.bytes),
             .key = try a.upload(std.mem.sliceAsBytes(w.absorbed.key)),
             .value = try a.upload(std.mem.sliceAsBytes(w.absorbed.value)),
@@ -80,9 +88,9 @@ pub const Feed = struct {
         if (w.feed != .dense) return error.Hy4DenseFeedRequired;
         const f = w.feed.dense;
         return .{
-            .gate = try k.project.pack(a, s, f.projections.gate),
-            .up = try k.project.pack(a, s, f.projections.up),
-            .down = try k.project.pack(a, s, f.projections.down),
+            .gate = try k.project.pack(a, s, try affineOf(f.projections.gate)),
+            .up = try k.project.pack(a, s, try affineOf(f.projections.up)),
+            .down = try k.project.pack(a, s, try affineOf(f.projections.down)),
             .output_norm = try a.upload(f.norm.bytes),
             .input_norm = try a.upload(w.mlp_norm.bytes),
             .merge = try Hyper.upload(a, w.mlp_hc),
