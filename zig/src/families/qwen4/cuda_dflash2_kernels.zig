@@ -19,8 +19,18 @@ comptime {
     std.debug.assert(at_lens == at_table + 16);
     std.debug.assert(at_vals + max_topk_pairs * 8 <= small_bytes);
 }
+/// Optional workspace reserved only when `TF_QWEN4_DFLASH_CUBLAS=1`.
+pub const lt_workspace_bytes: usize = 32 << 20;
 /// Upper bound charged beside the engine, including the largest per-call RoPE table.
 pub const device_bytes = small_bytes + hk.rope_table.max_bytes;
+/// Admission charge for the kernel buffers, plus the cuBLASLt workspace when `lt_enabled` is true.
+pub fn deviceBytesFor(lt_enabled: bool) usize {
+    return device_bytes + (if (lt_enabled) lt_workspace_bytes else 0);
+}
+/// Admission charge read from `TF_QWEN4_DFLASH_CUBLAS` (default off; malformed values fail in `load`).
+pub fn deviceBytes() usize {
+    return deviceBytesFor(@import("sys").environment.read(bool, "TF_QWEN4_DFLASH_CUBLAS", false) catch false);
+}
 
 pub fn Kernels(comptime C: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
@@ -49,8 +59,18 @@ pub fn Kernels(comptime C: type) type {
         last_pos_len: usize = 0,
         last_dim: u32 = 0,
         last_theta: f64 = 0,
+        lt_on: bool = false,
+        lt_lib: if (@hasDecl(C, "cublaslt")) ?C.cublaslt.Library else void = if (@hasDecl(C, "cublaslt")) null else {},
+        lt_ws: if (@hasDecl(C, "cublaslt")) ?B.Buffer else void = if (@hasDecl(C, "cublaslt")) null else {},
+        lt_keys: if (@hasDecl(C, "cublaslt")) [32][3]u64 else void = if (@hasDecl(C, "cublaslt")) undefined else {},
+        lt_plans: if (@hasDecl(C, "cublaslt")) [32]?C.cublaslt.Linear else void = if (@hasDecl(C, "cublaslt")) @splat(null) else {},
+        lt_count: usize = 0,
         pub fn load(a: std.mem.Allocator, b: *B, images: Images) !*Self {
             try b.enter();
+            const lt_enabled = if (comptime @hasDecl(C, "cublaslt"))
+                try @import("sys").environment.read(bool, "TF_QWEN4_DFLASH_CUBLAS", false)
+            else
+                false;
             const k = try a.create(Self);
             errdefer a.destroy(k);
             var draft = try C.Module.load(b.driver, images.draft);
@@ -63,11 +83,35 @@ pub fn Kernels(comptime C: type) type {
             errdefer norms.unload();
             var attention = try C.block_attention.BlockAttention.load(b.driver);
             errdefer attention.unload();
-            k.* = .{ .a = a, .b = b, .draft = draft, .topk_module = topk_module, .rows_module = rows_module, .conv_fn = try draft.function("tf_q4d2_conv"), .rope_fn = try draft.function("tf_q4d2_rope"), .heads_fn = try draft.function("tf_q4d2_heads"), .topk_fn = try topk_module.function("tf_ink2_df2_topk16"), .rows_fn = try rows_module.function("tf_ink2_rowdot_tiles_bf16_staged"), .norms = norms, .attention = attention, .small = try b.allocate(small_bytes) };
+            const small = try b.allocate(small_bytes);
+            errdefer b.release(small);
+            k.* = .{ .a = a, .b = b, .draft = draft, .topk_module = topk_module, .rows_module = rows_module, .conv_fn = try draft.function("tf_q4d2_conv"), .rope_fn = try draft.function("tf_q4d2_rope"), .heads_fn = try draft.function("tf_q4d2_heads"), .topk_fn = try topk_module.function("tf_ink2_df2_topk16"), .rows_fn = try rows_module.function("tf_ink2_rowdot_tiles_bf16_staged"), .norms = norms, .attention = attention, .small = small };
+            if (comptime @hasDecl(C, "cublaslt")) if (lt_enabled) {
+                if (C.cublaslt.Library.open()) |lib| {
+                    var opened = lib;
+                    if (b.allocate(lt_workspace_bytes)) |ws| {
+                        k.lt_lib = opened;
+                        k.lt_ws = ws;
+                        k.lt_on = true;
+                        std.log.info("Qwen4 CUDA DFlash2: cublasLt BF16 projection enabled ({d} MiB workspace)", .{lt_workspace_bytes >> 20});
+                    } else |_| opened.close();
+                } else |_| {}
+            };
             return k;
         }
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
+            if (comptime @hasDecl(C, "cublaslt")) {
+                for (0..k.lt_count) |i| {
+                    if (k.lt_plans[i]) |*plan| plan.deinit();
+                    k.lt_plans[i] = null;
+                }
+                k.lt_count = 0;
+                if (k.lt_ws) |ws| k.b.release(ws);
+                k.lt_ws = null;
+                if (k.lt_lib) |*l| l.close();
+                k.lt_lib = null;
+            }
             k.rope_table.deinit(k.b);
             k.b.release(k.small);
             k.attention.unload();
@@ -99,6 +143,38 @@ pub fn Kernels(comptime C: type) type {
             const n_i = std.math.cast(i32, n) orelse return null;
             const cols_i = std.math.cast(i32, cols) orelse return null;
             const y = try scratch.take(x.rows, n, .bf16);
+            if (comptime @hasDecl(C, "cublaslt")) if (k.lt_on) {
+                const ws = k.lt_ws.?;
+                const key: [3]u64 = .{ @intCast(x.rows), @intCast(n), @intCast(cols) };
+                var found: ?usize = null;
+                for (0..k.lt_count) |i| {
+                    if (k.lt_keys[i][0] == key[0] and k.lt_keys[i][1] == key[1] and k.lt_keys[i][2] == key[2]) {
+                        found = i;
+                        break;
+                    }
+                }
+                if (found == null and k.lt_count < k.lt_keys.len) {
+                    const idx = k.lt_count;
+                    k.lt_keys[idx] = key;
+                    k.lt_plans[idx] = C.cublaslt.Linear.init(&k.lt_lib.?, key[0], key[1], key[2], .bf16, ws.len) catch |err| switch (err) {
+                        error.Invalid, error.NoAlgorithm => null,
+                        else => return err,
+                    };
+                    k.lt_count += 1;
+                    found = idx;
+                }
+                if (found) |idx| if (k.lt_plans[idx]) |*plan| {
+                    if (plan.run(addr(x), w.weight.ptr, addr(y), ws.ptr, ws.len, k.b.stream.handle)) |_| {
+                        return y;
+                    } else |err| switch (err) {
+                        error.Invalid, error.NoAlgorithm => {
+                            plan.deinit();
+                            k.lt_plans[idx] = null;
+                        },
+                        else => return err,
+                    }
+                };
+            };
             var args: C.Args = .{};
             args.add(addr(x));
             args.add(w.weight.ptr);

@@ -125,6 +125,7 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
     .{ .name = "TF_QWEN4_AGG_PREFILL", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; bounded cross-session aggregate Qwen4 CUDA text prefill up to 8192 tokens)" },
     .{ .name = "TF_PACKED_PREFILL", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; plan bounded prefill cohorts on backends with native batch prefill)" },
+    .{ .name = "TF_QWEN4_DFLASH_CUBLAS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; opt-in cached cublasLt BF16 projections with 32 MiB workspace for multi-row Qwen4 DFlash2)" },
     .{ .name = "TF_QWEN4_DFLASH_PRICES_MS", .scope = .cuda, .kind = .dflash_prices, .blank_default = false, .forms = "nine comma-separated positive finite milliseconds without spaces (w1,...,w8,full_block) for lone Qwen4 DFlash2 block 8 (unset disables pricing)" },
     .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 drafts a Qwen4 DFlash2 round of exactly two readers in one shared pass of 8 rows, 4 a reader)" },
     .{ .name = "TF_QWEN4_DFLASH_VOCAB", .scope = .common, .kind = .u32, .blank_default = false, .forms = "0 or a row cap (default 0: full target draft head; 98592 selects the stock 98,592-row BF16 subset including special tokens)" },

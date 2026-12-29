@@ -119,6 +119,18 @@ pub const Library = struct {
         std.log.err("{s}: {s} ({d})", .{ what, if (n) |p| std.mem.span(p) else "?", s });
         return error.CublasFailed;
     }
+
+    /// Maps strictly pre-submit cuBLASLt refusals separately from errors that leave CUDA completion uncertain.
+    pub fn checkSubmit(self: *const Library, s: Status, what: []const u8) Error!void {
+        if (s == 0) return;
+        const n = self.api.cublasLtGetStatusName(s);
+        std.log.err("{s}: {s} ({d})", .{ what, if (n) |p| std.mem.span(p) else "?", s });
+        return switch (s) {
+            7 => error.Invalid, // CUBLAS_STATUS_INVALID_VALUE
+            8, 15 => error.NoAlgorithm, // ARCH_MISMATCH, NOT_SUPPORTED
+            else => error.CublasFailed,
+        };
+    }
 };
 
 /// One row-major product D[m,n] = X[m,k] . W[n,k]^T (a torch Linear), fp32 accumulate; bf16 inputs unless typed.
@@ -148,28 +160,28 @@ pub const Linear = struct {
     pub fn initTyped(lt: *const Library, m: u64, n: u64, k: u64, in: DataType, out: DataType, workspace_limit: usize, epilogue: Epilogue) Error!Linear {
         var self: Linear = undefined;
         self.lt = lt;
-        try lt.check(lt.api.cublasLtCreate(&self.handle), "cublasLtCreate");
+        try lt.checkSubmit(lt.api.cublasLtCreate(&self.handle), "cublasLtCreate");
         errdefer _ = lt.api.cublasLtDestroy(self.handle);
-        try lt.check(lt.api.cublasLtMatmulDescCreate(&self.desc, compute_32f, .f32), "cublasLtMatmulDescCreate");
+        try lt.checkSubmit(lt.api.cublasLtMatmulDescCreate(&self.desc, compute_32f, .f32), "cublasLtMatmulDescCreate");
         errdefer _ = lt.api.cublasLtMatmulDescDestroy(self.desc);
         const ta: c_int = @backingInt(Op.t);
         const tb: c_int = @backingInt(Op.n);
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transa, &ta, @sizeOf(c_int)), "set transa");
-        try lt.check(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transb, &tb, @sizeOf(c_int)), "set transb");
+        try lt.checkSubmit(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transa, &ta, @sizeOf(c_int)), "set transa");
+        try lt.checkSubmit(lt.api.cublasLtMatmulDescSetAttribute(self.desc, desc_transb, &tb, @sizeOf(c_int)), "set transb");
         // column-major view: D^T[n,m] = W[n,k] (stored k x n, transposed) . X^T[k,m]
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.a, in, k, n, @intCast(k)), "layout W");
+        try lt.checkSubmit(lt.api.cublasLtMatrixLayoutCreate(&self.a, in, k, n, @intCast(k)), "layout W");
         errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.a);
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.b, in, k, m, @intCast(k)), "layout X");
+        try lt.checkSubmit(lt.api.cublasLtMatrixLayoutCreate(&self.b, in, k, m, @intCast(k)), "layout X");
         errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.b);
-        try lt.check(lt.api.cublasLtMatrixLayoutCreate(&self.c, out, n, m, @intCast(n)), "layout D");
+        try lt.checkSubmit(lt.api.cublasLtMatrixLayoutCreate(&self.c, out, n, m, @intCast(n)), "layout D");
         errdefer _ = lt.api.cublasLtMatrixLayoutDestroy(self.c);
-        try lt.check(lt.api.cublasLtMatmulPreferenceCreate(&self.pref), "cublasLtMatmulPreferenceCreate");
+        try lt.checkSubmit(lt.api.cublasLtMatmulPreferenceCreate(&self.pref), "cublasLtMatmulPreferenceCreate");
         errdefer _ = lt.api.cublasLtMatmulPreferenceDestroy(self.pref);
         const limit: u64 = workspace_limit;
-        try lt.check(lt.api.cublasLtMatmulPreferenceSetAttribute(self.pref, pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
+        try lt.checkSubmit(lt.api.cublasLtMatmulPreferenceSetAttribute(self.pref, pref_max_workspace_bytes, &limit, @sizeOf(u64)), "set workspace");
         var found: [1]Heuristic = undefined;
         var count: c_int = 0;
-        try lt.check(lt.api.cublasLtMatmulAlgoGetHeuristic(self.handle, self.desc, self.a, self.b, self.c, self.c, self.pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic");
+        try lt.checkSubmit(lt.api.cublasLtMatmulAlgoGetHeuristic(self.handle, self.desc, self.a, self.b, self.c, self.c, self.pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic");
         if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
         self.algo = found[0].algo;
         self.workspace_need = found[0].workspace_size;
@@ -194,7 +206,7 @@ pub const Linear = struct {
         if (workspace_len < self.workspace_need) return error.Invalid;
         const one: f32 = 1;
         const zero: f32 = 0;
-        try self.lt.check(self.lt.api.cublasLtMatmul(self.handle, self.desc, &one, w, self.a, x, self.b, &zero, d, self.c, d, self.c, &self.algo, workspace, workspace_len, stream), "cublasLtMatmul");
+        try self.lt.checkSubmit(self.lt.api.cublasLtMatmul(self.handle, self.desc, &one, w, self.a, x, self.b, &zero, d, self.c, d, self.c, &self.algo, workspace, workspace_len, stream), "cublasLtMatmul");
     }
 
     /// D = X . W^T + bias (bias [n], D's type) on a plan that fused `.bias`, one rounding to D.

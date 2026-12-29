@@ -20,7 +20,7 @@ const P = struct {
     pub const DSpark = @import("qwen4_dspark16.zig");
     pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
     pub fn draftKernelBytes() usize {
-        return F.cuda_dflash2_kernels.device_bytes;
+        return F.cuda_dflash2_kernels.deviceBytes();
     }
     a: std.mem.Allocator,
     driver: C.Driver,

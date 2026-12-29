@@ -67,18 +67,20 @@ const MockCuda = struct {
         d: *const Driver,
         ptr: u64,
         len: usize,
+        mem: ?[]align(16) u8 = null,
 
         fn bytes(b: @This()) []u8 {
+            if (b.mem) |mem| return mem;
             return @as([*]u8, @ptrFromInt(b.ptr))[0..b.len];
         }
         pub fn alloc(d: *const Driver, n: usize) !@This() {
-            const data = try a.alloc(u8, n);
+            const data = try a.alignedAlloc(u8, .@"16", n);
             @memset(data, 0);
             live += 1;
-            return .{ .d = d, .ptr = @intFromPtr(data.ptr), .len = n };
+            return .{ .d = d, .ptr = @intFromPtr(data.ptr), .len = n, .mem = data };
         }
         pub fn free(b: *@This()) void {
-            a.free(b.bytes());
+            if (b.mem) |mem| a.free(mem);
             live -= 1;
         }
         pub fn at(b: @This(), offset: usize) !u64 {
@@ -342,4 +344,175 @@ test "Qwen4 MTP experts: coalesced readback uses 2 host reads and 0 extra copies
     try head.pass(lane, .last, &.{5}, 0, true);
     try t.expectEqual(@as(usize, 2), b.reads - skip_reads);
     try t.expectEqual(@as(usize, 1), b.copies - skip_copies);
+}
+
+test "Qwen4 DFlash2 CUDA cuBLASLt: admission charge, invalid-env cleanup, refusal caching, fallback, and uncertain error propagation" {
+    const sys_env = @import("sys").env;
+    const dk = @import("cuda_dflash2_kernels.zig");
+    try t.expectEqual(dk.device_bytes, dk.deviceBytesFor(false));
+    try t.expectEqual(dk.device_bytes + dk.lt_workspace_bytes, dk.deviceBytesFor(true));
+
+    const FakeLt = struct {
+        pub const Driver = MockCuda.Driver;
+        pub const Stream = MockCuda.Stream;
+        pub const Context = MockCuda.Context;
+        pub const DeviceBuffer = MockCuda.DeviceBuffer;
+        pub const Function = MockCuda.Function;
+        pub const Args = MockCuda.Args;
+        pub const launch = MockCuda.launch;
+        pub const Module = struct {
+            pub fn load(_: *const Driver, _: []const u8) !@This() {
+                return .{};
+            }
+            pub fn unload(_: *@This()) void {}
+            pub fn function(_: @This(), _: [:0]const u8) !Function {
+                return 8;
+            }
+        };
+        pub const norms = struct {
+            pub const Norms = struct {
+                pub fn load(_: *const Driver) !@This() {
+                    return .{};
+                }
+                pub fn unload(_: *@This()) void {}
+            };
+        };
+        pub const block_attention = struct {
+            pub const BlockAttention = struct {
+                pub fn load(_: *const Driver) !@This() {
+                    return .{};
+                }
+                pub fn unload(_: *@This()) void {}
+            };
+        };
+        var init_calls: usize = 0;
+        var run_calls: usize = 0;
+        var deinit_calls: usize = 0;
+        var init_err: ?anyerror = null;
+        var run_err: ?anyerror = null;
+        pub const cublaslt = struct {
+            pub const Library = struct {
+                pub fn open() !@This() {
+                    return .{};
+                }
+                pub fn close(_: *@This()) void {}
+            };
+            pub const Linear = struct {
+                pub fn init(_: *const Library, _: u64, _: u64, _: u64, _: anytype, _: usize) !@This() {
+                    init_calls += 1;
+                    if (init_err) |e| return e;
+                    return .{};
+                }
+                pub fn deinit(_: *@This()) void {
+                    deinit_calls += 1;
+                }
+                pub fn run(_: *const @This(), _: u64, _: u64, _: u64, _: u64, _: usize, _: anytype) !void {
+                    run_calls += 1;
+                    if (run_err) |e| return e;
+                }
+            };
+        };
+    };
+
+    const KLt = dk.Kernels(FakeLt);
+    const BLt = @import("cuda_storage.zig").Backend(FakeLt);
+    const SLt = @import("arena.zig").Arena(BLt);
+    const Weight = struct {
+        weight: BLt.Buffer,
+        params: struct { format: enum { bf16 }, n: u32, k: u32 },
+    };
+
+    // Invalid env fails before allocating `small` or loading modules.
+    MockCuda.reset();
+    MockCuda.live = 0;
+    try t.expectEqual(@as(c_int, 0), sys_env.setenv("TF_QWEN4_DFLASH_CUBLAS", "maybe", 1));
+    defer _ = sys_env.unsetenv("TF_QWEN4_DFLASH_CUBLAS");
+    var drv: FakeLt.Driver = .{};
+    const ctx: FakeLt.Context = .{ .d = &drv };
+    var be: BLt = .{ .driver = &drv, .stream = .{ .d = &drv }, .context = &ctx };
+    try t.expectError(error.InvalidEnvironment, KLt.load(a, &be, .{ .draft = "", .topk = "", .rows = "" }));
+    try t.expectEqual(@as(usize, 0), MockCuda.live);
+    try t.expectEqual(@as(c_int, 0), sys_env.unsetenv("TF_QWEN4_DFLASH_CUBLAS"));
+
+    // Default off does not allocate the 32 MiB workspace.
+    var k_off = try KLt.load(a, &be, .{ .draft = "", .topk = "", .rows = "" });
+    defer k_off.deinit();
+    try t.expect(!k_off.lt_on);
+    try t.expectEqual(@as(usize, 1), MockCuda.live);
+
+    // Enabled: exercise init refusal caching, pre-submit fallback + tombstone, and uncertain error propagation.
+    try t.expectEqual(@as(c_int, 0), sys_env.setenv("TF_QWEN4_DFLASH_CUBLAS", "1", 1));
+    try t.expectEqual(dk.device_bytes + dk.lt_workspace_bytes, dk.deviceBytes());
+    var k = try KLt.load(a, &be, .{ .draft = "", .topk = "", .rows = "" });
+    defer k.deinit();
+    try t.expect(k.lt_on);
+    var scratch = try SLt.open(&be, 1 << 20, std.math.maxInt(u64));
+    defer scratch.close() catch {};
+    const x_buf = try be.allocate(8 * 128 * 2);
+    defer be.release(x_buf);
+    const w_buf = try be.allocate(64 * 128 * 2);
+    defer be.release(w_buf);
+    const w: Weight = .{ .weight = w_buf, .params = .{ .format = .bf16, .n = 64, .k = 128 } };
+    const x: SLt.Tensor = .{ .buffer = x_buf, .offset = 0, .rows = 8, .width = 128, .kind = .bf16 };
+
+    // 1. Init refusal is cached so repeated calls go straight to staged row-dot.
+    MockCuda.reset();
+    FakeLt.init_err = error.NoAlgorithm;
+    _ = try k.project(w, x, &scratch);
+    _ = try k.project(w, x, &scratch);
+    try t.expectEqual(@as(usize, 1), FakeLt.init_calls);
+    try t.expectEqual(@as(usize, 0), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 2), MockCuda.launches);
+
+    // 2. Runtime pre-submit refusal disables + deinits cached plan, falls back to staged, and stays disabled.
+    const w2_buf = try be.allocate(32 * 128 * 2);
+    defer be.release(w2_buf);
+    const w2: Weight = .{ .weight = w2_buf, .params = .{ .format = .bf16, .n = 32, .k = 128 } };
+    MockCuda.reset();
+    FakeLt.init_calls = 0;
+    FakeLt.run_calls = 0;
+    FakeLt.deinit_calls = 0;
+    FakeLt.init_err = null;
+    FakeLt.run_err = null;
+    _ = try k.project(w2, x, &scratch);
+    try t.expectEqual(@as(usize, 1), FakeLt.init_calls);
+    try t.expectEqual(@as(usize, 1), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 0), MockCuda.launches);
+    FakeLt.run_err = error.NoAlgorithm;
+    _ = try k.project(w2, x, &scratch);
+    try t.expectEqual(@as(usize, 2), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 1), FakeLt.deinit_calls);
+    try t.expectEqual(@as(usize, 1), MockCuda.launches);
+    _ = try k.project(w2, x, &scratch);
+    try t.expectEqual(@as(usize, 1), FakeLt.init_calls);
+    try t.expectEqual(@as(usize, 2), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 2), MockCuda.launches);
+
+    // 3. Uncertain CUDA completion error propagates without emitting staged row-dot on top.
+    const w3_buf = try be.allocate(16 * 128 * 2);
+    defer be.release(w3_buf);
+    const w3: Weight = .{ .weight = w3_buf, .params = .{ .format = .bf16, .n = 16, .k = 128 } };
+    MockCuda.reset();
+    FakeLt.run_err = error.CublasFailed;
+    try t.expectError(error.CublasFailed, k.project(w3, x, &scratch));
+    try t.expectEqual(@as(usize, 0), MockCuda.launches);
+
+    // 4. Unexpected init failure propagates without becoming a stable refusal tombstone.
+    const w4_buf = try be.allocate(8 * 128 * 2);
+    defer be.release(w4_buf);
+    const w4: Weight = .{ .weight = w4_buf, .params = .{ .format = .bf16, .n = 8, .k = 128 } };
+    MockCuda.reset();
+    FakeLt.init_calls = 0;
+    FakeLt.run_calls = 0;
+    FakeLt.init_err = error.CublasFailed;
+    FakeLt.run_err = null;
+    try t.expectError(error.CublasFailed, k.project(w4, x, &scratch));
+    try t.expectEqual(@as(usize, 1), FakeLt.init_calls);
+    try t.expectEqual(@as(usize, 0), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 0), MockCuda.launches);
+    FakeLt.init_err = null;
+    _ = try k.project(w4, x, &scratch);
+    try t.expectEqual(@as(usize, 2), FakeLt.init_calls);
+    try t.expectEqual(@as(usize, 1), FakeLt.run_calls);
+    try t.expectEqual(@as(usize, 0), MockCuda.launches);
 }

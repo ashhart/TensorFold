@@ -66,6 +66,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_ITEMS` | release, tool, test | other |
 | `TF_QWEN4_CUDA_EXL3_OVERLAP` | release, tool, test | other |
+| `TF_QWEN4_DFLASH_CUBLAS` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_PRICES_MS` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_SHARED_2` | release, tool, test | other |
 | `TF_QWEN4_DFLASH_VOCAB` | release, tool, test | other |

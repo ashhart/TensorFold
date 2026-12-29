@@ -3,6 +3,8 @@ pub fn cases(comptime Case: type) []const Case {
     return &.{
         .{ .name = "TF_QWEN4_AGG_PREFILL", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_AGG_PREFILL", .raw = "1", .n = 1 },
+        .{ .name = "TF_QWEN4_DFLASH_CUBLAS", .raw = "0", .n = 0 },
+        .{ .name = "TF_QWEN4_DFLASH_CUBLAS", .raw = "1", .n = 1 },
         .{ .name = "TF_QWEN4_DFLASH_PRICES_MS", .raw = "35,39,44,48,54,59,61,65,10.5", .n = 9 },
         .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .raw = "0", .n = 0 },
         .{ .name = "TF_QWEN4_DFLASH_SHARED_2", .raw = "1", .n = 1 },
