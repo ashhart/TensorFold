@@ -13,6 +13,7 @@ const tuning = @import("tuning/tuning.zig");
 const nvfp4 = @import("launches/nvfp4.zig");
 const nvfp4_wmma = @import("launches/nvfp4_wmma.zig");
 const mg_prefill = @import("launches/mg_prefill.zig");
+const mg_attention = @import("launches/mg_attention.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
 pub const item = @import("launches/matrix_item.zig");
@@ -133,6 +134,8 @@ pub const Launcher = struct {
     nvfp4_wmma: nvfp4_wmma.Kernels,
     /// Muse Glimmer's lossless NVFP4 W4A16 gfx12 prompt GEMMs.
     mg_prefill: mg_prefill.Kernels,
+    /// Muse Glimmer's verbatim BF16 GQA-16 paged attention kernels.
+    mg_attention: mg_attention.Kernels,
     /// ModelOpt FP8: the same product, E4M3 codes decoded in flight and one scale a projection.
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
@@ -210,6 +213,7 @@ pub const Launcher = struct {
 
     const Ops = struct {
         embed_rows: Function,
+        embed_nvfp4: Function,
         embed_dense: Function,
         cast: Function,
         silu_mul: Function,
@@ -312,6 +316,7 @@ pub const Launcher = struct {
         l.dense_text = try dense_text.Functions.load(ops);
         l.op = .{
             .embed_rows = try ops.function("tf_embed_rows"),
+            .embed_nvfp4 = try ops.function("tf_embed_nvfp4"),
             .embed_dense = try ops.function("tf_embed_dense"),
             .cast = try ops.function("tf_cast"),
             .silu_mul = try ops.function("tf_silu_mul"),
@@ -427,6 +432,7 @@ pub const Launcher = struct {
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
         l.nvfp4_wmma = try nvfp4_wmma.Kernels.load(tiles, chip.matrix == .wmma12);
         l.mg_prefill = try mg_prefill.Kernels.load(l.mods[@backingInt(kernels.Group.mg_prefill)], kernels.arch);
+        l.mg_attention = try mg_attention.Kernels.load(l.mods[@backingInt(kernels.Group.mg_attention)]);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
         const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
@@ -509,6 +515,7 @@ pub const Launcher = struct {
     pub const tf_gdn_gate_prefill = recurrence.tf_gdn_gate_prefill;
     pub const tf_gnorm_silu = recurrence.tf_gnorm_silu;
     pub const tf_embed_rows = elementwise.tf_embed_rows;
+    pub const tf_embed_nvfp4 = elementwise.tf_embed_nvfp4;
     pub const tf_embed_dense = elementwise.tf_embed_dense;
     pub const tf_cast = elementwise.tf_cast;
     pub const tf_silu_mul = elementwise.tf_silu_mul;

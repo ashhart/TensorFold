@@ -380,3 +380,4 @@ extern "C" __global__ void __launch_bounds__(32) tf_ctl_dense_dec1_fold64(tf::ro
 }
 
 #include "nvfp4_wmma_controls.hpp"
+#include "muse_glimmer_controls.hpp"

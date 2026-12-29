@@ -142,7 +142,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, args: []const [:0]const u8) !void
     try synthetic(g, rnd, 200, 1024);
     try synthetic(g, rnd, 1280, 5120);
     const t0 = std.Io.Clock.awake.now(io);
-    var w = try dw.load(gpa, io, &d, args[0], dw.Shape.of(c), false);
+    var w = try dw.load(gpa, io, &d, args[0], dw.Shape.of(c), null, false);
     defer w.deinit();
     const dt = seconds(io, t0);
     const bytes = w.deviceBytes();

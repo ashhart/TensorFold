@@ -38,6 +38,8 @@ pub const Group = enum {
     draft_wmma,
     sioq_v098,
     mg_prefill,
+    muse_glimmer,
+    mg_attention,
 };
 pub const group_count = @typeInfo(Group).@"enum".field_names.len;
 

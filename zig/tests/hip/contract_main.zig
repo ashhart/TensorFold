@@ -422,6 +422,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         nembeds += 1;
     }
     for (embeds[0..nembeds]) |*x| try kernels.append(a, x.kernel());
+    var nvfp4_embeds: [std.enums.values(embed_k.WhichNvfp4).len]embed_k.Nvfp4Embed = undefined;
+    for (&nvfp4_embeds, std.enums.values(embed_k.WhichNvfp4)) |*x, w| x.* = .init(a, &r, s, &l, w);
+    defer for (&nvfp4_embeds) |*x| x.deinit();
+    for (&nvfp4_embeds) |*x| try kernels.append(a, x.kernel());
     var columns: [std.enums.values(columns_k.Which).len]columns_k.Columns = undefined;
     var columns_count: usize = 0;
     defer for (columns[0..columns_count]) |*x| x.deinit();

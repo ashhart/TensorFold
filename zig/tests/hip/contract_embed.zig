@@ -184,3 +184,157 @@ pub const Embed = struct {
         return null;
     }
 };
+
+/// ModelOpt NVFP4 row gather (`tf_embed_nvfp4`): bf16/f32/f16 group scales and two planted controls.
+pub const WhichNvfp4 = enum { bf16_scale, f32_scale, f16_scale, wrong_row, wrong_global };
+
+const nvfp4_vocab = 257;
+const nvfp4_served = [_]c.Shape{
+    .{ .rows = 1, .n = 6656, .k = 0 },
+    .{ .rows = 7, .n = 6656, .k = 0 },
+    .{ .rows = 16, .n = 1024, .k = 0 },
+    .{ .rows = 3, .n = 48, .k = 0 },
+};
+
+pub fn nvfp4Spec(w: WhichNvfp4) c.Spec {
+    return .{
+        .name = switch (w) {
+            .bf16_scale => "hip tf_embed_nvfp4 (bf16 scales)",
+            .f32_scale => "hip tf_embed_nvfp4 (fp32 scales)",
+            .f16_scale => "hip tf_embed_nvfp4 (fp16 scales)",
+            .wrong_row => "control: tf_embed_nvfp4 gathers the next row",
+            .wrong_global => "control: tf_embed_nvfp4 doubles the global scale",
+        },
+        .accum = .none,
+        .depth = none,
+        .out = .raw,
+        .nan = .{ .stated = rule },
+        .served = &nvfp4_served,
+    };
+}
+
+/// `tf_embed_nvfp4` under gates 1-4: exact e2m1(nibble) * scale[group] * global rounded once to `act()`.
+pub const Nvfp4Embed = struct {
+    rig: rig_.Rig,
+    l: *const hip.Launcher,
+    which: WhichNvfp4,
+    k: kit.Kind,
+    arena: std.heap.ArenaAllocator,
+    shape: c.Shape = undefined,
+    codes: []u8 = &.{},
+    scales: []f32 = &.{},
+    ids: []i32 = &.{},
+    global: f32 = 1,
+    codes_dev: u64 = 0,
+    scales_dev: u64 = 0,
+    ids_dev: u64 = 0,
+    next_dev: u64 = 0,
+    out: u64 = 0,
+    msg: [192]u8 = undefined,
+
+    pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, w: WhichNvfp4) Nvfp4Embed {
+        return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .which = w, .k = kit.act(), .arena = .init(a) };
+    }
+
+    pub fn deinit(self: *Nvfp4Embed) void {
+        self.arena.deinit();
+        self.rig.deinit();
+    }
+
+    pub fn kernel(self: *Nvfp4Embed) g.Kernel {
+        const control: ?g.Gate = if (self.which == .wrong_row or self.which == .wrong_global) .shapes else null;
+        return .{ .spec = nvfp4Spec(self.which), .ctx = self, .vt = &nv_vt, .control = control };
+    }
+
+    const nv_vt = g.hooks(Nvfp4Embed);
+
+    fn scaleKind(self: *const Nvfp4Embed) kit.Kind {
+        return switch (self.which) {
+            .f32_scale => .f32,
+            .f16_scale => .f16,
+            else => .bf16,
+        };
+    }
+
+    pub fn prepare(self: *Nvfp4Embed, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (shape.rows == 0 or shape.n == 0 or shape.n % 16 != 0) return false;
+        self.rig.reset();
+        _ = self.arena.reset(.retain_capacity);
+        self.shape = shape;
+        const a = self.arena.allocator();
+        var prng = std.Random.DefaultPrng.init(seed ^ 0x4e56);
+        const rng = prng.random();
+        self.codes = try a.alloc(u8, nvfp4_vocab * (shape.n / 2));
+        rng.bytes(self.codes);
+        const groups = shape.n / 16;
+        const sk = self.scaleKind();
+        self.scales = try a.alloc(f32, nvfp4_vocab * groups);
+        for (self.scales) |*v| {
+            const x: f32 = @floatCast(rng.floatNorm(f64) * 2.0);
+            v.* = @floatCast(kit.round(sk, x));
+        }
+        self.ids = try a.alloc(i32, shape.rows);
+        for (self.ids, 0..) |*id, r| id.* = switch (r) {
+            0 => nvfp4_vocab - 1,
+            1 => 0,
+            else => rng.intRangeLessThan(i32, 0, nvfp4_vocab),
+        };
+        self.global = 0.125;
+        if (fill == .nonfinite) {
+            const planted = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) };
+            for (planted, 0..) |v, j| {
+                const row: usize = @intCast(self.ids[j % shape.rows]);
+                self.scales[row * groups + (j * 3) % groups] = v;
+            }
+            // Plant -0.0 nibble (0x8) and +0.0 nibble (0x0) in row 0.
+            self.codes[@as(usize, @intCast(self.ids[0])) * (shape.n / 2)] = 0x80;
+        }
+        const sbytes = try a.alloc(u8, self.scales.len * kit.size(sk));
+        for (self.scales, 0..) |v, i| kit.put(sk, sbytes, i, v);
+        self.codes_dev = try self.rig.input(self.codes);
+        self.scales_dev = try self.rig.input(sbytes);
+        self.ids_dev = try self.rig.input(std.mem.sliceAsBytes(self.ids));
+        const next = try a.alloc(i32, shape.rows);
+        for (next, self.ids) |*x, id| x.* = @mod(id + 1, nvfp4_vocab);
+        self.next_dev = try self.rig.input(std.mem.sliceAsBytes(next));
+        self.out = try self.rig.output(self.count());
+        return true;
+    }
+
+    pub fn run(self: *Nvfp4Embed) !void {
+        const s = self.shape;
+        const ids = if (self.which == .wrong_row) self.next_dev else self.ids_dev;
+        const gscale = if (self.which == .wrong_global) self.global * 2.0 else self.global;
+        try self.l.tf_embed_nvfp4(@ptrFromInt(self.codes_dev), @ptrFromInt(self.scales_dev), @backingInt(self.scaleKind()), gscale, @ptrFromInt(ids), @intCast(s.rows), @intCast(s.n), @ptrFromInt(self.out), @backingInt(self.k), self.rig.s.handle);
+        try self.rig.s.synchronize();
+    }
+
+    pub fn count(self: *Nvfp4Embed) usize {
+        return self.shape.rows * self.shape.n * kit.size(self.k);
+    }
+
+    pub fn reference(_: *Nvfp4Embed, want: []f64, mag: []f64) !void {
+        @memset(want, 0);
+        @memset(mag, 0);
+    }
+
+    pub fn check(self: *Nvfp4Embed, _: g.Gate) !?[]const u8 {
+        const s = self.shape;
+        const got = try self.rig.bytes(self.out, self.count());
+        const groups = s.n / 16;
+        for (0..s.rows) |r| {
+            const id: usize = @intCast(self.ids[r]);
+            for (0..s.n) |col| {
+                const byte = self.codes[id * (s.n / 2) + col / 2];
+                const nib: u8 = if (col & 1 == 0) byte & 0xf else byte >> 4;
+                const level: f32 = @floatCast(core.quant.nvfp4.e2m1(nib));
+                const v: f32 = level * self.scales[id * groups + col / 16] * self.global;
+                const out = kit.get(self.k, got, r * s.n + col);
+                const want = kit.round(self.k, v);
+                const same = if (std.math.isNan(v)) std.math.isNan(out) else out == want and std.math.signbit(out) == std.math.signbit(want);
+                if (!same) return try std.fmt.bufPrint(&self.msg, "row {d} (id {d}) col {d} is {e}, want {e}", .{ r, id, col, out, want });
+            }
+        }
+        return null;
+    }
+};

@@ -276,11 +276,19 @@ pub fn projectRouted(o: Ops, x: Tensor, proj: Projection, items: u64, count: usi
 
 /// gather_rows: `n` embedding rows of a table of any format with a row gather, by device ids, dequantized into `out`.
 pub fn embedRows(o: Ops, table: Projection, ids: u64, n: usize, out: Tensor) Error!void {
+    if (table.nvfp4) |h| {
+        if (h.codes == 0 or h.scale == 0 or h.globals != 0 or table.k % 16 != 0) return error.BadShape;
+        const kind: t.Kind = switch (h.tables) {
+            .f32 => .f32,
+            .bf16 => .bf16,
+            .f16 => .f16,
+        };
+        return o.l.tf_embed_nvfp4(p(h.codes), p(h.scale), @backingInt(kind), h.global, @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream);
+    }
     switch (table.handle orelse return error.BadShape) {
         .mlx => |h| return embedAffine(o, affineOf(table, h), ids, n, out),
         .dense => |h| try o.l.tf_embed_dense(p(h.weight), @backingInt(try kindOf(h.dtype)), @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream),
         .bf16 => |h| try o.l.tf_embed_dense(p(h.weight), @backingInt(t.Kind.bf16), @ptrFromInt(ids), int(n), int(table.k), p(out.ptr), @backingInt(out.kind), o.stream),
-        // ModelOpt quantizes linear modules; an embedding table is BF16 or a float table in every checkpoint it writes
     }
 }
 

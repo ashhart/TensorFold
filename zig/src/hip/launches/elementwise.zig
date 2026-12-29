@@ -28,6 +28,20 @@ pub fn tf_embed_rows(l: *const Launcher, words: C, scale: C, bias: C, scale_kind
     try l.flat(l.op.embed_rows, @as(i64, n) * k, s, &a);
 }
 
+pub fn tf_embed_nvfp4(l: *const Launcher, codes: C, scale: C, scale_kind: c_int, global: f32, ids: CI, n: c_int, k: c_int, out: P, out_kind: c_int, s: S) Error!void {
+    var a: Args = .{};
+    try a.add(ad(codes));
+    try a.add(ad(scale));
+    try a.add(scale_kind);
+    try a.add(global);
+    try a.add(ad(ids));
+    try a.add(n);
+    try a.add(k);
+    try a.add(ad(out));
+    try a.add(out_kind);
+    try l.flat(l.op.embed_nvfp4, @as(i64, n) * k, s, &a);
+}
+
 pub fn tf_embed_dense(l: *const Launcher, table: C, table_kind: c_int, ids: CI, n: c_int, k: c_int, out: P, out_kind: c_int, s: S) Error!void {
     var a: Args = .{};
     try a.add(ad(table));

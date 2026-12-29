@@ -21,6 +21,8 @@ pub const entries = [_]Entry{
     .{ .group = .tfq6, .run = @import("contract_tfq6.zig").run },
     .{ .group = .sioq_v098, .run = @import("contract_sioq_v098.zig").run },
     .{ .group = .mg_prefill, .wmma12_only = true, .run = @import("contract_mg_prefill.zig").run },
+    .{ .group = .muse_glimmer, .run = @import("contract_muse_glimmer.zig").run },
+    .{ .group = .mg_attention, .run = @import("contract_mg_attn.zig").run },
 };
 
 comptime { // one entry a group, so `image <group>` never has to choose

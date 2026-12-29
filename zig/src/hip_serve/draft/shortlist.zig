@@ -87,13 +87,31 @@ fn tableBytes(tables: hip.quant.Tables) u64 {
     };
 }
 
-/// Zero-copy contiguous output-row view `[first_row, first_row + count)` of a row-major projection.
+/// Zero-copy contiguous output-row view `[first_row, first_row + count)` of a row-major or packed-NVFP4 projection.
 pub fn rowSlice(p: hip.quant.Projection, first_row: u32, count: u32) ?hip.quant.Projection {
-    if (count == 0 or p.k == 0 or p.partial or p.fp8 != null or p.nvfp4 != null) return null;
+    if (count == 0 or p.k == 0 or p.partial or p.fp8 != null) return null;
     const end = std.math.add(u32, first_row, count) catch return null;
     if (end > p.n) return null;
     const row0: u64 = first_row;
     const k: u64 = p.k;
+    if (p.nvfp4) |h| {
+        if (p.handle != null or h.records == 0 or h.globals != 0 or h.experts != 0) return null;
+        if (first_row % 32 != 0 or count % 32 != 0 or k % hip.nvfp4_wmma.block != 0) return null;
+        const tile_bytes = std.math.mul(u64, k / hip.nvfp4_wmma.block, hip.nvfp4_wmma.record) catch return null;
+        const rec_off = std.math.mul(u64, row0 / 16, tile_bytes) catch return null;
+        var m = h;
+        m.records = std.math.add(u64, m.records, rec_off) catch return null;
+        if (m.codes != 0) {
+            const c_off = std.math.mul(u64, row0, k / 2) catch return null;
+            m.codes = std.math.add(u64, m.codes, c_off) catch return null;
+        }
+        if (m.scale != 0) {
+            const s_row = std.math.mul(u64, k / hip.quant.nvfp4.group, tableBytes(m.tables)) catch return null;
+            const s_off = std.math.mul(u64, row0, s_row) catch return null;
+            m.scale = std.math.add(u64, m.scale, s_off) catch return null;
+        }
+        return .{ .n = count, .k = p.k, .partial = false, .nvfp4 = m };
+    }
     const handle = p.handle orelse return null;
     const sliced: hip.quant.Handle = switch (handle) {
         .mlx => |h| blk: {
@@ -208,6 +226,22 @@ test "rowSlice computes exact device offsets for mlx, dense, and bf16 projection
     try std.testing.expectEqual(@as(u32, 256), msl.tail.n);
     try std.testing.expectEqual(@as(usize, 200000), msl.tail_lo);
     try std.testing.expectEqual(@as(u64, 0x80000 + 200000 * 6656 * 2), msl.tail.handle.?.bf16.weight);
+
+    // Packed NVFP4 records: each 16-row tile takes (k / 256) * 2304 bytes.
+    const mg_nvfp4: hip.quant.Projection = .{
+        .n = vocab_muse_glimmer,
+        .k = 6656,
+        .nvfp4 = .{ .codes = 0, .scale = 0, .tables = .bf16, .global = 0.25, .records = 0x100000 },
+    };
+    const msl_nv4 = headSlices(mg_nvfp4).?;
+    try std.testing.expectEqual(@as(u32, 81920), msl_nv4.head.n);
+    try std.testing.expectEqual(@as(u32, 256), msl_nv4.tail.n);
+    try std.testing.expectEqual(@as(usize, 200000), msl_nv4.tail_lo);
+    try std.testing.expectEqual(@as(u64, 0x100000), msl_nv4.head.nvfp4.?.records);
+    const tile_bytes: u64 = (6656 / 256) * 2304;
+    try std.testing.expectEqual(@as(u64, 0x100000 + (200000 / 16) * tile_bytes), msl_nv4.tail.nvfp4.?.records);
+    try std.testing.expectEqual(@as(?hip.quant.Projection, null), rowSlice(mg_nvfp4, 16, 32));
+    try std.testing.expectEqual(@as(?hip.quant.Projection, null), rowSlice(mg_nvfp4, 0, 16));
 
     const unpacked_nvfp4: hip.quant.Projection = .{
         .n = vocab_muse_glimmer,

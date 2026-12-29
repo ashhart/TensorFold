@@ -198,11 +198,97 @@ pub fn stored(ck: *const core.Checkpoint) Stored {
     return if (ck.has("fc.weight_scale")) .modelopt else .bf16;
 }
 
+/// The load-time repack of NVFP4 projections into gfx12 WMMA records (hip.nvfp4_wmma).
+pub const Packer = struct {
+    kernels: *const hip.nvfp4_wmma.Kernels,
+    stream: hip.Stream,
+
+    /// A packer when `lib` carries the WMMA bodies (gfx12), else null.
+    pub fn of(lib: *const hip.Launcher, stream: hip.Stream) ?Packer {
+        return if (lib.nvfp4_wmma.wmma12) .{ .kernels = &lib.nvfp4_wmma, .stream = stream } else null;
+    }
+
+    /// Codes (n, k / 2) and E4M3 scales (n, k / 16) on the host into WMMA records appended to `up`'s buffers.
+    pub fn records(p: Packer, up: *const hip.Upload, codes: []const u8, scales: []const u8, n: usize, k: usize) !u64 {
+        try up.buffers.ensureUnusedCapacity(up.gpa, 1);
+        var cb = try hip.DeviceBuffer.fromHost(up.r, codes);
+        defer cb.free();
+        var sb = try hip.DeviceBuffer.fromHost(up.r, scales);
+        defer sb.free();
+        var rb = try hip.DeviceBuffer.alloc(up.r, hip.nvfp4_wmma.packBytes(n, k));
+        errdefer rb.free();
+        try p.kernels.pack(up.r, cb.base(), sb.base(), rb.base(), n, k, p.stream.handle);
+        try p.stream.synchronize();
+        up.buffers.appendAssumeCapacity(rb);
+        return rb.base();
+    }
+
+    /// Packs codes & scales already staged on device at `dev_codes`/`dev_scales` into WMMA records on `p.stream`.
+    fn recordsFromDev(p: Packer, up: *const hip.Upload, dev_codes: u64, dev_scales: u64, n: usize, k: usize) !u64 {
+        try up.buffers.ensureUnusedCapacity(up.gpa, 1);
+        var rb = try hip.DeviceBuffer.alloc(up.r, hip.nvfp4_wmma.packBytes(n, k));
+        errdefer rb.free();
+        try p.kernels.pack(up.r, dev_codes, dev_scales, rb.base(), n, k, p.stream.handle);
+        up.buffers.appendAssumeCapacity(rb);
+        return rb.base();
+    }
+};
+
+const Stage = struct {
+    host: hip.HostBuffer,
+    dev: hip.DeviceBuffer,
+    done: hip.Event,
+    busy: bool = false,
+    stream: hip.Stream,
+
+    fn init(r: *const hip.Runtime, stream: hip.Stream, cap: usize) !Stage {
+        var h = try hip.HostBuffer.alloc(r, cap);
+        errdefer h.free();
+        var d = try hip.DeviceBuffer.alloc(r, cap);
+        errdefer d.free();
+        var ev = try hip.Event.init(r, false);
+        errdefer ev.deinit();
+        return .{ .host = h, .dev = d, .done = ev, .stream = stream };
+    }
+
+    fn deinit(st: *Stage) void {
+        st.stream.synchronize() catch {};
+        st.done.deinit();
+        st.dev.free();
+        st.host.free();
+    }
+
+    fn wait(st: *Stage) !void {
+        if (st.busy) {
+            try st.done.synchronize();
+            st.busy = false;
+        }
+    }
+
+    fn copyToNew(st: *Stage, up: *const hip.Upload, raw: []const u8) !u64 {
+        try st.wait();
+        try up.buffers.ensureUnusedCapacity(up.gpa, 1);
+        @memcpy(st.host.bytes[0..raw.len], raw);
+        var db = try hip.DeviceBuffer.alloc(up.r, raw.len);
+        errdefer {
+            st.stream.synchronize() catch {};
+            db.free();
+        }
+        try hip.runtime.check(up.r.api.hipMemcpyHtoDAsync(db.ptr, st.host.bytes.ptr, raw.len, st.stream.handle));
+        try st.done.record(st.stream);
+        st.busy = true;
+        up.buffers.appendAssumeCapacity(db);
+        return db.base();
+    }
+};
+
 const Loader = struct {
     gpa: std.mem.Allocator,
     up: hip.Upload,
     ck: *core.Checkpoint,
     stored: Stored,
+    packer: ?Packer = null,
+    stage: ?*Stage = null,
     /// BF16 matrices go to rocBLAS / BF16 direct path rather than the dot2 dense tile.
     blas: bool = false,
 
@@ -226,6 +312,25 @@ const Loader = struct {
         var buf: [96]u8 = undefined;
         if (!l.ck.has(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{key}))) {
             const sp = try l.ck.expectSpan(name, .bf16, &.{ n, k });
+            if (l.stage) |st| if (sp.len <= st.host.bytes.len) {
+                try st.wait();
+                try l.up.buffers.ensureUnusedCapacity(l.up.gpa, 1);
+                try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = st.host.bytes[0..sp.len] }}, 8);
+                var db = try hip.DeviceBuffer.alloc(l.up.r, sp.len);
+                errdefer {
+                    st.stream.synchronize() catch {};
+                    db.free();
+                }
+                try hip.runtime.check(l.up.r.api.hipMemcpyHtoDAsync(db.ptr, st.host.bytes.ptr, sp.len, st.stream.handle));
+                try st.done.record(st.stream);
+                st.busy = true;
+                l.up.buffers.appendAssumeCapacity(db);
+                return .{
+                    .n = @intCast(n),
+                    .k = @intCast(k),
+                    .handle = if (l.blas) .{ .bf16 = .{ .weight = db.base() } } else .{ .dense = .{ .weight = db.base(), .dtype = .bf16 } },
+                };
+            };
             const raw = try l.gpa.alloc(u8, sp.len);
             defer l.gpa.free(raw);
             try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = raw }}, 8);
@@ -239,11 +344,49 @@ const Loader = struct {
         const gmeta = l.ck.meta(gname) orelse return error.MissingTensor;
         if (gmeta.dtype != .f32 or gmeta.len != 4) return error.UnexpectedTensor;
         const gsp = try l.ck.expectSpan(gname, .f32, gmeta.shape[0..gmeta.rank]);
+        var graw: [4]u8 = undefined;
+        if (l.packer) |p| if (hip.nvfp4_wmma.fits(n, k)) {
+            const scales_off = std.mem.alignForward(usize, codes_sp.len, 256);
+            const need = scales_off + scales_sp.len;
+            if (l.stage) |st| if (need <= st.host.bytes.len) {
+                try st.wait();
+                try l.ck.readParallel(&.{
+                    .{ .file_idx = codes_sp.file_idx, .offset = codes_sp.offset, .dest = st.host.bytes[0..codes_sp.len] },
+                    .{ .file_idx = scales_sp.file_idx, .offset = scales_sp.offset, .dest = st.host.bytes[scales_off..][0..scales_sp.len] },
+                    .{ .file_idx = gsp.file_idx, .offset = gsp.offset, .dest = &graw },
+                }, 8);
+                const wt: core.checkpoint.Tensor = .{ .dtype = codes_sp.dtype, .rank = codes_sp.rank, .shape = codes_sp.shape, .bytes = st.host.bytes[0..codes_sp.len] };
+                const st_t: core.checkpoint.Tensor = .{ .dtype = scales_sp.dtype, .rank = scales_sp.rank, .shape = scales_sp.shape, .bytes = st.host.bytes[scales_off..][0..scales_sp.len] };
+                const gt: core.checkpoint.Tensor = .{ .dtype = gsp.dtype, .rank = gsp.rank, .shape = gsp.shape, .bytes = &graw };
+                if (quant.nvfp4.unfit(wt, st_t, gt) != null) return error.UnexpectedTensor;
+                const global: f32 = @bitCast(std.mem.readInt(u32, &graw, .little));
+                try hip.runtime.check(l.up.r.api.hipMemcpyHtoDAsync(st.dev.ptr, st.host.bytes.ptr, need, st.stream.handle));
+                const recs = try p.recordsFromDev(&l.up, st.dev.base(), st.dev.base() + scales_off, n, k);
+                try st.done.record(st.stream);
+                st.busy = true;
+                return .{ .n = @intCast(n), .k = @intCast(k), .nvfp4 = .{ .codes = 0, .scale = 0, .tables = .bf16, .global = global, .records = recs } };
+            };
+            const codes_buf = try l.gpa.alloc(u8, codes_sp.len);
+            defer l.gpa.free(codes_buf);
+            const scales_buf = try l.gpa.alloc(u8, scales_sp.len);
+            defer l.gpa.free(scales_buf);
+            try l.ck.readParallel(&.{
+                .{ .file_idx = codes_sp.file_idx, .offset = codes_sp.offset, .dest = codes_buf },
+                .{ .file_idx = scales_sp.file_idx, .offset = scales_sp.offset, .dest = scales_buf },
+                .{ .file_idx = gsp.file_idx, .offset = gsp.offset, .dest = &graw },
+            }, 8);
+            const wt: core.checkpoint.Tensor = .{ .dtype = codes_sp.dtype, .rank = codes_sp.rank, .shape = codes_sp.shape, .bytes = codes_buf };
+            const st_t: core.checkpoint.Tensor = .{ .dtype = scales_sp.dtype, .rank = scales_sp.rank, .shape = scales_sp.shape, .bytes = scales_buf };
+            const gt: core.checkpoint.Tensor = .{ .dtype = gsp.dtype, .rank = gsp.rank, .shape = gsp.shape, .bytes = &graw };
+            if (quant.nvfp4.unfit(wt, st_t, gt) != null) return error.UnexpectedTensor;
+            const global: f32 = @bitCast(std.mem.readInt(u32, &graw, .little));
+            const recs = try p.records(&l.up, codes_buf, scales_buf, n, k);
+            return .{ .n = @intCast(n), .k = @intCast(k), .nvfp4 = .{ .codes = 0, .scale = 0, .tables = .bf16, .global = global, .records = recs } };
+        };
         const codes_raw = try l.gpa.alloc(u8, codes_sp.len);
         defer l.gpa.free(codes_raw);
         const scales_raw = try l.gpa.alloc(u8, scales_sp.len);
         defer l.gpa.free(scales_raw);
-        var graw: [4]u8 = undefined;
         try l.ck.readParallel(&.{
             .{ .file_idx = codes_sp.file_idx, .offset = codes_sp.offset, .dest = codes_raw },
             .{ .file_idx = scales_sp.file_idx, .offset = scales_sp.offset, .dest = scales_raw },
@@ -278,17 +421,30 @@ const Loader = struct {
         const t: core.checkpoint.Tensor = .{ .dtype = sp.dtype, .rank = sp.rank, .shape = sp.shape, .bytes = raw };
         const wide = try quant.convert.float32(l.gpa, t);
         defer l.gpa.free(wide.bytes);
+        if (l.stage) |st| if (wide.bytes.len <= st.host.bytes.len) return st.copyToNew(&l.up, wide.bytes);
         return (try l.up.uploader().tensor(wide)).ptr;
     }
 };
 
 /// The drafter checkpoint in `dir` (model.safetensors) on the device `d`, shaped as `s`.
-pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, blas: bool) !Weights {
+pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, packer: ?Packer, blas: bool) !Weights {
     var ck = try openCheckpoint(gpa, io, dir);
     defer ck.close();
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();
-    var l: Loader = .{ .gpa = gpa, .up = hip.Upload.init(d, &w.buffers, gpa), .ck = &ck, .stored = stored(&ck), .blas = blas };
+    const is_modelopt = stored(&ck) == .modelopt;
+    const cb_bytes = s.vocab * s.rank * 2;
+    var stage: ?Stage = null;
+    if (is_modelopt) if (packer) |p| {
+        const fc_need = std.mem.alignForward(usize, s.hidden * (s.taps * s.hidden / 2), 256) + s.hidden * (s.taps * s.hidden / quant.nvfp4.group);
+        const mlp_need = std.mem.alignForward(usize, s.intermediate * (s.hidden / 2), 256) + s.intermediate * (s.hidden / quant.nvfp4.group);
+        const cb_cap = if (cb_bytes * 2 <= 512 * 1024 * 1024) cb_bytes else 0;
+        const cap = @max(@max(fc_need, mlp_need), @max(cb_cap, s.dynamic * s.hidden * 2));
+        stage = Stage.init(d, p.stream, cap) catch null;
+    };
+    defer if (stage) |*st| st.deinit();
+    const up = if (stage != null) hip.Upload.initWithStage(d, &w.buffers, gpa, 0) else hip.Upload.init(d, &w.buffers, gpa);
+    var l: Loader = .{ .gpa = gpa, .up = up, .ck = &ck, .stored = stored(&ck), .packer = packer, .stage = if (stage) |*st| st else null, .blas = blas };
     defer l.up.deinit();
     w.fc = try l.linear("fc.weight", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try l.vector("hidden_norm.weight", &.{s.hidden});
@@ -305,10 +461,17 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []co
             .{ .file_idx = succ_sp.file_idx, .offset = succ_sp.offset, .dest = std.mem.sliceAsBytes(w.successor) },
         }, 8);
     }
-    const cb_bytes = s.vocab * s.rank * 2;
     if (cb_bytes > 0 and cb_bytes * 2 <= 512 * 1024 * 1024) {
-        w.predecessor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.predecessor));
-        w.successor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.successor));
+        if (stage) |*st| if (cb_bytes <= st.host.bytes.len) {
+            w.predecessor_dev = try st.copyToNew(&l.up, std.mem.sliceAsBytes(w.predecessor));
+            w.successor_dev = try st.copyToNew(&l.up, std.mem.sliceAsBytes(w.successor));
+        } else {
+            w.predecessor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.predecessor));
+            w.successor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.successor));
+        } else {
+            w.predecessor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.predecessor));
+            w.successor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.successor));
+        }
     }
     w.layers = try gpa.alloc(Layer, s.layers);
     for (w.layers, 0..) |*layer, i| {
@@ -339,5 +502,6 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []co
             .mlp_base = try l.vector(try nm.of("mlp_conv.base_kernel"), &.{ 2, 2, s.hidden }),
         };
     }
+    if (stage) |st| try st.stream.synchronize();
     return w;
 }
