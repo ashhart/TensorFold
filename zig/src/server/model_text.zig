@@ -18,6 +18,8 @@ pub const RenderOptions = struct {
     hidden_tools: ?json.Value = null,
     /// The server serves images: native image parts may render.
     images: bool = false,
+    /// Native DeepSeek renders one ordinary image placeholder per video; the server expands it in part order.
+    video_as_images: bool = false,
     /// Set to the byte where each message's own output starts (sorted); left empty by renderers that can't say.
     message_starts: ?*[]usize = null,
 };

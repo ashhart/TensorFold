@@ -4,6 +4,7 @@
 #include <libavutil/cpu.h>
 #include <libavutil/error.h>
 #include <libavutil/ffversion.h>
+#include <libavutil/mem.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 #include <errno.h>
@@ -24,13 +25,15 @@ typedef int (*tf_frame_fn)(void* ctx, int k, int index, const uint8_t* rgb, int 
 
 enum {
     TF_OK = 0,
-    TF_INVALID = -1,      // not a container FFmpeg reads here
+    TF_INVALID = -1,      // invalid container or unsupported video metadata
     TF_NO_STREAM = -2,    // no video stream
     TF_NO_DECODER = -3,   // a codec this build doesn't decode
     TF_MEMORY = -4,
     TF_DECODE = -5,       // the stream failed to decode
     TF_SHORT = -6,        // the stream ended before a wanted index
     TF_STOPPED = -7,      // the callback stopped it
+    TF_LIMIT = -8,        // bounded decode exceeded its work or geometry limit
+    TF_TIMING = -9,       // presentation timing missing or inconsistent with decoded frames
 };
 
 // The most frame threads one decode starts: most of their speed at a bounded memory and cost to other streams
@@ -38,19 +41,32 @@ enum {
 // The packets one frame-thread decode tracks at once (the bits of a uint64_t); a frame past them starts over
 #define TF_WINDOW 64
 
-typedef struct { const uint8_t* data; size_t len, pos; } mem_t;
+typedef struct { uint32_t side, pixels, packets; } tf_video_limits;
+typedef struct {
+    const uint8_t* data;
+    size_t len, pos, bytes_left;
+    int bounded, exhausted;
+} mem_t;
 
 typedef struct tf_video {
     mem_t mem;
     AVFormatContext* fmt;
     AVIOContext* io;
     int stream;
+    tf_video_limits limits;
+    uint32_t packets_left, timeline_len;
+    int64_t* pts;
+    double* times;
 } tf_video;
 
 static int mem_read(void* o, uint8_t* buf, int n) {
     mem_t* m = (mem_t*)o;
     if (m->pos >= m->len) return AVERROR_EOF;
     size_t k = m->len - m->pos < (size_t)n ? m->len - m->pos : (size_t)n;
+    if (m->bounded) {
+        if (k > m->bytes_left) { m->exhausted = 1; return AVERROR(EFBIG); }
+        m->bytes_left -= k;
+    }
     memcpy(buf, m->data + m->pos, k);
     m->pos += k;
     return (int)k;
@@ -82,17 +98,29 @@ void tf_video_close(tf_video* v) {
     if (!v) return;
     if (v->fmt) avformat_close_input(&v->fmt);
     if (v->io) { av_freep(&v->io->buffer); avio_context_free(&v->io); }
+    free(v->pts);
+    free(v->times);
     free(v);
 }
 
+static int put(struct SwsContext* sws, AVFrame* rgb, AVFrame* frame, tf_frame_fn fn, void* ctx, int k, int at);
+#include "timeline.h"
+
 // The container in `data` (which must outlive the handle) and its first video stream's facts.
-int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info* info) {
+static int open_video(const uint8_t* data, size_t len, const tf_video_limits* lim, tf_video** out, tf_video_info* info) {
     *out = NULL;
     memset(info, 0, sizeof(*info));
+    if (lim && (!lim->side || !lim->pixels || !lim->packets || len > (SIZE_MAX - 65536) / 8)) return TF_LIMIT;
     av_log_set_level(AV_LOG_QUIET);
     tf_video* v = calloc(1, sizeof(tf_video));
     if (!v) return TF_MEMORY;
-    v->mem = (mem_t){data, len, 0};
+    v->mem = (mem_t){.data = data, .len = len};
+    if (lim) {
+        v->limits = *lim;
+        v->packets_left = lim->packets;
+        v->mem.bounded = 1;
+        v->mem.bytes_left = len * 8 + 65536;
+    }
     unsigned char* buf = av_malloc(1 << 16);
     if (!buf) { free(v); return TF_MEMORY; }
     v->io = avio_alloc_context(buf, 1 << 16, 0, &v->mem, mem_read, NULL, mem_seek);
@@ -100,8 +128,21 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     v->fmt = avformat_alloc_context();
     if (!v->fmt) { tf_video_close(v); return TF_MEMORY; }
     v->fmt->pb = v->io;
-    if (avformat_open_input(&v->fmt, NULL, NULL, NULL) < 0) { v->fmt = NULL; tf_video_close(v); return TF_INVALID; }
-    if (avformat_find_stream_info(v->fmt, NULL) < 0) { tf_video_close(v); return TF_INVALID; }
+    if (lim) {
+        v->fmt->io_open = deny_io;
+        v->fmt->max_streams = 8;
+        v->fmt->format_whitelist = av_strdup("mov,matroska,webm");
+        if (!v->fmt->format_whitelist) { tf_video_close(v); return TF_MEMORY; }
+    }
+    int opened = avformat_open_input(&v->fmt, NULL, NULL, NULL);
+    if (opened < 0 || v->mem.exhausted) {
+        int rc = v->mem.exhausted ? TF_LIMIT : TF_INVALID;
+        if (opened < 0) v->fmt = NULL;
+        tf_video_close(v);
+        return rc;
+    }
+    // Bounded input must have header geometry; probing with codecs can allocate before applying limits.
+    if (!lim && avformat_find_stream_info(v->fmt, NULL) < 0) { tf_video_close(v); return TF_INVALID; }
     v->stream = -1;   // PyAV's streams.video[0]: the first video stream
     for (unsigned i = 0; i < v->fmt->nb_streams; ++i)
         if (v->fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { v->stream = (int)i; break; }
@@ -112,8 +153,21 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     info->rate_den = st->avg_frame_rate.den;
     info->width = st->codecpar->width;
     info->height = st->codecpar->height;
+    if (lim && ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
+                info->width <= 0 || info->height <= 0)) {
+        tf_video_close(v); return TF_INVALID;
+    }
+    if (lim && ((uint32_t)info->width > lim->side || (uint32_t)info->height > lim->side ||
+                (uint64_t)info->width * info->height > lim->pixels)) { tf_video_close(v); return TF_LIMIT; }
     if (!avcodec_find_decoder(st->codecpar->codec_id)) { tf_video_close(v); return TF_NO_DECODER; }
-    if (info->frames <= 0) {   // Matroska and WebM keep no count: the stream's packets, one a shown frame, then back
+    if (lim) {
+        const AVPacketSideData* matrix = av_packet_side_data_get(
+            st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+        if (matrix && nonidentity_display_matrix(matrix->data, matrix->size)) { tf_video_close(v); return TF_INVALID; }
+        int rc = discover_timeline(v, st);
+        if (rc != TF_OK) { tf_video_close(v); return rc; }
+        info->frames = v->timeline_len;
+    } else if (info->frames <= 0) {   // Matroska and WebM keep no count: the stream's packets, one a shown frame, then back
         AVPacket* pkt = av_packet_alloc();
         if (!pkt) { tf_video_close(v); return TF_MEMORY; }
         int64_t n = 0;
@@ -127,6 +181,14 @@ int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info
     }
     *out = v;
     return TF_OK;
+}
+
+int tf_video_open(const uint8_t* data, size_t len, tf_video** out, tf_video_info* info) {
+    return open_video(data, len, NULL, out, info);
+}
+
+int tf_video_open_bounded(const uint8_t* data, size_t len, const tf_video_limits* limits, tf_video** out, tf_video_info* info) {
+    return limits ? open_video(data, len, limits, out, info) : TF_LIMIT;
 }
 
 // PyAV's _reformat of `frame` into `rgb`, then to `fn` as indices[k] (frame `at`): 0, or the TF_* code that ends it.
@@ -286,6 +348,7 @@ done:
 
 // The frames at `indices` (ascending, distinct), decoded from the start, each to `fn` as RGB; returns frames delivered.
 int tf_video_frames(tf_video* v, const int* indices, int n, tf_frame_fn fn, void* ctx) {
+    if (v && v->mem.bounded) return n < 0 ? TF_INVALID : decode_bounded(v, indices, n, fn, ctx);
     if (n <= 0) return 0;
     const AVCodecParameters* par = v->fmt->streams[v->stream]->codecpar;
     int next = 0, cpus = av_cpu_count(), rc = TF_DECODE;

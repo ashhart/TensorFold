@@ -36,7 +36,7 @@ def main():
                 defines = ['-DTFVIDEO_STUB_NO_FRAMES']
                 arguments = ['missing-symbol']
             elif case == 'old-library':
-                defines = ['-DTFVIDEO_STUB_NO_ENCODER']
+                defines = ['-DTFVIDEO_STUB_NO_ENCODER', '-DTFVIDEO_STUB_NO_BOUNDED']
                 arguments = ['no-encoder']
             subprocess.run(cc + ['-shared', '-fPIC', '-std=c11', '-Wall', '-Wextra', '-Werror',
                                  *defines, str(source), '-o', str(library)], env=env, check=True)

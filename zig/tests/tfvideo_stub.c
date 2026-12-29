@@ -20,6 +20,19 @@ int tf_video_open(const uint8_t *bytes, size_t len, void **handle, Info *info) {
     return 0;
 }
 
+#ifndef TFVIDEO_STUB_NO_BOUNDED
+// Check the Zig bridge passes the three C ints in ABI order.
+int tf_video_open_bounded(const uint8_t *bytes, size_t len, const uint32_t *limits, void **handle, Info *info) {
+    if (limits[0] != 1920 || limits[1] != 2073600 || limits[2] != 1024) return -8;
+    return tf_video_open(bytes, len, handle, info);
+}
+
+const double *tf_video_timestamps(const void *handle) {
+    static const double times[] = {0.0};
+    return handle ? times : NULL;
+}
+#endif
+
 #ifndef TFVIDEO_STUB_NO_FRAMES
 int tf_video_frames(void *handle, const int *indices, int n, FrameFn take, void *ctx) {
     static const uint8_t rgb[] = {1, 2, 3};

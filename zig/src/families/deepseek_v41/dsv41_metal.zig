@@ -61,6 +61,7 @@ pub const vision_tower = impl.vision_tower;
 pub const vision_prep = impl.vision_prep;
 pub const vision_rows = impl.vision_rows;
 pub const vision_prepare = impl.vision_prepare;
+pub const video_prepare = impl.video_prepare;
 pub const boot = impl.boot;
 pub const pocket = impl.pocket;
 pub const calib = impl.calib;

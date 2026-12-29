@@ -1,17 +1,18 @@
 //! Image bytes to the tower's inputs as DeepSeek's image_processor.py makes them: decode, resize, pad, patches.
 const std = @import("std");
+const api = @import("dsv41").api;
 const picture = @import("core").picture;
 const vision = @import("vision.zig");
 const prep = @import("vision_prep.zig");
 const weights = @import("weights.zig");
 
-/// An image for the tower (PreparedImage's fields): patches on bf16's grid, their grid, span tokens, identity.
-pub const Prepared = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash: u64 };
+pub const Prepared = api.PreparedImage;
 
 pub const Error = picture.Error || error{ OutOfMemory, TooFewTokens };
 
 /// The family tag of an image's identity: DeepSeek V4.1's vision rows.
 const tag: u64 = 0x6473_7634_3176;
+const frame_tag: u64 = 0x6473_7634_6672;
 
 /// `bytes` (PNG, JPEG or WebP) prepared within `max_tokens` span tokens (and the checkpoint's own limit).
 pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, max_tokens: u32, cfg: vision.Config) Error!Prepared {
@@ -20,17 +21,34 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, max_tokens
     if (c.max_tokens < 5) return error.TooFewTokens;
     var src = try picture.decode(io, gpa, bytes);
     defer src.deinit(gpa);
-    const pl = prep.plan(@intCast(src.width), @intCast(src.height), c);
+    return prepareView(gpa, .of(src.pixels, src.width, src.height), bytes, c);
+}
+
+/// The same image processor for a borrowed decoder frame; no padding bytes enter the image or its identity.
+pub fn prepareFrame(gpa: std.mem.Allocator, rgb: []const u8, w: u32, h: u32, stride: usize, cap: u32, cfg: vision.Config) (Error || error{BadVideo})!Prepared {
+    if (w == 0 or h == 0) return error.BadVideo;
+    const row = std.math.mul(usize, w, 3) catch return error.BadVideo;
+    if (stride < row) return error.BadVideo;
+    const last = std.math.mul(usize, stride, h - 1) catch return error.BadVideo;
+    const extent = std.math.add(usize, last, row) catch return error.BadVideo;
+    if (extent > rgb.len) return error.BadVideo;
+    var c = cfg;
+    c.max_tokens = @min(cap, cfg.max_tokens);
+    if (c.max_tokens < 5) return error.TooFewTokens;
+    return prepareView(gpa, .{ .pixels = rgb, .width = w, .height = h, .stride = stride }, null, c);
+}
+
+fn prepareView(gpa: std.mem.Allocator, view: picture.resample.View, bytes: ?[]const u8, c: vision.Config) Error!Prepared {
+    const pl = prep.plan(@intCast(view.width), @intCast(view.height), c);
     const canvas = try gpa.alloc(u8, @as(usize, pl.height) * pl.width * 3);
     defer gpa.free(canvas);
-    const view = picture.resample.View.of(src.pixels, src.width, src.height);
-    if (c.max_wh_ratio) |r| if (src.width >= @as(usize, r) * src.height) {
+    if (c.max_wh_ratio) |r| if (view.width >= @as(usize, r) * view.height) {
         // the direct resize of a very wide image
         try picture.resample.into(gpa, .pillow, view, pl.width, pl.height, canvas);
         return finish(gpa, canvas, pl, bytes, c);
     };
     // ImageOps.pad: fit inside, centered on gray 127
-    const fit = prep.contain(@intCast(src.width), @intCast(src.height), pl.width, pl.height);
+    const fit = prep.contain(@intCast(view.width), @intCast(view.height), pl.width, pl.height);
     @memset(canvas, 127);
     const resized = try gpa.alloc(u8, @as(usize, fit[0]) * fit[1] * 3);
     defer gpa.free(resized);
@@ -41,11 +59,11 @@ pub fn prepare(io: std.Io, gpa: std.mem.Allocator, bytes: []const u8, max_tokens
     return finish(gpa, canvas, pl, bytes, c);
 }
 
-fn finish(gpa: std.mem.Allocator, canvas: []const u8, pl: prep.Plan, bytes: []const u8, c: vision.Config) Error!Prepared {
+fn finish(gpa: std.mem.Allocator, canvas: []const u8, pl: prep.Plan, bytes: ?[]const u8, c: vision.Config) Error!Prepared {
     const px = try gpa.alloc(f32, @as(usize, pl.vit_h) * pl.vit_w * c.patchValues());
     prep.patches(canvas, pl.height, pl.width, c.patch, px);
     const grid = [2]u32{ pl.vit_h, pl.vit_w };
-    return .{ .pixels = px, .gh = pl.vit_h, .gw = pl.vit_w, .tokens = prep.spanTokens(pl.llm_h, pl.llm_w), .hash = picture.identity.withGrid(picture.identity.ofBytes(tag, bytes), grid) };
+    return .{ .pixels = px, .gh = pl.vit_h, .gw = pl.vit_w, .tokens = prep.spanTokens(pl.llm_h, pl.llm_w), .hash = picture.identity.withGrid(if (bytes) |encoded| picture.identity.ofBytes(tag, encoded) else picture.identity.ofBytes(frame_tag, canvas), grid) };
 }
 
 /// A PNG of one colour: stored (uncompressed) deflate blocks, so the test needs no encoder.

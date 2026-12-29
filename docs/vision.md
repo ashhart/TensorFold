@@ -393,6 +393,29 @@ zig build video -Dffmpeg=$HOME/ffmpeg-9.0.2     # zig-out/native/lib/libtfvideo.
 - **Checks:** `tools/zig/glm_video_fixtures.py` checks the patches bit for bit against the processor on frames PyAV
   decodes, over 13 clips. `tools/zig/video_served.py` checks a served model's prompt ids against the processor's.
 
+### DeepSeek-V4.1 on native Metal: short videos
+
+The experimental single-node Metal engine accepts `video_url` parts in user messages with `--vision`, a checkpoint with its existing image tower, the native DeepSeek chat template and a `libtfvideo` built with the bounded decoder symbols.
+Build the library with `zig build video` as above; older libraries that only support the ordinary decoder do not enable this input.
+With `--vision`, if the native template is overridden or the bounded decoder is unavailable, `/v1/models` omits `video` from `input_types` and video requests get HTTP 400 naming the missing requirement.
+
+Send an inline `data:` URL, for example `data:video/mp4;base64,...`; remote URLs are refused even with `--vision-urls`.
+The decoder accepts the MP4/MOV and Matroska/WebM demuxers and requires a supported video codec, such as H.264, HEVC, VP8, VP9 or MPEG-4 in the standard build.
+The first video stream supplies still images in presentation order, with a seconds label measured from its first frame; its samples are at least 250 ms apart, spread over the clip with the endpoints included when at least two samples fit.
+A single frame is enough, but the model sees only the selected, silent stills through its existing image tower, not continuous motion or a separate video encoder.
+The bounded decoder verifies the entire clip against the packet timeline through decoder EOF, even when it delivers just one frame.
+Audio tracks are ignored, and separate audio input is not supported.
+
+- **Per request:** At most two clips, each at most 16 MiB encoded and at most 20 MiB together, including clips resubmitted in message history.
+- **Per clip:** At most 600 source frames, 12 seconds from first to last source frame, 1,920 pixels on either side, 2,073,600 pixels per frame and 268,435,456 pixel-frames (source frame count × frame area).
+- **Decoder work:** At most eight container streams, separate budgets of 1,024 packet reads to reach demuxer EOF during discovery and during a single slice-thread decode pass, and a shared input read budget of eight times the clip size plus 64 KiB.
+- **Frame and token caps:** At most 16 samples per clip and 256 visual tokens per sample, within a separate request budget of at most 4,096 video tokens shared equally among clips.
+  The CLI’s `--max-frames` does not change the DeepSeek sampler’s cap.
+- **Smaller budgets:** `--vision-max-videos` and `--vision-video-tokens` can lower their respective ceilings but cannot raise them above two clips and 4,096 tokens.
+- **Mixing media:** Still-image parts may be interleaved with clips and use the ordinary image limits and token budget separately; the complete prompt must still fit the request context.
+- **Refusals:** The server rejects excess bytes, clip count, geometry or decode work, a token budget too small for a frame, corrupt or unsupported media, missing or inconsistent presentation times, and non-identity display transformations or frame size changes it encounters during decoding.
+- **Timing limitations:** The clip must have distinct packet presentation timestamps that match actual decoded frames; average frame rate is not used as a substitute.
+
 ### PDF inputs
 
 With `--vision --vision-pdf`, user messages and tool results also accept inline PDF documents: `file` parts in
