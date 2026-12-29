@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **v1.5.0 Agent-State Proof Suite:** Added reproducible fresh-vs-resumed hash verification, 4-way fork receipt checks, and tamper-detection tests (`tools/v150_agent_state_proof.py`, `docs/agent-state-proof.md`).
+
 - **Qwen4 UTQ per-expert rates (CUDA & Metal):** Serve per-expert mixed `K=2..5` UTQ rates, sync encoder tags, and allow passthrough formats (#12483).
 
 - Release CUDA checkpoint sizing scratch before loading weights (#12403). Thanks to @volfco.
