@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling-3.3 on Metal with a TFQ6 pack: decode windows of one to eight rows and prompt experts run faster with byte-identical results for finite attention scores (#12217). Thanks to @spavlenko.
+
 - ling(cuda): add Ling-3.3-flash CSA sparse attention, FP8 block-128, 1M context, and TP=2 (#11920).
 
 - Qwen4-35B-A3B: Faster prompt reads on M5 Max (Metal) (#7853). Thanks to @ajensenwaud.
