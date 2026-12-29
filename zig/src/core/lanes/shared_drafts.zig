@@ -47,7 +47,7 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         const shared = if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
         const chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
         const most = @min(cap, shared, chain, e.cfg.most_drafts, if (limits) |l| l.depths[i] else e.cfg.most_drafts, @as(u32, @intCast(@max(0, s.draftRoom() - 1))));
-        if (most == 0) continue;
+        if (most == 0 or !blocks.worthwhile(e, s, s.draftRoom())) continue;
         head.* = true;
         const cached = s.draft_chances.items;
         // a legacy cap prices by the rule's rates; a cut never starts the tail, so the measured prefix prices the rest
