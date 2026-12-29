@@ -43,3 +43,4 @@ pub const joint_schema = host.joint_schema;
 pub const dflash_checkpoint = host.dflash_checkpoint;
 pub const draft_metadata = host.draft_metadata;
 pub const utq = host.utq;
+pub const utq_metal_layout = host.utq_metal_layout;

@@ -62,6 +62,7 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     const experts = if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
     else if (uses_utq) blk: {
+        if (comptime !Storage.supports_utq) return p.reject("UTQ backend unavailable");
         const serve = @import("utq_serve.zig");
         try serve.verifyOpen(a, io, dir, c, p);
         var cp = serve.openPlan(a, io, dir, c) catch return p.reject("UTQ checkpoint plan failed");
