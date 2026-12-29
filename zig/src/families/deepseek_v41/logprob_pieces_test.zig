@@ -7,6 +7,12 @@ const a = std.testing.allocator;
 const Target = struct {
     finishes: usize = 0,
     first_k: ?u8 = null,
+    bits: []const u32 = &.{},
+
+    fn firstMask(p: *anyopaque, _: u32, bits: []const u32) void {
+        const t: *Target = @ptrCast(@alignCast(p));
+        t.bits = bits;
+    }
     fn target(t: *Target) iface.Target {
         return .{ .ptr = t, .vtable = &table };
     }
@@ -53,34 +59,55 @@ const Target = struct {
     fn release(_: *anyopaque, _: u32) void {}
 };
 
-test "DeepSeek logprobs: pieces finish captures the first row before the draft handoff" {
-    var target: Target = .{};
-    var pass: @import("draft/drive.zig").NoDraft = .{};
+test "DeepSeek logprobs: pieces and steps capture the first row before the draft handoff" {
     var prices = try @import("draft/costs.zig").defaults(a, 64);
     defer prices.deinit(a);
-    const x = try @import("draft/lanes.zig").Lanes.init(a, target.target(), pass.pass(), prices, .{ .shape = .{}, .slots = 1 });
-    defer x.deinit();
-    var stream = try lanes.Stream.init(a, .{ .id = "pieces", .prompt = &.{ 3, 2, 1, 4 }, .max_new = 2, .logprobs = 3 });
-    defer stream.deinit(a);
-    const b = x.backend();
-    _ = try b.vtable.begin.?(b.ptr, &stream);
-    try b.vtable.piece.?(b.ptr, &stream, 0, 3, false);
-    try b.vtable.finish.?(b.ptr, &stream);
-    const row = try b.firstRow(&stream);
-    try std.testing.expectEqual(@as(u32, 17), row.token);
-    try std.testing.expectEqual(@as(f32, -1.25), row.logprob);
-    try std.testing.expectEqual(@as(usize, 1), target.finishes);
-    b.vtable.release(b.ptr, &stream);
+    for ([_]bool{ false, true }) |steps| {
+        var target: Target = .{};
+        var pass: @import("draft/drive.zig").NoDraft = .{};
+        const x = try @import("draft/lanes.zig").Lanes.init(a, target.target(), pass.pass(), prices, .{ .shape = .{}, .slots = 1, .steps = steps });
+        defer x.deinit();
+        var stream = try lanes.Stream.init(a, .{ .id = "pieces", .prompt = &.{ 3, 2, 1, 4 }, .max_new = 2, .logprobs = 3 });
+        defer stream.deinit(a);
+        const b = x.backend();
+        if (steps) {
+            const step = b.vtable.prefill_step.?;
+            try std.testing.expect(!try step(b.ptr, &stream, 3));
+            try std.testing.expect(try step(b.ptr, &stream, 3));
+        } else {
+            _ = try b.vtable.begin.?(b.ptr, &stream);
+            try b.vtable.piece.?(b.ptr, &stream, 0, 3, false);
+            try b.vtable.finish.?(b.ptr, &stream);
+        }
+        const row = try b.firstRow(&stream);
+        try std.testing.expectEqual(@as(u32, 17), row.token);
+        try std.testing.expectEqual(@as(f32, -1.25), row.logprob);
+        try std.testing.expectEqual(@as(usize, 1), target.finishes);
+        b.release(&stream);
+    }
 }
 
-test "DeepSeek logprobs: the phase wrapper preserves scored and unscored target admission" {
+test "DeepSeek logprobs: the phase wrapper preserves optional scored-prompt and mask hooks" {
     var target: Target = .{};
     var timed: @import("phases_timed.zig").TimedTarget = .{ .inner = target.target(), .p = undefined, .gpa = a, .io = std.testing.io };
-    try std.testing.expect(timed.target().vtable.scored_prompt != null);
-    var unscored = Target.table;
-    unscored.scored_prompt = null;
-    timed.inner.vtable = &unscored;
-    try std.testing.expect(timed.target().vtable.scored_prompt == null);
+    for ([_]bool{ false, true }) |scored| for ([_]bool{ false, true }) |masked| {
+        var table = Target.table;
+        table.scored_prompt = if (scored) table.scored_prompt else null;
+        table.first_mask = if (masked) Target.firstMask else null;
+        timed.inner.vtable = &table;
+        const tg = timed.target();
+        try std.testing.expectEqual(scored, tg.vtable.scored_prompt != null);
+        try std.testing.expectEqual(masked, tg.masks());
+        const bits: []const u32 = &.{ 0, 10, 30 };
+        if (masked) {
+            try tg.firstMask(0, bits);
+            try std.testing.expectEqualSlices(u32, bits, target.bits);
+            try tg.firstMask(0, &.{});
+            try std.testing.expectEqual(@as(usize, 0), target.bits.len);
+        } else {
+            try std.testing.expectError(error.StructuresUnsupported, tg.firstMask(0, bits));
+        }
+    };
 }
 
 test "DeepSeek logprobs: a prompt-row pass fills the first reply row from the same choice when both are asked" {

@@ -20,7 +20,6 @@ const vw = @import("vision_weights.zig");
 const vt = @import("vision_tower.zig");
 const vrows = @import("vision_rows.zig");
 const prep = @import("vision_prep.zig");
-const pick = @import("pick.zig");
 const round_prof = @import("round_prof.zig");
 const pool_ = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
@@ -198,7 +197,7 @@ pub const Target = struct {
     fn tapWidth(c: *const Config) usize {
         return c.dspark_targets.len * c.hidden;
     }
-    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit, .scored_prompt = scoredPrompt, .prompt_rows = promptRows };
+    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit, .scored_prompt = scoredPrompt, .prompt_rows = promptRows, .first_mask = steps.firstMask };
     const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn };
     pub fn target(t: *Target) iface.Target {
         return .{ .ptr = t, .vtable = if (t.front != null) &tail_vtable else &full_vtable };
@@ -266,15 +265,16 @@ pub const Target = struct {
     fn prefill(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self(ptr);
         if (t.front) |fs| return tail_target.prefill(t, fs, slot, ids, smp, draw);
+        const bits = steps.takeFirst(t, slot);
         const st = try t.startPrompt(slot, ids);
         errdefer pooled.giveBackAll(t, slot);
         const s = st.s;
         const prompt_ids = s.hist.items; // image positions carry their virtual ids
-        if (st.hit) |e| if (e.ids.len == prompt_ids.len) return t.endPrompt(s, e.logits.?, smp, draw);
+        if (st.hit) |e| if (e.ids.len == prompt_ids.len) return steps.complete(t, s, e.logits.?, bits, smp, draw);
         steps.updateChunk(t, slot);
         for (t.keepPoints(prompt_ids, s.resumed)) |end| if (end > 0) try t.keepAt(s, end);
         t.pr.?.run(t.promptEnv(), &s.kv, &s.tail, prompt_ids) catch |e| return t.fail(e);
-        return t.endPrompt(s, null, smp, draw);
+        return steps.complete(t, s, null, bits, smp, draw);
     }
 
     /// A prompt's start on a free slot: a kept state that starts it (restored), else the slot cleared; ids recorded.
@@ -287,8 +287,7 @@ pub const Target = struct {
         if (ids_in.len == 0) return error.EmptyPrompt;
         if (ids_in.len >= t.opt.limit) return error.PastLimit;
         try prompt.checkReplayLen(c, t.opt.prompt, ids_in.len);
-        const images = s.images;
-        s.images = &.{};
+        const images = s.takeImages();
         defer t.a.free(images);
         var vids: ?[]u32 = null;
         defer if (vids) |v| t.a.free(v);
@@ -324,33 +323,6 @@ pub const Target = struct {
         const p = &t.pr.?;
         const tr = p.tapRows(c);
         for (0..p.taps) |i| t.ringPut(s, end - p.taps + i, tr[i * tapWidth(c) ..][0..tapWidth(c)]);
-    }
-
-    /// The prompt's rows are in (`hit`: a kept state's logits, else the prompt head's): taps, choice, the slot live.
-    pub fn endPrompt(t: *Target, s: *Slot, hit: ?[]const f32, smp: ?lanes.Sampling, draw: u64) !u32 {
-        const c = t.env.c;
-        t.pr.?.images = null;
-        if (s.image_rows) |*r| r.deinit();
-        s.image_rows = null;
-        const n: u32 = @intCast(s.hist.items.len);
-        t.stats.prompt_rows += n - s.resumed;
-        const V: usize = c.vocab;
-        var logits: []const f32 = undefined;
-        if (hit) |l| logits = l else {
-            const p = &t.pr.?;
-            const all = p.logits(c);
-            logits = all[(p.head - 1) * V ..][0..V];
-            t.ringTaps(s, n);
-        }
-        t.fillPromptTaps(s, n);
-        const choice = try pick.choose(t, logits, draw, smp);
-        try logprob.promptRow(t.prompt_row, t.prompt_k, logits, choice);
-        s.base = n;
-        s.live = true;
-        s.whole = true;
-        // a thinking prompt is kept short of its <think> instead (keepPoints)
-        if (t.cache.on() and !s.prompt_rows_mode and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits, t.opt.prompt.isReplay()) catch {};
-        return choice;
     }
 
     /// Extra kept states (0: none): before the first user turn, and before a thinking prompt's closing <think>.
@@ -401,6 +373,7 @@ pub const Target = struct {
     /// A round's windows: slots' rows share a launch (up to R rows, a slot once), each launch one forward.
     fn window(ptr: *anyopaque, segments: []const iface.Segment, choices: [][]u32) anyerror!void {
         const t = self(ptr);
+        if (t.front != null) for (segments) |g| if (g.masks.len > 0) return error.StructuresUnsupported;
         try t.drainBehind();
         // the tree windows (parents not one chain) run first, together: their branches on shadow slots
         try t.tree.window(t, segments, choices);
@@ -556,11 +529,16 @@ pub const Target = struct {
     /// The request ended: its state is kept (the prompt cache) when every launch of it completed.
     fn release(ptr: *anyopaque, slot: u32) void {
         const t = self(ptr);
-        if (t.front) |fs| return tail_target.release(t, fs, slot);
         if (slot >= t.slots.len) return;
         const s = &t.slots[slot];
+        t.a.free(s.takeImages());
+        if (t.front) |fs| return tail_target.release(t, fs, slot);
         defer s.prompt_rows_mode = false;
-        if (s.filling) steps.abandon(t, s, slot);
+        if (s.filling) {
+            steps.abandon(t, s, slot);
+        } else {
+            _ = steps.takeFirst(t, slot);
+        }
         defer pooled.giveBack(t, slot);
         if (!s.live) return;
         t.tree.forget(slot);
@@ -576,3 +554,18 @@ pub const Target = struct {
         return launch_.serial(t, slot, ids, n, smp);
     }
 };
+
+test "Metal grammar masks: only the full target offers masks" {
+    var t: Target = undefined;
+    t.front = null;
+    try std.testing.expect(t.target().masks());
+    var front: tail_target.FrontState = undefined;
+    t.front = &front;
+    const tail = t.target();
+    try std.testing.expect(!tail.masks());
+    try std.testing.expectError(error.StructuresUnsupported, tail.firstMask(0, &.{1}));
+    const seg = iface.Segment{ .slot = 0, .start = 1, .tokens = &.{0}, .parents = null, .draws = &.{2}, .sampling = null, .masks = &.{1} };
+    var out: [1]u32 = undefined;
+    var choices = [_][]u32{&out};
+    try std.testing.expectError(error.StructuresUnsupported, tail.window(&.{seg}, &choices));
+}

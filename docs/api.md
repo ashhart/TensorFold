@@ -1159,6 +1159,9 @@ backend mask hook. A missing library or grammar compilation error is also refuse
 The native GLM CUDA backend also supports token grammars, gathering vocabulary rows before rank 0 masks and draws.
 DeepSeek-V4.1 on CUDA (`dsv41-cuda`, a source build) supports them too: rank 0 sends each pick's grammar rows to the
 other ranks, and every rank masks its own vocabulary columns before the pick.
+On Metal (`dsv41-metal`), the full local DeepSeek-V4.1 target supports structured output, including JSON schema, and required or named tool calls through `libtfgrammar`.
+Metal applies the grammar to the first draw, including on a prompt-cache hit, and to each verified row, including draft-tree branches.
+The disaggregated Metal tail does not advertise token grammar support and refuses these requests.
 
 A native grammar request waits at most 2,000 ms for its compile. This holds for every format, including JSON objects
 and schemas, regexes, choices, EBNF and the structural tags of tool calls. Past that the request gets HTTP 400 naming

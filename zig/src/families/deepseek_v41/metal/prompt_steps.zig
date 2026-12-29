@@ -1,14 +1,29 @@
-//! A prompt in pieces between other slots' rounds (iface.Target begin / piece / finish) over the whole-prompt path.
+//! Piecewise prompt execution and the final draw shared with whole and scored prompts.
 const std = @import("std");
 const host = @import("dsv41");
 const target_ = @import("target.zig");
 const prompt = @import("prompt.zig");
 const pooled = @import("target_pool.zig");
+const logprob = @import("target_logprob.zig");
+const pick_mask = @import("pick_mask.zig");
 
 const iface = host.iface;
 const lanes = host.lanes;
 const Target = target_.Target;
 const Slot = target_.Slot;
+
+pub fn firstMask(ptr: *anyopaque, slot: u32, bits: []const u32) void {
+    const t = Target.self(ptr);
+    if (slot < t.slots.len) t.slots[slot].first_bits = bits;
+}
+
+/// Take the slot's borrowed bits once, even when prompt completion fails before the draw.
+pub fn takeFirst(t: *Target, slot: u32) []const u32 {
+    if (slot >= t.slots.len) return &.{};
+    const s = &t.slots[slot];
+    defer s.first_bits = &.{};
+    return s.first_bits;
+}
 
 /// The slot cleared or a kept state restored, as `prefill` starts; rows from `at` follow in pieces, then `finish`.
 pub fn begin(ptr: *anyopaque, slot: u32, ids: []const u32) anyerror!iface.Target.Begun {
@@ -51,13 +66,14 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
 /// The rows the pieces left, the decoder's cone once over the prompt's end, then `prefill`'s choice and keep.
 pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
     const t = Target.self(ptr);
+    const bits = takeFirst(t, slot);
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
     useImages(t, s);
     const n: u32 = @intCast(ids.len);
     if (s.hit_on) {
         s.filling = false;
-        return t.endPrompt(s, s.hit.items, smp, draw);
+        return complete(t, s, s.hit.items, bits, smp, draw);
     }
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end) try t.keepAt(s, k);
     const env = t.promptEnv();
@@ -69,7 +85,34 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     pr.prof.dec_ns = prompt.now() - td;
     pr.report(env.c, prompt.Prof.ozOf(env.p.x3), n - s.resumed, prompt.now() - s.began);
     s.filling = false;
-    return t.endPrompt(s, null, smp, draw);
+    return complete(t, s, null, bits, smp, draw);
+}
+
+/// The prompt's rows are in (`hit`: a kept state's logits, else the prompt head's): taps, choice, the slot live.
+pub fn complete(t: *Target, s: *Slot, hit: ?[]const f32, bits: []const u32, smp: ?lanes.Sampling, draw: u64) !u32 {
+    const c = t.env.c;
+    t.pr.?.images = null;
+    if (s.image_rows) |*r| r.deinit();
+    s.image_rows = null;
+    const n: u32 = @intCast(s.hist.items.len);
+    t.stats.prompt_rows += n - s.resumed;
+    const V: usize = c.vocab;
+    var logits: []const f32 = undefined;
+    if (hit) |l| logits = l else {
+        const p = &t.pr.?;
+        const all = p.logits(c);
+        logits = all[(p.head - 1) * V ..][0..V];
+        t.ringTaps(s, n);
+    }
+    t.fillPromptTaps(s, n);
+    const choice = try pick_mask.choose(t, logits, bits, draw, smp);
+    try logprob.promptRow(t.prompt_row, t.prompt_k, logits, choice);
+    s.base = n;
+    s.live = true;
+    s.whole = true;
+    // a thinking prompt is kept short of its <think> instead (keepPoints)
+    if (t.cache.on() and !s.prompt_rows_mode and s.resumed < n and t.keepPoints(s.hist.items, s.resumed)[1] == 0) t.cache.save(c, &s.kv, s.hist.items, s.ring, logits, t.opt.prompt.isReplay()) catch {};
+    return choice;
 }
 
 /// The shared prompt runner on this slot's image rows (null: a text prompt); other slots' pieces run between ours.
@@ -88,6 +131,7 @@ fn begun(t: *Target, slot: u32, ids: []const u32) !*Slot {
 
 /// A begun prompt ends unfinished (released, cancelled or failed): nothing of it is kept, the slot is free again.
 pub fn abandon(t: *Target, s: *Slot, slot: u32) void {
+    _ = takeFirst(t, slot);
     pooled.giveBackAll(t, slot);
     if (t.pr) |*pr| {
         pr.forget(&s.tail);
