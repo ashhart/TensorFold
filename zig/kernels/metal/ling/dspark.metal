@@ -342,5 +342,7 @@ struct LingDsMarkovArgs {
     sum += dot(float4(*(const device bfloat4*)(wrow + c)), float4(*(const device bfloat4*)(e + c)));
   }
   sum = simd_sum(sum);
-  if (lane == 0u) row[v] = bfloat(float(base_logits[ulong(a.step) * a.vocab + v]) + sum);
+  if (lane != 0u) return;
+  const bfloat base = base_logits[ulong(a.step) * a.vocab + v];
+  row[v] = sum == 0.0f ? base : bfloat(float(base) + sum); // -0 + 0 is +0, which the draw orders before -0
 }
