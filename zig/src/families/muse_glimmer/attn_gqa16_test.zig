@@ -44,12 +44,13 @@ test "exl3_fuse: planGqa16Attn enforces GQA=16, ring power-of-2, row/k_len thres
     try std.testing.expect(p.planGqa16Attn(false, true, 32, 2, 128, 100, 16, 2048) == null);
     try std.testing.expect(p.planGqa16Attn(false, true, 32, 2, 128, 63, 16, 2048) != null);
 
-    // Tree thresholds: full-only (ring_mask==0), rows in 1..16, k_len >= 4096; exact baseline splits (16).
-    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 0, 4096) == null);
-    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 17, 4096) == null);
+    // Tree thresholds: full-only (ring_mask==0), rows in 1..16, k_len > 4096 (max_pos >= 4096); exact splits (16).
+    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 0, 4097) == null);
+    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 17, 4097) == null);
     try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 16, 4095) == null);
-    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 255, 16, 4096) == null);
-    const tf = p.planGqa16Attn(true, true, 32, 2, 128, 0, 15, 4096).?;
+    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 0, 16, 4096) == null);
+    try std.testing.expect(p.planGqa16Attn(true, true, 32, 2, 128, 255, 16, 4097) == null);
+    const tf = p.planGqa16Attn(true, true, 32, 2, 128, 0, 15, 4097).?;
     try std.testing.expect(tf.kind == .tree and tf.pipe.id == fp(0x100).id and tf.splits == mg.round.max_splits and tf.tg_y == 8 and tf.threads == 256);
 
     // Linear mode: all k_len admitted (no cutoff divergence), r2 for single-slot rows>=2, r1 otherwise.
@@ -141,15 +142,24 @@ test "Muse Glimmer 0-ULP GQA=16 tree attention + attnReduceRotIn matches baselin
     const o_m = makeDummyOProj(suh_buf, q_dim, 512);
 
     const Case = struct { rows: u32, base_pos: u32, ring_mask: u32, window: u32, kv_stride: u32 };
+    // Covers exact boundary transition at max_pos = 4094, 4095, 4096 (k_len = 4095, 4096, 4097) across odd/even widths.
     const cases = [_]Case{
-        .{ .rows = 1, .base_pos = 4100, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
-        .{ .rows = 3, .base_pos = 4110, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 1, .base_pos = 4094, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 1, .base_pos = 4095, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 1, .base_pos = 4096, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 3, .base_pos = 4094, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 3, .base_pos = 4095, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 15, .base_pos = 4092, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 15, .base_pos = 4093, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 16, .base_pos = 4091, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
+        .{ .rows = 16, .base_pos = 4092, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
         .{ .rows = 15, .base_pos = 4128, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
         .{ .rows = 16, .base_pos = 4150, .ring_mask = 0, .window = 0, .kv_stride = max_ctx },
     };
 
     for (cases) |tc| {
         const tm = tm_buf.slice(mg.dflash2_tree.TreeRowMeta, tc.rows);
+        var max_pos: u32 = tc.base_pos;
         for (0..tc.rows) |r| {
             if (r == 0) {
                 tm[0] = .{ .slot = 0, .rope_pos = tc.base_pos, .cache_pos = tc.base_pos, .anc_mask = 1 };
@@ -162,11 +172,25 @@ test "Muse Glimmer 0-ULP GQA=16 tree attention + attnReduceRotIn matches baselin
                     .cache_pos = tc.base_pos + @as(u32, @intCast(r)),
                     .anc_mask = tm[par].anc_mask | (@as(u32, 1) << @intCast(r)),
                 };
+                max_pos = @max(max_pos, tm[r].rope_pos);
             }
         }
         const is_full = (tc.ring_mask == 0);
-        const k_len: u32 = if (is_full) (tc.base_pos + tc.rows) else @min(tc.base_pos + tc.rows, tc.window);
-        const plan = fp_pipes.planGqa16Attn(true, true, n_heads, n_kv, hd, tc.ring_mask, tc.rows, k_len).?;
+        const k_len: u32 = if (is_full) (max_pos + 1) else @min(max_pos + 1, tc.window);
+        const planned = fp_pipes.planGqa16Attn(true, true, n_heads, n_kv, hd, tc.ring_mask, tc.rows, k_len);
+        // Preserves main's exact max_pos < 4096 (k_len <= 4096) cutoff onto 1-pass; >= 4096 onto split_gqa16.
+        if (max_pos < 4096) {
+            try std.testing.expect(planned == null);
+        } else {
+            try std.testing.expect(planned != null);
+        }
+        const plan = planned orelse mg.exl3_fuse.Pipelines.Gqa16Plan{
+            .kind = .tree,
+            .pipe = fp_pipes.tree_attn_split_gqa16,
+            .splits = mg.round.max_splits,
+            .tg_y = (tc.rows + 1) / 2,
+            .threads = 256,
+        };
         const ta = mg.kernels.TreeAttnArgs{ .rows = tc.rows, .n_heads = n_heads, .n_kv = n_kv, .head_dim = hd, .kv_stride_slot = tc.kv_stride, .ring_mask = tc.ring_mask, .window = tc.window, .splits = plan.splits, .sm_scale = sm_scale, .base_pos = tc.base_pos };
 
         {

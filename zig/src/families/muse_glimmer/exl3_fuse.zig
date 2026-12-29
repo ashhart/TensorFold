@@ -59,8 +59,8 @@ pub const Pipelines = struct {
         if (rows == 0 or rows > round.logits_rows_max) return null;
         const splits: u32 = if (ring_mask == 0) round.max_splits else 4;
         if (is_tree) {
-            // Sliding and short (<4K) full trees keep 1-pass fused; full >=4K replaces 2-pass split_gqa4 bit-exactly.
-            if (ring_mask != 0 or rows > 16 or k_len < 4096) return null;
+            // Sliding and max_pos < 4096 full trees keep 1-pass fused; max_pos >= 4096 replaces split_gqa4 bit-exactly.
+            if (ring_mask != 0 or rows > 16 or k_len <= 4096) return null;
             return .{ .kind = .tree, .pipe = p.tree_attn_split_gqa16, .splits = splits, .tg_y = (rows + 1) / 2, .threads = 256 };
         }
         if (single_slot and rows >= 2) {
