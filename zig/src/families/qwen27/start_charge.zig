@@ -5,24 +5,26 @@ const prompt_rows = @import("prompt_rows.zig");
 const Geometry = @import("attention_plan.zig").Geometry;
 const Config = @import("config.zig").Config;
 
-/// The prompt-stage switches startup charges: mixed-stack rows, and byte codes where tensor units run them.
+/// The staging startup charges: both prompt switches, and the columns whose decoded rows are staged without one.
 pub const Scratch = struct {
     stack_rows: bool = false,
     five_bytes: bool = false,
+    staged: usize = 0,
 
     /// Both switches as startup reads them: strict 0 or 1, with TF_Q27_FIVE_BYTES read only on tensor units.
-    pub fn of(units: bool, stack: ?[]const u8, five: ?[]const u8) !Scratch {
+    pub fn of(units: bool, stack: ?[]const u8, five: ?[]const u8, staged: usize) !Scratch {
         const environment = @import("sys").environment;
         return .{
             .stack_rows = try environment.value(bool, "TF_Q27_STACK_ROWS", stack, false),
             .five_bytes = units and try environment.value(bool, "TF_Q27_FIVE_BYTES", five, false),
+            .staged = staged,
         };
     }
 };
 
 /// The prompt fit startup charges: `current_rows` is the frame the model holds, `left` the room beside it.
 pub fn fit(c: Config, capacity: u32, window: u32, streams: u32, units: bool, ring: usize, planes: usize, current_rows: u32, left: usize, scratch: Scratch) memory.Fit {
-    return .{ .config = c, .context = capacity + window, .slots = @max(streams, 1), .shared = units, .ring = ring, .planes = planes, .current_rows = current_rows, .left = left, .stack_rows = scratch.stack_rows, .five_bytes = scratch.five_bytes };
+    return .{ .config = c, .context = capacity + window, .slots = @max(streams, 1), .shared = units, .ring = ring, .planes = planes, .current_rows = current_rows, .left = left, .stack_rows = scratch.stack_rows, .five_bytes = scratch.five_bytes, .staged = scratch.staged };
 }
 
 /// Startup's prompt rows for TF_PROMPT_ROWS `value`: the request if it fits (always when named), at least the window.

@@ -6,7 +6,7 @@ const quant_stack = @import("quant_stack.zig");
 const projection = @import("projection.zig");
 const Ref = projection.Ref;
 /// Decoded rows a lane member stages at once; an earlier reply's tokens are decoded rows too, up to a frame a pass.
-pub const decoded_rows: u32 = 128;
+pub const decoded_rows = @import("prompt_memory.zig").decoded_rows;
 /// A mixed stack: each member its own product into its columns; row kernels write the fused rows at a stride.
 pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?quant.Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
     if (skip > 0 or cut[1] > 0 or rows == 0) return error.BadCoreProjectionRows;
@@ -38,9 +38,10 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
         const shared = if (k.prompt) k.stack_rows and rows > 1 else rows > 2; // two decoded rows are faster in two launches
         if (shared) { // rows share a lane product, then placed at the stack's stride
             const width = run.linear.n;
-            // The start-up fit reserves a prompt chunk's stage; decoded rows keep to one fixed size.
+            // The start-up fit reserves both stages; decoded rows take theirs whole at the model's widest member.
             const most = if (k.prompt) rows else decoded_rows;
-            const stage = try quant_stack.staging(k, @as(usize, most) * width * 2);
+            const columns = if (k.prompt) width else @max(width, k.staged);
+            const stage = try quant_stack.staging(k, @as(usize, most) * columns * 2);
             var done: u32 = 0;
             while (done < rows) : (done += most) {
                 const take = @min(rows - done, most);
