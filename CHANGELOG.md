@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal parallel KV snapshots & buffer recycling:** Split large Metal KV snapshot saves/restores across up to 8 CPU workers with buffer recycling and zero-copy in-place DeepSeek-V4.1 slot reuse.
+
 - glm cuda: recheck malformed DFlash candidate IDs before selection (#12404). Thanks to @volfco.
 
 - Server (Ollama): normalize multi-turn assistant tool calls and tool_name results in `/api/chat` so TensorFold's own tool-call responses round-trip cleanly (fixes #12527).
