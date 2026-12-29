@@ -586,7 +586,7 @@ pub fn initWindow(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o:
 /// exl3 expert_loads.k2_range: the instance covering a layer's half-bit widths [lo, hi].
 pub fn k2Range(lo: u32, hi: u32) ![2]i64 {
     if (lo < 2 or lo > hi) return error.NoInstance;
-    const ranges = [_][2]u32{ .{ 8, 8 }, .{ 2, 10 }, .{ 2, 12 } };
+    const ranges = [_][2]u32{ .{ 4, 4 }, .{ 6, 6 }, .{ 8, 8 }, .{ 2, 10 }, .{ 2, 12 } };
     for (ranges) |r| if (r[0] <= lo and hi <= r[1]) return .{ r[0], r[1] };
     return error.NoInstance;
 }
