@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer (CUDA)**: enabled 15-node DFlash-2 draft trees for lone NVFP4 streams (#12431).
+
 - metal: extract shared `lane_backend` `FlightRing`, `Room`, and `setResident` helpers across Metal families (#12291).
 
 - Metal EXLR8: specialize the v4 pmcgx, mul1 and pmul1x-f16 unpackers, read aligned activations straight from device memory for small row counts, vectorize the v4 dense formats, tile the dense prompt fallback and use four split-K sets for up to 40 long jobs at one or two rows. Output is bit-identical; decode is about 24% faster on Ornith-1.5-9B on Apple M5 Ultra (#12274). Thanks to @EugeneClaw.
