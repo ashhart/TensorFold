@@ -521,6 +521,11 @@ template __global__ void dsv41_rg::gemv_kernel<16, 8, 1>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::gemv_kernel<16, 4, 1>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::gemv_kernel<16, 8, 2>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::gemv_kernel<16, 4, 2>(const dsv41_rg::Args);
+#ifndef TF_DS_NON_BOS_ROUTE
+template __global__ void dsv41_rg::narrow_kernel<9, 2>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::narrow_kernel<10, 2>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::narrow_kernel<12, 2>(const dsv41_rg::Args);
+#endif
 template __global__ void dsv41_rg::narrow_kernel<16, 1>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 2>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 4>(const dsv41_rg::Args);

@@ -277,6 +277,19 @@ pub const rg = struct {
     pub const rts = [_]u32{ 1, 2, 4, 8, 16 };
     pub const wide = [_][2]u32{ .{ 8, 1 }, .{ 4, 1 }, .{ 8, 2 }, .{ 4, 2 } };
     pub const narrow = [_]u32{ 1, 2, 4, 8 };
+    pub const short_tiles = [_]u32{ 9, 10, 12 };
+
+    /// Both choices cover the entire window in one row tile, including grouped routing.
+    pub fn narrowKernel(rt: u32, nw: u32, rows: usize, fallback: anytype, short: [short_tiles.len]?@TypeOf(fallback)) @TypeOf(fallback) {
+        if (nw != 2 or rt != 16) return fallback;
+        const i: usize = switch (rows) {
+            9 => 0,
+            10 => 1,
+            11, 12 => 2,
+            else => return fallback,
+        };
+        return short[i] orelse fallback;
+    }
 
     pub const Args = extern struct {
         x: u64 = 0,
@@ -430,3 +443,15 @@ pub const pfd = struct {
         return .{ best orelse 0, 8 };
     }
 };
+
+test "narrow router picks only matching one-tile kernels and tolerates missing symbols" {
+    const t = std.testing;
+    const present = [_]?u32{ 9, 10, 12 };
+    const base: u32 = 16;
+    for ([_]u32{ 16, 9, 10, 12, 12, 16 }, 8..) |want, rows| {
+        try t.expectEqual(want, rg.narrowKernel(16, 2, rows, base, present));
+        try t.expectEqual(base, rg.narrowKernel(16, 2, rows, base, @splat(null)));
+        try t.expectEqual(base, rg.narrowKernel(16, 4, rows, base, present));
+        try t.expectEqual(base, rg.narrowKernel(8, 2, rows, base, present));
+    }
+}
