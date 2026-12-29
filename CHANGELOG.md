@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 CUDA: on a rank's own prompt rows, both halves of VHA's heads are mixed in one launch instead of three, with byte-identical output; about 2% faster on 2,000-token cold prompts at TP=2 (#12282). Thanks to @Bizuayeu.
+
 - muse_glimmer(metal): add Metal 4 NAX kernels and shared GEMM dispatch (#12269). Thanks to @mrv777.
 
 - DeepSeek-V4.1: raise a slot's row window (`rowtab.seg_max`) from 16 to 32 so `TF_DSV41_HYBRID_SPARK` 32-row copy tails are accepted while keeping batch-invariant shared forwards capped at 16 rows (#12242). Thanks to @micachi.
