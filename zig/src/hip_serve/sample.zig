@@ -7,12 +7,21 @@ const Allocator = std.mem.Allocator;
 /// exact_sampling.MARGIN: candidates past top_k, so ties resolve by id on the host.
 pub const MARGIN = 8;
 
-pub const Dtype = enum { f16, bf16 };
+pub const Dtype = enum {
+    f16,
+    bf16,
+    f32,
+
+    pub fn byteSize(d: Dtype) usize {
+        return if (d == .f32) 4 else 2;
+    }
+};
 
 pub fn widen(row: []const u16, dtype: Dtype, i: usize) f32 {
     return switch (dtype) {
         .f16 => @floatCast(@as(f16, @bitCast(row[i]))),
         .bf16 => @bitCast(@as(u32, row[i]) << 16),
+        .f32 => unreachable,
     };
 }
 
@@ -36,11 +45,21 @@ pub fn mask(row: []u16, dtype: Dtype, bits: []const u32) void {
     const minus_inf: u16 = switch (dtype) {
         .f16 => 0xFC00,
         .bf16 => 0xFF80,
+        .f32 => unreachable,
     };
     for (row, 0..) |*v, i| {
         const word = i / 32;
         const allowed = word < bits.len and (bits[word] >> @intCast(i % 32)) & 1 == 1;
         if (!allowed) v.* = minus_inf;
+    }
+}
+
+/// Structured output over FP32 logits: every disallowed token becomes -inf.
+pub fn maskF32(row: []f32, bits: []const u32) void {
+    for (row, 0..) |*v, i| {
+        const word = i / 32;
+        const allowed = word < bits.len and (bits[word] >> @intCast(i % 32)) & 1 == 1;
+        if (!allowed) v.* = -std.math.inf(f32);
     }
 }
 
@@ -138,4 +157,9 @@ test "a masked row draws only allowed tokens, greedy and sampled" {
     var tail = [_]u16{ bf, bf, big };
     mask(&tail, .f16, &.{});
     try std.testing.expectEqual(@as(u16, 0xFC00), tail[2]);
+
+    var wide = [_]f32{ 2.0, 1.000001, 0.0, 1.000002, 2.0 };
+    maskF32(&wide, &.{0b01010});
+    try std.testing.expectEqual(@as(u32, 3), try drawWide(std.testing.allocator, &wide, null, 0));
+    try std.testing.expect(std.math.isNegativeInf(wide[0]));
 }

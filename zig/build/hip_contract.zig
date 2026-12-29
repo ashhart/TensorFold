@@ -346,6 +346,14 @@ pub fn steps(b: *std.Build, o: Options) void {
     }) }));
     o.test_step.dependOn(&mg_pre_ref.step);
     b.step("test-mg-prefill-contract-host", "Lossless Muse Glimmer NVFP4 prompt contract reference and records tests without a GPU").dependOn(&mg_pre_ref.step);
+    const mg_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_muse_glimmer_ref.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "core", .module = o.host.import_table.get("core").? }},
+    }) }));
+    o.test_step.dependOn(&mg_ref.step);
+    b.step("test-muse-glimmer-contract-host", "Muse Glimmer HIP contract float64 helpers without a GPU").dependOn(&mg_ref.step);
 }
 
 fn auditObjects(b: *std.Build, cc: hip.Hipcc, scope: @import("hip_audit_scope.zig").Scope) *std.Build.Step.WriteFile {
@@ -504,6 +512,7 @@ fn runner(
             .{ .name = "inkling2_conv_hip", .module = inkling2Conv(b, target, optimize, hip_mod, fam) },
             .{ .name = "inkling2_norms_hip", .module = inkling2Norms(b, target, optimize, hip_mod, fam) },
             .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
+            .{ .name = "muse_glimmer_ops", .module = @import("muse_glimmer_hip.zig").ops(b, target, optimize, hip_mod) },
         },
     }) });
 }

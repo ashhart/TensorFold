@@ -45,6 +45,8 @@ pub const Policy = struct {
     gemm: Pick = .auto,
     fuse: Pick = .auto,
     prefill_step: u32 = 1024,
+    /// True once `prefill_step` was set explicitly by --policy / TF_POLICY.
+    prefill_step_set: bool = false,
     /// Prompt rows a chunk while other streams decode: a multiple of 64 dividing 1024 (the idle chunk).
     fill_rows: u32 = 512,
     /// gfx12's matrix prompt tiles (TF_HIP_GFX12_WMMA=1): faster, but they change a prompt's bytes, so off by default.
@@ -130,6 +132,7 @@ pub const Policy = struct {
         const eql = std.mem.eql;
         if (eql(u8, key, "matrix")) p.matrix = try parseEnum(Choice, value) else if (eql(u8, key, "attention")) p.attention = try parseEnum(Attention, value) else if (eql(u8, key, "kernels")) p.kernels = try parseEnum(Pick, value) else if (eql(u8, key, "graphs")) p.graphs = try parseEnum(Choice, value) else if (eql(u8, key, "stream")) p.stream = try parseEnum(Pick, value) else if (eql(u8, key, "gemm")) p.gemm = try parseEnum(Pick, value) else if (eql(u8, key, "fuse")) p.fuse = try parseEnum(Pick, value) else if (eql(u8, key, "prefill_step")) {
             p.prefill_step = std.fmt.parseInt(u32, value, 10) catch return error.BadValue;
+            p.prefill_step_set = true;
         } else if (eql(u8, key, "fill_rows")) {
             p.fill_rows = std.fmt.parseInt(u32, value, 10) catch return error.BadValue;
         } else if (eql(u8, key, "graph_fail")) {
@@ -171,9 +174,9 @@ pub const Policy = struct {
     pub fn words(p: Policy) [word_count]u32 {
         const conf: u64 = @bitCast(p.mtp.confidence);
         const pack = [_]u32{
-            @backingInt(p.matrix),    @backingInt(p.attention),    @backingInt(p.kernels), @backingInt(p.graphs),
-            @backingInt(p.stream),    @backingInt(p.gemm),         @backingInt(p.fuse),    @intFromBool(p.gfx12_wmma),
-            @intFromBool(p.idx_wmma), @intFromBool(p.head_screen),
+            @backingInt(p.matrix),    @backingInt(p.attention),    @backingInt(p.kernels),           @backingInt(p.graphs),
+            @backingInt(p.stream),    @backingInt(p.gemm),         @backingInt(p.fuse),              @intFromBool(p.gfx12_wmma),
+            @intFromBool(p.idx_wmma), @intFromBool(p.head_screen), @intFromBool(p.prefill_step_set),
         };
         var nibbles: [2]u32 = .{ 0, 0 };
         for (pack, 0..) |v, i| nibbles[i / 8] |= v << @intCast(4 * (i % 8));
@@ -183,7 +186,7 @@ pub const Policy = struct {
     /// `local` with every field rank 0 sent; a rank keeps its own graph fault and library path.
     pub fn fromWords(w: [word_count]u32, local: Policy) Policy {
         var p = local;
-        var vals: [10]u32 = undefined;
+        var vals: [11]u32 = undefined;
         for (&vals, 0..) |*v, i| v.* = (w[i / 8] >> @intCast(4 * (i % 8))) & 0xf;
         p.matrix = @fromBackingInt(@intCast(vals[0]));
         p.attention = @fromBackingInt(@intCast(vals[1]));
@@ -195,6 +198,7 @@ pub const Policy = struct {
         p.gfx12_wmma = vals[7] != 0;
         p.idx_wmma = vals[8] != 0;
         p.head_screen = vals[9] != 0;
+        p.prefill_step_set = vals[10] != 0;
         p.mtp = .{ .drafts = @truncate(w[1] >> 24), .confidence = @bitCast(@as(u64, w[3]) | @as(u64, w[4]) << 32) };
         p.prefill_step = w[2];
         p.slots = w[5];

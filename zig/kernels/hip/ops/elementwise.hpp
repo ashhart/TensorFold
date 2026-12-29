@@ -31,6 +31,19 @@ extern "C" __global__ void tf_embed_rows(const uint32_t* words, const void* scal
     store(out, out_kind, i, y);
 }
 
+// ModelOpt NVFP4 rows: e2m1 codes two a byte (the even column low), a group scale a 16 columns, one global scale.
+extern "C" __global__ void tf_embed_nvfp4(const uint8_t* codes, const void* scale, int scale_kind, float global,
+                                          const int* ids, int n, int k, void* out, int out_kind) {
+    constexpr float kLevels[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    long long i = gid();
+    if (i >= static_cast<long long>(n) * k) return;
+    int r = static_cast<int>(i / k), c = static_cast<int>(i % k);
+    long long id = ids[r];
+    uint32_t code = (codes[id * (k / 2) + c / 2] >> ((c & 1) * 4)) & 0xFu;
+    float level = (code & 8u) ? -kLevels[code & 7u] : kLevels[code & 7u];
+    store(out, out_kind, i, level * load(scale, scale_kind, id * (k / 16) + c / 16) * global);
+}
+
 // The float gather: rows of an fp32 table (an embedding kept unquantized), written in the activation type.
 // Rows `ids` of a float table stored as `table_kind` (fp32, or BF16 / FP16 as a checkpoint stores them).
 extern "C" __global__ void tf_embed_dense(const void* table, int table_kind, const int* ids, int n, int k, void* out,

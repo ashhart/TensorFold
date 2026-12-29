@@ -12,6 +12,7 @@ const qwen3 = @import("qwen3");
 const dots = @import("dots_mocr");
 const parse = @import("nemotron_parse");
 const lighton = @import("lighton_ocr");
+const muse_glimmer = @import("muse_glimmer");
 const fam = @import("hip_families.zig");
 const hip_drafter = @import("hip_drafter.zig");
 const Allocator = std.mem.Allocator;
@@ -19,7 +20,7 @@ const admission = hip.admission;
 const modelContext = admission.modelContext;
 
 /// The HIP families: namespaces with `model_type`, `formats`, `default_context`, `prefill_step`, `open` and `follow`.
-const registry = .{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native, glm_ocr.native, qwen3.native, dots.native, parse, lighton.native };
+const registry = .{ qwen35.native, qwen35.native_moe, flashnext.native, nemotron.native, glm_ocr.native, qwen3.native, dots.native, parse, lighton.native, muse_glimmer.native };
 
 pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
@@ -118,10 +119,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
     const plain = hip.Policy.resolve(o.policy, .current, &plain_notes) catch policy;
     const own_default = o.tp == 1 and plain.prefill_step != policy.prefill_step;
     const fallback_step: ?u32 = if (own_default) plain.prefill_step else null;
-    if (fallback_step) |s| notes.add("prefill_step {d} is this GPU's default, {d} when it admits fewer streams; ", .{
-        policy.prefill_step,
-        s,
-    });
+    if (fallback_step) |s| notes.add("prefill_step {d} is this GPU's default, {d} when it admits fewer streams; ", .{ policy.prefill_step, s });
     if (o.mtp_drafts) |n| policy.mtp.drafts = @intCast(n);
     policy.mtp.confidence = fam.confidenceFloor(F, o, rdna3_5Alone(caps, o.tp), policy.mtp.confidence);
     if (o.keep) |n| policy.slots = @intCast(@min(n, 1 << 16));
@@ -178,34 +176,14 @@ fn join(
     };
     return hip.joinGroup(gpa, io, j) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.NoTensorParallel => refuse(
-            a,
-            problem,
-            "this build has no tensor parallelism: it comes with the RCCL backend",
-            .{},
-        ),
+        error.NoTensorParallel => refuse(a, problem, "this build has no tensor parallelism: it comes with the RCCL backend", .{}),
         error.NoRccl => refuse(a, problem, "{s}", .{@import("sys").optional_libraries.spec(.rccl).message}),
         error.NoId => refuse(a, problem, "RCCL gave no id", .{}),
         error.RanksDiffer => if (fault.field == .layout)
-            refuse(
-                a,
-                problem,
-                "a rank's join handshake differs from rank 0's: run the same TensorFold build on every rank",
-                .{},
-            )
+            refuse(a, problem, "a rank's join handshake differs from rank 0's: run the same TensorFold build on every rank", .{})
         else
-            refuse(
-                a,
-                problem,
-                "rank {d}'s {s} differs from rank 0's; the group is refused on every rank",
-                .{ fault.rank, fault.field.what() },
-            ),
-        else => refuse(
-            a,
-            problem,
-            "the ranks' link at {s}:{d} failed ({s})",
-            .{ o.master, o.master_port, @import("sys").rank_auth.explain(err) orelse @errorName(err) },
-        ),
+            refuse(a, problem, "rank {d}'s {s} differs from rank 0's; the group is refused on every rank", .{ fault.rank, fault.field.what() }),
+        else => refuse(a, problem, "the ranks' link at {s}:{d} failed ({s})", .{ o.master, o.master_port, @import("sys").rank_auth.explain(err) orelse @errorName(err) }),
     };
 }
 
@@ -303,7 +281,6 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
     const wrapped = try hip_drafter.attach(a, gpa, loaded, o, problem) orelse return null;
     errdefer hip_drafter.release(gpa, wrapped.drafted);
     const offer = fam.offerOf(loaded);
-    const text = fam.generates(offer);
     if (fam.textOnly(o, offer))
         std.debug.print("[tensorfold] --vision: the HIP engine has no image tower for {s}; serving text only, and image requests are refused\n", .{o.model_type});
     const h = try gpa.create(Host);
@@ -325,11 +302,12 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
         .context_window = @intCast(offer.window orelse r.options.window),
         .prefill_step = F.prefill_step,
         .decode_share = o.decode_share,
+        .default_decode_share = if (loaded.backend.chunk_invariant) 0.25 else null,
         .policy = offer.policy orelse h.policy_line,
         .startup = loaded.startup,
         .draft_sources = hip_drafter.draftSources(o, wrapped.drafted),
-        .structures = text and loaded.backend.vtable.first_masked != null,
-        .text_generation = text,
+        .structures = fam.generates(offer) and loaded.backend.vtable.first_masked != null,
+        .text_generation = fam.generates(offer),
         .embeddings = offer.embeddings,
         .decides = offer.decides,
         .rerank = offer.rerank,
@@ -342,8 +320,9 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.O
         .prompt_cache_capacity = offer.cache_capacity,
         .warm_turns = offer.warm_turns,
         .thinking_budget = offer.thinking_budget orelse true,
+        .admit = offer.admit,
     });
-    h.host.cache = offer.cache;
+    h.host.cache = try @import("hip_disk.zig").attached(a, io, o, offer, loaded.backend);
     h.host.frame_key = offer.frame_key;
     h.host.on_thread = offer.on_thread;
     h.host.memory = .{ .read = readMemory };
@@ -406,7 +385,7 @@ test "Nemotron, Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer t
 }
 
 test "every registered family is listed for capabilities" {
-    try std.testing.expectEqual(@as(usize, registry.len + 1), families.len);
+    try std.testing.expectEqual(@as(usize, registry.len + 2), families.len);
     try std.testing.expectEqualStrings("qwen3_5", families[0].model_type);
     try std.testing.expectEqualStrings("qwen3_5_moe", families[1].model_type);
     try std.testing.expectEqualStrings("qwen4_exp", families[2].model_type);
@@ -418,6 +397,8 @@ test "every registered family is listed for capabilities" {
     try std.testing.expect(!families[7].raw_text);
     try std.testing.expectEqualStrings("mistral3", families[8].model_type);
     try std.testing.expectEqualStrings("lighton_ocr", families[9].model_type);
+    try std.testing.expectEqualStrings("muse_glimmer", families[10].model_type);
+    try std.testing.expectEqualStrings("muse_glimmer_text", families[11].model_type);
     try std.testing.expect(fam.reads(lighton.native, "lighton_ocr") and !fam.reads(lighton.native, "mistral"));
     try std.testing.expect(!reasoning(lighton.native)); // LightOnOCR-3 1B replies carry no reasoning block
     try std.testing.expect(reasoning(qwen35.native)); // the 0.8B and 4B share Qwen3.5, which can reason
@@ -569,6 +550,7 @@ test {
     _ = @import("draft_sources_hip_test.zig");
     _ = @import("mtp_drafts_hip_test.zig");
     _ = @import("hip_confidence_test.zig");
+    _ = @import("hip_disk.zig");
     _ = hip_drafter;
     _ = fam;
     _ = fit;

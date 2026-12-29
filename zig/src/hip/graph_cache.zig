@@ -5,7 +5,7 @@ const hip_graph = @import("graph.zig");
 const Stream = @import("stream.zig").Stream;
 
 /// Shapes kept at once; the least recently used one is dropped for a new one.
-const max_entries = 64;
+const max_entries = 256;
 
 pub const State = enum { seen, ready, failed };
 
@@ -25,6 +25,7 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
             exec: ?Exec = null,
             out: Out = undefined,
             tick: u64 = 0,
+            hits: u32 = 0,
         };
 
         gpa: std.mem.Allocator,
@@ -52,6 +53,7 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
             g.clock += 1;
             for (g.entries.items) |*e| if (std.meta.eql(e.key, key)) {
                 e.tick = g.clock;
+                e.hits +|= 1;
                 return e;
             };
             if (g.entries.items.len >= max_entries) {
@@ -62,7 +64,7 @@ pub fn CacheOf(comptime Key: type, comptime Out: type, comptime Exec: type) type
                 if (g.entries.items[oldest].exec) |*x| x.deinit();
                 _ = g.entries.swapRemove(oldest);
             }
-            try g.entries.append(g.gpa, .{ .key = key, .tick = g.clock });
+            try g.entries.append(g.gpa, .{ .key = key, .tick = g.clock, .hits = 1 });
             return &g.entries.items[g.entries.items.len - 1];
         }
 

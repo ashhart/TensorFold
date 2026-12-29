@@ -159,4 +159,13 @@ pub const wmma_records = [_]Record{
             .{ .vgprs = 19, .sgprs = 24, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
         },
     },
+    .{
+        .launch = .{ .name = "embedding gather tf_embed_nvfp4", .symbol = "tf_embed_nvfp4", .image = "ops", .threads = 256 },
+        .usage = .{
+            .{ .vgprs = 13, .sgprs = 21, .lds = 0, .private = 0, .bound = 1024, .wave = 32 },
+            .{ .vgprs = 13, .sgprs = 21, .lds = 0, .private = 0, .bound = 1024, .wave = 32 },
+            .{ .vgprs = 13, .sgprs = 21, .lds = 0, .private = 0, .bound = 1024, .wave = 32 },
+            .{ .vgprs = 13, .sgprs = 24, .lds = 0, .private = 0, .bound = 1024, .wave = 32 },
+        },
+    },
 };
