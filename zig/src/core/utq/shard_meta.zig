@@ -82,23 +82,6 @@ pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
     }
 }
 
-const AuxKind = @import("auxiliary.zig").Kind;
-
-/// Checks shard feature identifiers against the supported core features and allowed auxiliary set.
-pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !bool {
-    var per_expert = false;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return error.UnsupportedRequiredFeature;
-    if (parsed != .array) return error.UnsupportedRequiredFeature;
-    for (parsed.array.items) |item| {
-        if (item != .string) return error.UnsupportedRequiredFeature;
-        if (std.mem.eql(u8, item.string, "per_expert_bpw")) per_expert = true;
-        if (fmt.isKnownFeature(item.string)) continue;
-        const kind = std.meta.stringToEnum(AuxKind, item.string) orelse return error.UnsupportedRequiredFeature;
-        if (!allowed.contains(kind)) return error.UnsupportedRequiredFeature;
-    }
-    return per_expert;
-}
-
 /// Parses shard JSON metadata maps with strict integer typing inside `codebook_map_json` and `bpw_x2_map_json`.
 pub fn parseMetaMaps(a: std.mem.Allocator, meta: std.json.ObjectMap) !MetaMaps {
     var out: MetaMaps = .{};
@@ -143,7 +126,7 @@ pub fn parseMetaMaps(a: std.mem.Allocator, meta: std.json.ObjectMap) !MetaMaps {
 
     if (meta.get("bpw_x2")) |rv| {
         const iv = strictIntFromValue(rv) catch return error.InvalidRateMetadata;
-        if (iv < 3 or iv > 12) return error.InvalidRateMetadata;
+        if (iv < 2 or iv > 16) return error.InvalidRateMetadata;
         out.meta_rate = @intCast(iv);
     }
 
@@ -156,7 +139,7 @@ pub fn parseMetaMaps(a: std.mem.Allocator, meta: std.json.ObjectMap) !MetaMaps {
         while (rit.next()) |rkv| {
             if (rkv.value_ptr.* != .integer) return error.InvalidRateMetadata;
             const iv = rkv.value_ptr.integer;
-            if (iv < 3 or iv > 12) return error.InvalidRateMetadata;
+            if (iv < 2 or iv > 16) return error.InvalidRateMetadata;
             const r8: u8 = @intCast(iv);
             if (out.meta_rate) |mr| if (mr != r8) return error.ConflictingRate;
             try map.put(a, rkv.key_ptr.*, r8);

@@ -100,7 +100,7 @@ pub fn projectTrellisF64(
 ) !void {
     const nw = try checkTrellisSlices(tw_bytes, scales_bytes, x_rot_bf16, n_rt, n_cb, eff_n, bpw_x2, cb, y_out.len);
     const lut = luts.slice(cb);
-    var tile_buf: [48]u32 = undefined;
+    var tile_buf: [64]u32 = undefined;
     const tile_u32 = tile_buf[0..nw];
 
     for (0..eff_n) |r| {
@@ -139,7 +139,7 @@ pub fn projectTrellisF32Ordered(
 ) !void {
     const nw = try checkTrellisSlices(tw_bytes, scales_bytes, x_rot_bf16, n_rt, n_cb, eff_n, bpw_x2, cb, y_out.len);
     const lut = luts.slice(cb);
-    var tile_buf: [48]u32 = undefined;
+    var tile_buf: [64]u32 = undefined;
     const tile_u32 = tile_buf[0..nw];
 
     for (0..eff_n) |r| {

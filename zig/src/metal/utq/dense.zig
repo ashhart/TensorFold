@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const utq = @import("core").utq;
+const layout = @import("layout.zig");
 const sources = @import("kernel_sources");
 const proj = @import("proj.zig");
 
@@ -116,7 +117,7 @@ pub const rotBytes = @import("layout.zig").rotBytes;
 
 /// Prefixes `source` with the constants that specialize its tile decode for `code`.
 pub fn specialize(a: std.mem.Allocator, source: []const u8, code: Code) ![]u8 {
-    if (!utq.luts.validRateCodebook(code.bpw_x2, code.cb)) return error.InvalidRateCodebook;
+    if (!layout.supportedRateCodebook(utq, code.bpw_x2, code.cb)) return error.InvalidRateCodebook;
     return std.fmt.allocPrint(a, "#define UTQ_X2 {d}u\n#define UTQ_SHIFT {d}u\n#define UTQ_LUT {d}u\n{s}", .{ code.bpw_x2, code.cb.shift(), code.cb.offset(), source });
 }
 

@@ -113,7 +113,7 @@ test "flat shards reject conflicting metadata, invalid pairs and lengths, ambigu
         defer a.free(raw);
         try t.expectError(edit[2], utq.shard.validateBytes(a, raw, .{}));
     }
-    for ([_][4]u8{ .{ 8, 10, 0, 2 }, .{ 7, 10, 0, 3 }, .{ 7, 13, 0, 2 }, .{ 7, 9, 0, 2 } }, 0..) |tables, i| {
+    for ([_][4]u8{ .{ 8, 10, 0, 2 }, .{ 7, 10, 0, 3 }, .{ 7, 17, 0, 2 }, .{ 7, 9, 0, 2 } }, 0..) |tables, i| {
         const raw = try shard(header, tables);
         defer a.free(raw);
         try t.expectError(if (i == 3) error.InvalidTrellisTensor else error.InvalidRateCodebook, utq.shard.validateBytes(a, raw, .{}));
@@ -193,7 +193,10 @@ test "cross-shard provenance allows verified equivalent encoder_tag peers and re
         while (it.next()) |si| si.deinit();
         loaded.deinit(a);
     }
-    try t.expectEqual(@as(usize, 34), utq.manifest_checks.equivalent_encoder_tag_groups[0].len);
+    try t.expectEqual(@as(usize, 3), utq.manifest_checks.equivalent_encoder_tag_groups.len);
+    try t.expectEqual(@as(usize, 40), utq.manifest_checks.equivalent_encoder_tag_groups[0].len);
+    try t.expectEqual(@as(usize, 13), utq.manifest_checks.equivalent_encoder_tag_groups[1].len);
+    try t.expectEqual(@as(usize, 10), utq.manifest_checks.equivalent_encoder_tag_groups[2].len);
     try loaded.put(a, "model-utq-L000.safetensors", try mkInfo("5c606fa222bd"));
     try loaded.put(a, "model-utq-L001.safetensors", try mkInfo("metal_d471c8442241"));
     const both = [_][]const u8{ "model-utq-L000.safetensors", "model-utq-L001.safetensors" };

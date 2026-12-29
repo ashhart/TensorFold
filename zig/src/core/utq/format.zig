@@ -56,6 +56,8 @@ pub const known_features = [_][]const u8{
     "packed_1bit_u32_signs",
     "embedding",
     "per_expert_bpw",
+    "rate_1p0",
+    "rate_high",
     "tied_weights",
 };
 
@@ -97,6 +99,22 @@ pub fn tileWords(bpw_x2: u8) usize {
 pub fn unpackTileLaneStates(tile_u32: []const u32, bpw_x2: u8, lane: u5) [8]u16 {
     const nw = tileWords(bpw_x2);
     std.debug.assert(tile_u32.len == nw);
+    if (bpw_x2 >= 13) {
+        const ke: u32 = bpw_x2 >> 1;
+        const ko: u5 = @intCast((bpw_x2 + 1) >> 1);
+        const b0: u32 = 16 + 4 * @as(u32, lane) * @as(u32, bpw_x2) + ke;
+        var states: [8]u16 = undefined;
+        for (0..4) |pair| {
+            const pos: u32 = b0 + @as(u32, @intCast(pair)) * @as(u32, bpw_x2);
+            const wi: usize = pos >> 5;
+            const win: u64 = @as(u64, ringWord(tile_u32, nw, wi)) |
+                (@as(u64, ringWord(tile_u32, nw, wi + 1)) << 32);
+            const pair_bits: u32 = @truncate(win >> @as(u6, @intCast(pos & 31)));
+            states[2 * pair] = @truncate(pair_bits);
+            states[2 * pair + 1] = @truncate(pair_bits >> ko);
+        }
+        return states;
+    }
     const spec = laneBitSpec(bpw_x2, lane);
     const w0: u64 = ringWord(tile_u32, nw, spec.word_idx);
     const w1: u64 = ringWord(tile_u32, nw, spec.word_idx + 1);
@@ -197,7 +215,7 @@ pub fn decodeCodesAndWrot(
     errdefer gpa.free(w_out);
 
     const lut = luts.slice(cb);
-    var tile_buf: [48]u32 = undefined;
+    var tile_buf: [64]u32 = undefined;
     const tile_u32 = tile_buf[0..nw];
 
     for (0..experts) |e| {

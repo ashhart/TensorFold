@@ -41,11 +41,20 @@ pub fn report(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, model: []co
     } else {
         try out.writeAll("reader compatibility: supported by CPU reader\n");
     }
+    if (mi.ple_embedding_dtype) |ple| try out.print("ple embedding dtype: {s}\n", .{ple});
+    if (mi.encoder_tag) |tag| try out.print("encoder tag: {s}\n", .{tag});
+    if (mi.repackaged_from) |src| try out.print("repackaged from: {s}\n", .{src});
+    if (mi.has_plan) try out.writeAll("plan metadata: present\n");
+    if (mi.pv_tuned) try out.writeAll("pv tuning: present\n");
     if (mi.declared_tensors > 0 or mi.declared_shards > 0) {
         try out.print("declared manifest entries: {d} tensors, {d} shards\n", .{ mi.declared_tensors, mi.declared_shards });
     }
     try out.writeAll("verification: manifest-only summary (weight files not opened; run utq-inspect dir to verify shards)\n");
-    try out.writeAll("serving: unsupported\n");
+    if (mi.cpu_supported and mi.packaging_mode == .complete) {
+        try out.writeAll("serving: manifest-only (check model family and backend at serve time)\n");
+    } else {
+        try out.writeAll("serving: unsupported\n");
+    }
     return 0;
 }
 
@@ -68,9 +77,12 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
                 "\"is_complete\":true,\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\"," ++
                 "\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true," ++
                 "\"signs_dtype\":\"packed_1bit_u32\",\"ple_embedding_dtype\":\"nf4_gs64\"," ++
-                "\"required_features\":[\"lsb_ring\",\"embedding\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\"]," ++
+                "\"encoder_metadata\":{\"encoder_tag\":\"137edd42b440\"},\"repackaged_from\":\"src-pack\"," ++
+                "\"required_features\":[\"lsb_ring\",\"embedding\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\",\"rate_1p0\",\"rate_high\"]," ++
                 "\"tensors\":{\"proj\":{\"shard\":\"s0.safetensors\"}},\"shard_sha256\":{\"s0.safetensors\":\"" ++ sha0 ++ "\"}}",
         });
+        try tmp.dir.writeFile(io, .{ .sub_path = "utq_plan.json", .data = "{}" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "pv_tuning_manifest.json", .data = "{}" });
         var out: std.Io.Writer.Allocating = .init(a);
         try std.testing.expectEqual(@as(u8, 0), try info.run(a, io, &out.writer, null, null, dir));
         const txt = out.written();
@@ -79,6 +91,14 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
         try std.testing.expect(std.mem.indexOf(u8, txt, "embedding") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "int8_gs64") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "nf4_ple_gs64") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "rate_1p0") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "rate_high") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "ple embedding dtype: nf4_gs64") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "encoder tag: 137edd42b440") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "repackaged from: src-pack") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "plan metadata: present") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "pv tuning: present") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "serving: manifest-only") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "supported by CPU reader") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "manifest-only summary") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "utq-inspect dir") != null);
@@ -102,6 +122,7 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
         const txt = out.written();
         try std.testing.expect(std.mem.indexOf(u8, txt, "unsupported features: future_feature") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "unsupported by CPU reader") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "serving: unsupported") != null);
     }
 
     // 3. Path traversal in declared shard paths is refused (never reported as CPU-reader supported).

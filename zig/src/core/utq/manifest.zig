@@ -9,6 +9,7 @@ const compat = @import("compat.zig");
 const aux = @import("auxiliary.zig");
 const aux_checks = @import("aux_checks.zig");
 const checks = @import("manifest_checks.zig");
+const fchecks = @import("feature_checks.zig");
 
 pub const Error = error{
     MissingConfig,
@@ -78,19 +79,10 @@ fn isBlankString(s: []const u8) bool {
     return true;
 }
 
-fn isHex64AnyCase(s: []const u8) bool {
+fn isHex64(s: []const u8, any_case: bool) bool {
     if (s.len != 64) return false;
     for (s) |c| {
-        const ok = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
-        if (!ok) return false;
-    }
-    return true;
-}
-
-fn isHex64(s: []const u8) bool {
-    if (s.len != 64) return false;
-    for (s) |c| {
-        const ok = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f');
+        const ok = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (any_case and c >= 'A' and c <= 'F');
         if (!ok) return false;
     }
     return true;
@@ -218,7 +210,7 @@ pub fn validateProvenance(cfg: std.json.ObjectMap, pkg_mode: PackagingMode, stri
         const brev = cfg.get("base_revision") orelse return prov_err;
         const bsha = cfg.get("base_manifest_sha256") orelse return prov_err;
         if (brev != .string or isBlankString(brev.string)) return prov_err;
-        if (bsha != .string or !isHex64(bsha.string)) return prov_err;
+        if (bsha != .string or !isHex64(bsha.string, false)) return prov_err;
     }
 }
 
@@ -277,7 +269,7 @@ pub fn validateDeclaredShardRefs(cfg: std.json.ObjectMap) !struct { tensors: usi
         var sit = smv.object.iterator();
         while (sit.next()) |skv| {
             try paths.validateSafeRelPath(skv.key_ptr.*);
-            if (skv.value_ptr.* != .string or !isHex64(skv.value_ptr.string)) return error.InvalidManifestJson;
+            if (skv.value_ptr.* != .string or !isHex64(skv.value_ptr.string, false)) return error.InvalidManifestJson;
         }
         shard_count = smv.object.count();
     }
@@ -386,7 +378,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         if (smv != .object) return error.InvalidManifestJson;
         var sit = smv.object.iterator();
         while (sit.next()) |skv| {
-            if (skv.value_ptr.* != .string or !isHex64(skv.value_ptr.string)) return error.InvalidManifestJson;
+            if (skv.value_ptr.* != .string or !isHex64(skv.value_ptr.string, false)) return error.InvalidManifestJson;
             try sha_map.put(a, skv.key_ptr.*, skv.value_ptr.string);
             try all_shards.put(a, skv.key_ptr.*, {});
         }
@@ -415,6 +407,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
 
     var unaligned_count: usize = 0;
     var total_shard_trellis: usize = 0;
+    var has_rate_high = false;
     for (all_shards.keys()) |sname| {
         const in_pt = passthrough_set.contains(sname);
         const in_utq = referenced_utq.contains(sname);
@@ -447,15 +440,17 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         if (is_pt and (!info.is_passthrough or info.trellis_tensors.count() > 0)) return error.ManifestShardMismatch;
         if (!is_pt and (info.is_passthrough or info.trellis_tensors.count() == 0)) return error.ManifestShardMismatch;
         total_shard_trellis += info.trellis_tensors.count();
+        if (info.has_rate_high) has_rate_high = true;
         if (!info.aligned_16kb) unaligned_count += 1;
         try loaded.put(gpa, sname, info);
     }
     if (opts.strict_utq) try checks.checkNoOrphanShards(io, dir, &all_shards);
     if (total_shard_trellis != tensors_v.object.count()) return error.ManifestShardMismatch;
+    try fchecks.checkManifestRateHigh(cfg, model, has_rate_high);
     try checks.validateCrossShardProvenance(a, &loaded, referenced_utq.keys());
 
     if (cfg.get("compat_fingerprint")) |cfv| {
-        if (cfv != .string or !isHex64AnyCase(cfv.string)) return error.InvalidCompatFingerprint;
+        if (cfv != .string or !isHex64(cfv.string, true)) return error.InvalidCompatFingerprint;
         const canon = try compat.computeModelCompatFingerprint(a, &loaded, referenced_utq.keys()) orelse return error.InvalidCompatFingerprint;
         if (!std.ascii.eqlIgnoreCase(cfv.string, &canon)) return error.InvalidCompatFingerprint;
     }
