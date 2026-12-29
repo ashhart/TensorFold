@@ -66,6 +66,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         e.shared = e.shared or (shared and !e.spliced);
         @import("prompt_cache_decay.zig").kept(s, e, prompt);
         e.rewind = e.rewind or (at == s.active_rewind_at and sharedKey(e.tokens) == s.active_rewind_key);
+        e.branched = e.branched or (at == s.active_fork_at and sharedKey(e.tokens) == s.active_fork_key);
         e.anchor = e.anchor or (at == s.active_anchor_at and sharedKey(e.tokens) == s.active_anchor_key);
         if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
         return true;
@@ -130,7 +131,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {
@@ -211,7 +212,7 @@ fn placeCompressed(
         s.gpa.destroy(e);
         return s.fail(at, error.OutOfMemory);
     };
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded.* = false;
     owns_images.* = false;
     index.add(s, e) catch {

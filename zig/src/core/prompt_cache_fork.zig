@@ -1,6 +1,9 @@
 //! A miss's fork: where a prompt parts from the kept prompt sharing the longest prefix, so a later pass resumes there.
 const std = @import("std");
 
+/// Uncached shared tokens past `from` that justify a fork even when a longer suffix makes `part < history_len / 2`.
+pub const min_long_fork: u32 = 1024;
+
 /// The salt's kept entry sharing the longest prefix, its last prompt the fork mark; empty when none shares.
 pub fn longestShared(comptime E: type, entries: []const *const E, prompt: []const u32, salt: ?u64) []const u32 {
     var best: ?*const E = null;
@@ -13,6 +16,26 @@ pub fn longestShared(comptime E: type, entries: []const *const E, prompt: []cons
         best_n = n;
     }
     return if (best) |b| b.last else &.{};
+}
+
+/// Deepest divergence against `previous`, and with `fork` also across all kept prompts under `salt`.
+pub fn partAt(comptime E: type, entries: []const *const E, prompt: []const u32, previous: []const u32, salt: ?u64, fork: bool) u32 {
+    var part: u32 = if (previous.len == 0) 0 else @intCast(std.mem.indexOfDiff(u32, previous, prompt) orelse @min(previous.len, prompt.len));
+    if (fork) {
+        const best = longestShared(E, entries, prompt, salt);
+        if (best.len > 0) {
+            const d: u32 = @intCast(std.mem.indexOfDiff(u32, best, prompt) orelse @min(best.len, prompt.len));
+            if (d > part) part = d;
+        }
+    }
+    return part;
+}
+
+/// Fork mark before `history_len`: half the history, or with `fork` at least `min_long_fork` past `from`.
+pub fn stableAt(part: u32, from: u32, history_len: u32, lookahead: u32, fork: bool) u32 {
+    if (part == 0 or part >= history_len) return 0;
+    if (part < history_len / 2 and !(fork and part > from and part - from >= min_long_fork)) return 0;
+    return if (fork) part -| lookahead else part;
 }
 
 test "the longest shared kept prompt is the fork, and a whole-prompt match is not" {

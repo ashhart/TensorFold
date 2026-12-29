@@ -14,7 +14,7 @@ pub fn configureRules(r: pc.Rules) pc.Rules {
     return out;
 }
 
-/// Clears per-lookup anchor and reasoning-marker state on store reset.
+/// Clears per-lookup anchor, fork and reasoning-marker state on store reset.
 pub fn reset(s: *pc.Store) void {
     s.reasoning_open_at = 0;
     s.reasoning_open_token = null;
@@ -22,6 +22,8 @@ pub fn reset(s: *pc.Store) void {
     s.active_anchor_key = 0;
     s.anchor_used_msg_slot = false;
     s.deferred_anchor_at = 0;
+    s.active_fork_at = 0;
+    s.active_fork_key = 0;
 }
 
 /// Releases all owned Store allocations, including the optional lossless RAM compression adapter.
