@@ -3,6 +3,40 @@ const d = @import("decode_depth.zig");
 const p = @import("attention_plan.zig");
 const t = std.testing;
 
+test "wide global prompts never borrow other rows' slots or change decode selection" {
+    const l = p.Layer.global(131072);
+    const req = d.Request{ .decode = false, .original = true, .segments = 1 };
+    for ([_]u32{ 513, 1023, 1024 }) |n| {
+        for ([_]u32{ 1023, 1024, 1025, 16383, 16384, 16385, 32767, 32768, 32769, 65535, 65536, 65537 }) |live| {
+            const r = p.Rows{ .rows = n, .last_pos = live - 1 };
+            const chunks = (live + 16383) / 16384;
+            const selected = d.selectPrompt(req, true, true, r, l, chunks, 64);
+            try t.expect(d.selectServed(req, r, l, chunks, 64) == null);
+            try t.expect(d.selectPrompt(req, true, true, r, l, chunks, chunks * 16 - 1) == null);
+            if (live > 65536 or live < n) {
+                try t.expect(selected == null);
+                continue;
+            }
+            const got = selected.?;
+            try t.expectEqual(chunks * 16, got.raw_stride);
+            try t.expectEqual([3]u32{ if (n == 513) 13 else 24, 8, (live + 1023) / 1024 }, got.raw_grid);
+            try t.expectEqual([3]u32{ n * 24, 1, 1 }, got.fold_grid);
+        }
+    }
+    const rows = p.Rows{ .rows = 1024, .last_pos = 4095 };
+    try t.expect(d.selectPrompt(req, false, true, rows, l, 1, 64) == null);
+    try t.expect(d.selectPrompt(req, true, false, rows, l, 1, 64) == null);
+    try t.expect(d.selectPrompt(req, true, true, rows, p.Layer.sliding(1024, 1024), 1, 64) == null);
+    for ([_]u32{ 1, 16, 256, 512, 1025 }) |n|
+        try t.expect(d.selectPrompt(req, true, true, .{ .rows = n, .last_pos = 4095 }, l, 1, 64) == null);
+    for ([_]d.Request{
+        .{ .decode = true, .original = true, .segments = 1 },
+        .{ .decode = false, .original = false, .segments = 1 },
+        .{ .decode = false, .original = true, .segments = 2 },
+        .{ .decode = false, .original = true, .segments = 1, .pending_rows = 1 },
+    }) |other| try t.expect(d.selectPrompt(other, true, true, rows, l, 1, 64) == null);
+}
+
 test "depth decode admits one-row global raw states from 1K through the allocated limit" {
     const l = p.Layer.global(65536);
     try t.expect(d.select(.{ .rows = 1, .last_pos = 1022 }, l, 1, 64) == null);

@@ -44,7 +44,7 @@ pub fn transition(m: *const Model, s: *state.Scratch, segments: []const Segment,
     if (trace != null and fused) conv.declareConvResources(e.*, s, segments);
 }
 
-pub fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+pub fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, prompt: ?*const f.Prompt, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
     const original = switch (m.weight_plan.at(v.layer).precision) {
         .nvfp4, .mxfp8 => true,
         else => false,
@@ -103,7 +103,8 @@ pub fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch
     try @import("forward_attention.zig").attendEach(m, e.*, s, v, segments, seg_meta, specs[0..segments.len], prep, proj_ref, scale_refs, meta_override, decode, original, prompt);
 }
 
-pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, chunk: ?*const f.Prompt, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+    const prompt = chunk != null;
     const lp = m.weight_plan.at(v.layer);
     const fused = fusedConv(segments, seg_meta);
     const gated = v.hasMessages();
@@ -140,7 +141,7 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         .{ .weight = w.attn.sink.bf16, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate.bf16, .input = q_input, .out = at(s.gate, 0) },
     }, rows)) attention_dense.project(m, e.*, w, s, knorm, vnorm, rows, project);
     e.barrier();
-    try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, prompt, trace, scope, visit_index);
+    try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, chunk, trace, scope, visit_index);
     try projectPrompt(m, e.*, prompt, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
     e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);

@@ -14,6 +14,7 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 attention sliding prompt tf_ink2_attn_sliding_prompt", .threads = 256, .tg_memory = 16384, .reserved = 256 },
     .{ .name = "metal inkling2 attention merge tf_ink2_merge", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "metal inkling2 prompt m5 tf_ink2_attn_prompt", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
+    .{ .name = "metal inkling2 prompt m5 wide depth tf_ink2_attn_prompt_m5_raw1k", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt pre-m5 tf_ink2_attn_prompt", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt m5 depth raw tf_ink2_attn_depth_raw", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 prompt m5 depth fold tf_ink2_attn_depth_fold", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },

@@ -192,6 +192,7 @@ fn inkling2(s: *Set) !void {
     const src = @import("inkling2_metal");
     try s.raw("inkling2", "attention", src.attention);
     try s.raw("inkling2", if (s.units) "prompt_attention" else "prompt_attention_pre_m5", if (s.units) src.prompt_attention else src.prompt_attention_pre_m5);
+    if (s.units) try s.raw("inkling2", "prompt_m5_raw1k", src.prompt_m5_raw1k);
     try s.raw("inkling2", "dense_tiled", src.dense_tiled);
     if (!s.units) try s.raw("inkling2", "dense_mma", src.dense_mma);
     inline for (.{ "experts", "experts_mma", "loop", "loop_mma", "tree", "small_ops", "runtime", "sample" }) |name|

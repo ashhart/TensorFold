@@ -4,6 +4,7 @@ const owner = @import("kernel_sources").inkling2;
 pub const attention = owner.attention;
 pub const prompt_attention = owner.prompt_attention;
 pub const prompt_attention_pre_m5 = owner.prompt_attention_pre_m5;
+pub const prompt_m5_raw1k = owner.prompt_m5_raw1k;
 pub const glue = owner.glue;
 pub const affine4 = owner.affine4;
 pub const experts = owner.experts;
