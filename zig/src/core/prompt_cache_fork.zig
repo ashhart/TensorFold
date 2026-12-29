@@ -1,5 +1,21 @@
 //! A miss's fork: where a prompt parts from the kept prompt sharing the longest prefix, so a later pass resumes there.
 const std = @import("std");
+const cuts = @import("prompt_cuts.zig");
+
+/// A lookup's admitted fork mark and token-path key, carried on the job until it saves.
+pub const Mark = struct { at: u32 = 0, key: u64 = 0 };
+
+/// Candidate constraints for choosing the deepest eligible fork mark.
+pub const Limits = struct {
+    from: u32,
+    history_len: u32,
+    lookahead: u32,
+    salt: ?u64 = null,
+    fork: bool = false,
+    planned: bool = false,
+    grid: u32 = 0,
+    starts: []const u32 = &.{},
+};
 
 /// Uncached shared tokens past `from` that justify a fork even when a longer suffix makes `part < history_len / 2`.
 pub const min_long_fork: u32 = 1024;
@@ -18,17 +34,38 @@ pub fn longestShared(comptime E: type, entries: []const *const E, prompt: []cons
     return if (best) |b| b.last else &.{};
 }
 
-/// Deepest divergence against `previous`, and with `fork` also across all kept prompts under `salt`.
-pub fn partAt(comptime E: type, entries: []const *const E, prompt: []const u32, previous: []const u32, salt: ?u64, fork: bool) u32 {
-    var part: u32 = if (previous.len == 0) 0 else @intCast(std.mem.indexOfDiff(u32, previous, prompt) orelse @min(previous.len, prompt.len));
-    if (fork) {
-        const best = longestShared(E, entries, prompt, salt);
-        if (best.len > 0) {
-            const d: u32 = @intCast(std.mem.indexOfDiff(u32, best, prompt) orelse @min(best.len, prompt.len));
-            if (d > part) part = d;
+fn snap(m: u32, l: Limits) u32 {
+    if (!l.planned) return m;
+    if (l.starts.len == 0 and l.grid > 0) return m - m % l.grid;
+    return cuts.floorStart(l.starts, m);
+}
+
+fn usable(at: u32, l: Limits) bool {
+    return at > 0 and (!l.planned or snap(at, l) == at);
+}
+
+fn eligible(cand: []const u32, prompt: []const u32, l: Limits) u32 {
+    if (cand.len == 0) return 0;
+    const n = std.mem.indexOfDiff(u32, cand, prompt) orelse @min(cand.len, prompt.len);
+    if (n == 0 or n >= prompt.len) return 0;
+    const m = stableAt(@intCast(n), l.from, l.history_len, l.lookahead, l.fork);
+    if (m == 0) return 0;
+    const at = snap(m, l);
+    if (at <= l.from or at >= prompt.len or @as(usize, at) + l.lookahead > prompt.len or !usable(at, l)) return 0;
+    return at;
+}
+
+/// Deepest eligible fork mark against `previous`, and with `fork` also across all kept prompts under `salt`.
+pub fn bestAt(comptime E: type, entries: []const *const E, prompt: []const u32, previous: []const u32, l: Limits) u32 {
+    var best = eligible(previous, prompt, l);
+    if (l.fork) {
+        for (entries) |e| {
+            if (e.expired or e.salt != l.salt or e.last.len == 0) continue;
+            const at = eligible(e.last, prompt, l);
+            if (at > best) best = at;
         }
     }
-    return part;
+    return best;
 }
 
 /// Fork mark before `history_len`: half the history, or with `fork` at least `min_long_fork` past `from`.

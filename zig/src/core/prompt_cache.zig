@@ -11,7 +11,7 @@ const cuts = @import("prompt_cuts.zig");
 const interior = @import("prompt_interior.zig");
 const intermediate = @import("prompt_intermediate.zig");
 const index = @import("prompt_cache_index.zig");
-const forks = @import("prompt_cache_fork.zig");
+pub const forks = @import("prompt_cache_fork.zig");
 pub const why = @import("prompt_cache_why.zig"); // why a request resumed no further (#3686)
 pub const others = @import("prompt_cache_others.zig");
 pub const rows = @import("rows_store.zig");
@@ -127,7 +127,7 @@ pub const RestoreLog = @import("prompt_cache_restore.zig").Log;
 /// Where a prompt pass starts and where it stops to keep its state (marks sorted, in `a`).
 pub const Plan = struct { from: u32 = 0, marks: []const u32 = &.{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
 /// The borrowed entry a backend restores; the caller must report resumed or release it, even on cancellation.
-pub const Lookup = struct { entry: ?*Entry = null, marks: []const u32 = &.{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
+pub const Lookup = struct { entry: ?*Entry = null, marks: []const u32 = &.{}, fork: forks.Mark = .{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
 pub const Store = struct {
     image_frame: u32 = 0,
     ring: @import("prompt_cache_miss.zig").Ring = .{}, // recently removed or refused states, a fixed 3 KiB
@@ -430,7 +430,7 @@ pub const Store = struct {
             return err;
         };
         if (e) |entry| entry.borrowers += 1;
-        return .{ .entry = e, .marks = affordable, .miss = miss, .why = reason };
+        return .{ .entry = e, .marks = affordable, .fork = .{ .at = s.active_fork_at, .key = s.active_fork_key }, .miss = miss, .why = reason };
     }
 
     const reserve = @import("prompt_cache_reserve.zig").reserve;
@@ -513,8 +513,7 @@ pub const Store = struct {
         const history: u32 = if (warm_pass) @intCast(prompt.len -| s.rules.lookahead) else if (history_len == 0) repeat_at else history_len;
         try want.append(a, if (short) cuts.chunkEnd(s.rules.chunk, from, history, prompt.len, starts, spans) else history);
         if (rewind > 0 and s.active_rewind_at == rewind) try want.append(a, rewind);
-        const part: u32 = if (short) 0 else forks.partAt(Entry, s.entries.items, prompt, previous, s.salt, s.rules.fork);
-        const stable: u32 = forks.stableAt(part, from, history_len, s.rules.lookahead, s.rules.fork);
+        const stable: u32 = if (short) 0 else forks.bestAt(Entry, s.entries.items, prompt, previous, .{ .from = from, .history_len = history_len, .lookahead = s.rules.lookahead, .salt = s.salt, .fork = s.rules.fork, .planned = s.rules.planned, .grid = s.rules.grid, .starts = starts });
         if (stable > 0) try want.append(a, stable);
         if (!short) try want.appendSlice(a, shared);
         // tail: a prompt that names no history keeps its last chunk too (a chat keeps its history's mark alone)
