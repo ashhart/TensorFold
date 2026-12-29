@@ -36,10 +36,8 @@ pub fn loopCut(s: *const Stream, tokens: []const u32) ?usize {
 }
 pub const detectLoop = long_loop.detectLoop;
 pub const detectAnswerLoop = long_loop.detectAnswerLoop;
-
 /// A stop-string check over the emitted tokens (the server's StopPolicy decodes their tail).
 pub const StopCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque, emitted: []const u32) bool };
-
 /// The host's answer to whether the stream's request was cancelled, asked between prompt chunks.
 pub const CancelCheck = struct { ptr: *anyopaque, check: *const fn (ptr: *anyopaque) bool };
 

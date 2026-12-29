@@ -574,9 +574,6 @@ test {
     _ = @import("tool_boilerplate_draft_test.zig");
     _ = @import("anthropic_tool_controls_test.zig");
     _ = @import("tool_loop_guard_test.zig");
-}
-
-test {
     _ = @import("responses_strict_compat_test.zig");
     _ = @import("responses_strict_test.zig");
     _ = @import("clamp_max_tokens_test.zig");
