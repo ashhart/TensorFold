@@ -17,12 +17,12 @@ pub const onThisGpu = launch_helpers.onThisGpu;
 
 /// Each registration's function is its label's last word; the label's words say which source it compiles.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch) !Launch {
-    return resolve(a, device, d, true);
+    return resolve(a, device, d, true, false);
 }
 
 /// Walk the production branches without allocating source text or using a device.
 pub fn requireMapped(d: limits.MetalLaunch) !void {
-    _ = try resolve(undefined, undefined, d, false);
+    _ = try resolve(undefined, undefined, d, false, false);
 }
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
@@ -63,19 +63,25 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.startsWith(u8, d.name, "qwen27 bytes ") or std.mem.startsWith(u8, d.name, "qwen27 q8 ") or std.mem.startsWith(u8, d.name, "nemochonk exl3 nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     return !std.mem.eql(u8, d.name, "Metal SiOQ k_sioq_hi6_lut64_prefill") or device.tensorUnits();
 }
-fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
+fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool, comptime static_only: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) {
+        if (std.mem.startsWith(u8, fun, "tf_fitq2_")) return if (assemble) launch_helpers.fitq2Launch(d, fun) else undefined;
+        if (!std.mem.startsWith(u8, fun, "tf_metal_fitq2_")) return error.UnknownLaunch;
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.core_fitq2_kernels, .pre_m5 = sources.core_fitq2_kernels, .language = .{ 3, 2 }, .math_functions = .precise };
+    }
+    if (static_only) return error.UnknownLaunch;
     if (std.mem.startsWith(u8, d.name, "metal clef2 ")) {
         if (!assemble) return undefined;
         const text = @import("metal_clef.zig").source(fun);
         return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text, .math_functions = .precise };
     }
     if (std.mem.startsWith(u8, d.name, "Metal SiOQ ")) return if (assemble) .{ .decl = d, .function = fun, .here = sources.core_sioq_hi6_lut64, .pre_m5 = sources.core_sioq_hi6_lut64, .math_functions = .precise } else undefined;
-    if (std.mem.startsWith(u8, d.name, "Metal FITQ ") or std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) {
+    if (std.mem.startsWith(u8, d.name, "Metal FITQ ")) {
         if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = if (d.name[10] == '2') sources.core_fitq2_kernels else sources.core_fitq_rot_gemv, .pre_m5 = if (d.name[10] == '2') sources.core_fitq2_kernels else sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+        return .{ .decl = d, .function = fun, .here = sources.core_fitq_rot_gemv, .pre_m5 = sources.core_fitq_rot_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
     }
-    if (std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) return if (!assemble) undefined else launch_helpers.fitq2Launch(d, fun);
     if (std.mem.startsWith(u8, d.name, "core exl3 nax int8 ")) {
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.core_exl3_nax_int8, .pre_m5 = if (d.offline) sources.core_exl3_nax_int8 else "" };
@@ -536,4 +542,42 @@ pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]co
         n += try @import("metal_offline.zig").run(a, io, dir, list.items, launchOf, device);
     }
     return n;
+}
+
+test "Metal launch map: every FITQ2 symbol exists in its resolved library" {
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "Metal FITQ2 ")) continue;
+        const symbol = d.name["Metal FITQ2 ".len..];
+        const launch = try resolve(undefined, undefined, d, true, true);
+        try std.testing.expectEqualStrings(symbol, launch.function);
+        try std.testing.expectEqual([2]u32{ 3, 2 }, launch.language.?);
+        try std.testing.expectEqual(.precise, launch.math_functions);
+        for ([_][]const u8{ launch.here, launch.pre_m5 }) |source| {
+            if (!fitq2Defines(source, symbol)) {
+                std.debug.print("missing FITQ2 kernel in resolved library: {s}\n", .{symbol});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+fn fitq2Defines(source: []const u8, symbol: []const u8) bool {
+    var buf: [128]u8 = undefined;
+    const literal = std.fmt.bufPrint(&buf, "void {s}(", .{symbol}) catch return false;
+    if (std.mem.indexOf(u8, source, literal) != null) return true;
+
+    // Specialized GEMVs paste the quantization name into the kernel identifier.
+    const prefix = "tf_fitq2_gemv_bw_";
+    if (!std.mem.startsWith(u8, symbol, prefix)) return false;
+    const rest = symbol[prefix.len..];
+    const split = std.mem.indexOfScalar(u8, rest, '_') orelse return false;
+    const name = rest[0..split];
+    const macro = if (std.mem.eql(u8, name, "fq5") or std.mem.eql(u8, name, "fq6")) "TF_FQ2_DEF_NS56" else "TF_FQ2_DEF_FAST";
+    const invocation = std.fmt.bufPrint(&buf, "\n{s}({s},", .{ macro, name }) catch return false;
+    if (std.mem.indexOf(u8, source, invocation) == null) return false;
+    const define = std.fmt.bufPrint(&buf, "#define {s}(", .{macro}) catch return false;
+    const start = std.mem.indexOf(u8, source, define) orelse return false;
+    const end = std.mem.indexOfPos(u8, source, start, "\nTF_FQ2_DEF_") orelse return false;
+    const definition = std.fmt.bufPrint(&buf, "TF_FQ2_K void {s}##NAME##_{s}(", .{ prefix, rest[split + 1 ..] }) catch return false;
+    return std.mem.indexOf(u8, source[start..end], definition) != null;
 }
