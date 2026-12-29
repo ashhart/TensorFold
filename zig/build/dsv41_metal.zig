@@ -407,8 +407,19 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const prompt_tensorops_run = b.addRunArtifact(b.addTest(.{ .root_module = prompt_tensorops_mod }));
     prompt_tensorops_run.has_side_effects = true;
     b.step("test-dsv41-metal-prompt-tensorops", "DeepSeek-V4.1 Metal: h5 TensorOps projection and paired EXL3 prompt parity").dependOn(&prompt_tensorops_run.step);
-    // tensorfold-dsv41 over Metal: the native server with this family's lane engine (the CUDA pair's macOS twin)
-    const exe = @import("dsv41_draft.zig").serverOn(b, b.graph.host, .ReleaseSafe, engine(b, metal, sources, .ReleaseFast));
+    // tensorfold-dsv41 over Metal: keep server wrapper ReleaseSafe as in distModule while inlining Metal in ReleaseFast
+    const fast_metal = b.createModule(.{
+        .root_source_file = b.path("zig/src/metal/metal.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+    });
+    fast_metal.linkFramework("Metal", .{});
+    fast_metal.linkFramework("Foundation", .{});
+    fast_metal.linkFramework("IOSurface", .{});
+    fast_metal.linkFramework("Accelerate", .{});
+    fast_metal.linkSystemLibrary("objc", .{});
+    const exe = @import("dsv41_draft.zig").serverOn(b, b.graph.host, .ReleaseSafe, engine(b, fast_metal, sources, .ReleaseFast));
     b.step("dsv41-metal-serve", "Install tensorfold-dsv41 over Metal (DeepSeek-V4.1 release checkpoints on this Mac)").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const pocket_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/dsv41_metal/pocket_test.zig"),

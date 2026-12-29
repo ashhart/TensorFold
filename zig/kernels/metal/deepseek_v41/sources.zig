@@ -61,6 +61,8 @@ pub const topk512 = @embedFile("topk512.metal");
 /// The same top-512 of long rows, appended to topk512: chunk bounds, then the keys at or above the 512th bound.
 pub const topk512_bounded = topk512 ++ @embedFile("topk512_bounded.metal");
 pub const glue = @embedFile("glue.metal");
+/// DeepSeek V4.1 0-ULP 256-thread parallel-softplus router gate+plan kernel (appended to route.metal).
+pub const route_turbo = @embedFile("route_turbo.metal");
 /// DeepSeek V4.1 decode launches that split or fuse the phase-1 glue at the same bits (deepseek_v41/fused.metal).
 pub const fused = segs_h ++ @embedFile("fused.metal");
 /// DeepSeek V4.1 decode kernels that fold a dependent glue launch into its neighbour (deepseek_v41/fold.metal).

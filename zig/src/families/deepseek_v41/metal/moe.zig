@@ -12,7 +12,7 @@ const f = pipelines.fused;
 const cv = ctx_.cv;
 
 /// A block's routed experts: count, picks a token and route kernel; `plan`: gate, route and plan as one launch.
-pub const Shape = struct { experts: u32, topk: u32, route: mtl.Pipeline, plan: ?mtl.Pipeline = null, plan_256: ?mtl.Pipeline = null };
+pub const Shape = struct { experts: u32, topk: u32, route: mtl.Pipeline, plan: ?mtl.Pipeline = null, plan_256: ?mtl.Pipeline = null, plan_turbo: ?mtl.Pipeline = null };
 
 /// Where the MoE's output goes: hc_post of it with the residual streams `res` by `post` and `comb` into `out`.
 pub const Join = struct { res: ctx_.Ref, post: ctx_.Ref, comb: ctx_.Ref, out: ctx_.Ref };
@@ -22,7 +22,7 @@ pub const NextPre = struct { pre: ctx_.Ref, norm: ctx_.Ref, h: ?ctx_.Ref = null,
 
 /// hn2 and hq2 [rows][hidden] through the routed and shared experts, joined and hc_post'ed into `j.out`.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, j: Join) !void {
-    return encodeWith(x, e, w, .{ .experts = x.c.experts, .topk = x.c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256 }, j, null);
+    return encodeWith(x, e, w, .{ .experts = x.c.experts, .topk = x.c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256, .plan_turbo = x.p.gate_plan_turbo }, j, null);
 }
 
 /// The same for a block of another shape (a DSpark stage); `fin`: hc mixes whose sums ran beside the first wave.
@@ -38,6 +38,7 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
         var separate = sh;
         separate.plan = null;
         separate.plan_256 = null;
+        separate.plan_turbo = null;
         return encodeFused(x, e, w, separate, j, fin, next);
     }
     if (w.x3) |*m| return @import("moe_exl3.zig").encode(x, e, w, m, sh, j, fin);
@@ -52,8 +53,9 @@ pub fn encodeFused(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer
     const table: ex.Ref = .{ .buf = w.table };
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)
-        if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
-            g.gatePlan256(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
+        const p256 = sh.plan_turbo orelse sh.plan_256;
+        if (p256 != null and sh.experts <= 512 and R <= 64) {
+            g.gatePlan256(p256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         } else {
             g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         }

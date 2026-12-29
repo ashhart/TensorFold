@@ -84,7 +84,7 @@ pub fn encodeStep(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
         }
     }
     e.barrier();
-    try ffnWith(x, e, w, io, .{ .experts = c.experts, .topk = c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256 }, next);
+    try ffnWith(x, e, w, io, .{ .experts = c.experts, .topk = c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256, .plan_turbo = x.p.gate_plan_turbo }, next);
 }
 
 /// Emits only the hc_mix partial sums so they ride concurrently with attention's first projection wave.

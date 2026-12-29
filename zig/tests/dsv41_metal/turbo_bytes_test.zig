@@ -469,3 +469,122 @@ test "dsv41 turbo bytes: the prompt's act_quant, in-place RoPE and joined hc_pos
     }
     try std.testing.expectEqual(@as(usize, 0), b.bad);
 }
+
+test "dsv41 turbo bytes: CSA2 NAX Split-K merge fused oq, xdec r1..r4 tiers, and 256T route_turbo match 0-ULP references" {
+    var b = try Bench.init();
+    defer b.deinit();
+    const np = b.p.attn.decodeNax() orelse return error.SkipZigTest;
+    const xd = if (b.p.xdec) |*q| q else return error.SkipZigTest;
+    const pt = b.p.gate_plan_turbo orelse return error.SkipZigTest;
+    const sources = @import("kernel_sources");
+    var np40 = try pl.attn.nax.Pipelines.loadSourceWith(b.device, sources.dsv41.csa2_nax, .{ .language = mtl.types.languageVersion(4, 0) });
+    defer np40.deinit();
+    var xd40 = try pl.xdec.Pipelines.loadSourceWith(b.device, sources.dsv41.xdec, .{ .language = mtl.types.languageVersion(4, 0) });
+    defer xd40.deinit();
+    const heads: u32 = 64;
+    const groups: u32 = 8;
+    const kg: u32 = (heads / groups) * 512;
+    for ([_]u32{ 1, 4 }) |rows| {
+        const total: usize = @as(usize, rows) * heads * 512;
+        const q = try b.bf16(total);
+        const win = try b.bf16(128 * 512);
+        const idx = try b.raw(@as(usize, rows) * 512 * 4);
+        @memset(idx.buf.slice(i32, @as(usize, rows) * 512), -1);
+        const meta = try b.raw(@as(usize, rows) * 32);
+        @memset(meta.buf.slice(i32, @as(usize, rows) * 8), 0);
+        for (0..rows) |r| meta.buf.slice(i32, @as(usize, rows) * 8)[r * 8] = @intCast(16 + r);
+        const sk = try b.f32s(heads);
+        const cs = try b.f32s(64 * 64);
+        const o_ref = try b.raw(total * 2);
+        const oq = try b.pair(total * 2);
+        const oq40 = try b.raw(total * 2);
+        const bind: pl.attn.nax.Bind = .{ .q = cv(pl.attn.nax.Ref, q), .w = cv(pl.attn.nax.Ref, win), .c = cv(pl.attn.nax.Ref, win), .i = cv(pl.attn.nax.Ref, idx), .m = cv(pl.attn.nax.Ref, meta), .sk = cv(pl.attn.nax.Ref, sk), .cs = cv(pl.attn.nax.Ref, cs), .o = cv(pl.attn.nax.Ref, o_ref) };
+        const cl: pl.attn.nax.Call = .{ .rows = rows, .heads = heads, .out = .bf16 };
+        const s = b.open();
+        try pl.attn.nax.encodeDecode(np, s.e, bind, cl, 0);
+        s.e.barrier();
+        try pl.fused.actq(&b.p.fused, s.e, cv(pl.fused.Ref, o_ref), cv(pl.fused.Ref, oq[0]), .{ .k = kg, .nb = rows, .na = groups, .sa = kg, .sb = heads * 512, .ta = rows * kg, .tb = kg });
+        s.e.barrier();
+        _ = try pl.attn.nax.encodeDecodeWithOq(np, s.e, bind, cl, 0, cv(pl.attn.nax.Ref, oq[1]), groups);
+        s.e.barrier();
+        _ = try pl.attn.nax.encodeDecodeWithOq(&np40, s.e, bind, cl, 0, cv(pl.attn.nax.Ref, oq40), groups);
+        try Bench.close(s);
+        b.same("csa2 nax fused oq", rows, heads * 512, oq);
+        b.same("csa2 nax metal4.0 oq", rows, heads * 512, .{ oq[0], oq40 });
+    }
+    // 2. xdec r1/r2/r6 + Metal 4.0 vs r6 reference across 1, 2, 6, 7 rows
+    var r6_only = xd.*;
+    r6_only.up_tiers = @splat(xd.up_tiers[2]);
+    r6_only.down_tiers = @splat(xd.down_tiers[2]);
+    const k: u32 = 512;
+    const n: u32 = 256;
+    const ex_n: u32 = 8;
+    const tk: u32 = 6;
+    const per_ex: usize = 2 * n * (k / 2 + k / 32) + k * (n / 2 + n / 32);
+    const wbuf = try b.raw(ex_n * per_ex);
+    for (wbuf.buf.slice(u8, ex_n * per_ex)) |*byte| byte.* = @truncate(b.rng.random().int(u8) & 0x7F);
+    const tab = try b.raw(ex_n * @sizeOf(pl.experts.ExpertPtrs));
+    const base_a = wbuf.buf.gpuAddress();
+    for (tab.buf.slice(pl.experts.ExpertPtrs, ex_n), 0..) |*ep, ei| {
+        const a0 = base_a + ei * per_ex;
+        ep.* = .{ .w1p = a0, .w1s = a0 + n * (k / 2), .w3p = a0 + n * (k / 2 + k / 32), .w3s = a0 + n * (k + k / 32), .w2p = a0 + 2 * n * (k / 2 + k / 32), .w2s = a0 + 2 * n * (k / 2 + k / 32) + k * (n / 2) };
+    }
+    for ([_]u32{ 1, 2, 6, 7 }) |rows| {
+        const npairs = rows * tk;
+        const x = try b.bf16(rows * k);
+        const slots = try b.raw(ex_n * 3 * 4);
+        slots.buf.slice(u32, 3)[0] = 0;
+        slots.buf.slice(u32, 3)[1] = 0;
+        slots.buf.slice(u32, 3)[2] = rows;
+        const nslots = try b.raw(4);
+        nslots.buf.slice(u32, 1)[0] = 1;
+        const pairs = try b.raw(npairs * 4);
+        for (0..rows) |r| pairs.buf.slice(u32, npairs)[r] = @intCast(r * tk);
+        const rw = try b.f32s(npairs);
+        const act = try b.pair(npairs * n * 2);
+        const act40 = try b.raw(npairs * n * 2);
+        const dn = try b.pair(npairs * k * 2);
+        const dn40 = try b.raw(npairs * k * 2);
+        const rt: pl.experts.Route = .{ .ids = cv(pl.experts.Ref, pairs), .weights = cv(pl.experts.Ref, rw), .slots = cv(pl.experts.Ref, slots), .nslots = cv(pl.experts.Ref, nslots), .pairs = cv(pl.experts.Ref, pairs), .where = cv(pl.experts.Ref, pairs) };
+        const cl: pl.experts.Call = .{ .rows = rows, .k = k, .n = n, .experts = ex_n, .topk = tk };
+        const s = b.open();
+        pl.experts.use(s.e, &.{wbuf.buf});
+        pl.xdec.encodeUp(&r6_only, s.e, cv(pl.experts.Ref, x), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, act[0]), cl, 7.0);
+        pl.xdec.encodeUp(xd, s.e, cv(pl.experts.Ref, x), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, act[1]), cl, 7.0);
+        pl.xdec.encodeUp(&xd40, s.e, cv(pl.experts.Ref, x), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, act40), cl, 7.0);
+        s.e.barrier();
+        pl.xdec.encodeDown(&r6_only, s.e, cv(pl.experts.Ref, act[0]), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, dn[0]), cl);
+        pl.xdec.encodeDown(xd, s.e, cv(pl.experts.Ref, act[1]), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, dn[1]), cl);
+        pl.xdec.encodeDown(&xd40, s.e, cv(pl.experts.Ref, act40), cv(pl.experts.Ref, tab), rt, cv(pl.experts.Ref, dn40), cl);
+        try Bench.close(s);
+        b.same("xdec up tier", rows, tk * n, act);
+        b.same("xdec up metal4.0", rows, tk * n, .{ act[0], act40 });
+        b.same("xdec down tier", rows, tk * k, dn);
+        b.same("xdec down metal4.0", rows, tk * k, .{ dn[0], dn40 });
+    }
+    for ([_]u32{ 1, 4, 16 }) |rows| {
+        const x = try b.bf16(rows * 512);
+        const gw = try b.bf16(384 * 512);
+        const bias = try b.f32s(384);
+        const img = try b.raw(rows);
+        @memset(img.buf.slice(u8, rows), 0);
+        const sync = try b.raw(16);
+        @memset(sync.buf.slice(u8, 16), 0);
+        const pk = try b.pair(rows * 6 * 4);
+        const wt = try b.pair(rows * 6 * 4);
+        const pl0 = [4]Ref{ try b.raw(12 * rows * 6), try b.raw(4), try b.raw(4 * rows * 6), try b.raw(4 * rows * 6) };
+        const pl1 = [4]Ref{ try b.raw(12 * rows * 6), try b.raw(4), try b.raw(4 * rows * 6), try b.raw(4 * rows * 6) };
+        const s = b.open();
+        pl.glue.gatePlan(b.p.gate_plan, s.e, .{ .logits = try b.raw(rows * 384 * 4), .bias = bias, .bias_vl = bias, .image = img, .picks = pk[0], .weights = wt[0] }, pl0, x, gw, sync, rows, 512, 384, 6, 1.5);
+        s.e.barrier();
+        pl.glue.gatePlanTurbo(pt, s.e, .{ .logits = try b.raw(rows * 384 * 4), .bias = bias, .bias_vl = bias, .image = img, .picks = pk[1], .weights = wt[1] }, pl1, x, gw, sync, rows, 512, 384, 6, 1.5);
+        try Bench.close(s);
+        b.same("route_turbo picks", rows, 6 * 2, pk);
+        b.same("route_turbo weights", rows, 6 * 2, wt);
+    }
+    try std.testing.expectEqual(@as(usize, 0), b.bad);
+}
+
+test {
+    _ = @import("turbo_fallback_test.zig");
+}

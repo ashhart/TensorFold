@@ -393,20 +393,34 @@ test "Metal launch map: the opt-in TF_DSV41_EXL3_EXACT launches are mapped, the 
     try std.testing.expectEqual(@as(usize, 11), count);
 }
 
-test "Metal launch map: DeepSeek-V4.1 NAX attention launches are M5-only and mapped" {
-    var count: usize = 0;
+test "Metal launch map: DeepSeek-V4.1 NAX attention and xdec launches are M5-only and mapped" {
+    var attn_count: usize = 0;
+    var xdec_count: usize = 0;
     for (registry.all_metal) |d| {
-        if (!std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) continue;
-        count += 1;
-        try launches.requireMapped(d);
-        try std.testing.expectEqual(@as(u32, 128), d.threads);
-        try std.testing.expectEqual(@as(u32, 128), d.reserved);
-        try std.testing.expectEqual(@as(u32, 8320), d.tg_memory);
-        try std.testing.expect(!d.offline);
-        try std.testing.expect(!launches.supported(.{ .units = false }, d));
-        try std.testing.expect(launches.supported(.{ .units = true }, d));
+        if (std.mem.startsWith(u8, d.name, "dsv41 attn nax ")) {
+            attn_count += 1;
+            try launches.requireMapped(d);
+            const is_merge = std.mem.indexOf(u8, d.name, " merge ") != null;
+            const want_threads: u32 = if (is_merge) 256 else 128;
+            const want_tg: u32 = if (is_merge) 0 else 8448;
+            try std.testing.expectEqual(want_threads, d.threads);
+            try std.testing.expectEqual(d.threads, d.reserved);
+            try std.testing.expectEqual(want_tg, d.tg_memory);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "dsv41 xdec ")) {
+            xdec_count += 1;
+            try launches.requireMapped(d);
+            try std.testing.expectEqual(@as(u32, 256), d.threads);
+            try std.testing.expectEqual(@as(u32, 256), d.reserved);
+            try std.testing.expect(!d.offline);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        }
     }
-    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqual(@as(usize, 5), attn_count);
+    try std.testing.expectEqual(@as(usize, 6), xdec_count);
 }
 
 test "Metal launch map: gguf row projection launches resolve on every Metal GPU" {

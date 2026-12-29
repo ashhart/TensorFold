@@ -7,4 +7,6 @@ pub const records = [_]M{
     .{ .name = "dsv41 route backbone gate plan tf_dsv41_route_gate_plan", .threads = 1024, .tg_memory = 15456, .reserved = 1024 },
     .{ .name = "dsv41 route drafter gate plan tf_dsv41_route_gate_plan", .threads = 1024, .tg_memory = 15456, .reserved = 1024 },
     .{ .name = "dsv41 route backbone gate plan 256 tf_dsv41_route_gate_plan_256", .threads = 256, .tg_memory = 6224, .reserved = 256 },
+    .{ .name = "dsv41 route backbone gate plan turbo tf_dsv41_route_gate_plan_turbo", .threads = 256, .tg_memory = 6224, .reserved = 256 },
+    .{ .name = "dsv41 route drafter gate plan turbo tf_dsv41_route_gate_plan_turbo", .threads = 256, .tg_memory = 2384, .reserved = 256 },
 };

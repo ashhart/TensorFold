@@ -178,6 +178,11 @@ pub fn gatePlan256Split(rows: u32) struct { per: u32, row_groups: u32 } {
     return .{ .per = per, .row_groups = row_groups };
 }
 
+/// The 256-thread parallel-softplus turbo gate matvec, route and experts' plan (`1 <= rows <= 64`, `experts <= 512`).
+pub fn gatePlanTurbo(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32) void {
+    return gatePlan256(pipe, e, r, plan, x, gate, sync, rows, k, experts, topk, scale);
+}
+
 /// The 256-thread gate matvec, route and experts' plan in one launch (`1 <= rows <= 64`, `experts <= 512`).
 pub fn gatePlan256(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32) void {
     std.debug.assert(rows > 0 and rows <= 64 and experts <= 512);
