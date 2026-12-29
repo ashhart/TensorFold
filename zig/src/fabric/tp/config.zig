@@ -74,6 +74,8 @@ pub const Config = struct {
     roce_fast: u32 = 0,
     /// TF_TP_ROCE_BLOCKS: the largest RoCE grid, a power of two 1..16; launch shape only, the bytes are the same.
     roce_blocks: u32 = 16,
+    /// Request transparent hugepages for the two-rank verbs buffer.
+    roce_huge: bool = false,
     /// TF_TP_ROCE_CPU: pin the proxy thread (it busy-spins one core between exchanges; auto: highest cpu_capacity).
     roce_cpu: ?PlanPin = null,
     /// `shm` runs the RoCE protocol on one host without RDMA (tests); `verbs` is the real wire.
@@ -160,6 +162,7 @@ pub const Config = struct {
             return error.BadSetting;
         }
         c.roce_relay_max_bytes = 1024 * try int(usize, get, "TF_TP_ROCE_RELAY_MAX_KB", 64, 4, max_rdma_write / 1024);
+        c.roce_huge = try int(u8, get, "TF_TP_ROCE_HUGEPAGES", 0, 0, 1) == 1;
         c.roce_blocks = try int(u32, get, "TF_TP_ROCE_BLOCKS", 16, 1, 16);
         if (c.roce_blocks & (c.roce_blocks - 1) != 0) {
             log.warn("TF_TP_ROCE_BLOCKS={d}: expected a power of two", .{c.roce_blocks});
@@ -417,6 +420,11 @@ test "the plan link's spin and pin, the RoCE grid cap" {
     try std.testing.expectError(error.BadSetting, Config.parse(&Fake.get));
     Fake.pairs = &.{}; // the RoCE grid cap: 16 unset, powers of two only
     try std.testing.expectEqual(@as(u32, 16), (try Config.parse(&Fake.get)).roce_blocks);
+    try std.testing.expect(!(try Config.parse(&Fake.get)).roce_huge);
+    Fake.pairs = &.{.{ "TF_TP_ROCE_HUGEPAGES", "1" }};
+    try std.testing.expect((try Config.parse(&Fake.get)).roce_huge);
+    Fake.pairs = &.{.{ "TF_TP_ROCE_HUGEPAGES", "2" }};
+    try std.testing.expectError(error.BadSetting, Config.parse(&Fake.get));
     Fake.pairs = &.{.{ "TF_TP_ROCE_BLOCKS", "4" }};
     try std.testing.expectEqual(@as(u32, 4), (try Config.parse(&Fake.get)).roce_blocks);
     Fake.pairs = &.{.{ "TF_TP_ROCE_BLOCKS", "12" }};

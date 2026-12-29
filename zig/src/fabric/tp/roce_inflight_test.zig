@@ -114,6 +114,24 @@ test "the region is DONTFORK and NOHUGEPAGE before registration" {
     }
 }
 
+test "TF_TP_ROCE_HUGEPAGES: the region is whole aligned 2 MiB pages, DONTFORK, and its share of hugepages is known" {
+    if (@import("builtin").os.tag != .linux or !rv.thpEnabled()) return error.SkipZigTest;
+    const len = Roce.regionBytes(slot);
+    const m = try std.posix.mmap(null, rv.hugeSpan(len), .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(m);
+    const r = rv.hugePart(m, len);
+    try std.testing.expect(r.len >= len and r.len % rv.huge_page == 0 and @intFromPtr(r.ptr) % rv.huge_page == 0);
+    try std.testing.expect(@intFromPtr(r.ptr) >= @intFromPtr(m.ptr) and @intFromPtr(r.ptr) + r.len <= @intFromPtr(m.ptr) + m.len);
+    try rv.prepareHuge(r);
+    const buf = try std.testing.allocator.alloc(u8, 4 << 20);
+    defer std.testing.allocator.free(buf);
+    const flags = try vmFlags(@intFromPtr(r.ptr) + 4096, buf);
+    try std.testing.expect(std.mem.indexOf(u8, flags, " dc") != null and std.mem.indexOf(u8, flags, " hg") != null);
+    // the kernel may have no free 2 MiB page: whole ones or none, never more than the region
+    const got = rv.hugeKiB(@intFromPtr(r.ptr)) orelse return error.NoSmaps;
+    try std.testing.expect(got % 2048 == 0 and got <= r.len >> 10);
+}
+
 test "the THP enabled file names the mode in force, and only never means no hugepages" {
     try std.testing.expect(rv.thpEnabledFrom("[always] madvise never"));
     try std.testing.expect(rv.thpEnabledFrom("always [madvise] never"));

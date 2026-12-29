@@ -75,6 +75,8 @@ pub const Options = struct {
     fast: u32 = 0,
     /// TF_TP_ROCE_BLOCKS: the largest grid (config.roce_blocks)
     blocks: u32 = 16,
+    /// TF_TP_ROCE_HUGEPAGES (config.roce_huge)
+    huge: bool = false,
     /// The shm wire's stripes, as HCAs: its posts take the verbs wire's split and bounds.
     shm_stripes: u32 = 1,
     /// Tests: sees every shm post's stripes before the copy.
@@ -195,10 +197,13 @@ pub const Roce = struct {
     fn openWire(r: *Roce, b: *Bootstrap, o: Options, len: usize) !bool {
         switch (o.wire) {
             .verbs => {
-                r.mapping = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-                r.region = r.mapping;
+                const huge = o.huge and rv.thpEnabled();
+                if (o.huge and !huge) log.warn("[tensorfold] tp roce: TF_TP_ROCE_HUGEPAGES=1 but transparent hugepages disabled, using regular pages", .{});
+                r.mapping = try posix.mmap(null, if (huge) rv.hugeSpan(len) else len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+                const pages = if (huge) rv.hugePart(r.mapping, len) else r.mapping;
+                r.region = pages[0..len];
                 errdefer posix.munmap(r.mapping);
-                try rv.prepareRegion(r.mapping);
+                if (huge) try rv.prepareHuge(pages) else try rv.prepareRegion(r.region);
                 r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, r.region, .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes }, o.traffic_class) };
             },
             .shm => {

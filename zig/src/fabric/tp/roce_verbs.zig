@@ -54,6 +54,62 @@ pub fn prepareRegion(region: []align(std.heap.page_size_min) u8) Error!void {
     try adviseRegion(region, std.os.linux.MADV.NOHUGEPAGE);
 }
 
+pub const huge_page = 2 << 20;
+
+/// The bytes to map so that `hugePart` finds `len` of them in whole 2 MiB pages.
+pub fn hugeSpan(len: usize) usize {
+    return std.mem.alignForward(usize, len, huge_page) + huge_page;
+}
+
+/// The 2 MiB-aligned part of a `hugeSpan(len)` mapping: `len` rounded up to whole pages, so nothing else shares one.
+pub fn hugePart(mapping: []align(std.heap.page_size_min) u8, len: usize) []align(std.heap.page_size_min) u8 {
+    const skip = std.mem.alignForward(usize, @intFromPtr(mapping.ptr), huge_page) - @intFromPtr(mapping.ptr);
+    return @alignCast(mapping[skip..][0..std.mem.alignForward(usize, len, huge_page)]);
+}
+
+/// Touch the mapping before registration pins the pages and report the kernel's actual allocation.
+pub fn prepareHuge(region: []align(std.heap.page_size_min) u8) Error!void {
+    if (comptime @import("builtin").os.tag != .linux) return;
+    try adviseRegion(region, std.os.linux.MADV.DONTFORK);
+    try adviseRegion(region, std.os.linux.MADV.HUGEPAGE);
+    @memset(region, 0);
+    const got = hugeKiB(@intFromPtr(region.ptr)) orelse {
+        log.info("[tensorfold] tp roce: {d} KiB region asked for 2 MiB pages (TF_TP_ROCE_HUGEPAGES=1); /proc/self/smaps is not readable", .{region.len >> 10});
+        return;
+    };
+    log.info("[tensorfold] tp roce: {d} of the region's {d} KiB are in 2 MiB pages (TF_TP_ROCE_HUGEPAGES=1)", .{ got, region.len >> 10 });
+}
+
+/// KiB of transparent hugepages in the mapping that holds `at` (/proc/self/smaps), or null.
+pub fn hugeKiB(at: usize) ?usize {
+    const fd = std.c.open("/proc/self/smaps", .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return null;
+    defer _ = std.c.close(fd);
+    var buf: [8192]u8 = undefined;
+    var held: usize = 0;
+    var inside = false;
+    while (true) {
+        const n = std.c.read(fd, buf[held..].ptr, buf.len - held);
+        if (n <= 0) return null;
+        held += @intCast(n);
+        var from: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, buf[0..held], from, '\n')) |nl| : (from = nl + 1) {
+            const l = buf[from..nl];
+            const sp = std.mem.indexOfScalar(u8, l, ' ') orelse continue;
+            if (std.mem.indexOfScalar(u8, l[0..sp], '-')) |dash| {
+                const lo = std.fmt.parseInt(usize, l[0..dash], 16) catch continue;
+                const hi = std.fmt.parseInt(usize, l[dash + 1 .. sp], 16) catch continue;
+                inside = lo <= at and at < hi;
+            } else if (inside and std.mem.startsWith(u8, l, "AnonHugePages:")) {
+                return std.fmt.parseInt(usize, std.mem.trim(u8, l["AnonHugePages:".len..], " kB"), 10) catch null;
+            }
+        }
+        std.mem.copyForwards(u8, buf[0 .. held - from], buf[from..held]);
+        held -= from;
+        if (held == buf.len) return null;
+    }
+}
+
 /// One madvise on the region: a failure logs it and refuses to start.
 fn adviseRegion(region: []align(std.heap.page_size_min) u8, a: u32) Error!void {
     std.posix.madvise(region.ptr, region.len, a) catch |e| {
