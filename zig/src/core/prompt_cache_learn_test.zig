@@ -47,6 +47,44 @@ test "a learned harness state outlives its store: a fresh session on a new one r
     }
 }
 
+test "a learned target-only state recalled by a plain pass stays ineligible for drafted RAM reuse" {
+    const a = std.testing.allocator;
+    var root_buf: [128]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buf, "/tmp/tf-learn-representation-{d}", .{platform.c.getpid()});
+    defer rmTree(root);
+    var im = try imprint.Imprint.open(a, root, 3, 1 << 30);
+    defer im.deinit();
+    im.admission.floor = 1 << 20;
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1 };
+    const tokens = [_]u32{ 7, 7, 7, 7, 7, 7, 1, 2, 9 };
+    const Disk = struct {
+        fn targetOnly(_: *anyopaque, _: u32) bool {
+            return false;
+        }
+    };
+    var f: Fake = .{ .gpa = a, .draft_state = false, .at = 5 };
+    var vt = f.learned().vtable.*;
+    const aware = f.draftAwareSnapshots().vtable;
+    vt.draftable = aware.draftable;
+    vt.representation_aware = aware.representation_aware;
+    vt.disk_draftable = Disk.targetOnly;
+    var s = Store.init(a, .{ .ptr = &f, .vtable = &vt }, rules, 1 << 20);
+    defer s.deinit();
+    s.imprint = &im;
+    const plan = try s.begin(a, &tokens, 8, &.{5}, &.{}, null, &.{});
+    defer a.free(plan.marks);
+    _ = f.pass(&s, &tokens, plan);
+    try std.testing.expect(im.has(imprint.Imprint.keyOf(tokens[0..6])));
+    s.draft_query = true;
+    while (s.entries.items.len > 0) s.remove(0);
+    try std.testing.expect(s.recall(&tokens, tokens.len, &.{}, &.{}, null) == null);
+    s.draft_query = false;
+    const got = s.recall(&tokens, tokens.len, &.{}, &.{}, null) orelse return error.MissingLearnedState;
+    try std.testing.expect(!got.draftable);
+    try std.testing.expect(s.findFor(&tokens, &.{}, &.{}, false) == got);
+    try std.testing.expect(s.findFor(&tokens, &.{}, &.{}, true) == null);
+}
+
 test "past the learned-state cap the least recently used state is forgotten, and a file that no longer reads is too" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);

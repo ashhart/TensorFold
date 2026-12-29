@@ -14,6 +14,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const prompt = @import("cuda_prompt.zig").NS(S);
         const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
         const dflash2 = @import("cuda_dflash2.zig").NS(S);
+        const snap_lanes = @import("cuda_lanes_snap.zig").NS(S);
         const E = prompt.Engine;
         const D = cuda.paging_test_device.Device;
         const t = std.testing;
@@ -54,6 +55,38 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectError(error.FlashNextShareNeedsPages, share.decide(4, 0, 1, 0, null));
             try t.expectError(error.FlashNextShareOnRanks, share.decide(4, 256, 2, null, null));
             try t.expectError(error.FlashNextShareInPass, share.decide(4, 256, 1, null, true)); // never quietly ignored
+        }
+
+        test "Flash Next share: charged snapshots use the held-page representation" {
+            const FakePool = struct {
+                const Layout = struct {
+                    pub fn pageBytes(_: @This()) usize {
+                        return 4096;
+                    }
+                };
+                layout: Layout = .{},
+                pub fn blobPages(_: *const @This(), _: usize) usize {
+                    return 9;
+                }
+            };
+            const TestCuda = struct {
+                kv: struct { share: bool, pool: ?*FakePool },
+                snapshot_policy: snap_lanes.SnapshotPolicy = .full,
+                engine: *E,
+                head: ?*u8 = null,
+                dflash: ?*u8 = null,
+            };
+
+            var pool: FakePool = .{};
+            var d = D.driver();
+            var e = engine(&d);
+            defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
+            var c: TestCuda = .{ .kv = .{ .share = true, .pool = &pool }, .engine = &e };
+            var saved: share.Held = .{ .at = 16, .history = .{ 0, 0 }, .ids = &.{} };
+
+            const callbacks = snap_lanes.Snaps(TestCuda);
+            const charged = callbacks.charged(@ptrCast(&c), @ptrCast(&saved));
+            try t.expectEqual(@as(u64, 9 * 4096), charged);
         }
 
         test "Flash Next share: at --parallel 1 the one stream's window is pages set aside first, under a page past its own window" {

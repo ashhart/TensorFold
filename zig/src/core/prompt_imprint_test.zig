@@ -78,6 +78,36 @@ test "learned states survive a reopen; the longest usable prefix wins" {
     try std.testing.expectEqual(@as(usize, 0), other.metas.items.len);
 }
 
+test "learned lookup can skip an incompatible newer representation and use an older checkpoint" {
+    const gpa = std.testing.allocator;
+    var m: Imprint = .{
+        .gpa = gpa,
+        .root = try gpa.dupe(u8, ""),
+        .dir = try gpa.allocSentinel(u8, 0, 0),
+        .cap = 1 << 20,
+    };
+    defer m.deinit();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    try m.metas.append(gpa, .{ .key = 1, .at = 4, .tokens = try gpa.dupe(u32, &prompt), .starts = &.{}, .bytes = 100 });
+    try m.metas.append(gpa, .{ .key = 2, .at = 8, .tokens = try gpa.dupe(u32, &prompt), .starts = &.{}, .bytes = 200 });
+    const Limit = struct {
+        fn accepts(limit: u32, at: u32) bool {
+            return at <= limit;
+        }
+    };
+    try std.testing.expectEqual(@as(u32, 8), m.best(&prompt, &.{}, false, 0).?.at);
+    try std.testing.expectEqual(@as(u32, 4), @import("prompt_imprint_best.zig").bestWhere(
+        imp.Meta,
+        m.metas.items,
+        &prompt,
+        &.{},
+        false,
+        0,
+        4,
+        Limit.accepts,
+    ).?.at);
+}
+
 test "the least recently used state goes first, and a removed one stays gone after a reopen" {
     const gpa = std.testing.allocator;
     var tmp_buf: [256]u8 = undefined;

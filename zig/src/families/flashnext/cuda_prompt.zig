@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const round_prof = @import("cuda_round_prof.zig").NS(S);
         const pages = @import("cuda_pages.zig").NS(S);
         const carveout = @import("cuda_carve.zig").NS(S);
-        /// One loaded checkpoint: the embedding table, every layer, the mixer and head, and the batched pass's scratch.
+        /// One checkpoint: embeddings, layers, mixer and head, plus batched pass scratch.
         pub const Engine = struct {
             gpa: std.mem.Allocator,
             io: std.Io,

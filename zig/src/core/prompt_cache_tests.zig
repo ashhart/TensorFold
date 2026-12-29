@@ -28,6 +28,7 @@ test {
     _ = @import("prompt_cache_others_test.zig");
     _ = @import("prompt_cache_miss_test.zig");
     _ = @import("prompt_cache_message_starts_test.zig");
+    _ = @import("prompt_cache_message_starts_representation_test.zig");
     _ = @import("prompt_cache_head_message_starts_test.zig");
     _ = @import("prompt_cache_why_test.zig");
     _ = @import("prompt_cache_remote_test.zig");

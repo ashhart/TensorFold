@@ -235,5 +235,41 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(n - skip.len, want);
             }
         }
+
+        test "paged snapshots: a target-only prepared prefix finishes with a live drafter and omits its rows" {
+            var d = Fake.driver();
+            const stream: cuda.Stream = .{ .d = &d, .handle = null };
+            var f: Fixture = undefined;
+            f.ids = .{ 7, 2, 11, 0 };
+            f.init(&d);
+            var seq = f.seq(&d);
+            var p = f.paged(&d);
+            p.layers = wt.attn_n + 1;
+            seq.paged = p;
+            const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
+            var head = try Draft.initIn(std.testing.allocator, &d, 200, 8, 16, &p, 0xa000_0000, Draft.runBytes(8, 16));
+            defer head.deinit();
+            head.len = seq.fed;
+            const target = try snap.save(std.testing.allocator, &d, stream, &seq, null);
+            defer snap.drop(std.testing.allocator, stream, target);
+            const saved = Fake.copies;
+            const n = Fake.n;
+            var skip: [2 * wt.linear_n + 1]u64 = undefined;
+            for (f.conv, f.states, 0..) |cv, st, i| skip[2 * i ..][0..2].* = .{ cv.ptr, st.ptr };
+            skip[2 * wt.linear_n] = seq.tail.ptr;
+            Fake.n = 0;
+            const prepared = try snap.prepare(std.testing.allocator, &d, seq.fed, seq.history, false, .full);
+            defer snap.drop(std.testing.allocator, stream, prepared);
+            try snap.finish(stream, &seq, &head, prepared);
+            var want: usize = 0;
+            for (saved[0..n]) |copy| {
+                if (std.mem.indexOfScalar(u64, &skip, copy[1]) != null) continue;
+                try std.testing.expect(want < Fake.n);
+                try std.testing.expectEqual(copy, Fake.copies[want]);
+                want += 1;
+            }
+            try std.testing.expectEqual(want, Fake.n);
+            try std.testing.expectEqual(n - skip.len, want);
+        }
     };
 }

@@ -4,13 +4,13 @@ const Allocator = std.mem.Allocator;
 const imprint = @import("prompt_imprint.zig");
 const modes = @import("cache_modes.zig");
 const images = @import("cache_images.zig");
-const learned = @import("prompt_learn.zig");
 const lifetime = @import("prompt_cache_lifetime.zig");
 const policy = @import("prompt_cache_policy.zig");
 const cuts = @import("prompt_cuts.zig");
 const interior = @import("prompt_interior.zig");
 const intermediate = @import("prompt_intermediate.zig");
 const index = @import("prompt_cache_index.zig");
+const representation = @import("prompt_cache_representation.zig");
 pub const forks = @import("prompt_cache_fork.zig");
 pub const why = @import("prompt_cache_why.zig"); // why a request resumed no further (#3686)
 pub const others = @import("prompt_cache_others.zig");
@@ -34,6 +34,14 @@ pub const Snapshots = struct {
         drop: *const fn (ptr: *anyopaque, saved: Saved) void,
         /// Whether this unborrowed snapshot may release its pool holds during reclaim; other holders retain theirs.
         reclaimable: ?*const fn (ptr: *anyopaque, saved: Saved) bool = null,
+        /// Whether this saved representation has the drafter state a drafted request needs (null: all are compatible).
+        draftable: ?*const fn (ptr: *anyopaque, saved: Saved) bool = null,
+        /// Whether a pass at `at` is expected to save drafter state for a drafted request.
+        draftable_at: ?*const fn (ptr: *anyopaque, at: u32, drafted: bool) bool = null,
+        /// Whether the disk representation at this position can hold drafter state (null: compatible).
+        disk_draftable: ?*const fn (ptr: *anyopaque, at: u32) bool = null,
+        /// Whether this family currently uses representation-specific cache policy (null: legacy semantics).
+        representation_aware: ?*const fn (ptr: *anyopaque) bool = null,
         /// The pool pages this state holds itself, so a fork can hold them too (null: not listed; none: empty).
         pool_pages: ?*const fn (ptr: *anyopaque, saved: Saved) []const u32 = null,
         /// The storage a kept state holds: new storage up to `bytes`, or the spare storage it took (null: `bytes`).
@@ -98,6 +106,7 @@ pub const Entry = struct {
     decode_spans: []modes.Span = &.{}, // canonical row arithmetic through at, excluding lookahead
     at: u32,
     saved: Saved,
+    draftable: bool = true, // exact representation utility, used by selection and redundancy policy
     bytes: u64,
     born: u32, // the prompt length of the request that kept it (a reply's end and its warm pass: that reply's): a later turn's is longer
     used: u64, // the store's clock at its last keep or resume
@@ -134,6 +143,7 @@ pub const Store = struct {
     ring: @import("prompt_cache_miss.zig").Ring = .{}, // recently removed or refused states, a fixed 3 KiB
     miss_counts: [@import("engine_status.zig").Status.PromptCache.miss_reason_names.len]u64 = @splat(0),
     image_query: ?[]const @import("lanes").stream.Image = null, // scoped to one serial lookup or keep
+    draft_query: bool = false, // scoped to one lookup; representation-incompatible entries are not admitted
     salt: ?u64 = null, // current request identity, scoped by the lane host around lookup and keep
     message_starts: []const u32 = &.{}, // Request.message_starts, scoped by the lane host around lookup
     keep_remote: bool = false, // scoped to one keep: the state was built on another machine's prefix (#1594 step 2b)
@@ -250,6 +260,8 @@ pub const Store = struct {
     pub const expired = lifetime.expired;
     pub const collectExpired = lifetime.collect;
     pub const release = lifetime.release;
+    pub const releaseLent = lifetime.releaseLent;
+    pub const reborrowLent = lifetime.reborrowLent;
 
     /// What the budget leaves past the kept states and the spare storage: a family readies storage only inside it.
     pub fn room(s: *const Store) u64 {
@@ -273,32 +285,22 @@ pub const Store = struct {
     pub fn usable(s: *const Store, at: u32, starts: []const u32) bool {
         return at > 0 and (!s.rules.planned or s.startAt(starts, at) == at);
     }
-    /// The chunk start at or before `at`: the request's, else the family's grid (0 when none).
-    fn startAt(s: *const Store, starts: []const u32, at: u32) u32 {
-        if (starts.len == 0 and s.rules.grid > 0) return at - at % s.rules.grid;
-        return cuts.floorStart(starts, at);
-    }
-
-    /// The latest kept state this prompt can resume at `at` or under min_gap before it (null: none).
-    fn keptNear(s: *const Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, at: u32) ?u32 {
-        var best: ?u32 = null;
-        for (s.entries.items) |e| {
-            if (e.expired or e.salt != s.salt or e.at > at or at - e.at >= s.rules.min_gap or e.tokens.len > prompt.len or !s.usable(e.at, starts)) continue;
-            if (!std.mem.eql(u32, prompt[0..e.tokens.len], e.tokens) or !modes.equal(e.decode_spans, spans, e.at) or !images.matches(s, e)) continue;
-            if (best == null or e.at > best.?) best = e.at;
-        }
-        return best;
-    }
-
-    /// Whether the state another pass keeps at `at` of `kept` (`kept_spans`) would serve `prompt` as `find` does.
-    pub fn wouldServe(s: *const Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, kept: []const u32, kept_spans: []const modes.Span, at: u32) bool {
-        const n = @as(usize, at) + s.rules.lookahead;
-        if (at >= prompt.len or n > prompt.len or n > kept.len or !s.usable(at, starts)) return false;
-        return std.mem.eql(u32, prompt[0..n], kept[0..n]) and modes.equal(kept_spans, spans, at);
-    }
+    pub const startAt = index.startAt;
+    pub const keptNear = index.keptNear;
+    pub const wouldServe = index.wouldServe;
 
     /// The longest kept token prefix with matching canonical spans through its position, leaving at least one row.
     pub const find = index.find;
+    pub const findFor = index.findFor;
+
+    pub const draftCompatible = representation.draftCompatible;
+    pub const draftCompatibleFor = representation.draftCompatibleFor;
+    pub const representationAware = representation.representationAware;
+    pub const representationSufficientFor = representation.representationSufficientFor;
+    pub const draftableAt = representation.draftableAt;
+    pub const savedDraftable = representation.savedDraftable;
+    pub const diskDraftCompatible = representation.diskDraftCompatible;
+    pub const diskDraftCompatibleFor = representation.diskDraftCompatibleFor;
 
     /// Restore the longest prefix matching tokens and canonical spans, then plan prompt-cache marks.
     pub fn begin(s: *Store, a: Allocator, prompt: []const u32, history_len: u32, shared: []const u32, starts: []const u32, owner: ?*anyopaque, spans: []const modes.Span) !Plan {
@@ -394,6 +396,17 @@ pub const Store = struct {
         const miss = @import("prompt_cache_miss.zig").derive(s, prompt, starts, spans, e);
         if (miss.reason != .none) s.miss_counts[@backingInt(miss.reason)] += 1;
         const from = if (e) |x| x.at else 0;
+        // Selective drafted repeats can replace their raw completion mark even with zero history.
+        const repeat_at = if (history_len == 0 and s.draft_query and s.representationAware())
+            s.repeat_log.mark(s.rules.repeat_min, prompt, from, s.rules.lookahead, s.rules.planned)
+        else
+            0;
+        const planning_history = if (repeat_at > 0) repeat_at else history_len;
+        const planning_endpoint = if (repeat_at > 0) repeat_at else endpoint;
+        const planning_endpoint_bytes = if (repeat_at > 0 and planning_endpoint > 0 and planning_endpoint + s.rules.lookahead <= prompt.len)
+            s.family.vtable.bytes(s.family.ptr, planning_endpoint)
+        else
+            endpoint_bytes;
         var fork_at: u32 = 0;
         const raw_marks = try s.marksRewind(a, prompt, from, history_len, s.active_rewind_at, shared, starts, spans, if (e) |x| x.last else &.{}, &fork_at);
         const ordinary = if (s.active_rewind_at == 0) try s.fitting(a, raw_marks) else try s.fittingRewind(a, try s.fitting(a, raw_marks), endpoint, s.active_rewind_at, fork_at, endpoint_bytes);
@@ -404,15 +417,17 @@ pub const Store = struct {
             a.free(ordinary);
             return err;
         };
-        const laddered = intermediate.add(s, a, prompt, from, history_len, starts, spans, marks_, endpoint, endpoint_bytes, e) catch |err| {
+        const ladder = intermediate.add(s, a, prompt, from, planning_history, starts, spans, marks_, planning_endpoint, planning_endpoint_bytes, e) catch |err| {
             a.free(marks_);
             return err;
         };
-        const anchored = @import("prompt_anchors.zig").add(s, a, prompt, born, from, history_len, starts, spans, laddered, endpoint, endpoint_bytes, e, if (e) |x| x.last else &.{}) catch |err| {
-            a.free(laddered);
+        const anchored = @import("prompt_anchors.zig").add(s, a, prompt, born, from, history_len, starts, spans, ladder.marks, endpoint, endpoint_bytes, e, if (e) |x| x.last else &.{}) catch |err| {
+            a.free(ladder.marks);
             return err;
         };
-        const marked = @import("prompt_message_starts.zig").add(s, a, prompt, born, from, history_len, starts, spans, anchored, endpoint, endpoint_bytes, e) catch |err| {
+        const message_endpoint = ladder.replacement orelse planning_endpoint;
+        const message_endpoint_bytes = if (ladder.replacement != null) s.family.vtable.bytes(s.family.ptr, message_endpoint) else planning_endpoint_bytes;
+        const marked = @import("prompt_message_starts.zig").add(s, a, prompt, born, from, planning_history, starts, spans, anchored, message_endpoint, message_endpoint_bytes, e) catch |err| {
             a.free(anchored);
             return err;
         };
@@ -420,7 +435,7 @@ pub const Store = struct {
             const at = if (s.rules.planned) s.startAt(starts, w) else w;
             for (marked) |m| if (m == at or (m < at and !s.rules.planned and prompt.len < s.rules.min_prompt)) s.noteShared(prompt[0 .. m + s.rules.lookahead]);
         };
-        var primary = @import("prompt_cache_reserve.zig").endpointFor(s, prompt, from, history_len, starts, spans);
+        var primary = ladder.replacement orelse @import("prompt_cache_reserve.zig").endpointFor(s, prompt, from, planning_history, starts, spans);
         if (history_len == 0 and primary == 0) for (marked) |at| {
             if (at != s.active_rewind_at) primary = @max(primary, at);
         };

@@ -337,6 +337,7 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
     job.fill_on.store(false, .release); // off the lists before the teardown a status reader could have walked into
     status.publish(h); // the fill ends here
     job.reported();
+    @import("lane_cache_queue.zig").abandonLent(h, job); // this attempt will look up again; drop any lent borrower hold
     if (job.stream.grammar) |g| g.deinit(h.gpa); // the next admission compiles its own
     job.stream.deinit(h.gpa);
     lane_stream.freeProposer(h, job);
@@ -347,7 +348,6 @@ fn again(h: *LaneHost, job: *Job, always: bool) bool {
     job.fork_mark = false;
     job.cache_promise = .{};
     job.entry = null; // looked up again at its next admission
-    job.lent = null;
     h.gpa.free(job.marks);
     job.marks = &.{};
     h.gpa.free(job.key);

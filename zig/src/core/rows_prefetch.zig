@@ -8,7 +8,7 @@ const chain = @import("rows_chain.zig");
 const file = @import("rows_file.zig");
 const rows_store = @import("rows_store.zig");
 const write = @import("rows_write.zig");
-const select = @import("rows_select.zig");
+const representation = @import("rows_prefetch_representation.zig");
 const Rows = rows_store.Rows;
 const Name = chain.Name;
 const Allocator = std.mem.Allocator;
@@ -525,30 +525,14 @@ pub fn make(r: *Rows, _: std.Io, limits: Limits) !*Prefetch {
 }
 /// A compatible staged save is not readable until the engine publishes its complete files and state index.
 pub fn writing(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span) ?Name {
-    const r = s.disk orelse return null;
-    const w = r.worker orelse return null;
-    const have = s.find(prompt, starts, spans);
-    var at: u32 = if (have) |e| e.at else 0;
-    var name: ?Name = null;
-    var jobs: [write.io.max_jobs]?*write.io.Job = undefined;
-    w.cancellations(&jobs);
-    for (jobs) |job| if (job) |j| {
-        if (j.generation != w.generation.load(.acquire) or j.at <= at) continue;
-        if (s.most == 0 or r.blankBytes(j.at) > s.budget) continue;
-        const state: rows_store.State = .{ .name = j.name, .at = j.at, .tokens = j.tokens, .spans = j.spans, .starts = j.starts, .own = 0, .rows = 0, .used = 0, .shared = j.shared };
-        if (!r.matches(&state, prompt, starts, spans)) continue;
-        name = j.name;
-        at = j.at;
-    };
-    return name;
+    return representation.writingFor(s, prompt, starts, spans, s.draft_query);
 }
+pub const writingFor = representation.writingFor;
 /// The disk state a lookup of `prompt` would read back now (null: none, or it would not fit), as `read.recall` chooses.
 pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span) ?usize {
-    const r = s.disk orelse return null;
-    const i = select.choose(s, prompt, starts, spans, s.find(prompt, starts, spans)).restore orelse return null;
-    if (r.blankBytes(r.states.items[i].at) > s.budget or s.most == 0) return null;
-    return i;
+    return representation.chooseFor(s, prompt, starts, spans, s.draft_query);
 }
+pub const chooseFor = representation.chooseFor;
 /// Every file of `rd`, checked as a synchronous read checks it, its payload into the buffer (the I/O thread).
 pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
     if (f.header) |h| {
@@ -580,4 +564,5 @@ test {
     _ = @import("rows_prefetch_borrow_test.zig");
     _ = @import("rows_prefetch_test.zig");
     _ = @import("rows_prefetch_stream_test.zig");
+    _ = @import("rows_prefetch_representation_test.zig");
 }

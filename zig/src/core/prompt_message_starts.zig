@@ -132,16 +132,14 @@ pub fn add(
     for ([_]u32{ if (endpoint_bytes > 0) endpoint else 0, s.active_rewind_at }) |p| {
         if (p > 0 and std.mem.indexOfScalar(u32, required.items, p) == null) try required.append(a, p);
     }
-    var used: u64 = 0;
+    var credits = try interior.creditRequired(s, a, prompt, required.items, spans, .prospective, restored);
+    defer credits.deinit(a);
+    var used = credits.bytes;
     var slots: usize = required.items.len;
-    for (required.items) |p| used +|= s.family.vtable.bytes(s.family.ptr, p);
-    const required_bytes = used;
+    const required_bytes = credits.bytes;
     for (s.entries.items) |e| {
         if (e.expired) continue;
-        const required_ = for (required.items) |p| {
-            if (interior.same(s, e, prompt, p, s.rules.lookahead, spans)) break true;
-        } else false;
-        if (required_) continue; // charged above at its new size
+        if (credits.includes(e)) continue; // exactly one compatible physical image is credited above
         const protected = if (s.reservation_guard) |g| g.protects(s, e) else false;
         if (e.borrowers == 0 and e != restored and !protected and policy.redundant(s, e, prompt, born)) continue;
         used +|= e.bytes;

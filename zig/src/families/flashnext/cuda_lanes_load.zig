@@ -13,8 +13,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Glue = @import("cuda_glue.zig").NS(S).Glue;
         const images = @import("cuda_images.zig").NS(S);
         const lane_bytes = @import("cuda_lanes_bytes.zig").NS(S);
+        const snapNS = @import("cuda_lanes_snap.zig").NS(S);
         pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, captured: ?[]const u8, o: F.Options) !F.Loaded {
             try @import("env_validate.zig").startup();
+            const recompute_on_resume = if (comptime flashnext_geom.isQwen4Moe(S))
+                try @import("sys").environment.read(bool, "TF_QWEN4_MTP_RECOMPUTE_ON_RESUME", false)
+            else
+                false;
             if (o.vision) |v| try @import("qwen_vision").media.checkLimits(v);
             // --vision on a checkpoint without a tower refuses by name (core's gate) before a stream or a weight loads
             if (o.vision != null) _ = try @import("engine_api").visionGate(true, try @import("qwen_vision").Settings.readWithVideo(gpa, io, dir, flashnext_geom.isQwen4Moe(S)) != null);
@@ -35,6 +40,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const state_pages = try @import("cuda_kv_lanes.zig").NS(S).statePages();
             if (state_pages and page_tokens == 0) return error.FlashNextStatePagesNeedKvPages;
             if (state_pages and share) return error.FlashNextStatePagesWithShare; // a shared lane's states are its own
+            const embedded_mtp = flashnext_geom.isQwen4Moe(S) and o.drafts and o.drafter == null and (o.tp == 1 or o.rank == 0);
+            const requested_snapshot_policy = snapNS.policyFor(flashnext_geom.isQwen4Moe(S), recompute_on_resume, embedded_mtp);
+            if (!snapNS.supportsSharedPages(requested_snapshot_policy, share)) return error.FlashNextSelectiveSnapshotsWithShare;
             // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
@@ -77,7 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const driver: *cuda.Driver = @constCast(ctx.d);
             const own = try gpa.create(Cuda);
             errdefer gpa.destroy(own);
-            own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
+            own.* = .{ .gpa = gpa, .context = o.context, .snapshot_policy = .full, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
             // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0 off)
             own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
             own.stream = try cuda.Stream.init(driver, true);
@@ -136,6 +144,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             errdefer if (own.dflash) |df| df.deinit();
             errdefer if (own.head) |h| h.deinit();
+            own.snapshot_policy = snapNS.policyFor(flashnext_geom.isQwen4Moe(S), recompute_on_resume, own.head != null);
             // TF_FLASHNEXT_WINDOW_CHECK=1: the boot self-check measures the copied rows against their one-token steps
             const check = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_CHECK", false);
             const runs = check and own.head != null and o.drafts and o.tp == 1;

@@ -71,6 +71,22 @@ pub fn victimOthers(s: *pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u
     return others.victim(s, skip, prompt, born, bytes, new);
 }
 
+/// The representation-aware victim path, with the same spill-pin fence as legacy eviction.
+pub fn victimOthersAt(s: *pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, bytes: u64, new: usize, at: ?u32, draftable: bool) ?usize {
+    if (others.victimAt(s, skip, prompt, born, bytes, new, at, draftable)) |i| return i;
+    if (!hasPinnedCandidate(s, skip, prompt, s.keep_others)) return null;
+    if (!finishAndFence(s)) return null;
+    return others.victimAt(s, skip, prompt, born, bytes, new, at, draftable);
+}
+
+/// Choose after the caller has proved room using restore credit, then fence any pinned candidate before retrying.
+pub fn victimInAt(s: *pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, own_only: bool, at: ?u32, draftable: bool) ?usize {
+    if (policy.victimInAt(s, skip, prompt, born, own_only, at, draftable)) |i| return i;
+    if (!hasPinnedCandidate(s, skip, prompt, own_only)) return null;
+    if (!finishAndFence(s)) return null;
+    return policy.victimInAt(s, skip, prompt, born, own_only, at, draftable);
+}
+
 test {
     _ = @import("rows_pin_test.zig");
     _ = @import("lane_host_reply_keep_test.zig");

@@ -33,6 +33,13 @@ pub fn victim(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u
     return policy.victimIn(s, skip, prompt, born, true);
 }
 
+/// The same selection with the representation and position of the prospective replacement supplied.
+pub fn victimAt(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u32, bytes: u64, new: usize, at: ?u32, draftable: bool) ?usize {
+    if (!s.keep_others) return policy.victimAt(s, skip, prompt, born, at, draftable);
+    if (!fits(s, skip, prompt, bytes, new)) return null;
+    return policy.victimInAt(s, skip, prompt, born, true, at, draftable);
+}
+
 /// A state the rule keeps out, counted as refused, with one line naming its size and what no kept state holds.
 pub fn refuse(s: *pc.Store, at: u32, bytes: u64) bool {
     s.counts.refused += 1;

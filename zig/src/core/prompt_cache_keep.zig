@@ -52,7 +52,9 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     if (at == 0 or n > prompt.len or s.hold) return false;
     s.clock += 1;
     const shared = if (s.keep_spliced) false else std.mem.indexOfScalar(u64, s.shared_keys.items, sharedKey(prompt[0..n])) != null;
+    const draftable = s.draftableAt(at, s.draft_query);
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and (!e.remote or s.keep_remote) and (!e.spliced or s.keep_spliced) and e.at == at and std.mem.eql(u32, e.tokens, prompt[0..n]) and modes.equal(e.decode_spans, spans, at) and images.matches(s, e)) {
+        if (!s.representationSufficientFor(e, at, s.draft_query)) continue;
         if (s.disk) |r| {
             if (!e.remote and !e.spliced) {
                 if (r.second_sight.enabledNow()) {
@@ -109,7 +111,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
             if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| s.held -| bytes); // trim unusable spare first
             if (s.spare() < free_) continue;
         }
-        s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1) orelse {
+        s.remove(@import("rows_pin.zig").victimOthersAt(s, null, prompt, born, bytes, 1, at, draftable) orelse {
             if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return if (s.keep_others) others.refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
         });
@@ -131,7 +133,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, err);
     };
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else bytes;
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .draftable = s.savedDraftable(saved), .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded = false;
     owns_images = false;
     index.add(s, e) catch {
@@ -145,6 +147,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e); // the engine's own copy hides remote twins
     if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
     if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGenPoint(r, e, starts, keepGen(s), ticket); // remote and spliced states never spill to disk
+    @import("prompt_cache_lifetime.zig").consolidate(s, e);
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held); // spare storage only within the budget's room
     return true;
 }
@@ -191,7 +194,7 @@ fn placeCompressed(
             if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| s.held -| charged);
             if (s.spare() < free_) continue;
         }
-        s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, charged, 1) orelse {
+        s.remove(@import("rows_pin.zig").victimOthersAt(s, null, prompt, born, charged, 1, at, s.draftableAt(at, s.draft_query)) orelse {
             s.family.vtable.drop(s.family.ptr, saved);
             if (!s.confidential_keep) s.ring.note(s.salt, prompt[0..n], at, .not_kept);
             return if (s.keep_others) others.refuse(s, at, charged) else s.fail(at, error.CacheBorrowed);
@@ -212,7 +215,7 @@ fn placeCompressed(
         s.gpa.destroy(e);
         return s.fail(at, error.OutOfMemory);
     };
-    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
+    e.* = .{ .salt = s.salt, .image_noted = image_noted, .tokens = last[0..n], .images = image_ids, .image_frame = s.image_frame, .decode_spans = decoded, .at = at, .saved = saved, .draftable = s.savedDraftable(saved), .bytes = charged, .born = born, .used = s.clock, .seen = .of(s, last[0..n], decoded, starts, at), .last = last, .shared = shared, .rewind = at == s.active_rewind_at and sharedKey(last[0..n]) == s.active_rewind_key, .branched = at == s.active_fork_at and sharedKey(last[0..n]) == s.active_fork_key, .anchor = at == s.active_anchor_at and sharedKey(last[0..n]) == s.active_anchor_key, .intermediate = @import("prompt_intermediate.zig").is(s.rules, prompt.len, at), .own = last, .remote = s.keep_remote, .spliced = s.keep_spliced };
     owns_decoded.* = false;
     owns_images.* = false;
     index.add(s, e) catch {
@@ -226,6 +229,7 @@ fn placeCompressed(
     if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e);
     if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
     if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGenPoint(r, e, starts, keepGen(s), ticket);
+    @import("prompt_cache_lifetime.zig").consolidate(s, e);
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held);
     return true;
 }

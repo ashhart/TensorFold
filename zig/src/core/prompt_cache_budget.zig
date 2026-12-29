@@ -43,7 +43,7 @@ pub fn add(s: *pc.Store, a: std.mem.Allocator, marks: []const u32, q: Query) ![]
         const at = cold(s.rules, q.prompt.len, q.from, limit, q.starts, q.spans, marks);
         if (at <= deepest or at > limit) return marks;
         // State sizes need not be monotone: visit actual cuts from greatest to least, not byte-derived rows.
-        if (s.usable(at, q.starts) and s.family.vtable.bytes(s.family.ptr, at) <= room.bytes) {
+        if (s.usable(at, q.starts) and (!s.draft_query or s.draftableAt(at, true)) and s.family.vtable.bytes(s.family.ptr, at) <= room.bytes) {
             const out = try a.alloc(u32, marks.len + 1);
             @memcpy(out[0..marks.len], marks);
             out[marks.len] = at;

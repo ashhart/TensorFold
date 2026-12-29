@@ -146,7 +146,7 @@ fn keptAt(h: *LaneHost, job: *const Job) u32 {
     const previous_salt = store.salt;
     store.salt = job.request.cacheSalt();
     defer store.salt = previous_salt;
-    return if (store.find(job.cacheKey(), job.request.chunks, h.spans(job.request))) |e| e.at else 0;
+    return if (store.findFor(job.cacheKey(), job.request.chunks, h.spans(job.request), job.request.drafts)) |e| e.at else 0;
 }
 
 /// The stream restores a landed remote prefix unless the cache holds at least as much; an entry it beats is released.

@@ -258,7 +258,7 @@ fn scopedLookup(h: *LaneHost, job: *Job, store: *pc.Store) !pc.Lookup {
     const previous_reasoning_tok = store.reasoning_open_token;
     store.reasoning_open_token = r.reasoning_open_token;
     defer store.reasoning_open_token = previous_reasoning_tok;
-    return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame, r.drafts);
 }
 
 /// A lent state gone at the job's first call: looked up again as at admission, with its fill and load hint.

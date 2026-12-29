@@ -21,7 +21,8 @@ pub fn open(h: anytype, comptime F: type, gpa: Allocator, loaded: anytype, o: ap
         // rules and budget from the family's snap_* declarations (cuda_snaps.zig)
         const image: ?*const pc.rows.Image = if (F == nemotron.native) &cuda_disk.image else if (comptime @import("cuda_glm_disk.zig").serves(F)) &@import("cuda_glm_disk.zig").image else if (comptime cuda_disk.keptDisk(F)) |K| &K.image else null;
         const copies: pc.Snapshots = .{ .ptr = loaded.target, .vtable = &snaps.Snaps(F, image).vtable };
-        var rules = snaps.storeRules(F, o.tp, @import("cuda_startup.zig").rows(F, loaded));
+        const force_intermediate = if (@hasDecl(F, "snap_intermediate_required")) F.snap_intermediate_required(loaded.target) else false;
+        var rules = snaps.storeRulesFor(F, o.tp, @import("cuda_startup.zig").rows(F, loaded), force_intermediate);
         if (@hasDecl(F, "snap_reply_compatible")) rules.allow_decoded_reply = F.snap_reply_compatible(loaded.target);
         if (@hasDecl(F, "raw_tail_switch")) {
             const requested = try @import("sys").environment.read(bool, F.raw_tail_switch, false);

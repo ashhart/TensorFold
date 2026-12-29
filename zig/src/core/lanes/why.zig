@@ -21,6 +21,7 @@ pub const Reason = enum(u8) {
     cleared, // the deeper state went when the weights changed
     not_kept, // the deeper state was never kept: memory pressure, the budget, promised room, or a failed save
     restore_failed, // the deeper state was found, but its restore was refused
+    incompatible, // the deeper state exists but its representation cannot serve this request's drafted mode
 };
 pub const reasons = std.enums.values(Reason).len;
 

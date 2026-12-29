@@ -443,3 +443,7 @@ test "a dead state leaves lookup at once and storage at the next safe boundary" 
     try std.testing.expectEqual(@as(usize, 1), s.entries.items.len);
     try std.testing.expectEqual(@as(u64, 1), s.counts.evicted);
 }
+
+test {
+    _ = @import("prompt_cache_representation_test.zig");
+}

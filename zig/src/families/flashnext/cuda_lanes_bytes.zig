@@ -8,6 +8,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const weights = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const config = @import("cuda_config.zig").NS(S);
+        const dflash2 = @import("cuda_dflash2.zig").NS(S);
+
+        pub fn drafterWeightBytes(_: std.mem.Allocator, _: std.Io, o: anytype) !u64 {
+            return if (o.drafts and o.drafter != null) dflash2.fixedBytes() else 0;
+        }
 
         /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
         pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {

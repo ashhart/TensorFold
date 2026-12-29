@@ -45,11 +45,14 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
         defer store.salt = previous_salt;
         if (job.request_gen == 0) {
             store.next_request += 1;
-            job.request_gen = store.next_request | (if (job.request.isWarmContinuation()) Store.continuation_bit else 0);
+            job.request_gen = store.next_request | (if (warmContinuation(job)) Store.continuation_bit else 0);
         }
         const previous_gen = store.request_gen;
         store.request_gen = job.request_gen;
         defer store.request_gen = previous_gen;
+        const previous_draft_query = store.draft_query;
+        store.draft_query = job.request.drafts;
+        defer store.draft_query = previous_draft_query;
         if (keepsEnd(store, job)) {
             if (isWarm(job) and job.request.scope == 0)
                 @import("lane_cache_queue.zig").keep(h, job, &job.stream, @intCast(job.request.prompt.len))
@@ -61,6 +64,10 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
     h.remove(job);
     h.finish(job, .length, "");
     return true;
+}
+
+fn warmContinuation(job: *const Job) bool {
+    return if (comptime @hasDecl(@TypeOf(job.request.*), "isWarmContinuation")) job.request.isWarmContinuation() else false;
 }
 
 /// Whether the cache keeps the pass's end: not untaught, no lookahead, and with `warm_usable` a resumable row.

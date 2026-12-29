@@ -27,6 +27,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const max_chain = mtp.max_chain;
         const max_rows = mtp.max_rows;
         const topk_max = @import("cuda_mtp_draw.zig").NS(S).topk_max;
+        const flashnext_125b_shape = S.layers == 48 and S.dims == 2560 and S.experts == 512;
         /// best at `rows` window rows: [rows, 4] fp32 values, then candidates and columns.
         pub fn bestBytes(rows: usize) usize {
             return colsAt(rows) + rows * topk_max * 4;
@@ -516,6 +517,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         test "a draft at 65,536 tokens and 1,536-row chunks: the head's cache whole, saved rows and spares at the model's heads" {
+            if (!flashnext_125b_shape) return;
             const cap = 65536;
             const rows = 1536;
             const draft_n = 32768;
@@ -570,6 +572,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "the saved pieces follow one another at the model's heads, and the spares hold its states" {
+            if (!flashnext_125b_shape) return;
             defer mtp.buffer_rows = mtp.base_rows;
             // the shipped 32 rows' saved bytes with the switch off, the log's 48 rows' for a load whose boot check runs
             for ([_]bool{ false, true }, [_][2]usize{ .{ 41_021_440, 20_930_560 }, .{ 60_334_080, 30_750_720 } }) |on, saved| {

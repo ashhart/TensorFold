@@ -30,6 +30,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const kvl = @import("cuda_kv_lanes.zig").NS(S);
         const lane_costs = @import("cuda_lane_costs.zig").NS(S);
         const pens = @import("cuda_penalties.zig").NS(S);
+        const snapNS = @import("cuda_lanes_snap.zig").NS(S);
 
         pub const model_type = "qwen4_exp";
         pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3", "exl3" };
@@ -46,9 +47,15 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         pub const snap_intermediate = snap.ladder;
         /// Arbitrary-row snapshots with lookahead 1 cut learned prefix forks at part - 1 so later requests resume.
         pub const snap_fork = true;
+        pub const snap_intermediate_required = snapNS.intermediateRequired(Cuda);
         pub const snap_save = snaps.save;
         pub const snap_restore = snaps.restore;
         pub const snap_drop = snaps.drop;
+        pub const snap_draftable = snaps.draftable;
+        pub const snap_draftable_at = snaps.draftableAt;
+        pub const snap_representation_aware = snaps.representationAware;
+        pub const snap_charged = snaps.charged;
+        pub const snap_disk_draftable = snaps.diskDraftable;
         pub const kept_view = @import("cuda_disk.zig").NS(S).View(@This()); // their disk image (native/cuda_kept.zig)
         /// TF_FLASHNEXT_KV_PAGES: the pool's lanes, the pages of a request's rows and a drafted window (kvl).
         pub const windowRows = kvl.windowRows;
@@ -115,19 +122,11 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             kv_share: @import("cuda_lanes_share.zig").NS(S).Decision = .cannot, // on: the host keeps prompts here
         };
         /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
-        pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
-            return bytes.deviceWeightBytes(gpa, io, dir);
-        }
-        pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
-            return bytes.placementWeightBytes(gpa, io, dir, world, rank, drafts);
-        }
-        pub fn drafterWeightBytes(_: std.mem.Allocator, _: std.Io, o: anytype) !u64 {
-            return if (o.drafts and o.drafter != null) dflash2.fixedBytes() else 0;
-        }
+        pub const deviceWeightBytes = bytes.deviceWeightBytes;
+        pub const placementWeightBytes = bytes.placementWeightBytes;
+        pub const drafterWeightBytes = bytes.drafterWeightBytes;
         pub const worlds = bytes.worlds; // refused by name before admission and open, which take no others
-        pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
-            return bytes.visionBytes(a, io, dir, rank, world);
-        }
+        pub const visionBytes = bytes.visionBytes;
         pub fn healthy(ptr: *anyopaque) bool {
             if (of(ptr).ranks) |r| return r.healthy();
             return true;
@@ -168,13 +167,15 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig").NS(S);
         const Ops = mtp.Ops(Tri);
-        const snaps = @import("cuda_lanes_snap.zig").NS(S).Snaps(Cuda);
+        const snaps = snapNS.Snaps(Cuda);
         const shares = @import("cuda_lanes_share.zig").NS(S).Share(Cuda);
         const logprobs = @import("cuda_lanes_logprobs.zig");
         const LogRow = logprobs.LogRow; // a token's log probability row
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
             context: usize,
+            /// One load-time choice shared by RAM sizing, snapshots and the learned disk tier.
+            snapshot_policy: snapNS.SnapshotPolicy = .full,
             engine: *prompt.Engine,
             device: ?cuda.abi.Device = null, // the load context's: the page pool's arena maps from pieces on it
             io: ?std.Io = null, // the load's: the arena's thread maps pieces ahead with it
@@ -565,6 +566,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         }
 
         test {
+            _ = snapNS;
             _ = @import("cuda_images_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);
             _ = @import("cuda_lanes_restore_test.zig").NS(S).Cases(Cuda, Cuda.open, snaps.restore, dropLane);
             _ = @import("cuda_lanes_admission_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);

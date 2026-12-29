@@ -3,6 +3,7 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const rows = @import("rows_store.zig");
 const fake = @import("rows_fake.zig");
+const select = @import("rows_select.zig");
 const t = std.testing;
 const a = t.allocator;
 const Rig = struct {
@@ -62,6 +63,30 @@ test "restore selection: loose tight and reduced budgets choose feasible prefixe
     x.store.disk = null;
     try t.expect(x.status().from == .none);
 }
+
+test "restore admission uses persistent blank size before allocating a disk snapshot" {
+    const FullBlank = struct {
+        fn bytes(ptr: *anyopaque, at: u32) u64 {
+            const family: *fake.Fake = @ptrCast(@alignCast(ptr));
+            return family.snapshots().vtable.bytes(ptr, at) + 1;
+        }
+    };
+    var x: Rig = .{};
+    x.init();
+    defer x.deinit();
+    try x.add(30, 20);
+    var disk_image = x.disk.img.*;
+    disk_image.blank_bytes = FullBlank.bytes;
+    x.disk.img = &disk_image;
+
+    const ram_bytes = x.bytes(30);
+    try t.expectEqual(ram_bytes + 1, x.disk.blankBytes(30));
+    x.store.budget = ram_bytes; // fits the RAM save estimate, not the full persistent restore image
+    try t.expect(rows.read.recall(&x.store, &x.prompt, @intCast(x.prompt.len), &.{}, &.{}, null) == null);
+    try t.expectEqual(@as(usize, 0), x.family.blanks);
+    try t.expectEqual(@as(u64, 0), x.disk.counts.reads);
+    try t.expectEqual(@as(u64, 0), x.disk.counts.failed);
+}
 test "restore selection: the greatest saved time beats the longest or cheapest file" {
     var x: Rig = .{};
     x.init();
@@ -100,6 +125,36 @@ test "restore selection: equal savings and unknown rates preserve deterministic 
         }
     }
 }
+
+test "restore selection skips disk snapshots without drafter state and keeps the nearest eligible one" {
+    var x: Rig = .{};
+    x.init();
+    defer x.deinit();
+    const Eligible = struct {
+        fn draftable(_: *anyopaque, at: u32) bool {
+            return at != 24;
+        }
+        fn representationAware(_: *anyopaque) bool {
+            return true;
+        }
+    };
+    var vtable = x.store.family.vtable.*;
+    vtable.disk_draftable = Eligible.draftable;
+    vtable.representation_aware = Eligible.representationAware;
+    x.store.family.vtable = &vtable;
+    x.store.draft_query = true;
+    x.disk.prefill_rate = 0;
+    try x.add(16, 10);
+    try x.add(24, 10); // target-only, although it is the longest prefix
+    try t.expectEqual(@as(u32, 16), x.status().disk);
+    x.store.draft_query = false;
+    try t.expectEqual(@as(u32, 24), x.status().disk);
+    const explicit_draft = select.chooseFor(&x.store, &x.prompt, &.{}, &.{}, null, true);
+    try t.expectEqual(@as(u32, 16), x.disk.states.items[explicit_draft.disk.?].at);
+    const explicit_plain = select.chooseFor(&x.store, &x.prompt, &.{}, &.{}, null, false);
+    try t.expectEqual(@as(u32, 24), x.disk.states.items[explicit_plain.disk.?].at);
+}
+
 test "restore selection: protected bytes and slots leave borrowers and fallback untouched" {
     var x: Rig = .{};
     x.init();

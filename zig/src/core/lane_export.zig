@@ -51,6 +51,9 @@ fn below(h: *const LaneHost, job: *Job, reuse: *lanes.stream.Reuse) void {
     const store = h.cache orelse return;
     const r = job.request;
     if (job.entry) |at_cut| store.release(at_cut); // first: a disk read may take its room, and the pass keeps it again
+    const previous_draft_query = store.draft_query;
+    store.draft_query = r.drafts;
+    defer store.draft_query = previous_draft_query;
     job.entry = lifetime.borrow(store, resumable(r), r.bornLen(), r.chunks, h.spans(r));
     const e = job.entry orelse return;
     reuse.saved = e.saved;

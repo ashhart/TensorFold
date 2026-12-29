@@ -26,6 +26,228 @@ test "ladder takes the largest powers-of-two positions under the history" {
     }
 }
 
+test "the 8K planner models a theoretical 1M Qwen4 ladder and its representations" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // This fixture supplies lookahead; it does not test runtime admission at 1M.
+    const prompt = try a.alloc(u32, 1_048_577);
+    @memset(prompt, 17);
+    const rules: pc.Rules = .{ .lookahead = 1, .chunk = 1536, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 1 << 32);
+    defer s.deinit();
+    s.most = 8;
+    s.draft_query = true;
+    const plan = try s.beginUser(a, prompt, 1_048_576, 0, 0, &.{}, &.{}, null, &.{});
+    const expected = [_]struct { at: u32, draftable: bool }{
+        .{ .at = 65_536, .draftable = true },
+        .{ .at = 131_072, .draftable = true },
+        .{ .at = 262_144, .draftable = false },
+        .{ .at = 524_288, .draftable = true },
+        .{ .at = 1_048_576, .draftable = true },
+    };
+    for (expected, plan.marks) |x, at| {
+        try std.testing.expectEqual(x.at, at);
+        // Mirror the representation rule for every planned checkpoint.
+        f.at = at;
+        f.draft_state = x.draftable;
+        try std.testing.expect(s.keepBorn(prompt, @intCast(prompt.len), at, null, &.{}, &.{}));
+        const entry = for (s.entries.items) |e| {
+            if (e.at == at) break e;
+        } else return error.MissingCheckpoint;
+        try std.testing.expectEqual(x.draftable, entry.draftable);
+    }
+    try std.testing.expectEqual(expected.len, plan.marks.len);
+
+    const query = prompt[0..300_001];
+    const drafted = s.findFor(query, &.{}, &.{}, true) orelse return error.MissingDraftCheckpoint;
+    const plain = s.findFor(query, &.{}, &.{}, false) orelse return error.MissingTargetCheckpoint;
+    try std.testing.expectEqual(@as(u32, 131_072), drafted.at);
+    try std.testing.expectEqual(@as(u32, 262_144), plain.at);
+}
+
+test "a 1M-token prompt cannot keep a 1M checkpoint with one token of lookahead" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 1_048_576);
+    @memset(prompt, 17);
+    const rules: pc.Rules = .{ .lookahead = 1, .chunk = 1536, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    var f: Fake = .{ .gpa = gpa };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 1 << 32);
+    defer s.deinit();
+    s.most = 8;
+    const plan = try s.beginUser(a, prompt, 1_048_576, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expect(std.mem.indexOfScalar(u32, plan.marks, 1_048_576) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u32, plan.marks, 524_288) != null);
+}
+
+test "ladder accounting keeps a borrowed target-only copy beside its full checkpoint" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 65);
+    @memset(prompt, 1);
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1, .intermediate = 8, .intermediate_most = 2, .intermediate_min = 8 };
+    var f: Fake = .{ .gpa = gpa, .draft_state = false, .full_extra_bytes = 100 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 700);
+    defer s.deinit();
+    s.most = 4;
+
+    f.at = 16;
+    try std.testing.expect(s.keepBorn(prompt, @intCast(prompt.len), 16, null, &.{}, &.{}));
+    const target = s.entries.items[0];
+    target.borrowers = 1;
+
+    f.draft_state = true;
+    s.draft_query = true;
+    try std.testing.expect(s.keepBorn(prompt, @intCast(prompt.len), 16, null, &.{}, &.{}));
+    const full = s.findFor(prompt[0..17], &.{}, &.{}, true) orelse return error.MissingFullCheckpoint;
+    full.borrowers = 1;
+    defer {
+        target.borrowers = 0;
+        full.borrowers = 0;
+    }
+    try std.testing.expectEqual(@as(usize, 2), s.entries.items.len);
+
+    const required = try a.dupe(u32, &.{ 16, 32 });
+    const planned = try im.add(&s, a, prompt, 0, 32, &.{}, &.{}, required, 32, s.family.vtable.bytes(s.family.ptr, 32), null);
+    try std.testing.expectEqualSlices(u32, &.{ 16, 32 }, planned.marks);
+    try std.testing.expectEqual(@as(?u32, null), planned.replacement);
+}
+
+test "ladder planning counts an incompatible borrowed image separately from its required full image" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 33);
+    @memset(prompt, 1);
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 1, .intermediate = 4, .intermediate_most = 2, .intermediate_min = 4 };
+    var f: Fake = .{ .gpa = gpa, .draft_state = false, .full_extra_bytes = 100 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 700);
+    defer s.deinit();
+    s.most = 4;
+
+    f.at = 4;
+    try std.testing.expect(s.keepBorn(prompt, @intCast(prompt.len), 4, null, &.{}, &.{}));
+    const borrowed = s.entries.items[0];
+    borrowed.borrowers = 1;
+
+    // Charge the target-only predecessor because another borrower keeps it live.
+    f.draft_state = true;
+    s.draft_query = true;
+    const marks = try a.dupe(u32, &.{ 4, 32 });
+    const planned = try im.add(&s, a, prompt, 0, 32, &.{}, &.{}, marks, 32, 0, borrowed);
+    try std.testing.expectEqualSlices(u32, &.{ 4, 32 }, planned.marks);
+    try std.testing.expectEqual(@as(?u32, null), planned.replacement);
+}
+
+test "a target-only endpoint yields the deepest fitting full rung, including when the endpoint exceeds budget" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 300_001);
+    @memset(prompt, 5);
+    const history: u32 = 300_000;
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    const full_at_128k: u64 = 100 + 131_072 + 100_000;
+
+    for ([_]u64{ 100 + history, full_at_128k }) |budget| {
+        var f: Fake = .{ .gpa = gpa, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+        var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, budget);
+        defer s.deinit();
+        s.most = 1;
+        s.draft_query = true;
+        const plan = try s.beginUser(a, prompt, history, 0, 0, &.{}, &.{}, null, &.{});
+        try std.testing.expect(std.mem.indexOfScalar(u32, plan.marks, 131_072) != null);
+        try std.testing.expect(std.mem.indexOfScalar(u32, plan.marks, 262_144) == null);
+        _ = f.pass(&s, prompt, plan);
+        const full = s.findFor(prompt, &.{}, &.{}, true) orelse return error.MissingFullCheckpoint;
+        try std.testing.expectEqual(@as(u32, 131_072), full.at);
+    }
+}
+
+test "a target-only shared cut does not take the only slot from a drafted replacement rung" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 300_001);
+    @memset(prompt, 5);
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    const budget: u64 = 300_100;
+    var f: Fake = .{ .gpa = gpa, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, budget);
+    defer s.deinit();
+    s.most = 1;
+    s.draft_query = true;
+
+    const plan = try s.beginUser(a, prompt, 300_000, 0, 0, &.{262_144}, &.{}, null, &.{});
+    try std.testing.expectEqualSlices(u32, &.{131_072}, plan.marks);
+    try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, plan));
+    const full = s.findFor(prompt, &.{}, &.{}, true) orelse return error.MissingFullCheckpoint;
+    try std.testing.expectEqual(@as(u32, 131_072), full.at);
+}
+
+test "guarded admission evicts an unrelated entry for the selected full replacement rung" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 300_001);
+    @memset(prompt, 5);
+    const other = [_]u32{ 99, 100 };
+    const history: u32 = 300_000;
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    const full_at_128k: u64 = 100 + 131_072 + 100_000;
+    var f: Fake = .{ .gpa = gpa, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, full_at_128k);
+    defer s.deinit();
+    s.most = 2;
+    f.at = 1;
+    try std.testing.expect(s.keepBorn(&other, 2, 1, null, &.{}, &.{}));
+    s.draft_query = true;
+    s.reservation_guard = .{ .ctx = &f, .needed = none };
+    defer s.reservation_guard = null;
+
+    const lookup = try s.lookupUser(a, prompt, @intCast(prompt.len), history, 0, 0, &.{}, &.{}, &.{});
+    try std.testing.expectEqual(@as(usize, 1), s.counts.evicted);
+    try std.testing.expectEqual(@as(usize, 0), s.entries.items.len);
+    try std.testing.expect(std.mem.indexOfScalar(u32, lookup.marks, 131_072) != null);
+    _ = f.pass(&s, prompt, .{ .marks = lookup.marks });
+    try std.testing.expectEqual(fresh(prompt), f.sum);
+    const resumed = try s.beginUser(a, prompt, history, 0, 0, &.{}, &.{}, null, &.{});
+    try std.testing.expectEqual(@as(u32, 131_072), resumed.from);
+}
+
+test "memory pressure does not reserve or evict for a selective replacement rung" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 300_001);
+    @memset(prompt, 5);
+    const other = [_]u32{ 99, 100 };
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    var f: Fake = .{ .gpa = gpa, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+    var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, 100 + 131_072 + 100_000);
+    defer s.deinit();
+    f.at = 1;
+    try std.testing.expect(s.keepBorn(&other, 2, 1, null, &.{}, &.{}));
+    s.hold = true;
+    s.draft_query = true;
+    const lookup = try s.lookupUser(a, prompt, @intCast(prompt.len), 300_000, 0, 0, &.{}, &.{}, &.{});
+    try std.testing.expectEqual(@as(usize, 0), lookup.marks.len);
+    try std.testing.expectEqual(@as(usize, 0), s.counts.evicted);
+    try std.testing.expectEqual(@as(usize, 1), s.entries.items.len);
+}
+
 test "a compacted long history resumes its longest ladder checkpoint exactly" {
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -129,6 +351,37 @@ test "ladder admission keeps the endpoint ahead of the checkpoints" {
         try std.testing.expect(s.held + s.spare() <= budget);
         try std.testing.expect(s.entries.items.len <= slots);
     };
+}
+
+test "a drafted query replaces a target-only endpoint with the nearest full checkpoint" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = try a.alloc(u32, 139_373);
+    @memset(prompt, 5);
+    const history: u32 = 139_372;
+    const rules: pc.Rules = .{ .lookahead = 1, .min_prompt = 0, .min_gap = 256, .intermediate = 8192, .intermediate_most = 4, .intermediate_min = 32_768 };
+    const full_checkpoint_bytes: u64 = 100 + 131_072 + 100_000;
+
+    for ([_]struct { drafted: bool, want: u32 }{
+        .{ .drafted = true, .want = 131_072 },
+        .{ .drafted = false, .want = history },
+    }) |case| {
+        var f: Fake = .{ .gpa = gpa, .full_extra_bytes = 100_000, .draftable_through = 131_072 };
+        var s = pc.Store.init(gpa, f.draftAwareSnapshots(), rules, full_checkpoint_bytes);
+        defer s.deinit();
+        s.most = 1;
+        s.draft_query = case.drafted;
+        const plan = try s.beginUser(a, prompt, history, 0, 0, &.{}, &.{}, null, &.{});
+        try std.testing.expectEqualSlices(u32, &.{case.want}, plan.marks);
+        if (case.drafted) {
+            try std.testing.expectEqual(fresh(prompt), f.pass(&s, prompt, plan));
+            const resumed = s.findFor(prompt, &.{}, &.{}, true) orelse return error.MissingFullCheckpoint;
+            try std.testing.expectEqual(@as(u32, 131_072), resumed.at);
+            try std.testing.expect(resumed.draftable);
+        }
+    }
 }
 
 test "a short prompt or a cache-off store plans no ladder" {

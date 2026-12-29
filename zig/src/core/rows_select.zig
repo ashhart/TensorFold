@@ -12,15 +12,23 @@ pub const Choice = struct {
 };
 
 pub fn choose(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry) Choice {
-    return chooseAt(s, prompt, starts, spans, have, null);
+    return chooseFor(s, prompt, starts, spans, have, s.draft_query);
+}
+
+pub fn chooseFor(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, drafted: bool) Choice {
+    return chooseAt(s, prompt, starts, spans, have, null, drafted);
 }
 
 /// A refused disk restore gets only the next-longest compatible, affordable state strictly below it.
 pub fn shorter(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: u32) Choice {
-    return chooseAt(s, prompt, starts, spans, have, before);
+    return chooseAt(s, prompt, starts, spans, have, before, s.draft_query);
 }
 
-fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: ?u32) Choice {
+pub fn shorterFor(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: u32, drafted: bool) Choice {
+    return chooseAt(s, prompt, starts, spans, have, before, drafted);
+}
+
+fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans: []const modes.Span, have: ?*pc.Entry, before: ?u32, drafted: bool) Choice {
     const r = s.disk orelse return .{};
     const room = capacity(s, r, prompt, have) orelse return .{};
     const from = if (have) |e| e.at else 0;
@@ -28,6 +36,7 @@ fn chooseAt(s: *const pc.Store, prompt: []const u32, starts: []const u32, spans:
     var best_saved: f64 = 0;
     for (r.states.items, 0..) |*state, i| {
         if (before) |at| if (state.at >= at) continue;
+        if (!s.diskDraftCompatibleFor(state.at, drafted)) continue;
         if (r.blankBytes(state.at) > room) continue;
         if (!r.matches(state, prompt, starts, spans)) continue;
         if (out.disk == null or state.at > r.states.items[out.disk.?].at) out.disk = i;

@@ -39,16 +39,19 @@ pub fn matches(s: *const pc.Store, e: *const pc.Entry) bool {
 
 /// Store operations run on one engine thread. A scoped query must not nest another image operation.
 pub fn lookupUser(s: *pc.Store, a: Allocator, prompt: []const u32, born: u32, history: u32, rewind: u32, user: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, images: []const Image) !pc.Lookup {
-    return lookupUserFrame(s, a, prompt, born, history, rewind, user, shared, starts, spans, images, 0);
+    return lookupUserFrame(s, a, prompt, born, history, rewind, user, shared, starts, spans, images, 0, false);
 }
 
-pub fn lookupUserFrame(s: *pc.Store, a: Allocator, prompt: []const u32, born: u32, history: u32, rewind: u32, user: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, images: []const Image, frame: u32) !pc.Lookup {
+pub fn lookupUserFrame(s: *pc.Store, a: Allocator, prompt: []const u32, born: u32, history: u32, rewind: u32, user: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, images: []const Image, frame: u32, drafted: bool) !pc.Lookup {
     std.debug.assert(s.image_query == null);
+    const previous_draft_query = s.draft_query;
     s.image_query = images;
     s.image_frame = frame;
+    s.draft_query = drafted;
     defer {
         s.image_query = null;
         s.image_frame = 0;
+        s.draft_query = previous_draft_query;
     }
     return s.lookupUser(a, prompt, born, history, rewind, user, shared, starts, spans);
 }
@@ -164,9 +167,9 @@ test "image collision lookup checks rewind, reservation and interior cuts with t
     s.rules.lookahead = 0;
     try t.expect(s.keepBornFrame(words, 12000, 1, null, &.{}, &.{}, &.{boundary}, 42));
     try t.expectEqual(@as(usize, 0), s.entries.items[0].images.len);
-    const frame_miss = try s.lookupUserFrame(a, words, 12000, 0, 0, 0, &.{}, &.{}, &.{}, &.{boundary}, 43);
+    const frame_miss = try s.lookupUserFrame(a, words, 12000, 0, 0, 0, &.{}, &.{}, &.{}, &.{boundary}, 43, false);
     try t.expect(frame_miss.entry == null); // equal compact words cannot hide a different pre-image frame
-    const frame_hit = try s.lookupUserFrame(a, words, 12000, 0, 0, 0, &.{}, &.{}, &.{}, &.{boundary}, 42);
+    const frame_hit = try s.lookupUserFrame(a, words, 12000, 0, 0, 0, &.{}, &.{}, &.{}, &.{boundary}, 42, false);
     try t.expectEqual(@as(u32, 1), frame_hit.entry.?.at);
     s.release(frame_hit.entry.?);
     try t.expect(s.image_query == null and s.image_frame == 0);

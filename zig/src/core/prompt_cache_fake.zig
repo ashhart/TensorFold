@@ -43,6 +43,9 @@ pub const Fake = struct {
     fail_write: bool = false,
     writes: usize = 0,
     fail_restore: bool = false,
+    draft_state: bool = true,
+    full_extra_bytes: u64 = 0,
+    draftable_through: ?u32 = null, // optional position-based representation boundary for ladder planner tests
     refuse_at: ?u32 = null, // a test's restore refusal for the state kept at this position
     live: usize = 0,
     spare_bytes: u64 = 0,
@@ -50,10 +53,14 @@ pub const Fake = struct {
     after_write: ?*const fn (ctx: *anyopaque) void = null, // a test's step once a learned payload is on disk
     after_ctx: *anyopaque = undefined,
 
-    pub const State = struct { at: u32, sum: u64 };
+    pub const State = struct { at: u32, sum: u64, draft_state: bool = true };
 
     pub fn snapshots(f: *Fake) Snapshots {
         return .{ .ptr = f, .vtable = &.{ .bytes = bytesFn, .save = saveFn, .restore = restoreFn, .drop = dropFn } };
+    }
+    /// Snapshot family that models target-only and full-drafter representations for MTP cache tests.
+    pub fn draftAwareSnapshots(f: *Fake) Snapshots {
+        return .{ .ptr = f, .vtable = &.{ .bytes = bytesFn, .save = saveFn, .restore = restoreFn, .drop = dropFn, .draftable = draftableFn, .draftable_at = draftableAtFn, .representation_aware = representationAwareFn } };
     }
     /// With learned states on disk: a state's position and sum in one file.
     pub fn learned(f: *Fake) Snapshots {
@@ -127,6 +134,7 @@ pub const Fake = struct {
         defer _ = platform.c.close(fd);
         const st = try f.gpa.create(State);
         errdefer f.gpa.destroy(st);
+        st.* = .{ .at = at, .sum = 0, .draft_state = false };
         if (!imprint.readAt(fd, std.mem.asBytes(st), 0) or st.at != at) return error.ReadFailed;
         f.live += 1;
         return st;
@@ -163,8 +171,22 @@ pub const Fake = struct {
     fn of(ptr: *anyopaque) *Fake {
         return @ptrCast(@alignCast(ptr));
     }
-    fn bytesFn(_: *anyopaque, at: u32) u64 {
-        return 100 + at;
+    fn bytesFn(ptr: *anyopaque, at: u32) u64 {
+        const f = of(ptr);
+        const draftable = f.draft_state and (f.draftable_through == null or at <= f.draftable_through.?);
+        return 100 + at + (if (draftable) f.full_extra_bytes else 0);
+    }
+    fn draftableFn(ptr: *anyopaque, saved: Saved) bool {
+        const f = of(ptr);
+        const st: *State = @ptrCast(@alignCast(saved));
+        return st.draft_state and (f.draftable_through == null or st.at <= f.draftable_through.?);
+    }
+    fn draftableAtFn(ptr: *anyopaque, at: u32, _: bool) bool {
+        const f = of(ptr);
+        return f.draft_state and (f.draftable_through == null or at <= f.draftable_through.?);
+    }
+    fn representationAwareFn(_: *anyopaque) bool {
+        return true;
     }
     fn saveFn(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!Saved {
         const f = of(ptr);
@@ -176,7 +198,7 @@ pub const Fake = struct {
         if (f.fail_save) return error.CopyFailed;
         if (at != f.at) return error.NotAtMark;
         const st = try f.gpa.create(State);
-        st.* = .{ .at = f.at, .sum = f.sum };
+        st.* = .{ .at = f.at, .sum = f.sum, .draft_state = f.draft_state };
         f.live += 1;
         if (f.peer) |p| {
             p.held += 100 + at;
@@ -203,7 +225,7 @@ pub const Fake = struct {
 
     /// A prompt pass from `plan.from`, keeping at each mark; returns the sum a fresh pass would give.
     pub fn pass(f: *Fake, s: *Store, prompt: []const u32, plan: Plan) u64 {
-        if (plan.from == 0) f.* = .{ .gpa = f.gpa, .fail_save = f.fail_save, .fail_restore = f.fail_restore, .fail_write = f.fail_write, .writes = f.writes, .live = f.live, .spare_bytes = f.spare_bytes, .peer = f.peer };
+        if (plan.from == 0) f.* = .{ .gpa = f.gpa, .fail_save = f.fail_save, .fail_restore = f.fail_restore, .draft_state = f.draft_state, .full_extra_bytes = f.full_extra_bytes, .draftable_through = f.draftable_through, .fail_write = f.fail_write, .writes = f.writes, .live = f.live, .spare_bytes = f.spare_bytes, .peer = f.peer };
         if (f.peer) |p| p.in_pass = true;
         defer if (f.peer) |p| {
             p.in_pass = false;
