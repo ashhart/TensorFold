@@ -16,6 +16,7 @@ pub const verify_sink = @import("environment_verify_sink.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");
 pub const folder_lock = @import("folder_lock.zig");
+pub const plan_cpu = @import("plan_cpu.zig");
 /// Original-span matching through arbitrarily nested percent encoding.
 pub const credential = @import("credential.zig");
 /// The rank group's key and the proof every rank connection makes before its first protocol byte.

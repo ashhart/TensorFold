@@ -5,6 +5,7 @@ const sock = @import("sock.zig");
 const builtin = @import("builtin");
 const config = @import("config.zig");
 const linux = std.os.linux;
+const plan_cpu = @import("sys").plan_cpu;
 
 pub const max_ranks = 64;
 
@@ -250,11 +251,13 @@ pub const PlanLink = struct {
                 return;
             },
         };
+        const before = plan_cpu.allowed();
         pinTo(cpu) catch |e| {
             log.warn("[tensorfold] tp: TF_TP_PLAN_PIN: CPU {d} refused ({t}); the plan thread stays unpinned", .{ cpu, e });
             return;
         };
         pinned_cpu.store(@intCast(cpu), .release);
+        plan_cpu.current = .{ .cpu = cpu, .before = before, .proxy = p.avoid };
         log.info("[tensorfold] tp: plan link rank {d} pinned to CPU {d}", .{ p.rank, cpu });
     }
 
@@ -286,7 +289,7 @@ pub fn bestCpu(avoid: ?u32) ?u32 {
         while (bits != 0) : (bits &= bits - 1) {
             const cpu: u32 = @intCast(wi * @bitSizeOf(usize) + @ctz(bits));
             if (avoid == cpu) continue;
-            const c = capacity(cpu) orelse continue;
+            const c = plan_cpu.capacity(cpu) orelse continue;
             low_cap = @min(low_cap, c);
             if (best == null or c > best_cap) {
                 best = cpu;
@@ -297,17 +300,42 @@ pub fn bestCpu(avoid: ?u32) ?u32 {
     return if (best != null and best_cap > low_cap) best else null;
 }
 
-fn capacity(cpu: u32) ?u32 {
-    var pb: [64]u8 = undefined;
-    const path = std.fmt.bufPrintSentinel(&pb, "/sys/devices/system/cpu/cpu{d}/cpu_capacity", .{cpu}, 0) catch return null;
-    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd);
-    var b: [16]u8 = undefined;
-    const n = linux.read(fd, &b, b.len);
-    if (linux.errno(n) != .SUCCESS) return null;
-    return std.fmt.parseInt(u32, std.mem.trim(u8, b[0..n], " \n"), 10) catch null;
+test "a thread started by the pinned plan thread leaves its CPU" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const Pair = struct {
+        cpu: u32,
+        inherited: linux.cpu_set_t = undefined,
+        after: linux.cpu_set_t = undefined,
+        left: bool = false,
+        fn child(s: *@This(), pin: ?plan_cpu.Pin) void {
+            s.inherited = plan_cpu.allowed();
+            s.left = plan_cpu.leave(pin);
+            s.after = plan_cpu.allowed();
+        }
+        fn planThread(s: *@This()) void {
+            var p = PlanLink.init(0, 1, @splat(-1));
+            p.pin = .{ .cpu = s.cpu };
+            p.pinOnce();
+            const t = std.Thread.spawn(.{}, child, .{ s, plan_cpu.current }) catch return;
+            t.join();
+        }
+    };
+    var one: linux.cpu_set_t = @splat(0);
+    var n: usize = 0;
+    var s: Pair = .{ .cpu = 0 };
+    for (plan_cpu.allowed(), 0..) |word, wi| {
+        n += @popCount(word);
+        if (word == 0) continue;
+        one = @splat(0);
+        one[wi] = @as(usize, 1) << @intCast(@ctz(word));
+        s.cpu = @intCast(wi * @bitSizeOf(usize) + @ctz(word));
+    }
+    if (n < 2) return error.SkipZigTest;
+    const t = try std.Thread.spawn(.{}, Pair.planThread, .{&s});
+    t.join();
+    try std.testing.expectEqual(one, s.inherited);
+    try std.testing.expect(s.left);
+    for (one, s.after) |a, b| try std.testing.expectEqual(@as(usize, 0), a & b);
 }
 
 test "plans arrive whole and in order; a closed rank 0 ends the follower" {

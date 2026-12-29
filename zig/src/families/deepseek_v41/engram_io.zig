@@ -189,7 +189,7 @@ pub fn startPool(r: *Rows, n: u32) !void {
     }
     r.pool = p;
     for (p.threads) |*t| {
-        t.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, worker, .{r});
+        t.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, worker, .{ r, @import("sys").plan_cpu.current });
         made += 1;
     }
 }
@@ -209,7 +209,8 @@ pub fn stopPool(r: *Rows) void {
 }
 
 /// A reader thread: extents off the queue until `stop` (the queue drained first).
-pub fn worker(r: *Rows) void {
+pub fn worker(r: *Rows, pin: ?@import("sys").plan_cpu.Pin) void {
+    _ = @import("sys").plan_cpu.leave(pin);
     const p = r.pool.?;
     while (true) {
         p.lock();

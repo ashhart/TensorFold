@@ -125,7 +125,7 @@ pub const Gate = struct {
         g.stats.prof = try @import("sys").environment.read(bool, "TF_DSV41_WIN_PROF", false);
         if (mem.ctl.len < ctl_n or mem.staging.len < 2 * layers.len * s.rows * cols) return error.BadEngramGate;
         @memset(mem.ctl, 0);
-        g.thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, loop, .{g});
+        g.thread = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, loop, .{ g, @import("sys").plan_cpu.current });
         return g;
     }
 
@@ -322,7 +322,8 @@ pub const Gate = struct {
 
     // -- the worker ------------------------------------------------------------------------------------------------
 
-    fn loop(g: *Gate) void {
+    fn loop(g: *Gate, pin: ?@import("sys").plan_cpu.Pin) void {
+        if (@import("sys").plan_cpu.leave(pin)) log.info("engram gate: rank {d}'s reader left the plan thread's CPU", .{g.rank});
         while (true) {
             _ = std.c.pthread_mutex_lock(&g.mu);
             while (g.jobs.items.len == 0 and !g.stop) _ = std.c.pthread_cond_wait(&g.work, &g.mu);
