@@ -21,6 +21,7 @@ pub fn steps(b: *std.Build) void {
             b.step("compile-dsv41-forward", "Emit Linux forward, graphs and prefill bodies").dependOn(&check.step);
         } else {
             const fwd_step = b.step("test-dsv41-forward", "Host forward and prompt plan checks");
+            @import("fast_sampling_host.zig").host(b, fwd_step);
             _ = @import("shard_helper.zig").attach(b, fwd_step, check, 4);
         }
     }

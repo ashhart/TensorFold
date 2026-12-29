@@ -3,6 +3,7 @@ const std = @import("std");
 const Rule = @import("environment.zig").Rule;
 
 pub const rules = [_]Rule{
+    .{ .name = "TF_DSV41_CHOOSE", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "par" }, .word_values = &.{ 0, 0, 1 }, .fold = true, .trim = " \t", .forms = "0 or off, or par" },
     .{ .name = "TF_DS_NON_BOS_GUARD", .scope = .dsv41, .kind = .flag, .empty_default_only = true, .forms = "0 or 1 (default 0; 1214 position-based routing guard)" },
     .{ .name = "TF_DSV41_PREPARED_ONLY", .scope = .dsv41, .kind = .flag, .forms = "0 or 1 (default 0; 1 requires verified prepared images without a checkpoint)" },
     .{ .name = "TF_DSV41_PREPARED_KEY", .scope = .dsv41, .kind = .path, .blank_default = false, .forms = "a 64-digit hexadecimal prepared folder key" },

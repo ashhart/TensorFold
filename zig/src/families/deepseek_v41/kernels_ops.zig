@@ -58,11 +58,10 @@ pub const Functions = struct {
     pick_merge: ?cuda.Function = null,
     /// glue.cu's DSpark statics from the device pick (the speculative pass's device start); optional, as ds_cands
     ds_stage: ?cuda.Function = null,
-    /// glue.cu's row-window accept and several-slot statics (the slot passes' device start); optional
-    ds_accept_rows: ?cuda.Function = null,
+    ds_accept_rows: ?cuda.Function = null, // Optional row-window acceptance.
     ds_stage_rows: ?cuda.Function = null,
-    /// glue.cu's device keyed choice (vsample.choose; the sampled rounds' device start); optional
-    vs_choose: ?cuda.Function = null,
+    vs_choose: ?cuda.Function = null, // Optional device choice for sampled rounds.
+    vs_choose_par: ?cuda.Function = null,
     engram_fuse_dec: ?cuda.Function = null,
     pfglue: [pfglue.syms.len]cuda.Function, // pfglue.syms order
 
@@ -128,6 +127,7 @@ pub const Functions = struct {
         f.ds_stage = m_glue.function(glue.ds_stage_sym) catch null;
         f.ds_accept_rows = m_glue.function(glue.ds_accept_rows_sym) catch null;
         f.ds_stage_rows = m_glue.function(glue.ds_stage_rows_sym) catch null;
+        f.vs_choose_par = m_glue.function("dsv41_vs_choose_par") catch null;
         f.vs_choose = m_glue.function(glue.vs_choose_sym) catch null;
         f.engram_fuse_dec = m_glue.function("dsv41_engram_fuse_dec") catch null;
         inline for (pfglue.syms, 0..) |name, i| f.pfglue[i] = try m_pfglue.function(name);

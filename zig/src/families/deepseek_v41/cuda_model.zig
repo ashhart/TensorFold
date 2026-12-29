@@ -188,6 +188,8 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        const parallel_choice = try @import("sys").environment.read(u8, "TF_DSV41_CHOOSE", 0) == 1;
+        if (parallel_choice) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DSV41_CHOOSE=par", .{m.tcfg.family_settings});
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();
@@ -196,6 +198,12 @@ pub const Model = struct {
         keep_owner = true;
         m.stream = try cuda.Stream.init(&m.driver, true);
         m.kernels = try dk.Kernels.load(&m.ctx);
+        if (parallel_choice) {
+            m.kernels.ops.vs_choose = m.kernels.ops.vs_choose_par orelse {
+                std.log.err("TF_DSV41_CHOOSE=par requires dsv41_vs_choose_par in dsv41_glue", .{});
+                return error.NoChoosePar;
+            };
+        }
         // TF_TP_KERNEL_IMAGE: the mailbox / RoCE kernels (TF_COMM_BACKEND=roce: the hybrid); unset: NCCL alone
         const image: []const u8 = if (@import("sys").environment.Process.get(.{}, "TF_TP_KERNEL_IMAGE")) |p|
             try cwd.readFileAllocOptions(io, p, a, .limited(1 << 26), .@"16", null)

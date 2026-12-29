@@ -384,6 +384,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_CALIB_SHAPE` | tool, test | other |
 | `TF_DSV41_CALIB_STAT` | tool, test | other |
 | `TF_DSV41_CALIB_WARM` | tool, test | other |
+| `TF_DSV41_CHOOSE` | tool, test | other |
 | `TF_DSV41_CODE_ACCEPT` | tool, test | other |
 | `TF_DSV41_COEF_LATE` | tool, test | other |
 | `TF_DSV41_CONTEXT` | tool, test | other |
