@@ -10,4 +10,5 @@ pub export fn fitqContractCompile() void {
     const queue = device.queue() catch return;
     defer queue.deinit();
     @import("metal_fitq.zig").run(std.heap.page_allocator, device, queue, null) catch return;
+    @import("metal_fitq2_moe.zig").run(std.heap.page_allocator, device, queue, null) catch return;
 }
