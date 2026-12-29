@@ -268,7 +268,7 @@ test "GLM-5.4 config: a stream is charged every byte its state takes, its second
     e.mtp = false;
     e.has_drafter = false;
     for ([_]u32{ 0, 2 }) |body| {
-        const c: config.Config = .{ .loop = .{ .prelude = 1, .body = body } };
+        const c: config.Config = .{ .layers = layers.len, .loop = .{ .prelude = 1, .body = body } };
         e.w = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 2), .layers = &layers };
         Fake.taken = 0;
         var q = try seq(&e);

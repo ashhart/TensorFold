@@ -266,7 +266,7 @@ test "GLM snapshots: TF_GLM_KEPT_SLOT defaults on, parses strictly and every ran
     try t.expectEqual(ranks.Mismatch{ .field = .kept_slot, .rank = 1 }, ranks.mismatch(&all).?);
 }
 
-test "GLM-5.4: a plan carries each looped layer's second keys, 127 rows of them, from where the ring has them" {
+test "GLM-5.4 config: a plan carries each looped layer's second keys, 127 rows of them, from where the ring has them" {
     var d = Fake.driver();
     var layers: [4]weights.Layer = undefined;
     for (&layers) |*l| l.mixer = .{ .mla = undefined };
@@ -297,4 +297,23 @@ test "GLM-5.4: a plan carries each looped layer's second keys, 127 rows of them,
     const split = try layout.Plan.residentFor(&st, &w.config, 2300, null, 0, st.cur);
     try t.expectEqual(back.parts[back.count - 2], split.small.parts[split.small.count - 2]);
     try t.expectEqual(back.len, split.small.len + split.latent.len);
+}
+
+test "GLM-5.4 config: a cut model (TF_GLM_LAYERS) never runs the second cycle, so its state holds no second keys and still keeps" {
+    var d = Fake.driver();
+    var layers: [4]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .mla = undefined };
+    var w: weights.Weights = undefined;
+    w.config = .{ .layers = 4, .rope = 64, .kpool = 1, .dsa = true, .loop = .{ .prelude = 1, .body = 2, .coda = 1 } };
+    w.share = try shard.Share.of(&w.config, 0, 1);
+    for ([_]usize{ 1, 2, 3 }) |held| { // before the loop, inside it, and at its first cycle's end
+        w.layers = layers[0..held];
+        var st = try state.State.init(t.allocator, &d, &w, 4096);
+        defer st.deinit();
+        try t.expect(st.loop == null);
+        const plan = try layout.Plan.withHalf(&st, &w.config, 2300, null, 0, null);
+        var c = w.config;
+        c.loop = .{};
+        try t.expectEqual((try layout.Plan.withHalf(&st, &c, 2300, null, 0, null)).len, plan.len);
+    }
 }

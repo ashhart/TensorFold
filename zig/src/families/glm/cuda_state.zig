@@ -109,7 +109,7 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
         const k: usize = @intFromBool(shape.pooled(j)) * keep;
         try sizes.appendSlice(gpa, &.{ rows * keep * lc_bytes, k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
     }
-    try sizes.append(gpa, loop_mod.Keys.bytes(c)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
+    try sizes.append(gpa, loop_mod.Keys.bytes(c, w.layers.len)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
     if (table) |t| try sizes.append(gpa, t * 4);
     if (table) |t| if (ltable) try sizes.append(gpa, t * 4);
@@ -471,7 +471,7 @@ pub const State = struct {
             st.capacity = 0; // no rows until a stream's pages are mapped
             st.place(w, q);
         }
-        st.loop = loop_mod.Keys.init(d, c, p[12 + 4 * nd]);
+        st.loop = loop_mod.Keys.init(d, c, w.layers.len, p[12 + 4 * nd]);
         return st;
     }
 
