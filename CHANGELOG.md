@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **FITQ2 Metal Apex GEMV & 4-SG lookahead split-K reduce:** Speed up FITQ2 Metal GEMV and split-K reduction while preserving the exact base split-K schedule and 0-ULP output parity across all 16 codes.
+
 - **Metal parallel KV snapshots & buffer recycling:** Split large Metal KV snapshot saves/restores across up to 8 CPU workers with buffer recycling and zero-copy in-place DeepSeek-V4.1 slot reuse.
 
 - glm cuda: recheck malformed DFlash candidate IDs before selection (#12404). Thanks to @volfco.
