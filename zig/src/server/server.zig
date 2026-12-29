@@ -181,10 +181,20 @@ pub const Server = struct {
         return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base; // System One only
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
+        return initWithCacheKey(gpa, io, engine, text, config, keys, null);
+    }
+
+    /// Keeps startup off the scripted request entropy source in fixed-key tests.
+    pub fn initForTest(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store, cache_key: @import("ids.zig").Key) !*Server {
+        if (!@import("builtin").is_test) @compileError("initForTest is test-only");
+        return initWithCacheKey(gpa, io, engine, text, config, keys, cache_key);
+    }
+
+    fn initWithCacheKey(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store, cache_key: ?@import("ids.zig").Key) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated
         const tool_ids = if (config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
-        const cache_handle_key = try @import("ids.zig").Key.random(io);
+        const cache_handle_key = cache_key orelse try @import("ids.zig").Key.random(io);
         var slide = try slide_graph.Graph.open(gpa, io, config.slide_graph);
         errdefer slide.deinit();
         const srv = try gpa.create(Server);
