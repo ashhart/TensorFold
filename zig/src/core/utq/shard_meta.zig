@@ -70,15 +70,18 @@ pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
 const AuxKind = @import("auxiliary.zig").Kind;
 
 /// Checks shard feature identifiers against the supported core features and allowed auxiliary set.
-pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !void {
+pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !bool {
+    var per_expert = false;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return error.UnsupportedRequiredFeature;
     if (parsed != .array) return error.UnsupportedRequiredFeature;
     for (parsed.array.items) |item| {
         if (item != .string) return error.UnsupportedRequiredFeature;
+        if (std.mem.eql(u8, item.string, "per_expert_bpw")) per_expert = true;
         if (fmt.isKnownFeature(item.string)) continue;
         const kind = std.meta.stringToEnum(AuxKind, item.string) orelse return error.UnsupportedRequiredFeature;
         if (!allowed.contains(kind)) return error.UnsupportedRequiredFeature;
     }
+    return per_expert;
 }
 
 /// Parses shard JSON metadata maps with strict integer typing inside `codebook_map_json` and `bpw_x2_map_json`.

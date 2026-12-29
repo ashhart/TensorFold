@@ -477,7 +477,7 @@ pub const PrefillRowInvCase = struct {
     pub fn replaced(self: *PrefillRowInvCase) ![]const u8 {
         const w = self.weight();
         for (0..self.shape.rows) |row| {
-            try self.kernels.launchPrefillBf16(self.rig.s, w.codebook, w.bpw_x2, w.words, w.scales, self.x_ptr + row * self.shape.k * 2, 0, 0, w.lut_i8, w.n, w.k, 1, self.base_ptr + row * self.shape.n * 2, 1);
+            try self.kernels.launchPrefillBf16(self.rig.s, w.codebook, w.bpw_x2, w.words, w.scales, self.x_ptr + row * self.shape.k * 2, 0, 0, w.lut_i8, w.n, w.k, 1, self.base_ptr + row * self.shape.n * 2, 1, 0, 0);
         }
         try self.rig.s.synchronize();
         return self.rig.bytes(self.base_ptr, self.out_len);

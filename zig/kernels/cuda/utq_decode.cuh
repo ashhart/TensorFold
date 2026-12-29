@@ -20,7 +20,9 @@ __device__ __forceinline__ void utq_decode_sk_impl(
     int K,
     int n_groups,
     int B_actual,
-    int split_k) {
+    int split_k,
+    const uint8_t* __restrict__ e_rate_cb,
+    const uint64_t* __restrict__ e_word_off) {
     constexpr uint32_t LUT_SZ = (CB_ID == 0u) ? 128u : ((CB_ID == 1u) ? 512u : 1024u);
     constexpr uint32_t SHIFT = (CB_ID == 0u) ? 25u : ((CB_ID == 1u) ? 23u : 22u);
     constexpr uint32_t nwords = 4u * BPW_X2;
@@ -30,6 +32,9 @@ __device__ __forceinline__ void utq_decode_sk_impl(
     const int sk = blockIdx.z;
     const int n_rt = N >> 5;
     if (rt >= n_rt || g >= n_groups) return;
+    const uint32_t e = expert_ids ? expert_ids[g] : static_cast<uint32_t>(g);
+    constexpr uint8_t expected = static_cast<uint8_t>((CB_ID << 4) | BPW_X2);
+    if (e_rate_cb && e_rate_cb[e] != expected) return;
 
     alignas(16) __shared__ float s_lut[LUT_SZ];
     alignas(16) __shared__ float s_warp_acc[4][B_TOK][32];
@@ -44,7 +49,6 @@ __device__ __forceinline__ void utq_decode_sk_impl(
     }
     __syncthreads();
 
-    const uint32_t e = expert_ids ? expert_ids[g] : static_cast<uint32_t>(g);
     const int n_cb = K >> 3;
     const int sk_tot = (split_k > 1) ? split_k : 1;
     const int cb_per = (n_cb + sk_tot - 1) / sk_tot;
@@ -62,7 +66,9 @@ __device__ __forceinline__ void utq_decode_sk_impl(
 
     if (w_cb0 < w_cb1) {
         const UtqLaneRingPlan<BPW_X2> plan(lane);
-        const uint32_t* w_base = words_all + (static_cast<size_t>(e) * n_rt + rt) * static_cast<size_t>(n_cb) * nwords;
+        const uint32_t* w_base = e_rate_cb
+            ? words_all + e_word_off[e] + static_cast<size_t>(rt) * n_cb * nwords
+            : words_all + (static_cast<size_t>(e) * n_rt + rt) * static_cast<size_t>(n_cb) * nwords;
         const __nv_bfloat16* x_g = X_rot_bf16 + static_cast<size_t>(g) * B_actual * K;
         const bool load_lo = (lane < nwords);
         const bool load_hi = (nwords > 32u) && (lane + 32u < nwords);

@@ -16,8 +16,12 @@ pub fn Store(comptime utq: type) type {
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, d: *const Driver) !Self {
             var cp = try utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false });
             defer cp.deinit();
+            return loadPlan(a, io, dir, d, &cp);
+        }
+
+        pub fn loadPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, d: *const Driver, cp: *const utq.plan.CheckpointPlan) !Self {
             try utq.luts.verifyCanonical();
-            const bytes = try std.math.add(usize, std.math.cast(usize, cp.budget.trellis_bytes) orelse return error.Overflow, utq.luts.canonical_blob.len);
+            const bytes = try cp.deviceTrellisBytes();
             var store: Self = .{ .arena = .init(a) };
             errdefer store.deinit();
             const data = try Buffer.alloc(d, bytes);
@@ -31,7 +35,7 @@ pub fn Store(comptime utq: type) type {
             for (cp.shards) |rel| {
                 var ranges: std.ArrayList(Range) = .empty;
                 defer ranges.deinit(a);
-                try store.indexShard(a, &cp, rel, data.ptr, &cursor, &ranges);
+                try store.indexShard(a, cp, rel, data.ptr, &cursor, &ranges);
                 if (ranges.items.len == 0) continue;
                 const path = try utq.paths.resolveContainedRegularFile(a, io, root, dir, rel);
                 defer a.free(path);
@@ -47,7 +51,7 @@ pub fn Store(comptime utq: type) type {
                     }
                 }
             }
-            if (cursor != bytes or store.weights.count() != cp.trellis.count()) return error.UtqPlacementMismatch;
+            if (cursor != bytes) return error.UtqPlacementMismatch;
             return store;
         }
 
@@ -64,15 +68,36 @@ pub fn Store(comptime utq: type) type {
             defer signs.deinit(a);
             const mem = self.arena.allocator();
             for (cp.trellis.values()) |t| {
+                if (t.kind == .embedding) continue;
                 if (!std.mem.eql(u8, rel, t.shard_rel)) continue;
-                const rate = t.rate.uniform;
-                _ = uc.pairIndex(rate.codebook, rate.bpw_x2) orelse return error.InvalidRateCodebook;
+                const rate = try t.expertPair(0);
+                const bit = utq.plan.pairBit(rate.codebook, rate.bpw_x2) orelse return error.InvalidRateCodebook;
+                var mask = @as(u32, 1) << bit;
+                var offsets: u64 = 0;
+                var pairs: u64 = 0;
+                if (t.rate == .per_expert) {
+                    const r = t.rate.per_expert;
+                    mask = r.pair_mask;
+                    offsets = base + cursor.*;
+                    pairs = offsets + t.experts * @sizeOf(u64);
+                    if (self.data) |data| {
+                        const codes = try a.alloc(u8, t.experts);
+                        defer a.free(codes);
+                        for (codes, r.bpw_x2, r.codebook) |*dst, bpw, cb| dst.* = (@backingInt(cb) << 4) | bpw;
+                        try data.upload(cursor.*, std.mem.sliceAsBytes(r.word_offsets));
+                        try data.upload(@intCast(pairs - base), codes);
+                    }
+                    cursor.* = try std.math.add(usize, cursor.*, @intCast(try t.tableBytes()));
+                }
                 if (t.nPad() > std.math.maxInt(i32) or t.kPad() > std.math.maxInt(i32) or
                     t.experts > std.math.maxInt(u32) or t.kPad() % 128 != 0) return error.InvalidUtqShape;
                 const su = try signs.getOrPut(a, t.signs_name);
                 if (!su.found_existing) su.value_ptr.* = try reserve(a, ranges, cursor, t.signs_off, t.signs_bytes);
                 const name = try mem.dupe(u8, utq.plan.canonicalPrefix(t.prefix));
                 try self.weights.putNoClobber(mem, name, .{ .kind = t.kind, .weight = .{
+                    .e_word_off = offsets,
+                    .e_rate_cb = pairs,
+                    .pair_mask = mask,
                     .words = base + try reserve(a, ranges, cursor, t.words_off, t.words_bytes),
                     .scales = base + try reserve(a, ranges, cursor, t.scales_off, t.scales_bytes),
                     .signs = base + su.value_ptr.*,
@@ -97,7 +122,7 @@ pub fn Store(comptime utq: type) type {
             var ranges: std.ArrayList(Range) = .empty;
             defer ranges.deinit(a);
             for (cp.shards) |rel| try store.indexShard(a, cp, rel, 0, &cursor, &ranges);
-            if (cursor - utq.luts.canonical_blob.len != cp.budget.trellis_bytes or store.weights.count() != cp.trellis.count())
+            if (cursor != try cp.deviceTrellisBytes())
                 return error.UtqPlacementMismatch;
             return store;
         }

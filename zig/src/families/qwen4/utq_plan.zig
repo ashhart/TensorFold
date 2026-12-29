@@ -140,7 +140,7 @@ fn resolveEmbedSource(cp: *const utq.plan.CheckpointPlan, shape: ModelShape) Err
     var count: usize = 0;
 
     if (cp.getTrellis("embed_tokens")) |te| {
-        if (te.kind != .embedding or te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) {
+        if (te.kind != .embedding or te.rate != .uniform or te.tied_weights == true or te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) {
             return error.InvalidEmbedShape;
         }
         found = .utq_trellis;
@@ -280,8 +280,11 @@ pub fn admitQwen4(
         const bytes = te.uniquePackedBytes() catch return error.Overflow;
         if (isNonTextTensor(key)) {
             excluded_bytes = std.math.add(u64, excluded_bytes, bytes) catch return error.Overflow;
+        } else if (te.kind == .embedding) {
+            host_mapped_bytes = std.math.add(u64, host_mapped_bytes, bytes) catch return error.Overflow;
         } else {
-            gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, bytes) catch return error.Overflow;
+            const device_bytes = te.deviceBytes() catch return error.Overflow;
+            gpu_weight_bytes = std.math.add(u64, gpu_weight_bytes, device_bytes) catch return error.Overflow;
         }
     }
 
@@ -311,11 +314,6 @@ pub fn admitQwen4(
         }
     }
 
-    const embed_mat_bytes: u64 = if (embed_src == .utq_trellis and shape.ple_count > 0)
-        std.math.mul(u64, std.math.mul(u64, shape.vocab, shape.hidden) catch return error.Overflow, 2) catch return error.Overflow
-    else
-        0;
-
     const row_w = std.math.mul(u64, max_batch_rows, shape.hidden) catch return error.Overflow;
     const rot_bytes = std.math.mul(u64, row_w, 2) catch return error.Overflow;
     const moe_rows = std.math.mul(u64, max_batch_rows, @max(shape.top_k, 1)) catch return error.Overflow;
@@ -328,8 +326,7 @@ pub fn admitQwen4(
     const kv_per_stream = std.math.mul(u64, kv_per_layer, shape.layers) catch return error.Overflow;
     const kv_state_bytes = std.math.mul(u64, kv_per_stream, shape.streams) catch return error.Overflow;
 
-    const w_plus_em = std.math.add(u64, gpu_weight_bytes, embed_mat_bytes) catch return error.Overflow;
-    const total_budget = std.math.add(u64, std.math.add(u64, w_plus_em, workspace_bytes) catch return error.Overflow, kv_state_bytes) catch return error.Overflow;
+    const total_budget = std.math.add(u64, std.math.add(u64, gpu_weight_bytes, workspace_bytes) catch return error.Overflow, kv_state_bytes) catch return error.Overflow;
 
     return .{
         .embed_source = embed_src,
@@ -339,7 +336,7 @@ pub fn admitQwen4(
         .weight_bytes = gpu_weight_bytes,
         .host_mapped_bytes = host_mapped_bytes,
         .excluded_non_text_bytes = excluded_bytes,
-        .embed_materialized_bytes = embed_mat_bytes,
+        .embed_materialized_bytes = 0,
         .workspace_bytes = workspace_bytes,
         .kv_state_bytes = kv_state_bytes,
         .total_budget_bytes = total_budget,

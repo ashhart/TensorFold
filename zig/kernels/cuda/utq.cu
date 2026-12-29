@@ -265,8 +265,9 @@ extern "C" __global__ void __launch_bounds__(256) utq_splitk_reduce_swiglu_bf16(
 #define DEF_UTQ_CUDA_PAIR(CB, R) \
 extern "C" __global__ void __launch_bounds__(128) utq_dec_sk_cb##CB##_r##R##_b1( \
     const uint32_t* w, const float* sr, const __nv_bfloat16* x, const uint32_t* eids, \
-    float* y, const int8_t* lut, int N, int K, int ng, int ba, int sk) { \
-    utq_decode_sk_impl<CB##u, R##u, 1>(w, sr, x, eids, y, lut, N, K, ng, ba, sk); \
+    float* y, const int8_t* lut, int N, int K, int ng, int ba, int sk, \
+    const uint8_t* __restrict__ e_rate_cb, const uint64_t* __restrict__ e_word_off) { \
+    utq_decode_sk_impl<CB##u, R##u, 1>(w, sr, x, eids, y, lut, N, K, ng, ba, sk, e_rate_cb, e_word_off); \
 } \
 extern "C" __global__ void __launch_bounds__(256) utq_dense_dec_cb##CB##_r##R##_b1( \
     UtqFusedDenseDesc desc, const __nv_bfloat16* x, float* part, uint16_t* y, const int8_t* lut, int ba, int sk) { \
@@ -274,8 +275,9 @@ extern "C" __global__ void __launch_bounds__(256) utq_dense_dec_cb##CB##_r##R##_
 } \
 extern "C" __global__ void __launch_bounds__(256) utq_pre_bf16_cb##CB##_r##R( \
     const uint32_t* w, const float* sr, const __nv_bfloat16* x, const UtqExpertTile* tiles, \
-    float* y, const int8_t* lut, int N, int K, __nv_bfloat16* dense, unsigned rows) { \
-    utq_prefill_bf16_tc_impl<CB##u, R##u>(w, sr, x, tiles, y, lut, N, K, dense, rows); \
+    float* y, const int8_t* lut, int N, int K, __nv_bfloat16* dense, unsigned rows, \
+    const uint8_t* __restrict__ e_rate_cb, const uint64_t* __restrict__ e_word_off) { \
+    utq_prefill_bf16_tc_impl<CB##u, R##u>(w, sr, x, tiles, y, lut, N, K, dense, rows, e_rate_cb, e_word_off); \
 } \
 extern "C" __global__ void __launch_bounds__(128) utq_deq_bf16_cb##CB##_r##R( \
     const uint32_t* w, const float* sr, const int8_t* lut, uint16_t* out, uint32_t rt0, uint32_t rc, uint32_t K) { \

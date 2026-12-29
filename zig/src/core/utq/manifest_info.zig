@@ -144,13 +144,13 @@ test "manifest_info shares header, LUT pin, and shard-path validation with manif
         "\"is_complete\":true,\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\"," ++
         "\"tile_shape\":\"32x8\",\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true," ++
         "\"signs_dtype\":\"packed_1bit_u32\",\"ple_embedding_dtype\":\"nf4_gs64\"," ++
-        "\"required_features\":[\"lsb_ring\",\"lsb_ring\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\"]," ++
+        "\"required_features\":[\"lsb_ring\",\"per_expert_bpw\",\"lsb_ring\",\"int8_gs64\",\"nf4_ple_gs64\",\"nf4_mtp_gs64\"]," ++
         "\"tensors\":{\"a\":{\"shard\":\"s0.safetensors\"}},\"shard_sha256\":{\"s0.safetensors\":\"" ++ sha0 ++ "\"}}";
     var ok = try parseManifestBytes(gpa, valid);
     defer ok.deinit();
     try std.testing.expect(ok.cpu_supported);
     try std.testing.expectEqual(manifest.PackagingMode.complete, ok.packaging_mode);
-    try std.testing.expectEqual(@as(usize, 4), ok.required_features.len);
+    try std.testing.expectEqual(@as(usize, 5), ok.required_features.len);
     try std.testing.expectEqual(@as(usize, 0), ok.unsupported_features.len);
     try std.testing.expectEqual(@as(usize, 1), ok.declared_tensors);
     try std.testing.expectEqual(@as(usize, 1), ok.declared_shards);
@@ -159,12 +159,12 @@ test "manifest_info shares header, LUT pin, and shard-path validation with manif
         "{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"packaging_mode\":\"complete\"," ++
         "\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\"," ++
         "\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true,\"signs_dtype\":\"packed_1bit_u32\"," ++
-        "\"required_features\":[\"lsb_ring\",\"per_expert_bpw\"],\"tensors\":{\"a\":{\"shard\":\"s0.safetensors\"}}}";
+        "\"required_features\":[\"lsb_ring\",\"future_feature\"],\"tensors\":{\"a\":{\"shard\":\"s0.safetensors\"}}}";
     var flagged = try parseManifestBytes(gpa, unsup);
     defer flagged.deinit();
     try std.testing.expect(!flagged.cpu_supported);
     try std.testing.expectEqual(@as(usize, 1), flagged.unsupported_features.len);
-    try std.testing.expectEqualStrings("per_expert_bpw", flagged.unsupported_features[0]);
+    try std.testing.expectEqualStrings("future_feature", flagged.unsupported_features[0]);
 
     const bad_lut =
         "{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"packaging_mode\":\"complete\"," ++

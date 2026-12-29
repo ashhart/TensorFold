@@ -8,6 +8,7 @@ pub const shard = @import("shard.zig");
 pub const paths = @import("paths.zig");
 pub const auxiliary = @import("auxiliary.zig");
 pub const manifest = @import("manifest.zig");
+pub const manifest_checks = @import("manifest_checks.zig");
 pub const manifest_info = @import("manifest_info.zig");
 pub const plan = @import("plan.zig");
 pub const oracle = @import("oracle.zig");
@@ -22,6 +23,7 @@ test {
     std.testing.refAllDecls(shard);
     std.testing.refAllDecls(paths);
     std.testing.refAllDecls(manifest);
+    std.testing.refAllDecls(manifest_checks);
     std.testing.refAllDecls(manifest_info);
     std.testing.refAllDecls(plan);
     std.testing.refAllDecls(oracle);

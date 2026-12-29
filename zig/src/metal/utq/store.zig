@@ -51,15 +51,21 @@ pub fn StoreFor(comptime M: type) type {
                 if (expert_idx >= self.experts) return error.InvalidExpertIndex;
                 return switch (self.rate) {
                     .uniform => |u| .{ .bpw_x2 = u.bpw_x2, .codebook = u.codebook },
+                    .per_expert => |p| .{ .bpw_x2 = p.bpw_x2[expert_idx], .codebook = p.codebook[expert_idx] },
                 };
             }
 
             /// Returns the 4-byte-aligned words buffer view for `expert_idx`.
             pub fn expertWords(self: Weight, expert_idx: usize) !Ref {
-                const pair = try self.expertPair(expert_idx);
-                const tiles = try std.math.mul(usize, self.n_rt, self.n_cb);
-                const bytes = try std.math.mul(usize, tiles, utq.format.tileWords(pair.bpw_x2) * 4);
-                const delta = try std.math.mul(usize, expert_idx, bytes);
+                if (expert_idx >= self.experts) return error.InvalidExpertIndex;
+                const delta: usize = switch (self.rate) {
+                    .uniform => |u| blk: {
+                        const tiles = try std.math.mul(usize, self.n_rt, self.n_cb);
+                        const bytes = try std.math.mul(usize, tiles, utq.format.tileWords(u.bpw_x2) * 4);
+                        break :blk try std.math.mul(usize, expert_idx, bytes);
+                    },
+                    .per_expert => |p| std.math.cast(usize, try std.math.mul(u64, p.word_offsets[expert_idx], 4)) orelse return error.Overflow,
+                };
                 return .{ .buf = self.words.buf, .off = try std.math.add(usize, self.words.off, delta) };
             }
 
@@ -118,9 +124,37 @@ pub fn StoreFor(comptime M: type) type {
             return .{ .gpa = gpa, .lut_i8 = lut_buf };
         }
 
+        fn cloneRate(a: std.mem.Allocator, rate: utq.plan.RateLayout) !utq.plan.RateLayout {
+            return switch (rate) {
+                .uniform => rate,
+                .per_expert => |p| blk: {
+                    const bpw = try a.dupe(u8, p.bpw_x2);
+                    errdefer a.free(bpw);
+                    const cb = try a.dupe(utq.CodebookId, p.codebook);
+                    errdefer a.free(cb);
+                    const off = try a.dupe(u64, p.word_offsets);
+                    break :blk .{ .per_expert = .{ .bpw_x2 = bpw, .codebook = cb, .word_offsets = off, .pair_mask = p.pair_mask } };
+                },
+            };
+        }
+
+        fn deinitRate(a: std.mem.Allocator, rate: utq.plan.RateLayout) void {
+            switch (rate) {
+                .uniform => {},
+                .per_expert => |p| {
+                    a.free(p.bpw_x2);
+                    a.free(p.codebook);
+                    a.free(p.word_offsets);
+                },
+            }
+        }
+
         pub fn deinit(self: *Self) void {
-            var it = self.weights.keyIterator();
-            while (it.next()) |k| self.gpa.free(k.*);
+            var it = self.weights.iterator();
+            while (it.next()) |kv| {
+                self.gpa.free(kv.key_ptr.*);
+                deinitRate(self.gpa, kv.value_ptr.rate);
+            }
             self.weights.deinit(self.gpa);
             for (self.backings.items) |b| b.deinit();
             self.backings.deinit(self.gpa);
@@ -142,6 +176,7 @@ pub fn StoreFor(comptime M: type) type {
             var tit = cp.trellis.iterator();
             while (tit.next()) |kv| {
                 const entry = kv.value_ptr.*;
+                if (entry.kind == .embedding) continue;
                 const gop = try by_shard.getOrPut(self.gpa, entry.shard_rel);
                 if (!gop.found_existing) gop.value_ptr.* = .empty;
                 try gop.value_ptr.append(self.gpa, entry);
@@ -197,7 +232,10 @@ pub fn StoreFor(comptime M: type) type {
             var staged = try self.gpa.alloc(Staged, entries.len);
             var staged_len: usize = 0;
             defer {
-                for (staged[0..staged_len]) |st| self.gpa.free(st.key);
+                for (staged[0..staged_len]) |st| {
+                    self.gpa.free(st.key);
+                    deinitRate(self.gpa, st.weight.rate);
+                }
                 self.gpa.free(staged);
             }
 
@@ -228,13 +266,15 @@ pub fn StoreFor(comptime M: type) type {
                     cur = try alignUp16(cur + glen);
 
                     const key = try self.gpa.dupe(u8, utq.plan.canonicalPrefix(e.prefix));
+                    errdefer self.gpa.free(key);
+                    const rate = try cloneRate(self.gpa, e.rate);
                     staged[staged_len] = .{
                         .key = key,
                         .weight = .{
                             .words = .{ .buf = aligned_buf, .off = woff },
                             .scales = .{ .buf = aligned_buf, .off = soff },
                             .signs = .{ .buf = aligned_buf, .off = goff },
-                            .rate = e.rate,
+                            .rate = rate,
                             .experts = e.experts,
                             .n_rt = e.n_rt,
                             .n_cb = e.n_cb,
@@ -294,13 +334,15 @@ pub fn StoreFor(comptime M: type) type {
                     if ((try std.math.add(usize, goff, glen)) > buf_len) return error.InvalidDataOffsets;
                     if ((woff & 3) != 0 or (soff & 3) != 0 or (goff & 3) != 0) return error.UnalignedMetalTensorOffset;
                     const key = try self.gpa.dupe(u8, utq.plan.canonicalPrefix(e.prefix));
+                    errdefer self.gpa.free(key);
+                    const rate = try cloneRate(self.gpa, e.rate);
                     staged[staged_len] = .{
                         .key = key,
                         .weight = .{
                             .words = .{ .buf = buf, .off = woff },
                             .scales = .{ .buf = buf, .off = soff },
                             .signs = .{ .buf = buf, .off = goff },
-                            .rate = e.rate,
+                            .rate = rate,
                             .experts = e.experts,
                             .n_rt = e.n_rt,
                             .n_cb = e.n_cb,
@@ -461,6 +503,39 @@ test "utq metal store host: alignment guard, realigned copy, expert addressing, 
         try std.testing.expectError(error.DuplicateUtqTensor, st.mountShardEntries(io, &dev, spath_z, &.{ dup1, dup2 }));
         try std.testing.expectEqual(before_bufs, dev.live_buffers);
         try std.testing.expectEqual(@as(usize, 1), st.weights.count());
+
+        // 2b. Per-expert routed tensors mount cleanly and expose per-expert rates and word offsets.
+        var pe = base_entry;
+        pe.prefix = "model.mixed_moe";
+        pe.rate = .{ .per_expert = .{
+            .bpw_x2 = &.{ 6, 8 },
+            .codebook = &.{ .gauss128_i8, .gauss512_i8 },
+            .word_offsets = &.{ 0, 16 * 24 },
+            .pair_mask = 0x28,
+        } };
+        try st.mountShardEntries(io, &dev, spath_z, &.{pe});
+        const mw = st.get("mixed_moe").?;
+        try std.testing.expectEqual(@as(u8, 6), (try mw.expertPair(0)).bpw_x2);
+        try std.testing.expectEqual(@as(u8, 8), (try mw.expertPair(1)).bpw_x2);
+        try std.testing.expectEqual(mw.words.off + 16 * 24 * 4, (try mw.expertWords(1)).off);
+
+        // 2c. CheckpointPlan consumer boundary: loadPlan skips host-mapped embedding without extra buffers.
+        const dir_path = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+        defer std.testing.allocator.free(dir_path);
+        const before_emb = dev.live_buffers;
+
+        var emb = base_entry;
+        emb.prefix = "model.embed_tokens";
+        emb.kind = .embedding;
+        emb.is_moe = false;
+        emb.experts = 1;
+        var cp_emb: utq.plan.CheckpointPlan = undefined;
+        cp_emb.trellis = .empty;
+        defer cp_emb.trellis.deinit(std.testing.allocator);
+        try cp_emb.trellis.put(std.testing.allocator, emb.prefix, emb);
+        try st.loadPlan(io, &dev, dir_path, &cp_emb);
+        try std.testing.expect(st.get("embed_tokens") == null);
+        try std.testing.expectEqual(before_emb, dev.live_buffers);
     }
 
     // 3. OOM sweep across mountShardEntries must never leave dangling entries or leaked buffers.

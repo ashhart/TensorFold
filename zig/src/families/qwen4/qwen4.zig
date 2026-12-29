@@ -54,6 +54,7 @@ pub const exl3_ngram_fixture = @import("exl3_ngram_fixture.zig");
 pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
 pub const utq_plan = @import("utq_plan.zig");
 pub const utq_serve = @import("utq_serve.zig");
+pub const metal_utq_weights = @import("metal_utq_weights.zig");
 pub const safetensors_moe = @import("safetensors_moe.zig");
 pub const metal_safetensors_moe_plan = @import("metal_safetensors_moe_plan.zig");
 pub const metal_safetensors_moe_kernels = @import("metal_safetensors_moe_kernels.zig");
