@@ -306,3 +306,29 @@ test "invariance target: terminal history error is retained and never replaces t
     sim.target().release(1);
     try std.testing.expectError(error.TraceBufferTooSmall, sim.checkRecordingError());
 }
+
+test "invariance target: SimTarget accepts 17..=32-row windows and rejects 33 rows with SegmentRows" {
+    const t = std.testing;
+    var sim: SimTarget = .{ .policy = .{}, .dispatch_opts = .{}, .drift = .sub_ulp_only, .row_cap = 64, .restore_at = 0 };
+    const tgt = sim.target();
+    _ = try tgt.prefill(0, &base_prompt, null, 0);
+
+    var toks: [rowtab.seg_max + 1]u32 = undefined;
+    var draws: [rowtab.seg_max + 1]u64 = undefined;
+    var out_buf: [rowtab.seg_max + 1]u32 = undefined;
+    for (0..toks.len) |i| {
+        toks[i] = @intCast(10 + i);
+        draws[i] = @intCast(i + 1);
+    }
+    for ([_]usize{ 17, rowtab.seg_max }) |n| {
+        const seg: iface.Segment = .{ .slot = 0, .start = sim.slots[0].len, .tokens = toks[0..n], .parents = null, .draws = draws[0..n], .sampling = null };
+        var choices = [_][]u32{out_buf[0..n]};
+        try tgt.window(&.{seg}, &choices);
+        try t.expectEqual(@as(u32, @intCast(n)), tgt.taps(0).rows);
+        try tgt.keep(0, &.{0});
+        try sim.checkRecordingError();
+    }
+    const over: iface.Segment = .{ .slot = 0, .start = sim.slots[0].len, .tokens = &toks, .parents = null, .draws = &draws, .sampling = null };
+    var over_choices = [_][]u32{out_buf[0..]};
+    try t.expectError(error.SegmentRows, tgt.window(&.{over}, &over_choices));
+}

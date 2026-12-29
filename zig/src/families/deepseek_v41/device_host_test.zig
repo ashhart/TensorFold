@@ -151,3 +151,29 @@ test "plain_linear TP sharding: shards wide contiguous decode projections on 64-
     try t.expectEqual(pf128_bytes, fg.plainShardScratchBytes(&f, 256));
     try t.expect(fg.plainShardPlan(2, 0, fg.plain_shard_max_rows + 1, 25600, 6144, 25600) == null);
 }
+
+test "DeepSeek strict env: row mode caps TF_DSV41_HYBRID_MAX_ROWS at rowtab.seg_max" {
+    const t = std.testing;
+    const calib_env = @import("draft/calib_env.zig");
+    const rowtab = @import("rowtab.zig");
+    const se = @import("serve_engine.zig");
+    const Env = struct {
+        var rows: ?[]const u8 = null;
+        fn get(name: [*:0]const u8) ?[]const u8 {
+            const n = std.mem.span(name);
+            if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_SPARK")) return "1";
+            if (std.mem.eql(u8, n, "TF_DSV41_HYBRID_MAX_ROWS")) return rows;
+            return null;
+        }
+    };
+    Env.rows = "32";
+    const ok = try calib_env.bootDepthSettings(&Env.get, se.hybridSlotRows(true, 64), 64, true, 0);
+    try t.expectEqual(@as(usize, rowtab.seg_max), ok.hybrid.max_rows);
+    for ([_][]const u8{ "33", "64" }) |too_many| {
+        Env.rows = too_many;
+        try t.expectError(error.HybridForwardRowsTooSmall, calib_env.bootDepthSettings(&Env.get, se.hybridSlotRows(true, 64), 64, true, 0));
+    }
+    Env.rows = "64";
+    const non_row = try calib_env.bootDepthSettings(&Env.get, se.hybridSlotRows(false, 64), 64, true, 0);
+    try t.expectEqual(@as(usize, 64), non_row.hybrid.max_rows);
+}
