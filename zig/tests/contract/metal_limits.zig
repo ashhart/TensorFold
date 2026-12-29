@@ -24,7 +24,11 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
     _ = try resolve(undefined, undefined, d, false, false);
 }
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
-pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
+pub fn supported(device: mtl.Device, d: limits.MetalLaunch, fp8_nax41: bool) bool {
+    if (@import("metal_family_limits.zig").needsFp8Nax41(d.name)) {
+        if (!fp8_nax41) std.debug.print("UNSUPPORTED {s}: Metal 4.1 FP8 tensor support required; coverage unchecked\n", .{d.name});
+        return fp8_nax41;
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) return device.tensorUnits();
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
@@ -523,10 +527,13 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
 pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]const u8, only: ?[]const u8) !usize {
     var list: std.ArrayList(limits.MetalLaunch) = .empty;
     defer list.deinit(a);
+    var fp8_nax41: ?bool = null;
+    const families = @import("metal_family_limits.zig");
     for (registry.all_metal) |d| {
         if (only) |needle| if (std.mem.indexOf(u8, d.name, needle) == null) continue;
         try requireMapped(d);
-        if (!supported(device, d)) continue;
+        if (fp8_nax41 == null and families.needsFp8Nax41(d.name)) fp8_nax41 = families.fp8Nax41Available(device);
+        if (!supported(device, d, fp8_nax41 orelse false)) continue;
         try list.append(a, d);
     }
     var n = try registry.checkMetal(a, list.items, false);

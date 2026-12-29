@@ -519,6 +519,8 @@ pub const dory_prompt_attention_pre_m5 = dory_src.prompt_attention_pre_m5;
 pub const dory_exl3_nax = dory_src.exl3_nax;
 /// Dory 1.0 fused Block-FP8 NAX LM head with logit_eff scaling and argmax (nax.h prepended at load).
 pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
+/// Pipeline lookup metadata, not shader source.
+pub const dory_fp8_head_nax41 = @import("dory/fp8_head_nax41_metadata.zig").pipelines;
 /// Dory 1.0 dense EXL3 (K=3/4/5 + generic) Metal 3 simdgroup_matrix projections for pre-M5 Apple GPUs.
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.

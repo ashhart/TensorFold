@@ -50,7 +50,7 @@ fn compileKimiUnit(a: std.mem.Allocator, device: mtl.Device, unit: []const u8) !
 }
 
 const PipeTracker = struct {
-    pipes: [72]mtl.Pipeline = undefined,
+    pipes: [76]mtl.Pipeline = undefined,
     len: usize = 0,
 
     fn init(self: *@This(), device: mtl.Device, lib: mtl.Library, name: []const u8) !mtl.Pipeline {
@@ -155,6 +155,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
     k.fp8_moe_reduce_f32 = try tracked.init(device, lib_fp8, "tf_ling_fp8_moe_reduce_f32");
     k.fp8_moe_gu_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax") else null;
     k.fp8_moe_down_nax = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax") else null;
+    k.fp8_moe_gu_nax41 = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_gu_nax41") else null;
+    k.fp8_moe_down_nax41 = if (use_m4) tracked.initOpt(device, lib_fp8, "tf_ling_fp8_moe_down_nax41") else null;
 
     const lib_proj = try mtl.Library.fromSource(device, sources.bf16_proj, mtl.CompileOptions.mlx());
     defer lib_proj.deinit();
@@ -185,6 +187,8 @@ pub fn initKernels(comptime Kernels: type, a: std.mem.Allocator, device: mtl.Dev
 }
 
 pub fn deinitKernels(k: anytype) void {
+    if (k.fp8_moe_down_nax41) |*p| p.deinit();
+    if (k.fp8_moe_gu_nax41) |*p| p.deinit();
     if (k.fp8_moe_down_nax) |*p| p.deinit();
     if (k.fp8_moe_gu_nax) |*p| p.deinit();
     if (k.sample_full) |*p| p.deinit();
