@@ -172,6 +172,17 @@ pub fn attach(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *En
     return b;
 }
 
+pub fn attachHorizonKv(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *Engine, store: *api.prompt_radix.Store, root: []const u8, kernels: ?[]const u8, o: api.Open) !*Bridge {
+    const b = try bridgeOf(a, e);
+    errdefer a.destroy(b);
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    const checkpoint = try identify(a, io, ctx, e, kernels, o, &hash);
+    const max_bytes: u64 = @intFromFloat(o.learn_gib * (1 << 30));
+    const tier = try disk.Tier.openHorizonKv(store, io, root, .{ .checkpoint = checkpoint, .profile = hash.finalResult() }, b.codec(), max_bytes);
+    tier.external_restore = true;
+    return b;
+}
+
 pub fn free(a: std.mem.Allocator, p: *anyopaque) void {
     a.destroy(@as(*Bridge, @ptrCast(@alignCast(p))));
 }
@@ -179,13 +190,18 @@ pub fn free(a: std.mem.Allocator, p: *anyopaque) void {
 fn onDisk(o: api.Open) bool {
     return o.learn_conversations and o.learn != null and std.mem.eql(u8, api.profile.get(.TF_KV_PAGE_DISK) orelse "", "1");
 }
-/// Whether the paged store gets a tier: files (TF_KV_PAGE_DISK), shared memory (TF_KV_PAGE_SHM) or both.
+/// Whether the paged store gets a tier: files (TF_KV_PAGE_DISK), HorizonKV (--horizon-kv), shared memory, or both.
 pub fn wanted(comptime F: type, share: bool, o: api.Open) bool {
-    return (share and @import("cuda_glm_disk.zig").serves(F) and onDisk(o)) or shared.wanted(F, share, o);
+    return (share and @import("cuda_glm_disk.zig").serves(F) and (onDisk(o) or o.horizon_kv != null)) or shared.wanted(F, share, o);
 }
 pub fn install(h: anytype, io: std.Io, ctx: *const cuda.Context, e: *Engine, kernels: ?[]const u8, o: api.Open) !void {
     const adapter = h.prompts orelse return error.PageDiskStoreUnavailable;
-    const bridge = if (onDisk(o)) try attach(h.gpa, io, ctx, e, &adapter.store, o.learn.?, kernels, o) else try bridgeOf(h.gpa, e);
+    const bridge = if (o.horizon_kv) |hkv_root|
+        try attachHorizonKv(h.gpa, io, ctx, e, &adapter.store, hkv_root, kernels, o)
+    else if (onDisk(o))
+        try attach(h.gpa, io, ctx, e, &adapter.store, o.learn.?, kernels, o)
+    else
+        try bridgeOf(h.gpa, e);
     adapter.disk_owner = bridge;
     adapter.disk_free = free;
     if (o.confidential or (shared.gib() orelse 0) == 0) return;
@@ -195,6 +211,17 @@ pub fn install(h: anytype, io: std.Io, ctx: *const cuda.Context, e: *Engine, ker
 }
 
 pub fn accepts(comptime F: type, share: bool, o: api.Open, problem: *[]const u8) bool {
+    if (o.horizon_kv != null) {
+        if (o.learn != null or o.learn_conversations) {
+            problem.* = "--horizon-kv cannot be combined with --prompt-cache-disk, --learn-dir, or --learn-conversations";
+            return false;
+        }
+        if (!share or !@import("cuda_glm_disk.zig").serves(F)) {
+            problem.* = "--horizon-kv requires TF_KV_SHARE with GLM CUDA paged radix serving";
+            return false;
+        }
+        return true;
+    }
     if (shared.refusal(F, share, o)) |why| {
         problem.* = why;
         return false;

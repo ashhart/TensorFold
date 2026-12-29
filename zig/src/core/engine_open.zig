@@ -27,6 +27,7 @@ pub const Open = struct {
     pub const slideRefusal = @import("engine_slide.zig").refusal;
     pub const fsrRefusal = @import("engine_fsr.zig").refusal;
     pub const hcCascadeRefusal = @import("engine_hc_cascade.zig").refusal;
+    pub const horizonKvRefusal = @import("engine_horizon_kv.zig").refusal;
     dir: []const u8,
     model_type: []const u8,
     context: ?i64 = null,

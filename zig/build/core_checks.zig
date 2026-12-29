@@ -268,6 +268,7 @@ pub fn fusedEpilogueHost(b: *std.Build, test_step: *std.Build.Step) void {
     const step = b.step("test-fused-epilogue-host", "Fused softcap, clamped SwiGLU and split-K stores keep every unfused bf16 rounding");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
     test_step.dependOn(step);
+    @import("hkv_cold_tier_host.zig").steps(b, test_step);
 }
 
 pub fn naxHost(b: *std.Build) void {

@@ -295,6 +295,8 @@ pub fn parse(a: Allocator, argv: []const []const u8, u: *Usage) error{ Usage, Ou
     if (!out.confidential) if (api.prefill_env.problem(&env_buf)) |why| return fail(u, a, "{s}", .{why});
     if ((out.workspace == null) != (out.workspace_state == null)) return fail(u, a, "--workspace and --workspace-state must be given together", .{});
     try spillWith(u, a, out);
+    if (out.horizon_kv != null and (disk_named or disk_legacy != null or out.learn))
+        return fail(u, a, "argument --horizon-kv: not allowed with --prompt-cache-disk, --learn, --learn-dir, or --learn-conversations", .{});
     if (try glp_startup.read(a, &out.glp)) |why| return fail(u, a, "{s}", .{why});
     return out;
 }

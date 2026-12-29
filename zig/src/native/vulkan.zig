@@ -42,6 +42,7 @@ pub fn refused(o: api.Open) ?[]const u8 {
     if (o.vision != null) return "--vision: the Vulkan engine reads no images; serve it without --vision";
     if (o.loops != null) return "--loops sets a looped model's recurrent passes (Dory's): the Vulkan engine has none; serve without it";
     if (o.hcCascadeRefusal()) |why| return why;
+    if (o.horizonKvRefusal()) |why| return why;
     if (o.mtp_drafts != null) return "--mtp-drafts: the Vulkan engine drafts with no head; serve without --mtp-drafts";
     if (o.mtp_confidence != null) return "--mtp-confidence tunes a draft head, and the Vulkan engine has none: serve without --mtp-confidence";
     if ((o.prompt_cache_gib orelse 0) > 0) return "--prompt-cache-gib keeps prompt states between requests; the Vulkan engine resets its state for every prompt: serve without it";

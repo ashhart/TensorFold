@@ -84,6 +84,17 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         problem.* = "--record writes rows from the CUDA engine only so far: serve without --record";
         return null;
     }
+    if (args.horizon_kv != null) {
+        var has_cuda = false;
+        for (native.backends) |b| if (std.mem.eql(u8, b, "cuda")) {
+            has_cuda = true;
+            break;
+        };
+        if (!has_cuda) {
+            problem.* = "--horizon-kv: requires the CUDA paged radix engine (TF_KV_SHARE with GLM CUDA); serve without it";
+            return null;
+        }
+    }
     const opened = (try native.open(a, gpa, io, try released(a, io, dir, model_type, args), problem)) orelse return null;
     errdefer opened.close(opened.ctx);
     if (args.stall_ns > 0) {

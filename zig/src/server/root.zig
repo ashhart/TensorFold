@@ -593,4 +593,5 @@ test {
     _ = @import("session_gate_test.zig");
     _ = @import("session_json.zig");
     _ = @import("session_files.zig");
+    _ = @import("hkv_cli_test.zig");
 }

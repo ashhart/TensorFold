@@ -1,20 +1,4 @@
-//! HorizonKV Native Zig Radix Cold-Tier Primitives (`hkv_radix.zig`)
-//!
-//! Shared native core for TensorFold (`@import("hkv_radix.zig")` from `core/kv_prompts.zig`
-//! / `native/prompt_pages.zig`) and HorizonKV Python (via C ABI exported through `hkv_native.zig`).
-//!
-//! Implements the Issue #28 radix cold-tier contract:
-//!   1. O(page) chained SHA-256 radix keys:
-//!      - `root_key = sha256("hkv-radix-v1\0" || le32(fmt_ver) || le32(page_tokens)
-//!                           || model_fingerprint_32b || layer_schema_hash_32b)`
-//!      - `node_key = sha256("hkv-radix-node-v1\0" || parent_key_32b || le32(n_tokens)
-//!                           || page_token_ids_le32[0..n_tokens])`
-//!      Per-family `page_tokens` is read at open time (never hardcoded to 16).
-//!   2. Immutable 160-byte binary `.hkvnode` header + end-to-end SHA-256 payload framing
-//!      (supporting KV page bytes, optional per-node `.box`/`.xq` index bytes, and optional
-//!      cut-point recurrent SSM/GatedDeltaNet snapshot bytes).
-//!   3. Zero-unpack `@Vector(4, f32)` SIMD certified `[lo, hi]` interval screening over packed
-//!      `Di + 4` byte (`132 B/key` at `Di=128`) INT8 exact-select `.xq` slices matching PR #26.
+//! HorizonKV native Zig radix primitives: chained SHA-256 keys, 160-byte `.hkvnode` framing, and SIMD `.xq` screening.
 
 const std = @import("std");
 const crypto = std.crypto;
@@ -50,12 +34,7 @@ pub const RadixNodeHeader = struct {
     payload_sha256: [32]u8,
 };
 
-// ---------------------------------------------------------------------------
-// 1. O(page) Chained SHA-256 Radix Keys (Zero Allocation)
-// ---------------------------------------------------------------------------
-
-/// Compute the 32-byte root key binding format version, per-family page size, model
-/// fingerprint, and layer schema hash. All child nodes chain from this root in O(page).
+/// Compute the 32-byte root key binding format version, page size, model fingerprint, and layer schema hash.
 pub fn computeRootKey(
     format_version: u32,
     page_tokens: u32,
@@ -75,8 +54,7 @@ pub fn computeRootKey(
     return out;
 }
 
-/// Compute a child node's 32-byte chained key from its parent key and this page's token IDs.
-/// Costs O(token_ids.len) instead of O(prefix_len) while preserving exact-prefix uniqueness.
+/// Compute a child node's 32-byte chained key in O(token_ids.len) from its parent key and page tokens.
 pub fn computeChainKey(parent_key: *const [32]u8, token_ids: []const u32) [32]u8 {
     var h = Sha256.init(.{});
     h.update(NODE_DOMAIN);
@@ -94,8 +72,7 @@ pub fn computeChainKey(parent_key: *const [32]u8, token_ids: []const u32) [32]u8
     return out;
 }
 
-/// Chain an entire token sequence into per-page 32-byte radix keys in one allocation-free pass.
-/// Returns the number of pages written (ceil(token_ids.len / page_tokens)), or error on small out_keys.
+/// Chain a token sequence into per-page 32-byte radix keys without allocating; returns written page count.
 pub fn chainPages(
     root_key: *const [32]u8,
     token_ids: []const u32,
@@ -118,10 +95,6 @@ pub fn chainPages(
     }
     return n_pages;
 }
-
-// ---------------------------------------------------------------------------
-// 2. Immutable 160-Byte `.hkvnode` Binary Framing + SHA-256 Verification
-// ---------------------------------------------------------------------------
 
 /// Compute SHA-256 over concatenated `[kv_payload || index_payload || recurrent_payload]`.
 pub fn computePayloadSha256(payload: []const u8) [32]u8 {
@@ -150,8 +123,7 @@ pub fn encodeHeader(hdr: RadixNodeHeader, out_hdr: *[NODE_HEADER_BYTES]u8) void 
     @memcpy(out_hdr[128..160], &hdr.payload_sha256);
 }
 
-/// Decode and strictly verify a complete `.hkvnode` record (`header || payload`).
-/// Validates magic, format_version, reserved=0, bounds, optional expected_node_key, and SHA-256.
+/// Decode and verify a `.hkvnode` record (magic, version, reserved=0, bounds, expected key, and SHA-256).
 pub fn verifyRecord(
     record: []const u8,
     expected_node_key: ?*const [32]u8,
@@ -219,11 +191,7 @@ pub fn verifyRecord(
     return hdr;
 }
 
-// ---------------------------------------------------------------------------
-// 3. SIMD Certified [L, U] Screening over Packed INT8 `.xq` Exact-Select Index
-//    Record layout: [Di bytes int8 codes | 2B f16_le scale | 2B f16_le rho]
-//    Stride: Di + 4 bytes (132 B/key at Di=128), exact parity with PR #26.
-// ---------------------------------------------------------------------------
+// SIMD certified [L, U] screening over packed INT8 `.xq` records ([Di int8 | f16 scale | f16 rho]).
 
 const Vec4f = @Vector(4, f32);
 const Vec4i = @Vector(4, i32);
@@ -268,8 +236,7 @@ inline fn codesL2F64(codes: [*]const i8, dim: usize) f64 {
     return @as(f64, @sqrt(s));
 }
 
-/// Idiomatic Zig API: certified `[lo, hi]` bounds around `sum_h relu(q_h . k) * inv_sq`
-/// over `n_keys` packed `Di + 4` byte `.xq` records (`codes[Di] int8, scale f16, rho f16`).
+/// Certified `[lo, hi]` bounds around `sum_h relu(q_h . k) * inv_sq` over packed `Di + 4` byte `.xq` records.
 pub fn scoreXqBounds(
     q_f: []const f32,
     h_idx: usize,
@@ -340,9 +307,7 @@ pub fn scoreXqBounds(
     return 0;
 }
 
-// ---------------------------------------------------------------------------
-// 4. C ABI Exports (linked via libhkv_native for Python & C/CUDA callers)
-// ---------------------------------------------------------------------------
+// C ABI exports linked via libhkv_native for Python and C/CUDA callers.
 
 pub export fn hkv_radix_abi_version() c_int {
     return RADIX_ABI_VERSION;
