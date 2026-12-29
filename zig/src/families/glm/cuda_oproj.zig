@@ -11,6 +11,11 @@ const at_once = 512;
 /// A 128x128 block's bytes at 6 bits.
 pub const block = 64 * 48 * 4;
 
+/// Bytes load() puts on a rank for one layer: the blocks of its `inputs` columns, a scale each, and su and sv.
+pub fn layerBytes(hidden: usize, inputs: usize) u64 {
+    return @as(u64, hidden / 128 * (inputs / 128)) * (block + 2) + 2 * @as(u64, inputs + hidden);
+}
+
 /// Layer `i`'s shard, opened by name.
 fn open(gpa: std.mem.Allocator, from: Source, i: u32) !std.Io.File {
     var name: [32]u8 = undefined;
@@ -159,7 +164,9 @@ test "GLM o_proj: a shard's logical size is the checkpoint's, or 0 for the padde
         w: struct { config: @import("config.zig").Config },
         host: std.ArrayList(u8) = .empty,
         puts: u64 = 0,
+        bytes: u64 = 0,
         fn put(L: *@This(), comptime _: []const u8, _: anytype) !u64 {
+            L.bytes += L.host.items.len;
             L.host.clearRetainingCapacity();
             L.puts += 1;
             return L.puts;
@@ -174,6 +181,8 @@ test "GLM o_proj: a shard's logical size is the checkpoint's, or 0 for the padde
         try std.testing.expectEqual([4]u32{ 256, 256, 256, 256 }, [4]u32{ w.n, w.k, w.orig_n, w.orig_k });
     }
     try std.testing.expectEqual(4 * 4, L.puts);
+    try std.testing.expectEqual(4 * layerBytes(256, 256), L.bytes); // what admission prices is what a load puts
+    try std.testing.expectEqual(@as(u64, 2_026_442_496), 78 * layerBytes(6144, 22 * 256)); // GLM-5.4's widest rank of three
     for ([_]Size{ .{ 256, 512, 255, 512 }, .{ 256, 512, 256, 511 }, .{ 256, 512, 255, 0 }, .{ 256, 512, 0, 511 }, .{ 128, 512, 0, 0 }, .{ 256, 384, 0, 0 } }) |z| {
         try tmp.dir.writeFile(io, .{ .sub_path = "o_proj_L01.tffp6", .data = try shardOf(a, z[0], z[1], z[2], z[3]) });
         try std.testing.expectError(error.InvalidTfq6Geometry, load(&L, 1, rank));
