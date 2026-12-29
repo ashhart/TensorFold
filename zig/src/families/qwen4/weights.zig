@@ -360,7 +360,10 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     const n = w.shape.dims[0];
     const k = w.shape.dims[1];
     if (w.utq_checkpoint) {
-        if (utq_serve.isPacked(map, name)) return utq_serve.validatePackedHeader(map, name, 0, n, k, p);
+        if (utq_serve.isPacked(map, name)) {
+            if (map.contains(try std.fmt.bufPrint(&b, "{s}.weight", .{name}))) return p.reject(name);
+            return utq_serve.validatePackedHeader(map, name, 0, n, k, p);
+        }
         if (utq_serve.isInt8Gs64(map, name)) return utq_serve.validateInt8Header(map, name, n, k, p);
     }
     if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(map, name))) {

@@ -333,6 +333,7 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
     _ = try parseVersionFields(cfg, true);
 
     const declared = try aux_checks.features(cfg);
+    const allow_flat = checks.hasFeature(cfg, "per_expert_bpw");
 
     const pkg_mode = try validateAbiAndPackaging(cfg);
     if (pkg_mode == .overlay and declared.count() != 0) return error.InvalidPackagingMode;
@@ -494,8 +495,12 @@ pub fn verifyDirPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, opts: 
         const tt = sinfo.trellis_tensors.get(pfx) orelse return error.ManifestShardMismatch;
 
         try checks.validateTensorEntry(a, pfx, obj, sinfo, tt);
-        min_rate = @min(min_rate, tt.bpw_x2);
-        max_rate = @max(max_rate, tt.bpw_x2);
+        if (tt.per_expert != null and !allow_flat) return error.UnsupportedRequiredFeature;
+        const rates: []const u8 = if (tt.per_expert) |r| r.bpw_x2 else &.{tt.bpw_x2};
+        for (rates) |rate| {
+            min_rate = @min(min_rate, rate);
+            max_rate = @max(max_rate, rate);
+        }
     }
 
     const utq_shards = try gpa.alloc([]u8, referenced_utq.count());

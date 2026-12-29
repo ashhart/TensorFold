@@ -255,3 +255,177 @@ kernel void utq_moe_down_wide(
     for (uint i = sg; i < ch.z; i += sgs)
         out[ulong(order[ch.y + i]) * a.hidden + r] = bfloat((utq_folded(sum, i, g) * scale) * UTQ_INV_128);
 }
+
+// Per-expert descriptor matching `utq.moe.ExpertDesc` (16 bytes, 8-byte aligned).
+struct UtqExpertDesc {
+    ulong word_off;
+    ushort bpw_x2;
+    ushort shift;
+    uint lut;
+};
+
+// Narrow rows with per-expert `(word_off, bpw_x2, codebook)` tables for gate and up.
+[[max_total_threads_per_threadgroup(512)]]
+kernel void utq_moe_gate_up_pe_rows(
+    const device uint* gate_words [[buffer(0)]],
+    const device float* gate_scales [[buffer(1)]],
+    const device uint* up_words [[buffer(2)]],
+    const device float* up_scales [[buffer(3)]],
+    const device uint* signs [[buffer(4)]],
+    const device char* lut_i8 [[buffer(5)]],
+    const device bfloat* x [[buffer(6)]],
+    const device uint* picks [[buffer(7)]],
+    device bfloat* acts [[buffer(8)]],
+    const device UtqExpertDesc* gate_meta [[buffer(9)]],
+    const device UtqExpertDesc* up_meta [[buffer(10)]],
+    constant UtqMoeArgs& a [[buffer(11)]],
+    threadgroup bfloat* xr [[threadgroup(0)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]
+) {
+    const uint pair = tg.y;
+    const uint e = min(picks[pair], a.experts - 1u);
+    utq_rotate_row(x + ulong(pair / a.top_k) * a.hidden, signs, xr, a.hidden, a.k_pad, lane, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint n_rt = (a.inter + 31u) >> 5u;
+    const uint n_cb = a.k_pad >> 3u;
+    const UtqExpertDesc eg = gate_meta[e];
+    const UtqExpertDesc eu = up_meta[e];
+    const UtqCode cg = utq_code(uint(eg.bpw_x2), uint(eg.shift), eg.lut);
+    const UtqCode cu = utq_code(uint(eu.bpw_x2), uint(eu.shift), eu.lut);
+    const ulong gt = eg.word_off + ulong(tg.x) * n_cb * 4u * cg.bpw_x2;
+    const ulong ut = eu.word_off + ulong(tg.x) * n_cb * 4u * cu.bpw_x2;
+    threadgroup float gate[16][32];
+    threadgroup float up[16][32];
+    const UtqTrellis gw(gate_words + gt, lut_i8, cg, lane);
+    const UtqTrellis uw(up_words + ut, lut_i8, cu, lane);
+    gate[sg][lane] = utq_chunk_sum(gw, n_cb, (threadgroup const bfloat*)xr, sg);
+    up[sg][lane] = utq_chunk_sum(uw, n_cb, (threadgroup const bfloat*)xr, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (sg == 0u && r < a.inter) {
+        const float2 sum = float2(utq_fold(gate, lane), utq_fold(up, lane));
+        const ulong at = ulong(e) * n_rt * 32u + r;
+        acts[ulong(pair) * a.inter + r] =
+            utq_swiglu((sum.x * gate_scales[at]) * UTQ_INV_128, (sum.y * up_scales[at]) * UTQ_INV_128);
+    }
+}
+
+// Narrow rows with per-expert `(word_off, bpw_x2, codebook)` table for down.
+[[max_total_threads_per_threadgroup(512)]]
+kernel void utq_moe_down_pe_rows(
+    const device uint* words [[buffer(0)]],
+    const device float* scales [[buffer(1)]],
+    const device uint* signs [[buffer(2)]],
+    const device char* lut_i8 [[buffer(3)]],
+    const device bfloat* acts [[buffer(4)]],
+    const device uint* picks [[buffer(5)]],
+    device bfloat* out [[buffer(6)]],
+    const device UtqExpertDesc* meta [[buffer(7)]],
+    constant UtqMoeArgs& a [[buffer(8)]],
+    threadgroup bfloat* xr [[threadgroup(0)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]
+) {
+    const uint pair = tg.y;
+    const uint e = min(picks[pair], a.experts - 1u);
+    utq_rotate_row(acts + ulong(pair) * a.inter, signs, xr, a.inter, a.inter_pad, lane, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint n_rt = (a.hidden + 31u) >> 5u;
+    const uint n_cb = a.inter_pad >> 3u;
+    const UtqExpertDesc ed = meta[e];
+    const UtqCode c = utq_code(uint(ed.bpw_x2), uint(ed.shift), ed.lut);
+    const ulong dt = ed.word_off + ulong(tg.x) * n_cb * 4u * c.bpw_x2;
+    threadgroup float part[16][32];
+    const UtqTrellis w(words + dt, lut_i8, c, lane);
+    part[sg][lane] = utq_chunk_sum(w, n_cb, (threadgroup const bfloat*)xr, sg);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (sg == 0u && r < a.hidden) {
+        const float sum = utq_fold(part, lane);
+        out[ulong(pair) * a.hidden + r] = bfloat((sum * scales[ulong(e) * n_rt * 32u + r]) * UTQ_INV_128);
+    }
+}
+
+// Wide rows with per-expert `(word_off, bpw_x2, codebook)` tables for gate and up.
+[[max_total_threads_per_threadgroup(128)]]
+kernel void utq_moe_gate_up_pe_wide(
+    const device uint* gate_words [[buffer(0)]],
+    const device float* gate_scales [[buffer(1)]],
+    const device uint* up_words [[buffer(2)]],
+    const device float* up_scales [[buffer(3)]],
+    const device bfloat* x_rot [[buffer(4)]],
+    const device char* lut_i8 [[buffer(5)]],
+    const device uint* order [[buffer(6)]],
+    const device uint4* chunks [[buffer(7)]],
+    device bfloat* acts [[buffer(8)]],
+    const device UtqExpertDesc* gate_meta [[buffer(9)]],
+    const device UtqExpertDesc* up_meta [[buffer(10)]],
+    constant UtqMoeArgs& a [[buffer(11)]],
+    threadgroup float* gate [[threadgroup(0)]],
+    threadgroup float* up [[threadgroup(1)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sgs [[simdgroups_per_threadgroup]]
+) {
+    const UtqGroup g{sgs, sg, lane};
+    const uint4 ch = chunks[tg.y];
+    const uint n_rt = (a.inter + 31u) >> 5u;
+    const uint n_cb = a.k_pad >> 3u;
+    const UtqExpertDesc eg = gate_meta[ch.x];
+    const UtqExpertDesc eu = up_meta[ch.x];
+    const UtqCode cg = utq_code(uint(eg.bpw_x2), uint(eg.shift), eg.lut);
+    const UtqCode cu = utq_code(uint(eu.bpw_x2), uint(eu.shift), eu.lut);
+    const ulong gt = eg.word_off + ulong(tg.x) * n_cb * 4u * cg.bpw_x2;
+    const ulong ut = eu.word_off + ulong(tg.x) * n_cb * 4u * cu.bpw_x2;
+    const UtqPairs rows{x_rot, order + ch.y, a.k_pad, a.top_k, ch.z};
+    utq_fold_live(UtqTrellis(gate_words + gt, lut_i8, cg, lane), n_cb, rows, ch.z, gate, g);
+    utq_fold_live(UtqTrellis(up_words + ut, lut_i8, cu, lane), n_cb, rows, ch.z, up, g);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (r >= a.inter) return;
+    const ulong at = ulong(ch.x) * n_rt * 32u + r;
+    for (uint i = sg; i < ch.z; i += sgs) {
+        const float gv = (utq_folded(gate, i, g) * gate_scales[at]) * UTQ_INV_128;
+        const float uv = (utq_folded(up, i, g) * up_scales[at]) * UTQ_INV_128;
+        acts[ulong(order[ch.y + i]) * a.inter + r] = utq_swiglu(gv, uv);
+    }
+}
+
+// Wide rows with per-expert `(word_off, bpw_x2, codebook)` table for down.
+[[max_total_threads_per_threadgroup(128)]]
+kernel void utq_moe_down_pe_wide(
+    const device uint* words [[buffer(0)]],
+    const device float* scales [[buffer(1)]],
+    const device bfloat* a_rot [[buffer(2)]],
+    const device char* lut_i8 [[buffer(3)]],
+    const device uint* order [[buffer(4)]],
+    const device uint4* chunks [[buffer(5)]],
+    device bfloat* out [[buffer(6)]],
+    const device UtqExpertDesc* meta [[buffer(7)]],
+    constant UtqMoeArgs& a [[buffer(8)]],
+    threadgroup float* sum [[threadgroup(0)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sgs [[simdgroups_per_threadgroup]]
+) {
+    const UtqGroup g{sgs, sg, lane};
+    const uint4 ch = chunks[tg.y];
+    const uint n_rt = (a.hidden + 31u) >> 5u;
+    const uint n_cb = a.inter_pad >> 3u;
+    const UtqExpertDesc ed = meta[ch.x];
+    const UtqCode c = utq_code(uint(ed.bpw_x2), uint(ed.shift), ed.lut);
+    const ulong dt = ed.word_off + ulong(tg.x) * n_cb * 4u * c.bpw_x2;
+    const UtqPairs rows{a_rot, order + ch.y, a.inter_pad, 1u, ch.z};
+    utq_fold_live(UtqTrellis(words + dt, lut_i8, c, lane), n_cb, rows, ch.z, sum, g);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint r = tg.x * 32u + lane;
+    if (r >= a.hidden) return;
+    const float scale = scales[ulong(ch.x) * n_rt * 32u + r];
+    for (uint i = sg; i < ch.z; i += sgs)
+        out[ulong(order[ch.y + i]) * a.hidden + r] = bfloat((utq_folded(sum, i, g) * scale) * UTQ_INV_128);
+}

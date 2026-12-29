@@ -55,6 +55,7 @@ pub const known_features = [_][]const u8{
     "lsb_ring",
     "packed_1bit_u32_signs",
     "embedding",
+    "per_expert_bpw",
     "tied_weights",
 };
 
@@ -100,6 +101,10 @@ pub fn unpackTileLaneStates(tile_u32: []const u32, bpw_x2: u8, lane: u5) [8]u16 
     const w0: u64 = ringWord(tile_u32, nw, spec.word_idx);
     const w1: u64 = ringWord(tile_u32, nw, spec.word_idx + 1);
     const w2: u64 = ringWord(tile_u32, nw, spec.word_idx + 2);
+    return laneStates(bpw_x2, spec, w0, w1, w2);
+}
+
+inline fn laneStates(bpw_x2: u8, spec: LaneBitSpec, w0: u64, w1: u64, w2: u64) [8]u16 {
     const lo64: u64 = w0 | (w1 << 32);
     const bits: u64 = if (spec.bit_off == 0)
         lo64
@@ -265,6 +270,71 @@ pub fn refMatvecF64(
         y[r] = acc * @as(f64, @floatCast(sr));
     }
     return y;
+}
+
+/// Decode a single token from the mapped embedding table, keeping just one FP32 Hadamard block.
+pub fn decodeRowBf16(
+    tw: []const u8,
+    scales: []const u8,
+    signs: []const u8,
+    row_idx: usize,
+    n_rt: usize,
+    n_cb: usize,
+    bpw_x2: u8,
+    cb: luts.CodebookId,
+    out: []u16,
+) !void {
+    if (!luts.validRateCodebook(bpw_x2, cb)) return error.InvalidRateCodebook;
+    const nw = tileWords(bpw_x2);
+    const cols = try std.math.mul(usize, n_cb, tile_cols);
+    const rows = try std.math.mul(usize, n_rt, tile_rows);
+    const tiles = try std.math.mul(usize, n_rt, n_cb);
+    if (cols == 0 or cols % hadamard_block != 0 or out.len != cols or signs.len != cols / 8 or
+        scales.len != try std.math.mul(usize, rows, 4) or tw.len != try std.math.mul(usize, tiles, nw * 4))
+        return error.InvalidPayloadSize;
+    if (row_idx >= rows) return error.TokenOutOfRange;
+    const scale: f32 = @bitCast(std.mem.readInt(u32, scales[row_idx * 4 ..][0..4], .little));
+    const tile = row_idx / tile_rows;
+    const lane: u5 = @truncate(row_idx);
+    const lut = luts.slice(cb);
+    const spec = laneBitSpec(bpw_x2, lane);
+    var block: [hadamard_block]f32 = undefined;
+    for (0..cols / hadamard_block) |b| {
+        const start = b * hadamard_block;
+        for (0..hadamard_block / tile_cols) |i| {
+            const base = (tile * n_cb + start / tile_cols + i) * nw * 4;
+            // Only three ring words can contribute to this lane, even at the highest rate.
+            var words: [3]u32 = @splat(0);
+            for (&words, 0..) |*word, j| {
+                const idx = spec.word_idx + j;
+                if (idx > nw) break;
+                const w = if (idx == 0) nw - 1 else idx - 1;
+                word.* = std.mem.readInt(u32, tw[base + w * 4 ..][0..4], .little);
+            }
+            const states = laneStates(bpw_x2, spec, words[0], words[1], words[2]);
+            for (states, 0..) |state, c| {
+                const q: f32 = @floatFromInt(lut[hashIndex(state, cb)]);
+                block[i * tile_cols + c] = q * inv_128_f32 * scale;
+            }
+        }
+        var step: usize = 1;
+        while (step < hadamard_block) : (step *= 2) {
+            var base: usize = 0;
+            while (base < hadamard_block) : (base += step * 2) {
+                for (base..base + step) |k| {
+                    const x = block[k];
+                    const y = block[k + step];
+                    block[k] = x + y;
+                    block[k + step] = x - y;
+                }
+            }
+        }
+        for (block, start..) |x, col| {
+            const v = x * @as(f32, @floatCast(inv_sqrt_128_f64));
+            const bits: u32 = @bitCast(if (signsSignF64(signs, col) < 0) -v else v);
+            out[col] = if (std.math.isNan(v)) @truncate((bits >> 16) | 0x40) else @truncate((bits +% (0x7fff + ((bits >> 16) & 1))) >> 16);
+        }
+    }
 }
 
 /// Exact FP64 L2 reference embedding row lookup (`y[i] = (W_rot[tid] @ H_128) * signs`, sliced to `eff_k`).

@@ -36,10 +36,18 @@ fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Grou
         inline for (.{ src, w.signs, g.ids, u.x_rot.ptr, w.k, slots, @as(u32, @intFromBool(w.signs_shared)), token_map, top }) |v| prep.add(v);
         try C.launch.launch(u.kernels.prep_bf16, .{ .grid = .{ .x = w.k / 128, .y = (slots + 3) / 4 }, .block = .{ .x = 128 } }, stream, &prep);
     }
-    if (g.count != 0) {
-        return u.kernels.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.tiles, dst, w.lut_i8, w.n, w.k, g.count, 0, 0);
+    const uc = C.utq.Backend(format);
+    const lut_base = w.lut_i8 - w.codebook.offset();
+    var mask = w.pair_mask;
+    while (mask != 0) : (mask &= mask - 1) {
+        const pair = uc.valid_pairs[@ctz(mask)];
+        const lut = lut_base + pair.cb.offset();
+        if (g.count != 0) {
+            try u.kernels.launchPrefillBf16(stream, pair.cb, pair.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.tiles, dst, lut, w.n, w.k, g.count, 0, 0, w.e_rate_cb, w.e_word_off);
+        } else {
+            try u.kernels.launchDecodeSk(stream, pair.cb, pair.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.ids, dst, lut, w.n, w.k, slots, 1, split, w.e_rate_cb, w.e_word_off);
+        }
     }
-    try u.kernels.launchDecodeSk(stream, w.codebook, w.bpw_x2, w.words, w.scales, u.x_rot.ptr, g.ids, dst, w.lut_i8, w.n, w.k, slots, 1, split);
 }
 
 fn expert(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Group, slots: u32, src: u64, dst: u64, gather: bool, rotate: bool) !void {
@@ -47,6 +55,7 @@ fn expert(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Group, 
     const split = if (g.count == 0) uc.pickMoeSplitK(w.n, w.k, moe.top) else 1;
     const out = if (split > 1) u.partial.ptr else dst;
     try expertRaw(C, u, stream, w, g, slots, src, out, gather, rotate, split);
+    // Each slot has exactly one matching pair. Reduce the shared partials once after all pairs.
     if (split > 1) {
         var args: C.Args = .{};
         inline for (.{ out, w.scales, g.ids, dst, w.n, slots, @as(u32, 1), split }) |v| args.add(v);
@@ -69,7 +78,7 @@ fn forwardSlice(comptime C: type, u: anytype, stream: C.Stream, layer: usize, x:
     try route.dispatchRoute(C, u.ranked.?, stream, try route.bind(logits, rows, moe.experts, .bf16), ids, scores, rows);
     const g = try group(C, u, stream, ids.addr, slots);
     const reuse = ws[0].signs == ws[1].signs and ws[0].signs_shared == ws[1].signs_shared;
-    const fast_gu_ok = ws[0].codebook == ws[1].codebook and ws[0].bpw_x2 == ws[1].bpw_x2;
+    const fast_gu_ok = ws[0].e_rate_cb == 0 and ws[1].e_rate_cb == 0 and ws[2].e_rate_cb == 0 and ws[0].codebook == ws[1].codebook and ws[0].bpw_x2 == ws[1].bpw_x2;
     const cap_rows: usize = @min(u.max_rows, 16);
     const cap_slots: usize = cap_rows * moe.top;
     const gu_sk = @TypeOf(u.kernels.fast).pickMoeGuSplitK(ws[0].k);

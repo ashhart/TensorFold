@@ -51,18 +51,24 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []
     return c.quant.mode == .utq;
 }
 
+fn rejectErr(p: *cfg.Problem, prefix: []const u8, err: anyerror) error{UnsupportedQwen4} {
+    var buf: [256]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "{s}: {s}", .{ prefix, @errorName(err) }) catch prefix;
+    return p.reject(msg);
+}
+
 /// Verifies `utq_config.json`, rejects competing markers, enforces complete packaging, and validates Qwen4 roles.
 pub fn verifyOpen(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !void {
     if (c.experts == 0 or c.tie_embeddings) return p.reject("UTQ requires untied Qwen4 MoE weights");
     utq_plan.rejectCompetingMarkers(a, io, dir) catch return p.reject("UTQ refuses mixed quantization markers");
-    var info = utq.manifest_info.inspectManifest(a, io, dir) catch return p.reject("UTQ manifest refused");
+    var info = utq.manifest_info.inspectManifest(a, io, dir) catch |err| return rejectErr(p, "UTQ manifest refused", err);
     defer info.deinit();
     if (info.packaging_mode != .complete) return p.reject("UTQ requires packaging_mode=complete");
     if (info.unsupported_features.len > 0) return p.reject(info.unsupported_features[0]);
     for (info.required_features) |feat| {
         if (std.mem.eql(u8, feat, "embedding")) return p.reject("UTQ compressed embed_tokens is not supported yet");
     }
-    var cp = utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false }) catch return p.reject("UTQ checkpoint plan failed");
+    var cp = utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false }) catch |err| return rejectErr(p, "UTQ checkpoint plan failed", err);
     defer cp.deinit();
     const shape: utq_plan.ModelShape = .{
         .layers = c.layers,
@@ -75,14 +81,15 @@ pub fn verifyOpen(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const c
         .streams = c.streams,
         .context = c.context,
     };
-    var adm = utq_plan.admitQwen4(a, io, dir, &cp, shape, 1, false) catch return p.reject("UTQ Qwen4 admission failed");
+    var adm = utq_plan.admitQwen4(a, io, dir, &cp, shape, 1, false) catch |err| return rejectErr(p, "UTQ Qwen4 admission failed", err);
     defer adm.deinit(a);
     if (adm.embed_source != .bf16_passthrough) return p.reject("UTQ serving currently requires BF16 passthrough embed_tokens");
 }
 
 pub fn isPacked(map: st.Header, name: []const u8) bool {
     var buf: [320]u8 = undefined;
-    return map.contains(std.fmt.bufPrint(&buf, "{s}.trellis", .{name}) catch return false);
+    return map.contains(std.fmt.bufPrint(&buf, "{s}.trellis", .{name}) catch return false) or
+        map.contains(std.fmt.bufPrint(&buf, "{s}.trellis_flat", .{name}) catch return false);
 }
 
 pub fn isInt8Gs64(map: st.Header, name: []const u8) bool {
@@ -112,13 +119,32 @@ fn sameShape(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
 /// Validates a `utq.v1` trellis header (`trellis`, `scales`, optional `signs`) against expected `(e, n, k)`.
 pub fn validatePackedHeader(map: st.Header, name: []const u8, e: usize, n: usize, k: usize, p: *cfg.Problem) !void {
     var buf: [320]u8 = undefined;
-    const key = try std.fmt.bufPrint(&buf, "{s}.trellis", .{name});
-    const t = map.get(key) orelse return p.reject(key);
-    const d: usize = @intFromBool(e != 0);
-    if (t.dtype != .u32 or t.rank != 3 + d or (e != 0 and t.shape[0] != e) or
-        n % 32 != 0 or k % 128 != 0 or t.shape[d] != n / 32 or t.shape[d + 1] != k / 8)
-    {
-        return p.reject(key);
+    if (n == 0 or k == 0 or n % 32 != 0 or k % 128 != 0) return p.reject(name);
+    const uniform = map.get(try std.fmt.bufPrint(&buf, "{s}.trellis", .{name}));
+    const flat = map.get(try std.fmt.bufPrint(&buf, "{s}.trellis_flat", .{name}));
+    if (flat) |t| {
+        const tiles = try std.math.mul(usize, n / 32, k / 8);
+        const unit = try std.math.mul(usize, tiles, 4);
+        if (e == 0 or uniform != null or !sameShape(t, .u32, &.{t.shape[0]}) or
+            t.shape[0] % unit != 0 or t.shape[0] / unit < try std.math.mul(usize, e, 3) or
+            t.shape[0] / unit > try std.math.mul(usize, e, 12))
+            return p.reject(name);
+    } else {
+        const t = uniform orelse return p.reject(name);
+        const d: usize = @intFromBool(e != 0);
+        const nw = t.shape[d + 2];
+        const dims = [_]usize{ e, n / 32, k / 8, nw };
+        if (nw < 12 or nw > 48 or nw % 4 != 0 or !sameShape(t, .u32, dims[1 - d ..])) return p.reject(name);
+    }
+    for ([_][]const u8{ "expert_bpw_x2", "expert_codebook_id" }) |suffix| {
+        const key = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, suffix });
+        if (map.get(key)) |table| {
+            if (flat == null or !sameShape(table, .u8, &.{e})) return p.reject(key);
+        } else if (flat != null) return p.reject(key);
+    }
+    if (map.get(try std.fmt.bufPrint(&buf, "{s}.signs", .{name}))) |signs| {
+        if (!sameShape(signs, .u32, &.{k / 32}) and (e == 0 or !sameShape(signs, .u32, &.{ e, k / 32 })))
+            return p.reject(name);
     }
     const skey = try std.fmt.bufPrint(&buf, "{s}.scales", .{name});
     const sc = map.get(skey) orelse return p.reject(skey);
@@ -145,7 +171,12 @@ pub fn validateInt8Header(map: st.Header, name: []const u8, n: usize, k: usize, 
 pub fn markPacked(s: anytype, name: []const u8, e: usize, n: usize, k: usize) !void {
     try validatePackedHeader(s.map, name, e, n, k, s.p);
     var buf: [320]u8 = undefined;
-    try s.mark(try std.fmt.bufPrint(&buf, "{s}.trellis", .{name}));
+    const flat = try std.fmt.bufPrint(&buf, "{s}.trellis_flat", .{name});
+    if (s.map.contains(flat)) {
+        try s.mark(flat);
+        try s.mark(try std.fmt.bufPrint(&buf, "{s}.expert_bpw_x2", .{name}));
+        try s.mark(try std.fmt.bufPrint(&buf, "{s}.expert_codebook_id", .{name}));
+    } else try s.mark(try std.fmt.bufPrint(&buf, "{s}.trellis", .{name}));
     try s.mark(try std.fmt.bufPrint(&buf, "{s}.scales", .{name}));
     const signs = try std.fmt.bufPrint(&buf, "{s}.signs", .{name});
     if (s.map.contains(signs)) try s.mark(signs);
@@ -267,15 +298,29 @@ pub fn scratchBytes(c: *const cfg.Config, max_rows: usize) !usize {
     return (try servingLayout(max_rows, @max(c.top_k, 1), c.hidden, c.intermediate, c.vocab)).total_bytes;
 }
 
+/// Keep the host reader and device loader on the same verified expert and embedding layout.
+pub fn openPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config) !utq.plan.CheckpointPlan {
+    var cp = try utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false });
+    errdefer cp.deinit();
+    var admission = try utq_plan.admitQwen4(a, io, dir, &cp, .{
+        .hidden = c.hidden,
+        .layers = c.layers,
+        .vocab = c.vocab,
+        .experts = c.experts,
+        .top_k = c.top_k,
+        .intermediate = c.intermediate,
+    }, 1, false);
+    defer admission.deinit(a);
+    return cp;
+}
+
 /// Computes checked GPU-resident trellis weight + scratch bytes for `Engine.open` admission budgeting.
 pub fn gpuBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, max_rows: usize, p: *cfg.Problem) !usize {
     try verifyOpen(a, io, dir, c, p);
-    var cp = utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false }) catch return p.reject("UTQ checkpoint plan failed");
+    var cp = openPlan(a, io, dir, c) catch |err| return rejectErr(p, "UTQ checkpoint plan failed", err);
     defer cp.deinit();
     const scratch = try scratchBytes(c, max_rows);
-    const trellis_b = std.math.cast(usize, cp.budget.trellis_bytes) orelse return error.Overflow;
-    const weights_b = try std.math.add(usize, trellis_b, utq.luts.canonical_blob.len);
-    return std.math.add(usize, weights_b, scratch);
+    return std.math.add(usize, try cp.deviceTrellisBytes(), scratch);
 }
 
 /// Rejects unsupported backends and mixed FITQ markers before returning `gpuBytes` for `Engine.open`.

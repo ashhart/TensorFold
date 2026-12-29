@@ -148,7 +148,7 @@ test "auxiliary features require a complete package, both declarations and exact
     const cfg = "utq_config.json";
     try refuse(tmp.dir, path, cfg, "\"proj.weight\"", "\"other.weight\"", error.InvalidAuxManifest);
     try refuse(tmp.dir, path, cfg, "[\"mtp.experts.up\"]", "[]", error.InvalidAuxManifest);
-    try refuse(tmp.dir, path, cfg, "\"nf4_mtp_gs64\"", "\"per_expert_bpw\"", error.UnsupportedRequiredFeature);
+    try refuse(tmp.dir, path, cfg, "\"nf4_mtp_gs64\"", "\"future_feature\"", error.UnsupportedRequiredFeature);
     try refuse(tmp.dir, path, cfg, "\"int8_gs64\",", "", error.InvalidAuxManifest);
     try refuse(tmp.dir, path, "config.json", "\"int8_gs64\",", "", error.InvalidAuxManifest);
     try refuse(tmp.dir, path, "config.json", "nf4_gs64", "bf16", error.InvalidAuxManifest);

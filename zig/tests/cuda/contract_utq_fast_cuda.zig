@@ -147,7 +147,7 @@ pub const FastPrefillCpuRefCase = struct {
         const n: u32 = @intCast(sh.n);
         const k: u32 = @intCast(sh.k);
         if (self.mode == .tc) {
-            try self.kernels.launchPrefillBf16(self.rig.s, .gauss128_i8, 4, self.w_ptr, sc, self.x_ptr, 0, 0, lut, n, k, (rows + 63) / 64, self.out_ptr, rows);
+            try self.kernels.launchPrefillBf16(self.rig.s, .gauss128_i8, 4, self.w_ptr, sc, self.x_ptr, 0, 0, lut, n, k, (rows + 63) / 64, self.out_ptr, rows, 0, 0);
         } else {
             const idx = uc.pairIndex(.gauss128_i8, 4).?;
             var da: cuda.Args = .{};
