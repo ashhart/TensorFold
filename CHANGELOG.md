@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal (UTQ): overlap independent routed and shared-expert dispatches between barriers, default staged attention prep on for UTQ checkpoints, and decode NF4 per-layer embeddings on threads with read-ahead (#12037). Thanks to @swbiggart.
+
 - Ling Metal: the DSpark drafter draws a sampled stream's drafts as the target does (#12474). Thanks to @spavlenko.
 
 - hip: prefer versioned Windows runtime libraries (#12501). Thanks to @kirakkk.
