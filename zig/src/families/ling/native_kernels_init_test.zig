@@ -44,6 +44,8 @@ const FakeKernels = struct {
     fp8_moe_reduce_f32: fake.Pipeline,
     fp8_moe_gu_nax: ?fake.Pipeline = null,
     fp8_moe_down_nax: ?fake.Pipeline = null,
+    fp8_moe_gu_nax41: ?fake.Pipeline = null,
+    fp8_moe_down_nax41: ?fake.Pipeline = null,
     add_rms_norm: fake.Pipeline,
     bf16_gemv: [5]fake.Pipeline,
     bf16_ksplit: [5]fake.Pipeline,
