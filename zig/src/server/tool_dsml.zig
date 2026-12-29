@@ -115,6 +115,20 @@ fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
     return std.mem.indexOfPos(u8, hay, from, needle);
 }
 
+/// Reject nonfinite values at every nesting level, including overflow in inferred JSON.
+pub fn allFiniteFloats(v: Value) bool {
+    return switch (v) {
+        .float => |f| std.math.isFinite(f),
+        .array => |items| for (items) |item| {
+            if (!allFiniteFloats(item)) break false;
+        } else true,
+        .object => |obj| for (obj.values()) |item| {
+            if (!allFiniteFloats(item)) break false;
+        } else true,
+        else => true,
+    };
+}
+
 fn allSpace(s: []const u8) bool {
     return reply_text.pyStrip(s).len == 0;
 }
@@ -181,8 +195,10 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
             const nq = std.mem.indexOfScalarPos(u8, body, ns, '"') orelse continue;
             const flag = body[nq..];
             const is_string = std.mem.startsWith(u8, flag, "\" string=\"true\">");
-            if (!is_string and !std.mem.startsWith(u8, flag, "\" string=\"false\">")) continue;
-            const v_start = nq + (if (is_string) "\" string=\"true\">".len else "\" string=\"false\">".len);
+            const typed = std.mem.startsWith(u8, flag, "\" string=\"false\">");
+            const bare = std.mem.startsWith(u8, flag, "\">");
+            if (!is_string and !typed and !bare) continue;
+            const v_start = nq + (if (is_string) "\" string=\"true\">".len else if (typed) "\" string=\"false\">".len else 2);
             const pe = find(body, sp.param_close, v_start) orelse continue;
             const value = body[v_start..pe];
             try residue.appendSlice(a, body[kept..ps]);
@@ -193,9 +209,13 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
             } else switch (try json.parseText(a, value)) {
                 .ok => |v| {
                     if (!tool_params.finiteJson(value) or !tool_params.finiteDecoded(v)) return error.Invalid;
+                    if (bare and !allFiniteFloats(v)) return error.Invalid;
                     try arguments.put(a, body[ns..nq], v);
                 },
-                .err => return error.Invalid,
+                .err => {
+                    if (!bare) return error.Invalid;
+                    try arguments.put(a, body[ns..nq], .{ .string = value });
+                },
             }
         }
         try residue.appendSlice(a, body[kept..]);

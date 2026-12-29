@@ -478,9 +478,11 @@ pub const Streamer = struct {
             .wait => return false,
             .outside => return true,
             .invalid => {
-                out.items.len = s.dsml.output_start;
-                s.index = s.dsml.index_start;
-                s.streamed = s.dsml.streamed_start;
+                out.items.len = @min(out.items.len, s.dsml.output_start);
+                if (!s.dsml.flushed) {
+                    s.index = s.dsml.index_start;
+                    s.streamed = s.dsml.streamed_start;
+                }
                 s.state = .abort;
                 return false;
             },
