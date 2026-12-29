@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- build: fix three Metal contract host compiles broken by #7853 (#12479). Thanks to @ajensenwaud.
+
 - **Server:** bind the HTTP listener early during startup so `/health` reports structured load progress while checkpoints load (#10058).
 
 - core: wait for the KV spill disk-worker lock in spill tests (#12463).
