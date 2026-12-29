@@ -114,7 +114,8 @@ pub fn onThisGpu(a: std.mem.Allocator, device: mtl.Device, l: Launch, control: b
 
 /// Resolves a registered FITQ 2.0 Metal launch to its MSL 3.2 lossless decode GEMV library source.
 pub fn fitq2Launch(d: limits.MetalLaunch, fun: []const u8) Launch {
-    return .{ .decl = d, .function = fun, .here = sources.core_fitq2_gemv, .pre_m5 = sources.core_fitq2_gemv, .language = .{ 3, 2 }, .math_functions = .precise };
+    const src = if (std.mem.startsWith(u8, fun, "tf_fitq2_moe_")) sources.core_fitq2_moe_gemv else sources.core_fitq2_gemv;
+    return .{ .decl = d, .function = fun, .here = src, .pre_m5 = src, .language = .{ 3, 2 }, .math_functions = .precise };
 }
 
 /// Resolves a Gemma EXLR8 launch to its glue or gemma4_exlr8 Metal source.
