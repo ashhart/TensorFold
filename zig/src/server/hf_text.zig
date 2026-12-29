@@ -381,6 +381,7 @@ pub const HfText = struct {
     fn renderDeepseek(t: *HfText, a: Allocator, messages: Value, options: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
         var opts: dsv41.Options = .{ .thinking = options.enable_thinking, .add_generation_prompt = options.add_generation_prompt };
         if (options.images) opts.image = .{ .text = imageMarker }; // the image token, expanded by images.zig
+        opts.video_as_images = options.video_as_images;
         if (t.schema_prompt and options.response_format != null) opts.response_format = try @import("deepseek_schema.zig").schemaFor(a, options.response_format.?);
         if (options.tools) |tools| {
             if (tools != .array) {

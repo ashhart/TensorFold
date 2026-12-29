@@ -127,9 +127,10 @@ pub fn entries(srv: *Server, a: Allocator, ids: []const []const u8) ![]Value {
     const created = std.Io.Clock.real.now(srv.io).toSeconds();
     const data = try a.alloc(Value, ids.len);
     const reasoning = try modelReasoning(a, srv);
-    const limits = try @import("request_limits.zig").Limits.of(info, srv.config.default_max_tokens).value(a);
+    const inputs: Inputs = .of(info.vision, srv.video_decoder, info.audio != null);
+    const limits = try @import("request_limits.zig").Limits.of(info, srv.config.default_max_tokens, inputs.video).value(a);
     for (ids, data) |id, *slot| {
-        slot.* = try modelValue(a, id, info, created, reasoning, .of(info.vision, srv.video_decoder, info.audio != null));
+        slot.* = try modelValue(a, id, info, created, reasoning, inputs);
         try slot.get("capabilities").?.object.put(a, "limits", limits);
     }
     return data;

@@ -69,3 +69,26 @@ test "security: strict aggregate pixel budget accounts for GIF, BMP and TIFF hea
     try std.testing.expectError(error.Refused, images.expandWithLimits(v, null, images.MarkText.text(), &cx, msgs, &[_]u32{ 9, 9, 9 }, 0, .{}, null));
     try std.testing.expectEqualStrings("the request's images exceed 32 MiPixels decoded", cx.message);
 }
+
+test "data URLs decode; remote URLs are refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    try std.testing.expectEqualStrings("hi!", try images.dataBytes(&cx, "data:image/png;base64,aGkh"));
+    try std.testing.expectEqualStrings("a b", try images.dataBytes(&cx, "data:text/plain,a%20b"));
+    try std.testing.expectError(error.Refused, images.dataBytes(&cx, "data:image/png;base64,***"));
+    // without --vision-urls an https URL is refused with the flag's name; other schemes always
+    const never: std.Io.Timestamp = .{ .nanoseconds = 0 };
+    try std.testing.expectError(error.Refused, images.sourceBytes(&cx, null, "https://example.com/x.png", .{}, 0, never));
+    try std.testing.expectEqualStrings("image URLs are off on this server; send the image as a data URL, or start the server with --vision-urls", cx.message);
+    for ([_][]const u8{ "http://example.com/x.png", "ftp://example.com/x.png", "HTTPS://example.com/x.png", "file:///etc/passwd" }) |u| {
+        try std.testing.expectError(error.Refused, images.sourceBytes(&cx, null, u, .{}, 0, never));
+        try std.testing.expectEqualStrings("images require data URLs or public HTTPS URLs", cx.message);
+    }
+    // chat's limits keep images.py's words: 3 bytes past the 2 left of the request's 20 MB
+    try std.testing.expectError(error.Refused, images.sourceBytes(&cx, null, "data:,abc", .{}, images.max_request_bytes - 2, never));
+    try std.testing.expectEqualStrings("the request's images exceed 20 MB encoded", cx.message);
+    // a route with its own limits is told which limit it crossed
+    try std.testing.expectError(error.Refused, images.sourceBytes(&cx, null, "data:,abc", .{ .each = 2, .total = 32 << 20 }, 0, never));
+    try std.testing.expectEqualStrings("image is empty or exceeds the encoded byte limit of 2 bytes", cx.message);
+}

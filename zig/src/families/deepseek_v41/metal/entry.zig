@@ -55,6 +55,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .vision = stage_link == null and o.vision != null,
         .image_tokens = if (o.vision) |v| v.image_tokens else 4096,
         .max_images = if (o.vision) |v| v.max_images else 4,
+        .video = if (stage_link == null) o.vision else null,
         .small = try env.read(bool, "TF_DSV41_SMALL", false),
         .steps = if (stage_link != null) false else steps,
         .decode_share = o.decode_share,
