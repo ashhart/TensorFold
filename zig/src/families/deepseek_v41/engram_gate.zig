@@ -90,7 +90,9 @@ pub const Gate = struct {
     mu: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
     work: std.c.pthread_cond_t = .{},
     done: std.c.pthread_cond_t = .{},
-    jobs: std.ArrayList(*Job) = .empty,
+    /// arm waits for its previous job. Only one demand can be queued beside the latest read-ahead.
+    demand: ?*Job = null,
+    hint: ?*Job = null,
     stop: bool = false,
     thread: ?std.Thread = null,
     seq: u64 = 0,
@@ -168,8 +170,6 @@ pub const Gate = struct {
         _ = std.c.pthread_cond_broadcast(&g.work);
         _ = std.c.pthread_mutex_unlock(&g.mu);
         if (g.thread) |t| t.join();
-        for (g.jobs.items) |j| j.free(g.a);
-        g.jobs.deinit(g.a);
         if (g.armed) |j| j.free(g.a);
         if (g.gpu) |x| g.gpu_free.?(g.a, x);
         log.info("engram gate: {d} rounds, {d} warm jobs, {d} syncs, {d} failed", .{ g.stats.rounds, g.stats.warm, g.stats.syncs, g.stats.failed });
@@ -214,7 +214,11 @@ pub const Gate = struct {
         }
         const j = try g.a.create(Job);
         errdefer g.a.destroy(j);
-        j.* = .{ .seq = seq, .n = @intCast(ni), .fill = fill, .ids = try g.a.alloc(u32, ni), .tails = try g.a.alloc(u32, nt), .lens = try g.a.alloc(u32, 2 * items.len) };
+        const ids = try g.a.alloc(u32, ni);
+        errdefer g.a.free(ids);
+        const tails = try g.a.alloc(u32, nt);
+        errdefer g.a.free(tails);
+        j.* = .{ .seq = seq, .n = @intCast(ni), .fill = fill, .ids = ids, .tails = tails, .lens = try g.a.alloc(u32, 2 * items.len) };
         var at: [2]usize = .{ 0, 0 };
         for (items, 0..) |it, i| {
             @memcpy(j.ids[at[0]..][0..it.ids.len], it.ids);
@@ -229,12 +233,21 @@ pub const Gate = struct {
     fn push(g: *Gate, j: *Job) void {
         _ = std.c.pthread_mutex_lock(&g.mu);
         defer _ = std.c.pthread_mutex_unlock(&g.mu);
-        g.jobs.append(g.a, j) catch {
-            j.failed = error.OutOfMemory;
-            j.finished = true;
-            return;
-        };
+        if (j.seq == 0) {
+            if (g.hint) |old| old.free(g.a);
+            g.hint = j;
+        } else {
+            std.debug.assert(g.demand == null);
+            g.demand = j;
+        }
         _ = std.c.pthread_cond_broadcast(&g.work);
+    }
+
+    /// Under mu, take the armed window first. The worker owns a hint as soon as it takes it.
+    fn take(g: *Gate) ?*Job {
+        const next = if (g.demand != null) &g.demand else &g.hint;
+        defer next.* = null;
+        return next.*;
     }
 
     /// Reads ahead of a window (a commit's bonus row, a pass's drafts): cache only, nothing published.
@@ -325,12 +338,11 @@ pub const Gate = struct {
     fn loop(g: *Gate) void {
         while (true) {
             _ = std.c.pthread_mutex_lock(&g.mu);
-            while (g.jobs.items.len == 0 and !g.stop) _ = std.c.pthread_cond_wait(&g.work, &g.mu);
-            if (g.jobs.items.len == 0) {
+            while (g.demand == null and g.hint == null and !g.stop) _ = std.c.pthread_cond_wait(&g.work, &g.mu);
+            const j = g.take() orelse {
                 _ = std.c.pthread_mutex_unlock(&g.mu);
                 return;
-            }
-            const j = g.jobs.orderedRemove(0);
+            };
             _ = std.c.pthread_mutex_unlock(&g.mu);
             g.run(j) catch |e| {
                 j.failed = e;
@@ -506,4 +518,41 @@ test "engram gate: the worker stages the old path's rows (row mode padding inclu
     try testing.expectError(error.EngramGateTimeout, g.check());
     try g.check();
     try testing.expect(!g.eligible(17) and g.eligible(16));
+}
+
+fn queuedJobs(a: std.mem.Allocator) !void {
+    var g: Gate = .{
+        .a = a,
+        .host = undefined,
+        .src = undefined,
+        .layers = &.{},
+        .rank = 0,
+        .world = 2,
+        .dim = 1,
+        .cols = 1,
+        .rows = 1,
+        .timeout_ns = 0,
+        .wait_ns = 0,
+        .mem = undefined,
+    };
+    defer while (g.take()) |j| j.free(a);
+    const it: Item = .{ .ids = &.{31}, .tail = &.{17} };
+    g.push(try g.job(0, &.{it}, 0));
+    g.push(try g.job(1, &.{it}, 1));
+    g.push(try g.job(0, &.{.{ .ids = &.{47}, .tail = &.{37} }}, 0));
+    const demand = g.take() orelse return error.MissingDemand;
+    defer demand.free(a);
+    try testing.expectEqual(@as(u64, 1), demand.seq);
+    try testing.expectEqualSlices(u32, &.{31}, demand.ids);
+    const warm = g.take() orelse return error.MissingWarm;
+    defer warm.free(a);
+    try testing.expectEqual(@as(u64, 0), warm.seq);
+    try testing.expectEqualSlices(u32, &.{47}, warm.ids);
+    try testing.expectEqualSlices(u32, &.{37}, warm.tails);
+    try testing.expect(g.take() == null);
+}
+
+test "Engram gate serves demand before the latest pending warm and releases superseded jobs" {
+    try queuedJobs(testing.allocator);
+    try testing.checkAllAllocationFailures(testing.allocator, queuedJobs, .{});
 }
