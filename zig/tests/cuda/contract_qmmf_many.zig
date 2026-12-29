@@ -1,4 +1,4 @@
-//! Grouped and fused split-K NVFP4 decode against separate launches: unequal parts, scales, rows, K slices, controls.
+//! Grouped and fused split-K NVFP4 decode against separate launches: parts, scales, rows, K slices, NaN, controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -12,11 +12,23 @@ const Dense = core.contract.dense.Dense;
 const served = [_]c.Shape{
     .{ .rows = 1, .n = 129, .k = 4096 },   .{ .rows = 2, .n = 129, .k = 4096 },
     .{ .rows = 8, .n = 129, .k = 4096 },   .{ .rows = 16, .n = 129, .k = 4096 },
-    .{ .rows = 32, .n = 129, .k = 4096 },  .{ .rows = 64, .n = 129, .k = 4096 },
-    .{ .rows = 128, .n = 129, .k = 4096 },
+    .{ .rows = 17, .n = 129, .k = 4096 },  .{ .rows = 32, .n = 129, .k = 4096 },
+    .{ .rows = 33, .n = 129, .k = 4096 },  .{ .rows = 64, .n = 129, .k = 4096 },
+    .{ .rows = 128, .n = 129, .k = 4096 }, .{ .rows = 1, .n = 129, .k = 6656 },
+    .{ .rows = 17, .n = 129, .k = 6656 },  .{ .rows = 33, .n = 129, .k = 6656 },
 };
+/// Row counts on both sides of the 16 and 32-row tiles.
+const edges = [_]usize{ 16, 17, 32, 33 };
 fn depth(shape: c.Shape) usize {
     return shape.k / 16 + 24;
+}
+
+/// NaN or an infinity in the last row and in the last row of each full tile, so both sides of a tile's edge carry one.
+fn lastRows(x: []u16, shape: c.Shape) void {
+    for ([_]usize{ 15, 31 }) |row| if (row < shape.rows) {
+        x[row * shape.k + shape.k / 2] = c.toBf16(std.math.inf(f32));
+    };
+    x[shape.rows * shape.k - 1] = c.toBf16(if (shape.rows % 2 == 0) std.math.nan(f32) else -std.math.inf(f32));
 }
 
 fn fixture(data: Dense, fill: g.Fill, seed: u64, member: usize, codes: []u8, scales: []u8) f32 {
@@ -28,6 +40,7 @@ fn fixture(data: Dense, fill: g.Fill, seed: u64, member: usize, codes: []u8, sca
             data.x[row * shape.k + shape.k / 2 + k] = c.toBf16(if (k < 8) 516 else 512);
         };
     } else data.fillX(fill, seed, 2);
+    if (fill == .nonfinite and shape.rows >= edges[0]) lastRows(data.x, shape);
     for (scales, 0..) |*v, i| v.* = if (fill == .stress or (i % 3 + member) % 2 == 0) 0x38 else 0x30;
     @memset(codes, 0);
     const scale: f32 = if (fill == .stress) 1 else 1 + @as(f32, @floatFromInt(member)) * 0.25;
@@ -140,6 +153,17 @@ const Product = struct {
         }
         return p.baseline.items;
     }
+    /// The NaN and infinity fixture at every edge, odd tails included: the bytes of separate launches.
+    fn edgeBytes(p: *Product, tally: *Bytes) !void {
+        defer p.drop();
+        for (edges) |rows| {
+            const shape: c.Shape = .{ .rows = rows, .n = 129, .k = 6656 };
+            try check.expect(try p.prepare(shape, .nonfinite, 0x713 + rows), "{s}: refused {d} rows", .{ p.name, rows });
+            try p.run();
+            const got = try p.rig.outputBytes();
+            try tally.compare(p.name, shape, p.control, got, try p.replaced());
+        }
+    }
     pub fn count(p: *Product) usize {
         var n: usize = 0;
         for (p.d[0..p.members]) |data| n += data.?.outputs();
@@ -211,18 +235,134 @@ pub fn run(gpu: check.Gpu) !void {
     try g.runAll(gpu.gpa, kernels.items, 0x713, &tally);
     std.debug.print("SUMMARY NVFP4 grouped gates 1-4: {d} pass, {d} fail; {d} controls red, {d} missed\n", .{ tally.passed, tally.failed, tally.caught, tally.missed });
     try check.expect(tally.problems() == 0, "grouped NVFP4 contract failed", .{});
+    var bytes: Bytes = .{};
+    for (registrations.products.items) |p| try p.edgeBytes(&bytes);
+    var rig: Rig = .{ .gpu = gpu, .s = stream };
+    defer rig.deinit();
+    for (muse) |call| if (call.sk == 1 or lane.clusters) try call.bytesOf(&rig, &lane, &bytes);
+    std.debug.print("SUMMARY NVFP4 projection bytes at 16, 17, 32 and 33 rows: {d} equal, {d} differ; {d} controls red, {d} missed\n", .{ bytes.equal, bytes.differ, bytes.red, bytes.missed });
+    try check.expect(bytes.differ + bytes.missed == 0 and bytes.equal > 0, "NVFP4 projection bytes differ", .{});
 }
+
+/// Calls whose raw BF16 bytes were compared with separate launches', and planted ones that had to differ.
+const Bytes = struct {
+    equal: usize = 0,
+    differ: usize = 0,
+    red: usize = 0,
+    missed: usize = 0,
+
+    fn compare(b: *Bytes, name: []const u8, shape: c.Shape, control: bool, got: []const u8, want: []const u8) !void {
+        const at = std.mem.indexOfDiff(u8, got, want);
+        if (control) {
+            if (at == null) b.missed += 1 else b.red += 1;
+            return;
+        }
+        var special: usize = 0;
+        for (0..want.len / 2) |i| special += @intFromBool(c.classOf(c.read(.bf16, want, i)) != .finite);
+        try check.expect(special > 0 and special < want.len / 2, "{s} at {d} rows: {d} of {d} outputs are not finite, no proof", .{ name, shape.rows, special, want.len / 2 });
+        if (at) |i| {
+            b.differ += 1;
+            if (!g.quiet) std.debug.print("FAIL bytes {s}: at {d}x{d}x{d} they differ from separate launches' from byte {d}\n", .{ name, shape.rows, shape.n, shape.k, i });
+        } else {
+            b.equal += 1;
+            check.pass("bytes {s}: {d}x{d}x{d} equals separate launches, {d} of {d} outputs NaN or infinite", .{ name, shape.rows, shape.n, shape.k, special, want.len / 2 });
+        }
+    }
+};
+
+/// A Muse Glimmer 1.5 NVFP4 decode call at its published widths: two grouped projections, or one on the fused split.
+const Call = struct {
+    name: []const u8,
+    n: usize,
+    k: usize,
+    sk: u32,
+    fused: bool = false,
+
+    fn members(call: Call) usize {
+        return if (call.fused) 1 else 2;
+    }
+
+    fn weight(call: Call, words: u64, scales: u64, member: usize) q.Weight {
+        return cuda.nvfp4.weight(words, scales, 0.5 + 0.25 * @as(f32, @floatFromInt(member)), call.n, call.k);
+    }
+
+    fn launch(call: Call, s: cuda.Stream, lane: *const q.Lane, x: u64, rows: usize, parts: []const Many) !void {
+        if (!call.fused) {
+            try check.expect(q.manyEligible(lane.*, rows, parts), "{s}: the grouped launch refused its parts", .{call.name});
+            return lane.matmulMany(s, x, call.k, rows, parts, 0);
+        }
+        const l = fusedOnly(lane.*);
+        try l.matmulOut(s, x, call.k, rows, parts[0].w, parts[0].out, .bf16, 0);
+    }
+
+    fn mark(rig: *Rig, ptr: u64, len: usize, value: u8) !void {
+        const b: cuda.DeviceBuffer = .{ .d = rig.gpu.d, .ptr = ptr, .len = len };
+        try b.fill8(value, rig.s.handle);
+    }
+
+    /// Random codes, a random scale a group and rows with NaN or infinities, at every edge, then a planted scale.
+    fn bytesOf(call: Call, rig: *Rig, lane: *const q.Lane, tally: *Bytes) !void {
+        rig.reset();
+        const a = rig.gpu.gpa;
+        var prng = std.Random.DefaultPrng.init(0x713);
+        const rng = prng.random();
+        const most = edges[edges.len - 1];
+        const values = try a.alloc(u16, most * call.k);
+        defer a.free(values);
+        const codes = try a.alloc(u32, call.n / 64 * (call.k / 64) * 512);
+        defer a.free(codes);
+        const scales = try a.alloc(u8, call.n * (call.k / 16));
+        defer a.free(scales);
+        var parts: [2]Many = undefined;
+        for (parts[0..call.members()], 0..) |*part, member| {
+            rng.bytes(std.mem.sliceAsBytes(codes));
+            for (scales) |*v| v.* = rng.intRangeAtMost(u8, 0x28, 0x47);
+            const w = call.weight(try rig.input(std.mem.sliceAsBytes(codes)), try rig.input(scales), member);
+            try check.expect(q.slices(w) == call.sk, "{s}: {d} K slices, not {d}", .{ call.name, q.slices(w), call.sk });
+            part.* = .{ .w = w, .out = try rig.output(most * call.n * 2) };
+        }
+        const base = try rig.scratch(most * call.n * 2);
+        for (edges ++ [_]usize{edges[1]}, 0..) |rows, at| {
+            const shape: c.Shape = .{ .rows = rows, .n = call.n, .k = call.k };
+            for (values) |*v| v.* = c.toBf16(rng.float(f32) * 4 - 2);
+            lastRows(values, shape);
+            const x = try rig.input(std.mem.sliceAsBytes(values[0 .. rows * call.k]));
+            const control = at == edges.len;
+            var asked = parts;
+            if (control) asked[0].w.scale *= 1.5;
+            // different marks, so a row either launch leaves unwritten shows
+            for (parts[0..call.members()]) |part| try mark(rig, part.out, most * call.n * 2, 0xff);
+            try call.launch(rig.s, lane, x, rows, asked[0..call.members()]);
+            for (parts[0..call.members()], 0..) |part, member| {
+                if (control and member > 0) continue;
+                const got = try a.dupe(u8, try rig.bytes(part.out, rows * call.n * 2));
+                defer a.free(got);
+                try mark(rig, base, most * call.n * 2, 0);
+                try lane.matmulOut(rig.s, x, call.k, rows, part.w, base, .bf16, 0);
+                try tally.compare(call.name, shape, control, got, try rig.bytes(base, rows * call.n * 2));
+            }
+        }
+    }
+};
+const muse = [_]Call{
+    .{ .name = "Muse target q with gate", .n = 4096, .k = 6656, .sk = 4 },
+    .{ .name = "Muse target k with v", .n = 256, .k = 6656, .sk = 8 },
+    .{ .name = "Muse assistant k with v", .n = 1024, .k = 6656, .sk = 8 },
+    .{ .name = "Muse MLP gate with up", .n = 19968, .k = 6656, .sk = 1 },
+    .{ .name = "Muse target o, fused", .n = 6656, .k = 4096, .sk = 2, .fused = true },
+    .{ .name = "Muse target down, fused", .n = 6656, .k = 19968, .sk = 2, .fused = true },
+};
 
 test "qmmf many stress: both part counts reject reduced sums in every order" {
     const a = std.testing.allocator;
-    const shape: c.Shape = .{ .rows = 1, .n = 7, .k = 4096 };
-    const data = try Dense.init(a, shape, 1);
-    defer data.deinit();
-    const codes = try a.alloc(u8, shape.n * shape.k / 2);
-    defer a.free(codes);
-    const scales = try a.alloc(u8, shape.n * shape.k / 16);
-    defer a.free(scales);
-    for ([_]usize{ 2, 4 }) |members| for ([_]u32{ 1, 2, 4 }) |sk| {
+    for ([_]usize{ 4096, 6656 }) |k| for ([_]usize{ 2, 4 }) |members| for ([_]u32{ 1, 2, 4, 8 }) |sk| {
+        const shape: c.Shape = .{ .rows = 1, .n = 7, .k = k };
+        const data = try Dense.init(a, shape, 1);
+        defer data.deinit();
+        const codes = try a.alloc(u8, shape.n * shape.k / 2);
+        defer a.free(codes);
+        const scales = try a.alloc(u8, shape.n * shape.k / 16);
+        defer a.free(scales);
         var product: Product = .{ .rig = undefined, .lane = undefined, .members = members, .sk = sk, .control = false, .name = "host fixture" };
         const spec = product.kernel().spec;
         for (0..members) |member| {
@@ -252,7 +392,7 @@ test "qmmf many stress: both part counts reject reduced sums in every order" {
 test "qmmf many stress: neighbouring 64-input tiles differ in codes and in scales" {
     const a = std.testing.allocator;
     const n = 64;
-    for ([_]usize{ 512, 4096 }) |k| {
+    for ([_]usize{ 512, 4096, 6656 }) |k| {
         const data = try Dense.init(a, .{ .rows = 1, .n = n, .k = k }, 1);
         defer data.deinit();
         const codes = try a.alloc(u8, n * k / 2);
@@ -308,4 +448,55 @@ test "qmmf many stress: a fused split call never launches the cluster kernel its
         const fused: usize = if (shape.rows <= 16) 8 else if (shape.rows <= 32) 9 else 7;
         try std.testing.expectEqual(fused, Mock.last);
     };
+    // Muse's own calls: the grouped or fused kernel of each row tile, and the plain one for the baseline
+    for (&l.many, 10..) |*f, i| f.* = .{ .d = &d, .handle = @ptrFromInt(i) };
+    l.half_below = 0;
+    for (muse) |call| {
+        const w = call.weight(16, 32, 0);
+        try std.testing.expectEqual(call.sk, q.slices(w));
+        for (edges, [_]usize{ 0, 1, 1, 2 }) |rows, tile| {
+            const parts = [_]Many{ .{ .w = w, .out = 1 << 20 }, .{ .w = w, .out = 1 << 30 } };
+            try call.launch(s, &l, 64, rows, parts[0..call.members()]);
+            const cluster = @intFromBool(call.sk > 1);
+            try std.testing.expectEqual(if (call.fused) ([_]usize{ 8, 9, 7 })[tile] else 10 + 2 * tile + cluster, Mock.last);
+            try l.matmulOut(s, 64, call.k, rows, w, 1 << 20, .bf16, 0);
+            try std.testing.expectEqual(1 + 2 * tile + cluster, Mock.last);
+        }
+    }
+}
+
+test "qmmf many stress: the edge fixtures put NaN or an infinity on both sides of a row tile and leave finite rows" {
+    const a = std.testing.allocator;
+    for (edges) |rows| {
+        const shape: c.Shape = .{ .rows = rows, .n = 3, .k = 512 };
+        const data = try Dense.init(a, shape, 1);
+        defer data.deinit();
+        const codes = try a.alloc(u8, shape.n * shape.k / 2);
+        defer a.free(codes);
+        const scales = try a.alloc(u8, shape.n * shape.k / 16);
+        defer a.free(scales);
+        _ = fixture(data, .nonfinite, 0x713, 1, codes, scales);
+        const buf = try a.alloc(f64, 2 * data.outputs());
+        defer a.free(buf);
+        const want = buf[0..data.outputs()];
+        try data.reference(want, buf[data.outputs()..]);
+        for (0..rows) |row| for (want[row * shape.n ..][0..shape.n]) |v| {
+            try std.testing.expectEqual(row > 3 and row != 15 and row != 31 and row != rows - 1, std.math.isFinite(v));
+        };
+    }
+}
+
+test "qmmf many stress: a byte comparison counts a difference, a red control and a control that stays equal" {
+    var b: Bytes = .{};
+    const shape: c.Shape = .{ .rows = 1, .n = 2, .k = 64 };
+    const nan = [_]u16{ c.toBf16(1), c.toBf16(std.math.nan(f32)) };
+    const off = [_]u16{ c.toBf16(1.5), nan[1] };
+    const same = std.mem.sliceAsBytes(&nan);
+    try b.compare("host", shape, true, same, same);
+    try b.compare("host", shape, true, std.mem.sliceAsBytes(&off), same);
+    const loud = g.quiet;
+    g.quiet = true;
+    defer g.quiet = loud;
+    try b.compare("host", shape, false, std.mem.sliceAsBytes(&off), same);
+    try std.testing.expectEqual(Bytes{ .differ = 1, .red = 1, .missed = 1 }, b);
 }
