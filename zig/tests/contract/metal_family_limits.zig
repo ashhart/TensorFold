@@ -139,7 +139,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "metal ling dspark ")) {
         if (!assemble) return @as(Launch, undefined);
-        const body = @import("ling_metal").dspark;
+        const drawn = std.mem.startsWith(u8, d.name, "metal ling dspark draw ");
+        const body = if (drawn) sources.nemotron_sample else @import("ling_metal").dspark;
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
     if (std.mem.startsWith(u8, d.name, "metal ling tfq6 ")) {
