@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fix Mistral `[TOOL_CALLS]` streaming after prose so streamed text and tool calls are preserved cleanly (#12507).
+
 - **v1.5.0 Agent-State Proof Suite:** Added reproducible fresh-vs-resumed hash verification, 4-way fork receipt checks, and tamper-detection tests (`tools/v150_agent_state_proof.py`, `docs/agent-state-proof.md`).
 
 - Server (Ollama): normalize multi-turn assistant tool calls and tool_name results in `/api/chat` so TensorFold's own tool-call responses round-trip cleanly (fixes #12527).
