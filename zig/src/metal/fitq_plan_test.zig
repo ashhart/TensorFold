@@ -526,3 +526,7 @@ test "Metal FITQ: v2 registry entries match exact shader symbols and reject muta
     try expect(!hasConcreteKernel(mut6, "tf_fitq2_gemv_bw_fq5_1_sg1"));
     try expect(hasConcreteKernel(mut6, "tf_fitq2_gemv_bw_fq4_1_sg1"));
 }
+
+test {
+    _ = @import("fitq2_dispatch_test.zig");
+}
