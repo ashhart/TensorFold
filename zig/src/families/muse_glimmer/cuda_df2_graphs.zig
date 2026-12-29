@@ -10,6 +10,7 @@ pub const DraftGraphKey = struct {
     verify_ids: u64,
     verify_pos: u64,
     use_tree: bool,
+    beside: ?u32 = null, // a shared pass's second slot
 };
 
 pub const DraftGraphEntry = struct {
