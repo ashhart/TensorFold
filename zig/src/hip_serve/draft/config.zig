@@ -7,6 +7,8 @@ pub const tap_window = 2048;
 pub const max_top = 20;
 /// Most drafter layers and taps the engine runs.
 pub const max_layers = 8;
+/// The widest block a frame runs: a stream holds its drafts after the pending row (context.most_held).
+pub const max_block = 16;
 
 /// A drafter's tapped layers and ring depth, shared by every HIP family that fills a tap ring.
 pub const Taps = struct {
@@ -71,6 +73,10 @@ pub const Config = struct {
     pub fn tapLayers(c: *const Config) []const u32 {
         return c.taps[0..c.n_taps];
     }
+    /// Prompt rows before the last a drafter reads: block rows attend |dpos| < window and convolve in the block.
+    pub fn promptReach(c: Config) u32 {
+        return @intCast(c.window);
+    }
     /// The drafter's own key/value ring rows: the window and a padded block more.
     pub fn ringRows(c: Config) usize {
         return c.window + 16;
@@ -82,7 +88,7 @@ pub const Config = struct {
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, target: Target) !Config {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
         defer gpa.free(bytes);
         return parse(gpa, bytes, target);
     }
@@ -133,10 +139,13 @@ pub const Config = struct {
             if (std.mem.indexOfScalar(u32, c.taps[0..i], c.taps[i]) != null) return error.BadDraftConfig;
         }
         c.n_taps = taps.array.items.len;
-        // what the kernels fix: the head width, two-tap convolutions, a block of 8, the selector's top-k within a row
+        // what the kernels fix: head width, two-tap convolutions, a block of 8 to 16, the selector's top-k in a row
         const kernel = try int(d.object, "conv_kernel_size");
-        if (c.head_dim != 128 or kernel != 2 or c.block != 8 or c.topk > max_top or c.mask >= c.vocab)
+        if (c.head_dim != 128 or kernel != 2 or c.block < 8 or c.block > max_block or c.topk > max_top or c.mask >= c.vocab)
             return error.UnsupportedDraftConfig;
+        // draft logits are the head's own: a drafter that scales or caps them is one the frame does not run
+        if (d.object.get("output_multiplier")) |v| if ((try number(v)) != 1.0) return error.UnsupportedDraftConfig;
+        if (d.object.get("final_logit_softcapping")) |v| if (v != .null) return error.UnsupportedDraftConfig;
         if (c.hidden != target.hidden or c.vocab != target.vocab or c.hidden % 256 != 0 or c.hidden % c.group != 0)
             return error.UnsupportedDraftConfig;
         if (c.heads % c.kv_heads != 0 or c.layers > max_layers) return error.UnsupportedDraftConfig;
@@ -173,7 +182,11 @@ fn positive(o: std.json.ObjectMap, key: []const u8) !f32 {
 }
 
 fn num(o: std.json.ObjectMap, key: []const u8) !f64 {
-    return switch (o.get(key) orelse return error.BadDraftConfig) {
+    return number(o.get(key) orelse return error.BadDraftConfig);
+}
+
+fn number(v: std.json.Value) !f64 {
+    return switch (v) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
         else => error.BadDraftConfig,

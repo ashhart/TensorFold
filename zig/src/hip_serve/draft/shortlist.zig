@@ -1,4 +1,4 @@
-//! In-place Qwen4 DFlash2 vocabulary shortlist slicing with per-stream hysteresis auto-widening.
+//! In-place DFlash2 vocabulary shortlist slicing with per-stream hysteresis auto-widening.
 const std = @import("std");
 const hip = @import("hip");
 
@@ -8,15 +8,43 @@ pub const tail_lo: usize = 248000;
 pub const tail_rows: usize = 320;
 pub const total_rows: usize = head_rows + tail_rows;
 
-/// Two contiguous row views of a Qwen4 LM head covering `[0, 98304) U [248000, 248320)`.
+pub const vocab_muse_glimmer: usize = 202048;
+
+/// Contiguous frequent-head + special-tail token ID ranges for one model vocabulary.
+pub const Spec = struct {
+    vocab: usize,
+    head_rows: usize,
+    tail_lo: usize,
+    tail_rows: usize,
+
+    pub fn contains(s: Spec, tok: u32) bool {
+        return tok < s.head_rows or (tok >= s.tail_lo and tok < s.tail_lo + s.tail_rows);
+    }
+};
+
+pub const qwen4: Spec = .{ .vocab = vocab_qwen4, .head_rows = head_rows, .tail_lo = tail_lo, .tail_rows = tail_rows };
+/// Muse-Glimmer 1.5 (200k frequency-ordered BPE + 2048 specials; active specials sit in 200000..200092).
+pub const muse_glimmer: Spec = .{ .vocab = vocab_muse_glimmer, .head_rows = 81920, .tail_lo = 200000, .tail_rows = 256 };
+
+/// Returns the shortlist range spec for a supported vocabulary size, else null.
+pub fn specFor(vocab: usize) ?Spec {
+    return switch (vocab) {
+        vocab_qwen4 => qwen4,
+        vocab_muse_glimmer => muse_glimmer,
+        else => null,
+    };
+}
+
+/// Two contiguous row views of an LM head covering `[0, head.n) U [tail_lo, tail_lo + tail.n)`.
 pub const Slices = struct {
     head: hip.quant.Projection,
     tail: hip.quant.Projection,
+    tail_lo: usize,
 };
 
 /// Reports whether `tok` lies inside the Qwen4 shortlist ranges.
 pub fn inShortlist(tok: u32) bool {
-    return tok < head_rows or (tok >= tail_lo and tok < tail_lo + tail_rows);
+    return qwen4.contains(tok);
 }
 
 /// Sliding 32-token hysteresis tracker that widens a stream to full vocabulary on sustained outside tokens.
@@ -29,8 +57,8 @@ pub const WidenTracker = struct {
         t.* = .{};
     }
 
-    pub fn observe(t: *WidenTracker, tok: u32) void {
-        const outside: u32 = @intFromBool(!inShortlist(tok));
+    pub fn observeFor(t: *WidenTracker, spec: Spec, tok: u32) void {
+        const outside: u32 = @intFromBool(!spec.contains(tok));
         t.out_bits = (t.out_bits << 1) | outside;
         if (t.total < (1 << 30)) t.total += 1;
         const cnt: u32 = @popCount(t.out_bits);
@@ -39,8 +67,16 @@ pub const WidenTracker = struct {
         }
     }
 
+    pub fn observeSliceFor(t: *WidenTracker, spec: Spec, ids: []const u32) void {
+        for (ids) |tok| t.observeFor(spec, tok);
+    }
+
+    pub fn observe(t: *WidenTracker, tok: u32) void {
+        t.observeFor(qwen4, tok);
+    }
+
     pub fn observeSlice(t: *WidenTracker, ids: []const u32) void {
-        for (ids) |tok| t.observe(tok);
+        t.observeSliceFor(qwen4, ids);
     }
 };
 
@@ -53,12 +89,12 @@ fn tableBytes(tables: hip.quant.Tables) u64 {
 
 /// Zero-copy contiguous output-row view `[first_row, first_row + count)` of a row-major projection.
 pub fn rowSlice(p: hip.quant.Projection, first_row: u32, count: u32) ?hip.quant.Projection {
-    if (count == 0 or p.k == 0 or p.partial or p.nvfp4 != null or p.fp8 != null) return null;
+    if (count == 0 or p.k == 0 or p.partial or p.fp8 != null or p.nvfp4 != null) return null;
     const end = std.math.add(u32, first_row, count) catch return null;
     if (end > p.n) return null;
-    const handle = p.handle orelse return null;
     const row0: u64 = first_row;
     const k: u64 = p.k;
+    const handle = p.handle orelse return null;
     const sliced: hip.quant.Handle = switch (handle) {
         .mlx => |h| blk: {
             if (h.group == 0 or h.bits == 0 or h.bits > 8 or k % h.group != 0) return null;
@@ -90,12 +126,13 @@ pub fn rowSlice(p: hip.quant.Projection, first_row: u32, count: u32) ?hip.quant.
     return .{ .n = count, .k = p.k, .partial = false, .handle = sliced };
 }
 
-/// Returns in-place head and tail views when `head` matches Qwen4's vocabulary and format, else null.
+/// Returns in-place head and tail views when `head` matches a supported shortlist vocabulary and format, else null.
 pub fn headSlices(head: hip.quant.Projection) ?Slices {
-    if (head.n != vocab_qwen4) return null;
+    const spec = specFor(head.n) orelse return null;
     return .{
-        .head = rowSlice(head, 0, @intCast(head_rows)) orelse return null,
-        .tail = rowSlice(head, @intCast(tail_lo), @intCast(tail_rows)) orelse return null,
+        .head = rowSlice(head, 0, @intCast(spec.head_rows)) orelse return null,
+        .tail = rowSlice(head, @intCast(spec.tail_lo), @intCast(spec.tail_rows)) orelse return null,
+        .tail_lo = spec.tail_lo,
     };
 }
 
@@ -107,6 +144,19 @@ test "inShortlist covers Qwen4 head and special tail ranges exclusively" {
     try std.testing.expect(inShortlist(tail_lo));
     try std.testing.expect(inShortlist(vocab_qwen4 - 1));
     try std.testing.expect(!inShortlist(vocab_qwen4));
+}
+
+test "Muse-Glimmer shortlist spec covers top 81920 BPE and 200000..200256 specials" {
+    const sp = specFor(vocab_muse_glimmer).?;
+    try std.testing.expect(sp.contains(0));
+    try std.testing.expect(sp.contains(81919));
+    try std.testing.expect(!sp.contains(81920));
+    try std.testing.expect(!sp.contains(199999));
+    try std.testing.expect(sp.contains(200000));
+    try std.testing.expect(sp.contains(200092));
+    try std.testing.expect(sp.contains(200255));
+    try std.testing.expect(!sp.contains(200256));
+    try std.testing.expectEqual(@as(?Spec, null), specFor(151936));
 }
 
 test "WidenTracker stays narrow on occasional outside tokens and widens on sustained bursts" {
@@ -123,6 +173,10 @@ test "WidenTracker stays narrow on occasional outside tokens and widens on susta
     // Early-stream rule: 4 outside out of first 6 tokens widens immediately.
     t.observeSlice(&.{ 10, 150000, 150001, 20, 150002, 150003 });
     try std.testing.expect(t.widened);
+    // Muse-Glimmer special tokens (200000..200092) stay narrow under muse_glimmer spec.
+    t.reset();
+    t.observeSliceFor(muse_glimmer, &.{ 200000, 200008, 200022, 200023, 200090, 200092 });
+    try std.testing.expect(!t.widened);
 }
 
 test "rowSlice computes exact device offsets for mlx, dense, and bf16 projections" {
@@ -134,6 +188,7 @@ test "rowSlice computes exact device offsets for mlx, dense, and bf16 projection
     const sl = headSlices(mlx_p).?;
     try std.testing.expectEqual(@as(u32, head_rows), sl.head.n);
     try std.testing.expectEqual(@as(u32, tail_rows), sl.tail.n);
+    try std.testing.expectEqual(tail_lo, sl.tail_lo);
     // 2048 * 6 / 8 = 1536 bytes per row for words; (2048 / 64) * 2 = 64 bytes per row for scales and biases.
     try std.testing.expectEqual(@as(u64, 0x10000 + @as(u64, tail_lo) * 1536), sl.tail.handle.?.mlx.words);
     try std.testing.expectEqual(@as(u64, 0x20000 + @as(u64, tail_lo) * 64), sl.tail.handle.?.mlx.scale);
@@ -146,6 +201,20 @@ test "rowSlice computes exact device offsets for mlx, dense, and bf16 projection
     const dense_p: hip.quant.Projection = .{ .n = vocab_qwen4, .k = 512, .handle = .{ .dense = .{ .weight = 0x50000, .dtype = .bf16 } } };
     const dsl = headSlices(dense_p).?;
     try std.testing.expectEqual(@as(u64, 0x50000 + @as(u64, tail_lo) * 1024), dsl.tail.handle.?.dense.weight);
+
+    const mg_bf16: hip.quant.Projection = .{ .n = vocab_muse_glimmer, .k = 6656, .handle = .{ .bf16 = .{ .weight = 0x80000 } } };
+    const msl = headSlices(mg_bf16).?;
+    try std.testing.expectEqual(@as(u32, 81920), msl.head.n);
+    try std.testing.expectEqual(@as(u32, 256), msl.tail.n);
+    try std.testing.expectEqual(@as(usize, 200000), msl.tail_lo);
+    try std.testing.expectEqual(@as(u64, 0x80000 + 200000 * 6656 * 2), msl.tail.handle.?.bf16.weight);
+
+    const unpacked_nvfp4: hip.quant.Projection = .{
+        .n = vocab_muse_glimmer,
+        .k = 6656,
+        .nvfp4 = .{ .codes = 0x1000, .scale = 0x2000, .tables = .bf16, .global = 1.0 },
+    };
+    try std.testing.expectEqual(@as(?Slices, null), headSlices(unpacked_nvfp4));
 
     var wrong_vocab = mlx_p;
     wrong_vocab.n = 151936;
@@ -161,8 +230,6 @@ test "rowSlice computes exact device offsets for mlx, dense, and bf16 projection
     var zero_bits = mlx_p;
     zero_bits.handle = .{ .mlx = .{ .words = 0x10000, .scale = 0x20000, .bias = 0x30000, .tables = .bf16, .bits = 0, .group = 64 } };
     try std.testing.expectEqual(@as(?hip.quant.Projection, null), rowSlice(zero_bits, 0, 16));
-    const nvfp4_p: hip.quant.Projection = .{ .n = vocab_qwen4, .k = 2048, .nvfp4 = undefined };
-    try std.testing.expectEqual(@as(?Slices, null), headSlices(nvfp4_p));
     const fp8_p: hip.quant.Projection = .{ .n = vocab_qwen4, .k = 2048, .fp8 = undefined };
     try std.testing.expectEqual(@as(?Slices, null), headSlices(fp8_p));
 }

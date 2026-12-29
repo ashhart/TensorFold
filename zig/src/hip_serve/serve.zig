@@ -16,6 +16,7 @@ pub const draft_weights = @import("draft/weights.zig");
 pub const draft_context = @import("draft/context.zig");
 pub const draft_select = @import("draft/select.zig");
 pub const draft_frame = @import("draft/frame.zig");
+pub const draft_calibrate = @import("draft/calibrate.zig");
 pub const draft = @import("draft/draft.zig");
 
 test {
@@ -33,6 +34,7 @@ test {
     _ = cancel;
     _ = @import("draft/config_test.zig");
     _ = @import("draft/weights_test.zig");
+    _ = draft_calibrate;
     _ = draft;
     @import("std").testing.refAllDecls(draft.Draft);
 }

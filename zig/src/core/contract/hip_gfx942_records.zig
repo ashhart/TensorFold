@@ -84,6 +84,27 @@ const mg_prefill_traps = [_]Row{
     affineTrap("tf_mg_pre_swiglu_bf16_tall", 512),
 };
 
+// DFlash2 fused/batched draft and gfx12 WMMA draft kernels trap on gfx942 (RDNA-only wave32/WMMA12).
+const draft_ext_traps = [_]Row{
+    affineTrap("tf_draft_gather_batch", 256),
+    affineTrap("tf_draft_ring_put_batch", 256),
+    affineTrap("tf_draft_rms", 256),
+    affineTrap("tf_draft_dyn_conv_rms", 256),
+    affineTrap("tf_draft_dyn_conv_mask_rms", 256),
+    affineTrap("tf_draft_qk_rope", 256),
+    affineTrap("tf_draft_chain_probs", 640),
+    affineTrap("tf_draft_bf16_gemm_16x64", 128),
+    affineTrap("tf_draft_bf16_gemm_32x32_k128", 128),
+    affineTrap("tf_draft_bf16_gemm_32x32_k256", 128),
+    affineTrap("tf_draft_bf16_gemm_64x64", 128),
+    affineTrap("tf_draft_bf16_gemm_64x64_k128", 256),
+    affineTrap("tf_draft_bf16_gemm_128x64", 256),
+    affineTrap("tf_draft_bf16_gemm_128x64_k128", 256),
+    affineTrap("tf_draft_bf16_gemm_128x128", 256),
+    affineTrap("tf_draft_bf16_gemm_16x16_wk8", 256),
+    affineTrap("tf_draft_bf16_gemm_32x16_wk8", 256),
+};
+
 fn affineTrap(symbol: []const u8, bound: u32) Row {
     return .{
         .symbol = symbol,
@@ -98,6 +119,7 @@ pub fn find(symbol: []const u8) ?*const Row {
     for (&sioq_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&nv4_rows) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     for (&mg_prefill_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
+    for (&draft_ext_traps) |*row| if (std.mem.eql(u8, symbol, row.symbol)) return row;
     return null;
 }
 
@@ -223,6 +245,23 @@ pub const unserved = [_][]const u8{
     mg_prefill_traps[1].symbol,
     mg_prefill_traps[2].symbol,
     mg_prefill_traps[3].symbol,
+    "tf_draft_gather_batch",
+    "tf_draft_ring_put_batch",
+    "tf_draft_rms",
+    "tf_draft_dyn_conv_rms",
+    "tf_draft_dyn_conv_mask_rms",
+    "tf_draft_qk_rope",
+    "tf_draft_chain_probs",
+    "tf_draft_bf16_gemm_16x64",
+    "tf_draft_bf16_gemm_32x32_k128",
+    "tf_draft_bf16_gemm_32x32_k256",
+    "tf_draft_bf16_gemm_64x64",
+    "tf_draft_bf16_gemm_64x64_k128",
+    "tf_draft_bf16_gemm_128x64",
+    "tf_draft_bf16_gemm_128x64_k128",
+    "tf_draft_bf16_gemm_128x128",
+    "tf_draft_bf16_gemm_16x16_wk8",
+    "tf_draft_bf16_gemm_32x16_wk8",
 };
 
 pub const Architecture = struct { name: []const u8, wave: u32, vector_total: u32, lds: u32, threads: u32 };

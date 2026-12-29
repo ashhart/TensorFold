@@ -69,12 +69,35 @@ pub fn project(o: Ops, x: Tensor, proj: Projection, m: usize, f32_out: bool) Err
             const out: Tensor = .{ .ptr = try o.arena.take(m * proj.n * 2), .kind = .bf16 };
             // the counting stream sizes the arena: no product runs on its addresses
             if (o.stream == counting) return out;
+            if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
+                try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
+                return out;
+            }
             const b = o.blas orelse return error.BadShape;
             if (b.stream.handle != o.stream) return error.BadShape;
             b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
             return out;
         },
     }
+}
+
+/// matmul(x, proj) directly into caller-provided `out` (m, proj.n); returns false when unsupported.
+pub fn projectInto(o: Ops, x: Tensor, proj: Projection, m: usize, out: Tensor) Error!bool {
+    if (proj.nvfp4 != null or proj.fp8 != null or proj.exl3 != null) return false;
+    const h = switch (proj.handle orelse return error.BadShape) {
+        .bf16 => |b| b,
+        .mlx, .dense => return false,
+    };
+    if (m == 0 or x.kind != .bf16 or out.kind != .bf16) return error.BadShape;
+    if (o.stream == counting) return true;
+    if (o.draft_bf16 and launches.draft.bf16GemmFits(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k)) {
+        try launches.draft.bf16Gemm(o.l, x.ptr, h.weight, out.ptr, m, proj.n, proj.k, o.stream);
+        return true;
+    }
+    const b = o.blas orelse return error.BadShape;
+    if (b.stream.handle != o.stream) return error.BadShape;
+    b.project(x.ptr, h.weight, out.ptr, m, proj.n, proj.k) catch |err| return if (err == error.Invalid) error.BadShape else error.HipFailed;
+    return true;
 }
 
 /// silu(gate) x up into `act` (m, n / 2) from an interleaved gate/up BF16 projection (n, k), in the WMMA epilogue.
@@ -482,4 +505,36 @@ test "a grouped product declines both ModelOpt formats; plain NVFP4 refuses stac
     try std.testing.expectError(error.BadShape, nvfp4.routed(o, x, no_exp, no_exp.nvfp4.?, 1, 1, 1, 1, 1, 1));
     const odd: Projection = .{ .n = 1025, .k = 2048, .nvfp4 = stack.nvfp4 };
     try std.testing.expectError(error.BadShape, nvfp4.routed(o, x, odd, odd.nvfp4.?, 1, 1, 1, 1, 1, 1));
+}
+
+test "non-drafter bf16 projections stay on rocBLAS even when gfx12 draft BF16 tiles fit" {
+    const Mock = struct {
+        var launches_n: usize = 0;
+        fn launch(_: @import("../abi.zig").Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: @import("../abi.zig").Stream, _: [*c]?*anyopaque, _: [*c]?*anyopaque) callconv(.c) @import("../abi.zig").Result {
+            launches_n += 1;
+            return 0;
+        }
+    };
+    var rt: @import("../runtime.zig").Runtime = undefined;
+    rt.api.hipModuleLaunchKernel = Mock.launch;
+    var launcher: launches.Launcher = undefined;
+    launcher.r = &rt;
+    launcher.dense.wmma12 = true;
+    launcher.draft.bf16_gemm_16x16_wk8 = .{ .r = &rt, .handle = @ptrFromInt(0x100) };
+
+    var arena = @import("../arena.zig").Arena.counting();
+    const x: Tensor = .{ .ptr = 0x1000, .kind = .bf16 };
+    const dst: Tensor = .{ .ptr = 0x4000, .kind = .bf16 };
+    const bf16_proj: Projection = .{ .n = 256, .k = 256, .handle = .{ .bf16 = .{ .weight = 0x2000 } } };
+
+    Mock.launches_n = 0;
+    const non_draft: Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena };
+    try std.testing.expectError(error.BadShape, project(non_draft, x, bf16_proj, 16, false));
+    try std.testing.expectError(error.BadShape, projectInto(non_draft, x, bf16_proj, 16, dst));
+    try std.testing.expectEqual(@as(usize, 0), Mock.launches_n);
+
+    const draft_ops: Ops = .{ .l = &launcher, .bf16 = true, .stream = null, .arena = &arena, .draft_bf16 = true };
+    _ = try project(draft_ops, x, bf16_proj, 16, false);
+    try std.testing.expect(try projectInto(draft_ops, x, bf16_proj, 16, dst));
+    try std.testing.expectEqual(@as(usize, 2), Mock.launches_n);
 }

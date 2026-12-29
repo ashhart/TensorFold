@@ -117,3 +117,46 @@ test "the loader's shape follows the drafter config" {
     try std.testing.expectEqual(@as(usize, 1280), s.dynamic);
     try std.testing.expectEqual(@as(usize, 5), s.taps);
 }
+
+test "openCheckpointFor reads draft tensors through both eager (Windows) and lazy checkpoint opens" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header = "{\"w\":{\"dtype\":\"BF16\",\"shape\":[2,4],\"data_offsets\":[0,16]}}";
+    const want = [_]u16{ 0x3f80, 0x4000, 0x4040, 0x4080, 0xbf80, 0xc000, 0x0000, 0x3f00 };
+    var bytes: [8 + header.len + 16]u8 = undefined;
+    std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+    @memcpy(bytes[8..][0..header.len], header);
+    @memcpy(bytes[8 + header.len ..][0..16], std.mem.sliceAsBytes(&want));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors", .data = &bytes });
+
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    for ([_]bool{ false, true }) |lazy| {
+        var ck = try weights.openCheckpointFor(gpa, std.testing.io, dir, lazy);
+        defer ck.close();
+        const sp = try ck.expectSpan("w", .bf16, &.{ 2, 4 });
+        var got: [8]u16 = @splat(0);
+        try ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = std.mem.sliceAsBytes(&got) }}, 2);
+        try std.testing.expectEqualSlices(u16, &want, &got);
+    }
+}
+
+test "useBf16Handle enables .bf16 handles on blas targets and 64-aligned gfx12 BF16 drafters" {
+    const aligned: weights.Shape = .{ .hidden = 5120, .intermediate = 17408, .layers = 5, .vocab = 248320, .q_width = 4096, .kv_width = 1024, .head_dim = 128, .dynamic = 1280, .rank = 256, .taps = 5 };
+    try std.testing.expect(weights.useBf16Handle(true, false, false, aligned));
+    try std.testing.expect(weights.useBf16Handle(false, true, true, aligned));
+    try std.testing.expect(!weights.useBf16Handle(false, true, false, aligned));
+    try std.testing.expect(!weights.useBf16Handle(false, false, true, aligned));
+    var bad = aligned;
+    bad.hidden = 5128;
+    try std.testing.expect(!weights.useBf16Handle(false, true, true, bad));
+    bad = aligned;
+    bad.q_width = 4104;
+    try std.testing.expect(!weights.useBf16Handle(false, true, true, bad));
+    bad = aligned;
+    bad.intermediate = 17416;
+    try std.testing.expect(!weights.useBf16Handle(false, true, true, bad));
+    bad = aligned;
+    bad.hidden = 0;
+    try std.testing.expect(!weights.useBf16Handle(false, true, true, bad));
+}

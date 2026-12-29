@@ -407,7 +407,7 @@ pub const Launcher = struct {
         l.softmax_stats = try att.function("tf_softmax_stats");
         l.sum_partials = try att.function("tf_sum_partials");
         l.mamba = try mamba.Fns.load(l.mods[@backingInt(kernels.Group.mamba)]);
-        l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)]);
+        l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)], l.mods[@backingInt(kernels.Group.draft_wmma)]);
         l.exl3 = try exl3.Fns.load(l.mods[@backingInt(kernels.Group.exl3)]);
         l.exl3_hc = try exl3_hc.Fns.load(l.mods[@backingInt(kernels.Group.exl3_hc)]);
         l.exl3_mul24 = try exl3_mul24.Fns.load(l.mods[@backingInt(kernels.Group.exl3_mul24)]);
@@ -553,10 +553,18 @@ pub const Launcher = struct {
     pub const tf_mamba_gnorm = mamba.tf_mamba_gnorm;
     pub const tf_mamba_window = mamba.tf_mamba_window;
     pub const draftGather = draft.gather;
+    pub const draftGatherBatch = draft.gatherBatch;
     pub const draftRingPut = draft.ringPut;
+    pub const draftRingPutBatch = draft.ringPutBatch;
     pub const draftDynConv = draft.dynConv;
     pub const draftMaskRows = draft.maskRows;
+    pub const draftRms = draft.rms;
+    pub const draftDynConvRms = draft.dynConvRms;
+    pub const draftDynConvMaskRms = draft.dynConvMaskRms;
+    pub const draftQkRope = draft.qkRope;
     pub const draftAttention = draft.attention;
+    pub const draftChainProbs = draft.chainProbs;
+    pub const draftBf16Gemm = draft.bf16Gemm;
 
     /// Launches on `s`; the counting stream runs nothing.
     pub fn go(l: *const Launcher, f: Function, grid: Dim3, block: Dim3, shared: u32, s: S, args: *Args) Error!void {

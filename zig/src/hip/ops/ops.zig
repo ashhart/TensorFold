@@ -44,9 +44,12 @@ pub const Ops = struct {
     window: bool = false,
     /// rocBLAS on this stream, for bf16 projections (null: the model has none).
     blas: ?*const @import("../blas.zig").Blas = null,
+    /// Drafter-only route: allows gfx12 batch-invariant draft BF16 WMMA tiles instead of rocBLAS.
+    draft_bf16: bool = false,
     route_tap: ?RouteTap = null,
 
     pub const project = products.project;
+    pub const projectInto = products.projectInto;
     pub const projectSilu = products.projectSilu;
     pub const projectGroup = products.projectGroup;
     pub const projectSwiglu = products.projectSwiglu;

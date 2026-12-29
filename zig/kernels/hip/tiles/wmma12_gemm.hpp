@@ -35,7 +35,7 @@ __device__ __forceinline__ void w12_band(int& bx, int& by) {
 // One G::BM x G::BN block. gfx12 wave32 operands: A lane l holds row l % 16 with k = 8 (l / 16) + i, B lane l column
 // l % 16 with the same k; D lane l, element i is row 8 (l / 16) + i, column l % 16.
 // Rows past m stage row 0 and columns past n the last column; neither is stored.
-template <class G, class Act, class Epi, class Step = W12Step, class Fault = W12Exact, class Args>
+template <class G, class Act, class Epi, class Step = W12Step, class Fault = W12Exact, bool Sched = false, class Args>
 __device__ __forceinline__ void wmma12_gemm_tile(const Args& a) {
 #if TF_DEVICE_WMMA_GFX12
     constexpr int kW12M = G::BM, kW12N = G::BN, kW12K = G::BK, kW12Ld = G::Ld;
@@ -104,6 +104,7 @@ __device__ __forceinline__ void wmma12_gemm_tile(const Args& a) {
     for (int s = 0; s < steps; ++s) {
         const int buf = s & 1;
         if (s + 1 < steps) fetch(s + 1);
+        if constexpr (Sched) __builtin_amdgcn_sched_barrier(0);
 #pragma unroll
         for (int kk = 0; kk < kW12K; kk += 16) {
             bf16x8 av[TM], bv[TN];
@@ -116,6 +117,7 @@ __device__ __forceinline__ void wmma12_gemm_tile(const Args& a) {
 #pragma unroll
                 for (int j = 0; j < TN; ++j) acc[i][j] = Step::mma(av[i], bv[j], acc[i][j]);
         }
+        if constexpr (Sched) __builtin_amdgcn_sched_barrier(0);
         if (s + 1 < steps) stash(buf ^ 1);
         w12_sync<Fault>();
     }

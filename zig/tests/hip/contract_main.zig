@@ -23,6 +23,7 @@ const relu2_k = @import("contract_relu2.zig");
 const kv_k = @import("contract_kv_write.zig");
 const tap_k = @import("contract_tap.zig");
 const draft_k = @import("contract_draft.zig");
+const draft_fused_k = @import("contract_draft_fused.zig");
 const exl3_k = @import("contract_exl3.zig");
 // The image entries in contract_families also run EXL3 list/screen, exl3_hc, and exl3_mul24.
 const exl3_routed_k = @import("contract_exl3_routed.zig");
@@ -300,6 +301,12 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&drafts, draft_modes) |*m, w| m.* = .init(a, &r, s, &l, w);
     defer for (&drafts) |*m| m.deinit();
     for (&drafts) |*m| try kernels.append(a, m.kernel());
+    var draft_fused: [draft_fused_k.registrations.len]draft_fused_k.Fused = undefined;
+    for (&draft_fused, draft_fused_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
+    defer for (&draft_fused) |*m| m.deinit();
+    if (draft_fused_k.servedOn(arch)) {
+        for (&draft_fused) |*m| try kernels.append(a, m.kernel());
+    } else std.debug.print("N/A  hip draft_fused: not served on wave64\n", .{});
     var exl3s: [exl3_k.registrations.len]exl3_k.Case = undefined;
     for (&exl3s, exl3_k.registrations) |*m, reg| m.* = .init(a, &r, s, &l, reg);
     defer for (&exl3s) |*m| m.deinit();
