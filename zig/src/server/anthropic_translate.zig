@@ -81,6 +81,39 @@ fn roleIs(v: Value, names: []const []const u8) bool {
     return false;
 }
 
+/// Attach only a suffix of complete reminder blocks after the final tool result in this user turn.
+fn attachReminders(a: std.mem.Allocator, result: Value, parts_in: []const Value) !bool {
+    const open = "<system-reminder>";
+    const close = "</system-reminder>";
+    var texts: std.ArrayList([]const u8) = .empty;
+    for (parts_in) |part| {
+        if (!part.typeIs("text")) return false;
+        const t = std.mem.trim(u8, part.get("text").?.string, " \t\r\n");
+        if (t.len == 0) continue;
+        if (!std.mem.startsWith(u8, t, open) or !std.mem.endsWith(u8, t, close)) return false;
+        if (std.mem.indexOf(u8, t, close).? != t.len - close.len) return false;
+        try texts.append(a, t);
+    }
+    if (texts.items.len == 0) return false;
+    const joined = try std.mem.join(a, "\n\n", texts.items);
+    const prev = result.get("content").?;
+    switch (prev) {
+        .string => |text| {
+            const merged = if (text.len == 0) joined else try std.mem.concat(a, u8, &.{ text, "\n\n", joined });
+            try result.object.put(a, "content", .{ .string = merged });
+        },
+        .array => |items| {
+            var arr: std.ArrayList(Value) = .empty;
+            try arr.appendSlice(a, items);
+            const piece = if (items.len == 0) joined else try std.mem.concat(a, u8, &.{ "\n\n", joined });
+            try arr.append(a, try textPart(a, piece));
+            try result.object.put(a, "content", .{ .array = arr.items });
+        },
+        else => return false,
+    }
+    return true;
+}
+
 fn messages(cx: *Cx, value: ?Value, system: ?Value) errors.Refused!Value {
     const a = cx.a;
     const list = value orelse Value.null;
@@ -122,6 +155,7 @@ fn messages(cx: *Cx, value: ?Value, system: ?Value) errors.Refused!Value {
         var calls: std.ArrayList(Value) = .empty;
         var thoughts: std.ArrayList(u8) = .empty;
         var any_thought = false;
+        var trailing_result: ?Value = null;
         const blocks = try parts(cx, message.get("content"));
         for (blocks) |block| {
             const kind = block.get("type");
@@ -187,7 +221,11 @@ fn messages(cx: *Cx, value: ?Value, system: ?Value) errors.Refused!Value {
                 try m.put(a, "tool_call_id", .{ .string = try string(cx, block.get("tool_use_id"), "tool_use_id", false) });
                 try m.put(a, "content", if (has_image or has_reference) .{ .array = result_parts.items } else .{ .string = text });
                 try out.append(a, .{ .object = m });
+                trailing_result = if (content.items.len == 0) .{ .object = m } else null;
             } else return cx.fail(.request, "unsupported {s} content block type {s}", .{ role, try pyrepr.repr(a, kind) });
+        }
+        if (trailing_result) |result| {
+            if (try attachReminders(a, result, content.items)) continue;
         }
         if (content.items.len > 0 or calls.items.len > 0 or any_thought) {
             const item = try json.newObject(a);
@@ -389,5 +427,90 @@ test "max_tokens rejects overflow and nonpositive boundaries" {
     for ([_][]const u8{ "5", "9223372036854775808" }) |budget| {
         const text = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"max_tokens\":5,\"thinking\":{{\"type\":\"enabled\",\"budget_tokens\":{s}}},\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}", .{budget});
         try std.testing.expectError(error.Refused, translate(&cx, (try json.parse(cx.a, text)).ok, false));
+    }
+}
+
+test "trailing system-reminder text blocks attach to last tool_result" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+
+    const body =
+        \\{"model":"m","max_tokens":64,"messages":[
+        \\  {"role":"user","content":"list files"},
+        \\  {"role":"assistant","content":[
+        \\    {"type":"thinking","thinking":"check dir"},
+        \\    {"type":"tool_use","id":"t1","name":"ls","input":{}}
+        \\  ]},
+        \\  {"role":"user","content":[
+        \\    {"type":"tool_result","tool_use_id":"t1","content":"a.py\nb.py"},
+        \\    {"type":"text","text":"   "},
+        \\    {"type":"text","text":"<system-reminder>Keep going.</system-reminder>"}
+        \\  ]}
+        \\]}
+    ;
+    const chat = try translate(&cx, (try json.parse(a, body)).ok, false);
+    const msgs = chat.get("messages").?.array;
+    try std.testing.expectEqual(@as(usize, 3), msgs.len);
+    try std.testing.expectEqualStrings("tool", msgs[2].get("role").?.string);
+    const tool_text = msgs[2].get("content").?.string;
+    try std.testing.expect(std.mem.indexOf(u8, tool_text, "a.py\nb.py") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tool_text, "<system-reminder>Keep going.</system-reminder>") != null);
+
+    // Real user text alongside tool_result must still emit a separate user turn.
+    const mixed_body =
+        \\{"model":"m","max_tokens":64,"messages":[
+        \\  {"role":"user","content":[
+        \\    {"type":"tool_result","tool_use_id":"t1","content":"ok"},
+        \\    {"type":"text","text":"Now do step 2."},
+        \\    {"type":"text","text":"<system-reminder>Note</system-reminder>"}
+        \\  ]}
+        \\]}
+    ;
+    const mixed_chat = try translate(&cx, (try json.parse(a, mixed_body)).ok, false);
+    const mixed_msgs = mixed_chat.get("messages").?.array;
+    try std.testing.expectEqual(@as(usize, 2), mixed_msgs.len);
+    try std.testing.expectEqualStrings("tool", mixed_msgs[0].get("role").?.string);
+    try std.testing.expectEqualStrings("user", mixed_msgs[1].get("role").?.string);
+
+    // Array-content tool_result (e.g. with tool_reference) also absorbs trailing system-reminder.
+    const ref_body =
+        \\{"model":"m","max_tokens":64,"messages":[
+        \\  {"role":"user","content":[
+        \\    {"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"found"},{"type":"tool_reference","tool_name":"grep"}]},
+        \\    {"type":"text","text":"<system-reminder>stay focused</system-reminder>"}
+        \\  ]}
+        \\]}
+    ;
+    const ref_chat = try translate(&cx, (try json.parse(a, ref_body)).ok, false);
+    const ref_msgs = ref_chat.get("messages").?.array;
+    try std.testing.expectEqual(@as(usize, 1), ref_msgs.len);
+    try std.testing.expectEqualStrings("tool", ref_msgs[0].get("role").?.string);
+    const ref_parts = ref_msgs[0].get("content").?.array;
+    try std.testing.expectEqual(@as(usize, 3), ref_parts.len);
+    try std.testing.expect(std.mem.indexOf(u8, ref_parts[2].get("text").?.string, "<system-reminder>stay focused</system-reminder>") != null);
+}
+
+test "a reminder before the result or surrounding ordinary text keeps the user turn" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cx: Cx = .{ .a = arena.allocator() };
+    const reminder =
+        \\{"type":"text","text":"<system-reminder>prior</system-reminder>"}
+    ;
+    const result =
+        \\{"type":"tool_result","tool_use_id":"a","content":"ok"}
+    ;
+    const mixed =
+        \\{"type":"text","text":"<system-reminder>x</system-reminder>user text<system-reminder>y</system-reminder>"}
+    ;
+    for ([_][]const u8{ reminder ++ "," ++ result, result ++ "," ++ mixed }) |blocks| {
+        const body = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{{\"role\":\"user\",\"content\":[{s}]}}]}}", .{blocks});
+        const chat = try translate(&cx, (try json.parse(cx.a, body)).ok, false);
+        const msgs = chat.get("messages").?.array;
+        try std.testing.expectEqual(@as(usize, 2), msgs.len);
+        try std.testing.expectEqualStrings("ok", msgs[0].get("content").?.string);
+        try std.testing.expectEqualStrings("user", msgs[1].get("role").?.string);
     }
 }
