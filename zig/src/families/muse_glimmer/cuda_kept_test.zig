@@ -468,6 +468,7 @@ fn factsOf(x: Loaded) lanes.Model {
     var d: cuda.Driver = undefined;
     var w: @import("cuda_weights.zig").Weights = undefined;
     w.q4 = if (x.q4) @as(@import("cuda_q4.zig").Q4Weights, undefined) else null;
+    w.nvfp4 = null;
     w.exl3 = if (x.exl3) @as(@import("cuda_exl3.zig").Exl3Weights, undefined) else null;
     var kv: @import("cuda_kv.zig").KvCache = undefined;
     kv.streams = 8;
@@ -511,6 +512,15 @@ test "MuseGlimmer.facts gives long-held patterns 64 rows on Q4 with a drafter an
     try t.expect(cfg.family_mtp and cfg.root_copies);
     for ([_]Loaded{ .{}, .{ .exl3 = true }, .{ .q4 = true, .drafter = false }, .{ .q4 = true, .logit_rows = 63 } }) |x| {
         try t.expectEqual(@as(u32, 0), factsOf(x).pattern_rows);
+    }
+}
+
+test "MuseGlimmer.facts prices BF16, Q4 and EXL3 windows from the original table" {
+    const table = &@import("cuda_tree.zig").df_window_costs;
+    for ([_]Loaded{ .{}, .{ .q4 = true }, .{ .exl3 = true }, .{ .logit_rows = 16 } }) |x| {
+        const got = factsOf(x).window_costs;
+        try t.expectEqual(@as([*]const lanes.config.Cost, table), got.ptr);
+        try t.expectEqual(if (x.exl3 or x.logit_rows == 16) 16 else table.len, got.len);
     }
 }
 

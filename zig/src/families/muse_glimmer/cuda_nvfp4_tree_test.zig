@@ -24,7 +24,7 @@ const window = 24;
 const hidden = 64;
 const vocab = 251;
 const image align(8) = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-const Format = enum { nvfp4, q4, exl3 };
+pub const Format = enum { nvfp4, q4, exl3 };
 const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false };
 
 fn config(format: Format) cfg_mod.Config {
