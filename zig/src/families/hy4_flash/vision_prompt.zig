@@ -150,3 +150,154 @@ test "Hy4 pictures: another picture of the same size ends what a kept state shar
     try std.testing.expectEqual(@as(usize, 3), shared(null, &first));
     try std.testing.expectEqual(all, shared(null, none));
 }
+
+const ResumePic = struct { at: u32, tokens: u32, gh: u32, gw: u32, pixels: []const f32, hash: u64 };
+
+test "Hy4 pictures: resume boundaries, manual layout, shared prefix and malformed markers" {
+    const t = std.testing;
+    const a = t.allocator;
+    const c: vcfg.Config = .{};
+    const px = try a.alloc(f32, 16 * vcfg.patch_width);
+    defer a.free(px);
+    @memset(px, 0);
+    const pic1 = ResumePic{ .at = 3, .tokens = 6, .gh = 4, .gw = 4, .pixels = px, .hash = 11 };
+    const pic2 = ResumePic{ .at = 12, .tokens = 4, .gh = 2, .gw = 6, .pixels = px[0 .. 12 * vcfg.patch_width], .hash = 22 };
+    const images = [_]ResumePic{ pic1, pic2 };
+    const runs = [_]vcfg.Run{ .{ .at = 3, .gh = 4, .gw = 4 }, .{ .at = 12, .gh = 2, .gw = 6 } };
+    try t.expectEqual(@as(u32, 6), runs[0].tokens());
+    try t.expectEqual(@as(u32, 4), runs[1].tokens());
+    try t.expectEqual(@as(u32, 9), pic1.at + pic1.tokens);
+    try t.expectEqual(@as(u32, 16), pic2.at + pic2.tokens);
+    try t.expectEqual(@as(usize, 28), runs[0].patchesCount() + runs[1].patchesCount());
+
+    var ids: [19]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = @intCast(1000 + i);
+    ids[2] = c.image_start;
+    for (ids[3..9]) |*id| id.* = c.image_token;
+    ids[9] = c.image_end;
+    ids[11] = c.image_start;
+    for (ids[12..16]) |*id| id.* = c.image_token;
+    ids[16] = c.image_end;
+
+    // Manual layout oracle for the two pictures (no vcfg.layout call).
+    const want_src = [_]i32{ -1, -1, -1, 0, 1, 2, 3, 4, 5, -1, -1, -1, 6, 7, 8, 9 };
+    const want_t = [_]i32{ 0, 1, 2, 3, 3, 3, 3, 3, 3, 6, 7, 8, 9, 9, 9, 9 };
+    const want_h = [_]i32{ 0, 1, 2, 3, 3, 3, 4, 4, 4, 6, 7, 8, 9, 9, 9, 9 };
+    const want_w = [_]i32{ 0, 1, 2, 3, 4, 5, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    var placed = try Placed.init(a, &runs, &images);
+    defer placed.deinit(a);
+    try t.expectEqualSlices(i32, &want_src, placed.src);
+    try t.expectEqualSlices(i32, &want_t, placed.pos3[0..16]);
+    try t.expectEqualSlices(i32, &want_h, placed.pos3[16..32]);
+    try t.expectEqualSlices(i32, &want_w, placed.pos3[32..48]);
+    try t.expectEqual(@as(i32, -3), placed.delta);
+    for (0..19) |slot| {
+        const got = placed.position(@intCast(slot));
+        if (slot < 16) {
+            try t.expectEqual([3]i32{ want_t[slot], want_h[slot], want_w[slot] }, got);
+        } else {
+            const v: i32 = @intCast(slot - 3);
+            try t.expectEqual([3]i32{ v, v, v }, got);
+        }
+    }
+    try t.expectEqual([3]i32{ 97, 97, 97 }, placed.position(100));
+
+    // Sweep resumed_at through both exclusive ends (9 and 16).
+    var at: usize = 0;
+    while (at <= 18) : (at += 1) {
+        const plan = try validatePlaceholders(c, 16, &ids, &images, at);
+        const skip_imgs: usize = if (at < 9) 0 else if (at < 16) 1 else 2;
+        const skip_rows: usize = if (at < 9) 0 else if (at < 16) 6 else 10;
+        try t.expectEqual(skip_imgs, plan.skip_imgs);
+        try t.expectEqual(skip_rows, plan.skip_feat_rows);
+        try t.expectEqual(@as(usize, 10) - skip_rows, plan.enc_feat_rows);
+        try t.expectEqual(@as(usize, 2), plan.count);
+        try t.expectEqual(@as(usize, 28), plan.total_patches);
+        try t.expectEqual(@as(usize, 2) - skip_imgs, 2 - plan.skip_imgs);
+        // Every remaining source feature row maps to its manual slot and 3D position.
+        var seen_rows: usize = 0;
+        for (placed.src, 0..) |src_row, slot| {
+            if (src_row < 0 or src_row < @as(i32, @intCast(plan.skip_feat_rows))) continue;
+            seen_rows += 1;
+            try t.expect(src_row >= @as(i32, @intCast(skip_rows)));
+            try t.expectEqual([3]i32{ want_t[slot], want_h[slot], want_w[slot] }, placed.position(@intCast(slot)));
+        }
+        try t.expectEqual(@as(usize, 10) - skip_rows, seen_rows);
+    }
+    // Touch edges, crossing spans and zero rows.
+    try t.expect(!placed.touches(0, 3));
+    try t.expect(!placed.touches(2, 1));
+    try t.expect(placed.touches(3, 1));
+    try t.expect(placed.touches(8, 1));
+    try t.expect(!placed.touches(9, 1));
+    try t.expect(!placed.touches(11, 1));
+    try t.expect(placed.touches(12, 1));
+    try t.expect(placed.touches(15, 1));
+    try t.expect(!placed.touches(16, 1));
+    try t.expect(!placed.touches(3, 0));
+    try t.expect(!placed.touches(0, 0));
+    try t.expect(!placed.touches(100, 0));
+    try t.expect(placed.touches(0, 4));
+    try t.expect(placed.touches(9, 4));
+    try t.expect(!placed.touches(9, 3));
+    try t.expect(placed.touches(13, 5));
+    try t.expect(placed.touches(8, 2));
+    try t.expect(!placed.touches(9, 2));
+
+    // Hash only, equal-count grid swap, and a one-slot start shift end sharing at the first changed slot.
+    var hash_changed = images;
+    hash_changed[1].hash += 1;
+    try t.expectEqual(@as(usize, 12), shared(&placed, &hash_changed));
+    const swapped = ResumePic{ .at = 12, .tokens = 4, .gh = 4, .gw = 2, .pixels = px[0 .. 8 * vcfg.patch_width], .hash = 22 };
+    try t.expectEqual(@as(u32, 4), vcfg.tokensForGrid(swapped.gh, swapped.gw));
+    const grid_changed = [_]ResumePic{ pic1, swapped };
+    try t.expectEqual(@as(usize, 12), shared(&placed, &grid_changed));
+    const swapped_ids = [_]u32{ 1000, 1001, c.image_start, c.image_token, c.image_token, c.image_token, c.image_token, c.image_token, c.image_token, c.image_end, 1010, c.image_start };
+    var swapped_plan_ids: [18]u32 = undefined;
+    @memcpy(swapped_plan_ids[0..12], &swapped_ids);
+    for (swapped_plan_ids[12..16]) |*id| id.* = c.image_token;
+    swapped_plan_ids[16] = c.image_end;
+    swapped_plan_ids[17] = 1017;
+    _ = try validatePlaceholders(c, 16, &swapped_plan_ids, &grid_changed, 0);
+
+    var shifted_ids: [20]u32 = undefined;
+    for (&shifted_ids, 0..) |*id, i| id.* = @intCast(2000 + i);
+    shifted_ids[2] = c.image_start;
+    for (shifted_ids[3..9]) |*id| id.* = c.image_token;
+    shifted_ids[9] = c.image_end;
+    shifted_ids[12] = c.image_start;
+    for (shifted_ids[13..17]) |*id| id.* = c.image_token;
+    shifted_ids[17] = c.image_end;
+    const shifted_runs = [_]vcfg.Run{ runs[0], .{ .at = 13, .gh = 2, .gw = 6 } };
+    const shifted_pic2 = ResumePic{ .at = 13, .tokens = 4, .gh = 2, .gw = 6, .pixels = px[0 .. 12 * vcfg.patch_width], .hash = 22 };
+    const shifted_images = [_]ResumePic{ pic1, shifted_pic2 };
+    const shifted_plan = try validatePlaceholders(c, 16, &shifted_ids, &shifted_images, 0);
+    var shifted = try Placed.init(a, &shifted_runs, &shifted_images);
+    defer shifted.deinit(a);
+    try t.expectEqual(@as(usize, 2), shifted_plan.count);
+    try t.expectEqual(@as(usize, 12), shared(&placed, &shifted_images));
+    try t.expectEqual(@as(i32, -1), shifted.src[12]);
+    try t.expectEqual(@as(i32, 6), placed.src[12]);
+
+    // A corrupt marker is refused even when every picture is wholly reused.
+    var bad = ids;
+    bad[2] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
+    bad = ids;
+    bad[9] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
+    bad = ids;
+    bad[11] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
+    bad = ids;
+    bad[16] = 1500;
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, &bad, &images, 18));
+    // Empty and out-of-range caller contracts.
+    var no_buf: [1]ResumePic = undefined;
+    const no_pics: []const ResumePic = no_buf[0..0];
+    try t.expectError(error.BadImageCount, validatePlaceholders(c, 16, &ids, no_pics, 0));
+    try t.expectError(error.BadImageCount, validatePlaceholders(c, 0, &ids, &images, 0));
+    try t.expectError(error.BadImageCount, validatePlaceholders(c, 1, &ids, &images, 0));
+    try t.expectError(error.BadImagePlaceholders, validatePlaceholders(c, 16, ids[0..9], &images, 0));
+    try t.expectEqual(std.math.maxInt(usize), shared(null, no_pics));
+}
