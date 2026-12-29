@@ -15,58 +15,8 @@ pub const PendingCommit = struct {
     slot: u32,
     base_pos: u32,
     path_len: u32,
-    /// Optional deferred winning-path KV compaction; committed before snapshot save or slot reallocation.
     path: [window]u32 = @splat(0),
 };
-
-/// Tracks whether `m.logits(slot)` / `last_argmax` and `m.scratch` match this slot's committed position.
-pub const LogitsState = struct {
-    pos: ?u32 = null,
-    scratch_valid: bool = false,
-    masked_bits: u16 = 0,
-};
-
-pub fn markVerified(rec: *@import("backend.zig").Slot, start: u32, first: usize, verified: usize, is_tree: bool, masked_bits: u16) void {
-    rec.start = start;
-    rec.first = first;
-    rec.verified = verified;
-    rec.tree_verified = is_tree;
-    rec.logits_state = .{ .pos = null, .scratch_valid = true, .masked_bits = masked_bits };
-}
-
-pub fn invalidateAllScratch(m: *Metal) void {
-    for (m.slots) |*sl| sl.logits_state.scratch_valid = false;
-}
-
-pub fn maskedRowBits(plan: *const DrawPlan, first: usize, count: usize) u16 {
-    var bits: u16 = 0;
-    const n = @min(count, tree.max_width);
-    for (0..n) |r| {
-        if (first + r < plan.rows and plan.modes[first + r] == .greedy_masked) bits |= @as(u16, 1) << @intCast(r);
-    }
-    return bits;
-}
-
-pub fn winningVerifyRow(first: usize, path: []const u32) ?usize {
-    if (path.len == 0) return null;
-    return first + path[path.len - 1];
-}
-
-pub fn canStoreVerifiedLogits(ls: LogitsState, path: []const u32) bool {
-    if (!ls.scratch_valid or path.len == 0) return false;
-    const local_row = path[path.len - 1];
-    if (local_row >= tree.max_width) return false;
-    return (ls.masked_bits & (@as(u16, 1) << @intCast(local_row))) == 0;
-}
-
-fn commitVerifiedLogits(m: *Metal, slot: u32, path: []const u32) void {
-    const rec = &m.slots[slot];
-    if (canStoreVerifiedLogits(rec.logits_state, path)) {
-        if (winningVerifyRow(rec.first, path)) |row| m.storeLast(slot, row);
-    }
-    rec.logits_state.scratch_valid = false;
-    rec.logits_state.masked_bits = 0;
-}
 
 inline fn sync(e: mtl.ComputeEncoder) void {
     if (e.dispatchType() == .concurrent) e.barrier();
@@ -347,7 +297,10 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     }
 
     @memcpy(rec.verified_parents[0..rows], parents);
-    markVerified(rec, base_pos, 0, rows, true, if (gpu_mask and plan.any_work) maskedRowBits(&plan, 0, rows) else 0);
+    rec.start = base_pos;
+    rec.first = 0;
+    rec.verified = rows;
+    rec.tree_verified = true;
     m.state.streams[slot].pos = base_pos + @as(u32, @intCast(rows));
 }
 
@@ -373,7 +326,10 @@ pub fn verifyLinearGpuMasked(m: *Metal, windows: []const be.Window, out: []be.Ve
         ids[total] = w.pending;
         if (w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
         if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
-        markVerified(&m.slots[slot], m.state.streams[slot].pos, total, n, false, 0);
+        m.slots[slot].start = m.state.streams[slot].pos;
+        m.slots[slot].first = total;
+        m.slots[slot].verified = n;
+        m.slots[slot].tree_verified = false;
         total += n;
     }
 
@@ -381,10 +337,6 @@ pub fn verifyLinearGpuMasked(m: *Metal, windows: []const be.Window, out: []be.Ve
     for (ids[0..total]) |id| if (id >= vocab) return error.MuseGlimmerTokenOutOfRange;
     const words = maskWords(vocab);
     const plan = DrawPlan.initWindows(windows, vocab, m.scratch.grammar_bits.slice(u32, total * words));
-    if (plan.any_work) for (segments[0..windows.len]) |seg| {
-        const rec = &m.slots[seg.slot];
-        rec.logits_state.masked_bits = maskedRowBits(&plan, rec.first, rec.verified);
-    };
 
     try m.scratch.load(&m.state, segments[0..windows.len], ids[0..total]);
     {
@@ -447,7 +399,6 @@ pub fn keepTree(m: *Metal, slot: u32, path: []const u32) !void {
         };
     }
     m.state.streams[slot].pos = rec.start + @as(u32, @intCast(path.len));
-    commitVerifiedLogits(m, slot, path);
     rec.verified = 0;
     rec.tree_verified = false;
 }
@@ -475,7 +426,6 @@ pub fn tryVerifyBranching(m: *Metal, ptr: *anyopaque, windows: []const be.Window
         return false;
     }
     for (windows, out, 0..) |w, o, i| {
-        if (i > 0) invalidateAllScratch(m);
         if (w.parents) |p| if (!tree.isChainParents(p)) {
             try verifyTree(m, w, o);
             continue;
@@ -581,7 +531,6 @@ pub fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []cons
             rec.calib.observeRound(&rec.held_parents, &rec.held_depths, &rec.held_q, offered, path);
         }
         m.state.streams[slot].pos = rec.start + @as(u32, @intCast(path.len));
-        commitVerifiedLogits(m, slot, path);
         rec.verified = 0;
     }
 }
