@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
+
 - perf(qwen4): support opt-in pruned BF16 draft head in DFlash2 (#12418). Thanks to @0xWhiteMage.
 
 - glm cuda: recheck malformed DFlash candidate IDs before selection (#12404). Thanks to @volfco.
