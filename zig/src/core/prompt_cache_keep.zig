@@ -87,7 +87,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
     const promised = if (s.reservation_guard) |g| g.promised else @import("prompt_cache_reserve.zig").Room{};
     const limit = s.budget -| promised.bytes;
     const slots = s.most -| promised.slots;
-    if (s.family.vtable.compressed_ram) return placeCompressed(s, prompt, born, at, owner, starts, n, shared, image_noted, image_ids, decoded, &owns_images, &owns_decoded, bytes, limit, slots);
+    if (s.family.vtable.compressed_ram) return placeCompressed(s, prompt, born, at, owner, starts, n, shared, image_noted, image_ids, decoded, &owns_images, &owns_decoded, bytes, limit, slots, ticket);
     if (s.reservation_guard != null) {
         const can = @import("prompt_cache_reserve.zig").evictable(s, null, prompt, .after_fence);
         // Only a charged-state family can use reusable storage for less than its conservative byte estimate.
@@ -165,6 +165,7 @@ fn placeCompressed(
     raw_bytes: u64,
     limit: u64,
     slots: usize,
+    ticket: *?chain.Name,
 ) bool {
     const saved = saveWithTrim(s, owner, at, raw_bytes) catch |err| return s.fail(at, err);
     const charged = if (s.family.vtable.charged) |f| f(s.family.ptr, saved) else raw_bytes;
@@ -223,7 +224,7 @@ fn placeCompressed(
     s.counts.kept += 1;
     if (!e.remote and !e.spliced) @import("prompt_cache_remote.zig").retireTwins(s, e);
     if (shared and !e.remote and !e.spliced) learned.learn(s, e, starts);
-    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGen(r, e, starts, keepGen(s));
+    if (s.disk) |r| if (!e.remote and !e.spliced) rows.write.queuedGenPoint(r, e, starts, keepGen(s), ticket);
     if (s.family.vtable.trim) |f| f(s.family.ptr, s.budget -| s.held);
     return true;
 }
