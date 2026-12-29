@@ -6,8 +6,8 @@ const records = @import("moe_records");
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
 
-const FakeBuf = struct { id: usize };
-const FakeRef = struct { buf: FakeBuf, off: usize };
+const FakeBuf = struct { id: usize, len: usize };
+const FakeRef = struct { buf: FakeBuf, off: usize, len: usize };
 const Grid = struct { width: u32, height: u32, depth: u32 };
 const MockEnc = struct {
     calls: usize = 0,
@@ -62,8 +62,19 @@ fn hasExactSymbol(src: []const u8, sym: []const u8) bool {
 test "FITQ2 MOE host: ABI, split-K law, pruned inter shapes, and kernel selection" {
     try equal(@as(usize, 40), @sizeOf(moe.ExpertDesc));
     try equal(@as(usize, 8), @alignOf(moe.ExpertDesc));
-    try equal(@as(usize, 64), @sizeOf(moe.GroupedMoeArgs));
-    try equal(@as(usize, 4), @alignOf(moe.GroupedMoeArgs));
+    try equal(@as(usize, 152), @sizeOf(moe.GroupedMoeArgs));
+    try equal(@as(usize, 8), @alignOf(moe.GroupedMoeArgs));
+    try equal(@as(usize, 64), @offsetOf(moe.GroupedMoeArgs, "w0_bytes"));
+    try equal(@as(usize, 72), @offsetOf(moe.GroupedMoeArgs, "w1_bytes"));
+    try equal(@as(usize, 80), @offsetOf(moe.GroupedMoeArgs, "s_bytes"));
+    try equal(@as(usize, 88), @offsetOf(moe.GroupedMoeArgs, "sin_bytes"));
+    try equal(@as(usize, 96), @offsetOf(moe.GroupedMoeArgs, "sout_bytes"));
+    try equal(@as(usize, 104), @offsetOf(moe.GroupedMoeArgs, "x_bytes"));
+    try equal(@as(usize, 112), @offsetOf(moe.GroupedMoeArgs, "y_bytes"));
+    try equal(@as(usize, 120), @offsetOf(moe.GroupedMoeArgs, "p_bytes"));
+    try equal(@as(usize, 128), @offsetOf(moe.GroupedMoeArgs, "out_bytes"));
+    try equal(@as(usize, 136), @offsetOf(moe.GroupedMoeArgs, "wt_bytes"));
+    try equal(@as(usize, 144), @offsetOf(moe.GroupedMoeArgs, "num_jobs"));
     try equal(@as(usize, 40), @sizeOf(moe.GroupedJob));
     try equal(@as(u32, 8), moe.chooseSplitK(7168, 1536, 10, 9));
     try equal(@as(u32, 8), moe.chooseSplitK(1536, 7168, 10, 9));
@@ -93,17 +104,17 @@ test "FITQ2 MOE host: ABI, split-K law, pruned inter shapes, and kernel selectio
 }
 
 test "FITQ2 MOE host: MockEnc rejects split_k=0, aliasing, and misaligned descriptors with zero calls" {
-    const pool = FakeBuf{ .id = 777 };
-    const w0 = FakeRef{ .buf = pool, .off = 0 };
-    const w1 = FakeRef{ .buf = pool, .off = 131072 };
-    const s = FakeRef{ .buf = pool, .off = 262144 };
-    const descs = FakeRef{ .buf = pool, .off = 270336 };
-    const route = FakeRef{ .buf = pool, .off = 278528 };
-    const x = FakeRef{ .buf = pool, .off = 286720 };
-    const y = FakeRef{ .buf = pool, .off = 327680 };
-    const p = FakeRef{ .buf = pool, .off = 360448 };
-    const signs = FakeRef{ .buf = pool, .off = 458752 };
-    const wt = FakeRef{ .buf = pool, .off = 466944 };
+    const pool = FakeBuf{ .id = 777, .len = 1 << 24 };
+    const w0 = FakeRef{ .buf = pool, .off = 0, .len = 114688 };
+    const w1 = FakeRef{ .buf = pool, .off = 131072, .len = 114688 };
+    const s = FakeRef{ .buf = pool, .off = 262144, .len = 4096 };
+    const descs = FakeRef{ .buf = pool, .off = 270336, .len = 160 };
+    const route = FakeRef{ .buf = pool, .off = 278528, .len = 120 };
+    const x = FakeRef{ .buf = pool, .off = 286720, .len = 8192 };
+    const y = FakeRef{ .buf = pool, .off = 327680, .len = 2048 };
+    const p = FakeRef{ .buf = pool, .off = 360448, .len = 8192 };
+    const signs = FakeRef{ .buf = pool, .off = 458752, .len = 256 };
+    const wt = FakeRef{ .buf = pool, .off = 466944, .len = 8 };
     var enc = MockEnc{};
     const sym = "tf_fitq2_moe_gemv_fq3p5_ns_sg1";
     const a0 = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 0, .code = 9, .num_experts = 4 };
@@ -113,20 +124,20 @@ test "FITQ2 MOE host: MockEnc rejects split_k=0, aliasing, and misaligned descri
     try equal(@as(usize, 0), enc.calls);
     const a1 = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 4 };
     try std.testing.expectError(error.AliasedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, x, p, a1));
-    try std.testing.expectError(error.MisalignedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, .{ .buf = pool, .off = 270340 }, route, x, y, p, a1));
-    try std.testing.expectError(error.MisalignedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, .{ .buf = pool, .off = 278530 }, x, y, p, a1));
+    try std.testing.expectError(error.MisalignedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, .{ .buf = pool, .off = 270340, .len = 160 }, route, x, y, p, a1));
+    try std.testing.expectError(error.MisalignedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, .{ .buf = pool, .off = 278530, .len = 8 }, x, y, p, a1));
     var a1_c12 = a1;
     a1_c12.code = 12;
     try std.testing.expectError(error.BadCode, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, y, p, a1_c12));
     try std.testing.expectError(error.BadCode, moe.encodeGemv(&enc, 0, "tf_fitq2_moe_gemv_fq3p5_grp_b2", w0, w1, s, descs, route, x, y, p, a1));
     try std.testing.expectError(error.BadCode, moe.encodeGemv(&enc, 0, "tf_fitq2_moe_mid_swiglu", w0, w1, s, descs, route, x, y, p, a1));
-    try std.testing.expectError(error.AliasedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, .{ .buf = pool, .off = 28672 }, p, a1));
-    try std.testing.expectError(error.AliasedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, .{ .buf = pool, .off = s.off + 1024 }, p, a1));
+    try std.testing.expectError(error.AliasedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, .{ .buf = pool, .off = 28672, .len = 2048 }, p, a1));
+    try std.testing.expectError(error.AliasedBuffer, moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, .{ .buf = pool, .off = s.off + 1024, .len = 2048 }, p, a1));
     var a_ne0 = a1;
     a_ne0.num_experts = 0;
     try std.testing.expectError(error.BadShape, moe.encodeMidEpilogue(&enc, 0, p, y, signs, descs, descs, route, x, a_ne0));
-    try std.testing.expectError(error.MisalignedBuffer, moe.encodeWeightedCombine(&enc, 0, .{ .buf = pool, .off = y.off + 2 }, wt, x, a1));
-    try std.testing.expectError(error.MisalignedBuffer, moe.encodeWeightedCombine(&enc, 0, y, .{ .buf = pool, .off = wt.off + 2 }, x, a1));
+    try std.testing.expectError(error.MisalignedBuffer, moe.encodeWeightedCombine(&enc, 0, .{ .buf = pool, .off = y.off + 2, .len = 2048 }, wt, x, a1));
+    try std.testing.expectError(error.MisalignedBuffer, moe.encodeWeightedCombine(&enc, 0, y, .{ .buf = pool, .off = wt.off + 2, .len = 8 }, x, a1));
     try equal(@as(usize, 0), enc.calls);
     try moe.encodeGemv(&enc, 0, sym, w0, w1, s, descs, route, x, y, x, a1);
     try equal(@as(usize, 1), enc.dispatches);
@@ -172,6 +183,91 @@ test "FITQ2 MOE host: MockEnc rejects split_k=0, aliasing, and misaligned descri
     a_tot_ovf.n = 0x1000;
     try std.testing.expectError(error.Overflow, moe.encodeWeightedCombine(&enc, 0, y, wt, x, a_tot_ovf));
     try equal(before_ovf, enc.calls);
+}
+
+test "FITQ2 MOE host: MockEnc rejects truncated spans, overflowing offsets, and split_k=1 BF16 intermediates with zero calls" {
+    const big = FakeBuf{ .id = 1, .len = 1 << 24 };
+    const tiny = FakeBuf{ .id = 2, .len = 1 };
+    const R = struct {
+        fn at(b: FakeBuf, off: usize) FakeRef {
+            return .{ .buf = b, .off = off, .len = if (off <= b.len) b.len - off else 0 };
+        }
+    };
+    const B = R.at(big, 0);
+    const T = R.at(tiny, 0);
+    var enc = MockEnc{};
+    const sym = "tf_fitq2_moe_gemv_fq3p5_ns_sg1";
+    const ga = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 4 };
+    const ma = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 4, .has_in_signs = 1, .has_out_signs = 1 };
+    const ca = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 4 };
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, T, B, B, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, T, B, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, T, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, B, T, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, B, B, T, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, T, B, B, 1, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, T, B, 1, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, B, T, 1, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, B, B, 1, T, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, B, B, 1, B, T, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, T, B, B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, T, B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, B, T, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, B, B, T, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, B, B, B, T, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, B, B, B, B, T, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, T, B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, B, T, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, B, B, T, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, B, B, B, T, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, B, B, B, B, T, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeWeightedCombine(&enc, 0, T, B, B, ca));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeWeightedCombine(&enc, 0, B, T, B, ca));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeWeightedCombine(&enc, 0, B, B, T, ca));
+    const a64 = moe.GroupedMoeArgs{ .n = 16, .k = 16, .rows = 1, .top_k = 1, .split_k = 1, .code = 9, .num_experts = 1, .out_f32 = 1 };
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, B, B, T, B, a64));
+    const huge = std.math.maxInt(u64) - 4;
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, B, B, R.at(big, huge), B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, B, R.at(big, huge), 1, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, R.at(big, huge), B, B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, R.at(big, huge), B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeWeightedCombine(&enc, 0, B, B, R.at(big, huge), ca));
+    var ma0 = ma;
+    ma0.out_f32 = 0;
+    try std.testing.expectError(error.NonFp32Intermediate, moe.encodeMidEpilogue(&enc, 0, B, B, B, B, B, B, B, ma0));
+    try std.testing.expectError(error.NonFp32Intermediate, moe.encodeReduceRot128(&enc, 0, B, B, B, B, B, B, ma0));
+    const V1 = FakeRef{ .buf = big, .off = 0, .len = 1 };
+    const V2 = FakeRef{ .buf = big, .off = big.len - 4, .len = 64 };
+    const a64f = moe.GroupedMoeArgs{ .n = 16, .k = 16, .rows = 1, .top_k = 1, .split_k = 1, .code = 9, .num_experts = 1, .out_f32 = 1 };
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, B, B, B, B, V1, B, a64f));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, B, B, V1, B, B, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, B, B, B, B, V1, 1, B, B, B, ga));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeMidEpilogue(&enc, 0, B, B, V1, B, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeReduceRot128(&enc, 0, B, B, V1, B, B, B, ma));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeWeightedCombine(&enc, 0, B, V1, B, ca));
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGemv(&enc, 0, sym, V2, B, B, B, B, B, B, B, ga));
+    try equal(@as(usize, 0), enc.calls);
+    const w_one: usize = @intCast(try moe.payloadBytes(256, 256, 9));
+    const w0s = FakeRef{ .buf = FakeBuf{ .id = 3, .len = w_one }, .off = 0, .len = w_one };
+    const w1s = FakeRef{ .buf = FakeBuf{ .id = 4, .len = w_one }, .off = 0, .len = w_one };
+    const pos = FakeBuf{ .id = 5, .len = 1 << 20 };
+    const ps = FakeRef{ .buf = pos, .off = 0, .len = 4096 };
+    const pd = FakeRef{ .buf = pos, .off = 8192, .len = 256 };
+    const pr = FakeRef{ .buf = pos, .off = 16384, .len = 256 };
+    const px = FakeRef{ .buf = pos, .off = 32768, .len = 4096 };
+    const py = FakeRef{ .buf = pos, .off = 65536, .len = 4096 };
+    const pp = FakeRef{ .buf = pos, .off = 131072, .len = 65536 };
+    const po = FakeRef{ .buf = pos, .off = 262144, .len = 4096 };
+    const ga2 = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 2 };
+    const g4 = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 4, .code = 9, .num_experts = 2 };
+    var ok = MockEnc{};
+    try moe.encodeGemv(&ok, 0, sym, w0s, w1s, ps, pd, pr, px, py, T, ga2);
+    try moe.encodeGemv(&ok, 0, sym, w0s, w1s, ps, pd, pr, px, T, pp, g4);
+    try moe.encodeMidEpilogue(&ok, 0, T, py, ps, pd, pd, pr, po, ga2);
+    try moe.encodeReduceRot128(&ok, 0, T, py, ps, pd, pr, po, ga2);
+    try moe.encodeMidEpilogue(&ok, 0, pp, T, ps, pd, pd, pr, po, g4);
+    try moe.encodeReduceRot128(&ok, 0, pp, T, ps, pd, pr, po, g4);
+    try equal(@as(usize, 6), ok.dispatches);
 }
 
 test "FITQ2 MOE host: exact shader symbols, record metadata, and broken mutation rejections" {
