@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Config parser hardening**: adopted shared `config_fields` across 8 family config parsers (#12439, #6895).
+
 - **Muse Glimmer (CUDA)**: enabled 15-node DFlash-2 draft trees for lone NVFP4 streams (#12431).
 
 - metal: extract shared `lane_backend` `FlightRing`, `Room`, and `setResident` helpers across Metal families (#12291).
