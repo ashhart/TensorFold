@@ -63,6 +63,7 @@ pub fn chatBody(a: Allocator, model: []const u8, window: u32, raw: Value, cx: *C
     try out.put(a, "model", .{ .string = model });
     if (raw.get("messages")) |messages| {
         if (messages != .array) return cx.refuse("messages must be an array");
+        try @import("ollama_history.zig").normalize(a, messages.array);
         try out.put(a, "messages", messages);
     } else if (raw.get("prompt")) |prompt| {
         if (prompt != .string) return cx.refuse("prompt must be a string");

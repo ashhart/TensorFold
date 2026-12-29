@@ -2720,6 +2720,11 @@ The reply uses newline-delimited JSON (`application/x-ndjson`). Each line carrie
 and tool calls go in `message.tool_calls`. Each call carries its function name, index and a JSON object of arguments.
 On `/api/generate`, text and reasoning go in the top-level `response` and `thinking` fields.
 
+To continue after a tool call, replay the assistant message unchanged and append a `role: "tool"` message with
+the result in `content`. Use the emitted call's `id` as `tool_call_id`, or use `tool_name` when the name uniquely
+identifies a call in the preceding assistant message. `/api/chat` also accepts OpenAI-shaped calls with
+`type: "function"` and JSON-encoded string arguments.
+
 With `stream: false`, the single `done: true` line contains the whole answer. With `stream: true`, text and thinking
 arrive in `done: false` lines. Tool arguments arriving in fragments are assembled by call index and emitted together
 before the final `done: true` line. Calls with malformed or truncated arguments are omitted. The final line carries
