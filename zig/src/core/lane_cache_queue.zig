@@ -29,9 +29,11 @@ const Snapshot = struct {
     fn initLocked(h: *LaneHost, current: *Job, replacement: ?u32, at: u32) !Snapshot {
         var out: Snapshot = .{ .replacement = replacement, .warming = if (warm.isWarm(current)) current else null, .at = at };
         errdefer out.entries.deinit(h.gpa);
-        for (h.queued.items) |job| try out.protect(h, current, job);
+        for (h.queued.items) |job| {
+            if (job.request.scope == 0) try out.protect(h, current, job);
+        }
         for (h.admitted.items) |job| {
-            if (job == current) continue;
+            if (job == current or job.request.scope != 0) continue;
             try out.protect(h, current, job);
             out.promised.bytes +|= job.cache_promise.bytes;
             out.promised.slots +|= job.cache_promise.slots;
