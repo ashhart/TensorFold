@@ -68,17 +68,30 @@ test "status at a request's finished event no longer counts the job that just en
     try std.testing.expectEqual(@as(u32, 0), status.running); // the host is idle: nothing is listed
 }
 
-// A second request runs while the first completes: the poll at its finished event counts the survivor.
+// A second request runs while the first completes: the poll at its finished event counts the survivor, then no one.
 test "status at one request's finished event still counts the other request running" {
+    for ([_]bool{ true, false }) |stepped| try countedAtFinish(stepped);
+}
+
+fn countedAtFinish(stepped: bool) !void {
     const gpa = std.testing.allocator;
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
     defer cfg.deinit(gpa);
     var target: lanes.fake.Fake = .{ .gpa = gpa, .prefill_chunks = 2 };
     defer target.deinit();
     var clock: lanes.fake.FixedClock = .{};
-    var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+    var core = lanes.Engine.init(gpa, &cfg, if (stepped) target.stepped() else target.backend(), clock.clock());
     defer core.deinit();
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    const cancel_word: u32 = 17; // a prompt that starts with it is cancelled in its own pass
+    const Cancel = struct {
+        fn hook(ctx: *anyopaque, stream: *lanes.Stream, _: usize) void {
+            const h: *LaneHost = @ptrCast(@alignCast(ctx));
+            if (stream.prompt()[0] == cancel_word) h.engine().cancel(3);
+        }
+    };
+    target.prefill_hook = Cancel.hook;
+    target.prefill_hook_ctx = &host;
     try host.start();
     defer host.stop();
     const Watch = struct {
@@ -129,6 +142,14 @@ test "status at one request's finished event still counts the other request runn
     try std.testing.expectEqual(@as(u32, 1), status.running);
     second.engine.cancel(1);
     try std.testing.expectEqual(Reason.cancelled, second.wait());
+    try std.testing.expectEqual(@as(usize, 0), second.running_at_finish); // a cancelled reply left before the event too
+
+    var third: Watch = .{ .engine = host.engine() };
+    const filling: Request = .{ .prompt = &.{ cancel_word, 2, 3, 4 }, .max_tokens = 4 };
+    try third.engine.submit(3, &filling, .{ .ctx = &third, .event = Watch.event });
+    try std.testing.expectEqual(Reason.cancelled, third.wait());
+    try std.testing.expectEqual(@as(usize, 0), third.running_at_finish); // so did one cancelled in its prompt pass
+    try std.testing.expect(!third.fill_at_finish);
 }
 
 test "status polls through a cancellation, a failed admission and a requeue stay sane" {
