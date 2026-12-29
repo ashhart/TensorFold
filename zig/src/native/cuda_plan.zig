@@ -158,7 +158,7 @@ test "plan: a family outside the registration table is refused by name before an
     }
 }
 
-test "plan: full GLM's o_proj shards are priced at each rank's cut in place of the safetensors' o_proj, whole and thin" {
+test "plan: full GLM's o_proj shards are priced at each held share's cut in place of the safetensors' o_proj, whole and thin" {
     const F = @import("glm_cuda").native_dsa;
     const env = @import("sys").env;
     const t = std.testing;
@@ -197,22 +197,22 @@ test "plan: full GLM's o_proj shards are priced at each rank's cut in place of t
     const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     defer _ = env.unsetenv("TF_GLM_LAYERS");
     var problem: []const u8 = "";
-    const Case = struct { thin: ?[:0]const u8, rank: u32, heads: u64, layers: u64 };
-    const cases = [_]Case{ .{ .thin = null, .rank = 0, .heads = 22, .layers = 3 }, .{ .thin = null, .rank = 1, .heads = 21, .layers = 3 }, .{ .thin = "2", .rank = 0, .heads = 22, .layers = 2 }, .{ .thin = "2", .rank = 2, .heads = 21, .layers = 2 } };
+    const Case = struct { thin: ?[:0]const u8, tp: u32 = 3, rank: u32, heads: u64, held: u64 = 1, layers: u64 };
+    const cases = [_]Case{ .{ .thin = null, .rank = 0, .heads = 22, .layers = 3 }, .{ .thin = null, .rank = 1, .heads = 21, .layers = 3 }, .{ .thin = "2", .rank = 0, .heads = 22, .layers = 2 }, .{ .thin = "2", .rank = 2, .heads = 21, .layers = 2 }, .{ .thin = null, .tp = 1, .rank = 0, .heads = 64, .held = 3, .layers = 3 }, .{ .thin = "2", .tp = 1, .rank = 0, .heads = 64, .held = 3, .layers = 2 } };
     var without: [cases.len]u64 = undefined;
     for ([_]bool{ false, true }) |shards| {
         if (shards) for (0..3) |i| try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "o_proj_L{d:0>2}.tffp6", .{i}), .data = "" });
         for (cases, &without) |x, *plain| {
             _ = if (x.thin) |v| env.setenv("TF_GLM_LAYERS", v, 1) else env.unsetenv("TF_GLM_LAYERS");
-            const need = (try family_memory.weights(F, a, t.io, .{ .dir = dir, .model_type = F.model_type, .tp = 3, .rank = x.rank }, &problem)).?;
+            const need = (try family_memory.weights(F, a, t.io, .{ .dir = dir, .model_type = F.model_type, .tp = x.tp, .rank = x.rank }, &problem)).?;
             const read: u64 = if (x.thin == null) file.len else 12000 + 9000 * (x.layers + 1); // the MTP layer too: drafts are on
             if (!shards) {
                 plain.* = need;
-                try t.expect(need >= read / 3 and need < read / 2); // rank 2 takes a third exactly
+                try t.expect(if (x.tp == 1) need == read else need >= read / 3 and need < read / 2); // rank 2 takes a third exactly
             } else {
-                const own = x.layers * (48 * (2 * x.heads) * (12288 + 2) + 2 * (256 * x.heads + 6144));
+                const own = x.layers * (48 * (2 * x.heads) * (12288 + 2) + 2 * (256 * x.heads + x.held * 6144)); // sv whole with each held share
                 const gone = plain.* - (need - own); // the o_proj left unread, at the same share as the rest
-                try t.expect(gone * 3 >= 3000 * x.layers and gone * 2 < 3000 * x.layers + 2);
+                try t.expect(if (x.tp == 1) gone == 3000 * x.layers else gone * 3 >= 3000 * x.layers and gone * 2 < 3000 * x.layers + 2);
             }
             for ([_]u64{ need, need - 1 }) |room| {
                 const p = shape(.{ .open = .{ .dir = dir, .model_type = F.model_type }, .window = 4096 }, .{ .weights = need, .held = 0, .pool = .{ .free = room, .total = room, .reserve = 0, .limit = null, .unified = false } });

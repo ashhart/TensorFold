@@ -183,6 +183,7 @@ test "GLM o_proj: a shard's logical size is the checkpoint's, or 0 for the padde
     try std.testing.expectEqual(4 * 4, L.puts);
     try std.testing.expectEqual(4 * layerBytes(256, 256), L.bytes); // what admission prices is what a load puts
     try std.testing.expectEqual(@as(u64, 2_026_442_496), 78 * layerBytes(6144, 22 * 256)); // GLM-5.4's widest rank of three
+    try std.testing.expectEqual(@as(u64, 75_579_392), layerBytes(6144, 22 * 256) + 2 * layerBytes(6144, 21 * 256)); // all three on one GPU
     for ([_]Size{ .{ 256, 512, 255, 512 }, .{ 256, 512, 256, 511 }, .{ 256, 512, 255, 0 }, .{ 256, 512, 0, 511 }, .{ 128, 512, 0, 0 }, .{ 256, 384, 0, 0 } }) |z| {
         try tmp.dir.writeFile(io, .{ .sub_path = "o_proj_L01.tffp6", .data = try shardOf(a, z[0], z[1], z[2], z[3]) });
         try std.testing.expectError(error.InvalidTfq6Geometry, load(&L, 1, rank));
