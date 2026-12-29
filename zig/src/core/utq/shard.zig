@@ -256,11 +256,7 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
     }
     try smeta.checkAbiFlags(meta);
     if (meta.get("format_version")) |fv| if ((smeta.strictIntFromValue(fv) catch return error.InvalidMetadata) != 1) return error.InvalidMetadata;
-    const has_utq_meta = meta.get("schema_version") != null or meta.get("mul_const") != null or
-        meta.get("bit_order") != null or meta.get("codebook_id") != null or
-        meta.get("codebook_map_json") != null or meta.get("bpw_x2") != null or
-        meta.get("bpw_x2_map_json") != null or meta.get("signs_alias_json") != null or
-        meta.get("min_reader_version") != null or meta.get("required_features_json") != null;
+    const has_utq_meta = smeta.hasUtqMetadata(meta);
     if (meta.get("format")) |fv| {
         if (fv != .string) return error.InvalidMetadata;
         const ok_passthrough = !opts.strict_utq and !has_trellis and !has_utq_meta and isUpstreamPassthroughFormat(fv.string);

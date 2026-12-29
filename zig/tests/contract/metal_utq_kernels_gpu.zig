@@ -154,7 +154,10 @@ fn expectBits(got: []const u16, want: []const u16, what: []const u8) !void {
     var wrong: usize = 0;
     for (got, want) |a, b| wrong += @intFromBool(a != b);
     if (wrong != 0) {
-        std.debug.print("{s}: {d} of {d} values differ\n", .{ what, wrong, got.len });
+        for (got, want, 0..) |a, b, i| if (a != b) {
+            std.debug.print("{s}: {d} of {d} values differ (first @{d}: got=0x{x:0>4} want=0x{x:0>4})\n", .{ what, wrong, got.len, i, a, b });
+            break;
+        };
         return error.UtqKernelMismatch;
     }
 }
@@ -301,7 +304,9 @@ test "utq metal kernels gpu: routed experts match the reference per pair, narrow
             const act = want_act[p * shape.inter ..][0..shape.inter];
             for (act, gf, uf) |*o, gv, uv| {
                 const gr = round(gv);
-                o.* = bits(round(gr / (1.0 + @exp(-gr))) * round(uv));
+                const ev = @exp(-@abs(gr));
+                const silu = round((if (gr < 0) gr * ev else gr) / (1.0 + ev));
+                o.* = bits(silu * round(uv));
             }
             try down.reference(a, e, act, &df);
             for (want[p * shape.hidden ..][0..shape.hidden], df) |*o, v| o.* = bits(v);
@@ -329,46 +334,45 @@ test "utq metal kernels gpu: routed experts match the reference per pair, narrow
     }
 }
 
-test "utq metal kernels gpu: per-expert routed rates K=5 mixed codebooks match the oracle per pair, narrow and wide" {
+test "utq metal kernels gpu: per-expert routed rates K=2..5 mixed codebooks match the oracle per pair, narrow and wide" {
     const a = std.testing.allocator;
     const g = try Gpu.open();
     defer g.close();
     var prng = std.Random.DefaultPrng.init(0x9e37);
     const r = prng.random();
-    const shape: um.moe.Shape = .{ .experts = 5, .top_k = 2, .hidden = 256, .inter = 128 };
     const rows = 70;
-    const pairs = rows * shape.top_k;
-    // K=5 mixed cb=0 + cb=2: gate/up tied per expert, down independent per expert.
-    const gu_codes = [5]Code{
+    // Mixed cb0/cb1/cb2 tables sliced to K=2, 3, 4, 5: gate/up tied per expert, down independent.
+    const gu_all = [5]Code{
         .{ .bpw_x2 = 3, .cb = .gauss128_i8 },
-        .{ .bpw_x2 = 4, .cb = .gauss128_i8 },
+        .{ .bpw_x2 = 8, .cb = .gauss1024_i8 },
+        .{ .bpw_x2 = 9, .cb = .gauss512_i8 },
         .{ .bpw_x2 = 6, .cb = .gauss128_i8 },
-        .{ .bpw_x2 = 9, .cb = .gauss1024_i8 },
         .{ .bpw_x2 = 10, .cb = .gauss1024_i8 },
     };
-    const dn_codes = [5]Code{
+    const dn_all = [5]Code{
         .{ .bpw_x2 = 5, .cb = .gauss128_i8 },
-        .{ .bpw_x2 = 8, .cb = .gauss1024_i8 },
-        .{ .bpw_x2 = 3, .cb = .gauss128_i8 },
+        .{ .bpw_x2 = 9, .cb = .gauss1024_i8 },
+        .{ .bpw_x2 = 8, .cb = .gauss512_i8 },
         .{ .bpw_x2 = 10, .cb = .gauss1024_i8 },
-        .{ .bpw_x2 = 6, .cb = .gauss128_i8 },
+        .{ .bpw_x2 = 3, .cb = .gauss128_i8 },
     };
     const Ragged = struct {
         words: mtl.Buffer,
         scales: mtl.Buffer,
         signs: mtl.Buffer,
         meta: mtl.Buffer,
-        codes: [5]Code,
+        codes: []const Code,
         word_offs: [5]u64,
         n_rt: usize,
         n_cb: usize,
         eff_n: usize,
         eff_k: usize,
 
-        fn init(gpu: Gpu, rnd: std.Random, eff_n: usize, eff_k: usize, codes: [5]Code) !@This() {
+        fn init(gpu: Gpu, rnd: std.Random, eff_n: usize, eff_k: usize, codes: []const Code) !@This() {
+            const k_cnt = codes.len;
             const n_rt = (eff_n + 31) / 32;
             const n_cb = (eff_k + 127) / 128 * 16;
-            var offs: [5]u64 = undefined;
+            var offs: [5]u64 = @splat(0);
             var total_words: usize = 0;
             for (codes, 0..) |c, e| {
                 offs[e] = total_words;
@@ -376,9 +380,9 @@ test "utq metal kernels gpu: per-expert routed rates K=5 mixed codebooks match t
             }
             const res: @This() = .{
                 .words = try gpu.buffer(total_words * 4),
-                .scales = try gpu.buffer(5 * n_rt * 32 * 4),
+                .scales = try gpu.buffer(k_cnt * n_rt * 32 * 4),
                 .signs = try gpu.buffer(n_cb),
-                .meta = try gpu.buffer(5 * @sizeOf(um.moe.ExpertDesc)),
+                .meta = try gpu.buffer(k_cnt * @sizeOf(um.moe.ExpertDesc)),
                 .codes = codes,
                 .word_offs = offs,
                 .n_rt = n_rt,
@@ -387,10 +391,10 @@ test "utq metal kernels gpu: per-expert routed rates K=5 mixed codebooks match t
                 .eff_k = eff_k,
             };
             rnd.bytes(res.words.contents()[0 .. total_words * 4]);
-            for (res.scales.slice(f32, 5 * n_rt * 32)) |*s| s.* = 0.01 + rnd.float(f32) * 0.09;
+            for (res.scales.slice(f32, k_cnt * n_rt * 32)) |*s| s.* = 0.01 + rnd.float(f32) * 0.09;
             rnd.bytes(res.signs.contents()[0..n_cb]);
             const md: [*]um.moe.ExpertDesc = @ptrCast(@alignCast(res.meta.contents()));
-            for (codes, offs, 0..) |c, off, e| md[e] = um.moe.ExpertDesc.of(off, c);
+            for (codes, 0..) |c, e| md[e] = um.moe.ExpertDesc.of(offs[e], c);
             return res;
         }
 
@@ -432,57 +436,83 @@ test "utq metal kernels gpu: per-expert routed rates K=5 mixed codebooks match t
         }
     };
 
-    const gate = try Ragged.init(g, r, shape.inter, shape.hidden, gu_codes);
-    defer gate.deinit();
-    var up = try Ragged.init(g, r, shape.inter, shape.hidden, gu_codes);
-    defer up.deinit();
-    @memcpy(up.signs.contents()[0..up.n_cb], gate.signs.contents()[0..gate.n_cb]);
-    const down = try Ragged.init(g, r, shape.hidden, shape.inter, dn_codes);
-    defer down.deinit();
-    const x = try g.buffer(rows * shape.hidden * 2);
-    defer x.deinit();
-    fillRows(r, x.slice(u16, rows * shape.hidden));
-    const picks = try g.buffer(pairs * 4);
-    defer picks.deinit();
-    for (picks.slice(u32, pairs)) |*p| p.* = r.uintLessThan(u32, 5);
-    const want_act = try a.alloc(u16, pairs * shape.inter);
-    defer a.free(want_act);
-    const want = try a.alloc(u16, pairs * shape.hidden);
-    defer a.free(want);
-    var gf: [128]f32 = undefined;
-    var uf: [128]f32 = undefined;
-    var df: [256]f32 = undefined;
-    for (0..pairs) |p| {
-        const e = picks.slice(u32, pairs)[p];
-        const row = x.slice(u16, rows * shape.hidden)[p / shape.top_k * shape.hidden ..][0..shape.hidden];
-        try gate.reference(a, e, row, &gf);
-        try up.reference(a, e, row, &uf);
-        const act = want_act[p * shape.inter ..][0..shape.inter];
-        for (act, gf, uf) |*o, gv, uv| {
-            const gr = round(gv);
-            o.* = bits(round(gr / (1.0 + @exp(-gr))) * round(uv));
-        }
-        try down.reference(a, e, act, &df);
-        for (want[p * shape.hidden ..][0..shape.hidden], df) |*o, v| o.* = bits(v);
-    }
-    const layer: Moe.Layer = .{ .gate = gate.experts(), .up = up.experts(), .down = down.experts() };
     var pipes = try Moe.load(a, g.device);
     defer pipes.deinit();
-    try pipes.prepare(g.device, layer);
-    const scratch = try g.buffer((try um.moe.Scratch.init(shape, rows)).total);
-    defer scratch.deinit();
-    for ([_]usize{ 0, rows }) |narrow_max| {
-        const acts = try g.buffer(pairs * shape.inter * 2);
-        defer acts.deinit();
-        const out = try g.buffer(pairs * shape.hidden * 2);
-        defer out.deinit();
-        pipes.narrow_max = narrow_max;
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb, const enc = g.start();
-        try pipes.encode(enc, layer, shape, .{ .x = .{ .buf = x }, .picks = .{ .buf = picks }, .acts = .{ .buf = acts }, .out = .{ .buf = out }, .lut = .{ .buf = g.lut }, .scratch = .{ .buf = scratch } }, rows);
-        try Gpu.finish(cb, enc);
-        try expectBits(acts.slice(u16, pairs * shape.inter), want_act, if (narrow_max == 0) "wide pe gate/up" else "narrow pe gate/up");
-        try expectBits(out.slice(u16, pairs * shape.hidden), want, if (narrow_max == 0) "wide pe down" else "narrow pe down");
+    for ([_]usize{ 2, 3, 4, 5 }) |k_cnt| {
+        const shape: um.moe.Shape = .{ .experts = k_cnt, .top_k = 2, .hidden = 256, .inter = 128 };
+        const pairs = rows * shape.top_k;
+        const gate = try Ragged.init(g, r, shape.inter, shape.hidden, gu_all[0..k_cnt]);
+        defer gate.deinit();
+        var up = try Ragged.init(g, r, shape.inter, shape.hidden, gu_all[0..k_cnt]);
+        defer up.deinit();
+        @memcpy(up.signs.contents()[0..up.n_cb], gate.signs.contents()[0..gate.n_cb]);
+        const down = try Ragged.init(g, r, shape.hidden, shape.inter, dn_all[0..k_cnt]);
+        defer down.deinit();
+        const x = try g.buffer(rows * shape.hidden * 2);
+        defer x.deinit();
+        fillRows(r, x.slice(u16, rows * shape.hidden));
+        const picks = try g.buffer(pairs * 4);
+        defer picks.deinit();
+        for (picks.slice(u32, pairs)) |*p| p.* = r.uintLessThan(u32, @intCast(k_cnt));
+        const want_act = try a.alloc(u16, pairs * shape.inter);
+        defer a.free(want_act);
+        const want = try a.alloc(u16, pairs * shape.hidden);
+        defer a.free(want);
+        var gf: [128]f32 = undefined;
+        var uf: [128]f32 = undefined;
+        var df: [256]f32 = undefined;
+        for (0..pairs) |p| {
+            const e = picks.slice(u32, pairs)[p];
+            const row = x.slice(u16, rows * shape.hidden)[p / shape.top_k * shape.hidden ..][0..shape.hidden];
+            try gate.reference(a, e, row, &gf);
+            try up.reference(a, e, row, &uf);
+            const act = want_act[p * shape.inter ..][0..shape.inter];
+            for (act, gf, uf) |*o, gv, uv| {
+                const gr = round(gv);
+                const ev = @exp(-@abs(gr));
+                const silu = round((if (gr < 0) gr * ev else gr) / (1.0 + ev));
+                o.* = bits(silu * round(uv));
+            }
+            try down.reference(a, e, act, &df);
+            for (want[p * shape.hidden ..][0..shape.hidden], df) |*o, v| o.* = bits(v);
+        }
+        const layer: Moe.Layer = .{ .gate = gate.experts(), .up = up.experts(), .down = down.experts() };
+        try pipes.prepare(g.device, layer);
+        const scratch = try g.buffer((try um.moe.Scratch.init(shape, rows)).total);
+        defer scratch.deinit();
+        const wide_acts = try g.buffer(pairs * shape.inter * 2);
+        defer wide_acts.deinit();
+        const wide_out = try g.buffer(pairs * shape.hidden * 2);
+        defer wide_out.deinit();
+        const narrow_acts = try g.buffer(pairs * shape.inter * 2);
+        defer narrow_acts.deinit();
+        const narrow_out = try g.buffer(pairs * shape.hidden * 2);
+        defer narrow_out.deinit();
+        for ([_]struct { nm: usize, acts: mtl.Buffer, out: mtl.Buffer }{
+            .{ .nm = 0, .acts = wide_acts, .out = wide_out },
+            .{ .nm = rows, .acts = narrow_acts, .out = narrow_out },
+        }) |run_cfg| {
+            pipes.narrow_max = run_cfg.nm;
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb, const enc = g.start();
+            try pipes.encode(enc, layer, shape, .{ .x = .{ .buf = x }, .picks = .{ .buf = picks }, .acts = .{ .buf = run_cfg.acts }, .out = .{ .buf = run_cfg.out }, .lut = .{ .buf = g.lut }, .scratch = .{ .buf = scratch } }, rows);
+            try Gpu.finish(cb, enc);
+        }
+        // Narrow and wide per-expert kernels must be 0-ULP bit-identical on both acts and out.
+        try expectBits(narrow_acts.slice(u16, pairs * shape.inter), wide_acts.slice(u16, pairs * shape.inter), "narrow vs wide pe gate/up");
+        try expectBits(narrow_out.slice(u16, pairs * shape.hidden), wide_out.slice(u16, pairs * shape.hidden), "narrow vs wide pe down");
+        // Gate/up SwiGLU matches CPU oracle within <=1 BF16 ULP (metal::exp vs libm exp on midpoints).
+        for (wide_acts.slice(u16, pairs * shape.inter), want_act) |ga, wa| {
+            const diff: u16 = if (ga >= wa) ga - wa else wa - ga;
+            try std.testing.expect(diff <= 1);
+        }
+        // Down projection over the GPU's exact acts matches the CPU trellis oracle 0-ULP bit-exact.
+        for (0..pairs) |p| {
+            const e = picks.slice(u32, pairs)[p];
+            try down.reference(a, e, wide_acts.slice(u16, pairs * shape.inter)[p * shape.inter ..][0..shape.inter], &df);
+            for (want[p * shape.hidden ..][0..shape.hidden], df) |*o, v| o.* = bits(v);
+        }
+        try expectBits(wide_out.slice(u16, pairs * shape.hidden), want, "wide pe down vs oracle");
     }
 }
