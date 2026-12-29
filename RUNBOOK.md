@@ -566,8 +566,8 @@ Below the limit, an idle keep-alive connection is never closed for it, and a req
 
 A new connection has 30 seconds to send its request line and all headers.
 A kept connection may wait idle for 900 seconds; its next request's first bytes start a fresh 30-second head budget.
-A fixed-length body has 30 seconds plus one second per 64 KiB declared, rounded up to a millisecond.
-Chunked bodies extend that same original budget only by declared payload bytes, within the 32 MiB body limit.
+A fixed-length body has 30 seconds plus one second per 4 KiB declared, rounded up to a millisecond, capped at 600 seconds.
+Chunked bodies extend that same original budget only by declared payload bytes, within the 32 MiB body limit and the same cap.
 Chunk metadata and trailers do not reset the deadline.
 The existing 120-second read-idle and 300-second write-idle limits still apply.
 Read budgets end when input is complete, so they impose no total deadline on inference or streamed replies.
