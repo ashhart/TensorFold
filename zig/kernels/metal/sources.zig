@@ -21,6 +21,7 @@ pub const hy4_flash_route_rows = @embedFile("hy4_flash/route_rows.metal");
 pub const hy4_flash_engram = @embedFile("hy4_flash/engram.metal");
 pub const hy4_flash_affine_experts = @embedFile("hy4_flash/affine_experts.metal");
 pub const hy4_flash_tensor_dispatch = @embedFile("hy4_flash/tensor_dispatch.metal");
+pub const hy4_flash_bf16 = @embedFile("core/bf16_matvec.metal") ++ "\n" ++ @embedFile("hy4_flash/bf16_ops.metal");
 
 /// Nemotron's generated kernels (tools/zig/gen_nemotron_kernels.py).
 pub const nemotron = @import("nemotron/kernels.zig");

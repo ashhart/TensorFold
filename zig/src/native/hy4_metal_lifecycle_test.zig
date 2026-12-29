@@ -100,8 +100,10 @@ const Fixture = struct {
         const wbuf = try f.keep(try dev.buffer(4 << 20, 0));
         const scratch = try f.keep(try dev.buffer(8 << 20, 0));
         f.m.model.head.vocab = .{ .portable = f.validWeights(wbuf) };
-        f.m.model.head.embedding = f.validWeights(wbuf);
-        rawZero(@TypeOf(f.m.model.head.lookup), &f.m.model.head.lookup);
+        f.m.model.head.embedding = .{ .affine = f.validWeights(wbuf) };
+        var lookup: mtl.Pipeline = undefined;
+        rawZero(mtl.Pipeline, &lookup);
+        f.m.model.head.lookup = lookup;
         f.m.model.head.merge.shape = .{ .rows = 1, .width = 1152, .gates = 4, .eps = 1e-5, .gate_eps = 0, .post_magnitude = 0 };
         if (f.blocks_owned) |blocks| {
             const w = f.validWeights(wbuf);

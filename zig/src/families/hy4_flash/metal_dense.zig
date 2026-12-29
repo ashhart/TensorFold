@@ -3,88 +3,23 @@ const std = @import("std");
 const mtl = @import("metal");
 const affine = @import("../../core/row_projection.zig");
 const dense = @import("draft_ops");
-const core = @import("core");
 const cfg = @import("config.zig");
 const ihc = @import("ihc.zig");
 const ihc_gpu = @import("ihc_metal.zig");
 const mla_gpu = @import("mla_metal.zig");
-const mha = @import("mla_attention.zig");
 const shape_ = @import("mla_weights.zig");
 const weights = @import("model_weights.zig");
+const bf16 = @import("metal_bf16.zig");
 const rope = @import("rope.zig");
 const gpu_qkv = @import("metal_tensor_qkv.zig");
 const lane = @import("../../core/lane_projection.zig");
 const index = @import("metal_index.zig");
+const linears_mod = @import("metal_linears.zig");
 
 pub const Ref = mla_gpu.Ref;
-
-pub const Buffers = struct {
-    a: std.mem.Allocator,
-    d: mtl.Device,
-    list: std.ArrayList(mtl.Buffer) = .empty,
-
-    pub fn alloc(self: *Buffers, bytes: usize) !mtl.Buffer {
-        const b = try self.d.buffer(bytes, mtl.ResourceOptions.shared);
-        errdefer b.deinit();
-        try self.list.append(self.a, b);
-        return b;
-    }
-
-    pub fn upload(self: *Buffers, bytes: []const u8) !mtl.Buffer {
-        const b = try self.alloc(bytes.len);
-        @memcpy(b.slice(u8, bytes.len), bytes);
-        return b;
-    }
-
-    pub fn clear(self: *Buffers) void {
-        for (self.list.items) |b| b.deinit();
-        self.list.deinit(self.a);
-    }
-
-    pub fn matrix(self: *Buffers, w: core.quant.mlx.Host) !affine.Weights {
-        const view: affine.Weights = .{
-            .w = try self.upload(w.words.bytes),
-            .scales = try self.upload(w.scales.bytes),
-            .biases = try self.upload(w.biases.bytes),
-            .n = w.words.shape[0],
-            .k = w.scales.shape[1] * w.group,
-            .bits = w.bits,
-            .group = w.group,
-        };
-        try view.validate();
-        return view;
-    }
-
-    /// A dense projection's weights: packed for the tensor units' lane projection when `tensors`
-    pub fn linear(self: *Buffers, w: core.quant.mlx.Host, tensors: bool) !Linear {
-        const n: u32 = @intCast(w.words.shape[0]);
-        const k: u32 = @intCast(w.scales.shape[1] * w.group);
-        if (tensors and n % 32 == 0 and w.group == 64 and (w.bits == 4 or w.bits == 8)) {
-            const packed_ = try gpu_qkv.Packed.upload(self, &.{w}, gpu_qkv.denseLayout(w.bits, n, k));
-            return .{ .tensor = .{ .w = packed_.w, .sb = packed_.sb, .n = n, .k = k } };
-        }
-        return .{ .portable = try self.matrix(w) };
-    }
-
-    pub fn rows(self: *Buffers, count: u32, columns: u32) !Ref {
-        return .{ .buffer = try self.alloc(@as(usize, count) * columns * @sizeOf(u16)) };
-    }
-};
-
-/// A dense affine projection [n, k]: the core row kernels, or the tensor units' lane projection over packed weights.
-pub const Linear = union(enum) {
-    portable: affine.Weights,
-    tensor: struct { w: lane.Ref, sb: lane.Ref, n: u32, k: u32 },
-
-    pub fn outputs(self: Linear) u32 {
-        return switch (self) {
-            .portable => |w| @intCast(w.n),
-            .tensor => |t| t.n,
-        };
-    }
-};
-
-pub const Linears = @import("metal_linears.zig").Linears;
+pub const Buffers = linears_mod.Buffers;
+pub const Linear = linears_mod.Linear;
+pub const Linears = linears_mod.Linears;
 
 pub const Merge = struct {
     project: mtl.Buffer,
@@ -105,6 +40,7 @@ pub const Merge = struct {
 const InputWeights = union(enum) {
     portable: struct { q_a: affine.Weights, q_b: affine.Weights, kv_a: affine.Weights, gates: affine.Weights },
     tensor: struct { qkv: gpu_qkv.Packed, q_b: gpu_qkv.Packed, flavor: usize },
+    bf16: struct { q_a: bf16.Matrix, q_b: bf16.Matrix, kv_a: bf16.Matrix, gates: bf16.Matrix },
 };
 
 pub const Attention = struct {
@@ -137,20 +73,29 @@ pub const Attention = struct {
         var b: Buffers = .{ .a = a, .d = device };
         errdefer b.clear();
         const heads = w.attention.heads.count;
-        const bits = w.project_query.bits;
-        const inputs: InputWeights = if (use_tensors)
-            .{ .tensor = .{
-                .qkv = try gpu_qkv.Packed.upload(&b, &.{ w.project_query, w.project_kv, w.attention.gate }, gpu_qkv.inputLayout(t, bits, heads)),
-                .q_b = try gpu_qkv.Packed.upload(&b, &.{w.attention.query}, gpu_qkv.queryLayout(t, bits, heads)),
-                .flavor = gpu_qkv.flavor(t, heads),
-            } }
-        else
-            .{ .portable = .{
-                .q_a = try b.matrix(w.project_query),
-                .q_b = try b.matrix(w.attention.query),
-                .kv_a = try b.matrix(w.project_kv),
-                .gates = try b.matrix(w.attention.gate),
-            } };
+        const inputs: InputWeights = switch (w.project_query) {
+            .bf16 => |q_a| .{ .bf16 = .{
+                .q_a = try b.bf16Matrix(q_a),
+                .q_b = try b.bf16Matrix(if (w.attention.query == .bf16) w.attention.query.bf16 else return error.BadHy4Bf16Shape),
+                .kv_a = try b.bf16Matrix(if (w.project_kv == .bf16) w.project_kv.bf16 else return error.BadHy4Bf16Shape),
+                .gates = try b.bf16Matrix(if (w.attention.gate == .bf16) w.attention.gate.bf16 else return error.BadHy4Bf16Shape),
+            } },
+            .affine => |q_a| blk: {
+                const q_b = if (w.attention.query == .affine) w.attention.query.affine else return error.BadHy4Bf16Shape;
+                const kv_a = if (w.project_kv == .affine) w.project_kv.affine else return error.BadHy4Bf16Shape;
+                const gate = if (w.attention.gate == .affine) w.attention.gate.affine else return error.BadHy4Bf16Shape;
+                break :blk if (use_tensors) .{ .tensor = .{
+                    .qkv = try gpu_qkv.Packed.upload(&b, &.{ q_a, kv_a, gate }, gpu_qkv.inputLayout(t, q_a.bits, heads)),
+                    .q_b = try gpu_qkv.Packed.upload(&b, &.{q_b}, gpu_qkv.queryLayout(t, q_a.bits, heads)),
+                    .flavor = gpu_qkv.flavor(t, heads),
+                } } else .{ .portable = .{
+                    .q_a = try b.matrix(q_a),
+                    .q_b = try b.matrix(q_b),
+                    .kv_a = try b.matrix(kv_a),
+                    .gates = try b.matrix(gate),
+                } };
+            },
+        };
         const out: Attention = .{
             .own = undefined,
             .hidden = t.hidden_size,
@@ -167,7 +112,7 @@ pub const Attention = struct {
             .o_norm = try b.upload(w.attention_output_norm.bytes),
             .wk = try b.upload(std.mem.sliceAsBytes(w.absorbed.key)),
             .wv = try b.upload(std.mem.sliceAsBytes(w.absorbed.value)),
-            .bits = if (w.absorbed.packed_rows) |p| p.bits else 4,
+            .bits = if (w.project_query == .bf16) 16 else if (w.absorbed.packed_rows) |p| p.bits else 4,
             .sinks = try b.upload(std.mem.sliceAsBytes(w.sinks[0..heads])),
             .index = if (w.index) |*ix| try index.Weights.upload(&b, ix, use_tensors) else null,
         };
@@ -224,7 +169,7 @@ pub fn withAllocation(out: anytype, b: Buffers) @TypeOf(out) {
 
 pub const Scratch = @import("metal_scratch.zig").Scratch;
 
-pub const Rows = @import("metal_linears.zig").Rows;
+pub const Rows = linears_mod.Rows;
 
 fn twoStep(keys: u32) bool {
     return keys >= 1024;
@@ -254,6 +199,7 @@ pub const Kernels = struct {
     tensors: ?gpu_qkv.Kernels = null,
     rows: ?Rows = null,
     linears: ?Linears = null,
+    bf16: ?bf16.Kernels = null,
 
     pub fn load(device: mtl.Device) !Kernels {
         var row_project = try affine.Pipelines.load(device);
@@ -274,6 +220,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(self: *Kernels) void {
+        if (self.bf16) |*k| k.deinit();
         if (self.linears) |*l| l.deinit();
         if (self.rows) |r| r.deinit();
         if (self.tensors) |t| t.deinit();
@@ -287,8 +234,12 @@ pub const Kernels = struct {
     pub fn loadForModel(a: std.mem.Allocator, device: mtl.Device, t: cfg.Text, bits: u8) !Kernels {
         var out = try load(device);
         errdefer out.deinit();
-        if (device.tensorUnits()) out.tensors = try gpu_qkv.Kernels.load(a, device, t, bits);
-        if (device.tensorUnits()) out.linears = try Linears.load(a, device, t, bits);
+        if (bits == 16) {
+            out.bf16 = try bf16.Kernels.load(device);
+        } else if (device.tensorUnits()) {
+            out.tensors = try gpu_qkv.Kernels.load(a, device, t, bits);
+            out.linears = try Linears.load(a, device, t, bits);
+        }
         out.rows = try Rows.load(a, device);
         if (device.tensorUnits()) out.projections.nax = try mla_gpu.Nax.load(a, device);
         return out;
@@ -321,6 +272,14 @@ pub const Kernels = struct {
     /// Every projection of the same input x: on tensor units one group-sums pass, a barrier
     pub fn linearsFrom(self: *const Kernels, e: mtl.ComputeEncoder, x: Ref, outs: []const Out, rows: u32) !void {
         if (outs.len == 0) return;
+        if (outs[0].w == .bf16) {
+            const ops = &(self.bf16 orelse return error.Hy4Bf16KernelsMissing);
+            for (outs) |o| {
+                if (o.w != .bf16) return error.Hy4LinearKindsDiffer;
+                try ops.linear(e, o.w.bf16, .{ .buffer = x.buffer, .offset = x.offset }, .{ .buffer = o.y.buffer, .offset = o.y.offset }, rows);
+            }
+            return;
+        }
         if (outs[0].w == .portable) {
             for (outs) |o| try self.project(e, o.w.portable, x, o.y, rows);
             return;
@@ -495,6 +454,17 @@ pub const Kernels = struct {
         var kv = s.kv;
         var gates = s.value_logits;
         switch (w.inputs) {
+            .bf16 => |m| {
+                const ops = &(self.bf16 orelse return error.Hy4Bf16KernelsMissing);
+                const nx: bf16.Ref = .{ .buffer = s.normalized.buffer, .offset = s.normalized.offset };
+                try ops.linear(e, m.q_a, nx, .{ .buffer = q_a.buffer, .offset = q_a.offset }, rows);
+                try ops.linear(e, m.kv_a, nx, .{ .buffer = kv.buffer, .offset = kv.offset }, rows);
+                try ops.linear(e, m.gates, nx, .{ .buffer = gates.buffer, .offset = gates.offset }, rows);
+                e.barrier();
+                try self.norm(e, q_a, w.q_norm, s.query_norm, rows, w.query_rank, w.epsilon);
+                e.barrier();
+                try ops.linear(e, m.q_b, .{ .buffer = s.query_norm.buffer, .offset = s.query_norm.offset }, .{ .buffer = s.query.buffer, .offset = s.query.offset }, rows);
+            },
             .portable => |m| {
                 try self.project(e, m.q_a, s.normalized, q_a, rows);
                 try self.project(e, m.kv_a, s.normalized, kv, rows);
