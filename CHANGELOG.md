@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2(cuda): reuse non-overlapping forward scratch buffers in a single arena (#12419).
+
 - ERNIE 5.5 CUDA: run HCA attention and its sink merge in one launch for lists up to 512 keys, stopping at each row's last tile with byte-identical output (#12318). Thanks to @Bizuayeu.
 
 - Hunyuan-4 Flash (Metal): a saved chat whose anchor lies past the pack's own prompt chunk (512 rows on MLX packs) is refused, a failed lookup read-ahead no longer ends the reply (the next pass reads its own rows), a model with more than eight lookup layers is refused at load, and `--context` names the checkpoint's `max_position_embeddings` when it is the lower limit (#12205). Thanks to @ajensenwaud.
