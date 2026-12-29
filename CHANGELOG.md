@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: support building the native server with the Windows HIP SDK (#12357). Thanks to @kirakkk.
+
 - Vulkan: Q4 projections whose grid exceeds the device's workgroup X limit now run in whole-row batches instead of failing with BadGroupCount; the reduction per output is unchanged (#12287). Thanks to @joshuaswarren.
 
 - ERNIE 5.5 CUDA: on a rank's own prompt rows, both halves of VHA's heads are mixed in one launch instead of three, with byte-identical output; about 2% faster on 2,000-token cold prompts at TP=2 (#12282). Thanks to @Bizuayeu.
