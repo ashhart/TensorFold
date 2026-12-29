@@ -155,11 +155,11 @@ pub fn validateLayout(
     if (rot_out == 128 and sign_out_bytes < try signBytes(n)) return error.BadSigns;
 }
 
-/// Monotonic row-independent K-split so `M = 1, 2, 4` match byte-for-byte per row.
+/// Deterministic K-split strictly from `(n, k)` so `M = 1, 2, 4` match byte-for-byte per row.
 pub fn chooseSplitK(n: u32, k: u32, code: u32) u32 {
+    _ = code;
     const k_tiles = @max(1, k / tile_dim);
-    if (code == plain8_code_id) return @min(k_tiles, 1);
-    const raw: u32 = if (n >= 65536) 4 else if (n >= 15360) 12 else if (n >= 7168) 8 else if (n >= 5120) 12 else if (n >= 2048) 24 else 32;
+    const raw: u32 = if (k <= 1536) 8 else if (n <= 1536) 24 else if (k >= 22528) 16 else if (n >= 22528) 12 else 16;
     return @min(k_tiles, raw);
 }
 
