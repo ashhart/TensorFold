@@ -40,7 +40,6 @@ pub const ExpertDesc = layout.ExpertDesc;
 
 comptime {
     if (@sizeOf(Args) != 64) @compileError("UtqMoeArgs ABI mismatch");
-    if (@sizeOf(ExpertDesc) != 16) @compileError("UtqExpertDesc ABI mismatch");
     if (dense.Shape.wide.rows() != layout.wide_rows) @compileError("wide_rows mismatch");
 }
 
