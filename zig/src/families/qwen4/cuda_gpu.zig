@@ -25,7 +25,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
     const Hc = @import("cuda_hc.zig").Kernels(C);
     const HcOptMod = @import("cuda_hc_opt.zig");
     const HcOpt = HcOptMod.HcOpt(C);
-    const DecodeGraph = if (@hasDecl(C, "keyed_graph") and @hasDecl(C, "HostBuffer")) @import("cuda_decode_graph.zig").DecodeGraph(C) else void;
+    const DecodeGraph = if (@hasDecl(C, "keyed_graph") and @hasDecl(C, "HostBuffer") and @hasDecl(C, "copy_source")) @import("cuda_decode_graph.zig").DecodeGraph(C) else void;
     const WideHc = @import("cuda_prefill_hc.zig").Adapter(C);
     const Prompt = @import("cuda_prompt.zig").Kernels(C);
     const Gdn = @import("cuda_gdn.zig").Kernels(C);
@@ -191,7 +191,7 @@ pub fn WithMtpProbe(comptime C: type, comptime Probe: type) type {
             return @import("cuda_decode_graph.zig").prepareGpu(Norms, DecodeGraph, g, a);
         }
         pub fn clearDecodeGraphDrained(g: *Self) void {
-            if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.cache.clear(dg.a);
+            if (DecodeGraph != void) if (g.decode_graph) |*dg| dg.clear();
         }
         pub fn stageEmbed(g: *Self, hidden: usize, streams: usize, tokens_len: usize, h: Tensor) !bool {
             return HcOptMod.stageEmbed(g, hidden, streams, tokens_len, h);
