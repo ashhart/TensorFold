@@ -126,7 +126,7 @@ pub const PerExpertCpuRefCase = struct {
         var pairs: [7]Pair = undefined;
         for (0..k_distinct) |e| pairs[e] = mixed_pairs[e];
         pairs[k_distinct] = mixed_pairs[1]; // shared pair at distinct offset
-        pairs[k_distinct + 1] = mixed_pairs[0]; // unrouted expert
+        pairs[k_distinct + 1] = .{ .cb = .gauss128_i8, .bpw_x2 = 5 }; // unrouted distinct pair (zero matching slots)
         var e_word_off: [7]u64 = @splat(0);
         var bad_word_off: [7]u64 = @splat(0);
         var e_rate_cb: [7]u8 = @splat(0);

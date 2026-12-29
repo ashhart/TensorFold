@@ -2,18 +2,18 @@
 
 const std = @import("std");
 const utq = @import("core").utq;
+const layout = @import("layout.zig");
 
 /// Returns true iff `data_start` aligns to 16 KiB on a compatible host page size for `bufferNoCopy`.
 pub fn canZeroCopyMmap(data_start: usize, page_size: usize) bool {
-    return data_start % utq.format.align_16k == 0 and page_size != 0 and (utq.format.align_16k % page_size) == 0;
+    return layout.canZeroCopyMmap(utq.format.align_16k, data_start, page_size);
 }
 
-fn alignUp16(v: usize) !usize {
-    const added = std.math.add(usize, v, 15) catch return error.Overflow;
-    return added & ~@as(usize, 15);
-}
+const alignUp16 = layout.alignUp16;
 
-pub const planBytes = @import("store_size.zig").planBytes;
+pub fn planBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, cp: *const utq.plan.CheckpointPlan) !usize {
+    return layout.planBytes(utq, a, io, dir, cp);
+}
 
 fn readRangeInto(io: std.Io, file: std.Io.File, file_off: u64, dst: []u8) !void {
     var done: usize = 0;
@@ -213,12 +213,7 @@ pub fn StoreFor(comptime M: type) type {
                 const gop = try seen_local.getOrPut(self.gpa, ckey);
                 if (gop.found_existing) return error.DuplicateUtqTensor;
                 if (e.data_start != entries[0].data_start) return error.ManifestShardMismatch;
-                const rel_w = std.math.sub(u64, e.words_off, e.data_start) catch return error.InvalidDataOffsets;
-                const rel_s = std.math.sub(u64, e.scales_off, e.data_start) catch return error.InvalidDataOffsets;
-                const rel_g = std.math.sub(u64, e.signs_off, e.data_start) catch return error.InvalidDataOffsets;
-                if ((rel_w & 3) != 0 or (rel_s & 3) != 0 or (rel_g & 3) != 0) {
-                    needs_realign = true;
-                }
+                if (try layout.entryNeedsRealign(e)) needs_realign = true;
             }
 
             const file = try std.Io.Dir.cwd().openFile(io, path, .{});
