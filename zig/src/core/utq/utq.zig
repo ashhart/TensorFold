@@ -4,6 +4,7 @@ const std = @import("std");
 
 pub const luts = @import("luts.zig");
 pub const format = @import("format.zig");
+pub const row_decode = @import("row_decode.zig");
 pub const encoder_tags = @import("encoder_tags.zig");
 pub const feature_checks = @import("feature_checks.zig");
 pub const shard = @import("shard.zig");
@@ -23,6 +24,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(luts);
     std.testing.refAllDecls(format);
+    std.testing.refAllDecls(row_decode);
     std.testing.refAllDecls(encoder_tags);
     std.testing.refAllDecls(feature_checks);
     std.testing.refAllDecls(shard);
