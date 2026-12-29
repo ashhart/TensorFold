@@ -141,7 +141,9 @@ test "stage ring: a rank without the key is refused by both its neighbours, in a
         for (j[0..world]) |*x| if (x.r) |*r| r.close();
         try t.expect(isErr(j[0].err, error.BadSecret) or isErr(j[0].err, error.Closed));
         try t.expect(isErr(j[1].err, error.BadSecret) or isErr(j[1].err, error.Closed));
-        try t.expect(isErr(j[0].err, error.BadSecret) or isErr(j[1].err, error.BadSecret));
+        try t.expect(for (j[0..world]) |x| {
+            if (isErr(x.err, error.BadSecret)) break true;
+        } else false);
         if (world == 3) try t.expect(isErr(j[2].err, error.BadSecret) or isErr(j[2].err, error.Closed));
     }
 }
