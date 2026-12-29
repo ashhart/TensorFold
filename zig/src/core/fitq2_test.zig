@@ -424,7 +424,7 @@ test "FITQ 2.0 refusals: tamper, bad scales/signs, forbidden v1 codes, traversal
     const bad_w = try writeSynthV2(a, io, tmp, "wsha", .{ .tamper_weights_sha = true });
     try t.expectError(error.WeightsMismatch, fitq2.open(t.allocator, io, bad_w.dir, .{ .why = &why }));
     const bad_sh = try writeSynthV2(a, io, tmp, "shb", .{ .tamper_shard_byte = true });
-    try t.expectError(error.ShardHashMismatch, fitq2.open(t.allocator, io, bad_sh.dir, .{ .why = &why }));
+    for ([_]?usize{ null, 1, 4 }) |nt| try t.expectError(error.ShardHashMismatch, fitq2.open(t.allocator, io, bad_sh.dir, .{ .threads = nt, .why = &why }));
     const bad_ts = try writeSynthV2(a, io, tmp, "tsha", .{ .tamper_tensor_sha = true });
     try t.expectError(error.TensorHashMismatch, fitq2.open(t.allocator, io, bad_ts.dir, .{ .why = &why }));
 

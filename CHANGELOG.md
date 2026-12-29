@@ -6,7 +6,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Core & server: add HorizonKV native Zig radix cold tier (`hkv_radix`, `hkv_cold_tier`, `hkv_qwen4_handoff`, `hkv_radix_tier`), wire `PageDisk.Tier.openHorizonKv` and `--horizon-kv DIR` into CUDA GLM paged radix serving with explicit refusals under `--confidential` and unsupported backends (#12429).
 
+- **Inkling2 Metal/EXL3 DSpark & state deduplication**: share identical DSpark kernel helpers and state geometry declarations between `inkling2/metal` and `inkling2/metal_exl3` (#12407).
+
+- metal: add FITQ 2.0 kernels, 0-ULP oracle, kernel-contract probes, and recipe (#12365).
+
+- **Qwen4 CUDA lone-stream DFlash2 pricing with `--parallel > 1`**: apply configured `TF_QWEN4_DFLASH_PRICES_MS` lone-round prices when multiple slots are allocated while keeping shared rounds unpriced (#12413).
+
 - Harden chat-template recursion and UTF-8 validation, Qwen4 scale tensor size checks, tokenizer regex frame and file caps, Qwen27 slot 0 scope isolation, and server mailbox OOM handling (#12388).
+
+- perf(fitq2): hash shards in parallel during container open while preserving lowest-index error reporting (#12324).
 
 - flashnext: bit-exact Volta performance (qmmf, 1-warp experts, IPC P2P, TP=4 dense split) (#7888). Thanks to @jkyamog.
 

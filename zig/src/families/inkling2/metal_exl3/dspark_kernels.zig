@@ -2,57 +2,34 @@
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("inkling2_exl3_metal");
+const shared = @import("../metal/dspark_kernels.zig");
 
-pub const hidden: u32 = 2304;
-pub const query_width: u32 = 3072;
-pub const kv_width: u32 = 1024;
-pub const block_rows: u32 = 8;
-pub const rank: u32 = 256;
-pub const rnn_width: u32 = 768;
-pub const intermediate: u32 = 9216;
-pub const vocab: u32 = 200058;
+pub const hidden = shared.hidden;
+pub const query_width = shared.query_width;
+pub const kv_width = shared.kv_width;
+pub const block_rows = shared.block_rows;
+pub const rank = shared.rank;
+pub const rnn_width = shared.rnn_width;
+pub const intermediate = shared.intermediate;
+pub const vocab = shared.vocab;
 pub const phi_stride: u32 = 201024;
-pub const Ref = @import("inkling2_metal_ref").Ref;
+pub const Ref = shared.Ref;
 pub const PositionArgs = extern struct { base: u32 };
-pub const ContextArgs = extern struct { base: u32, rows: u32, ring: u32 };
+pub const ContextArgs = shared.ContextArgs;
 pub const AttentionArgs = extern struct { committed: u32, ring: u32, local: u32, from: u32 };
-pub const UnitsArgs = extern struct { committed: u32, ring: u32, first: u32, chunk: u32, chunks: u32 };
+pub const UnitsArgs = shared.UnitsArgs;
 /// The keys a threadgroup of the tensor-unit attention takes: a multiple of 64.
-pub const units_chunk: u32 = 256;
+pub const units_chunk = shared.units_chunk;
 pub const TokenArgs = extern struct { token: u32 };
-pub const CountArgs = extern struct { count: u32 };
-pub const BaseArgs = extern struct { rows: u32, vocab: u32 };
+pub const CountArgs = shared.CountArgs;
+pub const BaseArgs = shared.BaseArgs;
 pub const LogitsArgs = extern struct { count: u32, phi_stride: u32 };
+pub const ResidualArgs = shared.ResidualArgs;
 
-/// Round through binary32 and nearest-even BF16, returning an exactly representable FP64 value.
-pub fn roundBf16(v: anytype) f64 {
-    const x: f32 = @floatCast(v);
-    const bits: u32 = @bitCast(x);
-    const rounded: u16 = if (std.math.isNan(x)) @truncate((bits >> 16) | 0x40) else @truncate((bits +% 0x7fff +% ((bits >> 16) & 1)) >> 16);
-    const value: f32 = @bitCast(@as(u32, rounded) << 16);
-    return value;
-}
-
-/// Rotate-half RoPE partner is d+64 below the midpoint and d-64 above it.
-pub fn ropeRotateHalf(x: f32, other: f32, d: u32, angle: f32) f32 {
-    return if (d < 64) x * @cos(angle) - other * @sin(angle) else other * @sin(angle) + x * @cos(angle);
-}
-
-/// Every recurrent blend operation rounds independently to model precision.
-pub fn recurrentBlend(gamma: f32, candidate: f32, previous: f32) f64 {
-    const keep: f32 = @floatCast(roundBf16(@as(f32, 1.0 - gamma)));
-    const left: f32 = @floatCast(roundBf16(@as(f32, gamma * previous)));
-    const right: f32 = @floatCast(roundBf16(@as(f32, keep * candidate)));
-    return roundBf16(@as(f32, left + right));
-}
-
-/// Folded bias and base each round before the target-style softcap.
-pub fn foldedLogit(base_value: f32, beta: f32, dot: f32) f64 {
-    const bias: f32 = @floatCast(roundBf16(@as(f32, beta + dot)));
-    const logit: f32 = @floatCast(roundBf16(@as(f32, base_value + bias)));
-    return roundBf16(@as(f32, 30.0) * std.math.tanh(logit / @as(f32, 30.0)));
-}
-pub const ResidualArgs = extern struct { init: u32 };
+pub const roundBf16 = shared.roundBf16;
+pub const ropeRotateHalf = shared.ropeRotateHalf;
+pub const recurrentBlend = shared.recurrentBlend;
+pub const foldedLogit = shared.foldedLogit;
 
 pub const Kind = enum {
     init_rows,
@@ -151,45 +128,13 @@ pub const Chain = struct {
     }
 };
 
-/// The block attention on the tensor units, outside `Pipelines`: a chunk's partial sums, then their fold.
-pub const Units = struct {
-    partials: mtl.Pipeline,
-    merge: mtl.Pipeline,
+pub const Units = shared.Units;
+pub const unitsSpan = shared.unitsSpan;
+pub const unitsBytes = shared.unitsBytes;
 
-    pub fn load(device: mtl.Device, text: []const u8) !Units {
-        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
-        defer lib.deinit();
-        const partials = try mtl.Pipeline.init(device, lib, "tf_ink2_dspark_attn_units", false);
-        errdefer partials.deinit();
-        return .{ .partials = partials, .merge = try mtl.Pipeline.init(device, lib, "tf_ink2_dspark_attn_merge", false) };
-    }
-    pub fn deinit(u: *Units) void {
-        u.merge.deinit();
-        u.partials.deinit();
-        u.* = undefined;
-    }
-};
-
-/// The first key a block reads and the chunks its retained context spans.
-pub fn unitsSpan(committed: u32, local: bool, from: u32) struct { first: u32, chunks: u32 } {
-    const first = @max(from, if (local and committed > 1024) committed - 1024 else 0);
-    return .{ .first = first, .chunks = if (committed == first) 0 else (committed - 1) / units_chunk - first / units_chunk + 1 };
-}
-
-/// The partial store a block's attention needs: a float pair and 128 sums a (row, head) and chunk.
-pub fn unitsBytes(chunks: usize) usize {
-    return 8 * 24 * chunks * (8 + 128 * 4);
-}
-
-fn bind(e: mtl.ComputeEncoder, refs: []const Ref) void {
-    for (refs, 0..) |r, slot| e.setBuffer(r.buf, r.off, slot);
-}
-fn groups(e: mtl.ComputeEncoder, count: usize, width: usize) void {
-    e.dispatchGroups(mtl.Size.of(count, 1, 1), mtl.Size.of(width, 1, 1));
-}
-fn threads(e: mtl.ComputeEncoder, count: usize, width: usize) void {
-    e.dispatchThreads(mtl.Size.of(count, 1, 1), mtl.Size.of(width, 1, 1));
-}
+const bind = shared.bind;
+const groups = shared.groups;
+const threads = shared.threads;
 
 /// Row zero copies the target's normalized anchor; the other seven rows copy the raw mask embedding.
 pub fn initializeRows(p: *const Pipelines, e: mtl.ComputeEncoder, anchor: Ref, mask_embed: Ref, out: Ref) void {
@@ -233,29 +178,8 @@ pub fn attend(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, block_k: Ref, 
     groups(e, 8 * 24, 128);
 }
 
-/// `attend` on the tensor units; `partials` is FP32 scratch of `unitsBytes` of the context's chunks.
-pub fn attendUnits(u: *const Units, e: mtl.ComputeEncoder, q: Ref, block_k: Ref, block_v: Ref, context_k: Ref, context_v: Ref, partials: Ref, out: Ref, committed: u32, ring_capacity: u32, local: bool, from: u32) void {
-    std.debug.assert(ring_capacity > 0 and ring_capacity % 64 == 0 and from <= committed);
-    const span = unitsSpan(committed, local, from);
-    const args = UnitsArgs{ .committed = committed, .ring = ring_capacity, .first = span.first, .chunk = units_chunk, .chunks = span.chunks };
-    const sums = Ref{ .buf = partials.buf, .off = partials.off + 8 * 24 * @as(usize, span.chunks) * 8 };
-    if (span.chunks != 0) {
-        e.setPipeline(u.partials);
-        bind(e, &.{ q, context_k, context_v, sums, partials });
-        e.setValue(args, 5);
-        e.dispatchGroups(mtl.Size.of(span.chunks, 8, 1), mtl.Size.of(64, 1, 1));
-    }
-    mergeUnits(u, e, q, block_k, block_v, partials, out, args);
-}
-
-/// The fold alone: the block's own keys, then the partials of `args.chunks` chunks in order.
-pub fn mergeUnits(u: *const Units, e: mtl.ComputeEncoder, q: Ref, block_k: Ref, block_v: Ref, partials: Ref, out: Ref, args: UnitsArgs) void {
-    const sums = Ref{ .buf = partials.buf, .off = partials.off + 8 * 24 * @as(usize, args.chunks) * 8 };
-    e.setPipeline(u.merge);
-    bind(e, &.{ q, block_k, block_v, sums, partials, out });
-    e.setValue(args, 6);
-    groups(e, 8 * 24, 128);
-}
+pub const attendUnits = shared.attendUnits;
+pub const mergeUnits = shared.mergeUnits;
 
 /// Normalization consumes the FP32 residual sum, independently of the rounded BF16 residual store.
 pub fn residualNorm(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, residual: Ref, weight: Ref, new_residual: Ref, normalized: Ref, rows: u32, init: bool) void {

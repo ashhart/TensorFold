@@ -559,6 +559,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer utq_proj.destroy();
     const sioq_hi6 = try @import("metal_sioq_hi6.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer sioq_hi6.destroy();
+    const fitq2_suite = try @import("metal_fitq2.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer fitq2_suite.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
