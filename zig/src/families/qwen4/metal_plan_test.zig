@@ -351,9 +351,10 @@ test "plan: UTQ inventory selects wide prefill on Metal 3 and Metal 4 and charge
     var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
     defer c.deinit();
     moeShape(&c);
-    const utq: plan.Inventory = .{ .weights = 16 << 30, .utq = true };
-    const s16 = try @import("utq_serve.zig").scratchBytes(&c, 16);
-    const s8192 = try @import("utq_serve.zig").scratchBytes(&c, 8192);
+    const utq_sizing = @import("metal_utq_weights.zig").Sizing(@import("core").utq_metal_layout, @import("core").utq);
+    const utq: plan.Inventory = .{ .weights = 16 << 30, .utq = true, .utq_k_max = c.hidden };
+    const s16 = try utq_sizing.scratchBytesForK(&c, utq.utq_k_max, 16);
+    const s8192 = try utq_sizing.scratchBytesForK(&c, utq.utq_k_max, 8192);
     try t.expectEqual(utq.weights + s16, try utq.at(&c, 16));
     try t.expectEqual(utq.weights + s8192, try utq.at(&c, 8192));
     try t.expect(s8192 > s16);

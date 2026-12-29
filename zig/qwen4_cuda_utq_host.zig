@@ -559,28 +559,42 @@ test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per p
         const x = Mock.tensor(&d, 1, c.hidden, .bf16);
         try t.expectError(error.InvalidUtqDispatch, u.routedExperts(stream, 0, x, Mock.tensor(&d, 1, c.experts, .bf16), Mock.tensor(&d, 1, 1, .bf16), x, Mock.tensor(&d, 1, c.top_k, .i32), Mock.tensor(&d, 1, c.top_k, .bf16), x));
     }
-    if (comptime @hasDecl(core, "utq_metal")) {
-        const um = core.utq_metal;
-        const Stub = struct {
-            pub const Buffer = void;
-            pub const Device = void;
-            pub const Library = void;
-            pub const Pipeline = void;
-            pub const MappedFile = void;
-            pub const ComputeEncoder = void;
-            pub const ResourceOptions = struct {
-                pub const shared: u32 = 0;
-                pub const private: u32 = 0;
-            };
-        };
-        const MW = family.metal_utq_weights.Weights(Stub, um, utq);
-        try t.expectEqual(3 * c.experts * @sizeOf(um.moe.ExpertDesc), try MW.expertMetaBytes(&cp, &c));
-        const k_max = try MW.maxDenseK(&cp);
+    {
+        const L = core.utq_metal_layout;
+        const MS = family.metal_utq_weights.Sizing(L, utq);
+        try t.expectEqual(3 * c.experts * @sizeOf(L.ExpertDesc), try MS.expertMetaBytes(&cp, &c));
+        const k_max = try MS.maxDenseK(&cp);
         try t.expectEqual(@as(usize, 2048), k_max);
-        const shape: um.moe.Shape = .{ .experts = c.experts, .top_k = c.top_k, .hidden = c.hidden, .inter = c.intermediate };
-        const want_scratch = @max(try um.dense.rotBytes(k_max, 16), (try um.moe.Scratch.init(shape, 16)).total) +
-            family.metal_utq_fused.boundary_rows * c.wide() * 2 +
-            MW.few_rows * c.top_k * (c.intermediate + c.hidden) * 2;
-        try t.expectEqual(want_scratch, try MW.scratchBytesForK(&c, k_max, 16));
+        const s16 = try MS.scratchSizes(&c, k_max, 16);
+        try t.expectEqual(s16.need + s16.normed + s16.few, try MS.scratchBytesForK(&c, k_max, 16));
+        try t.expectEqual(@as(usize, 0), try MS.scratchBytesForK(&c, k_max, 0));
+        // Zero-copy 16 KiB shard charges page-rounded file_len (bounds mmap and buffered fallback).
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+        defer a.free(dir);
+        const zc_len = 16384 + 2048;
+        const buf = try a.alloc(u8, zc_len);
+        defer a.free(buf);
+        @memset(buf, 0);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "zc.safetensors", .data = buf });
+        var cp_zc: utq.plan.CheckpointPlan = undefined;
+        cp_zc.shards = &.{"zc.safetensors"};
+        cp_zc.trellis = .empty;
+        defer cp_zc.trellis.deinit(a);
+        var e0 = cp.trellis.get("lm_head").?;
+        e0.shard_rel = "zc.safetensors";
+        e0.data_start = 16384;
+        e0.words_off = 16384;
+        e0.words_bytes = 512;
+        e0.scales_off = 16384 + 512;
+        e0.scales_bytes = 256;
+        e0.signs_off = 16384 + 768;
+        e0.signs_bytes = 16;
+        try cp_zc.trellis.put(a, "lm_head", e0);
+        const page = std.heap.pageSize();
+        const want_zc = utq.luts.canonical_blob.len + std.mem.alignForward(usize, zc_len, page);
+        try t.expectEqual(want_zc, try L.planBytes(utq, a, std.testing.io, dir, &cp_zc));
+        try t.expectEqual(want_zc + s16.need + s16.normed + s16.few, try MS.planBytes(a, std.testing.io, dir, &cp_zc, &c, 16));
     }
 }

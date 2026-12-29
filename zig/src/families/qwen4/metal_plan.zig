@@ -16,21 +16,7 @@ const Storage = struct {
         return n;
     }
 };
-const UtqMetal = if (@hasDecl(@import("core"), "utq_metal"))
-    @import("metal_utq_weights.zig").Weights(struct {
-        pub const Buffer = void;
-        pub const Device = void;
-        pub const Library = void;
-        pub const Pipeline = void;
-        pub const MappedFile = void;
-        pub const ComputeEncoder = void;
-        pub const ResourceOptions = struct {
-            pub const shared: u32 = 0;
-            pub const private: u32 = 0;
-        };
-    }, @import("core").utq_metal, @import("core").utq)
-else
-    void;
+const UtqMetal = @import("metal_utq_weights.zig").Sizing(@import("core").utq_metal_layout, @import("core").utq);
 pub const Inventory = struct {
     weights: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
@@ -42,7 +28,7 @@ pub const Inventory = struct {
         const extra: u64 = if (i.tfp6)
             tfp6.scratchBytes(rows)
         else if (i.utq)
-            if (comptime UtqMetal != void) try UtqMetal.scratchBytesForK(c, i.utq_k_max, rows) else return error.UnsupportedQwen4
+            try UtqMetal.scratchBytesForK(c, i.utq_k_max, rows)
         else if (i.exl3)
             try @import("metal_exl3_nax.zig").scratchBytes(c, rows)
         else
@@ -76,7 +62,6 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     const experts = if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
     else if (uses_utq) blk: {
-        if (comptime UtqMetal == void) return p.reject("UTQ backend unavailable");
         const serve = @import("utq_serve.zig");
         try serve.verifyOpen(a, io, dir, c, p);
         var cp = serve.openPlan(a, io, dir, c) catch return p.reject("UTQ checkpoint plan failed");

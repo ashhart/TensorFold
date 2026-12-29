@@ -4,6 +4,7 @@ const std = @import("std");
 const utq = @import("core").utq;
 const sources = @import("kernel_sources");
 const dense = @import("dense.zig");
+const layout = @import("layout.zig");
 const proj = @import("proj.zig");
 
 pub const Code = dense.Code;
@@ -35,27 +36,17 @@ pub const CodeArgs = extern struct {
 };
 
 /// Exact C-ABI per-expert descriptor matching `UtqExpertDesc` in `utq_moe.metal`.
-pub const ExpertDesc = extern struct {
-    word_off: u64,
-    bpw_x2: u16,
-    shift: u16,
-    lut: u32,
-
-    pub fn of(word_off: u64, c: Code) ExpertDesc {
-        return .{ .word_off = word_off, .bpw_x2 = c.bpw_x2, .shift = @intCast(c.cb.shift()), .lut = @intCast(c.cb.offset()) };
-    }
-};
+pub const ExpertDesc = layout.ExpertDesc;
 
 comptime {
     if (@sizeOf(Args) != 64) @compileError("UtqMoeArgs ABI mismatch");
     if (@sizeOf(ExpertDesc) != 16) @compileError("UtqExpertDesc ABI mismatch");
+    if (dense.Shape.wide.rows() != layout.wide_rows) @compileError("wide_rows mismatch");
 }
 
-pub const Shape = struct { experts: usize, top_k: usize, hidden: usize, inter: usize };
+pub const Shape = layout.Shape;
 
-fn pad128(v: usize) usize {
-    return (v + 127) & ~@as(usize, 127);
-}
+const pad128 = layout.pad128;
 
 fn cast(v: usize) !u32 {
     return std.math.cast(u32, v) orelse return error.InvalidUtqDispatch;
@@ -83,33 +74,7 @@ pub fn makeArgs(s: Shape, rows: usize, gate: Code, up: Code, down: Code) !Args {
 }
 
 /// Byte offsets of the wide path's shared scratch: rotated rows, rotated activations, and the pair grouping.
-pub const Scratch = struct {
-    x_rot: usize,
-    a_rot: usize,
-    order: usize,
-    chunks: usize,
-    grid: usize,
-    total: usize,
-
-    pub fn init(s: Shape, rows: usize) !Scratch {
-        const pairs = try std.math.mul(usize, rows, s.top_k);
-        var at: usize = 0;
-        const x_rot = at;
-        at = try next(at, try dense.rotBytes(pad128(s.hidden), rows));
-        const a_rot = at;
-        at = try next(at, try dense.rotBytes(pad128(s.inter), pairs));
-        const order = at;
-        at = try next(at, try std.math.mul(usize, pairs, 4));
-        const chunks = at;
-        at = try next(at, try std.math.mul(usize, pairs / dense.Shape.wide.rows() + s.experts, 16));
-        const grid = at;
-        return .{ .x_rot = x_rot, .a_rot = a_rot, .order = order, .chunks = chunks, .grid = grid, .total = try next(at, 24) };
-    }
-
-    fn next(at: usize, bytes: usize) !usize {
-        return (try std.math.add(usize, try std.math.add(usize, at, bytes), 255)) & ~@as(usize, 255);
-    }
-};
+pub const Scratch = layout.Scratch;
 
 /// Parameterized routed-expert pipelines, specialized for one layer's gate/up and down codes.
 pub fn MoeFor(comptime M: type) type {

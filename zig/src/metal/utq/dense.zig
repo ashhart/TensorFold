@@ -112,9 +112,7 @@ pub fn makeAuxArgs(kind: AuxKind, n: usize, k: usize, rows: usize, y_stride: usi
 }
 
 /// BF16 rotation scratch a wide projection of `rows` rows reads.
-pub fn rotBytes(k_pad: usize, rows: usize) !usize {
-    return std.math.mul(usize, try std.math.mul(usize, rows, k_pad), 2);
-}
+pub const rotBytes = @import("layout.zig").rotBytes;
 
 /// Prefixes `source` with the constants that specialize its tile decode for `code`.
 pub fn specialize(a: std.mem.Allocator, source: []const u8, code: Code) ![]u8 {

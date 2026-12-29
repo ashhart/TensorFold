@@ -1,4 +1,4 @@
-//! Ragged expert metadata and single-row embedding conformance without a GPU.
+//! Ragged expert metadata, encoder-tag provenance, and passthrough guard conformance without a GPU.
 const std = @import("std");
 const utq = @import("utq_format");
 const t = std.testing;
