@@ -366,6 +366,8 @@ __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
     finish<MIX>(a, reinterpret_cast<float*>(dyn), reinterpret_cast<float4*>(sm), t);
 }
 
+#include "mhc_part.cuh"
+
 template <bool POST, int COLL, bool MIX, bool ALL4, bool FN32>
 cudaError_t launch_one(const Args& a, cudaStream_t stream, bool tail = false) {
     const dim3 grid(NB, ALL4 ? 1 : 4);

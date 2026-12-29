@@ -17,6 +17,7 @@ pub fn operators(f: dk.ops.Functions) void {
     note(f.topk, o.topk.NT, o.topk.smem(o.topk.MAXEPT), o.topk.MAXCL);
     note(f.topk_b, o.topk.NT, o.topk.smem(o.topk.MAXEPT), o.topk.MAXCL);
     for (f.mhc) |row| for (row) |fun| note(fun, o.mhc.NT, o.mhc.MAXR * o.mhc.ROWB, 1);
+    for (f.mhc_part) |fun| note(fun, o.mhc.NT, o.mhc.MAXR * o.mhc.ROWB, 1);
     note(f.mhc_coef, o.mhc.NT, 0, 1);
     for (f.mhc_pf, 0..) |fun, i| note(fun, o.mhc_pf.NT, o.mhc_pf.smem(o.mhc_pf.instances[i].fn32), 1);
     for (f.gemv) |row| for (row, 0..) |fun, i| note(fun, o.rg.wide[i][0] * 32, 0, 1);

@@ -174,6 +174,8 @@ pub const mhc = struct {
         std.debug.assert(@offsetOf(Args, "post") == 48 and @offsetOf(Args, "nwbf16") == 136 and @offsetOf(Args, "R") == 184 and @offsetOf(Args, "spin") == 208 and @sizeOf(Args) == 224);
     }
 
+    /// mhc_part.cuh (TF_DSV41_FRONT_SPLIT): a boundary's mixing outputs alone, its pre and post outputs alone
+    pub const part_symbols = [_][:0]const u8{ "_ZN9dsv41_mhc11part_kernelILi1EEEvNS_4ArgsE", "_ZN9dsv41_mhc11part_kernelILi2EEEvNS_4ArgsE" };
     pub const coef_symbol = "_ZN9dsv41_mhc11coef_kernelENS_4ArgsE";
 
     /// (POST, COLL, MIX, ALL4, FN32) of dispatch's cases, by mode * 2 + fn32 (mode 3 ignores fn32).

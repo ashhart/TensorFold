@@ -778,6 +778,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_4K_MEMORY_OK` | 0 or 1 |
 | `TF_DSV41_PF_OVERLAP_SITE` | 0 or 1 |
 | `TF_DSV41_PF_TBO` | 0 or 1 |
+| `TF_DSV41_FRONT_SPLIT` | 0 or off, probe, mhc, wkv, `mhc,wkv` (both of them) or all (case-insensitive; default off; the same value on both ranks). In decode windows of up to 16 rows on two ranks: `mhc` has each rank add up only its part of the mHC outputs and send the finished numbers with the next exchange, `wkv` halves the KV projection of the 32 layers without an indexer and gathers it on the side stream, `all` does both and halves `wq_a` too, behind one exchange of its own a layer. The split preserves the order of the sums. `probe`, for measuring, adds only that exchange. Needs `TF_DSV41_R1=1`, `TF_DSV41_KV_NORM_STORE=1` and `TF_DSV41_MHC_DEFER=1`, else it has no effect and the log says why. |
 | `TF_DSV41_INDEX_BOUND` | 0 or 1 |
 | `TF_DSV41_INDEX_TP_SHARD` | 0 or 1 (default `1` when TP `world > 1`: shards streamed long-context index top-k rows across TP ranks and all-gathers `[h, topk]` int32 bit-exactly; `0` duplicates every row on every rank; every rank must agree) |
 | `TF_DSV41_EMBED_MMAP` | 0 or 1 (default automatic on Linux unified-memory ATS GPUs: maps this rank's BF16 `embed.weight` shard read-only from the checkpoint file as reclaimable page-cache memory instead of device allocation; `0` restores `cuMemAlloc` upload) |

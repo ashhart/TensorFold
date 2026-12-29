@@ -66,6 +66,7 @@ pub fn applyFor(f: *Forward, a: std.mem.Allocator, io: std.Io, rank: u32, own_pr
     f.opts.index_tp_shard = try pk.indexTpShardFor(&env, f.opts.world);
     // TF_DSV41_BRANCHES: the side stream exists before any capture
     if (f.branches == null) f.branches = try @import("branches.zig").install(f.gpa, f, rank);
+    try @import("front_split.zig").install(f.cfg, f.opts, rank);
     // TF_DSV41_PF_OVERLAP: the pieces' exchanges go on the branches' side stream (one peer: TP=2)
     f.opts.pf_overlap = try pfOverlap(&env);
     f.opts.pf_overlap_site = try pfOverlapSite(&env);

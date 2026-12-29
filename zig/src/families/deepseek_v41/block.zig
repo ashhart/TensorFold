@@ -11,6 +11,7 @@ const float_linear = @import("float_linear.zig");
 const partition = @import("partition.zig");
 const block_attn = @import("block_attn.zig");
 const block_index = @import("block_index.zig");
+const front_split = @import("front_split.zig");
 const Config = config.Config;
 const Arg = calls.Arg;
 const Named = calls.Named;
@@ -179,6 +180,7 @@ pub const Emitter = struct {
     /// which of the two stream buffers holds the streams, and which coefficient set the last boundary wrote
     cur: u1 = 0,
     coef: u1 = 0,
+    fs: front_split.State = .{},
     begin: calls.Begin = .window,
     /// the current layer's compression ratio (picks its rope table)
     layer_ratio: u32 = 0,
@@ -337,7 +339,7 @@ pub const Emitter = struct {
     }
 
     /// One projection of a fused group: weight prefix, input, output (a whole buffer; `col` its first column), K x N.
-    pub const Proj = struct { w: []const u8, x: Arg, y: Arg, col: usize = 0, k: usize, n: usize };
+    pub const Proj = front_split.Proj;
 
     /// `r1`'s RMS_FOLD: rot_in norms its rows itself (rms(x, w, eps), rmsnorm's order) before the rotation.
     pub const Norm = struct { w: Arg, eps: f64 };
@@ -358,7 +360,7 @@ pub const Emitter = struct {
         const m: usize = @intCast(e.n);
         const segs = try e.a.alloc(dense.Seg, ps.len);
         for (ps, segs, 0..) |p, *s, i| {
-            const pl = dense.plan(p.k, p.n);
+            const pl = p.split orelse dense.plan(p.k, p.n);
             s.* = .{ .k = p.k, .n = p.n, .k2 = try e.w.k2(p.w), .sk = pl[0], .wk = pl[1], .out = i, .col = p.col };
         }
         const lay = try dense.layout(segs, m);
@@ -388,6 +390,10 @@ pub const Emitter = struct {
                 const p = ps[si];
                 T[j] = try e.words(p.w, @intCast(p.k), @intCast(p.n), "lanes");
                 svh[j] = try e.weight("{s}.svh", .{p.w}, .f16, &.{@intCast(p.n)});
+                if (p.lo > 0) {
+                    T[j].t.offset = 4 * @as(i64, @intCast(p.lo / 128)) * T[j].t.stride[0];
+                    svh[j].t.offset = 2 * @as(i64, @intCast(p.lo));
+                }
                 ys[j] = p.y;
                 const st = dense.strides(s.k, s.k2);
                 try meta.appendSlice(e.a, &.{ @intCast(s.k), @intCast(s.n), @intCast(s.sk), @intCast(s.wk), st[0], st[1], @intCast(lay.xh_off[si]), @intCast(lay.z_off[si]), @intCast(lay.c_off[si]), @intCast(s.col), @intCast(l.p0[j]) });
@@ -434,7 +440,7 @@ pub const Emitter = struct {
     pub const prefetchF = block_prefetch.prefetchF;
     pub const prefetchX = block_prefetch.prefetchX;
 
-    const Group = struct { ws: []const []const u8, ks: []const i64, ns: []const i64 };
+    pub const Group = struct { ws: []const []const u8, ks: []const i64, ns: []const i64 };
 
     /// The x group (fused_proj): wq_a, wkv, then a KV source's compressor projections.
     pub fn xGroup(e: *Emitter, L: u32) !Group {
@@ -463,24 +469,7 @@ pub const Emitter = struct {
         return (try partition.outputGroups(e.cfg.o_groups, e.o.rank, e.o.world)).len;
     }
 
-    /// The q group: wq_b, and an indexer's ix_wq_b.
-    pub fn qGroup(e: *Emitter, L: u32) !Group {
-        const ix = switch (e.cfg.mode(L)) {
-            .full, .reindex => true,
-            else => false,
-        };
-        const ws = try e.a.alloc([]const u8, if (ix) 2 else 1);
-        const ns = try e.a.alloc(i64, ws.len);
-        ws[0] = try e.fmt("L{d}.attn.wq_b", .{L});
-        ns[0] = @as(i64, try e.rankHeads()) * e.cfg.head_dim;
-        if (ix) {
-            ws[1] = try e.fmt("L{d}.attn.ix_wq_b", .{L});
-            ns[1] = @as(i64, e.cfg.index_heads) * e.cfg.index_dim;
-        }
-        const ks = try e.a.alloc(i64, ws.len);
-        @memset(ks, e.cfg.q_lora);
-        return .{ .ws = ws, .ks = ks, .ns = ns };
-    }
+    pub const qGroup = block_prefetch.qGroup;
 
     pub const rope = block_attn.rope;
     pub const ropeTable = block_attn.ropeTable;
@@ -530,6 +519,7 @@ pub const Emitter = struct {
         try e.glue("positions", &.{ try e.pos(), try e.buf("w.pos64", .{}, .i64, &.{e.n}), try e.buf("w.lo", .{}, .i32, &.{e.n}) });
         if (embedding) try e.glue("embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, e.cfg.hidden }) });
         const entry: moe.Mode = if (embedding) .site1 else .site2;
+        e.fs = front_split.begin(e);
         for (layers, 0..) |L, i| {
             if (i > 0) e.begin = .layer;
             e.layer_ratio = e.cfg.compressRatio(L);
@@ -544,14 +534,15 @@ pub const Emitter = struct {
             const D: i64 = e.cfg.hidden;
             const rel_zero_copy = e.o.world == 1 and e.o.format == .release_fp8;
             if (!rel_zero_copy)
-                try e.glue("exchange", &.{ try e.buf("L.part", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.attn", .{}, .bf16, &.{ e.o.world, e.n, D }) });
+                try e.glue("exchange", &(try front_split.exchange(e, "L.part", "w.recv.attn")));
+            e.fs.ffn = if (i + 1 < layers.len) !e.cfg.isEngram(layers[i + 1]) else head;
             try moe.mhc(e, L, "hc_ffn", .boundary);
             try moe.moe(e, L);
             if (i + 1 < layers.len) try e.prefetchX(layers[i + 1]);
             const rel_moe_bf16 = e.o.format == .release_fp8 and e.cfg.isBackbone(L);
             if (!(rel_zero_copy and rel_moe_bf16)) {
                 if (e.o.r1 or rel_moe_bf16)
-                    try e.glue("exchange", &.{ try e.buf("L.moe", .{}, .bf16, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) })
+                    try e.glue("exchange", &(try front_split.exchange(e, "L.moe", "w.recv.moe")))
                 else
                     try e.glue("exchange_f32", &.{ try e.buf("L.moe", .{}, .f32, &.{ e.n, D }), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, D }) });
             }

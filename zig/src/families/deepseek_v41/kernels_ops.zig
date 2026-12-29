@@ -27,6 +27,7 @@ pub const Functions = struct {
     /// topk_b.cu's row-bounded twin (tf_dsv41_topk_b_v1.topk)
     topk_b: cuda.Function,
     mhc: [2][mhc.instances.len]cuda.Function, // [tail][instance]
+    mhc_part: [mhc.part_symbols.len]cuda.Function,
     mhc_coef: cuda.Function,
     mhc_pf: [mhc_pf.instances.len]cuda.Function,
     gemv: [rg.rts.len][rg.wide.len]cuda.Function,
@@ -87,6 +88,7 @@ pub const Functions = struct {
         inline for (.{ false, true }, 0..) |tail, ti| inline for (0..mhc.instances.len) |i| {
             f.mhc[ti][i] = try m_mhc.function(mhc.symbol(i, tail));
         };
+        for (mhc.part_symbols, &f.mhc_part) |name, *fun| fun.* = try m_mhc.function(name);
         f.mhc_coef = try m_mhc.function(mhc.coef_symbol);
         inline for (0..mhc_pf.instances.len) |i| {
             f.mhc_pf[i] = try m_mhc_pf.function(mhc_pf.symbol(i));
@@ -338,6 +340,14 @@ pub const Ops = struct {
         try o.go(o.f.mhc[@intFromBool(b.spin >= 0)][i], .{ mhc.NB, if (mhc.instances[i].all4) 1 else 4, 1 }, mhc.NT, @intCast(@as(u32, @intCast(a.R)) * mhc.ROWB), null, &args);
     }
 
+    /// A boundary's sums of one part of its outputs (`part` 1 or 2); the coefficients are a deferred launch's.
+    pub fn mhcPart(o: Ops, a: mhc.Args, part: u32) !void {
+        if (a.R < 1 or a.R > mhc.MAXR or a.world < 1 or a.world > 8 or a.gbf16 != 1 or a.spin < 0 or a.@"defer" != 1 or part < 1 or part > 2) return error.Shape;
+        var args: cuda.Args = .{};
+        args.add(a);
+        try o.go(o.f.mhc_part[part - 1], .{ mhc.NB, 4, 1 }, mhc.NT, @as(u32, @intCast(a.R)) * mhc.ROWB, null, &args);
+    }
+
     /// dsv41_mhc_coef_cuda (R1): the next site's coefficients of a deferred boundary, a CTA a row.
     pub fn mhcCoef(o: Ops, a: mhc.Args) !void {
         if (a.R < 1 or a.R > mhc.COEF_ROWS) return error.Shape;
@@ -456,24 +466,8 @@ pub const Ops = struct {
         try o.go(o.f.swiglu, .{ @min((n + 255) / 256, 64), rows, 1 }, 256, 0, null, &args);
     }
 
-    /// out += b over n fp32 elements (prefill_moe.forward: the routed partial plus the shared expert's).
-    pub fn addInto(o: Ops, out: u64, b: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(out);
-        args.add(b);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
-
-    /// y = bf16_rn(a + b) over n elements (torch.add(out, shared, out=bf16): TF_DSV41_PF_COPIES).
-    pub fn addBf16(o: Ops, a: u64, b: u64, y: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(a);
-        args.add(b);
-        args.add(y);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add_bf16, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
+    pub const addInto = glue_ops.addInto;
+    pub const addBf16 = glue_ops.addBf16;
 
     /// kvsplit dense: a split family's selected rows packed for the all-gather (`a` @bitCast from kv/split.zig).
     pub fn kvDense(o: Ops, a: kvsplit.DenseArgs) !void {

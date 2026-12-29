@@ -114,6 +114,13 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
         try f.comm.allGather(rows, recv, n * D, .bf16, s);
         return k.embedSum(recv, W, n, D, try r.tensorAddr(c.args[0].arg.t));
     }
+    if (std.mem.eql(u8, step, "front_gather")) {
+        const t = [_]calls.Tensor{ c.args[0].arg.t, c.args[1].arg.t, c.args[2].arg.t };
+        const rows: usize = @intCast(t[0].shape[0]);
+        const cols: usize = @intCast(t[0].shape[1]);
+        if (numel(t[2]) != f.comm.world() * rows * cols) return error.BadGlue;
+        return @import("front_split.zig").runGather(f.comm, k, s, .{ try r.tensorAddr(t[0]), try r.tensorAddr(t[1]), try r.tensorAddr(t[2]) }, rows, cols);
+    }
     if (std.mem.eql(u8, step, "exchange")) {
         // attention's bf16 partial gathered into the receive buffer, rank 0's first
         const send = c.args[0].arg.t;

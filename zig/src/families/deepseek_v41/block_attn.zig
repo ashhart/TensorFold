@@ -2,6 +2,7 @@
 
 const calls = @import("block_calls.zig");
 const block = @import("block.zig");
+const front_split = @import("front_split.zig");
 const Arg = calls.Arg;
 const Pool = block.Pool;
 const Emitter = block.Emitter;
@@ -142,8 +143,8 @@ pub fn kvNormStoreOn(e: *const Emitter) bool {
 
 pub fn normStore(e: *Emitter, x: Arg, w: Arg, v: Arg, s: Arg, p: Arg, sl: Arg, ring: i64, rows: bool) !void {
     try e.ext("tf_dsv41_kv_glue_v1.norm_store", &.{
-        x,              w,            try e.ropeTable(), v,           s,                     p,                        sl,
-        .{ .i = 512 },  .{ .i = 64 }, .{ .i = 576 },     .{ .i = 8 }, .{ .f = 1.0 / 512.0 }, .{ .f = dec(e.cfg.eps) }, .{ .i = ring },
+        x,                       w,            try e.ropeTable(), v,           s,                     p,                        sl,
+        .{ .i = x.t.stride[0] }, .{ .i = 64 }, .{ .i = 576 },     .{ .i = 8 }, .{ .f = 1.0 / 512.0 }, .{ .f = dec(e.cfg.eps) }, .{ .i = ring },
         .{ .b = rows },
     });
 }
@@ -207,8 +208,8 @@ pub fn attention(e: *Emitter, L: u32) !void {
     e.onMain();
     // x group: wq_a, wkv (+ the compressor's on a KV source)
     const xg = try e.xGroup(L);
-    const qa = try e.buf("L.qa", .{}, .bf16, &.{ n, e.cfg.q_lora });
-    const kv = try e.buf("L.kv", .{}, .bf16, &.{ n, hd });
+    var qa = try e.buf("L.qa", .{}, .bf16, &.{ n, e.cfg.q_lora });
+    var kv = try e.buf("L.kv", .{}, .bf16, &.{ n, hd });
     const cw: i64 = if (ratio == 2) 2 * hd else hd;
     // a KV source's compressor projection outlives its layer: keep() carries the accepted row (ratio 2)
     const comp = if (ratio == 2) try e.buf("w.L{d}.comp", .{L}, .bf16, &.{ n, cw }) else try e.buf("L.comp", .{}, .bf16, &.{ n, cw });
@@ -228,7 +229,13 @@ pub fn attention(e: *Emitter, L: u32) !void {
         ps[fused_n] = p;
         fused_n += 1;
     }
-    if (fused_n > 0) try e.fused("x", ps[0..fused_n]);
+    var kv_late = false; // TF_DSV41_FRONT_SPLIT=wkv: the store's own stream gathers the rows first
+    if (fused_n > 0) {
+        const got = try front_split.front(e, L, ps[0..fused_n], qa, kv);
+        qa = got.qa;
+        kv = got.kv;
+        kv_late = got.late;
+    }
     const qn = try e.buf("L.qn", .{}, .bf16, &.{ n, e.cfg.q_lora });
     const kvn = try e.buf("L.kvn", .{}, .bf16, &.{ n, hd });
     // `r1` (RMS_FOLD): no launch here; q_norm runs in its consumers' rot_in, kv_norm beside the SWA store
@@ -246,6 +253,7 @@ pub fn attention(e: *Emitter, L: u32) !void {
     });
     if (!indexer) {
         e.fork();
+        if (kv_late) try front_split.gather(e, kv);
         try e.swaStore(L, kv, kvn); // `r1` (RMS_FOLD): its kv_norm with it, on the side
         e.onMain();
     }

@@ -106,6 +106,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_MARKOV_GPU", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0 draws DSpark drafts on the host from each row's 64 best logits; default 1)" },
     .{ .name = "TF_DSV41_MARKOV_TOPK", .scope = .metal, .kind = .u32, .max = 256, .forms = "0 (full-vocab GPU chain only) or 1 to 256 top-K candidates for filtered GPU Markov sampling (default 64)" },
     .{ .name = "TF_DSV41_DSPARK_BLOCK", .scope = .metal, .kind = .u32, .forms = "a whole DSpark block of 1 to 15 drafts, 0 for the checkpoint's (default 7)" },
+    .{ .name = "TF_DSV41_FRONT_SPLIT", .scope = .dsv41, .kind = .word, .words = &.{ "0", "off", "probe", "mhc", "wkv", "all", "mhc,wkv", "wkv,mhc" }, .word_values = &.{ 0, 0, 1, 2, 3, 4, 5, 5 }, .fold = true, .trim = " \t", .forms = "0 or off, probe, mhc, wkv, mhc,wkv or all" },
     .{ .name = "TF_DSV41_FRONT_STAGE", .scope = .dsv41, .kind = .flag, .trim = " \t\r\n", .forms = "0 or 1" },
     .{ .name = "TF_DSV41_FRONT_ONCE", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_FRONT_TIMING", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },

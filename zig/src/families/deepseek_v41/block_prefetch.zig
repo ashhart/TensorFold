@@ -113,3 +113,22 @@ pub fn prefetchX(e: *Emitter, nxt: u32) !void {
     if (e.o.format == .release_fp8) return;
     try e.paced(try e.fmt("s.L{d}.pf.x", .{nxt}), e.take(try e.srcSizes(try e.l2pfSources(nxt, .x))));
 }
+
+/// The q group: wq_b, and an indexer's ix_wq_b.
+pub fn qGroup(e: *Emitter, L: u32) !Emitter.Group {
+    const ix = switch (e.cfg.mode(L)) {
+        .full, .reindex => true,
+        else => false,
+    };
+    const ws = try e.a.alloc([]const u8, if (ix) 2 else 1);
+    const ns = try e.a.alloc(i64, ws.len);
+    ws[0] = try e.fmt("L{d}.attn.wq_b", .{L});
+    ns[0] = @as(i64, try e.rankHeads()) * e.cfg.head_dim;
+    if (ix) {
+        ws[1] = try e.fmt("L{d}.attn.ix_wq_b", .{L});
+        ns[1] = @as(i64, e.cfg.index_heads) * e.cfg.index_dim;
+    }
+    const ks = try e.a.alloc(i64, ws.len);
+    @memset(ks, e.cfg.q_lora);
+    return .{ .ws = ws, .ks = ks, .ns = ns };
+}

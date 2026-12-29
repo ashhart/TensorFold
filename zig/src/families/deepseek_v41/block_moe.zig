@@ -6,11 +6,13 @@ const block = @import("block.zig");
 const E = block.Emitter;
 const Arg = calls.Arg;
 const wide = @import("block_wide.zig");
+const front_split = @import("front_split.zig");
 
 /// mhc_cuda.run modes: first site (no post), boundary (post, collapse 2, mix), final norm (post, collapse 2, no mix).
 pub const Mode = enum(i64) { boundary = 0, site1 = 1, site2 = 2, final = 3 };
 
 fn coefs(e: *E, set: u1) ![3]Arg {
+    if (set == e.coef) if (e.fs.from) |role| return front_split.received(e, role);
     return .{
         try e.buf("w.c{d}.pre", .{set}, .f32, &.{ e.n, 4 }),
         try e.buf("w.c{d}.post", .{set}, .f32, &.{ e.n, 4 }),
@@ -35,7 +37,12 @@ pub fn mhcInto(e: *E, layer: ?u32, which: []const u8, mode: Mode, in_place: bool
     const b0 = try e.empty(.bf16);
     const x = try e.streams();
     const prev = try coefs(e, e.coef);
-    const next = try coefs(e, 1 - e.coef);
+    const attn_site = std.mem.eql(u8, which, "hc_attn");
+    const partials = if (post) try front_split.partials(e, if (std.mem.eql(u8, which, "hc_ffn")) "w.recv.attn" else "w.recv.moe") else b0;
+    e.fs.from = null;
+    const part = front_split.mhcPart(e, attn_site, mode == .boundary and !in_place);
+    var next = try coefs(e, 1 - e.coef);
+    if (part > 0) next = try front_split.sent(e, attn_site, next);
     var nw: Arg = undefined;
     var hc = [3]Arg{ b0, f0, f0 };
     if (layer) |L| {
@@ -62,19 +69,19 @@ pub fn mhcInto(e: *E, layer: ?u32, which: []const u8, mode: Mode, in_place: bool
     };
     awaitCoefs(e);
     try e.ext("tf_dsv41_mhc_cuda_v1.run", &.{
-        x,                                                                                                                                   xout,
+        x,                                            xout,
         // the exchange that ran last: the attention's partials at the FFN site, the MoE's at the next attention / final
-        if (post) try e.buf("w.recv.{s}", .{if (std.mem.eql(u8, which, "hc_ffn")) "attn" else "moe"}, .bf16, &.{ e.o.world, n, D }) else b0, if (post) prev[1] else f0,
-        if (post) prev[2] else f0,                                                                                                           if (post or mode == .site2) prev[0] else f0,
-        hc[0],                                                                                                                               hc[1],
-        hc[2],                                                                                                                               try e.buf("L.mhc.part", .{}, .f32, &.{ n, 4, 40, 32 }),
-        try e.buf("L.mhc.c", .{}, .bf16, &.{ n, D }),                                                                                        tap,
-        nw,                                                                                                                                  try e.buf("w.out", .{}, .bf16, &.{ n, D }),
-        if (mix) next[0] else f0,                                                                                                            if (mix) next[1] else f0,
-        if (mix) next[2] else f0,                                                                                                            try e.buf("w.mhc.cnt", .{}, .i32, &.{4}),
-        .{ .i = n },                                                                                                                         .{ .i = @backingInt(mode) },
-        .{ .f = E.dec(e.cfg.eps) },                                                                                                          .{ .f = E.dec(e.cfg.hc_eps) },
-        .{ .f = E.dec(e.cfg.hc_post_alpha) },                                                                                                .{ .i = e.cfg.hc_sinkhorn_iters },
+        partials,                                     if (post) prev[1] else f0,
+        if (post) prev[2] else f0,                    if (post or mode == .site2) prev[0] else f0,
+        hc[0],                                        hc[1],
+        hc[2],                                        try e.buf("L.mhc.part", .{}, .f32, &.{ n, 4, 40, 32 }),
+        try e.buf("L.mhc.c", .{}, .bf16, &.{ n, D }), tap,
+        nw,                                           try e.buf("w.out", .{}, .bf16, &.{ n, D }),
+        if (mix) next[0] else f0,                     if (mix) next[1] else f0,
+        if (mix) next[2] else f0,                     try e.buf("w.mhc.cnt", .{}, .i32, &.{4}),
+        .{ .i = n },                                  .{ .i = @backingInt(mode) },
+        .{ .f = E.dec(e.cfg.eps) },                   .{ .f = E.dec(e.cfg.hc_eps) },
+        .{ .f = E.dec(e.cfg.hc_post_alpha) },         .{ .i = e.cfg.hc_sinkhorn_iters },
     });
     const rel_mhc_fast = !e.o.r1 and e.o.format == .release_fp8;
     if (e.o.r1 or rel_mhc_fast) {
@@ -86,6 +93,10 @@ pub fn mhcInto(e: *E, layer: ?u32, which: []const u8, mode: Mode, in_place: bool
         more[last.args.len] = .{ .arg = .{ .i = e.o.mhc_spin } };
         more[last.args.len + 1] = .{ .arg = .{ .i = @intFromBool(split_coef) } };
         last.args = more;
+        if (part > 0) {
+            try e.appendLast(&.{.{ .i = part }});
+            e.fs.from = if (attn_site) "w.recv.attn" else "w.recv.moe";
+        }
         if (split_coef and e.o.mhc_defer) {
             e.df_side = true; // MHC_DEFER: on the deferred stream, the next mHC call joins it
             e.df_pending = true;

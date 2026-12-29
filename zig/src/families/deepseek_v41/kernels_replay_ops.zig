@@ -106,7 +106,7 @@ fn topkJob(c: Call, at: usize) !ops.topk.Job {
 
 // tf_dsv41_mhc_cuda_v1.run (mhc_cuda.cpp / dsv41_mhc_run_cuda)
 pub fn mhcRun(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
-    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "xout", "g", "post", "comb", "pre", "fn", "base", "scale", "part", "c", "tap", "nw", "out", "opre", "opost", "ocomb", "cnt", "R", "mode", "eps", "hc_eps", "post_alpha", "iters", "spin", "defer" } };
+    const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "x", "xout", "g", "post", "comb", "pre", "fn", "base", "scale", "part", "c", "tap", "nw", "out", "opre", "opost", "ocomb", "cnt", "R", "mode", "eps", "hc_eps", "post_alpha", "iters", "spin", "defer", "half" } };
     const x = try c.tensor(0);
     const g = try c.tensor(2);
     const f = try c.tensor(6);
@@ -154,6 +154,11 @@ pub fn mhcRun(o: ops.Ops, args: []const Arg, kwargs: []const Kw) !bool {
         .boolean => |t| t,
         else => return error.WrongArgument,
     } else false));
+    if ((try c.opt(26)) != null) { // TF_DSV41_FRONT_SPLIT: one part of a boundary's outputs
+        if (try c.u(19) != 0 or numel(f) == 0 or f.dtype != .bf16) return error.WrongArgument;
+        try o.mhcPart(b, try c.u(26));
+        return true;
+    }
     try o.mhcBoundary(b, try c.u(19), numel(f) != 0 and f.dtype == .f32);
     return true;
 }

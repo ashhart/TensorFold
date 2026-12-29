@@ -215,6 +215,7 @@ pub const Forward = struct {
     pub fn plan(f: *Forward, buckets: []const u32) !buffers.Plan {
         var p: buffers.Plan = .{ .a = f.arena.allocator() };
         for (buckets) |n| try p.add(try f.program(n));
+        try @import("front_split.zig").planWhole(f, &p, buckets);
         for (buckets) |n| f.planned_rows = @max(f.planned_rows, n);
         return p;
     }
