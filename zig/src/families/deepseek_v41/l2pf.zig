@@ -54,7 +54,12 @@ pub fn settings(o: block.Options) !Settings {
 pub const Span = struct { addr: u64, bytes: u64 };
 
 /// Where a source lives: its first byte and the end of the allocation that holds it (the span may not pass it).
-pub const Located = struct { addr: u64, end: u64 };
+pub const Located = struct {
+    addr: u64,
+    end: u64,
+    /// what a packed source takes less than the emitter counts: spent all the same, so the spans behind it stay
+    spare: u64 = 0,
+};
 
 /// l2pf.take over located sources: each whole, the last one's head, `budget` bytes in all; unresolved sources skipped.
 pub fn take(out: *std.ArrayList(Span), a: std.mem.Allocator, srcs: []const block.Emitter.L2Src, at: []const ?Located, budget: u64) !void {
@@ -68,7 +73,7 @@ pub fn take(out: *std.ArrayList(Span), a: std.mem.Allocator, srcs: []const block
         const n = @min(left, end - start) / 16 * 16;
         if (n == 0) continue;
         try out.append(a, .{ .addr = start, .bytes = n });
-        left -= n;
+        left -= @min(left, n + l.spare);
     }
 }
 
@@ -159,6 +164,7 @@ fn locate(r: *const run.Runner, weights: *const load.Weights, x: block.Emitter.L
     switch (x.kind) {
         .weight => {
             const t = weights.get(x.name) orelse return null;
+            if (r.kernels.ops.pack12) |p| if (p.twins.get(t.ptr)) |w| return .{ .addr = w.at, .end = w.at + w.bytes, .spare = t.len -| w.bytes };
             return .{ .addr = t.ptr, .end = t.ptr + t.len };
         },
         .words => {
@@ -215,6 +221,14 @@ test "l2pf.take: l2pf.py's spans (aligned starts, whole sources, the last one's 
     try std.testing.expectEqual(Span{ .addr = 0x1000, .bytes = 64 }, out.items[0]);
     try std.testing.expectEqual(Span{ .addr = 0x2010, .bytes = 80 }, out.items[1]);
     try std.testing.expectEqual(Span{ .addr = 0x4000, .bytes = 112 }, out.items[2]);
+    // "a" packed into 48 bytes elsewhere (TF_DSV41_PACK12): the spans behind it stay, as many as before
+    var twin = at;
+    twin[0] = .{ .addr = 0xc000, .end = 0xc030, .spare = 16 };
+    var packed_: std.ArrayList(Span) = .empty;
+    defer packed_.deinit(a);
+    try take(&packed_, a, &srcs, &twin, 256);
+    try std.testing.expectEqual(Span{ .addr = 0xc000, .bytes = 48 }, packed_.items[0]);
+    try std.testing.expectEqualSlices(Span, out.items[1..], packed_.items[1..]);
     // with every source located and aligned, the spans are the emitter's rows
     const all = [_]?Located{ .{ .addr = 0x1000, .end = 0x1040 }, .{ .addr = 0x1100, .end = 0x1120 }, .{ .addr = 0x2000, .end = 0x3000 }, .{ .addr = 0x4000, .end = 0x9000 }, .{ .addr = 0xa000, .end = 0xb000 } };
     out.clearRetainingCapacity();

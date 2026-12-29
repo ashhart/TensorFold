@@ -43,6 +43,7 @@ struct Args {
     float* part; uint16_t* c;                    // [R, 4, NB, 32] fp32, the collapsed row [R, D] bf16
     uint16_t* tap; long long ts;                 // [R, D] row stride ts (or null)
     const void* nw; int nwbf16;                  // norm weight [D] bf16 / fp32
+    int lines;                                   // a packed fn's lines at a tile's head (mhc_pack12.cuh); formerly padding
     uint16_t* out;                               // the next sublayer's input [R, D] bf16
     float* opre; float* opost; float* ocomb;     // the next site's coefficients (MIX)
     int* cnt;                                    // [0] the ticket, [1] the tail's items, [2] exits (self-cleaning)
@@ -233,6 +234,7 @@ __device__ void finish(const Args& a, float* rowv, float4* st, int t) {
 }
 
 #include "mhc_tail.cuh"
+#include "mhc_pack12.cuh"
 
 // DEFER: a row's coefficient item on its own CTA, on a side stream that joins before the next boundary
 __global__ void __launch_bounds__(NT) coef_kernel(const Args a) {
@@ -242,7 +244,7 @@ __global__ void __launch_bounds__(NT) coef_kernel(const Args a) {
 }
 
 // POST: post from gathered partials; COLL 1 / 2: c = stream 0 / pre-mix; MIX: next site; ALL4: a CTA writes 4 streams
-template <bool POST, int COLL, bool MIX, bool ALL4, bool FN32, bool TAIL = false>
+template <bool POST, int COLL, bool MIX, bool ALL4, bool FN32, bool TAIL = false>    // COLL + PACKED: fn in 12 bits
 __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
     extern __shared__ float4 dyn[];                          // R x ROWB: the finish's row sums
     __shared__ __align__(16) unsigned char sm[Smem<FN32>::BYTES];
@@ -254,7 +256,10 @@ __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
     void* fns = cs + MAXR * PB;                              // this CTA's fn columns
     constexpr int FV = FN32 ? 6 : 3;                         // 16-byte fn vectors a thread
     uint4 fr[FV];
-    if (MIX) {                                               // in flight through phase A
+    PackedFn pf;
+    if constexpr (COLL > PACKED) {
+        pf.ask(a, j, b, t);
+    } else if (MIX) {                                        // in flight through phase A
 #pragma unroll
         for (int i = 0; i < FV; ++i) {
             const int v = t + i * NT, m = v / (FN32 ? 32 : 16), q = v % (FN32 ? 32 : 16);
@@ -310,7 +315,7 @@ __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
         if (MIX) *reinterpret_cast<uint4*>(xs + r * PB + q * 8) = pack8(vj);
         if (lead) {
             float cv[8];
-            if (COLL == 2) {
+            if (COLL % PACKED == 2) {
                 const float q0 = __ldg(a.pre + r * 4), q1 = __ldg(a.pre + r * 4 + 1);
                 const float q2 = __ldg(a.pre + r * 4 + 2), q3 = __ldg(a.pre + r * 4 + 3);
 #pragma unroll
@@ -333,7 +338,9 @@ __global__ void __launch_bounds__(NT, 4) boundary_kernel(const Args a) {
             }
         }
     }
-    if (MIX) {
+    if constexpr (COLL > PACKED) {
+        pf.lay(static_cast<uint16_t*>(fns), t);
+    } else if (MIX) {
 #pragma unroll
         for (int i = 0; i < FV; ++i) {
             const int v = t + i * NT, m = v / (FN32 ? 32 : 16), q = v % (FN32 ? 32 : 16);
@@ -490,3 +497,6 @@ template __global__ void dsv41_mhc::boundary_kernel<false, 2, true, false, true,
 template __global__ void dsv41_mhc::boundary_kernel<false, 2, true, false, true, true>(const dsv41_mhc::Args);
 template __global__ void dsv41_mhc::boundary_kernel<true, 2, false, true, false, false>(const dsv41_mhc::Args);
 template __global__ void dsv41_mhc::boundary_kernel<true, 2, false, true, false, true>(const dsv41_mhc::Args);
+template __global__ void dsv41_mhc::boundary_kernel<true, 2 + dsv41_mhc::PACKED, true, false, false, true>(const dsv41_mhc::Args);
+template __global__ void dsv41_mhc::boundary_kernel<false, 1 + dsv41_mhc::PACKED, true, false, false, true>(const dsv41_mhc::Args);
+template __global__ void dsv41_mhc::boundary_kernel<false, 2 + dsv41_mhc::PACKED, true, false, false, true>(const dsv41_mhc::Args);

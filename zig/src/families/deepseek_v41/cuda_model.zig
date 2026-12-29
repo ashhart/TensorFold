@@ -33,6 +33,7 @@ const gg = @import("grammar_gpu.zig");
 const dspark_rows = @import("dspark_rows.zig");
 const dspark_slots = @import("dspark_slots.zig");
 const l2pf_mod = @import("l2pf.zig");
+const pack12_load = @import("pack12_load.zig");
 const iface = @import("draft/iface.zig");
 const kv_auto = @import("kv_pool_auto.zig");
 const cuda_stage = @import("cuda_stage.zig");
@@ -188,6 +189,8 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        const pack_bits = try pk.pack12(&pk.env);
+        if (pack_bits != 0) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};pack12={d}", .{ m.tcfg.family_settings, pack_bits });
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();
@@ -374,7 +377,19 @@ pub const Model = struct {
             try m.f.upload(m.runner.addressOf(role).?, bytes);
         }
         tr.step("forms", cuda.usage(false));
-        // TF_DSV41_L2PF: build each rank's prefetch tables from its bound weights and forms.
+        const protocol = @import("session_protocol.zig");
+        const pk = @import("serve_knobs.zig");
+        const pack12: dk.pack12.Parts = @bitCast(try pk.pack12(&pk.env));
+        const packed12: anyerror!void = if (pack12 != dk.pack12.Parts{}) pack12_load.install(a, &m.driver, &m.kernels, &m.weights, &m.runner, backbone, pack12, m.tcfg.rank) else {};
+        // the same matrices packed on every rank, so that every rank runs the same kernels
+        if (pack12 != dk.pack12.Parts{}) {
+            const agreed = protocol.agree(&m.session.plan, .{ if (m.kernels.ops.pack12 != null) protocol.identity[0] else 0, if (m.kernels.ops.pack12) |p| @bitCast(p.digest) else 0 });
+            try packed12;
+            agreed catch |err| {
+                std.log.err("TF_DSV41_PACK12: the ranks packed different matrices ({s}): their weights are not the same, or the other rank refused its own", .{@errorName(err)});
+                return err;
+            };
+        }
         m.l2pf = try l2pf_mod.install(gpa, &m.f, &m.weights);
         // no size cap: a 1M limit + 2,048 rows is 538 MB
         const want: usize = @intCast(m.f.opts.rope_rows * 64 * 4);

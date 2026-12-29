@@ -173,6 +173,11 @@ pub fn cudaFuseDec(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_CUDA_FUSE_DEC", get("TF_DSV41_CUDA_FUSE_DEC"), false);
 }
 
+/// Keep losslessly packed copies of router gates (bit 0) or mHC mixers (bit 1).
+pub fn pack12(get: Get) !u2 {
+    return @intCast(try @import("sys").environment.value(u32, "TF_DSV41_PACK12", get("TF_DSV41_PACK12"), 0));
+}
+
 /// The decode R1 set (ATTN_SPLIT=4 and seven switches at 1), or TF_DSV41_R1 (wins): R1 runs whole or not at all.
 pub fn r1(get: Get) !bool {
     if (get("TF_DSV41_R1")) |v| return @import("sys").environment.value(bool, "TF_DSV41_R1", v, false);

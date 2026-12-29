@@ -18,6 +18,7 @@ pub const mhc_pf = shapes.mhc_pf;
 pub const rg = shapes.rg;
 pub const pfd = shapes.pfd;
 pub const Functions = struct {
+    pack12: ?*const @import("pack12.zig").Set = null,
     non_bos_guard: ?@import("kernels_non_bos_guard.zig").Set = null,
     attn: [8]cuda.Function,
     attn_split: [2][8]cuda.Function, // [P 1, P 4][instance]
@@ -69,6 +70,7 @@ pub const Functions = struct {
     /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
     pub fn resolve(m_attn: cuda.Module, m_topk: cuda.Module, m_mhc: cuda.Module, m_mhc_pf: cuda.Module, m_rg: cuda.Module, pf: [4]cuda.Module, m_gate: cuda.Module, m_pace: cuda.Module, m_l2pf: cuda.Module, m_keys: cuda.Module, m_pw: cuda.Module, m_kv: cuda.Module, m_glue: cuda.Module, m_pfglue: cuda.Module, m_topk_b: cuda.Module, optin: u32) !Functions {
         var f: Functions = undefined;
+        f.pack12 = null;
         f.non_bos_guard = null;
         inline for (0..8) |i| f.attn[i] = try m_attn.function(attn.symbol(if (i >= 4) 4 else 2, (i & 2) != 0, (i & 1) != 0));
         inline for (f.attn, 0..) |fun, i| {
@@ -334,8 +336,9 @@ pub const Ops = struct {
         var b = a;
         if (b.spin < 0) b.@"defer" = 0; // as the binding: defer only with the tail
         var args: cuda.Args = .{};
+        const f = (if (o.f.pack12) |p| p.boundary(&b, i) else null) orelse o.f.mhc[@intFromBool(b.spin >= 0)][i];
         args.add(b);
-        try o.go(o.f.mhc[@intFromBool(b.spin >= 0)][i], .{ mhc.NB, if (mhc.instances[i].all4) 1 else 4, 1 }, mhc.NT, @intCast(@as(u32, @intCast(a.R)) * mhc.ROWB), null, &args);
+        try o.go(f, .{ mhc.NB, if (mhc.instances[i].all4) 1 else 4, 1 }, mhc.NT, @intCast(@as(u32, @intCast(a.R)) * mhc.ROWB), null, &args);
     }
 
     /// dsv41_mhc_coef_cuda (R1): the next site's coefficients of a deferred boundary, a CTA a row.
@@ -363,7 +366,10 @@ pub const Ops = struct {
         const E: usize = @intCast(a.E);
         const R: usize = @intCast(a.R);
         var args: cuda.Args = .{};
-        args.add(a);
+        var routed = a;
+        const twin = if (ew != 0) null else if (o.f.pack12) |p| p.router(&routed, rt) else null;
+        args.add(routed);
+        if (twin) |t| return o.go(t.f, .{ (E + t.warps - 1) / t.warps, (R + rt - 1) / rt, 1 }, t.warps * 32, 0, null, &args);
         if (ew == 0) {
             const ni = std.mem.indexOfScalar(u32, &rg.narrow, nw).?;
             return o.go(o.f.narrow[ri][ni], .{ (E + nw - 1) / nw, (R + rt - 1) / rt, 1 }, nw * 32, 0, null, &args);
@@ -456,24 +462,8 @@ pub const Ops = struct {
         try o.go(o.f.swiglu, .{ @min((n + 255) / 256, 64), rows, 1 }, 256, 0, null, &args);
     }
 
-    /// out += b over n fp32 elements (prefill_moe.forward: the routed partial plus the shared expert's).
-    pub fn addInto(o: Ops, out: u64, b: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(out);
-        args.add(b);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
-
-    /// y = bf16_rn(a + b) over n elements (torch.add(out, shared, out=bf16): TF_DSV41_PF_COPIES).
-    pub fn addBf16(o: Ops, a: u64, b: u64, y: u64, n: usize) !void {
-        var args: cuda.Args = .{};
-        args.add(a);
-        args.add(b);
-        args.add(y);
-        args.add(@as(i64, @intCast(n)));
-        try o.go(o.f.add_bf16, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
-    }
+    pub const addInto = glue_ops.addInto;
+    pub const addBf16 = glue_ops.addBf16;
 
     /// kvsplit dense: a split family's selected rows packed for the all-gather (`a` @bitCast from kv/split.zig).
     pub fn kvDense(o: Ops, a: kvsplit.DenseArgs) !void {

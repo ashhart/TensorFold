@@ -18,7 +18,7 @@ fn recv(plan: *tp.planlink.PlanLink, peer: usize, words: []i64, deadline: u64) !
     try tp.sock.recvExact(plan.fds[peer], std.mem.sliceAsBytes(words), deadline);
 }
 
-fn agree(plan: *tp.planlink.PlanLink, mine: [2]i64) !void {
+pub fn agree(plan: *tp.planlink.PlanLink, mine: [2]i64) !void {
     if (plan.world == 0 or plan.rank >= plan.world or plan.world > tp.planlink.max_ranks)
         return error.BadSessionProtocolRank;
     if (plan.world == 1) return;

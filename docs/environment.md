@@ -738,6 +738,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_ENGRAM_GATE_ROWS` | a whole count 1..4294967295 (default 128) |
 | `TF_DSV41_ENGRAM_GATE_TIMEOUT_S` | a finite number from 0 to 9223372036 (default 30) |
 | `TF_DSV41_ENGRAM_WAIT_S` | a finite number from 0 to 18446744073 (default 300) |
+| `TF_DSV41_PACK12` | 0 or off (default), router (its gates), mhc (its mixers) or both: the weights are also held in 12 bits, every value unchanged, and windows of up to 16 rows read those: about 0.76 of the bytes, about 183 MB more a rank with both. Values a code cannot hold are kept beside the codes. The start is refused if the GPU reads one value back differently, or if the ranks are set differently. Other launch shapes keep the original weights |
 | `TF_DSV41_GRAPHS_MAX` | a whole graph-cache maximum from 0 to 2147483647 (unset: 48; blank refused) |
 | `TF_DSV41_GRAPH_BUCKET` | a whole count 1..4294967295 (default 2048); graph capture refuses blank and padded text, while draft pricing trims text and treats blank as unset |
 | `TF_DSV41_GRAPH_BUCKET_GROW` | a finite graph bucket growth factor from 1 to 16 (unset: 1.25; blank refused) |

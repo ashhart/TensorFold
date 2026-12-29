@@ -58,3 +58,7 @@ test {
 test {
     _ = @import("session_budget.zig");
 }
+
+test {
+    _ = @import("pack12_wiring_test.zig");
+}

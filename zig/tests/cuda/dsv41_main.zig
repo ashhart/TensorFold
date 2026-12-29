@@ -25,8 +25,10 @@ const router_eps = @import("deepseek_v41/router_eps.zig");
 const topk_keys = @import("deepseek_v41/topk_keys.zig");
 const linear_ref = @import("deepseek_v41/linear_ref.zig");
 
+const pack12_bits = @import("deepseek_v41/pack12_bits.zig");
 const usage =
     \\usage: tf-dsv41-test <command> [fixture dir]
+    \\  pack12-bits [slice ...]  TF_DSV41_PACK12: router and mHC kernels over 12-bit weights against BF16: every byte, both times
     \\  symbols            load every DeepSeek-V4.1 fatbin and resolve every instance
     \\  experts <dir>      decode chain: group, rot_in, x3ld (every setting) / upstream grouped / x3pf, epilogues, combine
     \\  x3gm <dir>         fast prefill: rot, gate/up and down at every configuration (uniform and ragged), combine
@@ -95,6 +97,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
         if (try replay_case.run(gpu, &k, try arg(rest, 0)) == .skipped) std.debug.print("SKIP no binding\n", .{});
         return;
     }
+    if (std.mem.eql(u8, cmd, "pack12-bits")) return pack12_bits.run(gpu, &k, rest);
     if (std.mem.eql(u8, cmd, "kvsplit")) return kvsplit.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "exchanges")) return exchanges.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "attn-heads")) return attn_heads.run(gpu, &k);

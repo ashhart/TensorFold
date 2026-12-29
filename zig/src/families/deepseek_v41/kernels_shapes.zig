@@ -156,6 +156,7 @@ pub const mhc = struct {
         ts: i64 = 0,
         nw: u64 = 0,
         nwbf16: c_int = 0,
+        lines: c_int = 0, // formerly padding: a packed fn's lines at a tile's head (pack12.zig)
         out: u64 = 0,
         opre: u64 = 0,
         opost: u64 = 0,
@@ -171,7 +172,7 @@ pub const mhc = struct {
     };
 
     comptime {
-        std.debug.assert(@offsetOf(Args, "post") == 48 and @offsetOf(Args, "nwbf16") == 136 and @offsetOf(Args, "R") == 184 and @offsetOf(Args, "spin") == 208 and @sizeOf(Args) == 224);
+        std.debug.assert(@offsetOf(Args, "post") == 48 and @offsetOf(Args, "nwbf16") == 136 and @offsetOf(Args, "lines") == 140 and @offsetOf(Args, "out") == 144 and @offsetOf(Args, "R") == 184 and @offsetOf(Args, "spin") == 208 and @sizeOf(Args) == 224);
     }
 
     pub const coef_symbol = "_ZN9dsv41_mhc11coef_kernelENS_4ArgsE";

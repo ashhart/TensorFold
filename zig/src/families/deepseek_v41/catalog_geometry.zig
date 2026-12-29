@@ -174,3 +174,11 @@ pub fn base(image: []const u8, symbol: []const u8) void {
         }
     }
 }
+
+pub fn pack12(f: dk.pack12.Functions) void {
+    const o = dk.ops;
+    for (f.gate, dk.pack12.row_tiles) |fun, t| note(fun, t[1] * 32, 0, 1);
+    for (f.mixer) |fun| note(fun, o.mhc.NT, o.mhc.MAXR * o.mhc.ROWB, 1);
+    note(f.gate_check, 32, 0, 1);
+    note(f.mixer_check, o.mhc.NT, 0, 1);
+}

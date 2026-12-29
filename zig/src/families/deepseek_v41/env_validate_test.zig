@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_DS_NON_BOS_GUARD") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 102, 52, 35, 56 }, counts);
+    try t.expectEqual([4]usize{ 102, 52, 35, 57 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -287,4 +287,9 @@ test "DeepSeek strict env: TF_DSV41_HEAD_K4 is opt-in default-off and refuses in
     try check("TF_DSV41_HEAD_K4", "1", true);
     for ([_][]const u8{ "", " ", "\t", "2", "true", "on", "bad" }) |raw|
         try check("TF_DSV41_HEAD_K4", raw, false);
+}
+
+test "DeepSeek strict env: TF_DSV41_PACK12 takes words, and no number but 0" {
+    for ([_][]const u8{ "0", "off", "router", "mhc", "both", "BOTH" }) |v| try check("TF_DSV41_PACK12", v, true);
+    for ([_][]const u8{ "1", "2", "3", "all", "router,mhc" }) |v| try check("TF_DSV41_PACK12", v, false);
 }

@@ -19,6 +19,7 @@ fn Blob(comptime import_name: []const u8) type {
     };
 }
 
+pub const pack12 = @import("pack12.zig");
 /// False in host-only builds (no nvcc, no prebuilt fatbins); every image is then empty.
 pub const available = options.with_kernels;
 
@@ -258,6 +259,11 @@ pub const Kernels = struct {
         return .{ .f = &k.exl3, .s = s, .sms = k.sms };
     }
 
+    /// TF_DSV41_PACK12's kernels (router_gemv's and mhc_cuda's modules).
+    pub fn pack12Functions(k: *const Kernels) !pack12.Functions {
+        return .resolve(k.mods[11], k.mods[9]);
+    }
+
     /// Attention, top-k, mHC, router, pfdense, Engram gate and L2 launches on one stream.
     pub fn others(k: *const Kernels, s: cuda.Stream) ops.Ops {
         return .{ .f = &k.ops, .s = s };
@@ -394,6 +400,7 @@ test {
     _ = kv_glue;
     _ = release;
     _ = @import("release_split.zig");
+    _ = pack12;
     std.testing.refAllDecls(@import("kernels_replay_release.zig"));
     _ = @import("kernels_shapes.zig");
 }

@@ -361,6 +361,7 @@ __global__ void __launch_bounds__(NW * 32) gemv_kernel(const Args a) {
 }
 
 #include "router_narrow.cuh"
+#include "router_pack12.cuh"
 
 template <int RT, int NW>
 cudaError_t launch_narrow(const Args& a, cudaStream_t stream) {
@@ -525,3 +526,15 @@ template __global__ void dsv41_rg::narrow_kernel<16, 1>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 2>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 4>(const dsv41_rg::Args);
 template __global__ void dsv41_rg::narrow_kernel<16, 8>(const dsv41_rg::Args);
+// TF_DSV41_PACK12: narrow_kernel over a gate in 12 bits, at the row tiles of routerCfg.
+template __global__ void dsv41_rg::packed_kernel<1, 4>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<2, 4>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<3, 4>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<4, 8>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<5, 8>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<6, 8>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<8, 8>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<9, 2>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<10, 2>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<12, 2>(const dsv41_rg::Args);
+template __global__ void dsv41_rg::packed_kernel<16, 2>(const dsv41_rg::Args);

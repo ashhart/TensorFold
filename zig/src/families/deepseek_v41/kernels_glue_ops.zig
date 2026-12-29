@@ -373,3 +373,22 @@ pub fn plainLinear(o: Ops, x: u64, w: u64, out: u64, m: usize, n: usize, k: usiz
     const gy: u32 = @intCast((m + 15) / 16);
     try o.go(fun, .{ gx, gy, 1 }, 128, 0, null, &a);
 }
+
+/// out += b over n fp32 elements (prefill_moe.forward: the routed partial plus the shared expert's).
+pub fn addInto(o: Ops, out: u64, b: u64, n: usize) !void {
+    var args: cuda.Args = .{};
+    args.add(out);
+    args.add(b);
+    args.add(@as(i64, @intCast(n)));
+    try o.go(o.f.add, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
+}
+
+/// y = bf16_rn(a + b) over n elements (torch.add(out, shared, out=bf16): TF_DSV41_PF_COPIES).
+pub fn addBf16(o: Ops, a: u64, b: u64, y: u64, n: usize) !void {
+    var args: cuda.Args = .{};
+    args.add(a);
+    args.add(b);
+    args.add(y);
+    args.add(@as(i64, @intCast(n)));
+    try o.go(o.f.add_bf16, .{ @min((n + 255) / 256, 4096), 1, 1 }, 256, 0, null, &args);
+}

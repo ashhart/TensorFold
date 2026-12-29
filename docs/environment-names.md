@@ -522,6 +522,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_NEEDS_POOL` | tool, test | other |
 | `TF_DSV41_NUCLEUS` | tool, test | other |
 | `TF_DSV41_OWN_PREFILL` | tool, test | other |
+| `TF_DSV41_PACK12` | tool, test | other |
 | `TF_DSV41_PF_4K` | tool, test | other |
 | `TF_DSV41_PF_4K_MEMORY_OK` | tool, test | other |
 | `TF_DSV41_PF_DENSE` | tool, test | other |
