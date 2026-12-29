@@ -309,12 +309,6 @@ test "invariance target: terminal history error is retained and never replaces t
 
 test "invariance target: SimTarget accepts 17..=32-row windows with serial-exact oracle and rejects 33 rows" {
     const t = std.testing;
-    var sim: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
-    var oracle: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
-    const tgt = sim.target();
-    const otgt = oracle.target();
-    try t.expectEqual(try otgt.prefill(0, &base_prompt, null, 0), try tgt.prefill(0, &base_prompt, null, 0));
-
     var toks: [rowtab.seg_max + 1]u32 = undefined;
     var draws: [rowtab.seg_max + 1]u64 = undefined;
     var out_buf: [rowtab.seg_max + 1]u32 = undefined;
@@ -324,7 +318,13 @@ test "invariance target: SimTarget accepts 17..=32-row windows with serial-exact
         draws[i] = @intCast(i + 1);
         if (i < rowtab.seg_max) keep_path[i] = @intCast(i);
     }
-    for ([_]usize{ 17, rowtab.seg_max }) |n| {
+    for (17..rowtab.seg_max + 1) |n| {
+        var sim: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
+        var oracle: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
+        const tgt = sim.target();
+        const otgt = oracle.target();
+        try t.expectEqual(try otgt.prefill(0, &base_prompt, null, 0), try tgt.prefill(0, &base_prompt, null, 0));
+
         var o_recs: [rowtab.seg_max]StepRecord = undefined;
         var o_toks: [rowtab.seg_max]u32 = undefined;
         for (0..n) |r| {
@@ -343,15 +343,20 @@ test "invariance target: SimTarget accepts 17..=32-row windows with serial-exact
         try t.expectEqualSlices(u32, o_toks[0..n], out_buf[0..n]);
         for (0..n) |r| {
             try t.expectEqual(o_recs[r].token, sim.slots[0].pending_recs[r].token);
-            try t.expectEqual(o_recs[r].top1_logit, sim.slots[0].pending_recs[r].top1_logit);
+            try t.expectEqual(@as(u32, @bitCast(o_recs[r].top1_logit)), @as(u32, @bitCast(sim.slots[0].pending_recs[r].top1_logit)));
             try t.expectEqualSlices(u32, &o_recs[r].topk_ids, &sim.slots[0].pending_recs[r].topk_ids);
-            try t.expectEqualSlices(f32, &o_recs[r].topk_logits, &sim.slots[0].pending_recs[r].topk_logits);
+            for (o_recs[r].topk_logits, sim.slots[0].pending_recs[r].topk_logits) |ol, sl| {
+                try t.expectEqual(@as(u32, @bitCast(ol)), @as(u32, @bitCast(sl)));
+            }
         }
         try tgt.keep(0, keep_path[0..n]);
         try sim.checkRecordingError();
         try t.expectEqualSlices(u32, oracle.slots[0].history[0..oracle.slots[0].len], sim.slots[0].history[0..sim.slots[0].len]);
     }
-    const over: iface.Segment = .{ .slot = 0, .start = sim.slots[0].len, .tokens = &toks, .parents = null, .draws = &draws, .sampling = null };
+    var over_sim: SimTarget = .{ .policy = bi.Config.invariant(), .dispatch_opts = .{}, .drift = .dispatch_sensitive, .row_cap = 64, .restore_at = 0 };
+    const over_tgt = over_sim.target();
+    _ = try over_tgt.prefill(0, &base_prompt, null, 0);
+    const over: iface.Segment = .{ .slot = 0, .start = over_sim.slots[0].len, .tokens = &toks, .parents = null, .draws = &draws, .sampling = null };
     var over_choices = [_][]u32{out_buf[0..]};
-    try t.expectError(error.SegmentRows, tgt.window(&.{over}, &over_choices));
+    try t.expectError(error.SegmentRows, over_tgt.window(&.{over}, &over_choices));
 }
