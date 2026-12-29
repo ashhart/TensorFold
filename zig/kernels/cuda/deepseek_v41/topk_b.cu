@@ -124,7 +124,7 @@ __global__ void __launch_bounds__(NT, 1) topk_b_kernel(Args a) {
     }
     int tgt, teq;
     const int pre_eq = block_scan(eq, ws, &teq);
-    block_scan(gt, ws, &tgt);
+    const int pre_gt = block_scan(gt, ws, &tgt);
     if (tid == 0) { ex[0] = tgt; ex[1] = teq; }
     cl.sync();
     int base = 0, eq_before = 0, total = 0, quota = teq;
@@ -141,19 +141,8 @@ __global__ void __launch_bounds__(NT, 1) topk_b_kernel(Args a) {
         }
     }
     cl.sync();                                                   // no DSMEM access after this: CTAs may exit
-    int sel = 0;
-    {
-        int er = pre_eq;
-        for (int x = 0; x < xe; ++x) {
-            const uint32_t v = img[e0 + x];
-            if (v == 0) continue;
-            const uint32_t mv = v & pmask;
-            if (mv > prefix) ++sel;
-            else if (mv == prefix) { sel += er < quota; ++er; }
-        }
-    }
-    int tsel;
-    const int off = base + block_scan(sel, ws, &tsel);
+    // Earlier threads keep all higher images and the first quota equal images in this CTA.
+    const int off = base + pre_gt + min(pre_eq, quota);
     int* orow = J.out + static_cast<long long>(r) * J.os;
     int vis = 0;
     {
