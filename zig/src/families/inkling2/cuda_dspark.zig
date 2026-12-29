@@ -25,6 +25,17 @@ fn nowMs() f64 {
     return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) * 1e-6;
 }
 
+fn stepMs(shallow: f64, deep: f64) f64 {
+    return @max(deep - shallow, 0.0) / @as(f64, dspark.depth - 1);
+}
+
+fn priceCounts(streams: u32, buf: *[4]usize) []const usize {
+    buf.* = .{ 1, 4, 8, 16 };
+    if (streams > 1 and streams < 4) buf[1] = streams;
+    for (buf, 0..) |count, i| if (count > streams) return buf[0..i];
+    return buf;
+}
+
 const Entry = struct {
     context: dspark.Context,
     held: [dspark.depth]u32 = undefined,
@@ -99,6 +110,10 @@ pub const Drafter = struct {
         out.head.w = &out.weights;
         out.head.t.lane = &out.lane;
         out.io = io;
+        errdefer {
+            out.s.synchronize() catch {};
+            out.head.deinit(gpa);
+        }
         try pack.callPaused(Drafter.warm, .{out});
         try pack.callPaused(Drafter.priceLone, .{out});
         std.log.info("inkling2 CUDA DSpark: loaded {s} (a draft step {d:.3} ms, {d} lone verify widths)", .{ dir, out.step_ms, out.n_lone });
@@ -126,11 +141,18 @@ pub const Drafter = struct {
         if (streams >= 2 and out.n_shared == 0) try pack.callPaused(Drafter.price, .{ out, streams });
     }
 
+    fn scratch(out: *Drafter, limit: u32) !dspark.Context {
+        var ctx = try dspark.Context.init(out.d, out.context);
+        // The head and global ring already reserve the transient block beyond the committed context.
+        ctx.end = @min(limit, out.context);
+        return ctx;
+    }
+
     /// Block passes at depth 1 and `dspark.depth` on one scratch context, last of three: a step's marginal price.
     fn warm(out: *Drafter) !void {
-        var ctx = try dspark.Context.init(out.d, out.context);
+        var ctx = try out.scratch(dspark.absorb_rows);
         defer ctx.deinit();
-        ctx.end = @min(dspark.absorb_rows, out.context -| dspark.rows); // a span draftMany accepts; values never run anywhere else
+        errdefer out.s.synchronize() catch {};
         try out.d.check(out.d.api.cuMemsetD8Async(ctx.newest.ptr, 0, dspark.hidden * 2, out.s.handle), "cuMemsetD8Async");
         const contexts = [_]*dspark.Context{&ctx};
         const pending = [_]u32{1};
@@ -147,7 +169,7 @@ pub const Drafter = struct {
                 }
             }
         }
-        out.step_ms = @max(ms7 - ms1, 0.0) / @as(f64, dspark.depth - 1);
+        out.step_ms = stepMs(ms1, ms7);
     }
 
     /// A lone round's verify forward by rows 1 .. block_rows on one slot: the depth rule prices lone depths from it.
@@ -160,46 +182,31 @@ pub const Drafter = struct {
     /// Shared rounds' prices once the target holds `streams` slots: forwards and held blocks by count and depth.
     fn price(out: *Drafter, streams: u32) !void {
         const n = try round_costs.time(@constCast(out.target), out.kernels, out.s, out.io, streams, block_rows, &out.shared);
-        const span = @min(dspark.local_ring, out.context -| dspark.rows); // a full local window behind the block
-        var counts: [4]usize = undefined;
-        var n_counts: usize = 0;
-        for ([_]usize{ 1, 4, 8, 16 }) |c| if (c == 1 or streams >= c) {
-            counts[n_counts] = c;
-            n_counts += 1;
-        };
-        if (streams > 1 and n_counts == 1) {
-            counts[n_counts] = @min(@as(usize, streams), 16);
-            n_counts += 1;
-        }
+        var buf: [4]usize = undefined;
+        const counts = priceCounts(streams, &buf);
         out.n_hold = 0;
-        for (counts[0..n_counts]) |sc| {
+        for (counts) |sc| {
             for ([_]usize{ 1, dspark.depth }) |dep| {
-                out.hold[out.n_hold] = .{ .streams = @intCast(sc), .depth = @intCast(dep), .ms = try out.holdMs(sc, span, dep) };
+                out.hold[out.n_hold] = .{ .streams = @intCast(sc), .depth = @intCast(dep), .ms = try out.holdMs(sc, dep) };
                 out.n_hold += 1;
             }
         }
         out.n_shared = n;
-        std.log.info("inkling2 CUDA DSpark: {d} verify widths, {d} held-block prices across {d} stream counts", .{ n, out.n_hold, n_counts });
+        std.log.info("inkling2 CUDA DSpark: {d} verify widths, {d} held-block prices across {d} stream counts", .{ n, out.n_hold, counts.len });
     }
 
-    /// One batched draftMany at `depth` over `k` scratch contexts spanning `span` rows, fastest of four.
-    fn holdMs(out: *Drafter, k: usize, span: u64, depth: usize) !f64 {
+    /// One batched draftMany at `depth` over `k` scratch contexts, fastest of four.
+    fn holdMs(out: *Drafter, k: usize, depth: usize) !f64 {
+        var storage: [engine.max_slots]dspark.Context = undefined;
         var contexts: [engine.max_slots]*dspark.Context = undefined;
         var made: usize = 0;
-        defer for (contexts[0..made]) |c| {
-            c.deinit();
-            out.gpa.destroy(c);
-        };
-        for (0..k) |i| {
-            const c = try out.gpa.create(dspark.Context);
-            c.* = dspark.Context.init(out.d, out.context) catch |e| {
-                out.gpa.destroy(c);
-                return e;
-            };
-            c.end = span; // a span draftMany accepts; values never run anywhere else
-            try out.d.check(out.d.api.cuMemsetD8Async(c.newest.ptr, 0, dspark.hidden * 2, out.s.handle), "cuMemsetD8Async");
+        defer for (storage[0..made]) |*c| c.deinit();
+        errdefer out.s.synchronize() catch {};
+        for (storage[0..k], 0..) |*c, i| {
+            c.* = try out.scratch(dspark.local_ring);
             contexts[i] = c;
             made += 1;
+            try out.d.check(out.d.api.cuMemsetD8Async(c.newest.ptr, 0, dspark.hidden * 2, out.s.handle), "cuMemsetD8Async");
         }
         const pending: [engine.max_slots]u32 = @splat(1);
         var picks: [engine.max_slots * dspark.rows]u32 = undefined;
@@ -351,6 +358,16 @@ test "dspark streamBytes matches one stream's context rings, newest row, and par
     try std.testing.expectEqual(rec.bytes + dspark.Head.partialsPerStream(context), Drafter.streamBytes(context));
 }
 
+test "DSpark prices admitted stream counts and only the six extra draft steps" {
+    var buf: [4]usize = undefined;
+    try std.testing.expectEqualSlices(usize, &.{ 1, 2 }, priceCounts(2, &buf));
+    try std.testing.expectEqualSlices(usize, &.{ 1, 3 }, priceCounts(3, &buf));
+    try std.testing.expectEqualSlices(usize, &.{ 1, 4 }, priceCounts(7, &buf));
+    try std.testing.expectEqualSlices(usize, &.{ 1, 4, 8, 16 }, priceCounts(16, &buf));
+    try std.testing.expectEqual(@as(f64, 0.5), stepMs(1, 4));
+    try std.testing.expectEqual(@as(f64, 0), stepMs(4, 1));
+}
+
 test "Mini DSpark startup: an untimed head stays unpriced, a timed one reports costs" {
     const a = std.testing.allocator;
     var target: @import("loop_backend.zig").Backend = undefined;
@@ -395,6 +412,8 @@ test "Mini DSpark startup: an untimed head stays unpriced, a timed one reports c
         var model = wrap.facts(target.facts());
         model.max_streams = streams;
         try std.testing.expect(model.shared_heads and model.window_costs_lone);
+        try std.testing.expectEqual(@as(u32, 7), model.drafts);
+        try std.testing.expect(model.limit_shared_drafts);
         try std.testing.expectEqual(@as(usize, 3), model.window_costs.len);
         try std.testing.expectEqual(@as(usize, 3), model.shared_costs.len);
         try std.testing.expectEqual(@as(usize, 2), model.hold_costs.len);
@@ -409,6 +428,9 @@ test "Drafter.reserve sizes the partials the server's stream count asks for, wit
     const Sync = struct {
         const abi = cuda.abi;
         var calls: usize = 0;
+        fn failClear(_: abi.DevicePtr, _: u8, _: usize, _: abi.Stream) callconv(.c) abi.Result {
+            return abi.error_not_ready;
+        }
         fn sync(_: abi.Stream) callconv(.c) abi.Result {
             calls += 1;
             return abi.success;
@@ -442,6 +464,7 @@ test "Drafter.reserve sizes the partials the server's stream count asks for, wit
     };
     var driver: cuda.Driver = undefined;
     driver.api.cuStreamSynchronize = Sync.sync;
+    driver.api.cuMemsetD8Async = Sync.failClear;
     driver.api.cuGetErrorName = Sync.name;
     driver.api.cuGetErrorString = Sync.name;
     const w_proj: dspark.Proj = .{
@@ -466,7 +489,14 @@ test "Drafter.reserve sizes the partials the server's stream count asks for, wit
         .unembed = cuda.modelopt.bf16Weight(0, 200_058, dspark.hidden),
     };
     var tw: @import("loop_weights.zig").Weights = undefined;
-    tw.c.text.unpadded_vocab = 200_058;
+    const config = @import("config.zig");
+    const plan = @import("plan.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    tw.c = try config.parse(arena.allocator(), @import("config_test.zig").mini, &why);
+    var precisions: [24]plan.Precision = @splat(.nvfp4);
+    tw.p = try plan.build(&tw.c.text, &precisions);
     var lane: cuda.qmmf.Lane = undefined;
     lane.clusters = false;
     const drv: *const cuda.Driver = @ptrFromInt(0x1000);
@@ -478,17 +508,30 @@ test "Drafter.reserve sizes the partials the server's stream count asks for, wit
     cuda.memory.setHook(.{ .ctx = &rec, .alloc = Hook.alloc, .free = Hook.free });
     defer cuda.memory.setHook(prev);
     {
-        var d: Drafter = undefined;
-        d.gpa = std.testing.allocator;
-        d.d = &driver;
-        d.s = .{ .d = &driver, .handle = @ptrFromInt(16) };
-        d.kernels = undefined;
-        d.target = undefined;
-        d.context = 8192;
-        d.lane = lane;
-        d.weights = w;
-        d.entries = .empty;
-        d.head = try dspark.Head.init(std.testing.allocator, drv, &w, dk, glue, target, 8192);
+        var kernels: engine.Kernels = undefined;
+        var model: engine.Model = .{
+            .gpa = std.testing.allocator,
+            .d = &driver,
+            .w = &tw,
+            .context = 8192,
+            .layout = try @import("loop.zig").CacheLayout.init(&tw.c.text, &tw.p, 8192),
+            .n_slots = 4,
+        };
+        model.caches = try cuda.DeviceBuffer.alloc(&driver, model.stride() * model.n_slots);
+        defer model.caches.free();
+        var d: Drafter = .{
+            .gpa = std.testing.allocator,
+            .io = std.testing.io,
+            .d = &driver,
+            .s = .{ .d = &driver, .handle = @ptrFromInt(16) },
+            .kernels = &kernels,
+            .target = &model,
+            .context = 8192,
+            .lane = lane,
+            .weights = w,
+            .head = try dspark.Head.init(std.testing.allocator, drv, &w, dk, glue, target, 8192),
+            .n_shared = 1, // Isolate partials growth from pricing until the fault checks below.
+        };
         defer {
             d.head.deinit(std.testing.allocator);
             d.entries.deinit(d.gpa);
@@ -525,6 +568,21 @@ test "Drafter.reserve sizes the partials the server's stream count asks for, wit
         // The cap itself fits, so the whole server range reserves.
         try d.reserve(engine.max_slots);
         try std.testing.expectEqual(@as(usize, engine.max_slots), d.head.po_streams);
+
+        d.n_shared = 0;
+        try std.testing.expectError(error.NotReady, d.reserve(4));
+        try std.testing.expectEqual(@as(usize, 0), d.n_shared);
+        const live = rec.live;
+        const syncs = Sync.calls;
+        for (1..dspark.rows + 1) |context| {
+            d.context = @intCast(context);
+            var ctx = try d.scratch(dspark.absorb_rows);
+            defer ctx.deinit();
+            try std.testing.expect(ctx.end > ctx.from and ctx.end + dspark.rows <= ctx.rings[1]);
+        }
+        try std.testing.expectError(error.NotReady, d.holdMs(1, 1));
+        try std.testing.expectEqual(live, rec.live);
+        try std.testing.expect(Sync.calls > syncs);
     }
     try std.testing.expectEqual(rec.allocs, rec.frees);
 }
