@@ -58,8 +58,8 @@ fn WithDrafter(comptime R: type, comptime Dr: type) type {
             return C.loaded(Loaded, try C.open(gpa, io, ctx, dir, kernels, o));
         }
 
-        pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
-            const dr = try Dr.init(gpa, io, &C.owned(p).b, dir);
+        pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, bits: u8) !OpenedDrafter {
+            const dr = try Dr.init(gpa, io, &C.owned(p).b, dir, bits);
             return .{
                 .drafter = dr.drafter(),
                 .ctx = dr,
