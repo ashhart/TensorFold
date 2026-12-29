@@ -85,6 +85,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (o.gates) try @import("metal_fitq.zig").run(a, device, queue, o.only);
+    if (o.gates) try @import("metal_fitq2_moe.zig").run(a, device, queue, o.only);
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
     if (o.gates) try @import("metal_qwen4_dflash2.zig").run(a, device, queue, o.only);
     try gemma.requireComplete(gemma.entries);
