@@ -34,12 +34,12 @@ test "qwen27 memory: an eight-tap fusing drafter's prompt taps cost what its pla
     try std.testing.expectEqual(@as(usize, 18 * 4096 * 2), tapRowBytes(4096, 8, true));
 }
 
-/// Lazy prompt-chunk staging buffers owned by quant_gpu.Kernels: mixed-stack placement and 5-bit byte group sums.
+/// A prompt chunk's lazy staging buffers owned by quant_gpu.Kernels: mixed-stack placement and 5-bit byte group sums.
 pub fn quantStageBytes(c: Config, rows: u32) usize {
     return quantStageBytesFor(c, rows, true, true);
 }
 
-/// Default admission keeps main's bytes; only enabled prompt representations reserve their scratch.
+/// Only enabled prompt representations reserve their scratch; the stage of quant_runs.decoded_rows rows is not counted.
 pub fn quantStageBytesFor(c: Config, rows: u32, stack_rows: bool, five_bytes: bool) usize {
     const stack_n = @max(c.intermediate, @max(c.qDim(), @max(c.gdnQkvDim(), c.zbaDim())));
     const sums_k = @max(c.hidden, @max(c.intermediate, c.qDim()));
