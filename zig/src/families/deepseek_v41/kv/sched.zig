@@ -182,6 +182,7 @@ pub const Floor = struct {
 };
 
 pub const Settings = struct {
+    decode_rows: u64 = 0,
     rows: u64 = 2048, // TF_DSV41_PREFILL_ROWS: rows of prompt a round (the forward's segment)
     short: u64 = 512, // TF_DSV41_BATCH_SHORT: prompts with at most this many tokens left go every round
     share: f64 = 0.5, // TF_DSV41_PREFILL_SHARE
@@ -196,6 +197,7 @@ pub const Settings = struct {
     pub fn fromEnv() !Settings {
         var s: Settings = .{};
         if (try envInt("TF_DSV41_PREFILL_ROWS")) |v| s.rows = v;
+        if (try envInt("TF_DSV41_PREFILL_DECODE_ROWS")) |v| s.decode_rows = v;
         if (try envInt("TF_DSV41_BATCH_SHORT")) |v| s.short = v;
         if (try envFloat("TF_DSV41_PREFILL_SHARE")) |v| s.share = v;
         if (try envInt("TF_DSV41_LONG_PROMPT")) |v| s.long_prompt = v;
@@ -478,6 +480,7 @@ pub const Planner = struct {
         defer waiting.deinit(p.gpa);
         for (p.seqs.items) |*x| if (!x.decoding and x.done < x.n - 1) try waiting.append(p.gpa, x);
         var budget: u64 = if (waiting.items.len > 0) try p.roundRows(waiting.items, mem) else p.s.rows;
+        if (decoding and p.s.decode_rows != 0) budget = @min(budget, p.s.decode_rows);
         std.mem.sort(*Seq, waiting.items, {}, struct {
             fn less(_: void, a: *Seq, b: *Seq) bool {
                 const la = a.n - 1 - a.done;

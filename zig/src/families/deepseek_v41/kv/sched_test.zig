@@ -478,3 +478,24 @@ test "the round planner decides as the reference batcher: admissions, waits, pie
     seen.rows_down = c.rows_down;
     try testing.expect(seen.damaged == 1 and seen.pool_waits > 0 and seen.mem_waits > 0 and seen.long_waits > 0 and seen.rows_down > 0 and seen.snapshots >= 8);
 }
+
+test "a decode row budget applies only beside a live decoder and never enlarges a prefill round" {
+    for ([_]bool{ false, true }) |decoding| for ([_]u64{ 0, 256, 512, 2048 }) |cap| {
+        var p = sched.Planner.init(testing.allocator, .{ .rows = 1024, .decode_rows = cap });
+        defer p.deinit();
+        var out: std.ArrayList(sched.Piece) = .empty;
+        defer out.deinit(p.gpa);
+        var finals: std.ArrayList(usize) = .empty;
+        defer finals.deinit(p.gpa);
+        if (decoding) try p.seqs.append(p.gpa, .{ .key = 3, .n = 9, .submitted = 0, .done = 8, .save_at = null, .decoding = true });
+        try p.seqs.append(p.gpa, .{ .key = 1, .n = 4097, .submitted = 1, .done = 0, .save_at = null });
+        try p.seqs.append(p.gpa, .{ .key = 2, .n = 129, .submitted = 2, .done = 0, .save_at = null });
+        try p.plan(null, &out, &finals);
+        const budget: u64 = if (decoding and cap != 0) @min(1024, cap) else 1024;
+        try testing.expectEqualSlices(usize, &.{2}, finals.items);
+        try testing.expectEqualSlices(sched.Piece, &.{
+            .{ .key = 2, .start = 0, .end = 128, .save = false },
+            .{ .key = 1, .start = 0, .end = budget - 128, .save = false },
+        }, out.items);
+    };
+}
