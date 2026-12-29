@@ -142,7 +142,7 @@ pub const Engine = struct {
         }
         errdefer if (e.dspark) |ds| ds.deinit();
         if (o.vision) |vl| {
-            e.images = try vision_mod.Images.init(gpa, io, d, e.stream, dir, &c, vl, o.prompt_rows, rank == 0);
+            e.images = try vision_mod.Images.init(gpa, io, d, e.stream, dir, &c, vl, o.prompt_rows, o.capacity, rank == 0);
         }
         errdefer if (e.images) |v| v.deinit();
         errdefer {
