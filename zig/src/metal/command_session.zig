@@ -47,6 +47,7 @@ pub fn Session(comptime M: type) type {
         label: []const u8 = "metal-queue",
         encoder_gen: u32 = 0,
         encodes: usize = 0,
+        overlap_open: bool = false,
         res_table: if (has_res) [res_table_len]ResEntry else void = if (has_res) @splat(.{}) else {},
 
         pub fn init(a: std.mem.Allocator, queue: M.Queue) Self {
@@ -102,6 +103,7 @@ pub fn Session(comptime M: type) type {
                 e.end();
                 s.encoding = null;
             }
+            s.overlap_open = false;
         }
 
         fn nextEncoderGen(s: *Self) void {
@@ -128,6 +130,22 @@ pub fn Session(comptime M: type) type {
             }
             s.encodes += 1;
             return s.encoding.?;
+        }
+
+        /// Begin an overlap span on the currently open compute encoder.
+        pub fn beginOverlap(s: *Self) void {
+            const e = s.encoding orelse return;
+            e.overlap(true);
+            s.overlap_open = true;
+        }
+
+        /// Close an open overlap span on the active compute encoder; no-op once ended or rolled over.
+        pub fn endOverlap(s: *Self) bool {
+            if (!s.overlap_open) return false;
+            s.overlap_open = false;
+            const e = s.encoding orelse return false;
+            e.overlap(false);
+            return true;
         }
 
         /// Declare indirect buffers once per active compute encoder, falling back directly for external encoders.
@@ -195,6 +213,7 @@ pub fn Session(comptime M: type) type {
             if (s.active) |old| old.release();
             s.active = cb.retain();
             s.encoding = enc;
+            s.overlap_open = false;
             s.nextEncoderGen();
             s.encodes = 0;
         }
