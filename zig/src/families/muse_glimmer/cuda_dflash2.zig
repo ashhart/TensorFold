@@ -556,7 +556,4 @@ pub const Drafter = struct {
         }
         return n;
     }
-    pub fn compactTaps(dr: *const Drafter, s: cuda.Stream, path_nibbles: u64, kept_len: u32) !void {
-        try tree_mod.launchTapsCompact(dr.df_ops.taps_compact, s, dr.taps_buf, path_nibbles, kept_len, dr.c.ntaps * dr.c.hidden);
-    }
 };

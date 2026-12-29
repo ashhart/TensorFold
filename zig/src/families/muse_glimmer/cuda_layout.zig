@@ -10,6 +10,22 @@ pub const default_workspace_bytes: usize = 32 << 20;
 pub const max_logit_rows: usize = 128;
 pub const logit_tile_rows: usize = 16;
 
+/// Rows of ancestor masks and stream bases a verify pass can hold for draft trees.
+pub const TreeTables = struct {
+    mask_rows: usize,
+    bases: usize,
+
+    pub fn bytes(tt: TreeTables) [2]u64 {
+        return .{ tt.mask_rows * @sizeOf(u16), tt.bases * @sizeOf(i64) };
+    }
+};
+pub const shared_trees: TreeTables = .{ .mask_rows = max_logit_rows, .bases = 64 };
+
+/// NVFP4 takes several streams' trees in a pass; every other format one 16-row tree.
+pub fn treeTables(cfg: *const Config) TreeTables {
+    return if (cfg.quant == .modelopt_nvfp4) shared_trees else .{ .mask_rows = 16, .bases = 2 };
+}
+
 pub fn logitBufferRows(cfg: *const Config, max_batch_rows: usize) usize {
     const cap = if (cfg.quant == .fractional_q4) logit_tile_rows else max_logit_rows;
     return @min(max_batch_rows, cap);
@@ -248,7 +264,8 @@ pub fn scratchBytes(cfg: *const Config, max_batch_rows: usize) !u64 {
     const logits_f32 = try std.math.mul(u64, try std.math.mul(u64, logits_buf_rows, cfg.vocab), 4);
     const picks = try std.math.mul(u64, logits_rows, 8);
     var sum: u64 = 0;
-    for ([_]u64{ meta, res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32, picks }) |part| {
+    const trees: [2]u64 = if (cfg.quant == .modelopt_nvfp4) treeTables(cfg).bytes() else .{ 0, 0 };
+    for ([_]u64{ meta, res_f32, normed, sublayer, q_gate_attn, kv_proj, mlp_bufs, logits_f32, picks, trees[0], trees[1] }) |part| {
         sum = try std.math.add(u64, sum, try alignUpChecked(part, kv_align));
     }
     return sum;
