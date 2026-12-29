@@ -159,12 +159,18 @@ fn safeJsonLiteral(v: Value, depth: usize) bool {
 fn anyCall(a: Allocator, tools: []const Value, all: bool) Allocator.Error!?Value {
     if (tools.len == 0) return null;
     const calls = try a.alloc(Value, tools.len);
+    var seen_lower: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen_lower.deinit(a);
+    const cap = std.math.cast(u32, tools.len) orelse return null;
+    try seen_lower.ensureTotalCapacity(a, cap);
     for (tools, calls) |tool, *c| {
         if (tool != .object or tool.typeIs("custom")) return null;
         const function = if (tool.get("function")) |f| (if (f == .object) f else tool) else tool;
         if (tool_schema_normalize.enabled(function)) return null;
         const name = try tool_specs.toolName(a, tool);
         if (!try validToolName(a, name)) return null;
+        const lower = try std.ascii.allocLowerString(a, name);
+        if (seen_lower.fetchPutAssumeCapacity(lower, {}) != null) return null;
         if (all or strict(tool)) {
             c.* = (try call(a, name, try tg.parameters(a, tool))) orelse return null;
         } else {

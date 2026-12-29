@@ -303,3 +303,68 @@ test "auto tools: Hy4-flash admitted literals round-trip identically through who
         try std.testing.expectEqualStrings(want_args, got.args);
     }
 }
+
+test "required tools: Hy4-flash rejects case-colliding offered tool names with distinct schemas" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const colliding = (try json.parse(a,
+        \\[{"type":"function","function":{"name":"Count","strict":true,"parameters":{"type":"object","additionalProperties":false,"properties":{"n":{"type":"integer"}},"required":["n"]}}},{"type":"function","function":{"name":"count","parameters":{"type":"object","additionalProperties":false,"properties":{"n":{"type":"string"}},"required":["n"]}}}]
+    )).ok.array;
+
+    // Negative control: under GLM XML with both offered, `count`'s string schema overwrites `Count`'s integer.
+    const native_count_call =
+        hy4.calls_open ++
+        hy4.call_open ++ "Count" ++
+        hy4.key_open ++ "n" ++ hy4.key_close ++ hy4.val_open ++ "7" ++ hy4.val_close ++
+        hy4.call_close ++ hy4.calls_close;
+    const decoded_xml = try hf_hy4.decode(a, try a.dupe(u8, native_count_call));
+    const single_whole = (try tool_parse.parse(a, decoded_xml, colliding[0..1], null)).calls.?;
+    try std.testing.expectEqualStrings("Count", single_whole[0].get("function").?.strField("name").?);
+    try std.testing.expectEqualStrings("{\"n\":7}", single_whole[0].get("function").?.strField("arguments").?);
+    const colliding_xml = (try tool_parse.parse(a, decoded_xml, colliding, null)).calls.?;
+    try std.testing.expectEqualStrings("{\"n\":\"7\"}", colliding_xml[0].get("function").?.strField("arguments").?);
+    const colliding_stream = try streamedArgs(a, colliding, decoded_xml, true);
+    try std.testing.expectEqualStrings("{\"n\":\"7\"}", colliding_stream.args);
+
+    // Native Hy4 grammar rejects case-colliding and exact-duplicate offered tool names across all modes.
+    try std.testing.expect((try hy4.build(a, colliding, false)) == null);
+    try std.testing.expect((try hy4.build(a, colliding, true)) == null);
+    try std.testing.expect((try hy4.optional(a, colliding, true, false)) == null);
+    try std.testing.expect((try hy4.optional(a, colliding, false, false)) == null);
+    try std.testing.expect((try hy4.optional(a, colliding, false, true)) == null);
+
+    const dup = (try json.parse(a,
+        \\[{"type":"function","function":{"name":"count","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}},{"type":"function","function":{"name":"count","parameters":{"type":"object","properties":{"n":{"type":"string"}}}}}]
+    )).ok.array;
+    try std.testing.expect((try hy4.build(a, dup, false)) == null);
+    try std.testing.expect((try hy4.build(a, colliding[0..1], false)) != null);
+    try std.testing.expect((try hy4.optional(a, colliding[0..1], false, false)) != null);
+
+    // Server fallback picks canonical JSON rather than ASCII glm_xml and omits native draftHint.
+    var stub: Stub = .{};
+    var compile: Compile = .{};
+    var compiler = compile.compiler();
+    var text: Hy4Text = .{};
+    const srv = try Server.init(std.testing.allocator, std.testing.io, stub.engine(), text.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    srv.info.structures = true;
+    srv.grammars = &compiler;
+    var cx: errors.Cx = .{ .a = a };
+    const st_req = try tool_grammar.structure(srv, &cx, colliding, false, false);
+    try std.testing.expect(std.mem.indexOf(u8, st_req.text, hy4.calls_open) == null);
+    try std.testing.expect(std.mem.indexOf(u8, st_req.text, "glm_xml") == null);
+    try std.testing.expect(std.mem.indexOf(u8, st_req.text, "\"style\":\"json\"") != null);
+    const st_opt = (try tool_grammar.optionalStructure(srv, &cx, colliding, false, false, false)).?;
+    try std.testing.expect(std.mem.indexOf(u8, st_opt.text, "glm_xml") == null);
+    try std.testing.expect(std.mem.indexOf(u8, st_opt.text, "\"style\":\"json\"") != null);
+    try std.testing.expect((try tool_grammar.draftHint(srv, &cx, colliding, &compiler)) == null);
+
+    // Canonical JSON fallback preserves integer `7` in both whole and byte-streamed parsers.
+    const fb_reply = "<tool_call>{\"name\":\"Count\",\"arguments\":{\"n\":7}}</tool_call>";
+    const fb_whole = (try tool_parse.parse(a, fb_reply, colliding, null)).calls.?;
+    try std.testing.expectEqualStrings("{\"n\":7}", fb_whole[0].get("function").?.strField("arguments").?);
+    const fb_stream = try streamedArgs(a, colliding, fb_reply, true);
+    try std.testing.expectEqualStrings("{\"n\":7}", fb_stream.args);
+}
