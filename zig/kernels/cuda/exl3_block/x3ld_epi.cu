@@ -80,12 +80,16 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
                                          const int* __restrict__ members, float* __restrict__ Z, int K, int N, int P,
                                          int SK, int maxm, int slots, const Epi& a) {
     static_assert(NT == 8, "a CTA's columns are one 128-column Hadamard block");
-    // ---- ld_kernel<CB, NT, PD, LO, HI, 0>, verbatim but for the Z store in MODE 1 ----
-    const int u = blockIdx.x;
+    // Visit columns, then split tiles, then experts. Keep the launch ABI for separately built images.
+    const uint64_t flat = blockIdx.x + uint64_t(gridDim.x) * (blockIdx.y + uint64_t(gridDim.y) * blockIdx.z);
+    const unsigned column = flat % gridDim.y;
+    const uint64_t group = flat / gridDim.y;
+    const unsigned slice = group % gridDim.z;
+    const int u = int(group / gridDim.z);
     const int MT = (maxm + 15) / 16;
-    const int mtile = blockIdx.z % MT;
-    const int split = (blockIdx.z / MT) % SK;
-    const int mat = blockIdx.z / MT / SK;
+    const int mtile = slice % MT;
+    const int split = (slice / MT) % SK;
+    const int mat = slice / MT / SK;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
 
     const int cnt = __ldcg(ucount);
@@ -106,7 +110,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
     const int KT = K >> 4, NTILES = N >> 4;
     const int per_split = KT / SK, per_warp = per_split / W;
     const int kt0 = split * per_split + warp * per_warp;
-    const int nt0 = blockIdx.y * NT;
+    const int nt0 = column * NT;
     uint32_t* stage = reinterpret_cast<uint32_t*>(&red[warp][0][0]);
 
     float acc[NT][2][4];
@@ -173,7 +177,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         __threadfence();
         __syncthreads();
         if (threadIdx.x == 0) {
-            int* tk = a.ticket + ((size_t)u * MT + mtile) * gridDim.y + blockIdx.y;
+            int* tk = a.ticket + ((size_t)u * MT + mtile) * gridDim.y + column;
             const int arrivals = gridDim.z / MT;                     // mats x SK
             const int last = atomicAdd(tk, 1) == arrivals - 1;
             if (last) *tk = 0;                                       // every arrival is in: back to zero
@@ -187,11 +191,11 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
             if (p < 0) continue;
             const int ep = a.pick[p];
             if (ep < 0 || ep >= a.E) continue;                       // gateup_epilogue_kernel's exit
-            gateup_block(Z, ep, a.sv0, a.sv1, a.sd, a.xd, p, blockIdx.y, lane, P, N, SK, a.limit, a.act_mode);
+            gateup_block(Z, ep, a.sv0, a.sv1, a.sd, a.xd, p, column, lane, P, N, SK, a.limit, a.act_mode);
         }
     } else {
         // ---- down_combine's per-slot part from the complete Z in shared memory (SK 1) ----
-        const int n = blockIdx.y * 128 + 4 * lane;
+        const int n = column * 128 + 4 * lane;
         for (int row = warp; row < 16; row += W) {
             const int p = rows_sh[row];
             if (p < 0) continue;
@@ -225,7 +229,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
                     const int eq = a.pick[r * slots + q];
                     live += eq >= 0 && eq < a.E;
                 }
-                int* tk = a.ticket + (size_t)r * gridDim.y + blockIdx.y;
+                int* tk = a.ticket + (size_t)r * gridDim.y + column;
                 last = atomicAdd(tk, 1) == live - 1;
                 if (last) *tk = 0;
             }
@@ -234,7 +238,7 @@ __device__ __forceinline__ void epi_body(const half* __restrict__ X0, const half
         __syncthreads();
         bool fenced = false;
         OutT* out = reinterpret_cast<OutT*>(a.out);
-        const int d = blockIdx.y * 128 + threadIdx.x;                // a column a thread
+        const int d = column * 128 + threadIdx.x;                // a column a thread
         for (int i = 0; i < 16; ++i) {
             if (!last_sh[i]) continue;                               // CTA-uniform
             if (!fenced) {
