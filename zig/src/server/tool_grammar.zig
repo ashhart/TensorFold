@@ -56,7 +56,8 @@ pub fn structure(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, th
         st.field = "tool_choice";
         return st;
     };
-    if (hy4.isNative(srv.text, rendered, probe, key)) if (try hy4.build(cx.a, tools, false)) |once| {
+    const is_hy4 = hy4.isNative(srv.text, rendered, probe, key);
+    if (is_hy4) if (try hy4.build(cx.a, tools, false)) |once| {
         try fits(cx, once);
         const text = if (parallel) (try hy4.build(cx.a, tools, true)) orelse once else once;
         const reason = try std.fmt.allocPrint(cx.a, "tool_choice \"required\" or a named function on backend '{s}'", .{srv.backendName()});
@@ -64,7 +65,7 @@ pub fn structure(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, th
         st.field = "tool_choice";
         return st;
     };
-    const s = style(rendered) orelse .json; // unrecognized markup uses the canonical call form the parser accepts
+    const s = if (is_hy4) .json else style(rendered) orelse .json; // fallback uses canonical JSON markup
     const markup = lfm2.isStyle(rendered, probe, key);
     // measured for one call: parallel calls repeat that call's rule, and the limit counts each tool once
     const once = if (markup) try lfmBuild(cx, tools, false) else try build(cx.a, s, tools, false);
@@ -92,7 +93,8 @@ fn native(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, thinking:
 pub fn optionalStructure(srv: *Server, cx: *Cx, tools: []const Value, all: bool, parallel: bool, thinking: bool) errors.Refused!?api.Structure {
     const rendered = try probed(srv, cx);
     if (lfm2.isStyle(rendered, probe, key)) return null; // its call list is one grammar rule, not a tag a trigger opens
-    if (hy4.isNative(srv.text, rendered, probe, key)) if (try hy4.optional(cx.a, tools, all, false)) |once| {
+    const is_hy4 = hy4.isNative(srv.text, rendered, probe, key);
+    if (is_hy4) if (try hy4.optional(cx.a, tools, all, false)) |once| {
         try fits(cx, once);
         const text = if (parallel) (try hy4.optional(cx.a, tools, all, true)) orelse once else once;
         const reason = try std.fmt.allocPrint(cx.a, "strict tools under tool_choice \"auto\" on backend '{s}'", .{srv.backendName()});
@@ -100,7 +102,7 @@ pub fn optionalStructure(srv: *Server, cx: *Cx, tools: []const Value, all: bool,
         st.field = "tool_choice";
         return st;
     };
-    const s = style(rendered) orelse .json;
+    const s = if (is_hy4) .json else style(rendered) orelse .json;
     const once = try optional(cx.a, s, tools, all, false);
     try fits(cx, once);
     const text = if (parallel) try optional(cx.a, s, tools, all, true) else once;
