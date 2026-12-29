@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const df = @import("dflash");
 const ck = @import("core").dflash_checkpoint;
 const bf16 = @import("bf16_weights.zig");
+const nvfp4 = @import("nvfp4_draft.zig");
 const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 
@@ -49,6 +50,7 @@ pub const Ops = struct {
     a: std.mem.Allocator,
     t: Target,
     c: dcfg.Config,
+    mode: op.Mode = .bf16_reference, // the matrices as published; .prepared_q4_reference: in NVFP4
     buffers: bf16.Buffers = .{},
     bound: std.AutoHashMapUnmanaged(usize, Bound) = .empty,
     fused: std.ArrayList(Weight) = .empty, // gate|up stacked: one projection, two views
@@ -73,12 +75,12 @@ pub const Ops = struct {
     turned: struct { positions: [absorb_rows]u64 = undefined, rows: usize = 0, dim: u32 = 0, theta: f64 = 0 } = .{},
 
     /// The draft's tensors on the device (matrices packed for the lane, norms as f32), its kernels and buffers.
-    pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize) !*Self {
+    pub fn init(a: std.mem.Allocator, t: Target, g: *const dw.Graph, streams: usize, mode: op.Mode) !*Self {
         const c = g.config;
         if (c.variant != .dflash2 or c.hidden != t.hidden or c.vocab != t.vocab or t.head.n != c.vocab or streams == 0) return error.DFlash2Target;
         const o = try a.create(Self);
         errdefer a.destroy(o);
-        o.* = .{ .a = a, .t = t, .c = c, .caches = try a.alloc(Cache, streams), .cap = ringRows(c) };
+        o.* = .{ .a = a, .t = t, .c = c, .mode = mode, .caches = try a.alloc(Cache, streams), .cap = ringRows(c) };
         @memset(o.caches, .{});
         errdefer o.unwind();
         o.mod = try cuda.Module.load(t.d, cuda.kernels.qwen4_dflash2);
@@ -130,9 +132,13 @@ pub const Ops = struct {
         defer packer.unload();
         var stage = try Buffer.alloc(o.t.d, 2 * @as(usize, o.c.intermediate) * o.c.hidden * 2 + @as(usize, o.c.hidden) * o.c.tapWidth() * 2);
         defer stage.free();
-        const l: bf16.Loader = .{ .a = o.a, .buffers = &o.buffers, .s = o.t.s, .pack = &packer, .stage = stage };
+        var rounder: ?nvfp4.Rounder = if (o.mode == .prepared_q4_reference) try nvfp4.Rounder.load(o.t.d) else null;
+        defer if (rounder) |*r| r.unload();
+        var l: bf16.Loader = .{ .a = o.a, .buffers = &o.buffers, .s = o.t.s, .pack = &packer, .stage = stage };
         defer l.settle();
-        for ([_]dw.Tensor{ g.fusion, g.hidden_projection }) |t| try o.lane(l, t);
+        try o.lane(l, g.hidden_projection); // the selector's, 1.5 MiB: BF16 at any width, its sums are read back
+        if (rounder) |*r| l.round = r;
+        try o.lane(l, g.fusion);
         for ([_]dw.Tensor{ g.hidden_norm, g.norm }) |t| try o.vector(t);
         for (g.layers) |ly| {
             for ([_]dw.Tensor{ ly.attention.q, ly.attention.k, ly.attention.v, ly.attention.o, ly.mlp.down, ly.attention_conv.projection, ly.mlp_conv.projection }) |t| try o.lane(l, t);
@@ -279,7 +285,7 @@ pub const Ops = struct {
 
     fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
         const o = of(p);
-        if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
+        if (mode != o.mode) return error.DraftPreparationUnqualified;
         const in = try o.get(x);
         const bound = try o.weight(w);
         switch (bound) {
