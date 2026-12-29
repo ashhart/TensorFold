@@ -1,7 +1,12 @@
 //! DeepSeek-V4.1 batch-invariance policy, row-count sensitivity audit table and canonical dispatch verifier.
 const std = @import("std");
 
-pub const decode_buckets = [_]i64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 };
+pub const decode_buckets = blk: {
+    const rows = @import("rowtab.zig").buckets;
+    var all: [rows.len]i64 = undefined;
+    for (rows, 0..) |n, i| all[i] = n;
+    break :blk all;
+};
 pub const cohort_widths = [_]u8{ 1, 2, 4, 8 };
 
 /// Opt-in batch-invariance controls; off by default so serving paths keep zero overhead until enabled.

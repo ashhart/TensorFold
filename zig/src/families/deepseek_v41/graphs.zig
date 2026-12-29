@@ -8,7 +8,7 @@ const calls = @import("block_calls.zig");
 pub const gc = cuda.graph_cache;
 
 /// the graphed row counts (a window's rows are exact; this caps them)
-pub const row_buckets = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 };
+pub const row_buckets = @import("rowtab.zig").buckets;
 /// context buckets 0-15 are `size` tokens each; past them each ends `grow` x further
 pub const linear = 16;
 

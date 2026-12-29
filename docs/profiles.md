@@ -295,7 +295,7 @@ The served-knob accessor also treats empty and whitespace-only values as absent,
 such as `PF_TBO`, `PREFILL` and `PROMPT_TAIL`, keep their defaults. The table's intentional refusals include
 generation streams 0, an extra layer-range tail, and image modes other than `native` or `0`.
 
-`ROWS_CAP` accepts the existing reader buckets: 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48 and 64.
+`ROWS_CAP` accepts the existing reader buckets: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 32, 48 and 64.
 The table row, the batch reader and the planner use that list, and a host test keeps it equal to the batch's buckets.
 Every floor reader shares its row's space trim and named refusal. The hard floor has one reader in the KV budget,
 used by the pool, graph room, scheduler and prefill path; its unset value remains 4 GiB.

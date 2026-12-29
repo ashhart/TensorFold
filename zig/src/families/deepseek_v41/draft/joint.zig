@@ -98,7 +98,7 @@ pub fn allocate(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, 
 }
 
 fn bucketRows(r: u64) u64 {
-    for ([_]u64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |b| {
+    for (@import("../rowtab.zig").buckets) |b| {
         if (b >= r) return b;
     }
     return r;
@@ -314,8 +314,8 @@ test "all-DSpark allocation equals an exact rational oracle across floors, caps 
             for (f.least[0]..4) |a| for (f.least[1]..4) |b| for (f.least[2]..4) |c| {
                 const rows = 3 + a + b + c;
                 if (rows > cap) continue;
-                // Rows <= 8 have their own bucket; 9..12 share 12, independent of bucketRows().
-                const bucket = if (rows <= 8) rows else 12;
+                // Rows <= 10 have their own bucket. 11..12 share 12, independent of bucketRows().
+                const bucket = if (rows <= 10) rows else 12;
                 const total = tokens[0][a] + tokens[1][b] + tokens[2][c];
                 const ms = (2 - blend_twice) * prices[rows - 1] + blend_twice * prices[bucket - 1] + 8;
                 if (total * best_ms > best_tokens * ms) {

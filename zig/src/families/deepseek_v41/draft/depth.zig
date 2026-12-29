@@ -278,8 +278,8 @@ pub const Depth = struct {
         var baseline_rows: u64 = 0;
         for (ks) |k| baseline_rows += 1 + k;
         const bucket: u64 = blk: {
-            // These are rowtab.BUCKETS. Never enlarge the existing graph or turn one forward into two.
-            for ([_]u64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |r| {
+            // Never enlarge the existing graph or turn one forward into two.
+            for (@import("../rowtab.zig").buckets) |r| {
                 if (r >= baseline_rows and r <= d.forward_rows) break :blk r;
             }
             return;
