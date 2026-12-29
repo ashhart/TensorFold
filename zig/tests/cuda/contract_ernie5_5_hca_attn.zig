@@ -59,7 +59,8 @@ pub const Attn = struct {
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
     heads: usize = 0,
-    w: usize = 0, // a row's list width: the last row's keys
+    wide: usize = 0, // the least list width, as a store of more positions has it
+    w: usize = 0, // a row's list width: the last row's keys, or `wide`
     nch: usize = 0,
     comp: usize = 0, // compressed rows in the store, before the window's
     lo: usize = 0, // the first window position in the store
@@ -107,8 +108,8 @@ pub const Attn = struct {
         self.shape = shape;
         self.fill = fill;
         self.heads = shape.k;
-        self.w = @intCast(hh.keys(last));
-        self.nch = hh.chunks(self.w);
+        self.w = @max(self.wide, hh.keys(last));
+        self.nch = nchOf(shape);
         self.comp = @intCast(hh.compressedRows(last));
         self.lo = @intCast(hh.windowStart(shape.n));
         const a = self.rig.gpu.gpa;
@@ -263,10 +264,11 @@ pub const Attn = struct {
 /// A planted fault of the one-launch form's arguments: the sinks left out, or every list one key short.
 pub const OneFault = enum { none, no_sink, one_short };
 
-pub const OneEntry = struct { name: []const u8, fault: OneFault = .none };
+pub const OneEntry = struct { name: []const u8, wide: usize = 0, fault: OneFault = .none };
 
 pub const ones = [_]OneEntry{
     .{ .name = "cuda ernie5_5 hca_attn tf_ernie55_hca_rows (lists of at most 512 keys, to each row's last tile, the sinks merged in it)" },
+    .{ .name = "cuda ernie5_5 hca_attn tf_ernie55_hca_rows (the same lists 8,320 wide, as a server of 1M positions keeps them)", .wide = 8320 },
     .{ .name = "control: ernie5_5 tf_ernie55_hca_rows with every head's sink left out", .fault = .no_sink },
     .{ .name = "control: ernie5_5 tf_ernie55_hca_rows with every list one key short", .fault = .one_short },
 };
@@ -369,7 +371,7 @@ pub const Set = struct {
         errdefer m.unload();
         set.* = .{ .gpa = gpu.gpa, .attn = x, .mla = m };
         for (&set.items, entries) |*it, e| it.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .f = set.attn.chunks_fn, .mla = &set.mla };
-        for (&set.one, ones) |*it, e| it.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .f = set.attn.chunks_fn, .mla = &set.mla }, .f = set.attn.rows_fn };
+        for (&set.one, ones) |*it, e| it.* = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = e, .whole = .{ .rig = .{ .gpu = gpu, .s = s }, .entry = entries[0], .wide = e.wide, .f = set.attn.chunks_fn, .mla = &set.mla }, .f = set.attn.rows_fn };
         for (&set.items) |*it| try list.append(a, it.kernel());
         for (&set.one) |*it| try list.append(a, it.kernel());
         return set;
