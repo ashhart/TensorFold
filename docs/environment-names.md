@@ -423,6 +423,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ENGRAM_GATE` | tool, test | other |
 | `TF_DSV41_ENGRAM_GATE_ROWS` | tool, test | other |
 | `TF_DSV41_ENGRAM_GATE_TIMEOUT_S` | tool, test | other |
+| `TF_DSV41_ENGRAM_INPLACE` | tool, test | other |
 | `TF_DSV41_ENGRAM_POLL` | tool, test | other |
 | `TF_DSV41_ENGRAM_PREFETCH` | tool, test | other |
 | `TF_DSV41_ENGRAM_QD` | tool, test | other |

@@ -67,6 +67,11 @@ pub const Rows = switch (@import("builtin").os.tag) {
 /// The platform reader's counters (hits, misses, reads, and where they exist pending rows and the wait).
 pub const Stats = @FieldType(Rows, "stats");
 
+pub fn openInplace(a: std.mem.Allocator, pack: *const @import("pack.zig").Pack, layers: []const u32, spans: []const @import("engram_tables.zig").Span, cap: u32) !*Rows {
+    if (comptime @import("builtin").os.tag != .linux) return error.EngramInplaceRequiresLinux;
+    return Rows.openInplace(a, pack, layers, spans, cap);
+}
+
 /// UE8M0, including its minimum exponent and reserved NaN, as the #826 reference equations.
 pub fn scale(code: u8) f32 {
     if (code == 255) return std.math.nan(f32);

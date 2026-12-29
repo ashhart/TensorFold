@@ -12,42 +12,19 @@ const row_bytes = engram_rows.row_bytes;
 const merge_gap = engram_rows.merge_gap;
 const page = engram_rows.page;
 
-/// One extent of a batch: file bytes [off, off + len) into the batch buffer at `at`, its rows `first .. + count`.
-const Extent = struct { off: u64, len: u64, at: usize, first: u32, count: u32 };
-
-pub const Batch = struct {
-    table: u32,
-    /// sorted unique global rows
-    rows: []u64,
-    ext: []Extent,
-    buf: []align(page) u8,
-    left: u32,
-    failed: bool = false,
-    in_use: bool = true,
-    /// a `rows` call took at least half its rows (a bulk batch is read through once read); `taken`: this call's count
-    read: bool = false,
-    taken: u32 = 0,
-    unread: u8 = 0, // `rows` calls that settled it unread: a TF_DSV41_PREFETCH_AHEAD batch waits through one
-
-    /// The record of `rows[k]` (k found by the caller).
-    pub fn record(b: *const Batch, k: usize, lo: u64) []const u8 {
-        var a: usize = 0;
-        var z: usize = b.ext.len;
-        while (z - a > 1) {
-            const m = (a + z) / 2;
-            if (b.ext[m].first <= k) a = m else z = m;
-        }
-        const e = b.ext[a];
-        const at = e.at + @as(usize, @intCast(header_bytes + (b.rows[k] - lo) * row_bytes - e.off));
-        return b.buf[at..][0..row_bytes];
-    }
-};
+const batch = @import("engram_batch.zig");
+pub const Batch = batch.Batch;
+const Extent = batch.Extent;
+const Read = batch.Read;
+const splitRead = batch.splitRead;
+pub const File = struct { fd: linux.fd_t, size: u64, direct: bool };
 
 const Entry = union(enum) { ready: u32, pending: u32 };
 const none: u32 = std.math.maxInt(u32);
 
 /// One layer's shard and record cache.
 pub const Table = struct {
+    split: ?struct { weight_start: u64, scale_start: u64, scale: File } = null,
     fd: linux.fd_t,
     direct: bool,
     h: Header,
@@ -236,7 +213,7 @@ pub fn worker(r: *Rows) void {
     }
 }
 
-pub fn openTable(gpa: std.mem.Allocator, path: [:0]const u8, cap: u32) !Table {
+pub fn openFile(path: [:0]const u8) !File {
     var direct = true;
     var rc = linux.openat(linux.AT.FDCWD, path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .DIRECT = true }, 0);
     if (linux.errno(rc) != .SUCCESS) {
@@ -251,14 +228,20 @@ pub fn openTable(gpa: std.mem.Allocator, path: [:0]const u8, cap: u32) !Table {
     errdefer _ = linux.close(fd);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return error.StatFailed;
+    return .{ .fd = fd, .size = st.size, .direct = direct };
+}
+
+pub fn openTable(gpa: std.mem.Allocator, path: [:0]const u8, cap: u32) !Table {
+    var f = try openFile(path);
+    errdefer _ = linux.close(f.fd);
     const hb = try gpa.alignedAlloc(u8, .fromByteUnits(page), page);
     defer gpa.free(hb);
-    // a disk or file system whose direct reads need more than a sector (4 KiB blocks) reads this shard buffered
-    if (direct) direct = try dio.direct(fd, hb);
-    try preadAll(fd, hb, 0);
-    if (!direct) _ = linux.fadvise(fd, 0, page, linux.POSIX_FADV.DONTNEED);
-    const h = try Header.parse(hb[0..48], st.size);
-    return tableStorage(gpa, fd, direct, h, st.size, cap);
+    // A file system with a direct-IO alignment larger than a sector reads buffered.
+    if (f.direct) f.direct = try dio.direct(f.fd, hb);
+    try preadAll(f.fd, hb, 0);
+    if (!f.direct) _ = linux.fadvise(f.fd, 0, page, linux.POSIX_FADV.DONTNEED);
+    const h = try Header.parse(hb[0..48], f.size);
+    return tableStorage(gpa, f.fd, f.direct, h, f.size, cap);
 }
 pub fn tableStorage(gpa: std.mem.Allocator, fd: linux.fd_t, direct: bool, h: Header, size: u64, cap: u32) !Table {
     const recs = try gpa.alloc(u8, try std.math.mul(usize, cap, row_bytes));
@@ -273,6 +256,7 @@ pub fn tableStorage(gpa: std.mem.Allocator, fd: linux.fd_t, direct: bool, h: Hea
 }
 
 pub fn closeTable(r: *Rows, t: *Table) void {
+    if (t.split) |src| _ = linux.close(src.scale.fd);
     _ = linux.close(t.fd);
     t.map.deinit(r.gpa);
     r.gpa.free(t.recs);
@@ -316,15 +300,23 @@ pub fn start(r: anytype, ti: u32, rows_in: []const u64, urgent: bool) !u32 {
         try ext.append(gpa, .{ .off = s0, .len = s1 - s0, .at = total, .first = @intCast(k), .count = 1 });
         total += @intCast(s1 - s0);
     }
-    // extents keep their buffer offsets page aligned (O_DIRECT)
-    const buf = try gpa.alignedAlloc(u8, .fromByteUnits(page), std.mem.alignForward(usize, total, page));
+    // The packed-space buffer is followed by aligned staging for the two arrays.
+    const split_reads: [][2]Read = if (t.split != null) try gpa.alloc([2]Read, ext.items.len) else &.{};
     var published = false;
+    errdefer if (!published) gpa.free(split_reads);
+    if (t.split) |src| for (ext.items, split_reads) |e, *reads| {
+        const first = rows_in[e.first];
+        const last = rows_in[e.first + e.count - 1];
+        reads[0] = splitRead(src.weight_start, engram_rows.values, first, last, &total);
+        reads[1] = splitRead(src.scale_start, 8, first, last, &total);
+    };
+    const buf = try gpa.alignedAlloc(u8, .fromByteUnits(page), std.mem.alignForward(usize, total, page));
     errdefer if (!published) gpa.free(buf);
     const owned = try gpa.dupe(u64, rows_in);
     errdefer if (!published) gpa.free(owned);
     const extents = try ext.toOwnedSlice(gpa);
     errdefer if (!published) gpa.free(extents);
-    const b: Batch = .{ .table = ti, .rows = owned, .ext = extents, .buf = buf, .left = 0 };
+    const b: Batch = .{ .table = ti, .rows = owned, .ext = extents, .buf = buf, .split_reads = split_reads, .left = 0 };
     try t.map.ensureUnusedCapacity(gpa, @intCast(owned.len));
     if (r.pool) |p| {
         // the batch's slot and its extents queued under the pool's lock (a worker settles batches.items[bi])
@@ -346,8 +338,11 @@ pub fn start(r: anytype, ti: u32, rows_in: []const u64, urgent: bool) !u32 {
     }
     for (owned) |x| t.map.putAssumeCapacity(x, .{ .pending = bi });
     const bp = &r.batches.items[bi];
-    r.stats.reads += bp.ext.len;
-    for (bp.ext) |e| r.stats.bytes += e.len;
+    r.stats.reads += bp.readCount();
+    for (0..bp.readCount()) |k| {
+        const j = bp.job(t, bi, k);
+        r.stats.bytes += if (t.split == null) j.buf.len else @min(j.buf.len, j.size - j.off);
+    }
     if (@hasDecl(@TypeOf(r.*), "submitBatch")) try r.submitBatch(bi) else try submitBatch(r, bi);
 
     return bi;
@@ -357,12 +352,13 @@ fn submitBatch(r: *Rows, bi: u32) !void {
     const bp = &r.batches.items[bi];
     const t = &r.tables[bp.table];
     if (r.ring) |*g| {
-        for (bp.ext, 0..) |e, k| {
-            const sqe = g.read(@as(u64, bi) << 32 | k, t.fd, .{ .buffer = bp.buf[e.at..][0..@intCast(e.len)] }, e.off) catch blk: {
+        for (0..bp.readCount()) |k| {
+            const j = bp.job(t, bi, k);
+            const sqe = g.read(@as(u64, bi) << 32 | k, j.fd, .{ .buffer = j.buf }, j.off) catch blk: {
                 // a full submission queue: submit what is queued, take finished reads, then the slot is free
                 _ = try g.submit();
                 try r.reap(0);
-                break :blk try g.read(@as(u64, bi) << 32 | k, t.fd, .{ .buffer = bp.buf[e.at..][0..@intCast(e.len)] }, e.off);
+                break :blk try g.read(@as(u64, bi) << 32 | k, j.fd, .{ .buffer = j.buf }, j.off);
             };
             _ = sqe;
             bp.left += 1;
@@ -371,7 +367,10 @@ fn submitBatch(r: *Rows, bi: u32) !void {
     } else if (r.aio != null) {
         try r.aioSubmit(bi, t);
     } else {
-        for (bp.ext) |e| try r.readExtent(t, bp.buf[e.at..][0..@intCast(e.len)], e.off);
+        for (0..bp.readCount()) |k| {
+            const j = bp.job(t, bi, k);
+            try readAt(j.fd, j.size, j.direct, j.buf, j.off);
+        }
     }
 }
 
@@ -386,11 +385,11 @@ pub fn slotFor(r: anytype, b: Batch) !u32 {
 
 /// A batch `b` in a free slot, its extents queued on `p` (locked): at the end, or `urgent` at the head.
 pub fn queue(r: anytype, p: *Pool, t: *const Table, b: Batch, urgent: bool) !u32 {
-    try p.jobs.ensureUnusedCapacity(r.gpa, b.ext.len);
+    const n = b.readCount();
+    try p.jobs.ensureUnusedCapacity(r.gpa, n);
     const bi = try r.slotFor(b);
     const bp = &r.batches.items[bi];
-    r.stats.reads += bp.ext.len;
-    const n = bp.ext.len;
+    r.stats.reads += n;
     const at = if (urgent) p.head else p.jobs.items.len;
     if (urgent) {
         // one shift of the queued jobs past the head, then this batch's in their place
@@ -398,17 +397,12 @@ pub fn queue(r: anytype, p: *Pool, t: *const Table, b: Batch, urgent: bool) !u32
         p.jobs.items.len += n;
         std.mem.copyBackwards(Job, p.jobs.items[at + n ..], p.jobs.items[at..old]);
     } else p.jobs.items.len += n;
-    for (bp.ext, p.jobs.items[at..][0..n]) |e, *j| {
-        r.stats.bytes += e.len;
-        j.* = .{ .bi = bi, .fd = t.fd, .size = t.size, .direct = t.direct, .buf = bp.buf[e.at..][0..@intCast(e.len)], .off = e.off };
+    for (p.jobs.items[at..][0..n], 0..) |*j, k| {
+        j.* = bp.job(t, bi, k);
+        r.stats.bytes += if (t.split == null) j.buf.len else @min(j.buf.len, j.size - j.off);
     }
-    bp.left = @intCast(bp.ext.len);
+    bp.left = @intCast(n);
     return bi;
-}
-
-pub fn readExtent(r: *Rows, t: *const Table, buf: []u8, off: u64) !void {
-    _ = r;
-    return readAt(t.fd, t.size, t.direct, buf, off);
 }
 
 /// Batch `bi`'s extents on the AIO context (all of them, reaping finished reads while the context is full).
@@ -418,11 +412,12 @@ pub fn aioSubmit(r: *Rows, bi: u32, t: *const Table) !void {
     var cbs: [64]Aio.Iocb = undefined;
     var ptrs: [64]*Aio.Iocb = undefined;
     var k: usize = 0;
-    while (k < bp.ext.len) {
+    while (k < bp.readCount()) {
         if (a.in_flight == Aio.depth) try r.reap(1);
-        const n = @min(bp.ext.len - k, cbs.len, Aio.depth - a.in_flight);
-        for (cbs[0..n], ptrs[0..n], bp.ext[k..][0..n], 0..) |*cb, *pp, e, j| {
-            cb.* = .{ .data = @as(u64, bi) << 32 | (k + j), .fildes = @intCast(t.fd), .buf = @intFromPtr(bp.buf[e.at..].ptr), .nbytes = e.len, .offset = @intCast(e.off) };
+        const n = @min(bp.readCount() - k, cbs.len, Aio.depth - a.in_flight);
+        for (cbs[0..n], ptrs[0..n], k..) |*cb, *pp, i| {
+            const j = bp.job(t, bi, i);
+            cb.* = .{ .data = @as(u64, bi) << 32 | i, .fildes = @intCast(j.fd), .buf = @intFromPtr(j.buf.ptr), .nbytes = j.buf.len, .offset = @intCast(j.off) };
             pp.* = cb;
         }
         const rc = linux.syscall3(.io_submit, a.ctx, n, @intFromPtr(&ptrs));
@@ -461,19 +456,22 @@ pub fn aioReap(r: *Rows, at_least: u32) !void {
             else => return error.EngramReadFailed,
         }
         for (evs[0..rc]) |ev| {
-            const b = &r.batches.items[@intCast(ev.data >> 32)];
-            const e = b.ext[@intCast(ev.data & 0xFFFF_FFFF)];
-            const t = &r.tables[b.table];
-            const want = @min(e.len, t.size - e.off);
-            if (ev.res < 0 or @as(u64, @intCast(ev.res)) < want) b.failed = true;
-            if (!t.direct) _ = linux.fadvise(t.fd, @intCast(e.off), @intCast(e.len), linux.POSIX_FADV.DONTNEED);
-            b.left -= 1;
+            complete(r, ev.data, ev.res);
             a.in_flight -= 1;
         }
         need -|= @intCast(rc);
         if (need == 0) return;
         if (polling and rc == 0) std.atomic.spinLoopHint();
     }
+}
+
+fn complete(r: *Rows, tag: u64, result: i64) void {
+    const bi: u32 = @intCast(tag >> 32);
+    const b = &r.batches.items[bi];
+    const j = b.job(&r.tables[b.table], bi, @as(u32, @truncate(tag)));
+    if (result < 0 or @as(u64, @intCast(result)) < @min(j.buf.len, j.size - j.off)) b.failed = true;
+    if (!j.direct) _ = linux.fadvise(j.fd, @intCast(j.off), @intCast(j.buf.len), linux.POSIX_FADV.DONTNEED);
+    b.left -= 1;
 }
 
 /// Takes finished reads off the ring (waiting for at least `at_least`).
@@ -485,15 +483,7 @@ pub fn reap(r: *Rows, at_least: u32) !void {
     var need = at_least;
     while (true) {
         const n = try g.copy_cqes(&cqes, need);
-        for (cqes[0..n]) |c| {
-            const b = &r.batches.items[@intCast(c.user_data >> 32)];
-            const e = b.ext[@intCast(c.user_data & 0xFFFF_FFFF)];
-            const t = &r.tables[b.table];
-            const want = @min(e.len, t.size - e.off);
-            if (c.res < 0 or @as(u64, @intCast(c.res)) < want) b.failed = true;
-            if (!t.direct) _ = linux.fadvise(t.fd, @intCast(e.off), @intCast(e.len), linux.POSIX_FADV.DONTNEED);
-            b.left -= 1;
-        }
+        for (cqes[0..n]) |c| complete(r, c.user_data, c.res);
         need -|= n;
         if (need == 0) return;
     }
@@ -524,10 +514,7 @@ pub fn discard(r: anytype, bi: u32) void {
         },
         .ready => {},
     };
-    r.gpa.free(b.rows);
-    r.gpa.free(b.ext);
-    r.gpa.free(b.buf);
-    b.in_use = false;
+    b.release(r.gpa);
 }
 
 /// Blocks for a demanded batch's reads.

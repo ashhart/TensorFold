@@ -114,6 +114,95 @@ pub fn pack(a: std.mem.Allocator, io: Io, p: *const Pack, dir: Io.Dir, layer: u3
 
 pub const Verified = struct { rows: u64, bad: u64 };
 
+pub const InplaceVerified = struct { rows: u64 = 0, bad: u64 = 0, reads: u64 = 0, bytes: u64 = 0, elapsed_ns: u64 = 0 };
+
+fn addEdge(ids: *[18]i64, count: *usize, row: u64) void {
+    const id: i64 = @intCast(row);
+    if (std.mem.indexOfScalar(i64, ids[0..count.*], id) != null) return;
+    ids[count.*] = id;
+    count.* += 1;
+}
+
+/// Both sides of the first/last internal sector and page boundaries of either array's rank range.
+fn edgeRows(plan: Plan, span: Span, ids: *[18]i64) usize {
+    if (span.lo == span.hi) return 0;
+    var n: usize = 0;
+    addEdge(ids, &n, span.lo);
+    addEdge(ids, &n, span.hi - 1);
+    for ([_]Info{ plan.weight, plan.scale }, [_]u64{ er.values, 8 }) |info, width| {
+        const begin = info.start + span.lo * width;
+        const end = info.start + span.hi * width;
+        for ([_]u64{ er.sector, er.page }) |align_bytes| {
+            const first = std.mem.alignForward(u64, begin + 1, align_bytes);
+            const last = std.mem.alignBackward(u64, end - 1, align_bytes);
+            if (first > last) continue;
+            for ([_]u64{ first, last }) |border| {
+                addEdge(ids, &n, (border - 1 - info.start) / width);
+                addEdge(ids, &n, (border - info.start) / width);
+            }
+        }
+    }
+    return n;
+}
+
+/// The server's reader, independently checked against release bytes, and optionally the packed reader.
+pub fn verifyInplace(a: std.mem.Allocator, io: Io, p: *const Pack, packed_dir: ?[]const u8, layers: []const u32, spans: []const Span, n: u64, seed: u64) !InplaceVerified {
+    if (comptime @import("builtin").os.tag != .linux) return error.EngramInplaceRequiresLinux;
+    const nowNs = @import("engram_io.zig").nowNs;
+    const started = nowNs();
+    const rows = try er.openInplace(a, p, layers, spans, 4096);
+    defer rows.close();
+    const packed_rows = if (packed_dir) |dir| try er.Rows.open(a, dir, spans[0].rank, spans[0].world, layers, 4096) else null;
+    defer if (packed_rows) |r| r.close();
+    var rng = std.Random.DefaultPrng.init(seed);
+    var v: InplaceVerified = .{};
+    const batch = 64;
+    var ids: [batch]i64 = undefined;
+    var got: [batch * er.values]u16 = undefined;
+    var actual: [batch * er.row_bytes]u8 = undefined;
+    var packed_bf16: [batch * er.values]u16 = undefined;
+    var packed_bytes: [batch * er.row_bytes]u8 = undefined;
+    for (layers, spans, 0..) |layer, span, li| {
+        const plan = try tableOf(p, layer);
+        if (packed_rows) |r| if (!std.meta.eql(r.tables[li].h, rows.tables[li].h)) return error.InvalidEngramSpan;
+        var edges: [18]i64 = undefined;
+        const edge_count = edgeRows(plan, span, &edges);
+        if (edge_count == 0) continue;
+        const count = try std.math.add(u64, n, edge_count);
+        var done: u64 = 0;
+        while (done < count) {
+            const k: usize = @intCast(@min(batch, count - done));
+            for (ids[0..k], 0..) |*id, i| {
+                const at = done + i;
+                id.* = if (at < edge_count) edges[at] else @intCast(span.lo + rng.random().uintLessThan(u64, span.hi - span.lo));
+            }
+            try rows.rowsWithRecords(li, ids[0..k], got[0 .. k * er.values], actual[0 .. k * er.row_bytes]);
+            if (packed_rows) |r| try r.rowsWithRecords(li, ids[0..k], packed_bf16[0 .. k * er.values], packed_bytes[0 .. k * er.row_bytes]);
+            for (ids[0..k], 0..) |id, i| {
+                const row: u64 = @intCast(id);
+                var reference: [er.row_bytes]u8 = undefined;
+                const weights = reference[0..er.values];
+                const scales = reference[er.values..];
+                try p.read(io, plan.weight, .{ .offset = row * weights.len, .len = weights.len }, weights);
+                try p.read(io, plan.scale, .{ .offset = row * scales.len, .len = scales.len }, scales);
+                var expected: [er.values]u16 = undefined;
+                try (er.Table{ .weights = weights, .scales = scales, .rows = 1 }).row(0, &expected);
+                const codes = actual[i * er.row_bytes ..][0..er.row_bytes];
+                const bits = got[i * er.values ..][0..er.values];
+                if (!std.mem.eql(u8, codes, &reference) or !std.mem.eql(u16, bits, &expected) or
+                    (packed_rows != null and (!std.mem.eql(u8, codes, packed_bytes[i * er.row_bytes ..][0..er.row_bytes]) or
+                        !std.mem.eql(u16, bits, packed_bf16[i * er.values ..][0..er.values])))) v.bad += 1;
+            }
+            v.rows += k;
+            done += k;
+        }
+    }
+    v.reads = rows.stats.reads;
+    v.bytes = rows.stats.bytes;
+    v.elapsed_ns = nowNs() - started;
+    return v;
+}
+
 /// Reads rows of each layer's span through `engram_rows` and compares them with the release bytes decoded by `Table`.
 pub fn verify(a: std.mem.Allocator, io: Io, p: *const Pack, dir_path: []const u8, layers: []const u32, spans: []const Span, n: u64, seed: u64) !Verified {
     if (spans.len != layers.len or layers.len == 0) return error.InvalidEngramSpan;

@@ -46,6 +46,21 @@ pub const Rows = struct {
 
     /// Opens rank `rank` of `world`'s shard of every Engram layer in `layer_ids` under `dir`, `cap` records a layer.
     pub fn open(gpa: std.mem.Allocator, dir: []const u8, rank: u32, world: u32, layer_ids: []const u32, cap: u32) !*Rows {
+        return openRows(gpa, dir, rank, world, layer_ids, cap, null);
+    }
+
+    const Release = struct { pack: *const @import("pack.zig").Pack, spans: []const @import("engram_tables.zig").Span };
+
+    pub fn openInplace(gpa: std.mem.Allocator, pack: *const @import("pack.zig").Pack, layers: []const u32, spans: []const @import("engram_tables.zig").Span, cap: u32) !*Rows {
+        if (spans.len == 0 or spans.len != layers.len) return error.InvalidEngramSpan;
+        const rank = spans[0].rank;
+        const world = spans[0].world;
+        if (rank >= world) return error.InvalidEngramSpan;
+        for (spans) |sp| if (sp.rank != rank or sp.world != world or sp.lo > sp.hi or sp.hi > sp.total) return error.InvalidEngramSpan;
+        return openRows(gpa, pack.dir, rank, world, layers, cap, .{ .pack = pack, .spans = spans });
+    }
+
+    fn openRows(gpa: std.mem.Allocator, dir: []const u8, rank: u32, world: u32, layer_ids: []const u32, cap: u32, release: ?Release) !*Rows {
         if (cap < 4096) return error.EngramCacheTooSmall;
         const r = try gpa.create(Rows);
         errdefer gpa.destroy(r);
@@ -60,12 +75,16 @@ pub const Rows = struct {
         errdefer {
             for (r.tables[0..made]) |*t| r.closeTable(t);
         }
-        for (layer_ids, r.tables) |l, *t| {
-            var nb: [4096]u8 = undefined;
-            const p = try std.fmt.bufPrint(nb[0 .. nb.len - 1], "{s}/engram-l{d}-r{d}of{d}.bin", .{ dir, l, rank, world });
-            nb[p.len] = 0;
-            const path = nb[0..p.len :0];
-            t.* = try openTable(gpa, path, cap);
+        for (layer_ids, r.tables, 0..) |l, *t, i| {
+            if (release) |src| {
+                t.* = try @import("engram_inplace.zig").openTable(gpa, src.pack, l, src.spans[i], cap);
+            } else {
+                var nb: [4096]u8 = undefined;
+                const p = try std.fmt.bufPrint(nb[0 .. nb.len - 1], "{s}/engram-l{d}-r{d}of{d}.bin", .{ dir, l, rank, world });
+                nb[p.len] = 0;
+                const path = nb[0..p.len :0];
+                t.* = try openTable(gpa, path, cap);
+            }
             made += 1;
             if (t.h.layer != l) return error.BadEngramShard;
         }
@@ -179,7 +198,6 @@ pub const Rows = struct {
     const start = engram_io.start;
     pub const slotFor = engram_io.slotFor;
     pub const queue = engram_io.queue;
-    pub const readExtent = engram_io.readExtent;
     pub const aioSubmit = engram_io.aioSubmit;
     pub const aioReap = engram_io.aioReap;
     pub const reap = engram_io.reap;
@@ -200,6 +218,7 @@ pub const Rows = struct {
                 if (li == b.table) b.unread += 1;
                 continue;
             }
+            if (keep) b.assemble(t);
             for (b.rows, 0..) |x, k| {
                 if (!keep) {
                     t.drop(x);
@@ -212,15 +231,22 @@ pub const Rows = struct {
                 // the entry is this batch's (a row is in one batch at most; evictions only remove ready entries)
                 t.map.getPtr(x).?.* = .{ .ready = s };
             }
-            r.gpa.free(b.rows);
-            r.gpa.free(b.ext);
-            r.gpa.free(b.buf);
-            b.in_use = false;
+            b.release(r.gpa);
         }
     }
 
     /// Layer `li`'s rows `idx` (global row ids this rank owns, any order, duplicates allowed) as bf16 [idx.len, dim].
     pub fn rows(r: anytype, li: usize, idx: []const i64, dim: usize, out: []u16) !void {
+        return readRows(r, li, idx, dim, out, null);
+    }
+
+    /// The same reader plus the original codes, for verification even if two codes round to the same bf16.
+    pub fn rowsWithRecords(r: *Rows, li: usize, idx: []const i64, out: []u16, records: []u8) !void {
+        if (records.len != idx.len * row_bytes) return error.BadEngramRows;
+        return readRows(r, li, idx, values, out, records);
+    }
+
+    inline fn readRows(r: anytype, li: usize, idx: []const i64, dim: usize, out: []u16, records: ?[]u8) !void {
         if (dim > values or dim % 32 != 0 or out.len != idx.len * dim) return error.BadEngramRows;
         const t = &r.tables[li];
         try r.unique(t, idx);
@@ -256,6 +282,7 @@ pub const Rows = struct {
         for (r.want.items, 0..) |bi, i| {
             try r.wait(bi, if (i == 0) r.want.items else &.{});
             const b = &r.batches.items[bi];
+            b.assemble(t);
             if (2 * @as(usize, b.taken) >= b.rows.len) b.read = true;
             b.taken = 0;
         }
@@ -270,6 +297,7 @@ pub const Rows = struct {
         // every position: its record's values through the table (scale byte of each 32 values, then the e4m3 byte)
         for (idx, 0..) |i, p| {
             const rec = r.recs.items[std.sort.binarySearch(u64, u, @as(u64, @intCast(i)), orderU64).?];
+            if (records) |bytes| @memcpy(bytes[p * row_bytes ..][0..row_bytes], rec[0..row_bytes]);
             const o = out[p * dim ..][0..dim];
             for (o, 0..) |*v, j| v.* = r.lut[@as(usize, rec[values + j / 32]) << 8 | rec[j]];
         }

@@ -29,7 +29,8 @@ pub fn steps(b: *std.Build, prepared_optimize: std.builtin.OptimizeMode) void {
     }
     const host = b.addTest(.{ .root_module = module(b, b.graph.host, "shared_test.zig") });
     b.step("test-dsv41-engram-alloc", "Actual Engram startup failure sweeps with varying remap behavior").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.root_module, .filters = &.{ "production batch", "engram alloc:" } })).step);
-    const arm = b.addTest(.{ .root_module = module(b, b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu }), "shared_test.zig"), .filters = &.{ "production batch", "engram alloc:" } });
+    const arm_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu });
+    const arm = b.addTest(.{ .root_module = module(b, arm_target, "shared_test.zig"), .filters = &.{ "production batch", "engram alloc:", "engram in place:" } });
     _ = arm.getEmittedBin();
     b.step("compile-dsv41-engram-alloc-aarch64", "Emit Linux ARM64 Engram failure controls; never execute").dependOn(&arm.step);
     const run = b.addRunArtifact(host);

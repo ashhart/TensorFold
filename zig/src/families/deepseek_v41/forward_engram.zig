@@ -75,17 +75,32 @@ pub fn fillEngramRows(f: *Forward, h: *const eh.Host, L: u32, out: []u16) !void 
 /// The Engram rows' source, opened on first use (TF_DSV41_ENGRAM_DIR; TF_DSV41_ENGRAM_CACHE records a layer).
 pub fn engramSource(f: *Forward, h: *const eh.Host) !?eh.Source {
     if (!f.engram_opened) {
-        f.engram_opened = true;
+        const env = @import("sys").environment;
+        const inplace = try env.read(bool, "TF_DSV41_ENGRAM_INPLACE", false);
+        if (inplace and @import("builtin").os.tag != .linux) return error.EngramInplaceRequiresLinux;
+        f.engram_opened = !inplace; // A failed speculative in-place open must not silently switch to synthetic rows.
         f.engram_prefetch = try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_PREFETCH", f.engram_prefetch);
         if (try @import("sys").environment.path("TF_DSV41_ENGRAM_DIR", @import("sys").environment.Process.get(.{}, "TF_DSV41_ENGRAM_DIR"))) |dir| {
             const cap = try @import("env_validate.zig").engramCache(@import("sys").environment.rawText("TF_DSV41_ENGRAM_CACHE"));
-            f.engram_rows = try er.Rows.open(f.gpa, dir, f.comm.rank(), f.comm.world(), h.layer_ids, cap);
-            std.log.scoped(.dsv41).info("engram: rows from {s} (io_uring {s}, {d} records a layer cached)", .{ dir, if (@hasField(er.Rows, "ring") and f.engram_rows.?.ring != null) "on" else "off", cap });
-        } else if (!quiet) std.log.scoped(.dsv41).warn("engram: TF_DSV41_ENGRAM_DIR unset: synthetic index rows (the forward gate's), not the model's table", .{});
+            f.engram_rows = if (inplace) try openReleaseRows(f, h.layer_ids, dir, cap) else try er.Rows.open(f.gpa, dir, f.comm.rank(), f.comm.world(), h.layer_ids, cap);
+            std.log.scoped(.dsv41).info("engram: rows from {s}{s} (io_uring {s}, {d} records a layer cached)", .{ dir, if (inplace) " in place" else "", if (@hasField(er.Rows, "ring") and f.engram_rows.?.ring != null) "on" else "off", cap });
+        } else if (inplace) return error.EngramInplaceNeedsDirectory else if (!quiet) std.log.scoped(.dsv41).warn("engram: TF_DSV41_ENGRAM_DIR unset: synthetic index rows (the forward gate's), not the model's table", .{});
+        f.engram_opened = true;
         try (try hooks.gate()).open(f, h);
     }
     if (f.gate) |g| return hooks.set.gate.?.source(g);
     return if (f.engram_rows) |x| x.source() else null;
+}
+
+fn openReleaseRows(f: *Forward, layers: []const u32, dir: []const u8, cap: u32) !*er.Rows {
+    const et = @import("engram_tables.zig");
+    var storage: [eh.max_layers]et.Span = undefined;
+    if (layers.len > storage.len) return error.InvalidEngramSpan;
+    const spans = storage[0..layers.len];
+    for (layers, spans) |layer, *sp| sp.* = try et.rankRows(f.cfg, layer, f.comm.rank(), f.comm.world());
+    var p = try @import("pack.zig").Pack.open(f.gpa, std.Io.Threaded.global_single_threaded.io(), dir);
+    defer p.deinit();
+    return er.openInplace(f.gpa, &p, layers, spans, cap);
 }
 
 /// TF_DSV41_ENGRAM_GATE: arms the gate for a window over `items`; false when off or too wide (rows staged instead).
