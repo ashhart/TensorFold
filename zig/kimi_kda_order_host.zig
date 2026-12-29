@@ -42,7 +42,10 @@ fn replayOrder(text: []const u8) !void {
         var at = start;
         while (std.mem.indexOfPos(u8, text, at, name)) |p| : (at = p + name.len) {
             const stop = std.mem.indexOfScalarPos(u8, text, p, ';') orelse return error.Unbalanced;
-            if (std.mem.indexOf(u8, text[p..stop], "] = ") != null) {
+            const access = text[p..stop];
+            const close = std.mem.indexOfScalar(u8, access, ']') orelse return error.Unbalanced;
+            const tail = std.mem.trimStart(u8, access[close + 1 ..], " \t\r\n");
+            if (std.mem.startsWith(u8, tail, "=") and !std.mem.startsWith(u8, tail, "==")) {
                 if (p < end) return error.EarlyLogWrite;
                 first = @min(first, p);
             } else {
@@ -98,4 +101,6 @@ test "Kimi KDA replay: a log read after the fence or a log write before it is re
     try std.testing.expectError(error.LateLogRead, edited(&.{.{ .from = row, .to = row ++ "    st[0][0] += s.log_u[r];\n" }}));
     const step = "    k3_kda_update(st, ka, kk, ku);\n";
     try std.testing.expectError(error.EarlyLogWrite, edited(&.{.{ .from = step, .to = step ++ "    s.log_a[r] = ka[0];\n" }}));
+    try std.testing.expectError(error.EarlyLogWrite, edited(&.{.{ .from = step, .to = step ++ "    s.log_a[r]=ka[0];\n" }}));
+    try edited(&.{.{ .from = step, .to = step ++ "    ka[0] += float(s.log_a[r]==ka[0]);\n" }});
 }
