@@ -163,7 +163,25 @@ fn openWeights(a: std.mem.Allocator, io: std.Io, dir: []const u8, dc: dcfg.Confi
     var reads: Reads = .{ .file = &file };
     const graph = dw.load(a, .{ .source = .{ .ptr = &reads, .getFn = Reads.get }, .names = file.names.keys() }, dc, embed) catch |e|
         return p.reject(try std.fmt.bufPrint(&why, "DFlash2 {s} ({s})", .{ reads.last(), @errorName(e) }));
+    prefaultSlice(graph.predecessor.bytes);
+    prefaultSlice(graph.successor.bytes);
     return .{ .config = dc, .file = file, .graph = graph };
+}
+
+fn prefaultSlice(bytes: []const u8) void {
+    if (bytes.len == 0) return;
+    if (@import("builtin").os.tag == .linux) {
+        const page = std.heap.page_size_min;
+        const addr = @intFromPtr(bytes.ptr) & ~(page - 1);
+        const end = (@intFromPtr(bytes.ptr) + bytes.len + page - 1) & ~(page - 1);
+        const aligned: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(addr);
+        std.posix.madvise(aligned, end - addr, std.posix.MADV.WILLNEED) catch {};
+    }
+    var acc: u8 = 0;
+    var i: usize = 0;
+    while (i < bytes.len) : (i += 4096) acc ^= bytes[i];
+    acc ^= bytes[bytes.len - 1];
+    std.mem.doNotOptimizeAway(acc);
 }
 
 /// The drafter's tensors, keeping a copy of the last name asked for so a refusal names it.
