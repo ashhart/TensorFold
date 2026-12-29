@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(metal): add Metal 4 NAX kernels and shared GEMM dispatch (#12269). Thanks to @mrv777.
+
 - DeepSeek-V4.1: raise a slot's row window (`rowtab.seg_max`) from 16 to 32 so `TF_DSV41_HYBRID_SPARK` 32-row copy tails are accepted while keeping batch-invariant shared forwards capped at 16 rows (#12242). Thanks to @micachi.
 
 - Ling-3.3 on Metal with a TFQ6 pack: decode windows of one to eight rows and prompt experts run faster with byte-identical results for finite attention scores (#12217). Thanks to @spavlenko.
