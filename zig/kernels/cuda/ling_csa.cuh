@@ -107,7 +107,7 @@ extern "C" __global__ void __launch_bounds__(128)
         const float x1 = sh_rot[2 * pi + 1];
         const int axis = (hw_n > 0 && hw_n <= 32) ? (pi < hw_n ? ((pi & 1) == 0 ? 1 : 2) : 0) : 0;
         const int64_t seq_p = (int64_t)blk * ratio;
-        const int64_t rp = (pos3 != nullptr && seq_p < frame_end)
+        const int64_t rp = (pos3 != nullptr && seq_p >= 0 && seq_p < frame_end)
                                ? ((int64_t)pos3[seq_p * 3 + axis] + rope_base)
                                : (seq_p + (int64_t)mrope_delta + rope_base);
         float s, c;

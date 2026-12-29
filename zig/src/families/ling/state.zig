@@ -466,6 +466,12 @@ pub const State = struct {
         try st.arena.buf.d.check(st.arena.buf.d.api.cuMemsetD32Async(st.pos_dev, @bitCast(v), 1, s.handle), "cuMemsetD32Async");
     }
 
+    /// First token position past which no CSA block anchor precedes `mrope_frame_end`.
+    pub fn csaMropeEnd(st: *const State) usize {
+        if (!st.has_csa or st.mrope_frame_end == 0) return st.mrope_frame_end;
+        return std.mem.alignForward(usize, st.mrope_frame_end, st.csa_ratio);
+    }
+
     /// The conv window's channels: q | k | v.
     pub fn convWidth(st: *const State) usize {
         return 3 * st.heads * kda.dk;
