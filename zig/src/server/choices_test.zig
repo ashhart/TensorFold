@@ -391,13 +391,13 @@ const SeedServer = struct {
         errdefer text.deinit();
         const ids = @import("ids.zig");
         var key = ids.Key.of(ids.test_key_text);
-        const srv = try Server.init(t.allocator, Entropy.io(), script.engine(), text.text(), .{
+        const srv = try Server.initForTest(t.allocator, Entropy.io(), script.engine(), text.text(), .{
             .served_name = "m",
             .model_ids = &.{"m"},
             .enable_thinking = true,
             .use_drafts = false,
             .tool_id_key = &key,
-        }, null);
+        }, null, ids.Key.of("cache-handle test key"));
         return .{ .a = a, .script = script, .f = f, .text = text, .srv = srv };
     }
 
