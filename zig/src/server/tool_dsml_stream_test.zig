@@ -223,7 +223,7 @@ pub fn lateBreaks(a: Allocator, sp: *const Spelling) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for ([_][]const []const u8{
         &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q\" string=\"yes\">a", sp.param_close, sp.invoke_close, sp.close },
-        &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q\">a", sp.param_close, sp.invoke_close, sp.close },
+        &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q\" string=>a", sp.param_close, sp.invoke_close, sp.close },
         &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "n\" string=\"false\">{oops", sp.param_close, sp.param_open, "q", q, "b", sp.param_close, sp.invoke_close, sp.close },
         &.{ sp.open, sp.invoke_open, "lookup\">", sp.param_open, "q", q, "<tool_call><function=lookup></function></tool_call>" }, // never closed
         &.{ first, sp.close }, // the block closed with its invoke open
