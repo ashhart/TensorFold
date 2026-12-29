@@ -35,12 +35,25 @@ const Priced = struct {
         for (items) |it| {
             try p.at.put(gpa, it.stream, it.position);
         }
-        return p.inner_hold(ptr, items);
+        try p.inner_hold(ptr, items);
+        if (rated) |r| for (items) |it| {
+            const lane = p.head.lanes.getPtr(it.stream).?;
+            var chain: std.ArrayList(u32) = .empty;
+            defer chain.deinit(gpa);
+            try chain.appendSlice(gpa, lane.history.items);
+            try chain.append(gpa, it.pending);
+            for (lane.held.items, 0..) |*guess, j| {
+                if (r.sure) guess.* = fake.next(chain.items, it.stream.sampling, it.position + j);
+                if (r.wrong == j) guess.* = (guess.* + 1) % fake.vocab;
+                try chain.append(gpa, guess.*);
+            }
+        };
     }
 
     /// The running product along the chain, as the DSpark confidence head's survivals are.
     fn chances(ptr: *anyopaque, s: *sm.Stream, out: []f64) anyerror!bool {
         const p = of(ptr);
+        if (s.sampling != null) return false;
         const lane = p.head.lanes.getPtr(s) orelse return false;
         if (out.len > lane.held.items.len) return error.TooFewDrafts;
         const position = p.at.get(s) orelse return error.NoHold;
@@ -74,8 +87,16 @@ const Seen = struct {
     var inner: *const fn (*anyopaque, []const be.Window, []be.Verified) anyerror!void = undefined;
     var ragged: u32 = 0;
     var rows: u64 = 0;
+    var deep: u32 = 0; // windows beyond the shallow grant
+    var paid: u32 = 0; // windows of one draft: a probe keeps two, so the price gave these
+    var kept: u32 = 0; // rounds in a row whose first window holds two drafts
+    var longest: u32 = 0;
 
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
+        for (windows) |w| deep += @intFromBool(w.rows() > 3);
+        for (windows) |w| paid += @intFromBool(w.rows() == 2);
+        kept = if (windows[0].rows() == 3) kept + 1 else 0;
+        longest = @max(longest, kept);
         for (windows) |w| {
             rows += w.rows();
             if (w.rows() != windows[0].rows()) {
@@ -90,14 +111,40 @@ const Seen = struct {
 var costs: [16]Cost = undefined;
 
 fn base() Model {
-    for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + 0.8 * @as(f64, @floatFromInt(w)) };
+    const row_ms = if (rated) |r| r.row_ms else 0.8;
+    for (&costs, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 5.0 + row_ms * @as(f64, @floatFromInt(w)) };
     return .{ .exact_width = 16, .gpu_tokens = true, .window_costs = &costs, .hidden_rows = true, .batch_rows = 32, .max_streams = most_streams };
 }
 
-const Run = struct { tokens: [most_streams][64]u32 = undefined, lens: [most_streams]usize = @splat(0), drafted: u64 = 0, holds: u32 = 0, asked: u32 = 0, ragged: u32 = 0, rows: u64 = 0 };
+const Run = struct {
+    tokens: [most_streams][64]u32 = undefined,
+    lens: [most_streams]usize = @splat(0),
+    drafted: u64 = 0,
+    holds: u32 = 0,
+    asked: u32 = 0,
+    ragged: u32 = 0,
+    rows: u64 = 0,
+    deep: u32 = 0,
+    paid: u32 = 0,
+    longest: u32 = 0,
+};
 
 /// The drafter's Facts.slack for following runs; fresh reservations still cap each hold.
 var slack: u32 = 0;
+
+/// Sampled streams, which get no chances: their depths' first rates and last grant, with keep_probes or without.
+const Rated = struct {
+    keep: bool,
+    prior: []const f64 = &.{0.05},
+    granted: u32 = 0,
+    wrong: ?usize = null, // the draft of each chain that is never right
+    sure: bool = false, // the others always are
+    row_ms: f64 = 0.8, // a row's cost beside a round's 5 ms
+    learning: bool = false, // shared rounds measure the plain width: no spare rows
+    reserve: bool = true, // shared rounds reserve their heads' rows (Drafted's own setting)
+    others: bool = true, // the streams after the first draft too
+};
+var rated: ?Rated = null; // null: greedy
 
 /// The drafter's chances: equal everywhere, or knowing its wrong guesses (a confidence head that ranks well).
 const Head = enum { flat, knows };
@@ -107,6 +154,10 @@ fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run
     var target: fake.Fake = .{ .gpa = gpa };
     defer target.deinit();
     var p: Priced = .{ .head = .{ .facts_ = .{ .depth = 9, .step_ms = 0.5, .batched = true, .chances = true, .confidence_floor = floor, .slack = slack } } };
+    if (rated) |r| {
+        p.head.facts_.keep_probes = r.keep;
+        p.head.facts_.prior = r.prior;
+    }
     if (head == .knows) {
         p.sure = 0.95;
         p.unsure = 0.05;
@@ -119,22 +170,43 @@ fn run(prompts: []const []const u32, drafts: bool, floor: ?f64, head: Head) !Run
     Seen.inner = table.verify;
     Seen.ragged = 0;
     Seen.rows = 0;
+    Seen.deep = 0;
+    Seen.paid = 0;
+    Seen.kept = 0;
+    Seen.longest = 0;
     table.verify = Seen.verify;
     seen.vtable = &table;
     var wrapped = try Drafted.init(gpa, seen, p.drafter());
     defer wrapped.deinit();
     var cfg = try Config.init(gpa, if (drafts) wrapped.facts(base()) else base(), 16, 15);
     defer cfg.deinit(gpa);
+    if (rated) |r| cfg.allocate_shared_drafts = cfg.allocate_shared_drafts and r.reserve;
     var clock: fake.FixedClock = .{};
     var engine = Engine.init(gpa, &cfg, if (drafts) wrapped.backend() else target.backend(), clock.clock());
     defer engine.deinit();
     var streams: [most_streams]sm.Stream = undefined;
     const n = prompts.len;
-    for (prompts, streams[0..n]) |prompt, *s| s.* = try sm.Stream.init(gpa, .{ .id = "s", .prompt = prompt, .max_new = 48, .eos = &.{96}, .drafts = drafts });
+    for (prompts, streams[0..n], 0..) |prompt, *s, i| {
+        s.* = try sm.Stream.init(gpa, .{
+            .id = "s",
+            .prompt = prompt,
+            .max_new = 48,
+            .eos = &.{96},
+            .drafts = drafts and (i == 0 or rated == null or rated.?.others),
+            .sampling = if (rated != null) .{ .seed = 7, .temperature = 1.0, .top_p = 0.95 } else null,
+        });
+    }
     defer for (streams[0..n]) |*s| s.deinit(gpa);
     for (streams[0..n]) |*s| try engine.addStream(s);
+    if (rated) |r| {
+        for (streams[0..n]) |*s| s.granted = r.granted;
+        engine.rule.row_cost.all.clock = @intFromBool(r.learning);
+    }
     while (engine.activeCount() > 0) try engine.step();
     var out: Run = .{ .holds = p.head.holds, .asked = p.asked, .ragged = Seen.ragged, .rows = Seen.rows };
+    out.deep = Seen.deep;
+    out.paid = Seen.paid;
+    out.longest = Seen.longest;
     for (streams[0..n], 0..) |*s, i| {
         out.lens[i] = s.emitted().len;
         @memcpy(out.tokens[i][0..out.lens[i]], s.emitted());
@@ -242,6 +314,59 @@ test "a granted depth: the deepest chain first, then the grant plus its slack, a
     var drafted: usize = 0;
     for (0..8) |_| drafted += @intFromBool(try rule.headDepth(&who, null, probe) > 0);
     try std.testing.expectEqual(@as(usize, 1), drafted); // one probe of draft_slack drafts in the first eight rounds
+}
+
+test "keep_probes: a sampled stream whose rates pay for no draft drafts again once its verified probes land" {
+    var buf: [most_streams][]const u32 = undefined;
+    defer rated = null;
+    for ([_]usize{ 1, 2, 4 }) |n| {
+        const ps = unequal(&buf, n);
+        const row_ms: f64 = if (n < 4) 0.8 else 0.6; // a rate that pays for a row is higher in a wider round
+        rated = .{ .keep = false, .row_ms = row_ms };
+        const plain = try run(ps, false, null, .flat);
+        const stuck = try run(ps, true, null, .flat);
+        rated = .{ .keep = true, .row_ms = row_ms };
+        const kept = try run(ps, true, null, .flat);
+        try expectSame(plain, stuck, n);
+        try expectSame(plain, kept, n);
+        try std.testing.expect(stuck.drafted == 0 and kept.paid + kept.deep > n); // the price grants drafts again
+    }
+}
+
+test "keep_probes: a sampled stream whose probes miss keeps the grant its price gave, and waits longer each time" {
+    var buf: [most_streams][]const u32 = undefined;
+    defer rated = null;
+    for ([_]bool{ true, false, true, false }, [_]bool{ true, true, false, false }) |reserve, others| for ([_]usize{ 1, 2, 4 }) |n| {
+        rated = .{ .keep = true, .wrong = 0, .reserve = reserve, .others = others };
+        const missed = try run(unequal(&buf, n), true, null, .flat);
+        try expectSame(try run(unequal(&buf, n), false, null, .flat), missed, n);
+        var want: u64 = 0; // count only probes reached before the reply ends; four streams wait 16 rounds at most
+        for (missed.lens[0..if (others) n else 1]) |len| want += if (len > 40 and n == 4) 6 else if (len > 24) 4 else if (len > 8) 2 else 0;
+        try std.testing.expectEqual(48, missed.lens[0]);
+        try std.testing.expectEqual(want, missed.drafted);
+    };
+}
+
+test "keep_probes: probes that go on landing stay bounded while no price pays for a row" {
+    var buf: [most_streams][]const u32 = undefined;
+    defer rated = null;
+    for ([_]?usize{ 1, null }) |wrong| for ([_]usize{ 1, 2, 4 }) |n| { // the second draft always misses, or none does
+        rated = .{ .keep = true, .wrong = wrong, .sure = true, .row_ms = 100 };
+        const lands = try run(unequal(&buf, n), true, null, .flat);
+        try expectSame(try run(unequal(&buf, n), false, null, .flat), lands, n);
+        try std.testing.expectEqual(8, lands.longest);
+    };
+}
+
+test "keep_probes: a round that measures the plain shared width keeps no probe rows" {
+    var buf: [most_streams][]const u32 = undefined;
+    defer rated = null;
+    for ([_]usize{ 2, 4 }) |n| {
+        rated = .{ .keep = true, .learning = true };
+        const learning = try run(unequal(&buf, n), true, null, .flat);
+        try expectSame(try run(unequal(&buf, n), false, null, .flat), learning, n);
+        try std.testing.expectEqual(0, learning.drafted);
+    }
 }
 
 test "chance-priced holds preserve one-token replies across stream counts and slack choices" {

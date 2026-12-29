@@ -16,6 +16,8 @@ pub const State = struct {
     rounds: u64 = 0,
     last: ?i64 = null, // the depth this rule last chose: another must beat it by depth_margin
     probe: ?i64 = null, // a probe's depth for the next round (a lone window keeps it)
+    landed: bool = false, // the last round kept a probe and it landed: this one asks without waiting
+    probes: u32 = 0, // asks in a row after a grant of none
     plain: ?u64 = null,
     wait: ?u64 = null,
     ms: ?Table = null, // plain_guard: the stream's own round times for the active context bucket
@@ -28,6 +30,7 @@ pub const State = struct {
     copy_rounds: u64 = 0,
     predictors: []Predictor = &.{},
     seen: []u64 = &.{},
+    observed: []u64 = &.{}, // sampled probes: the last real outcome at each depth
     depth_rounds: u64 = 0,
     adjusted: u64 = 0, // TF_ADAPTIVE_DEPTH's forecasts in place of the fixed-rate step (#8034's adjusted_estimates)
     reprobe: @import("shared_reprobe.zig").Track = .{},
@@ -36,6 +39,7 @@ pub const State = struct {
         gpa.free(st.p);
         gpa.free(st.predictors);
         if (st.seen.len > 0) gpa.free(st.seen);
+        gpa.free(st.observed);
         if (st.ms) |*t| t.deinit(gpa);
         st.ms_ctx.deinit(gpa);
         if (st.copy_ms) |*t| t.deinit(gpa);
@@ -62,6 +66,7 @@ pub const Who = struct {
     stream: ?*anyopaque = null,
     sampled: bool = false, // keyed draws: host work a row that a greedy round does not have
     lone: bool = false, // a lone round priced from the stream's own times (lone_costs), whatever plain_guard says
+    streams: usize = 1, // the round's streams, copies and greedy ones too
     ctx_bucket: u8 = 0,
     ctx_pos: ?u64 = null,
     first_costs: ?*const Table = null,
@@ -127,9 +132,12 @@ pub const Rule = struct {
             const seen = try r.gpa.alloc(u64, n);
             errdefer r.gpa.free(seen);
             @memset(seen, 0);
+            const watch = r.granted_depth and r.plain_guard and r.k.keep_probes and who.sampled;
+            const observed: []u64 = if (watch) try r.gpa.dupe(u64, seen) else &.{};
+            errdefer r.gpa.free(observed);
             const predictors: []Predictor = if (r.k.adaptive_depth) try r.gpa.alloc(Predictor, n) else &.{};
             for (predictors, 0..) |*predictor, i| predictor.* = .init(p[i]);
-            who.state.* = .{ .p = p, .seen = seen, .predictors = predictors };
+            who.state.* = .{ .p = p, .seen = seen, .observed = observed, .predictors = predictors };
         }
         return who.state.*.?.p;
     }
@@ -147,16 +155,9 @@ pub const Rule = struct {
             expected += chain;
         }
         st.reprobe.observed(expected, accepted, @max(1, r.k.reprobe_after / 2));
-        var j: i64 = 0;
-        while (j < n) : (j += 1) {
-            if (accepted < j) break;
-            const hit: f64 = if (accepted > j) 1.0 else 0.0;
-            const at: usize = @intCast(j);
-            if (at < st.predictors.len) {
-                p[at] = st.predictors[at].observe(hit, r.k.depth_rate);
-                st.adjusted += 1;
-            } else p[at] += r.k.depth_rate * (hit - p[at]);
-            if (at < st.seen.len) st.seen[at] = st.depth_rounds;
+        for (0..@intCast(n)) |at| {
+            if (accepted < at) break;
+            @import("bonus_sample.zig").note(st, at, accepted > at, r.k.depth_rate);
         }
     }
 
@@ -320,10 +321,9 @@ pub const Rule = struct {
         const granted = who.granted orelse return most;
         _ = try r.rates(who);
         const st = &who.state.*.?;
-        if (granted == 0) return if (!r.plain_guard or r.probePlain(st)) @min(most, r.k.draft_slack) else 0;
-        st.plain = 0;
-        st.wait = r.k.depth_probe_every;
-        return @min(most, @as(i64, granted) + r.slack(who));
+        @import("kept_probes.zig").limitWait(r, who);
+        if (granted == 0 and r.plain_guard and !st.landed and !r.probePlain(st)) return 0;
+        return @import("kept_probes.zig").ask(r, who, most, r.slack(who));
     }
 
     /// Python `_head_depth`: the next round's head drafts for a stream (0 when forced, 1 or none with a copy ahead).

@@ -126,6 +126,8 @@ test {
     _ = @import("drafted_admission_test.zig"); // ask 3: the admission refusal of concurrent drafting (PR 5102)
     _ = @import("drafter_depth_sweep_test.zig");
     _ = @import("drafted_chances_test.zig");
+    _ = @import("kept_probes_test.zig");
+    _ = @import("bonus_sample_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
     _ = @import("suffix_index_test.zig");
