@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 
 const string_flag = "\" string=\"true\">";
 const json_flag = "\" string=\"false\">";
+const bare_flag = "\">";
 
 /// What the Streamer does after the DSML state machine ran: go on, wait for text, or parse the block at its closer.
 pub const Next = enum { more, wait, rejected, invalid, outside };
@@ -27,6 +28,9 @@ pub const Dsml = struct {
     name: []const u8 = "", // the open invoke's offered name
     sent: usize = 0, // the block's headers that went out
     typed: bool = false, // the open value is JSON (``string="false"``)
+    inferred: bool = false,
+    emitted_end: usize = 0,
+    flushed: bool = false,
     value_sent: usize = 0, // the open value's next byte to send
     output_start: usize = 0, // deltas belonging to earlier blocks stay if this one is invalid
     index_start: i64 = -1,
@@ -37,6 +41,13 @@ pub const Dsml = struct {
 
 /// The reply's ``text`` so far: the deltas the open DSML block adds, and what the Streamer should do next.
 pub fn feed(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!Next {
+    if (s.state == .dsml and out.items.len < s.dsml.emitted_end) {
+        if (s.dsml.sent > 0) s.dsml.flushed = true;
+        s.dsml.output_start = out.items.len;
+    }
+    defer if (s.state == .dsml) {
+        s.dsml.emitted_end = out.items.len;
+    };
     while (true) {
         const next = switch (s.dsml.stage) {
             .invokes => invokes(s, text),
@@ -74,7 +85,7 @@ pub fn cut(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.E
     if (d.stage != .value) return;
     const end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp);
     try sendValue(s, text, end, out);
-    if (d.typed) try send(s, out, try s.a.dupe(u8, s.buffer.items)); // the value's JSON never closed
+    if (d.typed or d.inferred) try send(s, out, try s.a.dupe(u8, s.buffer.items)); // the value never closed
     s.pos = end;
 }
 
@@ -168,14 +179,18 @@ fn key(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error
     d.at = at;
     const flag = text[at..];
     const typed = std.mem.startsWith(u8, flag, json_flag);
-    if (!typed and !std.mem.startsWith(u8, flag, string_flag)) {
-        return if (std.mem.startsWith(u8, string_flag, flag) or std.mem.startsWith(u8, json_flag, flag)) .wait else .rejected;
+    const is_string = std.mem.startsWith(u8, flag, string_flag);
+    const inferred = !typed and !is_string and std.mem.startsWith(u8, flag, bare_flag);
+    if (!typed and !is_string and !inferred) {
+        return if (std.mem.startsWith(u8, string_flag, flag) or std.mem.startsWith(u8, json_flag, flag) or
+            std.mem.startsWith(u8, bare_flag, flag)) .wait else .rejected;
     }
     const quoted = try json.quote(s.a, text[d.from..at], .{ .ascii = false });
-    try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, if (typed) ":" else ":\"" }));
+    try send(s, out, try std.mem.concat(s.a, u8, &.{ if (s.args_open) "," else "{", quoted, if (typed or inferred) ":" else ":\"" }));
     s.args_open = true;
     d.typed = typed;
-    d.from = at + (if (typed) json_flag.len else string_flag.len);
+    d.inferred = inferred;
+    d.from = at + (if (typed) json_flag.len else if (is_string) string_flag.len else bare_flag.len);
     d.at = d.from;
     d.value_sent = d.from;
     s.buffer.clearRetainingCapacity();
@@ -191,7 +206,7 @@ fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Err
     const end = std.mem.indexOfPos(u8, text, from, d.sp.param_close);
     const e = end orelse {
         const raw_end = text.len - closerTail(text[@min(d.from, text.len)..], d.sp);
-        const safe_end = if (d.typed or raw_end <= d.value_sent) raw_end else d.value_sent + @import("tool_stream_utf8.zig").completePrefix(text[d.value_sent..raw_end]);
+        const safe_end = if (d.typed or d.inferred or raw_end <= d.value_sent) raw_end else d.value_sent + @import("tool_stream_utf8.zig").completePrefix(text[d.value_sent..raw_end]);
         try sendValue(s, text, safe_end, out);
         d.at = text.len;
         return .wait;
@@ -204,6 +219,14 @@ fn value(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Err
         };
         if (!tool_params.finiteJson(s.buffer.items) or !tool_params.finiteDecoded(v)) return .invalid;
         try send(s, out, try json.stringify(s.a, v, .{ .ascii = false, .compact = true }));
+    } else if (d.inferred) {
+        switch (try json.parseText(s.a, s.buffer.items)) {
+            .ok => |v| {
+                if (!tool_params.finiteJson(s.buffer.items) or !tool_dsml.allFiniteFloats(v)) return .invalid;
+                try send(s, out, try json.stringify(s.a, v, .{ .ascii = false, .compact = true }));
+            },
+            .err => try send(s, out, try json.quote(s.a, s.buffer.items, .{ .ascii = false })),
+        }
     } else try send(s, out, "\"");
     d.at = e + d.sp.param_close.len;
     d.stage = .params;
@@ -219,7 +242,7 @@ fn send(s: anytype, out: *std.ArrayList(Value), piece: []const u8) Allocator.Err
 fn sendValue(s: anytype, text: []const u8, end: usize, out: *std.ArrayList(Value)) Allocator.Error!void {
     const d = &s.dsml;
     if (end <= d.value_sent) return;
-    if (d.typed) try s.buffer.appendSlice(s.a, text[d.value_sent..end]) else try send(s, out, try s.esc(text[d.value_sent..end]));
+    if (d.typed or d.inferred) try s.buffer.appendSlice(s.a, text[d.value_sent..end]) else try send(s, out, try s.esc(text[d.value_sent..end]));
     d.value_sent = end;
 }
 
