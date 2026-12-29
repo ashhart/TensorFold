@@ -62,14 +62,19 @@ pub const Keys = struct {
     }
 
     /// Every set's bytes: they lie in the stream's arena, where an i32 row index reaches them from any first cache.
-    pub fn bytes(c: *const cfg.Config) usize {
-        return if (has(c)) c.loop.body * stride(c.latentRow() * 2) else 0;
+    pub fn bytes(c: *const cfg.Config, layers: usize) usize {
+        return if (twice(c, layers)) c.loop.body * stride(c.latentRow() * 2) else 0;
+    }
+
+    /// Whether `layers` loaded layers run the second cycle: a cut model (TF_GLM_LAYERS) ends inside the first.
+    fn twice(c: *const cfg.Config, layers: usize) bool {
+        return has(c) and layers == c.layers;
     }
 
     /// The sets at `ptr`, `bytes` of the arena.
-    pub fn init(d: *const cuda.Driver, c: *const cfg.Config, ptr: u64) ?Keys {
-        if (!has(c)) return null;
-        return .{ .buf = .{ .d = d, .ptr = ptr, .len = bytes(c), .borrowed = true }, .row = c.latentRow() * 2 };
+    pub fn init(d: *const cuda.Driver, c: *const cfg.Config, layers: usize, ptr: u64) ?Keys {
+        if (!twice(c, layers)) return null;
+        return .{ .buf = .{ .d = d, .ptr = ptr, .len = bytes(c, layers), .borrowed = true }, .row = c.latentRow() * 2 };
     }
 
     /// Bytes from `lc` to `p`, either first.
@@ -169,7 +174,7 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
     const runs = if (layers == c.layers) loop.runs() else layers;
     for (f.ranks) |r| {
         if (r.segs.len > 0) return error.LoopSetting;
-        try r.st.loop.?.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
+        if (r.st.loop) |*k| try k.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
     }
     for (0..runs) |i| {
         const run: u32 = @intCast(i);
