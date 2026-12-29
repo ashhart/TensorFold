@@ -79,9 +79,10 @@ zig build native-hip -Dhip=true -Dhip-arch=gfx1151 ^
   -Dhipcc=C:\therock\gfx1151-10.1.0\bin\hipcc.exe
 ```
 
-TheRock's Windows `gfx1151` dist and a HIP SDK's `hipcc.exe` both build the kernels. The server loads the runtime from
-`amdhip64.dll` (the driver's copy in System32), then from a HIP SDK's `amdhip64_7.dll` and `amdhip64_6.dll` on `PATH`;
-`TENSORFOLD_HIP` names one library outright, on every platform. Admission takes its budget from the driver, and the
+TheRock's Windows `gfx1151` dist and a HIP SDK's `hipcc.exe` both build the kernels. The server tries `amdhip64_7.dll`,
+`amdhip64_6.dll`, then `amdhip64.dll` through the Windows loader. It skips DLLs that cannot load or lack required
+exports, including `hipGetDevicePropertiesR0600`. `TENSORFOLD_HIP` selects a single library on every platform and
+startup fails if that library cannot be used. Admission takes its budget from the driver, and the
 optional libraries are found by their Windows names (`rocblas.dll`, `MIOpen.dll`, `cublas64_13.dll`).
 
 The Windows HIP SDK does not implement cooperative launches (ROCm/HIP#3640), so a grid that asks for one runs plain; the
