@@ -327,6 +327,11 @@ test "dsv41 ssd graph: EXL3 piecewise graph replays across continuous LRU evicti
     };
     var dummy_ctx: u8 = 0;
     for (steps, 0..) |st, step_idx| {
+        if (step_idx == 1) {
+            // Simulate eviction after capture. Poison the old layer argument to expose stale borrowing.
+            @constCast(prog[2].args)[0].arg.i = 1;
+            eng.current = try makeProgram(prog_arena.allocator(), "glue.ssd_ensure");
+        }
         eng.backend.routed_by_layer = .{ &st[0], &st[1] };
         eng.backend.trace_ops.clearRetainingCapacity();
         const out = try cache.run(key, dummyStream(), 0x1234, .{ .ctx = &dummy_ctx, .run = eagerNoop });

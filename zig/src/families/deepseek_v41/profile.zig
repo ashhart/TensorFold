@@ -126,6 +126,7 @@ pub const Profile = struct {
 
     /// The window's end: wait for the stream, add every call's time and the window's wall time.
     pub fn end(p: *Profile, s: cuda.Stream) !void {
+        defer p.open.clearRetainingCapacity();
         try s.synchronize();
         const wall = nowNs() -| p.t0;
         const map = if (p.prefill) &p.pf.calls else &p.totals;
@@ -141,6 +142,7 @@ pub const Profile = struct {
             const ns: u64 = @intFromFloat(@max(0.0, ms) * 1e6);
             const g = try map.getOrPut(p.gpa, o.name);
             if (!g.found_existing) {
+                errdefer map.swapRemoveAt(g.index); // the key still borrows the window's name until dupe succeeds
                 g.key_ptr.* = try p.gpa.dupe(u8, o.name);
                 g.value_ptr.* = .{};
             }

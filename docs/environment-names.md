@@ -556,6 +556,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PREPARED_VERIFY` | tool, test | other |
 | `TF_DSV41_PREPARED_WRITE` | tool, test | writes |
 | `TF_DSV41_PROFILE` | tool, test | writes |
+| `TF_DSV41_PROGRAMS_MAX` | tool, test | other |
 | `TF_DSV41_PROMPT_PROF` | tool, test | logs |
 | `TF_DSV41_PROMPT_TAIL` | tool, test | other |
 | `TF_DSV41_PRUNE_KIT` | tool, test | other |

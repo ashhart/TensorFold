@@ -52,9 +52,7 @@ pub const Batch = struct {
     /// with taps: the pending windows' taps rows of a round split over forwards (taps_stash_role), null without
     taps_stash: ?cuda.DeviceBuffer = null,
     stages: std.ArrayList(graphs.EngramStage) = .empty,
-    /// each key's row program (emitted once, the forward's arena)
-    programs: std.AutoHashMapUnmanaged(graphs.Key, []const calls.Call) = .empty,
-    taps_at: std.AutoHashMapUnmanaged(graphs.Key, ?usize) = .empty, // each key's program's last "w.taps" call, cached
+    programs: graphs.Programs(batch_graph.Program) = .{},
     g: ?Graphs = null,
     pend: []?Pend,
     /// the last window's rows (real, padded)
@@ -73,7 +71,7 @@ pub const Batch = struct {
         rows: u64 = 0,
         padded: u64 = 0,
         split: u64 = 0,
-        builds: u64 = 0, // first uses of a key: program emitted (host ms in build_ns); `eager`: windows without a graph
+        builds: u64 = 0, // program cache misses; `eager`: windows without a graph
         build_ns: u64 = 0,
         captures: u64 = 0,
         capture_ns: u64 = 0,
@@ -182,7 +180,6 @@ pub const Batch = struct {
         for (b.stages.items) |*st| st.deinit();
         b.stages.deinit(b.gpa);
         b.programs.deinit(b.gpa);
-        b.taps_at.deinit(b.gpa);
         b.tab.deinit();
         b.gpa.free(b.pend);
         b.gpa.destroy(b);
@@ -257,7 +254,8 @@ pub const Batch = struct {
         pt.mark(.tables);
         const s = b.settings;
         const key: graphs.Key = .{ .rows = R, .ctx = graphs.bucketOf(rowtab.lastPos(mix), s.bucket, s.grow) };
-        const cs = try b.program(key, s);
+        const prog = try b.program(key, s);
+        const cs = prog.calls;
         pt.mark(.program);
         const r = f.runner;
         b.lap(&tp, &b.stats.prep_ns);
@@ -288,6 +286,7 @@ pub const Batch = struct {
             b.hash_ids = ids;
         }
         defer {
+            b.current = &.{};
             b.hash_mix = &.{};
             b.hash_ids = &.{};
         }
@@ -303,7 +302,7 @@ pub const Batch = struct {
         b.marked = false;
         if (r.taps_mark) |*m| {
             m.armed = true;
-            b.marked = (b.taps_at.get(key) orelse null) != null;
+            b.marked = prog.taps_at != null;
         }
         defer if (r.taps_mark) |*m| {
             m.armed = false;
@@ -332,6 +331,7 @@ pub const Batch = struct {
                 if (sp[0] == sp[1]) continue;
                 b.span = sp;
                 g.piecewise.current = cs;
+                defer g.piecewise.current = &.{};
                 g.piecewise.span = sp;
                 const pk: graphs.Key = .{ .rows = key.rows, .ctx = key.ctx, .part = if (at == null) 0 else @intCast(pi + 1) };
                 const t0 = ph.nowNs();

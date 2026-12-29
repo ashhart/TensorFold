@@ -488,6 +488,7 @@ pub const valid = @import("environment_wo_fast_valid.zig").cases(Case) ++ [_]Cas
     .{ .name = "TF_DSV41_GRAPHS_MAX", .raw = "0", .n = 0 },
     .{ .name = "TF_DSV41_GRAPHS_MAX", .raw = "48", .n = 48 },
     .{ .name = "TF_DSV41_GRAPHS_MAX", .raw = "2147483647", .n = 2147483647 },
+    .{ .name = "TF_DSV41_PROGRAMS_MAX", .raw = "64", .n = 64 },
     .{ .name = "TF_DSV41_GRAPH_BUCKET", .raw = "1", .n = 1 },
     .{ .name = "TF_DSV41_GRAPH_BUCKET", .raw = "2048", .n = 2048 },
     .{ .name = "TF_DSV41_GRAPH_BUCKET", .raw = "4294967295", .n = std.math.maxInt(u32) },

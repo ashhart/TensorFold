@@ -28,6 +28,7 @@ fn canonicalNumber(name: [:0]const u8) !void {
 pub const Settings = struct {
     on: bool = false,
     max: u32 = 48,
+    programs_max: u32 = 0,
     bucket: u32 = 2048,
     grow: f64 = 1.25,
     rows_max: u32 = 64,
@@ -52,6 +53,7 @@ pub const Settings = struct {
         var s: Settings = .{ .on = on_default };
         s.on = try @import("sys").environment.read(bool, "TF_DSV41_GRAPHS", on_default);
         s.max = try @import("sys").environment.read(u32, "TF_DSV41_GRAPHS_MAX", 48);
+        s.programs_max = try @import("sys").environment.read(u32, "TF_DSV41_PROGRAMS_MAX", 0);
         try canonicalNumber("TF_DSV41_GRAPH_BUCKET");
         s.bucket = try @import("sys").environment.read(u32, "TF_DSV41_GRAPH_BUCKET", 2048);
         s.grow = try @import("sys").environment.read(f64, "TF_DSV41_GRAPH_BUCKET_GROW", 1.25);
@@ -100,6 +102,51 @@ pub fn bucketEnd(b: u32, size: u64, limit: u64, grow: f64) u64 {
 pub const Key = struct { rows: u32, ctx: u32, part: u8 = 0 };
 
 pub const Cache = gc.Cache(Key);
+
+/// Host programs outlive their window until an LRU miss. A split window shares one program across both graphs.
+pub fn Programs(comptime Program: type) type {
+    return struct {
+        const Self = @This();
+        const Entry = struct { arena: std.heap.ArenaAllocator, program: Program, used: u64 };
+
+        entries: std.AutoArrayHashMapUnmanaged(Key, Entry) = .empty,
+        tick: u64 = 0,
+        evicted: u64 = 0,
+
+        pub fn deinit(c: *Self, gpa: std.mem.Allocator) void {
+            for (c.entries.values()) |*e| e.arena.deinit();
+            c.entries.deinit(gpa);
+        }
+
+        /// Release the oldest before allocating the replacement. No previous window may still borrow its calls.
+        pub fn lookup(c: *Self, key: Key, max: u32, name: []const u8) ?Program {
+            c.tick += 1;
+            if (c.entries.getPtr(key)) |e| {
+                e.used = c.tick;
+                return e.program;
+            }
+            while (max != 0 and c.entries.count() >= max) {
+                const entries = c.entries.values();
+                var oldest: usize = 0;
+                for (entries, 0..) |e, i| {
+                    if (e.used < entries[oldest].used) oldest = i;
+                }
+                const victim = &entries[oldest];
+                c.evicted += 1;
+                if ((c.evicted & (c.evicted - 1)) == 0)
+                    std.log.scoped(.dsv41).info("{s} programs: eviction {d} ({d} held, max {d}), {d} calls, {d} arena bytes", .{ name, c.evicted, entries.len, max, victim.program.calls.len, victim.arena.queryCapacity() });
+                victim.arena.deinit();
+                c.entries.swapRemoveAt(oldest);
+            }
+            return null;
+        }
+
+        /// Only the arena's allocations escape emission, so the arena itself can move with its entry.
+        pub fn put(c: *Self, gpa: std.mem.Allocator, key: Key, arena: std.heap.ArenaAllocator, program: Program) !void {
+            try c.entries.putNoClobber(gpa, key, .{ .arena = arena, .program = program, .used = c.tick });
+        }
+    };
+}
 
 /// The window's start for emitting a graphed program: its end lands at the bucket's end (the indexer's NK).
 pub fn emitStart(n: u32, b: u32, s: Settings, limit: u64) i64 {

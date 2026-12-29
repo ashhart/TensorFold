@@ -76,7 +76,7 @@ pub fn EngineFor(comptime Backend: type) type {
         pub const Held = struct {
             allocator: std.mem.Allocator,
             execs: []?Backend.Exec,
-            glues: []calls.Call,
+            glues: []usize, // indices in the current window, never pointers into an evictable program
             non_empty: u64,
         };
 
@@ -124,9 +124,8 @@ pub fn EngineFor(comptime Backend: type) type {
             errdefer for (execs) |maybe_ex| {
                 if (maybe_ex) |ex| self.backend.freeExec(ex);
             };
-            const glues = try self.gpa.alloc(calls.Call, plan.glues.len);
+            const glues = try self.gpa.dupe(usize, plan.glues);
             errdefer self.gpa.free(glues);
-            for (plan.glues, 0..) |gi, idx| glues[idx] = slice[gi];
 
             const last_taps = run.lastTaps(slice);
             var non_empty: u64 = 0;
@@ -159,7 +158,7 @@ pub fn EngineFor(comptime Backend: type) type {
             for (held.execs, 0..) |maybe_ex, i| {
                 if (maybe_ex) |ex| try self.backend.launchExec(ex, stream);
                 if (i < held.glues.len) {
-                    try self.backend.runGlue(&held.glues[i]);
+                    try self.backend.runGlue(&self.current[self.span[0] + held.glues[i]]);
                     self.stats.glue_runs += 1;
                 }
             }

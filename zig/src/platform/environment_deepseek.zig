@@ -35,6 +35,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_ENGRAM_GATE_TIMEOUT_S", .scope = .dsv41, .kind = .real, .max = 9223372036, .trim = " \t", .forms = "a finite number from 0 to 9223372036 (default 30)" },
             .{ .name = "TF_DSV41_ENGRAM_WAIT_S", .scope = .dsv41, .kind = .real, .max = 18446744073, .trim = " \t", .forms = "a finite number from 0 to 18446744073 (default 300)" },
             .{ .name = "TF_DSV41_GRAPHS_MAX", .scope = .dsv41, .kind = .u32, .max = 2147483647, .blank_default = false, .forms = "a whole graph-cache maximum from 0 to 2147483647 (unset: 48)" },
+            .{ .name = "TF_DSV41_PROGRAMS_MAX", .scope = .dsv41, .kind = .u32, .blank_default = false, .forms = "a whole host program limit from 0 to 4294967295 (default 0)" },
             .{ .name = "TF_DSV41_GRAPH_BUCKET", .scope = .dsv41, .kind = .u32, .min = 1, .trim = " \t\r\n", .forms = "a whole count 1..4294967295 (default 2048)" },
             .{ .name = "TF_DSV41_GRAPH_BUCKET_GROW", .scope = .dsv41, .kind = .positive_real, .min = 1, .max = 16, .blank_default = false, .forms = "a finite graph bucket growth factor from 1 to 16 (unset: 1.25)" },
             .{ .name = "TF_DSV41_GRAPH_ROWS_MAX", .scope = .dsv41, .kind = .u64, .trim = " \t\r\n", .forms = "a whole count 0..18446744073709551615 (default 64)" },

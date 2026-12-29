@@ -80,12 +80,14 @@ pub fn graphedWindow(f: *Forward, ids: []const u32) !bool {
     defer g.active = false;
     r.glue = .{ .ctx = f, .run = glueFn };
     g.current = cs;
+    defer g.current = &.{};
     const t0 = ph.nowNs();
     const fp = f.fingerprint(g);
     // TF_DSV41_ROUND_GRAPH=split: the head's graph, then the tail's, launched while the GPU runs the head
     const at = if (g.split) |rg| hooks.set.round_graph.?.splitAt(cs, rg.head) else null;
     var outcome: graphs.gc.Outcome = .replayed;
     g.piecewise.current = cs;
+    defer g.piecewise.current = &.{};
     if (at) |i| {
         g.span = .{ 0, i };
         g.piecewise.span = g.span;
@@ -151,7 +153,7 @@ pub const Graphed = struct {
     cache: graphs.Cache,
     statics: graphs.Statics,
     stages: std.ArrayList(graphs.EngramStage) = .empty,
-    programs: std.AutoHashMapUnmanaged(graphs.Key, Program) = .empty,
+    programs: graphs.Programs(Program) = .{},
     current: []const calls.Call = &.{},
     front_boundary: ?block_stage.StageBoundary = null,
     front_candidates: ?calls.Tensor = null,
@@ -231,10 +233,15 @@ pub const Graphed = struct {
         return null;
     }
 
-    /// The key's calls, emitted once (forward's arena) at the start that puts the window's end at its bucket's end.
+    /// The key's calls at the start that puts the window's end at its bucket's end.
     fn program(g: *Graphed, f: *Forward, key: graphs.Key) !Program {
-        if (g.programs.get(key)) |p| return p;
-        const a = f.arena.allocator();
+        // The previous window's front download is done before the next lookup can evict its tensors.
+        g.front_boundary = null;
+        g.front_candidates = null;
+        if (g.programs.lookup(key, g.settings.programs_max, "decode")) |p| return p;
+        var arena = std.heap.ArenaAllocator.init(g.gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
         const start = graphs.emitStart(key.rows, key.ctx, g.settings, @intCast(f.opts.limit));
         const prog: Program = if (f.front_stage) blk: {
             const sw = try block_stage.emitFront(a, f.cfg, f.widths, f.opts, key.rows, start);
@@ -242,7 +249,33 @@ pub const Graphed = struct {
         } else .{
             .calls = try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), key.rows, start, true),
         };
-        try g.programs.put(g.gpa, key, prog);
+        try g.programs.put(g.gpa, key, arena, prog);
         return prog;
     }
 };
+
+test "row mode: a failed decode replacement releases the old front tensors and leaves no partial entry" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const w = try @import("slot_drafts_fixture.zig").widths(arena.allocator());
+    const cfg: @import("config.zig").Config = .{};
+    var f = Forward.init(t.allocator, &cfg, &w, .{ .front_stage = true }, undefined, undefined);
+    defer f.arena.deinit();
+    f.front_stage = true;
+    var tracked = t.FailingAllocator.init(t.allocator, .{});
+    var g: Graphed = undefined;
+    g.gpa = tracked.allocator();
+    g.settings = .{ .programs_max = 1 };
+    g.programs = .{};
+    defer g.programs.deinit(g.gpa);
+    const p = try g.program(&f, .{ .rows = 4, .ctx = 0 });
+    g.front_boundary = p.boundary.?;
+    g.front_candidates = p.candidates.?;
+    const before = tracked.freed_bytes;
+    try t.expectError(error.InvalidBlock, g.program(&f, .{ .rows = 0, .ctx = 1 }));
+    try t.expect(tracked.freed_bytes > before);
+    try t.expect(g.front_boundary == null and g.front_candidates == null);
+    try t.expectEqual(@as(usize, 0), g.programs.entries.count());
+    try t.expectEqual(@as(u64, 1), g.programs.evicted);
+}

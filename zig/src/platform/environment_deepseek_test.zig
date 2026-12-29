@@ -55,6 +55,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_ENGRAM_GATE_TIMEOUT_S", "1" },
         .{ "TF_DSV41_ENGRAM_WAIT_S", "1" },
         .{ "TF_DSV41_GRAPHS_MAX", "1" },
+        .{ "TF_DSV41_PROGRAMS_MAX", "1" },
         .{ "TF_DSV41_GRAPH_BUCKET", "1" },
         .{ "TF_DSV41_GRAPH_BUCKET_GROW", "1" },
         .{ "TF_DSV41_GRAPH_ROWS_MAX", "1" },

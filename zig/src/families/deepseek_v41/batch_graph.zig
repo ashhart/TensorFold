@@ -30,22 +30,26 @@ pub fn body(ctx: *anyopaque, stream: cuda.Stream) anyerror!void {
     try r.window(b.current[b.span[0]..b.span[1]]);
 }
 
+pub const Program = struct { calls: []const calls.Call, taps_at: ?usize };
+
 /// The key's program: block.emit at R rows ending at the context bucket's end, in row mode.
-pub fn program(b: *Batch, key: graphs.Key, s: graphs.Settings) ![]const calls.Call {
-    if (b.programs.get(key)) |cs| return cs;
+pub fn program(b: *Batch, key: graphs.Key, s: graphs.Settings) !Program {
+    if (b.programs.lookup(key, s.programs_max, "row")) |p| return p;
     const t0 = ph.nowNs();
     defer {
         b.stats.builds += 1;
         b.stats.build_ns += ph.nowNs() - t0;
     }
     const f = b.f;
-    const a = f.arena.allocator();
+    var arena = std.heap.ArenaAllocator.init(b.gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
     const start = graphs.emitStart(key.rows, key.ctx, s, @intCast(f.opts.limit));
     const one = try block.emit(a, f.cfg, f.widths, rowOptions(f), try f.backbone(a), key.rows, start, true);
     const cs = try rowmode.transform(a, one, key.rows, .{ .slots = b.ss.n, .rmax = b.cap, .pts = f.kv.?.slot.max_pages });
-    try b.taps_at.put(b.gpa, key, run.lastTaps(cs));
-    try b.programs.put(b.gpa, key, cs);
-    return cs;
+    const prog: Program = .{ .calls = cs, .taps_at = run.lastTaps(cs) };
+    try b.programs.put(b.gpa, key, arena, prog);
+    return prog;
 }
 
 pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!void {
