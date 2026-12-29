@@ -1,5 +1,7 @@
 //! Molmo3 `config.json`: the text, vision and adapter fields a host admission reads; it does not advertise an engine.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadMolmo3Config);
 
 pub const Text = struct {
     layers: usize,
@@ -326,9 +328,7 @@ fn pointing(o: Object) !Pointing {
 
 const Object = std.json.ObjectMap;
 
-fn object(v: std.json.Value) !Object {
-    return if (v == .object) v.object else error.BadMolmo3Config;
-}
+const object = cf.object;
 
 fn field(o: Object, key: []const u8) !std.json.Value {
     return o.get(key) orelse error.BadMolmo3Config;
@@ -349,13 +349,11 @@ fn positive(v: std.json.Value) !usize {
 }
 
 fn integer(o: Object, key: []const u8) !usize {
-    return positive(try field(o, key));
+    return cf.int(usize, o, key, .{ .min = 1 });
 }
 
 fn id(o: Object, key: []const u8) !u32 {
-    const v = try field(o, key);
-    if (v != .integer) return error.BadMolmo3Config;
-    return std.math.cast(u32, v.integer) orelse error.BadMolmo3Config;
+    return cf.int(u32, o, key, .{});
 }
 
 /// A two-item integer array; items may be 0 when `floor` is 0 (layer indices).
@@ -385,9 +383,6 @@ fn boolean(o: Object, key: []const u8, expected: bool) !void {
 }
 
 fn number(o: Object, key: []const u8) !f64 {
-    return switch (try field(o, key)) {
-        .integer => |i| if (i > 0) @floatFromInt(i) else error.BadMolmo3Config,
-        .float => |f| if (std.math.isFinite(f) and f > 0) f else error.BadMolmo3Config,
-        else => error.BadMolmo3Config,
-    };
+    const n = try cf.floatField(o, key);
+    return if (std.math.isFinite(n) and n > 0) n else error.BadMolmo3Config;
 }

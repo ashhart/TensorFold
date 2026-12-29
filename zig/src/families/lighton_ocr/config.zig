@@ -1,5 +1,7 @@
 //! LightOnOCR-3-1B admission: the legacy Mistral3 wrapper around a Qwen3 decoder and Pixtral encoder.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadLightOnConfig);
 const Allocator = std.mem.Allocator;
 const Object = std.json.ObjectMap;
 
@@ -145,29 +147,16 @@ pub const Config = struct {
     }
 };
 
-fn object(value: std.json.Value) Error!Object {
-    return if (value == .object) value.object else error.BadLightOnConfig;
-}
+const object = cf.object;
+const text = cf.string;
 
 fn integer(o: Object, key: []const u8) Error!u32 {
-    const value = o.get(key) orelse return error.BadLightOnConfig;
-    if (value != .integer or value.integer <= 0 or value.integer > std.math.maxInt(u32)) return error.BadLightOnConfig;
-    return @intCast(value.integer);
+    return cf.int(u32, o, key, fields.positive_u32);
 }
 
 fn number(o: Object, key: []const u8) Error!f64 {
-    const value = o.get(key) orelse return error.BadLightOnConfig;
-    const n: f64 = switch (value) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.BadLightOnConfig,
-    };
+    const n = try cf.floatField(o, key);
     return if (std.math.isFinite(n)) n else error.BadLightOnConfig;
-}
-
-fn text(o: Object, key: []const u8) Error![]const u8 {
-    const value = o.get(key) orelse return error.BadLightOnConfig;
-    return if (value == .string) value.string else error.BadLightOnConfig;
 }
 
 fn expectText(o: Object, key: []const u8, expected: []const u8) Error!void {
@@ -179,9 +168,7 @@ fn optionalText(o: Object, key: []const u8, expected: []const u8) Error!void {
 }
 
 fn expectBool(o: Object, key: []const u8, expected: bool) Error!void {
-    const value = o.get(key) orelse return error.BadLightOnConfig;
-    if (value != .bool) return error.BadLightOnConfig;
-    if (value.bool != expected) return error.UnsupportedLightOnConfig;
+    if (try cf.flag(o, key) != expected) return error.UnsupportedLightOnConfig;
 }
 
 fn optionalBool(o: Object, key: []const u8, expected: bool) Error!void {
