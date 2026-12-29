@@ -3,7 +3,8 @@ const std = @import("std");
 const t = std.testing;
 const family = @import("qwen4").family;
 const C = @import("cuda");
-const utq = @import("core").utq;
+const core = @import("core");
+const utq = core.utq;
 const uc = C.utq.Backend(utq);
 const Store = C.utq_store.Store(utq);
 const a = t.allocator;
@@ -135,8 +136,8 @@ test "CUDA UTQ optional Qwen4 checkpoint opens and every packed header resolves"
             aux += 1;
         }
     }
-    const bytes = try cp.deviceTrellisBytes() + try family.utq_serve.scratchBytes(&c, 2048);
-    try t.expectEqual(bytes, try family.utq_serve.gpuBytes(a, io, dir, &c, 2048, &p));
+    const bytes = try Store.deviceBytes(&cp) + try family.utq_serve.scratchBytes(&c, 2048);
+    try t.expectEqual(bytes, try family.cuda_gpu.Gpu(C).UtqWeights.planBytes(a, io, dir, &cp, &c, 2048));
     const plan = try family.native_admission.Plan.make(&c, .cuda, placed.device + bytes, .{ .capacity = 4096, .prefill_window = 2048, .budget = std.math.maxInt(u64) }, &p);
     try t.expectEqual(2048, plan.rows);
     try t.expect(aux > 0 and plan.device >= placed.device + bytes);
@@ -526,5 +527,60 @@ test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per p
     c.hidden = 2048;
     c.intermediate = 512;
     c.vocab = 512;
+    c.streams = 4;
     try checkLaunches(&store, &c, &cp);
+    try t.expectEqual(@as(usize, try Store.deviceBytes(&cp)), try family.cuda_gpu.Gpu(C).UtqWeights.planBytes(a, std.testing.io, ".", &cp, &c, 0));
+    // Zero pair_mask fails closed instead of silently skipping expert launches.
+    {
+        var d: C.Driver = undefined;
+        d.api.cuModuleGetFunction = Mock.symbol;
+        d.api.cuLaunchKernel = Mock.launch;
+        const mod: C.Module = .{ .d = &d, .handle = null };
+        const stream = C.Stream.borrowed(&d, null);
+        const layout = try family.utq_serve.servingLayout(16, c.top_k, c.hidden, c.intermediate, c.vocab);
+        var zero_store = try Store.dryRun(a, &cp);
+        defer zero_store.deinit();
+        zero_store.weights.getPtr(names[0]).?.weight.pair_mask = 0;
+        var u: family.cuda_gpu.Gpu(C).UtqWeights = .{
+            .ranked = try mod.function("q4_route_ranked"),
+            .mix = try mod.function("utq_qwen4_mix"),
+            .store = zero_store,
+            .kernels = try uc.Kernels.fromModule(&d, mod),
+            .x_rot = Mock.buffer(&d, 0x10000000, layout.x_rot_bytes),
+            .partial = Mock.buffer(&d, 0x20000000, layout.part_bytes),
+            .gate_buf = Mock.buffer(&d, 0x30000000, layout.gate_up_bytes),
+            .up_buf = Mock.buffer(&d, 0x40000000, layout.gate_up_bytes),
+            .inter_buf = Mock.buffer(&d, 0x50000000, layout.inter_bytes),
+            .slot_out = Mock.buffer(&d, 0x60000000, layout.slot_out_bytes),
+            .max_rows = 16,
+            .hidden = c.hidden,
+            .intermediate = c.intermediate,
+        };
+        const x = Mock.tensor(&d, 1, c.hidden, .bf16);
+        try t.expectError(error.InvalidUtqDispatch, u.routedExperts(stream, 0, x, Mock.tensor(&d, 1, c.experts, .bf16), Mock.tensor(&d, 1, 1, .bf16), x, Mock.tensor(&d, 1, c.top_k, .i32), Mock.tensor(&d, 1, c.top_k, .bf16), x));
+    }
+    if (comptime @hasDecl(core, "utq_metal")) {
+        const um = core.utq_metal;
+        const Stub = struct {
+            pub const Buffer = void;
+            pub const Device = void;
+            pub const Library = void;
+            pub const Pipeline = void;
+            pub const MappedFile = void;
+            pub const ComputeEncoder = void;
+            pub const ResourceOptions = struct {
+                pub const shared: u32 = 0;
+                pub const private: u32 = 0;
+            };
+        };
+        const MW = family.metal_utq_weights.Weights(Stub, um, utq);
+        try t.expectEqual(3 * c.experts * @sizeOf(um.moe.ExpertDesc), try MW.expertMetaBytes(&cp, &c));
+        const k_max = try MW.maxDenseK(&cp);
+        try t.expectEqual(@as(usize, 2048), k_max);
+        const shape: um.moe.Shape = .{ .experts = c.experts, .top_k = c.top_k, .hidden = c.hidden, .inter = c.intermediate };
+        const want_scratch = @max(try um.dense.rotBytes(k_max, 16), (try um.moe.Scratch.init(shape, 16)).total) +
+            family.metal_utq_fused.boundary_rows * c.wide() * 2 +
+            MW.few_rows * c.top_k * (c.intermediate + c.hidden) * 2;
+        try t.expectEqual(want_scratch, try MW.scratchBytesForK(&c, k_max, 16));
+    }
 }

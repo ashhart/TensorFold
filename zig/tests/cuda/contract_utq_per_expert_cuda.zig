@@ -11,12 +11,15 @@ const uc = cuda.utq.Backend(utq);
 
 const Pair = struct { cb: utq.CodebookId, bpw_x2: u8 };
 
-const mixed_pairs = [5]Pair{
+const mixed_pairs = [7]Pair{
     .{ .cb = .gauss128_i8, .bpw_x2 = 3 },
     .{ .cb = .gauss1024_i8, .bpw_x2 = 8 },
     .{ .cb = .gauss512_i8, .bpw_x2 = 9 },
     .{ .cb = .gauss128_i8, .bpw_x2 = 6 },
     .{ .cb = .gauss1024_i8, .bpw_x2 = 10 },
+    // Shared pairs at distinct offsets (production shape: many experts per rate/codebook pair).
+    .{ .cb = .gauss1024_i8, .bpw_x2 = 8 },
+    .{ .cb = .gauss128_i8, .bpw_x2 = 3 },
 };
 
 const decode_shapes = [_]c.Shape{
@@ -56,12 +59,12 @@ pub const PerExpertCpuRefCase = struct {
     mag_f64: []f64 = &.{},
     words_ptr: u64 = 0,
     scales_ptr: u64 = 0,
-    bad_scales_ptr: u64 = 0,
     x_ptr: u64 = 0,
     eids_ptr: u64 = 0,
     tiles_ptr: u64 = 0,
     e_rate_cb_ptr: u64 = 0,
     e_word_off_ptr: u64 = 0,
+    bad_word_off_ptr: u64 = 0,
     part_ptr: u64 = 0,
     out_ptr: u64 = 0,
 
@@ -102,11 +105,14 @@ pub const PerExpertCpuRefCase = struct {
         self.rig.reset();
         self.shape = shape;
 
-        const num_experts = shape.rows;
+        const k_distinct = shape.rows;
+        // Include 1 routed expert sharing a pair at a distinct offset + 1 unrouted expert.
+        const num_experts = k_distinct + 2;
+        const routed_experts = k_distinct + 1;
         const slots_per_exp: usize = 2;
-        const slots = num_experts * slots_per_exp;
+        const slots = routed_experts * slots_per_exp;
         self.slots = @intCast(slots);
-        self.n_tiles = @intCast(num_experts);
+        self.n_tiles = @intCast(routed_experts);
         self.split_k = if (self.mode == .decode)
             (if (shape.k >= 512) 4 else if (shape.k >= 256) 2 else 1)
         else
@@ -117,13 +123,20 @@ pub const PerExpertCpuRefCase = struct {
 
         const n_rt = shape.n / 32;
         const n_cb = shape.k / 8;
-        var e_word_off: [5]u64 = @splat(0);
-        var e_rate_cb: [5]u8 = @splat(0);
+        var pairs: [7]Pair = undefined;
+        for (0..k_distinct) |e| pairs[e] = mixed_pairs[e];
+        pairs[k_distinct] = mixed_pairs[1]; // shared pair at distinct offset
+        pairs[k_distinct + 1] = mixed_pairs[0]; // unrouted expert
+        var e_word_off: [7]u64 = @splat(0);
+        var bad_word_off: [7]u64 = @splat(0);
+        var e_rate_cb: [7]u8 = @splat(0);
         var total_words: usize = 0;
         var mask: u32 = 0;
+        const stride0: u64 = n_rt * n_cb * utq.format.tileWords(pairs[0].bpw_x2);
         for (0..num_experts) |e| {
-            const p = mixed_pairs[e];
+            const p = pairs[e];
             e_word_off[e] = total_words;
+            bad_word_off[e] = @as(u64, e) * stride0; // planted uniform-stride offset bug
             e_rate_cb[e] = (@as(u8, @backingInt(p.cb)) << 4) | p.bpw_x2;
             const bit = utq.plan.pairBit(p.cb, p.bpw_x2).?;
             mask |= @as(u32, 1) << bit;
@@ -135,16 +148,19 @@ pub const PerExpertCpuRefCase = struct {
         defer a.free(words);
         const scales = try a.alloc(f32, num_experts * shape.n);
         defer a.free(scales);
-        const bad_scales = try a.alloc(f32, num_experts * shape.n);
-        defer a.free(bad_scales);
         const x = try a.alloc(u16, slots * shape.k);
         defer a.free(x);
         const eids = try a.alloc(u32, slots);
         defer a.free(eids);
-        var tiles: [5]uc.ExpertTile = undefined;
-        for (0..num_experts) |e| {
-            tiles[e] = .{ .expert = @intCast(e), .m_start = @intCast(e * slots_per_exp), .m_cnt = @intCast(slots_per_exp), .pad = 0 };
-            for (0..slots_per_exp) |s| eids[e * slots_per_exp + s] = @intCast(e);
+        var tiles: [7]uc.ExpertTile = undefined;
+        // Interleave expert IDs in decode; reverse tile order in prefill; leave last expert unrouted.
+        for (0..routed_experts) |t_i| {
+            const e = routed_experts - 1 - t_i;
+            tiles[t_i] = .{ .expert = @intCast(e), .m_start = @intCast(t_i * slots_per_exp), .m_cnt = @intCast(slots_per_exp), .pad = 0 };
+            for (0..slots_per_exp) |s| {
+                const slot = if (self.mode == .decode) (s * routed_experts + t_i) else (t_i * slots_per_exp + s);
+                eids[slot] = @intCast(e);
+            }
         }
 
         if (fill == .nonfinite) {
@@ -170,12 +186,11 @@ pub const PerExpertCpuRefCase = struct {
             for (scales) |*v| v.* = 0.02 + r.float(f32) * 0.04;
             for (x) |*v| v.* = c.toBf16((r.float(f32) - 0.5) * 1.5);
         }
-        for (bad_scales, scales) |*b, s| b.* = s * 1.25;
 
         const w_f64 = try a.alloc(f64, num_experts * shape.n * shape.k);
         defer a.free(w_f64);
         for (0..num_experts) |e| {
-            const p = mixed_pairs[e];
+            const p = pairs[e];
             const nw = utq.format.tileWords(p.bpw_x2);
             const lut = utq.luts.slice(p.cb);
             const base_w: usize = @intCast(e_word_off[e]);
@@ -216,19 +231,19 @@ pub const PerExpertCpuRefCase = struct {
 
         self.words_ptr = try self.rig.input(std.mem.sliceAsBytes(words));
         self.scales_ptr = try self.rig.input(std.mem.sliceAsBytes(scales));
-        self.bad_scales_ptr = try self.rig.input(std.mem.sliceAsBytes(bad_scales));
         self.x_ptr = try self.rig.input(std.mem.sliceAsBytes(x));
         self.eids_ptr = try self.rig.input(std.mem.sliceAsBytes(eids));
-        self.tiles_ptr = try self.rig.input(std.mem.sliceAsBytes(tiles[0..num_experts]));
+        self.tiles_ptr = try self.rig.input(std.mem.sliceAsBytes(tiles[0..routed_experts]));
         self.e_rate_cb_ptr = try self.rig.input(e_rate_cb[0..num_experts]);
         self.e_word_off_ptr = try self.rig.input(std.mem.sliceAsBytes(e_word_off[0..num_experts]));
+        self.bad_word_off_ptr = try self.rig.input(std.mem.sliceAsBytes(bad_word_off[0..num_experts]));
         self.part_ptr = try self.rig.scratch(@max(self.split_k * slots * shape.n * @sizeOf(f32), 64));
         self.out_ptr = try self.rig.output(slots * shape.n * @sizeOf(f32));
         return true;
     }
 
     pub fn run(self: *PerExpertCpuRefCase) !void {
-        const sc = if (self.control) self.bad_scales_ptr else self.scales_ptr;
+        const w_off = if (self.control) self.bad_word_off_ptr else self.e_word_off_ptr;
         const n: u32 = @intCast(self.shape.n);
         const k: u32 = @intCast(self.shape.k);
         const dst = if (self.mode == .decode and self.split_k > 1) self.part_ptr else self.out_ptr;
@@ -242,7 +257,7 @@ pub const PerExpertCpuRefCase = struct {
                     pair.cb,
                     pair.bpw_x2,
                     self.words_ptr,
-                    sc,
+                    self.scales_ptr,
                     self.x_ptr,
                     self.eids_ptr,
                     dst,
@@ -253,7 +268,7 @@ pub const PerExpertCpuRefCase = struct {
                     1,
                     self.split_k,
                     self.e_rate_cb_ptr,
-                    self.e_word_off_ptr,
+                    w_off,
                 );
             } else {
                 try self.kernels.launchPrefillBf16(
@@ -261,7 +276,7 @@ pub const PerExpertCpuRefCase = struct {
                     pair.cb,
                     pair.bpw_x2,
                     self.words_ptr,
-                    sc,
+                    self.scales_ptr,
                     self.x_ptr,
                     self.tiles_ptr,
                     self.out_ptr,
@@ -272,13 +287,13 @@ pub const PerExpertCpuRefCase = struct {
                     0,
                     0,
                     self.e_rate_cb_ptr,
-                    self.e_word_off_ptr,
+                    w_off,
                 );
             }
         }
         if (self.mode == .decode and self.split_k > 1) {
             var args: cuda.Args = .{};
-            inline for (.{ self.part_ptr, sc, self.eids_ptr, self.out_ptr, n, self.slots, @as(u32, 1), self.split_k }) |v| args.add(v);
+            inline for (.{ self.part_ptr, self.scales_ptr, self.eids_ptr, self.out_ptr, n, self.slots, @as(u32, 1), self.split_k }) |v| args.add(v);
             try cuda.launch.launch(self.kernels.splitk_reduce, .{ .grid = .{ .x = (n + 255) / 256, .z = self.slots }, .block = .{ .x = 256 } }, self.rig.s, &args);
         }
         try self.rig.s.synchronize();

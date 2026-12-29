@@ -45,6 +45,56 @@ pub fn Weights(comptime M: type, comptime U: type, comptime utq: type) type {
         max_rows: usize,
         in_verify: bool = false,
 
+        /// Exact Metal `ExpertDesc` table bytes matching `load` (`2*experts` for ragged gate/up, `experts` for down).
+        pub fn expertMetaBytes(cp: *const utq.plan.CheckpointPlan, c: *const cfg.Config) !usize {
+            var total_descs: usize = 0;
+            var name_buf: [96]u8 = undefined;
+            for (0..c.layers) |i| {
+                const gw = cp.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.gate_proj", .{i}));
+                const uw = cp.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.up_proj", .{i}));
+                const dw = cp.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.down_proj", .{i}));
+                if ((if (gw) |e| e.rate == .per_expert else false) or (if (uw) |e| e.rate == .per_expert else false))
+                    total_descs = try std.math.add(usize, total_descs, try std.math.mul(usize, 2, c.experts));
+                if (if (dw) |e| e.rate == .per_expert else false)
+                    total_descs = try std.math.add(usize, total_descs, c.experts);
+            }
+            return std.math.mul(usize, total_descs, @sizeOf(U.moe.ExpertDesc));
+        }
+
+        pub fn maxDenseK(cp: *const utq.plan.CheckpointPlan) !usize {
+            var k_max: usize = 0;
+            for (cp.trellis.values()) |e| {
+                if (e.kind == .embedding or e.experts > 1) continue;
+                k_max = @max(k_max, try std.math.mul(usize, e.n_cb, utq.format.tile_cols));
+            }
+            return k_max;
+        }
+
+        const ScratchSizes = struct { need: usize, normed: usize, few: usize };
+
+        fn scratchSizes(c: *const cfg.Config, k_max: usize, rows: usize) !ScratchSizes {
+            const shape: U.moe.Shape = .{ .experts = c.experts, .top_k = c.top_k, .hidden = c.hidden, .inter = c.intermediate };
+            const need = @max(try U.dense.rotBytes(k_max, rows), (try U.moe.Scratch.init(shape, rows)).total);
+            const normed = try std.math.mul(usize, try std.math.mul(usize, @import("metal_utq_fused.zig").boundary_rows, c.wide()), 2);
+            const few = try std.math.mul(usize, try std.math.mul(usize, few_rows, c.top_k), try std.math.mul(usize, try std.math.add(usize, c.intermediate, c.hidden), 2));
+            return .{ .need = need, .normed = normed, .few = few };
+        }
+
+        /// Exact Metal UTQ scratch bytes (`scratch + normed + few`) using the same helpers as `load`.
+        pub fn scratchBytesForK(c: *const cfg.Config, k_max: usize, rows: usize) !usize {
+            if (rows == 0) return 0;
+            const s = try scratchSizes(c, k_max, rows);
+            return std.math.add(usize, try std.math.add(usize, s.need, s.normed), s.few);
+        }
+
+        /// Exact Metal UTQ GPU buffer bytes (`store + expert_meta + scratch`) matching `load`.
+        pub fn planBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, cp: *const utq.plan.CheckpointPlan, c: *const cfg.Config, rows: usize) !usize {
+            const store_bytes = try U.store.planBytes(a, io, dir, cp);
+            const meta_bytes = try expertMetaBytes(cp, c);
+            const scratch_bytes = try scratchBytesForK(c, try maxDenseK(cp), rows);
+            return std.math.add(usize, try std.math.add(usize, store_bytes, meta_bytes), scratch_bytes);
+        }
+
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, device: M.Device, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !Self {
             try @import("moe_quant.zig").geometry(c);
             var cp = utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false }) catch return p.reject("UTQ checkpoint plan failed");
@@ -113,13 +163,13 @@ pub fn Weights(comptime M: type, comptime U: type, comptime utq: type) type {
                 if (l.*) |own| try moe.prepare(device, own);
             }
             const shape: U.moe.Shape = .{ .experts = c.experts, .top_k = c.top_k, .hidden = c.hidden, .inter = c.intermediate };
-            const need = @max(try U.dense.rotBytes(k_max, rows), (try U.moe.Scratch.init(shape, rows)).total);
-            const scratch = try device.buffer(need, M.ResourceOptions.private);
+            const s = try scratchSizes(c, k_max, rows);
+            const scratch = try device.buffer(s.need, M.ResourceOptions.private);
             errdefer scratch.deinit();
-            const normed = try device.buffer(@import("metal_utq_fused.zig").boundary_rows * c.wide() * 2, M.ResourceOptions.private);
+            const normed = try device.buffer(s.normed, M.ResourceOptions.private);
             errdefer normed.deinit();
-            const few = try device.buffer(few_rows * c.top_k * (c.intermediate + c.hidden) * 2, M.ResourceOptions.private);
-            std.log.info("qwen4 metal: UTQ trellis {d} tensors, {d} dense codes, {d} zero-copy shards, {d} MiB scratch", .{ store.weights.count(), dense.entries.items.len, store.zero_copy_shards, need >> 20 });
+            const few = try device.buffer(s.few, M.ResourceOptions.private);
+            std.log.info("qwen4 metal: UTQ trellis {d} tensors, {d} dense codes, {d} zero-copy shards, {d} MiB scratch", .{ store.weights.count(), dense.entries.items.len, store.zero_copy_shards, s.need >> 20 });
             return .{ .a = a, .store = store, .dense = dense, .moe = moe, .fused = fused, .route = route, .mix = mix, .layers = layers, .shared = shared, .expert_meta = expert_meta, .normed = normed, .few = few, .shape = shape, .scratch = scratch, .max_rows = rows };
         }
 
