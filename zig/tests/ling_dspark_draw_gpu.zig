@@ -22,17 +22,18 @@ const Rig = struct {
 
     fn init() !Rig {
         const device = try mtl.Device.init();
+        errdefer device.deinit();
+        const queue = try device.queue();
+        errdefer queue.deinit();
         const target = try mtl.Library.fromSource(device, ling.sources.nemotron_sample, mtl.CompileOptions.mlx());
         defer target.deinit();
         const drafter = try mtl.Library.fromSource(device, ling.sources.dspark, .{ .math_functions = .precise });
         defer drafter.deinit();
-        return .{
-            .device = device,
-            .queue = try device.queue(),
-            .target = try mtl.Pipeline.init(device, target, "tf_sample_full", false),
-            .row_pipe = try mtl.Pipeline.init(device, drafter, "tf_ling_dspark_markov_row", false),
-            .sampler = try draw.Sampler.load(device),
-        };
+        const full = try mtl.Pipeline.init(device, target, "tf_sample_full", false);
+        errdefer full.deinit();
+        const row_pipe = try mtl.Pipeline.init(device, drafter, "tf_ling_dspark_markov_row", false);
+        errdefer row_pipe.deinit();
+        return .{ .device = device, .queue = queue, .target = full, .row_pipe = row_pipe, .sampler = try draw.Sampler.load(device) };
     }
 
     fn deinit(r: Rig) void {
@@ -43,22 +44,30 @@ const Rig = struct {
     }
 };
 
+/// Writes a row's special values over its random ones.
+const Plant = *const fn ([]u16) void;
+
 /// Draws one block with the drafter at `from` and the target at `at` over the same logits; returns the equal rows.
-fn block(rig: Rig, vocab: u32, s: Sampling, from: u64, at: u32, markov: bool) !u32 {
+fn block(rig: Rig, vocab: u32, s: Sampling, from: u64, at: u32, markov: bool, plant: ?Plant) !u32 {
     const a = std.testing.allocator;
     const v_n: usize = vocab;
     var b: [8]mtl.Buffer = undefined;
-    for (&b, [_]usize{ depth * v_n * 2, v_n * rank * 2, v_n * rank * 2, (depth + 1) * 4, v_n * 2, depth * 4, draw.top_bytes, draw.top_bytes }) |*x, len| x.* = try rig.device.buffer(len, mtl.ResourceOptions.shared);
-    defer for (b) |x| x.deinit();
+    var made: usize = 0;
+    defer for (b[0..made]) |x| x.deinit();
+    for (&b, [_]usize{ depth * v_n * 2, v_n * rank * 2, v_n * rank * 2, (depth + 1) * 4, v_n * 2, depth * 4, draw.top_bytes, draw.top_bytes }) |*x, len| {
+        x.* = try rig.device.buffer(len, mtl.ResourceOptions.shared);
+        made += 1;
+    }
     const logits, const w1, const w2, const seq, const row, const tokens, const top_keys, const top_ids = b;
     var prng = std.Random.DefaultPrng.init(s.seed ^ from);
     const rng = prng.random();
     for (logits.slice(u16, depth * v_n)) |*x| x.* = bf16(@as(f32, @floatFromInt(rng.intRangeAtMost(i32, -80, 80))) / 8);
+    if (plant) |f| for (0..depth) |i| f(logits.slice(u16, depth * v_n)[i * v_n ..][0..v_n]);
     // eighths and quarters: the Markov sum is exact in float whatever order it is added in
     for ([_]mtl.Buffer{ w1, w2 }) |w| for (w.slice(u16, v_n * rank)) |*x| {
         x.* = if (markov) bf16(@as(f32, @floatFromInt(rng.intRangeAtMost(i32, -2, 2))) / 8) else 0;
     };
-    seq.slice(u32, 1)[0] = 7;
+    seq.slice(u32, 1)[0] = @min(7, vocab - 1);
 
     var seeds: [2 * depth]u32 = undefined;
     var positions: [depth]u32 = undefined;
@@ -137,10 +146,10 @@ test "with the target's logits every sampled draft is the target's token, and on
     const rig = try Rig.init();
     defer rig.deinit();
     for ([_]u32{ 1000, 4099, 157_184 }) |vocab| for (rules) |s| {
-        try std.testing.expectEqual(@as(u32, depth), try block(rig, vocab, s, 170_000, 170_000, false));
+        try std.testing.expectEqual(@as(u32, depth), try block(rig, vocab, s, 170_000, 170_000, false, null));
     };
     var same: u32 = 0;
-    for (0..8) |i| same += try block(rig, 4099, rules[1], 5000 + 50 * i, @intCast(5001 + 50 * i), false);
+    for (0..8) |i| same += try block(rig, 4099, rules[1], 5000 + 50 * i, @intCast(5001 + 50 * i), false, null);
     try std.testing.expect(same < 4);
 }
 
@@ -150,6 +159,99 @@ test "a chain's Markov rows and draws are the host's" {
     const rig = try Rig.init();
     defer rig.deinit();
     for ([_]u32{ 1000, 4099 }) |vocab| for (rules) |s| {
-        _ = try block(rig, vocab, s, 31, 31, true);
+        _ = try block(rig, vocab, s, 31, 31, true, null);
     };
+}
+
+const nan: u16 = 0x7FC0;
+const inf: u16 = 0x7F80;
+const minus: u16 = 0x8000;
+
+const plants = struct {
+    pub fn oneNan(x: []u16) void {
+        x[0] = nan;
+    }
+    pub fn lateNans(x: []u16) void {
+        for (0..3) |i| x[x.len - 1 - i * (x.len / 4)] = nan;
+    }
+    pub fn hundredNans(x: []u16) void {
+        for (x[0..@min(100, x.len - 1)]) |*v| v.* = nan;
+    }
+    pub fn onlyNans(x: []u16) void {
+        @memset(x, nan);
+    }
+    pub fn negativeNans(x: []u16) void {
+        @memset(x[1..], nan | minus);
+    }
+    pub fn bothNans(x: []u16) void {
+        x[0] = nan | minus;
+        x[x.len / 2] = nan;
+    }
+    pub fn nanOverFewNear(x: []u16) void {
+        @memset(x, bf16(-100));
+        x[0] = nan;
+        for (x[1..@min(12, x.len)], 0..) |*v, i| v.* = bf16(-@as(f32, @floatFromInt(i)) / 4);
+    }
+    pub fn oneInf(x: []u16) void {
+        x[x.len / 2] = inf;
+    }
+    pub fn infs(x: []u16) void {
+        x[0] = inf | minus;
+        x[1] = inf;
+        x[x.len - 1] = inf;
+    }
+    pub fn nanAndInf(x: []u16) void {
+        x[0] = nan;
+        x[x.len - 1] = inf;
+    }
+    pub fn onlyMinusInf(x: []u16) void {
+        @memset(x, inf | minus);
+    }
+    pub fn nanOverMinusInf(x: []u16) void {
+        @memset(x, inf | minus);
+        x[1] = nan;
+    }
+    pub fn zeros(x: []u16) void {
+        for (x, 0..) |*v, i| v.* = if (i % 3 == 1) 0 else minus;
+    }
+};
+
+test "rows with NaN, infinities or signed zeros draw the target's token on both ways" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const rig = try Rig.init();
+    defer rig.deinit();
+    const more = [_]Sampling{
+        .{ .temperature = 1.0, .top_p = 1.0, .top_k = 2, .seed = 8 },
+        .{ .temperature = 0.7, .top_p = 0.5, .top_k = 2, .seed = 9 },
+        .{ .temperature = 1.0, .top_p = 0.3, .top_k = 40, .seed = 10 },
+    };
+    const names = @typeInfo(plants).@"struct".decl_names;
+    try std.testing.expectEqual(13, names.len);
+    inline for (names) |name| {
+        for ([_]u32{ 3, 1000, 4099 }) |vocab| for (rules ++ more) |s| {
+            const same = try block(rig, vocab, s, 900, 900, false, @field(plants, name));
+            if (same != depth) std.debug.print("{s}, vocabulary {d}, top_k {d}, top_p {d}: {d}/{d}\n", .{ name, vocab, s.top_k, s.top_p, same, depth });
+            try std.testing.expectEqual(@as(u32, depth), same);
+        };
+    }
+}
+
+fn reviewNan(x: []u16) void {
+    x[0..3].* = .{ nan, bf16(1), bf16(-1) };
+}
+
+fn reviewZeros(x: []u16) void {
+    x[0..3].* = .{ minus, 0, bf16(-1) };
+}
+
+test "a Markov row of zeros keeps -0 below +0, and a NaN never hides the largest number" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const rig = try Rig.init();
+    defer rig.deinit();
+    for ([_]Plant{ reviewNan, reviewZeros }, [_]u32{ 2, 1 }) |f, top_k| {
+        const s: Sampling = .{ .temperature = 1.0, .top_p = 1.0, .top_k = top_k, .seed = 11 };
+        try std.testing.expectEqual(@as(u32, depth), try block(rig, 3, s, 40, 40, false, f));
+    }
 }
