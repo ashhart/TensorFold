@@ -463,6 +463,7 @@ pub fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) !void {
             try m.flushPendingCommit();
             break :blk null;
         } else null;
+        rec.high = @max(rec.high, @min(m.state.limits.max_ctx, mtp_start + sync_rows + window));
         const out = try growDynamicTree(&m.graph.model, m.k, &m.state, &m.scratch, m.queue, slot, sync_rows, mtp_start, cfg, pc);
         rec.mtp_pos = mtp_start + sync_rows;
         rec.held_count = out.count;
@@ -508,6 +509,7 @@ pub fn verifyTree(m: *Metal, w: be.Window, o: be.Verified) !void {
     if (rows == 0 or rows > window or parents.len != rows) return error.NemochonkWindow;
     if (o.sampled.len != rows or o.drafts.len != rows - 1 or w.positions.len != rows) return error.NemochonkWindow;
     if (w.held > rec.held_count) return error.TooFewDrafts;
+    rec.high = @max(rec.high, m.state.streams[slot].pos + @as(u32, @intCast(rows)));
 
     var toks: [window]u32 = undefined;
     toks[0] = w.pending;

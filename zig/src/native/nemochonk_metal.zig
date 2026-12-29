@@ -214,8 +214,9 @@ const Host = struct {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         const m = h.metal.?;
         if (h.dflash2 != null and snap.at > 0 and snap.df2 == null and stream.drafts) return error.SnapshotIncompatible;
-        const slot = m.find(stream) catch try m.acquire(stream);
+        const slot = m.find(stream) catch try m.acquireCold(stream);
         try family.snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot));
+        m.slots[slot].high = @max(m.slots[slot].high, snap.at);
         if (h.dflash2) |d| {
             if (snap.at > 0) {
                 if (snap.df2) |*df2| {
@@ -242,14 +243,22 @@ const Host = struct {
         return snap.charge();
     }
 
+    fn idleRoom(ptr: *anyopaque) ?u64 {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        const store = &h.cache.?;
+        return if (store.hold or store.confidential_keep or store.most == 0) null else store.room();
+    }
+
     fn snapSpare(ptr: *anyopaque) u64 {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        return h.snap_pool.spare();
+        return h.snap_pool.spare() + h.metal.?.idleBytes();
     }
 
     fn snapTrim(ptr: *anyopaque, room: u64) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        h.snap_pool.trim(h.a, @intCast(@min(room, std.math.maxInt(usize))));
+        const m = h.metal.?;
+        h.snap_pool.trim(h.a, @intCast(@min(room -| m.idleBytes(), std.math.maxInt(usize))));
+        m.trimIdle(room -| h.snap_pool.spare());
     }
 
     fn snapReuses(ptr: *anyopaque, at: u32) bool {
@@ -258,7 +267,7 @@ const Host = struct {
         const store = &h.cache.?;
         const promised = if (store.reservation_guard) |g| g.promised.bytes else 0;
         const want = family.snapshot.blobBytes(&h.graph.?.c, at, m.use_mtp);
-        return h.snap_pool.fitsSave(want, want, snapBytes(ptr, at) - want, store.budget -| promised -| store.held);
+        return h.snap_pool.fitsSave(want, want, snapBytes(ptr, at) - want, store.budget -| promised -| store.held -| m.idleBytes());
     }
 };
 
@@ -468,6 +477,7 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         );
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
+        if (!use_dflash2) m.idle_room = .{ .ctx = h, .bytes = Host.idleRoom };
         h.host.?.info_.prompt_cache_capacity = .{
             .budget_bytes = cache,
             .minimum_state_bytes = Host.snapBytes(h, 1),

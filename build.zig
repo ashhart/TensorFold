@@ -81,7 +81,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/boot_profile_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/mode_sampling_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/qwen35_cache_host.zig").tests(b);
-    @import("zig/build/residency_host.zig").steps(b);
+    @import("zig/build/residency_host.zig").steps(b, selected_optimize orelse .Debug);
     @import("zig/build/tokenizer_host.zig").steps(b);
     @import("zig/build/cluster_host.zig").steps(b, selected_optimize orelse .debug);
     @import("zig/build/oecp_cxl_host.zig").steps(b, selected_optimize orelse .debug);
