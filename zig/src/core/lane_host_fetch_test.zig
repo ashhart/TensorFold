@@ -453,7 +453,7 @@ fn evictionRun(cancelled: bool) !void {
         .floor = 0,
         .daily = 1 << 30,
         .spill = .evicted,
-        .eviction = .{ .load = evictionLoad },
+        .eviction = .{ .load = evictionLoad, .wait_lock = true },
     });
     defer rows.deinit();
     defer store.deinit();
