@@ -1,4 +1,4 @@
-The CUDA test runner of 3977f8fd9611756c03bd718de486fef4a0f57100 on one GB10 (sm_121),
+The CUDA test runner of 178cc1bb0aabd291fef9e62f2511828449894011 on one GB10 (sm_121),
 built by `zig build compile-cuda-tests -Dsm=121 -Dnvcc=<nvcc 13.0.88>` with Zig 0.17.0. Each command below ran as
 `tf-cuda-test <command>`. FAIL lines in front of a CONTROL line are planted faults, which must fail.
 
