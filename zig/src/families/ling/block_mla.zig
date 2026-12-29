@@ -89,7 +89,7 @@ pub fn block(o: Ops, b: *const state.Buffers, a: weights.Mla, ab: graph.Absorb, 
             } else {
                 try ops.rope(&o.m.ling, o.s, qi, sg.rows, idx_h, rp, g.freq, 1);
             }
-            try o.csaUpdateKeys(b.csa_wk + r * idx_d * 2, if (idx.wk_gate != null) b.csa_wkg + r * idx_d * 2 else 0, idx.wk_gate_ape, idx.k_norm_w, idx.k_norm_b, g.freq, st.pos_dev, st.idxRawKAt(mi), st.idxRawGAt(mi), st.idxCacheAt(mi), sg.rows, st.csa_max_blocks, c.index_compress_ratio, st.rope_base, c.index_k_norm_layernorm, c.index_weighted_pooling, c.index_k_norm_eps, if (use_mrope) st.mrope_pos3 else 0, st.mrope_frame_end, st.mrope_delta, hw_n);
+            try o.csaUpdateKeys(b.csa_wk + r * idx_d * 2, if (idx.wk_gate != null) b.csa_wkg + r * idx_d * 2 else 0, idx.wk_gate_ape, idx.k_norm_w, idx.k_norm_b, g.freq, st.pos_dev, st.idxRawKAt(mi), st.idxRawGAt(mi), st.idxCacheAt(mi), sg.rows, st.csa_max_blocks, c.index_compress_ratio, st.rope_base, c.index_k_norm_layernorm, c.index_weighted_pooling, c.index_k_norm_eps, st.mrope_pos3, st.mrope_frame_end, st.mrope_delta, hw_n);
             var r0: usize = 0;
             while (r0 < sg.rows) : (r0 += b.csa_rows) {
                 const m = @min(b.csa_rows, sg.rows - r0);

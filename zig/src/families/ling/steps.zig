@@ -8,7 +8,7 @@ const latent = @import("graph.zig").latent;
 pub const bucket = 8;
 
 /// What a captured window depends on besides the weights: sequence, scratch, rows, KDA copy, chunks, rope shift.
-pub const Key = struct { arena: u64, buffers: u64, rows: u32, parity: u32, nch: u32, rope_shift: i32, tap_dst: u64 };
+pub const Key = struct { arena: u64, buffers: u64, rows: u32, parity: u32, nch: u32, rope_shift: i32, tap_dst: u64, mrope_frame_end: u32 };
 
 pub const Graphs = struct {
     gpa: std.mem.Allocator,
@@ -67,7 +67,7 @@ pub fn run(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i
     const rows = try f.rowsOf(segs);
     if (ids.len != rows) return error.TooManyRows;
     const st = segs[0].st;
-    if (st.mrope_pos3 != 0 and st.pos < st.mrope_frame_end) return f.run(segs, ids);
+    if (st.mrope_pos3 != 0 and st.pos < st.csaMropeEnd()) return f.run(segs, ids);
     // wider than any window since the last drop: eager first, so scratch grows outside a capture
     if (rows > g.rows_max) {
         eager(g, rows, false);
@@ -84,7 +84,7 @@ pub fn run(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i
     };
     try gf.upload(ids);
     const shift: i32 = @as(i32, @intCast(st.rope_base)) + st.mrope_delta;
-    const key: Key = .{ .arena = st.arena.buf.ptr, .buffers = f.b.arena.buf.ptr, .rows = @intCast(rows), .parity = if (st.cur.len > 0) st.cur[0] else 0, .nch = key_nch, .rope_shift = shift, .tap_dst = if (f.taps) |t| t.dst else 0 };
+    const key: Key = .{ .arena = st.arena.buf.ptr, .buffers = f.b.arena.buf.ptr, .rows = @intCast(rows), .parity = if (st.cur.len > 0) st.cur[0] else 0, .nch = key_nch, .rope_shift = shift, .tap_dst = if (f.taps) |t| t.dst else 0, .mrope_frame_end = @intCast(st.mrope_frame_end) };
     var body: Body = .{ .f = &gf, .segs = segs, .rows = rows };
     _ = try g.cache.run(key, f.s, g.epoch, .{ .ctx = &body, .run = Body.run });
     st.pending = rows; // what stack() leaves on the host, which a replay does not run
