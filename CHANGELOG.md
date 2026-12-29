@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: a weight refused beside a `weight_scale_inv` now names that tensor as why it was read as MXFP8, not config.json (#12283). Thanks to @Bizuayeu.
+
 - ERNIE 5.5 CUDA: on a rank's own prompt rows, both halves of VHA's heads are mixed in one launch instead of three, with byte-identical output; about 2% faster on 2,000-token cold prompts at TP=2 (#12282). Thanks to @Bizuayeu.
 
 - muse_glimmer(metal): add Metal 4 NAX kernels and shared GEMM dispatch (#12269). Thanks to @mrv777.
@@ -92,8 +94,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - qwen4(metal4): admit lossless 512-expert top-10 EXL3 checkpoints on Metal 4 NAX (#10424). Thanks to @cantkow.
 
 - GLM CUDA: test that MXFP8 rows widened to bf16 multiply by their block scale at scales 2.0 and 0.5 (#12213). Thanks to @Bizuayeu.
-
-- GLM on CUDA: a weight that does not fit the `weight_scale_inv` beside it is now refused as MXFP8 by that tensor's name, not as if config.json had declared it (#12283).
 
 - Metal flash EXL3 prefill: process 1,024-token prompt chunks and stage the next chunk's lookup rows while the GPU runs, preserving exact windows and cache identity (#12192). Thanks to @ajensenwaud.
 
