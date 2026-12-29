@@ -13,6 +13,37 @@ pub fn Store(comptime utq: type) type {
         weights: std.StringHashMapUnmanaged(Entry) = .empty,
         data: ?Buffer = null,
 
+        pub fn tableBytes(experts: usize) !u64 {
+            const size = try std.math.mul(u64, 9, experts);
+            return (try std.math.add(u64, size, 15)) & ~@as(u64, 15);
+        }
+
+        /// Checked CUDA device bytes for LUT, unique per-shard sign planes, weights, scales, and per-expert tables.
+        pub fn deviceBytes(cp: *const utq.plan.CheckpointPlan) !usize {
+            var bytes: u64 = utq.luts.canonical_blob.len;
+            const vals = cp.trellis.values();
+            for (vals, 0..) |entry, i| {
+                if (entry.kind == .embedding) continue;
+                bytes = try std.math.add(u64, bytes, entry.words_bytes);
+                bytes = try std.math.add(u64, bytes, entry.scales_bytes);
+                const seen_signs = for (vals[0..i]) |prev| {
+                    if (prev.kind == .embedding) continue;
+                    if (std.mem.eql(u8, prev.shard_rel, entry.shard_rel) and std.mem.eql(u8, prev.signs_name, entry.signs_name)) break true;
+                } else false;
+                if (!seen_signs) bytes = try std.math.add(u64, bytes, entry.signs_bytes);
+                if (entry.rate == .per_expert) bytes = try std.math.add(u64, bytes, try tableBytes(entry.experts));
+            }
+            return std.math.cast(usize, bytes) orelse error.Overflow;
+        }
+
+        fn nonEmbeddingCount(cp: *const utq.plan.CheckpointPlan) usize {
+            var count: usize = 0;
+            for (cp.trellis.values()) |t| if (t.kind != .embedding) {
+                count += 1;
+            };
+            return count;
+        }
+
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, d: *const Driver) !Self {
             var cp = try utq.plan.buildCheckpointPlan(a, io, dir, .{ .strict_utq = false });
             defer cp.deinit();
@@ -21,7 +52,7 @@ pub fn Store(comptime utq: type) type {
 
         pub fn loadPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, d: *const Driver, cp: *const utq.plan.CheckpointPlan) !Self {
             try utq.luts.verifyCanonical();
-            const bytes = try cp.deviceTrellisBytes();
+            const bytes = try deviceBytes(cp);
             var store: Self = .{ .arena = .init(a) };
             errdefer store.deinit();
             const data = try Buffer.alloc(d, bytes);
@@ -51,7 +82,7 @@ pub fn Store(comptime utq: type) type {
                     }
                 }
             }
-            if (cursor != bytes) return error.UtqPlacementMismatch;
+            if (cursor != bytes or store.weights.count() != nonEmbeddingCount(cp)) return error.UtqPlacementMismatch;
             return store;
         }
 
@@ -78,8 +109,9 @@ pub fn Store(comptime utq: type) type {
                 if (t.rate == .per_expert) {
                     const r = t.rate.per_expert;
                     mask = r.pair_mask;
-                    offsets = base + cursor.*;
-                    pairs = offsets + t.experts * @sizeOf(u64);
+                    if ((cursor.* & 7) != 0) return error.UtqPlacementMismatch;
+                    offsets = try std.math.add(u64, base, cursor.*);
+                    pairs = try std.math.add(u64, offsets, try std.math.mul(u64, t.experts, @sizeOf(u64)));
                     if (self.data) |data| {
                         const codes = try a.alloc(u8, t.experts);
                         defer a.free(codes);
@@ -87,7 +119,7 @@ pub fn Store(comptime utq: type) type {
                         try data.upload(cursor.*, std.mem.sliceAsBytes(r.word_offsets));
                         try data.upload(@intCast(pairs - base), codes);
                     }
-                    cursor.* = try std.math.add(usize, cursor.*, @intCast(try t.tableBytes()));
+                    cursor.* = try std.math.add(usize, cursor.*, std.math.cast(usize, try tableBytes(t.experts)) orelse return error.Overflow);
                 }
                 if (t.nPad() > std.math.maxInt(i32) or t.kPad() > std.math.maxInt(i32) or
                     t.experts > std.math.maxInt(u32) or t.kPad() % 128 != 0) return error.InvalidUtqShape;
@@ -122,7 +154,7 @@ pub fn Store(comptime utq: type) type {
             var ranges: std.ArrayList(Range) = .empty;
             defer ranges.deinit(a);
             for (cp.shards) |rel| try store.indexShard(a, cp, rel, 0, &cursor, &ranges);
-            if (cursor != try cp.deviceTrellisBytes())
+            if (cursor != try deviceBytes(cp) or store.weights.count() != nonEmbeddingCount(cp))
                 return error.UtqPlacementMismatch;
             return store;
         }

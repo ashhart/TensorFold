@@ -110,19 +110,6 @@ pub const TrellisEntry = struct {
         if (self.rate == .per_expert) total = try std.math.add(u64, total, try std.math.mul(u64, 2, self.experts));
         return total;
     }
-
-    /// CUDA stores aligned U64 offsets and packed U8 pairs instead of two on-disk U8 tables.
-    pub fn deviceBytes(self: TrellisEntry) !u64 {
-        if (self.kind == .embedding) return 0;
-        const bytes = try self.uniquePackedBytes();
-        if (self.rate == .uniform) return bytes;
-        return std.math.add(u64, bytes - self.experts * 2, try self.tableBytes());
-    }
-
-    pub fn tableBytes(self: TrellisEntry) !u64 {
-        const size = try std.math.mul(u64, 9, self.experts);
-        return (try std.math.add(u64, size, 15)) & ~@as(u64, 15);
-    }
 };
 
 /// Planned raw passthrough tensor (e.g. BF16 router, shared gate, norm, or unquantized projection).
@@ -168,88 +155,6 @@ pub const CheckpointPlan = struct {
         self.auxiliary.deinit();
         self.arena.deinit();
         self.* = undefined;
-    }
-
-    /// Checked CUDA device bytes for LUT, unique per-shard sign planes, weights, scales, and per-expert tables.
-    pub fn deviceTrellisBytes(self: *const CheckpointPlan) !usize {
-        var bytes: u64 = luts.canonical_blob.len;
-        const vals = self.trellis.values();
-        for (vals, 0..) |entry, i| {
-            if (entry.kind == .embedding) continue;
-            bytes = try std.math.add(u64, bytes, entry.words_bytes);
-            bytes = try std.math.add(u64, bytes, entry.scales_bytes);
-            const seen_signs = for (vals[0..i]) |prev| {
-                if (prev.kind == .embedding) continue;
-                if (std.mem.eql(u8, prev.shard_rel, entry.shard_rel) and std.mem.eql(u8, prev.signs_name, entry.signs_name)) break true;
-            } else false;
-            if (!seen_signs) bytes = try std.math.add(u64, bytes, entry.signs_bytes);
-            if (entry.rate == .per_expert) bytes = try std.math.add(u64, bytes, try entry.tableBytes());
-        }
-        return std.math.cast(usize, bytes) orelse error.Overflow;
-    }
-
-    /// Checked Metal device bytes matching `metal/utq/store.zig` alignment and 16-byte `ExpertDesc` tables.
-    pub fn metalTrellisBytes(self: *const CheckpointPlan, layers: usize, experts: usize) !usize {
-        var bytes: u64 = luts.canonical_blob.len;
-        const vals = self.trellis.values();
-        for (self.shards) |rel| {
-            var count: usize = 0;
-            var needs_realign = false;
-            for (vals) |entry| {
-                if (entry.kind == .embedding or !std.mem.eql(u8, entry.shard_rel, rel)) continue;
-                count += 1;
-                const rel_w = std.math.sub(u64, entry.words_off, entry.data_start) catch return error.InvalidDataOffsets;
-                const rel_s = std.math.sub(u64, entry.scales_off, entry.data_start) catch return error.InvalidDataOffsets;
-                const rel_g = std.math.sub(u64, entry.signs_off, entry.data_start) catch return error.InvalidDataOffsets;
-                if ((rel_w & 3) != 0 or (rel_s & 3) != 0 or (rel_g & 3) != 0) needs_realign = true;
-            }
-            if (count == 0) continue;
-            if (needs_realign) {
-                var cursor: u64 = 0;
-                for (vals) |entry| {
-                    if (entry.kind == .embedding or !std.mem.eql(u8, entry.shard_rel, rel)) continue;
-                    cursor = try alignUp16(try std.math.add(u64, cursor, entry.words_bytes));
-                    cursor = try alignUp16(try std.math.add(u64, cursor, entry.scales_bytes));
-                    cursor = try alignUp16(try std.math.add(u64, cursor, entry.signs_bytes));
-                }
-                bytes = try std.math.add(u64, bytes, @max(cursor, 16));
-            } else {
-                for (vals, 0..) |entry, i| {
-                    if (entry.kind == .embedding or !std.mem.eql(u8, entry.shard_rel, rel)) continue;
-                    bytes = try std.math.add(u64, bytes, entry.words_bytes);
-                    bytes = try std.math.add(u64, bytes, entry.scales_bytes);
-                    const seen_signs = for (vals[0..i]) |prev| {
-                        if (prev.kind == .embedding) continue;
-                        if (std.mem.eql(u8, prev.shard_rel, rel) and std.mem.eql(u8, prev.signs_name, entry.signs_name)) break true;
-                    } else false;
-                    if (!seen_signs) bytes = try std.math.add(u64, bytes, entry.signs_bytes);
-                }
-            }
-        }
-        const desc_bytes: u64 = 16;
-        if (layers > 0 and experts > 0) {
-            var name_buf: [96]u8 = undefined;
-            for (0..layers) |i| {
-                const gw = self.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.gate_proj", .{i}));
-                const uw = self.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.up_proj", .{i}));
-                const dw = self.getTrellis(try std.fmt.bufPrint(&name_buf, "layers.{d}.mlp.experts.down_proj", .{i}));
-                const gu_pe = (if (gw) |e| e.rate == .per_expert else false) or (if (uw) |e| e.rate == .per_expert else false);
-                if (gu_pe) bytes = try std.math.add(u64, bytes, try std.math.mul(u64, try std.math.mul(u64, 2, experts), desc_bytes));
-                if (if (dw) |e| e.rate == .per_expert else false) {
-                    bytes = try std.math.add(u64, bytes, try std.math.mul(u64, experts, desc_bytes));
-                }
-            }
-        } else {
-            for (vals) |entry| {
-                if (entry.kind == .embedding or entry.rate != .per_expert) continue;
-                bytes = try std.math.add(u64, bytes, try std.math.mul(u64, entry.experts, desc_bytes));
-            }
-        }
-        return std.math.cast(usize, bytes) orelse error.Overflow;
-    }
-
-    fn alignUp16(v: u64) !u64 {
-        return (try std.math.add(u64, v, 15)) & ~@as(u64, 15);
     }
 
     pub fn getTrellis(self: *const CheckpointPlan, name: []const u8) ?TrellisEntry {

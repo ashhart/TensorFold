@@ -36,7 +36,8 @@ pub fn metaStr(meta: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
-const utq_meta_keys = [_][]const u8{
+/// All `utq.v1` schema/ABI/map keys (`utq_role` is checked separately in `shard.zig`).
+pub const utq_meta_keys = [_][]const u8{
     "schema_version",   "format_version",    "mul_const",          "bit_order",
     "rot_out",          "tail_bite",         "signs_dtype",        "tile_shape",
     "hadamard_block",   "scale_factor",      "codebook_id",        "codebook_map_json",
