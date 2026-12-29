@@ -295,6 +295,7 @@ fn nemochonkExl3Sources(b: *std.Build) *std.Build.Module {
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
     root.addImport("fitq_plan", @import("metal_fitq_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug, engine));
     root.addImport("fitq2_plan", @import("metal_fitq2_host.zig").module(b, root.resolved_target orelse b.graph.host, .debug, root.import_table.get("metal").?));
+    root.addImport("weight_only_metal_main", b.createModule(.{ .root_source_file = b.path("zig/tests/fixtures/weight_only_metal_main.zig") }));
     root.addImport("w4a8_nax", w4Module(b, root.resolved_target orelse b.graph.host, .Debug, root.import_table.get("metal").?, root.import_table.get("kernel_sources").?));
     inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
     root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
