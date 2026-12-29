@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal (UTQ): overlap independent routed and shared-expert dispatches between barriers, default staged attention prep on for UTQ checkpoints, and decode NF4 per-layer embeddings on threads with read-ahead (#12037). Thanks to @swbiggart.
+
 - core: add openModelLazyPrefixes, expectSpan, and offset-sorted parallel pread (#12444). Thanks to @jayleaton.
 
 - kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
