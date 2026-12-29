@@ -46,6 +46,8 @@ pub fn parse(
     if ((try scanner.next()) != .object_begin) return error.BadSafetensors;
 
     var out: st.Header = .empty;
+    var skipped: Keys = .empty;
+    defer skipped.deinit(arena);
     var user_metadata: ?std.json.Value = null;
     while (true) {
         const key_tok = try scanner.nextAllocMax(arena, .alloc_if_needed, st.max_header_bytes);
@@ -54,30 +56,70 @@ pub fn parse(
             .string, .allocated_string => |s| s,
             else => return error.BadSafetensors,
         };
+        if (out.contains(key) or skipped.contains(key)) return error.DuplicateField;
         if (std.mem.eql(u8, key, "__metadata__")) {
             if (keep_metadata) {
                 user_metadata = try std.json.Value.jsonParse(arena, &scanner, .{
                     .max_value_len = st.max_header_bytes,
                     .allocate = .alloc_if_needed,
                 });
-            } else {
-                try scanner.skipValue();
-            }
-            continue;
-        }
-        if (!matchesPrefixes(key, options.prefixes)) {
-            try scanner.skipValue();
-            continue;
-        }
-        if (try parseEntry(arena, &scanner, data_len, options)) |entry| {
+            } else try skipValue(arena, &scanner);
+        } else if (!matchesPrefixes(key, options.prefixes)) {
+            try skipValue(arena, &scanner);
+        } else if (try parseEntry(arena, &scanner, data_len, options)) |entry| {
             try out.put(arena, key, entry);
-        } else {
-            _ = out.orderedRemove(key);
+            continue;
         }
+        try skipped.put(arena, key, {});
     }
     if ((try scanner.next()) != .end_of_document) return error.BadSafetensors;
     try validateNoOverlap(arena, out.values());
     return .{ .names = out, .user_metadata = user_metadata };
+}
+
+const Keys = std.StringHashMapUnmanaged(void);
+
+fn remember(arena: std.mem.Allocator, keys: *Keys, key: []const u8) !void {
+    if ((try keys.getOrPut(arena, key)).found_existing) return error.DuplicateField;
+}
+
+// Keep only the keys of open objects, without recursing on untrusted nesting depth.
+fn skipValue(arena: std.mem.Allocator, scanner: *std.json.Scanner) !void {
+    const Object = struct { depth: usize, keys: Keys = .empty };
+    var objects: std.ArrayList(Object) = .empty;
+    defer {
+        for (objects.items) |*obj| obj.keys.deinit(arena);
+        objects.deinit(arena);
+    }
+    const start = scanner.stackHeight();
+    while (true) {
+        if (objects.items.len > 0 and objects.items[objects.items.len - 1].depth == scanner.stackHeight()) {
+            switch (try scanner.nextAllocMax(arena, .alloc_if_needed, st.max_header_bytes)) {
+                .object_end => {
+                    var obj = objects.pop().?;
+                    obj.keys.deinit(arena);
+                    if (scanner.stackHeight() == start) return;
+                    continue;
+                },
+                .string, .allocated_string => |key| try remember(arena, &objects.items[objects.items.len - 1].keys, key),
+                else => return error.SyntaxError,
+            }
+        }
+        switch (try scanner.peekNextTokenType()) {
+            .object_begin => {
+                _ = try scanner.next();
+                try objects.append(arena, .{ .depth = scanner.stackHeight() });
+            },
+            .array_begin => _ = try scanner.next(),
+            .array_end => {
+                if (scanner.stackHeight() == start) return error.SyntaxError;
+                _ = try scanner.next();
+            },
+            .object_end, .end_of_document => return error.SyntaxError,
+            else => try scanner.skipValue(),
+        }
+        if (scanner.stackHeight() == start) return;
+    }
 }
 
 fn matchesPrefixes(key: []const u8, prefixes: []const []const u8) bool {
@@ -98,6 +140,8 @@ fn parseEntry(
     var dtype_state: DtypeState = .missing;
     var shape_state: ShapeState = .missing;
     var offsets_state: OffsetsState = .missing;
+    var extra: Keys = .empty;
+    defer extra.deinit(arena);
 
     while (true) {
         const fk_tok = try scanner.nextAllocMax(arena, .alloc_if_needed, st.max_header_bytes);
@@ -107,8 +151,9 @@ fn parseEntry(
             else => return error.BadSafetensors,
         };
         if (std.mem.eql(u8, fk, "dtype")) {
+            if (dtype_state != .missing) return error.DuplicateField;
             if ((try scanner.peekNextTokenType()) != .string) {
-                try scanner.skipValue();
+                try skipValue(arena, scanner);
                 dtype_state = .bad;
             } else {
                 const tok = try scanner.nextAllocMax(arena, .alloc_if_needed, st.max_header_bytes);
@@ -119,11 +164,14 @@ fn parseEntry(
                 dtype_state = if (st.DType.parse(text)) |dt| .{ .ok = dt } else .unsupported;
             }
         } else if (std.mem.eql(u8, fk, "shape")) {
+            if (shape_state != .missing) return error.DuplicateField;
             shape_state = try parseShape(arena, scanner);
         } else if (std.mem.eql(u8, fk, "data_offsets")) {
+            if (offsets_state != .missing) return error.DuplicateField;
             offsets_state = try parseOffsets(arena, scanner);
         } else {
-            try scanner.skipValue();
+            try remember(arena, &extra, fk);
+            try skipValue(arena, scanner);
         }
     }
 
@@ -165,7 +213,7 @@ fn parseEntry(
 
 fn parseShape(arena: std.mem.Allocator, scanner: *std.json.Scanner) !ShapeState {
     if ((try scanner.peekNextTokenType()) != .array_begin) {
-        try scanner.skipValue();
+        try skipValue(arena, scanner);
         return .bad;
     }
     _ = try scanner.next();
@@ -186,7 +234,7 @@ fn parseShape(arena: std.mem.Allocator, scanner: *std.json.Scanner) !ShapeState 
                 bad = true;
             }
         } else {
-            try scanner.skipValue();
+            try skipValue(arena, scanner);
             if (count < st.max_rank) bad = true;
         }
         count += 1;
@@ -198,7 +246,7 @@ fn parseShape(arena: std.mem.Allocator, scanner: *std.json.Scanner) !ShapeState 
 
 fn parseOffsets(arena: std.mem.Allocator, scanner: *std.json.Scanner) !OffsetsState {
     if ((try scanner.peekNextTokenType()) != .array_begin) {
-        try scanner.skipValue();
+        try skipValue(arena, scanner);
         return .bad;
     }
     _ = try scanner.next();
@@ -219,7 +267,7 @@ fn parseOffsets(arena: std.mem.Allocator, scanner: *std.json.Scanner) !OffsetsSt
                 bad = true;
             }
         } else {
-            try scanner.skipValue();
+            try skipValue(arena, scanner);
             bad = true;
         }
         count += 1;
