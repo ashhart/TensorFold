@@ -114,7 +114,7 @@ fn cancelOneJob(h: *LaneHost, job: *Job) void {
         const at = t.now();
         t.line(.{ .t0_ns = at, .t1_ns = at, .kind = .cancel, .id = job.id, .stream = job.seq, .rows_to = job.stream.fill_at.load(.monotonic) });
     };
-    status.publish(h); // the job left the list before the event
+    status.noteLive(h); // the job left the list before the event, its tokens with it
     h.finish(job, .cancelled, "");
 }
 

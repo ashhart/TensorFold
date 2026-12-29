@@ -275,7 +275,7 @@ test "agent loop wiring: real LaneHost cancel, timeout, and failed join retain z
         .cache = &store,
     };
     defer {
-        h.prefix.deinit();
+        @import("../lane_host_status.zig").freeSlots(&h); // frees the prefix waits as well
         h.filling.deinit(gpa);
         h.queued.deinit(gpa);
         h.admitted.deinit(gpa);

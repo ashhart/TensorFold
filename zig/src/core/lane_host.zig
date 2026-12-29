@@ -551,6 +551,7 @@ pub const LaneHost = struct {
     pub fn drop(h: *LaneHost, job: *Job, message: []const u8) bool {
         h.remove(job);
         if (job.started and !job.stream.finished) h.core.discard(&job.stream);
+        @import("lane_host_status.zig").noteLive(h); // the job left the list before the event, its tokens with it
         h.finish(job, .failed, message);
         return true;
     }
@@ -561,7 +562,7 @@ pub const LaneHost = struct {
         h.lock();
         const why = h.halt_reason;
         h.unlock();
-        @import("lane_host_status.zig").publish(h); // the job left the list before the event
+        @import("lane_host_status.zig").noteLive(h); // the job left the list before the event, its tokens with it
         h.finish(job, if (why == null) .cancelled else .failed, why orelse "");
         return true;
     }
