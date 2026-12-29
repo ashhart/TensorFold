@@ -12,7 +12,7 @@ pub const Agree = struct {
 };
 
 /// Faults no request recovers from: the transport (tp.collective.Error), the device (cuda's driver errors), memory.
-const fatal = [_][]const u8{ "Aborted", "PeerFailed", "Timeout", "BackendFailed", "CudaFailed", "CudaContextLost", "OutOfDeviceMemory", "DriverUnavailable", "MissingSymbol", "OutOfMemory" };
+const fatal = [_][]const u8{ "Aborted", "PeerClosed", "PeerFailed", "Timeout", "BackendFailed", "CudaFailed", "CudaContextLost", "OutOfDeviceMemory", "DriverUnavailable", "MissingSymbol", "OutOfMemory" };
 
 pub fn isFatal(err: anyerror) bool {
     for (fatal) |name| if (std.mem.eql(u8, @errorName(err), name)) return true;
@@ -104,5 +104,6 @@ test "lockstep: rank 0's failed request is not done on two or three ranks, and t
         }
         try std.testing.expectEqual(@as(?anyerror, error.PeerFailed), errs[w - 1]);
     }
+    try std.testing.expectError(error.PeerClosed, agreed(null, error.PeerClosed, "plan send", 0));
     try std.testing.expect(isFatal(error.CudaFailed) and !isFatal(error.NotInRam) and !isFatal(error.PoolExhausted));
 }

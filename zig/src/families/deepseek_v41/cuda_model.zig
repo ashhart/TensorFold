@@ -205,6 +205,7 @@ pub const Model = struct {
         var inventory_group: cuda.tp_group.Group = .{ .lib = m.session.lib, .comm = m.session.nccl.comm, .rank = m.session.nccl.me, .world = m.session.nccl.size };
         m.benchmark_group = try @import("core").benchmark_group.cuda(a, io, &m.ctx, &inventory_group, m.stream);
         m.supervisor = .{ .io = io, .ctx = m, .healthy = @import("model_health.zig").context, .fail = @import("model_health.zig").failed, .progress = if (stall_ns > 0) &m.progress else null, .stall_ns = stall_ns };
+        if (m.session.fate != null and m.tcfg.world == 2) m.supervisor.?.roce = m.session.roce;
         m.supervisor.?.start() catch |err| {
             m.session.bootFailed(err);
             return err;

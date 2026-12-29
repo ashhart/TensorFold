@@ -159,6 +159,25 @@ test "model supervisor: a healthy idle owner stops and joins without firing" {
     try t.expectEqual(@as(u32, 0), c.calls.load(.acquire));
 }
 
+test "model supervisor: RoCE failure reaches fail-fast without a CUDA completion or HTTP poll" {
+    var r: tp.roce.Roce = undefined;
+    var region: [std.heap.page_size_min]u8 align(std.heap.page_size_min) = @splat(0);
+    r.region = &region;
+    r.aborted = .init(false);
+    var c: Case = .{};
+    var s = c.supervisor();
+    s.roce = &r;
+    try t.expect(!s.check());
+    try s.start();
+    defer s.stop();
+    r.aborted.store(true, .release);
+    try wait(&c);
+    try t.expectEqual(error.RoceTransportFailed, c.failure.?);
+    try t.expect(s.check());
+    try t.expectEqual(@as(u32, 1), c.calls.load(.acquire));
+    try t.expect(s.failed.load(.acquire));
+}
+
 test "model supervisor: stalled owned work exits without health polling while healthy idle work stays alive" {
     var c: Case = .{};
     var p: @import("round_progress.zig").Progress = .{ .io = t.io };
