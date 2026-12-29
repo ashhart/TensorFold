@@ -72,11 +72,11 @@ const Live = struct {
     }
 };
 
-/// `play` with shared passes off and on, eagerly and through graphs: the same drafts are made and kept.
+/// `play` with shared passes off and on, eagerly and through graphs, which make and keep the same drafts.
 fn each(context: usize, comptime play: fn (*Live) anyerror!void) !void {
-    for ([_]bool{ false, true }) |graphs| {
-        var stock: [3]u64 = undefined;
-        for ([_]bool{ false, true }) |shares| {
+    for ([_]bool{ false, true }) |shares| {
+        var eager: [3]u64 = undefined;
+        for ([_]bool{ false, true }) |graphs| {
             const r = try tree.Rig.init(.{ .streams = 3, .context = context, .graphs = graphs, .shares = shares });
             defer r.deinit();
             var v: Live = .{ .r = r };
@@ -89,7 +89,7 @@ fn each(context: usize, comptime play: fn (*Live) anyerror!void) !void {
             // the walks get some of a chain right, so rounds keep part of what they verified
             try t.expect(v.h.e.accepted > 0 and v.h.e.accepted < v.h.e.drafted);
             const made = [3]u64{ v.h.e.drafted, v.h.e.accepted, v.h.e.shared_rounds };
-            if (shares) try t.expectEqual(stock, made) else stock = made;
+            if (graphs) try t.expectEqual(eager, made) else eager = made;
         }
     }
 }
@@ -307,7 +307,7 @@ test "pair rounds: a stream reading its prompt beside a held tree clears it, and
     }.play);
 }
 
-test "pair rounds: a tree held when the other stream joins at once goes into the shared round as a chain" {
+test "pair rounds: a tree held when the other stream joins at once goes in whole beside shared passes, and as a chain without" {
     try each(256, struct {
         fn play(v: *Live) !void {
             const a = try v.talk(0, 40, 3, 60, .{});
@@ -320,7 +320,8 @@ test "pair rounds: a tree held when the other stream joins at once goes into the
             try v.h.e.addStream(&b.s);
             const trees = v.r.gpu.ran(.kv_rows);
             try v.rounds(1, true);
-            try t.expectEqual(trees, v.r.gpu.ran(.kv_rows));
+            // a tree's rows are stored once a layer, a chain's never
+            try t.expectEqual(trees + @as(usize, if (v.r.dr.pair != null) 3 else 0), v.r.gpu.ran(.kv_rows));
             try t.expect(!v.r.mg.lanes_map.getPtr(&a.s).?.held_is_tree);
             while (!a.s.finished or !b.s.finished) try v.h.e.step();
             try a.expect(true);

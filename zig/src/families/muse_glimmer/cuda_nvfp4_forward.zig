@@ -170,24 +170,27 @@ pub fn run(e: *Engine, chains: []const Chain, total_rows: usize, emit_from: usiz
         const is_full = cfg.isFull(li);
         const theta = if (is_full) 0.0 else cfg.layer_theta[li];
         var off: u64 = 0;
-        for (chains) |c| {
+        for (chains, 0..) |c, ci| {
             const c_rows: u32 = @intCast(c.tokens.len);
             const k_cache = e.kv.kPtr(c.slot, li);
             const v_cache = e.kv.vPtr(c.slot, li);
             const q_ptr = e.sc.q + off * q_row;
             const p_ptr = e.sc.positions + off * @sizeOf(i64);
-            if (e.active_tree) {
+            // a lone tree's captured pass carries the engine's flag, a shared pass each chain's own parents
+            const is_tree = e.active_tree or c.parents != null;
+            const base_dev = e.sc.tree_base_dev + ci * @sizeOf(i64);
+            if (is_tree) {
                 // Siblings share a position, not a slot: norm and rotate Q and K in place, then store K and V by row.
                 const k_ptr = e.sc.k + off * kv_row;
                 const v_ptr = e.sc.v + off * kv_row;
                 try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.heads), 0, @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
                 try e.ops.launchRopeKvWrite(e.s, c_rows, k_ptr, k_ptr, v_ptr, k_cache, v_cache, p_ptr, @intCast(cfg.kv_heads), 0, @intCast(cfg.head_dim), kv_slots, ring_win, theta, 1.0, rms_eps, dt);
-                try ops.writeKvRows(e.s, c_rows, k_ptr, v_ptr, k_cache, v_cache, e.sc.tree_base_dev, kv_slots, ring_win, kv_dim);
+                try ops.writeKvRows(e.s, c_rows, k_ptr, v_ptr, k_cache, v_cache, base_dev, kv_slots, ring_win, kv_dim);
             } else {
                 try e.ops.launchRopeKvWrite(e.s, c_rows, q_ptr, e.sc.k + off * kv_row, e.sc.v + off * kv_row, k_cache, v_cache, p_ptr, @intCast(cfg.heads), @intCast(cfg.kv_heads), @intCast(cfg.head_dim), kv_slots, ring_win, theta, qk_scale, rms_eps, dt);
             }
             if (is_last and kv_only_final_layer) break :layer_loop;
-            try e.launchAttention(c_rows, q_ptr, k_cache, v_cache, e.sc.gate + off * q_row, e.sc.attn_out + off * q_row, p_ptr, kv_slots, ring_win, is_full);
+            try e.launchAttentionOver(if (is_tree) .{ e.sc.tree_masks + off * @sizeOf(u16), base_dev } else .{ 0, 0 }, c_rows, q_ptr, k_cache, v_cache, e.sc.gate + off * q_row, e.sc.attn_out + off * q_row, p_ptr, kv_slots, ring_win, is_full);
             off += c_rows;
         }
 

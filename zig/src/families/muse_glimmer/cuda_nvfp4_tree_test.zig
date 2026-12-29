@@ -20,14 +20,14 @@ const fake = @import("cuda_nvfp4_tree_fake_test.zig");
 const FakeCublas = @import("cuda_fake_lt_test.zig").FakeCublas;
 const t = std.testing;
 
-const window = 24;
-const hidden = 64;
-const vocab = 251;
+pub const window = 24;
+pub const hidden = 64;
+pub const vocab = 251;
 const image align(8) = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
 pub const Format = enum { nvfp4, q4, exl3 };
-const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false };
+pub const Options = struct { format: Format = .nvfp4, streams: usize = 2, context: usize = 256, chunk: usize = 32, graphs: bool = false, shares: bool = false };
 
-fn config(format: Format) cfg_mod.Config {
+pub fn config(format: Format) cfg_mod.Config {
     var c: cfg_mod.Config = .{
         .layers = 3,
         .hidden = hidden,
@@ -51,7 +51,7 @@ fn config(format: Format) cfg_mod.Config {
     return c;
 }
 
-/// The real engine, drafter and backend over the host GPU; the drafter has no layers, the walk's tokens are the GPU's.
+/// The real engine, drafter and backend over the host GPU; the drafter's tokens are the GPU's own walk.
 pub const Rig = struct {
     gpu: *fake.Gpu,
     lt: *FakeCublas,
@@ -66,6 +66,9 @@ pub const Rig = struct {
     dr: df2.Drafter,
     mg: be.MuseGlimmer,
     buf: cuda.DeviceBuffer,
+    layer: [1]@typeInfo(@FieldType(df2.Drafter, "layers")).pointer.child,
+    ring_buf: cuda.DeviceBuffer,
+    rings: [2]u64, // the assistant's one layer: K, then V
 
     pub fn init(o: Options) !*Rig {
         const r = try t.allocator.create(Rig);
@@ -108,11 +111,8 @@ pub const Rig = struct {
         r.dr.df_ops = try df2k.Df2Ops.loadImage(d, &image);
         r.dr.lin = &r.lin;
         r.dr.mats = .{ .q4_ops = &r.q4, .lin = &r.lin, .nv_ops = &r.nv_ops };
-        r.dr.c = .{ .layers = 0, .hidden = h, .vocab = vocab, .sel_rank = 8, .ntaps = 1 };
+        r.dr.c = .{ .layers = 1, .hidden = h, .vocab = vocab, .sel_rank = 8, .ntaps = 1 };
         r.dr.fc = .{ .nv = weight(h, h) };
-        r.dr.layers = &.{};
-        r.dr.kc = &.{};
-        r.dr.vc = &.{};
         r.dr.max_ctx_rows = @intCast(o.chunk);
         r.dr.ring_size = df2.default_ring_size;
         r.dr.draft_graphs = .{};
@@ -121,6 +121,18 @@ pub const Rig = struct {
         const zeros = r.buf.ptr + (1 << 19);
         inline for (.{ "taps_buf", "ctx_raw", "ctx", "x", "h", "logits", "sg_h", "p1_v", "p1_i", "uv", "ui", "hidden_norm", "norm", "sel_proj", "pred_cb", "succ_cb", "splitk_buf" }) |name| @field(r.dr, name) = zeros;
         r.dr.sel_proj = r.buf.ptr;
+        r.dr.taps_buf = r.buf.ptr + 3 * (1 << 17);
+        r.gpu.taps = .{ .at = r.dr.taps_buf, .rows = o.chunk, .elems = h };
+        // whole rings of every slot, which an audited round copies
+        const ring = @as(usize, r.dr.ring_size) * o.streams * r.dr.c.kvDim() * 2;
+        r.ring_buf = try cuda.DeviceBuffer.alloc(d, 2 * ring);
+        try r.ring_buf.fill8(0, r.s.handle);
+        r.rings = .{ r.ring_buf.ptr, r.ring_buf.ptr + ring };
+        r.dr.kc = r.rings[0..1];
+        r.dr.vc = r.rings[1..2];
+        inline for (.{ "dyn", "c16", "q", "k_tmp", "v_tmp", "attn_out", "o", "mlp_gate", "mlp_up", "mlp_act" }) |name| @field(r.dr, name) = zeros;
+        inline for (@typeInfo(@TypeOf(r.layer[0])).@"struct".field_names) |name| @field(r.layer[0], name) = if (@FieldType(@TypeOf(r.layer[0]), name) == u64) zeros else .{ .nv = weight(h, h) };
+        r.dr.layers = &r.layer;
         inline for (.{ "anchor_dev", "pos0_dev", "out_drafts", "out_parents", "tree_params_dev" }, 0..) |name, i| @field(r.dr, name) = r.buf.ptr + (1 << 18) + 256 * i;
         r.dr.block = .{ .d = d, .ids = r.buf.ptr + (1 << 18) + 256 * 5 };
         r.gpu.pos0_dev = r.dr.pos0_dev;
@@ -135,12 +147,14 @@ pub const Rig = struct {
     }
 
     pub fn deinit(r: *Rig) void {
+        r.gpu.uploads.clearRetainingCapacity(); // their host memory goes before the stream's last wait
         r.mg.deinit();
         r.dr.draft_graphs.deinit();
         r.dr.ctx_graphs.deinit();
         if (r.dr.pair) |*p| p.deinit();
         r.dr.df_ops.unload();
         r.buf.free();
+        r.ring_buf.free();
         r.engine.deinit();
         r.kv.deinit();
         r.lin.deinit();

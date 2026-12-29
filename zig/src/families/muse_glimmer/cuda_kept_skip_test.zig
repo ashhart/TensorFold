@@ -72,6 +72,7 @@ fn checkKeptDraftSkip() !void {
     defer dr.ctx_graphs.deinit();
 
     var w: @import("cuda_weights.zig").Weights = undefined;
+    w.nvfp4 = null;
     w.config.layers = 1;
     w.config.kv_heads = 2;
     w.config.head_dim = 128;

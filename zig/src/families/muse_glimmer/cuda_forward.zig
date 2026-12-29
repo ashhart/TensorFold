@@ -36,11 +36,12 @@ pub fn splitKvPlan(is_exl3: bool, dt: cfg_mod.Dtype, rows: u32, is_full: bool) s
     return .{ .splits = if (is_full) splitkv_global_splits else splitkv_sliding_splits, .chunk_rows = @intCast(splitkv_chunk_rows) };
 }
 
-/// One stream's contiguous token span in a forward call: KV slot, starting position, and token IDs.
+/// One stream's token span in a forward call: KV slot, starting position, token IDs, and a draft tree's row parents.
 pub const Chain = struct {
     slot: usize,
     p0: u64,
     tokens: []const u32,
+    parents: ?[]const i32 = null, // each row's parent row (row 0: -1); null: a chain
 };
 
 /// Exact greedy argmax result from `tf_mg_argmax_f32` with non-finite logit flag.
@@ -103,8 +104,9 @@ pub const Engine = struct {
     logit_cap_rows: usize,
     host_ids: []u32,
     host_pos: []i64,
-    host_tree_masks: [16]u16 = @splat(0),
-    host_tree_base: [1]i64 = .{0},
+    host_tree_masks: [layout.shared_trees.mask_rows]u16 = @splat(0),
+    host_tree_base: [layout.shared_trees.bases]i64 = @splat(0),
+    host_kept: [layout.max_logit_rows]i64 = @splat(0), // kept paths' positions, by window row; no pass stages here
     /// Only a dense checkpoint has them; the quantized formats still order their own calls.
     rounds: ?dense_fwd.Rounds = null,
     sc: Scratch,
@@ -199,8 +201,9 @@ pub const Engine = struct {
         e.sc.rope_inv_freq = try e.allocBuf(half * @sizeOf(f64));
         try e.d.check(e.d.api.cuMemcpyHtoD_v2(e.sc.rope_inv_freq, inv_host.ptr, half * @sizeOf(f64)), "cuMemcpyHtoD");
         e.tree_ops = tree_mod.TreeOps.load(&e.ops.ops_mod) catch null;
-        e.sc.tree_masks = try e.allocBuf(32);
-        e.sc.tree_base_dev = try e.allocBuf(16);
+        const tree_bytes = layout.treeTables(cfg).bytes();
+        e.sc.tree_masks = try e.allocBuf(@intCast(tree_bytes[0]));
+        e.sc.tree_base_dev = try e.allocBuf(@intCast(tree_bytes[1]));
         const descs = try tree_mod.buildLayerDescs(e.gpa, e.kv);
         defer e.gpa.free(descs);
         e.sc.kv_layers = try e.allocBuf(descs.len * @sizeOf(tree_mod.KvLayerDesc));
@@ -234,6 +237,16 @@ pub const Engine = struct {
         try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(dst, bytes.ptr, bytes.len, e.s.handle), "cuMemcpyHtoDAsync");
     }
 
+    /// After a failure: wait for what was queued, so staging it still reads is free to reuse.
+    pub fn drain(e: *const Engine) void {
+        e.s.synchronize() catch {};
+    }
+
+    /// Whether this engine verifies draft trees: its format and kernels do, and --tp's other ranks replay chains alone.
+    pub fn takesTrees(e: *const Engine) bool {
+        return e.tree_ops != null and e.nv.tp == null and (e.w.q4 != null or e.w.exl3 != null or e.w.nvfp4 != null);
+    }
+
     fn hasActiveCvec(e: *const Engine) bool {
         const cv = e.cvec orelse return false;
         return cv.buf != null and cv.scale != 0.0;
@@ -246,6 +259,15 @@ pub const Engine = struct {
 
     pub fn forwardChainsWithOptions(e: *Engine, chains: []const Chain, emit_from: usize, emit_count: usize, options: prefill_plan.ForwardOptions) !void {
         if (chains.len == 0) return error.BadChain;
+        if (anyTree(chains)) {
+            if (options.kv_only_final_layer or !options.write_taps or e.prompt_pass) return error.BadWindow;
+            if (chains.len == 1) {
+                const c = chains[0];
+                if (emit_from != 0 or emit_count != c.tokens.len) return error.BadWindow;
+                return e.forwardTree(c.slot, c.p0, c.tokens, c.parents.?);
+            }
+            if (e.w.nvfp4 == null or e.nv.tp != null) return error.ChainsOnly;
+        }
         const cfg = &e.w.config;
         var total_rows: usize = 0;
         for (chains, 0..) |c, idx| {
@@ -277,6 +299,8 @@ pub const Engine = struct {
             }
             cursor += c.tokens.len;
         }
+        errdefer e.drain();
+        if (anyTree(chains)) try e.stageTrees(chains, total_rows);
         try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(host_ids));
         try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(host_pos));
 
@@ -305,12 +329,43 @@ pub const Engine = struct {
         try e.runLayers(chains, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
+    fn anyTree(chains: []const Chain) bool {
+        return for (chains) |c| {
+            if (c.parents != null) break true;
+        } else false;
+    }
+
+    /// Stage each tree chain's row positions, its masks at its rows' offset and its base at its index.
+    fn stageTrees(e: *Engine, chains: []const Chain, total_rows: usize) !void {
+        if (e.tree_ops == null or total_rows > e.host_tree_masks.len or chains.len > e.host_tree_base.len) return error.BadWindow;
+        const masks = e.host_tree_masks[0..total_rows];
+        @memset(masks, 0);
+        var off: usize = 0;
+        for (chains, e.host_tree_base[0..chains.len]) |c, *base| {
+            const n = c.tokens.len;
+            if (c.parents) |p| {
+                if (p.len != n) return error.BadWindow;
+                try tree_mod.buildTreeMeta(c.p0, p, e.host_pos[off..][0..n], masks[off..][0..n]);
+            }
+            base.* = @intCast(c.p0);
+            off += n;
+        }
+        try e.uploadAsync(e.sc.tree_masks, std.mem.sliceAsBytes(masks));
+        try e.uploadAsync(e.sc.tree_base_dev, std.mem.sliceAsBytes(e.host_tree_base[0..chains.len]));
+    }
+
     fn runSingleSlotLayers(e: *Engine, slot: usize, total_rows: usize, emit_from: usize, emit_count: usize, write_taps: bool, kv_only_final_layer: bool) !void {
         const dummy_chain = [_]Chain{.{ .slot = slot, .p0 = 0, .tokens = e.host_ids[0..total_rows] }};
         try e.runLayers(&dummy_chain, total_rows, emit_from, emit_count, write_taps, kv_only_final_layer);
     }
 
     pub fn launchAttention(e: *const Engine, rows: u32, q_ptr: u64, k_cache: u64, v_cache: u64, g_ptr: u64, a_ptr: u64, p_ptr: u64, kv_slots: u64, ring_win: u32, is_full: bool) !void {
+        const tree: [2]u64 = if (e.active_tree) .{ e.sc.tree_masks, e.sc.tree_base_dev } else .{ 0, 0 };
+        return e.launchAttentionOver(tree, rows, q_ptr, k_cache, v_cache, g_ptr, a_ptr, p_ptr, kv_slots, ring_win, is_full);
+    }
+
+    /// `tree`: the chain's own ancestor masks and base on the device (0, 0: it has no tree).
+    pub fn launchAttentionOver(e: *const Engine, tree: [2]u64, rows: u32, q_ptr: u64, k_cache: u64, v_cache: u64, g_ptr: u64, a_ptr: u64, p_ptr: u64, kv_slots: u64, ring_win: u32, is_full: bool) !void {
         const cfg = &e.w.config;
         const dt = cfg.dtype;
         const sm_scale: f32 = cfg.smScaleF32();
@@ -332,9 +387,7 @@ pub const Engine = struct {
                 while (off < rows) {
                     const take: u32 = @min(chunk_cap, rows - off);
                     if (dt == .bf16) {
-                        const tm = if (e.active_tree) e.sc.tree_masks else 0;
-                        const tb = if (e.active_tree) e.sc.tree_base_dev else 0;
-                        try q4_ops.launchGqaFlashMmaEx(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), tm, tb, e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, plan.splits, sm_scale);
+                        try q4_ops.launchGqaFlashMmaEx(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), tree[0], tree[1], e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, plan.splits, sm_scale);
                     } else {
                         try q4_ops.launchGqaSplitKvGated(e.s, take, q_ptr + @as(u64, off) * q_row_bytes, k_cache, v_cache, g_ptr + @as(u64, off) * q_row_bytes, a_ptr + @as(u64, off) * q_row_bytes, p_ptr + @as(u64, off) * @sizeOf(i64), e.sc.part_o, e.sc.part_m, e.sc.part_l, @intCast(cfg.heads), @intCast(cfg.kv_heads), kv_slots, ring_win, plan.splits, sm_scale, dt);
                     }
@@ -446,16 +499,17 @@ pub const Engine = struct {
     /// Execute one 16-node DFlash-2 tree verify pass (graph-captured, 0-ULP bit-exact to serial).
     pub fn forwardTree(e: *Engine, slot: usize, base_pos: u64, tokens: []const u32, parents: []const i32) !void {
         const n = tokens.len;
-        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or e.tree_ops == null or e.nv.tp != null or (e.w.q4 == null and e.w.exl3 == null and (e.w.nvfp4 == null or n > e.max_logit_rows))) return error.BadWindow;
+        if (n == 0 or n > 16 or n != parents.len or slot >= e.kv.streams or !e.takesTrees() or (e.w.nvfp4 != null and n > e.max_logit_rows)) return error.BadWindow;
         if (base_pos + @as(u64, n) > @as(u64, e.kv.plan.context)) return error.PastContext;
         for (tokens) |tok| if (tok >= e.w.config.vocab) return error.InvalidConfig;
         try tree_mod.buildTreeMeta(base_pos, parents, e.host_pos[0..n], e.host_tree_masks[0..n]);
         @memcpy(e.host_ids[0..n], tokens);
         e.host_tree_base[0] = @intCast(base_pos);
+        errdefer e.drain();
         try e.uploadAsync(e.sc.ids, std.mem.sliceAsBytes(e.host_ids[0..n]));
         try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(e.host_pos[0..n]));
         try e.uploadAsync(e.sc.tree_masks, std.mem.sliceAsBytes(e.host_tree_masks[0..n]));
-        try e.uploadAsync(e.sc.tree_base_dev, std.mem.sliceAsBytes(&e.host_tree_base));
+        try e.uploadAsync(e.sc.tree_base_dev, std.mem.sliceAsBytes(e.host_tree_base[0..1]));
         const write_taps = e.drafter != null and n <= e.drafter.?.max_ctx_rows;
         e.active_tree = true;
         defer e.active_tree = false;
@@ -472,17 +526,22 @@ pub const Engine = struct {
         try e.runSingleSlotLayers(slot, n, 0, n, write_taps, false);
     }
 
-    /// Compact kept tree path KV & DFlash-2 taps to sequential slots [base_pos..base_pos+path.len-1].
-    pub fn compactTreePath(e: *Engine, slot: usize, base_pos: u64, max_rows: usize, path: []const u32) !void {
+    /// Compact a kept path's KV to slots [base_pos..], and its taps and positions to its window's first rows.
+    pub fn compactTreePath(e: *Engine, slot: usize, base_pos: u64, row_off: usize, max_rows: usize, path: []const u32) !void {
+        if (row_off > e.host_kept.len or max_rows > e.host_kept.len - row_off) return error.BadWindow;
         const nibs = try tree_mod.packPathNibbles(path, max_rows);
         if (!tree_mod.isContiguousPath(path)) {
             const tops = &(e.tree_ops orelse return error.BuiltWithoutKernels);
             const kv_elems: u32 = @intCast(e.w.config.kv_heads * e.w.config.head_dim);
             try tops.launchKvCompactPath(e.s, e.kv.stream_bufs[slot].ptr, e.sc.kv_layers, @intCast(e.w.config.layers), base_pos, nibs, @intCast(path.len), kv_elems);
-            if (e.drafter) |dr| try dr.compactTaps(e.s, nibs, @intCast(path.len));
+            if (e.drafter) |dr| {
+                const elems = dr.c.ntaps * dr.c.hidden;
+                try tree_mod.launchTapsCompact(dr.df_ops.taps_compact, e.s, dr.taps_buf + @as(u64, row_off) * elems * @sizeOf(u16), nibs, @intCast(path.len), elems);
+            }
         }
-        for (0..path.len) |i| e.host_pos[i] = @intCast(base_pos + @as(u64, i));
-        try e.uploadAsync(e.sc.positions, std.mem.sliceAsBytes(e.host_pos[0..path.len]));
+        const kept = e.host_kept[row_off..][0..path.len]; // another window's upload may still be reading its own
+        for (kept, 0..) |*p, i| p.* = @intCast(base_pos + @as(u64, i));
+        try e.uploadAsync(e.sc.positions + @as(u64, row_off) * @sizeOf(i64), std.mem.sliceAsBytes(kept));
     }
 
     /// Single-token autoregressive decode step for one stream.
