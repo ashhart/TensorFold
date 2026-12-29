@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Native CUDA draft tests:** initialized `wide_rounds`, DFlash2 block size, and `prices` in `draft_sources_cuda_test.zig` before `facts()` and lane pricing inspect them (#12496).
+
 - build: fix three Metal contract host compiles broken by #7853 (#12479). Thanks to @ajensenwaud.
 
 - **Server:** bind the HTTP listener early during startup so `/health` reports structured load progress while checkpoints load (#10058).
