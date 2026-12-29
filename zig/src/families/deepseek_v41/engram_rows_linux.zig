@@ -25,6 +25,19 @@ const nowNs = engram_io.nowNs;
 
 pub const Stats = struct { hits: u64 = 0, waited: u64 = 0, misses: u64 = 0, issued: u64 = 0, reads: u64 = 0, bytes: u64 = 0, wait_ns: u64 = 0, reap_calls: u64 = 0, reap_max_ask: u32 = 0 };
 
+// Large prefill batches can displace the hot decode rows even below a quarter of a large cache.
+fn admit(cap: u32, count: usize) bool {
+    return count <= @min(cap / 4, 16_384);
+}
+
+test "Engram bulk admission: retain the quarter-cache rule up to 16,384 rows" {
+    for ([_]u32{ 4096, 65_536, 524_288 }, [_]usize{ 1024, 16_384, 16_384 }) |cap, limit| {
+        try std.testing.expect(admit(cap, limit));
+        try std.testing.expect(!admit(cap, limit + 1));
+    }
+    try std.testing.expect(!admit(0, 1));
+}
+
 pub const Rows = struct {
     gpa: std.mem.Allocator,
     tables: []Table,
@@ -194,7 +207,7 @@ pub const Rows = struct {
         for (r.batches.items) |*b| {
             if (!b.in_use or b.left > 0) continue;
             const t = &r.tables[b.table];
-            const keep = !b.failed and b.rows.len <= r.cap / 4;
+            const keep = !b.failed and admit(r.cap, b.rows.len);
             // a settle on another table never drops it: segments read layer 1 then 14, so the next 14 batch sees both
             if (!keep and !b.failed and !b.read and (b.unread < 1 or li != b.table)) {
                 if (li == b.table) b.unread += 1;
