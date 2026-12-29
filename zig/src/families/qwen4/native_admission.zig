@@ -47,6 +47,7 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.ple_count > 0) {
         const tail = std.math.mul(usize, c.ple_conv - 1, c.ngram) catch return p.reject("ple_conv_kernel_size");
         if (tail > std.math.maxInt(i32) / c.wide()) return p.reject("ple_conv_kernel_size");
+        if (backend == .cuda) _ = try @import("cuda_ple_rows.zig").stagingLimit(c.ple_dim, p);
     }
     return g;
 }
