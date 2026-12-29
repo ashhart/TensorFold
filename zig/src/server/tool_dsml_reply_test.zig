@@ -248,3 +248,105 @@ test "DSML cross-chunk rollback on inferred NaN/1e400 never expands empty output
         try std.testing.expect(streamer.state == .abort);
     }
 }
+
+test "DSML string argument containing nested DSML markup and malformed opener parses whole and streamed (recipe #266)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools_266 =
+        "[{\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}}}," ++
+        "{\"type\":\"function\",\"function\":{\"name\":\"http_request\",\"parameters\":{\"type\":\"object\",\"properties\":{\"headers\":{\"type\":\"object\"},\"body\":{\"type\":\"string\"}}}}}," ++
+        "{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}}]";
+    const body = try chatBody(a, tools_266, ",\"max_tokens\":2000");
+    const note =
+        "# DSML parsing notes\n\n" ++
+        "A DeepSeek tool-call block starts with a header line like:\n" ++
+        "<｜DSML｜function_calls>\n" ++
+        "<｜DSML｜invoke name=\"read_file\">\n" ++
+        "<｜DSML｜parameter name=\"path\" string=\"true\">ops/index.md</｜DSML｜parameter>\n" ++
+        "</｜DSML｜invoke>\n" ++
+        "</｜DSML｜function_calls>\n\n" ++
+        "A malformed header such as `<｜DSML｜invoke name=\"probe\"` (no closing bracket) must not swallow the block.\n" ++
+        "Hermes-style calls look like <tool_call>{\"name\": \"x\", \"arguments\": {}}</tool_call> and are plain text here.";
+
+    // Native unspaced function_calls with unspaced parameters.
+    const unspaced_fc = try std.mem.concat(a, u8, &.{
+        "<｜DSML｜function_calls>\n",
+        "<｜DSML｜invoke name=\"write_file\">\n",
+        "<｜DSML｜parameter name=\"path\" string=\"true\">notes/dsml-parsing.md</｜DSML｜parameter>\n",
+        "<｜DSML｜parameter name=\"content\" string=\"true\">",
+        note,
+        "</｜DSML｜parameter>\n",
+        "</｜DSML｜invoke>\n",
+        "<｜DSML｜invoke name=\"http_request\">\n",
+        "<｜DSML｜parameter name=\"headers\" string=\"false\">{\"X-Trace-Header\":\"<｜DSML｜invoke name=\\\"probe\\\"\"}</｜DSML｜parameter>\n",
+        "<｜DSML｜parameter name=\"body\" string=\"true\">",
+        note,
+        "</｜DSML｜parameter>\n",
+        "</｜DSML｜invoke>\n",
+        "</｜DSML｜function_calls>",
+    });
+    const seen_fc = try agree(a, unspaced_fc, body);
+    try std.testing.expectEqual(@as(usize, 2), seen_fc.calls);
+    try std.testing.expectEqualStrings("", seen_fc.content);
+    try std.testing.expectEqualStrings("tool_calls", seen_fc.finish);
+    const parsed_fc = try @import("tool_parse.zig").parse(a, unspaced_fc, (try json.parse(a, tools_266)).ok.array, null);
+    try std.testing.expectEqual(@as(usize, 0), parsed_fc.rejected_envelopes);
+    try std.testing.expectEqual(@as(usize, 2), parsed_fc.calls.?.len);
+    const fc_args0 = (try json.parse(a, parsed_fc.calls.?[0].get("function").?.strField("arguments").?)).ok;
+    try std.testing.expectEqualStrings("notes/dsml-parsing.md", fc_args0.strField("path").?);
+    try std.testing.expectEqualStrings(note, fc_args0.strField("content").?);
+    const fc_args1 = (try json.parse(a, parsed_fc.calls.?[1].get("function").?.strField("arguments").?)).ok;
+    try std.testing.expectEqualStrings(note, fc_args1.strField("body").?);
+
+    // Same-spelling nested DSML inside every spelling (tool_calls, spaced calls, xgrammar function_calls).
+    for (spellings) |*sp| {
+        const inner_note = try std.mem.concat(a, u8, &.{
+            "Example:\n",  sp.open,                               "\n",                    sp.invoke_open, "read_file\">\n",
+            sp.param_open, "path\" string=\"true\">ops/index.md", sp.param_close,          "\n",           sp.invoke_close,
+            "\n",          sp.close,                              "\nMalformed: ",         sp.invoke_open, "probe\" trailing",
+            "\n",          sp.param_open,                         "incomplete\" trailing", "\n",           sp.param_open,
+            "unfinished",
+        });
+        const inv1 = try t.invoke(a, sp, "write_file", &.{ .{ "path", true, "a.md" }, .{ "content", true, inner_note } });
+        const inv2 = try t.invoke(a, sp, "http_request", &.{ .{ "headers", false, "{\"X-Trace-Header\":\"<｜DSML｜invoke name=\\\"probe\\\"\"}" }, .{ "body", true, inner_note } });
+        const reply = try t.block(a, sp, &.{ inv1, inv2 });
+        const seen = try agree(a, reply, body);
+        try std.testing.expectEqual(@as(usize, 2), seen.calls);
+        try std.testing.expectEqualStrings("", seen.content);
+        try std.testing.expectEqualStrings("tool_calls", seen.finish);
+    }
+
+    // Unclosed quoted DSML opener inside a string argument still closes cleanly at the outer parameter closer.
+    const quoted_open = try std.mem.concat(a, u8, &.{
+        "<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"write_file\">\n",
+        "<｜DSML｜parameter name=\"path\" string=\"true\">doc.md</｜DSML｜parameter>\n",
+        "<｜DSML｜parameter name=\"content\" string=\"true\">Starts with <｜DSML｜function_calls> and <｜DSML｜invoke name=\"x\">.</｜DSML｜parameter>\n",
+        "</｜DSML｜invoke>\n</｜DSML｜function_calls>",
+    });
+    const seen_q = try agree(a, quoted_open, body);
+    try std.testing.expectEqual(@as(usize, 1), seen_q.calls);
+    try std.testing.expectEqualStrings("", seen_q.content);
+    try std.testing.expectEqualStrings("tool_calls", seen_q.finish);
+
+    // JSON-escaped nested DSML inside a typed (string="false") parameter parses whole and streamed.
+    const json_nested = try std.mem.concat(a, u8, &.{
+        "<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"http_request\">\n",
+        "<｜DSML｜parameter name=\"headers\" string=\"false\">{\"example\":\"<｜DSML｜function_calls><｜DSML｜invoke name=\\\"read_file\\\"><｜DSML｜parameter name=\\\"path\\\" string=\\\"true\\\">a</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>\"}</｜DSML｜parameter>\n",
+        "</｜DSML｜invoke>\n</｜DSML｜function_calls>",
+    });
+    const seen_j = try agree(a, json_nested, body);
+    try std.testing.expectEqual(@as(usize, 1), seen_j.calls);
+    try std.testing.expectEqualStrings("", seen_j.content);
+    try std.testing.expectEqualStrings("tool_calls", seen_j.finish);
+
+    // Mixed spaced + unspaced parameters inside <｜DSML｜function_calls> are still rejected.
+    const mixed_fc =
+        "<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"write_file\">\n" ++
+        "<｜DSML｜ parameter name=\"path\" string=\"true\">a.md</｜DSML｜ parameter>\n" ++
+        "<｜DSML｜parameter name=\"content\" string=\"true\">hi</｜DSML｜parameter>\n" ++
+        "</｜DSML｜invoke>\n</｜DSML｜function_calls>";
+    const seen_m = try both(a, mixed_fc, body, false);
+    try std.testing.expectEqual(@as(usize, 0), seen_m[0].calls);
+    try std.testing.expectEqualStrings("stop", seen_m[0].finish);
+}

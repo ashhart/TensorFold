@@ -291,7 +291,14 @@ pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finishe
                 continue;
             },
         }
-        const end = findTag(text, after, o.calls[which][1]) orelse {
+        const dsml = @import("tool_dsml.zig");
+        const past = if (dsml.openedBy(text[start.?..])) |sp|
+            dsml.blockEnd(text, .{ .at = start.?, .spelling = sp })
+        else if (findTag(text, after, o.calls[which][1])) |end|
+            end + o.calls[which][1].len
+        else
+            null;
+        const end_pos = past orelse {
             // a finished reply's unclosed envelope is text, as tool_parse.parse keeps it; DSML's holds the rest
             if (finished and std.mem.indexOf(u8, o.calls[which][0], "\u{ff5c}DSML\u{ff5c}") == null) {
                 search = after;
@@ -304,7 +311,7 @@ pub fn hideInto(a: Allocator, out: *std.ArrayList(u8), text: []const u8, finishe
         try out.appendSlice(a, text[pos..start.?]);
         // Final parsing may retain this envelope, so later prose must not overtake it.
         if (defer_closed) return out.items;
-        pos = end + o.calls[which][1].len;
+        pos = end_pos;
         search = pos;
         code.jumpTo(pos);
     }

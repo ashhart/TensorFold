@@ -35,6 +35,94 @@ fn spelled(comptime block: [2][]const u8, comptime sep: []const u8) Spelling {
 /// Existing tool_calls and spaced calls, followed by the structural grammar's function_calls envelope.
 pub const spellings = [_]Spelling{ spelled(reply_text.calls[2], ""), spelled(reply_text.calls[4], " "), grammarSpelling() };
 
+pub const native = spelled(reply_text.calls[5], "");
+
+pub fn alternate(sp: *const Spelling) bool {
+    return std.mem.eql(u8, sp.open, native.open) and !std.mem.eql(u8, sp.param_open, native.param_open);
+}
+
+/// The first parameter fixes the spelling for this block, even if a value quotes the other spelling.
+pub fn choose(text: []const u8, sp: *const Spelling) *const Spelling {
+    if (!alternate(sp)) return sp;
+    const standard = std.mem.indexOf(u8, text, sp.param_open) orelse text.len;
+    if (std.mem.indexOf(u8, text[0..standard], native.param_open) != null) return &native;
+    return sp;
+}
+
+/// A parameter example can itself contain a parameter. Resume at a partial tag across stream chunks.
+pub const ValueScan = struct {
+    depth: usize = 0,
+    name: bool = false,
+    escaped: bool = false,
+    at: usize = 0,
+
+    pub fn end(v: *ValueScan, text: []const u8, sp: *const Spelling) ?usize {
+        const prefix = sp.param_open[0 .. sp.param_open.len - 1];
+        while (v.at < text.len) {
+            if (v.name) {
+                const ch = text[v.at];
+                if (ch == '<' or ch == '>' or ch == '\n' or ch == '\r') {
+                    v.name = false;
+                    continue;
+                }
+                if (ch == (if (v.escaped) @as(u8, '\\') else '"')) {
+                    const endings = if (v.escaped)
+                        [_][]const u8{ "\\\">", "\\\" string=\\\"true\\\">", "\\\" string=\\\"false\\\">" }
+                    else
+                        [_][]const u8{ "\">", "\" string=\"true\">", "\" string=\"false\">" };
+                    for (endings) |suffix| {
+                        if (std.mem.startsWith(u8, text[v.at..], suffix)) {
+                            v.depth += 1;
+                            break;
+                        }
+                        if (std.mem.startsWith(u8, suffix, text[v.at..])) return null;
+                    }
+                    v.name = false;
+                }
+                v.at += 1;
+                continue;
+            }
+            const i = std.mem.indexOfScalarPos(u8, text, v.at, '<') orelse break;
+            const rest = text[i..];
+            if (std.mem.startsWith(u8, rest, sp.param_close)) {
+                if (v.depth == 0) return i;
+                v.depth -= 1;
+                v.at = i + sp.param_close.len;
+                continue;
+            }
+            v.at = i;
+            if (rest.len < prefix.len and std.mem.startsWith(u8, prefix, rest)) return null;
+            if (std.mem.startsWith(u8, sp.param_close, rest)) return null;
+            if (std.mem.startsWith(u8, rest, prefix)) {
+                const flag = rest[prefix.len..];
+                if (flag.len == 0 or std.mem.eql(u8, flag, "\\")) return null;
+                v.escaped = flag[0] == '\\';
+                if (flag[0] == '"' or std.mem.startsWith(u8, flag, "\\\"")) {
+                    v.name = true;
+                    v.at = i + prefix.len + 1 + @as(usize, @intFromBool(v.escaped));
+                    continue;
+                }
+            }
+            v.at = i + 1;
+        }
+        v.at = text.len;
+        return null;
+    }
+};
+
+pub fn pastValues(text: []const u8, from: usize, closer: []const u8, sp: *const Spelling, final: bool) tool_closers.Past {
+    var pos = @min(from, text.len);
+    var close = std.mem.indexOfPos(u8, text, pos, closer);
+    while (std.mem.indexOfPos(u8, text, pos, sp.param_open)) |o| {
+        if (close != null and close.? < o) break;
+        var scan: ValueScan = .{ .at = o + sp.param_open.len };
+        const e = scan.end(text, sp) orelse return if (!final) .open else if (close) |i| .{ .at = i } else .none;
+        pos = e + sp.param_close.len;
+        if (close != null and close.? < pos) close = std.mem.indexOfPos(u8, text, pos, closer);
+    }
+    return if (close) |i| .{ .at = i } else .none;
+}
+
 /// A length stop can end a reply at the block opener, before its first invoke.
 pub fn bareOpener(content: []const u8) bool {
     const trimmed = reply_text.pyStrip(content);
@@ -76,8 +164,9 @@ pub fn findOpen(text: []const u8, from: usize) ?Opener {
 
 /// Where the block ``o`` opens ends, past its spelling's closer outside its values; null while it is not closed.
 pub fn blockEnd(text: []const u8, o: Opener) ?usize {
-    const sp = o.spelling;
-    const past = tool_closers.pastValues(text, o.at + sp.open.len, sp.close, sp.param_open, sp.param_close, true);
+    const start = o.at + o.spelling.open.len;
+    const sp = choose(text[start..], o.spelling);
+    const past = pastValues(text, start, sp.close, sp, true);
     return if (past == .at) past.at + sp.close.len else null;
 }
 
@@ -170,7 +259,8 @@ fn onlySpaceOrAbortedParams(s: []const u8, sp: *const Spelling) bool {
 }
 
 /// Every invoke of a block's inside in spelling ``sp``, or Invalid when anything in it is not a well-formed invoke.
-pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call {
+pub fn calls(a: Allocator, block: []const u8, initial: *const Spelling) Error![]Call {
+    const sp = choose(block, initial);
     var out: std.ArrayList(Call) = .empty;
     var at: usize = 0;
     var pos: usize = 0;
@@ -179,7 +269,7 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
         const name_start = s + sp.invoke_open.len;
         const q = std.mem.indexOfScalarPos(u8, block, name_start, '"') orelse continue;
         if (!std.mem.startsWith(u8, block[q..], "\">")) continue;
-        const past = tool_closers.pastValues(block, q + 2, sp.invoke_close, sp.param_open, sp.param_close, true);
+        const past = pastValues(block, q + 2, sp.invoke_close, sp, true);
         const e = if (past == .at) past.at else continue;
         if (!allSpace(block[at..s])) return error.Invalid;
         at = e + sp.invoke_close.len;
@@ -199,7 +289,8 @@ pub fn calls(a: Allocator, block: []const u8, sp: *const Spelling) Error![]Call 
             const bare = std.mem.startsWith(u8, flag, "\">");
             if (!is_string and !typed and !bare) continue;
             const v_start = nq + (if (is_string) "\" string=\"true\">".len else if (typed) "\" string=\"false\">".len else 2);
-            const pe = find(body, sp.param_close, v_start) orelse continue;
+            var scan: ValueScan = .{ .at = v_start };
+            const pe = scan.end(body, sp) orelse return error.Invalid;
             const value = body[v_start..pe];
             try residue.appendSlice(a, body[kept..ps]);
             kept = pe + sp.param_close.len;
