@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 UTQ per-expert rates (CUDA & Metal):** Serve per-expert mixed `K=2..5` UTQ rates, sync encoder tags, and allow passthrough formats (#12483).
+
 - Release CUDA checkpoint sizing scratch before loading weights (#12403). Thanks to @volfco.
 
 - Server (Ollama): normalize multi-turn assistant tool calls and tool_name results in `/api/chat` so TensorFold's own tool-call responses round-trip cleanly (fixes #12527).
