@@ -9,6 +9,7 @@ const lfm2 = @import("tool_grammar_lfm2.zig");
 const deepseek = @import("tool_grammar_deepseek.zig");
 const inkling = @import("tool_grammar_inkling.zig");
 const atem = @import("tool_grammar_atem.zig");
+const hy4 = @import("tool_grammar_hy4.zig");
 const max_text = @import("grammar.zig").max_text;
 const Server = @import("server.zig").Server;
 const Value = json.Value;
@@ -55,6 +56,14 @@ pub fn structure(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, th
         st.field = "tool_choice";
         return st;
     };
+    if (hy4.isNative(srv.text, rendered, probe, key)) if (try hy4.build(cx.a, tools, false)) |once| {
+        try fits(cx, once);
+        const text = if (parallel) (try hy4.build(cx.a, tools, true)) orelse once else once;
+        const reason = try std.fmt.allocPrint(cx.a, "tool_choice \"required\" or a named function on backend '{s}'", .{srv.backendName()});
+        var st = try srv.compiledToolStructure(cx, text, reason, thinking);
+        st.field = "tool_choice";
+        return st;
+    };
     const s = style(rendered) orelse .json; // unrecognized markup uses the canonical call form the parser accepts
     const markup = lfm2.isStyle(rendered, probe, key);
     // measured for one call: parallel calls repeat that call's rule, and the limit counts each tool once
@@ -83,6 +92,14 @@ fn native(srv: *Server, cx: *Cx, tools: []const Value, parallel: bool, thinking:
 pub fn optionalStructure(srv: *Server, cx: *Cx, tools: []const Value, all: bool, parallel: bool, thinking: bool) errors.Refused!?api.Structure {
     const rendered = try probed(srv, cx);
     if (lfm2.isStyle(rendered, probe, key)) return null; // its call list is one grammar rule, not a tag a trigger opens
+    if (hy4.isNative(srv.text, rendered, probe, key)) if (try hy4.optional(cx.a, tools, all, false)) |once| {
+        try fits(cx, once);
+        const text = if (parallel) (try hy4.optional(cx.a, tools, all, true)) orelse once else once;
+        const reason = try std.fmt.allocPrint(cx.a, "strict tools under tool_choice \"auto\" on backend '{s}'", .{srv.backendName()});
+        var st = try srv.compiledStructure(cx, .structural_tag, text, reason, thinking);
+        st.field = "tool_choice";
+        return st;
+    };
     const s = style(rendered) orelse .json;
     const once = try optional(cx.a, s, tools, all, false);
     try fits(cx, once);
@@ -108,8 +125,13 @@ fn probed(srv: *Server, cx: *Cx) errors.Refused![]const u8 {
 pub fn draftHint(srv: *Server, cx: *Cx, tools: []const Value, compiler: ?*api.grammar.Compiler) errors.Refused!?api.DraftHint {
     const c = compiler orelse return null;
     if (tools.len == 0) return null;
-    const s = style(try probed(srv, cx)) orelse return null;
-    const text = try optional(cx.a, s, tools, false, false);
+    const rendered = try probed(srv, cx);
+    const text = if (hy4.isNative(srv.text, rendered, probe, key))
+        (try hy4.optional(cx.a, tools, false, false)) orelse return null
+    else blk: {
+        const s = style(rendered) orelse return null;
+        break :blk try optional(cx.a, s, tools, false, false);
+    };
     if (text.len > max_text) return null;
     const parsed = switch (try json.parse(cx.a, text)) {
         .ok => |v| v,
@@ -341,6 +363,7 @@ pub fn node(a: Allocator, kind: []const u8, entries: []const struct { []const u8
 test {
     _ = inkling;
     _ = atem;
+    _ = hy4;
 }
 
 test "the probe call's markup picks the style" {
