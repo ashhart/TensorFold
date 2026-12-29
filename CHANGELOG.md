@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling2 Metal/EXL3 DSpark & state deduplication**: share identical DSpark kernel helpers and state geometry declarations between `inkling2/metal` and `inkling2/metal_exl3` (#12407).
+
 - metal: add FITQ 2.0 kernels, 0-ULP oracle, kernel-contract probes, and recipe (#12365).
 
 - **Qwen4 CUDA lone-stream DFlash2 pricing with `--parallel > 1`**: apply configured `TF_QWEN4_DFLASH_PRICES_MS` lone-round prices when multiple slots are allocated while keeping shared rounds unpriced (#12413).
