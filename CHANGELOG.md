@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen3.5 CPU RoPE:** Reuse per-row FP64 RoPE phases across query/KV heads and attention layers (#12078).
+
 - **Metal parallel KV snapshots & buffer recycling:** Split large Metal KV snapshot saves/restores across up to 8 CPU workers with buffer recycling and zero-copy in-place DeepSeek-V4.1 slot reuse.
 
 - Ling Metal: the DSpark drafter draws a sampled stream's drafts as the target does (#12474). Thanks to @spavlenko.
