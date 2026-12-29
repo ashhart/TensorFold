@@ -17,6 +17,10 @@ pub const ManifestInfo = struct {
     required_features: []const []const u8,
     unsupported_features: []const []const u8,
     ple_embedding_dtype: ?[]const u8,
+    encoder_tag: ?[]const u8 = null,
+    repackaged_from: ?[]const u8 = null,
+    has_plan: bool = false,
+    pv_tuned: bool = false,
     declared_tensors: usize,
     declared_shards: usize,
     reader_version_supported: bool,
@@ -67,7 +71,21 @@ pub fn inspectManifest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Man
     const cfg_raw = std.Io.Dir.cwd().readFileAlloc(io, cfg_real, gpa, .limited(max_manifest_bytes)) catch return error.MissingConfig;
     defer gpa.free(cfg_raw);
 
-    return parseManifestBytes(gpa, cfg_raw);
+    var mi = try parseManifestBytes(gpa, cfg_raw);
+    errdefer mi.deinit();
+    if (!mi.has_plan and hasContainedFile(gpa, io, root_real, dir, "utq_plan.json")) mi.has_plan = true;
+    if (!mi.pv_tuned and (hasContainedFile(gpa, io, root_real, dir, "pv_tuning_manifest.json") or
+        hasContainedFile(gpa, io, root_real, dir, "pv_manifest.json")))
+    {
+        mi.pv_tuned = true;
+    }
+    return mi;
+}
+
+fn hasContainedFile(gpa: std.mem.Allocator, io: std.Io, root_real: []const u8, dir: []const u8, rel: []const u8) bool {
+    const resolved = paths.resolveContainedRegularFile(gpa, io, root_real, dir, rel) catch return false;
+    gpa.free(resolved);
+    return true;
 }
 
 /// Pure in-memory manifest parser sharing header, LUT pin, and shard-path validation with `manifest.zig`.
@@ -118,6 +136,25 @@ pub fn parseManifestBytes(gpa: std.mem.Allocator, cfg_raw: []const u8) !Manifest
     const ple_declared = ple_dtype != null and std.mem.eql(u8, ple_dtype.?, "nf4_gs64");
     if (ple_declared != has_nf4_ple) return error.InvalidAuxManifest;
 
+    const encoder_tag: ?[]const u8 = if (cfg.get("encoder_metadata")) |em| blk: {
+        if (em != .object) break :blk null;
+        const tv = em.object.get("encoder_tag") orelse break :blk null;
+        if (tv != .string) break :blk null;
+        const trimmed = std.mem.trim(u8, tv.string, " \t\r\n");
+        break :blk if (trimmed.len > 0) trimmed else null;
+    } else null;
+    const repackaged_from: ?[]const u8 = if (cfg.get("repackaged_from")) |rv| blk: {
+        if (rv != .string) break :blk null;
+        const trimmed = std.mem.trim(u8, rv.string, " \t\r\n");
+        break :blk if (trimmed.len > 0) trimmed else null;
+    } else null;
+    const has_plan = if (cfg.get("plan")) |pv| pv != .null else false;
+    const pv_tuned = if (cfg.get("ple_independence")) |pi| blk: {
+        if (pi != .object) break :blk false;
+        const pv = pi.object.get("pv_tuned") orelse break :blk false;
+        break :blk pv == .bool and pv.bool;
+    } else false;
+
     try manifest.validateLutPins(cfg);
     const refs = try manifest.validateDeclaredShardRefs(cfg);
 
@@ -129,6 +166,10 @@ pub fn parseManifestBytes(gpa: std.mem.Allocator, cfg_raw: []const u8) !Manifest
         .required_features = req_list.items,
         .unsupported_features = unsup_list.items,
         .ple_embedding_dtype = ple_dtype,
+        .encoder_tag = encoder_tag,
+        .repackaged_from = repackaged_from,
+        .has_plan = has_plan,
+        .pv_tuned = pv_tuned,
         .declared_tensors = refs.tensors,
         .declared_shards = refs.shards,
         .reader_version_supported = reader_ok,

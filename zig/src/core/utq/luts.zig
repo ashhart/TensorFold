@@ -85,10 +85,16 @@ pub const CodebookId = enum(u8) {
     }
 };
 
-/// Returns true iff `(bpw_x2, cb)` is one of the 15 legal `utq.v1` pairings.
+/// Returns true iff `(bpw_x2, cb)` is one of the 24 legal `utq.v1` pairings (`1.0..8.0 bpw`).
 pub fn validRateCodebook(bpw_x2: u8, cb: CodebookId) bool {
-    if (bpw_x2 < 3 or bpw_x2 > 12) return false;
+    if (bpw_x2 < 2 or bpw_x2 > 16) return false;
     return if (bpw_x2 <= 7) cb == .gauss128_i8 else (cb == .gauss512_i8 or cb == .gauss1024_i8);
+}
+
+/// Returns true iff `(bpw_x2, cb)` is one of the original 15 core `utq.v1` pairings (`1.5..6.0 bpw`).
+pub fn core15RateCodebook(bpw_x2: u8, cb: CodebookId) bool {
+    if (bpw_x2 < 3 or bpw_x2 > 12) return false;
+    return validRateCodebook(bpw_x2, cb);
 }
 
 /// Returns the signed int8 codebook slice from the embedded canonical `luts.bin`.
@@ -138,14 +144,21 @@ test "utq luts: embedded canonical blob matches pinned SHA-256 digests" {
 
 test "utq luts: valid bpw_x2 and codebook_id pairing matrix" {
     var count: usize = 0;
-    for (3..13) |r| {
+    var core_count: usize = 0;
+    for (1..18) |r| {
         inline for (.{ CodebookId.gauss128_i8, CodebookId.gauss512_i8, CodebookId.gauss1024_i8 }) |cb| {
             if (validRateCodebook(@intCast(r), cb)) count += 1;
+            if (core15RateCodebook(@intCast(r), cb)) core_count += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 15), count);
-    try std.testing.expect(!validRateCodebook(2, .gauss128_i8));
-    try std.testing.expect(!validRateCodebook(13, .gauss1024_i8));
+    try std.testing.expectEqual(@as(usize, 24), count);
+    try std.testing.expectEqual(@as(usize, 15), core_count);
+    try std.testing.expect(validRateCodebook(2, .gauss128_i8));
+    try std.testing.expect(validRateCodebook(13, .gauss1024_i8));
+    try std.testing.expect(validRateCodebook(16, .gauss512_i8));
+    try std.testing.expect(!validRateCodebook(1, .gauss128_i8));
+    try std.testing.expect(!validRateCodebook(2, .gauss512_i8));
+    try std.testing.expect(!validRateCodebook(17, .gauss1024_i8));
     try std.testing.expect(!validRateCodebook(5, .gauss1024_i8));
     try std.testing.expect(!validRateCodebook(8, .gauss128_i8));
 }

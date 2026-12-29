@@ -4,6 +4,7 @@ const std = @import("std");
 const fmt = @import("format.zig");
 const luts = @import("luts.zig");
 const expert = @import("expert_rates.zig");
+const fchecks = @import("feature_checks.zig");
 const smeta = @import("shard_meta.zig");
 
 pub const max_header_bytes: usize = 100_000_000;
@@ -134,6 +135,7 @@ pub const ShardInfo = struct {
     aligned_16kb: bool,
     warning_unaligned: bool,
     is_passthrough: bool,
+    has_rate_high: bool = false,
     tensors: std.StringArrayHashMapUnmanaged(TensorEntry),
     trellis_tensors: std.StringArrayHashMapUnmanaged(TrellisTensor),
     metadata: std.StringHashMapUnmanaged([]const u8),
@@ -196,7 +198,7 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
     var spans: std.ArrayList(Span) = .empty;
     var has_trellis = false;
     var has_flat = false;
-    var declared_flat = false;
+    var shard_flags: fchecks.ShardFlags = .{};
 
     var it = hdr.iterator();
     while (it.next()) |kv| {
@@ -270,9 +272,9 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
         }
         if (meta.get("required_features_json")) |fv| {
             if (fv != .string) return error.UnsupportedRequiredFeature;
-            declared_flat = try smeta.parseRequiredFeatures(a, fv.string, opts.aux_features);
+            shard_flags = try fchecks.parseShardFeatures(a, fv.string, opts.aux_features);
         }
-        if (has_flat and !declared_flat) return error.InvalidTrellisTensor;
+        if (has_flat and !shard_flags.per_expert) return error.InvalidTrellisTensor;
         if (opts.strict_utq) {
             const mc = smeta.metaStr(meta, "mul_const") orelse return error.InvalidMulConst;
             if ((try smeta.parseHexOrDecU32(mc)) != fmt.mul_const) return error.InvalidMulConst;
@@ -340,7 +342,7 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
         const n_cb = if (flat) try std.math.mul(usize, signs_t.shape[signs_t.rank - 1], 4) else te.shape[te.rank - 2];
         const nw = if (flat) 0 else te.shape[te.rank - 1];
         if (flat) try checkDims(experts, n_rt, n_cb);
-        if (!flat and (nw % 4 != 0 or nw < 12 or nw > 48)) return error.InvalidTrellisTensor;
+        if (!flat and (nw % 4 != 0 or nw < 8 or nw > 64)) return error.InvalidTrellisTensor;
         const rx2: u8 = @intCast(nw / 4);
         const n_rows = std.math.mul(usize, n_rt, fmt.tile_rows) catch return error.InvalidTrellisTensor;
         const k_cols = std.math.mul(usize, n_cb, fmt.tile_cols) catch return error.InvalidTrellisTensor;
@@ -418,6 +420,17 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
         });
     }
     try smeta.reconcileMetaMaps(&maps, &trellis_tensors, &tensors);
+    var has_rate_high = false;
+    for (trellis_tensors.values()) |tt| {
+        if (tt.per_expert) |r| {
+            if ((r.pair_mask & fchecks.rate_high_pair_mask) != 0) has_rate_high = true;
+        } else if (tt.bpw_x2 >= 13) {
+            has_rate_high = true;
+        }
+    }
+    if (opts.strict_utq or has_trellis or has_utq_meta) {
+        try fchecks.checkShardRateHigh(has_rate_high, shard_flags.rate_high);
+    }
 
     if (meta.get("utq_role")) |rv| {
         if (rv != .string) return error.InvalidMetadata;
@@ -445,6 +458,7 @@ fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, fi
         .aligned_16kb = aligned_16kb,
         .warning_unaligned = !aligned_16kb,
         .is_passthrough = is_passthrough,
+        .has_rate_high = has_rate_high,
         .tensors = tensors,
         .trellis_tensors = trellis_tensors,
         .metadata = metadata_copy,
