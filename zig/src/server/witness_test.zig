@@ -163,6 +163,14 @@ test "execution witness: preparation follows the serving defaults, environment t
     const base: @import("server.zig").Config = .{ .served_name = "m", .model_ids = &.{"m"} };
     const first = try parts.preparation(a, base, text);
     try t.expectEqualSlices(u8, &first, &try parts.preparation(a, base, text));
+    var low = base;
+    low.thinking_budget_low = 256;
+    var medium = base;
+    medium.thinking_budget_medium = 256;
+    const low_digest = try parts.preparation(a, low, text);
+    const medium_digest = try parts.preparation(a, medium, text);
+    try t.expect(!std.mem.eql(u8, &first, &low_digest) and !std.mem.eql(u8, &first, &medium_digest));
+    try t.expect(!std.mem.eql(u8, &low_digest, &medium_digest));
     var longer = base;
     longer.default_max_tokens = 8192;
     try t.expect(!std.mem.eql(u8, &first, &try parts.preparation(a, longer, text)));

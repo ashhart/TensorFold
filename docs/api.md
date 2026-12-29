@@ -1299,7 +1299,13 @@ one content delta at the end, so the joined deltas equal the finished reply. The
 the model's own, unchanged; `logprobs` keeps those tokens under `reasoning_content`. A client that sends the reasoning
 back sends the text twice, which costs prompt tokens on the next turn.
 
-`thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
+When the request omits `thinking_budget` or supplies null or zero, the server uses the requested reasoning effort
+before mapping it to the template's supported levels. If effort is absent, `--reasoning-effort` supplies it.
+`--thinking-budget-low` sets a budget for minimal and low effort, and `--thinking-budget-medium` sets one for medium.
+Both accept 0 to 4294967295 tokens. Zero, the default, falls back to `--thinking-budget`, as do other effort levels.
+A positive request budget takes precedence.
+
+`thinking_budget` replaces the reply's budget-th token,
 while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
 closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
 thought message and open the text channel. Muse uses `<|eom|><|start|>assistant`, after which the model addresses
@@ -1311,7 +1317,7 @@ count, so serial and drafted decoding use the same cut. The MLX engine forces th
 stops the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside
 its GPU-side rounds, on one Mac and in speed-up mode.
 
-With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
+With the native request field and all applicable defaults absent or 0, no budget cut occurs. `max_tokens` still caps
 the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the
 last slot before finishing `length`, while a larger native budget does not cut before the same length finish. Thus an
 equal or larger budget does not reserve answer tokens. The Anthropic `thinking.budget_tokens` field instead must be
@@ -1319,7 +1325,7 @@ positive and less than `max_tokens`; zero, equal and larger values are refused w
 
 With thinking enabled, the native server refuses a positive budget with HTTP 400 before opening a stream or
 submitting the request if the engine does not support thinking budgets. This also applies to a positive
-`--thinking-budget` inherited by an absent or zero request field. With no positive budget, requests remain valid
+server default inherited by an absent or zero request field. With no positive budget, requests remain valid
 on those engines; with thinking disabled, the budget is not applied.
 
 `--thinking-reserve N` (off by default) keeps a client's `max_tokens` for the answer when thinking is on. The

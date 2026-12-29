@@ -135,3 +135,44 @@ test "required tools: --tool-think-close parses as a native serve flag, off by d
     try std.testing.expect(!(try @import("cli.zig").parse(arena.allocator(), &.{"model"}, &usage)).tool_think_close);
     try std.testing.expect(!(@import("server.zig").Config{ .served_name = "m", .model_ids = &.{"m"} }).tool_think_close);
 }
+
+test "required tools: requested effort chooses the budget before template coercion" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const g = arena.allocator();
+    var stub: fx.Stub = .{};
+    var compile: fx.Compile = .{};
+    var compiler = compile.compiler();
+    var text: fx.Text = .{};
+    const srv = try serve(&text, &stub, &compiler, false);
+    defer srv.deinit();
+    srv.effort_levels = &.{"high"};
+    srv.config.thinking_budget = 90;
+    srv.config.thinking_budget_low = 20;
+    srv.config.thinking_budget_medium = 40;
+    for ([_][]const u8{ "-1", "4294967296", "9223372036854775808" }) |number| {
+        var cx: errors.Cx = .{ .a = g };
+        const body = try fx.body(&cx, false, "\"auto\"");
+        try body.object.put(g, "thinking_budget", .{ .int = number });
+        try std.testing.expectError(error.Refused, openai.chatInput(srv, &cx, body));
+    }
+    for ([_]struct { effort: ?[]const u8, explicit: ?[]const u8, want: u32 }{
+        .{ .effort = "low", .explicit = null, .want = 20 },
+        .{ .effort = "minimal", .explicit = "0", .want = 20 },
+        .{ .effort = "medium", .explicit = null, .want = 40 },
+        .{ .effort = "high", .explicit = null, .want = 90 },
+        .{ .effort = "low", .explicit = "77", .want = 77 },
+        .{ .effort = null, .explicit = null, .want = 40 },
+    }) |case| {
+        srv.config.reasoning_effort = "medium";
+        var cx: errors.Cx = .{ .a = g };
+        const body = try fx.body(&cx, false, "\"auto\"");
+        if (case.effort) |e| try body.object.put(g, "reasoning_effort", .{ .string = e });
+        if (case.explicit) |n| try body.object.put(g, "thinking_budget", .{ .int = n });
+        const input = try openai.chatInput(srv, &cx, body);
+        if (case.effort != null) try std.testing.expectEqualStrings("high", input.fields.get("reasoning_effort").?.string);
+        const prepared = try @import("chat.zig").prepare(srv, &cx, input, @import("rerank_test.zig").Present{});
+        defer srv.release(prepared.preparing, prepared.request);
+        try std.testing.expectEqual(case.want, prepared.request.think_budget);
+    }
+}

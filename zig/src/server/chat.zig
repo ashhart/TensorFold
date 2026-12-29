@@ -80,6 +80,7 @@ pub const Input = struct {
     image_picture: ?@import("core").picture.Limits = null,
     /// With a known window, the reply may fill all the room the prompt leaves; max_tokens otherwise.
     fill_room: bool = false,
+    requested_effort: ?[]const u8 = null, // before the template maps it to a supported level
     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
     execution_witness: bool = false,
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
@@ -452,7 +453,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
     const room = if (window > 0) window - n else std.math.maxInt(u32);
-    try @import("tool_think.zig").limit(srv, cx, f, &request, input.prompt == null, reasoning, room);
+    try @import("tool_think.zig").limit(srv, cx, f, &request, input.prompt == null, reasoning, room, input.requested_effort orelse asked);
     request.logprobs = input.logprobs;
     request.prompt_logprobs = input.promptRows();
     if (input.kept_probs) request.logprobs = try @import("kept_probs.zig").admit(cx, &request);

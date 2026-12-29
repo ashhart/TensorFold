@@ -31,6 +31,8 @@ pub const Config = struct {
     enable_thinking: bool = true,
     reasoning_effort: ?[]const u8 = null,
     thinking_budget: i64 = 0,
+    thinking_budget_low: i64 = 0, // --thinking-budget-low: minimal/low effort without thinking_budget
+    thinking_budget_medium: i64 = 0, // --thinking-budget-medium: medium effort without thinking_budget
     /// With thinking on, reply tokens the reasoning may use beyond the request's max_tokens (0: none).
     thinking_reserve: i64 = 0,
     loop_guard: bool = false,

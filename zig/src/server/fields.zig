@@ -107,6 +107,10 @@ pub fn parseNumbers(cx: *Cx, fields: Value) errors.Refused!Value {
             const count = n.int64() orelse return cx.refuse("strict output token limits are 1 to 32768");
             if (count < 1 or count > 32768) return cx.refuse("strict output token limits are 1 to 32768");
         }
+        if (std.mem.eql(u8, name, "thinking_budget")) {
+            const count = n.int64() orelse return cx.refuse("thinking_budget must be an integer from 0 to 4294967295, or null");
+            if (count < 0 or count > std.math.maxInt(u32)) return cx.refuse("thinking_budget must be an integer from 0 to 4294967295, or null");
+        }
         if (std.mem.eql(u8, name, "min_p") and !(n.float >= 0 and n.float <= 1)) return cx.refuse("min_p must be between 0 and 1, or null");
         if (std.mem.eql(u8, name, "repetition_penalty")) {
             const f: f32 = @floatCast(n.float);
@@ -251,7 +255,7 @@ fn thinkingSwitch(v: ?Value) ?bool {
     return null;
 }
 
-pub const Thinking = struct { effort: ?[]const u8 = null, enable: ?bool = null, clear: ?bool = null };
+pub const Thinking = struct { effort: ?[]const u8 = null, raw_effort: ?[]const u8 = null, enable: ?bool = null, clear: ?bool = null };
 
 /// ``thinking_fields``: a request's effort and thinking switch where it sets them.
 pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.Refused!Thinking {
@@ -277,16 +281,19 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
     };
     if (effort) |e| {
         if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
+        out.raw_effort = e.string;
         out.effort = coerceEffort(e.string, levels);
         out.enable = !std.mem.eql(u8, e.string, "none");
     }
     if (kw_object) if (enable) |on| {
         out.enable = on.truthy();
         if (out.enable.? and out.effort != null and std.mem.eql(u8, out.effort.?, "none")) out.effort = null;
+        if (out.enable.? and out.raw_effort != null and std.mem.eql(u8, out.raw_effort.?, "none")) out.raw_effort = null;
     };
     if (top) |on| {
         out.enable = on;
         if (on and out.effort != null and std.mem.eql(u8, out.effort.?, "none")) out.effort = null;
+        if (on and out.raw_effort != null and std.mem.eql(u8, out.raw_effort.?, "none")) out.raw_effort = null;
     }
     if (kw_object) if (kwargs) |k| if (k.get("clear_thinking")) |c| if (c != .null) {
         if (c != .bool) return cx.refuse("chat_template_kwargs.clear_thinking must be true or false");

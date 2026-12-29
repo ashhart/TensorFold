@@ -87,6 +87,8 @@ pub const flags = [_]Flag{
     .{ .name = "--no-thinking", .kind = .store_true, .native = true },
     .{ .name = "--reasoning-effort", .choices = @import("fields.zig").efforts[1..], .native = true },
     .{ .name = "--thinking-budget", .native = true },
+    .{ .name = "--thinking-budget-low", .native = true },
+    .{ .name = "--thinking-budget-medium", .native = true },
     .{ .name = "--thinking-reserve", .native = true },
     .{ .name = "--loop-guard", .kind = .store_true, .native = true },
     .{ .name = "--loop-guard-stop", .kind = .store_true, .native = true },
@@ -466,6 +468,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     } else if (is(name, "--decode-share")) {
         out.decode_share = try float(u, a, name, v);
         if (!(out.decode_share.? >= 0 and out.decode_share.? < 1)) return fail(u, a, "argument --decode-share: expected a share from 0 to under 1: '{s}'", .{v});
+    } else if (is(name, "--thinking-budget-low") or is(name, "--thinking-budget-medium")) {
+        const n = try int(u, a, name, v);
+        if (n < 0 or n > std.math.maxInt(u32)) return fail(u, a, "argument {s}: expected a token count from 0 to {d}: '{s}'", .{ name, std.math.maxInt(u32), v });
+        if (is(name, "--thinking-budget-low")) out.thinking_budget_low = n else out.thinking_budget_medium = n;
     } else if (is(name, "--variant")) out.variant = v else if (is(name, "--prompt-seed")) out.prompt_seed = true else if (is(name, "--cache-salt-per-key")) out.cache_salt_per_key = true else if (is(name, "--max-tokens")) out.max_tokens = try int(u, a, name, v) else if (is(name, "--clamp-max-tokens")) out.clamp_max_tokens = true else if (is(name, "--temperature")) out.temperature = try float(u, a, name, v) else if (is(name, "--top-p")) out.top_p = try float(u, a, name, v) else if (is(name, "--top-k")) out.top_k = try int(u, a, name, v) else if (is(name, "--moe-top-k")) out.moe_top_k = try int(u, a, name, v) else if (is(name, "--min-p")) out.min_p = try float(u, a, name, v) else if (is(name, "--instruct-sampling")) out.instruct_sampling = if (try @import("family_sampling.zig").pairsProblem(a, v)) |why| return fail(u, a, "argument {s}: {s}: '{s}'", .{ name, why, v }) else v else if (is(name, "--thinking")) out.thinking = true else if (is(name, "--no-thinking")) out.thinking = false else if (is(name, "--reasoning-effort")) out.reasoning_effort = v else if (is(name, "--thinking-budget")) out.thinking_budget = try int(u, a, name, v) else if (is(name, "--thinking-reserve")) out.thinking_reserve = try int(u, a, name, v) else if (is(name, "--loop-guard")) out.loop_guard = true else if (is(name, "--loop-guard-stop")) out.loop_guard_stop = true else if (is(name, "--tool-think-close")) out.tool_think_close = true else if (is(name, "--responses-strict")) out.responses_strict = true else if (is(name, "--usage-spec")) out.usage_spec = true else if (is(name, "--execution-witness")) out.execution_witness = true else if (is(name, "--confidential")) out.confidential = true else if (is(name, "--confidential-keep-seconds")) out.confidential_keep_seconds = try int(u, a, name, v) else if (is(name, "--drafter")) out.drafter = v else if (is(name, "--drafter-bits")) out.drafter_bits = @intCast(try int(u, a, name, v)) else if (is(name, "--record")) out.record = v else if (is(name, "--record-lens")) out.record_lens = v else if (is(name, "--kv-cache")) out.kv_cache = v else if (is(name, "--prompt-precision")) out.prompt_precision = v else if (is(name, "--no-drafts")) out.no_drafts = true else if (is(name, "--no-pull")) out.no_pull = true else if (is(name, "--keep-warm")) out.keep_warm = try int(u, a, name, v) else if (is(name, "--idle-unload")) out.idle_unload = try int(u, a, name, v) else if (is(name, "--allow-switch")) {
         const target = std.mem.trim(u8, v, " \t");
         if (target.len == 0) return fail(u, a, "argument --allow-switch: expected a model name or checkpoint folder, not a blank value", .{});
@@ -546,4 +552,19 @@ fn isMyelinFlag(name: []const u8) bool {
 fn stallTimeoutNs(v: []const u8) !u64 {
     const seconds = std.fmt.parseInt(u64, v, 10) catch return error.BadStallTimeout;
     return std.math.mul(u64, seconds, std.time.ns_per_s) catch error.BadStallTimeout;
+}
+
+test "effort thinking budgets: parse non-negative u32 values and reject negatives/overflow" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    const ok = try parse(a, &.{ "m", "--thinking-budget-low", "1024", "--thinking-budget-medium", "4096" }, &u);
+    try std.testing.expectEqual(@as(i64, 1024), ok.thinking_budget_low);
+    try std.testing.expectEqual(@as(i64, 4096), ok.thinking_budget_medium);
+    for ([_][]const u8{ "--thinking-budget-low", "--thinking-budget-medium" }) |flag| {
+        for ([_][]const u8{ "-1", "4294967296", "abc" }) |bad| {
+            try std.testing.expectError(error.Usage, parse(a, &.{ "m", flag, bad }, &u));
+        }
+    }
 }

@@ -48,9 +48,10 @@ pub fn limit(
     chat: bool,
     reasoning: bool,
     room: i64,
+    requested_effort: ?[]const u8,
 ) errors.Refused!void {
     const asked: ?json.Value = if (f.get("thinking_budget")) |b| (if (b.truthy()) b else null) else null;
-    const wanted: i64 = if (asked) |b| b.int64() orelse 0 else srv.config.thinking_budget;
+    const wanted: i64 = if (asked) |b| b.int64() orelse 0 else effortBudget(srv.config, requested_effort orelse srv.config.reasoning_effort);
     const budget: i64 = if (reasoning) wanted else 0;
     if (budget > 0 and !srv.info.capability(.thinking_budget))
         return cx.refuse("thinking_budget is not supported by this native engine");
@@ -82,4 +83,11 @@ fn leaveRoom(request: *api.Request, think_close: []const u32, think_end: ?u32) v
     request.think_budget = @max(1, if (request.think_budget > 0) @min(request.think_budget, cap) else cap);
     request.think_close = think_close;
     request.think_end = think_end;
+}
+
+fn effortBudget(config: anytype, effort: ?[]const u8) i64 {
+    const e = effort orelse return config.thinking_budget;
+    if ((std.mem.eql(u8, e, "minimal") or std.mem.eql(u8, e, "low")) and config.thinking_budget_low > 0) return config.thinking_budget_low;
+    if (std.mem.eql(u8, e, "medium") and config.thinking_budget_medium > 0) return config.thinking_budget_medium;
+    return config.thinking_budget;
 }

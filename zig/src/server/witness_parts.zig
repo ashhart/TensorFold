@@ -144,6 +144,14 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
     var buf: [64]u8 = undefined;
     const numbers = [_]i64{ config.default_max_tokens, config.thinking_budget, config.thinking_reserve, config.seed_salt };
     for (numbers) |n| field(&h, try std.fmt.bufPrint(&buf, "{d}", .{n}));
+    if (config.thinking_budget_low > 0) {
+        field(&h, "thinking_budget_low");
+        field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.thinking_budget_low}));
+    }
+    if (config.thinking_budget_medium > 0) {
+        field(&h, "thinking_budget_medium");
+        field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.thinking_budget_medium}));
+    }
     const flags = [_]bool{ config.enable_thinking, config.loop_guard, config.loop_stop, config.use_drafts, config.prompt_seed };
     for (flags) |f| field(&h, if (f) "1" else "0");
     field(&h, config.reasoning_effort orelse "");

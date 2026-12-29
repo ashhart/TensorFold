@@ -196,6 +196,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .enable_thinking = args.thinking,
         .reasoning_effort = args.reasoning_effort,
         .thinking_budget = args.thinking_budget,
+        .thinking_budget_low = args.thinking_budget_low,
+        .thinking_budget_medium = args.thinking_budget_medium,
         .thinking_reserve = args.thinking_reserve,
         .loop_guard = args.loop_guard or args.loop_guard_stop,
         .loop_stop = args.loop_guard_stop,
