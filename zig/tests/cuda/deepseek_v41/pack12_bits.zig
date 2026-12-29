@@ -83,8 +83,9 @@ const Gate = struct {
 
     /// The round's fused launch: selection, prune, kit weights, groups.
     fn go(g: Gate, o: dsv41.ops.Ops, rows: usize) !void {
-        const rt = for (p12.row_tiles) |t| {
-            if (t[0] >= rows) break t;
+        // Both launches must use a BF16 row tile available on this branch.
+        const rt = for (rg.rts) |t| {
+            if (t >= rows) break t;
         } else unreachable;
         const at = g.b.out.ptr;
         const k: c_int = if (g.E == 384) 6 else 3;
@@ -113,7 +114,7 @@ const Gate = struct {
             .maxm = @intCast(rows),
             .group = 1,
             .prune = .{ .topp = 0.9, .scale = 1.5, .min_k = 2, .drop = @intCast(g.E + 1), .on = 1 },
-        }, rt[0], rt[1], 0, R * g.E, 128);
+        }, rt, 2, 0, R * g.E, 128);
     }
 };
 
