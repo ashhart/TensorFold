@@ -28,6 +28,7 @@ pub const Options = struct {
     enabled: bool = true,
     disk: ?[]const u8 = null,
     disk_budget: u64 = 64 << 30,
+    disk_floor: u64 = 0,
     disk_min_tokens: u64 = 1024,
     /// TF_SESSIONS_DISK_URING (default 1): batched ids reads on one io_uring
     uring: bool = true,
@@ -66,6 +67,7 @@ pub fn optionsFromEnv() !Options {
     o.enabled = try @import("sys").environment.read(bool, "TF_DSV41_SESSIONS", o.enabled);
     o.disk = try @import("sys").environment.path("TF_DSV41_SESSION_DISK", @import("sys").environment.Process.get(.{}, "TF_DSV41_SESSION_DISK"));
     if (try @import("sys").environment.read(?f64, "TF_DSV41_SESSION_DISK_GIB", null)) |v| o.disk_budget = @intFromFloat(v * (1 << 30));
+    if (try @import("sys").environment.read(?f64, "TF_DSV41_SESSION_DISK_FLOOR_GIB", null)) |v| o.disk_floor = @intFromFloat(v * (1 << 30));
     o.disk_min_tokens = try @import("sys").environment.read(u64, "TF_DSV41_SESSION_DISK_MIN", o.disk_min_tokens);
     o.uring = try @import("sys").environment.read(bool, "TF_SESSIONS_DISK_URING", o.uring);
     o.resident = try @import("sys").environment.read(?u32, "TF_DSV41_SESSION_RESIDENT", o.resident);
@@ -188,7 +190,7 @@ pub const Sessions = struct {
             var full: [32]u8 = undefined;
             h.final(&full);
             // the staging set (TF_DSV41_SESSION_STAGING_MIB) in 8 MiB chunks: a park's or restore's host transient
-            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .fresh_start = false, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20, .uring = o.uring });
+            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .floor = o.disk_floor, .fresh_start = false, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20, .uring = o.uring });
         }
         errdefer if (s.disk) |dd| dd.close();
         s.store = try Store.init(gpa, io, &kx.pool, kx.dev.store(), s.disk, policy(o));

@@ -85,6 +85,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_SESSION_RAM_MIB", "1" },
         .{ "TF_DSV41_SESSION_STAGING_MIB", "1" },
         .{ "TF_DSV41_SESSION_DISK_GIB", "1" },
+        .{ "TF_DSV41_SESSION_DISK_FLOOR_GIB", "1" },
         .{ "TF_DSV41_SESSION_RESIDENT_GIB", "1" },
         .{ "TF_SESSIONS_DISK_URING", "0" },
         .{ "TF_DSV41_ENGRAM_WARM", "1" },

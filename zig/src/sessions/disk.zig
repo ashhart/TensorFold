@@ -32,6 +32,8 @@ pub const Options = struct {
     world: u32 = 1,
     /// Logical charges in split worlds, physical bytes otherwise; this is not a filesystem quota.
     budget: u64 = 64 << 30,
+    /// Minimum free bytes after writing a file on this rank. Zero disables the check.
+    floor: u64 = 0,
     /// entries shorter than this are dropped, not parked
     min_tokens: u64 = 1024,
     /// O_DIRECT where the filesystem takes it (buffered with the page cache dropped otherwise)
@@ -234,6 +236,7 @@ pub const Disk = struct {
         if (@import("builtin").os.tag != .linux) return error.UnsupportedPlatform;
         var lay = try d.plan(src);
         defer lay.deinit(d.gpa);
+        try @import("disk_floor.zig").check(d.dir.handle, lay.head.total, d.opts.floor);
         var tb: [48]u8 = undefined;
         var fb: [48]u8 = undefined;
         const tmp = fileName(src.key, "tmp", &tb);

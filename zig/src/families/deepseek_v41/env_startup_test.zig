@@ -109,16 +109,17 @@ test "DeepSeek strict env: lookup and session readers preserve exact-empty defau
         try t.expectError(error.InvalidEnvironment, lookup.Settings.fromEnv());
     }
     const sg = @import("sessions_gpu.zig");
-    for ([_][:0]const u8{ "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
+    for ([_][:0]const u8{ "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_FLOOR_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
         try t.expectEqual(@as(c_int, 0), env.setenv(name, "", 1));
         defer _ = env.unsetenv(name);
         const got = try sg.optionsFromEnv();
         const defaults: sg.Options = .{};
         try t.expectEqual(defaults.disk_budget, got.disk_budget);
+        try t.expectEqual(@as(u64, 0), got.disk_floor);
         try t.expectEqual(defaults.disk_min_tokens, got.disk_min_tokens);
         try t.expectEqual(defaults.ram_bytes, got.ram_bytes);
     }
-    for ([_][:0]const u8{ "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
+    for ([_][:0]const u8{ "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_FLOOR_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
         try t.expectEqual(@as(c_int, 0), env.setenv(name, " ", 1));
         defer _ = env.unsetenv(name);
         try t.expectError(error.InvalidEnvironment, sg.optionsFromEnv());
@@ -315,4 +316,14 @@ test "DeepSeek strict env: pool boot target uses the same floor trim and named p
     }
     _ = env.setenv(name, "", 1);
     try t.expectEqual(@as(f64, 5), try budget.targetFloorGiB(4));
+}
+
+test "DeepSeek strict env: the session disk reserve accepts fractional GiB independently of the session tier budget" {
+    const sg = @import("sessions_gpu.zig");
+    const name = "TF_DSV41_SESSION_DISK_FLOOR_GIB";
+    try t.expectEqual(@as(c_int, 0), env.setenv(name, "0.5", 1));
+    defer _ = env.unsetenv(name);
+    const got = try sg.optionsFromEnv();
+    try t.expectEqual(@as(u64, 512 << 20), got.disk_floor);
+    try t.expectEqual((sg.Options{}).disk_budget, got.disk_budget);
 }

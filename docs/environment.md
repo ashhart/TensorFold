@@ -770,6 +770,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_SESSION_RAM_MIB` | a whole count 0..18446744073709551615 (default existing budget) |
 | `TF_DSV41_SESSION_STAGING_MIB` | a whole session staging MiB count from 0 to 4294967295 (unset: 128; blank refused) |
 | `TF_DSV41_SESSION_DISK_GIB` | a finite number from 0 to 17179869183 (default existing budget) |
+| `TF_DSV41_SESSION_DISK_FLOOR_GIB` | a finite number from 0 to 17179869183 (best-effort free GiB to keep on each session disk before a write, Linux x86_64 and aarch64, default 0 disables the check) |
 | `TF_DSV41_SESSION_RESIDENT_GIB` | a finite nonnegative idle-resident byte budget in GiB up to 17179869183 (unset: unlimited; 0: none idle; blank refused) |
 | `TF_SESSIONS_DISK_URING` | 0 or 1 (0 keeps the sequential chunk preads; unset or blank: batched reads on one io_uring) |
 | `TF_DSV41_ENGRAM_WARM` | 0 or 1 |

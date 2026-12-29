@@ -237,3 +237,35 @@ test "planSpill counts freed pages per residue: a plan it accepts leaves every r
     if (ok) try testing.expect(r.pool.available() >= 1);
     try testing.expect(!ok);
 }
+
+test "a free-space floor refuses parks on just the low rank and recovers without a restart" {
+    if (!@import("disk_floor.zig").supported) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    for ([_]bool{ false, true }) |async_io| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmpRoot(gpa, &tmp, "floor");
+        defer gpa.free(root);
+        var ranks: [2]Rank = undefined;
+        for (&ranks, 0..) |*r, i| try r.init(gpa, root, 2, @intCast(i), 96);
+        defer for (&ranks) |*r| r.deinit();
+        for (&ranks) |*r| r.store.policy.async_io = async_io;
+        ranks[1].disk.?.opts.floor = std.math.maxInt(u64);
+        const ids = try chatIds(gpa, 1, 2 * page);
+        defer gpa.free(ids);
+        for (&ranks, 0..) |*r, i| {
+            const id = try r.save(gpa, ids);
+            const key = r.store.entry(id).key;
+            _ = try r.store.evict(id);
+            try r.store.settleAll();
+            try testing.expectEqual(@as(u64, i), r.store.refused_parks);
+            try testing.expectEqual(i == 0, r.disk.?.get(key) != null);
+            try testing.expectEqual(i == 0, r.store.index.lookup(key) != null);
+        }
+        ranks[1].disk.?.opts.floor = 1;
+        const retry = try ranks[1].save(gpa, ids);
+        _ = try ranks[1].store.evict(retry);
+        try ranks[1].store.settleAll();
+        try testing.expect(ranks[1].store.entry(retry).extra.file);
+    }
+}

@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_DS_NON_BOS_GUARD") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 102, 52, 35, 56 }, counts);
+    try t.expectEqual([4]usize{ 102, 52, 36, 56 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -213,7 +213,7 @@ test "DeepSeek strict env: the split registry admits lane allocation once and de
 }
 
 test "DeepSeek strict env: exact-empty readers reject nonempty whitespace but retain their defaults" {
-    for ([_][:0]const u8{ "TF_DSV41_LOOKUP_MIN", "TF_DSV41_MAX_ROWS", "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
+    for ([_][:0]const u8{ "TF_DSV41_LOOKUP_MIN", "TF_DSV41_MAX_ROWS", "TF_DSV41_SESSION_DISK_GIB", "TF_DSV41_SESSION_DISK_FLOOR_GIB", "TF_DSV41_SESSION_DISK_MIN", "TF_DSV41_SESSION_RAM_MIB" }) |name| {
         try t.expectEqual(@as(?u64, null), try e.parse(name, null));
         try check(name, "", true);
         for ([_][]const u8{ " ", "\t", " \t\r\n" }) |raw| try check(name, raw, false);

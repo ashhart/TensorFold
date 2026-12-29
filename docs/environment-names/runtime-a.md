@@ -16,6 +16,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_DSV41_SESSIONS` | tool, test | other |
 | `TF_DSV41_SESSION_DELTA` | tool, test | other |
 | `TF_DSV41_SESSION_DISK` | tool, test | writes-content |
+| `TF_DSV41_SESSION_DISK_FLOOR_GIB` | tool, test | other |
 | `TF_DSV41_SESSION_DISK_GIB` | tool, test | other |
 | `TF_DSV41_SESSION_DISK_MIN` | tool, test | other |
 | `TF_DSV41_SESSION_RAM_MIB` | tool, test | other |
