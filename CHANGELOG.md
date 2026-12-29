@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Muse Glimmer (CUDA)**: enabled 15-node DFlash-2 draft trees for lone NVFP4 streams (#12431).
+
 - metal: extract shared `lane_backend` `FlightRing`, `Room`, and `setResident` helpers across Metal families (#12291).
 
 - hip: support building the native server with the Windows HIP SDK (#12357). Thanks to @kirakkk.
