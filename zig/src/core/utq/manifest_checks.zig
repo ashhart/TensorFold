@@ -112,6 +112,27 @@ pub fn validateUniqueOwnership(
     }
 }
 
+pub fn hasFeature(cfg: std.json.ObjectMap, name: []const u8) bool {
+    const list = cfg.get("required_features") orelse return false;
+    for (list.array.items) |v| if (std.mem.eql(u8, v.string, name)) return true;
+    return false;
+}
+
+fn checkSet(obj: std.json.ObjectMap, key: []const u8, actual: []const u8) !void {
+    const set = obj.get(key) orelse return error.ManifestShardMismatch;
+    if (set != .array) return error.ManifestShardMismatch;
+    var expected: u16 = 0;
+    var seen: u16 = 0;
+    for (actual) |value| expected |= @as(u16, 1) << @intCast(value);
+    for (set.array.items) |v| {
+        if (v != .integer or v.integer < 0 or v.integer > 12) return error.ManifestShardMismatch;
+        const bit = @as(u16, 1) << @intCast(v.integer);
+        if (seen & bit != 0) return error.ManifestShardMismatch;
+        seen |= bit;
+    }
+    if (expected != seen) return error.ManifestShardMismatch;
+}
+
 /// Reconciles one manifest `tensors[pfx]` entry against its shard header (`shape`, `orig_shape`, kind, rate, alias).
 pub fn validateTensorEntry(
     a: std.mem.Allocator,
@@ -128,15 +149,24 @@ pub fn validateTensorEntry(
     if (kind == .moe and !tt.is_moe) return error.ManifestShardMismatch;
     if ((kind == .dense or kind == .embedding) and tt.is_moe) return error.ManifestShardMismatch;
 
-    const rv = obj.get("bpw_x2") orelse return error.ManifestShardMismatch;
-    if (rv != .integer or rv.integer != tt.bpw_x2) return error.ManifestShardMismatch;
+    const flag = obj.get("per_expert") orelse std.json.Value{ .bool = false };
+    if (flag != .bool or flag.bool != (tt.per_expert != null)) return error.ManifestShardMismatch;
+    if (tt.per_expert) |rates| {
+        if (kind != .moe or !obj.contains("shape") or obj.contains("bpw_x2") or obj.contains("codebook_id"))
+            return error.ManifestShardMismatch;
+        try checkSet(obj, "bpw_x2_set", rates.bpw_x2);
+        try checkSet(obj, "codebook_id_set", std.mem.sliceAsBytes(rates.codebook));
+    } else {
+        if (obj.contains("bpw_x2_set") or obj.contains("codebook_id_set")) return error.ManifestShardMismatch;
+        const rv = obj.get("bpw_x2") orelse return error.ManifestShardMismatch;
+        if (rv != .integer or rv.integer != tt.bpw_x2) return error.ManifestShardMismatch;
 
-    const cv = obj.get("codebook_id") orelse return error.ManifestShardMismatch;
-    if (cv != .integer) return error.ManifestShardMismatch;
-    const cfg_cb = luts.CodebookId.fromInt(cv.integer) orelse return error.ManifestShardMismatch;
-    if (!luts.validRateCodebook(tt.bpw_x2, cfg_cb)) return error.ManifestShardMismatch;
-    if (tt.codebook) |scb| if (scb != cfg_cb) return error.ManifestShardMismatch;
-
+        const cv = obj.get("codebook_id") orelse return error.ManifestShardMismatch;
+        if (cv != .integer) return error.ManifestShardMismatch;
+        const cfg_cb = luts.CodebookId.fromInt(cv.integer) orelse return error.ManifestShardMismatch;
+        if (!luts.validRateCodebook(tt.bpw_x2, cfg_cb)) return error.ManifestShardMismatch;
+        if (tt.codebook) |scb| if (scb != cfg_cb) return error.ManifestShardMismatch;
+    }
     const exp_rank: usize = if (tt.is_moe) 3 else 2;
     const n_rows = tt.n_rt * fmt.tile_rows;
     const k_cols = tt.n_cb * fmt.tile_cols;
@@ -323,9 +353,67 @@ fn hasLayerId(sname: []const u8, meta: *const std.StringHashMapUnmanaged([]const
     return false;
 }
 
+pub const equivalent_encoder_tag_groups = [_][]const []const u8{
+    &.{
+        "9a943af0416e",       "ee1f8ecd311a",       "180aba4c4653",       "209d0f568086",
+        "de42930961bd",       "c82de46bd64d",       "545b740d5cdf",       "692bc2f7981b",
+        "c71ae8e72619",       "ccde124368bc",       "4f9c0118c5cd",       "6e17efa7f874",
+        "316ed74d7ed4",       "e006d5b231b6",       "e638ad2e2aa5",       "5c606fa222bd",
+        "metal_552a6ed66e88", "metal_a4b3fdc5e2e1", "metal_ca398fdde7a3", "metal_bbc4873f7c48",
+        "metal_7f6ecabe7b0f", "metal_da26998b2e1f", "metal_032fbd7bdc62", "metal_54866f221b0c",
+        "metal_6e11d629bb00", "metal_86db15daf1e8", "metal_ff2741e34ce0", "metal_452d3f4939cc",
+        "metal_f0bc949d7842", "metal_b1d8d656b03a", "metal_8e70bdced0e9", "metal_e4d86893c880",
+        "metal_d53208c42628", "metal_d471c8442241",
+    },
+};
+
+fn encoderTagInGroup(tag: []const u8, group: []const []const u8) bool {
+    for (group) |item| if (std.mem.eql(u8, item, tag)) return true;
+    return false;
+}
+
+/// Returns true iff every shard has a non-empty `encoder_tag` and all match or share one equivalent-math group.
+pub fn encoderTagsEquivalent(group: []const *const shard.ShardInfo) bool {
+    if (group.len == 0) return false;
+    var first: []const u8 = "";
+    var all_equal = true;
+    for (group, 0..) |si, i| {
+        const raw = si.metadata.get("encoder_tag") orelse return false;
+        const tag = std.mem.trim(u8, raw, " \t\r\n");
+        if (tag.len == 0) return false;
+        if (i == 0) {
+            first = tag;
+        } else if (!std.mem.eql(u8, first, tag)) {
+            all_equal = false;
+        }
+    }
+    if (all_equal) return true;
+    for (equivalent_encoder_tag_groups) |allowed| {
+        var ok = true;
+        for (group) |si| {
+            const tag = std.mem.trim(u8, si.metadata.get("encoder_tag").?, " \t\r\n");
+            if (!encoderTagInGroup(tag, allowed)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 fn checkGroupConsistency(group: []const *const shard.ShardInfo, keys: []const []const u8) !void {
     if (group.len < 2) return;
     for (keys) |mk| {
+        if (std.mem.eql(u8, mk, "encoder_tag")) {
+            var count: usize = 0;
+            for (group) |si| if (si.metadata.contains(mk)) {
+                count += 1;
+            };
+            if (count == 0) continue;
+            if (count != group.len or !encoderTagsEquivalent(group)) return error.ManifestShardMismatch;
+            continue;
+        }
         var first: ?[]const u8 = null;
         var count: usize = 0;
         for (group) |si| {
@@ -350,7 +438,9 @@ pub fn validateCrossShardProvenance(
 ) !void {
     if (utq_shards.len < 2) return;
     var all_utq: std.ArrayList(*const shard.ShardInfo) = .empty;
+    defer all_utq.deinit(a);
     var layer_utq: std.ArrayList(*const shard.ShardInfo) = .empty;
+    defer layer_utq.deinit(a);
     for (utq_shards) |sname| {
         const si = loaded.getPtr(sname) orelse continue;
         try all_utq.append(a, si);

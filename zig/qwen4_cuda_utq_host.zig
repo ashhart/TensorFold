@@ -58,6 +58,9 @@ test "CUDA UTQ resolves wrapped names, shared signs and all legal codebook slots
     const g = store.getMoe("layers.0.mlp.experts.gate_proj").?;
     const u = store.getMoe(up ++ ".weight").?;
     try t.expectEqual(g.signs, u.signs);
+    try t.expectEqual(8, g.pair_mask);
+    try t.expectEqual(0, g.e_rate_cb);
+    try t.expectEqual(0, g.e_word_off);
     try t.expect(g.words != u.words and g.signs_shared and store.getDense(gate) == null);
 }
 
@@ -123,7 +126,7 @@ test "CUDA UTQ optional Qwen4 checkpoint opens and every packed header resolves"
             try t.expect(switch (tensor.kind) {
                 .moe => store.getMoe(stem) != null,
                 .dense => store.getDense(stem) != null,
-                .embedding => return error.UnsupportedQwen4,
+                .embedding => store.getDense(stem) == null and store.getMoe(stem) == null,
             });
         } else if (entry.dtype == .i8 and std.mem.endsWith(u8, name, ".weight")) {
             const tensor = cp.getAuxiliary(name) orelse return error.MissingAuxWeight;
@@ -132,7 +135,7 @@ test "CUDA UTQ optional Qwen4 checkpoint opens and every packed header resolves"
             aux += 1;
         }
     }
-    const bytes = try std.math.add(usize, std.math.cast(usize, cp.budget.trellis_bytes) orelse return error.Overflow, utq.luts.canonical_blob.len) + try family.utq_serve.scratchBytes(&c, 2048);
+    const bytes = try cp.deviceTrellisBytes() + try family.utq_serve.scratchBytes(&c, 2048);
     try t.expectEqual(bytes, try family.utq_serve.gpuBytes(a, io, dir, &c, 2048, &p));
     const plan = try family.native_admission.Plan.make(&c, .cuda, placed.device + bytes, .{ .capacity = 4096, .prefill_window = 2048, .budget = std.math.maxInt(u64) }, &p);
     try t.expectEqual(2048, plan.rows);
@@ -140,122 +143,7 @@ test "CUDA UTQ optional Qwen4 checkpoint opens and every packed header resolves"
     try checkLaunches(&store, &c, &cp);
 }
 
-const Mock = struct {
-    const abi = C.abi;
-    var grouped: u32 = 0;
-    var prefill: u32 = 0;
-    var decode: u32 = 0;
-    var gs64: u32 = 0;
-    var rotated: u32 = 0;
-    var dense_dec1: u32 = 0;
-    var dense_dec1_gy: u32 = 0;
-    var dense_dec1_gz: u32 = 0;
-    var dense_dec1_bx: u32 = 0;
-    var fast_rot: u32 = 0;
-    var fast_rot_gy: u32 = 0;
-    var fast_rot_gz: u32 = 0;
-    var fast_swiglu: u32 = 0;
-    var fast_swiglu_gy: u32 = 0;
-    var fast_bf16_pair: u32 = 0;
-    var fast_bf16_pair_gy: u32 = 0;
-    var fast_moe: u32 = 0;
-    var fast_moe_gy: u32 = 0;
-    var mapped: bool = false;
-    var reductions: u32 = 0;
-
-    fn resetFast() void {
-        rotated = 0;
-        fast_rot = 0;
-        fast_rot_gy = 0;
-        fast_rot_gz = 0;
-        fast_swiglu = 0;
-        fast_swiglu_gy = 0;
-        fast_bf16_pair = 0;
-        fast_bf16_pair_gy = 0;
-        fast_moe = 0;
-        fast_moe_gy = 0;
-    }
-
-    fn symbol(out: *abi.Function, _: abi.Module, key: [*:0]const u8) callconv(.c) abi.Result {
-        const name = std.mem.span(key);
-        if (std.mem.startsWith(u8, name, "utq_moe_gu_") or std.mem.startsWith(u8, name, "utq_moe_down_")) {
-            out.* = @ptrFromInt(11);
-            return 0;
-        }
-        if (std.mem.startsWith(u8, name, "utq_dense_rot1_") or std.mem.startsWith(u8, name, "utq_dense_rot2_")) {
-            out.* = @ptrFromInt(12);
-            return 0;
-        }
-        if (std.mem.eql(u8, name, "utq_dense_splitk_reduce_swiglu_bf16")) {
-            out.* = @ptrFromInt(13);
-            return 0;
-        }
-        if (std.mem.eql(u8, name, "utq_bf16_pair_m1")) {
-            out.* = @ptrFromInt(14);
-            return 0;
-        }
-        const tags = [_][]const u8{ "utq_build_expert_tiles", "utq_pre_bf16_", "utq_dec_sk_", "utq_int8_gs64_", "utq_qwen4_mix", "utq_splitk_reduce" };
-        for (tags, 1..) |tag, i| {
-            if (std.mem.startsWith(u8, name, tag)) {
-                out.* = @ptrFromInt(i);
-                return 0;
-            }
-        }
-        if (std.mem.startsWith(u8, name, "utq_dense_dec_") and std.mem.endsWith(u8, name, "_b1")) {
-            out.* = @ptrFromInt(8);
-            return 0;
-        }
-        out.* = @ptrFromInt(@as(usize, if (std.mem.eql(u8, name, "utq_prep_dense_bf16")) 7 else 15));
-        return 0;
-    }
-
-    fn launch(f: abi.Function, _: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
-        switch (@intFromPtr(f)) {
-            1 => grouped += 1,
-            2 => prefill += 1,
-            3 => decode += 1,
-            11 => {
-                decode += 1;
-                fast_moe += 1;
-                fast_moe_gy = gy;
-            },
-            4 => gs64 += 1,
-            5 => mapped = @as(*const u64, @ptrCast(@alignCast(args.?[6].?))).* != 0,
-            6 => reductions += 1,
-            7 => rotated += 1,
-            8 => {
-                dense_dec1 += 1;
-                dense_dec1_gy = gy;
-                dense_dec1_gz = gz;
-                dense_dec1_bx = bx;
-            },
-            12 => {
-                fast_rot += 1;
-                fast_rot_gy = gy;
-                fast_rot_gz = gz;
-            },
-            13 => {
-                fast_swiglu += 1;
-                fast_swiglu_gy = gy;
-            },
-            14 => {
-                fast_bf16_pair += 1;
-                fast_bf16_pair_gy = gy;
-            },
-            else => {},
-        }
-        return 0;
-    }
-
-    fn buffer(d: *C.Driver, ptr: u64, len: usize) C.DeviceBuffer {
-        return .{ .d = d, .ptr = ptr, .len = len, .borrowed = true };
-    }
-
-    fn tensor(d: *C.Driver, rows: usize, cols: usize, kind: family.arena.Kind) family.arena.Arena(family.cuda_storage.Backend(C)).Tensor {
-        const n = rows * cols * kind.bytes();
-        return .{ .buffer = buffer(d, 0x80000000, n), .rows = rows, .width = cols, .kind = kind, .offset = 0, .allocation_bytes = n };
-    }
-};
+const Mock = @import("qwen4_cuda_utq_mock.zig");
 
 fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.plan.CheckpointPlan) !void {
     var d: C.Driver = undefined;
@@ -318,8 +206,16 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
     };
     const es = try u.expertWeights(0);
     const head_w = store.getDense("lm_head").?;
+    var exp_launches: u32 = 0;
+    var exp_ragged: u32 = 0;
+    for (es) |expert| {
+        const count = @popCount(expert.pair_mask);
+        exp_launches += count;
+        if (expert.e_rate_cb != 0) exp_ragged += count;
+    }
     // Prompt mode (in_verify=false): invariant Tensor Core tile/grouped paths across M=1..2048.
     for ([_]usize{ 1, 2, 8, 16, 17, 64, 2048 }) |rows| {
+        Mock.ragged = 0;
         Mock.reductions = 0;
         Mock.grouped = 0;
         Mock.prefill = 0;
@@ -334,9 +230,10 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
         const head_deq = rows >= 64 and @as(usize, head_w.n) * @as(usize, head_w.k) * 2 <= u.slot_out.len;
         try t.expectEqual(@as(u32, 1), Mock.gs64);
         try t.expectEqual(@as(u32, 1), Mock.grouped);
-        try t.expectEqual(@as(u32, 3) + @as(u32, if (head_deq) 0 else 1), Mock.prefill);
+        try t.expectEqual(exp_launches + @as(u32, if (head_deq) 0 else 1), Mock.prefill);
         try t.expectEqual(@as(u32, 0), Mock.decode);
         try t.expectEqual(@as(u32, 0), Mock.reductions);
+        try t.expectEqual(exp_ragged, Mock.ragged);
         try t.expect(Mock.mapped);
     }
     // Decode/verify mode (in_verify=true): slabbed <=16-row decode kernels across M=1..128.
@@ -347,7 +244,8 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
     const g_split = uc.pickMoeSplitK(es[0].n, es[0].k, @intCast(c.top_k));
     const gu_sk = @TypeOf(u.kernels.fast).pickMoeGuSplitK(es[0].k);
     const gu_part_bytes = @as(usize, gu_sk) * cap_slots * @as(usize, es[0].n) * @sizeOf(f32);
-    const m1_fast = es[0].signs == es[1].signs and es[0].signs_shared == es[1].signs_shared and
+    const m1_fast = es[0].e_rate_cb == 0 and es[1].e_rate_cb == 0 and es[2].e_rate_cb == 0 and
+        es[0].signs == es[1].signs and es[0].signs_shared == es[1].signs_shared and
         es[0].codebook == es[1].codebook and es[0].bpw_x2 == es[1].bpw_x2 and
         es[0].n == es[1].n and es[0].k == es[1].k and es[0].k <= 2048 and es[0].k / gu_sk <= 1024 and es[2].k <= 512 and
         (gu_sk == 1 or (gu_part_bytes <= u.gate_buf.len and gu_part_bytes <= u.up_buf.len));
@@ -360,7 +258,7 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
         if (gu_sk > 1) reductions += 1;
     } else {
         for (es, 0..) |expert, ei| {
-            launches += 1;
+            launches += @popCount(expert.pair_mask);
             if (ei == 0 and fused_gu) {
                 reductions += 1;
             } else if (ei == 1 and fused_gu) {} else if (uc.pickMoeSplitK(expert.n, expert.k, @intCast(c.top_k)) > 1) reductions += 1;
@@ -368,6 +266,7 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
     }
     for ([_]usize{ 1, 2, 8, 16, 17, 32, 128 }) |rows| {
         const slabs: u32 = @intCast((rows + 15) / 16);
+        Mock.ragged = 0;
         Mock.reductions = 0;
         Mock.grouped = 0;
         Mock.prefill = 0;
@@ -384,6 +283,7 @@ fn checkLaunches(store: *const Store, c: *const family.Config, cp: *const utq.pl
         try t.expectEqual(@as(u32, 0), Mock.prefill);
         try t.expectEqual(launches * slabs, Mock.decode);
         try t.expectEqual(reductions * slabs, Mock.reductions);
+        try t.expectEqual(exp_ragged * slabs, Mock.ragged);
         try t.expect(!Mock.mapped);
     }
     u.partial.len = 16 * 32 * 4 * 4 - 1;
@@ -552,4 +452,79 @@ test "CUDA UTQ prefill suppresses BF16 HC row kernels and decode uses fixed slab
         try t.expectEqual(@as(u32, 0), Mock.fast_rot);
         try t.expectEqual(@as(u32, @intCast((rows + 15) / 16)), Mock.dense_dec1);
     }
+}
+
+test "CUDA and Metal UTQ mixed tables validate and select two CUDA kernels per projection" {
+    var cp: utq.plan.CheckpointPlan = undefined;
+    cp.trellis = .empty;
+    defer cp.trellis.deinit(a);
+    cp.shards = &.{"mixed.safetensors"};
+    const prefix = "layers.0.mlp.experts.";
+    var rates: [256]u8 = undefined;
+    var books: [256]utq.CodebookId = undefined;
+    var offsets: [256]u64 = undefined;
+    var words: u64 = 0;
+    for (&rates, &books, &offsets, 0..) |*r, *cb, *off, i| {
+        r.* = if (i % 2 == 0) 7 else 10;
+        cb.* = if (i % 2 == 0) .gauss128_i8 else .gauss1024_i8;
+        off.* = words;
+        words += 16 * 256 * utq.format.tileWords(r.*);
+    }
+    const mixed: utq.plan.RateLayout = .{ .per_expert = .{
+        .bpw_x2 = &rates,
+        .codebook = &books,
+        .word_offsets = &offsets,
+        .pair_mask = 0x1010,
+    } };
+    var cursor: u64 = 16384;
+    const names = [_][]const u8{ prefix ++ "gate_proj", prefix ++ "up_proj", prefix ++ "down_proj", "lm_head", "embed_tokens" };
+    for (names, 0..) |name, i| {
+        const n: usize = if (i == 2) 2048 else 512;
+        const k: usize = if (i == 2) 512 else 2048;
+        const e: usize = if (i < 3) 256 else 1;
+        const bytes = if (i < 3) words * 4 else n * k / 2;
+        const entry: utq.plan.TrellisEntry = .{
+            .prefix = name,
+            .shard_rel = cp.shards[0],
+            .data_start = 16384,
+            .aligned_16kb = true,
+            .kind = if (i < 3) .moe else if (i == 3) .dense else .embedding,
+            .rate = if (i < 3) mixed else .{ .uniform = .{ .bpw_x2 = 8, .codebook = .gauss1024_i8 } },
+            .is_moe = i < 3,
+            .experts = e,
+            .n_rt = n / 32,
+            .n_cb = k / 8,
+            .orig_n = n,
+            .orig_k = k,
+            .words_off = cursor,
+            .words_bytes = bytes,
+            .scales_off = cursor + bytes,
+            .scales_bytes = e * n * 4,
+            .signs_name = name,
+            .signs_alias = null,
+            .signs_per_expert = false,
+            .tied_weights = false,
+            .signs_off = cursor + bytes + e * n * 4,
+            .signs_bytes = k / 8,
+        };
+        cursor += try entry.uniquePackedBytes();
+        try cp.trellis.put(a, name, entry);
+    }
+    var metal_p: family.Problem = .{};
+    try family.metal_utq_weights.validatePlan(utq, &cp, &metal_p);
+    var store = try Store.dryRun(a, &cp);
+    defer store.deinit();
+    try t.expect(store.getDense("embed_tokens") == null and store.getMoe("embed_tokens") == null);
+    const gate = store.getMoe(names[0]).?;
+    try t.expectEqual(0x1010, gate.pair_mask);
+    try t.expectEqual(0, gate.e_word_off % 8);
+    try t.expectEqual(256 * 8, gate.e_rate_cb - gate.e_word_off);
+    var c: family.Config = undefined;
+    c.layers = 1;
+    c.top_k = 8;
+    c.experts = 256;
+    c.hidden = 2048;
+    c.intermediate = 512;
+    c.vocab = 512;
+    try checkLaunches(&store, &c, &cp);
 }

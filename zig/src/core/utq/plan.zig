@@ -8,6 +8,9 @@ const paths = @import("paths.zig");
 const aux = @import("auxiliary.zig");
 const manifest = @import("manifest.zig");
 
+const expert = @import("expert_rates.zig");
+pub const pairBit = expert.pairBit;
+
 /// Per-tensor trellis rate and codebook specification.
 pub const RateLayout = union(enum) {
     uniform: struct {
@@ -15,11 +18,19 @@ pub const RateLayout = union(enum) {
         codebook: luts.CodebookId,
     },
 
+    per_expert: expert.Rates,
+
     /// Returns true iff two rate specifications represent the same `(bpw_x2, codebook)` mapping.
     pub fn eql(a: RateLayout, b: RateLayout) bool {
         return switch (a) {
             .uniform => |ua| switch (b) {
                 .uniform => |ub| ua.bpw_x2 == ub.bpw_x2 and ua.codebook == ub.codebook,
+                .per_expert => |p| p.pair_mask == @as(u32, 1) << (pairBit(ua.codebook, ua.bpw_x2) orelse return false),
+            },
+            .per_expert => |pa| switch (b) {
+                .uniform => b.eql(a),
+                .per_expert => |pb| std.mem.eql(u8, pa.bpw_x2, pb.bpw_x2) and
+                    std.mem.eql(luts.CodebookId, pa.codebook, pb.codebook),
             },
         };
     }
@@ -62,6 +73,7 @@ pub const TrellisEntry = struct {
     pub fn expertPair(self: TrellisEntry, expert_idx: usize) !struct { bpw_x2: u8, codebook: luts.CodebookId } {
         if (expert_idx >= self.experts) return error.InvalidExpertIndex;
         return switch (self.rate) {
+            .per_expert => |p| .{ .bpw_x2 = p.bpw_x2[expert_idx], .codebook = p.codebook[expert_idx] },
             .uniform => |u| .{ .bpw_x2 = u.bpw_x2, .codebook = u.codebook },
         };
     }
@@ -69,6 +81,7 @@ pub const TrellisEntry = struct {
     /// Returns the packed trellis byte offset for `expert_idx` relative to `words_off`.
     pub fn expertWordsOffset(self: TrellisEntry, expert_idx: usize) !u64 {
         const pair = try self.expertPair(expert_idx);
+        if (self.rate == .per_expert) return std.math.mul(u64, self.rate.per_expert.word_offsets[expert_idx], 4);
         const tiles_per_exp = try std.math.mul(u64, self.n_rt, self.n_cb);
         const bytes_per_exp = try std.math.mul(u64, tiles_per_exp, @as(u64, fmt.tileWords(pair.bpw_x2)) * 4);
         return try std.math.mul(u64, expert_idx, bytes_per_exp);
@@ -94,7 +107,21 @@ pub const TrellisEntry = struct {
     pub fn uniquePackedBytes(self: TrellisEntry) !u64 {
         var total = try std.math.add(u64, self.words_bytes, self.scales_bytes);
         if (self.signs_alias == null) total = try std.math.add(u64, total, self.signs_bytes);
+        if (self.rate == .per_expert) total = try std.math.add(u64, total, try std.math.mul(u64, 2, self.experts));
         return total;
+    }
+
+    /// CUDA stores aligned U64 offsets and packed U8 pairs instead of two on-disk U8 tables.
+    pub fn deviceBytes(self: TrellisEntry) !u64 {
+        if (self.kind == .embedding) return 0;
+        const bytes = try self.uniquePackedBytes();
+        if (self.rate == .uniform) return bytes;
+        return std.math.add(u64, bytes - self.experts * 2, try self.tableBytes());
+    }
+
+    pub fn tableBytes(self: TrellisEntry) !u64 {
+        const size = try std.math.mul(u64, 9, self.experts);
+        return (try std.math.add(u64, size, 15)) & ~@as(u64, 15);
     }
 };
 
@@ -143,6 +170,12 @@ pub const CheckpointPlan = struct {
         self.* = undefined;
     }
 
+    pub fn deviceTrellisBytes(self: *const CheckpointPlan) !usize {
+        var bytes: u64 = luts.canonical_blob.len;
+        for (self.trellis.values()) |entry| bytes = try std.math.add(u64, bytes, try entry.deviceBytes());
+        return std.math.cast(usize, bytes) orelse error.Overflow;
+    }
+
     pub fn getTrellis(self: *const CheckpointPlan, name: []const u8) ?TrellisEntry {
         return self.trellis.get(canonicalPrefix(name));
     }
@@ -173,7 +206,7 @@ pub fn canonicalPrefix(raw: []const u8) []const u8 {
 }
 
 fn isUtqCompanion(sinfo: *const shard.ShardInfo, name: []const u8) bool {
-    for ([_][]const u8{ ".trellis", ".scales", ".signs" }) |suf| {
+    for ([_][]const u8{ ".trellis", ".trellis_flat", ".expert_bpw_x2", ".expert_codebook_id", ".scales", ".signs" }) |suf| {
         if (std.mem.endsWith(u8, name, suf)) {
             if (sinfo.trellis_tensors.contains(name[0 .. name.len - suf.len])) return true;
         }
@@ -310,7 +343,11 @@ pub fn buildCheckpointPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, 
         var tit = sinfo.trellis_tensors.iterator();
         while (tit.next()) |tkv| {
             const t = tkv.value_ptr.*;
-            const cb = t.codebook orelse sinfo.meta_cb orelse return error.MissingCodebookMetadata;
+            const rate: RateLayout = if (t.per_expert) |r| .{ .per_expert = try r.clone(a) } else blk: {
+                const cb = t.codebook orelse sinfo.meta_cb orelse return error.MissingCodebookMetadata;
+                if (!luts.validRateCodebook(t.bpw_x2, cb)) return error.InvalidRateCodebook;
+                break :blk .{ .uniform = .{ .bpw_x2 = t.bpw_x2, .codebook = cb } };
+            };
             const kind = fmt.inferKind(t.prefix, t.is_moe, t.kind);
             const pad_n = try std.math.mul(usize, t.n_rt, fmt.tile_rows);
             const pad_k = try std.math.mul(usize, t.n_cb, fmt.tile_cols);
@@ -324,7 +361,7 @@ pub fn buildCheckpointPlan(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, 
                 .data_start = sinfo.data_start,
                 .aligned_16kb = sinfo.aligned_16kb,
                 .kind = kind,
-                .rate = .{ .uniform = .{ .bpw_x2 = t.bpw_x2, .codebook = cb } },
+                .rate = rate,
                 .is_moe = t.is_moe,
                 .experts = t.experts,
                 .n_rt = t.n_rt,

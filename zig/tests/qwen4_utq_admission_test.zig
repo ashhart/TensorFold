@@ -217,7 +217,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
-    // 1. Valid synthetic Qwen4 with UTQ trellis embed + PLE materialized budget + stream KV scaling.
+    // 1. Valid synthetic Qwen4 with UTQ trellis embed + mapped input budget + stream KV scaling.
     {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -235,13 +235,26 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectEqual(@as(usize, 1), a1.moe_roles.len);
         try std.testing.expect(a1.moe_roles[0].has_shared_gate);
         try std.testing.expect(a1.moe_roles[0].gate_up_signs_shared);
-        try std.testing.expectEqual(@as(u64, 32 * 128 * 2), a1.embed_materialized_bytes);
+        try std.testing.expectEqual(@as(u64, 0), a1.embed_materialized_bytes);
+        try std.testing.expectEqual(try cp.getTrellis("embed_tokens").?.uniquePackedBytes(), a1.host_mapped_bytes);
 
         const s4: q4.ModelShape = .{ .layers = 1, .hidden = 128, .intermediate = 128, .experts = 2, .top_k = 1, .vocab = 32, .ple_count = 0, .streams = 4, .context = 256 };
         var a4 = try q4.admitQwen4(gpa, io, dir, &cp, s4, 4, false);
         defer a4.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 0), a4.embed_materialized_bytes);
         try std.testing.expectEqual(a1.kv_state_bytes * 4, a4.kv_state_bytes);
+
+        const gate = cp.trellis.getPtr("layers.0.mlp.experts.gate_proj").?;
+        const up = cp.trellis.getPtr("layers.0.mlp.experts.up_proj").?;
+        gate.rate = .{ .per_expert = .{ .bpw_x2 = &.{ 7, 10 }, .codebook = &.{ .gauss128_i8, .gauss1024_i8 }, .pair_mask = 0x1010, .word_offsets = &.{ 0, 1792 } } };
+        up.rate = gate.rate;
+        var mixed = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false);
+        defer mixed.deinit(gpa);
+        try std.testing.expect(mixed.moe_roles[0].down_rate == .uniform);
+        up.rate.per_expert.bpw_x2 = &.{ 10, 7 };
+        up.rate.per_expert.codebook = &.{ .gauss1024_i8, .gauss128_i8 };
+        try std.testing.expectError(error.UntiedGateUpRate, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+        up.rate = gate.rate;
 
         // Bogus shapes must fail closed.
         var bad_inter = s1;
@@ -322,7 +335,7 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         var adm = try q4.admitQwen4(gpa, io, dir, &cp, s, 1, false);
         defer adm.deinit(gpa);
         try std.testing.expectEqual(@as(u64, 4096), adm.excluded_non_text_bytes);
-        try std.testing.expectEqual(cp.budget.total_bytes - 4096, adm.weight_bytes);
+        try std.testing.expectEqual(cp.budget.total_bytes - 4096 - adm.host_mapped_bytes, adm.weight_bytes);
     }
     {
         var tmp = std.testing.tmpDir(.{});

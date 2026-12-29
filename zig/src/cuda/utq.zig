@@ -65,12 +65,7 @@ pub fn Backend(comptime utq: type) type {
 
         /// Maps a legal `(cb, bpw_x2)` pair to its dense slot index `0..14`, or null if illegal.
         pub fn pairIndex(cb: CodebookId, bpw_x2: u8) ?usize {
-            if (!utq.luts.validRateCodebook(bpw_x2, cb)) return null;
-            return switch (cb) {
-                .gauss128_i8 => @as(usize, bpw_x2 - 3),
-                .gauss512_i8 => 5 + @as(usize, bpw_x2 - 8),
-                .gauss1024_i8 => 10 + @as(usize, bpw_x2 - 8),
-            };
+            return utq.plan.pairBit(cb, bpw_x2) orelse return null;
         }
 
         pub const DenseWeight = struct {
@@ -84,6 +79,9 @@ pub fn Backend(comptime utq: type) type {
             eff_k: u32,
             bpw_x2: u8,
             codebook: CodebookId,
+            e_rate_cb: u64 = 0,
+            e_word_off: u64 = 0,
+            pair_mask: u32 = 0,
             num_experts: u32,
             signs_shared: bool,
         };
@@ -272,6 +270,8 @@ pub fn Backend(comptime utq: type) type {
                 n_groups: u32,
                 b_actual: u32,
                 split_k: u32,
+                e_rate_cb: u64,
+                e_word_off: u64,
             ) !void {
                 const idx = pairIndex(cb, bpw_x2) orelse return error.InvalidRateCodebook;
                 try validateDecodeSkBatch(b_actual);
@@ -287,6 +287,8 @@ pub fn Backend(comptime utq: type) type {
                 a.add(@as(i32, @intCast(n_groups)));
                 a.add(@as(i32, @intCast(b_actual)));
                 a.add(@as(i32, @intCast(split_k)));
+                a.add(e_rate_cb);
+                a.add(e_word_off);
                 try launch_.launch(self.dec_sk1[idx], .{
                     .grid = .{ .x = n >> 5, .y = n_groups, .z = @max(split_k, 1) },
                     .block = .{ .x = 128 },
@@ -309,6 +311,8 @@ pub fn Backend(comptime utq: type) type {
                 n_tiles: u32,
                 dense: u64,
                 rows: u32,
+                e_rate_cb: u64,
+                e_word_off: u64,
             ) !void {
                 const idx = pairIndex(cb, bpw_x2) orelse return error.InvalidRateCodebook;
                 var a: launch_.Args = .{};
@@ -322,6 +326,8 @@ pub fn Backend(comptime utq: type) type {
                 a.add(@as(i32, @intCast(k)));
                 a.add(dense);
                 a.add(rows);
+                a.add(e_rate_cb);
+                a.add(e_word_off);
                 try launch_.launch(self.pre_bf16[idx], .{
                     .grid = .{ .x = (n + 127) >> 7, .y = n_tiles },
                     .block = .{ .x = 256 },
@@ -392,7 +398,7 @@ pub fn Backend(comptime utq: type) type {
                     return self.launchBf16Gemm(stream, rot, deq_w, w.scales, dst, rows, w.n, w.k, ldc, col_off);
                 }
                 if (col_off != 0 or ldc != w.n) return error.InvalidUtqShape;
-                return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows);
+                return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows, 0, 0);
             }
 
             pub fn launchDense(self: *const Kernels, stream: Stream, w: DenseWeight, rot: u64, partial: u64, dst: u64, rows: u32) !void {
@@ -412,7 +418,7 @@ pub fn Backend(comptime utq: type) type {
                     return self.launchBf16Gemm(stream, rot, deq_w, w.scales, dst, rows, w.n, w.k, ldc, col_off);
                 }
                 if (rows > 16 and col_off == 0 and ldc == w.n) {
-                    return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows);
+                    return self.launchPrefillBf16(stream, w.codebook, w.bpw_x2, w.words, w.scales, rot, 0, 0, w.lut_i8, w.n, w.k, (rows + 63) / 64, dst, rows, 0, 0);
                 }
                 return self.launchFusedDense(stream, &.{w}, &.{col_off}, ldc, rot, partial, dst, rows);
             }
