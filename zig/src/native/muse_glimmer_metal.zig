@@ -273,6 +273,7 @@ pub fn open(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !?api.O
 }
 
 fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opened {
+    const want_nax_tree = try @import("sys").environment.read(bool, family.nax_attn.env_name, false);
     const c = try family.config.Config.loadFromDir(gpa, io, o.dir);
     const capacity: i64 = o.context orelse @as(i64, @intCast(defaultContext(c.max_pos)));
     if (capacity < 1 or capacity > @as(i64, @intCast(c.max_pos))) {
@@ -300,6 +301,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     h.gpu = try Gpu.init();
     const gpu = &h.gpu.?;
+    try family.nax_attn.checkStartup(want_nax_tree, gguf_path != null, c, gpu.device.tensorUnits(), gpu.k.exl3_fuse != null and gpu.k.exl3_fuse.?.nax_attn.ready(), problem);
     var pre_exl3: ?family.exl3.Gpu = null;
     errdefer if (pre_exl3) |*ex| ex.deinit();
     if (gguf_path) |path| try openGguf(a, gpa, io, h, path, c, o, streams, @intCast(capacity), problem);
@@ -354,6 +356,8 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
             );
         }
     }
+
+    try family.nax_attn.enableOnFuse(want_nax_tree, &gpu.k.exl3_fuse, gpu.device.tensorUnits(), h.model.?.has_exl3, h.model.?.c, problem);
 
     if (h.model.?.has_exl3) {
         const repack_pool = mtl.objc.Pool.push();
@@ -424,6 +428,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
 
     const is_exl3 = h.model.?.has_exl3;
     const policy = if (is_exl3) blk: {
+        if (want_nax_tree) break :blk family.nax_attn.policyText(h.drafter != null, h.vision != null);
         if (h.drafter != null and h.vision != null)
             break :blk "Muse Glimmer 1.5 native Metal (EXL3 NAX/Metal-3.2 weights, exact BF16 KV, DFlash-2 drafting, vision + video)";
         if (h.drafter != null)
@@ -508,6 +513,7 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.AmbiguousGguf => "Muse Glimmer 1.5: the checkpoint directory holds more than one .gguf file",
         error.TensorExceedsMaxBuffer => "Muse Glimmer 1.5: a GGUF tensor exceeds Metal maxBufferLength",
         error.MuseGlimmerMemoryLimit => "Muse Glimmer 1.5: checkpoint weights plus requested --context KV exceed Metal memory limits",
+        error.UnsupportedNaxTreeAttn => family.nax_attn.refusal_message,
         else => null,
     };
 }
@@ -559,6 +565,7 @@ test "muse_glimmer_metal refusal rejects lossy kv8, precision, speed_up, and bad
     bad.lanes = 9;
     bad.lanes_fixed = true;
     try std.testing.expect(refusal(bad) != null);
+    try std.testing.expect(std.mem.indexOf(u8, words(null, error.UnsupportedNaxTreeAttn).?, family.nax_attn.env_name) != null);
 }
 
 test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and working set" {
