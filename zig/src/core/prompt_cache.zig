@@ -394,7 +394,7 @@ pub const Store = struct {
         const from = if (e) |x| x.at else 0;
         var fork_at: u32 = 0;
         const raw_marks = try s.marksRewind(a, prompt, from, history_len, s.active_rewind_at, shared, starts, spans, if (e) |x| x.last else &.{}, &fork_at);
-        const ordinary = if (s.active_rewind_at == 0) try s.fitting(a, raw_marks) else try s.fittingRewind(a, try s.fitting(a, raw_marks), endpoint, s.active_rewind_at, endpoint_bytes);
+        const ordinary = if (s.active_rewind_at == 0) try s.fitting(a, raw_marks) else try s.fittingRewind(a, try s.fitting(a, raw_marks), endpoint, s.active_rewind_at, fork_at, endpoint_bytes);
         s.active_fork_at = if (fork_at > 0 and std.mem.indexOfScalar(u32, ordinary, fork_at) != null) fork_at else 0;
         s.active_fork_key = if (s.active_fork_at > 0) sharedKey(prompt[0 .. s.active_fork_at + s.rules.lookahead]) else 0;
         const known_end = if (user_end <= history_len) user_end else 0;
