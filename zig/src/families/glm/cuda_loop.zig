@@ -227,8 +227,13 @@ fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: 
     try dsa_block.writeLatent(k.set, stream, l, own, s, .{}, st.pos_dev, rows);
     try dsa_block.ropeQueries(k.set, stream, l, s, rows, st.pos_dev);
     try keyLists(k, stream, r, j, rows);
-    try latent.sparseAttentionFormat(k.set, stream, s.qa, first, 0, .{}, s.tokens, s.counts, c.keyWidth() + c.loop.window, s.partials, s.ol, rows, l.heads, l.row(), l.scale());
+    try attend(k.set, stream, s, first, c.keyWidth() + c.loop.window, rows, l.heads, l.row(), l.scale());
     try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
+}
+
+/// The second cycle's absorbed queries over keyLists' lists of `w` rows from `first`: the first cycle's own tiles.
+pub fn attend(set: glue.Set, stream: cuda.Stream, s: dsa_block.Scratch, first: u64, w: usize, rows: usize, heads: usize, row: usize, scale: f32) !void {
+    try latent.sparseAttentionFormat(set, stream, s.qa, first, 0, .{}, s.tokens, s.counts, w, s.partials, s.ol, rows, heads, row, scale);
 }
 
 /// Looped layer `j`'s second cycle's key lists for the pass's rows into the scratch's token lists (tf_glm_loop_tokens).

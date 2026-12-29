@@ -105,6 +105,40 @@ pub fn entry(picks: ?[]const i32, q: usize, window: usize, shift: i64, i: usize)
     return null;
 }
 
+pub const pair_heads = 64;
+const pair_values = [_]f32{ 0, 1, 0.5, 2 };
+
+/// The two keys' values at latent column `d` of the two-key case: every pair of pair_values in turn.
+pub fn pairValues(d: usize) struct { u16, u16 } {
+    return .{ c.toBf16(pair_values[d % 4]), c.toBf16(pair_values[d / 4 % 4]) };
+}
+
+/// The two-key case's output at head `h`, scored 0 and -h / 16, before its one rounding; `narrow`: a bf16 weight.
+fn pairExact(h: usize, d: usize, narrow: bool) f64 {
+    const e = @exp(-@as(f64, @floatFromInt(h)) / 16);
+    const w: f64 = if (narrow) c.fromBf16(c.toBf16(@floatCast(e))) else e;
+    const first, const own = pairValues(d);
+    return (@as(f64, c.fromBf16(first)) + w * c.fromBf16(own)) / (1 + e);
+}
+
+pub fn pair(h: usize, d: usize, narrow: bool) u16 {
+    return c.toBf16(@floatCast(pairExact(h, d, narrow)));
+}
+
+test "GLM-5.4 contract: two keys' bits tell bf16 weights from fp32 ones, and no value is near a rounding midpoint" {
+    try std.testing.expectEqual(@as(u16, 0x3eac), pair(11, 4, true)); // scores 0 and -11 / 16, values 0 and 1
+    try std.testing.expectEqual(@as(u16, 0x3eab), pair(11, 4, false));
+    var differ: usize = 0;
+    for (0..pair_heads) |h| for (0..16) |d| {
+        differ += @intFromBool(pair(h, d, true) != pair(h, d, false));
+        for ([_]f64{ pairExact(h, d, true), @exp(-@as(f64, @floatFromInt(h)) / 16) }) |v| if (v != 0) {
+            const u = std.math.frexp(v).significand * 256; // eight bits, then the part that rounds
+            try std.testing.expect(@abs(u - @floor(u) - 0.5) > u * 0x1p-17);
+        };
+    };
+    try std.testing.expectEqual(@as(usize, 66), differ);
+}
+
 test "GLM-5.4 contract: fp32 replays the gate's stress rows exactly, and fp16 and bf16 sums miss by over 100 times" {
     const a = std.testing.allocator;
     const d = 6144;
