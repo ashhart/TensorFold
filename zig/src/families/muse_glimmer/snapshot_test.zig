@@ -589,3 +589,29 @@ test "Snapshot restore: exact [0, len] chunk span checks and late drafter failur
     try std.testing.expectEqual(@as(u32, 0), st.streams[1].pos);
     try std.testing.expectEqual(@as(f32, 123.0), logits_dst[0]);
 }
+
+test "Verify logits tracking: winning row, masked rows, and multi-window invalidation" {
+    const bt = mg.backend_tree;
+    try std.testing.expectEqual(@as(?usize, null), bt.winningVerifyRow(4, &.{}));
+    try std.testing.expectEqual(@as(?usize, 6), bt.winningVerifyRow(4, &.{ 0, 1, 2 }));
+    try std.testing.expectEqual(@as(?usize, 9), bt.winningVerifyRow(4, &.{ 0, 3, 5 }));
+
+    var plan = bt.DrawPlan{ .rows = 6, .has_mask = true, .any_work = true };
+    plan.modes[0] = .greedy_masked;
+    plan.modes[2] = .greedy_masked;
+    plan.modes[4] = .greedy_masked;
+    try std.testing.expectEqual(@as(u16, 0b0101), bt.maskedRowBits(&plan, 0, 3));
+    try std.testing.expectEqual(@as(u16, 0b0010), bt.maskedRowBits(&plan, 3, 3));
+
+    var rec: mg.backend.Slot = .{};
+    rec.logits_state.pos = 100;
+    bt.markVerified(&rec, 100, 3, 3, false, bt.maskedRowBits(&plan, 3, 3));
+    try std.testing.expectEqual(@as(?u32, null), rec.logits_state.pos);
+    try std.testing.expect(bt.canStoreVerifiedLogits(rec.logits_state, &.{0}));
+    try std.testing.expect(!bt.canStoreVerifiedLogits(rec.logits_state, &.{ 0, 1 }));
+    try std.testing.expect(bt.canStoreVerifiedLogits(rec.logits_state, &.{ 0, 1, 2 }));
+    try std.testing.expect(!bt.canStoreVerifiedLogits(rec.logits_state, &.{16}));
+
+    rec.logits_state.scratch_valid = false;
+    try std.testing.expect(!bt.canStoreVerifiedLogits(rec.logits_state, &.{0}));
+}
