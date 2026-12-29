@@ -18,6 +18,8 @@ pub const Options = struct {
     load: *const fn (?*anyopaque, []const u8, data.Name, u64) anyerror!*data.Blob = loadDefault,
     staging_limit: ?u64 = null,
     ttl_s: u32 = @intCast(lifetime_s),
+    /// For tests that ask once: offer, plan and recall wait for the worker's lock. Serving leaves it off.
+    wait_lock: bool = false,
     fn loadDefault(_: ?*anyopaque, dir: []const u8, name: data.Name, cap: u64) !*data.Blob {
         return data.load(dir, name, cap);
     }
@@ -83,6 +85,11 @@ pub const Store = struct {
     fn lock(s: *Store) void {
         while (!s.mutex.tryLock()) std.Thread.yield() catch {};
     }
+    fn enter(s: *Store) bool {
+        if (!s.o.wait_lock) return s.mutex.tryLock();
+        s.lock();
+        return true;
+    }
     pub fn now(s: *const Store) ?i64 {
         return s.o.clock();
     }
@@ -104,7 +111,7 @@ pub const Store = struct {
         b.destroy();
     }
     pub fn offer(s: *Store, b: *data.Blob) bool {
-        if (!s.mutex.tryLock()) return false;
+        if (!s.enter()) return false;
         defer s.mutex.unlock();
         if (s.disabled.load(.acquire)) return false;
         for (&s.queue) |*slot| if (slot.* == null) {
@@ -135,7 +142,7 @@ pub const Store = struct {
     }
     /// One bounded read may be joined; another request can run cold rather than displace its waiter.
     pub fn plan(s: *Store, ctx: anytype, comptime matches: fn (@TypeOf(ctx), data.Meta) bool, longer: u32) ?data.Name {
-        if (s.disabled.load(.acquire) or !s.mutex.tryLock()) return null;
+        if (s.disabled.load(.acquire) or !s.enter()) return null;
         defer s.mutex.unlock();
         const name = s.choose(ctx, matches, longer) orelse return null;
         return if (s.request(name)) name else null;
@@ -167,7 +174,7 @@ pub const Store = struct {
     }
     /// No disk wait or worker lock wait: queued admission may wait for plan(), direct callers may run cold.
     pub fn recall(s: *Store, ctx: anytype, comptime matches: fn (@TypeOf(ctx), data.Meta) bool, longer: u32) ?*data.Blob {
-        if (s.disabled.load(.acquire) or !s.mutex.tryLock()) return null;
+        if (s.disabled.load(.acquire) or !s.enter()) return null;
         defer s.mutex.unlock();
         const name = s.choose(ctx, matches, longer) orelse return null;
         if (s.ready) |b| if (b.generation == s.generation.load(.acquire) and std.mem.eql(u8, &b.meta.name, &name) and matches(ctx, b.meta)) {
