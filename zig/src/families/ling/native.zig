@@ -207,35 +207,47 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     return h.finalResult();
 }
 
-/// Complete checkpoint content identity for a DSpark drafter (draft_model.safetensors or standard shards).
+/// Complete checkpoint content identity for the exact DSpark shard(s) `cuda_dspark_weights` opens.
 fn drafterIdentity(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const draft_path = try std.fs.path.join(a, &.{ dir, "draft_model.safetensors" });
-    const file = std.Io.Dir.cwd().openFile(io, draft_path, .{}) catch |err| switch (err) {
-        error.FileNotFound => return core.checkpoint_identity.fullIdentity(gpa, io, dir),
+    if (std.Io.Dir.cwd().openFile(io, draft_path, .{})) |file| {
+        file.close(io);
+        return hashDraftShards(gpa, io, a, dir, &.{"draft_model.safetensors"}, null);
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    }
+    // Exact shard list `Checkpoint.openModel` maps (via `checkpoint_plan.Plan.read`).
+    const full_paths = try core.checkpoint.shardFiles(gpa, io, dir);
+    defer core.checkpoint.freeShardFiles(gpa, full_paths);
+    const idx_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+    const idx_text: ?[]const u8 = std.Io.Dir.cwd().readFileAlloc(io, idx_path, a, .limited(1 << 26)) catch |err| switch (err) {
+        error.FileNotFound => null,
         else => return err,
     };
-    defer file.close(io);
-    return draftModelIdentity(gpa, io, a, dir, draft_path, file);
+    const names = try a.alloc([]const u8, full_paths.len);
+    const pfx_len = dir.len + 1;
+    for (full_paths, names) |p, *dst| {
+        std.debug.assert(p.len > pfx_len and p[dir.len] == '/');
+        dst.* = p[pfx_len..];
+    }
+    return hashDraftShards(gpa, io, a, dir, names, idx_text);
 }
 
-/// Full content identity when DSpark weights live in draft_model.safetensors instead of model.safetensors.
-fn draftModelIdentity(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, dir: []const u8, draft_path: []const u8, file: std.Io.File) ![32]u8 {
+/// Hash config.json, optional index text, every opened shard's header, and every shard's full bytes.
+fn hashDraftShards(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, dir: []const u8, names: []const []const u8, index_text: ?[]const u8) ![32]u8 {
     var meta = std.crypto.hash.sha2.Sha256.init(.{});
     const cfg = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 26));
     try core.checkpoint_identity.hashJsonValue(&meta, try std.json.parseFromSliceLeaky(std.json.Value, a, cfg, .{}), false);
-    const size = try file.length(io);
-    var head_len: [8]u8 = undefined;
-    if (try file.readPositionalAll(io, &head_len, 0) != 8) return error.BadHeader;
-    const hlen = core.safetensors.headerSize(std.mem.readInt(u64, &head_len, .little), size) catch return error.BadHeader;
-    const hdr = try a.alloc(u8, hlen);
-    if (try file.readPositionalAll(io, hdr, 8) != hdr.len) return error.BadHeader;
-    core.checkpoint_identity.hashShard(&meta, "draft_model.safetensors", size, hdr);
+    if (index_text) |t| meta.update(t);
 
     const root = try core.digest_cache.environmentRoot(gpa);
     defer if (root) |p| gpa.free(p);
+    const want = try core.checkpoint_identity.blobHashes(a, io, dir, names);
+    var files_hash = std.crypto.hash.sha2.Sha256.init(.{});
     const Reader = struct {
         io: std.Io,
         pub fn read(self: @This(), f: std.Io.File, n: u64) !core.digest_cache.Value {
@@ -251,16 +263,31 @@ fn draftModelIdentity(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, 
             return .{ .sha256 = sh.finalResult() };
         }
     };
-    const cached = try (core.digest_cache.Cache{ .root = root }).get(gpa, io, draft_path, false, Reader{ .io = io });
-    if (!cached.key.equal(try core.digest_cache.Key.of(file, io))) return error.DigestFileChanged;
-    const want = try core.checkpoint_identity.blobHashes(a, io, dir, &.{"draft_model.safetensors"});
-    if (want[0]) |w| if (!std.mem.eql(u8, &cached.value.sha256, &w)) return error.ShardBytesDiffer;
+    const cache: core.digest_cache.Cache = .{ .root = root };
+    for (names, want) |name, w| {
+        const path = try std.fs.path.join(a, &.{ dir, name });
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        const size = try file.length(io);
+        var head_len: [8]u8 = undefined;
+        if (try file.readPositionalAll(io, &head_len, 0) != 8) return error.BadHeader;
+        const hlen = core.safetensors.headerSize(std.mem.readInt(u64, &head_len, .little), size) catch return error.BadHeader;
+        const hdr = try a.alloc(u8, hlen);
+        if (try file.readPositionalAll(io, hdr, 8) != hdr.len) return error.BadHeader;
+        core.checkpoint_identity.hashShard(&meta, name, size, hdr);
 
+        const cached = try cache.get(gpa, io, path, false, Reader{ .io = io });
+        if (!cached.key.equal(try core.digest_cache.Key.of(file, io))) return error.DigestFileChanged;
+        if (w) |expected| if (!std.mem.eql(u8, &cached.value.sha256, &expected)) return error.ShardBytesDiffer;
+        files_hash.update(name);
+        files_hash.update(&cached.value.sha256);
+    }
     var h = std.crypto.hash.sha2.Sha256.init(.{});
-    h.update("TensorFold draft checkpoint v1");
+    h.update("TensorFold draft checkpoint v2");
     const meta_digest = meta.finalResult();
+    const content_digest = files_hash.finalResult();
     h.update(&meta_digest);
-    h.update(&cached.value.sha256);
+    h.update(&content_digest);
     return h.finalResult();
 }
 
@@ -493,4 +520,28 @@ test "the ranks' digest covers DSpark drafter weights for both model.safetensors
         try std.testing.expectEqualSlices(u8, &da, &dc);
         try std.testing.expect(!std.mem.eql(u8, &da, &no_draft));
     }
+
+    // Fallback multi-shard unindexed dir: identical model.safetensors, differing secondary model*.safetensors.
+    const head_b = "{\"y\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len_b: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len_b, head_b.len, .little);
+    const multi_subs = [_][]const u8{ "multi_a", "multi_b", "multi_c" };
+    const multi_vals = [_][]const u8{ "\x00\x00\x00\x00", "\x00\x00\x80\x3f", "\x00\x00\x00\x00" };
+    var multi_dirs: [3][]const u8 = undefined;
+    var multi_digests: [3][32]u8 = undefined;
+    for (multi_subs, multi_vals, &multi_dirs, &multi_digests) |sub, val, *mdir, *md| {
+        try tmp.dir.createDirPath(io, sub);
+        mdir.* = try std.fs.path.join(a, &.{ root_dir, sub });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "config.json" }), .data = draft_cfg });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "model.safetensors" }), .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ sub, "model-extra.safetensors" }), .data = try std.mem.concat(a, u8, &.{ &len_b, head_b, val }) });
+        md.* = try digest(std.testing.allocator, io, target_dir, .{ .context = 8192, .drafts = true, .drafter = mdir.* }, target_bytes);
+    }
+    var ck_a = try core.Checkpoint.openModel(std.testing.allocator, io, multi_dirs[0]);
+    defer ck_a.close();
+    var ck_b = try core.Checkpoint.openModel(std.testing.allocator, io, multi_dirs[1]);
+    defer ck_b.close();
+    try std.testing.expect(!std.mem.eql(u8, (try ck_a.get("y")).bytes, (try ck_b.get("y")).bytes));
+    try std.testing.expect(!std.mem.eql(u8, &multi_digests[0], &multi_digests[1]));
+    try std.testing.expectEqualSlices(u8, &multi_digests[0], &multi_digests[2]);
 }
