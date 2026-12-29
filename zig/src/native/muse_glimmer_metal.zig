@@ -200,6 +200,27 @@ const Host = struct {
     }
 };
 
+pub const cache_rules: api.prompt_cache.Rules = .{
+    .chunk = 2048,
+    .min_prompt = 0,
+    .warm = .on,
+    .repeat_min = 1,
+    .fork = true,
+    .message_starts = 4,
+    .edit_cache = true,
+};
+
+pub const snapshots_vtable: api.prompt_cache.Snapshots.VTable = .{
+    .bytes = Host.snapBytes,
+    .save = Host.snapSave,
+    .restore = Host.snapRestore,
+    .drop = Host.snapDrop,
+    .charged = Host.snapCharge,
+    .spare = Host.snapSpare,
+    .trim = Host.snapTrim,
+    .compressed_ram = true,
+};
+
 fn defaultContext(max_pos: u32) u32 {
     var ram: u64 = 0;
     var len: usize = @sizeOf(u64);
@@ -429,20 +450,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
 
     if (cache > 0) {
-        h.cache = api.prompt_cache.Store.init(
-            gpa,
-            .{ .ptr = h, .vtable = &.{
-                .bytes = Host.snapBytes,
-                .save = Host.snapSave,
-                .restore = Host.snapRestore,
-                .drop = Host.snapDrop,
-                .charged = Host.snapCharge,
-                .spare = Host.snapSpare,
-                .trim = Host.snapTrim,
-            } },
-            .{ .chunk = 2048, .min_prompt = 0, .warm = .on, .repeat_min = 1 },
-            cache,
-        );
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &snapshots_vtable }, cache_rules, cache);
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
         h.host.?.info_.prompt_cache_capacity = .{
@@ -565,4 +573,12 @@ test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and
     c_exl3.quant = .exl3;
     try checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 32 * GiB, &problem);
     try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 21 * GiB, &problem));
+}
+
+test "muse_glimmer_metal cache wiring enables fork, message starts, edit cache and compressed RAM charging" {
+    try std.testing.expect(cache_rules.fork);
+    try std.testing.expectEqual(@as(u8, 4), cache_rules.message_starts);
+    try std.testing.expectEqual(@as(?bool, true), cache_rules.edit_cache);
+    try std.testing.expect(snapshots_vtable.compressed_ram);
+    try std.testing.expect(snapshots_vtable.charged != null);
 }
