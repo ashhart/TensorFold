@@ -108,3 +108,24 @@ test "CSA M-RoPE block anchor straddling frame_end keeps live pos3 and defers gr
     st.mrope_frame_end = 7;
     try std.testing.expectEqual(@as(usize, 7), st.csaMropeEnd());
 }
+
+test "Engine.seqBytes charges vision rows and per-stream M-RoPE pos3 buffer" {
+    const vision = @import("cuda_vision.zig");
+    const d = fake.driver();
+    var w: weights.Weights = undefined;
+    fake.reset(null, cuda.abi.success);
+    defer _ = fake.sweep();
+
+    var e = makeBindTestEngine(&d, &w, null);
+    defer e.seqs.deinit(e.gpa);
+    try e.bind(0);
+    defer e.dropSeq(0);
+    const plain_bytes = e.seqBytes();
+
+    var img_holder: vision.Images = undefined;
+    img_holder.limits = .{ .image_tokens = 16, .max_images = 4 };
+    img_holder.out_hidden = 64;
+    img_holder.max_pos = 1024;
+    e.images = &img_holder;
+    try std.testing.expectEqual(plain_bytes + vision.Images.rowBytes(16, 64) + vision.Images.pos3Bytes(1024), e.seqBytes());
+}
