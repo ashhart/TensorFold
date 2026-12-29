@@ -137,9 +137,9 @@ fn form(n: usize) ar.Form {
     };
 }
 
-// Dispatched shapes at and above runtime admission (full tree >= 4096, linear full & sliding ring wrap).
+// Dispatched shapes at and above runtime admission (full tree max_pos >= 4096, linear full & sliding ring wrap).
 const full_tree_shapes = [_]c.Shape{
-    .{ .rows = 1, .n = dh, .k = 4112 },
+    .{ .rows = 1, .n = dh, .k = 4096 },
     .{ .rows = 3, .n = dh, .k = 4128 },
     .{ .rows = 16, .n = dh, .k = 4200 },
 };
