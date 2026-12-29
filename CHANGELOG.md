@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: catalog ModelOpt NVFP4 routed experts from checkpoint headers and read one exactly past the OS file cache (Darwin `F_NOCACHE`), the host half of a bounded expert cache (#11339). Thanks to @ThinkOffApp.
+
 - perf(qwen4): support opt-in pruned BF16 draft head in DFlash2 (#12418). Thanks to @0xWhiteMage.
 
 - glm cuda: recheck malformed DFlash candidate IDs before selection (#12404). Thanks to @volfco.
