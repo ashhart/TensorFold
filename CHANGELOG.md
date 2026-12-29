@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 HIP tests:** Initialize all `st.File` fields in `Release.open` inside `zig/src/families/inkling2/hip_weights_test.zig` so `File.lazy` and companion fields are never read uninitialized.
+
 - glm: align GLM-5.4 Metal image preprocessing with aspect-preserving right/bottom black padding (#12371, fixes #12363). Thanks to @Bizuayeu.
 
 - **Inkling2 Metal/EXL3 DSpark & state deduplication**: share identical DSpark kernel helpers and state geometry declarations between `inkling2/metal` and `inkling2/metal_exl3` (#12407).
