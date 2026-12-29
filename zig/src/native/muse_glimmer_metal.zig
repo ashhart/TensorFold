@@ -156,8 +156,7 @@ const Host = struct {
         const m = h.metal.?;
         const slot = try m.find(stream);
         try m.flushPendingCommit();
-        if (!validSnapshotPosition(m.state.streams[slot].pos, at, stream.context.items.len)) return error.MuseGlimmerSnapshotPosition;
-        if (!validSnapshotLogits(at, stream.prompt_len, m.slots[slot].logits_state.pos)) return error.MuseGlimmerSnapshotLogits;
+        if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.MuseGlimmerSnapshotPosition;
         const saved = try family.snapshot.savePooled(h.a, &h.snap_pool, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax);
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
@@ -181,7 +180,6 @@ const Host = struct {
         }
         try family.snapshot.restore(&m.state, h.drafter, slot, snap, m.logits(slot));
         m.slots[slot].last_argmax = snap.last_argmax;
-        m.slots[slot].logits_state = .{ .pos = snap.at };
         m.slots[slot].held_count = 0;
         m.slots[slot].verified = 0;
         m.slots[slot].tree_verified = false;
@@ -210,10 +208,12 @@ const Host = struct {
     }
 };
 
+pub const warm_quiet_ns: u64 = 150 * std.time.ns_per_ms;
 pub const cache_rules: api.prompt_cache.Rules = .{
     .chunk = 2048,
     .min_prompt = 0,
-    .warm = .off,
+    .warm = .waits,
+    .allow_decoded_reply = false,
     .repeat_min = 1,
     .fork = true,
     .message_starts = 4,
@@ -231,17 +231,8 @@ pub const snapshots_vtable: api.prompt_cache.Snapshots.VTable = .{
     .compressed_ram = true,
 };
 
-pub fn cacheWarmTurns(cache_bytes: u64) bool {
-    return cache_bytes > 0 and cache_rules.warm != .off;
-}
-pub fn keepsReply(cache_bytes: u64) bool {
-    return cache_bytes > 0;
-}
-pub fn validSnapshotPosition(slot_pos: u32, at: u32, context_len: usize) bool {
-    return slot_pos == at and at <= context_len;
-}
-pub fn validSnapshotLogits(at: u32, prompt_len: usize, logits_pos: ?u32) bool {
-    return at < prompt_len or logits_pos == at;
+pub fn warmQuietFor(cache_bytes: u64) u64 {
+    return if (cache_bytes > 0 and cache_rules.warm != .off) warm_quiet_ns else 0;
 }
 
 fn defaultContext(max_pos: u32) u32 {
@@ -469,7 +460,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .thinking_budget = true,
         .reasoning = true,
         .prompt_cache = cache > 0,
-        .warm_turns = cacheWarmTurns(cache),
+        .warm_turns = cache > 0,
         .plain_only = (h.drafter == null),
         .vision = vision_offer,
         .policy = if (h.gguf == null) policy else if (h.drafter != null) gguf_drafting else gguf_plain,
@@ -481,7 +472,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &snapshots_vtable }, cache_rules, cache);
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
-        h.host.?.keep_reply = keepsReply(cache);
+        h.host.?.warm_quiet = warmQuietFor(cache);
         h.host.?.info_.prompt_cache_capacity = .{
             .budget_bytes = cache,
             .minimum_state_bytes = Host.snapBytes(h, 1),
@@ -614,18 +605,9 @@ test "muse_glimmer_metal cache wiring enables fork, message starts, edit cache a
     try std.testing.expect(snapshots_vtable.charged != null);
 }
 
-test "muse_glimmer_metal keep_reply cache rules and snapshot guards" {
-    try std.testing.expect(cache_rules.warm == .off and cache_rules.chunk == 2048);
-    try std.testing.expect(!cacheWarmTurns(0) and !cacheWarmTurns(2 * GiB));
-    try std.testing.expect(!keepsReply(0) and keepsReply(2 * GiB));
-    try std.testing.expect(validSnapshotPosition(128, 128, 128));
-    try std.testing.expect(validSnapshotPosition(200, 200, 201));
-    try std.testing.expect(validSnapshotPosition(201, 201, 201));
-    try std.testing.expect(!validSnapshotPosition(199, 200, 201));
-    try std.testing.expect(!validSnapshotPosition(202, 202, 201));
-    try std.testing.expect(validSnapshotLogits(64, 128, null));
-    try std.testing.expect(validSnapshotLogits(128, 128, 128));
-    try std.testing.expect(validSnapshotLogits(200, 128, 200));
-    try std.testing.expect(!validSnapshotLogits(128, 128, null));
-    try std.testing.expect(!validSnapshotLogits(200, 128, 128));
+test "muse_glimmer_metal cache_rules disable decoded reply keeps and yield warm passes" {
+    try std.testing.expectEqual(.waits, cache_rules.warm);
+    try std.testing.expect(!cache_rules.allow_decoded_reply);
+    try std.testing.expectEqual(@as(u64, 0), warmQuietFor(0));
+    try std.testing.expectEqual(@as(u64, 150 * std.time.ns_per_ms), warmQuietFor(2 * GiB));
 }
