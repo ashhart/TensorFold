@@ -155,7 +155,7 @@ pub const LaneHost = struct {
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
     }
 
-    /// Stops admitting, cancels what is left and joins the engine thread (after `halt`: the thread is gone already).
+    /// Cancels what is left and joins the engine thread (gone after `halt`). Only status reads may overlap it.
     pub fn stop(h: *LaneHost) void {
         rows_host.drainThread(h);
         reply_keep.detach(h);
@@ -350,6 +350,7 @@ pub const LaneHost = struct {
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
             if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
+        @import("lane_host_status.zig").noteLive(h); // the job is off the lists: its event reads a status without it
         emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null, .cache_ticket = job.cache_ticket } });
         if (job.started) {
             if (s.grammar) |g| g.deinit(h.gpa);
@@ -551,7 +552,6 @@ pub const LaneHost = struct {
     pub fn drop(h: *LaneHost, job: *Job, message: []const u8) bool {
         h.remove(job);
         if (job.started and !job.stream.finished) h.core.discard(&job.stream);
-        @import("lane_host_status.zig").noteLive(h); // the job left the list before the event, its tokens with it
         h.finish(job, .failed, message);
         return true;
     }
@@ -562,7 +562,6 @@ pub const LaneHost = struct {
         h.lock();
         const why = h.halt_reason;
         h.unlock();
-        @import("lane_host_status.zig").noteLive(h); // the job left the list before the event, its tokens with it
         h.finish(job, if (why == null) .cancelled else .failed, why orelse "");
         return true;
     }
