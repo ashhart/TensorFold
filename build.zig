@@ -430,7 +430,7 @@ pub fn build(b: *std.Build) void {
     const xgrammar = grammar_build.option(b);
     dist_build.targets(b, draft_ids, build_options, release_version, xgrammar, metal_std_opt);
     @import("zig/build/standalone_dist.zig").targets(b, release_version);
-    @import("zig/build/release_paths_step.zig").tests(b, test_step);
+    @import("zig/build/release_paths_step.zig").tests(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/sessions.zig").add(b, test_step);
     @import("zig/build/device.zig").steps(b, test_step);
     @import("zig/build/sessions_writes.zig").steps(b);

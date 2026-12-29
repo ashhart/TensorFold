@@ -59,10 +59,10 @@ const planted = [_]struct { name: []const u8, text: []const u8 }{
 };
 const clean = "\x00/dev/urandom\x00/v1/chat/completions\x00" ++ std.fmt.comptimePrint(comment, .{"the shared weight-only header"}) ++ "\x00";
 
-pub fn tests(b: *std.Build, all: *std.Build.Step) void {
+pub fn tests(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
     const step = b.step("test-check-release-paths", "check-release-paths refuses planted source, home and 1.1.7 header paths; passes a clean binary");
     all.dependOn(step);
-    @import("metal_std.zig").tests(b, all);
+    @import("metal_std.zig").tests(b, all, optimize);
     const tool = privacy.checker(b);
     inline for (planted) |fixture| {
         const run = binary(b, tool, b.addWriteFiles().add(fixture.name, head ++ fixture.text ++ "\x01\x02"));

@@ -116,14 +116,18 @@ pub fn embeddedDual(b: *std.Build, base_lib: std.Build.LazyPath, m4_lib: std.Bui
     return b.createModule(.{ .root_source_file = src });
 }
 
-pub fn tests(b: *std.Build, all: *std.Build.Step) void {
+pub fn tests(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
     const step = b.step("test-dist-metal-std-host", "Portable dist Metal std, min-OS flags, and dual metallib selection");
     const std_run = b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/metal_std.zig"), .target = b.graph.host }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/metal_std.zig"), .target = b.graph.host, .optimize = optimize }),
     }));
     const sel_run = b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metallib_select.zig"), .target = b.graph.host }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metallib_select.zig"), .target = b.graph.host, .optimize = optimize }),
     }));
+    const gdp_run = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/nemochonk/gdp_chunk.zig"), .target = b.graph.host, .optimize = optimize }),
+    }));
+    step.dependOn(&gdp_run.step);
     step.dependOn(&std_run.step);
     step.dependOn(&sel_run.step);
     all.dependOn(step);
@@ -207,4 +211,14 @@ test "compileFlagsAlloc preserves math profiles and explicit dist override keeps
     }
     try std.testing.expectEqual(@as(usize, 4), appended.len);
     try std.testing.expectEqualStrings("-mmacosx-version-min=26.2", appended[3]);
+}
+
+test "NemoChonk Metal 4 GDP AOT deployment target supports cooperative tensors" {
+    const floor: std.SemanticVersion = .{ .major = 26, .minor = 2, .patch = 0 };
+    for ([_][]const u8{ "metal4.0", "metal4.1" }) |standard| {
+        const target = minOsFor(standard) orelse return error.MissingDeploymentTarget;
+        var buf: [32]u8 = undefined;
+        const version = try std.SemanticVersion.parse(try std.fmt.bufPrint(&buf, "{s}.0", .{target}));
+        try std.testing.expect(version.order(floor) != .lt);
+    }
 }
