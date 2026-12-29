@@ -157,3 +157,68 @@ test "plan: a family outside the registration table is refused by name before an
         try std.testing.expectEqual(outside, std.mem.indexOf(u8, problem, "outside the CUDA registration table") != null);
     }
 }
+
+test "plan: full GLM's o_proj shards are priced at each rank's cut in place of the safetensors' o_proj, whole and thin" {
+    const F = @import("glm_cuda").native_dsa;
+    const env = @import("sys").env;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data =
+        \\{"model_type":"glm_moe_dsa","hidden_size":6144,"num_hidden_layers":3,"vocab_size":154880,"rms_norm_eps":1e-5,"first_k_dense_replace":1,
+        \\"intermediate_size":12288,"n_routed_experts":256,"num_experts_per_tok":8,"moe_intermediate_size":2048,"routed_scaling_factor":2.5,
+        \\"num_attention_heads":64,"qk_nope_head_dim":192,"qk_rope_head_dim":64,"v_head_dim":256,"q_lora_rank":2048,"kv_lora_rank":512,
+        \\"index_n_heads":32,"index_head_dim":128,"index_topk":2048,"num_nextn_predict_layers":1,
+        \\"rope_parameters":{"rope_type":"default","rope_theta":1000000},"indexer_types":["full","full","full"]}
+    });
+    // three body layers and the MTP one: 3,000 bytes of o_proj each, 6,000 of the rest, and a head of 12,000
+    var header: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    for ([_]struct { []const u8, usize }{
+        .{ "model.layers.0.self_attn.o_proj.weight", 3000 }, .{ "model.layers.0.mlp.w", 6000 },
+        .{ "model.layers.1.self_attn.o_proj.weight", 3000 }, .{ "model.layers.1.mlp.w", 6000 },
+        .{ "model.layers.2.self_attn.o_proj.weight", 3000 }, .{ "model.layers.2.mlp.w", 6000 },
+        .{ "model.layers.3.self_attn.o_proj.weight", 3000 }, .{ "model.layers.3.mlp.w", 6000 },
+        .{ "lm_head.weight", 12000 },
+    }) |x| {
+        try header.print(a, "{s}\"{s}\":{{\"dtype\":\"U8\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ if (at == 0) "{" else ",", x[0], x[1], at, at + x[1] });
+        at += x[1];
+    }
+    try header.append(a, '}');
+    const file = try a.alloc(u8, 8 + header.items.len + at);
+    @memset(file, 0);
+    std.mem.writeInt(u64, file[0..8], header.items.len, .little);
+    @memcpy(file[8..][0..header.items.len], header.items);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = file });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "" }); // TFQ v6 experts, which o_proj's shards need
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer _ = env.unsetenv("TF_GLM_LAYERS");
+    var problem: []const u8 = "";
+    const Case = struct { thin: ?[:0]const u8, rank: u32, heads: u64, layers: u64 };
+    const cases = [_]Case{ .{ .thin = null, .rank = 0, .heads = 22, .layers = 3 }, .{ .thin = null, .rank = 1, .heads = 21, .layers = 3 }, .{ .thin = "2", .rank = 0, .heads = 22, .layers = 2 }, .{ .thin = "2", .rank = 2, .heads = 21, .layers = 2 } };
+    var without: [cases.len]u64 = undefined;
+    for ([_]bool{ false, true }) |shards| {
+        if (shards) for (0..3) |i| try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "o_proj_L{d:0>2}.tffp6", .{i}), .data = "" });
+        for (cases, &without) |x, *plain| {
+            _ = if (x.thin) |v| env.setenv("TF_GLM_LAYERS", v, 1) else env.unsetenv("TF_GLM_LAYERS");
+            const need = (try family_memory.weights(F, a, t.io, .{ .dir = dir, .model_type = F.model_type, .tp = 3, .rank = x.rank }, &problem)).?;
+            const read: u64 = if (x.thin == null) file.len else 12000 + 9000 * (x.layers + 1); // the MTP layer too: drafts are on
+            if (!shards) {
+                plain.* = need;
+                try t.expect(need >= read / 3 and need < read / 2); // rank 2 takes a third exactly
+            } else {
+                const own = x.layers * (48 * (2 * x.heads) * (12288 + 2) + 2 * (256 * x.heads + 6144));
+                const gone = plain.* - (need - own); // the o_proj left unread, at the same share as the rest
+                try t.expect(gone * 3 >= 3000 * x.layers and gone * 2 < 3000 * x.layers + 2);
+            }
+            for ([_]u64{ need, need - 1 }) |room| {
+                const p = shape(.{ .open = .{ .dir = dir, .model_type = F.model_type }, .window = 4096 }, .{ .weights = need, .held = 0, .pool = .{ .free = room, .total = room, .reserve = 0, .limit = null, .unified = false } });
+                try t.expectEqual(room < need, p.device_need > p.device.room().?);
+            }
+            if (shards) try t.expect(need > plain.*); // the room that takes the folder without them refuses it with them
+        }
+    }
+}
