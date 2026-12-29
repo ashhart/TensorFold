@@ -12,6 +12,7 @@ const longpf = @import("longpf.zig");
 const image_opts = @import("image_opts.zig");
 const fwd = @import("forward.zig");
 const eh = @import("engram_host.zig");
+const pf_split = @import("pf_split.zig");
 const ced = @import("ced.zig");
 const cone_rules = @import("cone.zig");
 const ft = @import("forward_types.zig");
@@ -155,12 +156,12 @@ pub fn plan(f: *Forward, p: *buffers.Plan, rows: u32) !void {
     var la = std.heap.ArenaAllocator.init(f.gpa);
     defer la.deinit();
     const layers = try f.backbone(la.allocator());
-    try planPrograms(f, p, rows, layers);
+    try pf_split.planBoth(planPrograms, .{ f, p, rows, layers });
     if (state(f).k4 or (state(f).mode == .replay and f.opts.pf_tbo)) {
         const ws = &state(f).k4ws;
         if (ws.plan == null) {
             ws.plan = .{ .a = f.gpa };
-            try planWorkspace(f, &ws.plan.?, rows, layers);
+            try pf_split.planBoth(planWorkspace, .{ f, &ws.plan.?, rows, layers });
             if (try keepsShared(f)) {
                 const before = planBytes(&ws.plan.?);
                 try k4Trim(f.gpa, &ws.plan.?, p, &ws.keep);

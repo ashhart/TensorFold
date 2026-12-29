@@ -777,6 +777,8 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_4K` | 0 or 1 |
 | `TF_DSV41_PF_4K_MEMORY_OK` | 0 or 1 |
 | `TF_DSV41_PF_OVERLAP_SITE` | 0 or 1 |
+| `TF_DSV41_PF_ROUTER_SPLIT` | 0 or 1 (default 0; the same on both ranks). 1: each of two ranks routes half the rows of a prompt call of 128 rows or more and they exchange the picks and weights (57 KB each at 2,048 rows); the same bits. Inactive with the non-BOS guard or `TF_DSV41_KV_SPLIT=1` |
+| `TF_DSV41_PF_SEARCH_SPLIT` | `0` or `off` (default), `1` or `stream`, or `all` (the same on both ranks). Each of two ranks searches for half the rows of a prompt segment and they exchange the positions: `stream` in long prompts' searches, `all` also in short ones, the candidate blocks and the searches inside them; the same positions. Keeps existing TP stream sharding where active. Inactive with `TF_DSV41_KV_SPLIT=1` |
 | `TF_DSV41_PF_TBO` | 0 or 1 |
 | `TF_DSV41_INDEX_BOUND` | 0 or 1 |
 | `TF_DSV41_INDEX_TP_SHARD` | 0 or 1 (default `1` when TP `world > 1`: shards streamed long-context index top-k rows across TP ranks and all-gathers `[h, topk]` int32 bit-exactly; `0` duplicates every row on every rank; every rank must agree) |

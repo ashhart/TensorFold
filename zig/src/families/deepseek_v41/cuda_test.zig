@@ -1,6 +1,8 @@
 const std = @import("std");
 const dk = @import("dsv41_kernels");
 test {
+    _ = @import("pf_base_test.zig");
+    _ = @import("pf_split.zig");
     _ = @import("forms_parallel.zig");
     _ = @import("non_bos_guard_cuda_test.zig");
     _ = @import("stage_range.zig");

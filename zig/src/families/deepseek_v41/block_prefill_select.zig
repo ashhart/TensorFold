@@ -2,6 +2,7 @@
 
 const calls = @import("block_calls.zig");
 const longpf = @import("longpf.zig");
+const pf_split = @import("pf_split.zig");
 const prefill = @import("block_prefill.zig");
 const E = prefill.E;
 const Arg = calls.Arg;
@@ -146,12 +147,16 @@ pub fn select(s: *Seg, L: u32) !void {
             a += st;
             j += 1;
         }) {
-            const rows = @min(st, n - a);
-            const p = if (whole) try pos(e) else try s.blockPos(j, a);
+            const all = @min(st, n - a);
+            const half = pf_split.searchPart(e, all, false);
+            const a0 = a + half.lo;
+            const rows = half.n;
+            const p = if (whole and half.lo == 0) try pos(e) else try s.blockPos(j, a0);
             const ck = try e.buf("L.ix.ckeys", .{}, .i32, &.{ rows, NK });
-            try e.glue("cand_keys", &.{ try rowsOf(e, try cands(e), .i32, a, rows, cb), ck, .{ .i = cbs } });
-            const sc = try s.scores(src, ratio, a, rows, p, NK, ck, 0);
-            try e.glue("topk", &.{ try s.sortKeys(sc, rows, NK, ck), try rowsOf(e, sel[0], .i32, a, rows, topk), .{ .i = topk } });
+            try e.glue("cand_keys", &.{ try rowsOf(e, try cands(e), .i32, a0, rows, cb), ck, .{ .i = cbs } });
+            const sc = try s.scores(src, ratio, a0, rows, p, NK, ck, 0);
+            try e.glue("topk", &.{ try s.sortKeys(sc, rows, NK, ck), try rowsOf(e, sel[0], .i32, a0, rows, topk), .{ .i = topk } });
+            if (half.cut > 0) try pf_split.gather(e, try rowsOf(e, sel[0], .i32, a, all, topk), half.cut);
         }
     } else {
         const cand = e.cfg.isCandidateSource(L);
@@ -169,12 +174,19 @@ pub fn select(s: *Seg, L: u32) !void {
             a += st;
             j += 1;
         }) {
-            const rows = @min(st, n - a);
-            const p = if (whole) try pos(e) else try s.blockPos(j, a);
-            const nk = if (whole) nvis else @max(@divFloor(e.start + a + rows, ratio), 1);
-            const sc = try s.scores(src, ratio, a, rows, p, nk, null, 0);
-            try e.glue("topk", &.{ try s.sortKeys(sc, rows, nk, null), try rowsOf(e, sel[0], .i32, a, rows, topk), .{ .i = topk } });
-            if (cand) try s.candidates(sc, a, rows, nk, p, ratio);
+            const all = @min(st, n - a);
+            const half = pf_split.searchPart(e, all, false);
+            const a0 = a + half.lo;
+            const rows = half.n;
+            const p = if (whole and half.lo == 0) try pos(e) else try s.blockPos(j, a0);
+            const nk = if (whole) nvis else @max(@divFloor(e.start + a + all, ratio), 1); // the block's, on both ranks
+            const sc = try s.scores(src, ratio, a0, rows, p, nk, null, 0);
+            try e.glue("topk", &.{ try s.sortKeys(sc, rows, nk, null), try rowsOf(e, sel[0], .i32, a0, rows, topk), .{ .i = topk } });
+            if (cand) try s.candidates(sc, a0, rows, nk, p, ratio);
+            if (half.cut > 0) {
+                try pf_split.gather(e, try rowsOf(e, sel[0], .i32, a, all, topk), half.cut);
+                if (cand) try pf_split.gather(e, try rowsOf(e, try cands(e), .i32, a, all, cb), half.cut);
+            }
         }
         if (cand) s.cand = true;
     }
@@ -203,12 +215,15 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
         a += st;
         j += 1;
     }) {
-        const rows = @min(st, row_hi - a);
-        const p = if (a == 0 and st >= row_hi) try pos(e) else try s.blockPos(j, a);
-        const nk = @max(@divFloor(e.start + a + rows, ratio), 1);
+        const all = @min(st, row_hi - a);
+        const half: pf_split.Part = if (shard) .{ .lo = 0, .n = all, .cut = 0 } else pf_split.searchPart(e, all, true);
+        const a0 = a + half.lo;
+        const rows = half.n;
+        const p = if (a0 == 0 and st >= row_hi) try pos(e) else try s.blockPos(j, a0);
+        const nk = @max(@divFloor(e.start + a + all, ratio), 1);
         const ns = longpf.splits(nk);
         const buf = try e.buf("L.ix.stream", .{}, .i64, &.{ rows, ns, 2 * topk });
-        const out_row = a - row_lo;
+        const out_row = a0 - row_lo;
         if (e.o.stream_rb == 1 or e.o.stream_rb == 2 or e.o.stream_rb == 4) {
             // TF_DSV41_STREAM_RB: `_stream_pf` (1) or `_stream_rb<N>`, N rows a program (same buffers and merge)
             const rb = e.o.stream_rb;
@@ -217,8 +232,8 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
                 2 => "_stream_rb2",
                 else => "_stream_rb4",
             }, .{ cdiv(rows, rb), ns, 1 }, &.{
-                .{ .name = "QI", .arg = try e.view(.{ .buf = "L.qi" }, .bf16, &.{ rows, IH, ID }, &.{ IH * ID, ID, 1 }, (e.row0 + a) * IH * ID * 2) },
-                .{ .name = "W", .arg = try e.view(.{ .buf = "L.ix_w" }, .f32, &.{ rows, IH }, &.{ IH, 1 }, (e.row0 + a) * IH * 4) },
+                .{ .name = "QI", .arg = try e.view(.{ .buf = "L.qi" }, .bf16, &.{ rows, IH, ID }, &.{ IH * ID, ID, 1 }, (e.row0 + a0) * IH * ID * 2) },
+                .{ .name = "W", .arg = try e.view(.{ .buf = "L.ix_w" }, .f32, &.{ rows, IH }, &.{ IH, 1 }, (e.row0 + a0) * IH * 4) },
                 .{ .name = "w_stride", .arg = .{ .i = IH } },
                 .{ .name = "IK", .arg = try indexKeys(e, src) },
                 .{ .name = "POS", .arg = p },
@@ -239,11 +254,12 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
                 .{ .name = "KFP8", .arg = .{ .b = true } },
             });
             try e.glue("stream_merge", &.{ buf, try rowsOf(e, dst, .i32, out_row, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
+            if (half.cut > 0) try pf_split.gather(e, try rowsOf(e, out, .i32, a, all, topk), half.cut);
             continue;
         }
         try e.triton("_stream", .{ rows, ns, 1 }, &.{
-            .{ .name = "QI", .arg = try e.view(.{ .buf = "L.qi" }, .bf16, &.{ rows, IH, ID }, &.{ IH * ID, ID, 1 }, (e.row0 + a) * IH * ID * 2) },
-            .{ .name = "W", .arg = try e.view(.{ .buf = "L.ix_w" }, .f32, &.{ rows, IH }, &.{ IH, 1 }, (e.row0 + a) * IH * 4) },
+            .{ .name = "QI", .arg = try e.view(.{ .buf = "L.qi" }, .bf16, &.{ rows, IH, ID }, &.{ IH * ID, ID, 1 }, (e.row0 + a0) * IH * ID * 2) },
+            .{ .name = "W", .arg = try e.view(.{ .buf = "L.ix_w" }, .f32, &.{ rows, IH }, &.{ IH, 1 }, (e.row0 + a0) * IH * 4) },
             .{ .name = "w_stride", .arg = .{ .i = IH } },
             .{ .name = "IK", .arg = try indexKeys(e, src) },
             .{ .name = "POS", .arg = p },
@@ -269,6 +285,7 @@ pub fn streamSelect(s: *Seg, src: u32, ratio: i64, topk: i64, out: Arg) !void {
         });
         // the merge's gathered keys [rows, ns x topk] share the materialised path's sort keys' storage
         try e.glue("stream_merge", &.{ buf, try rowsOf(e, dst, .i32, out_row, rows, topk), .{ .i = topk }, try e.buf("L.ix.keys", .{}, .i64, &.{ rows, ns * topk }) });
+        if (half.cut > 0) try pf_split.gather(e, try rowsOf(e, out, .i32, a, all, topk), half.cut);
     }
     if (shard) try e.glue("select_gather", &.{ dst, out });
 }

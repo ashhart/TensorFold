@@ -3,6 +3,7 @@
 const std = @import("std");
 const calls = @import("block_calls.zig");
 const gm2pf = @import("gm2pf.zig");
+const pf_split = @import("pf_split.zig");
 const prefill = @import("block_prefill.zig");
 const E = prefill.E;
 const Arg = calls.Arg;
@@ -43,6 +44,62 @@ pub fn moeSplit(s: *Seg, L: u32) !void {
     try e.glue("image_merge", &.{ pi, pt, try e.buf("L.moe16", .{}, .bf16, &.{ n, D }) });
 }
 
+/// The router over rows [c0, c0 + m) of an `n`-row call, its picks and weights to `pick` and `wts` [m, slots].
+fn route(e: *E, L: u32, comptime bias: []const u8, n: i64, m: i64, x: Arg, pick: Arg, wts: Arg, logits: Arg) !void {
+    const D: i64 = e.cfg.hidden;
+    const ex = e.cfg.expertsOf(L);
+    const topk: i64 = ex.topk;
+    const slots: i64 = topk + 1;
+    const Et: i64 = ex.count;
+    const tile: i64 = for ([_]i64{ 1, 2, 4, 8, 16 }) |t| {
+        if (t >= @min(m, 16)) break t;
+    } else 16;
+    const cfg: [2]i64 = if (n <= 16) .{ 2, 0 } else if (m > 16) .{ 8, 2 } else .{ 8, 1 };
+    try e.ext("tf_dsv41_router_gemv_v2.route", &.{
+        x,                                                     try e.weight("L{d}.moe.gate", .{L}, .bf16, &.{ Et, D }),
+        try e.weight("L{d}.moe." ++ bias, .{L}, .f32, &.{Et}), pick,
+        wts,                                                   logits,
+        try e.buf("s.router.cnt", .{}, .i32, &.{128}),         .{ .i = topk },
+        .{ .i = slots },                                       .{ .f = E.dec(e.cfg.routed_scale) },
+        .{ .i = tile },                                        .{ .i = cfg[0] },
+        .{ .i = cfg[1] },                                      .{ .b = true },
+        .{ .b = false },                                       try e.empty(.i32),
+        try e.empty(.i32),                                     try e.t(.empty, .i32, &.{ 0, 1 }),
+        .{ .i = 0 },                                           .{ .b = false },
+    });
+    if (e.o.r1) {
+        // the R1 twin's route always takes the prune list; prefill's is empty (the prune runs after it)
+        const last = &e.out.items[e.out.items.len - 1];
+        const more = try e.a.alloc(calls.Named, last.args.len + 1);
+        @memcpy(more[0..last.args.len], last.args);
+        more[last.args.len] = .{ .arg = .{ .list = &.{} } };
+        last.args = more;
+    } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }});
+}
+
+/// TF_DSV41_PF_ROUTER_SPLIT: each rank routes its rows into one message, picks then weights; both halves then come out.
+fn routeHalf(e: *E, L: u32, comptime bias: []const u8, n: i64, half: pf_split.Part, x: Arg, pk: Arg, w6: Arg) !void {
+    const ex = e.cfg.expertsOf(L);
+    const topk: i64 = ex.topk;
+    const slots: i64 = topk + 1;
+    const most = pf_split.most(n, half.cut);
+    if (most > router_chunk) return error.Unsupported;
+    const send = try e.buf("L.rs.send", .{}, .f32, &.{ 2, most, slots });
+    const got = try e.buf("L.rs.picks", .{}, .f32, &.{ e.o.world, 2, most, slots });
+    const words = most * slots * 4;
+    try route(e, L, bias, n, half.n, try rowsOf(e, x, .bf16, half.lo, half.n, e.cfg.hidden), try e.view(send.t.role, .i32, &.{ half.n, slots }, &.{ slots, 1 }, 0), try e.view(send.t.role, .f32, &.{ half.n, slots }, &.{ slots, 1 }, words), try e.buf("L.logits", .{}, .f32, &.{ half.n, ex.count }));
+    try pf_split.swap(e, send, got);
+    for ([_][2]i64{ .{ 0, half.cut }, .{ half.cut, n - half.cut } }, 0..) |rows, q| {
+        const at = 2 * words * @as(i64, @intCast(q));
+        try e.glue("gm_picks", &.{
+            try e.view(got.t.role, .i32, &.{ rows[1], slots }, &.{ slots, 1 }, at),
+            try e.view(got.t.role, .f32, &.{ rows[1], slots }, &.{ slots, 1 }, at + words),
+            try e.view(pk.t.role, .i32, &.{ rows[1], topk }, &.{ topk, 1 }, rows[0] * topk * 4),
+            try e.view(w6.t.role, .f32, &.{ rows[1], topk }, &.{ topk, 1 }, rows[0] * topk * 4),
+        });
+    }
+}
+
 /// The MoE over `n` rows at `x` into `part`; `again`: the layer's second call (its own MoE ticket).
 pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part: Arg, again: bool) !void {
     const e = s.e;
@@ -65,46 +122,51 @@ pub fn moeRows(s: *Seg, L: u32, n: i64, x: Arg, comptime bias: []const u8, part:
     const Et: i64 = ex.count;
     const I: i64 = (try @import("partition.zig").expertShare(e.cfg, e.o.rank, e.o.world)).len;
     const P = n * topk;
-    const pick = try e.buf("L.pick", .{}, .i32, &.{ n, slots });
-    const wts = try e.buf("L.wts", .{}, .f32, &.{ n, slots });
-    // the router a launch a CHUNK of rows; calls of <= 16 rows the narrow kernel (TF_DSV41_RG_NARROW 2)
-    const logits = try e.buf("L.logits", .{}, .f32, &.{ n, Et });
-    var c0: i64 = 0;
-    while (c0 < n) : (c0 += router_chunk) {
-        const m = @min(router_chunk, n - c0);
-        const whole = m == n;
-        const tile: i64 = for ([_]i64{ 1, 2, 4, 8, 16 }) |t| {
-            if (t >= @min(m, 16)) break t;
-        } else 16;
-        const cfg: [2]i64 = if (n <= 16) .{ 2, 0 } else if (m > 16) .{ 8, 2 } else .{ 8, 1 };
-        try e.ext("tf_dsv41_router_gemv_v2.route", &.{
-            if (whole) x else try rowsOf(e, x, .bf16, c0, m, D),        try e.weight("L{d}.moe.gate", .{L}, .bf16, &.{ Et, D }),
-            try e.weight("L{d}.moe." ++ bias, .{L}, .f32, &.{Et}),      if (whole) pick else try rowsOf(e, pick, .i32, c0, m, slots),
-            if (whole) wts else try rowsOf(e, wts, .f32, c0, m, slots), if (whole) logits else try rowsOf(e, logits, .f32, c0, m, Et),
-            try e.buf("s.router.cnt", .{}, .i32, &.{128}),              .{ .i = topk },
-            .{ .i = slots },                                            .{ .f = E.dec(e.cfg.routed_scale) },
-            .{ .i = tile },                                             .{ .i = cfg[0] },
-            .{ .i = cfg[1] },                                           .{ .b = true },
-            .{ .b = false },                                            try e.empty(.i32),
-            try e.empty(.i32),                                          try e.t(.empty, .i32, &.{ 0, 1 }),
-            .{ .i = 0 },                                                .{ .b = false },
-        });
-        if (e.o.r1) {
-            // the R1 twin's route always takes the prune list; prefill's is empty (the prune runs after it)
-            const last = &e.out.items[e.out.items.len - 1];
-            const more = try e.a.alloc(calls.Named, last.args.len + 1);
-            @memcpy(more[0..last.args.len], last.args);
-            more[last.args.len] = .{ .arg = .{ .list = &.{} } };
-            last.args = more;
-        } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }});
-        if (comptime std.mem.eql(u8, bias, "bias"))
-            try @import("cuda_non_bos_guard.zig").route(e, L, if (e.o.image_rows != 0) "w.guard.text_pos" else if (s.multi != null) "w.mpos64" else "w.pos64", c0);
-    }
     // the kit's fp16 weights, the shared slot masked, the routed slots' contiguous copies
     const rs: i64 = if (n == 1) slots else topk;
     const pk = try e.view(.{ .buf = "L.gm.pick" }, .i32, &.{ n, topk }, &.{ rs, 1 }, 0);
     const w6 = try e.view(.{ .buf = "L.gm.wts" }, .f32, &.{ n, topk }, &.{ rs, 1 }, 0);
-    try e.glue("gm_picks", &.{ pick, wts, pk, w6 });
+    const half = pf_split.routerPart(e, n);
+    if (half.cut > 0 and !e.o.non_bos_guard and pf_split.most(n, half.cut) <= router_chunk) {
+        try routeHalf(e, L, bias, n, half, x, pk, w6);
+    } else {
+        const pick = try e.buf("L.pick", .{}, .i32, &.{ n, slots });
+        const wts = try e.buf("L.wts", .{}, .f32, &.{ n, slots });
+        // the router a launch a CHUNK of rows; calls of <= 16 rows the narrow kernel (TF_DSV41_RG_NARROW 2)
+        const logits = try e.buf("L.logits", .{}, .f32, &.{ n, Et });
+        var c0: i64 = 0;
+        while (c0 < n) : (c0 += router_chunk) {
+            const m = @min(router_chunk, n - c0);
+            const whole = m == n;
+            const tile: i64 = for ([_]i64{ 1, 2, 4, 8, 16 }) |t| {
+                if (t >= @min(m, 16)) break t;
+            } else 16;
+            const cfg: [2]i64 = if (n <= 16) .{ 2, 0 } else if (m > 16) .{ 8, 2 } else .{ 8, 1 };
+            try e.ext("tf_dsv41_router_gemv_v2.route", &.{
+                if (whole) x else try rowsOf(e, x, .bf16, c0, m, D),        try e.weight("L{d}.moe.gate", .{L}, .bf16, &.{ Et, D }),
+                try e.weight("L{d}.moe." ++ bias, .{L}, .f32, &.{Et}),      if (whole) pick else try rowsOf(e, pick, .i32, c0, m, slots),
+                if (whole) wts else try rowsOf(e, wts, .f32, c0, m, slots), if (whole) logits else try rowsOf(e, logits, .f32, c0, m, Et),
+                try e.buf("s.router.cnt", .{}, .i32, &.{128}),              .{ .i = topk },
+                .{ .i = slots },                                            .{ .f = E.dec(e.cfg.routed_scale) },
+                .{ .i = tile },                                             .{ .i = cfg[0] },
+                .{ .i = cfg[1] },                                           .{ .b = true },
+                .{ .b = false },                                            try e.empty(.i32),
+                try e.empty(.i32),                                          try e.t(.empty, .i32, &.{ 0, 1 }),
+                .{ .i = 0 },                                                .{ .b = false },
+            });
+            if (e.o.r1) {
+                // the R1 twin's route always takes the prune list; prefill's is empty (the prune runs after it)
+                const last = &e.out.items[e.out.items.len - 1];
+                const more = try e.a.alloc(calls.Named, last.args.len + 1);
+                @memcpy(more[0..last.args.len], last.args);
+                more[last.args.len] = .{ .arg = .{ .list = &.{} } };
+                last.args = more;
+            } else if (e.o.r1_sig) try e.appendLast(&.{.{ .list = &.{} }});
+            if (comptime std.mem.eql(u8, bias, "bias"))
+                try @import("cuda_non_bos_guard.zig").route(e, L, if (e.o.image_rows != 0) "w.guard.text_pos" else if (s.multi != null) "w.mpos64" else "w.pos64", c0);
+        }
+        try e.glue("gm_picks", &.{ pick, wts, pk, w6 });
+    }
     // one ragged row block: rot, a gate/up launch a gate width present, a down launch a down width, combine
     const widths = e.w.gm.get(L);
     const rows: i64 = e.o.expert_rows;

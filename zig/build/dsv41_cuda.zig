@@ -81,6 +81,7 @@ pub fn steps(b: *std.Build) void {
     @import("dsv41_sampling_contract.zig").catalog(b, planner);
     b.top_level_steps.get("test-dsv41-non-bos-guard-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"non-BOS CUDA:"} })).step);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
+    b.step("test-dsv41-prompt-split-host", "Prompt programs halved by rows, the base's when off, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{ "prompt split", "prompt programs" } })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));

@@ -188,6 +188,9 @@ pub const Model = struct {
         }
         m.tcfg.family_settings = try @import("serve_tp_settings.zig").append(a, m.tcfg.family_settings, pk.env);
         if (try @import("env_validate.zig").nonBosGuard()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};TF_DS_NON_BOS_GUARD=1", .{m.tcfg.family_settings});
+        const split = @import("pf_split.zig");
+        const settings = try split.read();
+        if (settings.any()) m.tcfg.family_settings = try std.fmt.allocPrint(a, "{s};prompt_split={d}", .{ m.tcfg.family_settings, split.wire(settings, &split.getenv)[1] });
         try cuda_stage.validateTp(o, m.tcfg.rank, m.tcfg.world);
         m.driver = try cuda.Driver.open();
         errdefer if (!keep_owner) m.driver.close();

@@ -180,6 +180,7 @@ pub fn glueOne(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!v
     const f: *Forward = @ptrCast(@alignCast(ctx));
     const st = pf.state(f);
     const step = c.name["glue.".len..];
+    if (try @import("pf_split.zig").glue(f.comm, r, c, step)) return;
     if (std.mem.eql(u8, step, "trace")) {
         const L: u32 = @intCast(c.args[1].arg.i);
         const replay = st.mode == .replay and L >= try @import("ced.zig").decoderStart(f.cfg);

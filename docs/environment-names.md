@@ -529,6 +529,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PF_DENSE_TABLE` | tool, test | loads |
 | `TF_DSV41_PF_OVERLAP` | tool, test | other |
 | `TF_DSV41_PF_OVERLAP_SITE` | tool, test | other |
+| `TF_DSV41_PF_ROUTER_SPLIT` | tool, test | other |
+| `TF_DSV41_PF_SEARCH_SPLIT` | tool, test | other |
 | `TF_DSV41_PF_TBO` | tool, test | other |
 | `TF_DSV41_PF_TBO_GM_SMS` | tool, test | other |
 | `TF_DSV41_PF_WS_FLOOR_GIB` | tool, test | other |

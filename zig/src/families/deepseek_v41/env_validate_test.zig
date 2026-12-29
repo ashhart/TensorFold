@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_DS_NON_BOS_GUARD") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 102, 52, 35, 56 }, counts);
+    try t.expectEqual([4]usize{ 103, 52, 35, 57 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -161,6 +161,10 @@ test "DeepSeek strict env: layer ranges, row buckets and image modes refuse igno
     for ([_][]const u8{ "0", "9", "11", "17", "25", "49", "65", "bad" }) |raw| try check("TF_DSV41_ROWS_CAP", raw, false);
     for ([_][]const u8{ "native", " native ", "0" }) |raw| try check("TF_DSV41_IMAGES", raw, true);
     for ([_][]const u8{ "nativee", "1" }) |raw| try check("TF_DSV41_IMAGES", raw, false);
+    for ([_][]const u8{ "0", "off", "1", "stream", "all" }) |raw| try check("TF_DSV41_PF_SEARCH_SPLIT", raw, true);
+    for ([_][]const u8{ "2", "both", "Stream" }) |raw| try check("TF_DSV41_PF_SEARCH_SPLIT", raw, false);
+    for ([_][]const u8{ "0", "1" }) |raw| try check("TF_DSV41_PF_ROUTER_SPLIT", raw, true);
+    try check("TF_DSV41_PF_ROUTER_SPLIT", "2", false);
 }
 
 test "DeepSeek strict env: the row-cap list is exactly the batch's buckets" {

@@ -14,6 +14,7 @@ const longpf = @import("longpf.zig");
 const serve_knobs = @import("serve_knobs.zig");
 const Forward = fwd.Forward;
 const pf = @import("forward_prefill.zig");
+const pf_split = @import("pf_split.zig");
 const encoderLayers = pf.encoderLayers;
 const keepsShared = pf.keepsShared;
 const lastStartWith = pf.lastStartWith;
@@ -99,11 +100,11 @@ pub fn workspaceBytes(f: *Forward, rows: u32) !u64 {
     defer la.deinit();
     var wp: buffers.Plan = .{ .a = la.allocator() };
     const layers = try f.backbone(la.allocator());
-    try planWorkspace(f, &wp, rows, layers);
+    try pf_split.planBoth(planWorkspace, .{ f, &wp, rows, layers });
     if (try keepsShared(f)) {
         // the same trim `plan` makes: the roles the forward's prefill programs hold already
         var fp: buffers.Plan = .{ .a = la.allocator() };
-        try planPrograms(f, &fp, rows, layers);
+        try pf_split.planBoth(planPrograms, .{ f, &fp, rows, layers });
         var keep: block_prefill.Keep = .empty;
         try k4Trim(la.allocator(), &wp, &fp, &keep);
     }
