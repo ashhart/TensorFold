@@ -186,6 +186,14 @@ pub fn canonicalPrefix(raw: []const u8) []const u8 {
     return s;
 }
 
+/// Returns true iff `raw` names a vision or MTP tensor excluded from text GPU weight stores.
+pub fn isExcludedNonText(raw: []const u8) bool {
+    const canon = canonicalPrefix(raw);
+    return std.mem.startsWith(u8, canon, "visual.") or
+        std.mem.startsWith(u8, canon, "vision_tower.") or
+        std.mem.startsWith(u8, canon, "mtp.");
+}
+
 fn isUtqCompanion(sinfo: *const shard.ShardInfo, name: []const u8) bool {
     for ([_][]const u8{ ".trellis", ".trellis_flat", ".expert_bpw_x2", ".expert_codebook_id", ".scales", ".signs" }) |suf| {
         if (std.mem.endsWith(u8, name, suf)) {

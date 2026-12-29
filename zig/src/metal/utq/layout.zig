@@ -99,7 +99,7 @@ pub fn planBytes(comptime utq: type, a: std.mem.Allocator, io: std.Io, dir: []co
         var needs_realign = false;
         var cursor: usize = 0;
         for (vals) |e| {
-            if (e.kind == .embedding or !std.mem.eql(u8, e.shard_rel, rel)) continue;
+            if (e.kind == .embedding or utq.plan.isExcludedNonText(e.prefix) or !std.mem.eql(u8, e.shard_rel, rel)) continue;
             const ds = std.math.cast(usize, e.data_start) orelse return error.Overflow;
             if (data_start) |prev| {
                 if (prev != ds) return error.InvalidDataOffsets;

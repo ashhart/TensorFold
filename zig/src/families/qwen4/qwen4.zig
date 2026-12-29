@@ -157,6 +157,7 @@ test {
     _ = serve_context;
     _ = cuda_tfq6_pack;
     _ = qsa_backward;
+    _ = @import("utq_embed_test.zig");
     _ = metal_control;
     if (@hasDecl(@import("core"), "tfq6_format")) _ = metal_tfq6_layout;
     _ = @import("ane_policy.zig");
