@@ -353,6 +353,29 @@ pub fn start(r: anytype, ti: u32, rows_in: []const u64, urgent: bool) !u32 {
     return bi;
 }
 
+const flush_timeout_ns = 30 * std.time.ns_per_s;
+
+/// A short submit leaves SQEs whose completions cannot arrive yet. Reap only ready reads on backpressure.
+pub fn flushSq(r: anytype, g: anytype, timeout_ns: u64) !void {
+    var stalled_at: ?u64 = null;
+    var delay: u64 = 50 * std.time.ns_per_us;
+    while (g.sq_ready() != 0) {
+        const sent = g.submit() catch |err| switch (err) {
+            error.SystemResources, error.CompletionQueueOvercommitted => 0,
+            else => return err,
+        };
+        if (sent > 0) {
+            delay = 50 * std.time.ns_per_us;
+            continue;
+        }
+        if (stalled_at == null) stalled_at = nowNs();
+        try r.reap(0);
+        if (nowNs() - stalled_at.? >= timeout_ns) return error.EngramReadFailed;
+        _ = linux.nanosleep(&.{ .sec = 0, .nsec = @intCast(delay) }, null);
+        delay = @min(delay * 2, 500 * std.time.ns_per_us);
+    }
+}
+
 fn submitBatch(r: *Rows, bi: u32) !void {
     const bp = &r.batches.items[bi];
     const t = &r.tables[bp.table];
@@ -360,14 +383,14 @@ fn submitBatch(r: *Rows, bi: u32) !void {
         for (bp.ext, 0..) |e, k| {
             const sqe = g.read(@as(u64, bi) << 32 | k, t.fd, .{ .buffer = bp.buf[e.at..][0..@intCast(e.len)] }, e.off) catch blk: {
                 // a full submission queue: submit what is queued, take finished reads, then the slot is free
-                _ = try g.submit();
+                try flushSq(r, g, flush_timeout_ns);
                 try r.reap(0);
                 break :blk try g.read(@as(u64, bi) << 32 | k, t.fd, .{ .buffer = bp.buf[e.at..][0..@intCast(e.len)] }, e.off);
             };
             _ = sqe;
             bp.left += 1;
         }
-        _ = try g.submit();
+        try flushSq(r, g, flush_timeout_ns);
     } else if (r.aio != null) {
         try r.aioSubmit(bi, t);
     } else {
@@ -507,10 +530,7 @@ pub fn drain(r: *Rows, bi: u32) !void {
         while (r.batches.items[bi].left > 0) _ = std.c.pthread_cond_wait(&p.done, &p.mu);
         return;
     }
-    if (r.ring) |*g| {
-        // Include SQEs not accepted by a failed/partial submit in the completion barrier.
-        while (g.sq_ready() > 0) _ = try g.submit();
-    }
+    if (r.ring) |*g| try flushSq(r, g, flush_timeout_ns);
     while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
 }
 /// Only a completed batch may relinquish its three arrays and pending map entries.
@@ -535,6 +555,7 @@ pub fn wait(r: *Rows, bi: u32, demand: []const u32) !void {
     if (r.pool) |p| {
         return waitPool(r, p, bi, demand);
     }
+    if (r.ring) |*g| try flushSq(r, g, flush_timeout_ns);
     while (r.batches.items[bi].left > 0) try r.reap(@min(r.batches.items[bi].left, r.reapCap()));
     if (r.batches.items[bi].failed) return error.EngramReadFailed;
 }

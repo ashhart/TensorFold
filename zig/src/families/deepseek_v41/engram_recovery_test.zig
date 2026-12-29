@@ -100,3 +100,56 @@ test "Rows.rows recovers retained 0/99 before classifying 0/50/99 and reusing ba
     for ([_]f32{ 3, 1, 2, 3 }, 0..) |value, k| for (cached[k * 32 ..][0..32]) |bits| try t.expectEqual(format.bf16(value), bits);
     try t.expectEqual(@as(usize, 2), r.submitted);
 }
+
+const TestIo = struct {
+    const Step = enum { partial, busy, again, zero, rest, fatal };
+
+    steps: []const Step,
+    ready: u32 = 5,
+    reaps: u32 = 0,
+
+    pub fn sq_ready(g: *TestIo) u32 {
+        return g.ready;
+    }
+
+    pub fn submit(g: *TestIo) !u32 {
+        if (g.steps.len == 0) return error.UnexpectedSubmit;
+        const step = g.steps[0];
+        g.steps = g.steps[1..];
+        const accepted = switch (step) {
+            .partial => @as(u32, 1),
+            .busy => return error.CompletionQueueOvercommitted,
+            .again => return error.SystemResources,
+            .zero => return 0,
+            .rest => g.ready,
+            .fatal => return error.BadSubmission,
+        };
+        g.ready -= accepted;
+        return accepted;
+    }
+
+    pub fn reap(g: *TestIo, need: u32) !void {
+        try std.testing.expectEqual(@as(u32, 0), need);
+        g.reaps += 1;
+    }
+};
+
+test "Engram submission retries the entire short tail without waiting for unsubmitted reads" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var ring: TestIo = .{ .steps = &.{ .partial, .busy, .again, .zero, .partial, .rest } };
+    try io.flushSq(&ring, &ring, std.time.ns_per_s);
+    try std.testing.expectEqual(@as(u32, 0), ring.ready);
+    try std.testing.expectEqual(@as(u32, 3), ring.reaps);
+    try io.flushSq(&ring, &ring, std.time.ns_per_s);
+}
+
+test "Engram submission propagates errors and retains the tail across timeout and retry" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var ring: TestIo = .{ .steps = &.{ .partial, .fatal, .zero, .rest } };
+    try std.testing.expectError(error.BadSubmission, io.flushSq(&ring, &ring, std.time.ns_per_s));
+    try std.testing.expectEqual(@as(u32, 4), ring.ready);
+    try std.testing.expectError(error.EngramReadFailed, io.flushSq(&ring, &ring, 0));
+    try std.testing.expectEqual(@as(u32, 4), ring.ready);
+    try io.flushSq(&ring, &ring, std.time.ns_per_s);
+    try std.testing.expectEqual(@as(u32, 0), ring.ready);
+}
