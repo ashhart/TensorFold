@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+ling(metal): add 2.5 bpw EXL3 NAX and FITQ 2.0 routed MoE runtime
+
 - hip: support building the native server with the Windows HIP SDK (#12357). Thanks to @kirakkk.
 
 - Vulkan: Q4 projections whose grid exceeds the device's workgroup X limit now run in whole-row batches instead of failing with BadGroupCount; the reduction per output is unchanged (#12287). Thanks to @joshuaswarren.
