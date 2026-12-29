@@ -14,6 +14,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.muse_glimmer_dflash2", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_dflash2_q8", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_tree", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
+    .{ .path = "kernel_sources.muse_glimmer_attn_gqa16", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_tree_sample", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_attn", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },

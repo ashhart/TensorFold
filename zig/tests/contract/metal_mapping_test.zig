@@ -31,6 +31,7 @@ test "Metal launch map: unknown registrations stay errors on every chip" {
 
 test {
     _ = @import("metal_support.zig");
+    _ = @import("metal_muse_glimmer_mapping_test.zig");
 }
 
 test "TFQ3 prefill keeps accumulation under the threadgroup-memory cliff" {
