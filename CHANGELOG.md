@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (ANE): add shared multi-replica ANE fanout and coordinator-first shutdown across dense Qwen4, Qwen3.5 (33-2048 rows), Qwen27, and FlashNext with exact GPU fallback.
+
 - Widen core lane concurrent slot ceiling to 64 across lanes, FlashNext CUDA, and DeepSeek-V4.1 Metal/draft paths (#11856)
 
 - Qwen4 CUDA: stage mapped PLE rows alongside wide prompt embedding (#8406). Thanks to @jschmied.
