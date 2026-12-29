@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- gguf cpu: cover strided grouped attention lanes against the serial loop (#12487). Thanks to @jishnuvenugopal.
+
 - perf(tokenizer): stack-allocate TikToken BPE, index specials, and add ASCII fast paths (#12018). Thanks to @joshuaswarren.
 
 - kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
