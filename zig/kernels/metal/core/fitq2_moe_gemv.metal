@@ -10,8 +10,11 @@ struct TfFitq2MoeArgs {
   uint has_out_signs, out_f32, act_kind, per_slot_x;
   float clamp_scale, routed_scale;
   uint pad0, pad1;
+  ulong w0_bytes, w1_bytes, s_bytes, sin_bytes, sout_bytes, x_bytes, y_bytes, p_bytes, out_bytes, wt_bytes;
+  uint num_jobs, pad2;
 };
 struct TfFitq2MoeGroupedJob { uint expert_id, count, token_ids[4], out_slots[4]; };
+inline bool tf_fq2_moe_span_ok(ulong off, ulong need, ulong limit) { return off <= limit && need <= limit - off; }
 
 #ifdef TF_FQ2_MOE_CTL_MUTATE_IN
 #define TF_FQ2_MOE_X_QUAL device float*
@@ -105,7 +108,13 @@ inline float tf_fq2_moe_cr2(float x, float cs) {
   const float c = cs * precise::tanh(x / cs);
   return c * c;
 }
-inline float tf_fq2_moe_silu(float x) { return x / (1.0f + precise::exp(-x)); }
+inline float tf_fq2_moe_silu(float x) {
+  if (isnan(x) || x == INFINITY) return x;
+  if (x == -INFINITY) return 0.0f;
+  const float r = x / (1.0f + precise::exp(-x));
+  const uint u = as_type<uint>(r);
+  return ((u & 0x7F800000u) == 0u && (u & 0x007FFFFFu) != 0u) ? as_type<float>(u & 0x80000000u) : r;
+}
 inline const device uchar* tf_fq2_moe_slab(const device uchar* w0, const device uchar* w1,
                                            TfFitq2MoeExpertDesc d) { return ((d.slab_idx != 0u) ? w1 : w0) + d.w_off; }
 inline void tf_fq2_moe_dec_ns_words(uint wp, uint ww, uint wpp, uint fw, uint sh3,
@@ -221,20 +230,26 @@ inline void tf_fq2_moe_ns_pref_impl(const device uchar* Wbase0, const device uch
   using M = TfFitq2Meta<CODE>;
   if (a.rows == 0u || tg.y >= a.rows * a.top_k) return;
   const uint slot_idx = tg.y, n_tiles = a.n >> 4u, k_tiles = a.k >> 4u;
-  const TfFitq2MoeExpertDesc d = descs[route_ids[slot_idx]];
-  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d);
-  const device uint* W = reinterpret_cast<const device uint*>(wb);
-  const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
+  const uint eid = route_ids[slot_idx]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc d = descs[eid];
+  const uint split_k = max(1u, a.split_k), sk = tg.z, row = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
+  const ulong x_at = (a.per_slot_x != 0u) ? ulong(slot_idx) * a.k : ulong(row) * a.k, yeb = (a.out_f32 != 0u) ? 4ul : 2ul;
+  const ulong w_need = ulong(n_tiles) * ulong(k_tiles) * ulong(M::W) * 4ul;
+  const bool y_ok = (a.split_k == 1u) ? tf_fq2_moe_span_ok(ulong(slot_idx) * a.n * yeb, ulong(a.n) * yeb, a.y_bytes)
+      : tf_fq2_moe_span_ok((ulong(slot_idx) * split_k + sk) * a.n * 4ul, ulong(a.n) * 4ul, a.p_bytes);
+  if (d.slab_idx >= 2u || ((d.w_off | d.s_off) & 3ul) != 0ul || !tf_fq2_moe_span_ok(d.w_off, w_need, (d.slab_idx != 0u) ? a.w1_bytes : a.w0_bytes) ||
+      !tf_fq2_moe_span_ok(d.s_off, ulong(a.n) * 4ul, a.s_bytes) ||
+      !tf_fq2_moe_span_ok(x_at * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !y_ok) return;
+  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d); const device uint* W = reinterpret_cast<const device uint*>(wb); const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint n_tile = tg.x * (2u * SGS) + sg * 2u + (lane >> 4u);
   if (n_tile >= n_tiles || a.rows == 0u) return;
   const uint r = lane & 15u, prev_r = (r - 1u) & 15u, w3 = (3u * r + 2u) >> 2u;
   const uint p3 = (w3 == 0u) ? 11u : (w3 - 1u), pp3 = (p3 == 0u) ? 11u : (p3 - 1u);
   const uint sh3 = 32u * (w3 + 1u) - 24u * (r + 1u), gf5 = 3u * (r >> 1u), f4_idx = 16u + (r << 1u);
   const bool need_pp = (sh3 == 24u), odd5 = ((r & 1u) != 0u);
-  const uint split_k = max(1u, a.split_k), sk = tg.z, tk_per = (k_tiles + split_k - 1u) / split_k;
+  const uint tk_per = (k_tiles + split_k - 1u) / split_k;
   const uint tk0 = min(k_tiles, sk * tk_per), tk1 = min(k_tiles, tk0 + tk_per);
-  const uint row = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
-  const device float* Xp = X + ((a.per_slot_x != 0u) ? (ulong(slot_idx) * a.k) : (ulong(row) * a.k));
+  const device float* Xp = X + x_at;
   const bool al = ((ulong(wb) & 15ul) == 0ul) && ((ulong(Xp) & 15ul) == 0ul) && ((a.k & 3u) == 0u);
   float acc = 0.0f, xs = 0.0f;
   if (tk0 < tk1) {
@@ -258,19 +273,25 @@ inline void tf_fq2_moe_fq3p5_4r_pref_impl(const device uchar* Wbase0, const devi
     uint sg, uint lane, uint3 tg) {
   if (a.rows == 0u || tg.y >= a.rows * a.top_k) return;
   const uint slot_idx = tg.y, n_tiles = a.n >> 4u, k_tiles = a.k >> 4u;
-  const TfFitq2MoeExpertDesc d = descs[route_ids[slot_idx]];
-  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d);
-  const device uint* W = reinterpret_cast<const device uint*>(wb);
-  const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
+  const uint eid = route_ids[slot_idx]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc d = descs[eid];
+  const uint split_k = max(1u, a.split_k), sk = tg.z, row = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
+  const ulong x_at = (a.per_slot_x != 0u) ? ulong(slot_idx) * a.k : ulong(row) * a.k, yeb = (a.out_f32 != 0u) ? 4ul : 2ul;
+  const ulong w_need = ulong(n_tiles) * ulong(k_tiles) * ulong(TfFitq2Meta<9u>::W) * 4ul;
+  const bool y_ok = (a.split_k == 1u) ? tf_fq2_moe_span_ok(ulong(slot_idx) * a.n * yeb, ulong(a.n) * yeb, a.y_bytes)
+      : tf_fq2_moe_span_ok((ulong(slot_idx) * split_k + sk) * a.n * 4ul, ulong(a.n) * 4ul, a.p_bytes);
+  if (d.slab_idx >= 2u || ((d.w_off | d.s_off) & 3ul) != 0ul || !tf_fq2_moe_span_ok(d.w_off, w_need, (d.slab_idx != 0u) ? a.w1_bytes : a.w0_bytes) ||
+      !tf_fq2_moe_span_ok(d.s_off, ulong(a.n) * 4ul, a.s_bytes) ||
+      !tf_fq2_moe_span_ok(x_at * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !y_ok) return;
+  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d); const device uint* W = reinterpret_cast<const device uint*>(wb); const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint nt_local = lane >> 2u, g = lane & 3u, n_tile = tg.x * (8u * SGS) + sg * 8u + nt_local;
   const bool valid = (n_tile < n_tiles) && (a.rows != 0u);
-  const uint split_k = max(1u, a.split_k), sk = tg.z, k_stride = n_tiles * 28u;
+  const uint k_stride = n_tiles * 28u;
   const uint tk_per = (k_tiles + split_k - 1u) / split_k;
   const uint tk0 = min(k_tiles, sk * tk_per), tk1 = min(k_tiles, tk0 + tk_per);
   const uint prev_l = (nt_local << 2u) | ((g - 1u) & 3u);
   const device uint* base_w = W + ulong(valid ? n_tile : 0u) * 28u;
-  const uint row = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
-  const device float* Xp = X + ((a.per_slot_x != 0u) ? (ulong(slot_idx) * a.k) : (ulong(row) * a.k));
+  const device float* Xp = X + x_at;
   const bool w_al = ((ulong(wb) & 15ul) == 0ul), x_al = ((ulong(Xp) & 15ul) == 0ul) && ((a.k & 3u) == 0u);
   float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f}, xs = 0.0f;
   if (tk0 < tk1) {
@@ -322,15 +343,25 @@ inline void tf_fq2_moe_fq3p5_grp_impl(const device uchar* Wbase0, const device u
     const device uchar* Sbase, const device TfFitq2MoeExpertDesc* descs,
     const device TfFitq2MoeGroupedJob* jobs, TF_FQ2_MOE_X_QUAL X, device uchar* Y, device float* P,
     constant TfFitq2MoeArgs& a, uint sg, uint lane, uint3 tg) {
-  const TfFitq2MoeGroupedJob job = jobs[tg.y];
+  if (tg.y >= a.num_jobs) return;
+  const TfFitq2MoeGroupedJob job = jobs[tg.y]; if (job.expert_id >= a.num_experts || job.count == 0u || job.count > BM) return;
   const TfFitq2MoeExpertDesc d = descs[job.expert_id];
-  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d);
-  const device uint* W = reinterpret_cast<const device uint*>(wb);
-  const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint n_tiles = a.n >> 4u, k_tiles = a.k >> 4u, nt_local = lane >> 2u, g = lane & 3u;
+  const uint split_k = max(1u, a.split_k), sk = tg.z;
+  const ulong yeb = (a.out_f32 != 0u) ? 4ul : 2ul, w_need = ulong(n_tiles) * ulong(k_tiles) * ulong(TfFitq2Meta<9u>::W) * 4ul;
+  if (d.slab_idx >= 2u || ((d.w_off | d.s_off) & 3ul) != 0ul || !tf_fq2_moe_span_ok(d.w_off, w_need, (d.slab_idx != 0u) ? a.w1_bytes : a.w0_bytes) ||
+      !tf_fq2_moe_span_ok(d.s_off, ulong(a.n) * 4ul, a.s_bytes)) return;
+  for (uint m = 0u; m < job.count; ++m) {
+    const uint to = job.token_ids[m]; const ulong oo = ulong(job.out_slots[m]);
+    const bool okp = (a.split_k == 1u) ? tf_fq2_moe_span_ok(oo * a.n * yeb, ulong(a.n) * yeb, a.y_bytes)
+        : tf_fq2_moe_span_ok((oo * split_k + sk) * a.n * 4ul, ulong(a.n) * 4ul, a.p_bytes);
+    if (to >= a.rows || oo >= ulong(a.rows) * a.top_k ||
+        !tf_fq2_moe_span_ok(ulong(to) * a.k * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !okp) return;
+  }
+  const device uchar* wb = tf_fq2_moe_slab(Wbase0, Wbase1, d); const device uint* W = reinterpret_cast<const device uint*>(wb); const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint n_tile = tg.x * 32u + sg * 8u + nt_local;
   const bool valid = (n_tile < n_tiles) && (job.count != 0u);
-  const uint split_k = max(1u, a.split_k), sk = tg.z, k_stride = n_tiles * 28u;
+  const uint k_stride = n_tiles * 28u;
   const uint tk_per = (k_tiles + split_k - 1u) / split_k;
   const uint tk0 = min(k_tiles, sk * tk_per), tk1 = min(k_tiles, tk0 + tk_per);
   const uint prev_l = (nt_local << 2u) | ((g - 1u) & 3u);
@@ -380,13 +411,20 @@ inline void tf_fq2_moe_plain8_impl(const device uchar* Wbase0, const device ucha
     TF_FQ2_MOE_X_QUAL X, device uchar* Y, device float* P, constant TfFitq2MoeArgs& a, uint sg, uint lane, uint3 tg) {
   const uint row = tg.x * 4u + sg; if (row >= a.n || a.rows == 0u || tg.y >= a.rows * a.top_k) return;
   const uint slot_idx = tg.y, split_k = max(1u, a.split_k), sk = tg.z;
-  const TfFitq2MoeExpertDesc d = descs[route_ids[slot_idx]];
+  const uint eid = route_ids[slot_idx]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc d = descs[eid];
+  const uint xrow = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
+  const ulong x_at = (a.per_slot_x != 0u) ? ulong(slot_idx) * a.k : ulong(xrow) * a.k, yeb = (a.out_f32 != 0u) ? 4ul : 2ul;
+  const bool y_ok = (a.split_k == 1u) ? tf_fq2_moe_span_ok(ulong(slot_idx) * a.n * yeb, ulong(a.n) * yeb, a.y_bytes)
+      : tf_fq2_moe_span_ok((ulong(slot_idx) * split_k + sk) * a.n * 4ul, ulong(a.n) * 4ul, a.p_bytes);
+  if (d.slab_idx >= 2u || (d.s_off & 3ul) != 0ul || !tf_fq2_moe_span_ok(d.w_off, ulong(a.n) * a.k, (d.slab_idx != 0u) ? a.w1_bytes : a.w0_bytes) ||
+      !tf_fq2_moe_span_ok(d.s_off, ulong(a.n) * 4ul, a.s_bytes) ||
+      !tf_fq2_moe_span_ok(x_at * 4ul, ulong(a.k) * 4ul, a.x_bytes) || !y_ok) return;
   const device uchar* W = tf_fq2_moe_slab(Wbase0, Wbase1, d);
   const device float* S = reinterpret_cast<const device float*>(Sbase + d.s_off);
   const uint ch_per = ((a.k >> 4u) + split_k - 1u) / split_k;
   const uint c0 = (sk * ch_per) << 4u, c1 = min(a.k, ((sk + 1u) * ch_per) << 4u);
-  const uint xrow = (a.rows == 1u) ? 0u : (slot_idx / a.top_k);
-  const device float* Xp = X + ((a.per_slot_x != 0u) ? (ulong(slot_idx) * a.k) : (ulong(xrow) * a.k));
+  const device float* Xp = X + x_at;
   const device uchar* wr = W + ulong(row) * a.k;
   const bool al = ((ulong(W) & 15ul) == 0ul) && ((ulong(Xp) & 15ul) == 0ul) && ((a.k & 15u) == 0u);
   float acc = 0.0f, xs = 0.0f;
@@ -414,14 +452,20 @@ void tf_fitq2_moe_mid_clamped_relu2(const device float* P [[buffer(0)]], const d
     const device TfFitq2MoeExpertDesc* dd [[buffer(4)]], const device uint* rid [[buffer(5)]],
     device float* out [[buffer(6)]], constant TfFitq2MoeArgs& a [[buffer(7)]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
-  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = (blk < (a.n >> 7u)) && (sl < a.rows * a.top_k);
+  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = blk < (a.n >> 7u);
   const uint base = ok ? (blk << 7u) : 0u, sks = max(1u, a.split_k);
+  if (sl >= a.rows * a.top_k || (a.split_k == 1u && a.out_f32 == 0u)) return;
+  const uint eid = rid[sl]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc ge = gd[eid], de = dd[eid]; const ulong n4 = ulong(a.n) * 4ul;
+  if ((a.has_out_signs != 0u && (((ge.sout_off & 3ul) != 0ul) || !tf_fq2_moe_span_ok(ge.sout_off, ((ulong(a.n) + 31ul) / 32ul) * 4ul, a.sout_bytes))) ||
+      (a.has_in_signs != 0u && (((de.sin_off & 3ul) != 0ul) || !tf_fq2_moe_span_ok(de.sin_off, ((ulong(a.n) + 31ul) / 32ul) * 4ul, a.sin_bytes))) ||
+      (a.split_k == 1u ? !tf_fq2_moe_span_ok(ulong(sl) * n4, n4, a.y_bytes) : !tf_fq2_moe_span_ok(ulong(sl) * ulong(sks) * n4, ulong(sks) * n4, a.p_bytes)) || !tf_fq2_moe_span_ok(ulong(sl) * n4, n4, a.out_bytes)) return;
   float v[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) for (uint q = 0u; q < 4u; ++q) v[q] = tf_fq2_moe_red_col(P, Y_sk1, sl, sks, a.n, base + lane + 32u * q);
   tf_fq2_moe_fwht128_sg(v, lane);
   if (ok) {
-    const uint eid = rid[sl]; const device uint* gs = reinterpret_cast<const device uint*>(SB + gd[eid].sout_off);
-    const device uint* ds = reinterpret_cast<const device uint*>(SB + dd[eid].sin_off);
+    const device uint* gs = reinterpret_cast<const device uint*>(SB + ((a.has_out_signs != 0u) ? ge.sout_off : 0ul));
+    const device uint* ds = reinterpret_cast<const device uint*>(SB + ((a.has_in_signs != 0u) ? de.sin_off : 0ul));
     for (uint q = 0u; q < 4u; ++q) {
       const uint c = base + lane + 32u * q; float ov = v[q] * 0.08838834764831845f;
       if (a.has_out_signs != 0u && tf_fq2_moe_sbit(gs, c)) ov = -ov;
@@ -437,8 +481,14 @@ void tf_fitq2_moe_mid_swiglu(const device float* P [[buffer(0)]], const device f
     const device TfFitq2MoeExpertDesc* dd [[buffer(4)]], const device uint* rid [[buffer(5)]],
     device float* out [[buffer(6)]], constant TfFitq2MoeArgs& a [[buffer(7)]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
-  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = (blk < (a.n >> 7u)) && (sl < a.rows * a.top_k);
+  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = blk < (a.n >> 7u);
   const uint base = ok ? (blk << 7u) : 0u, sks = max(1u, a.split_k), gn = a.n * 2u;
+  if (sl >= a.rows * a.top_k || (a.split_k == 1u && a.out_f32 == 0u)) return;
+  const uint eid = rid[sl]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc ge = gd[eid], de = dd[eid]; const ulong n4 = ulong(a.n) * 4ul, gn4 = ulong(gn) * 4ul;
+  if ((a.has_out_signs != 0u && (((ge.sout_off & 3ul) != 0ul) || !tf_fq2_moe_span_ok(ge.sout_off, ((ulong(gn) + 31ul) / 32ul) * 4ul, a.sout_bytes))) ||
+      (a.has_in_signs != 0u && (((de.sin_off & 3ul) != 0ul) || !tf_fq2_moe_span_ok(de.sin_off, ((ulong(a.n) + 31ul) / 32ul) * 4ul, a.sin_bytes))) ||
+      (a.split_k == 1u ? !tf_fq2_moe_span_ok(ulong(sl) * gn4, gn4, a.y_bytes) : !tf_fq2_moe_span_ok(ulong(sl) * ulong(sks) * gn4, ulong(sks) * gn4, a.p_bytes)) || !tf_fq2_moe_span_ok(ulong(sl) * n4, n4, a.out_bytes)) return;
   float vg[4] = {0.0f, 0.0f, 0.0f, 0.0f}, vu[4] = {0.0f, 0.0f, 0.0f, 0.0f}, v[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) for (uint q = 0u; q < 4u; ++q) {
     const uint c = base + lane + 32u * q;
@@ -446,8 +496,8 @@ void tf_fitq2_moe_mid_swiglu(const device float* P [[buffer(0)]], const device f
   }
   tf_fq2_moe_fwht128_sg(vg, lane); tf_fq2_moe_fwht128_sg(vu, lane);
   if (ok) {
-    const uint eid = rid[sl]; const device uint* gs = reinterpret_cast<const device uint*>(SB + gd[eid].sout_off);
-    const device uint* ds = reinterpret_cast<const device uint*>(SB + dd[eid].sin_off);
+    const device uint* gs = reinterpret_cast<const device uint*>(SB + ((a.has_out_signs != 0u) ? ge.sout_off : 0ul));
+    const device uint* ds = reinterpret_cast<const device uint*>(SB + ((a.has_in_signs != 0u) ? de.sin_off : 0ul));
     for (uint q = 0u; q < 4u; ++q) {
       const uint c = base + lane + 32u * q; float gv = vg[q] * 0.08838834764831845f, uv = vu[q] * 0.08838834764831845f;
       if (a.has_out_signs != 0u) { if (tf_fq2_moe_sbit(gs, c)) gv = -gv; if (tf_fq2_moe_sbit(gs, a.n + c)) uv = -uv; }
@@ -462,13 +512,19 @@ void tf_fitq2_moe_reduce_sk_rot128(const device float* P [[buffer(0)]], const de
     const device uchar* SB [[buffer(2)]], const device TfFitq2MoeExpertDesc* dd [[buffer(3)]],
     const device uint* rid [[buffer(4)]], device uchar* Y_out [[buffer(5)]], constant TfFitq2MoeArgs& a [[buffer(6)]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
-  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = (blk < (a.n >> 7u)) && (sl < a.rows * a.top_k);
+  const uint sl = tg.y, blk = tg.x * 4u + sg; const bool ok = blk < (a.n >> 7u);
   const uint base = ok ? (blk << 7u) : 0u, sks = max(1u, a.split_k);
+  if (sl >= a.rows * a.top_k || (a.split_k == 1u && a.out_f32 == 0u)) return;
+  const uint eid = rid[sl]; if (eid >= a.num_experts) return;
+  const TfFitq2MoeExpertDesc de = dd[eid]; const ulong n4 = ulong(a.n) * 4ul, yeb = (a.out_f32 != 0u) ? 4ul : 2ul;
+  if ((a.has_out_signs != 0u && (((de.sout_off & 3ul) != 0ul) || !tf_fq2_moe_span_ok(de.sout_off, ((ulong(a.n) + 31ul) / 32ul) * 4ul, a.sout_bytes))) ||
+      (a.split_k == 1u ? !tf_fq2_moe_span_ok(ulong(sl) * n4, n4, a.y_bytes) : !tf_fq2_moe_span_ok(ulong(sl) * ulong(sks) * n4, ulong(sks) * n4, a.p_bytes)) ||
+      !tf_fq2_moe_span_ok(ulong(sl) * a.n * yeb, ulong(a.n) * yeb, a.out_bytes)) return;
   float v[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) for (uint q = 0u; q < 4u; ++q) v[q] = tf_fq2_moe_red_col(P, Y_sk1, sl, sks, a.n, base + lane + 32u * q);
   tf_fq2_moe_fwht128_sg(v, lane);
   if (ok) {
-    const device uint* so = reinterpret_cast<const device uint*>(SB + dd[rid[sl]].sout_off);
+    const device uint* so = reinterpret_cast<const device uint*>(SB + ((a.has_out_signs != 0u) ? de.sout_off : 0ul));
     for (uint q = 0u; q < 4u; ++q) {
       const uint c = base + lane + 32u * q; float ov = v[q] * 0.08838834764831845f;
       if (a.has_out_signs != 0u && tf_fq2_moe_sbit(so, c)) ov = -ov; tf_fq2_moe_store_y(Y_out, ulong(sl) * a.n + c, ov, a.out_f32);
@@ -478,8 +534,13 @@ void tf_fitq2_moe_reduce_sk_rot128(const device float* P [[buffer(0)]], const de
 [[kernel, max_total_threads_per_threadgroup(128)]]
 void tf_fitq2_moe_weighted_combine(const device float* Y_dn [[buffer(0)]], const device float* weights [[buffer(1)]],
     device uchar* out_hidden [[buffer(2)]], constant TfFitq2MoeArgs& a [[buffer(3)]], uint gid [[thread_position_in_grid]]) {
+  if (a.n == 0u || a.rows == 0u || a.top_k == 0u) return;
   const uint total = a.rows * a.n; if (gid >= total) return;
-  const uint row = gid / a.n, col = gid % a.n; float acc = 0.0f;
+  const uint row = gid / a.n, col = gid % a.n; const ulong yeb = (a.out_f32 != 0u) ? 4ul : 2ul;
+  if (!tf_fq2_moe_span_ok(ulong(gid) * yeb, yeb, a.out_bytes) ||
+      !tf_fq2_moe_span_ok(ulong(row) * a.top_k * 4ul, ulong(a.top_k) * 4ul, a.wt_bytes) ||
+      !tf_fq2_moe_span_ok(ulong(row) * a.top_k * a.n * 4ul, ulong(a.top_k) * a.n * 4ul, a.y_bytes)) return;
+  float acc = 0.0f;
   for (uint es = 0u; es < a.top_k; ++es) acc = fma(weights[row * a.top_k + es] * a.routed_scale, Y_dn[(ulong(row) * a.top_k + es) * a.n + col], acc);
   tf_fq2_moe_store_y(out_hidden, ulong(gid), acc, a.out_f32);
 }
