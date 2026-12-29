@@ -34,6 +34,7 @@ pub const Slot = struct {
     has_tree_probs: bool = false,
     verified_parents: [dflash2_tree.max_width]i32 = @splat(-1),
     tree_verified: bool = false,
+    logits_state: backend_tree.LogitsState = .{},
     calib: dflash2_tree.Calib = .{},
     vis_rows: ?mtl.Buffer = null,
     vis_spans: []forward.VisSpan = &.{},
@@ -250,6 +251,7 @@ pub const Metal = struct {
                     const snap: *const snapshot.Snap = @ptrCast(@alignCast(ptr));
                     try snapshot.restore(&m.state, m.drafter, idx, snap, m.logits(idx));
                     slot.last_argmax = snap.last_argmax;
+                    slot.logits_state = .{ .pos = snap.at };
                     slot.held_count = 0;
                 }
                 s.cached = m.state.streams[idx].pos;
@@ -380,6 +382,7 @@ pub const Metal = struct {
         const stride = m.scratch.logits_stride;
         @memcpy(m.logits(slot), m.scratch.logits.slice(f32, (row + 1) * stride)[row * stride ..][0..v]);
         m.slots[slot].last_argmax = m.scratch.tokens.slice(u32, row + 1)[row];
+        m.slots[slot].logits_state = .{ .pos = m.state.streams[slot].pos };
     }
 
     fn answer(m: *Metal, token: u32) !u64 {
@@ -458,11 +461,11 @@ pub const Metal = struct {
         };
         try m.runTargetOpts(&.{.{ .slot = slot, .rows = rows }}, prompt[pos..end], if (is_final) 1 else 0, vis_opt, update_drafter);
         lanes.prefill_widths.completed(m.a, s, rows);
+        m.state.advance(slot, rows);
         if (is_final) {
             m.storeLast(slot, 0);
             m.clearSlotVision(slot);
         }
-        m.state.advance(slot, rows);
         s.fill_at.store(@intCast(end), .release);
         if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null)
             if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(end));
@@ -495,8 +498,8 @@ pub const Metal = struct {
             .handle => |h| try read(ptr, h),
         };
         try m.runTarget(&.{.{ .slot = slot, .rows = 1 }}, &.{token}, 1, null);
-        m.storeLast(slot, 0);
         m.state.advance(slot, 1);
+        m.storeLast(slot, 0);
         return m.answer(try m.draw(s, m.logits(slot), m.slots[slot].last_argmax, pos, &.{}));
     }
 
@@ -533,10 +536,7 @@ pub const Metal = struct {
             ids[total] = w.pending;
             if (w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
             if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
-            m.slots[slot].start = m.state.streams[slot].pos;
-            m.slots[slot].first = total;
-            m.slots[slot].verified = n;
-            m.slots[slot].tree_verified = false;
+            backend_tree.markVerified(&m.slots[slot], m.state.streams[slot].pos, total, n, false, 0);
             total += n;
         }
 
