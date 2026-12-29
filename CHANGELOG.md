@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4-35B-A3B: Faster prompt reads on M5 Max (Metal) (#7853). Thanks to @ajensenwaud.
+
 - hip: bit-exact 12-bit exponent-LUT BF16 Split-K FlashDecode (with compact raw fallback) (#12286). Thanks to @discochuck.
 
 - glm: align GLM-5.4 Metal image preprocessing with aspect-preserving right/bottom black padding (#12371, fixes #12363). Thanks to @Bizuayeu.
