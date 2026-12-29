@@ -12,6 +12,7 @@ const values = format.values;
 const merge_gap = format.merge_gap;
 const page = format.page;
 const fillTable = format.fillTable;
+const Keepalive = @import("engram_keepalive.zig").Keepalive;
 const engram_io = @import("engram_io.zig");
 const Batch = engram_io.Batch;
 const Table = engram_io.Table;
@@ -44,6 +45,8 @@ pub const Rows = struct {
     recs: std.ArrayList([*]const u8) = .empty,
     want: std.ArrayList(u32) = .empty,
 
+    keepalive: ?*Keepalive = null,
+
     /// Opens rank `rank` of `world`'s shard of every Engram layer in `layer_ids` under `dir`, `cap` records a layer.
     pub fn open(gpa: std.mem.Allocator, dir: []const u8, rank: u32, world: u32, layer_ids: []const u32, cap: u32) !*Rows {
         if (cap < 4096) return error.EngramCacheTooSmall;
@@ -69,6 +72,7 @@ pub const Rows = struct {
             made += 1;
             if (t.h.layer != l) return error.BadEngramShard;
         }
+        const interval = try @import("sys").environment.read(u32, "TF_DSV41_ENGRAM_KEEPALIVE_MS", 0);
         r.reap_batch = try reapBatchEnv();
         // TF_DSV41_ENGRAM_URING=0: the reader threads even where io_uring works (a container that allows it, A/B)
         const uring_off = !try @import("sys").environment.read(bool, "TF_DSV41_ENGRAM_URING", true);
@@ -87,6 +91,12 @@ pub const Rows = struct {
             } else if (!quiet) std.log.scoped(.dsv41).warn("engram: no io_uring ({t}) and TF_DSV41_ENGRAM_QD=0; rows are read when a window needs them", .{e});
             break :blk null;
         };
+        if (interval > 0 and tables.len > 0 and tables[0].direct and tables[0].size >= page) {
+            r.keepalive = Keepalive.start(gpa, tables[0].fd, interval) catch |e| blk: {
+                if (!quiet) std.log.scoped(.dsv41).warn("Engram keepalive unavailable ({t})", .{e});
+                break :blk null;
+            };
+        }
         return r;
     }
 
@@ -111,6 +121,10 @@ pub const Rows = struct {
         r.closeChecked() catch {}; // Failed drains retain the Rows owner, tables, fd and every destination.
     }
     pub fn closeChecked(r: *Rows) !void {
+        if (r.keepalive) |k| {
+            k.deinit(r.gpa);
+            r.keepalive = null;
+        }
         // every read in flight lands before its buffer goes
         for (r.batches.items, 0..) |*b, i| if (b.in_use) {
             try r.drain(@intCast(i));
@@ -137,11 +151,15 @@ pub const Rows = struct {
 
     fn issueFn(p: *anyopaque, li: usize, idx: []const i64) anyerror!void {
         const r: *Rows = @ptrCast(@alignCast(p));
+        const before = r.stats.reads;
+        defer if (r.keepalive) |k| k.touch(r.stats.reads != before);
         return r.issue(li, idx);
     }
 
     fn rowsFn(p: *anyopaque, li: usize, idx: []const i64, dim: usize, out: []u16) anyerror!void {
         const r: *Rows = @ptrCast(@alignCast(p));
+        const before = r.stats.reads;
+        defer if (r.keepalive) |k| k.touch(r.stats.reads != before);
         return r.rows(li, idx, dim, out);
     }
 
