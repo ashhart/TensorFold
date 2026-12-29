@@ -2,10 +2,11 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const lt_mod = @import("cuda_fake_lt_test.zig");
+const TreeParams = @import("cuda_tree.zig").TreeParams;
 const t = std.testing;
 
 /// Kernels by their real argument order, plus the captured device copy and cuBLASLt call.
-pub const Id = enum(usize) { embed = 1, norm, ring, prep, finish, attn, topk1, topk2, walk, swiglu, lane, lane_f32, many, copy, gemm };
+pub const Id = enum(usize) { embed = 1, norm, ring, prep, finish, attn, topk1, topk2, walk, tree_walk, swiglu, lane, lane_f32, many, copy, gemm };
 
 /// qmmf.cu's ManyParts, as the grouped launch passes it.
 const Parts = extern struct { p: [4]extern struct { codes: u64, scales: u64, out: u64, scale: f32, n: i32, npad: i32, tiles: i32 }, count: i32 };
@@ -25,6 +26,7 @@ fn signature(id: Id) []const u8 {
         .topk1 => "pppiiiff",
         .topk2 => "ppppiii",
         .walk => "pppppppiiii",
+        .tree_walk => "pppppppppiiii",
         .swiglu => "pppli",
         .lane, .lane_f32 => "pppfppiiiiiii",
         .many, .copy, .gemm => unreachable,
@@ -43,6 +45,7 @@ fn fixed(id: Id) []const u8 {
         .topk1 => &.{ 3, 5, 6, 7 },
         .topk2 => &.{ 5, 6 },
         .walk => &.{ 3, 4, 8, 9, 10 },
+        .tree_walk => &.{ 3, 4, 10, 11, 12 },
         .swiglu => &.{4},
         .lane, .lane_f32, .many, .copy, .gemm => &.{},
     };
@@ -55,9 +58,13 @@ pub const Fault = union(enum) {
     conv_across,
     /// Launches given address `from` read or write `to` instead.
     alias: struct { from: u64, to: u64 },
+    /// Launches given either address use the other.
+    swap: [2]u64,
+    /// Uploads to this address never land.
+    lost: u64,
     /// Launches for ring slot `from` that read queries `q` use slot `to`.
     slot: struct { q: u64, from: u64, to: u64 },
-    /// The walk that writes drafts to `out` also flips a bit of the byte at `to`.
+    /// Either walk that writes drafts to `out` also flips a bit of the byte at `to`.
     stray: struct { out: u64, to: u64 },
 };
 
@@ -160,12 +167,15 @@ pub const Gpu = struct {
     fn planted(g: *const Gpu, given: Op) Op {
         var op = given;
         switch (g.fault) {
-            .none, .stray => {},
+            .none, .stray, .lost => {},
             .conv_across => if (op.id == .prep or op.id == .finish) {
                 op.a[6] = op.a[4];
             },
             .alias => |x| for (&op.a) |*v| {
                 if (v.* == x.from) v.* = x.to;
+            },
+            .swap => |x| for (&op.a) |*v| {
+                if (v.* == x[0]) v.* = x[1] else if (v.* == x[1]) v.* = x[0];
             },
             .slot => |x| {
                 const i: usize = if (op.id == .ring) 11 else if (op.id == .attn) 8 else return op;
@@ -235,6 +245,24 @@ pub const Gpu = struct {
                 var d = seed;
                 for (a[0..2]) |in| d = hash(d, std.mem.sliceAsBytes(g.row(u32, in, r, a[5])));
                 for (a[2..4], 1..) |out, s| fill(u32, g.row(u32, out, r, a[6]), d +% s);
+            },
+            .tree_walk => {
+                if (g.fault == .stray and a[7] == g.fault.stray.out) g.span(u8, g.fault.stray.to, 1)[0] ^= 1;
+                const pr = g.span(TreeParams, a[6], 1)[0];
+                var d = hash(seed ^ g.span(u32, a[5], 1)[0], std.mem.asBytes(&pr));
+                for (0..a[9]) |e| {
+                    d = hash(d, g.rowBytes(a[2], e, a[10]));
+                    for (a[0..2]) |in| d = hash(d, std.mem.sliceAsBytes(g.row(u32, in, e, a[11])));
+                }
+                const most: u64 = @min(a[9], @as(u64, @intCast(@max(pr.max_nodes, 0))));
+                const n = if (most == 0 or d % 5 == 0) 0 else 1 + d / 5 % most;
+                const parents = g.span(i32, a[8], 16);
+                for (g.span(u32, a[7], a[9])[0..n], parents[0..n], 0..) |*tok, *q, i| {
+                    const x = hash(d, std.mem.asBytes(&i));
+                    tok.* = @intCast(x % a[12]);
+                    q.* = @as(i32, @intCast((x >> 32) % (i + 1))) - 1;
+                }
+                parents[15] = @intCast(n);
             },
             .walk => {
                 if (g.fault == .stray and a[6] == g.fault.stray.out) g.span(u8, g.fault.stray.to, 1)[0] ^= 1;
@@ -346,6 +374,7 @@ pub const Gpu = struct {
     fn upload(dst: u64, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
         const g = active.?;
         if (g.recording != null) g.illegal += 1;
+        if (g.fault == .lost and g.fault.lost == dst) return 0;
         @memcpy(g.span(u8, dst, n), @as([*]const u8, @ptrCast(src.?))[0..n]);
         return 0;
     }
