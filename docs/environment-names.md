@@ -545,8 +545,10 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PREFILL_ADAPT_GIB` | tool, test | other |
 | `TF_DSV41_PREFILL_ADAPT_MIN` | tool, test | other |
 | `TF_DSV41_PREFILL_ADAPT_UP_GIB` | tool, test | other |
+| `TF_DSV41_PREFILL_CARRY_S` | tool, test | other |
 | `TF_DSV41_PREFILL_CHUNK` | tool, test | other |
 | `TF_DSV41_PREFILL_CONCURRENT` | tool, test | other |
+| `TF_DSV41_PREFILL_OWE_ALONE` | tool, test | other |
 | `TF_DSV41_PREFILL_PIECES` | tool, test | other |
 | `TF_DSV41_PREFILL_ROWS` | tool, test | other |
 | `TF_DSV41_PREFILL_SHARE` | tool, test | other |

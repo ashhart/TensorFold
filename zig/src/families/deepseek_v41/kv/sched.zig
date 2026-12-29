@@ -25,6 +25,8 @@ pub const Fairness = struct {
     share: f64 = 0.5,
     debt: f64 = 0.0,
     rounds: u64 = 1,
+    carry: f64 = 0.0, // seconds of debt that outlive the last waiting prompt (TF_DSV41_PREFILL_CARRY_S)
+    carried: bool = false, // the debt is an earlier prompt's: it holds back short prompts, too
 
     pub fn allow(f: *const Fairness, decoding: bool) bool {
         if (!decoding) return true;
@@ -35,15 +37,20 @@ pub const Fairness = struct {
         if (piece_s > 0.0) {
             f.debt = @max(f.debt, 0.0) + piece_s * (1.0 - f.share) / f.share;
             f.rounds = 0;
+            f.carried = false;
         }
         if (round_s > 0.0) {
             f.debt -= round_s;
             f.rounds += 1;
         }
-        if (!prefilling) {
-            f.debt = 0.0;
-            f.rounds = 1;
-        }
+        if (!prefilling) f.idle(true);
+    }
+
+    /// A waiting decoder can retain a bounded share of time between prompts.
+    pub fn idle(f: *Fairness, writing: bool) void {
+        f.debt = if (writing) @min(@max(f.debt, 0.0), f.carry) else 0.0;
+        f.carried = f.debt > 0.0;
+        f.rounds = 1;
     }
 };
 
@@ -185,6 +192,8 @@ pub const Settings = struct {
     rows: u64 = 2048, // TF_DSV41_PREFILL_ROWS: rows of prompt a round (the forward's segment)
     short: u64 = 512, // TF_DSV41_BATCH_SHORT: prompts with at most this many tokens left go every round
     share: f64 = 0.5, // TF_DSV41_PREFILL_SHARE
+    carry_s: f64 = 0.0,
+    owe_alone: bool = true,
     long_prompt: u64 = 32768, // TF_DSV41_LONG_PROMPT / TF_DSV41_PREFILL_CONCURRENT (0: no limit)
     concurrent: u64 = 1,
     session_min: u64 = 64, // shorter prompts are not snapshotted
@@ -198,6 +207,8 @@ pub const Settings = struct {
         if (try envInt("TF_DSV41_PREFILL_ROWS")) |v| s.rows = v;
         if (try envInt("TF_DSV41_BATCH_SHORT")) |v| s.short = v;
         if (try envFloat("TF_DSV41_PREFILL_SHARE")) |v| s.share = v;
+        if (try envFloat("TF_DSV41_PREFILL_CARRY_S")) |v| s.carry_s = v;
+        s.owe_alone = try @import("sys").environment.read(bool, "TF_DSV41_PREFILL_OWE_ALONE", s.owe_alone);
         if (try envInt("TF_DSV41_LONG_PROMPT")) |v| s.long_prompt = v;
         if (try envInt("TF_DSV41_PREFILL_CONCURRENT")) |v| s.concurrent = v;
         if (!(s.share > 0.0 and s.share <= 1.0) or s.long_prompt < 1) return error.BadSettings;
@@ -340,13 +351,14 @@ pub const Planner = struct {
     gpa: std.mem.Allocator,
     s: Settings,
     fair: Fairness,
+    beside: bool = false, // a stream was writing when this round's pieces were planned
     seqs: std.ArrayList(Seq) = .empty, // the requests in the slots, in admission order
     rows_now: ?u64 = null, // the rows of the last prefill round (adaptive rows)
     counts: Counts = .{},
     mem_since: std.AutoHashMapUnmanaged(usize, f64) = .empty, // a request the floor holds back: since when (seconds)
 
     pub fn init(gpa: std.mem.Allocator, s: Settings) Planner {
-        return .{ .gpa = gpa, .s = s, .fair = .{ .share = s.share } };
+        return .{ .gpa = gpa, .s = s, .fair = .{ .share = s.share, .carry = s.carry_s } };
     }
 
     pub fn deinit(p: *Planner) void {
@@ -473,7 +485,9 @@ pub const Planner = struct {
         finals.clearRetainingCapacity();
         var decoding = false;
         for (p.seqs.items) |x| decoding = decoding or x.decoding;
+        p.beside = decoding;
         const allow = p.fair.allow(decoding);
+        const short: u64 = if (p.fair.carried) 0 else p.s.short; // a debt carried over holds back short prompts, too
         var waiting: std.ArrayList(*Seq) = .empty;
         defer waiting.deinit(p.gpa);
         for (p.seqs.items) |*x| if (!x.decoding and x.done < x.n - 1) try waiting.append(p.gpa, x);
@@ -487,7 +501,7 @@ pub const Planner = struct {
         }.less);
         for (waiting.items) |x| {
             const left = x.n - 1 - x.done;
-            if (budget == 0 or (left > p.s.short and !allow)) continue;
+            if (budget == 0 or (left > short and !allow)) continue;
             const target = if (x.save_at) |s| (if (x.done < s) s else x.n - 1) else x.n - 1;
             const end = pieceEnd(x.done, target, budget, grid);
             const save = x.save_at != null and end == x.save_at.?;
@@ -548,47 +562,14 @@ pub const Planner = struct {
         for (p.seqs.items) |x| decoders += @intFromBool(x.decoding);
         // With nobody decoding, carry only this piece into the next round.
         if (decoders == 0) p.fair.debt = 0;
-        p.fair.after(piece_s, decode_s, decoders < p.seqs.items.len);
+        const prefilling = decoders < p.seqs.items.len;
+        p.fair.after(if (p.beside or p.s.owe_alone) piece_s else 0.0, decode_s, prefilling);
+        if (!prefilling and !(decoders > 0 and p.beside)) p.fair.idle(false);
     }
 };
 
-test "a round whose last piece rounds up past the budget left ends the round (batch.py: budget <= 0)" {
-    // a piece rounding up past the budget left ends the round (an unsigned budget once overflowed here)
-    var p = Planner.init(std.testing.allocator, .{});
-    defer p.deinit();
-    try p.seqs.append(p.gpa, .{ .key = 1, .n = 2045, .submitted = 1, .done = 0, .save_at = null });
-    try p.seqs.append(p.gpa, .{ .key = 2, .n = 9000, .submitted = 2, .done = 3, .save_at = null });
-    try p.seqs.append(p.gpa, .{ .key = 3, .n = 9500, .submitted = 3, .done = 0, .save_at = null });
-    var out: std.ArrayList(Piece) = .empty;
-    defer out.deinit(p.gpa);
-    var finals: std.ArrayList(usize) = .empty;
-    defer finals.deinit(p.gpa);
-    try p.plan(null, &out, &finals);
-    try std.testing.expectEqual(@as(usize, 2), out.items.len);
-    try std.testing.expectEqual(Piece{ .key = 1, .start = 0, .end = 2044, .save = false }, out.items[0]);
-    try std.testing.expectEqual(Piece{ .key = 2, .start = 3, .end = 16, .save = false }, out.items[1]);
-    try std.testing.expectEqualSlices(usize, &.{1}, finals.items);
-}
-
-test "a prompt that leaves mid-prefill is kept at its last grid point, if that is new and before its replay point" {
-    var p = Planner.init(std.testing.allocator, .{});
-    defer p.deinit();
-    try p.seqs.append(p.gpa, .{ .key = 1, .n = 9000, .submitted = 0, .done = 4096, .cached = 0, .save_at = snapshotPoint(9000) });
-    try p.seqs.append(p.gpa, .{ .key = 2, .n = 9000, .submitted = 0, .done = 4096, .cached = 4096, .save_at = snapshotPoint(9000) });
-    try p.seqs.append(p.gpa, .{ .key = 3, .n = 9000, .submitted = 0, .done = 4100, .cached = 0, .save_at = snapshotPoint(9000) });
-    try p.seqs.append(p.gpa, .{ .key = 4, .n = 9000, .submitted = 0, .done = 8992, .cached = 0, .save_at = null });
-    try p.seqs.append(p.gpa, .{ .key = 5, .n = 9000, .submitted = 0, .done = 48, .cached = 0, .save_at = snapshotPoint(9000) });
-    try p.seqs.append(p.gpa, .{ .key = 6, .n = 9000, .submitted = 0, .done = 4096, .cached = 0, .save_at = snapshotPoint(9000), .decoding = true });
-    try std.testing.expectEqual(@as(?u64, 4096), p.leaving(1));
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(2)); // nothing past what it resumed from
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(3)); // off the grid
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(4)); // its replay point is saved already
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(5)); // under session_min
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(6)); // its prompt is in
-    try std.testing.expectEqual(@as(?u64, null), p.leaving(99));
-}
-
 test {
+    _ = @import("sched_turn_test.zig");
     _ = @import("sched_test.zig");
     _ = @import("sched_crash_test.zig");
 }
