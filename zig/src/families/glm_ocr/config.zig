@@ -1,5 +1,7 @@
 //! The downloaded GLM-OCR BF16 graph and GLM46V processor contract.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadGlmOcrConfig);
 const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 pub const model_type = "glm_ocr";
@@ -102,31 +104,19 @@ fn untied(o: Object) Error!void {
         if (o.get(key)) |v| if (v != .null) return error.UnsupportedGlmOcrConfig;
     if (o.contains("tie_word_embeddings")) try boolean(o, "tie_word_embeddings", false);
 }
-fn object(v: Value) Error!Object {
-    return if (v == .object) v.object else error.BadGlmOcrConfig;
-}
+const object = cf.object;
+const numeric = cf.float;
 fn field(o: Object, key: []const u8) Error!Value {
     return o.get(key) orelse error.BadGlmOcrConfig;
 }
-fn numeric(v: Value) Error!f64 {
-    return switch (v) {
-        .integer => @floatFromInt(v.integer),
-        .float => v.float,
-        else => error.BadGlmOcrConfig,
-    };
-}
 fn number(o: Object, key: []const u8, want: f64) Error!void {
-    if (try numeric(try field(o, key)) != want) return error.UnsupportedGlmOcrConfig;
+    if (try cf.floatField(o, key) != want) return error.UnsupportedGlmOcrConfig;
 }
 fn string(o: Object, key: []const u8, want: []const u8) Error!void {
-    const v = try field(o, key);
-    if (v != .string) return error.BadGlmOcrConfig;
-    if (!std.mem.eql(u8, v.string, want)) return error.UnsupportedGlmOcrConfig;
+    if (!std.mem.eql(u8, try cf.string(o, key), want)) return error.UnsupportedGlmOcrConfig;
 }
 fn boolean(o: Object, key: []const u8, want: bool) Error!void {
-    const v = try field(o, key);
-    if (v != .bool) return error.BadGlmOcrConfig;
-    if (v.bool != want) return error.UnsupportedGlmOcrConfig;
+    if (try cf.flag(o, key) != want) return error.UnsupportedGlmOcrConfig;
 }
 fn integers(o: Object, key: []const u8, want: []const i64) Error!void {
     const v = try field(o, key);

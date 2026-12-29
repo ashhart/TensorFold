@@ -1,5 +1,6 @@
 //! Admission for LFM3-1.7B and LFM3-VL-2B MLX checkpoints; this parser does not advertise an engine.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadLfm3Config);
 const rope_freq = @import("rope_freq");
 
 pub const hidden = 2048;
@@ -147,18 +148,14 @@ pub const Config = struct {
 
 const Object = std.json.ObjectMap;
 
-fn object(v: std.json.Value) !Object {
-    return if (v == .object) v.object else error.BadLfm3Config;
-}
+const object = cf.object;
 
 fn field(o: Object, key: []const u8) !std.json.Value {
     return o.get(key) orelse error.BadLfm3Config;
 }
 
 fn integer(o: Object, key: []const u8) !usize {
-    const v = try field(o, key);
-    if (v != .integer or v.integer < 1) return error.BadLfm3Config;
-    return std.math.cast(usize, v.integer) orelse error.BadLfm3Config;
+    return cf.int(usize, o, key, .{ .min = 1 });
 }
 
 fn string(o: Object, key: []const u8, expected: []const u8) !void {
@@ -172,13 +169,7 @@ fn boolean(o: Object, key: []const u8, expected: bool) !void {
 }
 
 fn number(o: Object, key: []const u8, expected: f64) !void {
-    const v = try field(o, key);
-    const actual: f64 = switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => return error.BadLfm3Config,
-    };
-    if (actual != expected) return error.UnsupportedLfm3Config;
+    if (try cf.floatField(o, key) != expected) return error.UnsupportedLfm3Config;
 }
 
 fn geometry(o: Object, dims: anytype) !void {
