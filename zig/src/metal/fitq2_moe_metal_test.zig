@@ -270,6 +270,25 @@ test "FITQ2 MOE host: MockEnc rejects truncated spans, overflowing offsets, and 
     try equal(@as(usize, 6), ok.dispatches);
 }
 
+test "FITQ2 MOE host: grouped per_slot_x validates the per-slot X span" {
+    const pool = FakeBuf{ .id = 42, .len = 1 << 20 };
+    const w0 = FakeRef{ .buf = pool, .off = 0, .len = 114688 };
+    const w1 = FakeRef{ .buf = pool, .off = 131072, .len = 114688 };
+    const s = FakeRef{ .buf = pool, .off = 262144, .len = 4096 };
+    const descs = FakeRef{ .buf = pool, .off = 270336, .len = 160 };
+    const jobs = FakeRef{ .buf = pool, .off = 278528, .len = 40 };
+    const x_rows_only = FakeRef{ .buf = pool, .off = 286720, .len = 1024 };
+    const x_slots = FakeRef{ .buf = pool, .off = 286720, .len = 2048 };
+    const y = FakeRef{ .buf = pool, .off = 327680, .len = 2048 };
+    const p = FakeRef{ .buf = pool, .off = 360448, .len = 65536 };
+    var enc = MockEnc{};
+    const a = moe.GroupedMoeArgs{ .n = 256, .k = 256, .rows = 1, .top_k = 2, .split_k = 1, .code = 9, .num_experts = 4, .per_slot_x = 1 };
+    try std.testing.expectError(error.ShortBuffer, moe.encodeGroupedGemv(&enc, 0, 2, w0, w1, s, descs, jobs, 1, x_rows_only, y, p, a));
+    try equal(@as(usize, 0), enc.calls);
+    try moe.encodeGroupedGemv(&enc, 0, 2, w0, w1, s, descs, jobs, 1, x_slots, y, p, a);
+    try equal(@as(usize, 1), enc.dispatches);
+}
+
 test "FITQ2 MOE host: exact shader symbols, record metadata, and broken mutation rejections" {
     const src = sources.core_fitq2_moe_gemv;
     try equal(moe.entries.len, records.metal.len);

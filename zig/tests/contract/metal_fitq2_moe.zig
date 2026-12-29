@@ -374,6 +374,117 @@ fn runBounds(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig) !bo
     }
     return true;
 }
+fn runGroupedPerSlot(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig, bm: u32) !bool {
+    r.reset();
+    const n, const k, const ne, const rows, const tk = .{ 256, 256, 2, 1, 2 };
+    const slots = rows * tk;
+    const wo = @as(usize, @intCast(try v2.payloadBytes(n, k, 9)));
+    const ws, const ss = .{ a256(wo), a256(n * 4) };
+    const slab, const sall, const x = .{ try a.alloc(u8, ne * ws), try a.alloc(u8, ne * ss), try a.alloc(f32, slots * k) };
+    defer a.free(slab);
+    defer a.free(sall);
+    defer a.free(x);
+    var st: u32 = 0x2468ACE1;
+    for (slab) |*b| b.* = @truncate(xs32(&st) >> 16);
+    var descs: [ne]moe.ExpertDesc = undefined;
+    for (0..ne) |e| {
+        for (@as([]f32, @alignCast(std.mem.bytesAsSlice(f32, sall[e * ss ..][0 .. n * 4]))), 0..) |*v, i| v.* = 0.03 + 0.001 * @as(f32, @floatFromInt(i % 19));
+        descs[e] = .{ .w_off = @intCast(e * ws), .s_off = @intCast(e * ss), .sin_off = 0, .sout_off = 0 };
+    }
+    for (x, 0..) |*v, i| {
+        const sl = i / k;
+        v.* = @as(f32, @floatFromInt(@as(i32, @intCast((i * 37) % 101)) - 50)) / 32.0 + @as(f32, @floatFromInt(sl + 1)) * 0.25;
+    }
+    const jobs = [_]moe.GroupedJob{.{ .expert_id = 0, .count = 2, .token_ids = .{ 0, 0, 0, 0 }, .out_slots = .{ 0, 1, 0, 0 } }};
+    const wp = try a.alloc(f32, slots * n);
+    defer a.free(wp);
+    for (0..2) |sl| try epi.refGemv(a, slab[descs[0].w_off..][0..wo], @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, sall[descs[0].s_off..][0 .. n * 4]))), x[sl * k ..][0..k], 9, n, k, 1, wp[sl * n ..][0..n]);
+    const rw, const rs, const rd = .{ try r.input(slab), try r.input(sall), try r.input(std.mem.sliceAsBytes(&descs)) };
+    const rj, const rx = .{ try r.input(std.mem.sliceAsBytes(&jobs)), try r.input(std.mem.sliceAsBytes(x)) };
+    const ry, const rp = .{ try r.output(slots * n * 4), try r.output(slots * n * 4) };
+    const args = moe.GroupedMoeArgs{ .n = n, .k = k, .rows = rows, .top_k = tk, .split_k = 1, .code = 9, .num_experts = ne, .per_slot_x = 1 };
+    const pipe = try pipeOf(dev, lib, (try moe.groupedKernel(bm, args)).symbol);
+    defer pipe.deinit();
+    const pass = r.begin();
+    try moe.encodeGroupedGemv(pass.e, pipe, bm, rw, rw, rs, rd, rj, jobs.len, rx, ry, rp, args);
+    try r.finish(pass);
+    if (!(try r.intact())) return false;
+    const got = r.bytes(ry, slots * n * 4);
+    if (std.mem.eql(u8, got[0 .. n * 4], got[n * 4 .. slots * n * 4])) return false;
+    return std.mem.eql(u8, std.mem.sliceAsBytes(wp), got);
+}
+fn runSkippedCombine(a: std.mem.Allocator, dev: M.Device, lib: M.Library, r: *R.Rig, sk: u32) !bool {
+    @setFloatMode(.strict);
+    r.reset();
+    const n, const k, const ne, const rows, const tk = .{ 256, 256, 2, 1, 2 };
+    const slots = rows * tk;
+    const wo = @as(usize, @intCast(try v2.payloadBytes(n, k, 9)));
+    const ws, const ss = .{ a256(wo), a256(n * 4) };
+    const slab, const sall, const x = .{ try a.alloc(u8, ne * ws), try a.alloc(u8, ne * ss), try a.alloc(f32, k) };
+    defer a.free(slab);
+    defer a.free(sall);
+    defer a.free(x);
+    const sb = try a.alloc(u8, 64);
+    defer a.free(sb);
+    var st: u32 = 0x13572468 + sk;
+    for (slab) |*b| b.* = @truncate(xs32(&st) >> 16);
+    for (x) |*v| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(xs32(&st) & 0xFFFF)) - 32768)) / 32768.0;
+    for (sb) |*b| b.* = @truncate(xs32(&st) >> 16);
+    var descs: [ne]moe.ExpertDesc = undefined;
+    const sign_bytes = ((n + 31) / 32) * 4;
+    for (0..ne) |e| {
+        for (@as([]f32, @alignCast(std.mem.bytesAsSlice(f32, sall[e * ss ..][0 .. n * 4]))), 0..) |*v, i| v.* = 0.02 + 0.001 * @as(f32, @floatFromInt((i * 11 + e * 7) % 31));
+        descs[e] = .{ .w_off = @intCast(e * ws), .s_off = @intCast(e * ss), .sin_off = 0, .sout_off = @intCast(e * sign_bytes) };
+    }
+    const route = [_]u32{ 0, ne };
+    const wt = [2]f32{ 0.75, 0.0 };
+    const skn: usize = @intCast(sk);
+    const pslot = try a.alloc(f32, skn * n);
+    defer a.free(pslot);
+    const ysum = try a.alloc(f32, n);
+    defer a.free(ysum);
+    const yref = try a.alloc(f32, n);
+    defer a.free(yref);
+    try epi.refGemv(a, slab[descs[0].w_off..][0..wo], @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, sall[descs[0].s_off..][0 .. n * 4]))), x, 9, n, k, sk, pslot);
+    if (sk == 1) {
+        @memcpy(yref, pslot[0..n]);
+    } else {
+        for (0..n) |i| {
+            var sum: f32 = 0.0;
+            for (0..skn) |j| sum += pslot[j * n + i];
+            ysum[i] = sum;
+        }
+        epi.cpuReduce(ysum, sb, &descs, &[_]u32{0}, n, yref);
+    }
+    const want = try a.alloc(f32, n);
+    defer a.free(want);
+    for (0..n) |i| want[i] = @mulAdd(f32, wt[0], yref[i], 0.0);
+    const rw, const rs, const rd = .{ try r.input(slab), try r.input(sall), try r.input(std.mem.sliceAsBytes(&descs)) };
+    const rr, const rx, const rsb, const rwt = .{ try r.input(std.mem.sliceAsBytes(&route)), try r.input(std.mem.sliceAsBytes(x)), try r.input(sb), try r.input(std.mem.sliceAsBytes(&wt)) };
+    const ry, const rp, const rh = .{ try r.output(slots * n * 4), try r.output(slots * skn * n * 4), try r.output(n * 4) };
+    const ybytes = r.bytes(ry, slots * n * 4);
+    var wi: usize = 0;
+    while (wi < slots * n) : (wi += 1) std.mem.writeInt(u32, ybytes[wi * 4 ..][0..4], 0x7FC00000, .little);
+    const gargs = moe.GroupedMoeArgs{ .n = n, .k = k, .rows = rows, .top_k = tk, .split_k = sk, .code = 9, .num_experts = ne, .out_f32 = 1, .routed_scale = 1.0 };
+    const rargs = moe.GroupedMoeArgs{ .n = n, .k = k, .rows = rows, .top_k = tk, .split_k = sk, .code = 9, .num_experts = ne, .has_out_signs = 1, .out_f32 = 1 };
+    const cargs = moe.GroupedMoeArgs{ .n = n, .k = k, .rows = rows, .top_k = tk, .split_k = sk, .code = 9, .num_experts = ne, .out_f32 = 1, .routed_scale = 1.0 };
+    const pg = try pipeOf(dev, lib, "tf_fitq2_moe_gemv_fq3p5_ns_sg1");
+    defer pg.deinit();
+    const pr = try pipeOf(dev, lib, "tf_fitq2_moe_reduce_sk_rot128");
+    defer pr.deinit();
+    const pc = try pipeOf(dev, lib, "tf_fitq2_moe_weighted_combine");
+    defer pc.deinit();
+    const pass = r.begin();
+    try moe.encodeGemv(pass.e, pg, "tf_fitq2_moe_gemv_fq3p5_ns_sg1", rw, rw, rs, rd, rr, rx, ry, rp, gargs);
+    if (sk > 1) try moe.encodeReduceRot128(pass.e, pr, rp, ry, rsb, rd, rr, ry, rargs);
+    try moe.encodeWeightedCombine(pass.e, pc, ry, rwt, rh, cargs);
+    try r.finish(pass);
+    if (!(try r.intact())) return false;
+    if (std.mem.readInt(u32, ybytes[n * 4 ..][0..4], .little) != 0x7FC00000) return false;
+    const got = r.bytes(rh, n * 4);
+    if (countNf(got, true) != 0) return false;
+    return std.mem.eql(u8, std.mem.sliceAsBytes(want), got);
+}
 pub fn run(a: std.mem.Allocator, dev: M.Device, queue: M.Queue, only: ?[]const u8) !void {
     if (only) |s| if (std.mem.indexOf(u8, "Metal FITQ2 MOE FITQ2_MOE", s) == null and std.mem.indexOf(u8, s, "fitq") == null) return;
     const lib = try M.Library.fromSource(dev, sources.core_fitq2_moe_gemv, options);
@@ -419,6 +530,9 @@ pub fn run(a: std.mem.Allocator, dev: M.Device, queue: M.Queue, only: ?[]const u
     }
     if (bi_ok and (try runGrouped(a, dev, lib, &r, 2, 4)) and (try runGrouped(a, dev, lib, &r, 4, 4))) passed += 1 else failed += 1;
     if (failed == f_bi) std.debug.print("PASS exact FITQ2_MOE batch-invariance & streaming-X grouped BM=2,4\n", .{});
+    const f_px = failed;
+    if ((try runGroupedPerSlot(a, dev, lib, &r, 2)) and (try runGroupedPerSlot(a, dev, lib, &r, 4))) passed += 1 else failed += 1;
+    if (failed == f_px) std.debug.print("PASS exact FITQ2_MOE grouped per_slot_x BM=2,4: same-token distinct slot X bit-exact\n", .{});
     const f_ep = failed;
     if ((try epi.runExact(a, dev, lib, &r, false)) and (try epi.runExact(a, dev, lib, &r, true)) and (try epi.runDomain(a, dev, lib, &r, false, false, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, false, true, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, true, false, &epi_fp64_max)) and (try epi.runDomain(a, dev, lib, &r, true, true, &epi_fp64_max)) and (try runRedComb(a, dev, lib, &r))) passed += 1 else failed += 1;
     if (failed == f_ep) std.debug.print("PASS exact FITQ2_MOE epilogues: 0-byte mid clamped_relu2/swiglu + reduce_sk_rot128 + combine\n", .{});
@@ -429,6 +543,9 @@ pub fn run(a: std.mem.Allocator, dev: M.Device, queue: M.Queue, only: ?[]const u
     const f_bd = failed;
     if (try runBounds(a, dev, lib, &r)) passed += 1 else failed += 1;
     if (failed == f_bd) std.debug.print("PASS exact FITQ2_MOE bounds: OOB route/slab/w_off/job rejected, sentinels intact\n", .{});
+    const f_sk = failed;
+    if ((try runSkippedCombine(a, dev, lib, &r, 1)) and (try runSkippedCombine(a, dev, lib, &r, 2))) passed += 1 else failed += 1;
+    if (failed == f_sk) std.debug.print("PASS exact FITQ2_MOE skipped-slot combine: zero-weight slot skipped, qNaN Y_dn intact, live slot 0 0-byte parity (sk=1,2)\n", .{});
     if (!try runCase(a, dev, lib_rep, &r, .{ .sym = "tf_fitq2_moe_gemv_fq3p5_ns_sg1", .code = 9, .n = 256, .k = 256, .sk = 1, .reps = 5, .zero = true }, null, &fp64_max)) {
         caught += 1;
         std.debug.print("CONTROL FITQ2_MOE repeat: red as planted\n", .{});
