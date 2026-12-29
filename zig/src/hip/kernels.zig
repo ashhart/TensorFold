@@ -35,6 +35,7 @@ pub const Group = enum {
     affine_slim,
     exl3_hc,
     exl3_mul24,
+    draft_wmma,
     sioq_v098,
     mg_prefill,
 };

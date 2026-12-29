@@ -2,30 +2,20 @@
 const std = @import("std");
 const rig = @import("rig.zig");
 const draft = @import("../ops/draft.zig");
+const subgrid = @import("draft_subgrid.zig");
 const DeviceBuffer = @import("../memory.zig").DeviceBuffer;
 const Tensor = @import("../ops/types.zig").Tensor;
 const Kind = @import("../ops/types.zig").Kind;
 const Rig = rig.Rig;
 const gpa = rig.gpa;
 const at = rig.at;
+const round = subgrid.round;
+const bitsOf = subgrid.bitsOf;
 
 const untouched: u16 = 0xABAB;
 
 fn kind(t: *const Rig) Kind {
     return if (t.bf16) .bf16 else .f16;
-}
-
-/// `v` rounded to the activation (to nearest even), as the kernels' `rounded` does.
-fn round(t: *const Rig, v: f32) f32 {
-    if (!t.bf16) return @as(f16, @floatCast(v));
-    const u: u32 = @bitCast(v);
-    const r = (u +% (0x7fff + ((u >> 16) & 1))) & 0xffff0000;
-    return @bitCast(r);
-}
-
-fn bitsOf(t: *const Rig, v: f32) u16 {
-    if (!t.bf16) return @bitCast(@as(f16, @floatCast(v)));
-    return @intCast(@as(u32, @bitCast(round(t, v))) >> 16);
 }
 
 /// `n` random 16-bit activations and their values.
@@ -122,6 +112,117 @@ test "a ring put stores fp32 keys rounded to the activation and values as they a
     try std.testing.expectEqualSlices(u16, want_v, got_v);
     const wide: Tensor = .{ .ptr = at(dv), .kind = .f32 };
     try std.testing.expectError(error.BadShape, draft.ringPut(o, at(dk), wide, at(rk), at(rv), rows, width, 0, ring_rows));
+}
+
+test "batched tap gather and ring put match per-item launches across wrapping rings" {
+    const t = try Rig.open(1 << 20);
+    defer t.close();
+    var rng: rig.Rng = .{ .state = 0xD1F };
+    const ring_rows = 10;
+    const width = 3 * 64;
+    const n_items = 3;
+    const counts = [n_items]usize{ 3, 5, 2 };
+    const starts = [n_items]u64{ 2 * ring_rows + 8, 1, ring_rows + 9 };
+    const total_rows = counts[0] + counts[1] + counts[2];
+
+    var rings_host: [n_items][]u16 = undefined;
+    var rings_dev: [n_items]DeviceBuffer = undefined;
+    for (0..n_items) |i| {
+        rings_host[i] = try gpa.alloc(u16, ring_rows * width);
+        for (rings_host[i]) |*x| x.* = @truncate(rng.next());
+        rings_dev[i] = try t.upload(rings_host[i]);
+    }
+    defer for (0..n_items) |i| {
+        rings_dev[i].free();
+        gpa.free(rings_host[i]);
+    };
+    var out = try t.alloc(total_rows * width * 2);
+    defer out.free();
+
+    var gb: draft.GatherBatch = .{ .count = n_items };
+    var dst_off: usize = 0;
+    for (0..n_items) |i| {
+        gb.items[i] = .{
+            .ring = at(rings_dev[i]),
+            .start = @intCast(starts[i]),
+            .r = ring_rows,
+            .out_row = @intCast(dst_off),
+            .n = @intCast(counts[i]),
+        };
+        dst_off += counts[i];
+    }
+    const o = t.ops(&t.on);
+    try draft.gatherTapsBatch(o, gb, total_rows, width, at(out));
+    try t.stream.synchronize();
+    const got_g = try rig.download(u16, out);
+    defer gpa.free(got_g);
+    dst_off = 0;
+    for (0..n_items) |i| {
+        for (0..counts[i]) |r| {
+            const row = (starts[i] + r) % ring_rows;
+            try std.testing.expectEqualSlices(u16, rings_host[i][row * width ..][0..width], got_g[(dst_off + r) * width ..][0..width]);
+        }
+        dst_off += counts[i];
+    }
+
+    // Batched ring put into three distinct rings at wrapping positions
+    const kv_w = 2 * 128;
+    const keys = try gpa.alloc(f32, total_rows * kv_w);
+    defer gpa.free(keys);
+    for (keys) |*k| k.* = rng.unit() * 3 + 0x1p-12;
+    const vals, const vv = try randomAct(t, &rng, total_rows * kv_w, 2);
+    defer gpa.free(vals);
+    defer gpa.free(vv);
+    var dk = try t.upload(keys);
+    defer dk.free();
+    var dv = try t.upload(vals);
+    defer dv.free();
+    const fill = try gpa.alloc(u16, ring_rows * kv_w);
+    defer gpa.free(fill);
+    @memset(fill, untouched);
+    var rk: [n_items]DeviceBuffer = undefined;
+    var rv: [n_items]DeviceBuffer = undefined;
+    for (0..n_items) |i| {
+        rk[i] = try t.upload(fill);
+        rv[i] = try t.upload(fill);
+    }
+    defer for (0..n_items) |i| {
+        rk[i].free();
+        rv[i].free();
+    };
+    var rb: draft.RingPutBatch = .{ .count = n_items };
+    dst_off = 0;
+    for (0..n_items) |i| {
+        rb.items[i] = .{
+            .rk = at(rk[i]),
+            .rv = at(rv[i]),
+            .pos0 = @intCast(starts[i]),
+            .in_row = @intCast(dst_off),
+            .n = @intCast(counts[i]),
+        };
+        dst_off += counts[i];
+    }
+    try draft.ringPutBatch(o, at(dk), .{ .ptr = at(dv), .kind = kind(t) }, rb, total_rows, kv_w, ring_rows);
+    try t.stream.synchronize();
+    dst_off = 0;
+    for (0..n_items) |i| {
+        const got_k = try rig.download(u16, rk[i]);
+        defer gpa.free(got_k);
+        const got_v = try rig.download(u16, rv[i]);
+        defer gpa.free(got_v);
+        const want_k = try gpa.dupe(u16, fill);
+        defer gpa.free(want_k);
+        const want_v = try gpa.dupe(u16, fill);
+        defer gpa.free(want_v);
+        for (0..counts[i]) |r| {
+            const slot = (starts[i] + r) % ring_rows;
+            for (0..kv_w) |c| want_k[slot * kv_w + c] = bitsOf(t, keys[(dst_off + r) * kv_w + c]);
+            @memcpy(want_v[slot * kv_w ..][0..kv_w], vals[(dst_off + r) * kv_w ..][0..kv_w]);
+        }
+        try std.testing.expectEqualSlices(u16, want_k, got_k);
+        try std.testing.expectEqualSlices(u16, want_v, got_v);
+        dst_off += counts[i];
+    }
 }
 
 test "the dynamic conv matches its fp32 steps rounded a step, and float64, within each stream's block" {
@@ -235,7 +336,7 @@ const Frame = struct {
     segs: []const struct { begin: usize, position: usize },
 };
 
-fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool) !void {
+fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool, narrow: subgrid.Narrow) !void {
     var rng: rig.Rng = .{ .state = 0xD1E + block };
     const streams = f.segs.len;
     const rows = streams * block;
@@ -254,13 +355,18 @@ fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool) !void {
     };
     const q = try gpa.alloc(f32, rows * heads * hd);
     defer gpa.free(q);
-    for (q) |*v| v.* = @floatCast(t.value(t.bits(rng.unit() * 2)));
+    for (q) |*v| v.* = @floatCast(rng.uniform() * 4 - 2);
     const kb = try gpa.alloc(f32, rows * kv_width);
     defer gpa.free(kb);
-    for (kb) |*v| v.* = @floatCast(t.value(t.bits(rng.unit() * 2)));
+    for (kb) |*v| v.* = @floatCast(rng.uniform() * 4 - 2);
     const vb, const vv = try randomAct(t, &rng, rows * kv_width, 1);
     defer gpa.free(vb);
     defer gpa.free(vv);
+    subgrid.plant(t, block, heads, kv_heads, hd, q, kb, vb, vv);
+    const q_dev = if (narrow == .q) try subgrid.narrowCopy(gpa, t, q) else q;
+    defer if (narrow == .q) gpa.free(q_dev);
+    const kb_dev = if (narrow == .kb) try subgrid.narrowCopy(gpa, t, kb) else kb;
+    defer if (narrow == .kb) gpa.free(kb_dev);
     const mask = try gpa.alloc(u32, rows);
     defer gpa.free(mask);
     // a chain's causal block: row m sees block rows 0..m; unmasked, every block row
@@ -274,9 +380,9 @@ fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool) !void {
     }
     var segs: [4]draft.Segment = undefined;
     for (f.segs, 0..) |sg, s| segs[s] = .{ .ring = at(rings[s]), .begin = @intCast(sg.begin), .position = @intCast(sg.position) };
-    var dq = try t.upload(q);
+    var dq = try t.upload(q_dev);
     defer dq.free();
-    var dkb = try t.upload(kb);
+    var dkb = try t.upload(kb_dev);
     defer dkb.free();
     var dvb = try t.upload(vb);
     defer dvb.free();
@@ -332,8 +438,9 @@ fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool) !void {
                 want += scores[i] / sum * v;
             }
             const g = t.value(got[(m * heads + h) * hd + j]);
-            // the output's rounding, and fp32 scores, exp and sums over at most 2304 keys of values within 1
+            // output rounding plus fp32 scores/exp
             const allow = ulp * @abs(want) + 0x1p-14;
+            if (narrow != .none and @abs(g - want) > allow) return error.NarrowingDetected;
             try rig.expect(@abs(g - want) <= allow, "draft attention block {d} masked {} row {d} head {d} dim {d}: {d}, float64 {d}", .{ block, masked, m, h, j, g, want });
         }
     };
@@ -350,89 +457,94 @@ test "the block attention sees each stream's ring window and its block rows, in 
         .layers = 2,
         .segs = &.{ .{ .begin = 0, .position = 1000 }, .{ .begin = 640, .position = 700 }, .{ .begin = 50, .position = 50 } },
     };
-    try attentionCase(t, f, 8, false);
-    try attentionCase(t, f, 8, true);
+    try attentionCase(t, f, 8, false, .none);
+    try attentionCase(t, f, 8, true, .none);
     // Partial query tiles (block * gqa not a multiple of 16, including multi-tile tail) and max 32-bit mask
-    try attentionCase(t, f, 2, true);
-    try attentionCase(t, f, 3, false);
-    try attentionCase(t, f, 5, true);
-    try attentionCase(t, .{ .ring_rows = 64, .window = 48, .layer = 0, .layers = 1, .segs = &.{.{ .begin = 0, .position = 60 }} }, 32, true);
-    // the stock window: keys past one 256-key chunk on every row, up to the ninth partial
+    try attentionCase(t, f, 2, true, .none);
+    try attentionCase(t, f, 3, false, .none);
+    try attentionCase(t, f, 5, true, .none);
+    try attentionCase(t, .{ .ring_rows = 64, .window = 48, .layer = 0, .layers = 1, .segs = &.{.{ .begin = 0, .position = 60 }} }, 32, true, .none);
+    // the stock window: keys past one 256-key chunk on every row, up to the ninth partial (including block=16 WMMA)
     const stock: Frame = .{ .ring_rows = 2048 + 16, .window = 2048, .layer = 0, .layers = 1, .segs = &.{.{ .begin = 0, .position = 5000 }} };
-    try attentionCase(t, stock, 8, false);
-    try attentionCase(t, stock, 8, true);
+    try attentionCase(t, stock, 8, false, .none);
+    try attentionCase(t, stock, 8, true, .none);
+    try attentionCase(t, f, 16, false, .none);
+    try attentionCase(t, f, 16, true, .none);
+    try attentionCase(t, stock, 16, false, .none);
+    try attentionCase(t, stock, 16, true, .none);
+    // Planted narrowing controls: rounding FP32 Q or KB to the activation must fail the fixture.
+    try std.testing.expectError(error.NarrowingDetected, attentionCase(t, f, 8, false, .q));
+    try std.testing.expectError(error.NarrowingDetected, attentionCase(t, f, 8, false, .kb));
+}
+
+fn poisonCase(t: *Rig, k: Kind, block: usize, h_n: usize, kv_n: usize) !void {
+    const ring_rows: usize = 8;
+    const kw = kv_n * hd;
+    const one_bits: u16 = if (k == .bf16) 0x3f80 else 0x3c00;
+    const two_bits: u16 = 0x4000;
+    const nan_bits: u16 = if (k == .bf16) 0x7fc0 else 0x7e00;
+    const inf_bits: u16 = if (k == .bf16) 0x7f80 else 0x7c00;
+    const ring_bits = try gpa.alloc(u16, 2 * ring_rows * kw);
+    defer gpa.free(ring_bits);
+    @memset(ring_bits, one_bits);
+    // Ring slot 5 (pos 5, first_min for pos=6, window=2) has NaN in RV: local=0 sees it, local=1.. skip it.
+    @memset(ring_bits[ring_rows * kw + 5 * kw ..][0..kw], nan_bits);
+    const q = try gpa.alloc(f32, block * h_n * hd);
+    defer gpa.free(q);
+    @memset(q, 0.25);
+    const kb = try gpa.alloc(f32, block * kw);
+    defer gpa.free(kb);
+    @memset(kb, 0.25);
+    const vb = try gpa.alloc(u16, block * kw);
+    defer gpa.free(vb);
+    // Block row 0 is 1.0, row 1 is 2.0, rows 2.. are +Inf (masked out for local=0 and local=1).
+    @memset(vb, inf_bits);
+    @memset(vb[0..kw], one_bits);
+    @memset(vb[kw .. 2 * kw], two_bits);
+    const mask = try gpa.alloc(u32, block);
+    defer gpa.free(mask);
+    @memset(mask, 0x7);
+    mask[0] = 0x1;
+    mask[1] = 0x3;
+    var dring = try t.upload(ring_bits);
+    defer dring.free();
+    const segs = [_]draft.Segment{.{ .ring = at(dring), .begin = 0, .position = 6 }};
+    var dq = try t.upload(q);
+    defer dq.free();
+    var dkb = try t.upload(kb);
+    defer dkb.free();
+    var dvb = try t.upload(vb);
+    defer dvb.free();
+    var dm = try t.upload(mask);
+    defer dm.free();
+    var ds = try t.upload(&segs);
+    defer ds.free();
+    var parts = try t.alloc(draft.Partials.bytes(block, h_n));
+    defer parts.free();
+    var out = try t.alloc(block * h_n * hd * 2);
+    defer out.free();
+    const shape: draft.Attention = .{ .rows = block, .block_rows = block, .heads = h_n, .kv_heads = kv_n, .ring_rows = ring_rows, .window = 2, .layer = 0 };
+    try draft.attention(t.ops(&t.on), at(dq), at(dkb), .{ .ptr = at(dvb), .kind = k }, at(dm), at(ds), shape, draft.Partials.at(at(parts), block, h_n), .{ .ptr = at(out), .kind = k });
+    try t.stream.synchronize();
+    const got = try rig.download(u16, out);
+    defer gpa.free(got);
+    // Row local=1 skips RV[5] (NaN) and masks VB[2..] (+Inf), seeing equal-score VB[0]=1.0 and VB[1]=2.0 -> 1.5.
+    const want_bits: u16 = if (k == .bf16) 0x3fc0 else 0x3e00;
+    for (0..h_n) |h| for (0..hd) |j| {
+        const g = got[(1 * h_n + h) * hd + j];
+        try rig.expect(g == want_bits, "poison kind={s} block={d} head={d} dim={d}: 0x{x:0>4}, want 0x{x:0>4}", .{ @tagName(k), block, h, j, g, want_bits });
+    };
 }
 
 test "the block attention ignores non-finite masked or skipped values and handles odd partial waves and fp16" {
     const t = try Rig.open(1 << 22);
     defer t.close();
-    // Odd rows * heads (9), partial wave (1/4 valid), non-finite masked VB and skipped RV rows, fp16 + bf16.
+    // Odd rows * heads (9), partial wave, non-finite masked VB and skipped RV rows, fp16 + bf16 + block=16 WMMA.
     for ([_]Kind{ .f16, .bf16 }) |k| {
         if (k == .bf16 and !t.bf16) continue;
-        const h_n: usize = 3;
-        const kv_n: usize = 1;
-        const block: usize = 3;
-        const ring_rows: usize = 8;
-        const window: usize = 2;
-        const kw = kv_n * hd;
-        const one_bits: u16 = if (k == .bf16) 0x3f80 else 0x3c00;
-        const two_bits: u16 = if (k == .bf16) 0x4000 else 0x4000;
-        const nan_bits: u16 = if (k == .bf16) 0x7fc0 else 0x7e00;
-        const inf_bits: u16 = if (k == .bf16) 0x7f80 else 0x7c00;
-
-        const ring_bits = try gpa.alloc(u16, 2 * ring_rows * kw);
-        defer gpa.free(ring_bits);
-        @memset(ring_bits, one_bits);
-        // Ring slot 5 (pos 5, first_min for pos=6, window=2) has NaN in RV: local=0 sees it, local=1..2 skip it.
-        const vr_base = ring_rows * kw;
-        @memset(ring_bits[vr_base + 5 * kw ..][0..kw], nan_bits);
-
-        const q = try gpa.alloc(f32, block * h_n * hd);
-        defer gpa.free(q);
-        @memset(q, 0.25);
-        const kb = try gpa.alloc(f32, block * kw);
-        defer gpa.free(kb);
-        @memset(kb, 0.25);
-        const vb = try gpa.alloc(u16, block * kw);
-        defer gpa.free(vb);
-        // Block row 0 is finite (1.0), row 1 is finite (2.0), row 2 is +Inf (masked out for local=0 and local=1).
-        @memset(vb[0..kw], one_bits);
-        @memset(vb[kw .. 2 * kw], two_bits);
-        @memset(vb[2 * kw .. 3 * kw], inf_bits);
-
-        // local=0 sees only block row 0 (and ring row 5); local=1 sees block rows 0..1 only; local=2 sees 0..2.
-        const mask = [_]u32{ 0x1, 0x3, 0x7 };
-        var dring = try t.upload(ring_bits);
-        defer dring.free();
-        const segs = [_]draft.Segment{.{ .ring = at(dring), .begin = 0, .position = 6 }};
-        var dq = try t.upload(q);
-        defer dq.free();
-        var dkb = try t.upload(kb);
-        defer dkb.free();
-        var dvb = try t.upload(vb);
-        defer dvb.free();
-        var dm = try t.upload(&mask);
-        defer dm.free();
-        var ds = try t.upload(&segs);
-        defer ds.free();
-        var parts = try t.alloc(draft.Partials.bytes(block, h_n));
-        defer parts.free();
-        var out = try t.alloc(block * h_n * hd * 2);
-        defer out.free();
-
-        const shape: draft.Attention = .{ .rows = block, .block_rows = block, .heads = h_n, .kv_heads = kv_n, .ring_rows = ring_rows, .window = window, .layer = 0 };
-        const p = draft.Partials.at(at(parts), block, h_n);
-        try draft.attention(t.ops(&t.on), at(dq), at(dkb), .{ .ptr = at(dvb), .kind = k }, at(dm), at(ds), shape, p, .{ .ptr = at(out), .kind = k });
-        try t.stream.synchronize();
-        const got = try rig.download(u16, out);
-        defer gpa.free(got);
-        // Row local=1 skips RV[5] (NaN) and masks VB[2] (+Inf), seeing equal-score VB[0]=1.0 and VB[1]=2.0 -> 1.5.
-        const want_bits: u16 = if (k == .bf16) 0x3fc0 else 0x3e00;
-        for (0..h_n) |h| for (0..hd) |j| {
-            const g = got[(1 * h_n + h) * hd + j];
-            try rig.expect(g == want_bits, "poison/odd-PO kind={s} head={d} dim={d}: 0x{x:0>4}, want 0x{x:0>4}", .{ @tagName(k), h, j, g, want_bits });
-        };
+        try poisonCase(t, k, 3, 3, 1);
     }
+    if (t.bf16) try poisonCase(t, .bf16, 16, 4, 1);
 }
 
 test "the block attention refuses a window its partials cannot hold and a mask past 32 block rows" {

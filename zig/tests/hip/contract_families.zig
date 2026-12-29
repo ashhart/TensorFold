@@ -3,6 +3,7 @@ pub const Profile = @import("contract_entry.zig").Profile;
 pub const Entry = @import("contract_entry.zig").Entry;
 
 pub const entries = [_]Entry{
+    .{ .group = .draft_wmma, .wmma12_only = true, .run = @import("contract_draft_wmma.zig").run },
     .{ .group = .exl3, .run = @import("contract_exl3_entry.zig").run },
     .{ .group = .exl3_hc, .run = @import("contract_exl3_hc.zig").run },
     .{ .group = .exl3_mul24, .wmma12_only = true, .run = @import("contract_exl3_mul24.zig").run },

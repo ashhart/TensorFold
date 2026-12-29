@@ -66,3 +66,19 @@ test "setGraphs overrides and restores the drafter's stored graph flag" {
     try std.testing.expect(!d.setGraphs(prev));
     try std.testing.expect(d.t.graphs);
 }
+
+test "out-of-shortlist verified winners widen Qwen4 and Muse-Glimmer draft streams to full head" {
+    var d: draft.Draft = undefined;
+    d.shortlist_on = true;
+    for ([_]struct { vocab: usize, outside: [4]u32 }{
+        .{ .vocab = draft.shortlist.vocab_qwen4, .outside = .{ 98304, 150000, 200000, 247999 } },
+        .{ .vocab = draft.shortlist.vocab_muse_glimmer, .outside = .{ 81920, 120000, 180000, 199999 } },
+    }) |case| {
+        const spec = draft.shortlist.specFor(case.vocab).?;
+        var ctx: draft.context.Ctx = .{ .ring = 1 };
+        try std.testing.expect(d.isNarrow(&.{&ctx}));
+        ctx.widen.observeSliceFor(spec, &.{ 10, case.outside[0], case.outside[1], 20, case.outside[2], case.outside[3] });
+        try std.testing.expect(ctx.widen.widened);
+        try std.testing.expect(!d.isNarrow(&.{&ctx}));
+    }
+}

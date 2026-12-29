@@ -103,4 +103,6 @@ test {
     _ = @import("kernel_tests/affine/cells.zig");
     _ = nvfp4_wmma;
     _ = mg_prefill;
+    _ = @import("ops/project.zig");
+    _ = @import("launches/draft.zig");
 }

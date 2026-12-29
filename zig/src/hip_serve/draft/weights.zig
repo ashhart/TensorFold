@@ -1,5 +1,6 @@
-//! The DFlash2 drafter's weights on the HIP device: projections quantized to MLX affine-4 g64 on the host.
+//! The DFlash2 drafter's weights on HIP: BF16 projections as MLX affine-4 g64, a ModelOpt checkpoint's as stored.
 const std = @import("std");
+const builtin = @import("builtin");
 const hip = @import("hip");
 const core = @import("core");
 const config = @import("config.zig");
@@ -8,6 +9,21 @@ const quant = core.quant;
 const Projection = hip.quant.Projection;
 /// The drafter's safetensors as `load` reads them.
 pub const Checkpoint = core.Checkpoint;
+/// Whether this platform supports POSIX lazy per-tensor safetensors maps (false on Windows).
+pub const lazy_maps_supported = builtin.os.tag != .windows;
+
+/// Opens a drafter checkpoint using lazy maps where supported, keeping eager `openModel` on Windows.
+pub fn openCheckpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checkpoint {
+    return openCheckpointFor(gpa, io, dir, lazy_maps_supported);
+}
+
+/// Opens a drafter checkpoint lazily when `lazy` and supported on this OS, else eager `Checkpoint.openModel`.
+pub fn openCheckpointFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, lazy: bool) !Checkpoint {
+    if (comptime lazy_maps_supported) {
+        if (lazy) return Checkpoint.openModelLazy(gpa, io, dir);
+    }
+    return Checkpoint.openModel(gpa, io, dir);
+}
 
 pub const Layer = struct {
     input_norm: u64, // fp32 rows of the norms, as the target's
@@ -36,6 +52,8 @@ pub const Weights = struct {
     selector: Projection = undefined, // hidden_projection: hidden -> rank
     predecessor: []u16 = &.{}, // codebooks (vocab, rank) bf16, on the host
     successor: []u16 = &.{},
+    predecessor_dev: u64 = 0, // optional device copies of the bf16 codebooks for in-graph greedy selection
+    successor_dev: u64 = 0,
     layers: []Layer = &.{},
 
     pub fn deinit(w: *Weights) void {
@@ -83,6 +101,13 @@ pub const Shape = struct {
         };
     }
 };
+
+/// Use `.bf16` handles for unquantized ModelOpt weights on blas targets or 64-aligned gfx12 BF16 (`bf16Gemm`).
+pub fn useBf16Handle(has_blas: bool, is_bf16: bool, wmma12: bool, s: Shape) bool {
+    if (has_blas) return true;
+    return is_bf16 and wmma12 and s.hidden > 0 and s.q_width > 0 and s.intermediate > 0 and
+        s.hidden % 64 == 0 and s.q_width % 64 == 0 and s.intermediate % 64 == 0;
+}
 
 fn bf16(h: u16) f32 {
     return @bitCast(@as(u32, h) << 16);
@@ -165,49 +190,126 @@ pub fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: us
     return .{ .words = words, .scales = scales, .biases = biases, .n = n, .k = k };
 }
 
+/// How a checkpoint keeps its projections: BF16 the loader quantizes, or ModelOpt's as it wrote them.
+pub const Stored = enum { bf16, modelopt };
+
+/// A ModelOpt checkpoint quantizes fc, which every DFlash2 drafter has: its group scales name the format.
+pub fn stored(ck: *const core.Checkpoint) Stored {
+    return if (ck.has("fc.weight_scale")) .modelopt else .bf16;
+}
+
 const Loader = struct {
     gpa: std.mem.Allocator,
     up: hip.Upload,
     ck: *core.Checkpoint,
+    stored: Stored,
+    /// BF16 matrices go to rocBLAS / BF16 direct path rather than the dot2 dense tile.
+    blas: bool = false,
 
-    /// A bf16 (n, k) tensor quantized on the host and uploaded as an MLX projection.
-    fn linear(l: Loader, name: []const u8, n: usize, k: usize) !Projection {
-        const t = try l.ck.expect(name, .bf16, &.{ n, k });
-        var q = try quantize(l.gpa, std.mem.bytesAsSlice(u16, t.bytes), n, k);
+    /// An (n, k) projection: quantized to MLX affine-4 from BF16, or a ModelOpt checkpoint's own NVFP4 or BF16.
+    fn linear(l: *const Loader, name: []const u8, n: usize, k: usize) !Projection {
+        if (l.stored == .modelopt) return l.kept(name, n, k);
+        const sp = try l.ck.expectSpan(name, .bf16, &.{ n, k });
+        const raw = try l.gpa.alloc(u8, sp.len);
+        defer l.gpa.free(raw);
+        try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = raw }}, 8);
+        var q = try quantize(l.gpa, std.mem.bytesAsSlice(u16, raw), n, k);
         defer q.deinit(l.gpa);
         return hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .mlx = q.host() }), false);
     }
 
+    /// A ModelOpt projection as stored: NVFP4 where `name`'s group scales sit beside it, else its BF16 rows.
+    fn kept(l: *const Loader, name: []const u8, n: usize, k: usize) !Projection {
+        const suffix = ".weight";
+        if (!std.mem.endsWith(u8, name, suffix)) return error.BadDraftWeights;
+        const key = name[0 .. name.len - suffix.len];
+        var buf: [96]u8 = undefined;
+        if (!l.ck.has(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{key}))) {
+            const sp = try l.ck.expectSpan(name, .bf16, &.{ n, k });
+            const raw = try l.gpa.alloc(u8, sp.len);
+            defer l.gpa.free(raw);
+            try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = raw }}, 8);
+            const t: core.checkpoint.Tensor = .{ .dtype = sp.dtype, .rank = sp.rank, .shape = sp.shape, .bytes = raw };
+            if (l.blas) return hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .bf16 = .{ .weight = t } }), false);
+            return hip.quant.view(try hip.quant.upload(l.up.uploader(), .{ .dense = .{ .weight = t } }), false);
+        }
+        const codes_sp = try l.ck.expectSpan(name, .u8, &.{ n, k / 2 });
+        const scales_sp = try l.ck.expectSpan(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{key}), .f8_e4m3, &.{ n, k / quant.nvfp4.group });
+        const gname = try std.fmt.bufPrint(&buf, "{s}.weight_scale_2", .{key});
+        const gmeta = l.ck.meta(gname) orelse return error.MissingTensor;
+        if (gmeta.dtype != .f32 or gmeta.len != 4) return error.UnexpectedTensor;
+        const gsp = try l.ck.expectSpan(gname, .f32, gmeta.shape[0..gmeta.rank]);
+        const codes_raw = try l.gpa.alloc(u8, codes_sp.len);
+        defer l.gpa.free(codes_raw);
+        const scales_raw = try l.gpa.alloc(u8, scales_sp.len);
+        defer l.gpa.free(scales_raw);
+        var graw: [4]u8 = undefined;
+        try l.ck.readParallel(&.{
+            .{ .file_idx = codes_sp.file_idx, .offset = codes_sp.offset, .dest = codes_raw },
+            .{ .file_idx = scales_sp.file_idx, .offset = scales_sp.offset, .dest = scales_raw },
+            .{ .file_idx = gsp.file_idx, .offset = gsp.offset, .dest = &graw },
+        }, 8);
+        const wt: core.checkpoint.Tensor = .{ .dtype = codes_sp.dtype, .rank = codes_sp.rank, .shape = codes_sp.shape, .bytes = codes_raw };
+        const st: core.checkpoint.Tensor = .{ .dtype = scales_sp.dtype, .rank = scales_sp.rank, .shape = scales_sp.shape, .bytes = scales_raw };
+        const gt: core.checkpoint.Tensor = .{ .dtype = gsp.dtype, .rank = gsp.rank, .shape = gsp.shape, .bytes = &graw };
+        if (quant.nvfp4.unfit(wt, st, gt) != null) return error.UnexpectedTensor;
+        const wide_scales = try l.gpa.alloc(u16, scales_raw.len);
+        defer l.gpa.free(wide_scales);
+        for (wide_scales, scales_raw) |*o, b| {
+            const val: f32 = @floatCast(quant.fp8.e4m3(b));
+            o.* = @truncate(@as(u32, @bitCast(val)) >> 16);
+        }
+        const one = [_]f32{@bitCast(std.mem.readInt(u32, &graw, .little))};
+        const h: quant.nvfp4.Host = .{
+            .weight = wt,
+            .scale = .{ .dtype = .bf16, .rank = scales_sp.rank, .shape = scales_sp.shape, .bytes = std.mem.sliceAsBytes(wide_scales) },
+            .global = &one,
+        };
+        const v = try quant.nvfp4.view(try quant.nvfp4.upload(l.up.uploader(), h), false);
+        return .{ .n = v.n, .k = v.k, .nvfp4 = v.matrix };
+    }
+
     /// A bf16 vector widened to fp32 on the device, as the target keeps its norms.
-    fn vector(l: Loader, name: []const u8, shape: []const usize) !u64 {
-        const t = try l.ck.expect(name, .bf16, shape);
+    fn vector(l: *const Loader, name: []const u8, shape: []const usize) !u64 {
+        const sp = try l.ck.expectSpan(name, .bf16, shape);
+        const raw = try l.gpa.alloc(u8, sp.len);
+        defer l.gpa.free(raw);
+        try l.ck.readParallel(&.{.{ .file_idx = sp.file_idx, .offset = sp.offset, .dest = raw }}, 1);
+        const t: core.checkpoint.Tensor = .{ .dtype = sp.dtype, .rank = sp.rank, .shape = sp.shape, .bytes = raw };
         const wide = try quant.convert.float32(l.gpa, t);
         defer l.gpa.free(wide.bytes);
         return (try l.up.uploader().tensor(wide)).ptr;
     }
-
-    fn hostBf16(l: Loader, name: []const u8, shape: []const usize) ![]u16 {
-        const t = try l.ck.expect(name, .bf16, shape);
-        const out = try l.gpa.alloc(u16, t.bytes.len / 2);
-        @memcpy(out, std.mem.bytesAsSlice(u16, t.bytes));
-        return out;
-    }
 };
 
 /// The drafter checkpoint in `dir` (model.safetensors) on the device `d`, shaped as `s`.
-pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape) !Weights {
-    var ck = try Checkpoint.openModel(gpa, io, dir);
+pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const hip.Runtime, dir: []const u8, s: Shape, blas: bool) !Weights {
+    var ck = try openCheckpoint(gpa, io, dir);
     defer ck.close();
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();
-    var l: Loader = .{ .gpa = gpa, .up = hip.Upload.init(d, &w.buffers, gpa), .ck = &ck };
+    var l: Loader = .{ .gpa = gpa, .up = hip.Upload.init(d, &w.buffers, gpa), .ck = &ck, .stored = stored(&ck), .blas = blas };
     defer l.up.deinit();
     w.fc = try l.linear("fc.weight", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try l.vector("hidden_norm.weight", &.{s.hidden});
     w.final_norm = try l.vector("norm.weight", &.{s.hidden});
     w.selector = try l.linear("candidate_selector.hidden_projection.weight", s.rank, s.hidden);
-    w.predecessor = try l.hostBf16("candidate_selector.predecessor_codebook", &.{ s.vocab, s.rank });
-    w.successor = try l.hostBf16("candidate_selector.successor_codebook", &.{ s.vocab, s.rank });
+    // Read both codebooks in parallel in one multi-threaded batch.
+    {
+        const pred_sp = try ck.expectSpan("candidate_selector.predecessor_codebook", .bf16, &.{ s.vocab, s.rank });
+        const succ_sp = try ck.expectSpan("candidate_selector.successor_codebook", .bf16, &.{ s.vocab, s.rank });
+        w.predecessor = try gpa.alloc(u16, pred_sp.len / 2);
+        w.successor = try gpa.alloc(u16, succ_sp.len / 2);
+        try ck.readParallel(&.{
+            .{ .file_idx = pred_sp.file_idx, .offset = pred_sp.offset, .dest = std.mem.sliceAsBytes(w.predecessor) },
+            .{ .file_idx = succ_sp.file_idx, .offset = succ_sp.offset, .dest = std.mem.sliceAsBytes(w.successor) },
+        }, 8);
+    }
+    const cb_bytes = s.vocab * s.rank * 2;
+    if (cb_bytes > 0 and cb_bytes * 2 <= 512 * 1024 * 1024) {
+        w.predecessor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.predecessor));
+        w.successor_dev = try l.up.bytes(std.mem.sliceAsBytes(w.successor));
+    }
     w.layers = try gpa.alloc(Layer, s.layers);
     for (w.layers, 0..) |*layer, i| {
         var buf: [96]u8 = undefined;

@@ -90,7 +90,8 @@ test "the ring holds the window and a whole block more" {
 test "shapes the kernels do not run are refused" {
     try refused(error.UnsupportedDraftConfig, "\"head_dim\": 128", "\"head_dim\": 64");
     try refused(error.UnsupportedDraftConfig, "\"conv_kernel_size\": 2", "\"conv_kernel_size\": 3");
-    try refused(error.UnsupportedDraftConfig, "\"block_size\": 8", "\"block_size\": 16");
+    try refused(error.UnsupportedDraftConfig, "\"block_size\": 8", "\"block_size\": 17");
+    try refused(error.UnsupportedDraftConfig, "\"block_size\": 8", "\"block_size\": 4");
     try refused(error.UnsupportedDraftConfig, "\"selector_top_k\": 16", "\"selector_top_k\": 21");
     try refused(error.UnsupportedDraftConfig, "\"mask_token_id\": 248070", "\"mask_token_id\": 248320");
     try refused(error.UnsupportedDraftConfig, "\"conv_group_size\": 16", "\"conv_group_size\": 3");
@@ -141,4 +142,41 @@ test "is_causal defaults to false, accepts booleans, and refuses non-boolean val
     try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": 1, \"vocab_size\": 248320}");
     try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": \"true\", \"vocab_size\": 248320}");
     try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": null, \"vocab_size\": 248320}");
+}
+
+/// Muse Glimmer 1.5 30B's geometry and its NVFP4 assistant's config.json, the fields the parser reads.
+const muse: config.Target = .{ .hidden = 6656, .layers = 52, .vocab = 202048 };
+const muse_assistant =
+    \\{"dflash_config": {"block_size": 16, "mask_token_id": 201818, "target_layer_ids": [1, 13, 25, 37, 49],
+    \\  "conv_kernel_size": 2, "conv_group_size": 16, "selector_rank": 256, "selector_top_k": 16},
+    \\ "head_dim": 128, "hidden_size": 6656, "intermediate_size": 19968, "num_attention_heads": 32,
+    \\ "num_hidden_layers": 5, "num_key_value_heads": 8, "rms_norm_eps": 1e-05, "is_causal": false,
+    \\ "rope_parameters": {"rope_theta": 500000.0, "rope_type": "default"}, "sliding_window": 2048,
+    \\ "vocab_size": 202048}
+;
+
+test "Muse Glimmer's assistant parses with its block of 16 and its taps" {
+    const c = try Config.parse(gpa, muse_assistant, muse);
+    try std.testing.expectEqual(@as(usize, 16), c.block);
+    try std.testing.expectEqual(@as(u32, 201818), c.mask);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 13, 25, 37, 49 }, c.tapLayers());
+    try std.testing.expectEqual(@as(usize, 1664), c.dynamic());
+    try std.testing.expectEqual(@as(f32, 5e5), c.theta);
+    try std.testing.expect(c.ringRows() >= c.window + c.block);
+}
+
+test "a drafter that scales or caps its logits is refused; the defaults written out are not" {
+    const at = "\"block_size\": 16,";
+    for ([_][]const u8{ "\"output_multiplier\": 0.196,", "\"final_logit_softcapping\": 20.0," }) |extra| {
+        const i = std.mem.indexOf(u8, muse_assistant, at).? + at.len;
+        const bytes = try std.mem.concat(gpa, u8, &.{ muse_assistant[0..i], extra, muse_assistant[i..] });
+        defer gpa.free(bytes);
+        try std.testing.expectError(error.UnsupportedDraftConfig, Config.parse(gpa, bytes, muse));
+    }
+    for ([_][]const u8{ "\"output_multiplier\": 1.0,", "\"final_logit_softcapping\": null," }) |extra| {
+        const i = std.mem.indexOf(u8, muse_assistant, at).? + at.len;
+        const bytes = try std.mem.concat(gpa, u8, &.{ muse_assistant[0..i], extra, muse_assistant[i..] });
+        defer gpa.free(bytes);
+        _ = try Config.parse(gpa, bytes, muse);
+    }
 }
