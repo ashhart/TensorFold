@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): add mixed Q4/Q8 EXL3 backbone admission and gated MLX4 g64 kernels with bounds hardening (#10606, carries #10415, thanks @cantkow)
+
 - build: fix three Metal contract host compiles broken by #7853 (#12479). Thanks to @ajensenwaud.
 
 - **Server:** bind the HTTP listener early during startup so `/health` reports structured load progress while checkpoints load (#10058).
