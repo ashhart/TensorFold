@@ -184,6 +184,7 @@ pub fn scanPorts(v: *const Verbs, out: []Port) usize {
 }
 
 pub const VerbsWire = struct {
+    wait_ns: u64 = inflight_wait_ns,
     v: Verbs,
     hcas: [max_hcas]Hca = undefined,
     n_hca: u32 = 0,
@@ -381,10 +382,10 @@ pub const VerbsWire = struct {
     pub fn post(w: *VerbsWire, slot: u32, seq: u32, padded: u32) !void {
         var plan: [max_hcas]guard.Stripe = undefined;
         try guard.stripes(w.regionLayout(), w.n_hca, slot, padded, &plan);
-        while (w.inflight() + padded > max_inflight) try w.reapWait();
+        while (w.inflight() + padded > max_inflight) try w.reapWait(null);
         var seq_copy = seq;
         for (w.hcas[0..w.n_hca], plan[0..w.n_hca], 0..) |*h, s, i| {
-            while (h.outstanding >= ring_len) try w.reapHca(h);
+            while (h.outstanding >= ring_len) try w.reapWait(h);
             var flag_sge: abi.Sge = .{ .addr = @intFromPtr(&seq_copy), .length = 4, .lkey = 0 };
             var flag_wr: abi.SendWr = .{ .wr_id = seq, .sg_list = @ptrCast(&flag_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = abi.send_signaled | abi.send_inline, .remote_addr = w.peer_region + s.flag, .rkey = w.peer_rkey[i] };
             var data_sge: abi.Sge = .{ .addr = @intFromPtr(w.region.ptr) + s.local, .length = s.len, .lkey = h.mr.lkey };
@@ -434,13 +435,13 @@ pub const VerbsWire = struct {
         return sum;
     }
 
-    /// Reaps until some post completes (error.Completion when none does within `inflight_wait_ns`).
-    fn reapWait(w: *VerbsWire) !void {
+    /// A full ring needs a completion on that HCA. The byte cap accepts progress on any HCA.
+    fn reapWait(w: *VerbsWire, full: ?*Hca) !void {
         const before = w.completed;
         const t0 = sock.nowNs();
         while (w.completed == before) {
-            try w.reap();
-            if (w.completed == before and sock.nowNs() - t0 > inflight_wait_ns) return error.Completion;
+            if (full) |h| try w.reapHca(h) else try w.reap();
+            if (w.completed == before and sock.nowNs() - t0 >= w.wait_ns) return error.Completion;
             std.atomic.spinLoopHint();
         }
     }

@@ -26,6 +26,27 @@ test "chunked posts: the wire's own in-flight count and peak match the HCAs', an
     try std.testing.expectEqual(@as(u64, 2 << 20), w.peak.load(.monotonic));
 }
 
+test "small writes time out on a full send ring even below the byte cap" {
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
+    defer std.testing.allocator.free(region);
+    @memset(region, 0);
+    Fake.region = region;
+    Fake.slot_bytes = slot;
+    Fake.reset(3); // the third poll would succeed, so a missing timeout fails without hanging
+    var hw: fake.Hw = .{};
+    var w = hw.wire(region);
+    w.wait_ns = 0;
+    const next = w.hcas[0].ring.len + 1;
+    for (1..next) |seq| try w.post(@intCast(seq & 1), @intCast(seq), 16);
+    try std.testing.expect(w.inflight() < rv.max_inflight);
+    try std.testing.expectError(error.Completion, w.post(1, @intCast(next), 16));
+    try std.testing.expectEqual(@as(u64, 1), Fake.polls);
+    Halts.reset();
+    Halts.install(&hw, &w);
+    try std.testing.expect(w.quiesce(std.time.ns_per_s));
+    try std.testing.expect(w.idle());
+}
+
 test "a failed transport: both QPs go to error before the first flush and every posted write is reaped" {
     const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
     defer std.testing.allocator.free(region);
