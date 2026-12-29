@@ -11,6 +11,8 @@ const kernels = @import("kernels.zig");
 const backend = @import("backend.zig");
 const vision = @import("vision.zig");
 const draw32 = @import("draw32.zig");
+const idle = @import("idle_prefix.zig");
+const snapshot = @import("snapshot.zig");
 
 const Metal = backend.Metal;
 const Slot = backend.Slot;
@@ -32,7 +34,10 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         s.keepInterruptedPrefill(pos);
         return error.Yielded;
     }
-    if (pos == s.prompt_len) return true;
+    if (pos == s.prompt_len) {
+        remember(m, slot, s);
+        return true;
+    }
     const base_cap = backend.prefillRowsEx(&m.graph.c, m.graph.model.has_exl3);
     // Keep EXL3 background warm-turn passes <=256 rows so arriving foreground requests yield quickly.
     const chunk_cap = if (m.graph.model.has_exl3 and s.yield_check != null) @min(base_cap, @as(u32, 256)) else base_cap;
@@ -96,6 +101,7 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
         m.slots[slot].mtp_pos = pos;
     }
 
+    m.slots[slot].high = @max(m.slots[slot].high, @as(u32, @intCast(end)));
     try m.scratch.load(&m.state, &.{.{ .slot = slot, .rows = rows, .commit = true }}, prompt[pos..end]);
 
     // Fuse Target prefill chunk + MTP prompt absorption into ONE concurrent command buffer!
@@ -151,9 +157,102 @@ pub fn step(ptr: *anyopaque, s: *lanes.Stream, max_rows: u32) !bool {
     }
     m.state.advance(slot, rows, true, rows);
     s.fill_at.store(@intCast(end), .release);
+    if (is_final) remember(m, slot, s);
     if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null)
         if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(end));
     return is_final;
+}
+
+pub fn acquire(m: *Metal, s: *lanes.Stream) !u32 {
+    return acquireSlot(m, s, true);
+}
+
+pub fn acquireCold(m: *Metal, s: *lanes.Stream) !u32 {
+    return acquireSlot(m, s, false);
+}
+
+fn acquireSlot(m: *Metal, s: *lanes.Stream, allow_idle: bool) !u32 {
+    if (!m.healthy.load(.acquire)) return error.NemochonkEngineFailed;
+    if (s.prompt_len > m.state.limits.max_ctx) return error.ContextFull;
+    if (s.isCancelled()) return error.Cancelled;
+    const identity = idle.Identity.from(s);
+    const caching = if (m.idle_room) |room| room.bytes(room.ctx) != null else false;
+    const allow = allow_idle and caching and idle.eligible(s) and !s.yields();
+    const copied_at = if (s.reuse.saved != null) s.reuse.at else 0;
+    const idx: u32 = @intCast(idle.choose(m.slots, identity, s.prompt(), copied_at, allow) orelse return error.NoFreeNemochonkSlot);
+    const slot = &m.slots[idx];
+    const kept = slot.prefix;
+    slot.prefix = null;
+    defer if (kept) |b| b.deinit(m.a);
+    resetSlot(slot, s);
+    if (m.taps) |*ts| ts.clearSlot(idx);
+    if (kept != null and allow and kept.?.key.ids.len >= copied_at and kept.?.key.matches(identity, s.prompt())) {
+        const b = kept.?;
+        const at: u32 = @intCast(b.key.ids.len);
+        snapshot.restoreBoundary(&m.state, idx, b, slot.high, if (m.use_mtp) m.hLastBytes(idx) else &.{}, m.logits(idx));
+        slot.high = at;
+        slot.mtp_pos = at -| 1;
+        slot.last_argmax = b.argmax;
+    } else {
+        if (slot.high != 0) {
+            snapshot.clearTail(&m.state, idx, 0, slot.high);
+            slot.high = 0;
+        }
+        m.state.reset(idx);
+        if (s.reuse.saved) |ptr| restoreCopied(m, s, idx, @ptrCast(@alignCast(ptr)));
+    }
+    s.cached = m.state.streams[idx].pos;
+    s.fill_at.store(s.cached, .release);
+    return idx;
+}
+
+fn restoreCopied(m: *Metal, s: *lanes.Stream, slot: u32, snap: *const snapshot.Snap) void {
+    if (m.on_restore) |cb| cb.func(cb.ctx, s, snap) catch {
+        s.reuse_failed = true;
+        return;
+    };
+    snapshot.restore(&m.state, slot, snap, m.hLastBytes(slot), m.logits(slot)) catch {
+        if (m.on_release) |cb| cb.func(cb.ctx, s);
+        m.state.reset(slot);
+        s.reuse_failed = true;
+        return;
+    };
+    m.slots[slot].high = @max(m.slots[slot].high, snap.at);
+    m.slots[slot].last_argmax = snap.last_argmax;
+    m.slots[slot].mtp_pos = snap.at -| 1;
+}
+
+fn remember(m: *Metal, slot: u32, s: *const lanes.Stream) void {
+    const room = m.idle_room orelse return;
+    const rec = &m.slots[slot];
+    if (rec.prefix != null or s.isCancelled() or s.yields() or !idle.eligible(s)) return;
+    const space = room.bytes(room.ctx) orelse return;
+    if (snapshot.boundaryBytes(&m.state.c, s.prompt_len, m.use_mtp) > space) return;
+    rec.prefix = snapshot.saveBoundary(m.a, &m.state, slot, .{ .ids = s.prompt(), .identity = idle.Identity.from(s) }, if (m.use_mtp) m.hLastBytes(slot) else &.{}, m.logits(slot), rec.last_argmax) catch null;
+}
+
+fn dropPrefix(m: *Metal, rec: *Slot) void {
+    if (rec.prefix) |p| p.deinit(m.a);
+    rec.prefix = null;
+}
+
+pub fn idleBytes(m: *const Metal) u64 {
+    var bytes: u64 = 0;
+    for (m.slots) |slot| if (slot.prefix) |p| {
+        bytes += p.charge();
+    };
+    return bytes;
+}
+
+pub fn trimIdle(m: *Metal, room: u64) void {
+    var bytes = idleBytes(m);
+    for (m.slots) |*slot| {
+        if (bytes <= room) break;
+        if (slot.prefix) |p| {
+            bytes -= p.charge();
+            dropPrefix(m, slot);
+        }
+    }
 }
 
 pub fn cancelPrefill(ptr: *anyopaque, s: *lanes.Stream) !void {
@@ -193,6 +292,7 @@ pub fn queueOne(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, pos: u64) !u64
         .handle => |h| try m.readHandle(h),
     };
     const prev_pos = m.state.streams[slot].pos;
+    m.slots[slot].high = @max(m.slots[slot].high, prev_pos + 1);
     const is_greedy = draw32.isGreedy(s.sampling);
     const gpu_gumbel = !is_greedy and m.graph.model.head.lm_head.lbf11 != null and draw32.canFusedGumbel(s.sampling.?);
     const argmax_only = is_greedy or gpu_gumbel;
@@ -303,7 +403,7 @@ pub fn appendVisionBuffers(a: std.mem.Allocator, out: *std.ArrayList(mtl.Buffer)
 pub fn resetSlot(slot: *Slot, stream: ?*lanes.Stream) void {
     var vis = slot.vis;
     vis.reset();
-    slot.* = .{ .stream = stream, .vis = vis };
+    slot.* = .{ .stream = stream, .vis = vis, .high = slot.high };
 }
 
 /// O(0) Speculative Tree Commit: copies winning GDP leaf state + winning DSA path KV/ix.
@@ -372,12 +472,19 @@ pub fn held(ptr: *anyopaque, s: *lanes.Stream, out: []u32) !void {
 pub fn release(ptr: *anyopaque, s: *lanes.Stream) void {
     const m = Metal.fromPtr(ptr);
     defer if (m.on_release) |cb| cb.func(cb.ctx, s);
-    m.finishPendingDraft() catch {};
-    m.flushPendingCommit() catch {};
+    const drafts_ok = if (m.finishPendingDraft()) |_| true else |_| false;
+    const commit_ok = if (m.flushPendingCommit()) |_| true else |_| false;
     const slot = m.find(s) catch return;
+    const rec = &m.slots[slot];
     if (m.taps) |*ts| ts.clearSlot(slot);
-    m.state.reset(slot);
-    resetSlot(&m.slots[slot], null);
+    const clean = drafts_ok and commit_ok and m.healthy.load(.acquire);
+    if (rec.prefix != null and idle.cleanRelease(s, clean, rec.verified != 0)) {
+        rec.stream = null;
+    } else {
+        dropPrefix(m, rec);
+        m.state.reset(slot);
+        resetSlot(rec, null);
+    }
 }
 
 test "Metal.facts enables root_copies and validates lanes.Config for MTP and non-MTP modes" {

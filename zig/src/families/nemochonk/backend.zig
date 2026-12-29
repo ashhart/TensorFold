@@ -1,5 +1,6 @@
 //! NemoChonk resident Metal backend implementing `lanes.backend.Backend` with concurrent Metal 4 compute encoding
 const std = @import("std");
+const snapshot = @import("snapshot.zig");
 const builtin = @import("builtin");
 const mtl = @import("metal");
 const lanes = @import("lanes");
@@ -49,6 +50,8 @@ const PendingDraft = struct {
 
 pub const Slot = struct {
     stream: ?*lanes.Stream = null,
+    prefix: ?snapshot.Boundary = null,
+    high: u32 = 0,
     first: usize = 0,
     verified: usize = 0,
     start: u32 = 0,
@@ -88,6 +91,7 @@ pub const Metal = struct {
     pending_commit: ?tree_mod.PendingCommit = null,
     taps: ?backend_taps.TapStore = null,
     raw_tap_readout: bool = false,
+    idle_room: ?struct { ctx: *anyopaque, bytes: *const fn (*anyopaque) ?u64 } = null,
     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
     on_restore: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream, *const @import("snapshot.zig").Snap) anyerror!void } = null,
     values: []f32,
@@ -241,6 +245,7 @@ pub const Metal = struct {
             m.queue.removeResidencySet(r);
             r.deinit();
         }
+        prefill_mod.trimIdle(m, 0);
         prefill_mod.deinitVisionSlots(m.a, &m.vis_scratch, m.slots);
         m.slot_verify_h.deinit();
         m.slot_h_last.deinit();
@@ -365,42 +370,10 @@ pub const Metal = struct {
         return m.slot_h_last.slice(u8, m.slots.len * row_bytes)[@as(usize, slot) * row_bytes ..][0..row_bytes];
     }
 
-    pub fn acquire(m: *Metal, s: *lanes.Stream) !u32 {
-        if (!m.healthy.load(.acquire)) return error.NemochonkEngineFailed;
-        if (s.prompt_len > m.state.limits.max_ctx) return error.ContextFull;
-        for (m.slots, 0..) |*slot, i| {
-            if (slot.stream == null) {
-                const idx: u32 = @intCast(i);
-                m.state.reset(idx);
-                if (m.taps) |*ts| ts.clearSlot(idx);
-                prefill_mod.resetSlot(slot, s);
-                errdefer prefill_mod.resetSlot(slot, null);
-                if (s.reuse.saved) |ptr| {
-                    const snap: *const @import("snapshot.zig").Snap = @ptrCast(@alignCast(ptr));
-                    const df2_ok = if (m.on_restore) |cb| blk: {
-                        if (cb.func(cb.ctx, s, snap)) |_| break :blk true else |_| break :blk false;
-                    } else true;
-                    if (df2_ok) {
-                        if (@import("snapshot.zig").restore(&m.state, idx, snap, m.hLastBytes(idx), m.logits(idx))) {
-                            slot.last_argmax = snap.last_argmax;
-                            slot.mtp_pos = if (snap.at > 0) snap.at - 1 else 0;
-                            slot.held_count = 0;
-                        } else |_| {
-                            if (m.on_release) |cb| cb.func(cb.ctx, s);
-                            m.state.reset(idx);
-                            s.reuse_failed = true;
-                        }
-                    } else {
-                        s.reuse_failed = true;
-                    }
-                }
-                s.cached = m.state.streams[idx].pos;
-                s.fill_at.store(m.state.streams[idx].pos, .release);
-                return idx;
-            }
-        }
-        return error.NoFreeNemochonkSlot;
-    }
+    pub const acquire = prefill_mod.acquire;
+    pub const acquireCold = prefill_mod.acquireCold;
+    pub const idleBytes = prefill_mod.idleBytes;
+    pub const trimIdle = prefill_mod.trimIdle;
 
     pub fn runTargetDraw(
         m: *Metal,
@@ -509,6 +482,7 @@ pub const Metal = struct {
             if (!pipelined and w.held > 0) @memcpy(ids[total + 1 ..][0..w.held], m.slots[slot].held[0..w.held]);
             if (w.tokens.len > 0) @memcpy(ids[total + 1 + w.held ..][0..w.tokens.len], w.tokens);
             m.slots[slot].start = m.state.streams[slot].pos;
+            m.slots[slot].high = @max(m.slots[slot].high, m.slots[slot].start + @as(u32, @intCast(n)));
             m.slots[slot].first = total;
             m.slots[slot].verified = n;
             m.slots[slot].tree_verified = false;

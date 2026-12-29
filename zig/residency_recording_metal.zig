@@ -231,6 +231,9 @@ pub const Buffer = struct {
     pub fn contents(b: Buffer) [*]u8 {
         return b.id.data.ptr;
     }
+    pub fn gpuAddress(b: Buffer) u64 {
+        return @intFromPtr(b.contents());
+    }
     pub fn slice(b: Buffer, comptime T: type, n: usize) []T {
         return @as([*]T, @ptrCast(@alignCast(b.contents())))[0..@min(n, b.id.data.len / @sizeOf(T))]; // a hollow buffer holds one byte
     }
