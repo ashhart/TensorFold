@@ -93,9 +93,15 @@ pub fn checkTp(c: *const dc.Config, world: u32) !void {
 /// Open draft_model.safetensors (official bundle) or fall back to model.safetensors.
 fn openCheckpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !core.Checkpoint {
     var ck: core.Checkpoint = .{ .gpa = gpa, .io = io };
-    ck.add(dir, "draft_model.safetensors") catch {
-        ck.close();
-        return core.Checkpoint.openModel(gpa, io, dir);
+    ck.add(dir, "draft_model.safetensors") catch |err| switch (err) {
+        error.FileNotFound => {
+            ck.close();
+            return core.Checkpoint.openModel(gpa, io, dir);
+        },
+        else => {
+            ck.close();
+            return err;
+        },
     };
     return ck;
 }
