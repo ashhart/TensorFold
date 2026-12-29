@@ -774,6 +774,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_ENGRAM_WARM` | 0 or 1 |
 | `TF_DSV41_STALL_EXIT_S` | whole watchdog seconds from 0 to 18446744073 (unset: no stall watchdog; blank refused) |
 | `TF_DSV41_GM_GU2` | 0 or 1 |
+| `TF_DSV41_GM_ROT_VEC` | 0 or 1 (default 0). Use eight-byte accesses for aligned EXL3 prompt rotation inputs, scales and destinations. Each misaligned address uses scalar accesses. |
 | `TF_DSV41_PF_4K` | 0 or 1 |
 | `TF_DSV41_PF_4K_MEMORY_OK` | 0 or 1 |
 | `TF_DSV41_PF_OVERLAP_SITE` | 0 or 1 |

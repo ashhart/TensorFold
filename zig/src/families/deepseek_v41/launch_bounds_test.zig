@@ -89,3 +89,19 @@ test "DeepSeek bounds: L2 prefetch refuses excess threads before either driver l
     }
     try t.expectEqual(@as(usize, 4), Fake.calls);
 }
+
+test "DeepSeek bounds: scalar and aligned x3gm rotations expose both input types and matrix counts" {
+    try catalog.collect();
+    var counts: [2]usize = @splat(0);
+    for (catalog.entries[0..catalog.count]) |e| {
+        if (!std.mem.eql(u8, e.image, "dsv41_x3gm")) continue;
+        const name = e.name[0..e.len];
+        for ([_][]const u8{ "rot_kernel", "rot_vec8_k" }, 0..) |kind, i| {
+            if (std.mem.indexOf(u8, name, kind) == null) continue;
+            try t.expectEqual(@as(u32, 256), e.threads);
+            try t.expectEqual(@as(u32, 0), e.shared);
+            counts[i] += 1;
+        }
+    }
+    try t.expectEqual([2]usize{ 4, 4 }, counts);
+}

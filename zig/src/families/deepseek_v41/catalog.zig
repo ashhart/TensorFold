@@ -100,7 +100,10 @@ pub fn collectWithLimit(optin: u32) !void {
     driver.api.cuModuleUnload = unload;
     var m: [images.len]cuda.Module = undefined;
     for (&m, 0..) |*mod, i| mod.* = .{ .d = &driver, .handle = @ptrFromInt(i + 1) };
-    @import("catalog_geometry.zig").experts(try dk.exl3.Functions.resolve(m[0], m[1], m[2], m[3], m[19], m[24], m[26], m[28], optin));
+    var experts = try dk.exl3.Functions.resolve(m[0], m[1], m[2], m[3], m[19], m[24], m[26], m[28], optin);
+    @import("catalog_geometry.zig").experts(experts);
+    try experts.rotation(m[3], true);
+    @import("catalog_geometry.zig").experts(experts);
     @import("catalog_geometry.zig").dense(try dk.dense.Functions.resolve(m[4], m[5], m[6]));
     @import("catalog_geometry.zig").lin2(try dk.dense.Lin2.resolve(m[30], .{ .lanes = true, .linear = true, .cluster = true }));
     @import("catalog_geometry.zig").lin2(try dk.dense.Lin2.resolve(m[30], .{ .lanes = true, .linear = true, .cluster = true, .pf = false }));

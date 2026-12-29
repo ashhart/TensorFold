@@ -452,6 +452,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_FRONT_TIMING` | tool, test | logs |
 | `TF_DSV41_GEN_STREAMS` | tool, test | other |
 | `TF_DSV41_GM_GU2` | tool, test | other |
+| `TF_DSV41_GM_ROT_VEC` | tool, test | other |
 | `TF_DSV41_GM_V2` | tool, test | other |
 | `TF_DSV41_GM_V3` | release, tool, test | other |
 | `TF_DSV41_GRAMMAR_TOKENIZER` | tool, test | loads |

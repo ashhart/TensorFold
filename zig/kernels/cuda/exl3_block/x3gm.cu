@@ -285,6 +285,59 @@ __global__ void __launch_bounds__(256) rot_kernel(const TIN* __restrict__ x, int
     }
 }
 
+// An odd stride or a slice can break alignment independently for input, scales, and either destination.
+template <typename TIN>
+__device__ __forceinline__ void load4_vec(const TIN* p, bool aligned8, float (&out)[4]) {
+    if (aligned8) {
+        const uint2 raw = __ldg(reinterpret_cast<const uint2*>(p));
+        static_assert(sizeof(TIN) * 4 == sizeof(raw));
+        TIN v[4];
+        memcpy(v, &raw, sizeof(raw));
+#pragma unroll
+        for (int j = 0; j < 4; ++j) out[j] = to_f<TIN>(v[j]);
+    } else {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) out[j] = to_f<TIN>(p[j]);
+    }
+}
+
+template <typename TIN, int MATS>
+__global__ void __launch_bounds__(256) rot_vec8_k(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
+                                                  const half* __restrict__ suh0, const half* __restrict__ suh1,
+                                                  half* __restrict__ out0, half* __restrict__ out1, int K, int slots,
+                                                  int items) {
+    const int item = blockIdx.x * 8 + (threadIdx.x >> 5);
+    if (item >= items) return;                                // warp-uniform
+    const int KB = K >> 7, p = item / KB, blk = item % KB, lane = threadIdx.x & 31;
+    const int e = pick[p];
+    if (e < 0) return;
+    const int off = blk * 128 + 4 * lane;
+    const TIN* xr = x + (size_t)(p / slots) * x_stride + off;
+    float xv[4];
+    load4_vec<TIN>(xr, (reinterpret_cast<uintptr_t>(xr) & 7) == 0, xv);
+#pragma unroll
+    for (int m = 0; m < MATS; ++m) {
+        const half* suh = (m ? suh1 : suh0) + (size_t)e * K + off;
+        float scale[4], v[4];
+        load4_vec<half>(suh, (reinterpret_cast<uintptr_t>(suh) & 7) == 0, scale);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = xv[j] * scale[j];
+        tf_exl3::fwht128(v, lane);
+        alignas(8) half oh[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) oh[j] = __float2half_rn(v[j] * HAD);
+        half* dst = (m ? out1 : out0) + (size_t)p * K + off;
+        if ((reinterpret_cast<uintptr_t>(dst) & 7) == 0) {
+            uint2 raw;
+            memcpy(&raw, oh, sizeof(raw));
+            *reinterpret_cast<uint2*>(dst) = raw;
+        } else {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) dst[j] = oh[j];
+        }
+    }
+}
+
 // Tests: W_q [K, N] fp16 of one trellis through decode_a (words staged in shared memory as the gm kernels stage them).
 template <int K2>
 __global__ void __launch_bounds__(32) dequant_kernel(const uint32_t* __restrict__ T, half* __restrict__ out, int N) {
@@ -461,6 +514,13 @@ DSV41_X3GM_ROT(__nv_bfloat16, 1)
 DSV41_X3GM_ROT(__nv_bfloat16, 2)
 DSV41_X3GM_ROT(half, 1)
 DSV41_X3GM_ROT(half, 2)
+#define DSV41_X3GM_VEC(T, M) template __global__ void dsv41_x3gm::rot_vec8_k<T, M>(const T* __restrict__, int, \
+    const int* __restrict__, const half* __restrict__, const half* __restrict__, half* __restrict__, \
+    half* __restrict__, int, int, int);
+DSV41_X3GM_VEC(__nv_bfloat16, 1)
+DSV41_X3GM_VEC(__nv_bfloat16, 2)
+DSV41_X3GM_VEC(half, 1)
+DSV41_X3GM_VEC(half, 2)
 template __global__ void dsv41_x3gm::dequant_kernel<3>(const uint32_t* __restrict__, half* __restrict__, int);
 template __global__ void dsv41_x3gm::dequant_kernel<4>(const uint32_t* __restrict__, half* __restrict__, int);
 template __global__ void dsv41_x3gm::dequant_kernel<5>(const uint32_t* __restrict__, half* __restrict__, int);

@@ -30,6 +30,7 @@ const usage =
     \\  symbols            load every DeepSeek-V4.1 fatbin and resolve every instance
     \\  experts <dir>      decode chain: group, rot_in, x3ld (every setting) / upstream grouped / x3pf, epilogues, combine
     \\  x3gm <dir>         fast prefill: rot, gate/up and down at every configuration (uniform and ragged), combine
+    \\  x3gm-rot           byte-exact scalar and aligned rotation including odd strides (synthetic data)
     \\  replay <dir>       one recorded Python extension call (dsv41_capture.py) re-issued and compared, storage by storage
     \\  kvglue <dir>       fused KV RMS/SWA store against the reference Triton bytes
     \\  kvsplit            split KV's exchange copies against kv/split.zig's host reference (no fixture)
@@ -91,6 +92,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     }
     if (std.mem.eql(u8, cmd, "experts")) return experts.decodeChain(gpu, &k, try arg(rest, 0));
     if (std.mem.eql(u8, cmd, "x3gm")) return experts.x3gm(gpu, &k, try arg(rest, 0));
+    if (std.mem.eql(u8, cmd, "x3gm-rot")) return @import("deepseek_v41/x3gm_rot.zig").run(gpu, &k);
     if (std.mem.eql(u8, cmd, "replay")) {
         if (try replay_case.run(gpu, &k, try arg(rest, 0)) == .skipped) std.debug.print("SKIP no binding\n", .{});
         return;

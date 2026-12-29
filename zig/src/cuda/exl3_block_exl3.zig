@@ -117,9 +117,13 @@ pub var gm_sms_cap: usize = 0;
 
 const gm_sym = struct {
     const rot_bf16_1 = "_ZN10dsv41_x3gm10rot_kernelI13__nv_bfloat16Li1EEEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
+    const vec_bf16_1 = "_ZN10dsv41_x3gm10rot_vec8_kI13__nv_bfloat16Li1EEEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
     const rot_bf16_2 = "_ZN10dsv41_x3gm10rot_kernelI13__nv_bfloat16Li2EEEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
+    const vec_bf16_2 = "_ZN10dsv41_x3gm10rot_vec8_kI13__nv_bfloat16Li2EEEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
     const rot_f16_1 = "_ZN10dsv41_x3gm10rot_kernelI6__halfLi1EEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
+    const vec_f16_1 = "_ZN10dsv41_x3gm10rot_vec8_kI6__halfLi1EEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
     const rot_f16_2 = "_ZN10dsv41_x3gm10rot_kernelI6__halfLi2EEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
+    const vec_f16_2 = "_ZN10dsv41_x3gm10rot_vec8_kI6__halfLi2EEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
 };
 
 // -- Loaded functions -------------------------------------------------------------------------------------------
@@ -168,6 +172,14 @@ pub const Functions = struct {
         return f;
     }
 
+    /// Opt into the aligned rotation symbols only when the image supplies all four.
+    pub fn rotation(f: *Functions, x3gm: cuda.Module, vector: bool) !void {
+        f.gm_rot = if (vector)
+            .{ .{ try x3gm.function(gm_sym.vec_bf16_1), try x3gm.function(gm_sym.vec_bf16_2) }, .{ try x3gm.function(gm_sym.vec_f16_1), try x3gm.function(gm_sym.vec_f16_2) } }
+        else
+            .{ .{ try x3gm.function(gm_sym.rot_bf16_1), try x3gm.function(gm_sym.rot_bf16_2) }, .{ try x3gm.function(gm_sym.rot_f16_1), try x3gm.function(gm_sym.rot_f16_2) } };
+    }
+
     /// Resolves every instance (a wrong name fails here, not on a rare path) and opts x3gm into its shared memory.
     pub fn resolve(experts: cuda.Module, x3ld: cuda.Module, x3pf: cuda.Module, x3gm: cuda.Module, x3gm_plan: cuda.Module, x3gm3: cuda.Module, router_glue: cuda.Module, x3ld_epi: cuda.Module, optin: u32) !Functions {
         var f = try resolveBase(experts);
@@ -196,7 +208,7 @@ pub const Functions = struct {
         f.gm2_gu2 = try gmResolve(x3gm3, gm2GuSymbol(2, gu2_cfg), gm2Shape(2, 2, gu_tiles[gu2_cfg]), optin);
         inline for (v3_variants, 0..) |v, i| f.gm3[i] = try gmResolve(x3gm3, gm3Symbol(v), gm2Shape(v.mats, v.xm, v.t), optin);
         f.gm_plan = try x3gm_plan.function("_ZN15dsv41_x3gm_plan11plan_kernelEPKiiiiPiS2_S2_S2_S2_");
-        f.gm_rot = .{ .{ try x3gm.function(gm_sym.rot_bf16_1), try x3gm.function(gm_sym.rot_bf16_2) }, .{ try x3gm.function(gm_sym.rot_f16_1), try x3gm.function(gm_sym.rot_f16_2) } };
+        try f.rotation(x3gm, false);
         return f;
     }
 };
