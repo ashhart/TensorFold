@@ -98,6 +98,7 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
     defer client.deinit();
 
     const sha = resolveRevision(a, &client, out, auth, repo, revision) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
         error.HubStatus => return 1,
         error.HubDenied => return auth.refuse(err_out, repo),
         error.HubRateLimited => {
@@ -121,6 +122,7 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
     };
 
     const entries = listTree(a, &client, auth, repo, sha) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
         error.HubStatus, error.NoConfig => return 1,
         error.HubDenied => return auth.refuse(err_out, repo),
         error.HubRateLimited => {
@@ -261,6 +263,7 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         }
         const got = downloadRetrying(a, io, &client, auth, out, url, blobs_dir, e) catch |err| {
             if (err == error.HubDenied) return auth.refuse(err_out, repo);
+            if (err == error.Canceled) return err;
             try failed(io, err_out, e.path, err);
             return 1;
         };
@@ -396,7 +399,7 @@ fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
             for (big) |b| {
                 ranged.discard(a, io, b.file, piece);
                 const got = downloadRetrying(a, io, client, auth, out, b.file.url, blobs_dir, b.entry) catch |e| {
-                    if (e == error.HubDenied) return e;
+                    if (e == error.HubDenied or e == error.Canceled) return e;
                     try failed(io, err_out, b.entry.path, e);
                     return false;
                 };
@@ -404,7 +407,7 @@ fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
             }
             return true;
         },
-        error.HubDenied, error.HubRateLimited => return err,
+        error.HubDenied, error.HubRateLimited, error.Canceled => return err,
         else => {
             try err_out.writeAll("  the download failed: ");
             try route.explain(io, err_out, err);
@@ -416,7 +419,7 @@ fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
         if (!try matches(a, io, b)) {
             ranged.discard(a, io, b.file, piece);
             ranged.fetch(a, io, &.{b.file}, piece, auth, progress) catch |err| {
-                if (err == error.HubDenied or err == error.HubRateLimited) return err;
+                if (err == error.HubDenied or err == error.HubRateLimited or err == error.Canceled) return err;
                 try failed(io, err_out, b.entry.path, err);
                 return false;
             };
@@ -543,7 +546,7 @@ fn getJson(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8, 
     const uri = std.Uri.parse(url) catch return error.HubUnreachable;
     var req: std.http.Client.Request = undefined;
     var redirect_buf: [8 << 10]u8 = undefined;
-    var response = auth.send(client, &req, .GET, uri, .{}, &redirect_buf) catch |e| return if (e == error.HubDenied) e else error.HubUnreachable;
+    var response = auth.send(client, &req, .GET, uri, .{}, &redirect_buf) catch |e| return if (e == error.HubDenied or e == error.Canceled) e else error.HubUnreachable;
     defer req.deinit();
     if (response.head.status == .too_many_requests) return error.HubRateLimited;
     if (response.head.status != .ok) return error.HubStatus;
@@ -553,7 +556,6 @@ fn getJson(a: Allocator, client: *std.http.Client, auth: Auth, url: []const u8, 
     const reader = response.readerDecompressing(&transfer, &decompress, window);
     return readCapped(a, reader, limit);
 }
-
 const readCapped = single.readCapped;
 test "an LFS oid names its sha256 with or without the sha256: prefix" {
     const want: [32]u8 = @splat(0xa5);
@@ -593,7 +595,6 @@ test "security: Day-0 pull refusal reasons redact credentials and terminal contr
     const ctrl = try safeReason(a, "bad\x1b[31mkey", auth);
     try std.testing.expectEqualStrings("[unprintable reason]", ctrl);
 }
-
 test {
     _ = @import("pull_pagination_test.zig");
 }

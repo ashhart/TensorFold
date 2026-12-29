@@ -110,10 +110,8 @@ pub fn downloadRetrying(a: Allocator, io: std.Io, client: *std.http.Client, auth
         try @import("pull_cancel.zig").check(io);
         const stalls = route.stalls();
         if (download(a, io, client, auth, out, url, blobs_dir, e)) |name| return name else |err| {
-            if (err == error.HubCredentialBody) {
-                std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
-                return err;
-            }
+            if (err == error.HubCredentialBody) std.Io.Dir.cwd().deleteFile(io, try partialPath(a, blobs_dir, e)) catch {};
+            if (err == error.HubCredentialBody or err == error.Canceled) return err;
             if (err == error.SymlinkEscape or err == error.HubMissingDigest or err == error.SnapshotPath) return err;
             if (route.stalls() != stalls) { // no bytes within the stall timeout: resume from the .incomplete bytes now
                 resumes += 1;
@@ -222,7 +220,10 @@ fn download(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
             offset += bytes.len;
         }
         r.toss(left.len);
-        _ = got catch |err| if (err == error.EndOfStream) break else return error.ReadFailed;
+        _ = got catch |err| {
+            if (err == error.EndOfStream) break;
+            return if (err == error.Canceled) error.Canceled else error.ReadFailed;
+        };
     }
     const total = offset;
     if (total != e.size) return error.SizeMismatch;
@@ -591,7 +592,7 @@ pub fn readCapped(a: Allocator, reader: anytype, limit: usize) ![]u8 {
     errdefer body.deinit(a);
     var chunk: [16 << 10]u8 = undefined;
     while (true) {
-        const n = reader.readSliceShort(&chunk) catch return error.HubUnreachable;
+        const n = reader.readSliceShort(&chunk) catch |err| return if (err == error.Canceled) error.Canceled else error.HubUnreachable;
         if (n == 0) return body.toOwnedSlice(a);
         if (n > limit -| body.items.len) return error.HubTooLarge;
         try body.appendSlice(a, chunk[0..n]);

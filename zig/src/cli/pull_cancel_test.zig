@@ -1,6 +1,12 @@
 const std = @import("std");
 const cancel = @import("pull_cancel.zig");
 const http = @import("pull_http.zig");
+const pull = @import("pull.zig");
+const ranged = @import("pull_parts.zig");
+const single = @import("pull_file.zig");
+const FakeHub = @import("pull_fake_hub.zig").FakeHub;
+const Client = @import("pull_test_client.zig").Client;
+const platform = @import("sys");
 const t = std.testing;
 
 const Stop = struct {
@@ -35,7 +41,267 @@ test "boot pull cancellation: a stalled worker read observes the managed stop be
 
 test "boot pull cancellation: a pre-cancelled managed pull makes no cache or network changes" {
     var discard: std.Io.Writer.Discarding = .init(&.{});
-    var progress: @import("pull.zig").Progress = .{ .writer = &discard.writer, .cancelled = Stop.always };
-    try t.expectError(error.Canceled, @import("pull.zig").runManaged(t.allocator, t.io, &discard.writer, &discard.writer, null, null, "example/model", &progress));
+    var progress: pull.Progress = .{ .writer = &discard.writer, .cancelled = Stop.always };
+    try t.expectError(error.Canceled, pull.runManaged(t.allocator, t.io, &discard.writer, &discard.writer, null, null, "example/model", &progress));
     try t.expect(cancel.active.load(.acquire) == null);
+}
+
+const Big = struct {
+    var armed = std.atomic.Value(bool).init(false);
+    var cfg_git: [40]u8 = undefined;
+    fn observe(_: u64, _: u64) void {
+        armed.store(true, .release);
+    }
+    fn requested() bool {
+        return armed.load(.acquire);
+    }
+    fn previous() bool {
+        return false;
+    }
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        var fields = std.mem.tokenizeScalar(u8, head, ' ');
+        _ = fields.next();
+        const path = fields.next() orelse return false;
+        if (std.mem.startsWith(u8, path, "/api/models/Org/Flash/tree/")) {
+            var buf: [1024]u8 = undefined;
+            const tree = std.fmt.bufPrint(&buf, "[{{\"type\":\"file\",\"path\":\"config.json\",\"size\":{d},\"oid\":\"{s}\"}},{{\"type\":\"file\",\"path\":\"weights.safetensors\",\"size\":{d},\"lfs\":{{\"oid\":\"{s}\",\"size\":{d}}}}}]", .{ FakeHub.drafter_config.len, &cfg_git, @as(u64, 64 << 20), fake.weights_sha_hex, @as(u64, 64 << 20) }) catch return false;
+            fake.respond(conn, tree);
+            return true;
+        }
+        if (std.mem.eql(u8, path, "/Org/Flash/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/config.json")) {
+            fake.respond(conn, FakeHub.drafter_config);
+            return true;
+        }
+        if (std.mem.eql(u8, path, FakeHub.weights_path)) {
+            while (!armed.load(.acquire)) std.Thread.yield() catch {};
+            return false;
+        }
+        return null;
+    }
+};
+
+test "boot pull cancellation: a managed multipart stop propagates Canceled and restores the callback" {
+    var client: Client = undefined;
+    client.init();
+    defer client.deinit();
+    var state = std.heap.ArenaAllocator.init(client.allocator());
+    defer state.deinit();
+    const a = state.allocator();
+    const io = client.io();
+    var hub = FakeHub.open() catch return error.SkipZigTest;
+    hub.route = Big.route;
+    hub.start();
+    defer hub.stopServer();
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", try hub.endpoint(a));
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const root = try std.fs.path.join(a, &.{ dir, "cache" });
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    var status: pull.Progress = .{ .writer = &discard.writer, .observe = Big.observe, .cancelled = Big.requested };
+    Big.cfg_git = FakeHub.gitHex(FakeHub.drafter_config);
+    Big.armed.store(false, .release);
+    cancel.active.store(Big.previous, .release);
+    defer cancel.active.store(null, .release);
+    try t.expectError(error.Canceled, pull.runManaged(a, io, &discard.writer, &discard.writer, &env, root, "Org/Flash", &status));
+    try t.expect(cancel.active.load(.acquire) == Big.previous);
+    const blob = try std.fs.path.join(a, &.{ root, "models--Org--Flash/blobs", hub.weights_sha_hex });
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, blob, .{}));
+}
+
+const Interrupt = struct {
+    var markers: [2]?[:0]const u8 = .{ null, null };
+    var requests = std.atomic.Value(u32).init(0);
+    fn markerReady() bool {
+        for (markers) |m| if (m) |path| if (platform.c.access(path.ptr, 0) == 0) return true;
+        return false;
+    }
+    fn requested() bool {
+        return markerReady();
+    }
+    fn route(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8) ?bool {
+        _ = fake;
+        _ = conn;
+        var fields = std.mem.tokenizeScalar(u8, head, ' ');
+        _ = fields.next();
+        const path = fields.next() orelse return false;
+        if (!std.mem.eql(u8, path, FakeHub.weights_path)) return null;
+        if (requests.fetchAdd(1, .acq_rel) == 0) return null;
+        const deadline = std.Io.Clock.awake.now(t.io).toNanoseconds() + 5 * std.time.ns_per_s;
+        while (!markerReady()) {
+            if (std.Io.Clock.awake.now(t.io).toNanoseconds() > deadline) break;
+            std.Thread.yield() catch {};
+        }
+        return false;
+    }
+    fn markersLeft() usize {
+        var n: usize = 0;
+        for (markers) |m| if (m) |path| if (platform.c.access(path.ptr, 0) == 0) {
+            n += 1;
+        };
+        return n;
+    }
+};
+
+test "boot pull cancellation: a committed piece survives a stopped parallel fetch and retries clean" {
+    var client: Client = undefined;
+    client.init();
+    defer client.deinit();
+    var state = std.heap.ArenaAllocator.init(client.allocator());
+    defer state.deinit();
+    const a = state.allocator();
+    const io = client.io();
+    var hub = FakeHub.open() catch return error.SkipZigTest;
+    hub.start();
+    defer hub.stopServer();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const range_path = try std.fs.path.join(a, &.{ dir, "weights.ranges" });
+    const keep_path = try std.fs.path.join(a, &.{ dir, "unrelated.bin" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = keep_path, .data = "untouched" });
+    Interrupt.requests.store(0, .release);
+    Interrupt.markers = .{ null, null };
+    for (0..2) |i| Interrupt.markers[i] = try std.fmt.allocPrintSentinel(a, "{s}.part{d}", .{ range_path, i }, 0);
+    hub.route = Interrupt.route;
+    const url = try std.fmt.allocPrint(a, "{s}{s}", .{ try hub.endpoint(a), FakeHub.weights_path });
+    const file = ranged.File{ .url = url, .path = range_path, .size = 2500 };
+    cancel.active.store(Interrupt.requested, .release);
+    defer cancel.active.store(null, .release);
+    try t.expectError(error.Canceled, ranged.fetch(a, io, &.{file}, 1250, .{}, null));
+    const marked = Interrupt.markersLeft();
+    try t.expect(marked == 1 or marked == 2);
+    const partial = try std.Io.Dir.cwd().readFileAlloc(io, range_path, a, .limited(4096));
+    try t.expectEqual(@as(usize, 2500), partial.len);
+    for (Interrupt.markers, 0..) |m, i| if (platform.c.access(m.?.ptr, 0) == 0) {
+        try t.expectEqualSlices(u8, FakeHub.weights_body[i * 1250 .. (i + 1) * 1250], partial[i * 1250 .. (i + 1) * 1250]);
+    };
+    hub.route = null;
+    cancel.active.store(null, .release);
+    const before = hub.weight_requests.load(.monotonic);
+    try ranged.fetch(a, io, &.{file}, 1250, .{}, null);
+    try t.expectEqual(@as(u32, @intCast(2 - marked)), hub.weight_requests.load(.monotonic) - before);
+    const final = try std.Io.Dir.cwd().readFileAlloc(io, range_path, a, .limited(4096));
+    try t.expectEqualSlices(u8, FakeHub.weights_body[0..2500], final);
+    try t.expectEqual(@as(usize, 0), Interrupt.markersLeft());
+    try t.expectEqualStrings("untouched", try std.Io.Dir.cwd().readFileAlloc(io, keep_path, a, .limited(64)));
+}
+
+const Publication = struct {
+    var original: *const fn (?*anyopaque, std.Io.File) std.Io.File.SyncError!void = undefined;
+    var armed = std.atomic.Value(bool).init(false);
+    fn sync(userdata: ?*anyopaque, file: std.Io.File) std.Io.File.SyncError!void {
+        armed.store(true, .release);
+        return original(userdata, file);
+    }
+    fn requested() bool {
+        return armed.load(.acquire);
+    }
+    fn vtable(base: *const std.Io.VTable) std.Io.VTable {
+        var table = base.*;
+        original = table.fileSync;
+        table.fileSync = sync;
+        return table;
+    }
+};
+
+test "boot pull cancellation: a stop just before publication keeps the completed verified blob" {
+    var client: Client = undefined;
+    client.init();
+    defer client.deinit();
+    var state = std.heap.ArenaAllocator.init(client.allocator());
+    defer state.deinit();
+    const a = state.allocator();
+    const raw_io = client.io();
+    var table = Publication.vtable(raw_io.vtable);
+    const io = std.Io{ .userdata = raw_io.userdata, .vtable = &table };
+    Publication.armed.store(false, .release);
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const blobs = try std.fs.path.join(a, &.{ dir, "blobs" });
+    try std.Io.Dir.cwd().createDirPath(io, blobs);
+    var hub = FakeHub.open() catch return error.SkipZigTest;
+    hub.start();
+    defer hub.stopServer();
+    const url = try std.fmt.allocPrint(a, "{s}{s}", .{ try hub.endpoint(a), FakeHub.weights_path });
+    const entry = single.Entry{ .path = "weights.safetensors", .size = FakeHub.weights_body.len, .sha256 = single.parseHex(32, hub.weights_sha_hex) orelse return error.BadHex };
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    var http_client = http.client(a, io);
+    defer http_client.deinit();
+    cancel.active.store(Publication.requested, .release);
+    defer cancel.active.store(null, .release);
+    const name = try single.downloadRetrying(a, io, &http_client, .{}, &discard.writer, url, blobs, entry);
+    try t.expect(Publication.armed.load(.acquire));
+    try t.expectEqualStrings(hub.weights_sha_hex, name);
+    const blob_path = try std.fs.path.join(a, &.{ blobs, name });
+    try t.expectEqualSlices(u8, FakeHub.weights_body, try std.Io.Dir.cwd().readFileAlloc(io, blob_path, a, .limited(1 << 20)));
+    const partial = try std.fmt.allocPrint(a, "{s}.incomplete", .{blob_path});
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, partial, .{}));
+}
+
+const WriterFault = struct {
+    var original: *const fn (?*anyopaque, std.Io.File, []const u8, []const []const u8, usize, u64) std.Io.File.WritePositionalError!usize = undefined;
+    var fail = std.atomic.Value(bool).init(false);
+    var armed = std.atomic.Value(bool).init(false);
+    fn write(userdata: ?*anyopaque, file: std.Io.File, header: []const u8, data: []const []const u8, splat: usize, offset: u64) std.Io.File.WritePositionalError!usize {
+        if (fail.swap(false, .acq_rel)) {
+            armed.store(true, .release);
+            return error.InputOutput;
+        }
+        return original(userdata, file, header, data, splat, offset);
+    }
+    fn requested() bool {
+        return armed.load(.acquire);
+    }
+    fn vtable(base: *const std.Io.VTable) std.Io.VTable {
+        var table = base.*;
+        original = table.fileWritePositional;
+        table.fileWritePositional = write;
+        return table;
+    }
+};
+
+test "boot pull cancellation: a stop after an injected writer failure keeps resumable pieces for retry" {
+    var client: Client = undefined;
+    client.init();
+    defer client.deinit();
+    var state = std.heap.ArenaAllocator.init(client.allocator());
+    defer state.deinit();
+    const a = state.allocator();
+    const raw_io = client.io();
+    var table = WriterFault.vtable(raw_io.vtable);
+    const io = std.Io{ .userdata = raw_io.userdata, .vtable = &table };
+    WriterFault.fail.store(true, .release);
+    WriterFault.armed.store(false, .release);
+    var hub = FakeHub.open() catch return error.SkipZigTest;
+    hub.start();
+    defer hub.stopServer();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const range_path = try std.fs.path.join(a, &.{ dir, "weights.ranges" });
+    var markers: [2][:0]u8 = undefined;
+    for (&markers, 0..) |*m, i| m.* = try std.fmt.allocPrintSentinel(a, "{s}.part{d}", .{ range_path, i }, 0);
+    Interrupt.markers = .{ markers[0], markers[1] };
+    const url = try std.fmt.allocPrint(a, "{s}{s}", .{ try hub.endpoint(a), FakeHub.weights_path });
+    const file = ranged.File{ .url = url, .path = range_path, .size = 2500 };
+    cancel.active.store(WriterFault.requested, .release);
+    defer cancel.active.store(null, .release);
+    try t.expectError(error.Canceled, ranged.fetch(a, io, &.{file}, 1250, .{}, null));
+    try t.expect(WriterFault.armed.load(.acquire));
+    const marked = Interrupt.markersLeft();
+    try t.expect(marked <= 1);
+    const partial = try std.Io.Dir.cwd().readFileAlloc(io, range_path, a, .limited(4096));
+    try t.expectEqual(@as(usize, 2500), partial.len);
+    for (Interrupt.markers, 0..) |m, i| if (platform.c.access(m.?.ptr, 0) == 0) {
+        try t.expectEqualSlices(u8, FakeHub.weights_body[i * 1250 .. (i + 1) * 1250], partial[i * 1250 .. (i + 1) * 1250]);
+    };
+    cancel.active.store(null, .release);
+    const raw = client.io();
+    try ranged.fetch(a, raw, &.{file}, 1250, .{}, null);
+    const final = try std.Io.Dir.cwd().readFileAlloc(raw, range_path, a, .limited(4096));
+    try t.expectEqualSlices(u8, FakeHub.weights_body[0..2500], final);
+    try t.expectEqual(@as(usize, 0), Interrupt.markersLeft());
 }
