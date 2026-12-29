@@ -130,26 +130,29 @@ __device__ __forceinline__ void load4_in_evict_last(const TIN* p, float (&out)[4
     }
 }
 
-// Program (member row, 128-block of K, matrix): Xh = fp16((x * suh) @ H) for gate and up of every routed slot.
+// Four warps per block. Each warp loads one 128-column input tile for both projections.
 template <typename TIN>
-__global__ void rot_in_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
-                              const half* __restrict__ suh0, const half* __restrict__ suh1, half* __restrict__ out0,
-                              half* __restrict__ out1, int K, int slots, int E) {
-    const int p = blockIdx.x, blk = blockIdx.y, mat = blockIdx.z;
-    const int row = p / slots;
+__global__ void __launch_bounds__(128) rot_in_pair_kernel(const TIN* __restrict__ x, int x_stride, const int* __restrict__ pick,
+                                                          const half* __restrict__ suh0, const half* __restrict__ suh1, half* __restrict__ out0,
+                                                          half* __restrict__ out1, int K, int slots, int E) {
+    const int tile = blockIdx.y * 4 + (threadIdx.x >> 5);
+    if (tile >= K / 128) return;
+    const int p = blockIdx.x;
     const int e = pick[p];
     if (e < 0 || e >= E) return;
-    const int lane = threadIdx.x;
-    const half* suh = (mat ? suh1 : suh0) + (size_t)e * K + blk * 128 + 4 * lane;
-    const TIN* xr = x + (size_t)row * x_stride + blk * 128 + 4 * lane;
-    float xv[4], sv[4], v[4];
-    load4_in_evict_last<TIN>(xr, xv);
-    load4_h2f_evict_first(suh, sv);
+    const int lane = threadIdx.x & 31;
+    const int col = tile * 128 + 4 * lane;
+    float xv[4];
+    load4_in_evict_last<TIN>(x + (size_t)(p / slots) * x_stride + col, xv);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) v[j] = __fmul_rn(xv[j], sv[j]);
-    fwht128(v, lane);
-    half* o = (mat ? out1 : out0) + (size_t)p * K + blk * 128 + 4 * lane;
-    store4_f2h(o, v, HAD_SCALE);
+    for (int mat = 0; mat < 2; ++mat) {
+        float sv[4], v[4];
+        load4_h2f_evict_first((mat ? suh1 : suh0) + (size_t)e * K + col, sv);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = __fmul_rn(xv[j], sv[j]);
+        fwht128(v, lane);
+        store4_f2h((mat ? out1 : out0) + (size_t)p * K + col, v, HAD_SCALE);
+    }
 }
 
 __device__ __forceinline__ float bf16r(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
@@ -345,9 +348,9 @@ template __global__ void tf_exl3_experts::down_combine_kernel<float>(const float
 template __global__ void tf_exl3_experts::down_combine_kernel<__nv_bfloat16>(const float* __restrict__, \
     const int* __restrict__, const half* __restrict__, float* __restrict__, const float* __restrict__, \
     __nv_bfloat16* __restrict__, int, int, int, int, int);
-// rot_in_kernel for both inputs the binding takes
-template __global__ void tf_exl3_experts::rot_in_kernel<__nv_bfloat16>(const __nv_bfloat16* __restrict__, int, \
+// rot_in_pair_kernel for both inputs the binding takes
+template __global__ void tf_exl3_experts::rot_in_pair_kernel<__nv_bfloat16>(const __nv_bfloat16* __restrict__, int, \
     const int* __restrict__, const half* __restrict__, const half* __restrict__, half* __restrict__, \
     half* __restrict__, int, int, int);
-template __global__ void tf_exl3_experts::rot_in_kernel<half>(const half* __restrict__, int, const int* __restrict__, \
+template __global__ void tf_exl3_experts::rot_in_pair_kernel<half>(const half* __restrict__, int, const int* __restrict__, \
     const half* __restrict__, const half* __restrict__, half* __restrict__, half* __restrict__, int, int, int);

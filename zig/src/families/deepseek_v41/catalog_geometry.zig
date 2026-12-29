@@ -67,7 +67,7 @@ pub fn experts(f: dk.exl3.Functions) void {
     for (f.dequant) |fun| note(fun, 32, 0, 1);
     note(f.group, 1024, 49152, 1);
     note(f.group_rot, 1024, 0, 1);
-    for (f.rot_in) |fun| note(fun, 32, 0, 1);
+    for (f.rot_in) |fun| note(fun, 128, 0, 1);
     note(f.gateup_epilogue, 32, 0, 1);
     note(f.down_epilogue, 32, 0, 1);
     note(f.combine, 256, 0, 1);

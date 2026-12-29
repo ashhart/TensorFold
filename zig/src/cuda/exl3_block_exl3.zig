@@ -66,8 +66,8 @@ pub fn dequantSymbol(comptime k2: u32) [:0]const u8 {
 
 const up_sym = struct {
     const group = "_ZN15tf_exl3_experts12group_kernelEPKiPiS2_S2_iiii";
-    const rot_in_bf16 = "_ZN15tf_exl3_experts13rot_in_kernelI13__nv_bfloat16EEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
-    const rot_in_f16 = "_ZN15tf_exl3_experts13rot_in_kernelI6__halfEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
+    const rot_in_bf16 = "_ZN15tf_exl3_experts18rot_in_pair_kernelI13__nv_bfloat16EEvPKT_iPKiPK6__halfS9_PS7_SA_iii";
+    const rot_in_f16 = "_ZN15tf_exl3_experts18rot_in_pair_kernelI6__halfEEvPKT_iPKiPKS1_S8_PS1_S9_iii";
     const gateup_epilogue = "_ZN15tf_exl3_experts22gateup_epilogue_kernelEPKfPKiPK6__halfS6_S6_PS4_iiiifi";
     const down_epilogue = "_ZN15tf_exl3_experts20down_epilogue_kernelEPKfPKiPK6__halfPfiiii";
     const combine = "_ZN15tf_exl3_experts14combine_kernelEPKfS1_Pfii";
@@ -384,7 +384,7 @@ pub const Ops = struct {
         a.add(int(x_stride));
         for ([_]u64{ pick, suh0, suh1, out0, out1 }) |v| a.add(v);
         for ([_]usize{ K, slots, E }) |v| a.add(int(v));
-        try go(o.f.rot_in[@backingInt(input)], o.s, .{ rows * slots, K / 128, 2 }, 32, 0, false, &a);
+        try go(o.f.rot_in[@backingInt(input)], o.s, .{ rows * slots, (K / 128 + 3) / 4, 1 }, 128, 0, false, &a);
     }
 
     /// Independent grouping/rotation CTAs share a launch, with no inter-CTA handoff. Invalid picks leave Xh untouched.
