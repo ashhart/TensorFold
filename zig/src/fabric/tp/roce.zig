@@ -68,6 +68,7 @@ pub const Options = struct {
     wire: WireKind = .verbs,
     hcas: []const rv.HcaSpec = &.{},
     traffic_class: u8 = 0,
+    inline_limit: u32 = 0,
     cpu: ?u32 = null,
     max_bytes: usize = 256 * 1024,
     timeout_ns: u64 = 120 * std.time.ns_per_s,
@@ -199,7 +200,7 @@ pub const Roce = struct {
                 r.region = r.mapping;
                 errdefer posix.munmap(r.mapping);
                 try rv.prepareRegion(r.mapping);
-                r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, r.region, .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes }, o.traffic_class) };
+                r.wire = .{ .verbs = try rv.VerbsWire.open(o.hcas, r.region, .{ .send = send_off, .recv = send_off + 2 * r.slot_bytes, .flags = flag_off, .slot = r.slot_bytes }, o.traffic_class, o.inline_limit) };
             },
             .shm => {
                 r.mapping = try shm.sharedPair(b, len);

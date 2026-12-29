@@ -120,3 +120,29 @@ test "the THP enabled file names the mode in force, and only never means no huge
     try std.testing.expect(!rv.thpEnabledFrom("madvise [never]"));
     try std.testing.expect(rv.thpEnabledFrom("always madvise never")); // malformed: the advice is attempted as before
 }
+
+test "inline data follows each HCA limit while the signaled flags account for the entire payload" {
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
+    defer std.testing.allocator.free(region);
+    Fake.region = region;
+    Fake.slot_bytes = slot;
+    Fake.reset(1);
+    var hw: fake.Hw = .{};
+    var w = hw.wire(region);
+    try w.post(0, 1, 16);
+    try std.testing.expectEqual(0, Fake.inline_bytes);
+    w.hcas[0].inline_limit = 32;
+    w.hcas[1].inline_limit = 16;
+    try w.post(1, 2, 48);
+    try std.testing.expectEqual(48, Fake.inline_bytes);
+    try w.post(0, 3, 64);
+    try std.testing.expectEqual(80, Fake.inline_bytes);
+    try w.post(1, 4, 16);
+    try std.testing.expectEqual(96, Fake.inline_bytes);
+    try std.testing.expectEqual(144, Fake.bytes);
+    try std.testing.expectEqual(8, Fake.posts);
+    try std.testing.expectEqual(0, Fake.outside);
+    try std.testing.expectEqual(w.inflight(), Fake.inflight);
+    while (w.inflight() > 0) try w.reap();
+    try std.testing.expectEqual(0, Fake.inflight);
+}

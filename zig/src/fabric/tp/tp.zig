@@ -100,7 +100,7 @@ pub const Session = struct {
         var specs: [roce_verbs.max_hcas]roce_verbs.HcaSpec = undefined;
         var n_specs: usize = 0;
         if (cfg.roce_wire == .verbs) n_specs = try roce_pick.resolve(cfg, b, &specs);
-        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks };
+        const opts: roce.Options = .{ .wire = if (cfg.roce_wire == .shm) .shm else .verbs, .hcas = specs[0..n_specs], .traffic_class = cfg.roce_tc, .cpu = roce_cpu, .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .fast = cfg.roce_fast, .blocks = cfg.roce_blocks, .inline_limit = cfg.roce_inline };
         const r = roce.Roce.init(d, b, image, opts) catch |e| return s.roceFallback(e);
         s.roce = r;
         if (cfg.roce_chunked_bytes > 0 and !r.chunk_abi) {

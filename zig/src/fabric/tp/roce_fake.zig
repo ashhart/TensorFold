@@ -22,6 +22,7 @@ pub const Fake = struct {
     pub var max_write: u64 = 0;
     pub var outside: u64 = 0;
     pub var bytes: u64 = 0;
+    pub var inline_bytes: u64 = 0;
     pub var posts: u64 = 0;
 
     pub fn reset(l: u32) void {
@@ -34,6 +35,7 @@ pub const Fake = struct {
         max_write = 0;
         outside = 0;
         bytes = 0;
+        inline_bytes = 0;
         posts = 0;
     }
 
@@ -43,7 +45,8 @@ pub const Fake = struct {
         var sum: u64 = 0;
         var at: ?*abi.SendWr = wr;
         while (at) |w| : (at = w.next) {
-            if (w.send_flags & abi.send_inline == 0) {
+            if (w.send_flags & abi.send_signaled == 0) {
+                if (w.send_flags & abi.send_inline != 0) inline_bytes += w.sg_list[0].length;
                 const sge = w.sg_list[0];
                 const lo = @intFromPtr(region.ptr);
                 if (sge.addr < lo + send_off or sge.addr + sge.length > lo + send_off + 2 * slot_bytes) outside += 1;

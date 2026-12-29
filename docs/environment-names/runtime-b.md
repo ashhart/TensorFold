@@ -207,6 +207,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_TP_ROCE_FAST` | release, tool, test | other |
 | `TF_TP_ROCE_HCA` | release, tool, test | other |
 | `TF_TP_ROCE_HCAS` | release, tool, test | other |
+| `TF_TP_ROCE_INLINE` | release, tool, test | other |
 | `TF_TP_ROCE_POLLERS` | release, tool, test | other |
 | `TF_TP_ROCE_RELAY` | release, tool, test | other |
 | `TF_TP_ROCE_RELAY_MAX_KB` | release, tool, test | other |

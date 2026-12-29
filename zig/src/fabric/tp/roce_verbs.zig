@@ -85,7 +85,23 @@ pub const Record = extern struct {
     gid: [max_hcas][16]u8 = @splat(@splat(0)),
 };
 
+fn nextInline(requested: u32) ?u32 {
+    for ([_]u32{ 912, 768, 512, 256, 16 }) |n| if (n < requested) return n;
+    return null;
+}
+
+test "inline requests fall back to the flag queue without raising a smaller request" {
+    var n: ?u32 = 924;
+    for ([_]u32{ 912, 768, 512, 256, 16 }) |size| {
+        n = nextInline(n.?);
+        try std.testing.expectEqual(size, n.?);
+    }
+    try std.testing.expectEqual(null, nextInline(16));
+    try std.testing.expectEqual(@as(u32, 256), nextInline(511).?);
+}
+
 const Hca = struct {
+    inline_limit: u32 = 0,
     ctx: *abi.Context,
     pd: *abi.Pd,
     mr: *abi.Mr,
@@ -205,17 +221,17 @@ pub const VerbsWire = struct {
     flushed: u64 = 0,
 
     /// Opens the HCAs, registers `region` on each and creates the queue pairs (INIT); `record` then goes to the peer.
-    pub fn open(specs: []const HcaSpec, region: []u8, layout: struct { send: usize, recv: usize, flags: usize, slot: usize }, traffic_class: u8) !VerbsWire {
+    pub fn open(specs: []const HcaSpec, region: []u8, layout: struct { send: usize, recv: usize, flags: usize, slot: usize }, traffic_class: u8, inline_limit: u32) !VerbsWire {
         if (specs.len == 0 or specs.len > max_hcas) return error.NoHca;
         var w: VerbsWire = .{ .v = try Verbs.open(null), .traffic_class = traffic_class, .recv_off = layout.recv, .flag_off = layout.flags, .send_off = layout.send, .slot_bytes = layout.slot, .region = region };
         errdefer w.close();
         for (specs) |s| {
-            try w.openHca(s);
+            try w.openHca(s, inline_limit);
         }
         return w;
     }
 
-    fn openHca(w: *VerbsWire, s: HcaSpec) !void {
+    fn openHca(w: *VerbsWire, s: HcaSpec, inline_limit: u32) !void {
         const api = w.v.api;
         const name = s.name[0..s.name_len];
         const ctx = try w.v.openDevice(name);
@@ -239,8 +255,13 @@ pub const VerbsWire = struct {
         errdefer _ = api.ibv_dereg_mr(mr);
         const cq = api.ibv_create_cq(ctx, send_depth, null, null, 0) orelse return error.VerbsFailed;
         errdefer _ = api.ibv_destroy_cq(cq);
-        var init: abi.QpInitAttr = .{ .send_cq = cq, .recv_cq = cq, .cap = .{ .max_send_wr = send_depth, .max_recv_wr = 1, .max_send_sge = 1, .max_recv_sge = 1, .max_inline_data = 16 }, .qp_type = abi.qpt_rc };
-        const qp = api.ibv_create_qp(pd, &init) orelse return error.VerbsFailed;
+        var init: abi.QpInitAttr = undefined;
+        var size = @max(16, inline_limit);
+        const qp = while (true) {
+            init = .{ .send_cq = cq, .recv_cq = cq, .cap = .{ .max_send_wr = send_depth, .max_recv_wr = 1, .max_send_sge = 1, .max_recv_sge = 1, .max_inline_data = size }, .qp_type = abi.qpt_rc };
+            if (api.ibv_create_qp(pd, &init)) |q| break q;
+            size = nextInline(size) orelse return error.VerbsFailed;
+        };
         errdefer _ = api.ibv_destroy_qp(qp);
         if (!inlineFits(init.cap)) {
             log.warn("tp roce: {s}'s QP sends {d} B inline, the flag post needs {d}; refusing to start", .{ name, init.cap.max_inline_data, flag_bytes });
@@ -248,7 +269,9 @@ pub const VerbsWire = struct {
         }
         var a: abi.QpAttr = .{ .qp_state = abi.qps_init, .port_num = 1, .qp_access_flags = abi.access_remote_write };
         if (api.ibv_modify_qp(qp, &a, abi.mask.state | abi.mask.pkey_index | abi.mask.port | abi.mask.access_flags) != 0) return error.VerbsFailed;
-        w.hcas[w.n_hca] = .{ .ctx = ctx, .pd = pd, .mr = mr, .cq = cq, .qp = qp, .gid_index = gi, .gid = gid.raw, .mtu = @intCast(port.active_mtu), .lid = port.lid };
+        const accepted = @min(inline_limit, init.cap.max_inline_data);
+        if (inline_limit != 0) log.info("tp roce: {s} data inline up to {d} bytes", .{ name, accepted });
+        w.hcas[w.n_hca] = .{ .inline_limit = accepted, .ctx = ctx, .pd = pd, .mr = mr, .cq = cq, .qp = qp, .gid_index = gi, .gid = gid.raw, .mtu = @intCast(port.active_mtu), .lid = port.lid };
         w.n_hca += 1;
         log.info("[tensorfold] tp roce: {s} GID {d} ({d}.{d}.{d}.{d}), MTU enum {d}", .{ name, gi, gid.raw[12], gid.raw[13], gid.raw[14], gid.raw[15], port.active_mtu });
     }
@@ -387,8 +410,9 @@ pub const VerbsWire = struct {
             while (h.outstanding >= ring_len) try w.reapHca(h);
             var flag_sge: abi.Sge = .{ .addr = @intFromPtr(&seq_copy), .length = 4, .lkey = 0 };
             var flag_wr: abi.SendWr = .{ .wr_id = seq, .sg_list = @ptrCast(&flag_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = abi.send_signaled | abi.send_inline, .remote_addr = w.peer_region + s.flag, .rkey = w.peer_rkey[i] };
-            var data_sge: abi.Sge = .{ .addr = @intFromPtr(w.region.ptr) + s.local, .length = s.len, .lkey = h.mr.lkey };
-            var data_wr: abi.SendWr = .{ .wr_id = seq, .next = &flag_wr, .sg_list = @ptrCast(&data_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = 0, .remote_addr = w.peer_region + s.remote, .rkey = w.peer_rkey[i] };
+            const small = s.len > 0 and s.len <= h.inline_limit;
+            var data_sge: abi.Sge = .{ .addr = @intFromPtr(w.region.ptr) + s.local, .length = s.len, .lkey = if (small) 0 else h.mr.lkey };
+            var data_wr: abi.SendWr = .{ .wr_id = seq, .next = &flag_wr, .sg_list = @ptrCast(&data_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = if (small) abi.send_inline else 0, .remote_addr = w.peer_region + s.remote, .rkey = w.peer_rkey[i] };
             var bad: ?*abi.SendWr = null;
             const first: *abi.SendWr = if (s.len > 0) &data_wr else &flag_wr;
             if (h.ctx.ops.post_send(h.qp, first, &bad) != 0) return error.PostFailed;
