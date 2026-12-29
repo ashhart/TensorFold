@@ -49,6 +49,7 @@ pub fn parse(
     var skipped: Keys = .empty;
     defer skipped.deinit(arena);
     var user_metadata: ?std.json.Value = null;
+    var layout_error: ?error{ BadSafetensors, UnsupportedDType, RankTooHigh } = null;
     while (true) {
         const key_tok = try scanner.nextAllocMax(arena, .alloc_if_needed, st.max_header_bytes);
         const key = switch (key_tok) {
@@ -57,7 +58,9 @@ pub fn parse(
             else => return error.BadSafetensors,
         };
         if (out.contains(key) or skipped.contains(key)) return error.DuplicateField;
-        if (std.mem.eql(u8, key, "__metadata__")) {
+        if (layout_error != null) {
+            try skipValue(arena, &scanner);
+        } else if (std.mem.eql(u8, key, "__metadata__")) {
             if (keep_metadata) {
                 user_metadata = try std.json.Value.jsonParse(arena, &scanner, .{
                     .max_value_len = st.max_header_bytes,
@@ -66,13 +69,23 @@ pub fn parse(
             } else try skipValue(arena, &scanner);
         } else if (!matchesPrefixes(key, options.prefixes)) {
             try skipValue(arena, &scanner);
-        } else if (try parseEntry(arena, &scanner, data_len, options)) |entry| {
-            try out.put(arena, key, entry);
-            continue;
+        } else {
+            const entry = parseEntry(arena, &scanner, data_len, options) catch |err| switch (err) {
+                error.BadSafetensors, error.UnsupportedDType, error.RankTooHigh => |e| entry: {
+                    layout_error = e;
+                    break :entry null;
+                },
+                else => return err,
+            };
+            if (entry) |e| {
+                try out.put(arena, key, e);
+                continue;
+            }
         }
         try skipped.put(arena, key, {});
     }
     if ((try scanner.next()) != .end_of_document) return error.BadSafetensors;
+    if (layout_error) |err| return err;
     try validateNoOverlap(arena, out.values());
     return .{ .names = out, .user_metadata = user_metadata };
 }
@@ -136,7 +149,12 @@ fn parseEntry(
     data_len: usize,
     options: st.ParseOptions,
 ) !?st.Entry {
-    if ((try scanner.next()) != .object_begin) return error.BadSafetensors;
+    // Consume the complete value before returning a layout error.
+    if ((try scanner.peekNextTokenType()) != .object_begin) {
+        try skipValue(arena, scanner);
+        return error.BadSafetensors;
+    }
+    _ = try scanner.next();
     var dtype_state: DtypeState = .missing;
     var shape_state: ShapeState = .missing;
     var offsets_state: OffsetsState = .missing;
@@ -148,7 +166,7 @@ fn parseEntry(
         const fk = switch (fk_tok) {
             .object_end => break,
             .string, .allocated_string => |s| s,
-            else => return error.BadSafetensors,
+            else => return error.SyntaxError,
         };
         if (std.mem.eql(u8, fk, "dtype")) {
             if (dtype_state != .missing) return error.DuplicateField;
