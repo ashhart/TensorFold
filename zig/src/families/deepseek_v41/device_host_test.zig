@@ -108,16 +108,12 @@ test "plain_linear TP sharding: shards wide contiguous decode projections on 64-
     try t.expect(fg.plainShardPlan(2, 0, 16, 25600, 6144, 25664) == null);
     try t.expect(fg.plainShardPlan(3, 0, 16, 25600, 6144, 25600) == null);
     try t.expect(fg.plainShardPlan(2, 2, 16, 25600, 6144, 25600) == null);
-    // plainShardCols / plainShardScratchBytes stay 0 unless an Engram layer actually has float (width 0) wkv.
+    // plainShardCols / plainShardScratchBytes work at bootSetup before f.engram is attached, and stay 0 for EXL3.
     const blk = @import("block.zig");
-    const eh = @import("engram_host.zig");
     const cfg: @import("config.zig").Config = .{};
     var widths: blk.Widths = .{};
     defer widths.dense.deinit(t.allocator);
     try widths.dense.put(t.allocator, "L1.engram.wkv", 10);
-    const layers = [_]u32{1};
-    var host: eh.Host = undefined;
-    host.layer_ids = &layers;
     const Mock = struct {
         fn rank(_: *anyopaque) u32 {
             return 0;
@@ -130,7 +126,7 @@ test "plain_linear TP sharding: shards wide contiguous decode projections on 64-
     var f: @import("forward.zig").Forward = undefined;
     f.cfg = &cfg;
     f.widths = &widths;
-    f.engram = &host;
+    f.engram = null;
     f.comm = .{ .ptr = &dummy, .vtable = &.{
         .kind = .nccl,
         .rank = Mock.rank,
