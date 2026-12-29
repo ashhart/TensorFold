@@ -3,6 +3,8 @@ const std = @import("std");
 
 pub const Result = c_int;
 pub const Device = c_int;
+pub const DeviceProperties = *const fn (*anyopaque, Device) callconv(.c) Result;
+pub const device_properties_symbol = "hipGetDevicePropertiesR0600";
 pub const DevicePtr = ?*anyopaque;
 pub const Context = ?*opaque {};
 pub const Stream = ?*opaque {};

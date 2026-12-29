@@ -47,7 +47,7 @@ pub fn options(b: *std.Build) Options {
 }
 const hip_tools = @import("hip_tools.zig");
 pub const loaderTests = hip_tools.loaderTests;
-pub const headerTests = hip_tools.headerTests;
+pub const alwaysHostTests = hip_tools.alwaysHostTests;
 /// hip-host-test (part of `test`), hip-gpu-build and hip-gpu-test, hip-affine-build and hip-affine-test.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, test_step: *std.Build.Step, o: Options) void {
     const hip_fixtures = b.addOptions();
@@ -79,6 +79,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(&run_hip_tests.step);
     const hip_host = b.step("hip-host-test", "HIP admission tests without GPU work");
     hip_host.dependOn(&run_hip_tests.step);
+    hip_host.dependOn(&b.top_level_steps.get("test-hip-runtime-host").?.step);
     const flags_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_flags_host.zig"), .target = b.graph.host }) });
     hip_host.dependOn(&b.addRunArtifact(flags_test).step);
     const dtype = b.createModule(.{ .root_source_file = b.path("zig/hip_gfx942_contract_host.zig"), .target = b.graph.host, .link_libc = true });
