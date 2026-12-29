@@ -112,3 +112,109 @@ test "GGUF attention: every weight and output bit is the serial loop's, across r
         }
     };
 }
+
+test "GGUF attention: strided grouped heads and vector lane boundaries match the serial loop" {
+    const t = std.testing;
+    const gpa = t.allocator;
+    const modes = [_]enum { equal_cancel, dominant, random }{ .equal_cancel, .dominant, .random };
+    const H = struct {
+        fn run(alloc: std.mem.Allocator, columns: usize, rows: usize, stride: usize, offset: usize, mode: @TypeOf(modes[0]), seed: u64) !void {
+            const span = (rows - 1) * stride + columns;
+            const edge = 4;
+            const keys_buf = try alloc.alloc(f32, offset + span + edge);
+            defer alloc.free(keys_buf);
+            const values_buf = try alloc.alloc(f32, offset + span + edge);
+            defer alloc.free(values_buf);
+            @memset(keys_buf, std.math.nan(f32));
+            @memset(values_buf, std.math.nan(f32));
+            const keys = keys_buf[offset..][0..span];
+            const values = values_buf[offset..][0..span];
+            const q = try alloc.alloc(f32, columns);
+            defer alloc.free(q);
+            var prng = std.Random.DefaultPrng.init(seed);
+            const rng = prng.random();
+            for (q, 0..) |*v, d| v.* = switch (mode) {
+                .equal_cancel => 1.0,
+                .dominant => 1.0 + @as(f32, @floatFromInt((d * 7) % 5)) * 0.125,
+                .random => rng.floatNorm(f32) * 0.25,
+            };
+            for (0..rows) |r| for (0..columns) |d| {
+                const at = r * stride + d;
+                keys[at] = switch (mode) {
+                    .equal_cancel => 0.5 + @as(f32, @floatFromInt((d * 13) % 7)) * 0.125,
+                    .dominant => if (r + 1 == rows) 1.0 + @as(f32, @floatFromInt(d % 5)) * 0.25 else 0.0,
+                    .random => rng.floatNorm(f32) * 0.5,
+                };
+                values[at] = switch (mode) {
+                    .equal_cancel => (if ((r + d) % 2 == 0) @as(f32, 1048576.0) else -@as(f32, 1048576.0)) +
+                        (rng.float(f32) - 0.5) * 0.5 + @as(f32, @floatFromInt(d)) * 1e-3,
+                    .dominant => if (r + 1 == rows) @as(f32, @floatFromInt(d + 1)) * 0.25 else @as(f32, @floatFromInt(d % 3)) * 1.0e6 * (if (r % 2 == 0) @as(f32, 1) else -@as(f32, 1)),
+                    .random => rng.floatNorm(f32) * (if ((r + d) % 3 == 0) @as(f32, 1.0e6) else 1.0e-2),
+                };
+            };
+            const scale = 1.0 / @sqrt(@as(f64, @floatFromInt(columns)));
+            const score_sentinel: u64 = @bitCast(@as(f64, -7.25));
+            const out_sentinel: u32 = @bitCast(@as(f32, -3.5));
+            const sbuf = try alloc.alloc(f64, rows + 2 * edge);
+            defer alloc.free(sbuf);
+            const obuf = try alloc.alloc(f32, columns + 2 * edge);
+            defer alloc.free(obuf);
+            for (sbuf) |*v| v.* = @bitCast(score_sentinel);
+            for (obuf) |*v| v.* = @bitCast(out_sentinel);
+            const scores = sbuf[edge..][0..rows];
+            const out = obuf[edge..][0..columns];
+            attend(q, keys, values, stride, scale, scores, out);
+            for (sbuf[0..edge], sbuf[edge + rows ..]) |g1, g2| {
+                try t.expectEqual(score_sentinel, @as(u64, @bitCast(g1)));
+                try t.expectEqual(score_sentinel, @as(u64, @bitCast(g2)));
+            }
+            for (obuf[0..edge], obuf[edge + columns ..]) |g1, g2| {
+                try t.expectEqual(out_sentinel, @as(u32, @bitCast(g1)));
+                try t.expectEqual(out_sentinel, @as(u32, @bitCast(g2)));
+            }
+            const want_scores = try alloc.alloc(f64, rows);
+            defer alloc.free(want_scores);
+            const want_out = try alloc.alloc(f32, columns);
+            defer alloc.free(want_out);
+            var max_score: f64 = -std.math.inf(f64);
+            for (want_scores, 0..) |*w, r| {
+                var dot: f64 = 0.0;
+                for (q, 0..) |qv, d| dot += @as(f64, qv) * @as(f64, keys[r * stride + d]);
+                w.* = dot * scale;
+                if (w.* > max_score) max_score = w.*;
+            }
+            var sum_exp: f64 = 0.0;
+            for (want_scores) |*w| {
+                w.* = @exp(w.* - max_score);
+                sum_exp += w.*;
+            }
+            for (want_scores) |*w| w.* /= sum_exp;
+            for (scores, want_scores, 0..) |g, w, r| {
+                if (@as(u64, @bitCast(g)) != @as(u64, @bitCast(w))) {
+                    std.debug.print("GGUF attention score mismatch columns={d} rows={d} stride={d} offset={d} mode={s} seed=0x{x} row={d} got=0x{x} want=0x{x}\n", .{ columns, rows, stride, offset, @tagName(mode), seed, r, @as(u64, @bitCast(g)), @as(u64, @bitCast(w)) });
+                    return error.TestUnexpectedResult;
+                }
+            }
+            for (0..columns) |d| {
+                var acc: f64 = 0.0;
+                for (want_scores, 0..) |w, r| acc += w * @as(f64, values[r * stride + d]);
+                want_out[d] = @floatCast(acc);
+            }
+            for (out, want_out, 0..) |g, w, d| {
+                if (@as(u32, @bitCast(g)) != @as(u32, @bitCast(w))) {
+                    std.debug.print("GGUF attention output mismatch columns={d} rows={d} stride={d} offset={d} mode={s} seed=0x{x} column={d} got=0x{x} want=0x{x}\n", .{ columns, rows, stride, offset, @tagName(mode), seed, d, @as(u32, @bitCast(g)), @as(u32, @bitCast(w)) });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+    };
+    var seed: u64 = 0x5eed_a77e;
+    for ([_]usize{ 15, 16, 17, 31, 32, 33, 128 }) |columns| for ([_]usize{ 7, 8, 9, 15, 16, 17 }) |rows| for (modes) |mode| {
+        seed +%= 0x9e3779b97f4a7c15;
+        try H.run(gpa, columns, rows, columns + 3, 0, mode, seed);
+    };
+    for ([_]usize{ 7, 8, 9, 15, 16, 17 }) |rows| for ([_]usize{ 0, 2 }) |head| for (modes) |mode| {
+        seed +%= 0x9e3779b97f4a7c15;
+        try H.run(gpa, 128, rows, 3 * 128, head * 128, mode, seed);
+    };
+}
