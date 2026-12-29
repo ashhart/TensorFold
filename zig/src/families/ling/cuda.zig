@@ -35,6 +35,7 @@ test {
     _ = @import("tp.zig");
     _ = @import("state.zig");
     _ = @import("engine.zig");
+    _ = @import("engine_test.zig");
     _ = @import("weights_cut.zig");
     _ = @import("weights_size.zig");
     _ = @import("weights_bias_test.zig");
