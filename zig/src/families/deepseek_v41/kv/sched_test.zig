@@ -478,3 +478,94 @@ test "the round planner decides as the reference batcher: admissions, waits, pie
     seen.rows_down = c.rows_down;
     try testing.expect(seen.damaged == 1 and seen.pool_waits > 0 and seen.mem_waits > 0 and seen.long_waits > 0 and seen.rows_down > 0 and seen.snapshots >= 8);
 }
+
+test "oldest share also uses the unclaimed part of a round after short requests" {
+    var p = sched.Planner.init(std.testing.allocator, .{ .rows = 1024, .oldest_pct = 25 });
+    defer p.deinit();
+    var out: std.ArrayList(sched.Piece) = .empty;
+    defer out.deinit(p.gpa);
+    var finals: std.ArrayList(usize) = .empty;
+    defer finals.deinit(p.gpa);
+    try p.seqs.append(p.gpa, .{ .key = 1, .n = 206770, .submitted = 1, .done = 0, .save_at = null });
+    try p.seqs.append(p.gpa, .{ .key = 2, .n = 17, .submitted = 2, .done = 0, .save_at = null });
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqualSlices(usize, &.{2}, finals.items);
+    try std.testing.expectEqual(@as(u64, 1008), p.seqs.items[0].done);
+    try std.testing.expectEqual(@as(usize, 2), out.items.len);
+    p.ended(2);
+    try p.seqs.append(p.gpa, .{ .key = 3, .n = 30000, .submitted = 3, .done = 0, .save_at = null });
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqualSlices(sched.Piece, &.{
+        .{ .key = 3, .start = 0, .end = 768, .save = false },
+        .{ .key = 1, .start = 1008, .end = 1264, .save = false },
+    }, out.items);
+}
+
+test "an admitted long prompt keeps making progress beside a rolling set of shorter turns" {
+    const t = std.testing;
+    for ([_]u64{ 0, 25 }) |pct| {
+        var p = sched.Planner.init(t.allocator, .{ .oldest_pct = pct, .rows = 1024 });
+        defer p.deinit();
+        var out: std.ArrayList(sched.Piece) = .empty;
+        defer out.deinit(p.gpa);
+        var finals: std.ArrayList(usize) = .empty;
+        defer finals.deinit(p.gpa);
+        try p.seqs.append(p.gpa, .{ .key = 1, .n = 206770, .submitted = 1, .done = 0, .save_at = null });
+        var next: usize = 2;
+        var finished: usize = 0;
+        var turn: usize = 0;
+        while (turn < 808 and !p.seqs.items[0].decoding) : (turn += 1) {
+            while (p.seqs.items.len < 4) : (next += 1) {
+                try p.seqs.append(p.gpa, .{ .key = next, .n = 16385, .submitted = @floatFromInt(next), .done = 0, .save_at = null });
+            }
+            const before = p.seqs.items[0].done;
+            try p.plan(null, &out, &finals);
+            const after = p.seqs.items[0].done;
+            if (pct == 0) try t.expectEqual(before, after) else try t.expect(after - before >= 256 or after == 206769);
+            for (finals.items) |k| if (k != 1) {
+                p.ended(k);
+                finished += 1;
+            };
+            p.after(0.25, 0);
+        }
+        try t.expect(finished > 30);
+        try t.expectEqual(@as(u64, if (pct == 0) 0 else 206769), p.seqs.items[0].done);
+    }
+}
+
+test "oldest reservation respects save points and decode fairness" {
+    var p = sched.Planner.init(std.testing.allocator, .{ .rows = 512, .oldest_pct = 25 });
+    defer p.deinit();
+    var out: std.ArrayList(sched.Piece) = .empty;
+    defer out.deinit(p.gpa);
+    var finals: std.ArrayList(usize) = .empty;
+    defer finals.deinit(p.gpa);
+    try p.seqs.append(p.gpa, .{ .key = 1, .n = 206770, .submitted = 1, .done = 0, .save_at = 176 });
+    try p.seqs.append(p.gpa, .{ .key = 2, .n = 30000, .submitted = 2, .done = 0, .save_at = null });
+    try p.seqs.append(p.gpa, .{ .key = 3, .n = 9, .submitted = 3, .done = 8, .save_at = null, .decoding = true });
+    p.seqs.items[0].save_at = 48;
+    p.fair.rounds = 0;
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+    p.after(0.125, 0.01);
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+    p.after(0, 0.25);
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqualSlices(sched.Piece, &.{
+        .{ .key = 2, .start = 0, .end = 464, .save = false },
+        .{ .key = 1, .start = 0, .end = 48, .save = true },
+    }, out.items);
+    p.seqs.items[0].save_at = 176;
+    p.after(0.125, 0.25);
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqualSlices(sched.Piece, &.{
+        .{ .key = 2, .start = 464, .end = 848, .save = false },
+        .{ .key = 1, .start = 48, .end = 176, .save = true },
+    }, out.items);
+    try std.testing.expectEqual(null, p.seqs.items[0].save_at);
+    p.ended(1);
+    p.after(0.125, 0.25);
+    try p.plan(null, &out, &finals);
+    try std.testing.expectEqualSlices(sched.Piece, &.{.{ .key = 2, .start = 848, .end = 1360, .save = false }}, out.items);
+}

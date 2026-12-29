@@ -182,6 +182,7 @@ pub const Floor = struct {
 };
 
 pub const Settings = struct {
+    oldest_pct: u64 = 0,
     rows: u64 = 2048, // TF_DSV41_PREFILL_ROWS: rows of prompt a round (the forward's segment)
     short: u64 = 512, // TF_DSV41_BATCH_SHORT: prompts with at most this many tokens left go every round
     share: f64 = 0.5, // TF_DSV41_PREFILL_SHARE
@@ -196,6 +197,7 @@ pub const Settings = struct {
     pub fn fromEnv() !Settings {
         var s: Settings = .{};
         if (try envInt("TF_DSV41_PREFILL_ROWS")) |v| s.rows = v;
+        if (try envInt("TF_DSV41_PREFILL_OLDEST_PCT")) |v| s.oldest_pct = v;
         if (try envInt("TF_DSV41_BATCH_SHORT")) |v| s.short = v;
         if (try envFloat("TF_DSV41_PREFILL_SHARE")) |v| s.share = v;
         if (try envInt("TF_DSV41_LONG_PROMPT")) |v| s.long_prompt = v;
@@ -485,11 +487,11 @@ pub const Planner = struct {
                 return la < lb or (la == lb and a.submitted < b.submitted);
             }
         }.less);
+        var share = @import("prefill_share.zig").reserve(waiting.items, p.s, allow, budget);
         for (waiting.items) |x| {
             const left = x.n - 1 - x.done;
             if (budget == 0 or (left > p.s.short and !allow)) continue;
-            const target = if (x.save_at) |s| (if (x.done < s) s else x.n - 1) else x.n - 1;
-            const end = pieceEnd(x.done, target, budget, grid);
+            const end = share.end(x, budget) orelse continue;
             const save = x.save_at != null and end == x.save_at.?;
             try out.append(p.gpa, .{ .key = x.key, .start = x.done, .end = end, .save = save, .run = !x.damaged });
             // a piece is at least one grid step and may overrun the budget: saturating to 0 ends the round
