@@ -30,6 +30,7 @@ pub const Config = struct {
     vocab: u32 = 154880,
     head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3/TFQ, whose matrices split at 128 columns
     exl3_mul1: bool = false, // all-mul1 projections, kept separate from the routed-only mcg checkpoints
+    fitq: bool = false, // FITQ 2.0 on the EXL3 kernels: exl3 and exl3_mul1 are set too
     exl3: bool = false, // EXL3 routed experts; mul1 additionally stores non-expert projections packed
     oproj: bool = false, // o_proj from cuda_oproj.zig's shards beside the checkpoint
     tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
@@ -229,6 +230,12 @@ fn readActivation(root: std.json.ObjectMap, t: std.json.ObjectMap, allow_f32: bo
 /// `tensorfold_activation_dtype` in text_config or at the top level: absent or bfloat16, else refused by name.
 pub fn activation(root: std.json.ObjectMap, t: std.json.ObjectMap) !void {
     _ = try readActivation(root, t, false);
+}
+
+/// Whether a quantization_config is FITQ's.
+pub fn isFitq(q: ?std.json.ObjectMap) bool {
+    const m = (q orelse return false).get("quant_method") orelse return false;
+    return m == .string and std.mem.eql(u8, m.string, "fitq");
 }
 
 /// quantization_config at the top level, else text_config's: where and in what order cuda_exl3.zig's `block` reads it.

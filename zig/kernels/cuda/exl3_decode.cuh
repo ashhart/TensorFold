@@ -6,15 +6,38 @@
 #include <cstdint>
 #include <cuda_fp16.h>
 #include "common/qmm_frag.cuh"
+#include "fitq2_lane.cuh"
 
 namespace tf_exl3 {
 
 enum Codebook : int { CB_3INST = 0, CB_MCG = 1, CB_MUL1 = 2 };
 
+// A K2 over FITQ is a FITQ 2.0 code of (K2 - FITQ) / 2 bits: the same tiles and products, its own words and values.
+constexpr int FITQ = 64;
+template <int K2> struct FitqOf {};
+template <> struct FitqOf<FITQ + 4> { using C = tf_fitq2::Fq2; };
+template <> struct FitqOf<FITQ + 5> { using C = tf_fitq2::Fq2p5; };
+template <> struct FitqOf<FITQ + 6> { using C = tf_fitq2::Fq3; };
+template <> struct FitqOf<FITQ + 7> { using C = tf_fitq2::Fq3p5; };
+template <> struct FitqOf<FITQ + 8> { using C = tf_fitq2::Fq4; };
+template <> struct FitqOf<FITQ + 9> { using C = tf_fitq2::Fq4p5; };
+template <> struct FitqOf<FITQ + 10> { using C = tf_fitq2::Fq5; };
+template <> struct FitqOf<FITQ + 12> { using C = tf_fitq2::Fq6; };
+template <> struct FitqOf<FITQ + 16> { using C = tf_fitq2::Plain8; };
+
+// A FITQ expert's entry in its width table: the code, then the 128-blocks of the split axis this rank holds of it.
+__host__ __device__ constexpr int blocks_held(int entry) { return entry >> 8; }
+
+// Where lane t of a row's four finds its two pairs of a k step's 16 inputs: the mma's own order, or FITQ's.
+template <int K2>
+__host__ __device__ constexpr int input_at(int t) { return K2 > FITQ ? tf_fitq2::INPUT_STEP * t : 2 * t; }
+template <int K2>
+__host__ __device__ constexpr int input_pair() { return K2 > FITQ ? tf_fitq2::INPUT_PAIR : 8; }
+
 // 32-bit words of a tile: 256 values of K2 / 2 bits.
 template <int K2>
 __host__ __device__ constexpr int tile_words() {
-    return 4 * K2;
+    return 4 * (K2 > FITQ ? K2 - FITQ : K2);
 }
 
 // E(p): one past the last stream bit of value p's 16-bit window (exl3_format.zig's streamEnds).
@@ -26,6 +49,7 @@ __host__ __device__ constexpr int stream_end(int p) {
 // Words a lane reads for its 8 values: the most any lane's windows span (2, or 3 for 3.5 bits and 5 to 8 bits).
 template <int K2>
 __host__ __device__ constexpr int lane_words() {
+    if constexpr (K2 > FITQ) return tf_fitq2::lane_words<typename FitqOf<K2>::C>();
     int most = 0;
     for (int l = 0; l < 32; ++l) {
         const int first = (stream_end<K2>(8 * l) - 16 + 128 * K2) % 32;
@@ -46,6 +70,11 @@ __device__ __forceinline__ void lane_start(int lane, int& word, int& offset) {
 // This lane's words of a tile (tile: the tile's first 32-bit word; global or shared memory).
 template <int K2>
 __device__ __forceinline__ void load_lane_words(const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+    if constexpr (K2 > FITQ) {
+#pragma unroll
+        for (int i = 0; i < lane_words<K2>(); ++i) w[i] = tile[tf_fitq2::word_at<typename FitqOf<K2>::C>(lane, i)];
+        return;
+    }
     int word, offset;
     lane_start<K2>(lane, word, offset);
 #pragma unroll
@@ -58,6 +87,16 @@ __device__ __forceinline__ uint32_t ldg_stream_u32(const uint32_t* p) { return t
 // The same from global memory through the read-only cache.
 template <int K2>
 __device__ __forceinline__ void ldg_lane_words(const uint32_t* tile, int lane, uint32_t (&w)[lane_words<K2>()]) {
+    if constexpr (K2 > FITQ) {
+        using C = typename FitqOf<K2>::C;
+        if constexpr (C::PLAIN) {
+#pragma unroll
+            for (int i = 0; i < lane_words<K2>(); ++i) w[i] = ldg_stream_u32(tile + tf_fitq2::word_at<C>(lane, i));
+        } else {
+            tf_fitq2::read_pairs<C>([&](int at) { return tf_common::ld_nc2(tile + at); }, lane, w);
+        }
+        return;
+    }
     int word, offset;
     lane_start<K2>(lane, word, offset);
 #pragma unroll
@@ -118,12 +157,16 @@ __device__ __forceinline__ uint32_t decode2(uint32_t s0, uint32_t s1) {
 template <int K2, int CB>
 __device__ __forceinline__ void decode_lane(const uint32_t (&w)[lane_words<K2>()], int lane, uint32_t (&b0)[2],
                                             uint32_t (&b1)[2]) {
-    uint32_t s[8];
-    lane_states<K2>(w, lane, s);
-    b0[0] = decode2<CB>(s[0], s[1]);
-    b0[1] = decode2<CB>(s[2], s[3]);
-    b1[0] = decode2<CB>(s[4], s[5]);
-    b1[1] = decode2<CB>(s[6], s[7]);
+    if constexpr (K2 > FITQ) {
+        tf_fitq2::decode_lane<typename FitqOf<K2>::C>(w, lane, b0, b1);
+    } else {
+        uint32_t s[8];
+        lane_states<K2>(w, lane, s);
+        b0[0] = decode2<CB>(s[0], s[1]);
+        b0[1] = decode2<CB>(s[2], s[3]);
+        b1[0] = decode2<CB>(s[4], s[5]);
+        b1[1] = decode2<CB>(s[6], s[7]);
+    }
 }
 
 // Row and column in the 16x16 tile (row = k, column = n) of this lane's value j (0..7).
@@ -153,5 +196,28 @@ __device__ __forceinline__ void fwht128(float (&v)[4], int lane) {
 }
 
 constexpr float HAD_SCALE = 0.08838834764831845f;   // 1 / sqrt(128)
+
+// plain8's output step (the head): its rows are not rotated, so only * s_row.
+__device__ __forceinline__ void plain_finish(float (&v)[4], const float* scale) {
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v[j] = __fmul_rn(v[j], __ldg(scale + j));
+}
+
+// A FITQ width's unit, the FP32 its format fixes.
+template <int K2>
+__host__ __device__ constexpr float fitq_unit() {
+    return K2 == FITQ + 4 ? 0x1.00806p-3f : K2 == FITQ + 5 ? 0x1.0ac2f4p-3f : K2 == FITQ + 8 ? 0x1.ec559ep-4f : 0x1.22cc3p-5f;
+}
+
+// FITQ's output step for 4 sums: (sum * unit) * |s_row|, the reader's order, never fused; H / sqrt(128); s_row's sign.
+__device__ __forceinline__ void fitq_finish(float (&v)[4], int lane, const float* scale, float unit) {
+    float s[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v[j] = __fmul_rn(__fmul_rn(v[j], unit), fabsf(s[j] = __ldg(scale + j)));
+    fwht128(v, lane);
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+        v[j] = __fmul_rn(__int_as_float(__float_as_int(HAD_SCALE) | (__float_as_int(s[j]) & 0x80000000)), v[j]);
+}
 
 }  // namespace tf_exl3

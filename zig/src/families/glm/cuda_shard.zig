@@ -58,6 +58,11 @@ pub const Share = struct {
         return span(decls(c).moe, c.moe_inter, (s.rank + i) % s.world, s.world);
     }
 
+    /// Expert `e` of layer `i`'s rows where each has its own cut (FITQ): the larger parts go round by expert.
+    pub fn moeExpert(s: Share, c: *const Config, i: usize, e: usize) !Span {
+        return span(decls(c).moe, c.moe_inter, (s.rank + i + e) % s.world, s.world);
+    }
+
     /// The most routed expert rows a layer gives this rank (its buffers' width).
     pub fn moeMost(s: Share, c: *const Config) usize {
         var most = s.moe.len();
@@ -112,7 +117,7 @@ pub fn withDsaColumns(c: *const Config, first: usize, total: usize, world: usize
 pub const Decls = struct { kda: shard.Decl, mla: shard.Decl, dense: shard.Decl, moe: shard.Decl, shared: shard.Decl, vocab: shard.Decl };
 
 pub fn decls(c: *const Config) Decls {
-    const u: usize = if (c.tfq_align) 128 else unit;
+    const u: usize = if (c.tfq_align or c.fitq) 128 else unit;
     return .{
         .kda = .{ .kind = .column, .unit = 1 },
         .mla = .{ .kind = .column, .unit = 1 },

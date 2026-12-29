@@ -88,6 +88,7 @@ pub const Sets = struct {
     exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
     exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
     exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
+    fitq2: *@import("contract_fitq2.zig").Set,
     ling: *@import("contract_ling.zig").Set,
     vonly: *@import("contract_window_vonly.zig").Set,
     nemochonk_exl3: *@import("contract_nemochonk_exl3.zig").Set,
@@ -288,6 +289,8 @@ pub const Sets = struct {
         errdefer exl3_mul1_k8.deinit();
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         errdefer exl3_mul1_prompt.deinit();
+        const fitq2 = try @import("contract_fitq2.zig").Set.init(gpu, s, a, list);
+        errdefer fitq2.deinit();
         const ling, const vonly = try initPair(
             @import("contract_ling.zig").Set,
             @import("contract_window_vonly.zig").Set,
@@ -389,6 +392,7 @@ pub const Sets = struct {
             .exl3_mul1_k8 = exl3_mul1_k8,
             .exl3_mul1_rot = exl3_mul1_rot,
             .exl3_mul1_prompt = exl3_mul1_prompt,
+            .fitq2 = fitq2,
             .flashnext_scale_idx = flashnext_scale_idx,
             .ling = ling,
             .nemochonk_exl3 = nemochonk_exl3,
@@ -407,6 +411,7 @@ pub const Sets = struct {
         sets.nemochonk_exl3.deinit();
         sets.sioq_v098.deinit();
         sets.exl3_mul1_prompt.deinit();
+        sets.fitq2.deinit();
         sets.exl3_mul1_rot.deinit();
         sets.exl3_mul1_k8.deinit();
         sets.qmmf_quarter.deinit();
