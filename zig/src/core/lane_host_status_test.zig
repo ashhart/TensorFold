@@ -135,12 +135,13 @@ fn countedAtFinish(stepped: bool) !void {
     first.engine = host.engine();
     var second: Watch = .{};
     second.engine = host.engine();
-    const quick: Request = .{ .prompt = &short_prompt, .max_tokens = 1 };
+    const quick: Request = .{ .prompt = &short_prompt, .max_tokens = 40 };
     const long: Request = .{ .prompt = &short_prompt, .max_tokens = 100000 };
     try second.engine.submit(1, &long, .{ .ctx = &second, .event = Watch.event });
     try first.engine.submit(2, &quick, .{ .ctx = &first, .event = Watch.event });
     try std.testing.expectEqual(Reason.length, first.wait());
     try std.testing.expectEqual(@as(usize, 1), first.running_at_finish); // only the long one
+    try std.testing.expectEqual(@as(usize, 1), first.streams_at_finish);
     try std.testing.expect(!first.fill_at_finish); // the long one decodes: it fills nothing
     var status: api.Status = .{};
     second.engine.status(&status, &.{});
