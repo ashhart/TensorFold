@@ -92,6 +92,12 @@ test "serve knob readers: PF_DENSE modes, prefill rows, prefetch ahead, prefill 
     Fake.pairs = &.{ .{ "TF_DSV41_PF_DENSE", "fused" }, .{ "TF_DSV41_PF_DENSE_CFG", "3,16" } };
     const p = (try pk.pfDense(aa, testing.io, &Fake.get)).?;
     try testing.expectEqual(@as(?[2]u32, .{ 3, 16 }), p.override);
+    try testing.expect(!p.k10_wave);
+    Fake.pairs = &.{ .{ "TF_DSV41_PF_DENSE", "fused" }, .{ "TF_DSV41_PF_DENSE_K10_WAVE", "1" } };
+    const wave = (try pk.pfDense(aa, testing.io, &Fake.get)).?;
+    try testing.expectEqual([2]u32{ 5, 8 }, wave.pick(4096, 4096, 10, 2048));
+    Fake.pairs = &.{ .{ "TF_DSV41_PF_DENSE", "fused" }, .{ "TF_DSV41_PF_DENSE_K10_WAVE", "2" } };
+    try testing.expectError(error.InvalidEnvironment, pk.pfDense(aa, testing.io, &Fake.get));
     Fake.pairs = &.{.{ "TF_DSV41_PF_DENSE", "tiles" }};
     try testing.expectError(error.InvalidEnvironment, pk.pfDense(aa, testing.io, &Fake.get));
     Fake.pairs = &.{.{ "TF_DSV41_PREFILL_ROWS", "3840" }};
@@ -519,4 +525,26 @@ test "TF_DSV41_INDEX_TP_SHARD: default on for TP>1, shards streamed indexer rows
     const want_part: u64 = @intCast(h * cfg.index_topk * 4);
     try testing.expectEqual(want_part, p0.sizes.get("L.ix.sel_part").?);
     try testing.expectEqual(want_part, p1.sizes.get("L.ix.sel_part").?);
+}
+
+test "dense prefill: optional K2=10 wave fill respects explicit choices and other widths" {
+    const PF = knob_types.PfDense;
+    const tuned: PF = .{ .k10_wave = true };
+    const plain: PF = .{};
+    try testing.expectEqual([2]u32{ 5, 8 }, tuned.pick(4096, 4096, 10, 2048));
+    try testing.expectEqual([2]u32{ 5, 8 }, tuned.pick(4096, 1024, 10, 2048));
+    try testing.expectEqual([2]u32{ 4, 8 }, tuned.pick(4096, 1024, 10, 512));
+    try testing.expectEqual([2]u32{ 6, 8 }, tuned.pick(4096, 512, 10, 256));
+    try testing.expectEqual([2]u32{ 5, 8 }, tuned.pick(4096, 1024, 10, 641));
+    try testing.expectEqual([2]u32{ 4, 8 }, tuned.pick(4096, 1024, 10, 640));
+    try testing.expectEqual([2]u32{ 4, 8 }, tuned.pick(4096, 1024, 10, 321));
+    try testing.expectEqual([2]u32{ 6, 8 }, tuned.pick(4096, 1024, 10, 320));
+    for ([_]u32{ 8, 12, 16 }) |k2| {
+        try testing.expectEqual(plain.pick(4096, 1024, k2, 2048), tuned.pick(4096, 1024, k2, 2048));
+    }
+    var chosen = tuned;
+    chosen.entries = &.{.{ .k = 4096, .n = 1024, .cfg = 3, .group = 5 }};
+    try testing.expectEqual([2]u32{ 3, 5 }, chosen.pick(4096, 1024, 10, 2048));
+    chosen.override = .{ 1, 2 };
+    try testing.expectEqual([2]u32{ 1, 2 }, chosen.pick(4096, 1024, 10, 2048));
 }

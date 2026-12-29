@@ -79,6 +79,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_PF_DENSE", .scope = .dsv41, .kind = .word, .words = &.{ "off", "0", "no", "false", "fused" }, .word_values = &.{ 0, 0, 0, 0, 1 }, .fold = true, .trim = " ", .forms = "off or 0 or no or false or fused" },
             .{ .name = "TF_DSV41_GM_V2", .scope = .dsv41, .kind = .word, .words = &.{ "0", "1", "split" }, .fold = false, .trim = " \t", .forms = "0 or 1 or split" },
             .{ .name = "TF_DSV41_PF_DENSE_CFG", .scope = .dsv41, .kind = .pair, .max = 7, .trim = " ", .pair_default = 8, .forms = "configuration id 0-7, optionally followed by group 1-1024 (default 8)" },
+            .{ .name = "TF_DSV41_PF_DENSE_K10_WAVE", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
             .{ .name = "TF_DSV41_PF_OVERLAP", .scope = .dsv41, .kind = .u64, .max = 8, .trim = " ", .forms = "a whole count 0..8 (default 0)" },
             .{ .name = "TF_DSV41_MHC_SITE_ROWS", .scope = .dsv41, .kind = .u64, .min = 256, .max = 4096, .step = 16, .zero_ok = true, .trim = " ", .forms = "a whole count 0 or 256..4096, a multiple of 16 (default 0)" },
             .{ .name = "TF_DSV41_PF_TBO_GM_SMS", .scope = .dsv41, .kind = .u32, .min = 8, .max = 48, .zero_ok = true, .trim = " ", .forms = "a whole count 0 or 8..48 (default 0)" },

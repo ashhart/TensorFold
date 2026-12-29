@@ -526,6 +526,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_PF_4K_MEMORY_OK` | tool, test | other |
 | `TF_DSV41_PF_DENSE` | tool, test | other |
 | `TF_DSV41_PF_DENSE_CFG` | tool, test | other |
+| `TF_DSV41_PF_DENSE_K10_WAVE` | tool, test | other |
 | `TF_DSV41_PF_DENSE_TABLE` | tool, test | loads |
 | `TF_DSV41_PF_OVERLAP` | tool, test | other |
 | `TF_DSV41_PF_OVERLAP_SITE` | tool, test | other |

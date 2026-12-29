@@ -13,6 +13,7 @@ pub fn append(a: std.mem.Allocator, previous: []const u8, get: pk.Get) ![]const 
         .{ .name = "TF_DSV41_PF_OVERLAP", .value = try pk.pfOverlap(get) },
         .{ .name = "TF_DSV41_PF_OVERLAP_SITE", .value = @intFromBool(try pk.pfOverlapSite(get)) },
         .{ .name = "TF_DSV41_PF_TBO", .value = @intFromBool(try pk.pfTbo(get)) },
+        .{ .name = "TF_DSV41_PF_DENSE_K10_WAVE", .value = @intFromBool(try pk.k10Wave(get)) },
         .{ .name = "TF_DSV41_BRANCHES", .value = @intFromBool(branches) },
         .{ .name = "TF_DSV41_MHC_SITE_ROWS", .value = try pk.mhcSiteRows(get) },
         .{ .name = "TF_DSV41_STREAM_RB", .value = try pk.streamRb(get) },

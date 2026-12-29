@@ -786,6 +786,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_DENSE` | off or 0 or no or false or fused (case-insensitive) |
 | `TF_DSV41_GM_V2` | 0 or 1 or split |
 | `TF_DSV41_PF_DENSE_CFG` | configuration id 0-7, optionally followed by group 1-1024 (default 8) |
+| `TF_DSV41_PF_DENSE_K10_WAVE` | Set to 1 on all ranks to select EXL3 K2=10 fused prefill tiles for 48 SMs. Prefer the two-stage 128-row kernel when it fills a wave, then 64 or 32 rows for smaller shapes. Valid explicit overrides and tuning table entries take priority. Unset or 0 keeps the ordinary heuristic. |
 | `TF_DSV41_PF_OVERLAP` | a whole count 0..8 (default 0) |
 | `TF_DSV41_MHC_SITE_ROWS` | a whole count 0 or 256..4096, a multiple of 16 (default 0) |
 | `TF_DSV41_PF_TBO_GM_SMS` | a whole count 0 or 8..48 (default 0) |

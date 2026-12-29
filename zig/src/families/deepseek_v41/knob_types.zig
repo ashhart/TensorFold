@@ -12,6 +12,7 @@ pub const pfd_sms: usize = 48;
 
 /// The fused dense prefill GEMM's choices (pfdense.pick): an override, the JSON table, else the heuristic.
 pub const PfDense = struct {
+    k10_wave: bool = false,
     entries: []const Entry = &.{},
     /// TF_DSV41_PF_DENSE_CFG: (id, group) for every shape
     override: ?[2]u32 = null,
@@ -35,6 +36,14 @@ pub const PfDense = struct {
             break;
         };
         if (got) |g| if (g[0] < pfd.cfgs.len and k % (16 * pfd.cfgs[g[0]][3]) == 0) return g;
+        if (p.k10_wave and k2 == 10 and m > 0 and k > 0 and k % 128 == 0 and n > 0 and n % 128 == 0) {
+            // Largest tile that fills a wave. Config 5 uses two stages at BM=128.
+            const need = (pfd_sms - 1) / (n / 128) + 1;
+            for ([_]u32{ 5, 4 }) |cfg| {
+                if (m > (need - 1) * pfd.cfgs[cfg][0]) return .{ cfg, 8 };
+            }
+            return .{ 6, 8 };
+        }
         const h = pfd.heuristic(k, n, k2, m, pfd_sms);
         return .{ @intCast(h[0]), @intCast(h[1]) };
     }

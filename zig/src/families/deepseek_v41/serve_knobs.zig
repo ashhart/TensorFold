@@ -21,11 +21,16 @@ pub fn pfDenseFor(a: std.mem.Allocator, io: std.Io, get: Get, format: @import("c
     return pfDenseWithDefault(a, io, get, format != .release_fp8);
 }
 
+pub fn k10Wave(get: Get) !bool {
+    return @import("sys").environment.value(bool, "TF_DSV41_PF_DENSE_K10_WAVE", get("TF_DSV41_PF_DENSE_K10_WAVE"), false);
+}
+
 fn pfDenseWithDefault(a: std.mem.Allocator, io: std.Io, get: Get, default_on: bool) !?*const PfDense {
     if (!try @import("sys").environment.value(bool, "TF_DSV41_PF_DENSE", get("TF_DSV41_PF_DENSE"), default_on)) return null;
     const p = try a.create(PfDense);
     errdefer a.destroy(p);
     p.* = .{ .override = if (get("TF_DSV41_PF_DENSE_CFG")) |raw| try PfDense.parseOverride(raw) else null };
+    p.k10_wave = try k10Wave(get);
     if (try @import("sys").environment.path("TF_DSV41_PF_DENSE_TABLE", get("TF_DSV41_PF_DENSE_TABLE"))) |path| {
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch |e| {
             if (!quiet) std.log.warn("TF_DSV41_PF_DENSE_TABLE={s}: {t}", .{ path, e });
