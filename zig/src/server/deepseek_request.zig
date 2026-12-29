@@ -49,3 +49,52 @@ pub fn active(cx: *errors.Cx, value: ?json.Value, choice: ?json.Value) errors.Re
     try tools(cx, value);
     return @import("tool_specs.zig").active(cx, value, choice);
 }
+
+/// Only use after active() validates the complete tool list, even when none may be called.
+pub fn disabledPrefix(srv: anytype, body: json.Value) []const json.Value {
+    if (!srv.text.native_deepseek or !srv.config.deepseek_keep_tool_prefix) return &.{};
+    if (!@import("tool_specs.zig").choiceDisables(body.get("tool_choice"))) return &.{};
+    const offered = body.get("tools") orelse return &.{};
+    return if (offered == .array) offered.array else &.{};
+}
+
+/// Token-count routes must apply the same rendering policy as generation.
+pub fn rendered(srv: anytype, cx: *errors.Cx, body: json.Value) errors.Refused![]const json.Value {
+    const value = body.get("tools");
+    const choice = body.get("tool_choice");
+    if (!srv.text.native_deepseek or !srv.config.deepseek_keep_tool_prefix)
+        return @import("tool_specs.zig").active(cx, value, choice);
+    const selected = try active(cx, value, choice);
+    const prefix = disabledPrefix(srv, body);
+    return if (prefix.len > 0) prefix else selected;
+}
+
+/// Drop DSML envelopes from the final answer, leaving prose, code and bare non-invoke openers untouched.
+pub fn withoutCalls(a: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error![]const u8 {
+    const dsml = @import("tool_dsml.zig");
+    var result: std.ArrayList(u8) = .empty;
+    var code: @import("reply_code.zig").Scanner = .{};
+    var pos: usize = 0;
+    var scan: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, scan, '<')) |at| {
+        scan = at + 1;
+        const sp = dsml.openedBy(text[at..]) orelse continue;
+        const status = code.check(text, at, true);
+        if (status == .skip) {
+            scan = status.skip;
+            continue;
+        }
+        const open: dsml.Opener = .{ .at = at, .spelling = sp };
+        // A cutoff between invoke and the name looks like prose to the ordinary call parser.
+        const rest = @import("reply_text.zig").pyLstrip(text[at + sp.open.len ..]);
+        const cut = rest.len >= sp.invoke_open.len - " name=\"".len and std.mem.startsWith(u8, sp.invoke_open, rest);
+        if (!cut and dsml.named(text, open, at, true) == true) continue;
+        try result.appendSlice(a, text[pos..at]);
+        pos = dsml.blockEnd(text, open) orelse text.len;
+        scan = pos;
+        code.jumpTo(pos);
+    }
+    if (pos == 0) return text;
+    try result.appendSlice(a, text[pos..]);
+    return result.items;
+}

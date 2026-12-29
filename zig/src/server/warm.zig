@@ -47,8 +47,8 @@ pub const Prefix = struct {
             .prompt_cache = prompt_cache,
             .messages_ptr = @intFromPtr(input.messages.array.ptr),
             .messages_len = input.messages.array.len,
-            .tools_ptr = @intFromPtr(input.tools.ptr),
-            .tools_len = input.tools.len,
+            .tools_ptr = @intFromPtr(input.renderedTools().ptr),
+            .tools_len = input.renderedTools().len,
             .fields_ptr = fieldsPtr(input.fields),
             .thinking = thinking,
             .effort = effort,
@@ -63,7 +63,7 @@ pub const Prefix = struct {
     pub fn matches(p: Prefix, input: chat.Input, thinking: bool, effort: ?[]const u8, cx: *const errors.Cx) bool {
         if (!p.bound or p.prefill or input.prefill or input.prompt != null or input.messages != .array) return false;
         if (@intFromPtr(input.messages.array.ptr) != p.messages_ptr or input.messages.array.len != p.messages_len) return false;
-        if (@intFromPtr(input.tools.ptr) != p.tools_ptr or input.tools.len != p.tools_len) return false;
+        if (@intFromPtr(input.renderedTools().ptr) != p.tools_ptr or input.renderedTools().len != p.tools_len) return false;
         if (fieldsPtr(input.fields) != p.fields_ptr) return false;
         if (p.thinking != thinking or p.clear_thinking != cx.clear_thinking) return false;
         return optStrEq(p.effort, effort) and optStrEq(p.named_effort, cx.named_effort);
@@ -176,8 +176,8 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
     if (clips) |x| prompt = x.ids;
     if (prompt.len == 0 or (srv.info.context_window > 0 and prompt.len >= srv.info.context_window)) return;
     const no_media = can_reuse and pictures == null and clips == null;
-    const system_len = resolveSystemLen(srv, &cx, .{ .array = warm_prompt.messages }, input.tools, prompt, thinking, effort, if (no_media) cached else .{}, stats);
-    const rewind_len: u32 = if (pictures != null or clips != null) 0 else @intCast(resolveRewindLen(srv, &cx, .{ .array = warm_prompt.messages }, input.messages.array.len, input.tools, prompt, thinking, effort, if (no_media) cached else .{}, stats));
+    const system_len = resolveSystemLen(srv, &cx, .{ .array = warm_prompt.messages }, input.renderedTools(), prompt, thinking, effort, if (no_media) cached else .{}, stats);
+    const rewind_len: u32 = if (pictures != null or clips != null) 0 else @intCast(resolveRewindLen(srv, &cx, .{ .array = warm_prompt.messages }, input.messages.array.len, input.renderedTools(), prompt, thinking, effort, if (no_media) cached else .{}, stats));
     // its states count as the reply's request's: they supersede none of that turn's own until a later turn does
     p.request = .{ .prompt = prompt, .max_tokens = 0, .background = true, .born = @intCast(prompt_len), .history_len = @intCast(prompt.len), .rewind_len = rewind_len, .chunks = try srv.chunks.request(a, prompt, system_len), .decode_spans = try prompt_mod.replySpans(srv, &cx, prompt) };
     p.request.scope = input.scope; // #2349: a scoped reply is kept in its own scope's store, never the shared one
@@ -244,7 +244,7 @@ fn shared(srv: *Server, cx: *errors.Cx, input: chat.Input, message: Value, think
         list[before.len + 1] = try probe(cx.a, text, if (i == 1) call else null);
         if (i == 0) first = list;
         var reused = false;
-        out.* = try prompt_mod.renderIdsWithPrefix(srv, cx, .{ .array = list }, input.tools, thinking, effort, true, hist_rend, hist_ids, &reused);
+        out.* = try prompt_mod.renderIdsWithPrefix(srv, cx, .{ .array = list }, input.renderedTools(), thinking, effort, true, hist_rend, hist_ids, &reused);
         if (reused) if (stats) |s| {
             s.suffix_reused += 1;
         };

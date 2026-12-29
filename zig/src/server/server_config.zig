@@ -23,6 +23,7 @@ pub const Config = struct {
     zonos: @import("zonos_steer.zig").Paths = .{}, // --steer-bundle and the other ZONOS3 Mini files
     /// The served name first, then aliases, without repeats.
     model_ids: []const []const u8,
+    deepseek_keep_tool_prefix: bool = false,
     /// Ids a request may name for background priority by default (--name-priority); each is in model_ids.
     background_ids: []const []const u8 = &.{},
     default_max_tokens: i64 = 4096,

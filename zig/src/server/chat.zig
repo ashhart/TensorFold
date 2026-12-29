@@ -40,6 +40,7 @@ pub const Input = struct {
     /// Original request history for the loop guard, before template-only turns; null uses messages.
     logical_messages: ?Value = null,
     tools: []const Value = &.{},
+    prefix_tools: []const Value = &.{}, // disabled tools kept only for native DeepSeek prompt rendering
     prompt: ?Prompt = null,
     workspace: ?workspace.Request = null,
     max_tokens: ?i64 = null,
@@ -85,6 +86,10 @@ pub const Input = struct {
     /// Continue the final assistant message (continue_final_message or a Messages prefill): prefill.zig.
     prefill: bool = false,
     session_id: ?[]const u8 = null, // the body's "session_id" (session_park_live.zig)
+
+    pub fn renderedTools(input: *const Input) []const Value {
+        return if (input.prefix_tools.len > 0) input.prefix_tools else input.tools;
+    }
 
     /// The prompt rows the engine computes: ``prompt_logprobs``' alternatives, or echo's ``logprobs`` when more.
     pub fn promptRows(input: Input) ?u8 {
@@ -375,7 +380,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         if (!srv.config.clamp_max_tokens and input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
         limit = if (input.fill_room) room else @min(limit, room);
     }
-    const sys_prefix: prompt_mod.SystemPrefix = if (input.prompt != null) .{} else prompt_mod.systemPrefixRawLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
+    const sys_prefix: prompt_mod.SystemPrefix = if (input.prompt != null) .{} else prompt_mod.systemPrefixRawLen(srv, cx, input.messages, input.renderedTools(), rendered.ids, thinking, effort);
     const system_len: usize = sys_prefix.len;
     var shared: std.ArrayList(u32) = .empty;
     if (system_len > 0) for ([_]i64{ @as(i64, @intCast(system_len)) - 2048, @as(i64, @intCast(system_len)) - 512, @intCast(system_len) }) |cut| {
@@ -512,6 +517,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (gate.decision == .skip) request.chunks = try srv.chunks.starts(a, request.prompt);
     const bound = if (input.execution_witness and srv.witness != null) try witness_reply.admit(srv, a, &request, stops_opt.strings) else null;
     var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .received = received, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .ends = input.eos orelse srv.eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = if (input.prompt_only) 0 else request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .return_progress = request.return_progress, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false, .opts = @import("kept_probs.zig").opts(input.logprobs, input.kept_probs, &request) } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .loop_guard = @import("tool_loop_guard.zig").threshold(input.fields) != 0, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns, .message_starts = request.message_starts, .keep_s = request.keep_s };
+    gen.suppress_dsml = input.prefix_tools.len > 0;
     defer if (gen.incremental) |*s| s.deinit();
     gen.call_end = @import("chat_inkling2.zig").callEnd(srv, gen.required, request.structure);
     if (srv.recipients and input.prompt == null) gen.recipient = try recipient_reply.Reading.of(a, srv.text, request.prompt, input.tools, prepared.reasoning);

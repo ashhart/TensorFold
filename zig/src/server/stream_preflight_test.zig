@@ -12,6 +12,7 @@ const Conn = @import("http_conn.zig").Conn;
 
 /// Bytes as tokens; every prompt renders as "prompt" (6 tokens).
 pub const TestText = struct {
+    rendered_tools: bool = false,
     pub fn text(t: *@This()) model_text.Text {
         return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
     }
@@ -44,7 +45,9 @@ pub const TestText = struct {
         return &.{};
     }
 
-    fn render(_: *anyopaque, a: std.mem.Allocator, _: json.Value, _: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {
+    fn render(ctx: *anyopaque, a: std.mem.Allocator, _: json.Value, opts: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {
+        const t: *TestText = @ptrCast(@alignCast(ctx));
+        t.rendered_tools = opts.tools != null;
         return .{ .text = try (a.dupe(u8, "prompt")) };
     }
 
@@ -123,6 +126,9 @@ pub const CallEngine = struct {
 
 /// What the route's output saw: a whole reply's status, error code and sampling label, or a stream and its first role.
 const Seen = struct {
+    deepseek: bool = false,
+    keep_prefix: bool = false,
+    rendered_tools: bool = false,
     gone_at_open: bool = false, // the client is gone when the stream opens
     opened: bool = false,
     events: usize = 0,
@@ -131,7 +137,7 @@ const Seen = struct {
     context_code: bool = false,
     label: ?enum { exact, greedy } = null,
     preparing: i64 = 0,
-    text: [64]u8 = undefined, // the streamed delta content, or the whole reply's message content
+    text: [512]u8 = undefined, // the streamed delta content, or the whole reply's message content
     text_len: usize = 0,
     calls: usize = 0, // the tool calls the stream started, or the whole reply's tool calls
     arguments: [2048]u8 = undefined,
@@ -249,7 +255,10 @@ pub fn sendWith(engine: api.Engine, route: Route, body: []const u8, start: Seen)
 
 fn sendWithBudget(engine: api.Engine, route: Route, body: []const u8, start: Seen, default_budget: i64) !Seen {
     var text: TestText = .{};
-    var srv = try server.Server.init(std.testing.allocator, std.testing.io, engine, text.text(), .{
+    var tokenizer = text.text();
+    tokenizer.native_deepseek = start.deepseek;
+    var srv = try server.Server.init(std.testing.allocator, std.testing.io, engine, tokenizer, .{
+        .deepseek_keep_tool_prefix = start.keep_prefix,
         .served_name = "test-model",
         .model_ids = &.{"test-model"},
         .enable_thinking = false,
@@ -271,6 +280,7 @@ fn sendWithBudget(engine: api.Engine, route: Route, body: []const u8, start: See
     var seen = start;
     const own = route == .chat or route == .completions; // Messages and Responses run as their translators run them
     openai.runNamed(srv, a, seen.out(), .{ .conn = &conn }, route != .completions, chat, null, true, false, own);
+    seen.rendered_tools = text.rendered_tools;
     seen.preparing = srv.preparing.load(.acquire);
     return seen;
 }

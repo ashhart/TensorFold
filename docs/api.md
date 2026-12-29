@@ -634,7 +634,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | --- | --- | --- |
 | `messages` | Text messages, including system, developer, assistant tool calls and tool results | Both |
 | `tools` | OpenAI function tools | Both |
-| `tool_choice` | `none` hides tools from the template; `required` or a named function makes the reply call a tool | Both |
+| `tool_choice` | `none` hides tools from the template by default; `required` or a named function makes the reply call a tool | Both |
 | `parallel_tool_calls` | False returns at most one completed call; on the native server, omitting it with a named function `tool_choice` also defaults to one call unless `parallel_tool_calls: true` is sent (matches `function` only, not `custom`; `/v1/responses` still echoes `parallel_tool_calls: true` when omitted) | Both |
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | Both |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
@@ -1125,7 +1125,12 @@ other formats, it takes the place of the strict-tool grammar under `tool_choice:
 On the native server, `/v1/chat/completions` and `/v1/responses` enforce `tool_choice: "required"` and a named
 function with the engine's token grammar. Chat uses `{"type":"function","function":{"name":"lookup"}}`;
 Responses uses `{"type":"function","name":"lookup"}`. Only offered tools are allowed; an unknown name or a required
-call with no tools gets HTTP 400. `auto` remains optional, and `none` hides the tools.
+call with no tools gets HTTP 400. `auto` remains optional, and `none` hides the tools by default.
+
+With `--deepseek-keep-tool-prefix`, the native DeepSeek renderer keeps offered tool definitions in the prompt
+under `tool_choice: "none"`. This lets adjacent requests reuse the same prefix. The extra definitions count
+against the context window. The server returns no calls and removes complete DSML call envelopes and truncated
+invocations from answer text. Fenced code remains visible. Other renderers keep the default behavior.
 
 The constrained answer contains one or more complete calls and no prose outside them. Arguments follow the offered
 parameter schema. GLM uses `<arg_key>` and `<arg_value>` tags after the function name.

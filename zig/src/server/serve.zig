@@ -190,6 +190,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .voice = .{ .dir = args.voices, .default = args.default_voice, .inline_voices = args.voice.inline_voices, .manage = args.voice.manage },
         .zonos = args.zonos,
         .model_ids = ids.items,
+        .deepseek_keep_tool_prefix = args.deepseek_keep_tool_prefix,
         .background_ids = backgrounds,
         .default_max_tokens = args.max_tokens,
         .clamp_max_tokens = args.clamp_max_tokens,

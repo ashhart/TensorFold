@@ -25,6 +25,46 @@ const spellings = [_]Spelling{
 const dsml_body = "{\"model\":\"test-model\",\"max_tokens\":2000,\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]," ++
     "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\"}}}]";
 
+test "tool visibility HTTP: DeepSeek keeps a disabled tool prefix only on request and suppresses DSML" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const grammar: Spelling = .{
+        .prefix = "<｜DSML｜function_calls><｜DSML｜invoke name=\"lookup\"><｜DSML｜ parameter name=\"q\" string=\"true\">",
+        .suffix = "</｜DSML｜ parameter></｜DSML｜invoke></｜DSML｜function_calls>",
+        .unclosed = "",
+    };
+    for (spellings ++ [_]Spelling{grammar}) |sp| {
+        const complete = try std.mem.concat(a, u8, &.{ sp.prefix, "x", sp.suffix });
+        const fenced = try std.mem.concat(a, u8, &.{ "```\n", complete, "\n```" });
+        const partial = sp.prefix[0..std.mem.indexOf(u8, sp.prefix, " name=").?];
+        const bare = sp.prefix[0 .. std.mem.indexOfScalar(u8, sp.prefix, '>').? + 1];
+        const ticks = try std.mem.concat(a, u8, &.{ sp.prefix, "\n```\n", sp.suffix, "mid", complete });
+        for ([_]struct { raw: []const u8, want: []const u8 }{
+            .{ .raw = try std.mem.concat(a, u8, &.{ "first", complete, "last" }), .want = "firstlast" },
+            .{ .raw = try std.mem.concat(a, u8, &.{ "before", sp.prefix }), .want = "before" },
+            .{ .raw = fenced, .want = fenced },
+            .{ .raw = partial, .want = "" },
+            .{ .raw = bare, .want = bare },
+            .{ .raw = ticks, .want = "mid" },
+        }) |case| {
+            const tokens = try TestText.encode(undefined, a, case.raw, false);
+            for ([_]bool{ false, true }) |stream| for ([_]bool{ false, true }) |batched| {
+                var backend: CallEngine = .{ .tokens = tokens, .batched = batched };
+                const body = dsml_body ++ ",\"tool_choice\":\"none\",\"stream\":";
+                const req = if (stream) body ++ "true}" else body ++ "false}";
+                for ([_]bool{ false, true }) |native| for ([_]bool{ false, true }) |keep| {
+                    const result = try sendWith(backend.engine(), .chat, req, .{ .deepseek = native, .keep_prefix = keep });
+                    try std.testing.expect(if (stream) result.opened else result.status == 200);
+                    try std.testing.expectEqual(@as(usize, 0), result.calls);
+                    try std.testing.expectEqualStrings(if (keep and native) case.want else case.raw, result.content());
+                    try std.testing.expectEqual(keep and native, result.rendered_tools);
+                };
+            };
+        }
+    }
+}
+
 test "DSML literal calls and adjacent XML calls agree in whole and streamed consumer replies" {
     const literals = [_][]const u8{
         "<tool_call><function=lookup></function></tool_call>",

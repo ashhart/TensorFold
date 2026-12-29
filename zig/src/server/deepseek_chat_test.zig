@@ -442,3 +442,35 @@ test {
     _ = @import("deepseek_admission_test.zig");
     _ = @import("deepseek_encoding_test.zig");
 }
+
+test "DeepSeek chat: tool_choice none can keep the offered prompt ids with no calls enabled" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try fixture(a, "deepseek_v41");
+    defer tmp.deinit();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(a, t.io, tmp.path, null, a, &problem);
+    defer hf.deinit();
+    var script: Script = .{};
+    const srv = try @import("server.zig").Server.init(a, t.io, script.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false }, null);
+    defer srv.deinit();
+    const body = (try json.parseText(a,
+        \\{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"H"}],"tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}
+    )).ok;
+    var cx: @import("errors.zig").Cx = .{ .a = a };
+    const offered = try @import("tokens.zig").messageIds(srv, &cx, body);
+    try body.object.put(a, "tool_choice", .{ .string = "none" });
+    const hidden = try @import("tokens.zig").messageIds(srv, &cx, body);
+    try t.expect(!std.mem.eql(u32, offered, hidden));
+    srv.config.deepseek_keep_tool_prefix = true;
+    try t.expectEqualSlices(u32, offered, try @import("tokens.zig").messageIds(srv, &cx, body));
+    const input = try @import("openai.zig").chatInput(srv, &cx, body);
+    try t.expect(input.tools.len == 0 and input.renderedTools().len == 1);
+    var reply: Reply = .{};
+    var conn = try @import("http_conn.zig").Conn.init(a, -1, "fixture");
+    defer conn.deinit();
+    @import("openai.zig").run(srv, a, reply.out(), .{ .conn = &conn }, true, body);
+    try t.expectEqual(@as(u16, 200), reply.code);
+    try t.expectEqualSlices(u32, offered, script.seen);
+}

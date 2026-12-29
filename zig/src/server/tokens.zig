@@ -6,7 +6,6 @@ const fields = @import("fields.zig");
 const messages = @import("messages.zig");
 const images = @import("images.zig");
 const prompt = @import("prompt.zig");
-const tool_specs = @import("tool_specs.zig");
 const routes = @import("routes.zig");
 const http_body = @import("http_body.zig");
 const Server = @import("server.zig").Server;
@@ -28,7 +27,7 @@ pub fn messageIds(srv: *Server, cx: *Cx, body: Value) errors.Refused![]const u32
     const generation = try flag(cx, body, "add_generation_prompt", true);
     const normalized = try messages.normalizeWith(cx, body.get("messages"), "system", srv.needs_user_after_tool, srv.media());
     const msgs = try @import("deferred_tools.zig").resolve(cx, normalized, body.get("tools"), srv.text.deferred_native);
-    const tools = tool_specs.active(cx, body.get("tools"), body.get("tool_choice")) catch |e| switch (e) {
+    const tools = @import("deepseek_request.zig").rendered(srv, cx, body) catch |e| switch (e) {
         error.Refused => return cx.refuse(cx.message), // a ValueError here is a RequestError
         else => |x| return x,
     };

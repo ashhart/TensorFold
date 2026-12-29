@@ -54,6 +54,7 @@ pub const Generation = struct {
     return_progress: bool = false, // the engine sends prompt progress and the sink shows it
     progress_done: u32 = 0, // the rows of the last progress shown
     tools: []const Value,
+    suppress_dsml: bool = false,
     calls: ?tool_stream.Streamer = null,
     incremental: ?@import("stream_tool_bridge.zig").Stream = null,
     recipient: ?recipient_reply.Reading = null, // a chat whose reply is messages to recipients (Muse Spark's)
@@ -198,8 +199,8 @@ pub const Generation = struct {
         }
         // the answer only, so a call the reasoning mentions is not made
         answer = try tool_mistral.rewrite(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, answer, g.tools, false), g.tools, false), g.tools, false);
-        const shown = if (g.calls != null) try reply_text.hideInto(g.a, &g.hidden, answer[0..@import("tool_mistral_bare.zig").pendingStart(answer, g.tools)], false, true, reply_text.openersOf(g.srv.markers)) else answer;
-        const vis = reply_text.heldBack(if (g.srv.info.capability(.reasoning)) reply_text.streamingVisible(shown) else shown, g.calls != null);
+        const shown = if (g.calls != null or g.suppress_dsml) try reply_text.hideInto(g.a, &g.hidden, answer[0..@import("tool_mistral_bare.zig").pendingStart(answer, g.tools)], false, true, reply_text.openersOf(g.srv.markers)) else answer;
+        const vis = reply_text.heldBack(if (g.srv.info.capability(.reasoning)) reply_text.streamingVisible(shown) else shown, g.calls != null or g.suppress_dsml);
         const copied = @intFromPtr(vis.ptr) >= @intFromPtr(g.hidden.items.ptr) and @intFromPtr(vis.ptr) <= @intFromPtr(g.hidden.items.ptr) + g.hidden.items.len;
         const delta = g.streamed.after(vis, !copied);
         if (delta.len > 0) try g.streamed.set(g.a, vis, delta);
@@ -226,7 +227,7 @@ pub const Generation = struct {
 
     /// Logprob state when chunks carry their own entries: without tools, no call can claim streamed text.
     fn liveRows(g: *Generation) ?*@import("logprob_parts.zig").Live {
-        if (g.tools.len > 0) return null;
+        if (g.tools.len > 0 or g.suppress_dsml) return null;
         return if (g.lp) |*l| l else null;
     }
 
@@ -412,6 +413,7 @@ pub const Generation = struct {
             log.line("warning: a reply ended inside an unclosed think block on its own end-of-sequence, so its text is returned as the answer too", .{});
             content = reasoning.?;
         }
+        if (g.suppress_dsml) content = try @import("deepseek_request.zig").withoutCalls(a, content);
         if (g.sink != null and g.incremental == null) {
             const sink = g.sink.?;
             const thought = g.streamed_reasoning.text.items;

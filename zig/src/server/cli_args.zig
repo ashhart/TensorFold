@@ -15,6 +15,7 @@ pub const Args = struct {
     listen_fd: ?i64 = null, // --listen-fd: an inherited listening Unix socket, the only way in
     name: []const u8 = "",
     chat_template: ?[]const u8 = null,
+    deepseek_keep_tool_prefix: bool = false,
     voices: ?[]const u8 = null,
     default_voice: []const u8 = "default",
     zonos: @import("zonos_steer.zig").Paths = .{},

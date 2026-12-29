@@ -41,6 +41,7 @@ pub const flags = [_]Flag{
     .{ .name = "--listen-fd", .native = true },
     .{ .name = "--name", .native = true },
     .{ .name = "--chat-template", .path = true, .native = true },
+    .{ .name = "--deepseek-keep-tool-prefix", .kind = .store_true, .native = true },
     .{ .name = "--image-pubkey", .native = true },
     .{ .name = "--voices", .path = true, .native = true },
     .{ .name = "--default-voice", .native = true },
@@ -409,6 +410,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     if (@import("cli_fsr.zig").apply(out, name, v) catch |err| return fail(u, a, "argument {s}: {s}", .{ name, @errorName(err) })) return;
     if (@import("voice_cli.zig").value(out, name, v) catch return fail(u, a, "invalid --default-voice: {s}", .{v})) return;
     if (@import("zonos_steer.zig").flag(out, name, v) or @import("auto_fit_cli.zig").apply(out, name) or try @import("hc_cascade_cli.zig").apply(a, out, name, v, u)) return;
+    if (is(name, "--deepseek-keep-tool-prefix")) {
+        out.deepseek_keep_tool_prefix = true;
+        return;
+    }
     if (is(name, "--chat-template")) {
         out.chat_template = v;
         return;

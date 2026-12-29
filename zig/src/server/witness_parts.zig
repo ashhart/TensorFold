@@ -147,6 +147,7 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
     const flags = [_]bool{ config.enable_thinking, config.loop_guard, config.loop_stop, config.use_drafts, config.prompt_seed };
     for (flags) |f| field(&h, if (f) "1" else "0");
     field(&h, config.reasoning_effort orelse "");
+    if (config.deepseek_keep_tool_prefix) field(&h, "deepseek_keep_tool_prefix");
     for ([_]?json.Value{ config.default_sampling, config.instruct_sampling }) |v|
         field(&h, if (v) |x| try json.stringify(a, x, .{}) else "none");
     field(&h, text.templateSource());
