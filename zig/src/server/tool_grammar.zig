@@ -96,7 +96,14 @@ pub fn optionalStructure(srv: *Server, cx: *Cx, tools: []const Value, all: bool,
 
 /// The template's rendering of an assistant turn that calls `probe`; empty when it renders no such turn.
 fn probed(srv: *Server, cx: *Cx) errors.Refused![]const u8 {
-    const probe_turn = (try json.parse(cx.a, "[{\"role\": \"user\", \"content\": \"x\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"" ++ probe ++ "\", \"arguments\": {\"" ++ key ++ "\": \"v\"}}}]}]")).ok;
+    // Native DeepSeek validates the wire arguments as a JSON string before rendering the template.
+    const prefix = "[{\"role\": \"user\", \"content\": \"x\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"" ++ probe ++ "\", \"arguments\": ";
+    const suffix = "}}]}]";
+    const turn: []const u8 = if (srv.text.native_deepseek)
+        prefix ++ "\"{\\\"" ++ key ++ "\\\":\\\"v\\\"}\"" ++ suffix
+    else
+        prefix ++ "{\"" ++ key ++ "\": \"v\"}" ++ suffix;
+    const probe_turn = (try json.parse(cx.a, turn)).ok;
     var scratch: Cx = .{ .a = cx.a };
     return if (prompt.renderIds(srv, &scratch, probe_turn, &.{}, false, null, false)) |ids| try srv.text.decode(cx.a, ids) else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

@@ -21,8 +21,8 @@ const Fixture = struct {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const bytes = try std.Io.Dir.cwd().readFileAlloc(t.io, "zig/src/families/deepseek_v41/fixtures/serve/mini_tokenizer.json", a, .limited(1 << 20));
-        // the release's byte-level decoder, so pieces join as the real tokenizer joins them
-        const with_decoder = try std.mem.concat(a, u8, &.{ "{\"decoder\":{\"type\":\"ByteLevel\"},", bytes[1..] });
+        // Keep spaces between DSML attributes through the byte-level round trip.
+        const with_decoder = try std.mem.concat(a, u8, &.{ "{\"pre_tokenizer\":{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false},\"decoder\":{\"type\":\"ByteLevel\"},", bytes[1..] });
         try tmp.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = with_decoder });
         try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"deepseek_v41\"}" });
         try tmp.dir.writeFile(t.io, .{ .sub_path = "tokenizer_config.json", .data = "{\"bos_token\":\"<｜begin▁of▁sentence｜>\",\"eos_token\":\"<｜end▁of▁sentence｜>\"}" });
@@ -160,6 +160,36 @@ fn probe(a: std.mem.Allocator, name: []const u8, parts: []const Part, server_thi
         try t.expectEqualStrings(whole.reasoning, std.mem.trim(u8, s.reasoning, " \n"));
     }
     return whole;
+}
+
+test "DeepSeek chat: native grammar probe selects DSML for required and strict auto calls" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try Fixture.init(a);
+    defer tmp.deinit();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(a, t.io, tmp.path, null, a, &problem);
+    defer hf.deinit();
+    var script: Script = .{ .reply = &.{}, .stride = 1 };
+    var compile: @import("tool_required_test.zig").Compile = .{};
+    var compiler = compile.compiler();
+    const srv = try Server.init(a, t.io, script.engine(), hf.text(), .{ .served_name = "m", .model_ids = &.{"m"} }, null);
+    defer srv.deinit();
+    srv.info.structures = true;
+    srv.grammars = &compiler;
+    const tools = (try json.parse(a,
+        \\[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}}]
+    )).ok.array;
+    const grammar = @import("tool_grammar.zig");
+    var cx: @import("errors.zig").Cx = .{ .a = a };
+    for ([_]bool{ true, false }) |required| {
+        const st = if (required) try grammar.structure(srv, &cx, tools, false, false) else (try grammar.optionalStructure(srv, &cx, tools, false, false, false)).?;
+        defer st.free();
+        try t.expect(std.mem.indexOf(u8, st.text, "deepseek_v4_1_xml") != null);
+        try t.expect(std.mem.indexOf(u8, st.text, "<｜DSML｜function_calls>") != null);
+        try t.expect(std.mem.indexOf(u8, st.text, "<tool_call>") == null);
+    }
 }
 
 test "DeepSeek chat: reply splits, whole and streamed, thinking on and off" {
