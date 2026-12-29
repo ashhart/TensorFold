@@ -36,6 +36,20 @@ pub fn metaStr(meta: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
+const utq_meta_keys = [_][]const u8{
+    "schema_version",   "format_version",    "mul_const",          "bit_order",
+    "rot_out",          "tail_bite",         "signs_dtype",        "tile_shape",
+    "hadamard_block",   "scale_factor",      "codebook_id",        "codebook_map_json",
+    "bpw_x2",           "bpw_x2_map_json",   "signs_alias_json",   "kind_map_json",
+    "orig_shapes_json", "tied_weights_json", "min_reader_version", "required_features_json",
+};
+
+/// True when any `utq.v1` schema, ABI flag, or tensor-map key is present in shard `__metadata__`.
+pub fn hasUtqMetadata(meta: std.json.ObjectMap) bool {
+    for (utq_meta_keys) |key| if (meta.get(key) != null) return true;
+    return false;
+}
+
 /// Validates frozen `utq.v1` ABI flags whenever present in shard `__metadata__`.
 pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
     if (meta.get("rot_out")) |v| {

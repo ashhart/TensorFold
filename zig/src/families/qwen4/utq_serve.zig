@@ -314,7 +314,39 @@ pub fn openPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg
     return cp;
 }
 
-/// Computes checked GPU-resident trellis weight + scratch bytes for `Engine.open` admission budgeting.
+/// Returns checked Metal UTQ scratch bytes matching `metal_utq_weights.load` (`scratch + normed + few`).
+pub fn metalScratchBytes(c: *const cfg.Config, cp: *const utq.plan.CheckpointPlan, max_rows: usize) !usize {
+    if (max_rows == 0) return 0;
+    var k_max: usize = 0;
+    for (cp.trellis.values()) |e| {
+        if (e.kind == .embedding or e.experts > 1) continue;
+        k_max = @max(k_max, try std.math.mul(usize, e.n_cb, utq.format.tile_cols));
+    }
+    const pad128 = struct {
+        fn of(v: usize) !usize {
+            return (try std.math.add(usize, v, 127)) & ~@as(usize, 127);
+        }
+    }.of;
+    const next256 = struct {
+        fn of(at: usize, bytes: usize) !usize {
+            return (try std.math.add(usize, try std.math.add(usize, at, bytes), 255)) & ~@as(usize, 255);
+        }
+    }.of;
+    const dense_rot = try std.math.mul(usize, try std.math.mul(usize, max_rows, k_max), 2);
+    const pairs = try std.math.mul(usize, max_rows, @max(c.top_k, 1));
+    var moe_at: usize = 0;
+    moe_at = try next256(moe_at, try std.math.mul(usize, try std.math.mul(usize, max_rows, try pad128(c.hidden)), 2));
+    moe_at = try next256(moe_at, try std.math.mul(usize, try std.math.mul(usize, pairs, try pad128(c.intermediate)), 2));
+    moe_at = try next256(moe_at, try std.math.mul(usize, pairs, 4));
+    moe_at = try next256(moe_at, try std.math.mul(usize, try std.math.add(usize, pairs / 16, c.experts), 16));
+    const moe_total = try next256(moe_at, 24);
+    const scratch = @max(dense_rot, moe_total);
+    const normed = try std.math.mul(usize, try std.math.mul(usize, 8, try std.math.mul(usize, c.hidden, c.streams)), 2);
+    const few = try std.math.mul(usize, try std.math.mul(usize, 16, @max(c.top_k, 1)), try std.math.mul(usize, try std.math.add(usize, c.intermediate, c.hidden), 2));
+    return std.math.add(usize, try std.math.add(usize, scratch, normed), few);
+}
+
+/// Computes checked CUDA GPU-resident trellis weight + scratch bytes for `Engine.open` admission budgeting.
 pub fn gpuBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, max_rows: usize, p: *cfg.Problem) !usize {
     try verifyOpen(a, io, dir, c, p);
     var cp = openPlan(a, io, dir, c) catch |err| return rejectErr(p, "UTQ checkpoint plan failed", err);
@@ -323,10 +355,20 @@ pub fn gpuBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg
     return std.math.add(usize, try cp.deviceTrellisBytes(), scratch);
 }
 
-/// Rejects unsupported backends and mixed FITQ markers before returning `gpuBytes` for `Engine.open`.
+/// Computes checked Metal GPU-resident trellis weight + descriptor + scratch bytes for `Engine.open`.
+pub fn metalGpuBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, max_rows: usize, p: *cfg.Problem) !usize {
+    try verifyOpen(a, io, dir, c, p);
+    var cp = openPlan(a, io, dir, c) catch |err| return rejectErr(p, "UTQ checkpoint plan failed", err);
+    defer cp.deinit();
+    const scratch = try metalScratchBytes(c, &cp, max_rows);
+    return std.math.add(usize, try cp.metalTrellisBytes(c.layers, c.experts), scratch);
+}
+
+/// Rejects unsupported backends and mixed FITQ markers before returning backend-specific UTQ GPU bytes.
 pub fn openBytes(comptime G: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, max_rows: usize, fitq_marked: bool, p: *cfg.Problem) !usize {
     if (comptime (G.kind != .cuda and G.kind != .metal) or !@hasDecl(G, "UtqWeights") or G.UtqWeights == void) return p.reject("UTQ backend unavailable");
     if (fitq_marked) return p.reject("UTQ mixed FITQ checkpoint");
+    if (comptime G.kind == .metal) return metalGpuBytes(a, io, dir, c, max_rows, p);
     return gpuBytes(a, io, dir, c, max_rows, p);
 }
 

@@ -247,4 +247,148 @@ test "verbatim passthrough shards accept upstream framework format tags only wit
     const mixed = try makeShard("{\"__metadata__\":{\"format\":\"mlx\",\"mul_const\":\"0x6B859E4D\"},\"norm.w\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[0,8]}}", z, 8);
     defer a.free(mixed);
     try t.expectError(error.InvalidMetadata, utq.shard.validateBytes(a, mixed, .{ .strict_utq = false }));
+    for ([_][]const u8{
+        "\"rot_out\":\"false\"",
+        "\"tail_bite\":\"true\"",
+        "\"signs_dtype\":\"packed_1bit_u32\"",
+        "\"tile_shape\":\"32x8\"",
+        "\"hadamard_block\":\"128\"",
+        "\"scale_factor\":\"128.0\"",
+        "\"format_version\":\"1\"",
+        "\"kind_map_json\":\"{}\"",
+        "\"orig_shapes_json\":\"{}\"",
+        "\"tied_weights_json\":\"{}\"",
+    }) |abi_kv| {
+        const hdr = try std.fmt.allocPrint(a, "{{\"__metadata__\":{{\"format\":\"mlx\",{s}}},\"norm.w\":{{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[0,8]}}}}", .{abi_kv});
+        defer a.free(hdr);
+        const raw = try makeShard(hdr, z, 8);
+        defer a.free(raw);
+        try t.expectError(error.InvalidMetadata, utq.shard.validateBytes(a, raw, .{ .strict_utq = false }));
+    }
+}
+
+test "device and Metal admission sizing account for per-expert descriptors, realignment, and alias-only signs" {
+    const experts: usize = 256;
+    var cp: utq.plan.CheckpointPlan = .{
+        .arena = std.heap.ArenaAllocator.init(a),
+        .summary = undefined,
+        .shards = &.{ "s0.safetensors", "s1.safetensors" },
+        .auxiliary = .{ .arena = std.heap.ArenaAllocator.init(a) },
+    };
+    defer cp.deinit();
+    const ma = cp.arena.allocator();
+    const bpw = try ma.alloc(u8, experts);
+    @memset(bpw, 4);
+    const cbs = try ma.alloc(utq.luts.CodebookId, experts);
+    @memset(cbs, .gauss128_i8);
+    const offs = try ma.alloc(u64, experts);
+    @memset(offs, 0);
+    const pe: utq.plan.RateLayout = .{ .per_expert = .{ .bpw_x2 = bpw, .codebook = cbs, .word_offsets = offs, .pair_mask = 1 } };
+    const unif: utq.plan.RateLayout = .{ .uniform = .{ .bpw_x2 = 4, .codebook = .gauss128_i8 } };
+    // Gate ragged, up uniform (shares signs via alias), down ragged; plus an alias-only sign plane in s1.
+    try cp.trellis.put(ma, "layers.0.mlp.experts.gate_proj", .{
+        .prefix = "layers.0.mlp.experts.gate_proj",
+        .kind = .moe,
+        .shard_rel = "s0.safetensors",
+        .data_start = 64,
+        .aligned_16kb = true,
+        .rate = pe,
+        .is_moe = true,
+        .experts = experts,
+        .n_rt = 1,
+        .n_cb = 16,
+        .orig_n = 32,
+        .orig_k = 128,
+        .signs_per_expert = false,
+        .signs_name = "gate.signs",
+        .signs_alias = null,
+        .tied_weights = null,
+        .words_off = 64,
+        .words_bytes = 1024,
+        .scales_off = 1088,
+        .scales_bytes = 512,
+        .signs_off = 1600,
+        .signs_bytes = 16,
+    });
+    try cp.trellis.put(ma, "layers.0.mlp.experts.up_proj", .{
+        .prefix = "layers.0.mlp.experts.up_proj",
+        .kind = .moe,
+        .shard_rel = "s0.safetensors",
+        .data_start = 64,
+        .aligned_16kb = true,
+        .rate = unif,
+        .is_moe = true,
+        .experts = experts,
+        .n_rt = 1,
+        .n_cb = 16,
+        .orig_n = 32,
+        .orig_k = 128,
+        .signs_per_expert = false,
+        .signs_name = "gate.signs",
+        .signs_alias = "gate.signs",
+        .tied_weights = null,
+        .words_off = 1616,
+        .words_bytes = 1024,
+        .scales_off = 2640,
+        .scales_bytes = 512,
+        .signs_off = 1600,
+        .signs_bytes = 16,
+    });
+    try cp.trellis.put(ma, "layers.0.mlp.experts.down_proj", .{
+        .prefix = "layers.0.mlp.experts.down_proj",
+        .kind = .moe,
+        .shard_rel = "s0.safetensors",
+        .data_start = 64,
+        .aligned_16kb = true,
+        .rate = pe,
+        .is_moe = true,
+        .experts = experts,
+        .n_rt = 1,
+        .n_cb = 16,
+        .orig_n = 32,
+        .orig_k = 128,
+        .signs_per_expert = false,
+        .signs_name = "down.signs",
+        .signs_alias = null,
+        .tied_weights = null,
+        .words_off = 3152,
+        .words_bytes = 1024,
+        .scales_off = 4176,
+        .scales_bytes = 512,
+        .signs_off = 4688,
+        .signs_bytes = 16,
+    });
+    // Alias-only sign plane in s1 (unaligned offset 65 triggers 16B realignment on Metal).
+    try cp.trellis.put(ma, "layers.0.self_attn.q_proj", .{
+        .prefix = "layers.0.self_attn.q_proj",
+        .kind = .dense,
+        .shard_rel = "s1.safetensors",
+        .data_start = 64,
+        .aligned_16kb = false,
+        .rate = unif,
+        .is_moe = false,
+        .experts = 1,
+        .n_rt = 1,
+        .n_cb = 16,
+        .orig_n = 32,
+        .orig_k = 128,
+        .signs_per_expert = false,
+        .signs_name = "shared.signs",
+        .signs_alias = "shared.signs",
+        .tied_weights = null,
+        .words_off = 65,
+        .words_bytes = 20,
+        .scales_off = 85,
+        .scales_bytes = 12,
+        .signs_off = 97,
+        .signs_bytes = 16,
+    });
+    const lut_len = utq.luts.canonical_blob.len;
+    // CUDA: LUT + s0 (3*1024 + 3*512 + 2*16 + 2*2304) + s1 (20 + 12 + 16 alias-only signs).
+    const want_cuda = lut_len + (3 * 1024 + 3 * 512 + 2 * 16 + 2 * 2304) + (20 + 12 + 16);
+    try t.expectEqual(want_cuda, try cp.deviceTrellisBytes());
+    // Metal: LUT + s0 (3*1024 + 3*512 + 2*16) + s1 realigned (32 + 16 + 16) + descs ((2 + 1) * 256 * 16).
+    const want_metal = lut_len + (3 * 1024 + 3 * 512 + 2 * 16) + (32 + 16 + 16) + 3 * 256 * 16;
+    try t.expectEqual(want_metal, try cp.metalTrellisBytes(1, experts));
+    try t.expect(want_metal > want_cuda);
 }
