@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(metal4): add mixed Q4/Q8 EXL3 backbone admission and gated MLX4 g64 kernels with bounds hardening (#10606, carries #10415, thanks @cantkow)
+
 - **Qwen4 CUDA:** Add 0-ULP wide GDN recurrence, 4-CTA HC writeback-norm, fused conv save, and 128-wide prompt kernels (#11595).
 
 - ERNIE 5.5 CUDA: run HCA attention and its sink merge in one launch for lists up to 512 keys, stopping at each row's last tile with byte-identical output (#12318). Thanks to @Bizuayeu.
