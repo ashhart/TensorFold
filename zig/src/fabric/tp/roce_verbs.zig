@@ -197,6 +197,9 @@ pub const VerbsWire = struct {
     slot_bytes: usize,
     region: []u8,
     posted: u64 = 0,
+    abort_word: ?*const std.atomic.Value(u32) = null,
+    post_timeout_ns: u64 = inflight_wait_ns,
+    post_failed: std.atomic.Value(bool) = .init(false),
     /// The most stripe bytes in flight at once (posted, not completed), for tests and reports.
     peak: std.atomic.Value(u64) = .init(0),
     completed: u64 = 0,
@@ -289,6 +292,8 @@ pub const VerbsWire = struct {
     /// `halt`, then every posted request's completion reaped, flushed or not: no request of the region left at an HCA.
     pub fn quiesce(w: *VerbsWire, timeout_ns: u64) bool {
         if (!w.halt()) return false;
+        // A partial chain may have no signaled completion. Keep the region until exit.
+        if (w.post_failed.load(.acquire)) return false;
         const t0 = sock.nowNs();
         for (w.hcas[0..w.n_hca]) |*h| while (h.outstanding > 0) {
             var wc: [32]abi.Wc = undefined;
@@ -303,6 +308,7 @@ pub const VerbsWire = struct {
 
     /// Every HCA's posts completed: no request of the region at an HCA (readable beside the proxy).
     pub fn idle(w: *const VerbsWire) bool {
+        if (w.post_failed.load(.acquire)) return false;
         for (w.hcas[0..w.n_hca]) |*h| if (h.posts.load(.acquire) != h.done.load(.acquire)) return false;
         return true;
     }
@@ -379,6 +385,7 @@ pub const VerbsWire = struct {
 
     /// Slot `slot`'s first `padded` bytes to the peer, striped over the HCAs, each stripe's `seq` flag on the same QP.
     pub fn post(w: *VerbsWire, slot: u32, seq: u32, padded: u32) !void {
+        if (w.post_failed.load(.acquire)) return error.PostFailed;
         var plan: [max_hcas]guard.Stripe = undefined;
         try guard.stripes(w.regionLayout(), w.n_hca, slot, padded, &plan);
         while (w.inflight() + padded > max_inflight) try w.reapWait();
@@ -389,9 +396,8 @@ pub const VerbsWire = struct {
             var flag_wr: abi.SendWr = .{ .wr_id = seq, .sg_list = @ptrCast(&flag_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = abi.send_signaled | abi.send_inline, .remote_addr = w.peer_region + s.flag, .rkey = w.peer_rkey[i] };
             var data_sge: abi.Sge = .{ .addr = @intFromPtr(w.region.ptr) + s.local, .length = s.len, .lkey = h.mr.lkey };
             var data_wr: abi.SendWr = .{ .wr_id = seq, .next = &flag_wr, .sg_list = @ptrCast(&data_sge), .num_sge = 1, .opcode = abi.wr_rdma_write, .send_flags = 0, .remote_addr = w.peer_region + s.remote, .rkey = w.peer_rkey[i] };
-            var bad: ?*abi.SendWr = null;
             const first: *abi.SendWr = if (s.len > 0) &data_wr else &flag_wr;
-            if (h.ctx.ops.post_send(h.qp, first, &bad) != 0) return error.PostFailed;
+            try w.postChain(h, first, &flag_wr);
             h.ring[(h.head + h.outstanding) % ring_len] = s.len;
             h.outstanding += 1;
             h.inflight += s.len;
@@ -404,6 +410,32 @@ pub const VerbsWire = struct {
     /// This rank's layout; the MR covers `region` exactly and the peer's record matched it at connect.
     pub fn regionLayout(w: *const VerbsWire) guard.Layout {
         return .{ .send = w.send_off, .recv = w.recv_off, .flags = w.flag_off, .slot = w.slot_bytes, .len = w.region.len };
+    }
+
+    /// The provider returns the first unposted request. Never replay accepted data or rewind a flag retry.
+    fn postChain(w: *VerbsWire, h: *Hca, first: *abi.SendWr, flag: *abi.SendWr) !void {
+        errdefer w.post_failed.store(true, .release);
+        const nomem: c_int = @backingInt(std.posix.E.NOMEM);
+        var next = first;
+        var start: ?u64 = null;
+        while (true) {
+            var bad: ?*abi.SendWr = null;
+            const rc = h.ctx.ops.post_send(h.qp, next, &bad);
+            if (rc == 0) return;
+            if (rc != nomem and rc != -nomem) return error.PostFailed;
+            const failed = bad orelse return error.PostFailed;
+            if (failed != next and failed != flag) return error.PostFailed;
+            next = failed;
+            if (start == null) start = sock.nowNs();
+            if (w.cancelled() or sock.nowNs() - start.? >= w.post_timeout_ns) return error.PostFailed;
+            try w.reapHca(h);
+            if (w.cancelled() or sock.nowNs() - start.? >= w.post_timeout_ns) return error.PostFailed;
+            std.atomic.spinLoopHint();
+        }
+    }
+
+    fn cancelled(w: *const VerbsWire) bool {
+        return if (w.abort_word) |word| word.load(.acquire) != 0 else false;
     }
 
     fn reapHca(w: *VerbsWire, h: *Hca) !void {

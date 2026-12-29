@@ -179,6 +179,7 @@ pub const Roce = struct {
                 return error.RoceUnavailable;
             }
         }
+        if (r.wire == .verbs) r.wire.verbs.abort_word = r.word(w_abort);
         r.running.store(true, .release);
         r.thread = try std.Thread.spawn(.{}, proxyLoop, .{r});
         try b.agree("proxy", "RoCE proxy start");

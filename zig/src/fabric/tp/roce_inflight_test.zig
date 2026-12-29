@@ -120,3 +120,89 @@ test "the THP enabled file names the mode in force, and only never means no huge
     try std.testing.expect(!rv.thpEnabledFrom("madvise [never]"));
     try std.testing.expect(rv.thpEnabledFrom("always madvise never")); // malformed: the advice is attempted as before
 }
+
+const abi = @import("verbs").abi;
+
+const Partial = struct {
+    const Kind = enum { whole, flag, flag_only, invalid, previous, permanent, expired, cancelled };
+    const nomem: c_int = @backingInt(std.posix.E.NOMEM);
+    var kind: Kind = .whole;
+    var calls: u32 = 0;
+    var payloads: u32 = 0;
+    var first: ?*abi.SendWr = null;
+    var abort_word: std.atomic.Value(u32) = .init(0);
+
+    fn install(hw: *fake.Hw, mode: Kind, index: usize) void {
+        kind = mode;
+        calls = 0;
+        payloads = 0;
+        first = null;
+        abort_word.store(0, .release);
+        hw.ctx[index].ops.post_send = send;
+    }
+
+    fn send(qp: *abi.Qp, wr: *abi.SendWr, bad: *?*abi.SendWr) callconv(.c) c_int {
+        calls += 1;
+        if (calls == 1) first = wr;
+        if (kind == .invalid) return nomem;
+        if (kind == .whole and calls == 1) {
+            bad.* = wr;
+            return -nomem;
+        }
+        if (wr.next != null) payloads += 1;
+        if (kind != .whole and calls == 1) {
+            bad.* = wr.next orelse wr;
+            if (kind == .cancelled) abort_word.store(1, .release);
+            return if (kind == .permanent) @backingInt(std.posix.E.INVAL) else nomem;
+        }
+        if (kind == .previous and calls == 2) {
+            bad.* = first;
+            return nomem;
+        }
+        return Fake.postSend(qp, wr, bad);
+    }
+};
+
+test "a full queue retries only the unposted suffix, including a flag-only stripe" {
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
+    defer std.testing.allocator.free(region);
+    Fake.region = region;
+    Fake.slot_bytes = slot;
+    for ([_]Partial.Kind{ .whole, .flag, .flag_only }) |mode| {
+        Fake.reset(1);
+        var hw: fake.Hw = .{};
+        var w = hw.wire(region);
+        Partial.install(&hw, mode, if (mode == .flag_only) 1 else 0);
+        try w.post(0, 1, 16);
+        try std.testing.expectEqual(2, Partial.calls);
+        try std.testing.expectEqual(@as(u32, @intFromBool(mode != .flag_only)), Partial.payloads);
+        try std.testing.expectEqual(16, w.inflight());
+        try std.testing.expectEqual(1, w.posted);
+        try w.reap();
+        try std.testing.expectEqual(0, w.inflight());
+        try std.testing.expect(w.idle());
+    }
+}
+
+test "a failed post cannot claim idle or free a region with an unconfirmed prefix" {
+    const region = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), Roce.regionBytes(slot));
+    defer std.testing.allocator.free(region);
+    Fake.region = region;
+    Fake.slot_bytes = slot;
+    for ([_]Partial.Kind{ .invalid, .previous, .permanent, .expired, .cancelled }) |mode| {
+        Fake.reset(1);
+        Halts.reset();
+        var hw: fake.Hw = .{};
+        var w = hw.wire(region);
+        Partial.install(&hw, mode, 0);
+        w.abort_word = &Partial.abort_word;
+        if (mode == .expired) w.post_timeout_ns = 0;
+        try std.testing.expectError(error.PostFailed, w.post(0, 1, 16));
+        try std.testing.expectError(error.PostFailed, w.post(0, 2, 16));
+        try std.testing.expectEqual(@as(u32, if (mode == .previous) 2 else 1), Partial.calls);
+        try std.testing.expect(!w.idle());
+        Halts.install(&hw, &w);
+        try std.testing.expect(!w.quiesce(0));
+        try std.testing.expect(Halts.halted[0] and Halts.halted[1]);
+    }
+}
