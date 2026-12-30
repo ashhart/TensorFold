@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (FP8 NAX): add shared Metal 4.1 native half x fp8_e4m3 NAX kernels with exact Metal 4.0 fallback across Dory, Inkling2-EXL3, and Ling.
+
 - Inkling 2: Recognize Semi-AR DFlash2 checkpoints before loading the target (#12350). Thanks to @plotarmordev.
 
 - Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
