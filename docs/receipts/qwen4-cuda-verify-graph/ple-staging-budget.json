@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "generated_at_utc": "2026-12-30T08:15:08Z",
+  "git": {
+    "base_sha": "74df660656c7ef95fa96f91c50e04e15add2d832",
+    "head_sha": "a0e741d2bb316561d66f4afb83777cdc89edf85e"
+  },
+  "cases": [
+    {
+      "tf_qwen4_ple_staging_bytes": 4096,
+      "width": 1,
+      "expected_graphed": true,
+      "observed_graphed": true,
+      "graph_stats": {
+        "captures": 2,
+        "updates": 0,
+        "replays": 250
+      },
+      "exact_vs_base": true,
+      "peak_rss_mib": 35455.5
+    },
+    {
+      "tf_qwen4_ple_staging_bytes": 4096,
+      "width": "2..8",
+      "expected_graphed": false,
+      "observed_graphed": false,
+      "multi_width_events": 0,
+      "all_graph_widths": {},
+      "exact_vs_base": true,
+      "peak_rss_mib": 35698.8
+    },
+    {
+      "tf_qwen4_ple_staging_bytes": 32768,
+      "width": 4,
+      "expected_graphed": true,
+      "observed_graphed": true,
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 12
+      },
+      "exact_vs_base": true,
+      "peak_rss_mib": 35698.2
+    },
+    {
+      "tf_qwen4_ple_staging_bytes": 32768,
+      "width": 5,
+      "expected_graphed": false,
+      "observed_graphed": false,
+      "graph_stats": {
+        "captures": 0,
+        "updates": 0,
+        "replays": 0
+      },
+      "all_graph_widths": {
+        "w1": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 12
+        },
+        "w2": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 12
+        },
+        "w4": {
+          "captures": 1,
+          "updates": 0,
+          "replays": 12
+        }
+      },
+      "exact_vs_base": true,
+      "peak_rss_mib": 35698.2
+    }
+  ],
+  "all_passed": true
+}

@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "generated_at_utc": "2026-12-30T08:10:58Z",
+  "git": {
+    "base_sha": "74df660656c7ef95fa96f91c50e04e15add2d832",
+    "head_sha": "a0e741d2bb316561d66f4afb83777cdc89edf85e"
+  },
+  "environment": {
+    "chip": "gb10",
+    "os": "linux",
+    "arch": "aarch64",
+    "memory_budget_note": "Shared DGX Spark GB10 host capped to ~42 GiB unified memory (not exclusive access to the whole machine)",
+    "checkpoint_id": "slugger2333/Qwen4-35B-A3B-FP8-Abliterated@3f2163ed (Block-FP8) + RadixArk/Qwen4-35B-A3B-DFlash2",
+    "dflash_prices_env_for_per_width_sweep": "30,30.05,30.10,30.15,30.20,30.25,30.30,30.35,4",
+    "base_binary_sha256": "06015fcb2820e0a5c118e136f97548652ef564a5d7a7f9e94f0d9c6f9afc28e3",
+    "head_binary_sha256": "f4777c6e8817fcc01c4838bb18beb07ba4abeb5b283649a8a73c0cd884014695"
+  },
+  "dflash2_sweep_graph_summary": {
+    "logged": true,
+    "cap": 8,
+    "upd": 0,
+    "rep": 424,
+    "widths": {
+      "w1": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 45
+      },
+      "w2": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 57
+      },
+      "w3": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 54
+      },
+      "w4": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 160
+      },
+      "w5": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 33
+      },
+      "w6": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 26
+      },
+      "w7": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 24
+      },
+      "w8": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 25
+      }
+    }
+  },
+  "widths": [
+    {
+      "width": 1,
+      "driver": "plain (--no-drafts, 160 tok)",
+      "base_path": "m1_graph",
+      "head_path": "m1_graph",
+      "graph_stats": {
+        "captures": 2,
+        "updates": 0,
+        "replays": 345
+      },
+      "base_tok_s": 36.413,
+      "head_tok_s": 36.262,
+      "gain_pct": -0.41,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "a230984bdac22085493202a8d386d2e4646923d7154cee11cc8e3539607c17f4",
+      "seeded_token_sha256": "4a77cce50bf898c4c9f8f62202347e7fe36c762a6543135195bb04c1a1f585e1",
+      "peak_rss_mib": 35456.1
+    },
+    {
+      "width": 2,
+      "driver": "DFlash2 (max_tokens=3, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 57
+      },
+      "base_median_decode_ms": 38.4,
+      "head_median_decode_ms": 36.7,
+      "latency_reduction_pct": 4.43,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "c27d188d8f1288533454fb417dc24b8ba1c207f9ce123c356f1421cd72d85ded",
+      "seeded_token_sha256": "c27d188d8f1288533454fb417dc24b8ba1c207f9ce123c356f1421cd72d85ded",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 3,
+      "driver": "DFlash2 (max_tokens=4, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 54
+      },
+      "base_median_decode_ms": 70.15,
+      "head_median_decode_ms": 41.65,
+      "latency_reduction_pct": 40.63,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "f0b92fedc3fc68dae62b28a2b19ab84552173b487f4ca507e4574efb4c844def",
+      "seeded_token_sha256": "bb916c858205693560320ba7eb3eaa18821fbd13f9a96b2c79e0e55a3512ef79",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 4,
+      "driver": "DFlash2 (max_tokens=5, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 160
+      },
+      "base_median_decode_ms": 80.7,
+      "head_median_decode_ms": 76.25,
+      "latency_reduction_pct": 5.51,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "893f809001e854e09744676bd30960778cd3781db97a63126e3967727c90c0b4",
+      "seeded_token_sha256": "e81b797aa4ef5e6f08cd9e467282d2a209e67ae449080feec87f8d3cc0c41300",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 5,
+      "driver": "DFlash2 (max_tokens=6, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 33
+      },
+      "base_median_decode_ms": 102.85,
+      "head_median_decode_ms": 91.7,
+      "latency_reduction_pct": 10.84,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "655f81eb9c1b744e4ee3cb7377a46a80d811ebab8478d9b06bc38fdfb8c51fb5",
+      "seeded_token_sha256": "6e410eabdb30ad934b9f25a18b6b832534cfab7108beb72a83854d59660608a3",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 6,
+      "driver": "DFlash2 (max_tokens=7, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 26
+      },
+      "base_median_decode_ms": 137.75,
+      "head_median_decode_ms": 107.45,
+      "latency_reduction_pct": 22.0,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "8344d2825ca1e3cb2a54a8be7e91a19fbfb69cb53627e0503a88967dba3af4c0",
+      "seeded_token_sha256": "0456662e1364a45d866ecb4b9e0e5edc5eef5a01f48cbfb981ff6f60888e3a9e",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 7,
+      "driver": "DFlash2 (max_tokens=8, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 24
+      },
+      "base_median_decode_ms": 120.5,
+      "head_median_decode_ms": 116.8,
+      "latency_reduction_pct": 3.07,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "38f4d5c2ecf4ce60dd346dbbef4940a1714d287943bf65b81043e01770abd0f9",
+      "seeded_token_sha256": "70278f32376325ebd88bab28994dd6927552d508d9276346635d40a9b316bb34",
+      "peak_rss_mib": 35698.5
+    },
+    {
+      "width": 8,
+      "driver": "DFlash2 (max_tokens=9, 20 greedy + 4 seeded)",
+      "base_path": "eager",
+      "head_path": "verify_graph",
+      "graph_stats": {
+        "captures": 1,
+        "updates": 0,
+        "replays": 25
+      },
+      "base_median_decode_ms": 128.3,
+      "head_median_decode_ms": 150.4,
+      "latency_reduction_pct": -17.23,
+      "greedy_exact": true,
+      "seeded_exact": true,
+      "matches_plain_greedy": true,
+      "greedy_token_sha256": "9c6c78f736d92d068f9c294086ecb485e382330f4371f98cd64db179e64814cb",
+      "seeded_token_sha256": "6960976ab29d96c967ef0d96e0e2316c5d08a7daefe0f051736a069c76ee10cb",
+      "peak_rss_mib": 35698.5
+    }
+  ],
+  "dflash2_steady": {
+    "driver": "DFlash2 (160 tok greedy + 96 tok seeded, priced)",
+    "base_tok_s": 38.546,
+    "head_tok_s": 41.025,
+    "gain_pct": 6.43,
+    "greedy_exact": true,
+    "seeded_exact": true,
+    "matches_plain_greedy": true,
+    "greedy_token_sha256": "a230984bdac22085493202a8d386d2e4646923d7154cee11cc8e3539607c17f4",
+    "seeded_token_sha256": "4a77cce50bf898c4c9f8f62202347e7fe36c762a6543135195bb04c1a1f585e1"
+  },
+  "native_mtp": {
+    "driver": "native default MTP (160 tok, stock defaults)",
+    "graph_summary": {
+      "logged": false,
+      "cap": 0,
+      "upd": 0,
+      "rep": 0,
+      "widths": {}
+    },
+    "base_tok_s": 36.713,
+    "head_tok_s": 37.993,
+    "gain_pct": 3.49,
+    "greedy_exact": true,
+    "seeded_exact": true,
+    "matches_plain_greedy": true,
+    "greedy_token_sha256": "a230984bdac22085493202a8d386d2e4646923d7154cee11cc8e3539607c17f4",
+    "peak_rss_mib": 35455.9
+  },
+  "all_widths_exact": true,
+  "all_widths_replayed": true,
+  "peak_rss_mib": 35698.5
+}
