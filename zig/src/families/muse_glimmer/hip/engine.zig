@@ -97,7 +97,7 @@ pub const Engine = struct {
     pub fn open(a: Allocator, io: std.Io, dev: hip.Device, dir: []const u8) !*Engine {
         const e = try a.create(Engine);
         errdefer a.destroy(e);
-        e.* = .{ .gpa = a, .io = io, .driver = undefined, .ctx = undefined, .stream = undefined, .blas = undefined, .ops = undefined, .w = undefined, .launcher = undefined, .arena = undefined, .drawer = undefined, .scratch = undefined, .meta = undefined, .kv = undefined, .graphs = Graphs.init(a), .graphs_on = dev.policy.graphsOn(), .chunk = 0, .window = 0 };
+        e.* = .{ .gpa = a, .io = io, .driver = undefined, .ctx = undefined, .stream = undefined, .blas = undefined, .ops = undefined, .w = undefined, .launcher = undefined, .arena = undefined, .drawer = undefined, .scratch = undefined, .meta = undefined, .kv = undefined, .graphs = initGraphs(a), .graphs_on = dev.policy.graphsOn(), .chunk = 0, .window = 0 };
         errdefer e.graphs.deinit();
         e.driver = try hip.Runtime.open();
         errdefer e.driver.close();
@@ -173,7 +173,7 @@ pub const Engine = struct {
         e.budget = .{ .room = avail, .reserve = reserve + floor };
         // captured graphs hold the old pages' addresses
         e.graphs.deinit();
-        e.graphs = Graphs.init(e.gpa);
+        e.graphs = initGraphs(e.gpa);
         return pages - had;
     }
 
@@ -568,7 +568,11 @@ pub fn cacheAsked(gib: ?f64) !?usize {
 }
 
 const GraphKey = struct { rows: u16, groups: u16, verify_w: u8, chunks: [2]u16, supers: [2]u16, taps: bool, prompt: bool, slot: u16, fused_qk: bool };
-const Graphs = hip.graph_cache.Cache(GraphKey, void);
+pub const graph_cache_cap: usize = 256;
+pub const Graphs = hip.graph_cache.Cache(GraphKey, void);
+pub fn initGraphs(a: Allocator) Graphs {
+    return Graphs.initWithCap(a, graph_cache_cap);
+}
 
 const softmax_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(ops.head_dim)));
 
@@ -584,4 +588,13 @@ test "muse_glimmer hip: the prompt cache budget is finite and nonnegative" {
     try std.testing.expectEqual(@as(?usize, 0), try cacheAsked(0));
     try std.testing.expectEqual(@as(?usize, 3 << 29), try cacheAsked(1.5));
     for ([_]f64{ -1, std.math.nan(f64), std.math.inf(f64), 1 << 32 }) |g| try std.testing.expectError(error.BadCacheBudget, cacheAsked(g));
+}
+
+test "muse_glimmer hip: graph cache capacity is 256 while shared default stays 64" {
+    var def = hip.graph_cache.Cache(u32, void).init(std.testing.allocator);
+    defer def.deinit();
+    try std.testing.expectEqual(@as(usize, 64), def.max_entries);
+    var mg = initGraphs(std.testing.allocator);
+    defer mg.deinit();
+    try std.testing.expectEqual(@as(usize, 256), mg.max_entries);
 }
