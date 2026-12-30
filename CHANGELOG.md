@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 hybrid rows:** Guard hybrid `max_rows` against `rowtab.seg_max` at boot and cover 17..32-row windows (#12467).
+
 - core(eviction_spill): run spill reads on a dedicated worker ahead of queued writes (#12717). Thanks to @discochuck.
 
 - qwen27 Metal: the token ring holds every stream opened before a round (#12694). Thanks to @Li-Lee.
