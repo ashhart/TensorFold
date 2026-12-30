@@ -134,6 +134,7 @@ pub const Share = struct {
     /// Same as `init`, with an optional explicit stream count override (`1..min(max_streams, slices)`).
     pub fn initWithStreams(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, ctx: *anyopaque, make: Maker, shape: Shape, columns: u32, slices: u32, partial: bool, stream_override: ?u32) !*Share {
         if (columns == 0 or slices == 0 or slices > max_slices or shape.layers == 0 or shape.input == 0 or shape.output == 0) return error.BadAneShare;
+        if (comptime !ane.supported) return error.NoNeuralEngine;
         const memory_policy = @import("sys").memory_policy;
         const before = memory_policy.footprint();
         var loaded: ?*Share = null;
@@ -230,7 +231,7 @@ pub const Share = struct {
     }
 
     pub fn deinit(s: *Share) void {
-        s.stopWorkers();
+        if (comptime ane.supported) s.stopWorkers();
         for (s.requests) |r| r.deinit();
         for (s.programs) |p| p.deinit();
         s.allocator.free(s.requests);
