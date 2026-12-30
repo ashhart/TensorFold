@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan(android): add compile-qwen4-android build step linking standalone vulkan_tf and Vulkan test binary for aarch64 Android API 28 with NDK headers, statx syscall, libdl linkage, and stub-NDK regression tests (#12697). Thanks to @ThinkOffApp.
+
 - qwen4(cuda): unify decode-graph admission checks, expand PLE/frame-rotation gate tests, and add warm w=8 ABBA rerun notes (#12676). Thanks to @discochuck.
 
 - dsv41(metal): opt-in TF_DSV41_EXL3_ROUND=1 computes dense 6/8-bpw mcg EXL3 sums as exact single-rounded IEEE-754 RNE on M5 tensor units with 64-bit limb fallback and row-count invariance across 1..256 rows (#11763). Thanks to @spavlenko.
