@@ -95,6 +95,11 @@ test "GLM FITQ: a glm5_next FITQ 2.0 checkpoint with 1 MTP layer loads without l
     try testing.expectError(error.Mul1MtpNotLoaded, weights.load(gpa, testing.io, undefined, undefined, undefined, dir, c, share, &.{}, .full));
     const past = weights.load(gpa, testing.io, undefined, undefined, undefined, dir, c, share, &.{}, mtp.mode(&c, false, true, false));
     try testing.expectError(error.NoSafetensors, past); // the guard passed; the fixture folder has no weights
+    // GLM-5.4's loop drafts from a FITQ 2.0 pack: its MTP layer is chosen, and the guard lets it load
+    var looped = c;
+    looped.loop.body = 1;
+    try testing.expectEqual(weights.MtpLoad.full, mtp.mode(&looped, false, true, false));
+    try testing.expectError(error.NoSafetensors, weights.load(gpa, testing.io, undefined, undefined, undefined, dir, looped, share, &.{}, .full));
     // bf16 and EXL3 mcg keep their local MTP layer; TFQ3's loader keeps its own; no drafts loads none
     const plain = try cfg.textConfig(gpa, 2, 1, &.{1}, 16, 8192, 4096);
     defer gpa.free(plain);

@@ -31,8 +31,7 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
         .exl3_pair => |p| {
             if (p[0].k != k or p[1].k != k or p[0].n + p[1].n != n) return error.ShapeMismatch;
             const r = set.mul1 orelse return error.FormatNotLoaded;
-            try r.run(stream, p[0], x, x_stride, out, n, m, wide, set.prompt);
-            return r.run(stream, p[1], x, x_stride, out + @as(usize, p[0].n) * (if (wide) @as(usize, 4) else 2), n, m, wide, set.prompt);
+            return r.runPair(stream, p, x, x_stride, out, n, m, wide, set.prompt);
         },
         .exl3_beside => |p| {
             if (p.first.k != k or n <= p.first.n) return error.ShapeMismatch;

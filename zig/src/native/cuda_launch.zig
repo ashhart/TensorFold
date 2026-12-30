@@ -5,6 +5,7 @@ const mesh = @import("mesh");
 const settings = @import("sys").environment;
 const glm = @import("glm_cuda").native;
 const glm_dsa = @import("glm_cuda").native_dsa; // full GLM-5.3: the same engine, placed the same way
+const glm_loop = @import("glm_cuda").native_loop; // and GLM-5.4
 const minimax = @import("minimax_m3_cuda").native;
 const nemotron = @import("nemotron");
 
@@ -13,7 +14,7 @@ const Family = mesh.launch.Family;
 
 /// Which rank aliases `F` reads: only the CUDA families that had their own rank variables.
 pub fn family(comptime F: type) Family {
-    if (F == glm or F == glm_dsa) return .glm;
+    if (F == glm or F == glm_dsa or F == glm_loop) return .glm;
     if (F == minimax) return .minimax;
     if (F == nemotron.native or F == nemotron.omni) return .nemotron;
     return .other;

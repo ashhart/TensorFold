@@ -185,3 +185,12 @@ test "GLM FITQ: the CUDA engine admits by the folder and reads ModelOpt recipes 
     try testing.expect(std.mem.indexOf(u8, src, "if (@import(\"cuda_admit.zig\").modelOpt(gpa, text, is_tfq3)) try @import(\"cuda_experts.zig\").wantsBlock32") != null);
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "wantsBlock32("));
 }
+
+test "GLM FITQ: GLM-5.4's folder is admitted by the same block" {
+    const gpa = testing.allocator;
+    var why: core.modelopt.Why = .{};
+    const loop = try std.mem.replaceOwned(u8, gpa, fitq2_block, "glm5_next", @import("config_loop.zig").model_type);
+    defer gpa.free(loop);
+    try admit(gpa, loop, false, &why);
+    try testing.expect(!modelOpt(gpa, loop, false));
+}
