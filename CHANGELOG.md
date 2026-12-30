@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- boot progress: cover delayed shards, linearizations and terminal counters (#12651). Thanks to @jishnuvenugopal.
+
 - inkling2: test scratch liveness across alignments and recorded intervals (#12650). Thanks to @jishnuvenugopal.
 
 - DeepSeek-V4.1 Metal: accept bounded inline videos through the image tower (#12621). Thanks to @basnijholt.
