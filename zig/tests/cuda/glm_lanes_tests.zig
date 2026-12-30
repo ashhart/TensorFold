@@ -94,7 +94,8 @@ pub fn coverCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: c
     glm.ranks.toolPieces(&set, &glm.ranks.environment); // TF_GLM_WORLD's rule, as before
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = dc.capacity, .mtp = true, .settings = set });
     defer e.deinit();
-    try e.prepareSnapshots(2 * e.stateBytes(4096));
+    // room for the kept states: resuming from one copies the later ones out, into new room before the old is free
+    try e.prepareSnapshots(3 * e.stateBytes(4096));
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, dc.capacity);
     defer link.deinit();
     if (rank != 0) {
@@ -128,12 +129,12 @@ pub fn coverCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: c
         // a thin model's sampled pass does not repeat W, so nothing is there to copy: its count is only reported
         if (keyed and set.layers > 0) check.pass("copy drafts, sampled, thin model: the proposer judged {d} copied rows ({d} kept)", .{ drafted.judged, drafted.copied }) else try c.expect(drafted.judged > 0, "copy drafts{s}: the proposer judged {d} copied rows ({d} kept)", .{ if (keyed) ", sampled" else "", drafted.judged, drafted.copied });
     }
-    // cancels in the prompt pass (P + W[0..256] + P is three 2,048-row chunks: asks 0, 1, 2 before them, 3 after)
+    // cancels in a prompt pass of three chunks: at ask 0 before it opens, else before a chunk, which asks once more
     for ([_]u32{ 0, 1, 3 }) |at| {
         var cut: Cut = .{ .at = at };
         const r = c.run(.{ .prompt = copy_prompt, .max_new = 256, .cancel = &cut });
         try c.expect(if (r) |_| false else |err| err == error.Cancelled, "a cancel at ask {d} of the prompt pass ended it with error.Cancelled", .{at});
-        try c.expect(cut.asked == at + 1, "the cancel was heard at ask {d} ({d} asks)", .{ at, cut.asked });
+        try c.expect(cut.asked == if (at == 0) 1 else at + 2, "the cancel was heard at ask {d} ({d} asks)", .{ at, cut.asked });
         try c.same(try std.fmt.allocPrint(a, "the request after a cancel at prompt ask {d}", .{at}), try c.run(.{ .prompt = p, .max_new = 64 }), w[0..64], .length);
     }
     // discards between rounds: after 1, after 8, and right after a round that rejected a draft (its rows uncommitted)
