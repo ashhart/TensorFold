@@ -2,6 +2,16 @@
 const std = @import("std");
 const cuda = @import("cuda");
 
+const available = @import("kernel_options").with_kernels;
+
+fn Blob(comptime name: []const u8) type {
+    return struct {
+        pub const bytes align(16) = @embedFile(name).*;
+    };
+}
+
+pub const hy4_fitq2_image: []const u8 = if (available) &Blob("fatbin_hy4_fitq2").bytes else &.{};
+
 const DeviceBuffer = cuda.DeviceBuffer;
 
 pub const max_local_experts: usize = 512;
@@ -51,8 +61,8 @@ pub const Kernels = struct {
     dn_epi_f32: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var mod = try cuda.Module.load(d, cuda.kernels.hy4_fitq2);
+        if (!available) return error.BuiltWithoutKernels;
+        var mod = try cuda.Module.load(d, hy4_fitq2_image);
         errdefer mod.unload();
         return .{
             .mod = mod,
