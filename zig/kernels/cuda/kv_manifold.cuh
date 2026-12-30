@@ -354,11 +354,14 @@ __device__ __forceinline__ void quant_row_rotated_impl(const float (&rot)[8], in
     const float g_xc = warp_sum(dot_xc);
     float scale = 0.0f;
     if constexpr (IS_KEY) {
-        scale = (fabsf(g_xc) > 1e-12f) ? ((norm_sq / g_xc) * kMul) : 0.0f;
+        scale = (g_xc > 1e-12f * norm_sq) ? ((norm_sq / g_xc) * kMul)
+                                          : (norm_sq > 0.0f ? (sqrtf(norm_sq * (1.0f / 256.0f)) * kMul) : 0.0f);
     } else {
         const float g_cc = warp_sum(dot_cc);
         scale = (g_cc > 1e-12f) ? ((g_xc / g_cc) * kMul) : 0.0f;
     }
+    if (!(scale > 0.0f)) scale = 0.0f;
+    else if (scale > 65504.0f) scale = 65504.0f;
     if (lane == 0) *scale_out = __half_as_ushort(__float2half(scale));
     store_codes8<BITS>(codes, lane, qs);
 }
@@ -617,11 +620,13 @@ __device__ __forceinline__ void quant_row_s4d_2b_rotated(const float (&rot)[8], 
     const float g_xc = warp_sum(dot_xc);
     float scale = 0.0f;
     if constexpr (IS_KEY) {
-        scale = (fabsf(g_xc) > 1e-12f) ? (norm_sq / g_xc) : 0.0f;
+        scale = (g_xc > 1e-12f * norm_sq) ? (norm_sq / g_xc) : (norm_sq > 0.0f ? sqrtf(norm_sq * (1.0f / 256.0f)) : 0.0f);
     } else {
         const float g_cc = warp_sum(dot_cc);
         scale = (g_cc > 1e-12f) ? (g_xc / g_cc) : 0.0f;
     }
+    if (!(scale > 0.0f)) scale = 0.0f;
+    else if (scale > 65504.0f) scale = 65504.0f;
     if (lane == 0) *scale_out = __half_as_ushort(__float2half(scale));
 }
 __device__ __forceinline__ void load_sink8(const uint16_t* sink_fp16, int pos, int lane, float (&out)[8]) {

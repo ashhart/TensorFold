@@ -158,7 +158,7 @@ pub fn s4dDecode4(code: u8) [4]f32 {
 }
 
 pub fn packScaleWithGate(positive_scale: f32, use_dc: bool) u16 {
-    const clamped = @min(@max(positive_scale, 0.0), 65504.0);
+    const clamped: f32 = if (!(positive_scale > 0.0)) 0.0 else if (positive_scale > 65504.0) 65504.0 else positive_scale;
     const mag: u16 = @as(u16, @bitCast(@as(f16, @floatCast(clamped)))) & 0x7FFF;
     return if (use_dc) (mag | 0x8000) else mag;
 }
@@ -203,7 +203,8 @@ pub fn nearestCode(cb: []const f32, u: f32) u8 {
 /// Pack 256 codebook indices into split-plane `qs` and write the FP16 `scale_out` (matching `tf_kv_manifold`).
 pub fn packPayload(format: Format, scale: f32, codes: *const [head_dim]u8, qs: []u8, scale_out: *u16) void {
     std.debug.assert(qs.len >= format.payloadBytes());
-    scale_out.* = @bitCast(@as(f16, @floatCast(scale)));
+    const clamped: f32 = if (!(scale > 0.0)) 0.0 else if (scale > 65504.0) 65504.0 else scale;
+    scale_out.* = @bitCast(@as(f16, @floatCast(clamped)));
     switch (format) {
         .manifold_s4d_2b => {
             std.debug.assert(qs.len >= 64);
@@ -297,10 +298,11 @@ pub fn quantizeRotated(
             }
         }
         const scale_f64: f64 = if (is_key)
-            (if (@abs(dot_xc) > 1e-12) norm_sq / dot_xc else 0.0)
+            (if (dot_xc > 1e-12 * norm_sq) norm_sq / dot_xc else (if (norm_sq > 0.0) sigma else 0.0))
         else
             (if (dot_cc > 1e-12) dot_xc / dot_cc else 0.0);
-        scale_out.* = @bitCast(@as(f16, @floatCast(scale_f64)));
+        const clamped_f64: f64 = if (!(scale_f64 > 0.0)) 0.0 else if (scale_f64 > 65504.0) 65504.0 else scale_f64;
+        scale_out.* = @bitCast(@as(f16, @floatCast(clamped_f64)));
         return;
     }
     const cb = codebook(format);
@@ -315,10 +317,11 @@ pub fn quantizeRotated(
         if (!is_key) dot_cc += cv * cv;
     }
     const scale_f64: f64 = if (is_key)
-        (if (@abs(dot_xc) > 1e-12) norm_sq / dot_xc else 0.0)
+        (if (dot_xc > 1e-12 * norm_sq) norm_sq / dot_xc else (if (norm_sq > 0.0) sigma else 0.0))
     else
         (if (dot_cc > 1e-12) dot_xc / dot_cc else 0.0);
-    packPayload(format, @floatCast(scale_f64), &codes, qs, scale_out);
+    const clamped_f64: f64 = if (!(scale_f64 > 0.0)) 0.0 else if (scale_f64 > 65504.0) 65504.0 else scale_f64;
+    packPayload(format, @floatCast(clamped_f64), &codes, qs, scale_out);
 }
 
 /// Dequantize one rotated 256-dim split-plane payload + FP16 scale, reading exact FP16 sinks when set.
@@ -535,4 +538,52 @@ test "ManifoldKV S4D-2b strictly beats scalar 2b at identical 64-byte budget + b
     try std.testing.expect(g1.use_dc and !g0.use_dc);
     try std.testing.expectApproxEqAbs(@as(f32, 1.25), g1.scale, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 1.25), g0.scale, 1e-3);
+}
+
+test "ManifoldKV FP16 scale clamps extreme, Inf, and NaN inputs without emitting Inf/NaN" {
+    const formats = [_]Format{ .manifold_s4d_2b, .manifold_2b, .manifold_3b, .manifold_4b, .manifold_5b };
+    var blk: [160]u8 = undefined;
+    var out: [head_dim]f32 = undefined;
+    var codes: [head_dim]u8 = @splat(0);
+    var sc_u16: u16 = 0;
+
+    // Direct packPayload & packScaleWithGate clamp checks
+    const bad_scales = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), -10.0, 0.0, 1e6, 65504.0, 65520.0 };
+    for (bad_scales) |sc| {
+        packPayload(.manifold_4b, sc, &codes, blk[0..128], &sc_u16);
+        const h: f16 = @bitCast(sc_u16);
+        try std.testing.expect(std.math.isFinite(h));
+        try std.testing.expect(@as(f32, @floatCast(h)) >= 0.0);
+        try std.testing.expect(@as(f32, @floatCast(h)) <= 65504.0);
+        const g = unpackScaleWithGate(packScaleWithGate(sc, true));
+        try std.testing.expect(std.math.isFinite(g.scale));
+        try std.testing.expect(g.scale >= 0.0 and g.scale <= 65504.0);
+    }
+
+    // Extreme magnitude, Inf, and NaN rows across all formats (incl. S4D-2b) for both Key and Value
+    var extreme: [head_dim]f32 = undefined;
+    var huge_sq: [head_dim]f32 = undefined;
+    var with_nan: [head_dim]f32 = @splat(1.0);
+    var with_inf: [head_dim]f32 = @splat(1.0);
+    for (0..head_dim) |d| {
+        const sign: f32 = if ((d & 1) == 0) 1.0 else -1.0;
+        extreme[d] = sign * 1.0e5;
+        huge_sq[d] = sign * 1.0e20;
+    }
+    with_nan[7] = std.math.nan(f32);
+    with_inf[13] = std.math.inf(f32);
+
+    const cases = [_]*const [head_dim]f32{ &extreme, &huge_sq, &with_nan, &with_inf };
+    for (formats) |fmt| {
+        const nb = fmt.payloadBytes();
+        for ([_]bool{ true, false }) |is_key| {
+            for (cases) |row_ptr| {
+                quantizeRotated(fmt, is_key, row_ptr, blk[0..nb], &sc_u16, null, null, null);
+                const h: f16 = @bitCast(sc_u16);
+                try std.testing.expect(std.math.isFinite(h));
+                dequantizeRotated(fmt, blk[0..nb], sc_u16, &out, null, null, 0);
+                for (out) |v| try std.testing.expect(std.math.isFinite(v));
+            }
+        }
+    }
 }
