@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2: Define the Semi-AR kernel ABI and block policy (#12351). Thanks to @plotarmordev.
+
 - Inkling 2: Recognize Semi-AR DFlash2 checkpoints before loading the target (#12350). Thanks to @plotarmordev.
 
 - Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
