@@ -16,6 +16,7 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "glue")) return .glue;
     if (std.mem.eql(u8, name, "tp")) return .tp;
     if (std.mem.eql(u8, name, "decode")) return .decode;
+    if (std.mem.eql(u8, name, "drafter128")) return .drafter128;
     if (std.mem.eql(u8, name, "contract_attn_upstream")) return .attn_upstream;
     if (std.mem.eql(u8, name, "contract_merge_upstream")) return .merge_upstream;
     if (std.mem.eql(u8, name, "contract_gate_controls")) return .gate;
@@ -259,6 +260,9 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "tp4_allreduce_f32", 6 },
         .{ "tp4_rs_f32", 7 },
         .{ "attn_decode", 13 },
+        .{ "attn_decode1", 13 },
+        .{ "dscore4", 11 },
+        .{ "dchain_s", 10 },
         .{ "tf_ctl_attn_exp_lanes", 13 },
         .{ "attn_merge", 8 },
         .{ "attn_pref", 12 },

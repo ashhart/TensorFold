@@ -10,13 +10,14 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math, vit, vit_kblock, vit_round, vit_sum, vit_score, vit_sign, vit_merge, vit_pos, vit_probe, tiny_s, tiny_g, up_tiny_s, up_tiny_g, ctl_tiny_g };
+pub const Image = enum { glue, tp, decode, drafter128, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math, vit, vit_kblock, vit_round, vit_sum, vit_score, vit_sign, vit_merge, vit_pos, vit_probe, tiny_s, tiny_g, up_tiny_s, up_tiny_g, ctl_tiny_g };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
         .glue => &images.glue,
         .tp => &images.tp,
         .decode => &images.decode,
+        .drafter128 => &images.drafter128,
         .attn_upstream => &images.attn_upstream,
         .merge_upstream => &images.merge_upstream,
         .controls => &images.controls,
@@ -104,6 +105,7 @@ pub const Dev = struct {
     glue: xpu.Module,
     tp: xpu.Module,
     decode: xpu.Module,
+    drafter128: xpu.Module,
     attn_upstream: xpu.Module,
     merge_upstream: xpu.Module,
     controls: ?xpu.Module, // the driver refuses the whole image when one control asks for more SLM than it has
@@ -178,6 +180,7 @@ pub const Dev = struct {
         self.glue = try self.load(.glue);
         self.tp = try self.load(.tp);
         self.decode = try self.load(.decode);
+        self.drafter128 = try self.load(.drafter128);
         self.attn_upstream = try self.load(.attn_upstream);
         self.merge_upstream = try self.load(.merge_upstream);
         self.controls = xpu.Module.loadNative(&self.ctx, blob(.controls)) catch |e| blk: {
@@ -299,6 +302,7 @@ pub const Dev = struct {
         self.tp.unload();
         self.glue.unload();
         self.decode.unload();
+        self.drafter128.unload();
         self.attn_upstream.unload();
         self.merge_upstream.unload();
         self.s.deinit();
@@ -311,6 +315,7 @@ pub const Dev = struct {
             .glue => &self.glue,
             .tp => &self.tp,
             .decode => &self.decode,
+            .drafter128 => &self.drafter128,
             .attn_upstream => &self.attn_upstream,
             .merge_upstream => &self.merge_upstream,
             .controls => if (self.controls) |*m| m else error.ControlsNotBuilt,
