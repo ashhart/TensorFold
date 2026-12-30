@@ -120,9 +120,9 @@ pub const Keys = struct {
             k.end = 0;
         }
         if (pos > k.end or pos < k.base or (k.base > 0 and pos - k.base < reach)) return error.LoopKeysMissing;
-        if (rows > key_rows - keep_rows) return error.BadWindow;
+        if (rows > key_rows - 2 * keep_rows) return error.BadWindow; // so a rebase's source stays past its destination
         if (pos + rows > k.base + key_rows) {
-            const nb = pos - keep_rows; // past key_rows, so past keep_rows
+            const nb = pos - keep_rows; // past base + keep_rows, so past every row the copies write
             const d = k.buf.d;
             for (caches, 0..) |c, i| {
                 const p = try k.at(i, c.lc);
@@ -342,6 +342,18 @@ test "GLM-5.4 config: a kept state's second keys are the 127 rows before it, and
     try std.testing.expect(k.holds(3000) and k.base == 2873 and k.end == 3000);
     k.hold(60); // a short prompt keeps every row it has
     try std.testing.expect(Keys.kept(60) == 60 and k.base == 0 and k.holds(60) and k.holds(0));
+}
+
+test "GLM-5.4 config: a rebase reads only rows past those it writes, and a pass too wide for that is refused" {
+    const most = key_rows - 2 * keep_rows;
+    for ([_]usize{ 1, fw.prefill_rows, most, key_rows - keep_rows }) |rows| {
+        var k: Keys = .{ .buf = .{ .ptr = 0, .len = 0, .d = undefined }, .row = 1152, .base = 1000, .end = 1000 + key_rows };
+        k.ready(undefined, &.{}, k.end - rows + 1, rows) catch |err| { // the first position that needs one
+            try std.testing.expect(rows > most and err == error.BadWindow);
+            continue;
+        };
+        try std.testing.expect(k.base >= 1000 + keep_rows);
+    }
 }
 
 test "GLM-5.4 config: a second key set lies whole rows from its first cache, either side, and inside its own bytes" {
