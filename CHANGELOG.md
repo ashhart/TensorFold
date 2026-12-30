@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hold idle buffer reclaim and weight release until pending SSD/NVMe restore-point and eviction-spill writes drain (#11860)
+
 - fitq2(metal): cover dispatch extents, aliases and inactive bindings (#12488). Thanks to @jishnuvenugopal.
 
 - DeepSeek-V4.1 Metal: support structured output and forced tool calls (#12620). Thanks to @basnijholt.
