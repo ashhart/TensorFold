@@ -31,8 +31,9 @@ pub const Draft = struct {
     hold: [1]lanes.hold_price.HoldCost, // one block pass, timed at load: a shared round's streams hold in turn
     table: lanes.drafter.Drafter.VTable, // the shared drafter's, its facts with this family's guard and bytes
 
-    /// The draft at `dir` over the open lanes, its config refused before any tensor; the engine's taps armed last.
-    pub fn open(gpa: std.mem.Allocator, io: std.Io, target: *Lanes, dir: []const u8) !*Draft {
+    /// The draft at `dir` as `bits` prepares it, its config refused before any tensor; the engine's taps armed last.
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, target: *Lanes, dir: []const u8, bits: u8) !*Draft {
+        const form = try dense.dflash2.prepared(bits);
         const e = target.e;
         if (e.w.mtp != null) return error.DFlash2BesideHead;
         const c = try config.read(gpa, io, dir, .{ .hidden = e.c.hidden, .vocab = e.c.vocab, .layers = e.c.layers });
@@ -54,7 +55,7 @@ pub const Draft = struct {
         errdefer x.silu.unload();
         const kernels: dense.dflash2_ops.Kernels = .{ .lane = &m.lane, .norms = &e.k.norms, .embed = &e.k.emb, .silu_mul = try x.silu.function("tf_lfm2_silu_mul") };
         const streams = dense.backend.round_rows; // slots alone: a stream's caches are made as it opens
-        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab }, &x.graph, streams, .bf16_reference);
+        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab }, &x.graph, streams, form.mode);
         errdefer x.ops.deinit();
         x.rows = try Buffer.alloc(e.ctx.d, df.drafter.chunk * @as(usize, c.tapWidth()) * 2);
         errdefer {
@@ -67,11 +68,13 @@ pub const Draft = struct {
         x.target = target;
         x.inner = try Inner.init(gpa, x.ops.ops(), &x.graph, .{ .ptr = x, .taps = tapped, .cache = cache }, c.depth(), 0, streams);
         errdefer x.inner.deinit();
+        x.inner.preparation = form;
         x.absorb_ms = try x.absorbMs();
         const block = try x.blockMs();
         x.inner.step_ms = block / @as(f64, @floatFromInt(c.depth()));
         x.hold = .{.{ .streams = 1, .depth = c.depth(), .ms = block }};
-        std.log.info("nemotron: DFlash2 drafts {d} a block, {d:.2} ms a pass, {d:.2} ms an absorb", .{ c.depth(), block, x.absorb_ms });
+        const width = if (form.mode == .bf16_reference) "BF16" else "NVFP4";
+        std.log.info("nemotron: DFlash2 drafts {d} a block in {s}, {d:.2} ms a pass, {d:.2} ms an absorb", .{ c.depth(), width, block, x.absorb_ms });
         x.wire();
         try taps.arm(e, x.graph.config.tapIds(), ringRows(c));
         x.inner.stream_bytes = Ops.slotBytes(c) + e.tapBytes();
@@ -209,6 +212,7 @@ pub fn words(err: anyerror) ?[]const u8 {
         error.BadDraftConfig => null, // LiLiCorr's
         error.DFlash2MtpFlags => "--mtp-drafts and --mtp-confidence tune the MTP head, and with --drafter DFlash2 drafts instead: serve without them",
         error.DFlash2Config => "--drafter: the drafter's config.json is not a DFlash2 config this server serves (the log names the field)",
+        error.DrafterBitsUnsupported => "--drafter-bits: a DFlash2 drafter on Nemotron takes 4 (NVFP4, rounded at load) or 0 (bf16, as published), a LiLiCorr one 4",
         error.TapsNeedOneSegment => "--drafter: a drafter's taps need whole prompt chunks: serve it without --segments or TF_CUDA_SEGMENTS",
         else => dense.dflash2.words(err),
     };
