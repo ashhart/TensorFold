@@ -82,26 +82,45 @@ pub const Pipelines = struct {
     }
 
     pub fn loadSourceWith(device: mtl.Device, text: []const u8, options: mtl.CompileOptions) !Pipelines {
-        const lib = try mtl.Library.fromSource(device, text, options);
+        return loadSourceImpl(device, text, options, false);
+    }
+
+    /// Quiet compile for optional fallback and planted-fault control paths that must not emit error logs.
+    pub fn loadSourceQuiet(device: mtl.Device, text: []const u8) !Pipelines {
+        return loadSourceImpl(device, text, compileOptions(mtl), true);
+    }
+
+    fn loadSourceImpl(device: mtl.Device, text: []const u8, options: mtl.CompileOptions, comptime quiet: bool) !Pipelines {
+        const lib = if (quiet)
+            try mtl.Library.fromSourceNoLog(device, text, options)
+        else
+            try mtl.Library.fromSource(device, text, options);
         defer lib.deinit();
-        const f32_pipe = try mtl.Pipeline.init(device, lib, names[0], false);
+        const f32_pipe = try makePipe(device, lib, names[0], quiet);
         errdefer f32_pipe.deinit();
-        const bf16_pipe = try mtl.Pipeline.init(device, lib, names[1], false);
+        const bf16_pipe = try makePipe(device, lib, names[1], quiet);
         errdefer bf16_pipe.deinit();
-        const f32_32 = try mtl.Pipeline.init(device, lib, names32[0], false);
+        const f32_32 = try makePipe(device, lib, names32[0], quiet);
         errdefer f32_32.deinit();
-        const bf16_32 = try mtl.Pipeline.init(device, lib, names32[1], false);
+        const bf16_32 = try makePipe(device, lib, names32[1], quiet);
         errdefer bf16_32.deinit();
-        const segs_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_segs_bf16", false);
+        const segs_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_segs_bf16", quiet);
         errdefer segs_pipe.deinit();
-        const part_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_part", false);
+        const part_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_part", quiet);
         errdefer part_pipe.deinit();
-        const part_segs_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_part_segs", false);
+        const part_segs_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_part_segs", quiet);
         errdefer part_segs_pipe.deinit();
-        const merge_pipe = try mtl.Pipeline.init(device, lib, "tf_dsv41_attn_dec_nax_merge_bf16", false);
+        const merge_pipe = try makePipe(device, lib, "tf_dsv41_attn_dec_nax_merge_bf16", quiet);
         errdefer merge_pipe.deinit();
         const parts = try device.buffer(partsBytes(), mtl.ResourceOptions.private);
         return .{ .pre = .{ f32_pipe, bf16_pipe }, .pre32 = .{ f32_32, bf16_32 }, .segs = segs_pipe, .part = part_pipe, .part_segs = part_segs_pipe, .merge = merge_pipe, .parts = parts };
+    }
+
+    fn makePipe(device: mtl.Device, lib: mtl.Library, name: [:0]const u8, comptime quiet: bool) !mtl.Pipeline {
+        if (!quiet) return mtl.Pipeline.init(device, lib, name, false);
+        var buf: [1]u8 = undefined;
+        var len: usize = 0;
+        return mtl.Pipeline.initWithLog(device, lib, name, false, &buf, &len);
     }
 
     pub fn deinit(p: *Pipelines) void {

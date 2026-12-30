@@ -110,8 +110,36 @@ pub const Pipelines = struct {
 
     /// Load Metal 4 NAX CSA2 pipelines; `decode` also opts ordinary and segmented decode in.
     pub fn enableNaxWith(p: *Pipelines, device: mtl.Device, decode: bool) !void {
-        if (p.nax_pipes == null and nax.available(device)) p.nax_pipes = try nax.Pipelines.load(device);
-        p.nax_decode = decode and p.nax_pipes != null;
+        if (p.nax_pipes != null) {
+            p.nax_decode = decode;
+            return;
+        }
+        return p.enableNaxSourceMode(device, sources.dsv41.csa2_nax, decode, false);
+    }
+
+    /// Load Metal 4 NAX CSA2 pipelines from `text`, refusing explicitly when NAX is unavailable or compile fails.
+    pub fn enableNaxSourceWith(p: *Pipelines, device: mtl.Device, text: []const u8, decode: bool) !void {
+        return p.enableNaxSourceMode(device, text, decode, false);
+    }
+
+    /// Load Metal 4 NAX CSA2 pipelines from `text`, optionally suppressing expected compile error logs.
+    pub fn enableNaxSourceMode(p: *Pipelines, device: mtl.Device, text: []const u8, decode: bool, comptime quiet: bool) !void {
+        if (!nax.available(device)) return error.Unsupported;
+        const next = if (quiet) try nax.Pipelines.loadSourceQuiet(device, text) else try nax.Pipelines.loadSource(device, text);
+        if (p.nax_pipes) |*prev| prev.deinit();
+        p.nax_pipes = next;
+        p.nax_decode = decode;
+    }
+
+    /// Try to load Metal 4 NAX CSA2 pipelines from `text`, falling back to baseline attention on failure.
+    pub fn tryEnableNaxSourceWith(p: *Pipelines, device: mtl.Device, text: []const u8, decode: bool) bool {
+        p.enableNaxSourceMode(device, text, decode, true) catch {
+            if (p.nax_pipes) |*prev| prev.deinit();
+            p.nax_pipes = null;
+            p.nax_decode = false;
+            return false;
+        };
+        return true;
     }
 
     /// NAX attention pipelines for ordinary/segmented decode, or null when decode NAX is disabled.

@@ -125,6 +125,8 @@ pub const Pipelines = struct {
         /// TF_DSV41_EXL3_EXACT: decode's dense mcg EXL3 sums on the tensor units, in the default's bits (off).
         exl3_exact: bool = false,
         nax_turbo: ?bool = null,
+        csa2_nax: ?bool = null,
+        csa2_nax_source: ?[]const u8 = null,
     };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
@@ -140,15 +142,26 @@ pub const Pipelines = struct {
         p.tile = try fp8_tile.Pipelines.load(device);
         errdefer p.tile.deinit();
         const nax_turbo = (opts.nax_turbo orelse try @import("sys").environment.read(bool, "TF_DSV41_NAX_TURBO", false)) and device.tensorUnits();
-        p.mma = if (nax_turbo) try fp8_mma.Pipelines.loadTurbo(device) else try fp8_mma.Pipelines.load(device);
+        p.mma = if (nax_turbo) (fp8_mma.Pipelines.loadTurbo(device) catch try fp8_mma.Pipelines.load(device)) else try fp8_mma.Pipelines.load(device);
         errdefer p.mma.deinit();
         p.attn = if (c.mtp_layers > 0) try attn.Pipelines.loadWithDspark(device) else try attn.Pipelines.load(device);
         errdefer p.attn.deinit();
         if (try @import("sys").environment.read(bool, "TF_DSV41_CSA2_SGMM", false)) try p.attn.enableSgmm(device);
-        const nax_override = try @import("sys").environment.read(?bool, "TF_DSV41_CSA2_NAX", null);
-        const nax_scope = resolveNaxScope(nax_override, nax_turbo, opts.prefill_tensorops, attn.nax.available(device));
-        if (nax_scope.prefill or nax_scope.decode) try p.attn.enableNaxWith(device, nax_scope.decode);
-        p.index = if (nax_turbo) try index.Pipelines.loadTurbo(device) else try index.Pipelines.load(device);
+        const nax_override = if (opts.csa2_nax) |ov| ov else try @import("sys").environment.read(?bool, "TF_DSV41_CSA2_NAX", null);
+        const nax_src = opts.csa2_nax_source orelse sources.dsv41.csa2_nax;
+        if (nax_override == true) {
+            if (opts.csa2_nax_source != null) {
+                try p.attn.enableNaxSourceMode(device, nax_src, true, true);
+            } else {
+                try p.attn.enableNaxSourceMode(device, nax_src, true, false);
+            }
+        } else {
+            const nax_scope = resolveNaxScope(nax_override, nax_turbo, opts.prefill_tensorops, attn.nax.available(device));
+            if (nax_scope.prefill or nax_scope.decode) {
+                _ = p.attn.tryEnableNaxSourceWith(device, nax_src, nax_scope.decode);
+            }
+        }
+        p.index = if (nax_turbo) (index.Pipelines.loadTurbo(device) catch try index.Pipelines.load(device)) else try index.Pipelines.load(device);
         errdefer p.index.deinit();
         p.experts = try experts.Pipelines.load(a, device);
         errdefer p.experts.deinit();

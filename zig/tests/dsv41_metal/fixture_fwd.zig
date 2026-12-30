@@ -67,6 +67,11 @@ pub const Fwd = struct {
         return f;
     }
 
+    /// Replace `f.r.p` atomically without leaving a destroyed pipeline bundle reachable on teardown.
+    pub fn reloadPipelines(f: *Fwd, opts: pkg.pipelines.Pipelines.LoadOptions) !void {
+        try f.r.reloadPipelines(opts);
+    }
+
     pub fn deinit(f: *Fwd) void {
         f.rows.close();
         f.tmp.cleanup();
