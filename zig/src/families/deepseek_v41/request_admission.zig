@@ -31,6 +31,6 @@ fn apply(s: anytype, prompt: []const u32, max_new: u64, hit: anytype) !Resumed {
     const plan = try s.poolPlan(prompt.len, max_new, hit, held, 0, &spills);
     // Refuse before sending operations, evicting entries or mutating the slot; the lane host queues a LaneMemory job.
     if (plan.wait) return error.LaneMemory;
-    const r = try s.resumePlanned(prompt, plan.need, hit, spills.items, s.store.last);
+    const r = try s.resumePlanned(prompt, plan.need, hit, spills.items, held, s.store.last);
     return .{ .at = r.at, .damaged = r.damaged, .miss = r.miss };
 }

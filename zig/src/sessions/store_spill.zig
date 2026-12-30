@@ -36,9 +36,9 @@ pub fn evictNamed(s: *Store, id: u32, want: Want) !void {
     if (s.index.get(own).ram) _ = try s.evict(own);
 }
 
-/// An admission's spills, settled; the file restored after them counts as used first, so a full tier trims others.
+/// An admission's spills, settled; the files restored after them count as used first, so a full tier trims others.
 pub fn makeRoom(s: *Store, a: Admission) !void {
-    if (a.next) |w| if (s.disk) |d| d.touch(w.key);
+    if (s.disk) |d| for (a.files) |w| d.touch(w.key);
     for (a.spills) |x| try s.evictNamed(x.id, x.want);
     try s.settleAll();
 }
