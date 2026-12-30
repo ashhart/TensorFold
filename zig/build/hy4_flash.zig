@@ -62,6 +62,16 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Op
     const lifecycle_run = b.addRunArtifact(b.addTest(.{ .root_module = lifecycle, .filters = &.{ "hy4 lifecycle:", "hy4 startup:" } }));
     test_step.dependOn(&lifecycle_run.step);
     b.step("test-hy4-metal-lifecycle-host", "Hy4-flash reply snapshots and failure cleanup with recording Metal buffers").dependOn(&lifecycle_run.step);
+    const fitq2_store = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/hy4_flash/metal_fitq2_store_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "core", .module = core } },
+    });
+    const fitq2_store_run = b.addRunArtifact(b.addTest(.{ .root_module = fitq2_store }));
+    test_step.dependOn(&fitq2_store_run.step);
+    b.step("test-hy4-fitq2-store-host", "Hy4-flash FITQ 2.0 verified container store and rogue shard refusal tests").dependOn(&fitq2_store_run.step);
 }
 
 /// The EXL3 routed experts on this Mac's GPU, from a test root holding only the core files they read.

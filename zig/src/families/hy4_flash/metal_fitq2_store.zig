@@ -1,15 +1,14 @@
-//! Hy4-flash FITQ 2.0 zero-copy mmap manifest store and weight layout for Metal routed experts.
+//! Hy4-flash verified FITQ 2.0 container store and zero-copy Metal shard layout for routed experts.
 const std = @import("std");
 const builtin = @import("builtin");
 const mtl = @import("metal");
 const core = @import("core");
 const st = core.safetensors;
-
-extern "c" fn pread(fd: c_int, buf: *anyopaque, count: usize, offset: i64) isize;
+const fitq = core.fitq;
+const fitq2 = fitq.v2;
 
 pub const max_slabs: usize = 8;
 pub const max_experts: u32 = 512;
-const max_manifest_bytes: usize = 256 << 20;
 
 pub const Ref = struct { buffer: mtl.Buffer, offset: usize = 0 };
 
@@ -61,70 +60,110 @@ pub const Weights = struct {
     }
 };
 
-const TensorLoc = struct {
+pub const TensorLoc = struct {
     file_idx: u16,
     file_offset: u64,
     byte_len: u64,
 };
 
-const ShardFile = struct {
-    path: [:0]const u8,
-    size: u64 = 0,
-    map: ?mtl.MappedFile = null,
-    buf: ?mtl.Buffer = null,
-};
-
-const ManifestRec = struct {
-    kind: enum(u8) { exact, @"packed", plain8, signs },
-    code: u8 = 0,
-    rot_in: u16 = 1,
-    rot_out: u16 = 1,
-    unit: f32 = 1.0,
-    sign_in_name: ?[]const u8 = null,
-    payload_st: []const u8 = "",
-    s_row_st: []const u8 = "",
-    out_signs_st: []const u8 = "",
-    bits_st: []const u8 = "",
+pub const ExpertSigns = struct {
+    rot_in_gu: ?u16 = null,
+    rot_in_dn: ?u16 = null,
+    rot_out: ?u16 = null,
+    gu_sign: ?[]const u8 = null,
+    dn_sign: ?[]const u8 = null,
 };
 
 const fq2_words = [15]u32{ 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 36, 40, 44, 48 };
 
-fn parseCodeName(name: []const u8) ?u8 {
-    const table = [_]struct { []const u8, u8 }{
-        .{ "fq0p5", 0 }, .{ "fq0p75", 1 }, .{ "fq1", 2 },  .{ "fq1p25", 3 },
-        .{ "fq1p5", 4 }, .{ "fq1p75", 5 }, .{ "fq2", 6 },  .{ "fq2p5", 7 },
-        .{ "fq3", 8 },   .{ "fq3p5", 9 },  .{ "fq4", 10 }, .{ "fq4p5", 11 },
-        .{ "fq5", 12 },  .{ "fq5p5", 13 }, .{ "fq6", 14 }, .{ "plain8", 15 },
+/// Map a verified FITQ 2.0 record to its Hy4 Metal MoE kernel code id (0..14 = fq0p5..fq6, 15 = plain8).
+pub fn recordCode(r: *const fitq.Record) ?u8 {
+    return switch (r.kind) {
+        .plain8 => 15,
+        .@"packed" => if (r.code2) |c| @backingInt(c) else null,
+        else => null,
     };
-    for (table) |it| if (std.mem.eql(u8, name, it[0])) return it[1];
-    return null;
 }
 
-fn fdSize(fd: c_int) !u64 {
-    if (builtin.os.tag == .linux) {
-        const linux = std.os.linux;
-        var stx: linux.Statx = undefined;
-        if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &stx)) != .SUCCESS)
-            return error.StatFailed;
-        return stx.size;
+/// Exact payload byte size for supported FITQ 2.0 codes (fq0p5..fq6 trellis or plain8 u8 [n, k]).
+pub fn expectedPayloadBytes(code: u8, n: usize, k: usize) !u64 {
+    if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0) return error.BadHy4Fitq2Shape;
+    if (code == 15) return std.math.mul(u64, @intCast(n), @intCast(k));
+    if (code >= 15) return error.UnknownFitqCode;
+    const tiles = try std.math.mul(u64, @intCast(k / 16), @intCast(n / 16));
+    return std.math.mul(u64, tiles, @as(u64, fq2_words[code]) * 4);
+}
+
+/// Overflow-checked tensor extent and 4-byte alignment check against its backing safetensors shard size.
+pub fn validTensorSpan(loc: TensorLoc, file_size: u64, want_bytes: u64) bool {
+    if (loc.byte_len != want_bytes or (loc.file_offset % 4) != 0) return false;
+    const end = std.math.add(u64, loc.file_offset, loc.byte_len) catch return false;
+    return end <= file_size;
+}
+
+fn validRotInGu(r: u16, width: u32) bool {
+    return (r == 1 or r == 128 or r == 256 or r == 512) and (width % r) == 0;
+}
+
+fn validRot128(r: u16) bool {
+    return r == 1 or r == 128;
+}
+
+/// Validate per-expert rotation and sign_in consistency across gate, up, and down (including expert 0).
+pub fn validateExpertSigns(
+    state: *ExpertSigns,
+    g_rot_in: u16,
+    g_rot_out: u16,
+    g_sign_in: ?[]const u8,
+    u_rot_in: u16,
+    u_rot_out: u16,
+    u_sign_in: ?[]const u8,
+    d_rot_in: u16,
+    d_rot_out: u16,
+    d_sign_in: ?[]const u8,
+    width: u32,
+) error{ BadFitqManifest, BadHy4Fitq2Shape }!struct { new_gu_sign: ?[]const u8, new_dn_sign: ?[]const u8 } {
+    if (!validRotInGu(g_rot_in, width) or u_rot_in != g_rot_in) return error.BadHy4Fitq2Shape;
+    if (!validRot128(g_rot_out) or u_rot_out != g_rot_out or d_rot_out != g_rot_out) return error.BadHy4Fitq2Shape;
+    if (!validRot128(d_rot_in)) return error.BadHy4Fitq2Shape;
+
+    if (state.rot_in_gu) |want| {
+        if (g_rot_in != want or d_rot_in != state.rot_in_dn.? or g_rot_out != state.rot_out.?)
+            return error.BadHy4Fitq2Shape;
+    } else {
+        state.rot_in_gu = g_rot_in;
+        state.rot_in_dn = d_rot_in;
+        state.rot_out = g_rot_out;
     }
-    var st_buf: std.c.Stat = undefined;
-    if (std.c.fstat(fd, &st_buf) != 0) return error.StatFailed;
-    return std.math.cast(u64, st_buf.size) orelse error.BadSafetensors;
-}
 
-fn preadExactFd(fd: c_int, start_off: u64, dst: []u8) !void {
-    var done: usize = 0;
-    while (done < dst.len) {
-        const off = std.math.cast(i64, start_off + done) orelse return error.OutOfBounds;
-        const n = pread(fd, dst.ptr + done, dst.len - done, off);
-        if (n < 0) {
-            if (std.c.errno(n) == .INTR) continue;
-            return error.ReadFailed;
+    var new_gu_sign: ?[]const u8 = null;
+    if (g_rot_in > 1) {
+        const gsn = g_sign_in orelse return error.BadFitqManifest;
+        const usn = u_sign_in orelse return error.BadFitqManifest;
+        if (!std.mem.eql(u8, gsn, usn)) return error.BadHy4Fitq2Shape;
+        if (state.gu_sign) |want| {
+            if (!std.mem.eql(u8, gsn, want)) return error.BadHy4Fitq2Shape;
+        } else {
+            state.gu_sign = gsn;
+            new_gu_sign = gsn;
         }
-        if (n == 0) return error.ShortRead;
-        done += @intCast(n);
+    } else if (g_sign_in != null or u_sign_in != null) {
+        return error.BadFitqManifest;
     }
+
+    var new_dn_sign: ?[]const u8 = null;
+    if (d_rot_in > 1) {
+        const dsn = d_sign_in orelse return error.BadFitqManifest;
+        if (state.dn_sign) |want| {
+            if (!std.mem.eql(u8, dsn, want)) return error.BadHy4Fitq2Shape;
+        } else {
+            state.dn_sign = dsn;
+            new_dn_sign = dsn;
+        }
+    } else if (d_sign_in != null) {
+        return error.BadFitqManifest;
+    }
+    return .{ .new_gu_sign = new_gu_sign, .new_dn_sign = new_dn_sign };
 }
 
 fn raiseNofileLimit() void {
@@ -138,183 +177,129 @@ fn raiseNofileLimit() void {
     }
 }
 
-fn expectedPayloadBytes(code: u8, n: usize, k: usize) !usize {
-    if (n == 0 or k == 0 or n % 16 != 0 or k % 16 != 0) return error.BadHy4Fitq2Shape;
-    if (code == 15) return std.math.mul(usize, n, k);
-    if (code >= 15) return error.UnknownFitqCode;
-    const tiles = try std.math.mul(usize, k / 16, n / 16);
-    return std.math.mul(usize, tiles, @as(usize, fq2_words[code]) * 4);
+/// Refuse any `model.safetensors.index.json` that names a shard outside verified `meta.shards`.
+fn checkIndexShards(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, shards: []const fitq2.ShardMeta) !void {
+    const idx_path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors.index.json" });
+    defer gpa.free(idx_path);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, idx_path, gpa, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer gpa.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{}) catch return error.UnverifiedShard;
+    const wm = st.index.weightMap(parsed) catch return error.UnverifiedShard;
+    for (wm.values()) |val| {
+        if (val != .string) return error.UnverifiedShard;
+        var verified = false;
+        for (shards) |sh| {
+            if (std.mem.eql(u8, sh.file, val.string)) {
+                verified = true;
+                break;
+            }
+        }
+        if (!verified) return error.UnverifiedShard;
+    }
 }
 
-/// Zero-copy mmap store over a FITQ 2.0 manifest and safetensors shards.
+/// Verified FITQ 2.0 store backed by `core/fitq2.zig` and zero-copy Metal shard buffers.
 pub const Store = struct {
     gpa: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
-    files: std.ArrayListUnmanaged(ShardFile) = .empty,
-    where: std.StringHashMapUnmanaged(TensorLoc) = .empty,
-    recs: std.StringHashMapUnmanaged(ManifestRec) = .empty,
+    io: std.Io,
+    container: fitq2.Container,
+    bufs: []?mtl.Buffer,
+    last_shard: usize = 0,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Store {
-        const path = try std.fs.path.join(gpa, &.{ dir, "fitq_manifest.json" });
-        defer gpa.free(path);
-        const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_manifest_bytes));
-        defer gpa.free(raw);
-
         raiseNofileLimit();
+        var why: fitq.Why = .{};
+        var container = fitq2.open(gpa, io, dir, .{ .why = &why, .check_config = true, .verify_payload = true }) catch |err| {
+            if (!builtin.is_test and why.text().len > 0) std.log.warn("hy4 fitq2: {s}/{s}: {s}", .{ dir, fitq2.manifest_filename, why.text() });
+            return err;
+        };
+        errdefer container.close(io);
+
+        try checkIndexShards(gpa, io, dir, container.head.shards);
+
+        const bufs = try gpa.alloc(?mtl.Buffer, container.files.len);
+        errdefer gpa.free(bufs);
+        @memset(bufs, null);
+
         const self = try gpa.create(Store);
-        self.* = .{ .gpa = gpa, .arena = std.heap.ArenaAllocator.init(gpa) };
-        errdefer self.deinit();
-        const a = self.arena.allocator();
-
-        const raw_copy = try a.dupe(u8, raw);
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, raw_copy, .{}) catch return error.BadFitqManifest;
-        if (parsed != .object) return error.BadFitqManifest;
-        const fmt = parsed.object.get("format") orelse return error.BadFitqManifest;
-        const ver = parsed.object.get("version") orelse return error.BadFitqManifest;
-        if (fmt != .string or !std.mem.eql(u8, fmt.string, "FITQ") or ver != .integer or ver.integer != 2)
-            return error.BadFitqManifest;
-
-        const tensors = parsed.object.get("tensors") orelse return error.BadFitqManifest;
-        if (tensors != .object) return error.BadFitqManifest;
-        try self.recs.ensureTotalCapacity(a, @intCast(tensors.object.count()));
-
-        for (tensors.object.keys(), tensors.object.values()) |tname, val| {
-            if (val != .object) return error.BadFitqManifest;
-            const obj = val.object;
-            const kv = obj.get("kind") orelse return error.BadFitqManifest;
-            if (kv != .string) return error.BadFitqManifest;
-
-            var rec: ManifestRec = .{ .kind = .exact };
-            if (std.mem.eql(u8, kv.string, "exact")) {
-                rec.kind = .exact;
-            } else {
-                const parts = obj.get("parts") orelse return error.BadFitqManifest;
-                if (parts != .object) return error.BadFitqManifest;
-                const po = parts.object;
-                if (std.mem.eql(u8, kv.string, "signs")) {
-                    rec.kind = .signs;
-                    rec.bits_st = if (po.get("bits")) |v| (if (v == .string) v.string else return error.BadFitqManifest) else return error.BadFitqManifest;
-                } else if (std.mem.eql(u8, kv.string, "packed") or std.mem.eql(u8, kv.string, "plain8")) {
-                    const is_p8 = std.mem.eql(u8, kv.string, "plain8");
-                    rec.kind = if (is_p8) .plain8 else .@"packed";
-                    if (is_p8) {
-                        rec.code = 15;
-                        rec.unit = 1.0;
-                        rec.payload_st = if (po.get("u8")) |v| (if (v == .string) v.string else return error.BadFitqManifest) else return error.BadFitqManifest;
-                    } else {
-                        const cn = obj.get("code") orelse return error.BadFitqManifest;
-                        if (cn != .string) return error.BadFitqManifest;
-                        rec.code = parseCodeName(cn.string) orelse return error.UnknownFitqCode;
-                        const uv = obj.get("unit") orelse return error.BadFitqManifest;
-                        rec.unit = switch (uv) {
-                            .float => |f| @floatCast(f),
-                            .integer => |i| @floatFromInt(i),
-                            else => return error.BadFitqManifest,
-                        };
-                        if (!std.math.isFinite(rec.unit) or rec.unit <= 0) return error.BadFitqManifest;
-                        rec.payload_st = if (po.get("streams")) |v| (if (v == .string) v.string else return error.BadFitqManifest) else return error.BadFitqManifest;
-                    }
-                    rec.s_row_st = if (po.get("s_row")) |v| (if (v == .string) v.string else return error.BadFitqManifest) else return error.BadFitqManifest;
-                    if (po.get("out_signs")) |v| switch (v) {
-                        .string => |s| rec.out_signs_st = s,
-                        .null => {},
-                        else => return error.BadFitqManifest,
-                    };
-                    if (obj.get("rot_in")) |v| {
-                        if (v != .integer or v.integer <= 0) return error.BadFitqManifest;
-                        const r = std.math.cast(u16, v.integer) orelse return error.BadFitqManifest;
-                        if (r != 1 and r != 128 and r != 256 and r != 512) return error.BadFitqManifest;
-                        rec.rot_in = r;
-                    }
-                    if (obj.get("rot_out")) |v| {
-                        if (v != .integer or v.integer <= 0) return error.BadFitqManifest;
-                        const r = std.math.cast(u16, v.integer) orelse return error.BadFitqManifest;
-                        if (r != 1 and r != 128) return error.BadFitqManifest;
-                        rec.rot_out = r;
-                    }
-                    if (obj.get("sign_in")) |v| switch (v) {
-                        .string => |s| rec.sign_in_name = s,
-                        .null => {},
-                        else => return error.BadFitqManifest,
-                    };
-                } else return error.BadFitqManifest;
-            }
-            self.recs.putAssumeCapacity(tname, rec);
-        }
-
-        const idx_path = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
-        if (std.Io.Dir.cwd().readFileAlloc(io, idx_path, a, .limited(64 << 20))) |idx_bytes| {
-            const idx_p = try std.json.parseFromSliceLeaky(std.json.Value, a, idx_bytes, .{});
-            const wm = try st.index.weightMap(idx_p);
-            var seen = std.StringHashMapUnmanaged(void).empty;
-            for (wm.values()) |val| {
-                const gop = try seen.getOrPut(a, val.string);
-                if (!gop.found_existing) {
-                    const full = try std.fs.path.joinZ(a, &.{ dir, val.string });
-                    try self.addShard(a, full);
-                }
-            }
-        } else |_| {
-            const single = try std.fs.path.joinZ(a, &.{ dir, "model.safetensors" });
-            try self.addShard(a, single);
-        }
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .container = container,
+            .bufs = bufs,
+        };
         return self;
     }
 
-    fn addShard(self: *Store, a: std.mem.Allocator, path: [:0]const u8) !void {
-        const fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
-        if (fd < 0) return error.OpenShardFailed;
-        defer _ = std.c.close(fd);
-
-        const file_size: u64 = try fdSize(fd);
-        if (file_size < 8) return error.BadSafetensors;
-
-        var len_buf: [8]u8 = undefined;
-        try preadExactFd(fd, 0, &len_buf);
-        const hlen = try st.headerSize(std.mem.readInt(u64, &len_buf, .little), file_size);
-        const hdr_bytes = try self.gpa.alloc(u8, hlen);
-        defer self.gpa.free(hdr_bytes);
-        try preadExactFd(fd, 8, hdr_bytes);
-
-        const data_off: u64 = 8 + @as(u64, hlen);
-        const data_len: usize = std.math.cast(usize, file_size - data_off) orelse return error.BadSafetensors;
-        var header = try st.parseHeader(a, hdr_bytes, data_len);
-        defer header.deinit(a);
-
-        const fidx: u16 = std.math.cast(u16, self.files.items.len) orelse return error.TooManyShards;
-        try self.files.append(a, .{ .path = path, .size = file_size });
-
-        for (header.keys(), header.values()) |name, entry| {
-            if (std.mem.startsWith(u8, name, "__fitq")) continue;
-            const gop = try self.where.getOrPut(a, name);
-            if (gop.found_existing) return error.DuplicateTensor;
-            gop.value_ptr.* = .{
-                .file_idx = fidx,
-                .file_offset = data_off + @as(u64, entry.begin),
-                .byte_len = @as(u64, entry.end - entry.begin),
-            };
+    pub fn locateSlice(self: *Store, slice: []const u8, want_bytes: u64) !TensorLoc {
+        if (slice.len != want_bytes) return error.BadFitqTensorBounds;
+        const addr = @intFromPtr(slice.ptr);
+        const files = self.container.files;
+        if (self.last_shard < files.len) {
+            if (matchShard(files[self.last_shard].map.memory, self.last_shard, addr, want_bytes)) |loc| return loc;
         }
+        for (files, 0..) |*f, si| {
+            if (si == self.last_shard) continue;
+            if (matchShard(f.map.memory, si, addr, want_bytes)) |loc| {
+                self.last_shard = si;
+                return loc;
+            }
+        }
+        return error.BadFitqTensorBounds;
     }
 
-    fn ensureMapped(self: *Store, device: mtl.Device, file_idx: u16) !mtl.Buffer {
-        if (file_idx >= self.files.items.len) return error.BadShardIndex;
-        const f = &self.files.items[file_idx];
-        if (f.buf) |b| return b;
-        const map = try mtl.MappedFile.open(f.path.ptr);
-        errdefer map.deinit();
+    fn matchShard(mem: []const u8, si: usize, addr: usize, want_bytes: u64) ?TensorLoc {
+        const base = @intFromPtr(mem.ptr);
+        const end = base + mem.len;
+        if (addr < base or addr > end or want_bytes > end - addr) return null;
+        const loc: TensorLoc = .{
+            .file_idx = std.math.cast(u16, si) orelse return null,
+            .file_offset = @intCast(addr - base),
+            .byte_len = want_bytes,
+        };
+        return if (validTensorSpan(loc, mem.len, want_bytes)) loc else null;
+    }
+
+    /// Page-rounded `bufferNoCopy` span over a verified shard mapping, or null if it cannot be reused directly.
+    pub fn verifiedNoCopySpan(mem: []const u8, has_mmap: bool, page: usize) ?usize {
+        if (mem.len == 0 or page == 0 or !std.math.isPowerOfTwo(page) or (@intFromPtr(mem.ptr) % page) != 0) return null;
+        if ((mem.len % page) == 0) return mem.len;
+        if (!has_mmap) return null;
+        return (std.math.add(usize, mem.len, page - 1) catch return null) & ~(page - 1);
+    }
+
+    pub fn ensureMapped(self: *Store, device: mtl.Device, file_idx: u16) !mtl.Buffer {
+        if (file_idx >= self.container.files.len) return error.BadShardIndex;
+        if (self.bufs[file_idx]) |b| return b;
+        const f = &self.container.files[file_idx];
         const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
-        const buf = try device.bufferNoCopy(map.bytes.ptr, map.bytes.len, opts);
-        f.map = map;
-        f.buf = buf;
+        const page = std.heap.pageSize();
+        const mem = f.map.memory;
+        const has_mmap = f.snapshot == null and f.map.section != null;
+        if (verifiedNoCopySpan(mem, has_mmap, page)) |span| {
+            if (device.bufferNoCopy(@constCast(mem.ptr), span, opts)) |buf| {
+                self.bufs[file_idx] = buf;
+                return buf;
+            } else |_| {}
+        }
+        // Bind to verified in-memory shard bytes without re-opening any path (zero TOCTOU).
+        const buf = try device.buffer(@max(mem.len, 16), opts);
+        @memcpy(buf.contents()[0..mem.len], mem);
+        self.bufs[file_idx] = buf;
         return buf;
     }
 
     fn lookupSignBits(self: *Store, device: mtl.Device, sign_name: []const u8, dim: u32) !Ref {
-        const srec = self.recs.get(sign_name) orelse return error.MissingTensor;
-        if (srec.kind != .signs) return error.BadFitqManifest;
-        const loc = self.where.get(srec.bits_st) orelse return error.MissingTensor;
-        const need = ((@as(u64, dim) + 31) / 32) * 4;
-        if (loc.byte_len != need or loc.file_offset % 4 != 0) return error.BadHy4Fitq2Shape;
+        const srec = self.container.record(sign_name) orelse return error.MissingTensor;
+        if (srec.kind != .signs or srec.n != dim) return error.BadFitqManifest;
+        const want_bytes: u64 = ((@as(u64, dim) + 31) / 32) * 4;
+        const loc = try self.locateSlice(srec.parts.bits, want_bytes);
         const buf = try self.ensureMapped(device, loc.file_idx);
         return .{ .buffer = buf, .offset = @intCast(loc.file_offset) };
     }
@@ -326,6 +311,21 @@ pub const Store = struct {
         ids[count.*] = fidx;
         count.* += 1;
         return idx;
+    }
+
+    fn payloadOf(r: *const fitq.Record) []const u8 {
+        return if (r.kind == .plain8) r.parts.u8 else r.parts.streams;
+    }
+
+    fn unitOf(r: *const fitq.Record) error{BadFitqManifest}!f32 {
+        if (r.kind == .plain8) return 1.0;
+        const u = r.unit32();
+        if (!std.math.isFinite(u) or u <= 0.0) return error.BadFitqManifest;
+        return u;
+    }
+
+    fn checkMatrixShape(r: *const fitq.Record, n: u32, k: u32) error{BadHy4Fitq2Shape}!void {
+        if (r.rank != 2 or r.shape[0] != n or r.shape[1] != k) return error.BadHy4Fitq2Shape;
     }
 
     pub fn loadLayer(
@@ -347,87 +347,59 @@ pub const Store = struct {
         var n_shards: usize = 0;
         var gu_sign_in: ?Ref = null;
         var down_sign_in: ?Ref = null;
-        var rot_in_gu: u16 = 1;
-        var rot_in_dn: u16 = 1;
-        var rot_out: u16 = 1;
-        var gu_si_name: ?[]const u8 = null;
-        var dn_si_name: ?[]const u8 = null;
+        var signs: ExpertSigns = .{};
         var gu_code_mask: u16 = 0;
         var dn_code_mask: u16 = 0;
         var nb: [224]u8 = undefined;
+        const idx = self.container.index();
 
         for (0..experts) |e| {
             const gn = try std.fmt.bufPrint(&nb, "model.layers.{d}.mlp.experts.{d}.gate_proj.weight", .{ layer, e });
-            const grec = self.recs.get(gn) orelse return error.MissingTensor;
+            const grec = (try idx.lookup(gn, null)) orelse return error.MissingTensor;
             const un = try std.fmt.bufPrint(&nb, "model.layers.{d}.mlp.experts.{d}.up_proj.weight", .{ layer, e });
-            const urec = self.recs.get(un) orelse return error.MissingTensor;
+            const urec = (try idx.lookup(un, null)) orelse return error.MissingTensor;
             const dn = try std.fmt.bufPrint(&nb, "model.layers.{d}.mlp.experts.{d}.down_proj.weight", .{ layer, e });
-            const drec = self.recs.get(dn) orelse return error.MissingTensor;
+            const drec = (try idx.lookup(dn, null)) orelse return error.MissingTensor;
 
-            if (grec.kind != .@"packed" and grec.kind != .plain8) return error.BadFitqManifest;
-            if (urec.kind != .@"packed" and urec.kind != .plain8) return error.BadFitqManifest;
-            if (drec.kind != .@"packed" and drec.kind != .plain8) return error.BadFitqManifest;
-            if (grec.rot_in != urec.rot_in) return error.BadHy4Fitq2Shape;
-            if (grec.rot_out != urec.rot_out or grec.rot_out != drec.rot_out) return error.BadHy4Fitq2Shape;
-            if ((grec.rot_out != 1 and grec.rot_out != 128) or (drec.rot_in != 1 and drec.rot_in != 128))
-                return error.BadHy4Fitq2Shape;
-            if (grec.rot_in != 1 and grec.rot_in != 128 and grec.rot_in != 256 and grec.rot_in != 512)
-                return error.BadHy4Fitq2Shape;
+            try checkMatrixShape(grec, inner, width);
+            try checkMatrixShape(urec, inner, width);
+            try checkMatrixShape(drec, width, inner);
 
-            if (e == 0) {
-                rot_in_gu = grec.rot_in;
-                rot_in_dn = drec.rot_in;
-                rot_out = grec.rot_out;
-                if (rot_in_gu > 1) {
-                    const sn = grec.sign_in_name orelse return error.BadFitqManifest;
-                    if (!std.mem.eql(u8, sn, urec.sign_in_name orelse return error.BadFitqManifest))
-                        return error.BadHy4Fitq2Shape;
-                    gu_si_name = sn;
-                    gu_sign_in = try self.lookupSignBits(device, sn, width);
-                }
-                if (rot_in_dn > 1) {
-                    const sn = drec.sign_in_name orelse return error.BadFitqManifest;
-                    dn_si_name = sn;
-                    down_sign_in = try self.lookupSignBits(device, sn, inner);
-                }
-            } else {
-                if (grec.rot_in != rot_in_gu or drec.rot_in != rot_in_dn or grec.rot_out != rot_out)
-                    return error.BadHy4Fitq2Shape;
-                if (gu_si_name) |sn| {
-                    if (!std.mem.eql(u8, sn, grec.sign_in_name orelse return error.BadFitqManifest) or
-                        !std.mem.eql(u8, sn, urec.sign_in_name orelse return error.BadFitqManifest))
-                        return error.BadHy4Fitq2Shape;
-                }
-                if (dn_si_name) |sn| {
-                    if (!std.mem.eql(u8, sn, drec.sign_in_name orelse return error.BadFitqManifest))
-                        return error.BadHy4Fitq2Shape;
-                }
-            }
+            const gcode = recordCode(grec) orelse return error.UnknownFitqCode;
+            const ucode = recordCode(urec) orelse return error.UnknownFitqCode;
+            const dcode = recordCode(drec) orelse return error.UnknownFitqCode;
+            const gunit = try unitOf(grec);
+            const uunit = try unitOf(urec);
+            const dunit = try unitOf(drec);
 
-            const gw = self.where.get(grec.payload_st) orelse return error.MissingTensor;
-            const gs = self.where.get(grec.s_row_st) orelse return error.MissingTensor;
-            const gos = if (grec.rot_out > 1) (self.where.get(grec.out_signs_st) orelse return error.MissingTensor) else gw;
-            const uw = self.where.get(urec.payload_st) orelse return error.MissingTensor;
-            const us = self.where.get(urec.s_row_st) orelse return error.MissingTensor;
-            const uos = if (urec.rot_out > 1) (self.where.get(urec.out_signs_st) orelse return error.MissingTensor) else uw;
-            const dw = self.where.get(drec.payload_st) orelse return error.MissingTensor;
-            const ds = self.where.get(drec.s_row_st) orelse return error.MissingTensor;
-            const dos = if (drec.rot_out > 1) (self.where.get(drec.out_signs_st) orelse return error.MissingTensor) else dw;
+            const g_ri = std.math.cast(u16, grec.rot_in) orelse return error.BadFitqManifest;
+            const g_ro = std.math.cast(u16, grec.rot_out) orelse return error.BadFitqManifest;
+            const u_ri = std.math.cast(u16, urec.rot_in) orelse return error.BadFitqManifest;
+            const u_ro = std.math.cast(u16, urec.rot_out) orelse return error.BadFitqManifest;
+            const d_ri = std.math.cast(u16, drec.rot_in) orelse return error.BadFitqManifest;
+            const d_ro = std.math.cast(u16, drec.rot_out) orelse return error.BadFitqManifest;
 
-            if (gw.byte_len != try expectedPayloadBytes(grec.code, inner, width) or gs.byte_len != @as(u64, inner) * 4)
-                return error.BadHy4Fitq2Shape;
-            if (uw.byte_len != try expectedPayloadBytes(urec.code, inner, width) or us.byte_len != @as(u64, inner) * 4)
-                return error.BadHy4Fitq2Shape;
-            if (dw.byte_len != try expectedPayloadBytes(drec.code, width, inner) or ds.byte_len != @as(u64, width) * 4)
-                return error.BadHy4Fitq2Shape;
-            if (grec.rot_out > 1 and (gos.byte_len != ((@as(u64, inner) + 31) / 32) * 4 or
-                uos.byte_len != ((@as(u64, inner) + 31) / 32) * 4 or
-                dos.byte_len != ((@as(u64, width) + 31) / 32) * 4))
-                return error.BadHy4Fitq2Shape;
-            if (gw.file_offset % 4 != 0 or gs.file_offset % 4 != 0 or gos.file_offset % 4 != 0 or
-                uw.file_offset % 4 != 0 or us.file_offset % 4 != 0 or uos.file_offset % 4 != 0 or
-                dw.file_offset % 4 != 0 or ds.file_offset % 4 != 0 or dos.file_offset % 4 != 0)
-                return error.BadHy4Fitq2Shape;
+            const new_s = try validateExpertSigns(&signs, g_ri, g_ro, grec.sign_in, u_ri, u_ro, urec.sign_in, d_ri, d_ro, drec.sign_in, width);
+            if (new_s.new_gu_sign) |gsn| gu_sign_in = try self.lookupSignBits(device, gsn, width);
+            if (new_s.new_dn_sign) |dsn| down_sign_in = try self.lookupSignBits(device, dsn, inner);
+
+            const gw_want = try expectedPayloadBytes(gcode, inner, width);
+            const uw_want = try expectedPayloadBytes(ucode, inner, width);
+            const dw_want = try expectedPayloadBytes(dcode, width, inner);
+            const gu_s_want: u64 = @as(u64, inner) * 4;
+            const dn_s_want: u64 = @as(u64, width) * 4;
+            const gu_os_want: u64 = ((@as(u64, inner) + 31) / 32) * 4;
+            const dn_os_want: u64 = ((@as(u64, width) + 31) / 32) * 4;
+
+            const gw = try self.locateSlice(payloadOf(grec), gw_want);
+            const gs = try self.locateSlice(grec.parts.s_row, gu_s_want);
+            const gos = if (g_ro > 1) try self.locateSlice(grec.parts.out_signs, gu_os_want) else gw;
+            const uw = try self.locateSlice(payloadOf(urec), uw_want);
+            const us = try self.locateSlice(urec.parts.s_row, gu_s_want);
+            const uos = if (u_ro > 1) try self.locateSlice(urec.parts.out_signs, gu_os_want) else uw;
+            const dw = try self.locateSlice(payloadOf(drec), dw_want);
+            const ds = try self.locateSlice(drec.parts.s_row, dn_s_want);
+            const dos = if (d_ro > 1) try self.locateSlice(drec.parts.out_signs, dn_os_want) else dw;
 
             if (gw.file_idx != gs.file_idx or gw.file_idx != gos.file_idx) return error.CrossShardFitqRecord;
             if (uw.file_idx != us.file_idx or uw.file_idx != uos.file_idx) return error.CrossShardFitqRecord;
@@ -436,17 +408,17 @@ pub const Store = struct {
             const sg = try findOrAddSlab(&shard_ids, &n_shards, gw.file_idx);
             const su = try findOrAddSlab(&shard_ids, &n_shards, uw.file_idx);
             const sd = try findOrAddSlab(&shard_ids, &n_shards, dw.file_idx);
-            if (grec.code < 16) gu_code_mask |= @as(u16, 1) << @intCast(grec.code);
-            if (urec.code < 16) gu_code_mask |= @as(u16, 1) << @intCast(urec.code);
-            if (drec.code < 16) dn_code_mask |= @as(u16, 1) << @intCast(drec.code);
+            gu_code_mask |= @as(u16, 1) << @intCast(gcode);
+            gu_code_mask |= @as(u16, 1) << @intCast(ucode);
+            dn_code_mask |= @as(u16, 1) << @intCast(dcode);
 
             jobs_host[e] = .{
                 .slabs_g_u_d = @as(u32, sg) | (@as(u32, su) << 8) | (@as(u32, sd) << 16),
-                .codes_g_u_d = @as(u32, grec.code) | (@as(u32, urec.code) << 8) | (@as(u32, drec.code) << 16),
-                .unit_g = grec.unit,
-                .unit_u = urec.unit,
-                .unit_d = drec.unit,
-                .rot_in_out = @as(u32, rot_in_dn) | (@as(u32, rot_out) << 16),
+                .codes_g_u_d = @as(u32, gcode) | (@as(u32, ucode) << 8) | (@as(u32, dcode) << 16),
+                .unit_g = gunit,
+                .unit_u = uunit,
+                .unit_d = dunit,
+                .rot_in_out = @as(u32, d_ri) | (@as(u32, g_ro) << 16),
                 .gate_w_off = gw.file_offset,
                 .gate_s_off = gs.file_offset,
                 .gate_os_off = gos.file_offset,
@@ -468,9 +440,9 @@ pub const Store = struct {
             .jobs_buf = jb,
             .gu_sign_in = gu_sign_in,
             .down_sign_in = down_sign_in,
-            .rot_in_gu = rot_in_gu,
-            .rot_in_dn = rot_in_dn,
-            .rot_out = rot_out,
+            .rot_in_gu = signs.rot_in_gu orelse 128,
+            .rot_in_dn = signs.rot_in_dn orelse 128,
+            .rot_out = signs.rot_out orelse 128,
             .experts = experts,
             .width = width,
             .inner = inner,
@@ -482,12 +454,10 @@ pub const Store = struct {
     }
 
     pub fn deinit(self: *Store) void {
-        for (self.files.items) |*f| {
-            if (f.buf) |b| b.deinit();
-            if (f.map) |m| m.deinit();
-        }
+        for (self.bufs) |mb| if (mb) |b| b.deinit();
+        self.container.close(self.io);
         const gpa = self.gpa;
-        self.arena.deinit();
+        gpa.free(self.bufs);
         gpa.destroy(self);
     }
 };
