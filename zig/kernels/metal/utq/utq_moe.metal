@@ -363,6 +363,19 @@ kernel void utq_moe_down_pe_rows(
     }
 }
 
+// Empty lanes in a partial expert group contribute no output. Keep each live row's existing chunk order.
+static inline void utq_fold_expert(
+    thread const UtqTrellis& weights, uint n_cb, thread const UtqPairs& rows,
+    uint live, threadgroup float* sum, UtqGroup g
+) {
+    switch (live) {
+        case 1: return utq_fold_rows<1>(weights, n_cb, rows, sum, g);
+        case 2: return utq_fold_rows<2>(weights, n_cb, rows, sum, g);
+        case 3: return utq_fold_rows<3>(weights, n_cb, rows, sum, g);
+        default: return utq_fold_live(weights, n_cb, rows, live, sum, g);
+    }
+}
+
 // Wide rows with per-expert `(word_off, bpw_x2, codebook)` tables for gate and up.
 [[max_total_threads_per_threadgroup(128)]]
 kernel void utq_moe_gate_up_pe_wide(
@@ -396,8 +409,8 @@ kernel void utq_moe_gate_up_pe_wide(
     const ulong gt = eg.word_off + ulong(tg.x) * n_cb * 4u * cg.bpw_x2;
     const ulong ut = eu.word_off + ulong(tg.x) * n_cb * 4u * cu.bpw_x2;
     const UtqPairs rows{x_rot, order + ch.y, a.k_pad, a.top_k, ch.z};
-    utq_fold_live(UtqTrellis(gate_words + gt, lut_i8, cg, lane), n_cb, rows, ch.z, gate, g);
-    utq_fold_live(UtqTrellis(up_words + ut, lut_i8, cu, lane), n_cb, rows, ch.z, up, g);
+    utq_fold_expert(UtqTrellis(gate_words + gt, lut_i8, cg, lane), n_cb, rows, ch.z, gate, g);
+    utq_fold_expert(UtqTrellis(up_words + ut, lut_i8, cu, lane), n_cb, rows, ch.z, up, g);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (r >= a.inter) return;
@@ -435,7 +448,7 @@ kernel void utq_moe_down_pe_wide(
     const UtqCode c = utq_code(uint(ed.bpw_x2), uint(ed.shift), ed.lut);
     const ulong dt = ed.word_off + ulong(tg.x) * n_cb * 4u * c.bpw_x2;
     const UtqPairs rows{a_rot, order + ch.y, a.inter_pad, 1u, ch.z};
-    utq_fold_live(UtqTrellis(words + dt, lut_i8, c, lane), n_cb, rows, ch.z, sum, g);
+    utq_fold_expert(UtqTrellis(words + dt, lut_i8, c, lane), n_cb, rows, ch.z, sum, g);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint r = tg.x * 32u + lane;
     if (r >= a.hidden) return;
