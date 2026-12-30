@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
+
 - Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
 
 - Metal (FITQ 2.0): add lossless MSL 3.2 grouped MoE GEMV, epilogues, bounds guards, and Metal GPU contracts (#12500, @EugeneClaw).
