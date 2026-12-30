@@ -51,6 +51,7 @@ pub fn Weights(comptime C: type) type {
             const layout = try ckpt.servingLayout(max_rows, c.top_k, c.hidden, c.intermediate, c.vocab);
             var kernels = try uc.Kernels.load(d);
             errdefer kernels.unload();
+            try kernels.loadDecodeAccelerators();
             var cp = try ckpt.openPlan(a, io, dir, c);
             defer cp.deinit();
             var store = try Store.loadPlan(a, io, dir, d, &cp);

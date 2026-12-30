@@ -8,7 +8,7 @@
 namespace utq {
 
 // Deterministic 4-warp pipelined Split-K decode GEMV for MoE and dense projections (zero atomicAdd).
-template <uint32_t CB_ID, uint32_t BPW_X2, int B_TOK>
+template <uint32_t CB_ID, uint32_t BPW_X2, int B_TOK, bool Mixed = false>
 __device__ __forceinline__ void utq_decode_sk_impl(
     const uint32_t* __restrict__ words_all,
     const float* __restrict__ scales_all,
@@ -22,29 +22,38 @@ __device__ __forceinline__ void utq_decode_sk_impl(
     int B_actual,
     int split_k,
     const uint8_t* __restrict__ e_rate_cb,
-    const uint64_t* __restrict__ e_word_off) {
+    const uint64_t* __restrict__ e_word_off,
+    uint32_t selected = 0, float* scratch = nullptr) {
+    // In a mixed grid two independent four-warp tiles use the same staged codebook.
+    constexpr int TILES = Mixed ? 2 : 1;
+    static_assert(!Mixed || B_TOK == 1);
     constexpr uint32_t LUT_SZ = (CB_ID == 0u) ? 128u : ((CB_ID == 1u) ? 512u : 1024u);
     constexpr uint32_t SHIFT = (CB_ID == 0u) ? 25u : ((CB_ID == 1u) ? 23u : 22u);
     constexpr uint32_t nwords = 4u * BPW_X2;
 
-    const int rt = blockIdx.x;
+    const int tile = Mixed ? threadIdx.x >> 7 : 0;
+    const int rt = blockIdx.x * TILES + tile;
     const int g = blockIdx.y;
     const int sk = blockIdx.z;
     const int n_rt = N >> 5;
-    if (rt >= n_rt || g >= n_groups) return;
-    const uint32_t e = expert_ids ? expert_ids[g] : static_cast<uint32_t>(g);
-    constexpr uint8_t expected = static_cast<uint8_t>((CB_ID << 4) | BPW_X2);
-    if (e_rate_cb && e_rate_cb[e] != expected) return;
+    // A partial group must never leave a block-wide barrier early.
+    if (n_rt % TILES != 0 || blockIdx.x >= n_rt / TILES || g >= n_groups) return;
+    const uint32_t e = Mixed ? selected : (expert_ids ? expert_ids[g] : static_cast<uint32_t>(g));
+    constexpr uint8_t expected = utq_rate_code<CB_ID, BPW_X2>();
+    if (!Mixed && e_rate_cb && e_rate_cb[e] != expected) return;
 
-    alignas(16) __shared__ float s_lut[LUT_SZ];
-    alignas(16) __shared__ float s_warp_acc[4][B_TOK][32];
+    alignas(16) __shared__ float local_lut[Mixed ? 1 : LUT_SZ];
+    alignas(16) __shared__ float partials[Mixed ? 1 : 4 * TILES * B_TOK * 32];
+    float* const s_lut = Mixed ? scratch : local_lut;
+    float* const sums = Mixed ? scratch + 1024 : partials;
+    auto s_warp_acc = reinterpret_cast<float (*)[B_TOK][32]>(sums + tile * 4 * B_TOK * 32);
 
     const uint32_t tid = static_cast<uint32_t>(threadIdx.x);
-    const uint32_t warp = tid >> 5;
+    const uint32_t warp = Mixed ? (tid >> 5) & 3u : tid >> 5;
     const uint32_t lane = tid & 31u;
 
     #pragma unroll
-    for (uint32_t i = tid; i < LUT_SZ; i += 128u) {
+    for (uint32_t i = tid; i < LUT_SZ; i += 128u * TILES) {
         s_lut[i] = float(lut[i]) * LUT_UNIT_SCALE;
     }
     __syncthreads();
@@ -66,7 +75,7 @@ __device__ __forceinline__ void utq_decode_sk_impl(
 
     if (w_cb0 < w_cb1) {
         const UtqLaneRingPlan<BPW_X2> plan(lane);
-        const uint32_t* w_base = e_rate_cb
+        const uint32_t* w_base = (Mixed || e_rate_cb)
             ? words_all + e_word_off[e] + static_cast<size_t>(rt) * n_cb * nwords
             : words_all + (static_cast<size_t>(e) * n_rt + rt) * static_cast<size_t>(n_cb) * nwords;
         const __nv_bfloat16* x_g = X_rot_bf16 + static_cast<size_t>(g) * B_actual * K;
@@ -91,7 +100,10 @@ __device__ __forceinline__ void utq_decode_sk_impl(
             plan.unpack(r_lo, r_hi, st);
             float w[8];
             #pragma unroll
-            for (int q = 0; q < 8; ++q) w[q] = s_lut[(st[q] * MUL_CONST) >> SHIFT];
+            for (int q = 0; q < 8; ++q) {
+                const uint32_t idx = (st[q] * MUL_CONST) >> SHIFT;
+                w[q] = s_lut[idx];
+            }
 
             const int k0 = cb_idx << 3;
             #pragma unroll
