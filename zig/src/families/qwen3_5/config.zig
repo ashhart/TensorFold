@@ -1,5 +1,7 @@
 //! Qwen3.5-2B MLX affine admission: pinned geometry and formats, tied or untied head; other geometries need qualifying.
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadQwenConfig);
+const inv_cf = @import("config_fields").Family(error.InvalidConfig);
 const layer_pattern = @import("qwen35_layers");
 const rules = @import("qwen35_rules");
 const rope_config = @import("rope_config");
@@ -38,26 +40,16 @@ pub fn linear(index: usize) bool {
     return index % 4 != 3;
 }
 
-fn object(v: std.json.Value) !std.json.ObjectMap {
-    return if (v == .object) v.object else error.BadQwenConfig;
-}
+const object = cf.object;
 
 fn field(o: std.json.ObjectMap, key: []const u8) !std.json.Value {
     return o.get(key) orelse error.BadQwenConfig;
 }
 
-fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.BadQwenConfig,
-    };
-}
+const number = cf.float;
 
 fn integer(o: std.json.ObjectMap, key: []const u8) !usize {
-    const v = try field(o, key);
-    if (v != .integer or v.integer < 1) return error.BadQwenConfig;
-    return @intCast(v.integer);
+    return cf.int(usize, o, key, .{ .min = 1 });
 }
 
 fn string(o: std.json.ObjectMap, key: []const u8, expected: []const u8) !void {
@@ -386,9 +378,7 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn objectOf(v: std.json.Value) Error!std.json.ObjectMap {
-    return if (v == .object) v.object else error.InvalidConfig;
-}
+const objectOf = inv_cf.object;
 
 /// Python truthiness of an optional JSON value (`x.get(k) or default`).
 fn truthy(v: ?std.json.Value) bool {
@@ -417,13 +407,7 @@ fn toInt(v: std.json.Value) Error!usize {
     };
 }
 
-fn numberOf(v: std.json.Value) Error!f64 {
-    return switch (v) {
-        .integer => |i| @floatFromInt(i),
-        .float => |f| f,
-        else => error.InvalidConfig,
-    };
-}
+const numberOf = inv_cf.float;
 
 fn requiredInt(o: std.json.ObjectMap, name: []const u8) Error!usize {
     return toInt(o.get(name) orelse return error.MissingField);

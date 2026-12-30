@@ -1,5 +1,6 @@
 //! Kolibri-1's dimensions from config.json, and the layouts this engine refuses (FP8 128 x 128, sigmoid routing).
 const std = @import("std");
+const cf = @import("config_fields").Family(error.BadConfig);
 const eos_ids = @import("core").tokenizer.eos;
 const rope_config = @import("rope_config");
 const v11_config = @import("config_v11.zig");
@@ -134,13 +135,7 @@ fn int(obj: std.json.ObjectMap, key: []const u8, why: *Why) !usize {
     return @intCast(v.integer);
 }
 
-fn number(v: std.json.Value) !f64 {
-    return switch (v) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => error.BadConfig,
-    };
-}
+const number = cf.float;
 
 /// Publish validated ids only when the family's fixed storage can hold the complete set.
 fn setEos(c: *Config, ids: []const u32) !void {
