@@ -2,6 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
+const direct = @import("rows_file_direct.zig");
 const Name = @import("rows_chain.zig").Name;
 
 const MAGIC: u32 = 0x42524654; // "TFRB"
@@ -33,8 +34,6 @@ pub const Trailer = extern struct {
 comptime {
     std.debug.assert(@sizeOf(Trailer) == 96);
 }
-
-extern "c" fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) c_int;
 
 /// A file's path: `dir`/`stem``ext` (and `.part` while it is written).
 pub fn path(buf: []u8, dir: []const u8, stem: []const u8, ext: []const u8, part: bool) ![:0]const u8 {
@@ -125,6 +124,7 @@ pub const Writer = struct {
     dest: [1200]u8 = undefined,
     dest_len: usize = 0,
     drop_cache: bool = true,
+    direct: direct.State = .{},
 
     pub fn open(dir: []const u8, stem: []const u8, ext: []const u8) !Writer {
         var w: Writer = .{ .fd = -1 };
@@ -157,8 +157,13 @@ pub const Writer = struct {
     /// Payload bytes, appended.
     pub fn append(w: *Writer, bytes: []const u8) !void {
         w.hash.update(bytes);
-        try put(w.io, w.fd, bytes, &w.written);
+        try w.direct.write(w.fd, w.io, w.drop_cache, w.io.write == IO.writeDefault, bytes, &w.written);
         w.payload += bytes.len;
+    }
+
+    /// Flushes staged bytes to `fd` so an immediate read-back verifier sees every appended byte.
+    pub fn flush(w: *Writer) !void {
+        try w.direct.flush(w.fd, w.io, &w.written);
     }
 
     /// The metadata pieces and the trailer, then (a state) fsync, then the rename that makes it a file of the store.
@@ -174,18 +179,15 @@ pub const Writer = struct {
         trailer.payload = w.payload;
         trailer.payload_hash = w.hash.final();
         var mh = std.hash.Wyhash.init(1);
+        const default_write = w.io.write == IO.writeDefault;
         for (pieces) |m| {
             mh.update(m);
-            try put(w.io, w.fd, m, &w.written);
+            try w.direct.write(w.fd, w.io, w.drop_cache, default_write, m, &w.written);
             trailer.meta += m.len;
         }
         trailer.meta_hash = mh.final();
-        try put(w.io, w.fd, std.mem.asBytes(&trailer), &w.written);
-        if (sync) try w.io.sync(w.io.ctx, w.fd);
-        if (builtin.os.tag == .linux and w.drop_cache) {
-            _ = platform.c.fdatasync(w.fd);
-            _ = posix_fadvise(w.fd, 0, 0, 4); // POSIX_FADV_DONTNEED: written pages leave the cache
-        }
+        try w.direct.write(w.fd, w.io, w.drop_cache, default_write, std.mem.asBytes(&trailer), &w.written);
+        try w.direct.finish(w.fd, w.io, w.drop_cache, sync, &w.written);
         _ = platform.c.close(w.fd);
         w.fd = -1;
         return trailer.payload + trailer.meta + @sizeOf(Trailer);
@@ -198,21 +200,12 @@ pub const Writer = struct {
 
     /// A write given up: the `.part` file goes.
     pub fn abort(w: *Writer) void {
+        w.direct.deinit();
         if (w.fd >= 0) _ = platform.c.close(w.fd);
         w.fd = -1;
         _ = platform.c.unlink(w.tmpPath());
     }
 };
-
-fn put(io: IO, fd: c_int, bytes: []const u8, written: *u64) !void {
-    var done: usize = 0;
-    while (done < bytes.len) {
-        const n = try io.write(io.ctx, fd, bytes[done..][0..@min(bytes.len - done, 1 << 30)]);
-        if (n == 0 or n > bytes.len - done) return error.RowsWrite;
-        written.* += n;
-        done += n;
-    }
-}
 
 fn get(fd: c_int, dest: []u8, at: u64) bool {
     var done: usize = 0;
