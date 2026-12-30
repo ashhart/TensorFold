@@ -165,6 +165,7 @@ TF_EXL3_TO_MOE_MHALF(tf_exl3_to_moe_h12_bm32t, 12u, 16, true)
     tf_exl3_to_moe_gemm_impl<H, 16>(descriptors, tiles, order, x_rot, y, a, smem.wt, smem.red, sg, lane, tg);      \
   }
 
+TF_EXL3_TO_MOE_GEMM_F32(tf_exl3_to_moe_h5_bm16_f32, 5u)
 TF_EXL3_TO_MOE_GEMM_F32(tf_exl3_to_moe_h6_bm16_f32, 6u)
 TF_EXL3_TO_MOE_GEMM_F32(tf_exl3_to_moe_h8_bm16_f32, 8u)
 

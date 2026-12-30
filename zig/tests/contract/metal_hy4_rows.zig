@@ -33,16 +33,17 @@ pub const Suite = struct {
             try s.lookups.add(s.a, s.kernels, try engram.Lookup.init(s.a, s.device, s.queue, fp8, null));
             if (fp8) try s.lookups.add(s.a, s.kernels, try engram.Lookup.init(s.a, s.device, s.queue, fp8, text.scale));
         };
-        for ([_]u8{ 4, 8 }) |bits| if (h.fl.wanted(only, engram.Gather.base(bits))) {
+        for ([_]u8{ 4, 6, 8 }) |bits| if (h.fl.wanted(only, engram.Gather.base(bits))) {
             try s.gathers.add(s.a, s.kernels, try engram.Gather.init(s.a, s.device, s.queue, bits, null));
             if (bits == 4) try s.gathers.add(s.a, s.kernels, try engram.Gather.init(s.a, s.device, s.queue, bits, text.group));
+            if (bits == 6) try s.gathers.add(s.a, s.kernels, try engram.Gather.init(s.a, s.device, s.queue, bits, text.cross32));
         };
         for ([_]bool{ false, true }) |dots| if (h.fl.wanted(only, apply.Apply.base(dots))) {
             try s.applies.add(s.a, s.kernels, try apply.Apply.init(s.a, s.device, s.queue, dots, null));
             if (!dots) try s.applies.add(s.a, s.kernels, try apply.Apply.init(s.a, s.device, s.queue, dots, text.gain));
         };
-        // no other contract entry covers embed_norm's tf_embed_b4_g64 or tf_embed_b8_g64
-        for ([_]u8{ 4, 8 }) |bits| if (h.fl.wanted(only, embed.Embed.base(bits))) {
+        // no other contract entry covers embed_norm's tf_embed_b4_g64, tf_embed_b6_g64, or tf_embed_b8_g64
+        for ([_]u8{ 4, 6, 8 }) |bits| if (h.fl.wanted(only, embed.Embed.base(bits))) {
             try s.embeds.add(s.a, s.kernels, try embed.Embed.init(s.a, s.device, s.queue, bits, null, vocab));
             if (bits == 4) try s.embeds.add(s.a, s.kernels, try embed.Embed.init(s.a, s.device, s.queue, bits, text.round, vocab));
         };

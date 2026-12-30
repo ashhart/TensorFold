@@ -108,6 +108,7 @@ pub const Experts = union(weights.ExpertFormat) {
     affine: ranks.Experts,
     exl3: []exl3.Expert,
     bf16: struct { gate_up: Tensor, down: Tensor },
+    fitq2: void,
 
     fn read(a: Allocator, model: *checkpoint.Loaded, layer: u32, rank: Rank) !Experts {
         const t = model.config.value.text_config;
@@ -131,6 +132,10 @@ pub const Experts = union(weights.ExpertFormat) {
                 errdefer a.free(list);
                 for (list, 0..) |*e, i| e.* = try exl3.readExpert(&model.checkpoint, layer, i, t.routed_expert_hidden_size, t.moe_intermediate_size);
                 return .{ .exl3 = list };
+            },
+            .fitq2 => {
+                if (rank.world != 1) return error.Hy4Fitq2NeedsOneRank;
+                return .{ .fitq2 = {} };
             },
         }
     }

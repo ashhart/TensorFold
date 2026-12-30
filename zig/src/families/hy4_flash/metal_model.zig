@@ -7,6 +7,7 @@ const load = @import("loader.zig");
 const weights = @import("model_weights.zig");
 const dense = @import("metal_dense.zig");
 const bf16 = @import("metal_bf16.zig");
+const fitq2 = @import("metal_fitq2_experts.zig");
 const routed = @import("metal_routed.zig");
 const memory = @import("metal_engram.zig");
 const engram = @import("engram.zig");
@@ -20,7 +21,7 @@ const Block = struct {
     feed: union(enum) { dense: dense.Feed, routed: routed.Layer },
     memory: ?memory.Layer,
 
-    fn upload(a: std.mem.Allocator, device: mtl.Device, host: *load.Loaded, i: u32, use_tensors: bool) !Block {
+    fn upload(a: std.mem.Allocator, device: mtl.Device, host: *load.Loaded, i: u32, use_tensors: bool, fitq2_store: ?*fitq2.Store) !Block {
         const config = host.config.value.text_config;
         var w = try weights.TargetLayer.read(a, host, i, .{ .rank = 0, .world = 1 }, 1);
         defer w.deinit(a);
@@ -32,7 +33,7 @@ const Block = struct {
             .attention = attention,
             .feed = switch (w.feed) {
                 .dense => .{ .dense = try dense.Feed.uploadForModel(a, device, &w, use_tensors) },
-                .routed => .{ .routed = try routed.Layer.uploadForModel(a, device, &w, config, use_tensors) },
+                .routed => .{ .routed = try routed.Layer.uploadForModel(a, device, &w, config, use_tensors, fitq2_store, i) },
             },
             .memory = mem,
         };
@@ -67,6 +68,7 @@ const Head = struct {
                 defer lib.deinit();
                 const name: [:0]const u8 = switch (m.bits) {
                     4 => "tf_embed_b4_g64",
+                    6 => "tf_embed_b6_g64",
                     8 => "tf_embed_b8_g64",
                     else => return error.BadHy4EmbedBits,
                 };
@@ -105,7 +107,12 @@ const Head = struct {
                 e.setBuffer(w.biases, w.b_off, 3);
                 e.setValue(@as(i32, @intCast(w.k)), 4);
                 e.setBuffer(out.buffer, out.offset, 5);
-                e.dispatchThreads(mtl.Size.of(w.k / @as(usize, if (w.bits == 4) 2 else 1), rows, 1), mtl.Size.of(128, 1, 1));
+                const per: usize = switch (w.bits) {
+                    4 => 2,
+                    6 => 4,
+                    else => 1,
+                };
+                e.dispatchThreads(mtl.Size.of(w.k / per, rows, 1), mtl.Size.of(128, 1, 1));
             },
         }
     }
@@ -117,19 +124,21 @@ const Upload = struct {
     host: *load.Loaded,
     linears: bool,
     tensors: bool,
+    fitq2_store: ?*fitq2.Store,
 
     pub fn uploadHead(self: Upload) !Head {
         return Head.upload(self.a, self.device, try weights.Head.read(self.host, 1), self.linears);
     }
 
     pub fn uploadBlock(self: Upload, i: u32) !Block {
-        return Block.upload(self.a, self.device, self.host, i, self.tensors);
+        return Block.upload(self.a, self.device, self.host, i, self.tensors, self.fitq2_store);
     }
 };
 
 pub const Model = struct {
     allocator: std.mem.Allocator,
     host: load.Loaded,
+    fitq2: ?*fitq2.Store = null,
     blocks: []Block,
     head: Head,
     common: dense.Kernels,
@@ -144,7 +153,9 @@ pub const Model = struct {
         const t = host.config.value.text_config;
         var common = try dense.Kernels.loadForModel(a, device, t, host.bits);
         errdefer common.deinit();
-        if (host.experts == .exl3 or host.experts == .bf16) if (common.projections.nax) |*n| try n.loadLists(a, device);
+        if (host.experts == .exl3 or host.experts == .bf16 or host.experts == .fitq2) if (common.projections.nax) |*n| try n.loadLists(a, device);
+        const fitq2_store: ?*fitq2.Store = if (host.experts == .fitq2) try fitq2.Store.open(a, io, dir) else null;
+        errdefer if (fitq2_store) |s| s.deinit();
         var route = try routed.Kernels.loadForModel(a, device, t, host.bits, host.experts);
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
@@ -163,10 +174,12 @@ pub const Model = struct {
             .host = &host,
             .linears = common.linears != null,
             .tensors = common.tensors != null,
+            .fitq2_store = fitq2_store,
         }, &head, blocks);
         return .{
             .allocator = a,
             .host = host,
+            .fitq2 = fitq2_store,
             .blocks = blocks,
             .head = head,
             .common = common,
@@ -188,6 +201,7 @@ pub const Model = struct {
     pub fn deinit(self: *Model) void {
         for (self.blocks) |*block| block.deinit();
         self.allocator.free(self.blocks);
+        if (self.fitq2) |s| s.deinit();
         self.head.deinit();
         self.memory.deinit();
         self.index.deinit();

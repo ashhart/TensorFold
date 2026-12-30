@@ -38,7 +38,7 @@ pub const Packed = struct {
         const w = try owner.alloc(l.weightWords() * 4);
         const sb = try owner.alloc(l.metadataElements() * 2);
         try lane.pack(l, words, scales, bias, w.slice(u32, l.weightWords()), sb.slice(u16, l.metadataElements()));
-        if (l.reg and l.format.bits == 8) try lane.regOrder8(w.slice(u32, l.weightWords()), l.n, l.k) else if (l.reg) try lane.regOrder(owner.d, &.{.{ .w = .{ .buf = w }, .n = l.n, .k = l.k }});
+        if (l.reg and l.format.bits == 8) try lane.regOrder8(w.slice(u32, l.weightWords()), l.n, l.k) else if (l.reg) try lane.regOrder(owner.d, &.{.{ .w = .{ .buf = w }, .n = l.n, .k = l.k, .bits = l.format.bits }});
         return .{ .w = .{ .buf = w }, .sb = .{ .buf = sb } };
     }
 };

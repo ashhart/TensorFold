@@ -16,8 +16,8 @@ pub const decode_rows = 1;
 pub const window_rows = 6;
 pub const prompt_rows = 512;
 
-const groups = .{ @import("metal_hy4_index.zig"), @import("metal_hy4_project.zig"), @import("metal_hy4_attend.zig"), @import("metal_hy4_nax.zig"), @import("metal_hy4_ihc.zig"), @import("metal_hy4_route.zig"), @import("metal_hy4_experts.zig"), @import("metal_hy4_rows.zig"), @import("metal_hy4_bf16.zig") };
-const fields = .{ "index", "project", "attend", "nax", "ihc", "route", "experts", "rows", "bf16" };
+const groups = .{ @import("metal_hy4_index.zig"), @import("metal_hy4_project.zig"), @import("metal_hy4_attend.zig"), @import("metal_hy4_nax.zig"), @import("metal_hy4_ihc.zig"), @import("metal_hy4_route.zig"), @import("metal_hy4_experts.zig"), @import("metal_hy4_rows.zig"), @import("metal_hy4_bf16.zig"), @import("metal_hy4_fitq2.zig") };
+const fields = .{ "index", "project", "attend", "nax", "ihc", "route", "experts", "rows", "bf16", "fitq2" };
 
 pub const Suite = struct {
     a: std.mem.Allocator,
@@ -33,6 +33,7 @@ pub const Suite = struct {
     experts: groups[6].Suite = undefined,
     rows: groups[7].Suite = undefined,
     bf16: groups[8].Suite = undefined,
+    fitq2: groups[9].Suite = undefined,
 
     pub fn collect(s: *Suite, only: ?[]const u8) !void {
         inline for (fields) |f| {
