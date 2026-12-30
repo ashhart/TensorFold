@@ -9,6 +9,14 @@ library's folder to build it:
 | `libmlxtf.dylib` | `engines/mlx_tf` | Metal, Apple silicon |
 | `libvulkantf.so`, `vulkantf.dll` | `engines/vulkan_tf` | Vulkan, Linux and Windows |
 
+Through this ABI, Qwen4 (`qwen4_moe`, `qwen4_exp`) opens on Metal only, in a `libmlxtf.dylib` built with the native
+Qwen4 engine. Other models open as in the library above. Build it from the repository root, into the folder where the
+bindings look:
+
+```sh
+zig build mlx-qwen4-build --release=fast --prefix engines/mlx_tf/zig-out
+```
+
 The main `tensorfold` engine (CUDA, HIP, XPU and its own Metal path) is a server and does not export this ABI: use its
 [HTTP API](../docs/api.md). Parallel streams, serving and conversion stay in each engine's own header.
 
@@ -125,6 +133,10 @@ On a Mac, link `-lmlxtf` from `engines/mlx_tf/zig-out/lib` and set `DYLD_LIBRARY
 - An engine takes one call at a time and must not be called from its own callback. The bindings enforce both.
 - `temperature` is 0 or more, `top_p` above 0 and up to 1, `min_p` 0 to 1, `repetition_penalty` above 0, all finite.
   Anything else is refused with -8, where the engines' own `mlxtf_*` and `vktf_*` functions may ignore the value.
+- Qwen4 replies are greedy, one token a step without drafts. A `temperature` above 0, a penalty or `stop_on_eos` off is
+  refused with -8, images with -10, and a `draft_path` fails the open. A turn's end token always ends the reply.
+  Without `use_chat_template`, marks such as `<|im_start|>` in a Qwen4 prompt stay plain text. Other models read them as
+  control tokens.
 - On Vulkan, a quantized GGUF opens with 16-bit weights. They take more memory than the 4-bit tiles `vktf_load` makes,
   but the model is not rounded to 4 bits a second time. Inkling 2 is the exception: the engine always packs it.
 

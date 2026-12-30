@@ -131,6 +131,7 @@ const t = std.testing;
 test {
     _ = qwen4;
     _ = @import("qwen4_generate.zig");
+    _ = @import("c_api_qwen4_test.zig");
 }
 
 test "mlx_tf Qwen4 serve flags: defaults follow the native server and mlx_tf's listener" {
