@@ -359,7 +359,7 @@ fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]
         if (args.listen_fd == null and args.check_request == null and up.engine.engine.myelinApi() != null)
             myelin_contributions.firstRun(init, args.confidential);
     }
-    fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len });
+    fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len, .no_drafts = args.no_drafts });
     return serve.run(gpa, io, args, .{
         .engine = up.engine.engine,
         .stop = .{ .ctx = &closer, .close = Closer.close, .halt = Closer.halt },
