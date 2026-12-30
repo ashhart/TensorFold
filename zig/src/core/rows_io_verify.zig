@@ -5,6 +5,7 @@ const file = @import("rows_file.zig");
 
 pub fn chunk(f: anytype, bytes: []const u8, offset: u64) !void {
     const w = &f.writer.?;
+    w.flush() catch return error.VerifyFailed;
     const path = w.tmp[0..w.tmp_len :0];
     const fd = platform.c.open(path, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
     if (fd < 0) return error.VerifyFailed;
