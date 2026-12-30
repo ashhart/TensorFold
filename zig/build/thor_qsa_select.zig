@@ -32,17 +32,32 @@ pub fn host(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&run.step);
 }
 
+fn prebuiltOrNvcc(
+    b: *std.Build,
+    prebuilt: ?[]const u8,
+    nvcc: ?[]const u8,
+    version: ?std.Build.LazyPath,
+    k: catalog.Kernel,
+    sms: []const u8,
+) ?std.Build.LazyPath {
+    if (prebuilt) |dir| {
+        const path = b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) });
+        if (std.Io.Dir.cwd().access(b.graph.io, path, .{})) |_| return b.graph.cwdRelativePath(path) else |_| {}
+    }
+    return if (nvcc) |tool| @import("cuda_fatbin.zig").fatbin(b, tool, version.?, k, sms) else null;
+}
+
 pub fn target(
     b: *std.Build,
     runner: *std.Build.Step.Compile,
+    prebuilt: ?[]const u8,
     nvcc: ?[]const u8,
     version: ?std.Build.LazyPath,
     sms: []const u8,
     install: *std.Build.Step,
 ) void {
-    const fatbin_mod = @import("cuda_fatbin.zig");
-    const scores_img = if (nvcc) |tool| fatbin_mod.fatbin(b, tool, version.?, scores_kernel, sms) else null;
-    const select_img = if (nvcc) |tool| fatbin_mod.fatbin(b, tool, version.?, select_kernel, sms) else null;
+    const scores_img = prebuiltOrNvcc(b, prebuilt, nvcc, version, scores_kernel, sms);
+    const select_img = prebuiltOrNvcc(b, prebuilt, nvcc, version, select_kernel, sms);
     const empty = b.addWriteFiles();
     runner.root_module.addAnonymousImport("fatbin_thor_scores", .{
         .root_source_file = scores_img orelse empty.add("thor_scores.fatbin", ""),

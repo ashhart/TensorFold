@@ -7,9 +7,10 @@ const check = @import("check.zig");
 const Rig = @import("contract_rig.zig").Rig;
 const c = core.contract.spec;
 const g = core.contract.gates;
+const sumIn = core.contract.rows.sumIn;
 
-const score_rule = "match FP64 4-head ReLU block scores within fp32 depth-128 tolerance, retain NaN, and skip dense rows";
-const select_rule = "match Top-512 block set, ascending output order, lowest-ID tie-break, and tail tokens bit for bit";
+const score_rule = "match FP64 4-head ReLU scores by class and fp32 depth-132 bound; keep dense/tail poison intact";
+const select_rule = "match Top-512 block set, ascending output order, lowest-ID tie-break, nonfinite order, and dense skip";
 
 const scores_fatbin = struct {
     pub const bytes align(16) = @embedFile("fatbin_thor_scores").*;
@@ -20,9 +21,9 @@ const select_fatbin = struct {
 };
 
 const score_shapes = [_]c.Shape{
-    .{ .rows = 64, .n = 640, .k = 0 },
-    .{ .rows = 65, .n = 1024, .k = 1 },
-    .{ .rows = 64, .n = 1024, .k = 2 },
+    .{ .rows = 64, .n = 768, .k = qsa.index_dim },
+    .{ .rows = 65, .n = 640, .k = qsa.index_dim },
+    .{ .rows = 64, .n = 1152, .k = qsa.index_dim },
 };
 const score_control_shapes = [_]c.Shape{score_shapes[0]};
 
@@ -36,22 +37,22 @@ const select_shapes = [_]c.Shape{
 };
 const select_control_shapes = [_]c.Shape{select_shapes[0]};
 
+const ScoresMode = enum { real, ctl_shapes, ctl_sums };
+
 fn noSums(_: c.Shape) usize {
     return 0;
 }
 
 fn scoreDepth(_: c.Shape) usize {
-    return qsa.index_dim;
+    return qsa.index_dim + qsa.index_heads;
 }
 
-const score_bound_spec: c.Spec = .{
-    .name = "thor_qsa_scores_bound",
-    .accum = .f32,
-    .depth = scoreDepth,
-    .out = .f32,
-    .ops = 6,
-    .served = &score_shapes,
-};
+fn scorePos0(shape: c.Shape, fill: g.Fill) i32 {
+    if (fill == .stress) return @intCast(shape.n * qsa.block_ratio - 1);
+    if (shape.n <= 640) return 2044;
+    if (shape.n <= 768) return 2560;
+    return 4096;
+}
 
 fn randBf16(rng: std.Random, exact: bool) u16 {
     if (exact) {
@@ -66,7 +67,7 @@ const ScoresCase = struct {
     rig: Rig,
     enc: qsa.TensorMapEncode,
     f: cuda.Function,
-    planted: bool,
+    mode: ScoresMode,
     shape: c.Shape = score_shapes[0],
     exact_inputs: bool = false,
     pos0: i32 = 2560,
@@ -74,56 +75,116 @@ const ScoresCase = struct {
     pooled_dev: u64 = 0,
     pos_dev: u64 = 0,
     out_dev: u64 = 0,
+    iq_host: std.ArrayList(u16) = .empty,
+    pooled_host: std.ArrayList(u16) = .empty,
     want: std.ArrayList(f64) = .empty,
     mag: std.ArrayList(f64) = .empty,
 
-    fn kernel(self: *ScoresCase) g.Kernel {
-        return .{
-            .spec = .{
-                .name = if (self.planted) "control: Thor QSA scores with one corrupted query element" else "cuda Thor tcgen05 QSA scores",
-                .accum = .none,
-                .depth = noSums,
-                .out = .raw,
-                .nan = .{ .stated = score_rule },
-                .served = if (self.planted) &score_control_shapes else &score_shapes,
-            },
-            .ctx = self,
-            .vt = &vt,
-            .control = if (self.planted) .shapes else null,
+    fn spec(self: *const ScoresCase) c.Spec {
+        const name = switch (self.mode) {
+            .real => "cuda Thor tcgen05 QSA scores",
+            .ctl_shapes => "control: Thor QSA scores with one corrupted query element",
+            .ctl_sums => "control: Thor QSA scores with narrow-sum cancellation drop",
         };
+        return .{
+            .name = name,
+            .accum = .f32,
+            .depth = scoreDepth,
+            .ops = 6,
+            .out = .f32,
+            .nan = .{ .stated = score_rule },
+            .served = if (self.mode == .real) &score_shapes else &score_control_shapes,
+        };
+    }
+
+    fn kernel(self: *ScoresCase) g.Kernel {
+        const ctrl: ?g.Gate = switch (self.mode) {
+            .real => null,
+            .ctl_shapes => .shapes,
+            .ctl_sums => .sums,
+        };
+        return .{ .spec = self.spec(), .ctx = self, .vt = &vt, .control = ctrl };
     }
 
     const vt = g.hooks(ScoresCase);
 
     pub fn prepare(self: *ScoresCase, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        if (shape.rows == 0 or shape.n == 0 or shape.k != qsa.index_dim) return false;
         self.rig.reset();
         self.shape = shape;
         const rows = shape.rows;
         const nb = shape.n;
         const a = self.rig.gpu.gpa;
-        self.pos0 = if (shape.k == 1) 2044 else if (shape.k == 0) 2560 else 4096;
-        const exact = (shape.k == 0 and fill == .random);
+        self.pos0 = scorePos0(shape, fill);
+        const max_complete = try qsa.maxCompletedBlocks(self.pos0, rows);
+        if (max_complete > nb) return error.InvalidShape;
+        const exact = (fill == .stress) or (shape.n == 768 and fill == .random);
         self.exact_inputs = exact;
 
-        const iq = try a.alloc(u16, rows * qsa.index_heads * qsa.index_dim);
-        defer a.free(iq);
-        const pooled = try a.alloc(u16, nb * qsa.index_dim);
-        defer a.free(pooled);
-        var prng = std.Random.DefaultPrng.init(seed ^ @as(u64, shape.k));
+        try self.iq_host.resize(a, rows * qsa.index_heads * qsa.index_dim);
+        try self.pooled_host.resize(a, nb * qsa.index_dim);
+        const iq = self.iq_host.items;
+        const pooled = self.pooled_host.items;
+        var prng = std.Random.DefaultPrng.init(seed ^ @as(u64, nb));
         const rng = prng.random();
-        for (iq) |*v| v.* = randBf16(rng, exact);
-        for (pooled) |*v| v.* = randBf16(rng, exact);
-        if (fill == .nonfinite) iq[4 * qsa.index_heads * qsa.index_dim] = 0x7fc0;
+        if (fill == .stress) {
+            // FP32 cancellation: +8 + 16*8192 - 16*8192 = 8/head; FP16 overflows, BF16 erases +8.
+            @memset(iq, 0);
+            @memset(pooled, 0);
+            for (0..rows) |r| for (0..qsa.index_heads) |h| {
+                const row_q = iq[(r * qsa.index_heads + h) * qsa.index_dim ..];
+                for (0..8) |d| row_q[d] = 0x3f80;
+                for (16..32) |d| row_q[d] = 0x4280;
+                for (32..48) |d| row_q[d] = 0xc280;
+            };
+            for (0..nb) |b| {
+                const row_k = pooled[b * qsa.index_dim ..];
+                for (0..8) |d| row_k[d] = 0x3f80;
+                for (16..48) |d| row_k[d] = 0x4300;
+            }
+        } else if (fill == .nonfinite) {
+            if (rows < 5) return error.InvalidShape;
+            @memset(pooled, 0x3f80);
+            @memset(iq, 0x3f80);
+            // Row 0: finite; row 1: qNaN; row 2: +Inf; row 3: -Inf (ReLU->0); row 4: +Inf + (-Inf) = NaN.
+            iq[1 * qsa.index_heads * qsa.index_dim] = 0x7fc0;
+            iq[2 * qsa.index_heads * qsa.index_dim] = 0x7f80;
+            iq[3 * qsa.index_heads * qsa.index_dim] = 0xff80;
+            iq[4 * qsa.index_heads * qsa.index_dim] = 0x7f80;
+            iq[4 * qsa.index_heads * qsa.index_dim + 1] = 0xff80;
+            for (5..rows) |r| for (0..qsa.index_heads * qsa.index_dim) |j| {
+                iq[r * qsa.index_heads * qsa.index_dim + j] = randBf16(rng, false);
+            };
+        } else {
+            for (iq) |*v| v.* = randBf16(rng, exact);
+            for (pooled) |*v| v.* = randBf16(rng, exact);
+        }
 
         try self.want.resize(a, rows * nb);
         try self.mag.resize(a, rows * nb);
         @memset(self.want.items, 0);
         @memset(self.mag.items, 0);
         try qsa.referenceScoresF64(iq, pooled, self.pos0, rows, nb, self.want.items, self.mag.items);
-        if (self.planted) iq[0] ^= 0x8000;
+
+        const upload_iq = try a.dupe(u16, iq);
+        defer a.free(upload_iq);
+        switch (self.mode) {
+            .real => {},
+            .ctl_shapes => {
+                // Guarantee row 0 head 0 produces a visibly altered positive ReLU score on device.
+                for (0..qsa.index_dim) |d| upload_iq[d] = if (upload_iq[d] == 0x4200) 0xc200 else 0x4200;
+            },
+            .ctl_sums => {
+                // Drop the low-order +1 terms swallowed by narrow accumulators under +/-131072 cancellation.
+                for (0..rows) |r| for (0..qsa.index_heads) |h| {
+                    const row_q = upload_iq[(r * qsa.index_heads + h) * qsa.index_dim ..];
+                    for (0..8) |d| row_q[d] = 0;
+                };
+            },
+        }
 
         const pos_buf = [1]i32{self.pos0};
-        self.iq_dev = try self.rig.input(std.mem.sliceAsBytes(iq));
+        self.iq_dev = try self.rig.input(std.mem.sliceAsBytes(upload_iq));
         self.pooled_dev = try self.rig.input(std.mem.sliceAsBytes(pooled));
         self.pos_dev = try self.rig.input(std.mem.sliceAsBytes(&pos_buf));
         self.out_dev = try self.rig.output(rows * nb * @sizeOf(f32));
@@ -135,21 +196,17 @@ const ScoresCase = struct {
         const nb = self.shape.n;
         const mq = try qsa.encodeBf16RowsMap(self.enc, self.iq_dev, rows * qsa.index_heads, qsa.scores_rows_cta * 4);
         const mk = try qsa.encodeBf16RowsMap(self.enc, self.pooled_dev, nb, qsa.scores_block_step);
-        const chunk = qsa.scoreChunkBlocks(rows, nb, 20);
+        const launch = try qsa.scoreLaunch(rows, nb, 20);
         var args: cuda.Args = .{};
         args.add(self.pos_dev);
         args.add(self.out_dev);
         args.add(@as(c_int, @intCast(nb)));
         args.add(@as(c_int, @intCast(rows)));
-        args.add(@as(c_int, @intCast(chunk)));
+        args.add(@as(c_int, launch.chunk_blocks));
         args.add(mq);
         args.add(mk);
         const cfg: cuda.Config = .{
-            .grid = .{
-                .x = @intCast((rows + qsa.scores_rows_cta - 1) / qsa.scores_rows_cta),
-                .y = @intCast((nb + chunk - 1) / chunk),
-                .z = 1,
-            },
+            .grid = .{ .x = launch.grid_x, .y = launch.grid_y, .z = 1 },
             .block = .{ .x = qsa.scores_threads },
             .shared = qsa.scores_smem,
         };
@@ -157,7 +214,7 @@ const ScoresCase = struct {
         try self.rig.s.synchronize();
     }
 
-    pub fn check(self: *ScoresCase, _: g.Gate) !?[]const u8 {
+    pub fn check(self: *ScoresCase, at: g.Gate) !?[]const u8 {
         const a = self.rig.gpu.gpa;
         const rows = self.shape.rows;
         const nb = self.shape.n;
@@ -169,6 +226,10 @@ const ScoresCase = struct {
             .len = rows * nb * @sizeOf(f32),
         }).download(0, std.mem.sliceAsBytes(got));
 
+        const sp = self.spec();
+        var seen_nan: usize = 0;
+        var seen_pos_inf: usize = 0;
+        var seen_finite: usize = 0;
         for (0..rows) |r| {
             const span: i64 = @as(i64, self.pos0) + @as(i64, @intCast(r)) + 1;
             const complete: usize = if (span > 0) @intCast(span >> 2) else 0;
@@ -179,29 +240,67 @@ const ScoresCase = struct {
                     continue;
                 }
                 const want = self.want.items[idx];
-                if (std.math.isNan(want)) {
-                    if (!std.math.isNan(got[idx])) return score_rule;
-                    continue;
+                const wc = c.classOf(want);
+                switch (wc) {
+                    .nan => seen_nan += 1,
+                    .pos_inf => seen_pos_inf += 1,
+                    .neg_inf => {},
+                    .finite => seen_finite += 1,
                 }
-                if (!std.math.isFinite(got[idx])) return score_rule;
-                const tol = if (self.exact_inputs)
-                    c.boundExact(score_bound_spec, want)
+                const tol = if (wc != .finite)
+                    0.0
+                else if (self.exact_inputs)
+                    c.boundExact(sp, want)
                 else
-                    c.bound(score_bound_spec, self.shape, want, self.mag.items[idx]);
-                if (@abs(@as(f64, got[idx]) - want) > tol) return score_rule;
+                    c.bound(sp, self.shape, want, self.mag.items[idx]);
+                if (!qsa.scoreMatches(got[idx], want, tol)) return score_rule;
             }
         }
+        if (at == .nonfinite and (seen_nan == 0 or seen_pos_inf == 0 or seen_finite == 0)) return score_rule;
         return null;
     }
 
     pub fn count(self: *ScoresCase) usize {
-        return self.shape.rows * self.shape.n * @sizeOf(f32);
+        return self.shape.rows * self.shape.n;
     }
 
-    pub fn reference(_: *ScoresCase, _: []f64, _: []f64) !void {}
+    pub fn reference(self: *ScoresCase, want: []f64, mag: []f64) !void {
+        @memset(want, 0);
+        @memset(mag, 0);
+        try qsa.referenceScoresF64(self.iq_host.items, self.pooled_host.items, self.pos0, self.shape.rows, self.shape.n, want, mag);
+    }
+
+    pub fn simulate(self: *ScoresCase, acc: c.Accum, order: g.Order, out: []f64) !void {
+        const rows = self.shape.rows;
+        const nb = self.shape.n;
+        @memset(out, 0);
+        var dots: [qsa.index_dim]f64 = undefined;
+        var hterms: [qsa.index_heads]f64 = undefined;
+        for (0..rows) |r| {
+            const span: i64 = @as(i64, self.pos0) + @as(i64, @intCast(r)) + 1;
+            const complete: usize = if (span > 0) @intCast(span >> 2) else 0;
+            if (complete <= qsa.top_blocks) continue;
+            for (0..complete) |b| {
+                const k_row = self.pooled_host.items[b * qsa.index_dim .. (b + 1) * qsa.index_dim];
+                for (0..qsa.index_heads) |h| {
+                    const q_row = self.iq_host.items[(r * qsa.index_heads + h) * qsa.index_dim ..][0..qsa.index_dim];
+                    for (0..qsa.index_dim) |d| {
+                        dots[d] = @as(f64, qsa.bf16ToF32(q_row[d])) * @as(f64, qsa.bf16ToF32(k_row[d]));
+                    }
+                    const dot = sumIn(acc, order, &dots);
+                    hterms[h] = if (dot <= 0.0) 0.0 else dot;
+                }
+                const total = sumIn(acc, order, &hterms);
+                const scaled: f32 = @floatCast(total * @as(f64, qsa.inv_sqrt_dim));
+                out[r * nb + b] = scaled;
+            }
+        }
+    }
 
     fn deinit(self: *ScoresCase) void {
         const a = self.rig.gpu.gpa;
+        self.iq_host.deinit(a);
+        self.pooled_host.deinit(a);
         self.want.deinit(a);
         self.mag.deinit(a);
         self.rig.deinit();
@@ -230,7 +329,7 @@ const SelectCase = struct {
     fn kernel(self: *SelectCase) g.Kernel {
         return .{
             .spec = .{
-                .name = if (self.planted) "control: Thor QSA Top-512 select with corrupted tie-break score" else "cuda Thor QSA Top-512 radix select",
+                .name = if (self.planted) "control: Thor QSA Top-512 select with promoted unselected block" else "cuda Thor QSA Top-512 radix select",
                 .accum = .none,
                 .depth = noSums,
                 .out = .raw,
@@ -245,7 +344,7 @@ const SelectCase = struct {
 
     const vt = g.hooks(SelectCase);
 
-    pub fn prepare(self: *SelectCase, shape: c.Shape, _: g.Fill, seed: u64) !bool {
+    pub fn prepare(self: *SelectCase, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         self.rig.reset();
         self.shape = shape;
         const rows = shape.rows;
@@ -260,7 +359,8 @@ const SelectCase = struct {
             3 => 2,
             else => 3,
         };
-        self.pos0 = @intCast(nb * qsa.block_ratio - rows);
+        // Gate 1 uses pos0=2050: row 0 is dense (512 blocks), rows 1..4 are sparse (513) with trailing blocks.
+        self.pos0 = if (fill == .nonfinite) 2050 else @intCast(nb * qsa.block_ratio - rows);
 
         const scores = try a.alloc(f32, rows * nb);
         defer a.free(scores);
@@ -277,6 +377,28 @@ const SelectCase = struct {
                     4 => (rng.float(f32) - 0.25) * 12.0,
                     else => if (r == 0) (if (i < 100) 3.0 else 0.0) else if (i < 3000) 1.25 else -4.0,
                 };
+            }
+        }
+        if (fill == .nonfinite) {
+            const pos_nan: f32 = @bitCast(@as(u32, 0x7fc1_0001));
+            const neg_nan: f32 = @bitCast(@as(u32, 0xffc1_0002));
+            const pinf: f32 = std.math.inf(f32);
+            const ninf: f32 = -std.math.inf(f32);
+            for (0..rows) |r| {
+                const row = scores[r * nb .. (r + 1) * nb];
+                // Completed/dense prefix nonfinites and signed zeros.
+                row[0] = pos_nan;
+                row[1] = pinf;
+                row[2] = ninf;
+                row[3] = neg_nan;
+                row[4] = -0.0;
+                row[5] = 0.0;
+                // Unscored trailing region nonfinites must never enter selection.
+                if (nb > 520) {
+                    row[513] = pos_nan;
+                    row[514] = pinf;
+                    row[nb - 1] = pos_nan;
+                }
             }
         }
 
@@ -300,7 +422,28 @@ const SelectCase = struct {
             self.want_spr.items[r] = res.spr;
             self.want_written.items[r] = res.written;
         }
-        if (self.planted) scores[nb - 1] = 1.0e9;
+        if (self.planted) {
+            // Mutate a completed, unselected block in row 0 and prove the oracle output changes before upload.
+            const end_pos0: usize = @intCast(@as(i64, self.pos0) + 1);
+            const complete0 = end_pos0 / qsa.block_ratio;
+            const chosen0 = self.want_ids.items[0..qsa.top_blocks];
+            var victim: ?usize = null;
+            for (0..complete0) |b| {
+                if (std.mem.indexOfScalar(i32, chosen0, @intCast(b)) == null) {
+                    victim = b;
+                    break;
+                }
+            }
+            const idx = victim orelse return error.IneffectiveControl;
+            scores[idx] = std.math.inf(f32);
+            const verify_ids = try a.alloc(i32, stride);
+            defer a.free(verify_ids);
+            @memset(verify_ids, -1);
+            const check_res = try qsa.referenceSelectRow(a, scores[0..nb], end_pos0, qsa.top_blocks, qsa.block_ratio, self.compact, verify_ids);
+            if (std.mem.eql(i32, verify_ids[0..check_res.written], self.want_ids.items[0..self.want_written.items[0]])) {
+                return error.IneffectiveControl;
+            }
+        }
 
         const pos_buf = [1]i32{self.pos0};
         self.sc_dev = try self.rig.input(std.mem.sliceAsBytes(scores));
@@ -350,7 +493,11 @@ const SelectCase = struct {
         for (0..rows) |r| {
             const n = self.want_written.items[r];
             const off = r * stride;
-            if (!std.mem.eql(i32, got_ids[off .. off + n], self.want_ids.items[off .. off + n])) return select_rule;
+            if (n == 0) {
+                for (got_ids[off .. off + stride]) |v| if (v != -1) return select_rule;
+            } else if (!std.mem.eql(i32, got_ids[off .. off + n], self.want_ids.items[off .. off + n])) {
+                return select_rule;
+            }
         }
         return null;
     }
@@ -390,16 +537,24 @@ pub fn run(gpu: check.Gpu) !void {
         try select_mod.function(qsa.select_k32_symbol),
         try select_mod.function(qsa.select_stream_symbol),
     };
-    var sc_real: ScoresCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .enc = enc, .f = scores_fn, .planted = false };
+    var sc_real: ScoresCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .enc = enc, .f = scores_fn, .mode = .real };
     defer sc_real.deinit();
-    var sc_ctl: ScoresCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .enc = enc, .f = scores_fn, .planted = true };
-    defer sc_ctl.deinit();
+    var sc_ctl_shapes: ScoresCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .enc = enc, .f = scores_fn, .mode = .ctl_shapes };
+    defer sc_ctl_shapes.deinit();
+    var sc_ctl_sums: ScoresCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .enc = enc, .f = scores_fn, .mode = .ctl_sums };
+    defer sc_ctl_sums.deinit();
     var sel_real: SelectCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .fns = sel_fns, .planted = false };
     defer sel_real.deinit();
     var sel_ctl: SelectCase = .{ .rig = .{ .gpu = gpu, .s = stream }, .fns = sel_fns, .planted = true };
     defer sel_ctl.deinit();
     var tally: g.Tally = .{};
-    try g.runAll(gpu.gpa, &.{ sc_real.kernel(), sc_ctl.kernel(), sel_real.kernel(), sel_ctl.kernel() }, 0x7433, &tally);
+    try g.runAll(gpu.gpa, &.{
+        sc_real.kernel(),
+        sc_ctl_shapes.kernel(),
+        sc_ctl_sums.kernel(),
+        sel_real.kernel(),
+        sel_ctl.kernel(),
+    }, 0x7433, &tally);
     std.debug.print("SUMMARY thor_qsa_select: {d} pass, {d} fail; {d} controls red, {d} missed\n", .{
         tally.passed, tally.failed, tally.caught, tally.missed,
     });

@@ -21,11 +21,21 @@ pub const scores_smem: u32 = 2 * 256 * 128 + 4 * 2 * 128 * 128 + 13 * 8 + 8;
 pub const inv_sqrt_dim: f32 = 0x1.6a09e6p-4;
 pub const select_reg_threads: u32 = 256;
 pub const select_stream_threads: u32 = 1024;
+pub const max_rows: usize = std.math.maxInt(i32) / index_heads;
+pub const max_blocks: usize = (std.math.maxInt(i32) / scores_block_step) * scores_block_step;
+pub const max_grid_x: u32 = std.math.maxInt(i32);
+pub const max_grid_y: u32 = std.math.maxInt(u16);
 
 pub const Tier = enum { k4, k16, k32, stream };
 
 pub const TensorMap = extern struct { words: [16]u64 align(64) };
 pub const TensorMapEncode = *const fn (*TensorMap, c_uint, u32, ?*anyopaque, [*]const u64, [*]const u64, [*]const u32, [*]const u32, c_uint, c_uint, c_uint, c_uint) callconv(.c) c_int;
+
+pub const ScoreLaunch = struct {
+    grid_x: u32,
+    grid_y: u32,
+    chunk_blocks: i32,
+};
 
 pub const SelectResult = struct {
     nkr: i32,
@@ -33,14 +43,22 @@ pub const SelectResult = struct {
     written: usize,
 };
 
+fn divCeil(n: usize, d: usize) usize {
+    return 1 + (n - 1) / d;
+}
+
 /// True only when TF_THOR_QSA_SELECT=1 is opted in and the device and shape fit sm_110a bounds.
 pub fn requested(cap: u32, rows: usize, total_blocks: usize) !bool {
     return try sys.environment.read(bool, flag, false) and admits(cap, rows, total_blocks);
 }
 
-/// Admits only Jetson AGX Thor (sm_110a) with non-empty row and block counts.
+/// Admits only Jetson AGX Thor (sm_110a) with bounded CUDA argument and grid dimensions.
 pub fn admits(cap: u32, rows: usize, total_blocks: usize) bool {
-    return cap == capability and rows > 0 and total_blocks > 0;
+    if (cap != capability or rows == 0 or rows > max_rows) return false;
+    if (total_blocks == 0 or total_blocks > max_blocks) return false;
+    _ = std.math.mul(usize, rows, total_blocks) catch return false;
+    _ = scoreLaunch(rows, total_blocks, 1) catch return false;
+    return true;
 }
 
 /// Selects the register-cached (4K/16K/32K) or 1024-thread streaming (64K..1M) Top-512 kernel tier.
@@ -65,17 +83,49 @@ pub fn tierThreads(tier: Tier) u32 {
 }
 
 /// Splits `blocks` across `sms` CTAs in 128-block MMA steps for wave-balanced score launches.
-pub fn scoreChunkBlocks(rows: usize, blocks: usize, sms: usize) usize {
-    if (blocks == 0) return scores_block_step;
-    const row_tiles = @max(@as(usize, 1), (rows + scores_rows_cta - 1) / scores_rows_cta);
-    const target_y = @max(@as(usize, 1), @max(@as(usize, 1), sms) / row_tiles);
-    const raw = (blocks + target_y - 1) / target_y;
-    return ((raw + scores_block_step - 1) / scores_block_step) * scores_block_step;
+pub fn scoreChunkBlocks(rows: usize, blocks: usize, sms: usize) !i32 {
+    if (rows == 0 or rows > max_rows or blocks == 0 or blocks > max_blocks) return error.InvalidShape;
+    const row_tiles = divCeil(rows, scores_rows_cta);
+    const raw_target_y = @max(@as(usize, 1), @max(@as(usize, 1), sms) / row_tiles);
+    const target_y = @min(raw_target_y, max_grid_y);
+    const raw = divCeil(blocks, target_y);
+    const aligned = std.math.mul(usize, divCeil(raw, scores_block_step), scores_block_step) catch return error.InvalidShape;
+    if (aligned == 0 or aligned > std.math.maxInt(i32)) return error.InvalidShape;
+    return @intCast(aligned);
+}
+
+/// Validates score launch bounds and returns CUDA grid dimensions and per-CTA block chunk size.
+pub fn scoreLaunch(rows: usize, blocks: usize, sms: usize) !ScoreLaunch {
+    if (rows == 0 or rows > max_rows or blocks == 0 or blocks > max_blocks) return error.InvalidShape;
+    _ = std.math.mul(usize, rows, blocks) catch return error.InvalidShape;
+    const chunk = try scoreChunkBlocks(rows, blocks, sms);
+    const gx = divCeil(rows, scores_rows_cta);
+    const gy = divCeil(blocks, @intCast(chunk));
+    if (gx == 0 or gx > max_grid_x or gy == 0 or gy > max_grid_y) return error.InvalidShape;
+    return .{ .grid_x = @intCast(gx), .grid_y = @intCast(gy), .chunk_blocks = chunk };
+}
+
+/// Maximum completed 4-token blocks reached across `rows` starting at token position `pos0`.
+pub fn maxCompletedBlocks(pos0: i32, rows: usize) !usize {
+    if (rows == 0) return error.InvalidShape;
+    const last_row = std.math.cast(i64, rows - 1) orelse return error.InvalidShape;
+    const span = std.math.add(i64, @as(i64, pos0), last_row) catch return error.InvalidShape;
+    const end_span = std.math.add(i64, span, 1) catch return error.InvalidShape;
+    return if (end_span > 0) @intCast(end_span >> 2) else 0;
+}
+
+/// Class-matches NaN/+Inf/-Inf before applying finite tolerance to `got` against FP64 `want`.
+pub fn scoreMatches(got: f32, want: f64, tol: f64) bool {
+    const gf: f64 = got;
+    if (std.math.isNan(want)) return std.math.isNan(gf);
+    if (std.math.isInf(want)) return std.math.isInf(gf) and ((want > 0.0) == (gf > 0.0));
+    if (!std.math.isFinite(gf)) return false;
+    return @abs(gf - want) <= tol;
 }
 
 /// Encodes a 2D BF16 128B-swizzled TMA tensor map for `n_rows` vectors of 128 BF16 elements.
 pub fn encodeBf16RowsMap(enc: TensorMapEncode, dev_ptr: u64, n_rows: usize, box_rows: u32) !TensorMap {
-    if (dev_ptr == 0 or (dev_ptr & 15) != 0 or n_rows == 0 or box_rows == 0 or box_rows > 256) {
+    if (dev_ptr == 0 or (dev_ptr & 15) != 0 or n_rows == 0 or n_rows > std.math.maxInt(i32) or box_rows == 0 or box_rows > 256) {
         return error.InvalidShape;
     }
     var map: TensorMap = undefined;
@@ -110,13 +160,16 @@ pub fn referenceScoresF64(
     mag: ?[]f64,
 ) !void {
     if (rows == 0 or nb == 0) return error.InvalidShape;
-    if (iq.len < rows * index_heads * index_dim or out.len < rows * nb) return error.BufferTooSmall;
-    if (mag) |m| if (m.len < rows * nb) return error.BufferTooSmall;
+    const iq_need = std.math.mul(usize, rows, index_heads * index_dim) catch return error.InvalidShape;
+    const out_need = std.math.mul(usize, rows, nb) catch return error.InvalidShape;
+    if (iq.len < iq_need or out.len < out_need) return error.BufferTooSmall;
+    if (mag) |m| if (m.len < out_need) return error.BufferTooSmall;
     for (0..rows) |r| {
         const span: i64 = @as(i64, pos0) + @as(i64, @intCast(r)) + 1;
         const complete: usize = if (span > 0) @intCast(span >> 2) else 0;
         if (complete <= top_blocks) continue;
-        if (complete > nb or pooled.len < complete * index_dim) return error.BufferTooSmall;
+        const pool_need = std.math.mul(usize, complete, index_dim) catch return error.InvalidShape;
+        if (complete > nb or pooled.len < pool_need) return error.BufferTooSmall;
         for (0..complete) |b| {
             var total: f64 = 0.0;
             var total_mag: f64 = 0.0;
@@ -188,7 +241,7 @@ pub fn referenceSelectRow(
     return .{ .nkr = @intCast(top * ratio + tail), .spr = 1, .written = need_out };
 }
 
-test "Thor QSA select: TF_THOR_QSA_SELECT defaults OFF and admits only sm_110" {
+test "Thor QSA select: TF_THOR_QSA_SELECT defaults OFF and admits only sm_110 within bounds" {
     const t = std.testing;
     _ = sys.env.unsetenv(flag);
     try t.expect(!try requested(capability, 64, 1024));
@@ -196,13 +249,19 @@ test "Thor QSA select: TF_THOR_QSA_SELECT defaults OFF and admits only sm_110" {
     for ([_]u32{ 70, 80, 86, 89, 120, 121 }) |sm| try t.expect(!admits(sm, 64, 1024));
     try t.expect(!admits(capability, 0, 1024));
     try t.expect(!admits(capability, 64, 0));
+    try t.expect(!admits(capability, std.math.maxInt(usize), 128));
+    try t.expect(!admits(capability, 64, std.math.maxInt(usize)));
+    try t.expect(!admits(capability, max_rows + 1, 128));
+    try t.expect(!admits(capability, 64, max_blocks + 1));
+    try t.expect(admits(capability, max_rows, 128));
+    try t.expect(admits(capability, 64, max_blocks));
     _ = sys.env.setenv(flag, "1", 1);
     defer _ = sys.env.unsetenv(flag);
     try t.expect(try requested(capability, 64, 1024));
     try t.expect(!try requested(120, 64, 1024));
 }
 
-test "Thor QSA select: tier picker covers 4K/16K/32K register tiers and 64K..1M streaming" {
+test "Thor QSA select: tier picker, overflow-free scoreChunkBlocks, and CUDA launch bounds" {
     const t = std.testing;
     try t.expectEqual(Tier.k4, pickTier(513));
     try t.expectEqual(Tier.k4, pickTier(1024));
@@ -214,8 +273,43 @@ test "Thor QSA select: tier picker covers 4K/16K/32K register tiers and 64K..1M 
     try t.expectEqual(Tier.stream, pickTier(250_000));
     try t.expectEqual(@as(u32, 256), tierThreads(.k4));
     try t.expectEqual(@as(u32, 1024), tierThreads(.stream));
-    try t.expectEqual(@as(usize, 128), scoreChunkBlocks(64, 128, 20));
-    try t.expect(scoreChunkBlocks(64, 4096, 20) % scores_block_step == 0);
+    try t.expectEqual(@as(i32, 128), try scoreChunkBlocks(64, 128, 20));
+    try t.expect(@mod(try scoreChunkBlocks(64, 4096, 20), @as(i32, scores_block_step)) == 0);
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(0, 128, 20));
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(64, 0, 20));
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(std.math.maxInt(usize), 128, 20));
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(64, std.math.maxInt(usize), 20));
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(max_rows + 1, 128, 20));
+    try t.expectError(error.InvalidShape, scoreChunkBlocks(64, max_blocks + 1, 20));
+    const wide = try scoreLaunch(64, max_blocks, std.math.maxInt(usize));
+    try t.expect(wide.grid_y <= max_grid_y);
+    try t.expect(@mod(wide.chunk_blocks, @as(i32, scores_block_step)) == 0);
+    const tall = try scoreLaunch(max_rows, 128, 20);
+    try t.expectEqual(@as(u32, @intCast(divCeil(max_rows, scores_rows_cta))), tall.grid_x);
+    try t.expectEqual(@as(usize, 656), try maxCompletedBlocks(2560, 64));
+    try t.expectEqual(@as(usize, 642), try maxCompletedBlocks(2560, 8));
+    try t.expectEqual(@as(usize, 527), try maxCompletedBlocks(2044, 65));
+    try t.expectEqual(@as(usize, 1040), try maxCompletedBlocks(4096, 64));
+}
+
+test "Thor QSA scores: exceptional class-matching rejects finite against Inf and accepts matching Inf/NaN" {
+    const t = std.testing;
+    const pinf_f32: f32 = std.math.inf(f32);
+    const ninf_f32: f32 = -std.math.inf(f32);
+    const nan_f32: f32 = std.math.nan(f32);
+    const pinf_f64: f64 = std.math.inf(f64);
+    const ninf_f64: f64 = -std.math.inf(f64);
+    const nan_f64: f64 = std.math.nan(f64);
+    try t.expect(scoreMatches(pinf_f32, pinf_f64, 1e-4));
+    try t.expect(scoreMatches(ninf_f32, ninf_f64, 1e-4));
+    try t.expect(scoreMatches(nan_f32, nan_f64, 1e-4));
+    try t.expect(!scoreMatches(0.0, pinf_f64, std.math.inf(f64)));
+    try t.expect(!scoreMatches(0.0, ninf_f64, std.math.inf(f64)));
+    try t.expect(!scoreMatches(pinf_f32, ninf_f64, std.math.inf(f64)));
+    try t.expect(!scoreMatches(pinf_f32, 0.0, 1e-4));
+    try t.expect(!scoreMatches(nan_f32, 0.0, 1e-4));
+    try t.expect(!scoreMatches(0.0, nan_f64, 1e-4));
+    try t.expect(scoreMatches(1.5, 1.5, 0.0));
 }
 
 test "Thor QSA select: bit-exact lowest-ID tie-break, signed zero, subnormals, compact/full, and tail" {

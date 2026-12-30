@@ -54,7 +54,7 @@ pub fn images(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Bui
     const install = @import("kernel_contract.zig").cuda(b, runner, controls, volta_controls, h3, h3_image);
     @import("thor_union.zig").target(b, runner, nvcc, version, sms, install);
     @import("thor_vl1_mask.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
-    @import("thor_qsa_select.zig").target(b, runner, nvcc, version, sms, install);
+    @import("thor_qsa_select.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     @import("nemochonk_tp_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     @import("nemochonk_dsa_topk_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
     @import("nemochonk_head_screen_contract.zig").target(b, runner, prebuilt, nvcc, version, sms, install);
