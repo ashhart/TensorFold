@@ -104,8 +104,8 @@ pub const TapStore = struct {
         if (slot < ts.slots.len) ts.slots[slot] = .{};
     }
 
-    pub fn recordChunk(ts: *TapStore, s: *Stream, slot: u32, start: u64, rows: u32, is_final: bool) !void {
-        if (rows == 0) return;
+    pub fn recordChunkSpan(ts: *TapStore, s: *Stream, slot: u32, start: u64, rows: u32) !void {
+        if (rows == 0 or slot >= ts.slots.len) return;
         const f = be.Features{
             .buffer = @intFromPtr(ts.scratch_buf.id),
             .offset = 0,
@@ -119,10 +119,16 @@ pub const TapStore = struct {
         ts.slots[slot].off = 0;
         ts.slots[slot].start = start;
         ts.slots[slot].rows = rows;
+    }
+
+    pub fn recordChunk(ts: *TapStore, s: *Stream, slot: u32, start: u64, rows: u32, is_final: bool) !void {
+        if (rows == 0 or slot >= ts.slots.len) return;
+        try ts.recordChunkSpan(s, slot, start, rows);
         if (is_final) ts.saveLastRow(slot, rows - 1, start + rows - 1);
     }
 
     pub fn recordVerify(ts: *TapStore, slot: u32, first_row: usize, start: u64, rows: u32) void {
+        if (slot >= ts.slots.len) return;
         ts.slots[slot].buf = ts.scratch_buf;
         ts.slots[slot].off = first_row * ts.row_bytes;
         ts.slots[slot].start = start;
@@ -130,6 +136,7 @@ pub const TapStore = struct {
     }
 
     pub fn recordOne(ts: *TapStore, slot: u32, pos: u64) void {
+        if (slot >= ts.slots.len) return;
         ts.slots[slot].buf = ts.scratch_buf;
         ts.slots[slot].off = 0;
         ts.slots[slot].start = pos;
@@ -148,18 +155,21 @@ pub const TapStore = struct {
 
     pub fn view(ts: *const TapStore, slot: u32, taps: []const u32, start: u64, count: u32) !be.Features {
         if (!ts.matches(taps)) return error.UnpreparedGlmLoopTaps;
-        if (count == 0) return error.GlmLoopTapsNotHeld;
+        if (count == 0 or slot >= ts.slots.len) return error.GlmLoopTapsNotHeld;
         const st = ts.slots[slot];
         if (st.buf) |buf| {
-            if (start >= st.start and start + count <= st.start + st.rows) {
-                return .{
-                    .buffer = @intFromPtr(buf.id),
-                    .offset = st.off + @as(usize, @intCast(start - st.start)) * ts.row_bytes,
-                    .rows = count,
-                    .row_bytes = @intCast(ts.row_bytes),
-                    .space = .device,
-                    .dtype = .bf16,
-                };
+            if (start >= st.start) {
+                const rel = start - st.start;
+                if (rel <= st.rows and count <= st.rows - rel) {
+                    return .{
+                        .buffer = @intFromPtr(buf.id),
+                        .offset = st.off + @as(usize, @intCast(rel)) * ts.row_bytes,
+                        .rows = count,
+                        .row_bytes = @intCast(ts.row_bytes),
+                        .space = .device,
+                        .dtype = .bf16,
+                    };
+                }
             }
         }
         if (count == 1 and st.last_valid and start == st.last_pos) {
@@ -176,9 +186,101 @@ pub const TapStore = struct {
     }
 
     pub fn promptHeldPos(ts: *const TapStore, slot: u32) ?u64 {
+        if (slot >= ts.slots.len) return null;
         const st = ts.slots[slot];
         if (st.buf != null and st.rows > 0) return st.start;
         if (st.last_valid) return st.last_pos;
         return null;
     }
 };
+
+test "glm_loop dflash2_taps: TapStore view, recordVerify, recordChunk, promptHeldPos, and clearSlot" {
+    const t = std.testing;
+    const scratch_id: usize = 0x10000;
+    const last_id: usize = 0x20000;
+    const rb: usize = 5 * 64 * 2;
+    const taps = [_]u32{ 82, 88, 94, 100, 106 };
+    var ts = TapStore{
+        .boundaries = .{ 82, 88, 94, 100, 106, 0, 0, 0 },
+        .n_taps = 5,
+        .row_bytes = rb,
+        .scratch_buf = .{ .id = @ptrFromInt(scratch_id) },
+        .last_buf = .{ .id = @ptrFromInt(last_id) },
+    };
+
+    try t.expect(ts.matches(&taps));
+    try t.expect(!ts.matches(&.{ 82, 88, 94, 100 }));
+    try t.expect(!ts.matches(&.{ 82, 88, 94, 100, 105 }));
+    try t.expectEqual(@as(?u64, null), ts.promptHeldPos(0));
+    try t.expectEqual(@as(?u64, null), ts.promptHeldPos(8));
+    try t.expectError(error.UnpreparedGlmLoopTaps, ts.view(0, &.{ 82, 88 }, 0, 1));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, 0, 0));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, 0, 1));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(8, &taps, 0, 1));
+
+    // Verify span bookkeeping, sub-range offsets, and out-of-range/overflow refusals.
+    ts.recordVerify(0, 3, 10, 8);
+    try t.expectEqual(@as(?u64, 10), ts.promptHeldPos(0));
+    const full = try ts.view(0, &taps, 10, 8);
+    try t.expectEqual(scratch_id, full.buffer);
+    try t.expectEqual(3 * rb, full.offset);
+    try t.expectEqual(@as(u32, 8), full.rows);
+    try t.expectEqual(@as(u32, rb), full.row_bytes);
+    try t.expect(full.space == .device);
+    try t.expect(full.dtype == .bf16);
+
+    const sub = try ts.view(0, &taps, 12, 4);
+    try t.expectEqual(scratch_id, sub.buffer);
+    try t.expectEqual(5 * rb, sub.offset);
+    try t.expectEqual(@as(u32, 4), sub.rows);
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, 9, 2));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, 17, 2));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, std.math.maxInt(u64), 1));
+
+    // Fallback to saved last-row buffer when scratch span does not cover the requested position.
+    ts.slots[1] = .{ .last_valid = true, .last_pos = 42 };
+    try t.expectEqual(@as(?u64, 42), ts.promptHeldPos(1));
+    const last_f = try ts.view(1, &taps, 42, 1);
+    try t.expectEqual(last_id, last_f.buffer);
+    try t.expectEqual(1 * rb, last_f.offset);
+    try t.expectEqual(@as(u32, 1), last_f.rows);
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(1, &taps, 42, 2));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(1, &taps, 41, 1));
+
+    // Streaming prefill chunk forwards scratch features to sink and updates slot span.
+    const SinkCtx = struct {
+        calls: u32 = 0,
+        last_stream: ?*Stream = null,
+        last_start: u64 = 0,
+        last_rows: u32 = 0,
+        last_buf: usize = 0,
+        fn take(ptr: *anyopaque, s: *Stream, f: be.Features, start: u64) !void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            self.last_stream = s;
+            self.last_start = start;
+            self.last_rows = f.rows;
+            self.last_buf = f.buffer;
+        }
+    };
+    var sink_ctx: SinkCtx = .{};
+    var dummy_stream: Stream = undefined;
+    ts.sink = .{ .ptr = &sink_ctx, .take = SinkCtx.take };
+    try ts.recordChunkSpan(&dummy_stream, 2, 16, 4);
+    try t.expectEqual(@as(u32, 1), sink_ctx.calls);
+    try t.expectEqual(&dummy_stream, sink_ctx.last_stream.?);
+    try t.expectEqual(@as(u64, 16), sink_ctx.last_start);
+    try t.expectEqual(@as(u32, 4), sink_ctx.last_rows);
+    try t.expectEqual(scratch_id, sink_ctx.last_buf);
+    try t.expectEqual(@as(?u64, 16), ts.promptHeldPos(2));
+    const chunk_sub = try ts.view(2, &taps, 17, 2);
+    try t.expectEqual(1 * rb, chunk_sub.offset);
+
+    ts.clearSlot(0);
+    ts.clearSlot(1);
+    ts.clearSlot(8);
+    try t.expectEqual(@as(?u64, null), ts.promptHeldPos(0));
+    try t.expectEqual(@as(?u64, null), ts.promptHeldPos(1));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(0, &taps, 10, 1));
+    try t.expectError(error.GlmLoopTapsNotHeld, ts.view(1, &taps, 42, 1));
+}

@@ -24,4 +24,5 @@ test {
     _ = expert_cache;
     _ = dflash2_config;
     _ = dflash2_kernels;
+    _ = dflash2_taps;
 }
