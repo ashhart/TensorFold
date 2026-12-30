@@ -39,7 +39,7 @@ pub fn targets(b: *std.Build, version: ?[]const u8) void {
     if (images) |directory| {
         const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
         const runtime = vulkan.module(b, target, .ReleaseFast, .{ .include = include, .glslang = null, .stage1_root = null, .contract_root = null });
-        const app = @import("standalone_vulkan.zig").module(b, target, .ReleaseFast, runtime, directory);
+        const app = @import("standalone_vulkan.zig").module(b, target, .ReleaseFast, runtime, @import("qwen4_shaders.zig").module(b, directory, null));
         const options = b.addOptions();
         options.addOption([]const u8, "version", version.?);
         options.addOption([]const u8, "engine", "vulkan_tf");
