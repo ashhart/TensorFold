@@ -17,8 +17,8 @@ pub fn ops(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     });
 }
 
-const kernel_paths = [_][]const u8{ "muse_glimmer/text.hip", "muse_glimmer/attention.hip" };
-const kernel_strict = [_]bool{ true, true };
+const kernel_paths = [_][]const u8{ "muse_glimmer/text.hip", "muse_glimmer/attention.hip", "muse_glimmer/vision.hip" };
+const kernel_strict = [_]bool{ true, true, true };
 
 /// The family's kernel groups after the shared ones, in zig/src/hip/kernels.zig's Group order.
 pub fn groups(comptime Source: type) [kernel_paths.len]Source {
@@ -43,6 +43,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "hip_serve", .module = serve },
             .{ .name = "muse_glimmer_kernels", .module = kernels(b, hip) },
             .{ .name = "muse_glimmer_config", .module = config },
+            .{ .name = "muse_glimmer_hip_vision", .module = @import("muse_glimmer_vision_hip.zig").module(b, target, optimize, hip) },
         },
     });
 }

@@ -3,6 +3,8 @@ const std = @import("std");
 const lanes = @import("lanes");
 const serve = @import("hip_serve");
 const eng = @import("engine.zig");
+const vision = @import("muse_glimmer_hip_vision");
+const hip = @import("hip");
 const pc = @import("engine_api").prompt_cache;
 const snap = @import("snap.zig");
 const disk = @import("disk.zig");
@@ -16,6 +18,45 @@ pub const past_pool = "the prompt and max_tokens need more KV pages than this GP
 const glue = serve.backend;
 const be = lanes.backend;
 
+/// A lane's encoded image rows [*, hidden] bf16; intrusive-linked while retained awaiting stream quiescence.
+pub const VisBuf = struct {
+    buf: hip.DeviceBuffer,
+    next_retained: ?*VisBuf = null,
+};
+
+/// Lane image buffers whose queued splices could not be proven drained yet; freed once the stream quiesces.
+pub const RetainedVis = struct {
+    head: ?*VisBuf = null,
+    count: usize = 0,
+
+    pub fn keep(self: *RetainedVis, vb: *VisBuf) void {
+        vb.next_retained = self.head;
+        self.head = vb;
+        self.count += 1;
+    }
+
+    /// Frees every retained image buffer if `stream` drains cleanly; returns whether the stream is quiesced.
+    pub fn drain(self: *RetainedVis, gpa: std.mem.Allocator, stream: hip.Stream) bool {
+        if (self.head == null) return true;
+        stream.synchronize() catch return false;
+        self.freeAll(gpa);
+        return true;
+    }
+
+    /// Frees every retained image buffer after the caller has already proven the stream is quiesced.
+    pub fn freeAll(self: *RetainedVis, gpa: std.mem.Allocator) void {
+        var cur = self.head;
+        self.head = null;
+        self.count = 0;
+        while (cur) |vb| {
+            cur = vb.next_retained;
+            vb.next_retained = null;
+            vb.buf.free();
+            gpa.destroy(vb);
+        }
+    }
+};
+
 pub const Lane = struct {
     slot: usize,
     stream: *lanes.Stream,
@@ -27,7 +68,13 @@ pub const Lane = struct {
     first_row: ?[]f32 = null,
     held: [0]u32 = .{},
     held_n: usize = 0,
+    /// The prompt's image rows from the tower [*, hidden] bf16 and each image's span; freed once drained.
+    vis: ?*VisBuf = null,
+    spans: []vision.splice.Span = &.{},
 };
+
+/// The images a request may carry (the chunk copies' bound); the offer caps --vision's max_images to it.
+pub const max_images = 8;
 
 /// A raw prompt sent again keeps its state this near its end, so a third send resumes (CUDA's snap_repeat_min).
 pub const repeat_min: u32 = 16;
@@ -45,10 +92,14 @@ pub const Hip = struct {
     /// Which page table rows (slots) a stream holds.
     taken: []bool,
     max_shared: usize = 0,
+    /// The image tower when served with --vision; a request with images is refused without it.
+    tower: ?*vision.Tower = null,
     /// Kept prompt states (snap.zig); the host reads it only when the budget is above 0.
     store: pc.Store,
     /// Snapshots awaiting a proven stream drain before pinned host memory can be freed.
     retained: snap.Retained = .{},
+    /// Lane image buffers awaiting a proven stream drain before device memory can be freed.
+    retained_vis: RetainedVis = .{},
     /// The drafter's tap rings, when --drafter loaded one.
     taps: ?*mdraft.Taps = null,
     /// Disk prompt-cache identity facts, set when `kept` offers the states.
@@ -78,9 +129,15 @@ pub const Hip = struct {
         const rows = h.store.disk;
         h.store.deinit();
         if (rows) |r| r.deinit();
-        if (glue.bindStatus(&h.e.ctx) == 0) _ = h.retained.drain(h.gpa, h.e.stream);
+        if (glue.bindStatus(&h.e.ctx) == 0) {
+            _ = h.retained.drain(h.gpa, h.e.stream);
+            _ = h.retained_vis.drain(h.gpa, h.e.stream);
+        }
         if (h.retained.count > 0 and !@import("builtin").is_test) {
             std.log.warn("muse_glimmer hip: retaining {d} snapshot(s) at teardown; stream not quiesced", .{h.retained.count});
+        }
+        if (h.retained_vis.count > 0 and !@import("builtin").is_test) {
+            std.log.warn("muse_glimmer hip: retaining {d} image buffer(s) at teardown; stream not quiesced", .{h.retained_vis.count});
         }
         h.streams.deinit();
         h.tp.deinit();
@@ -97,6 +154,7 @@ pub const Hip = struct {
     }
 
     pub fn release(h: *Hip, lane: *Lane) void {
+        h.clearImages(lane);
         h.e.kv.close(lane.slot);
         h.taken[lane.slot] = false;
         if (lane.first_row) |row| h.gpa.free(row);
@@ -106,7 +164,7 @@ pub const Hip = struct {
     pub fn begin(h: *Hip, s: *lanes.Stream) !*Lane {
         const ids = s.prompt();
         if (ids.len == 0 or ids.len > h.e.window or s.max_new > h.e.window - ids.len) return error.PromptTooLong;
-        if (s.images.len > 0) return error.MuseGlimmerTextOnly;
+        if (s.images.len > 0 and h.tower == null) return error.MuseGlimmerTextOnly;
         const slot = std.mem.indexOfScalar(bool, h.taken, false) orelse return error.NoFreeLane;
         try h.e.kv.open(slot, h.reserved(ids.len, s.max_new));
         errdefer h.e.kv.close(slot);
@@ -120,6 +178,12 @@ pub const Hip = struct {
         errdefer _ = h.streams.ids.remove(s);
         try h.streams.map.put(h.gpa, s, lane);
         h.taken[slot] = true;
+        h.encodeImages(s, lane) catch |err| {
+            _ = h.streams.map.remove(s);
+            h.taken[slot] = false;
+            h.clearImages(lane);
+            return err;
+        };
         return lane;
     }
 
@@ -183,6 +247,64 @@ pub const Hip = struct {
         return if (h.taps) |t| mdraft.rowBytes(t.spec.n) else 0;
     }
 
+    /// The prompt's images through the tower into the lane's rows, on the engine's stream; restored ones are skipped.
+    fn encodeImages(h: *Hip, s: *lanes.Stream, lane: *Lane) !void {
+        if (s.images.len == 0) return;
+        const t = h.tower orelse return error.MuseGlimmerTextOnly;
+        if (s.images.len > max_images) return error.TooManyImages;
+        const placed = try h.gpa.alloc(vision.splice.Placed, s.images.len);
+        defer h.gpa.free(placed);
+        for (s.images, placed) |im, *pl| pl.* = .{ .at = im.at, .tokens = im.tokens };
+        const spans = try h.gpa.alloc(vision.splice.Span, s.images.len);
+        lane.spans = spans;
+        _ = try vision.splice.plan(spans, placed, s.prompt(), t.c.image_token_id, std.math.maxInt(u32));
+        if (h.retained_vis.head != null) _ = h.retained_vis.drain(h.gpa, h.e.stream);
+        const last = spans[spans.len - 1];
+        const row_bytes: u64 = @as(u64, t.c.text_hidden_size) * 2;
+        const vb = try h.gpa.create(VisBuf);
+        errdefer h.gpa.destroy(vb);
+        vb.* = .{ .buf = try hip.DeviceBuffer.alloc(&h.e.driver, (@as(u64, last.src_row) + last.count) * row_bytes) };
+        lane.vis = vb;
+        for (s.images, spans) |im, sp| {
+            if (sp.pos + sp.count <= lane.len) continue;
+            if (t.tokensOf(im.gh, im.gw) != sp.count) return error.ImageRowsMismatch;
+            const got = try t.encode(im.pixels, im.gh, im.gw, vb.buf.base() + sp.src_row * row_bytes);
+            if (got != sp.count) return error.ImageRowsMismatch;
+        }
+    }
+
+    /// The lane's image rows go once the stream is proven drained; otherwise the buffer is retained until quiesced.
+    pub fn clearImages(h: *Hip, lane: *Lane) void {
+        h.gpa.free(lane.spans);
+        lane.spans = &.{};
+        const vb = lane.vis orelse return;
+        lane.vis = null;
+        if (glue.bindStatus(&h.e.ctx) != 0) {
+            h.retained_vis.keep(vb);
+            return;
+        }
+        if (h.e.stream.synchronize()) |_| {
+            vb.buf.free();
+            h.gpa.destroy(vb);
+            h.retained_vis.freeAll(h.gpa);
+            _ = h.retained.drain(h.gpa, h.e.stream);
+        } else |_| {
+            h.retained_vis.keep(vb);
+        }
+    }
+
+    /// The segment of prompt rows [from, to), with the copies of the image rows it holds.
+    pub fn segment(_: *Hip, lane: *Lane, prompt: []const u32, from: usize, to: usize, buf: []eng.Splice.Span) eng.Segment {
+        var seg: eng.Segment = .{ .slot = lane.slot, .tokens = prompt[from..to], .p0 = from };
+        const vb = lane.vis orelse return seg;
+        var copies: [max_images]vision.splice.Copy = undefined;
+        const got = vision.splice.chunkCopies(&copies, lane.spans, @intCast(from), @intCast(to - from));
+        if (got.len == 0) return seg;
+        for (got, buf[0..got.len]) |cp, *span| span.* = .{ .at = cp.dst_row, .from = cp.src_row, .n = cp.count };
+        seg.splice = .{ .rows = vb.buf.base(), .spans = buf[0..got.len] };
+        return seg;
+    }
+
     /// A chunk reaches at most the engine's chunk rows past `at`.
     pub fn reach(h: *Hip, _: *Lane, at: usize, limit: usize) !usize {
         return @min(limit, at + h.e.chunk);
@@ -196,7 +318,8 @@ pub const Hip = struct {
     pub fn advance(h: *Hip, lane: *Lane, prompt: []const u32, from: usize, to: usize, cancel: *lanes.Stream) !void {
         if (cancel.isCancelled()) return error.Cancelled;
         if (from != lane.len or to <= from) return error.UnplannedPromptCut;
-        _ = try h.e.forward(&.{.{ .slot = lane.slot, .tokens = prompt[from..to], .p0 = from }}, true, 0);
+        var spans: [max_images]eng.Splice.Span = undefined;
+        _ = try h.e.forward(&.{h.segment(lane, prompt, from, to, &spans)}, true, 0);
         lane.len = to;
     }
 
@@ -212,12 +335,14 @@ pub const Hip = struct {
         if (cancel.isCancelled()) return error.Cancelled;
         if (from != lane.len or from >= prompt.len) return error.UnplannedPromptCut;
         var at = from;
+        var spans: [max_images]eng.Splice.Span = undefined;
         while (prompt.len - at > h.e.chunk) : (at += h.e.chunk) {
-            _ = try h.e.forward(&.{.{ .slot = lane.slot, .tokens = prompt[at .. at + h.e.chunk], .p0 = at }}, true, 0);
+            _ = try h.e.forward(&.{h.segment(lane, prompt, at, at + h.e.chunk, &spans)}, true, 0);
         }
         const argmaxed = request.isGreedy();
-        const logits = (try h.e.forwardWithArgmax(&.{.{ .slot = lane.slot, .tokens = prompt[at..], .p0 = at }}, true, 1, argmaxed)).?;
+        const logits = (try h.e.forwardWithArgmax(&.{h.segment(lane, prompt, at, prompt.len, &spans)}, true, 1, argmaxed)).?;
         lane.len = prompt.len;
+        h.clearImages(lane);
         if (std.mem.indexOfScalar(u32, lane.stream.reuse.marks, @intCast(prompt.len)) != null) try h.keepCut(lane, prompt, prompt.len);
         var token: [1]u32 = undefined;
         h.e.arena.reset();
@@ -351,6 +476,7 @@ pub const Hip = struct {
         if (glue.bindStatus(&h.e.ctx) != 0) return error.HipFailed;
         try disk.copy(h.e.stream, @ptrCast(@alignCast(saved)), ranges, host, out);
         _ = h.retained.drain(h.gpa, h.e.stream);
+        _ = h.retained_vis.drain(h.gpa, h.e.stream);
     }
 
     fn imageGather(ptr: *anyopaque, saved: pc.Saved, ranges: []const pc.rows.image.Range, out: []u8) anyerror!void {

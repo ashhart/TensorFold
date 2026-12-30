@@ -21,7 +21,7 @@ pub const round_rows = 256;
 pub const default_chunk: usize = 4096;
 /// Device bytes kept free past the planned buffers.
 const reserve: usize = 768 << 20;
-/// What `grow` leaves free past the reserve: a full load's transients (prefill, drafts) still leave this much.
+/// What `grow` leaves free past the reserve: a full load's transients (prefill, drafts, images) still leave this much.
 const floor: usize = 256 << 20;
 
 /// Rows of one stream in a forward: its page table row, its tokens and the position of the first.
@@ -29,7 +29,12 @@ pub const Segment = struct {
     slot: usize,
     tokens: []const u32,
     p0: usize,
+    /// Image rows (bf16 [n, hidden], already normed) replacing placeholder rows after the embedding norm.
+    splice: ?Splice = null,
 };
+
+/// Vision splice hook: `spans` copy rows of `rows` over the segment's rows.
+pub const Splice = ops.Splice;
 
 /// DFlash-2 taps: `h` is bf16 [rows, hidden], the output of layer `layer` for the forward's rows in segment order.
 pub const TapSink = struct {
@@ -409,7 +414,7 @@ pub const Engine = struct {
         }
     };
 
-    /// The 52 lossless W4A16 decoder layers + taps: graph-capturable (wide prompt uses p0_dev + takePlan).
+    /// The 52 lossless W4A16 decoder layers + taps: graph-capturable without splice (wide prompt uses p0_dev/takePlan).
     fn forwardLayers(e: *Engine, segments: []const Segment, rows: usize, prompt: bool, use_wide: bool, slot: usize) !void {
         const d = e.scratch;
         const ma = d.metaAddrs(prompt);
@@ -417,6 +422,7 @@ pub const Engine = struct {
         const cfg = &e.w.config;
         const hidden = c.hidden;
         try e.ops.embedNorm(s, ma.ids, e.w.embed, d.h, rows, cfg.rms_norm_eps);
+        try ops.spliceRows(&e.driver, s, d.h, hidden, segments);
         try e.ops.rms(s, d.h, e.w.layers[0].input_norm, d.x, rows, hidden, cfg.rms_norm_eps);
         for (e.w.layers, 0..) |l, li| {
             if (prompt) {
@@ -513,7 +519,7 @@ pub const Engine = struct {
         const do_argmax = heads > 0 and argmax;
         const use_wide = prompt and segments.len == 1 and !e.fitsRing(segments[0]);
         try e.uploadMeta(segments, rows, prompt, use_wide);
-        const graph_ok = e.graphs_on and (e.taps == null or e.taps.?.takePlan != null);
+        const graph_ok = e.graphs_on and !ops.hasSplice(segments) and (e.taps == null or e.taps.?.takePlan != null);
         if (prompt) {
             if (use_wide) {
                 const seg = segments[0];
