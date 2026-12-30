@@ -123,6 +123,15 @@ class AndroidStepTests(unittest.TestCase):
         self.assertFalse((root / "prefix").exists())
         return done.stdout + done.stderr
 
+    def stub_ndk(self, root: Path) -> Path:
+        """An NDK of stubs: the build prints both commands, then ends without a libdl to link."""
+        host = {"darwin": "darwin", "win32": "windows"}.get(sys.platform, "linux") + "-x86_64"
+        usr = root / "ndk/toolchains/llvm/prebuilt" / host / "sysroot/usr"
+        for name in ("lib/aarch64-linux-android/28/libc.so", "include/vulkan/vulkan_core.h"):
+            (usr / name).parent.mkdir(parents=True)
+            (usr / name).write_text("")
+        return root / "ndk"
+
     def test_a_missing_ndk_is_refused_by_name(self):
         """No NDK, or a folder that is not one, stops the step before anything compiles."""
         with tempfile.TemporaryDirectory() as folder:
@@ -134,16 +143,23 @@ class AndroidStepTests(unittest.TestCase):
     def test_placeholder_shaders_reach_no_artifact(self):
         """Without shaders the images are empty: both programs are compiled and neither has an install step."""
         with tempfile.TemporaryDirectory() as folder:
-            host = {"darwin": "darwin", "win32": "windows"}.get(sys.platform, "linux") + "-x86_64"
-            usr = Path(folder, "ndk/toolchains/llvm/prebuilt", host, "sysroot/usr")
-            # an NDK of stubs: its broken header ends the build once the step graph is known
-            for name, text in (("lib/aarch64-linux-android/28/libc.so", ""), ("include/vulkan/vulkan_core.h", "#error stub")):
-                (usr / name).parent.mkdir(parents=True)
-                (usr / name).write_text(text)
-            out = self.build(Path(folder), f"-Dandroid-ndk={Path(folder, 'ndk')}")
+            out = self.build(Path(folder), f"-Dandroid-ndk={self.stub_ndk(Path(folder))}")
             self.assertIn("+- compile exe vulkan_tf", out)
             self.assertIn("+- compile test", out)
             self.assertNotIn("+- install", out)
+
+    def test_both_programs_link_libdl_from_the_ndk(self):
+        """Each program's own command names dl and the API 28 library folder, which holds Bionic's libdl."""
+        with tempfile.TemporaryDirectory() as folder:
+            ndk = self.stub_ndk(Path(folder))
+            out = self.build(Path(folder), f"-Dandroid-ndk={ndk}", "--verbose").replace("\\\\", "\\")
+            library = str(next(ndk.glob("toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/28")))
+            for name in ("vulkan_tf", "test"):
+                commands = [line for line in out.splitlines() if f"--name {name} " in line and "aarch64-linux-android.28" in line]
+                self.assertTrue(commands, f"no command for {name}: {out[-2000:]}")
+                for command in commands:
+                    self.assertRegex(command, r"\s-ldl\s", name)
+                    self.assertRegex(command, r"\s-L\s*[\"']?" + re.escape(library), name)
 
 
 class BuildOptionHarnessTests(unittest.TestCase):
