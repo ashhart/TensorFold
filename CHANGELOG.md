@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- sessions: carry every NVMe-resident admission entry in the round restore message and touch all held files before trimming spills on full tiers (#12672). Thanks to @Xza85hrf.
+
 - **DeepSeek-V4.1 hybrid rows:** Guard hybrid `max_rows` against `rowtab.seg_max` at boot and cover 17..32-row windows (#12467).
 
 - sessions: separate concurrent restore read workers from background park writes with read-reserved staging, read-first lanes, PageStore mutex serialization, and extent pinning (#12716). Thanks to @discochuck.
