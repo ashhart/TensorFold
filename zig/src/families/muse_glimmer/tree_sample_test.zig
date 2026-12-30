@@ -449,3 +449,20 @@ test "Muse Glimmer disjoint staging row: plain drawSingleGpu path == multi-row v
         for (0..R) |r| try std.testing.expectEqual(0xDEAD_0000 | @as(u32, @intCast(r)), toks_front[r]);
     }
 }
+
+test "unmasked host sampling leaves mask scratch untouched" {
+    const a = std.testing.allocator;
+    const sampling: lanes.Sampling = .{ .seed = 42, .temperature = 0.8, .top_k = 0, .top_p = 0.95 };
+    var s = try lanes.Stream.init(a, .{ .id = "draw", .prompt = &.{1}, .max_new = 1, .sampling = sampling });
+    defer s.deinit(a);
+    var metal: mg.backend.Metal = undefined;
+    metal.a = a;
+    var scratch = [_]f32{ -9, -9, -9 };
+    metal.values = &scratch;
+    const logits = [_]f32{ 1, 2, 3 };
+    const expected = try lanes.gpu_full.sample(a, &logits, sampling, 7, null);
+    try std.testing.expectEqual(expected, try metal.draw(&s, &logits, null, 7, &.{}));
+    try std.testing.expectEqualSlices(f32, &.{ -9, -9, -9 }, &scratch);
+    try std.testing.expectEqual(0, try metal.draw(&s, &logits, null, 7, &.{1}));
+    try std.testing.expectEqualSlices(f32, &.{ 1, 2, 3 }, &logits);
+}

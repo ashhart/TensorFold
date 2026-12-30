@@ -447,6 +447,7 @@ test "Muse Glimmer E2E Metal.verify (linear + tree) == firstMasked/queue across 
     const b = metal.backend();
 
     const prompt = [_]u32{ 3, 17, 42, 7, 55, 11 };
+    try checkWarmYield(a, b, &prompt);
     const step_masks = buildStepMasks();
 
     const ModeCase = struct {
@@ -477,4 +478,29 @@ test "Muse Glimmer E2E Metal.verify (linear + tree) == firstMasked/queue across 
             try checkSeedNegativeControl(a, b, &prompt, sp, cs.masked, &step_masks, &plain);
         }
     }
+}
+
+fn checkWarmYield(a: std.mem.Allocator, b: be.Backend, prompt: []const u32) !void {
+    const Probe = struct {
+        saved: u32 = 0,
+        fn waiting(ptr: *anyopaque) bool {
+            const stream: *lanes.Stream = @ptrCast(@alignCast(ptr));
+            return stream.fill_at.load(.acquire) >= 2;
+        }
+        fn keep(ptr: *anyopaque, _: *lanes.Stream, at: u32) void {
+            const probe: *@This() = @ptrCast(@alignCast(ptr));
+            probe.saved = at;
+        }
+    };
+    var probe = Probe{};
+    var s = try lanes.Stream.init(a, .{ .id = "warm", .prompt = prompt, .chunks = &.{2}, .max_new = 0 });
+    defer s.deinit(a);
+    s.yield_check = .{ .ptr = &s, .check = Probe.waiting };
+    s.reuse.hook = .{ .ptr = &probe, .at = Probe.keep };
+    defer b.release(&s);
+    try std.testing.expectError(error.Yielded, b.prefill(&s));
+    try std.testing.expectEqual(2, probe.saved);
+    try std.testing.expectEqual(2, s.fill_at.load(.acquire));
+    s.cancel_check = s.yield_check;
+    try std.testing.expectError(error.Cancelled, b.prefill(&s));
 }

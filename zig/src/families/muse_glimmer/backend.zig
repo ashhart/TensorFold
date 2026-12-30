@@ -404,13 +404,14 @@ pub const Metal = struct {
             if (backend_tree.canSingleGpuDraw(m.model.c.vocab, s.sampling, true))
                 return backend_tree.drawSingleGpu(m, logits_f32, mask);
         }
-        @memcpy(m.values, logits_f32);
-        if (mask.len > 0) for (m.values, 0..) |*out, i| {
-            if (!lanes.grammar.allows(mask, i)) out.* = -std.math.inf(f32);
+        const values = if (mask.len == 0) logits_f32 else masked: {
+            for (m.values, logits_f32, 0..) |*out, logit, i|
+                out.* = if (lanes.grammar.allows(mask, i)) logit else -std.math.inf(f32);
+            break :masked m.values;
         };
         if (s.sampling) |sample| if (sample.temperature > 0)
-            return lanes.gpu_full.sample(m.a, m.values, sample, @intCast(pos), null);
-        return greedy(m.values);
+            return lanes.gpu_full.sample(m.a, values, sample, @intCast(pos), null);
+        return greedy(values);
     }
 
     fn prefill(ptr: *anyopaque, s: *lanes.Stream) !void {
@@ -421,9 +422,10 @@ pub const Metal = struct {
         const m = fromPtr(ptr);
         const slot = m.find(s) catch try m.acquire(s);
         const pos = m.state.streams[slot].pos;
-        if (s.isCancelled()) {
+        const cancelled = s.isCancelled();
+        if (cancelled or s.yields()) {
             s.keepInterruptedPrefill(pos);
-            return error.Cancelled;
+            return if (cancelled) error.Cancelled else error.Yielded;
         }
         if (pos == s.prompt_len) return true;
         var end = @min(s.prompt_len, pos + @min(gpu_rows, if (max_rows == 0) gpu_rows else max_rows));
