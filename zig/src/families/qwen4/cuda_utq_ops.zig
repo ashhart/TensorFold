@@ -39,6 +39,7 @@ fn expertRaw(comptime C: type, u: anytype, stream: C.Stream, w: anytype, g: Grou
     }
     const uc = C.utq.Backend(format);
     const lut_base = w.lut_i8 - w.codebook.offset();
+    if (g.count == 0 and try u.kernels.tryMixedLookup(stream, w, u.x_rot.ptr, g.ids, dst, slots, split)) return;
     var mask = w.pair_mask;
     while (mask != 0) : (mask &= mask - 1) {
         const pair = uc.valid_pairs[@ctz(mask)];
