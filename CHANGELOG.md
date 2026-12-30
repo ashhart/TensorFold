@@ -123,6 +123,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen27 Metal: a mixed stack's decoded rows share lane products (#12555). Thanks to @Li-Lee.
 
+- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
+
 - Metal (FITQ 2.0): add lossless Apex GEMV, 4-SG lookahead split-K reduction, and FQ5 256x512 parity coverage (#12499, @EugeneClaw).
 
 - Metal (FITQ 2.0): add lossless MSL 3.2 grouped MoE GEMV, epilogues, bounds guards, and Metal GPU contracts (#12500, @EugeneClaw).
@@ -649,8 +651,6 @@ muse_glimmer: import gpu_plan test through family module to fix test-muse-glimme
 - **Lanes / Autotune:** wire opt-in serving autotune governor (`TF_SERVE_AUTOTUNE`) and exact edit-copy drafter (`TF_EDIT_COPY_DRAFT`) with auto-rollback (#10886)
 
 - **Qwen4 CUDA uniform-rate UTQ serving** (#11598) — serves uniform-rate UTQ checkpoints with exact-flag BF16/FP32 Tensor Core prefill, slabbed row-invariant decode/MoE kernels, and five-SM kernel-contract records (thanks @swbiggart).
-
-- Qwen4 CUDA (#11141): experimental exact PLE convolution history publication and lookahead window reuse, with worker-specific completion ownership (#11485).
 
 - **Fluid Core:** add fit-and-forget startup boot card formatter and too-big memory advisor (#11789)
 
