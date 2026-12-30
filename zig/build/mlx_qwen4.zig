@@ -54,7 +54,7 @@ const lib_path = "engines/mlx_tf/src/qwen4_lib.zig";
 
 pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Build.Step) void {
     const host = b.graph.host;
-    const tests = b.step("test-mlx-qwen4-host", "mlx_tf's Qwen4 routing, HTTP admission, flags and C ABI, without Metal");
+    const tests = b.step("test-mlx-qwen4-host", "mlx_tf's Qwen4 routing, HTTP admission and flags, without Metal");
     const match = source(b, "zig/mlx_qwen4_match.zig", host, .Debug);
     match.addImport("core", hostCore(b, host, .Debug, "zig/qwen4_core_host.zig"));
     const cache = source(b, "zig/qwen4_standalone_cache.zig", host, .Debug);
