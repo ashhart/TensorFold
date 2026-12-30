@@ -9,6 +9,7 @@ const Fake = struct {
     var fail_load = false;
     var resolves: usize = 0;
     var loads: usize = 0;
+    var absolute_loads: usize = 0;
     var asked: [1024]u16 = undefined;
     var asked_len: usize = 0;
     var loaded: [1024]u16 = undefined;
@@ -21,6 +22,7 @@ const Fake = struct {
         fail_load = false;
         resolves = 0;
         loads = 0;
+        absolute_loads = 0;
         dropped = 0;
         loads_before_drop = 0;
     }
@@ -43,12 +45,20 @@ const Fake = struct {
         std.debug.assert(path[path.len] == 0);
         return if (fail_load) null else 7;
     }
+    pub fn loadAbsolute(path: [:0]const u16) ?Handle {
+        absolute_loads += 1;
+        return load(path);
+    }
 };
-test "Windows DLL: relative, absolute and Unicode paths use the production resolver" {
+test "Windows DLL: explicit paths use the resolver and absolute loader" {
     const cases = .{
         .{ "runtime/cublasLt.dll", u("runtime\\cublasLt.dll"), u("C:\\project\\runtime\\cublasLt.dll") },
         .{ "C:\\CUDA\\cublas.dll", u("C:\\CUDA\\cublas.dll"), u("C:\\CUDA\\cublas.dll") },
         .{ "runtime/音𝄞.dll", u("runtime\\音𝄞.dll"), u("C:\\project\\runtime\\音𝄞.dll") },
+        .{ ".\\sub\\a.dll", u(".\\sub\\a.dll"), u("C:\\project\\sub\\a.dll") },
+        .{ "./sub/a.dll", u(".\\sub\\a.dll"), u("C:\\project\\sub\\a.dll") },
+        .{ "C:a.dll", u("C:a.dll"), u("C:\\project\\a.dll") },
+        .{ "//server/share/a.dll", u("\\\\server\\share\\a.dll"), u("\\\\server\\share\\a.dll") },
     };
     inline for (cases) |c| {
         Fake.reset();
@@ -56,22 +66,30 @@ test "Windows DLL: relative, absolute and Unicode paths use the production resol
         try t.expectEqual(@as(usize, 7), try library.open(Fake, c[0]));
         try t.expectEqual(@as(usize, 1), Fake.resolves);
         try t.expectEqual(@as(usize, 1), Fake.loads);
+        try t.expectEqual(@as(usize, 1), Fake.absolute_loads);
         try t.expectEqualSlices(u16, c[1], Fake.asked[0..Fake.asked_len]);
         try t.expectEqualSlices(u16, c[2], Fake.loaded[0..Fake.loaded_len]);
     }
 }
-test "Windows DLL: bare names, failed resolution, bounds and failed loads" {
+test "Windows DLL: bare names use the existing loader without resolution" {
     Fake.reset();
     _ = try library.open(Fake, "nvcuda.dll");
     try t.expectEqual(@as(usize, 0), Fake.resolves);
+    try t.expectEqual(@as(usize, 0), Fake.absolute_loads);
+    try t.expectEqual(@as(usize, 1), Fake.loads);
     try t.expectEqualSlices(u16, u("nvcuda.dll"), Fake.loaded[0..Fake.loaded_len]);
+}
+test "Windows DLL: failed or oversized resolution does not load an unresolved path" {
     for ([_]usize{ 0, 1024, 2048 }) |n| {
         Fake.reset();
         Fake.result = n;
-        _ = try library.open(Fake, "runtime/cublas.dll");
+        const expected = if (n == 0) error.FileNotFound else error.NameTooLong;
+        try t.expectError(expected, library.open(Fake, "runtime/cublas.dll"));
         try t.expectEqual(@as(usize, 1), Fake.resolves);
-        try t.expectEqualSlices(u16, u("runtime\\cublas.dll"), Fake.loaded[0..Fake.loaded_len]);
+        try t.expectEqual(@as(usize, 0), Fake.loads);
     }
+}
+test "Windows DLL: failed loads and invalid or oversized input return their errors" {
     Fake.reset();
     Fake.full = u("C:\\runtime\\missing.dll");
     Fake.fail_load = true;
