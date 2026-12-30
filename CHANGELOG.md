@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 CUDA EXL3 uniform kernels:** Specialize uniform 2-bit `(4,4)` and 3-bit `(6,6)` `x3ld`/`x3pf`/`x3ld_epi` kernels (#12494).
+
 - **HIP `gfx12` NVFP4 WMMA & BF16 prefill:** Add lossless `gfx12` ModelOpt NVFP4 W4A16 WMMA and BF16 prefill kernels (#12447).
 
 - **GLM CUDA TFQ v6 `o_proj`:** Load GLM `o_proj` from TFQ v6 shards beside the checkpoint (#12376).
