@@ -154,7 +154,7 @@ class WorkflowConditionTests(unittest.TestCase):
             found += 1
             tokens = [tok for tok in parts[1:] if not tok.startswith("--")]
             image = tokens[0]
-            if image not in stages:
+            if image not in stages and image != "scratch":  # reserved: the empty image, nothing to pull
                 self.assertRegex(image, digest_re, f"Dockerfile:{line_no} unpinned FROM {image}")
             if len(tokens) >= 3 and tokens[1].upper() == "AS":
                 stages.add(tokens[2])
