@@ -231,9 +231,13 @@ fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: 
     try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
 }
 
-/// The second cycle's absorbed queries over keyLists' lists of `w` rows from `first`: the first cycle's own tiles.
+/// The second cycle's absorbed queries over keyLists' lists of `w` rows from `first`: fp32 softmax weights.
 pub fn attend(set: glue.Set, stream: cuda.Stream, s: dsa_block.Scratch, first: u64, w: usize, rows: usize, heads: usize, row: usize, scale: f32) !void {
-    try latent.sparseAttentionFormat(set, stream, s.qa, first, 0, .{}, s.tokens, s.counts, w, s.partials, s.ol, rows, heads, row, scale);
+    if (row != latent.roped_row) return error.LatentShape;
+    const p = s.partials;
+    const n = latent.chunksFor(w);
+    try (set.mla orelse return error.NoRopedKernels).chunksOn(stream, s.qa, first, 0, .{ .tokens = s.tokens, .counts = s.counts, .w = w, .sparse = true, .fp32_weights = true }, .{ .po = p.po, .pm = p.pm, .pl = p.pl }, rows, heads, n, scale);
+    try latent.merge(set, stream, p, s.ol, s.counts, rows, heads, row, n, true);
 }
 
 /// Looped layer `j`'s second cycle's key lists for the pass's rows into the scratch's token lists (tf_glm_loop_tokens).

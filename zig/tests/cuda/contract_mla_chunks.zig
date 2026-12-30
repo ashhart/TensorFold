@@ -25,20 +25,28 @@ fn attnDepth(s: c.Shape) usize {
 }
 
 const chunk_shapes = [_]c.Shape{ .{ .rows = 8, .n = 32 * lw, .k = 2 * chunk }, .{ .rows = 4, .n = 64 * lw, .k = 2 * chunk }, .{ .rows = 64, .n = 32 * lw, .k = chunk } };
+// and a few keys, where a bf16 weight's error stands clear of the scores'
+const wp_shapes = chunk_shapes ++ [_]c.Shape{.{ .rows = 8, .n = 32 * lw, .k = 64 }};
 // the sink merge: four chunks (a 2,048-key window, 32 heads) and one (64 heads), as Hy4-flash's two attention shapes
 const sink_shapes = [_]c.Shape{ .{ .rows = 8, .n = 32 * lw, .k = 4 * chunk }, .{ .rows = 4, .n = 64 * lw, .k = chunk }, .{ .rows = 64, .n = 32 * lw, .k = 2 * chunk } };
 
 /// A planted fault, each a control red at gate 3.
 pub const Fault = enum {
     none,
-    next_head, // tf_mla_chunks_r16: each head's queries are the next head's
+    next_head, // tf_mla_chunks_r16 and its fp32-weight form: each head's queries are the next head's
+    bf16_weights, // tf_mla_chunks_r16 where tf_mla_chunks_r16_wp is registered
     no_stride, // tf_mla_chunks_split_r16: a rank's page z read as chunk z, not z * world + rank
     part_short, // tf_mla_merge_part: one chunk short of a rank's chunks
     no_sink, // tf_mla_merge_sink: every head's sink left out (-inf)
     merge_lg, // tf_mla_merge_k16w: a row's chunks counted under lg - 1, so the merge drops some
 };
 
-fn name(split: bool, sink: bool, lg: ?c_int, fault: Fault) []const u8 {
+fn name(split: bool, sink: bool, lg: ?c_int, fault: Fault, wp: bool) []const u8 {
+    if (wp) return switch (fault) {
+        .none => "cuda mla tf_mla_chunks_r16_wp (fp32 softmax weights, dense over a linear cache), with tf_glm_merge",
+        .next_head => "control: mla tf_mla_chunks_r16_wp reads each head's queries from the next head",
+        else => "control: mla tf_mla_chunks_r16 rounds the weights to bf16 where tf_mla_chunks_r16_wp keeps fp32",
+    };
     if (lg) |v| return switch (fault) {
         .none => if (v == 0) "cuda mla tf_mla_chunks_k16w and tf_mla_merge_k16w, rows from 1,024 keys on wider chunks (lg 0)" else "cuda mla tf_mla_chunks_k16w and tf_mla_merge_k16w (16-key stages, two blocks an SM, 512-key chunks)",
         .next_head => "control: mla tf_mla_chunks_k16w reads each head's queries from the next head",
@@ -50,7 +58,7 @@ fn name(split: bool, sink: bool, lg: ?c_int, fault: Fault) []const u8 {
         .no_stride => "control: mla tf_mla_chunks_split_r16 reads a rank's page z as chunk z",
         .part_short => "control: mla tf_mla_merge_part merges one chunk short of the rank's",
         .no_sink => "control: mla tf_mla_merge_sink leaves every head's sink out",
-        .merge_lg => unreachable,
+        .merge_lg, .bf16_weights => unreachable,
     };
 }
 
@@ -77,6 +85,7 @@ pub const Chunks = struct {
     sinks_d: u64 = 0,
     halves: [2]u64 = @splat(0), // the split form's caches: each rank's chunks 2 j + rank as page j
     got: [3]u64 = @splat(0), // the split form's [2] merged partials: o, m, l
+    wp: bool = false, // `f` is tf_mla_chunks_r16_wp: fp32 weights, so its bound has no bf16 one
     lg: ?c_int = null, // tf_mla_chunks_k16w and tf_mla_merge_k16w as `f` and `merge`, chunks widened under lg
 
     pub fn deinit(self: *Chunks) void {
@@ -97,8 +106,8 @@ pub const Chunks = struct {
     }
 
     pub fn kernel(self: *Chunks) g.Kernel {
-        const served: []const c.Shape = if (self.sink != null) &sink_shapes else &chunk_shapes;
-        const s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.lg, self.fault), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
+        const served: []const c.Shape = if (self.sink != null) &sink_shapes else if (self.wp) &wp_shapes else &chunk_shapes;
+        const s: c.Spec = .{ .name = name(self.split != null, self.sink != null, self.lg, self.fault, self.wp), .accum = .f32, .depth = attnDepth, .ops = 8, .out = .bf16, .served = served, .sums = .{ .f16 = 0, .bf16 = 0, .exact = false, .why = soft_why } };
         return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.fault != .none) .shapes else null };
     }
 
@@ -120,6 +129,7 @@ pub const Chunks = struct {
         self.q = try a.alloc(u16, shape.rows * self.heads * kw);
         self.cache = try a.alloc(u16, span * kw);
         for (self.q) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
+        if (self.wp) for (0..shape.rows * self.heads) |i| if (i % 2 == 1) @memset(self.q[i * kw ..][0..lw], 0); // scored by the roped columns alone
         for (self.cache) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         if (fill == .nonfinite) {
             self.q[3] = c.toBf16(std.math.nan(f32));
@@ -205,6 +215,7 @@ pub const Chunks = struct {
         for (p, s[0..n]) |*x, v| x.* = @exp(v - most);
         const keys = if (acc) |k| pages.sumIn(k, order, p) else pages.sumIn(.none, .sequential, p);
         const l = if (sink) |v| keys + @exp(v - most) else keys;
+        const pe: f64 = if (self.wp) 0x1p-21 + 3 * 0x1p-24 * @as(f64, @floatFromInt(n)) else 0x1p-8; // p: bf16, or its exp and three fp32 sums
         const col = try a.alloc(f64, n);
         defer a.free(col);
         for (o, 0..) |*od, d| {
@@ -212,7 +223,7 @@ pub const Chunks = struct {
             for (col, p, 0..) |*x, w, i| {
                 const v = bf(self.cache[i * kw + d]);
                 x.* = w * v;
-                spread += w * @abs(v) * (0x1p-8 + ds[i]);
+                spread += w * @abs(v) * (pe + ds[i]);
             }
             od.* = (if (acc) |k| pages.sumIn(k, order, col) else pages.sumIn(.none, .sequential, col)) / l;
             if (tol) |t| t[d] = @abs(od.*) * 0x1p-8 + spread / l + 1e-30;
@@ -304,5 +315,5 @@ fn splitRun(self: *Chunks, split: cuda.Function, part: cuda.Function) !void {
     try self.rig.s.synchronize();
 }
 
-/// The three registrations and their four controls, in this order.
-pub const forms = [_]struct { split: bool, fault: Fault, sink: bool = false }{ .{ .split = false, .fault = .none }, .{ .split = true, .fault = .none }, .{ .split = false, .fault = .next_head }, .{ .split = true, .fault = .no_stride }, .{ .split = true, .fault = .part_short }, .{ .split = false, .fault = .none, .sink = true }, .{ .split = false, .fault = .no_sink, .sink = true } };
+/// The four registrations and their six controls, in this order.
+pub const forms = [_]struct { split: bool, fault: Fault, sink: bool = false, wp: bool = false }{ .{ .split = false, .fault = .none }, .{ .split = true, .fault = .none }, .{ .split = false, .fault = .next_head }, .{ .split = true, .fault = .no_stride }, .{ .split = true, .fault = .part_short }, .{ .split = false, .fault = .none, .sink = true }, .{ .split = false, .fault = .no_sink, .sink = true }, .{ .split = false, .fault = .none, .wp = true }, .{ .split = false, .fault = .next_head, .wp = true }, .{ .split = false, .fault = .bf16_weights, .wp = true } };

@@ -37,8 +37,8 @@ pub fn geometry(kv_lora: usize, nope: usize, v_dim: usize, rope_dim: usize) erro
 /// Online-softmax partials a chunk writes: o [nch][rows][heads][512] fp32, m and l [nch][rows][heads] fp32.
 pub const Partials = struct { po: u64, pm: u64, pl: u64 };
 
-/// Where chunksOn's keys come from: a page table and step, or (sparse) token lists `w` wide and their counts.
-pub const On = struct { pt: u64 = 0, ps: usize = 0, tokens: u64 = 0, counts: u64 = 0, w: usize = 0, sparse: bool = false };
+/// chunksOn's keys: a page table and step, or (sparse) token lists `w` wide and their counts; and its softmax weights.
+pub const On = struct { pt: u64 = 0, ps: usize = 0, tokens: u64 = 0, counts: u64 = 0, w: usize = 0, sparse: bool = false, fp32_weights: bool = false };
 
 /// The 64 roped columns of `heads` heads a row: in at x + r x_row + h x_head, out likewise (bf16 elements).
 pub const RopeRows = struct { x: u64, x_row: usize, x_head: usize, out: u64, o_row: usize, o_head: usize };
@@ -75,6 +75,7 @@ fn cint(v: usize) c_int {
 pub const Mla = struct {
     mod: Module,
     chunks_fn: Function,
+    chunks_wp_fn: Function,
     chunks_split_fn: Function,
     merge_part_fn: Function,
     absorb_q_fn: Function,
@@ -94,6 +95,7 @@ pub const Mla = struct {
         const m: Mla = .{
             .mod = mod,
             .chunks_fn = try mod.function("tf_mla_chunks_r16"),
+            .chunks_wp_fn = try mod.function("tf_mla_chunks_r16_wp"),
             .chunks_split_fn = try mod.function("tf_mla_chunks_split_r16"),
             .merge_part_fn = try mod.function("tf_mla_merge_part"),
             .absorb_q_fn = try mod.function("tf_mla_absorb_q_128"),
@@ -109,6 +111,7 @@ pub const Mla = struct {
         try m.chunks_k16w_fn.allowDynamicShared(occSmem());
         try m.chunks_k16w_fn.setAttribute(.preferred_shared_memory_carveout, 100); // room for two blocks an SM
         try m.chunks_fn.allowDynamicShared(chunksSmem(heads_tile));
+        try m.chunks_wp_fn.allowDynamicShared(chunksSmem(heads_tile));
         try m.chunks_split_fn.allowDynamicShared(chunksSmem(heads_tile));
         return m;
     }
@@ -167,7 +170,7 @@ pub const Mla = struct {
         if (rows == 0 or nch == 0) return;
         var a: Args = .{};
         inline for (.{ qa, cache, pos, on.tokens, on.counts, p.po, p.pm, p.pl, i64of(rows), i64of(heads), i64of(on.w), scale, @as(c_int, @intFromBool(on.sparse)), on.pt, i64of(on.ps) }) |v| a.add(v);
-        try launch_.launch(m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
+        try launch_.launch(if (on.fp32_weights) m.chunks_wp_fn else m.chunks_fn, .{ .grid = .{ .x = @intCast(rows), .y = cdiv(heads, heads_tile), .z = @intCast(nch) }, .block = .{ .x = 256 }, .shared = chunksSmem(heads_tile) }, s, &a);
     }
 
     /// The chunk tiles' partials in 16-key stages over a linear cache; `nch` 512-key chunks bound the grid.

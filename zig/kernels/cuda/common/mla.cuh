@@ -43,7 +43,7 @@ constexpr int wide_smem() {
 }
 
 // RW roped columns follow latent; SPLIT pages by chunk; PAGED8 maps E4M3 codes+scales via page table pt (step pstep).
-template <int HB, bool FP8 = false, int RW = 0, bool SPLIT = false, bool PAGED8 = false>
+template <int HB, bool FP8 = false, int RW = 0, bool SPLIT = false, bool PAGED8 = false, bool WP = false>
 __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, const int* pos, const int* tok,
                             const int* cnt, float* po, float* pm, float* pl, int64_t rows, int64_t heads, int64_t w,
                             float scale, int sparse, const int* pt, int64_t pstep, const float* scales = nullptr,
@@ -171,7 +171,7 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
       if ((t & 3) == 0) stat[t / 4] = v;
     }
     __syncthreads();
-    float alpha[MT][2];
+    float alpha[MT][2], rest[2][2];  // WP: fp32 weights, multiplied as three bf16 parts; rest: what is left of each
     for (int i = 0; i < MT; ++i)
       for (int hf = 0; hf < 2; ++hf) {
         const float tm = stat[i * 16 + hf * 8 + g];
@@ -187,6 +187,8 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
           }
           const int hr = i * 16 + hf * 8 + g, col = kg * 8 + q * 2;
           *reinterpret_cast<__nv_bfloat162*>(ps + narrow(hr, col >> 3) + (col & 7)) = __floats2bfloat162_rn(p[0], p[1]);
+          if constexpr (WP)
+            for (int e = 0; e < 2; ++e) rest[hf][e] = __fsub_rn(p[e], __bfloat162float(__float2bfloat16_rn(p[e])));
           const float s = quad_sum(p[0] + p[1]);
           if (q == 0) red[hr * 4 + kg] = s;
         }
@@ -203,16 +205,32 @@ __device__ void chunks_wide(const __nv_bfloat16* qa, const __nv_bfloat16* lc, co
       for (int j = 0; j < 8; ++j)
         for (int e = 0; e < 4; ++e) o[i][j][e] = __fmul_rn(o[i][j][e], alpha[i][e / 2]);
 #pragma unroll
-    for (int k16 = 0; k16 < KT; k16 += 16) {
-      uint32_t a[MT][4];
-      for (int i = 0; i < MT; ++i) ldm4<false>(a[i], ps + narrow(i * 16 + (lane & 15), (k16 >> 3) + (lane >> 4)));
+    for (int part = 0; part < (WP ? 3 : 1); ++part) {
+      if constexpr (WP)
+        if (part > 0) {
+          __syncthreads();
+          for (int hf = 0; hf < 2 && hh < MT; ++hf) {
+            const __nv_bfloat162 v = __floats2bfloat162_rn(rest[hf][0], rest[hf][1]);
+            const float2 took = __bfloat1622float2(v);
+            const int col = kg * 8 + q * 2;
+            *reinterpret_cast<__nv_bfloat162*>(ps + narrow(hh * 16 + hf * 8 + g, col >> 3) + (col & 7)) = v;
+            rest[hf][0] = __fsub_rn(rest[hf][0], took.x);
+            rest[hf][1] = __fsub_rn(rest[hf][1], took.y);
+          }
+          __syncthreads();
+        }
 #pragma unroll
-      for (int j = 0; j < 8; j += 2) {
-        uint32_t b[4];
-        ldm4<true>(b, kv + wide<KW>(k16 + (lane & 15), ((warp * 64 + j * 8) >> 3) + (lane >> 4)));
-        for (int i = 0; i < MT; ++i) {
-          glm_router::mma16816(o[i][j], a[i], b);
-          glm_router::mma16816(o[i][j + 1], a[i], b + 2);
+      for (int k16 = 0; k16 < KT; k16 += 16) {
+        uint32_t a[MT][4];
+        for (int i = 0; i < MT; ++i) ldm4<false>(a[i], ps + narrow(i * 16 + (lane & 15), (k16 >> 3) + (lane >> 4)));
+#pragma unroll
+        for (int j = 0; j < 8; j += 2) {
+          uint32_t b[4];
+          ldm4<true>(b, kv + wide<KW>(k16 + (lane & 15), ((warp * 64 + j * 8) >> 3) + (lane >> 4)));
+          for (int i = 0; i < MT; ++i) {
+            glm_router::mma16816(o[i][j], a[i], b);
+            glm_router::mma16816(o[i][j + 1], a[i], b + 2);
+          }
         }
       }
     }
