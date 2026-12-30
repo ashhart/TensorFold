@@ -59,45 +59,51 @@ fn reduce(rt: Runtime, s: Stream, src: u64, dst: u64, count: usize) !u64 {
 
 pub const AttnMode = enum(u8) { dense, seam, sparse };
 
-/// Classifies DFly2 attention at `anchor_pos`: dense (`anchor+qw <= 2048`), seam (`2043..2048`), sparse (`>= 2049`).
-pub fn attnMode(anchor_pos: usize) AttnMode {
-    if (anchor_pos + dfly.qw <= dfly.target_topk) return .dense;
+/// Classifies DFly2/DFly2.1 attention at `anchor_pos` for block width `qw`.
+pub fn attnModeWidth(anchor_pos: usize, qw: usize) AttnMode {
+    if (anchor_pos + qw <= dfly.target_topk) return .dense;
     if (anchor_pos > dfly.target_topk) return .sparse;
     return .seam;
 }
 
-/// Runs one batched DFly2 draft round (`B = 1..max_reqs`, `depth = 1..5`), writing `u32 [B, depth]` to `draft_out`.
+/// Classifies DFly2 attention at `anchor_pos`: dense (`<= 2048`), seam (`2043..2048`), or sparse.
+pub fn attnMode(anchor_pos: usize) AttnMode {
+    return attnModeWidth(anchor_pos, dfly.max_qw);
+}
+
+/// Runs one batched DFly2/DFly2.1 draft round (`B = 1..max_reqs`, `depth = 1..5`) into `draft_out`.
 pub fn propose(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *dfly.Scratch, reqs: []const Req, depth: usize) !void {
     const b = reqs.len;
     if (b == 0 or b > dfly.max_reqs or depth == 0 or depth > dfly.max_drafts) return error.BadDraftShape;
-    const n = b * dfly.qw;
+    const qw = w.qw;
+    const n = b * qw;
 
-    var ids_h: [dfly.max_reqs * dfly.qw]i32 = undefined;
-    var pos_h: [dfly.max_reqs * dfly.qw]i32 = undefined;
-    var rot_h: [dfly.max_reqs * dfly.qw]i32 = undefined;
+    var ids_h: [dfly.max_reqs * dfly.max_qw]i32 = undefined;
+    var pos_h: [dfly.max_reqs * dfly.max_qw]i32 = undefined;
+    var rot_h: [dfly.max_reqs * dfly.max_qw]i32 = undefined;
     var prev_h: [dfly.max_reqs]i32 = undefined;
     var ptrs_h: [dfly.max_reqs]u64 = undefined;
-    var ctab_h: [dfly.num_layers * dfly.max_reqs * dfly.qw]u64 = undefined;
-    var slots_h: [dfly.max_reqs * dfly.qw]i32 = undefined;
+    var ctab_h: [dfly.num_layers * dfly.max_reqs * dfly.max_qw]u64 = undefined;
+    var slots_h: [dfly.max_reqs * dfly.max_qw]i32 = undefined;
     var all_dense = true;
     var all_sparse = true;
     for (reqs, 0..) |rq, bi| {
         ptrs_h[bi] = rq.target_hidden_ptr;
         prev_h[bi] = @intCast(rq.anchor_tok);
-        const am = attnMode(rq.anchor_pos);
+        const am = attnModeWidth(rq.anchor_pos, qw);
         if (am != .dense) all_dense = false;
         if (am != .sparse) all_sparse = false;
-        ids_h[bi * dfly.qw] = @intCast(rq.anchor_tok);
-        pos_h[bi * dfly.qw] = @intCast(rq.anchor_pos);
-        rot_h[bi * dfly.qw] = @as(i32, @intCast(rq.anchor_pos)) + rq.mrope_delta;
-        for (1..dfly.qw) |q| {
-            ids_h[bi * dfly.qw + q] = @intCast(dfly.mask_token_id);
-            pos_h[bi * dfly.qw + q] = @intCast(rq.anchor_pos + q);
-            rot_h[bi * dfly.qw + q] = @as(i32, @intCast(rq.anchor_pos + q)) + rq.mrope_delta;
+        ids_h[bi * qw] = @intCast(rq.anchor_tok);
+        pos_h[bi * qw] = @intCast(rq.anchor_pos);
+        rot_h[bi * qw] = @as(i32, @intCast(rq.anchor_pos)) + rq.mrope_delta;
+        for (1..qw) |q| {
+            ids_h[bi * qw + q] = @intCast(dfly.mask_token_id);
+            pos_h[bi * qw + q] = @intCast(rq.anchor_pos + q);
+            rot_h[bi * qw + q] = @as(i32, @intCast(rq.anchor_pos + q)) + rq.mrope_delta;
         }
-        for (0..dfly.qw) |q| slots_h[bi * dfly.qw + q] = @intCast(rq.slot);
+        for (0..qw) |q| slots_h[bi * qw + q] = @intCast(rq.slot);
         for (0..dfly.num_layers) |li| {
-            for (0..dfly.qw) |q| ctab_h[li * n + bi * dfly.qw + q] = rq.kv_caches[li];
+            for (0..qw) |q| ctab_h[li * n + bi * qw + q] = rq.kv_caches[li];
         }
     }
     try cuda.copy_source.enqueue(rt.d, sc.src_ptrs, std.mem.sliceAsBytes(ptrs_h[0..b]), s);
@@ -163,9 +169,10 @@ fn captureGraph(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.
     return exec;
 }
 
-/// Capturable DFly2 body: dense (`sparse_graphed == false`) or sparse (`sparse_graphed == true`, `anchor >= 2048`).
+/// Capturable DFly2/DFly2.1 body: dense (`sparse_graphed == false`) or sparse (`sparse_graphed == true`).
 fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.Scratch, b: usize, depth: usize, sparse_reqs: ?[]const Req, sparse_graphed: bool) !void {
-    const n = b * dfly.qw;
+    const qw = w.qw;
+    const n = b * qw;
     const hidden = dfly.hidden;
     const q_lora = dfly.q_lora;
     const kv_lora = dfly.kv_lora;
@@ -187,17 +194,12 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
         b,
     );
     try rt.lane.matmulF32(s, sc.cat, 2 * hidden, b, w.eh_proj, sc.eh_f32, sc.lane_part);
-    try rt.k.runFusion(
-        s,
-        .{ .base = rt.head.embed.w.ptr, .ids = sc.ids_blk, .ld = hidden, .ids_stride = 1, .nrows = @intCast(rt.vocab) },
-        sc.eh_f32,
-        w.gate,
-        w.layers[0].input_norm,
-        rt.eps,
-        sc.res,
-        sc.normed,
-        n,
-    );
+    const blk_e: dfly.DflyRows = .{ .base = rt.head.embed.w.ptr, .ids = sc.ids_blk, .ld = hidden, .ids_stride = 1, .nrows = @intCast(rt.vocab) };
+    if (w.v21) {
+        try rt.k.runFusion012(s, blk_e, sc.eh_f32, w.gate, w.gate1, w.gate2, w.layers[0].input_norm, rt.eps, qw, sc.res, sc.normed, n);
+    } else {
+        try rt.k.runFusion(s, blk_e, sc.eh_f32, w.gate, w.layers[0].input_norm, rt.eps, qw, sc.res, sc.normed, n);
+    }
     if (rt.prof) |p| p.mark(s, .dfly_fuse);
 
     if (sparse_graphed) {
@@ -214,7 +216,7 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
             .source_rows = sc.ext_meta.ptr + dfly.max_reqs * 4,
             .anchors = sc.ext_meta.ptr + 2 * dfly.max_reqs * 4,
             .b = @intCast(b),
-            .qw = dfly.qw,
+            .qw = @intCast(qw),
             .target_topk = dfly.target_topk,
             .local_window = 0,
             .k_pad = dfly.topk_pad,
@@ -248,13 +250,13 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
 
         if (sparse_reqs) |reqs| {
             for (reqs, 0..) |rq, bi| {
-                const r0 = bi * dfly.qw;
+                const r0 = bi * qw;
                 const qa_g = sc.qa + r0 * h * mla_row * 2;
                 const ol_g = sc.ol + r0 * h * kv_lora * 4;
                 const pos_g = sc.pos_blk + r0 * 4;
-                const am = attnMode(rq.anchor_pos);
+                const am = attnModeWidth(rq.anchor_pos, qw);
                 if (am == .dense) {
-                    try cuda_mla_c1.attn(rt.c1, s, qa_g, qlo, h, rq.kv_caches[li], .{ .kind = 1, .ring = 0, .page_table = rq.page_table, .pt_stride = rq.pt_stride }, pos_g, ly.sinks, ol_g, dfly.qw);
+                    try cuda_mla_c1.attn(rt.c1, s, qa_g, qlo, h, rq.kv_caches[li], .{ .kind = 1, .ring = 0, .page_table = rq.page_table, .pt_stride = rq.pt_stride }, pos_g, ly.sinks, ol_g, qw);
                 } else {
                     const meta_h = [4]i32{ 1, 0, @intCast(rq.anchor_pos), 0 };
                     const meta_ptr = sc.ext_meta.ptr + bi * 16;
@@ -273,14 +275,14 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
                         .source_rows = meta_ptr + 4,
                         .anchors = meta_ptr + 8,
                         .b = 1,
-                        .qw = dfly.qw,
+                        .qw = @intCast(qw),
                         .target_topk = dfly.target_topk,
                         .local_window = 0,
                         .k_pad = dfly.topk_pad,
                         .out = out_tok,
-                        .out_layer_stride = dfly.qw * dfly.topk_pad,
+                        .out_layer_stride = @intCast(qw * dfly.topk_pad),
                     });
-                    try cuda_mla_c1.attn(rt.c1, s, qa_g, qlo, h, rq.kv_caches[li], .{ .kind = 2, .ring = 0, .tok = out_tok, .ntok = dfly.topk_pad, .page_table = rq.page_table, .pt_stride = rq.pt_stride }, pos_g, ly.sinks, ol_g, dfly.qw);
+                    try cuda_mla_c1.attn(rt.c1, s, qa_g, qlo, h, rq.kv_caches[li], .{ .kind = 2, .ring = 0, .tok = out_tok, .ntok = dfly.topk_pad, .page_table = rq.page_table, .pt_stride = rq.pt_stride }, pos_g, ly.sinks, ol_g, qw);
                 }
             }
         } else if (sparse_graphed) {
@@ -326,10 +328,10 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
 
     const vocab_local = rt.head.top.share.len;
     for (0..depth) |step| {
-        const h_col = sc.final_h + (step + 1) * hidden * 2;
+        const h_col = sc.final_h + (step + w.first) * hidden * 2;
         try rt.k.runDual(
             s,
-            .{ .base = h_col, .ld = dfly.qw * hidden },
+            .{ .base = h_col, .ld = @intCast(qw * hidden) },
             w.hc_hidden_norm,
             .{ .base = rt.head.embed.w.ptr, .ids = sc.prev_ids, .ld = hidden, .ids_stride = 1, .nrows = @intCast(rt.vocab) },
             w.hc_embed_norm,
@@ -342,17 +344,32 @@ fn proposeBody(rt: Runtime, s: Stream, w: *const dfly.Weights, sc: *const dfly.S
         try rt.act.swiglu(s, sc.mlp_gu, 2 * w.hc_local, sc.mlp_gu + w.hc_local * 2, 2 * w.hc_local, sc.mlp_act, null, b, w.hc_local);
         try rt.lane.matmulF32(s, sc.mlp_act, w.hc_local, b, w.hc_down, sc.part_f32, sc.lane_part);
         if (rt.prof) |p| p.mark(s, .dfly_hc);
-        const hc_sum = try reduce(rt, s, sc.part_f32, sc.red_f32, b * hidden);
-        if (rt.prof) |p| p.mark(s, .dfly_hc_comm);
-        try rt.k.runBoundary(s, hc_sum, 0, h_col, dfly.qw * hidden, 0, sc.normed, hidden, 0, rt.eps, b);
-        if (rt.prof) |p| p.mark(s, .dfly_hc);
-
-        if (w.lm_head_fp8) |hw| {
-            try rt.lane.matmulF32(s, sc.normed, hidden, b, hw, rt.logits_local, sc.lane_part);
+        if (w.v21) {
+            const lc_sum = try reduce(rt, s, sc.part_f32, sc.red_f32, b * dfly.lc_rank);
+            if (rt.prof) |p| p.mark(s, .dfly_hc_comm);
+            try rt.k.runLcPrep(s, lc_sum, sc.lc_bf16, h_col, qw * hidden, sc.normed, b, dfly.lc_rank);
+            try rt.lane.matmulF32(s, sc.lc_bf16, dfly.lc_rank, b, w.lc_out_proj.?, sc.lc_logits_f32, sc.lane_part);
+            if (rt.prof) |p| p.mark(s, .dfly_hc);
+            if (w.lm_head_fp8) |hw| {
+                try rt.lane.matmulF32(s, sc.normed, hidden, b, hw, rt.logits_local, sc.lane_part);
+            } else {
+                try rt.head.top.logitsFromHidden(rt.head_ops, s, sc.normed, rt.logits_local, vocab_local, b);
+            }
+            try rt.k.runAddScaledLogits(s, rt.logits_local, sc.lc_logits_f32, w.lc_slot_scale[step], b * vocab_local);
+            if (rt.prof) |p| p.mark(s, .dfly_lmhead);
         } else {
-            try rt.head.top.logitsFromHidden(rt.head_ops, s, sc.normed, rt.logits_local, vocab_local, b);
+            const hc_sum = try reduce(rt, s, sc.part_f32, sc.red_f32, b * hidden);
+            if (rt.prof) |p| p.mark(s, .dfly_hc_comm);
+            try rt.k.runBoundary(s, hc_sum, 0, h_col, qw * hidden, 0, sc.normed, hidden, 0, rt.eps, b);
+            if (rt.prof) |p| p.mark(s, .dfly_hc);
+
+            if (w.lm_head_fp8) |hw| {
+                try rt.lane.matmulF32(s, sc.normed, hidden, b, hw, rt.logits_local, sc.lane_part);
+            } else {
+                try rt.head.top.logitsFromHidden(rt.head_ops, s, sc.normed, rt.logits_local, vocab_local, b);
+            }
+            if (rt.prof) |p| p.mark(s, .dfly_lmhead);
         }
-        if (rt.prof) |p| p.mark(s, .dfly_lmhead);
         try rt.head.top.rows.argmax(s, rt.logits_local, vocab_local, rt.head.top.share.lo, b, rt.argmax_local);
         if (rt.tp_sess) |ts| {
             try ts.gatherArgmax(s, rt.argmax_local, rt.argmax_out, b);
@@ -380,7 +397,7 @@ pub fn draftModel(m: *@import("model.zig").Model, k: *const @import("model.zig")
     var reqs: [dfly.max_reqs]Req = undefined;
     for (items, 0..) |it, bi| {
         const sq: *const cm.Seq = if (m.seqs[it.slot]) |*q| q else return error.UnknownSlot;
-        if (it.anchor_pos + dfly.qw > sq.cap or it.src_row >= cm.max_window) return error.CacheOverflow;
+        if (it.anchor_pos + dw.qw > sq.cap or it.src_row >= cm.max_window) return error.CacheOverflow;
         var kv: [dfly.num_layers]u64 = undefined;
         var tk: [dfly.num_layers]u64 = undefined;
         for (dfly.target_kv_layers, 0..) |tl, dl| {

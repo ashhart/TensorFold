@@ -213,3 +213,27 @@ extern "C" __global__ void __launch_bounds__(128)
         *reinterpret_cast<int4*>(o + static_cast<long long>(q) * a.k_pad) = w;
     }
 }
+
+extern "C" __global__ void __launch_bounds__(384, 4)
+    tf_ctl_hy4_dfly_lc_prep_skip_lc(const float* __restrict__ lc_f32, __nv_bfloat16* __restrict__ lc_bf16,
+                                    const __nv_bfloat16* __restrict__ h_col, long long ld_h,
+                                    __nv_bfloat16* __restrict__ normed, int rank) {
+    (void)lc_f32;
+    (void)lc_bf16;
+    (void)rank;
+    const int b = blockIdx.y;
+    const int v = static_cast<int>(threadIdx.x);
+    reinterpret_cast<uint4*>(normed + static_cast<long long>(b) * HY4D_H)[v] =
+        __ldg(reinterpret_cast<const uint4*>(h_col + static_cast<long long>(b) * ld_h) + v);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_hy4_dfly_add_scaled_no_scale(float* __restrict__ logits, const float* __restrict__ delta, float scale,
+                                        long long count) {
+    (void)scale;
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float d = __bfloat162float(__float2bfloat16_rn(delta[i]));
+        logits[i] = __fadd_rn(d, logits[i]);
+    }
+}
