@@ -73,6 +73,7 @@ pub const Mat = struct {
                 break :blk .{ .f = f, .n = n, .k = k, .w = l.codes, .s = l.scales, .global = l.global };
             },
             .exl3 => error.Exl3Decode, // EXL3 layers are checked against exllamav3 (ling-exl3-layers), not here
+            .fitq2 => error.Fitq2Decode,
         };
     }
 
@@ -84,7 +85,7 @@ pub const Mat = struct {
                 const byte = m.w[row * (m.k / 2) + col / 2];
                 break :blk h.e2m1Of(if (col & 1 == 0) byte & 0xF else byte >> 4) * h.e4m3Of(m.s[row * (m.k / 16) + col / 16]) * m.global;
             },
-            .exl3 => unreachable, // read() refuses EXL3
+            .exl3, .fitq2 => unreachable, // read() refuses both formats
         };
     }
 };

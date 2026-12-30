@@ -89,7 +89,11 @@ pub fn parse(o: std.json.ObjectMap, fallback: ?std.json.ObjectMap, c: *Config, w
     if (std.mem.eql(u8, method, "fp8")) return fp8Block(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "modelopt")) return modelopt(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "exl3")) return exl3(q, c, why);
-    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4 or EXL3", .{if (method.len > 0) method else "without quant_method"});
+    if (std.ascii.eqlIgnoreCase(method, "fitq2") or std.ascii.eqlIgnoreCase(method, "fitq")) {
+        c.quant = .fitq2;
+        return;
+    }
+    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4, EXL3 or FITQ2", .{if (method.len > 0) method else "without quant_method"});
     return error.Quant;
 }
 

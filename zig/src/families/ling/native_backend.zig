@@ -4,8 +4,10 @@ const mtl = @import("metal");
 const lanes = @import("lanes");
 const be = lanes.backend;
 const Graph = @import("native_graph.zig").Graph;
+const RoutedFormat = @import("native_graph.zig").RoutedFormat;
 const State = @import("native_state.zig").State;
 const round = @import("native_round.zig");
+const scratch_mod = @import("native_scratch.zig");
 const Kernels = @import("native_kernels.zig").Kernels;
 const lane_ops = @import("native_backend_lanes.zig");
 
@@ -54,6 +56,14 @@ pub fn configuredPrefillRows() u32 {
 
 /// Prompt rows a round for a TFQ6 pack.
 pub const tfq6_rows: u32 = @import("tfq6_pack.zig").prefill_rows;
+
+/// Cap GPU batch rows so routed EXL3/FITQ2 pairs never exceed the 65,535-pair kernel bound.
+pub fn maxBatchRows(routed: RoutedFormat, topk: u32) u32 {
+    if ((routed == .exl3 or routed == .fitq2) and topk > 0) {
+        return @min(max_gpu_rows, scratch_mod.max_routed_pairs / topk);
+    }
+    return max_gpu_rows;
+}
 
 pub const Metal = struct {
     a: std.mem.Allocator,
@@ -107,11 +117,12 @@ pub const Metal = struct {
         var state = try State.init(a, device, c, .{ .slots = streams, .log_rows = window, .max_ctx = capacity, .has_mtp = use_mtp });
         errdefer state.deinit();
         // a TFQ6 pack's routed scratch grows with rows x topk: its rounds are capped at tfq6_rows
-        const eff_batch: u32 = std.math.clamp(if (graph.hasTfq6()) @min(batch_rows, tfq6_rows) else batch_rows, 32, max_gpu_rows);
+        const cap_rows = if (graph.hasTfq6()) @min(maxBatchRows(graph.routed_format, c.topk), tfq6_rows) else maxBatchRows(graph.routed_format, c.topk);
+        const eff_batch: u32 = std.math.clamp(batch_rows, 32, cap_rows);
         const logits_rows: u32 = if (full_logits) eff_batch else @max(streams * window, 32);
         const partial_rows: u32 = eff_batch;
         const need_part: bool = false;
-        var scratch = try round.Scratch.initOpts(device, &c, eff_batch, logits_rows, partial_rows, need_part, .{ .widest = round.widestStep(graph), .routed = graph.tfq6.experts.items.len > 0 });
+        var scratch = try round.Scratch.initOpts(device, &c, graph.routed_format, eff_batch, logits_rows, partial_rows, need_part, .{ .widest = round.widestStep(graph), .routed = graph.tfq6.experts.items.len > 0 });
         errdefer scratch.deinit();
         scratch.yarn_factor = yarn_factor;
         scratch.trained_ctx = c.max_position_embeddings;
@@ -503,3 +514,13 @@ pub const Metal = struct {
         return m.runMode(segments, ids, .all);
     }
 };
+
+test "maxBatchRows caps EXL3 and FITQ2 batches to the 65535-pair kernel bound" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 8191), maxBatchRows(.exl3, 8));
+    try t.expectEqual(@as(u32, 8191), maxBatchRows(.fitq2, 8));
+    try t.expectEqual(max_gpu_rows, maxBatchRows(.fp8, 8));
+    try t.expectEqual(max_gpu_rows, maxBatchRows(.bf16, 8));
+    try t.expectEqual(@as(u32, 16383), maxBatchRows(.exl3, 4));
+    try t.expectEqual(max_gpu_rows, maxBatchRows(.exl3, 2));
+}

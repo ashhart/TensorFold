@@ -2,6 +2,8 @@
 const std = @import("std");
 const fake = @import("metal");
 const init_mod = @import("native_kernels_init.zig");
+const exl3_mod = @import("native_exl3.zig");
+const fitq2_exec = @import("native_fitq2_exec.zig");
 
 const FakeKernels = struct {
     rows_bf16: [4]fake.Pipeline,
@@ -54,6 +56,8 @@ const FakeKernels = struct {
     bf16_nax: ?init_mod.Bf16NaxPipes = null,
     mla_qlat_nax: ?fake.Pipeline = null,
     sample_full: ?fake.Pipeline = null,
+    exl3: exl3_mod.Pipes,
+    fitq2: fitq2_exec.Pipes,
 };
 
 fn expectClean() !void {
@@ -99,7 +103,7 @@ test "initKernels releases all previously loaded pipelines on every library or p
         fake.reset(metal4);
         var full = try init_mod.initKernels(FakeKernels, t.allocator, .{}, metal4);
         const total_pipes = fake.pipe_calls;
-        const mandatory_libs: usize = 10;
+        const mandatory_libs: usize = 12;
         try t.expect(total_pipes > 0);
         try t.expectEqual(@as(usize, 0), fake.live_libs);
         try t.expectEqual(@as(usize, 0), fake.live_pools);

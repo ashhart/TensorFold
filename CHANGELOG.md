@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Core & server: add HorizonKV native Zig radix cold tier (`hkv_radix`, `hkv_cold_tier`, `hkv_qwen4_handoff`, `hkv_radix_tier`), wire `PageDisk.Tier.openHorizonKv` and `--horizon-kv DIR` into CUDA GLM paged radix serving with explicit refusals under `--confidential` and unsupported backends (#12429).
+- Ling Metal: add 2.5 bpw EXL3 NAX and FITQ 2.0 routed MoE runtime (#12052). Thanks to @cantkow.
 
 - Muse Glimmer Metal: add bit-exact GQA=16 multi-row KV-sharing split-K attention kernels for long-context tree verification and linear decode (#12456). Thanks to @mrv777.
 
@@ -113,6 +113,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - kimi metal: catch compact log stores in the KDA replay order test (#12475). Thanks to @jishnuvenugopal.
 
 - Desktop app: type `engineShaped` as `ParsedBenchmarkReceipt` in `receipt.test.ts` so `npm run typecheck` passes (#12504).
+
+- Core & server: add HorizonKV native Zig radix cold tier (`hkv_radix`, `hkv_cold_tier`, `hkv_qwen4_handoff`, `hkv_radix_tier`), wire `PageDisk.Tier.openHorizonKv` and `--horizon-kv DIR` into CUDA GLM paged radix serving with explicit refusals under `--confidential` and unsupported backends (#12429).
 
 ## 1.5.1
 
