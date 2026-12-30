@@ -326,7 +326,7 @@ pub fn isJsonStage(stage: Stage) bool {
 /// A complete GLM JSON payload through the finished parser, before its streaming envelope closes.
 fn jsonCall(s: anytype, payload: []const u8, out: *std.ArrayList(Value)) Allocator.Error!bool {
     const text = try std.mem.concat(s.a, u8, &.{ "<tool_call>", payload, "</tool_call>" });
-    const parsed = tool_parse.parse(s.a, text, s.tools, null) catch return false;
+    const parsed = tool_parse.parseWithOptions(s.a, text, s.tools, null, .{ .pass_unoffered = s.pass_unoffered }) catch return false;
     const calls = parsed.calls orelse return false;
     if (calls.len != 1) return false;
     try s.emitCalls(calls, out);

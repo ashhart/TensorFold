@@ -2,7 +2,11 @@ const std = @import("std");
 const json = @import("json");
 const stream = @import("core").stream_tool;
 const chat = @import("chat.zig");
+const reply_text = @import("reply_text.zig");
 const tool_params = @import("tool_params.zig");
+const tool_parse = @import("tool_parse.zig");
+const tool_specs = @import("tool_specs.zig");
+const log = @import("log.zig");
 
 /// Decided before any output: a late fallback could not take back events already streamed.
 pub fn eligible(g: anytype) bool {
@@ -69,6 +73,8 @@ pub const Stream = struct {
     parser: stream.StreamParser,
     output: chat.Sink,
     tools: []const @import("json").Value,
+    offered_names: []const []const u8,
+    pass_unoffered: bool = false,
     chunk: std.heap.ArenaAllocator,
     held: std.ArrayList(stream.StreamEvent) = .empty,
     complete: u32 = 0,
@@ -79,8 +85,13 @@ pub const Stream = struct {
     stop_index: ?u32 = null,
 
     pub fn init(g: anytype) error{OutOfMemory}!Stream {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (g.tools) |tool| {
+            const name = try tool_specs.toolName(g.a, tool);
+            if (name.len > 0) try names.append(g.a, name);
+        }
         const typer = try g.a.create(Typer);
-        typer.* = .{ .a = g.a, .schemas = try tool_params.schemas(g.a, g.tools) };
+        typer.* = .{ .a = g.a, .schemas = try tool_params.schemas(g.a, g.tools), .offered_names = names.items };
         return .{
             .parser = stream.StreamParser.init(g.srv.gpa, .{
                 .stop_sequences = g.stops.strings,
@@ -93,6 +104,8 @@ pub const Stream = struct {
             },
             .output = g.sink.?,
             .tools = g.tools,
+            .offered_names = names.items,
+            .pass_unoffered = g.srv.config.pass_unoffered_tools,
             .chunk = .init(g.srv.gpa),
         };
     }
@@ -108,12 +121,28 @@ pub const Stream = struct {
 
     fn event(ctx: *anyopaque, e: stream.StreamEvent) stream.Sink.Error!void {
         const s: *Stream = @ptrCast(@alignCast(ctx));
+        var name: []const u8 = if (e == .tool_call_start) e.tool_call_start.name else "";
         if (e == .tool_call_start) {
             var known = false;
             for (s.tools) |tool| {
                 const f = tool.get("function") orelse tool;
                 if (std.mem.eql(u8, f.strField("name") orelse "", e.tool_call_start.name)) known = true;
             }
+            if (!known) if (tool_parse.mcpAlias(s.offered_names, name)) |offered| {
+                log.line("info: resolved tool call name '{s}' -> '{s}'", .{ reply_text.pyStrip(name), offered });
+                name = offered;
+                known = true;
+            } else if (s.pass_unoffered) {
+                // a case or space variant of an offered name is that tool, as the whole reply reads it, never unoffered
+                if (tool_parse.resolveOfferedSlice(s.offered_names, name)) |offered| {
+                    name = offered;
+                    known = true;
+                } else if (tool_parse.plausibleToolName(name)) {
+                    name = reply_text.pyStrip(name);
+                    log.line("warning: passed through unoffered tool call '{s}' to client", .{name});
+                    known = true;
+                }
+            };
             if (!known or e.tool_call_start.index >= 128) s.refused = true;
             s.argument_started = false;
         }
@@ -142,7 +171,7 @@ pub const Stream = struct {
         try s.held.append(a, switch (e) {
             .thinking_delta => |b| .{ .thinking_delta = try a.dupe(u8, b) },
             .text_delta => |b| .{ .text_delta = try a.dupe(u8, b) },
-            .tool_call_start => |t| .{ .tool_call_start = .{ .index = t.index, .name = try a.dupe(u8, t.name) } },
+            .tool_call_start => |t| .{ .tool_call_start = .{ .index = t.index, .name = try a.dupe(u8, name) } },
             .tool_call_args_delta => |d| .{ .tool_call_args_delta = .{ .index = d.index, .bytes = try a.dupe(u8, d.bytes) } },
             else => e,
         });
@@ -205,6 +234,7 @@ pub const Stream = struct {
 const Typer = struct {
     a: std.mem.Allocator,
     schemas: tool_params.Schemas,
+    offered_names: []const []const u8,
     /// The schema of the value `typed` accepted last; the parser encodes that value before it opens another.
     current: tool_params.Schema = undefined,
 
@@ -215,7 +245,7 @@ const Typer = struct {
     /// Held only where `decode` may read the text as another type; the normalize opt-in needs no more.
     fn typed(ctx: *anyopaque, name: []const u8, key: []const u8) error{OutOfMemory}!bool {
         const t: *Typer = @ptrCast(@alignCast(ctx));
-        t.current = try tool_params.schemaOf(&t.schemas, name, key, t.a);
+        t.current = try tool_params.schemaOf(&t.schemas, tool_parse.mcpAlias(t.offered_names, name) orelse name, key, t.a);
         return tool_params.schemaTakesJson(t.a, t.current);
     }
 
