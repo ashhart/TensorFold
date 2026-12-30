@@ -157,3 +157,39 @@ test "dsv41 engram safetensors: the radix job sort orders ids as a comparison so
         try t.expectEqualSlices(u16, &exp, &got);
     }
 }
+
+test "dsv41 engram safetensors: persistent worker-pool parallel pinned scan and rewarmPinned stay 0-ULP exact" {
+    const a = t.allocator;
+    const io = t.io;
+    var ck = t.tmpDir(.{});
+    defer ck.cleanup();
+    var packed_tmp = t.tmpDir(.{});
+    defer packed_tmp.cleanup();
+    try fx.writeTwoLayerCheckpoint(a, io, ck.dir);
+    const ck_dir = try ck.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(ck_dir);
+    try fx.packCheckpoint(a, io, ck_dir, packed_tmp.dir);
+    const packed_dir = try packed_tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(packed_dir);
+    var p = try pk.Pack.open(a, io, ck_dir);
+    defer p.deinit();
+    const layers = [_]u32{ 1, 14 };
+    const ref_rows = try er.Rows.open(a, packed_dir, 0, 1, &layers, 4096);
+    defer ref_rows.close();
+
+    const st = try eng_st.SafetensorsRows.open(a, &p, &layers, .{ .cache_slots = 256, .workers = 4, .max_ram_scale_bytes = 1 << 20, .max_ram_pin_bytes = 90000 });
+    defer st.deinit();
+    try t.expect(st.isPinned(0));
+    st.rewarmPinned();
+    var idx: [96]i64 = undefined;
+    for (&idx, 0..) |*v, i| v.* = @intCast((i * 37 + 11) % 300);
+    try st.issue(0, &idx);
+    const want = try a.alloc(u16, idx.len * 256);
+    defer a.free(want);
+    const got = try a.alloc(u16, idx.len * 256);
+    defer a.free(got);
+    try ref_rows.source().vtable.rows(ref_rows, 0, &idx, 256, want);
+    try st.rows(0, &idx, 256, got);
+    try t.expectEqualSlices(u16, want, got);
+    try t.expectEqual(@as(u64, 0), st.pread_calls.load(.monotonic));
+}

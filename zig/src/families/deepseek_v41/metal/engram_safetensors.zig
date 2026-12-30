@@ -42,6 +42,7 @@ const ScanJob = struct {
     dim: usize,
     idx: []const i64,
     out: []u16,
+    pinned: bool = false,
     slices: [max_scan_slices + 1]usize = @splat(0),
     next_slice: usize = 0,
     num_slices: usize = 0,
@@ -116,21 +117,8 @@ pub const SafetensorsRows = struct {
         }
         var pref_rings: [max_engram_layers]Ring = @splat(.{});
         var urg_rings: [max_engram_layers]Ring = @splat(.{});
-        var rings_made: usize = 0;
-        errdefer for (0..rings_made) |li| {
-            if (pref_rings[li].jobs.len > 0) gpa.free(pref_rings[li].jobs);
-            if (urg_rings[li].jobs.len > 0) gpa.free(urg_rings[li].jobs);
-        };
-        for (0..layer_ids.len) |li| {
-            if (layers[li].pinned.len == 0) {
-                const pcap = eio.ringCap(layers[li].num_rows, eio.pref_max_cap);
-                const ucap = eio.ringCap(layers[li].num_rows, eio.urg_max_cap);
-                pref_rings[li] = .{ .jobs = try gpa.alloc(Job, pcap), .mask = pcap - 1 };
-                errdefer gpa.free(pref_rings[li].jobs);
-                urg_rings[li] = .{ .jobs = try gpa.alloc(Job, ucap), .mask = ucap - 1 };
-            }
-            rings_made += 1;
-        }
+        try eio.initRings(gpa, layers, &pref_rings, &urg_rings);
+        errdefer eio.freeRings(gpa, pref_rings[0..layers.len], urg_rings[0..layers.len]);
         const miss_bits = try gpa.alloc(u64, max_urg / 64);
         errdefer gpa.free(miss_bits);
         const rows_buf = try gpa.alloc(Job, max_urg);
@@ -141,20 +129,9 @@ pub const SafetensorsRows = struct {
         errdefer gpa.free(issue_buf);
         const issue_tmp = try gpa.alloc(Job, max_urg);
         errdefer gpa.free(issue_tmp);
-        self.* = .{
-            .gpa = gpa,
-            .layers = layers,
-            .lut = lut,
-            .miss_bits = miss_bits,
-            .rows_buf = rows_buf,
-            .rows_tmp = rows_tmp,
-            .issue_buf = issue_buf,
-            .issue_tmp = issue_tmp,
-            .pref_rings = pref_rings,
-            .urg_rings = urg_rings,
-        };
+        self.* = .{ .gpa = gpa, .layers = layers, .lut = lut, .miss_bits = miss_bits, .rows_buf = rows_buf, .rows_tmp = rows_tmp, .issue_buf = issue_buf, .issue_tmp = issue_tmp, .pref_rings = pref_rings, .urg_rings = urg_rings };
         const cpus = std.Thread.getCpuCount() catch 4;
-        const want = if (opts.workers) |n| @min(n, max_workers) else @min(@max(cpus / 2, 8), 16);
+        const want = if (opts.workers) |n| @min(n, max_workers) else @min(@max(cpus, 8), 32);
         for (0..want) |i| {
             if (std.Thread.spawn(.{ .stack_size = 512 * 1024 }, workerMain, .{self})) |th| {
                 self.workers[i] = th;
@@ -166,6 +143,10 @@ pub const SafetensorsRows = struct {
 
     pub fn isPinned(self: *const SafetensorsRows, li: usize) bool {
         return li < self.layers.len and self.layers[li].pinned.len > 0;
+    }
+
+    pub fn rewarmPinned(self: *const SafetensorsRows) void {
+        eio.rewarmPinnedLayers(self.layers);
     }
 
     pub fn cacheSlots(self: *const SafetensorsRows) usize {
@@ -194,10 +175,7 @@ pub const SafetensorsRows = struct {
         self.gpa.free(self.rows_buf);
         self.gpa.free(self.miss_bits);
         for (self.layers) |*lr| layers_.close(self.gpa, lr);
-        for (0..self.layers.len) |li| {
-            if (self.pref_rings[li].jobs.len > 0) self.gpa.free(self.pref_rings[li].jobs);
-            if (self.urg_rings[li].jobs.len > 0) self.gpa.free(self.urg_rings[li].jobs);
-        }
+        eio.freeRings(self.gpa, self.pref_rings[0..self.layers.len], self.urg_rings[0..self.layers.len]);
         self.gpa.free(self.layers);
         self.gpa.destroy(self.lut);
         self.gpa.destroy(self);
@@ -273,7 +251,8 @@ pub const SafetensorsRows = struct {
         }
         if (best_li) |li| {
             const rg = &self.urg_rings[li];
-            const want: usize = if (rg.count >= self.worker_count * 4) pop_batch else @min(rg.count, 4);
+            const nw = @max(self.worker_count, 1);
+            const want = @max(1, @min(pop_batch, (rg.count + nw - 1) / nw));
             return .{ .li = @intCast(li), .n = popRingLocked(rg, &self.q_total, want, out), .urgent = true };
         }
         best_seq = std.math.maxInt(u64);
@@ -287,7 +266,8 @@ pub const SafetensorsRows = struct {
         }
         const li = best_li orelse return null;
         const rg = &self.pref_rings[li];
-        const want: usize = if (rg.count >= self.worker_count * 4) pop_batch else @min(rg.count, 4);
+        const nw = @max(self.worker_count, 1);
+        const want = @max(1, @min(pop_batch, (rg.count + nw - 1) / nw));
         const n = popRingLocked(rg, &self.q_total, want, out);
         self.pref_active[li] += 1;
         return .{ .li = @intCast(li), .n = n, .urgent = false };
@@ -307,6 +287,10 @@ pub const SafetensorsRows = struct {
         const dim = st.dim;
         const s0 = st.slices[si];
         const s1 = st.slices[si + 1];
+        if (st.pinned) {
+            st.counts[si] = eio.dequantPinnedSlice(self.lut, lr, st.idx, dim, st.out.ptr, s0, s1);
+            return;
+        }
         @memset(self.miss_bits[s0 >> 6 .. (s1 + 63) >> 6], 0);
         var hits: u64 = 0;
         var misses: u64 = 0;
@@ -393,7 +377,8 @@ pub const SafetensorsRows = struct {
             const rg = &self.urg_rings[li];
             if (rg.count > 0) {
                 var batch: [pop_batch]Job = undefined;
-                const n = popRingLocked(rg, &self.q_total, @min(rg.count, pop_batch), &batch);
+                const nw = self.worker_count + 1;
+                const n = popRingLocked(rg, &self.q_total, @max(1, @min(pop_batch, (rg.count + nw - 1) / nw)), &batch);
                 _ = c.pthread_mutex_unlock(&self.q_mutex);
                 self.executeBatch(batch[0..n]);
                 _ = c.pthread_mutex_lock(&self.q_mutex);
@@ -444,7 +429,9 @@ pub const SafetensorsRows = struct {
         if (li >= self.layers.len) return error.BadEngramRows;
         const lr = &self.layers[li];
         for (idx) |raw_id| if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
-        if (idx.len == 0 or lr.pinned.len > 0 or self.worker_count == 0) return;
+        if (idx.len == 0) return;
+        if (lr.pinned.len > 0) return eio.prefetchPinned(lr, idx);
+        if (self.worker_count == 0) return;
         _ = c.pthread_mutex_lock(&self.issue_mutex);
         defer _ = c.pthread_mutex_unlock(&self.issue_mutex);
         lr.issue_gen +%= 1;
@@ -472,18 +459,20 @@ pub const SafetensorsRows = struct {
         }
     }
 
-    fn runScan(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16) [2]u64 {
-        const ns: usize = if (idx.len >= 2048 and self.worker_count >= 2) @min(max_scan_slices, @max(2, idx.len / 2048)) else 1;
-        var st = ScanJob{ .li = li, .dim = dim, .idx = idx, .out = out, .num_slices = ns };
-        for (1..ns) |i| st.slices[i] = @min(idx.len, ((idx.len * i / ns) + 63) & ~@as(usize, 63));
-        st.slices[ns] = idx.len;
+    fn runScan(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16, pinned: bool) [2]u64 {
+        var st = ScanJob{ .li = li, .dim = dim, .idx = idx, .out = out, .pinned = pinned };
+        const ns = eio.scanSlices(idx.len, self.worker_count, max_scan_slices, pinned, &st.slices);
+        st.num_slices = ns;
         if (ns == 1) {
             self.scanSlice(&st, 0);
             return st.counts[0];
         }
         _ = c.pthread_mutex_lock(&self.q_mutex);
+        while (self.scan != null) _ = c.pthread_cond_wait(&self.scan_cond, &self.q_mutex);
         self.scan = &st;
-        _ = c.pthread_cond_broadcast(&self.q_cond);
+        if (ns - 1 <= 8) {
+            for (0..ns - 1) |_| _ = c.pthread_cond_signal(&self.q_cond);
+        } else _ = c.pthread_cond_broadcast(&self.q_cond);
         while (st.next_slice < st.num_slices) {
             const si = st.next_slice;
             st.next_slice += 1;
@@ -493,6 +482,7 @@ pub const SafetensorsRows = struct {
         }
         while (st.inflight > 0) _ = c.pthread_cond_wait(&self.scan_cond, &self.q_mutex);
         self.scan = null;
+        _ = c.pthread_cond_broadcast(&self.scan_cond);
         _ = c.pthread_mutex_unlock(&self.q_mutex);
         var tot = [2]u64{ 0, 0 };
         for (0..ns) |i| {
@@ -509,7 +499,7 @@ pub const SafetensorsRows = struct {
         for (idx) |raw_id| if (raw_id < 0 or @as(u64, @intCast(raw_id)) >= lr.num_rows) return error.EngramRowOutsideShard;
         if (idx.len == 0) return;
         if (lr.pinned.len > 0) {
-            self.stats.hits += eio.dequantPinnedParallel(self.lut, lr, idx, dim, out);
+            self.stats.hits += self.runScan(li, idx, dim, out, true)[0];
             return;
         }
         self.pausePrefetch(li);
@@ -530,7 +520,7 @@ pub const SafetensorsRows = struct {
 
     fn rowsChunk(self: *SafetensorsRows, li: usize, idx: []const i64, dim: usize, out: []u16, err_flag: *std.atomic.Value(bool)) void {
         const lr = &self.layers[li];
-        const scanned = self.runScan(li, idx, dim, out);
+        const scanned = self.runScan(li, idx, dim, out, false);
         self.stats.hits += scanned[0];
         self.stats.misses += scanned[1];
         if (scanned[1] == 0) return;

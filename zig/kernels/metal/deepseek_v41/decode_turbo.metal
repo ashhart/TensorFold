@@ -2,49 +2,99 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifndef TF_CTL
+#define TF_CTL 0 // 1: flush non-finite, 2: halve normed stream, 3: fp16 running sum, 4: mutate input, 9: rb=1 reference
+#endif
+
 struct TfDtHcArgs { uint dim, rows, iters; float eps, hc_eps, alpha; };
 
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_dsv41_hcmix_part_turbo(
     const device bfloat* X [[buffer(0)]], const device float* FN [[buffer(1)]], device float* P [[buffer(2)]],
     constant TfDtHcArgs& a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint blk = tg.x, ks = tg.y, r = tg.z, d8 = a.dim >> 3u, per = (d8 + 7u) >> 3u;
-  if (r >= a.rows || blk >= 7u || ks >= 8u) return;
+  const uint blk = tg.x, ks = tg.y;
+  const uint rb = (TF_CTL == 9 || a.rows == 1u) ? 1u : ((a.rows <= 4u) ? 2u : 4u);
+  const uint r0 = tg.z * rb, d8 = a.dim >> 3u, per = (d8 + 7u) >> 3u;
+  if (r0 >= a.rows || blk >= 7u || ks >= 8u) return;
+  const uint rn = min(rb, a.rows - r0);
   const uint lo = ks * per, hi = min(lo + per, d8);
-  const device uint4* xr = (const device uint4*)(X + ulong(r) * a.dim);
-  threadgroup float red[4][4];
+  threadgroup float red[4][4][4];
   if (blk < 6u) {
     const uint m0 = blk * 4u;
     const device float4* f0 = (const device float4*)(FN + ulong(m0) * a.dim);
     const device float4* f1 = (const device float4*)(FN + ulong(m0 + 1u) * a.dim);
     const device float4* f2 = (const device float4*)(FN + ulong(m0 + 2u) * a.dim);
     const device float4* f3 = (const device float4*)(FN + ulong(m0 + 3u) * a.dim);
-    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    float s[4][4] = {};
     for (uint i = lo + sg * 32u + lane; i < hi; i += 128u) {
-      const uint4 xv = xr[i];
-      const float4 x0 = float4(float2(as_type<bfloat2>(xv[0])), float2(as_type<bfloat2>(xv[1])));
-      const float4 x1 = float4(float2(as_type<bfloat2>(xv[2])), float2(as_type<bfloat2>(xv[3])));
       const uint j = i * 2u;
-      s0 += dot(x0, f0[j]) + dot(x1, f0[j + 1u]); s1 += dot(x0, f1[j]) + dot(x1, f1[j + 1u]);
-      s2 += dot(x0, f2[j]) + dot(x1, f2[j + 1u]); s3 += dot(x0, f3[j]) + dot(x1, f3[j + 1u]);
+      float4 f0a = f0[j], f0b = f0[j + 1u], f1a = f1[j], f1b = f1[j + 1u];
+      float4 f2a = f2[j], f2b = f2[j + 1u], f3a = f3[j], f3b = f3[j + 1u];
+      if constexpr (TF_CTL == 1) {
+        f0a = select(0.0f, f0a, isfinite(f0a)); f0b = select(0.0f, f0b, isfinite(f0b));
+        f1a = select(0.0f, f1a, isfinite(f1a)); f1b = select(0.0f, f1b, isfinite(f1b));
+        f2a = select(0.0f, f2a, isfinite(f2a)); f2b = select(0.0f, f2b, isfinite(f2b));
+        f3a = select(0.0f, f3a, isfinite(f3a)); f3b = select(0.0f, f3b, isfinite(f3b));
+      }
+      _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 4u; ++u) {
+        if (u < rn) {
+          const uint4 xv = ((const device uint4*)(X + ulong(r0 + u) * a.dim))[i];
+          float4 x0 = float4(float2(as_type<bfloat2>(xv[0])), float2(as_type<bfloat2>(xv[1])));
+          float4 x1 = float4(float2(as_type<bfloat2>(xv[2])), float2(as_type<bfloat2>(xv[3])));
+          if constexpr (TF_CTL == 1) {
+            x0 = select(0.0f, x0, isfinite(x0));
+            x1 = select(0.0f, x1, isfinite(x1));
+          }
+          s[u][0] += dot(x0, f0a) + dot(x1, f0b); s[u][1] += dot(x0, f1a) + dot(x1, f1b);
+          s[u][2] += dot(x0, f2a) + dot(x1, f2b); s[u][3] += dot(x0, f3a) + dot(x1, f3b);
+          if constexpr (TF_CTL == 3) {
+            s[u][0] = float(half(s[u][0])); s[u][1] = float(half(s[u][1]));
+            s[u][2] = float(half(s[u][2])); s[u][3] = float(half(s[u][3]));
+          }
+        }
+      }
     }
-    s0 = simd_sum(s0); s1 = simd_sum(s1); s2 = simd_sum(s2); s3 = simd_sum(s3);
-    if (lane == 0u) { red[0][sg] = s0; red[1][sg] = s1; red[2][sg] = s2; red[3][sg] = s3; }
+    _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 4u; ++u) {
+      if (u < rn) {
+        const float v0 = simd_sum(s[u][0]), v1 = simd_sum(s[u][1]), v2 = simd_sum(s[u][2]), v3 = simd_sum(s[u][3]);
+        if (lane == 0u) { red[u][0][sg] = v0; red[u][1][sg] = v1; red[u][2][sg] = v2; red[u][3][sg] = v3; }
+      }
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg == 0u && lane < 4u)
-      P[(ulong(r) * 25u + m0 + lane) * 8u + ks] = (red[lane][0] + red[lane][1]) + (red[lane][2] + red[lane][3]);
+    if (sg == 0u && lane < 4u) {
+      for (uint u = 0u; u < rn; ++u)
+        P[(ulong(r0 + u) * 25u + m0 + lane) * 8u + ks] = (red[u][lane][0] + red[u][lane][1]) + (red[u][lane][2] + red[u][lane][3]);
+    }
   } else {
-    float sq = 0.0f;
+    float sq[4] = {};
     for (uint i = lo + sg * 32u + lane; i < hi; i += 128u) {
-      const uint4 xv = xr[i];
-      const float4 x0 = float4(float2(as_type<bfloat2>(xv[0])), float2(as_type<bfloat2>(xv[1])));
-      const float4 x1 = float4(float2(as_type<bfloat2>(xv[2])), float2(as_type<bfloat2>(xv[3])));
-      sq += dot(x0, x0) + dot(x1, x1);
+      _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 4u; ++u) {
+        if (u < rn) {
+          const uint4 xv = ((const device uint4*)(X + ulong(r0 + u) * a.dim))[i];
+          float4 x0 = float4(float2(as_type<bfloat2>(xv[0])), float2(as_type<bfloat2>(xv[1])));
+          float4 x1 = float4(float2(as_type<bfloat2>(xv[2])), float2(as_type<bfloat2>(xv[3])));
+          if constexpr (TF_CTL == 1) {
+            x0 = select(0.0f, x0, isfinite(x0));
+            x1 = select(0.0f, x1, isfinite(x1));
+          }
+          const float scale = (TF_CTL == 2) ? 0.5f : 1.0f;
+          sq[u] += (dot(x0, x0) + dot(x1, x1)) * scale;
+          if constexpr (TF_CTL == 3) sq[u] = float(half(sq[u]));
+        }
+      }
     }
-    sq = simd_sum(sq);
-    if (lane == 0u) red[0][sg] = sq;
+    _Pragma("clang loop unroll(full)") for (uint u = 0u; u < 4u; ++u) {
+      if (u < rn) {
+        const float v = simd_sum(sq[u]);
+        if (lane == 0u) red[u][0][sg] = v;
+      }
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg == 0u && lane == 0u) P[(ulong(r) * 25u + 24u) * 8u + ks] = (red[0][0] + red[0][1]) + (red[0][2] + red[0][3]);
+    if (sg == 0u && lane < rn)
+      P[(ulong(r0 + lane) * 25u + 24u) * 8u + ks] = (red[lane][0][0] + red[lane][0][1]) + (red[lane][0][2] + red[lane][0][3]);
+    if constexpr (TF_CTL == 4) {
+      if (r0 == 0u && ks == 0u && sg == 0u && lane == 0u) ((device uint*)X)[0] ^= 1u;
+    }
   }
 }
 

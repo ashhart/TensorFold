@@ -197,6 +197,7 @@ pub const Boot = struct {
             break :blk .{ .chunk = pc.chunk, .seg = pc.seg, .solo_chunk = solo_chunk, .replay = replay };
         }, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .trees = trees, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
         front_owned = false;
+        if (b.st_rows) |sr| sr.rewarmPinned();
         return served;
     }
 
@@ -297,8 +298,8 @@ pub const Boot = struct {
                 const total_ram = mtl.ResidencySet.totalRam() orelse 0;
                 const ram = engramRamDefaults(total_ram);
                 const scale_budget: usize = ram.scale_budget;
-                // the row caches hold a 256th of RAM at most, shared by the layers (520 bytes a slot); no RAM: no cap
-                const cache_budget: ?u64 = if (total_ram > 0) total_ram / 256 else null;
+                // the row caches hold a 256th of RAM at most (2.5 GiB on 480+ GiB Macs), shared by the layers
+                const cache_budget: ?u64 = if (total_ram >= (480 << 30)) (2560 << 20) else if (total_ram > 0) total_ram / 256 else null;
                 // the first Engram layer's whole table mapped and paged in, only on Macs with the RAM to spare
                 const pin_budget = eng_st.resolvePinBudget(total_ram, b.device.allocated(), kv_reserve);
                 const cap = try environment.read(u32, "TF_DSV41_ENGRAM_CACHE", ram.cache_slots);

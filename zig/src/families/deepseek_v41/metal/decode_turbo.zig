@@ -28,7 +28,12 @@ pub const Pipelines = struct {
 
     pub fn load(device: mtl.Device) !?Pipelines {
         if (!available(device)) return null;
-        const lib = try mtl.Library.fromSource(device, sources.dsv41.decode_turbo, mtl.CompileOptions.mlx());
+        return try loadSource(device, sources.dsv41.decode_turbo);
+    }
+
+    /// Compile the decode_turbo kernels from `text` (used by contract tests and planted controls).
+    pub fn loadSource(device: mtl.Device, text: []const u8) !Pipelines {
+        const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var p: Pipelines = undefined;
         var built: [10]mtl.Pipeline = undefined;
@@ -67,15 +72,25 @@ pub const Pipelines = struct {
     }
 };
 
+/// Rows one threadgroup batches in `tf_dsv41_hcmix_part_turbo` to share the 24 FP32 `FN` weight reads.
+pub fn hcRowsPerGroup(rows: u32) u32 {
+    return if (rows <= 1) 1 else if (rows <= 4) 2 else 4;
+}
+
 pub fn hcPart(p: *const Pipelines, e: mtl.ComputeEncoder, m: fused.Mix, rows: u32) void {
+    hcPartGroups(p.hc_part, e, m, rows, (rows + hcRowsPerGroup(rows) - 1) / hcRowsPerGroup(rows));
+}
+
+/// Encode `hc_part` with an explicit `z` group count (used by `TF_CTL == 9` 1-row-per-group contract reference).
+pub fn hcPartGroups(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, m: fused.Mix, rows: u32, z_groups: u32) void {
     if (rows == 0) return;
     std.debug.assert(eligible(m));
-    e.setPipeline(p.hc_part);
+    e.setPipeline(pipe);
     e.setBuffer(m.x.buf, m.x.off, 0);
     e.setBuffer(m.w[0].buf, m.w[0].off, 1);
     e.setBuffer(m.part.buf, m.part.off, 2);
     e.setValue(HcArgs{ .dim = m.h.dim, .rows = rows, .iters = m.h.iters, .eps = m.h.eps, .hc_eps = m.h.hc_eps, .alpha = m.h.alpha }, 3);
-    e.dispatchGroups(mtl.Size.of(7, 8, rows), mtl.Size.of(128, 1, 1));
+    e.dispatchGroups(mtl.Size.of(7, 8, z_groups), mtl.Size.of(128, 1, 1));
 }
 
 /// LM head on LBF11 weights: 8-SG launches of at most 8 rows, one tree a row at any row count (#11182).

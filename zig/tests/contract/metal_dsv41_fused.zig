@@ -10,8 +10,10 @@ const ref = @import("dsv41_hc_ref.zig");
 const c = contract.spec;
 const g = contract.gates;
 const fu = tf.dsv41_metal.fused;
+const dt = tf.dsv41_metal.decode_turbo;
 const gl = tf.dsv41_metal.glue_tmp;
 const base = "dsv41 fused ";
+const dt_base = "dsv41 decode turbo ";
 const mult = ref.mult;
 
 /// hc_mult * hidden, as in metal_dsv41_hc.zig: the flattened stream the mixes read.
@@ -24,7 +26,7 @@ fn mixDepth(s: c.Shape) usize {
 
 const mix_why = "the norm's sum of squares and the 24 matvecs, each lane chain, butterfly and partial in its fixed order";
 
-pub const Fam = enum { hcmix };
+pub const Fam = enum { hcmix, hcmix_turbo };
 
 fn spec(f: Fam, name: []const u8) c.Spec {
     const t = [_]c.Tile{ .{ .size = 16 }, .{}, .{} };
@@ -32,13 +34,16 @@ fn spec(f: Fam, name: []const u8) c.Spec {
         .hcmix => .{ .name = name, .accum = .f32, .depth = mixDepth, .ops = 260, .out = .f32, .tiles = t, .served = &.{
             .{ .rows = 16, .n = 1, .k = dim }, .{ .rows = 1, .n = 1, .k = dim }, .{ .rows = 7, .n = 1, .k = dim },
         }, .sums = .{ .why = mix_why }, .replaces = "tf_dsv41_g_hcmix, the temporary glue's mixes" },
+        .hcmix_turbo => .{ .name = name, .accum = .f32, .depth = mixDepth, .ops = 260, .out = .f32, .tiles = t, .served = &.{
+            .{ .rows = 16, .n = 1, .k = dim }, .{ .rows = 1, .n = 1, .k = dim }, .{ .rows = 3, .n = 1, .k = dim }, .{ .rows = 7, .n = 1, .k = dim },
+        }, .sums = .{ .why = mix_why }, .replaces = "tf_dsv41_hcmix_part_turbo at 1 row per group" },
     };
 }
 
 /// The gate each planted control must go red at; the baseline (0) has none.
 fn controlGate(f: Fam, ctl: u8) ?g.Gate {
     return switch (f) {
-        .hcmix => switch (ctl) {
+        .hcmix, .hcmix_turbo => switch (ctl) {
             1 => .nonfinite,
             2 => .shapes,
             3 => .sums,
@@ -64,6 +69,7 @@ const plain_vt = blk: {
 
 /// The fused pipelines hold 20 pipelines from one source; every probe of a control shares one compiled copy.
 var shared: [5]?*fu.Pipelines = .{ null, null, null, null, null };
+var shared_turbo: [6]?*dt.Pipelines = .{ null, null, null, null, null, null };
 
 fn sharedPipes(a: std.mem.Allocator, device: mtl.Device, ctl: u8) !*fu.Pipelines {
     if (shared[ctl]) |p| return p;
@@ -79,6 +85,21 @@ fn sharedPipes(a: std.mem.Allocator, device: mtl.Device, ctl: u8) !*fu.Pipelines
     return p;
 }
 
+fn sharedTurboPipes(a: std.mem.Allocator, device: mtl.Device, ctl: u8) !*dt.Pipelines {
+    const slot: usize = if (ctl == 9) 5 else ctl;
+    if (shared_turbo[slot]) |p| return p;
+    const p = try a.create(dt.Pipelines);
+    if (ctl == 0) {
+        p.* = try dt.Pipelines.loadSource(device, sources.dsv41.decode_turbo);
+    } else {
+        const text = try std.fmt.allocPrint(a, "#define TF_CTL {d}\n{s}", .{ ctl, sources.dsv41.decode_turbo });
+        defer a.free(text);
+        p.* = try dt.Pipelines.loadSource(device, text);
+    }
+    shared_turbo[slot] = p;
+    return p;
+}
+
 pub const Proj = struct {
     a: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
@@ -87,6 +108,8 @@ pub const Proj = struct {
     ctl: u8,
     name: []const u8,
     pipes: *fu.Pipelines,
+    turbo: ?*dt.Pipelines = null,
+    turbo_ref: ?*dt.Pipelines = null,
     glue: ?gl.Pipelines = null,
     shape: c.Shape = undefined,
     i: ?ref.In = null,
@@ -106,9 +129,14 @@ pub const Proj = struct {
             .fam = f,
             .ctl = ctl,
             .name = name,
-            .pipes = try sharedPipes(a, device, ctl),
+            .pipes = try sharedPipes(a, device, if (f == .hcmix) ctl else 0),
         };
-        if (ctl == 0) p.glue = try gl.Pipelines.load(device, sources.dsv41.glue_tmp);
+        if (f == .hcmix_turbo) {
+            p.turbo = try sharedTurboPipes(a, device, ctl);
+            if (ctl == 0) p.turbo_ref = try sharedTurboPipes(a, device, 9);
+        } else if (ctl == 0) {
+            p.glue = try gl.Pipelines.load(device, sources.dsv41.glue_tmp);
+        }
         return p;
     }
 
@@ -157,13 +185,20 @@ pub const Proj = struct {
     pub fn encode(p: *Proj, e: mtl.ComputeEncoder, r0: usize, n: usize) void {
         const rows: u32 = @intCast(n);
         const h = fu.Hc{ .dim = @intCast(dim), .iters = 20, .eps = 1e-20, .hc_eps = 1e-6, .alpha = 2.0 };
-        fu.hcmix(p.pipes, e, .{
+        const m: fu.Mix = .{
             .x = at(p.in_x, r0 * dim * 2),
             .w = .{ at(p.in_fn, 0), at(p.in_scale, 0), at(p.in_base, 0) },
             .out = .{ at(p.out[0], r0 * mult * 4), at(p.out[1], r0 * mult * 4), at(p.out[2], r0 * 16 * 4) },
             .part = at(p.part, r0 * fu.mix_sums * fu.mix_parts * 4),
             .h = h,
-        }, rows);
+        };
+        if (p.fam == .hcmix_turbo) {
+            dt.hcPart(p.turbo.?, e, m, rows);
+            e.barrier();
+            fu.mixFinish(p.pipes, e, m, rows);
+            return;
+        }
+        fu.hcmix(p.pipes, e, m, rows);
     }
 
     pub fn run(p: *Proj) !void {
@@ -172,9 +207,25 @@ pub const Proj = struct {
         try p.rig.finish(pass);
     }
 
-    /// The temporary glue's hcmix over the same bytes and buffers, so gate 3 compares bits on identical inputs.
+    /// The replaced kernel over the same bytes and buffers, so gate 3 compares bits on identical inputs.
     pub fn replaced(p: *Proj) ![]const u8 {
         const pass = p.rig.begin();
+        if (p.fam == .hcmix_turbo) {
+            const rows: u32 = @intCast(p.shape.rows);
+            const h = fu.Hc{ .dim = @intCast(dim), .iters = 20, .eps = 1e-20, .hc_eps = 1e-6, .alpha = 2.0 };
+            const m: fu.Mix = .{
+                .x = at(p.in_x, 0),
+                .w = .{ at(p.in_fn, 0), at(p.in_scale, 0), at(p.in_base, 0) },
+                .out = .{ at(p.out[0], 0), at(p.out[1], 0), at(p.out[2], 0) },
+                .part = at(p.part, 0),
+                .h = h,
+            };
+            dt.hcPartGroups(p.turbo_ref.?.hc_part, pass.e, m, rows, rows);
+            pass.e.barrier();
+            fu.mixFinish(p.pipes, pass.e, m, rows);
+            try p.rig.finish(pass);
+            return p.rig.outputBytes();
+        }
         const h = gl.Hc{ .dim = @intCast(dim), .iters = 20, .eps = 1e-20, .hc_eps = 1e-6, .alpha = 2.0 };
         gl.hcmix(&p.glue.?, pass.e, atGlue(p.in_x, 0), .{ atGlue(p.in_fn, 0), atGlue(p.in_scale, 0), atGlue(p.in_base, 0) }, .{ atGlue(p.out[0], 0), atGlue(p.out[1], 0), atGlue(p.out[2], 0) }, @intCast(p.shape.rows), h);
         try p.rig.finish(pass);
@@ -208,6 +259,11 @@ pub const Suite = struct {
         .{ .f = .hcmix, .ctl = 2, .name = base ++ "control: hc part halves the normed stream and hc fin writes the comb transposed" },
         .{ .f = .hcmix, .ctl = 3, .name = base ++ "control: hc part lane totals flushed to fp16" },
         .{ .f = .hcmix, .ctl = 4, .name = base ++ "control: hc part writes a partial past its row and hc fin past its comb" },
+        .{ .f = .hcmix_turbo, .ctl = 0, .name = dt_base ++ "hc part tf_dsv41_hcmix_part_turbo" },
+        .{ .f = .hcmix_turbo, .ctl = 1, .name = dt_base ++ "control: hc part reads every non-finite input as zero" },
+        .{ .f = .hcmix_turbo, .ctl = 2, .name = dt_base ++ "control: hc part halves the normed stream" },
+        .{ .f = .hcmix_turbo, .ctl = 3, .name = dt_base ++ "control: hc part lane totals flushed to fp16" },
+        .{ .f = .hcmix_turbo, .ctl = 4, .name = dt_base ++ "control: hc part mutates its input buffer" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
@@ -215,6 +271,7 @@ pub const Suite = struct {
         s.* = .{ .a = a };
         for (list) |entry| {
             if (only) |text| if (std.mem.indexOf(u8, entry.name, text) == null) continue;
+            if (entry.f == .hcmix_turbo and !dt.available(device)) continue;
             const p = try a.create(Proj);
             errdefer a.destroy(p);
             p.* = try Proj.init(a, device, queue, entry.f, entry.ctl, entry.name);
@@ -231,6 +288,11 @@ pub const Suite = struct {
         }
         s.probes.deinit(s.a);
         for (&shared) |*p| if (p.*) |pp| {
+            pp.deinit();
+            s.a.destroy(pp);
+            p.* = null;
+        };
+        for (&shared_turbo) |*p| if (p.*) |pp| {
             pp.deinit();
             s.a.destroy(pp);
             p.* = null;

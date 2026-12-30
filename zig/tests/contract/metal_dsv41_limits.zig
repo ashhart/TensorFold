@@ -197,5 +197,9 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const text = if (walk) sources.core_exl3_walk else sources.core_exl3_rows;
         return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
     }
+    if (std.mem.startsWith(u8, d.name, "dsv41 decode turbo ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.dsv41.decode_turbo, .pre_m5 = sources.dsv41.decode_turbo };
+    }
     return null;
 }

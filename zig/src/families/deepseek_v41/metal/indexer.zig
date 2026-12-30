@@ -79,6 +79,41 @@ fn selectAll(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rati
     e.barrier();
 }
 
+/// True when every segment fits inside `tf_topk512`'s `n <= 512` identity branch without reading `scores` or `cmask`.
+pub fn canBypassScores(x: *const Ctx, w: *const weights.Layer, ratio: u32, segs: []const Ctx) bool {
+    if (ratio == 0 or attn_max != 512 or attn_max > tb.long) return false;
+    const check_ratio: u32 = if (x.c.isCandidateSource(w.layer)) 1 else ratio;
+    if (segs_.many(x)) {
+        for (x.segs) |sg| {
+            const keys = (sg.p0 + sg.n) / check_ratio;
+            if (keys > attn_max or (sg.p0 + sg.n) / ratio > x.s.keys) return false;
+        }
+        return true;
+    }
+    for (segs) |*px| {
+        if (px.keys(check_ratio) > attn_max or px.keys(ratio) > x.s.keys) return false;
+    }
+    return true;
+}
+
+/// Emits only `tf_topk512` (`0..vis-1, -1..` into `s.sel`) without a trailing barrier so it rides an earlier wave.
+pub fn selectIdentityNoBarrier(x: *const Ctx, e: mtl.ComputeEncoder, ratio: u32, tab: ?Ref) !void {
+    const s = x.s;
+    if (tab != null) {
+        var most: u32 = 0;
+        for (x.segs) |sg| most = @max(most, (sg.p0 + sg.n) / ratio);
+        if (most > s.keys) return error.PastLimit;
+        g.topk512(x.p.topk512, e, s.scores, x.byRatio(Meta.vis, ratio), s.sel, x.rows, s.keys);
+        return;
+    }
+    var buf: [pipelines.max_rows]Ctx = undefined;
+    for (x.parts(&buf)) |*px| {
+        const keys = px.keys(ratio);
+        if (keys > s.keys) return error.PastLimit;
+        g.topk512(x.p.topk512, e, px.row(s.scores, s.keys * 4), px.byRatio(Meta.vis, ratio), px.row(s.sel, attn_max * 4), px.rows, @max(keys, 1));
+    }
+}
+
 /// The top-512 of `rows` score rows `width` apart: past topk_bounded.long keys in the longest, by chunk bounds.
 fn top512(x: *const Ctx, e: mtl.ComputeEncoder, scores: Ref, vis: Ref, sel: Ref, bounds: Ref, rows: u32, width: u32, most: u32) void {
     if (most <= tb.long) return g.topk512(x.p.topk512, e, scores, vis, sel, rows, width);

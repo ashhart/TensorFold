@@ -41,6 +41,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     const ix_src = ratio > 0 and c.isIndexSource(l);
     var buf: [pipelines.max_rows]Ctx = undefined;
     const segs = x.parts(&buf);
+    const ix_score = ix_src and !indexer.canBypassScores(x, w, ratio, segs);
     // rows of several slots: each slot-bound stage is one dispatch over the layer's slot table
     const tab: ?Ref = if (segs_.many(x)) try segs_.table(x, l) else null;
     // every reader of hq and hn: wq_a, wkv, the compressor's linears, the index weights
@@ -80,7 +81,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
         }
         if (kv_src) try compressIn(x, e, w, ratio);
     }
-    if (ix_src) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
+    if (ix_score) try g.mv(gp, e, s.hn, w.ix_wp.?, s.ixw, R, c.hidden, c.index_heads, false);
     e.barrier();
     // q_norm; the window key (kv_norm, RoPE, act_quant) into both mirror slots of the ring; the ratio-2 pool
     if (x.p.decode_fused != null and c.q_lora <= 1280 and c.q_lora % 32 == 0 and D == 512 and (tab != null or segs.len == 1)) {
@@ -130,18 +131,19 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
     if (fin) |m| f.mixFinish(&x.p.fused, e, m, R);
     // wq_b (+ ix_wq_b) by `proj`, then RoPE: the fused FP8 kernels' trees change with the row count (#11182)
     const cpos = x.byRatio(Meta.cpos, if (ratio > 0) ratio else 1);
-    if (ix_src and x.p.fp8_dec != null and w.x3 == null) {
+    if (ix_src and !ix_score) try indexer.selectIdentityNoBarrier(x, e, ratio, tab);
+    if (ix_score and x.p.fp8_dec != null and w.x3 == null) {
         try x.projDual(e, s.qrq, ctx_.fp8Of(w, .wq_b) orelse return error.MissingProjection, s.q, ctx_.fp8Of(w, .ix_wq_b) orelse return error.MissingProjection, s.ixq);
-    } else if (if (ix_src) qrqWave(x, w) else null) |wave| {
+    } else if (if (ix_score) qrqWave(x, w) else null) |wave| {
         try x.x3ProjWaveBatch(e, &wave, false);
     } else {
         try x.linWave(e, s.qrq, w, .wq_b, s.q);
-        if (ix_src) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
+        if (ix_score) try x.linWave(e, s.qrq, w, .ix_wq_b, s.ixq);
     }
     if (kv_src) g.rmsnorm(gp, e, s.lat, w.comp_norm.?, s.latn, R, D, c.eps);
     e.barrier();
     try g.rope(gp, e, s.q, s.qrope, pos, table, R, c.heads, D, @intCast(x.tables.positions));
-    if (ix_src) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
+    if (ix_score) try g.rope(gp, e, s.ixq, s.ixqr, pos, table, R, c.index_heads, c.index_dim, @intCast(x.tables.positions));
     if (kv_src) {
         const wk: ?weights.X3Matrix = if (w.x3) |*m| m.m.ix_wk else null;
         if (wk) |v| try x.x3Proj(e, v, s.latn, s.ik, false) else {
@@ -151,7 +153,7 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
         try g.rope(gp, e, s.latn, s.latr, cpos, table, R, 1, D, @intCast(x.tables.positions));
     }
     e.barrier();
-    if (ix_src) {
+    if (ix_score) {
         const qdim = c.index_heads * c.index_dim;
         cp.fp4pack(&x.p.compress, e, s.ixqr, s.ixqc, s.ixqs, R, .{ .blocks = qdim / 32, .in_stride = qdim, .code_row = qdim / 2, .scale_row = qdim / 32 });
     }
@@ -169,8 +171,8 @@ pub fn encodeWithFin(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Lay
             cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);
         }
     }
-    if (ix_src or kv_src) e.barrier();
-    if (ix_src) try indexer.select(x, e, w, ratio, tab);
+    if (ix_score or kv_src) e.barrier();
+    if (ix_score) try indexer.select(x, e, w, ratio, tab);
     // sparse attention over the window and the selected compressed rows, each slot's rows over its own state
     if (tab) |t| try each.attend(x, e, w, ratio, t) else for (segs, 0..) |*px, si| {
         const region = &px.slot.regions[l];
