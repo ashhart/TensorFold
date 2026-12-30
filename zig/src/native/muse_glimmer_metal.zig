@@ -507,7 +507,7 @@ fn openGguf(a: A, gpa: A, io: std.Io, h: *Host, path: [:0]const u8, c: family.co
     h.drafter = try family.dflash2.Drafter.init(gpa, io, gpu.device, gpu.queue, gpu.lib, c, h.model.?.lm_head, o.drafter.?, streams, family.backend.gpu_rows, ring_size);
 }
 
-fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+pub fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     if (api.visionWords("this Muse Glimmer checkpoint", err)) |w| return w;
     return switch (err) {
         error.MuseGlimmerContextLimit => "Muse Glimmer 1.5: prompt plus reply exceeds configured --context",
@@ -553,61 +553,6 @@ pub fn checkMemoryFit(
     }
 }
 
-test "muse_glimmer_metal refusal rejects lossy kv8, precision, speed_up, and bad flags" {
-    const base = api.Open{ .dir = "d", .model_type = "muse_glimmer" };
-    try std.testing.expect(refusal(base) == null);
-    var bad = base;
-    bad.kv8 = true;
-    try std.testing.expect(refusal(bad) != null);
-    bad = base;
-    bad.precision = .full;
-    try std.testing.expect(refusal(bad) != null);
-    bad = base;
-    bad.speed_up = "fast";
-    try std.testing.expect(refusal(bad) != null);
-    bad = base;
-    bad.tp = 2;
-    try std.testing.expect(refusal(bad) != null);
-    bad = base;
-    bad.lanes = 9;
-    bad.lanes_fixed = true;
-    try std.testing.expect(refusal(bad) != null);
-    try std.testing.expect(std.mem.indexOf(u8, words(null, error.UnsupportedNaxTreeAttn).?, family.nax_attn.env_name) != null);
-}
-
-test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and working set" {
-    var c = family.config.Config{
-        .layers = 52,
-        .full_count = 13,
-        .sliding_count = 39,
-        .n_kv = 2,
-        .head_dim = 128,
-        .sliding_window = 2048,
-    };
-    c.max_pos = 1_048_576;
-    var problem: []const u8 = "";
-    try checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 4 * GiB, 192 * GiB, &problem);
-    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 1, 1_048_576, 256 << 20, 192 * GiB, &problem));
-    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c, 60 * GiB, 4, 1_048_576, 4 * GiB, 96 * GiB, &problem));
-
-    // EXL3 checkpoints reserve NAX slab/scratch headroom in addition to mapped weights and KV.
-    var c_exl3 = c;
-    c_exl3.quant = .exl3;
-    try checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 32 * GiB, &problem);
-    try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 21 * GiB, &problem));
-}
-
-test "muse_glimmer_metal cache wiring enables fork, message starts, edit cache and compressed RAM charging" {
-    try std.testing.expect(cache_rules.fork);
-    try std.testing.expectEqual(@as(u8, 4), cache_rules.message_starts);
-    try std.testing.expectEqual(@as(?bool, true), cache_rules.edit_cache);
-    try std.testing.expect(snapshots_vtable.compressed_ram);
-    try std.testing.expect(snapshots_vtable.charged != null);
-}
-
-test "muse_glimmer_metal cache_rules disable decoded reply keeps and yield warm passes" {
-    try std.testing.expectEqual(.waits, cache_rules.warm);
-    try std.testing.expect(!cache_rules.allow_decoded_reply);
-    try std.testing.expectEqual(@as(u64, 0), warmQuietFor(0));
-    try std.testing.expectEqual(@as(u64, 150 * std.time.ns_per_ms), warmQuietFor(2 * GiB));
+test {
+    _ = @import("muse_glimmer_metal_test.zig");
 }
