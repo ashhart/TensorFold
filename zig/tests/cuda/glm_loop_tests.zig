@@ -65,19 +65,20 @@ const Tokens = struct {
     rows: usize = 0,
     ours: usize = 0,
     theirs: usize = 0,
+    row: []f32 = &.{}, // a reference logits row, reused from step to step
 
     /// The token of the logits row at `at` against step `step` of the reference's `name`.
     fn add(t: *Tokens, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, at: u64, name: []const u8, step: usize) !void {
         const V = e.c.vocab;
-        const row = try a.alloc(f32, V);
+        if (t.row.len == 0) t.row = try a.alloc(f32, V);
         var got: [1]u32 = undefined;
         try e.draw(at, 1, step, 0, &got); // greedy, over every share of the vocabulary
         const key = try std.fmt.allocPrint(a, "{s}.logits", .{name});
         var picked: [2]usize = undefined;
         for (&picked, [_]*core.Checkpoint{ refs.fp32, refs.bf16 }) |*y, ck| {
             const x = try ck.get(key);
-            @memcpy(std.mem.sliceAsBytes(row), x.bytes[step * V * 4 ..][0 .. V * 4]);
-            y.* = std.mem.indexOfMax(f32, row);
+            @memcpy(std.mem.sliceAsBytes(t.row), x.bytes[step * V * 4 ..][0 .. V * 4]);
+            y.* = std.mem.indexOfMax(f32, t.row);
         }
         t.rows += 1;
         t.ours += @intFromBool(got[0] != picked[0]);
