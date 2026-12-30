@@ -121,11 +121,13 @@ class BenchWarmTurnsTests(unittest.TestCase):
             self.assertFalse(report["comparison"]["continuation_output_equal"])
             self.assertFalse(report["assertions"]["comparison_exact_when_requested"])
 
-    def run_phase(self, phase, running, *, timeout=1):
+    def run_phase(self, phase, running, *, timeout=1, change_at=None, cached=4096):
         prefix = list(range(4096))
         tokens = [prefix[:-1], prefix + [2], prefix + [3], prefix + [4]]
+        if change_at is not None:
+            tokens[1][change_at] = 9999
         first = {"prompt_tokens": 4095, "cached_tokens": 0, "complete": True, "_content": "READY"}
-        continuation = {"prompt_tokens": 4097, "cached_tokens": 4096, "complete": True}
+        continuation = {"prompt_tokens": 4097, "cached_tokens": cached, "complete": True}
         started = 1 if phase == "cold" else 2
         state = {"requests_started": started, "running": running}
         after = {"requests_started": started + 1, "running": 0, "background_yields": int(phase == "yield")}
@@ -149,6 +151,22 @@ class BenchWarmTurnsTests(unittest.TestCase):
             clock.sleep.side_effect = reach_deadline
             code = bwt.main(["http://127.0.0.1:8080", "demo", "--phase", phase, "--warm-timeout", str(timeout)])
         return code, json.loads(stdout.getvalue())
+
+    def test_actual_continuation_must_share_the_grid_boundary(self):
+        for phase, running in (("ready", 0), ("yield", 1)):
+            for index, expected in ((4095, 1), (4096, 0)):
+                with self.subTest(phase=phase, index=index):
+                    code, report = self.run_phase(phase, running, change_at=index)
+                    self.assertEqual(code, expected)
+                    self.assertEqual(report["shared_prefix_tokens_tokenizer"], index)
+                    self.assertEqual(report["assertions"]["warm_prefix_crosses_4096_grid"], index == 4096)
+
+    def test_cache_hit_cannot_exceed_the_continuation(self):
+        for cached, expected in ((4095, 1), (4097, 0), (4098, 1)):
+            with self.subTest(cached=cached):
+                code, report = self.run_phase("ready", 0, cached=cached)
+                self.assertEqual(code, expected)
+                self.assertEqual(report["assertions"]["continuation_cache_requirement"], expected == 0)
 
     def test_ready_timeout_rejects_a_cache_hit_without_observed_readiness(self):
         for running, timeout in ((1, 1), (None, 1), (False, 1), (0, 0)):
