@@ -101,6 +101,56 @@ fn apart(got: []const f64, want: []const f32) f64 {
     return @sqrt(d / s);
 }
 
+/// `rows` rows of bf16 noise, and each one's eight picks of `n` experts with the shared one's slot last.
+fn inputs(gpu: Gpu, a: std.mem.Allocator, rng: std.Random, rows: usize, dims: usize, n: u32) ![2]cuda.DeviceBuffer {
+    const x = try a.alloc(u16, rows * dims);
+    for (x) |*v| v.* = @truncate(@as(u32, @bitCast(rng.floatNorm(f32))) >> 16);
+    const picks = try a.alloc(i32, rows * slots);
+    for (0..rows) |r| for (0..slots) |s| {
+        picks[r * slots + s] = if (s == slots - 1) @intCast(n) else @intCast((r * 5 + s * 3) % n);
+    };
+    var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(x));
+    errdefer dx.free();
+    return .{ dx, try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(picks)) };
+}
+
+/// A prompt chunk in the one launch a load's room gives, against launches of 512 rows.
+fn chunkCheck(gpu: Gpu, c: anytype, path: []const u8, bytes: []const u8, rng: std.Random) !void {
+    const glm = @import("glm_cuda");
+    const few = cuda.tfq6.moe_rt.default_batch_slots;
+    const n: u32 = @intCast(c.experts);
+    const most = glm.forward.prefill_rows;
+    var once = try glm.tfq6.kernels(gpu.d, .{ .width = c.moe_inter, .dims = c.hidden, .topk = c.topk });
+    defer once.unload();
+    var cut = try cuda.tfq6.Kernels.load(gpu.d);
+    defer cut.unload();
+    try cut.reserveMoe(cuda.tfq6.moe_plan.aheadBytes(few, c.moe_inter, c.hidden) / 4);
+    try check.expect(once.moe_batch_slots == most * (slots - 1) and cut.moe_batch_slots == 512 * (slots - 1), "room for {d} slots, and {d} to cut a chunk", .{ once.moe_batch_slots, cut.moe_batch_slots });
+    try check.expect(once.moe_act_floats * 4 >= cuda.tfq6.moe_plan.aheadBytes(most * c.topk, c.moe_inter, c.hidden), "room for {d} floats of scratch", .{once.moe_act_floats}); // run() only adds to it
+    for ([_]usize{ 1, 3 }) |world| {
+        const share = (try glm.shard.Share.of(c, 0, world)).moe;
+        var own = try cuda.tfq6.moe_width.upload(gpu.gpa, gpu.d, path, bytes, n, c.hidden, c.moe_inter, @intCast(share.lo), @intCast(share.len()));
+        defer own.free();
+        for ([_]usize{ 513, 520, 528, 600, most }) |rows| { // the cut chunk's last launch: 1, 8, 16, 88 and 512 rows
+            var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var in = try inputs(gpu, a, rng, rows, c.hidden, n);
+            defer for (&in) |*b| b.free();
+            var wants: [2][]const u8 = undefined;
+            for (&wants, [_]bool{ false, true }) |*want, a8| {
+                var l = own.layer;
+                l.prefers_a8 = a8;
+                want.* = std.mem.sliceAsBytes(try run(gpu, a, &cut, l, in[0].ptr, in[1].ptr, rows, c.swiglu_limit));
+                const got = try run(gpu, a, &once, l, in[0].ptr, in[1].ptr, rows, c.swiglu_limit);
+                try check.expect(std.mem.eql(u8, std.mem.sliceAsBytes(got), want.*), "{d} rows at width {d}, A8 {}: one launch's bytes are not those of launches of 512", .{ rows, l.inter, a8 });
+            }
+            try check.expect(!std.mem.eql(u8, wants[0], wants[1]), "{d} rows: A8 inputs gave the bf16 inputs' bytes", .{rows});
+        }
+    }
+    check.pass("GLM TFQ v6 experts: one launch gives two or four launches' bytes at 513, 520, 528, 600 and {d} rows, whole and at a third of the width, bf16 inputs and A8", .{most});
+}
+
 pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
     const glm = @import("glm_cuda");
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
@@ -121,17 +171,9 @@ pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
     var prng = std.Random.DefaultPrng.init(11);
     var failed = false;
     for ([_]usize{ 1, 8, 600 }) |rows| { // a lone row, a verify window, and more than one launch's slots
-        const x = try a.alloc(u16, rows * c.hidden);
-        for (x) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().floatNorm(f32))) >> 16);
-        const picks = try a.alloc(i32, rows * slots);
-        for (0..rows) |r| for (0..slots) |s| {
-            picks[r * slots + s] = if (s == slots - 1) @intCast(n) else @intCast((r * 5 + s * 3) % n);
-        };
-        var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(x));
-        defer dx.free();
-        var dp = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(picks));
-        defer dp.free();
-        const want = try run(gpu, a, &k, whole.layer, dx.ptr, dp.ptr, rows, c.swiglu_limit);
+        var in = try inputs(gpu, a, prng.random(), rows, c.hidden, n);
+        defer for (&in) |*b| b.free();
+        const want = try run(gpu, a, &k, whole.layer, in[0].ptr, in[1].ptr, rows, c.swiglu_limit);
         for ([_]usize{ 1, 2, 3 }) |world| {
             const sum = try a.alloc(f64, want.len);
             @memset(sum, 0);
@@ -141,7 +183,7 @@ pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
                 const cut = (try glm.shard.Share.of(&c, rank, world)).moe;
                 var own = try cuda.tfq6.moe_width.upload(gpu.gpa, gpu.d, path, bytes, n, c.hidden, c.moe_inter, @intCast(cut.lo), @intCast(cut.len()));
                 defer own.free();
-                const part = try run(gpu, a, &k, own.layer, dx.ptr, dp.ptr, rows, c.swiglu_limit);
+                const part = try run(gpu, a, &k, own.layer, in[0].ptr, in[1].ptr, rows, c.swiglu_limit);
                 if (rank + 1 == world) short = try a.dupe(f64, sum);
                 same = same and std.mem.eql(u8, std.mem.sliceAsBytes(part), std.mem.sliceAsBytes(want));
                 for (sum, part) |*s, v| s.* += v;
@@ -158,4 +200,5 @@ pub fn widthCheck(gpu: Gpu, checkpoint: []const u8) !void {
     }
     if (failed) return error.TestFailed;
     check.pass("GLM TFQ v6 experts: TP=1 is the whole upload's bytes, TP=2 and 3 sum to it, at 1, 8 and 600 rows", .{});
+    try chunkCheck(gpu, &c, path, bytes, prng.random());
 }
