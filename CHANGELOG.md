@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core config parsers: adopt shared config_fields helpers across gemma4, kolibri1, muse_spark, and qwen3_5 (#12684). Thanks to @lxman.
+
 - server: count `usage.completion_tokens_details.reasoning_tokens` from generated `to=self` message bodies for recipient replies (#12663). Thanks to @amir-ag.
 
 - Hy4 Flash: add tests covering image resume, shared prefixes, and placeholder guards (#12490). Thanks to @jishnuvenugopal.
