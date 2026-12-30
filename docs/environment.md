@@ -609,6 +609,13 @@ a malformed value stops startup with the variable, the supplied text and the acc
 | `TF_INK_STAGE_MS_PREFILL` | 0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0) |
 | `TF_INK_TAIL_HASH` | 0 or 1 (1 logs prefill tail hidden hash; default 0) |
 
+## DeepSeek streaming
+
+Set `TF_SSE_PACE=1` to spread live text bursts over smaller writes on native DeepSeek streams. This is off by default.
+The first visible token goes out immediately. Subsequent writes can wait up to 35 ms in total per burst while the
+engine has no more data ready. Queued replies, tool calls, log probabilities and requests with deadlines retain
+the original chunk boundaries.
+
 ## Existing lenient switches
 
 These settings retain their existing boolean policies rather than gaining new aliases or refusals:

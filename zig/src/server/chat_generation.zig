@@ -273,6 +273,7 @@ pub const Generation = struct {
             else => @TypeOf(gone),
         };
         const m = g.box;
+        var pacer: @import("sse_pace.zig").Pacer = .{};
         while (true) {
             m.mutex.lockUncancelable(m.io);
             var chunk: ?[]u32 = null;
@@ -296,6 +297,7 @@ pub const Generation = struct {
             } else {
                 m.cond.waitTimeout(m.io, &m.mutex, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
             }
+            const draining = m.finished or g.chunk_index < m.chunks.items.len;
             const progress = if (g.return_progress) m.progress else null; // read with the chunk: it precedes its tokens
             m.mutex.unlock(m.io);
             if (progress) |p| if (p.done > g.progress_done) try g.showProgress(p);
@@ -333,7 +335,7 @@ pub const Generation = struct {
                 }) g.wrote_ns = now;
             }
             const tokens = chunk orelse continue;
-            if (g.reason == null) try g.commit(tokens);
+            if (g.reason == null) try pacer.write(g, gone, tokens, draining, commit);
             _ = m.unread.fetchSub(@intCast(tokens.len), .monotonic); // written out: the lane host may run it again
         }
     }

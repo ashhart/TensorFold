@@ -12,6 +12,7 @@ pub const Config = struct {
     browser: request_guard.Policy = .{},
     allowed_controls: ?@import("drama_allow.zig").Policy = null,
     redraw: @import("speech_redraw.zig").Policy = .{},
+    sse_pace: bool = false,
     sse_keepalive_s: f64 = 15,
     sse_keepalive_delta: bool = false, // TF_SSE_KEEPALIVE_DELTA=1: a chat stream's keepalive is an empty content delta
     served_name: []const u8,

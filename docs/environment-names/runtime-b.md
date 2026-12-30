@@ -161,6 +161,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_SPARK_COPIES` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_DELTA` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
+| `TF_SSE_PACE` | release, tool, test | other |
 | `TF_STAGE_DUMP` | release, tool, test | logs-content |
 | `TF_STAGE_LAYOUT` | release, tool, test | other |
 | `TF_STAGE_PEERS` | release, tool, test | other |
