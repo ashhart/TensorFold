@@ -55,7 +55,7 @@ pub const Draft = struct {
         errdefer x.silu.unload();
         const kernels: dense.dflash2_ops.Kernels = .{ .lane = &m.lane, .norms = &e.k.norms, .embed = &e.k.emb, .silu_mul = try x.silu.function("tf_lfm2_silu_mul") };
         const streams = dense.backend.round_rows; // slots alone: a stream's caches are made as it opens
-        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab }, &x.graph, streams, form.mode);
+        x.ops = try Ops.init(gpa, .{ .d = e.ctx.d, .s = e.stream, .k = kernels, .embed = e.w.embed.w, .head = head, .hidden = e.c.hidden, .vocab = e.c.vocab, .round_head = true }, &x.graph, streams, form.mode);
         errdefer x.ops.deinit();
         x.rows = try Buffer.alloc(e.ctx.d, df.drafter.chunk * @as(usize, c.tapWidth()) * 2);
         errdefer {
@@ -73,7 +73,7 @@ pub const Draft = struct {
         const block = try x.blockMs();
         x.inner.step_ms = block / @as(f64, @floatFromInt(c.depth()));
         x.hold = .{.{ .streams = 1, .depth = c.depth(), .ms = block }};
-        const width = if (form.mode == .bf16_reference) "BF16" else "NVFP4";
+        const width = if (form.mode == .bf16_reference) "BF16" else if (x.ops.head_copy == null) "NVFP4" else "NVFP4 on a copy of the head";
         std.log.info("nemotron: DFlash2 drafts {d} a block in {s}, {d:.2} ms a pass, {d:.2} ms an absorb", .{ c.depth(), width, block, x.absorb_ms });
         x.wire();
         try taps.arm(e, x.graph.config.tapIds(), ringRows(c));

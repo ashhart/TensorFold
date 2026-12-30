@@ -48,7 +48,44 @@ pub const Rounder = struct {
         try l.stage.download(at.scale, std.mem.asBytes(&scale));
         return cuda.nvfp4.weight(words.ptr, tiles.ptr, scale, n, k);
     }
+
+    /// An NVFP4 copy of the bf16 lane weight `w`: its rows come back through the host, `step` at a time.
+    pub fn copy(r: *const Rounder, l: bf16.Loader, w: cuda.qmmf.Weight) !cuda.qmmf.Weight {
+        if (w.mode != .bf16) return error.DraftOperatorShape;
+        const step = 1024;
+        const n: usize = w.n;
+        const k: usize = w.k;
+        const host = try l.a.alloc(u16, 2 * step * k);
+        defer l.a.free(host);
+        var own = l;
+        own.stage = try cuda.DeviceBuffer.alloc(l.s.d, Stage.bytes(n, k));
+        defer own.stage.free();
+        defer own.settle();
+        const from: cuda.DeviceBuffer = .{ .d = l.s.d, .ptr = w.codes, .len = @as(usize, w.npad) * k * 2, .borrowed = true };
+        var at: usize = 0;
+        while (at < n) : (at += step) {
+            const tiles = host[0 .. @min(step, w.npad - at) * k];
+            const rows = host[step * k ..][0..tiles.len];
+            try from.download(at * k * 2, std.mem.sliceAsBytes(tiles));
+            untile(tiles, rows, k);
+            try own.stage.upload(at * k * 2, std.mem.sliceAsBytes(rows[0 .. @min(step, n - at) * k]));
+        }
+        return r.lane(own, n, k);
+    }
 };
+
+/// A bf16 lane weight's tiles [rows / 64][k / 64][8][4][32][4] (modelopt.Packer.bf16Lane) back into rows [rows, k].
+fn untile(tiles: []const u16, rows: []u16, k: usize) void {
+    std.debug.assert(tiles.len == rows.len and tiles.len % (64 * k) == 0);
+    for (0..tiles.len / 4) |i| {
+        const lane = i % 32;
+        const tile = i / 1024;
+        const row = tile / (k / 64) * 64 + i / 128 % 8 * 8 + lane / 4;
+        const at = row * k + tile % (k / 64) * 64 + i / 32 % 4 * 16 + lane % 4 * 2;
+        rows[at..][0..2].* = tiles[4 * i ..][0..2].*;
+        rows[at + 8 ..][0..2].* = tiles[4 * i + 2 ..][0..2].*;
+    }
+}
 
 /// Where a weight's scale, codes and group scales sit in the stage, behind its BF16 rows.
 const Stage = struct {
@@ -60,9 +97,12 @@ const Stage = struct {
         if (n == 0 or k == 0 or k % cuda.qmmf.group != 0) return error.DraftOperatorShape;
         const rows = n * k * 2;
         const codes = rows + 16; // the scale, on 16 bytes
-        const scales = codes + n * k / 2;
-        if (scales + n * k / group > len) return error.DraftStageTooSmall;
-        return .{ .scale = rows, .codes = codes, .scales = scales };
+        if (bytes(n, k) > len) return error.DraftStageTooSmall;
+        return .{ .scale = rows, .codes = codes, .scales = codes + n * k / 2 };
+    }
+
+    fn bytes(n: usize, k: usize) usize {
+        return n * k * 2 + 16 + n * k / 2 + n * k / group;
     }
 };
 
@@ -143,4 +183,19 @@ test "a weight's codes and scales sit behind its rows in the stage, or it is ref
     try t.expectEqual(Stage{ .scale = 16384, .codes = 16400, .scales = 20496 }, try Stage.of(128, 64, need));
     try t.expectError(error.DraftStageTooSmall, Stage.of(128, 64, need - 1));
     try t.expectError(error.DraftOperatorShape, Stage.of(128, 80, 1 << 20));
+}
+
+test "a lane weight's rows come back out of its tiles, the padding ones zero" {
+    const t = std.testing;
+    const n, const k = .{ 130, 192 };
+    var w: [n * k]u16 = undefined;
+    for (&w, 1..) |*v, i| v.* = @truncate(i * 40503);
+    const tiles = try t.allocator.alloc(u16, cuda.modelopt.padded(n) * k);
+    defer t.allocator.free(tiles);
+    cuda.qmmf.packBf16(tiles, &w, n, k);
+    const rows = try t.allocator.alloc(u16, tiles.len);
+    defer t.allocator.free(rows);
+    untile(tiles, rows, k);
+    try t.expectEqualSlices(u16, &w, rows[0..w.len]);
+    try t.expect(std.mem.allEqual(u16, rows[w.len..], 0));
 }
