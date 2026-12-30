@@ -8,12 +8,12 @@ const E = @import("src/families/qwen4/engine.zig").Engine(G);
 const D = @import("src/families/qwen4/metal_draw.zig").Drawer(M, @import("lanes"), B);
 const CacheMod = @import("qwen4_standalone_cache.zig");
 const PrefixCache = CacheMod.Cache(E);
+const admission = @import("src/families/qwen4/native_admission.zig");
 pub const Text = @import("vulkan_qwen4_text.zig").Text;
 pub const Problem = cfg.Problem;
 pub const matches = @import("mlx_qwen4_match.zig").matches;
 
-/// Native Metal serving's prompt-pass window and driver reserve (qwen4/native_host.zig, platform/memory_policy.zig).
-const window = 16;
+/// Native Metal serving's driver reserve (platform/memory_policy.zig).
 const reserve = @import("sys").memory_policy.margin;
 
 const Loader = struct {
@@ -22,7 +22,25 @@ const Loader = struct {
     }
 };
 
-pub const Options = struct { context: usize, budget: ?u64 = null, enable_prefix_cache: bool = true };
+pub const Options = struct {
+    context: usize,
+    budget: ?u64 = null,
+    enable_prefix_cache: bool = true,
+    /// Rows a prompt pass reads, 1 to 16: fewer need less state and scratch, more passes.
+    window: usize = admission.serving_window,
+    /// Routed-expert cache limit, for EXL3 checkpoints outside 256/8 routing only; 0 keeps every expert resident.
+    expert_cache_bytes: u64 = 0,
+
+    /// Refuses by name what the engine would ignore or fail on late: only the Metal 4 EXL3 loader reads the limit.
+    pub fn check(o: Options, c: *const cfg.Config, p: *Problem) !void {
+        if (o.window == 0 or o.window > 16) return p.reject("--window");
+        if (o.expert_cache_bytes != 0 and (c.quant.mode != .exl3 or !admission.requiresMetal4Exl3(c))) return p.reject("expert_cache_bytes");
+    }
+
+    pub fn engine(o: Options, budget: u64) admission.Options {
+        return .{ .capacity = o.context, .window = o.window, .budget = budget, .expert_cache_bytes = o.expert_cache_bytes };
+    }
+};
 pub const Stats = struct { generated: u32 = 0, cached_tokens: u32 = 0, prefill_ms: f64 = 0, decode_ms: f64 = 0 };
 
 /// One Metal device, queue and native engine with one lane; the HTTP listener serializes requests onto it.
@@ -50,13 +68,13 @@ pub const Session = struct {
         s.commands = M.CommandSession.init(a, queue);
         errdefer s.commands.deinit() catch {};
         s.storage = .{ .device = device, .queue = queue, .commands = &s.commands };
-        const vocab = try vocabOf(a, io, dir, p);
+        const vocab = try vocabOf(a, io, dir, opts, p);
         const ceiling = device.maxWorkingSet();
         if (ceiling == 0) return error.Qwen4MemoryBudget;
         const room = @min(opts.budget orelse ceiling, ceiling -| device.allocated() -| reserve);
-        const draw = try D.bytes(vocab, window, 1);
+        const draw = try D.bytes(vocab, opts.window, 1);
         if (draw > room) return error.Qwen4PathDoesNotFit;
-        s.engine = try E.open(a, io, dir, &s.storage, .{ .capacity = opts.context, .window = window, .budget = room - draw }, p, Loader{});
+        s.engine = try E.open(a, io, dir, &s.storage, opts.engine(room - draw), p, Loader{});
         errdefer s.engine.close() catch s.engine.fail();
         s.drawer = try D.load(a, &s.storage, s.engine.c.vocab, s.engine.plan.rows, 1);
         const remaining = (room - draw) -| s.engine.plan.device;
@@ -126,6 +144,7 @@ pub const Session = struct {
         return out[0];
     }
 
+    /// `downstream.token` takes each pick; an optional `downstream.keepReading` is asked between prompt passes.
     pub fn generate(s: *Session, tokens: []const u32, max_tokens: usize, p: *Problem, downstream: anytype) !Stats {
         if (tokens.len == 0 or tokens.len >= s.capacity) return error.Qwen4MetalPromptLength;
         if (max_tokens == 0) return .{};
@@ -134,21 +153,12 @@ pub const Session = struct {
         const slot = try engine.lease();
         defer engine.release(slot) catch engine.fail();
         const restored = try s.prefix_cache.restore(engine, slot, tokens);
-        var used: usize = restored.matched;
-        while (used < tokens.len) {
-            const n = @min(window, tokens.len - used);
-            try engine.forward(&.{.{ .state = &slot.state, .tokens = tokens[used..][0..n] }}, E.NoDraw{}, p);
-            try engine.keep(slot, n);
-            engine.backend.drain() catch |err| {
-                engine.fail();
-                return err;
-            };
-            used += n;
-        }
+        if (!try @import("qwen4_standalone_prompt.zig").read(engine, slot, tokens, restored.matched, p, downstream))
+            return .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         if (restored.matched < tokens.len) s.prefix_cache.save(engine, slot, true);
         var result: Stats = .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         const decode = std.Io.Clock.awake.now(s.io);
-        const limit = @min(max_tokens, s.capacity - used);
+        const limit = @min(max_tokens, s.capacity - tokens.len);
         try s.first(slot);
         var id = try s.read();
         for (0..limit) |i| {
@@ -163,13 +173,15 @@ pub const Session = struct {
     }
 };
 
-fn vocabOf(a: std.mem.Allocator, io: std.Io, dir: []const u8, p: *Problem) !usize {
+/// The checkpoint's vocabulary, once `opts` suits its config.
+fn vocabOf(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !usize {
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20));
     defer a.free(text);
     var c = try cfg.parse(a, text, p);
     defer c.deinit();
+    try opts.check(&c, p);
     return c.vocab;
 }
 
