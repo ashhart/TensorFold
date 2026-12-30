@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server (grammar): add native `:opensource>` tool-call grammar with case-collision fallback guard.
+
 - perf(dfloat11): 4-way gap-interleaved multi-symbol LUT and SIMD BF16 decode (#12066). Thanks to @joshuaswarren.
 
 - feat(server): expose metadata-only prompt-cache touch (`/v1/cache/touch`) (#11274). Thanks to @anagnorisis2peripeteia.
