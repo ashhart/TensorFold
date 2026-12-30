@@ -36,6 +36,11 @@ pub fn ringRows(c: dcfg.Config) usize {
     return @as(usize, c.span()) - 1 + @as(usize, if (c.allFull()) df.drafter.chunk else absorb_rows);
 }
 
+/// The upload buffer: the widest matrix's bf16 rows (gate and up stacked, fusion, or attention's) and what rounding adds.
+pub fn stageBytes(c: dcfg.Config) usize {
+    return nvfp4.stageBytes(c.hidden, @max(2 * c.intermediate, c.tapWidth(), c.qWidth(), c.dynamicWidth()));
+}
+
 /// A view's rows on the device: `stride` columns apart, bf16.
 const Rows = struct { ptr: u64, rows: usize, width: usize, stride: usize };
 const Bound = union(enum) { lane: Weight, gate: usize, up: usize, vector: u64, base: u64 };
@@ -148,7 +153,7 @@ pub const Ops = struct {
     fn upload(o: *Self, g: *const dw.Graph) !void {
         var packer = try cuda.modelopt.Packer.load(o.t.d);
         defer packer.unload();
-        var stage = try Buffer.alloc(o.t.d, 2 * @as(usize, o.c.intermediate) * o.c.hidden * 2 + @as(usize, o.c.hidden) * o.c.tapWidth() * 2);
+        var stage = try Buffer.alloc(o.t.d, stageBytes(o.c));
         defer stage.free();
         var rounder: ?nvfp4.Rounder = if (o.mode == .prepared_q4_reference) try nvfp4.Rounder.load(o.t.d) else null;
         defer if (rounder) |*r| r.unload();
