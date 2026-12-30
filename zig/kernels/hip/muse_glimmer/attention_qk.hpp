@@ -122,6 +122,91 @@ __device__ __forceinline__ void load_q_qk(const __bf16* q_raw, int q_ld, const Q
         for (int i = 0; i < 8; ++i) qf[s][i] = static_cast<__bf16>(q[s][i]);
 }
 
+// Per-chunk max for c < P / Ck with fused QK norm/RoPE on Q (distinct sequences per row: c < P/Ck never reads P).
+__device__ __forceinline__ void decode_max_qk(const DecodeArgs& a, const QkParams& qk) {
+    const int row = blockIdx.z, kvh = blockIdx.y, wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const RowMeta mt = a.meta[row];
+    const int P = mt.pos, lo = row_lo(P, a.window), Ck = chunk_keys(P, a.window);
+    const int j = blockIdx.x * 4 + wave;
+    const int c = lo / Ck + j;
+    if (c >= P / Ck) return;
+    const unsigned* table = a.tables + static_cast<long long>(mt.seq) * a.table_ld;
+    float c0 = 0.f, s0 = 0.f, c1 = 0.f, s1 = 0.f;
+    if (qk.inv) rope_cs(qk.inv, P, lane, c0, s0, c1, s1);
+    bf16x8 qf[8];
+    load_q_qk(a.q, a.q_ld, qk, row, kvh, c0, s0, c1, s1, qf);
+    float m = -INFINITY;
+    const int t0 = max(c * Ck, lo) >> 6, t1 = min(c * Ck + Ck - 1, P) >> 6;
+#pragma unroll 1
+    for (int t = t0; t <= t1; ++t) {
+        const int k0 = t * 64;
+        const long long base = page_base(page_of(table, a.wrap, k0), a.count, kvh);
+        const auto kf = [&](int b, int s) { return page_frag(a.kpool, base, 8 * b + s); };
+        tile_max<kVm>(qf, m, k0, lo, P, a.sm_scale, kf);
+    }
+    store_chunk_max(a, row, kvh, j, m);
+}
+
+// Per-chunk max for multi-chunk verify_qk: writes each live row's K and V once (at P / S == sc) before chunk max.
+template <int W = kVerifyWaves>
+__device__ __forceinline__ void verify_max_qk(const DecodeArgs& a, const QkParams& qk) {
+    __shared__ u32x4 sK[1024];
+    const int kvh = blockIdx.y, wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int2 g = a.groups[blockIdx.z];
+    const RowMeta first = a.meta[g.x];
+    const int glo = row_lo(first.pos, a.window);
+    const int plast = a.meta[g.x + g.y - 1].pos;
+    const int S = super_keys_for(a.window, plast);
+    const int sc = glo / S + blockIdx.x;
+    if (sc * S > plast) return;
+    const bool live = wave < g.y;
+    const int row = g.x + min(wave, g.y - 1);
+    const int P = a.meta[row].pos;
+    const unsigned* table = a.tables + static_cast<long long>(first.seq) * a.table_ld;
+    float c0 = 0.f, s0 = 0.f, c1 = 0.f, s1 = 0.f;
+    if (qk.inv) rope_cs(qk.inv, P, lane, c0, s0, c1, s1);
+    const bool wrote = live && (P / S == sc);
+    if (wrote) write_kv_fused<true>(a, qk, row, kvh, P, table, c0, s0, c1, s1);
+    bf16x8 qf[8];
+    load_q_qk(a.q, a.q_ld, qk, row, kvh, c0, s0, c1, s1, qf);
+    if (first.pos / S <= sc) {
+        if (wrote) {
+            asm volatile("s_wait_storecnt 0" ::: "memory");
+            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+        }
+        __syncthreads();
+        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+    }
+    const int lo = row_lo(P, a.window), Ck = chunk_keys(P, a.window);
+    float m = -INFINITY;
+    int cur = -1;
+    const int t0 = max(sc * S, glo) >> 6, t1 = min(sc * S + S - 1, plast) >> 6;
+    Stage<W * 32> st;
+    long long base = page_base(page_of(table, a.wrap, t0 * 64), a.count, kvh);
+    st.fetch(a.kpool, base);
+    const auto kf = [&](int b, int s) { return __builtin_bit_cast(bf16x8, sK[(8 * b + s) * 32 + lane]); };
+    for (int t = t0; t <= t1; ++t) {
+        __syncthreads();
+        st.stash(sK);
+        __syncthreads();
+        if (t < t1) {
+            base = page_base(page_of(table, a.wrap, (t + 1) * 64), a.count, kvh);
+            st.fetch(a.kpool, base);
+        }
+        const int k0 = t * 64;
+        if (!live || k0 + 63 < lo || k0 > P || (k0 / Ck) >= (P / Ck)) continue;
+        if (k0 / Ck != cur) {
+            if (cur >= 0) {
+                store_chunk_max(a, row, kvh, cur - lo / Ck, m);
+                m = -INFINITY;
+            }
+            cur = k0 / Ck;
+        }
+        tile_max<kDs>(qf, m, k0, lo, P, a.sm_scale, kf);
+    }
+    if (cur >= 0) store_chunk_max(a, row, kvh, cur - lo / Ck, m);
+}
+
 template <class F>
 __device__ __forceinline__ void decode_lr_qk(const DecodeArgs& a, const QkParams& qk) {
     const int row = blockIdx.z, kvh = blockIdx.y, wave = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -141,7 +226,7 @@ __device__ __forceinline__ void decode_lr_qk(const DecodeArgs& a, const QkParams
     f32x8 o[8];
 #pragma unroll
     for (int jj = 0; jj < 8; ++jj) o[jj] = f32x8{};
-    float m = -INFINITY, l = 0.f;
+    float m = load_prefix_max(a, row, kvh, j), l = 0.f;
     const int t0 = max(c * Ck, lo) >> 6, t1 = min(min(c * Ck + Ck - 1, P) >> 6, last_tile<F>(P));
 #pragma unroll 1
     for (int t = t0; t <= t1; ++t) {
@@ -149,7 +234,7 @@ __device__ __forceinline__ void decode_lr_qk(const DecodeArgs& a, const QkParams
         const long long base = page_base(page_of(table, a.wrap, k0), a.count, kvh);
         const auto kf = [&](int b, int s) { return page_frag(a.kpool, base, 8 * b + s); };
         const auto vf = [&](int b, int jj) { return page_frag(a.vpool, base, 4 * jj + b); };
-        tile_lr<F, kVm>(qf, o, m, l, k0, lo, P, a.scale_log2, kf, vf);
+        tile_lr<F, kVm>(qf, o, m, l, k0, lo, P, a.sm_scale, kf, vf);
     }
     store_partial(a, row, kvh, j, m, l, o);
 }
@@ -171,11 +256,12 @@ __device__ __forceinline__ void verify_qk(const DecodeArgs& a, const QkParams& q
     const unsigned* table = a.tables + static_cast<long long>(first.seq) * a.table_ld;
     float c0 = 0.f, s0 = 0.f, c1 = 0.f, s1 = 0.f;
     if (qk.inv) rope_cs(qk.inv, P, lane, c0, s0, c1, s1);
-    const bool wrote = live && (P / S == sc);
+    // When max_chunks > 1, verify_max_qk already wrote every row's K and V into the pools.
+    const bool wrote = (a.max_chunks == 1) && live && (P / S == sc);
     if (wrote) write_kv_fused<true>(a, qk, row, kvh, P, table, c0, s0, c1, s1);
     bf16x8 qf[8];
     load_q_qk(a.q, a.q_ld, qk, row, kvh, c0, s0, c1, s1, qf);
-    if (first.pos / S <= sc) {
+    if (a.max_chunks == 1 && first.pos / S <= sc) {
         if (wrote) {
             asm volatile("s_wait_storecnt 0" ::: "memory");
             __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
@@ -209,10 +295,10 @@ __device__ __forceinline__ void verify_qk(const DecodeArgs& a, const QkParams& q
                 store_partial(a, row, kvh, cur - lo / Ck, m, l, o);
 #pragma unroll
                 for (int jj = 0; jj < 8; ++jj) o[jj] = f32x8{};
-                m = -INFINITY;
                 l = 0.f;
             }
             cur = k0 / Ck;
+            m = load_prefix_max(a, row, kvh, cur - lo / Ck);
         }
         if (t <= tl) lds_tile<F>(a, qf, o, m, l, k0, lo, P, sK, vbase);
     }

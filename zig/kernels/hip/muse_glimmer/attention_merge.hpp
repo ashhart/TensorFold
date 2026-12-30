@@ -1,41 +1,43 @@
-// Muse Glimmer verbatim BF16 GQA-16 chunk merge (512-thread and 32-thread 0-LDS) and fragment-order KV write.
+// Muse Glimmer verbatim BF16 GQA-16 sequential chunk merge (512-thread and 32-thread 0-LDS) and fragment-order KV write.
+// Both merge kernels fold chunks 0..n-1 with fold_init_scale/fold_step_scales, bit-exact with prefill's chunk fold.
 #pragma once
 
 namespace mg_attn {
 
-// grid (32 heads, rows), 512 threads: 4 groups of 128 take chunks j = group mod 4 in order, then add in group order.
+// grid (32 heads, rows), 512 threads (0 LDS): group 0 (128 threads, one per dim) folds chunks 0..n-1 in order.
 template <class F>
 __device__ __forceinline__ void merge(const MergeArgs& a) {
-    __shared__ float smax[4], sl[4], so[4][kD];
-    const int h = blockIdx.x, row = blockIdx.y, d = threadIdx.x & 127, gq = threadIdx.x >> 7;
+    const int gq = threadIdx.x >> 7;
+    if (gq != 0) return;
+    const int h = blockIdx.x, row = blockIdx.y, d = threadIdx.x & 127;
     const int P = a.meta[row].pos;
     const int n = row_chunks(P, a.window) - (F::merge_drop_last ? 1 : 0);
     const long long slot = (static_cast<long long>(row) * kHeads + h) * a.max_chunks;
-    float M = -INFINITY;
-    for (int j = gq; j < n; j += 4) M = fmaxf(M, a.part_ml[(slot + j) * 2]);
-    if (d == 0) smax[gq] = M;
-    __syncthreads();
-    M = fmaxf(fmaxf(smax[0], smax[1]), fmaxf(smax[2], smax[3]));
-    float L = 0.f, O = 0.f;
-    for (int j = gq; j < n; j += 4) {
-        const float mj = a.part_ml[(slot + j) * 2];
-        const float e = mj == -INFINITY ? 0.f : exp2f(mj - M);
-        L = fmaf(a.part_ml[(slot + j) * 2 + 1], e, L);
-        O = fmaf(a.part_o[(slot + j) * kD + d], e, O);
+    float M = -INFINITY, L = 0.f, O = 0.f;
+    if (n > 0) {
+        const float m0 = a.part_ml[slot * 2];
+        const float l0 = a.part_ml[slot * 2 + 1];
+        const float e0 = fold_init_scale(m0);
+        M = m0;
+        L = fmaf(l0, e0, 0.f);
+        O = fmaf(a.part_o[slot * kD + d], e0, 0.f);
+        for (int j = 1; j < n; ++j) {
+            const float mj = a.part_ml[(slot + j) * 2];
+            const float lj = a.part_ml[(slot + j) * 2 + 1];
+            float mn, e_old, e_new;
+            fold_step_scales(M, mj, mn, e_old, e_new);
+            L = fmaf(L, e_old, lj * e_new);
+            O = fmaf(O, e_old, a.part_o[(slot + j) * kD + d] * e_new);
+            M = mn;
+        }
     }
-    so[gq][d] = O;
-    if (d == 0) sl[gq] = L;
-    __syncthreads();
-    if (gq != 0) return;
-    const float Lt = ((sl[0] + sl[1]) + sl[2]) + sl[3];
-    const float Ot = ((so[0][d] + so[1][d]) + so[2][d]) + so[3][d];
-    const float inv = 1.f / Lt;
-    float v = Ot * inv;
-    if (a.gate) v *= sigmoid(static_cast<float>(a.gate[static_cast<long long>(row) * a.g_ld + h * kD + d]));
+    const float inv = 1.f / L;
+    float v = O * inv;
+    if (a.gate) v *= tf_sigmoid(static_cast<float>(a.gate[static_cast<long long>(row) * a.g_ld + h * kD + d]));
     a.out[static_cast<long long>(row) * a.o_ld + h * kD + d] = static_cast<__bf16>(v);
 }
 
-// grid (32 heads, rows), 32 threads (1 wave/head): bit-exact chunk merge with 0 LDS and 0 barriers.
+// grid (32 heads, rows), 32 threads (1 wave/head, 0 LDS): bit-exact sequential chunk merge matching merge & prefill.
 template <class F>
 __device__ __forceinline__ void merge128(const MergeArgs& a) {
     const int h = blockIdx.x, row = blockIdx.y, lane = threadIdx.x;
@@ -43,48 +45,40 @@ __device__ __forceinline__ void merge128(const MergeArgs& a) {
     const int P = a.meta[row].pos;
     const int n = row_chunks(P, a.window) - (F::merge_drop_last ? 1 : 0);
     const long long slot = (static_cast<long long>(row) * kHeads + h) * a.max_chunks;
-    float v[4] = {0.f, 0.f, 0.f, 0.f};
-    if (n == 1 && isfinite(a.part_ml[slot * 2])) {
-        const float4 po = *reinterpret_cast<const float4*>(a.part_o + slot * kD + d0);
-        const float inv = 1.f / (a.part_ml[slot * 2 + 1] + 0.f);
-        v[0] = (po.x + 0.f) * inv;
-        v[1] = (po.y + 0.f) * inv;
-        v[2] = (po.z + 0.f) * inv;
-        v[3] = (po.w + 0.f) * inv;
-    } else {
-        float m0 = -INFINITY, m1 = -INFINITY, m2 = -INFINITY, m3 = -INFINITY;
-        for (int j = 0; j < n; j += 4) m0 = fmaxf(m0, a.part_ml[(slot + j) * 2]);
-        for (int j = 1; j < n; j += 4) m1 = fmaxf(m1, a.part_ml[(slot + j) * 2]);
-        for (int j = 2; j < n; j += 4) m2 = fmaxf(m2, a.part_ml[(slot + j) * 2]);
-        for (int j = 3; j < n; j += 4) m3 = fmaxf(m3, a.part_ml[(slot + j) * 2]);
-        const float M = fmaxf(fmaxf(m0, m1), fmaxf(m2, m3));
-        float L[4] = {0.f, 0.f, 0.f, 0.f};
-        float O0[4] = {0.f, 0.f, 0.f, 0.f}, O1[4] = {0.f, 0.f, 0.f, 0.f};
-        float O2[4] = {0.f, 0.f, 0.f, 0.f}, O3[4] = {0.f, 0.f, 0.f, 0.f};
-#pragma unroll
-        for (int gq = 0; gq < 4; ++gq) {
-            for (int j = gq; j < n; j += 4) {
-                const float mj = a.part_ml[(slot + j) * 2];
-                const float e = mj == -INFINITY ? 0.f : exp2f(mj - M);
-                L[gq] = fmaf(a.part_ml[(slot + j) * 2 + 1], e, L[gq]);
-                const float4 po = *reinterpret_cast<const float4*>(a.part_o + (slot + j) * kD + d0);
-                O0[gq] = fmaf(po.x, e, O0[gq]);
-                O1[gq] = fmaf(po.y, e, O1[gq]);
-                O2[gq] = fmaf(po.z, e, O2[gq]);
-                O3[gq] = fmaf(po.w, e, O3[gq]);
-            }
+    float M = -INFINITY, L = 0.f;
+    float O[4] = {0.f, 0.f, 0.f, 0.f};
+    if (n > 0) {
+        const float m0 = a.part_ml[slot * 2];
+        const float l0 = a.part_ml[slot * 2 + 1];
+        const float e0 = fold_init_scale(m0);
+        const float4 po0 = *reinterpret_cast<const float4*>(a.part_o + slot * kD + d0);
+        M = m0;
+        L = fmaf(l0, e0, 0.f);
+        O[0] = fmaf(po0.x, e0, 0.f);
+        O[1] = fmaf(po0.y, e0, 0.f);
+        O[2] = fmaf(po0.z, e0, 0.f);
+        O[3] = fmaf(po0.w, e0, 0.f);
+        for (int j = 1; j < n; ++j) {
+            const float mj = a.part_ml[(slot + j) * 2];
+            const float lj = a.part_ml[(slot + j) * 2 + 1];
+            const float4 po = *reinterpret_cast<const float4*>(a.part_o + (slot + j) * kD + d0);
+            float mn, e_old, e_new;
+            fold_step_scales(M, mj, mn, e_old, e_new);
+            L = fmaf(L, e_old, lj * e_new);
+            O[0] = fmaf(O[0], e_old, po.x * e_new);
+            O[1] = fmaf(O[1], e_old, po.y * e_new);
+            O[2] = fmaf(O[2], e_old, po.z * e_new);
+            O[3] = fmaf(O[3], e_old, po.w * e_new);
+            M = mn;
         }
-        const float inv = 1.f / (((L[0] + L[1]) + L[2]) + L[3]);
-        v[0] = (((O0[0] + O0[1]) + O0[2]) + O0[3]) * inv;
-        v[1] = (((O1[0] + O1[1]) + O1[2]) + O1[3]) * inv;
-        v[2] = (((O2[0] + O2[1]) + O2[2]) + O2[3]) * inv;
-        v[3] = (((O3[0] + O3[1]) + O3[2]) + O3[3]) * inv;
     }
+    const float inv = 1.f / L;
+    float v[4] = {O[0] * inv, O[1] * inv, O[2] * inv, O[3] * inv};
     if (a.gate) {
         const uint2 gv = *reinterpret_cast<const uint2*>(a.gate + static_cast<long long>(row) * a.g_ld + h * kD + d0);
         const uint16_t* g16 = reinterpret_cast<const uint16_t*>(&gv);
 #pragma unroll
-        for (int k = 0; k < 4; ++k) v[k] *= sigmoid(bf16_bits_to_f32(g16[k]));
+        for (int k = 0; k < 4; ++k) v[k] *= tf_sigmoid(bf16_bits_to_f32(g16[k]));
     }
     __bf16 ov[4];
 #pragma unroll

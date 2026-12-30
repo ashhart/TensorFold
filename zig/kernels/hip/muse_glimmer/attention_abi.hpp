@@ -32,7 +32,7 @@ struct PrefillArgs {
     int wrap;        // ring: position p's page is table[(p / 64) % wrap]; 0: table[p / 64]
     unsigned count;  // pages a KV head in the pool
     int rows, p0, window;  // rows at positions p0 .. p0 + rows - 1; window 0 (full) or keys > pos - window
-    float scale_log2;      // softmax scale * log2(e)
+    float sm_scale;        // softmax scale 1 / sqrt(d)
     int pad;
     const int* p0_dev;  // optional device pointer holding p0 (for hipGraph capture); null: use p0
 };
@@ -54,7 +54,7 @@ struct DecodeArgs {
     int q_ld, table_ld, wrap;
     unsigned count;
     int window, max_chunks;
-    float scale_log2;
+    float sm_scale;
     int pad;
 };
 

@@ -201,9 +201,10 @@ test "muse_glimmer hip resume: BF16 KV save and restore preserve every live page
     }
 
     var retained: snap.Retained = .{};
-    defer retained.freeAll(a);
+    defer _ = retained.drain(a, stream);
     const saved = try snap.save(a, &r, stream, &k, 0, .{}, @intCast(cut), &retained);
-    defer snap.drop(a, stream, &retained, saved);
+    var saved_dropped = false;
+    defer if (!saved_dropped) snap.drop(a, stream, &retained, saved);
     try snap.restore(stream, &k, 1, .{}, saved);
 
     for (0..4) |idx| {
@@ -233,4 +234,8 @@ test "muse_glimmer hip resume: BF16 KV save and restore preserve every live page
     const s0_first = backing[0][pg0 * kv.plane_page ..][0..kv.plane_page];
     const s1_first = backing[0][pg1 * kv.plane_page ..][0..kv.plane_page];
     try std.testing.expect(!std.mem.eql(u8, s0_first, s1_first));
+    snap.drop(a, stream, &retained, saved);
+    saved_dropped = true;
+    try std.testing.expect(retained.drain(a, stream));
+    try std.testing.expectEqual(@as(usize, 0), retained.count);
 }

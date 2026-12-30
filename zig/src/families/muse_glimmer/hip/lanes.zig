@@ -350,7 +350,7 @@ pub const Hip = struct {
         const h = of(ptr);
         if (glue.bindStatus(&h.e.ctx) != 0) return error.HipFailed;
         try disk.copy(h.e.stream, @ptrCast(@alignCast(saved)), ranges, host, out);
-        h.retained.freeAll(h.gpa);
+        _ = h.retained.drain(h.gpa, h.e.stream);
     }
 
     fn imageGather(ptr: *anyopaque, saved: pc.Saved, ranges: []const pc.rows.image.Range, out: []u8) anyerror!void {

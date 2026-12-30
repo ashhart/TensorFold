@@ -88,12 +88,11 @@ pub const Retained = struct {
     pub fn drain(self: *Retained, gpa: std.mem.Allocator, stream: hip.Stream) bool {
         if (self.head == null) return true;
         stream.synchronize() catch return false;
-        self.freeAll(gpa);
+        self.freeQuiesced(gpa);
         return true;
     }
 
-    /// Frees every retained snapshot after the caller has already proven the stream is quiesced.
-    pub fn freeAll(self: *Retained, gpa: std.mem.Allocator) void {
+    fn freeQuiesced(self: *Retained, gpa: std.mem.Allocator) void {
         var cur = self.head;
         self.head = null;
         self.count = 0;
@@ -186,7 +185,7 @@ fn finishFailedSave(gpa: std.mem.Allocator, stream: hip.Stream, saved: *Saved, q
     if (stream.synchronize()) |_| {
         saved.in_flight = false;
         dropQuiesced(gpa, saved);
-        retained.freeAll(gpa);
+        retained.freeQuiesced(gpa);
     } else |_| {
         retained.keep(saved);
     }
@@ -386,7 +385,7 @@ pub fn drop(gpa: std.mem.Allocator, stream: hip.Stream, retained: *Retained, sav
     if (stream.synchronize()) |_| {
         saved.in_flight = false;
         dropQuiesced(gpa, saved);
-        retained.freeAll(gpa);
+        retained.freeQuiesced(gpa);
     } else |_| {
         retained.keep(saved);
     }

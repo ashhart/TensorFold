@@ -17,16 +17,14 @@ struct TfCtlMgPlainV : mg_attn::Exact {
     static constexpr bool kv_plain_v = true;
 };
 
-extern "C" __global__ __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8, 8))) void
-tf_ctl_mg_prefill_keep_masked_v(mg_attn::PrefillArgs a) {
+extern "C" __global__ __launch_bounds__(512) void tf_ctl_mg_prefill_keep_masked_v(mg_attn::PrefillArgs a) {
 #if TF_DEVICE_WMMA_GFX12
     mg_attn::prefill<TfCtlMgKeepV>(a);
 #else
     __builtin_trap();
 #endif
 }
-extern "C" __global__ __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8, 8))) void
-tf_ctl_mg_prefill_drop_last_tile(mg_attn::PrefillArgs a) {
+extern "C" __global__ __launch_bounds__(512) void tf_ctl_mg_prefill_drop_last_tile(mg_attn::PrefillArgs a) {
 #if TF_DEVICE_WMMA_GFX12
     mg_attn::prefill<TfCtlMgDropTile>(a);
 #else
