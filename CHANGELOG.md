@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next Metal: add opt-in request-local PCKV v1 BF16 state splice and capture seam with path validation, cache isolation, and Windows guards (#12032). Thanks to @b-ostrov.
+
 - server: count `usage.completion_tokens_details.reasoning_tokens` from generated `to=self` message bodies for recipient replies (#12663). Thanks to @amir-ag.
 
 - Hy4 Flash: add tests covering image resume, shared prefixes, and placeholder guards (#12490). Thanks to @jishnuvenugopal.
