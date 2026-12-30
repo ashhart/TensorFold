@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.4 Metal (`glm_loop`): add native Metal DFlash2 speculative drafter support with NAX and Metal 3.2 parity (`#12637`).
+
 - Prompt cache & Muse Glimmer Metal: retain learned forks ahead of optional shared marks under cache pressure (#12515).
 
 - Tools (`bench_trace_compare`): reject trace TTFT and completion latencies that precede request dispatch (`#12662`).
