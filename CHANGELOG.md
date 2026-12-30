@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Metal: spread one-row gate ranks over two SIMD groups (#12340). Thanks to @plotarmordev.
+
 - Serving pins: approve verified Inkling 2 Metal file hashes for #12340 and #12341 (#12699).
 
 - NemoChonk Metal: exclude named cache keys from anonymous idle prefix reuse and clear written cold-reclaim tails after eviction or cancellation (fixes #10742).
