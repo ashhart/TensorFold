@@ -131,18 +131,41 @@ def trace_record(line, event):
     if not line.startswith(PREFIX):
         return None
     try:
-        record = json.loads(line[len(PREFIX):])
-        if record["schema"] != TRACE_SCHEMA or set(record["phases"]) != set(PHASES):
+        record = json.loads(line[len(PREFIX):], object_pairs_hook=_object)
+        if not isinstance(record, dict) or set(record) != {"schema", "event", "port", "ready_ns", "unattributed_ns", "phases"}:
             raise ValueError
-        numbers = [record["ready_ns"], record["unattributed_ns"]]
-        for span in record["phases"].values():
-            numbers += [] if span is None else [span[k] for k in SPAN]
-        if any(type(n) is not int or n < 0 for n in numbers):
+        if type(record["schema"]) is not int or record["schema"] != TRACE_SCHEMA:
             raise ValueError
-        if record["event"] == "ready" and (type(record["port"]) is not int or not 0 < record["port"] < 65536):
+        phases, kind, port = record["phases"], record["event"], record["port"]
+        if not isinstance(phases, dict) or set(phases) != set(PHASES):
             raise ValueError
-        return record if record["event"] == event else None
-    except (ValueError, KeyError, TypeError):
+        if kind == "ready":
+            if type(port) is not int or not 0 < port < 65536:
+                raise ValueError
+        elif kind != "first_token" or port is not None or phases["first_token"] is None:
+            raise ValueError
+        ready, other = record["ready_ns"], record["unattributed_ns"]
+        if type(ready) is not int or type(other) is not int or not 0 <= other <= ready < 2**64:
+            raise ValueError
+        for phase, span in phases.items():
+            if span is None:
+                continue
+            if not isinstance(span, dict) or set(span) != set(SPAN) or any(type(n) is not int for n in span.values()):
+                raise ValueError
+            start, end, busy, calls, opened = (span[k] for k in SPAN)
+            # Repeated spans may have gaps; a single span fills its interval.
+            if not 0 <= start <= end < 2**64 or not 0 <= busy <= end - start:
+                raise ValueError
+            if not 1 <= calls < 2**32 or not 0 <= opened <= calls or (calls == 1 and busy != end - start):
+                raise ValueError
+            # Boot spans are frozen at ready, but the first token may land later.
+            if phase == "first_token":
+                if calls != 1 or opened or (kind == "ready" and end > ready):
+                    raise ValueError
+            elif end > ready or (opened and end != ready):
+                raise ValueError
+        return record if kind == event else None
+    except (ValueError, RecursionError):
         raise Unmeasured(f"a boot trace this gate cannot read: {line[:200]!r}") from None
 
 

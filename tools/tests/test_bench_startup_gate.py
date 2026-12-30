@@ -54,7 +54,10 @@ elif sys.argv[1] == "serve":
     phases.update(cli_parse=span(0, 1_000_000), weights_map=span(2_000_000, 7_000_000), server_bind=span(9_000_000, 500_000))
     record = dict(schema=1, event="ready", port=None, ready_ns=10_000_000, unattributed_ns=1_500_000, phases=phases)
     def emit(**change):
-        sys.stderr.write("boot-trace " + json.dumps(dict(record, **change)) + "\\n")
+        text = json.dumps(dict(record, **change))
+        if mode == "duplicate":
+            text = text.replace('"ready_ns":', '"ready_ns": 12000000, "ready_ns":')
+        sys.stderr.write("boot-trace " + text + "\\n")
         sys.stderr.flush()
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -87,13 +90,15 @@ def loose():
             "serve": {"ready_ms": limit(11), "ready_rss_mb": limit(4_000), "peak_rss_mb": limit(4_000)}}
 
 
-def span(busy):
-    return {"start_ns": 0, "end_ns": busy, "busy_ns": busy, "calls": 1, "open": 0}
+def span(busy, start=0):
+    return {"start_ns": start, "end_ns": start + busy, "busy_ns": busy, "calls": 1, "open": 0}
 
 
 def record(event="ready", **change):
     phases = dict.fromkeys(gate.PHASES)
     phases["cli_parse"] = span(2_000_000)
+    if event == "first_token":
+        phases["first_token"] = span(3_000_000, 20_000_000)
     return {"schema": 1, "event": event, "port": 8080 if event == "ready" else None, "ready_ns": 9_000_000,
             "unattributed_ns": 7_000_000, "phases": phases, **change}
 
@@ -196,12 +201,47 @@ class Records(unittest.TestCase):
                     record(port=0), record(phases=None), record(phases=dict(record()["phases"], cli_parse={"busy_ns": 1})), []):
             with self.subTest(bad=bad), self.assertRaises(gate.Unmeasured):
                 gate.trace_record(line(bad), "ready")
-        with self.assertRaises(gate.Unmeasured):
-            gate.trace_record(gate.PREFIX + b'{"schema": 1', "ready")
+        for payload in (b'{"schema": 1', b'[' * 2000 + b']' * 2000):
+            with self.subTest(prefix=payload[:10]), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(gate.PREFIX + payload, "ready")
+
+    def test_repeated_phase_names_and_timing_fields_are_ambiguous(self):
+        for key, value in ((b'"cli_parse":', b'null'), (b'"busy_ns":', b'12000000')):
+            with self.subTest(key=key), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(line(record()).replace(key, key + value + b',' + key), "ready")
+
+    def test_the_record_and_its_counters_have_the_writers_types_and_ranges(self):
+        for change in (dict(phases=list(gate.PHASES)), dict(schema=True), dict(schema=1.0), dict(extra=0),
+                       dict(event="other"), dict(ready_ns=1 << 64), dict(unattributed_ns=9_000_001)):
+            with self.subTest(change=change), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(line(record(**change)), "ready")
+        for change in (dict(extra=0), dict(open=False), dict(calls=0), dict(calls=1 << 32), dict(open=2),
+                       dict(start_ns=2_000_001), dict(busy_ns=2_000_001), dict(busy_ns=0), dict(open=1),
+                       dict(start_ns=8_000_000, end_ns=10_000_000)):
+            sample = record()
+            sample["phases"]["cli_parse"].update(change)
+            with self.subTest(change=change), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(line(sample), "ready")
+
+    def test_first_token_has_a_null_port_and_one_finished_span(self):
+        token = record("first_token")
+        for sample in (dict(token, port=8080), {k: v for k, v in token.items() if k != "port"}):
+            with self.subTest(port=sample.get("port", "missing")), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(line(sample), "first_token")
+        for timing in (None, dict(span(0), calls=2), dict(span(0), open=1)):
+            token["phases"]["first_token"] = timing
+            with self.subTest(timing=timing), self.assertRaises(gate.Unmeasured):
+                gate.trace_record(line(token), "first_token")
+
+    def test_overlapping_repeated_and_still_open_phases_and_an_early_token_are_measurable(self):
+        sample = record(unattributed_ns=1_000_000)
+        phases = sample["phases"]
+        phases["weights_map"] = dict(span(7_000_000, 1_000_000), end_ns=9_000_000, calls=3, open=2)
+        phases["first_token"] = span(0, 9_000_000)
+        self.assertEqual(gate.trace_record(line(sample), "ready"), sample)
 
     def test_a_phase_that_never_ran_has_no_number(self):
         token = record("first_token")
-        token["phases"]["first_token"] = span(3_000_000)
         got = gate.serve_metrics(record(), token, 12.0, 40.0, 50.0)
         self.assertEqual(got, {"launch_ms": 12.0, "ready_ms": 9.0, "ready_rss_mb": 40.0, "peak_rss_mb": 50.0, "before_main_ms": 3.0,
                                "cli_parse_ms": 2.0, "first_token_ms": 3.0, "other_ms": 7.0})
@@ -303,6 +343,7 @@ class Runs(unittest.TestCase):
                                           ("stranger", ("--cases", "version"), None, "some-other-program"),
                                           ("refuse", serve, None, "unrecognized arguments: --trace-boot"),
                                           ("broken", serve, None, "HTTP 500"),
+                                          ("duplicate", serve, None, "a boot trace"),
                                           ("ok", serve, unrun, "no kv_pool_alloc_ms to compare"),
                                           ("ok", serve, {"size": loose()["size"]}, "no ceilings in profile p")):
             with self.subTest(mode=mode, said=said):
