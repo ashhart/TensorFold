@@ -10,17 +10,17 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
 /// test-muse-glimmer-vision-hip-host (part of `test`), check-muse-glimmer-vision-hip-host and the GPU tool step.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, host_hip: *std.Build.Module, gpu_hip: *std.Build.Module, test_step: *std.Build.Step) void {
-    const host = module(b, b.graph.host, .Debug, host_hip);
+    const host = module(b, b.graph.host, optimize, host_hip);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = host }));
     b.step("test-muse-glimmer-vision-hip-host", "Muse Glimmer HIP vision sizes, scratch layout and plan without devices").dependOn(&run.step);
     test_step.dependOn(&run.step);
-    const check = tool(b, b.graph.host, .Debug, host);
+    const check = tool(b, b.graph.host, optimize, host);
     b.step("check-muse-glimmer-vision-hip-host", "Compile tf-muse-glimmer-vision-hip with inert kernels, without GPU execution").dependOn(&check.step);
     test_step.dependOn(&check.step);
     const contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_muse_glimmer_vision.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{ .{ .name = "hip", .module = host_hip }, .{ .name = "core", .module = host_hip.import_table.get("core").? }, .{ .name = "muse_glimmer_hip_vision", .module = host } },
     }) }));

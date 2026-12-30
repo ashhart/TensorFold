@@ -261,13 +261,17 @@ pub const Hip = struct {
         if (h.retained_vis.head != null) _ = h.retained_vis.drain(h.gpa, h.e.stream);
         const last = spans[spans.len - 1];
         const row_bytes: u64 = @as(u64, t.c.text_hidden_size) * 2;
-        const vb = try h.gpa.create(VisBuf);
-        errdefer h.gpa.destroy(vb);
-        vb.* = .{ .buf = try hip.DeviceBuffer.alloc(&h.e.driver, (@as(u64, last.src_row) + last.count) * row_bytes) };
+        const vb = blk: {
+            var buf = try hip.DeviceBuffer.alloc(&h.e.driver, (@as(u64, last.src_row) + last.count) * row_bytes);
+            errdefer buf.free();
+            const created = try h.gpa.create(VisBuf);
+            created.* = .{ .buf = buf };
+            break :blk created;
+        };
         lane.vis = vb;
         for (s.images, spans) |im, sp| {
             if (sp.pos + sp.count <= lane.len) continue;
-            if (t.tokensOf(im.gh, im.gw) != sp.count) return error.ImageRowsMismatch;
+            if (try t.tokensOf(im.gh, im.gw) != sp.count) return error.ImageRowsMismatch;
             const got = try t.encode(im.pixels, im.gh, im.gw, vb.buf.base() + sp.src_row * row_bytes);
             if (got != sp.count) return error.ImageRowsMismatch;
         }

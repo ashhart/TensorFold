@@ -180,6 +180,20 @@ pub fn host(
     _ = cross_obj.getEmittedBin();
     const compile_step = b.step("compile-muse-glimmer-cuda", "Cross-compile Muse-Glimmer CUDA family with embedded images for Linux");
     compile_step.dependOn(&cross_obj.step);
+    const vision_check = b.addExecutable(.{
+        .name = "tf-muse-glimmer-vision-cuda",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/muse_glimmer_vision_cuda.zig"),
+            .target = linux_target,
+            .optimize = .debug,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "cuda", .module = l_cuda },
+                .{ .name = "muse_glimmer_cuda", .module = cross_mod },
+            },
+        }),
+    });
+    compile_step.dependOn(&vision_check.step);
     step.dependOn(compile_step);
     all.dependOn(step);
 }
@@ -215,4 +229,19 @@ pub fn bench(
     const inst = b.addInstallArtifact(exe, .{});
     const step = b.step("tf-muse-glimmer-cuda-bench", "Build Muse-Glimmer-1.5 CUDA INT4 + DFlash-2 oracle verifier and benchmark");
     step.dependOn(&inst.step);
+    const vis_exe = b.addExecutable(.{
+        .name = "tf-muse-glimmer-vision-cuda",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/muse_glimmer_vision_cuda.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "cuda", .module = thin_cuda },
+                .{ .name = "muse_glimmer_cuda", .module = mg },
+            },
+        }),
+    });
+    const vis_inst = b.addInstallArtifact(vis_exe, .{});
+    b.step("muse-glimmer-vision-cuda", "tf-muse-glimmer-vision-cuda: live CUDA cuBLASLt vision tower reference capture").dependOn(&vis_inst.step);
 }
