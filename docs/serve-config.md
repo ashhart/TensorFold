@@ -127,3 +127,25 @@ The startup log names the file and how many options it gave, never a value.
 - Prefer `api-key-file` to `api-key` in a file that is checked in, so that no key is stored with it.
 - A [router config](router.md#the-config-file) is a different file: one `[[models]]` table a model, whose serve keys
   follow these rules.
+
+## Six concurrent Muse Glimmer requests on Metal
+
+Use the [six-stream config](../examples/muse-glimmer/six-streams.toml) to try a queue of
+short jobs with Muse Glimmer 1.5 30B EXL3 and its DFlash-2 assistant. From the repository
+root, with both checkpoints cached, run:
+
+```sh
+tensorfold serve --config examples/muse-glimmer/six-streams.toml --no-pull
+```
+
+Check `curl -fsS http://127.0.0.1:8080/health` for `max_batch_size` equal to 6 and
+the drafting policy. The cap applies to active requests. Later arrivals wait for a
+slot. Each request still has a 32,768-token budget including the prompt and reply.
+The 4 GiB prompt cache is separate from the memory used by active streams.
+
+Compare against four streams by restarting with the same file and appending
+`--parallel 4`. Replay the same requests and check both completed replies per minute
+and gaps between streamed chunks. More simultaneous work can mean longer pauses
+within a reply. Watch memory as the slots first fill, since the old and new KV
+buffers coexist during growth. If memory is tight, lower the parallel cap before
+shortening the context for users with long prompts.

@@ -84,7 +84,7 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
         try std.testing.expect(std.mem.indexOf(u8, txt, "utq-inspect dir") != null);
     }
 
-    // 2. Unsupported feature (`per_expert_bpw`) is flagged explicitly by name.
+    // 2. Unsupported feature (`future_feature`) is flagged explicitly by name.
     {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -94,13 +94,13 @@ test "info_utq reports valid manifests without shards, refuses unsafe paths, and
             .data = "{\"schema_version\":\"utq.v1\",\"min_reader_version\":1,\"packaging_mode\":\"complete\"," ++
                 "\"mul_const\":\"0x6B859E4D\",\"bit_order\":\"lsb_ring\",\"tile_shape\":\"32x8\"," ++
                 "\"hadamard_block\":128,\"rot_out\":false,\"tail_bite\":true,\"signs_dtype\":\"packed_1bit_u32\"," ++
-                "\"required_features\":[\"lsb_ring\",\"per_expert_bpw\"]," ++
+                "\"required_features\":[\"lsb_ring\",\"future_feature\"]," ++
                 "\"tensors\":{\"proj\":{\"shard\":\"s0.safetensors\"}}}",
         });
         var out: std.Io.Writer.Allocating = .init(a);
         try std.testing.expectEqual(@as(u8, 0), try info.run(a, io, &out.writer, null, null, dir));
         const txt = out.written();
-        try std.testing.expect(std.mem.indexOf(u8, txt, "unsupported features: per_expert_bpw") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt, "unsupported features: future_feature") != null);
         try std.testing.expect(std.mem.indexOf(u8, txt, "unsupported by CPU reader") != null);
     }
 

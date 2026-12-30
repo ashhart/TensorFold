@@ -49,6 +49,7 @@ const Host = struct {
     vision: ?*family.vision.VisionTower = null,
     metal: ?*M = null,
     cache: ?api.prompt_cache.Store = null,
+    snap_pool: mtl.kv_copy.BufferPool = .{},
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
@@ -63,6 +64,7 @@ const Host = struct {
         if (h.started) h.host.?.stop();
         if (h.myelin) |bridge| bridge.deinit();
         if (h.cache) |*store| store.deinit();
+        h.snap_pool.deinit(h.a);
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
         if (h.metal) |m| m.deinit();
@@ -155,7 +157,7 @@ const Host = struct {
         const slot = try m.find(stream);
         try m.flushPendingCommit();
         if (m.state.streams[slot].pos != at or at > stream.prompt_len) return error.MuseGlimmerSnapshotPosition;
-        const saved = try family.snapshot.save(h.a, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax);
+        const saved = try family.snapshot.savePooled(h.a, &h.snap_pool, &m.state, h.drafter, slot, at, m.logits(slot), m.slots[slot].last_argmax);
         return @as(api.prompt_cache.Saved, @ptrCast(saved));
     }
 
@@ -168,6 +170,14 @@ const Host = struct {
         if (m.pending_commit) |pc| if (pc.slot == slot) {
             m.pending_commit = null;
         };
+        errdefer {
+            m.state.reset(slot);
+            m.slots[slot].last_argmax = 0;
+            m.slots[slot].held_count = 0;
+            m.slots[slot].verified = 0;
+            m.slots[slot].tree_verified = false;
+            m.slots[slot].has_tree_probs = false;
+        }
         try family.snapshot.restore(&m.state, h.drafter, slot, snap, m.logits(slot));
         m.slots[slot].last_argmax = snap.last_argmax;
         m.slots[slot].held_count = 0;
@@ -179,13 +189,44 @@ const Host = struct {
     fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
         const h: *Host = @ptrCast(@alignCast(ptr));
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
-        snap.deinit(h.a);
+        snap.deinitPooled(h.a, &h.snap_pool);
     }
 
     fn snapCharge(_: *anyopaque, saved: api.prompt_cache.Saved) u64 {
         const snap: *const family.snapshot.Snap = @ptrCast(@alignCast(saved));
         return snap.charge();
     }
+
+    fn snapSpare(ptr: *anyopaque) u64 {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        return h.snap_pool.spare();
+    }
+
+    fn snapTrim(ptr: *anyopaque, room: u64) void {
+        const h: *Host = @ptrCast(@alignCast(ptr));
+        h.snap_pool.trim(h.a, @intCast(@min(room, std.math.maxInt(usize))));
+    }
+};
+
+pub const cache_rules: api.prompt_cache.Rules = .{
+    .chunk = 2048,
+    .min_prompt = 0,
+    .warm = .on,
+    .repeat_min = 1,
+    .fork = true,
+    .message_starts = 4,
+    .edit_cache = true,
+};
+
+pub const snapshots_vtable: api.prompt_cache.Snapshots.VTable = .{
+    .bytes = Host.snapBytes,
+    .save = Host.snapSave,
+    .restore = Host.snapRestore,
+    .drop = Host.snapDrop,
+    .charged = Host.snapCharge,
+    .spare = Host.snapSpare,
+    .trim = Host.snapTrim,
+    .compressed_ram = true,
 };
 
 fn defaultContext(max_pos: u32) u32 {
@@ -417,18 +458,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
 
     if (cache > 0) {
-        h.cache = api.prompt_cache.Store.init(
-            gpa,
-            .{ .ptr = h, .vtable = &.{
-                .bytes = Host.snapBytes,
-                .save = Host.snapSave,
-                .restore = Host.snapRestore,
-                .drop = Host.snapDrop,
-                .charged = Host.snapCharge,
-            } },
-            .{ .chunk = 2048, .min_prompt = 0, .warm = .on, .repeat_min = 1 },
-            cache,
-        );
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &snapshots_vtable }, cache_rules, cache);
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
         h.host.?.info_.prompt_cache_capacity = .{
@@ -551,4 +581,12 @@ test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and
     c_exl3.quant = .exl3;
     try checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 32 * GiB, &problem);
     try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 21 * GiB, &problem));
+}
+
+test "muse_glimmer_metal cache wiring enables fork, message starts, edit cache and compressed RAM charging" {
+    try std.testing.expect(cache_rules.fork);
+    try std.testing.expectEqual(@as(u8, 4), cache_rules.message_starts);
+    try std.testing.expectEqual(@as(?bool, true), cache_rules.edit_cache);
+    try std.testing.expect(snapshots_vtable.compressed_ram);
+    try std.testing.expect(snapshots_vtable.charged != null);
 }

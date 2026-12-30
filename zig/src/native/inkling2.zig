@@ -15,7 +15,7 @@ const admit = @import("../families/inkling2/metal/admit.zig");
 const vision = @import("../families/inkling2/metal/vision.zig");
 const dflash2 = @import("../families/inkling2/metal/dflash2.zig");
 const dflash2_state = @import("../families/inkling2/metal/dflash2_state.zig");
-const dflash2_weights = @import("../families/inkling2/metal/dflash2_weights.zig");
+const drafter_meta = @import("../families/inkling2/drafter_metadata.zig");
 const snapshot = @import("../families/inkling2/metal/snapshot.zig");
 const inkling2_disk = @import("inkling2_disk.zig");
 
@@ -163,6 +163,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = try sys.environment.describe(a, q4.env_name, sys.environment.rawText(q4.env_name) orelse "");
         return null;
     };
+    const drafter_dir = drafterDirectory(o);
+    const drafter_kind: ?drafter_meta.Kind = if (drafter_dir) |dir| drafter_meta.classify(gpa, io, dir) else null;
+    if (drafter_kind == .semiar) {
+        problem.* = try drafter_meta.semiARProblem(a);
+        return null;
+    }
     var admitted = @import("../families/inkling2/metal/admission.zig").admitDir(gpa, io, o.dir) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Mini engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
@@ -178,7 +184,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Mini engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };
-    const drafter_dir = drafterDirectory(o);
     errdefer model.deinit();
     if (drafter_dir != null and model.config.quant != .modelopt_nvfp4) {
         problem.* = "--drafter: Inkling 2 Mini DSpark and DFlash2 require an NVFP4 target checkpoint";
@@ -186,7 +191,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     }
     const drafter: ?AttachedDrafter = if (drafter_dir) |dir| blk: {
-        if (dflash2_weights.isDFlash2Dir(gpa, io, dir)) {
+        if (drafter_kind == .dflash2) {
             const df = dflash2.Drafter.initForTarget(gpa, io, model.device, model, o.dir, dir) catch |err| {
                 problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini DFlash2 cannot load {s} ({s})", .{ dir, @errorName(err) });
                 model.deinit();
@@ -402,6 +407,23 @@ test "Inkling native open publishes the exact admission refusal" {
     const o: api.Open = .{ .dir = "unused", .model_type = "inkling2_loop", .learn_conversations = true };
     try std.testing.expect((try open(std.testing.allocator, std.testing.allocator, std.testing.io, o, &problem)) == null);
     try std.testing.expectEqualStrings("inkling2_loop: learned disk states are not implemented; serve without --learn and --learn-conversations", problem);
+}
+
+test "Inkling native open refuses a Semi-AR drafter by name before it reads the target" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = @import("../families/inkling2/semiar_config_test.zig").public_header });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    var problem: []const u8 = "not published";
+    const o: api.Open = .{ .dir = "unused", .model_type = "inkling2_loop", .drafter = dir };
+    // The refusal text lives in the arena; the engine's own allocator must come back empty.
+    try std.testing.expect((try open(arena.allocator(), a, std.testing.io, o, &problem)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "SemiARBlockCausalDFlash2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "SemiARArchitectureUnsupported") != null);
 }
 
 test "Inkling native open refuses malformed TF_INKLING2_DRAFT_HEAD_Q4 before checkpoint access" {

@@ -68,7 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (0..rows) |r| ints[4 * lanes_n + row0 + r] = @intCast(i);
         }
 
-        /// Whether a round's `n` rows take attn: 2 to 32 lanes of decode rows.
+        /// Whether a round's `n` rows take attn: 2 to 64 lanes of decode rows.
         pub fn useAttn(pass: anytype, n: usize) bool {
             if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return false;
             if (!attnLanesOn() or pass.lanes.len < 2 or pass.lanes.len > lanes_n or n > att_rows) return false;

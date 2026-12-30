@@ -47,6 +47,7 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.ple_count > 0) {
         const tail = std.math.mul(usize, c.ple_conv - 1, c.ngram) catch return p.reject("ple_conv_kernel_size");
         if (tail > std.math.maxInt(i32) / c.wide()) return p.reject("ple_conv_kernel_size");
+        if (backend == .cuda) _ = try @import("cuda_ple_rows.zig").stagingLimit(c.ple_dim, p);
     }
     return g;
 }
@@ -75,6 +76,10 @@ pub const Options = struct {
 };
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
+}
+/// TF_QWEN4_WIDE_PROMPT: 1 lets TFP6 packs on Metal read prompts 128 tokens a pass, keeping only GDN's last state.
+pub fn widePrompt() !bool {
+    return @import("sys").environment.read(bool, "TF_QWEN4_WIDE_PROMPT", false);
 }
 pub fn verifyRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));

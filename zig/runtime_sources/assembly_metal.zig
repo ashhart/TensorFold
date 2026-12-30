@@ -36,6 +36,7 @@ pub const IndirectCommandBuffer = real.IndirectCommandBuffer;
 pub const IndirectCommand = real.IndirectCommand;
 pub const ResidencySet = real.ResidencySet;
 pub const resident = real.resident;
+pub const kv_cache = real.kv_cache;
 pub const residency_policy = real.residency_policy;
 pub const keepalive = real.keepalive;
 pub const clock = real.clock;

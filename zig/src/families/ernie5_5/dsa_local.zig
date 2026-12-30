@@ -2,6 +2,7 @@
 const cuda = @import("cuda");
 const Config = @import("config.zig").Config;
 const fw = @import("forward.zig");
+const hca_cuda = @import("cuda_hca.zig");
 const window = @import("window.zig");
 const Plan = @import("hca_rows.zig").Plan;
 const Dsa = @import("weights.zig").Dsa;
@@ -37,8 +38,12 @@ pub fn finish(
     try fw.dsaLists(x, s, b, p.count);
     var halves = [_]fw.DsaRankBufs{ scratch, scratch };
     halves[1].o += p.count * (c.mla.heads / 2) * c.mla.value * 2;
-    for (halves, 0..) |r, i| try fw.dsaRankFront(k, sk, s, c, w, b, r, sp, i, p.count);
-    for (halves, 0..) |r, i| try fw.dsaRankBack(k, sk, s, c, w, b, r, sp, null, i, p.count);
+    for (&halves, 0..) |*r, i| {
+        r.ov = r.o;
+        try fw.dsaRankFront(k, sk, s, c, w, b, r.*, null, i, p.count);
+    }
+    try hca_cuda.halvesWith(sk.halves, s, .{ halves[0].o, halves[1].o }, w.u, w.v, p.count, c.mla.value, null);
+    for (halves, 0..) |r, i| try fw.dsaRankBack(k, sk, s, c, w, b, r, sp, .done, i, p.count);
     try fw.addRanks(k, s, c, sp, out + p.x, p.count);
 }
 

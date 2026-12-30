@@ -1,4 +1,4 @@
-//! safetensors: the JSON header's names, dtypes, shapes and byte ranges (every backend's index), and read-only maps.
+//! safetensors: JSON header names, dtypes, shapes and byte ranges for every backend, with read-only maps.
 
 const std = @import("std");
 pub const mapped_tables = @import("mapped_tables.zig");
@@ -64,12 +64,12 @@ pub const Entry = struct {
 
 pub const Header = std.StringArrayHashMapUnmanaged(Entry);
 
-/// Header entries (names live in `arena`); an entry breaking the format, past `data_len` bytes or mis-sized is refused.
+/// Header entries (names in `arena`); reject format violations, entries past `data_len`, and mis-sized entries.
 pub fn parseHeader(arena: std.mem.Allocator, json: []const u8, data_len: usize) !Header {
     return parseHeaderPrefix(arena, json, data_len, null);
 }
 
-/// Select one tensor namespace before interpreting shapes, so a text engine need not admit a vision tower's layouts.
+/// Select a tensor namespace before reading shapes, so a text engine need not admit vision tower layouts.
 pub fn parseHeaderPrefix(arena: std.mem.Allocator, json: []const u8, data_len: usize, prefix: ?[]const u8) !Header {
     return parseHeaderPrefixes(arena, json, data_len, if (prefix) |p| &.{p} else &.{});
 }
@@ -158,7 +158,7 @@ fn list(v: ?std.json.Value) ?[]const std.json.Value {
     return if (x == .array) x.array.items else null;
 }
 
-/// A non-negative JSON integer, as `zig/src/cluster/checkpoint.zig` reads one; one past i64 arrives as a number string.
+/// A non-negative JSON integer, as in `cluster/checkpoint.zig`; values past i64 arrive as number strings.
 fn uint(v: std.json.Value) ?usize {
     return switch (v) {
         .integer => |i| std.math.cast(usize, i),
@@ -228,7 +228,6 @@ pub const Metadata = struct {
 };
 
 pub const Location = @import("safetensors_location.zig").Location;
-
 /// A file mapped read-only with its header indexed.
 pub const File = struct {
     path: [:0]const u8,
@@ -241,7 +240,7 @@ pub const File = struct {
     arena: std.heap.ArenaAllocator,
     snapshot: ?[]align(std.heap.page_size_min) u8 = null,
     snapshot_gpa: ?std.mem.Allocator = null,
-    /// Set by `openLazy`: `map.memory` is empty, and `get` maps one tensor's pages at a time (safetensors_lazy.zig).
+    /// Set by `openLazy`: `map.memory` is empty; `get` maps each tensor on demand (safetensors_lazy.zig).
     lazy: ?*Lazy = null,
 
     pub const Lazy = @import("safetensors_lazy.zig").Views;
@@ -270,6 +269,7 @@ pub const File = struct {
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), map.memory[8..][0..header_len], len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        @import("boot_progress/root.zig").mapped(label);
         return .{
             .path = own,
             .file = owned,
@@ -295,6 +295,7 @@ pub const File = struct {
         errdefer arena.deinit();
         const names = try parseHeaderPrefixes(arena.allocator(), snap[8..][0..header_len], len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, label, 0);
+        @import("boot_progress/root.zig").mapped(label);
         return .{
             .path = own,
             .file = undefined,
@@ -310,6 +311,11 @@ pub const File = struct {
 
     /// The file with every name indexed and nothing mapped, for an address space smaller than the file.
     pub fn openLazy(gpa: std.mem.Allocator, io: Io, path: []const u8) !File {
+        return openLazyPrefixes(gpa, io, path, &.{});
+    }
+
+    /// As `openLazy`, with only names under `prefixes` indexed (an empty list: every name).
+    pub fn openLazyPrefixes(gpa: std.mem.Allocator, io: Io, path: []const u8, prefixes: []const []const u8) !File {
         if (comptime !Lazy.supported) return error.LazyMapsUnsupported;
         var file = try Io.Dir.cwd().openFile(io, path, .{});
         errdefer file.close(io);
@@ -322,13 +328,14 @@ pub const File = struct {
         errdefer arena.deinit();
         const text = try arena.allocator().alloc(u8, header_len);
         if (try file.readPositionalAll(io, text, 8) != text.len) return error.BadSafetensors;
-        const names = try parseHeader(arena.allocator(), text, len - 8 - header_len);
+        const names = try parseHeaderPrefixes(arena.allocator(), text, len - 8 - header_len, prefixes);
         const own = try arena.allocator().dupeSentinel(u8, path, 0);
         const lazy = try arena.allocator().create(Lazy);
         lazy.* = .{};
         lazy.clock = &lazy.ticks;
         const map: Io.File.MemoryMap = .{ .file = file, .offset = 0, .memory = Lazy.none, .section = null };
-        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena, .lazy = lazy };
+        @import("boot_progress/root.zig").mapped(path);
+        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .filtered = prefixes.len > 0, .arena = arena, .lazy = lazy };
     }
 
     /// Bytes [from, from + dest.len) of tensor `name`, read and not mapped; false when this file does not hold it.
@@ -372,23 +379,23 @@ pub const File = struct {
         self.* = undefined;
     }
 
-    /// The file's pages out of the mapping and the page cache (unified memory needs the room); Linux only, refaults.
+    /// Drop file pages from the mapping and page cache without unmapping; later reads refault.
     pub fn release(self: *const File, scratch: std.mem.Allocator) void {
         self.releaseExcept(&.{}, scratch);
     }
 
     /// `release`, with `keep`'s bytes (parts of this mapping read later) left in the pages they live in.
     pub fn releaseExcept(self: *const File, keep: []const []const u8, scratch: std.mem.Allocator) void {
-        if (self.snapshot != null or @import("builtin").os.tag != .linux) return;
-        // a map that fell back to a heap copy (no mmap) holds the only bytes: DONTNEED would zero them
-        const mem = self.map.memory;
-        // page-cache advice goes through checkpoint_drop, which holds it until every TP rank has loaded
-        if (self.map.section == null or keep.len == 0) {
-            if (self.map.section != null) _ = std.os.linux.madvise(mem.ptr, mem.len, std.os.linux.MADV.DONTNEED);
-            @import("checkpoint_drop.zig").drop(self.file);
+        if (self.snapshot != null) return;
+        const os = @import("builtin").os.tag;
+        if (os == .linux and (self.map.section == null or keep.len == 0)) {
+            if (self.map.section != null) _ = std.os.linux.madvise(self.map.memory.ptr, self.map.memory.len, std.os.linux.MADV.DONTNEED);
+            @import("checkpoint_drop.zig").drop(self.file); // Whole-file advice can wait for TP load readiness.
             return;
         }
-        dropExcept(mem.ptr, mem.len, self.file, keep, scratch);
+        // A heap fallback or lazy placeholder is not a file-backed mapping.
+        if (self.map.section == null) return;
+        @import("checkpoint_file_cache.zig").releaseExcept(self.map.memory, self.file, keep, scratch);
     }
 
     /// `bytes` (part of this file's mapping) marked read in no order, e.g. a table's rows; Linux only.
@@ -426,54 +433,6 @@ pub const File = struct {
         return .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = bytes };
     }
 };
-
-/// A mapped file's pages out of memory and its page cache, except the pages holding `keep`'s bytes.
-fn dropExcept(
-    map: [*]u8,
-    map_len: usize,
-    file: std.Io.File,
-    keep: []const []const u8,
-    scratch: std.mem.Allocator,
-) void {
-    const linux = std.os.linux;
-    const base = @intFromPtr(map);
-    const page = std.heap.pageSize();
-    var spans: [8][2]usize = undefined;
-    const kept = if (keep.len <= spans.len) spans[0..keep.len] else scratch.alloc([2]usize, keep.len) catch {
-        _ = linux.madvise(map, map_len, linux.MADV.DONTNEED);
-        @import("checkpoint_drop.zig").drop(file);
-        return;
-    };
-    defer if (kept.len > spans.len) scratch.free(kept);
-    var n: usize = 0;
-    for (keep) |k| {
-        if (k.len == 0) continue;
-        const lo = @intFromPtr(k.ptr);
-        if (lo < base or lo + k.len > base + map_len) continue;
-        kept[n] = .{
-            std.mem.alignBackward(usize, lo - base, page),
-            @min(map_len, std.mem.alignForward(usize, lo - base + k.len, page)),
-        };
-        n += 1;
-    }
-    std.mem.sort([2]usize, kept[0..n], {}, struct {
-        fn less(_: void, x: [2]usize, y: [2]usize) bool {
-            return x[0] < y[0];
-        }
-    }.less);
-    var at: usize = 0;
-    for (kept[0..n]) |sp| {
-        if (sp[0] > at) gap(map, file, at, sp[0] - at);
-        at = @max(at, sp[1]);
-    }
-    if (at < map_len) gap(map, file, at, map_len - at);
-}
-
-/// One run of a mapped shard's bytes out of memory and the page cache: a later read faults them back in.
-fn gap(map: [*]u8, file: std.Io.File, at: usize, len: usize) void {
-    _ = std.os.linux.madvise(map + at, len, std.os.linux.MADV.DONTNEED);
-    @import("checkpoint_drop.zig").range(file, at, len);
-}
 
 test "header entries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -590,4 +549,5 @@ test {
     _ = @import("safetensors_security_test.zig");
     _ = @import("safetensors_copied_test.zig");
     _ = @import("safetensors_lazy_test.zig");
+    _ = @import("checkpoint_file_cache.zig");
 }

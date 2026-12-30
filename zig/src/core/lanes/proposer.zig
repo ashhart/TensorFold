@@ -17,8 +17,15 @@ pub const TextCodec = struct {
 pub const Proposer = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
+    /// Non-null for a copy planner needing same-root neural candidates; wrappers pass it through unchanged.
+    preview: ?HeadPreview = null,
     /// require_majority's exception: a copy matching at least this many tokens keeps its rows (0: none does).
     minority_match: u32 = 0,
+
+    pub const HeadPreview = struct {
+        ctx: *anyopaque,
+        write: *const fn (*anyopaque, u64, u32, []const u32, []const f64) void,
+    };
 
     pub const VTable = struct {
         propose: *const fn (ptr: *anyopaque, context: []const u32, max_draft: i64) anyerror![]const u32,

@@ -11,7 +11,7 @@ const cuts = @import("prompt_cuts.zig");
 const interior = @import("prompt_interior.zig");
 const intermediate = @import("prompt_intermediate.zig");
 const index = @import("prompt_cache_index.zig");
-const forks = @import("prompt_cache_fork.zig");
+pub const forks = @import("prompt_cache_fork.zig");
 pub const why = @import("prompt_cache_why.zig"); // why a request resumed no further (#3686)
 pub const others = @import("prompt_cache_others.zig");
 pub const rows = @import("rows_store.zig");
@@ -127,7 +127,7 @@ pub const RestoreLog = @import("prompt_cache_restore.zig").Log;
 /// Where a prompt pass starts and where it stops to keep its state (marks sorted, in `a`).
 pub const Plan = struct { from: u32 = 0, marks: []const u32 = &.{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
 /// The borrowed entry a backend restores; the caller must report resumed or release it, even on cancellation.
-pub const Lookup = struct { entry: ?*Entry = null, marks: []const u32 = &.{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
+pub const Lookup = struct { entry: ?*Entry = null, marks: []const u32 = &.{}, fork: forks.Mark = .{}, miss: ?@import("prompt_cache_miss.zig").Miss = null, why: why.Why = .{} };
 pub const Store = struct {
     image_frame: u32 = 0,
     ring: @import("prompt_cache_miss.zig").Ring = .{}, // recently removed or refused states, a fixed 3 KiB
@@ -160,6 +160,8 @@ pub const Store = struct {
     active_rewind_at: u32 = 0, // the last lookup's rewind state (0: none); hosts keep a pass's states before the next lookup
     active_rewind_key: u64 = 0, // the selected rewind prefix, so interleaved keeps tag only its token path
     active_rewind_repeat: bool = false, // the last lookup's rewind prefix was a recent one (a repeating client)
+    active_fork_at: u32 = 0, // latest lookup's learned fork mark (0: none); reserved under pressure and tagged branched
+    active_fork_key: u64 = 0, // token-path key for `active_fork_at` so interleaved keeps tag only its path
     reasoning_open_at: u32 = 0, // optional explicit reasoning header token offset scoped around lookup (0: auto-detect)
     reasoning_open_token: ?u32 = null, // optional single-token reasoning opener scoped around lookup
     active_anchor_at: u32 = 0, // latest lookup's pre-reasoning or mutated-turn complete-message boundary anchor
@@ -186,6 +188,7 @@ pub const Store = struct {
     pub const keepBornImages = images.keepBorn;
     pub const lookupUserFrame = images.lookupUserFrame;
     pub const keepBornFrame = images.keepBornFrame;
+    pub const keepBornFramePoint = images.keepBornFramePoint;
 
     pub const enableLosslessRam = @import("prompt_cache_ram_compress.zig").CompressedSnapshots.attach;
 
@@ -389,10 +392,11 @@ pub const Store = struct {
         const miss = @import("prompt_cache_miss.zig").derive(s, prompt, starts, spans, e);
         if (miss.reason != .none) s.miss_counts[@backingInt(miss.reason)] += 1;
         const from = if (e) |x| x.at else 0;
-        const ordinary = if (s.active_rewind_at == 0)
-            try s.fitting(a, try s.marksRewind(a, prompt, from, history_len, 0, shared, starts, spans, if (e) |x| x.last else &.{}))
-        else
-            try s.fittingRewind(a, try s.fitting(a, try s.marksRewind(a, prompt, from, history_len, s.active_rewind_at, shared, starts, spans, if (e) |x| x.last else &.{})), endpoint, s.active_rewind_at, endpoint_bytes);
+        var fork_at: u32 = 0;
+        const raw_marks = try s.marksRewind(a, prompt, from, history_len, s.active_rewind_at, shared, starts, spans, if (e) |x| x.last else &.{}, &fork_at);
+        const ordinary = if (s.active_rewind_at == 0) try s.fitting(a, raw_marks) else try s.fittingRewind(a, try s.fitting(a, raw_marks), endpoint, s.active_rewind_at, fork_at, endpoint_bytes);
+        s.active_fork_at = if (fork_at > 0 and std.mem.indexOfScalar(u32, ordinary, fork_at) != null) fork_at else 0;
+        s.active_fork_key = if (s.active_fork_at > 0) sharedKey(prompt[0 .. s.active_fork_at + s.rules.lookahead]) else 0;
         const known_end = if (user_end <= history_len) user_end else 0;
         const marks_ = interior.add(s, a, prompt, from, known_end, rewind_len, starts, spans, ordinary, endpoint, endpoint_bytes, e) catch |err| {
             a.free(ordinary);
@@ -426,7 +430,7 @@ pub const Store = struct {
             return err;
         };
         if (e) |entry| entry.borrowers += 1;
-        return .{ .entry = e, .marks = affordable, .miss = miss, .why = reason };
+        return .{ .entry = e, .marks = affordable, .fork = .{ .at = s.active_fork_at, .key = s.active_fork_key }, .miss = miss, .why = reason };
     }
 
     const reserve = @import("prompt_cache_reserve.zig").reserve;
@@ -492,11 +496,11 @@ pub const Store = struct {
 
     /// Where a pass from `from` keeps states: the history, then min_gap apart the stable prefix and shared blocks.
     pub fn marks(s: *const Store, a: Allocator, prompt: []const u32, from: u32, history_len: u32, shared: []const u32, starts: []const u32, previous: []const u32) ![]const u32 {
-        return s.marksRewind(a, prompt, from, history_len, 0, shared, starts, &.{}, previous);
+        return s.marksRewind(a, prompt, from, history_len, 0, shared, starts, &.{}, previous, null);
     }
 
     /// `marks` with the active rewind second: kept however near the other marks, never at or before the resume point.
-    fn marksRewind(s: *const Store, a: Allocator, prompt: []const u32, from: u32, history_len: u32, rewind: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, previous: []const u32) ![]const u32 {
+    fn marksRewind(s: *const Store, a: Allocator, prompt: []const u32, from: u32, history_len: u32, rewind: u32, shared: []const u32, starts: []const u32, spans: []const modes.Span, previous: []const u32, fork_out: ?*u32) ![]const u32 {
         const short = !s.rules.planned and prompt.len < s.rules.min_prompt; // the history's mark only, where the pass cuts a chunk anyway
         if (short and s.rules.chunk == 0) return &.{};
         var out: std.ArrayList(u32) = .empty;
@@ -509,11 +513,7 @@ pub const Store = struct {
         const history: u32 = if (warm_pass) @intCast(prompt.len -| s.rules.lookahead) else if (history_len == 0) repeat_at else history_len;
         try want.append(a, if (short) cuts.chunkEnd(s.rules.chunk, from, history, prompt.len, starts, spans) else history);
         if (rewind > 0 and s.active_rewind_at == rewind) try want.append(a, rewind);
-        // the prompt this one parts from: the one it resumed, or (fork rule) on a miss the kept one sharing the most
-        const kept = if (previous.len > 0 or !s.rules.fork) previous else forks.longestShared(Entry, s.entries.items, prompt, s.salt);
-        const part: u32 = if (kept.len == 0 or short) 0 else @intCast(std.mem.indexOfDiff(u32, kept, prompt) orelse @min(kept.len, prompt.len));
-        // the fork rule keeps one before the part, however near: a state at `at` is keyed with the token at `at`
-        const stable: u32 = if (part == 0 or part >= history_len or part < history_len / 2) 0 else if (s.rules.fork) part -| s.rules.lookahead else part;
+        const stable: u32 = if (short) 0 else forks.bestAt(Entry, s.entries.items, prompt, previous, .{ .from = from, .history_len = history_len, .lookahead = s.rules.lookahead, .salt = s.salt, .fork = s.rules.fork, .planned = s.rules.planned, .grid = s.rules.grid, .starts = starts });
         if (stable > 0) try want.append(a, stable);
         if (!short) try want.appendSlice(a, shared);
         // tail: a prompt that names no history keeps its last chunk too (a chat keeps its history's mark alone)
@@ -530,7 +530,12 @@ pub const Store = struct {
                 } else false;
                 if (near) continue;
             }
-            if (std.mem.indexOfScalar(u32, out.items, at) == null) try out.append(a, at);
+            if (std.mem.indexOfScalar(u32, out.items, at) == null) {
+                try out.append(a, at);
+                if (fork_out) |fo| if (s.rules.fork and at == fork_at) {
+                    fo.* = at;
+                };
+            }
         }
         std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
         return out.toOwnedSlice(a);
@@ -540,7 +545,6 @@ pub const Store = struct {
     pub fn keep(s: *Store, prompt: []const u32, at: u32, owner: ?*anyopaque, starts: []const u32, spans: []const modes.Span) bool {
         return s.keepBorn(prompt, @intCast(prompt.len), at, owner, starts, spans);
     }
-
     /// `keep` as a prompt of `born` tokens: its longer reply supersedes older states on the same token path.
     pub const keepBorn = @import("prompt_cache_keep.zig").keepBorn;
 

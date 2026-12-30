@@ -55,6 +55,7 @@ pub const known_features = [_][]const u8{
     "lsb_ring",
     "packed_1bit_u32_signs",
     "embedding",
+    "per_expert_bpw",
     "tied_weights",
 };
 

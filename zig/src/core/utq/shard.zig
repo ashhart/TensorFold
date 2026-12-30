@@ -3,6 +3,7 @@
 const std = @import("std");
 const fmt = @import("format.zig");
 const luts = @import("luts.zig");
+const expert = @import("expert_rates.zig");
 const smeta = @import("shard_meta.zig");
 
 pub const max_header_bytes: usize = 100_000_000;
@@ -102,6 +103,7 @@ pub const TrellisTensor = struct {
     kind: ?fmt.Kind,
     codebook: ?luts.CodebookId,
     bpw_x2: u8,
+    per_expert: ?expert.Rates = null,
     is_moe: bool,
     experts: usize,
     n_rt: usize,
@@ -145,6 +147,20 @@ pub const ShardInfo = struct {
 
 const Span = struct { begin: u64, end: u64 };
 
+fn isUpstreamPassthroughFormat(s: []const u8) bool {
+    for ([_][]const u8{ "pt", "np", "tf", "flax", "mlx", "paddle" }) |tag| {
+        if (std.mem.eql(u8, s, tag)) return true;
+    }
+    return false;
+}
+
+fn checkDims(experts: usize, n_rt: usize, n_cb: usize) !void {
+    if (experts == 0 or n_rt == 0 or n_cb == 0) return error.InvalidTrellisTensor;
+    if (experts > std.math.maxInt(i32)) return error.InvalidTrellisTensor;
+    if (n_rt > std.math.maxInt(i32) / fmt.tile_rows) return error.InvalidTrellisTensor;
+    if (n_cb > std.math.maxInt(i32) / fmt.tile_cols) return error.InvalidTrellisTensor;
+}
+
 /// Validates a `utq.v1` safetensors JSON header against `data_start` and total `file_bytes` without loading payload.
 pub fn validateHeaderBytes(
     gpa: std.mem.Allocator,
@@ -153,6 +169,10 @@ pub fn validateHeaderBytes(
     file_bytes: u64,
     opts: VerifyOptions,
 ) !ShardInfo {
+    return validate(gpa, header_json, data_start, file_bytes, opts, .header);
+}
+
+fn validate(gpa: std.mem.Allocator, header_json: []const u8, data_start: u64, file_bytes: u64, opts: VerifyOptions, source: expert.Source) !ShardInfo {
     if (file_bytes < 16 or data_start < 9 or data_start > file_bytes) return error.InvalidHeaderLength;
     const payload_len: u64 = file_bytes - data_start;
     const aligned_16kb = (data_start % fmt.align_16k) == 0;
@@ -175,12 +195,17 @@ pub fn validateHeaderBytes(
     var tensors: std.StringArrayHashMapUnmanaged(TensorEntry) = .empty;
     var spans: std.ArrayList(Span) = .empty;
     var has_trellis = false;
+    var has_flat = false;
+    var declared_flat = false;
 
     var it = hdr.iterator();
     while (it.next()) |kv| {
         const name = kv.key_ptr.*;
         if (std.mem.eql(u8, name, "__metadata__")) continue;
-        if (std.mem.endsWith(u8, name, ".trellis_flat")) return error.InvalidTrellisTensor;
+        if (std.mem.endsWith(u8, name, ".trellis_flat")) {
+            has_trellis = true;
+            has_flat = true;
+        }
         if (std.mem.endsWith(u8, name, ".trellis")) has_trellis = true;
         if (kv.value_ptr.* != .object) return error.InvalidHeaderJson;
         const obj = kv.value_ptr.object;
@@ -222,17 +247,20 @@ pub fn validateHeaderBytes(
         });
     }
 
+    for (tensors.keys()) |name| {
+        for ([_][]const u8{ ".expert_bpw_x2", ".expert_codebook_id" }) |suffix| {
+            if (!std.mem.endsWith(u8, name, suffix)) continue;
+            const flat_name = try std.mem.concat(a, u8, &.{ name[0 .. name.len - suffix.len], ".trellis_flat" });
+            if (!tensors.contains(flat_name)) return error.InvalidTrellisTensor;
+        }
+    }
     try smeta.checkAbiFlags(meta);
     if (meta.get("format_version")) |fv| if ((smeta.strictIntFromValue(fv) catch return error.InvalidMetadata) != 1) return error.InvalidMetadata;
-    const has_utq_meta = meta.get("schema_version") != null or meta.get("mul_const") != null or
-        meta.get("bit_order") != null or meta.get("codebook_id") != null or
-        meta.get("codebook_map_json") != null or meta.get("bpw_x2") != null or
-        meta.get("bpw_x2_map_json") != null or meta.get("signs_alias_json") != null or
-        meta.get("min_reader_version") != null or meta.get("required_features_json") != null;
+    const has_utq_meta = smeta.hasUtqMetadata(meta);
     if (meta.get("format")) |fv| {
         if (fv != .string) return error.InvalidMetadata;
-        const ok_pt = !opts.strict_utq and !has_trellis and !has_utq_meta and std.mem.eql(u8, fv.string, "pt");
-        if (!std.mem.eql(u8, fv.string, fmt.schema_version) and !ok_pt) return error.InvalidMetadata;
+        const ok_passthrough = !opts.strict_utq and !has_trellis and !has_utq_meta and isUpstreamPassthroughFormat(fv.string);
+        if (!std.mem.eql(u8, fv.string, fmt.schema_version) and !ok_passthrough) return error.InvalidMetadata;
     }
     if (opts.strict_utq or has_trellis or has_utq_meta) {
         if (meta.get("schema_version")) |sv| if (sv != .string or !std.mem.eql(u8, sv.string, fmt.schema_version)) return error.InvalidMetadata;
@@ -242,14 +270,15 @@ pub fn validateHeaderBytes(
         }
         if (meta.get("required_features_json")) |fv| {
             if (fv != .string) return error.UnsupportedRequiredFeature;
-            try smeta.parseRequiredFeatures(a, fv.string, opts.aux_features);
+            declared_flat = try smeta.parseRequiredFeatures(a, fv.string, opts.aux_features);
         }
+        if (has_flat and !declared_flat) return error.InvalidTrellisTensor;
         if (opts.strict_utq) {
             const mc = smeta.metaStr(meta, "mul_const") orelse return error.InvalidMulConst;
             if ((try smeta.parseHexOrDecU32(mc)) != fmt.mul_const) return error.InvalidMulConst;
             const bo = smeta.metaStr(meta, "bit_order") orelse return error.InvalidBitOrder;
             if (!std.mem.eql(u8, bo, fmt.bit_order)) return error.InvalidBitOrder;
-            if (meta.get("codebook_id") == null and meta.get("codebook_map_json") == null) {
+            if (!has_flat and meta.get("codebook_id") == null and meta.get("codebook_map_json") == null) {
                 return error.MissingCodebookMetadata;
             }
         }
@@ -273,20 +302,45 @@ pub fn validateHeaderBytes(
     var tit = tensors.iterator();
     while (tit.next()) |tkv| {
         const name = tkv.key_ptr.*;
-        if (!std.mem.endsWith(u8, name, ".trellis")) continue;
+        const flat = std.mem.endsWith(u8, name, ".trellis_flat");
+        if (!flat and !std.mem.endsWith(u8, name, ".trellis")) continue;
         const te = tkv.value_ptr.*;
-        const pfx = name[0 .. name.len - ".trellis".len];
-        if (te.dtype != .u32 or (te.rank != 3 and te.rank != 4)) return error.InvalidTrellisTensor;
-        const is_moe = te.rank == 4;
-        const experts: usize = if (is_moe) te.shape[0] else 1;
-        const n_rt: usize = te.shape[te.rank - 3];
-        const n_cb: usize = te.shape[te.rank - 2];
-        const nw: usize = te.shape[te.rank - 1];
-        if (experts == 0 or n_rt == 0 or n_cb == 0) return error.InvalidTrellisTensor;
-        if (experts > std.math.maxInt(i32)) return error.InvalidTrellisTensor;
-        if (n_rt > std.math.maxInt(i32) / fmt.tile_rows) return error.InvalidTrellisTensor;
-        if (n_cb > std.math.maxInt(i32) / fmt.tile_cols) return error.InvalidTrellisTensor;
-        if (nw % 4 != 0 or nw < 12 or nw > 48) return error.InvalidTrellisTensor;
+        const suffix: []const u8 = if (flat) ".trellis_flat" else ".trellis";
+        const pfx = name[0 .. name.len - suffix.len];
+        if (pfx.len == 0 or te.dtype != .u32) return error.InvalidTrellisTensor;
+        if (flat) {
+            if (te.rank != 1 or tensors.contains(try std.mem.concat(a, u8, &.{ pfx, ".trellis" })))
+                return error.InvalidTrellisTensor;
+            if (maps.meta_rate != null or (maps.rate_map != null and maps.rate_map.?.contains(pfx)))
+                return error.ConflictingRate;
+            if (maps.meta_cb != null or (maps.cb_map != null and maps.cb_map.?.contains(pfx)))
+                return error.ConflictingCodebook;
+        } else {
+            if (te.rank != 3 and te.rank != 4) return error.InvalidTrellisTensor;
+            const dims = te.shape;
+            try checkDims(if (te.rank == 4) dims[0] else 1, dims[te.rank - 3], dims[te.rank - 2]);
+        }
+        const scales_name = try std.fmt.allocPrint(a, "{s}.scales", .{pfx});
+        const scales = tensors.get(scales_name) orelse return error.MissingCompanionTensor;
+        if (scales.dtype != .f32) return error.InvalidScalesTensor;
+        const signs_direct = try std.fmt.allocPrint(a, "{s}.signs", .{pfx});
+        const has_direct = tensors.contains(signs_direct);
+        if (maps.signs_aliases.get(pfx)) |al| {
+            if (has_direct or std.mem.eql(u8, al, signs_direct)) return error.ConflictingSignsAlias;
+        }
+        const signs_name = if (has_direct) signs_direct else (maps.signs_aliases.get(pfx) orelse return error.MissingCompanionTensor);
+        if (!std.mem.endsWith(u8, signs_name, ".signs")) return error.InvalidSignsTensor;
+        const signs_t = tensors.get(signs_name) orelse return error.MissingCompanionTensor;
+        if (signs_t.dtype != .u32) return error.InvalidSignsTensor;
+        if (flat and (scales.rank != 2 or scales.shape[1] % fmt.tile_rows != 0)) return error.InvalidScalesTensor;
+        if (flat and (signs_t.rank < 1 or signs_t.rank > 2)) return error.InvalidSignsTensor;
+        const is_moe = flat or te.rank == 4;
+        const experts = if (flat) scales.shape[0] else if (is_moe) te.shape[0] else 1;
+        const n_rt = if (flat) scales.shape[1] / fmt.tile_rows else te.shape[te.rank - 3];
+        const n_cb = if (flat) try std.math.mul(usize, signs_t.shape[signs_t.rank - 1], 4) else te.shape[te.rank - 2];
+        const nw = if (flat) 0 else te.shape[te.rank - 1];
+        if (flat) try checkDims(experts, n_rt, n_cb);
+        if (!flat and (nw % 4 != 0 or nw < 12 or nw > 48)) return error.InvalidTrellisTensor;
         const rx2: u8 = @intCast(nw / 4);
         const n_rows = std.math.mul(usize, n_rt, fmt.tile_rows) catch return error.InvalidTrellisTensor;
         const k_cols = std.math.mul(usize, n_cb, fmt.tile_cols) catch return error.InvalidTrellisTensor;
@@ -316,24 +370,12 @@ pub fn validateHeaderBytes(
             orig_rank = @intCast(exp_rank);
         }
 
-        const scales_name = try std.fmt.allocPrint(a, "{s}.scales", .{pfx});
-        const scales = tensors.get(scales_name) orelse return error.MissingCompanionTensor;
-        if (scales.dtype != .f32) return error.InvalidScalesTensor;
         if (is_moe) {
             if (scales.rank != 2 or scales.shape[0] != experts or scales.shape[1] != n_rows) return error.InvalidScalesTensor;
         } else {
             if (scales.rank != 1 or scales.shape[0] != n_rows) return error.InvalidScalesTensor;
         }
 
-        const signs_direct = try std.fmt.allocPrint(a, "{s}.signs", .{pfx});
-        const has_direct = tensors.contains(signs_direct);
-        if (maps.signs_aliases.get(pfx)) |al| {
-            if (has_direct or std.mem.eql(u8, al, signs_direct)) return error.ConflictingSignsAlias;
-        }
-        const signs_name = if (has_direct) signs_direct else (maps.signs_aliases.get(pfx) orelse return error.MissingCompanionTensor);
-        if (!std.mem.endsWith(u8, signs_name, ".signs")) return error.InvalidSignsTensor;
-        const signs_t = tensors.get(signs_name) orelse return error.MissingCompanionTensor;
-        if (signs_t.dtype != .u32) return error.InvalidSignsTensor;
         const k_words = k_cols / 32;
         var signs_per_expert = false;
         if (signs_t.rank == 1 and signs_t.shape[0] == k_words) {
@@ -347,20 +389,11 @@ pub fn validateHeaderBytes(
         if (maps.meta_rate) |mr| if (mr != rx2) return error.ConflictingRate;
         if (maps.rate_map) |*rm| if (rm.get(pfx)) |pr| if (pr != rx2) return error.ConflictingRate;
 
-        var resolved_cb: ?luts.CodebookId = null;
-        if (opts.strict_utq) {
-            if (maps.cb_map) |*cm| {
-                const cid = cm.get(pfx) orelse return error.MissingCodebookMetadata;
-                if (maps.meta_cb) |mcb| if (mcb != cid) return error.ConflictingCodebook;
-                if (!luts.validRateCodebook(rx2, cid)) return error.InvalidRateCodebook;
-                resolved_cb = cid;
-            } else {
-                const cid = maps.meta_cb orelse return error.MissingCodebookMetadata;
-                if (!luts.validRateCodebook(rx2, cid)) return error.InvalidRateCodebook;
-                resolved_cb = cid;
-            }
-        } else {
-            resolved_cb = if (maps.cb_map) |*cm| cm.get(pfx) else maps.meta_cb;
+        const resolved_cb: ?luts.CodebookId = if (maps.cb_map) |*cm| cm.get(pfx) else maps.meta_cb;
+        const per_expert = if (flat) try source.read(a, &tensors, pfx, experts, n_rt, n_cb, te.shape[0]) else null;
+        if (!flat and opts.strict_utq) {
+            const cid = resolved_cb orelse return error.MissingCodebookMetadata;
+            if (!luts.validRateCodebook(rx2, cid)) return error.InvalidRateCodebook;
         }
 
         try trellis_tensors.put(a, pfx, .{
@@ -368,6 +401,7 @@ pub fn validateHeaderBytes(
             .kind = kind,
             .codebook = resolved_cb,
             .bpw_x2 = rx2,
+            .per_expert = per_expert,
             .is_moe = is_moe,
             .experts = experts,
             .n_rt = n_rt,
@@ -427,10 +461,10 @@ pub fn validateBytes(gpa: std.mem.Allocator, raw: []const u8, opts: VerifyOption
     }
     const hdr_len: usize = @intCast(hdr_len_u64);
     const data_start: u64 = 8 + hdr_len_u64;
-    return validateHeaderBytes(gpa, raw[8 .. 8 + hdr_len], data_start, raw.len, opts);
+    return validate(gpa, raw[8 .. 8 + hdr_len], data_start, raw.len, opts, .{ .bytes = raw[8 + hdr_len ..] });
 }
 
-/// Validates an open `.safetensors` file handle by reading only its 8-byte length prefix and JSON header.
+/// Validates an open `.safetensors` file handle with bounded reads of its header and any expert tables.
 pub fn validateFileHandle(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, opts: VerifyOptions) !ShardInfo {
     const st = try file.stat(io);
     const file_bytes = st.size;
@@ -445,12 +479,12 @@ pub fn validateFileHandle(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File,
     const hdr_buf = try gpa.alloc(u8, hdr_len);
     defer gpa.free(hdr_buf);
     if (try file.readPositionalAll(io, hdr_buf, 8) != hdr_len) return error.InvalidHeaderLength;
-    var header = try validateHeaderBytes(gpa, hdr_buf, 8 + hdr_len_u64, file_bytes, opts);
+    var header = try validate(gpa, hdr_buf, 8 + hdr_len_u64, file_bytes, opts, .{ .disk = .{ .io = io, .file = file, .start = 8 + hdr_len_u64 } });
     header.inode = st.inode;
     return header;
 }
 
-/// Validates a `.safetensors` shard file on disk by reading only its header (bounded memory for multi-GiB shards).
+/// Validates a `.safetensors` shard file on disk without loading its weight planes.
 pub fn validateFile(gpa: std.mem.Allocator, io: std.Io, path: []const u8, opts: VerifyOptions) !ShardInfo {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);

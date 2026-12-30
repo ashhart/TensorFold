@@ -208,7 +208,7 @@ pub const Served = struct {
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
         const context_window: u32 = std.math.cast(u32, window) orelse return error.ContextTooLarge;
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = context_window, .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share, .prompt_cache = backend.prompt_cache, .rewind_cuts = backend.rewind_cuts });
+        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .name = backend.name, .draft_kv = backend.draft_kv, .lanes = backend.slots, .context_window = context_window, .prefill_step = backend.prefill_step, .vision = backend.vision, .decode_share = backend.decode_share, .prompt_cache = backend.prompt_cache, .rewind_cuts = backend.rewind_cuts, .structures = tgt.masks() });
         applyShare(&s.host, backend);
         if (backend.steps) std.log.info("dsv41 prompts: {d} rows a step between the other streams' rounds, prompts {d:.2} of wall time beside replies", .{ backend.prefill_step, s.host.share.p });
         s.host.info_.logprobs = tgt.vtable.scored_prompt != null;

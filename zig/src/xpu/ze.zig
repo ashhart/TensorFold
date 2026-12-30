@@ -111,6 +111,9 @@ pub const GraphApi = struct {
     zeCommandListEndGraphCaptureExt: *const fn (H, ?*const anyopaque, *H) callconv(.c) u32,
     zeGraphInstantiateExt: *const fn (H, ?*const anyopaque, *H) callconv(.c) u32,
     zeCommandListAppendGraphExt: *const fn (H, H, ?*const anyopaque, H, u32, ?[*]H) callconv(.c) u32,
+    zeGraphDestroyExt: *const fn (H) callconv(.c) u32,
+    zeExecutableGraphDestroyExt: *const fn (H) callconv(.c) u32,
+    zeCommandListIsGraphCaptureEnabledExt: *const fn (H) callconv(.c) u32,
 };
 
 pub const DeviceProperties = extern struct {

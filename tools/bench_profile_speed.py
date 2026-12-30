@@ -340,6 +340,7 @@ def solo_check(stable, candidate, verdict: Verdict) -> list:
     speeds: list = []
     for key in compare_keys("solo", "row", cells["stable"], cells["candidate"], verdict):
         name = f"row {list(key)}"
+        max_tokens = key[2]  # bench_openai requests ignore_eos, but a backend can still stop early.
         evidence = {arm: cells[arm][key].get("evidence") for arm in ("stable", "candidate")}
         for arm, rows in evidence.items():
             if not isinstance(rows, list) or not rows:
@@ -347,11 +348,18 @@ def solo_check(stable, candidate, verdict: Verdict) -> list:
                 continue
             for index, row in enumerate(rows):
                 reason = reply_problem(row, "token_sha256")
+                if not reason and row["tokens"] > max_tokens:
+                    reason = f"reports {described(row['tokens'])} tokens above max_tokens {described(max_tokens)}"
                 if reason:
                     verdict.fail("solo", f"{name}: {arm} rep {index} {reason}")
         if not all(isinstance(rows, list) and rows for rows in evidence.values()):
             continue
         compare_in_order("solo", name, evidence["stable"], evidence["candidate"], verdict)
+        for index, pair in enumerate(zip(evidence["stable"], evidence["candidate"])):
+            left, right = (block_of(rep).get("tokens") for rep in pair)
+            if type(left) is int and type(right) is int and left != right:
+                verdict.fail("solo", f"{name} rep {index}: stable tokens {described(left)} != "
+                                     f"candidate tokens {described(right)}")
         compare_metric("solo", name, "decode_tps_median", cells["stable"][key].get("decode_tps_median"),
                        cells["candidate"][key].get("decode_tps_median"), verdict, speeds)
     return speeds

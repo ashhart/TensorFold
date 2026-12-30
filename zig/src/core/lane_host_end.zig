@@ -46,6 +46,10 @@ pub fn queueCancelLocked(h: *LaneHost, id: api.Id) void {
 pub fn queueCancel(h: *LaneHost, id: api.Id) void {
     h.mutex.lockUncancelable(h.io);
     defer h.mutex.unlock(h.io);
+    if (h.restoration.id == id) {
+        h.restoration.cancelled = true;
+        return;
+    }
     queueCancelLocked(h, id);
 }
 
@@ -171,14 +175,14 @@ fn deliverBatched(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) bool {
     return finishDone(h, job, total, firsts);
 }
 
-/// Removes a finished job, publishes its exit with any pending decoded counts, then emits `.finished`.
+/// Removes a finished job and ends it: its event reads a status with any pending decoded counts.
 fn finishDone(h: *LaneHost, job: *Job, total: *usize, firsts: *usize) bool {
     h.remove(job);
     if (total.* > 0) {
-        status.noteDecodedBatch(h, total.*, firsts.*);
+        status.addDecoded(h, total.*, firsts.*); // published with the job's end
         total.* = 0;
         firsts.* = 0;
-    } else status.publish(h); // the job left the list before the event
+    }
     h.finish(job, switch (job.stream.reason) {
         .length => .length,
         .cancelled => .cancelled,
@@ -212,6 +216,7 @@ pub fn failRound(h: *LaneHost, err: anyerror) void {
     h.admitted = .empty;
     h.unlock();
     defer jobs.deinit(h.gpa);
+    var lost: usize = 0;
     for (jobs.items) |job| {
         var in_round = false;
         if (job.started) for (h.core.live.items) |x| {
@@ -220,20 +225,19 @@ pub fn failRound(h: *LaneHost, err: anyerror) void {
                 break;
             }
         };
-        if (!in_round) {
-            // the planner has this prompt decoding and offers it to no later plan: fail it, not strand its lane
-            if (job.started and !job.stream.finished and plannedToEnd(h, job)) {
-                endFailed(h, job, @errorName(err));
-                continue;
-            }
+        // the planner has a prompt planned to its end decoding and offers it to no later plan: fail it, not strand it
+        if (!in_round and !(job.started and !job.stream.finished and plannedToEnd(h, job))) {
             h.lock();
             const kept = h.admitted.append(h.gpa, job);
             h.unlock();
             // the list could not take the job back; fail it rather than leak it
             if (kept) |_| continue else |_| {}
         }
-        endFailed(h, job, @errorName(err));
+        jobs.items[lost] = job;
+        lost += 1;
     }
+    // the kept jobs are back first: each event's status counts them
+    for (jobs.items[0..lost]) |job| endFailed(h, job, @errorName(err));
 }
 
 /// Whether the plan carried the prompt to its end: its final is listed, or a piece ends at the prompt's last row.

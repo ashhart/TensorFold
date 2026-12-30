@@ -243,6 +243,18 @@ test "qwen4 admission: validates exact roles, PLE embed budget, stream scaling, 
         try std.testing.expectEqual(@as(u64, 0), a4.embed_materialized_bytes);
         try std.testing.expectEqual(a1.kv_state_bytes * 4, a4.kv_state_bytes);
 
+        const gate = cp.trellis.getPtr("layers.0.mlp.experts.gate_proj").?;
+        const up = cp.trellis.getPtr("layers.0.mlp.experts.up_proj").?;
+        gate.rate = .{ .per_expert = .{ .bpw_x2 = &.{ 7, 10 }, .codebook = &.{ .gauss128_i8, .gauss1024_i8 }, .pair_mask = 0x1010, .word_offsets = &.{ 0, 1792 } } };
+        up.rate = gate.rate;
+        var mixed = try q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false);
+        defer mixed.deinit(gpa);
+        try std.testing.expect(mixed.moe_roles[0].down_rate == .uniform);
+        up.rate.per_expert.bpw_x2 = &.{ 10, 7 };
+        up.rate.per_expert.codebook = &.{ .gauss1024_i8, .gauss128_i8 };
+        try std.testing.expectError(error.UntiedGateUpRate, q4.admitQwen4(gpa, io, dir, &cp, s1, 1, false));
+        up.rate = gate.rate;
+
         // Bogus shapes must fail closed.
         var bad_inter = s1;
         bad_inter.intermediate = 999999;

@@ -193,7 +193,7 @@ fn planners(gpa: std.mem.Allocator, store: *pc.Store) !void {
     defer gpa.free(fitted);
     try std.testing.expect(fitted.len > 16);
     const again = try store.marks(gpa, &prompt, 0, 39, &shared, &.{}, &.{});
-    const rewound = try fit.fittingRewind(store, gpa, again, 39, 0, 1);
+    const rewound = try fit.fittingRewind(store, gpa, again, 39, 0, 0, 1);
     try std.testing.expect(rewound.len > 16);
     gpa.free(rewound);
 }

@@ -334,6 +334,36 @@ test "prompt_cache_compress: compressed RAM store fits >= 1.5x more warm session
     try t.expect(comp_fake.restored_ok);
 }
 
+test "durable point: compressed RAM keep publishes a ticket" {
+    const a = t.allocator;
+    var dir_buf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dir_buf, "/tmp/tf-kv-comp-point-{d}", .{platform.c.getpid()});
+    defer rmTree(dir);
+    var prompt: [512]u32 = undefined;
+    for (&prompt, 0..) |*tok, i| tok.* = @intCast(2000 + i);
+    var f: KvFake = .{ .gpa = a, .prompt = &prompt };
+    var adapter = ram.CompressedSnapshots.init(a, f.snapshots(), .bf16, true);
+    const family = adapter.snapshots();
+    const r = try rows.Rows.open(a, family, .{
+        .sync_writes = true,
+        .root = dir,
+        .identity = 41,
+        .cap = 1 << 30,
+        .floor = 0,
+        .daily = 1 << 30,
+    });
+    defer r.deinit();
+    var s = pc.Store.init(a, family, .{ .min_prompt = 0, .min_gap = 1 }, 1 << 20);
+    defer s.deinit();
+    s.disk = r;
+    const kept = @import("prompt_cache_keep.zig").keepBornPoint(&s, &prompt, prompt.len, prompt.len, null, &.{}, &.{});
+    try t.expect(kept.ok and kept.ticket != null);
+    const ticket = kept.ticket.?;
+    try t.expectEqual(rows.write.Touch.pending, rows.write.touchPoint(r, ticket));
+    while (rows.write.step(r)) {}
+    try t.expectEqual(rows.write.Touch.found, rows.write.touchPoint(r, ticket));
+}
+
 test "prompt_cache_compress: NVMe rows_store compresses blocks, reads legacy uncompressed, and evicts corrupt files" {
     const a = t.allocator;
     var arena: std.heap.ArenaAllocator = .init(a);

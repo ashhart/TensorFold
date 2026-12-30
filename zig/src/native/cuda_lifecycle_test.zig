@@ -14,3 +14,21 @@ test "CUDA lifecycle: adapters cap automatic requests and name explicit overflow
         try std.testing.expect(std.mem.indexOf(u8, why, std.fmt.comptimePrint("{d}", .{limit})) != null);
     }
 }
+
+test "CUDA lifecycle: weight sizing leaves no checkpoint scratch in the caller's arena" {
+    const Family = struct {
+        pub fn tensorWeightBytes(a: std.mem.Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+            const header = try a.alloc(u8, 4096);
+            defer a.free(header);
+            return header.len;
+        }
+    };
+    var process = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer process.deinit();
+    var problem: []const u8 = "";
+    const open: @import("engine_api").Open = .{ .dir = "d", .model_type = "test" };
+    const before = process.queryCapacity();
+    const bytes = try @import("cuda_family_memory.zig").weights(Family, process.allocator(), std.testing.io, open, &problem);
+    try std.testing.expectEqual(@as(?u64, 4096), bytes);
+    try std.testing.expectEqual(before, process.queryCapacity());
+}

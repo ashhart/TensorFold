@@ -111,6 +111,52 @@ fn session(root: []const u8, spill: pc.rows.Spill, comptime check: fn (h: *LaneH
     try check(&host, rows, &target);
 }
 
+test "durable point: a host withdraws queued touches and cancels taken touches" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    const family: pc.Snapshots = .{ .ptr = &target, .vtable = &Snaps.vtable };
+    var store = pc.Store.init(gpa, family, .{}, 1 << 20);
+    defer store.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    defer host.stop();
+    const engine = host.engine();
+    const queued = try gpa.create(api.ImprintAsk);
+    queued.* = .{ .op = .touch, .owner = gpa };
+    defer queued.releaseOwned();
+    queued.retainOwned();
+    try std.testing.expect(engine.imprintAsk(queued));
+    try std.testing.expect(engine.withdrawImprint(queued));
+    try std.testing.expect(queued.canceled());
+    try std.testing.expectEqual(@as(u8, 1), queued.owners.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), host.disk.touches.items.len);
+    const taken = try gpa.create(api.ImprintAsk);
+    taken.* = .{ .op = .touch, .owner = gpa };
+    defer taken.releaseOwned();
+    taken.retainOwned();
+    try std.testing.expect(engine.imprintAsk(taken));
+    host.lock();
+    var touches = host.disk.takeTouches();
+    host.unlock();
+    defer touches.deinit(gpa);
+    try std.testing.expect(!engine.withdrawImprint(taken));
+    try std.testing.expect(taken.canceled());
+    try std.testing.expectEqual(@as(u8, 2), taken.owners.load(.acquire));
+    host.lock();
+    const requeued = host.disk.pushTouch(gpa, taken);
+    host.unlock();
+    try std.testing.expect(!requeued);
+    try std.testing.expectEqual(@as(?bool, false), taken.answerTouch(&store));
+    try std.testing.expectEqual(@as(u8, 1), taken.owners.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), host.disk.touches.items.len);
+}
+
 fn prompt(n: usize) [700]u32 {
     var p: [700]u32 = undefined;
     for (&p, 0..) |*t, i| t.* = @intCast((i * 7919 + n) % 997);
@@ -340,4 +386,212 @@ test "spill age idle: actual idle turns expire with no writer work or imprint as
         if (!disabled) host.unlock();
         try std.testing.expect(!disabled);
     }
+}
+
+test "cache touch: a lane host without a prompt cache refuses the touch ask" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    var ask: api.ImprintAsk = .{ .op = .touch, .ticket = @splat(0x11) };
+    try std.testing.expect(!host.engine().imprintAsk(&ask));
+}
+
+test "lane host idle: weight release and buffer reclaim wait for async SSD writes to drain" {
+    const activity = @import("lane_activity.zig");
+    const reclaim = @import("lane_idle_reclaim.zig");
+    const Hold = @import("rows_async_fixture.zig").Gate;
+    const gpa = std.testing.allocator;
+    const tmp = if (platform.c.getenv("TMPDIR")) |p| std.mem.span(p) else ".";
+    const root = try std.fmt.allocPrint(gpa, "{s}/tf-lane-idle-ssd-{d}", .{ tmp, platform.c.getpid() });
+    defer gpa.free(root);
+    defer rmTree(root);
+    var cfg = try lanes.Config.init(gpa, .{}, 2, 0);
+    defer cfg.deinit(gpa);
+    var fake: lanes.fake.Fake = .{ .gpa = gpa };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, fake.backend(), clock.clock());
+    defer core.deinit();
+    var tokens: [600]u32 = undefined;
+    for (&tokens, 0..) |*tok, i| tok.* = @intCast(i + 1);
+    var image: @import("rows_fake.zig").Fake = .{ .gpa = gpa, .prompt = &tokens, .at = 300 };
+    const family = image.snapshots();
+    const disk = try pc.rows.Rows.open(gpa, family, .{ .root = root, .identity = 9, .cap = 1 << 30, .floor = 0, .daily = 1 << 30, .sync_writes = false, .lookahead = 1 });
+    defer disk.deinit();
+    var hold: Hold = .{ .hold_ns = 10 * std.time.ns_per_s };
+    defer hold.release.store(true, .release);
+    disk.file_io = hold.io();
+    var store = pc.Store.init(gpa, family, .{ .lookahead = 1, .min_gap = 1, .min_prompt = 0 }, 1 << 20);
+    defer store.deinit();
+    store.disk = disk;
+    try std.testing.expect(store.keep(&tokens, 300, null, &.{}, &.{}));
+    const Counters = struct {
+        weight_idle: usize = 0,
+        reclaims: usize = 0,
+        fn restore(_: *anyopaque) !void {}
+        fn weightIdle(ctx: *anyopaque) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.weight_idle += 1;
+        }
+        fn reclaimBuf(ctx: *anyopaque, _: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.reclaims += 1;
+        }
+    };
+    var counters: Counters = .{};
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    host.cache = &store;
+    host.weight_release = .{ .ctx = &counters, .restore = Counters.restore, .idle = Counters.weightIdle };
+    host.idle_reclaim = .{ .ctx = &counters, .reclaim = Counters.reclaimBuf, .since = 0 };
+    var scope: activity.Work = .{ .backend = .{ .activity = null }, .sentinel = .{ .activity = null } };
+    // Queued save runs lane_host_rows.idle before weight_release.idle.
+    try std.testing.expect(pc.rows.write.ready(disk));
+    host.lock();
+    const stepped = activity.idleRows(&host, &scope);
+    if (!stepped) host.unlock();
+    try std.testing.expect(stepped);
+    try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    while (disk.sliced.active != null) {
+        host.lock();
+        const more = activity.idleRows(&host, &scope);
+        if (!more) host.unlock();
+        try std.testing.expect(more);
+        try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    }
+    try Hold.wait(&hold.entered);
+    try std.testing.expect(pc.rows.write.pending(disk));
+    try std.testing.expect(!pc.rows.write.ready(disk));
+    try std.testing.expect(activity.hasPendingDiskWrites(&host));
+    host.lock();
+    try std.testing.expect(!activity.idleRows(&host, &scope));
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    try std.testing.expectEqual(@as(usize, 0), counters.reclaims);
+    try std.testing.expect(host.idle_reclaim.?.since == null);
+    hold.release.store(true, .release);
+    try waits.published(disk);
+    try std.testing.expect(!pc.rows.write.pending(disk));
+    try std.testing.expect(!activity.hasPendingDiskWrites(&host));
+    host.lock();
+    try std.testing.expect(!activity.idleRows(&host, &scope));
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 1), counters.weight_idle);
+    try std.testing.expect(host.idle_reclaim.?.since != null);
+    const start = host.idle_reclaim.?.since.?;
+    host.idle_reclaim.?.poll(start + reclaim.grace_ns, false);
+    try std.testing.expectEqual(@as(usize, 2), counters.reclaims);
+}
+
+test "lane host idle: eviction spill and live imprint writes hold weight release and buffer reclaim" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const activity = @import("lane_activity.zig");
+    const reclaim = @import("lane_idle_reclaim.zig");
+    const imprint_mod = @import("prompt_imprint.zig");
+    const gpa = std.testing.allocator;
+    const tmp = if (platform.c.getenv("TMPDIR")) |p| std.mem.span(p) else ".";
+    const root = try std.fmt.allocPrint(gpa, "{s}/tf-lane-idle-spill-{d}", .{ tmp, platform.c.getpid() });
+    defer gpa.free(root);
+    defer rmTree(root);
+    const imp_root = try std.fmt.allocPrint(gpa, "{s}/tf-lane-idle-imprint-{d}", .{ tmp, platform.c.getpid() });
+    defer gpa.free(imp_root);
+    defer rmTree(imp_root);
+    var cfg = try lanes.Config.init(gpa, .{}, 1, 0);
+    defer cfg.deinit(gpa);
+    var fake: lanes.fake.Fake = .{ .gpa = gpa };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, fake.backend(), clock.clock());
+    defer core.deinit();
+    var image: @import("rows_fake.zig").Fake = .{ .gpa = gpa };
+    const family = image.snapshots();
+    var store = pc.Store.init(gpa, family, .{ .lookahead = 1, .min_gap = 1, .min_prompt = 0 }, 1 << 20);
+    const disk = try pc.rows.attach(gpa, &store, .{ .root = root, .identity = 11, .cap = 1 << 24, .floor = 0, .daily = 1 << 24, .lookahead = 1, .spill = .evicted, .eviction = .{} });
+    defer disk.deinit();
+    defer store.deinit();
+    const ev = disk.eviction.?;
+    const end = pc.rows.write.nowNs() + 5 * std.time.ns_per_s;
+    while (!ev.initialized.load(.acquire) and pc.rows.write.nowNs() < end) pc.rows.write.io.nap();
+    try std.testing.expect(ev.initialized.load(.acquire));
+    var im = try imprint_mod.Imprint.open(gpa, imp_root, 12, 1 << 20);
+    defer im.deinit();
+    store.imprint = &im;
+    defer store.imprint = null;
+    const Counters = struct {
+        weight_idle: usize = 0,
+        reclaims: usize = 0,
+        fn restore(_: *anyopaque) !void {}
+        fn weightIdle(ctx: *anyopaque) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.weight_idle += 1;
+        }
+        fn reclaimBuf(ctx: *anyopaque, _: bool) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.reclaims += 1;
+        }
+    };
+    var counters: Counters = .{};
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 1 });
+    host.cache = &store;
+    host.weight_release = .{ .ctx = &counters, .restore = Counters.restore, .idle = Counters.weightIdle };
+    host.idle_reclaim = .{ .ctx = &counters, .reclaim = Counters.reclaimBuf, .since = 0 };
+    // Staged eviction-spill write holds both weight release and buffer reclaim.
+    try std.testing.expect(ev.reserve(64));
+    try std.testing.expect(activity.hasPendingDiskWrites(&host));
+    host.lock();
+    _ = activity.idle(&host);
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    try std.testing.expect(host.idle_reclaim.?.since == null);
+    ev.release(64);
+    // In-flight eviction-spill read holds both weight release and buffer reclaim.
+    while (!ev.mutex.tryLock()) std.Thread.yield() catch {};
+    ev.flight = @splat(0xab);
+    ev.mutex.unlock();
+    host.idle_reclaim.?.since = 0;
+    try std.testing.expect(activity.hasPendingDiskWrites(&host));
+    host.lock();
+    _ = activity.idle(&host);
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    try std.testing.expect(host.idle_reclaim.?.since == null);
+    while (!ev.mutex.tryLock()) std.Thread.yield() catch {};
+    ev.flight = null;
+    ev.mutex.unlock();
+    // Live writer activity holds both releases even before the journal exists.
+    im.live_writers.store(1, .release);
+    host.idle_reclaim.?.since = 0;
+    try std.testing.expect(activity.hasPendingDiskWrites(&host));
+    host.lock();
+    _ = activity.idle(&host);
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 0), counters.weight_idle);
+    try std.testing.expect(host.idle_reclaim.?.since == null);
+    // Simulate an interrupted write: the writer drains but leaves its recovery journal.
+    try im.beginWrite(99);
+    im.live_writers.store(0, .release);
+    try std.testing.expectEqual(@as(?u64, 99), try im.pendingWrite());
+    try std.testing.expect(!activity.hasPendingDiskWrites(&host));
+    host.lock();
+    _ = activity.idle(&host);
+    reclaim.step(&host);
+    host.unlock();
+    try std.testing.expectEqual(@as(usize, 1), counters.weight_idle);
+    try std.testing.expect(host.idle_reclaim.?.since != null);
+    host.idle_reclaim.?.poll(host.idle_reclaim.?.since.? + reclaim.grace_ns, false);
+    try std.testing.expectEqual(@as(usize, 2), counters.reclaims);
+}
+
+test {
+    _ = @import("lane_host_rows_spill_test.zig");
 }

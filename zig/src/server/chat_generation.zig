@@ -85,6 +85,7 @@ pub const Generation = struct {
     deadline_ns: ?i96 = null, // "deadline_s": when the server ends the reply itself
     deadline_hit: bool = false, // it did: the engine was cancelled there; what it gave before its end still lands
     message_starts: []const u32 = &.{}, // exact rendered offsets, independent of stepped prefill
+    budget: ?@import("think_recut.zig").Budget = null, // the request's thinking budget, which forces a close
 
     fn eos(g: *const Generation, t: u32) bool {
         return g.grammar.ends(g.ignore_eos, g.ends, t);
@@ -198,7 +199,7 @@ pub const Generation = struct {
         }
         // the answer only, so a call the reasoning mentions is not made
         answer = try tool_mistral.rewrite(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, answer, g.tools, false), g.tools, false), g.tools, false);
-        const shown = if (g.calls != null) try reply_text.hideInto(g.a, &g.hidden, answer, false, true, reply_text.openersOf(g.srv.markers)) else answer;
+        const shown = if (g.calls != null) try reply_text.hideInto(g.a, &g.hidden, answer[0..@import("tool_mistral_bare.zig").pendingStart(answer, g.tools)], false, true, reply_text.openersOf(g.srv.markers)) else answer;
         const vis = reply_text.heldBack(if (g.srv.info.capability(.reasoning)) reply_text.streamingVisible(shown) else shown, g.calls != null);
         const copied = @intFromPtr(vis.ptr) >= @intFromPtr(g.hidden.items.ptr) and @intFromPtr(vis.ptr) <= @intFromPtr(g.hidden.items.ptr) + g.hidden.items.len;
         const delta = g.streamed.after(vis, !copied);
@@ -367,10 +368,7 @@ pub const Generation = struct {
         const native: ?@import("native_reply.zig").Result = if (g.srv.text.vtable.format == .kimi) try @import("chat_kimi.zig").read(g, content_tokens, true) else if (inkling) try @import("chat_inkling2.zig").read(g, content_tokens, true) else null;
         const raw_visible = g.stops.visible(raw, false);
         const visible = if (native) |n| n.content else try @import("tool_minimax.zig").dsml(a, raw_visible, g.tools);
-        const close_at: ?reply_text.Close = if (native == null and g.thinking)
-            try @import("tool_minimax.zig").closeAfterRewrite(a, raw_visible, g.tools, try reply_text.closeWhere(a, reply_text.decodeText, g.srv.text, content_tokens, g.srv.close_id, 0))
-        else
-            null;
+        const recut, const close_at = try @import("think_recut.zig").closeAt(g, a, native == null, content_tokens, raw_visible);
         const call_tail = answerTail(visible, g.srv.markers, close_at);
         // closed before the think split, so a call ending an unclosed think block is the answer
         const close = if (native != null) "" else try g.closeCall(call_tail);
@@ -385,7 +383,8 @@ pub const Generation = struct {
         } else if (read) {
             const split = if (g.recipient) |*r| try r.split(a, text, if (std.mem.eql(u8, reason, "length")) .cut else if (g.stops.matched(raw) != null) .stopped else .ended) else try reply_text.splitThinkingAt(a, text, true, g.srv.markers, close_at.?, null);
             unclosed_tools = split.unclosed_tools;
-            const r = if (unclosed_tools) split.reasoning else reply_text.pyStrip(split.reasoning);
+            const thought = if (recut) |c| try c.reasoning(a, text, split.reasoning, g.srv.markers.close) else split.reasoning;
+            const r = if (unclosed_tools) thought else reply_text.pyStrip(thought);
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
         } else if (g.srv.info.capability(.reasoning)) {
@@ -400,6 +399,7 @@ pub const Generation = struct {
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
         }
+        if (native == null and g.tools.len > 0 and std.mem.eql(u8, reason, "length") and @import("tool_dsml.zig").bareOpener(content)) content = "";
         // Recover unclosed-think EOS text as content only with requested reasoning, no tools and no grammar.
         const recovered = g.recover and g.thinking and reasons and reasoning != null and
             reply_text.pyStrip(content).len == 0 and
@@ -424,7 +424,7 @@ pub const Generation = struct {
             if (g.calls) |*c| {
                 // the streamer reads the closers as markup the model wrote, so the call ends with the same deltas
                 var out: std.ArrayList(Value) = .empty;
-                const final_text = if (read) content else text;
+                const final_text = if (read or c.streamed) content else text;
                 if (std.mem.eql(u8, reason, "length")) {
                     try c.finishCut(final_text, &out);
                 } else if (close.len > 0 or c.streamed or g.recipient != null) {
@@ -533,8 +533,9 @@ pub const Generation = struct {
             .finish_reason = reason,
             .prompt_tokens = prompt_len,
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
+            .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
-            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else reply_text.reasoningCount(g.collected.items, think_end),
+            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },

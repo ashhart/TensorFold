@@ -138,6 +138,7 @@ test "serve lanes: replies through LaneHost over the twin, concurrent == solo ==
     const s = try serve_lanes.Served.open(gpa, io, try TwinModel.open(4), ".", null);
     defer serve_lanes.Served.close(s);
     const e = s.engine();
+    try t.expect(e.info().structures);
     var drafted: u64 = 0;
     var plain_drafted: u64 = 0;
     var solo: [prompts.len][]u32 = undefined;

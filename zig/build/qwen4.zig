@@ -42,12 +42,21 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const qsa_parts_step = b.step("test-qwen4-qsa-parts-contract-host", "The Vulkan Qwen4 QSA PARTS barrier batching and arithmetic order, pinned to the shader source");
     qsa_parts_step.dependOn(&b.addRunArtifact(qsa_parts_contract).step);
     parent.dependOn(qsa_parts_step);
+    const split = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_split.zig"), .target = b.graph.host }) });
+    b.step("test-weight-only-split-host", "Small-row split planner dimensions, partial bounds and ragged widths").dependOn(&b.addRunArtifact(split).step);
+    const qualification = b.createModule(.{ .root_source_file = b.path("zig/qwen4_small_row_host.zig"), .target = b.graph.host, .link_libc = true });
+    b.step("test-qwen4-small-row-host", "Production NAX loader and strict block byte qualification without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qualification })).step);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    qualification.addImport("core", core);
+    const off = b.createModule(.{ .root_source_file = b.path("zig/weight_only_metal_off_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+    b.step("test-weight-only-metal-off-host", "Production default constructors and dispatch traces against frozen main without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = off })).step);
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    // Admission tests read routed fixtures through the family's n-gram and graph modules.
+    for ([_]*std.Build.Module{ qualification, off }) |root| for ([_][]const u8{ "hybrid_graph", "hybrid_ngram" }) |name| root.addImport(name, family.import_table.get(name).?);
     b.step("test-qwen4-stream-capacity-host", "Qwen4 64-stream bounds, packing and host parity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 64 streams:"} })).step);
     b.step("test-qwen4-scratch-host", "CUDA scratch lifetimes, alias controls and TFQ reservation savings")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 scratch lifetime:"} })).step);
@@ -154,12 +163,15 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-prompt-state-host", "Single-frame CUDA prompt owners, exact history suffixes and verified-mode guards").dependOn(&prompt_state_run.step);
     step.dependOn(&prompt_state_run.step);
     const idle_release = b.step("test-metal-idle-buffer-release-host", "Drained Metal scratch and idle slots, exact restore and retained snapshots");
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Metal idle release:"} })).step);
+    const idle_filters: []const []const u8 = &.{"Metal idle release:"};
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = idle_filters })).step);
     const idle_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_idle_reclaim.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_core })).step);
+    idle_core.addImport("lanes", core.import_table.get("lanes").?);
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_core, .filters = idle_filters })).step);
     const idle_native = b.createModule(.{ .root_source_file = b.path("zig/src/metal_idle_buffers_host_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    idle_native.addImport("lanes", core.import_table.get("lanes").?);
     idle_native.addImport("metal", b.createModule(.{ .root_source_file = b.path("zig/src/metal/idle_buffers_fixture.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }));
-    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_native })).step);
+    idle_release.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = idle_native, .filters = idle_filters })).step);
     @import("qwen4_dflash2_noise_host.zig").wire(b, core, step);
     step.dependOn(&refusal_run.step);
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -187,7 +199,23 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
+    const utq_overlap_step = b.step("test-qwen4-utq-overlap-host", "UTQ routed overlap unwind across 512-borrow command-buffer rollover");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |opt| {
+        const utq_overlap = b.createModule(.{ .root_source_file = b.path("zig/qwen4_utq_overlap_host.zig"), .target = b.graph.host, .optimize = opt });
+        utq_overlap_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = utq_overlap, .filters = &.{"Qwen4 UTQ overlap:"} })).step);
+    }
+    step.dependOn(utq_overlap_step);
+    parent.dependOn(utq_overlap_step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
+    const policy_debug = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/ane_policy.zig"), .target = b.graph.host, .optimize = .Debug });
+    b.top_level_steps.get("test-qwen4-ane-host").?.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = policy_debug })).step);
+    if (b.graph.host.result.os.tag == .linux) {
+        const step_ane = b.top_level_steps.get("test-qwen4-ane-host").?;
+        for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+            const share = b.createModule(.{ .root_source_file = b.path("zig/src/metal/ane_share.zig"), .target = b.graph.host, .optimize = mode });
+            step_ane.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = share, .filters = &.{ "ane share stream policy:", "ane share: delayed", "ane share: shutdown" } })).step);
+        }
+    }
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
     const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation");

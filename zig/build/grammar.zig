@@ -56,7 +56,19 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, dir: ?[]const u8, 
     }
     const walk = @import("server.zig").plain(b, "zig/src/server/tool_grammar_xgrammar_test.zig", b.graph.host, .debug, lanes);
     walk.addOptions("grammar_library", options);
-    tools.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = walk })).step);
+    tools.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = walk, .filters = &.{
+        "tool_grammar_xgrammar_test.",
+        "recipient_grammar_xgrammar_test.",
+        "structural_tag_xgrammar_test.",
+        "tool_grammar.",
+        "tool_grammar_hy4.",
+        "tool_grammar_hy4_test.",
+        "tool_grammar_auto_test.",
+        "tool_grammar_deepseek_test.",
+        "tool_grammar_atem.",
+        "tool_grammar_inkling.",
+        "hf_hy4.",
+    } })).step);
 }
 
 fn installNative(b: *std.Build, lib: *std.Build.Step.Compile) *std.Build.Step.InstallArtifact {

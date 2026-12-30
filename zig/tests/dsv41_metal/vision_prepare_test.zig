@@ -39,3 +39,93 @@ test "check: a degenerate vision config is refused by a named error" {
         try std.testing.expectError(error.TooFewTokens, vprep.prepare(std.testing.io, a, png, b, .{}));
     }
 }
+
+const video = @import("dsv41_metal").video_prepare;
+const api = @import("dsv41_metal").host.api;
+
+const Borrowed = struct {
+    reverse: bool = false,
+    padding: u8 = 123,
+    invalid: bool = false,
+    got: usize = 0,
+
+    fn source(b: *Borrowed, times: []const f64) api.VideoSource {
+        return .{ .frames = times.len, .rate_num = 0, .rate_den = 0, .times = times, .width = 28, .height = 28, .ctx = b, .decode = decode };
+    }
+
+    fn decode(ctx: *anyopaque, indices: []const u32, sink: api.FrameSink) anyerror!void {
+        const b: *Borrowed = @ptrCast(@alignCast(ctx));
+        var rgb: [28 * 95]u8 = undefined;
+        for (indices, 0..) |index, k| {
+            b.got += 1;
+            const colour: u8 = @intCast(if (b.reverse) 255 - index else index);
+            for (0..28) |y| {
+                @memset(rgb[y * 95 ..][0..84], colour);
+                @memset(rgb[y * 95 + 84 ..][0..11], b.padding + @as(u8, @intCast(k)));
+            }
+            const extent: usize = 27 * 95 + 84; // No padding after the last visible row is required.
+            try sink.take(sink.ctx, k, rgb[0 .. extent - @intFromBool(b.invalid)], 28, 28, 95);
+        }
+        @memset(&rgb, 0);
+    }
+};
+
+test "prepare video: bounded uniform frames have image patches and content identities, not the decoder buffer" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: vision.Config = .{ .min_pixels = 0 };
+    var b: Borrowed = .{};
+    var clock: [121]f64 = undefined;
+    for (&clock, 0..) |*time, i| time.* = @as(f64, @floatFromInt(i)) / 24;
+    const p = try video.prepare(a, b.source(&clock), 160, 256, cfg);
+    try std.testing.expectEqual(@as(usize, 16), p.groups.len);
+    try std.testing.expectEqual(@as(f64, 0), p.times[0]);
+    try std.testing.expectEqual(@as(f64, 5), p.times[15]);
+    var sum: u32 = 0;
+    for (p.groups, p.times, 0..) |g, at, i| {
+        sum += g.tokens;
+        if (i > 0) try std.testing.expect(at - p.times[i - 1] >= 0.25);
+        try std.testing.expectEqual(@as(u32, 2), g.gh);
+        try std.testing.expectEqual(@as(u32, 2), g.gw);
+    }
+    try std.testing.expect(sum <= 160);
+    const png = try vprep.solidPng(a, 28, 28, @splat(0));
+    const still = try vprep.prepare(std.testing.io, a, png, 10, cfg);
+    try std.testing.expectEqualSlices(f32, still.pixels, p.groups[0].pixels);
+    try std.testing.expectEqual(@as(f32, -1), p.groups[0].pixels[0]);
+    try std.testing.expect(p.groups[15].pixels[0] > p.groups[0].pixels[0]);
+    b.padding = 10;
+    const same = try video.prepare(a, b.source(&clock), 160, 256, cfg);
+    try std.testing.expectEqual(p.groups[0].hash, same.groups[0].hash);
+    b.reverse = true;
+    const other = try video.prepare(a, b.source(&clock), 160, 256, cfg);
+    try std.testing.expectEqualSlices(f64, p.times, other.times);
+    try std.testing.expect(p.groups[0].hash != other.groups[0].hash);
+    try std.testing.expectEqualStrings("\nFrame at 5.000 seconds: ", p.labels[15]);
+}
+
+test "prepare video: short and slow clips yield distinct available frames; truncated RGB and excessive work are refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: vision.Config = .{ .min_pixels = 0 };
+    var b: Borrowed = .{};
+    try std.testing.expectEqual(@as(usize, 1), (try video.prepare(a, b.source(&.{0}), 16, 16, cfg)).groups.len);
+    const slow = try video.prepare(a, b.source(&.{ 0, 1, 2 }), 16, 16, cfg);
+    try std.testing.expectEqualSlices(f64, &.{ 0, 1, 2 }, slow.times);
+    const seen = b.got;
+    try std.testing.expectError(error.VideoWorkLimit, video.prepare(a, b.source(&(@as([601]f64, @splat(0)))), 64, 16, cfg));
+    try std.testing.expectEqual(seen, b.got);
+    const uneven = [_]f64{ 0, 0.5, 1, 3.5, 4, 4.5 };
+    const clip = try video.prepare(a, b.source(&uneven), 64, 16, cfg);
+    try std.testing.expectEqualSlices(f64, &uneven, clip.times);
+    try std.testing.expectEqualStrings("\nFrame at 3.500 seconds: ", clip.labels[3]);
+    const sparse = try video.prepare(a, b.source(&uneven), 64, 4, cfg);
+    try std.testing.expectEqualSlices(f64, &.{ 0, 1, 3.5, 4.5 }, sparse.times);
+    const decoded = b.got;
+    try std.testing.expectError(error.VideoTiming, video.prepare(a, b.source(&.{ 0, 1, 0.5 }), 64, 16, cfg));
+    try std.testing.expectEqual(decoded, b.got);
+    b.invalid = true;
+    try std.testing.expectError(error.BadVideo, video.prepare(a, b.source(&.{0}), 16, 16, cfg));
+}

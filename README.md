@@ -27,16 +27,16 @@ Go from zero to a running local model wired into your coding agent in two steps.
 brew install ashhart/tensorfold/tensorfold
 ```
 
-**macOS & Linux (signature-verifying installer for the v1.5.0 release archive + `PATH` setup):**
+**macOS & Linux (signature-verifying installer for the v1.5.1 release archive + `PATH` setup):**
 
 ```sh
-V=1.5.0
+V=1.5.1
 curl -fsSLO "https://raw.githubusercontent.com/ashhart/TensorFold/v$V/packaging/install.sh"
 sh install.sh --version "$V" --modify-path
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer checks the Ed25519 signature on the [v1.5.0 release](https://github.com/ashhart/TensorFold/releases/tag/v1.5.0) `.sha256` file against the TensorFold release key, then the archive's SHA-256, before it extracts anything. The Ed25519 signature is the integrity control: a `.sha256` file downloaded beside the archive (`shasum -c` alone) only detects a damaged download, not a replaced one.
+The installer checks the Ed25519 signature on the [v1.5.1 release](https://github.com/ashhart/TensorFold/releases/tag/v1.5.1) `.sha256` file against the TensorFold release key, then the archive's SHA-256, before it extracts anything. The Ed25519 signature is the integrity control: a `.sha256` file downloaded beside the archive (`shasum -c` alone) only detects a damaged download, not a replaced one.
 
 `--modify-path` adds the install directory to your shell profile so future shells find `tensorfold`; leave it out to edit `~/.zshrc` or `~/.bashrc` yourself.
 
@@ -98,6 +98,7 @@ for curl requests, persistent serving details, and build-from-source options.
 - [Claude Code](docs/claude-code.md): point it at a local server, name its model, and keep its prompt prefix cacheable.
 - [Evaluating TensorFold](docs/evaluating.md), [reproducible benchmarks (`tensorfold bench`)](docs/benchmarks/README.md), and [community benchmarks](docs/community-benchmarks.md).
 - [Usable memory profiles](docs/memory-profiling.md): how to record applied budgets, context, cache state and process peaks.
+- [Agent-state proof suite](docs/agent-state-proof.md): reproducible cross-process freeze/thaw, 8-way fork, and signed receipt-chain verification.
 - [Contributing](CONTRIBUTING.md): ATC and agents, builds, tests and the exactness and performance gates.
 - [Changes](CHANGELOG.md), [1.0.0 release notes](docs/release-notes-1.0.0.md) and [the Zig engine preview](docs/zig-preview.md).
 - TensorFold is Apache-2.0: [LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [SECURITY.md](SECURITY.md).

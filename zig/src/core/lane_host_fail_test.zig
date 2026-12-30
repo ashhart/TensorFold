@@ -11,6 +11,9 @@ const Box = struct {
     message: []const u8 = "",
     tokens: usize = 0,
     finishes: usize = 0,
+    engine: ?api.Engine = null, // read inside the finished event
+    status: api.Status = .{},
+    contexts: [4]u32 = undefined,
     fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
         const b: *@This() = @ptrCast(@alignCast(ctx));
         b.mutex.lockUncancelable(std.testing.io);
@@ -18,6 +21,7 @@ const Box = struct {
         switch (e.*) {
             .tokens => |t| b.tokens += t.len,
             .finished => |f| {
+                if (b.engine) |x| x.status(&b.status, &b.contexts);
                 b.finishes += 1;
                 b.done = f.reason;
                 b.message = f.message;
@@ -222,7 +226,7 @@ test "a round that fails while another prompt is mid-fill strands no one: the fi
     const decoder: api.Request = .{ .prompt = &.{ 2, 7, 1, 8 }, .max_tokens = 48, .drafts = false };
     const filler: api.Request = .{ .prompt = &long_prompt, .max_tokens = 2, .drafts = false };
     const engine = host.engine();
-    var held: Box = .{};
+    var held: Box = .{ .engine = engine };
     var mid: Box = .{};
     try engine.submit(1, &decoder, .{ .ctx = &held, .event = Box.event });
     try engine.submit(2, &filler, .{ .ctx = &mid, .event = Box.event });
@@ -232,6 +236,12 @@ test "a round that fails while another prompt is mid-fill strands no one: the fi
     // the decoding stream takes the failed round's error; the prompt still filling is outside the round
     try std.testing.expectEqual(Reason.failed, held.wait());
     try std.testing.expectEqualStrings("GpuFailed", held.message);
+    try std.testing.expectEqual(@as(u32, 1), held.status.running); // its event counts the prompt still filling
+    try std.testing.expectEqual(@as(u32, 1), held.status.prefilling);
+    try std.testing.expectEqual(@as(u32, 0), held.status.decoding);
+    try std.testing.expectEqual(@as(usize, 1), held.status.streams); // its own tokens are gone from both
+    try std.testing.expectEqual(@as(u64, 0), held.status.generation_tokens);
+    try std.testing.expect(held.status.fill_run != 0);
     // the mid-fill prompt keeps its place in the filling list, so its next chunks still run
     try std.testing.expectEqual(@as(?Reason, .length), mid.waitFor(5000));
     // the lane the failure freed admits a later request, which runs to its length

@@ -62,6 +62,7 @@ pub const Slot = struct {
     value: u64 = 0,
     open: bool = false,
     serial: bool = false,
+    held: bool = false, // barriers wait: the dispatches being encoded are independent
     blit: bool = false,
     dirty: bool = false,
     pages: [max_pages]?Page = @splat(null),
@@ -83,8 +84,7 @@ pub const Slot = struct {
         objc.msg(void, e, "setArgumentTable:", .{s.table});
         objc.msg(void, e, "barrierAfterQueueStages:beforeStages:visibilityOptions:", .{ queue_stages, queue_stages, flush_device });
         s.serial = serial;
-        s.blit = false;
-        s.dirty = false;
+        s.held, s.blit, s.dirty = .{ false, false, false };
         if (s.q.timeline) |t| t.started(e);
         return e;
     }
@@ -141,26 +141,26 @@ pub const Slot = struct {
 
     /// Later commands of this encoder see every write before it; with nothing since the last one it does nothing.
     pub fn barrier(s: *Slot, e: Id) void {
-        if (!s.dirty) return;
+        s.barrierWith(objc, e);
+    }
+    pub fn barrierWith(s: *Slot, comptime runtime: type, e: Id) void {
+        if (!s.dirty or s.held) return;
         s.dirty = false;
         const st = if (s.blit) stage_blit else stage_dispatch;
-        objc.msg(void, e, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", .{ st, st, flush_device });
-        if (s.q.timeline) |t| t.stage(e);
+        runtime.msg(void, e, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", .{ st, st, flush_device });
+        if (comptime runtime == objc) if (s.q.timeline) |t| t.stage(e);
     }
-
     pub fn copy(s: *Slot, e: Id, from: Id, from_offset: usize, to: Id, to_offset: usize, size: usize) void {
         _ = s.q.address(from);
         _ = s.q.address(to);
         objc.msg(void, e, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", .{ from, from_offset, to, to_offset, size });
         s.dispatched(e);
     }
-
     pub fn fill(s: *Slot, e: Id, buffer: Id, offset: usize, size: usize, value: u8) void {
         _ = s.q.address(buffer);
         objc.msg(void, e, "fillBuffer:range:value:", .{ buffer, types.Range{ .location = offset, .length = size }, value });
         s.dispatched(e);
     }
-
     pub fn ending(s: *Slot, e: Id) void {
         if (s.q.timeline) |t| if (s.dirty) t.ended(e);
     }

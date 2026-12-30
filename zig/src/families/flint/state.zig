@@ -1,5 +1,4 @@
 //! A stream's caches (sliding layers: a ring; full layers: every position), and a window's scratch.
-const std = @import("std");
 const mtl = @import("metal");
 const cfg = @import("config.zig");
 
@@ -12,19 +11,19 @@ pub const prompt_rows = 2048;
 
 /// Ring slots of a sliding layer: its window and one more prompt chunk, to a multiple of 64 (no key block wraps).
 pub fn slidingRing(c: *const cfg.Config) usize {
-    return std.mem.alignForward(usize, c.window + prompt_rows, 64);
+    return mtl.kv_cache.alignedSlots(c.window + prompt_rows, 64);
 }
 
 /// Slots of a full layer for `capacity` positions: whole 64-key blocks, so a block's reads stay in the layer.
 pub fn fullSlots(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, 64);
+    return mtl.kv_cache.alignedSlots(capacity, 64);
 }
 
 /// Keys a decode attention block takes: a run of positions, at the same absolute place for every row.
 pub const sliding_chunk = 16;
 /// A full layer's block for a stream of `capacity`: about 512 blocks at capacity, 32 to 512 keys each.
 pub fn fullChunk(capacity: usize) usize {
-    return std.math.clamp(std.math.ceilPowerOfTwo(usize, std.math.divCeil(usize, capacity, 512) catch unreachable) catch 512, 32, 512);
+    return mtl.kv_cache.decodeChunk(capacity, 512, 32, 512);
 }
 /// Partials a decode row's head holds at most: a full layer's blocks at capacity (or a sliding window's), and more.
 pub const max_blocks = 544;
@@ -49,9 +48,7 @@ pub const Cache = struct {
     tap_rows: u32 = 0,
 
     pub fn setResident(self: *Cache, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| mtl.resident.fields.apply(self, f, false);
-        self.follow = hook;
-        if (hook) |f| mtl.resident.fields.apply(self, f, true);
+        mtl.kv_cache.setResident(self, hook);
     }
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize) !Cache {
@@ -61,9 +58,9 @@ pub const Cache = struct {
             out.layer_at[i] = kv;
             kv += (if (l.kind == .sliding) slidingRing(c) else fullSlots(capacity)) * c.kvWidth() * 2 * 2;
         }
-        out.kv = try device.buffer(@max(kv, 16), mtl.ResourceOptions.private);
-        errdefer out.kv.deinit();
-        out.logits = try device.buffer(@as(usize, c.vocab) * 2, mtl.ResourceOptions.shared);
+        const pair = try mtl.kv_cache.allocKvLogits(device, kv, @as(usize, c.vocab) * 2);
+        out.kv = pair.kv;
+        out.logits = pair.logits;
         return out;
     }
 
@@ -118,9 +115,7 @@ fn sizes(c: *const cfg.Config, rows: usize) [fields.len]usize {
 
 /// Bytes a Scratch for `rows` rows holds, its router buffers included.
 pub fn scratchBytes(c: *const cfg.Config, rows: usize) usize {
-    var total: usize = 0;
-    for (sizes(c, rows)) |n| total += n;
-    return total;
+    return mtl.kv_cache.sumBytes(&sizes(c, rows));
 }
 
 pub const Scratch = struct {
@@ -153,20 +148,13 @@ pub const Scratch = struct {
 
     /// Buffers for `rows` rows at once (batch_rows for decode, prompt_rows for prompt chunks).
     pub fn init(device: mtl.Device, c: *const cfg.Config, rows: usize) !Scratch {
-        @setEvalBranchQuota(10000);
-        const sizes_ = sizes(c, rows);
         var s: Scratch = undefined;
-        var made: usize = 0;
-        errdefer inline for (fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
-        inline for (fields, 0..) |f, i| {
-            @field(s, f) = try device.buffer(sizes_[i], mtl.ResourceOptions.shared);
-            made += 1;
-        }
+        try mtl.kv_cache.initFields(&fields, &s, device, sizes(c, rows), mtl.ResourceOptions.shared);
         s.rows = rows;
         return s;
     }
 
     pub fn deinit(s: *Scratch) void {
-        inline for (fields) |f| @field(s, f).deinit();
+        mtl.kv_cache.deinitFields(&fields, s);
     }
 };

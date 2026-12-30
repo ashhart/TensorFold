@@ -82,10 +82,10 @@ def read(path):
     if meta.get("workload") == "fanout":
         if type(meta.get("rounds")) is not int or meta["rounds"] < 1:
             raise ValueError("Invalid rounds in setup")
-        names = {f"{i}-{s}" for i in range(meta["rounds"]) for s in "ab"}
-        expected = {f"{phase}-{q}" for phase in names for q in (17, 43, 75, 96)}
+        batches = {f"{i}-{server}": server for i in range(meta["rounds"]) for server in ("a", "b")}
+        expected = {f"{phase}-{q}": server for phase, server in batches.items() for q in (17, 43, 75, 96)}
         groups = [r for r in records if r["event"] == "group"]
-        if len(groups) != len(names) or {g.get("phase") for g in groups} != names:
+        if len(groups) != len(batches) or {g.get("phase") for g in groups} != batches.keys():
             raise ValueError("Missing batch results")
         for g in groups:
             if type(g.get("correct")) is not int or g["correct"] != 4 or not _pos_finite(g.get("seconds")):
@@ -99,12 +99,16 @@ def read(path):
     elif "rounds" in meta:
         if type(meta["rounds"]) is not int or meta["rounds"] < 1:
             raise ValueError("Invalid rounds in setup")
-        expected = {f"{i}-{name}-{kind}" for i in range(meta["rounds"])
+        expected = {f"{i}-{name}-{kind}": name for i in range(meta["rounds"])
                     for name in ("a", "b") for kind in ("first", "repeat")}
     else:
-        expected = {"first", "active", "contender", "protected", "restored", "changed", "after-recovery"}
-    if not replies or set(replies) != expected:
+        expected = {"first": "a", "active": "a", "contender": "b", "protected": "a",
+                    "restored": "a", "changed": "a", "after-recovery": "b"}
+    if replies.keys() != expected.keys():
         raise ValueError("Incomplete trial")
+    for phase, server in expected.items():
+        if replies[phase].get("server") != server:
+            raise ValueError(f"Expected server {server} in {phase}")
     if "workload" not in meta and "rounds" not in meta:
         if not _non_neg_finite(replies["active"].get("worst_gap")):
             raise ValueError("Invalid worst_gap in active")

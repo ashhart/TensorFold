@@ -54,14 +54,16 @@ else if (builtin.os.tag == .windows)
 else
     &.{"libtfvideo.so"};
 
-var lib: ?Fns = null;
+const DecoderLib = struct { base: Fns, bounded: ?BoundedFns };
+
+var lib: ?DecoderLib = null;
 var library: ?@import("sys").DynLib = null;
 var enc_fns: ?EncFns = null;
 var enc_missing = false;
 var lib_failed = false;
 var lib_mutex: std.atomic.Mutex = .unlocked;
 
-fn load() ?Fns {
+fn load() ?DecoderLib {
     while (!lib_mutex.tryLock()) std.atomic.spinLoopHint();
     defer lib_mutex.unlock();
     if (lib) |l| return l;
@@ -86,10 +88,11 @@ fn load() ?Fns {
             return null;
         };
     }
+    const loaded: DecoderLib = .{ .base = f, .bounded = BoundedFns.lookup(&dl) };
     lib_failed = false;
     library = dl;
-    lib = f;
-    return f;
+    lib = loaded;
+    return loaded;
 }
 
 /// The encoder's five symbols, resolved on first use: a library from before this slice lacks them, and says so.
@@ -114,11 +117,34 @@ fn encFns() EncError!EncFns {
 
 /// The FFmpeg release the loaded library was built against, or null when it can't be loaded.
 pub fn version() ?[]const u8 {
-    const f = load() orelse return null;
-    return std.mem.span(f.version());
+    const loaded = load() orelse return null;
+    return std.mem.span(loaded.base.version());
 }
 
-pub const Error = error{ NoLibrary, Invalid, NoStream, NoDecoder, OutOfMemory, Decode, Short, Stopped };
+pub const DecodeLimits = extern struct { side: u32, pixels: u32, packets: u32 };
+pub const sequence_limits: DecodeLimits = .{ .side = 1920, .pixels = 1920 * 1080, .packets = 1024 };
+const OpenBounded = *const fn ([*]const u8, usize, *const DecodeLimits, *?*anyopaque, *Info) callconv(.c) c_int;
+
+const Timestamps = *const fn (*anyopaque) callconv(.c) ?[*]const f64;
+const BoundedFns = struct {
+    open: OpenBounded,
+    timestamps: Timestamps,
+
+    fn lookup(dl: *@import("sys").DynLib) ?BoundedFns {
+        return .{
+            .open = dl.lookup(OpenBounded, "tf_video_open_bounded") orelse return null,
+            .timestamps = dl.lookup(Timestamps, "tf_video_timestamps") orelse return null,
+        };
+    }
+};
+
+/// Old runtime libraries keep their existing decoder, but cannot serve this opt-in bounded path.
+pub fn boundedAvailable() bool {
+    const loaded = load() orelse return false;
+    return loaded.bounded != null;
+}
+
+pub const Error = error{ NoLibrary, NoBoundedDecoder, Invalid, NoStream, NoDecoder, OutOfMemory, Decode, Short, Stopped, VideoWorkLimit, VideoTiming };
 
 fn err(rc: c_int) Error {
     return switch (rc) {
@@ -128,6 +154,8 @@ fn err(rc: c_int) Error {
         -5 => error.Decode,
         -6 => error.Short,
         -7 => error.Stopped,
+        -8 => error.VideoWorkLimit,
+        -9 => error.VideoTiming,
         else => error.Invalid,
     };
 }
@@ -137,14 +165,30 @@ pub const Video = struct {
     handle: *anyopaque,
     info: Info,
     fns: Fns,
+    times: []const f64 = &.{}, // borrowed from a bounded decoder until close
 
     pub fn open(bytes: []const u8) Error!Video {
-        const f = load() orelse return error.NoLibrary;
+        const f = (load() orelse return error.NoLibrary).base;
         var h: ?*anyopaque = null;
         var info: Info = undefined;
         const rc = f.open(bytes.ptr, bytes.len, &h, &info);
         if (rc != 0) return err(rc);
         return .{ .handle = h.?, .info = info, .fns = f };
+    }
+
+    pub fn openBounded(bytes: []const u8, limits: DecodeLimits) Error!Video {
+        const loaded = load() orelse return error.NoLibrary;
+        const f = loaded.base;
+        const bounded = loaded.bounded orelse return error.NoBoundedDecoder;
+        var h: ?*anyopaque = null;
+        var info: Info = undefined;
+        const rc = bounded.open(bytes.ptr, bytes.len, &limits, &h, &info);
+        if (rc != 0) return err(rc);
+        const handle = h orelse return error.Invalid;
+        errdefer f.close(handle);
+        if (info.frames <= 0 or info.frames > limits.packets) return error.VideoTiming;
+        const times = bounded.timestamps(handle) orelse return error.VideoTiming;
+        return .{ .handle = handle, .info = info, .fns = f, .times = times[0..@intCast(info.frames)] };
     }
 
     pub fn close(v: Video) void {
@@ -167,6 +211,10 @@ pub const Video = struct {
                 stride: c_int,
             ) callconv(.c) c_int {
                 const c: *Ctx = @ptrCast(@alignCast(p.?));
+                if (k < 0 or w <= 0 or h <= 0 or stride < @as(i64, w) * 3) {
+                    c.failure = error.Decode;
+                    return 1;
+                }
                 const n: usize = @as(usize, @intCast(stride)) * @as(usize, @intCast(h));
                 c.sink.take(@intCast(k), rgb[0..n], @intCast(w), @intCast(h), @intCast(stride)) catch |e| {
                     c.failure = e;

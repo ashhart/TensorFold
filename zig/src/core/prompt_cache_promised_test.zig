@@ -204,3 +204,55 @@ test "queued cache: trim idle pool storage and retry a snapshot once after alloc
         try t.expect(s.entries.items[0] == first);
     }
 }
+
+// Model a single whole backing allocation: a save can take more than its fresh estimate.
+const WholeBacking = struct {
+    spare: u64 = 1024,
+    charge: u64 = 0,
+
+    fn from(ptr: *anyopaque) *WholeBacking {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn bytes(_: *anyopaque, _: u32) u64 {
+        return 900;
+    }
+    fn save(ptr: *anyopaque, _: ?*anyopaque, _: u32) !pc.Saved {
+        const pool = from(ptr);
+        pool.charge = 100 + @max(pool.spare, 800);
+        pool.spare = 0;
+        return ptr;
+    }
+    fn charged(_: *anyopaque, saved: pc.Saved) u64 {
+        return from(saved).charge;
+    }
+    fn spareBytes(ptr: *anyopaque) u64 {
+        return from(ptr).spare;
+    }
+    fn trim(ptr: *anyopaque, room: u64) void {
+        const pool = from(ptr);
+        if (pool.spare > room) pool.spare = 0;
+    }
+    fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) !void {}
+    fn drop(_: *anyopaque, _: pc.Saved) void {}
+};
+
+test "queued cache: an empty store cannot spend promised room on oversized backing" {
+    const P = WholeBacking;
+    var pool: P = .{};
+    var s = pc.Store.init(a, .{ .ptr = &pool, .vtable = &.{
+        .bytes = P.bytes,
+        .save = P.save,
+        .charged = P.charged,
+        .spare = P.spareBytes,
+        .trim = P.trim,
+        .restore = P.restore,
+        .drop = P.drop,
+    } }, .{ .min_prompt = 0 }, 2000);
+    defer s.deinit();
+    const promised = 1100;
+    s.reservation_guard = .{ .ctx = &pool, .needed = none, .promised = .{ .bytes = promised } };
+    defer s.reservation_guard = null;
+    try std.testing.expect(s.keepBorn(&.{ 200, 201 }, 2, 2, null, &.{}, &.{}));
+    try std.testing.expectEqual(@as(u64, 900), s.held);
+    try std.testing.expectEqual(s.budget, s.held + s.spare() + promised);
+}

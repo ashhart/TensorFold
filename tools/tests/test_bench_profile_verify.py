@@ -321,6 +321,24 @@ class BundleTests(unittest.TestCase):
                 change(receipts)
                 self.refuses(receipts, needle)
 
+    def test_equal_solo_digests_cannot_hide_counts_above_max_tokens(self):
+        receipts = full_bundle()
+        for arm in ("stable_solo", "candidate_solo"):
+            receipts[arm][0]["evidence"][0]["tokens"] = 9  # both requests capped at 8
+        self.refuses(receipts, "stable rep 0 reports 9 tokens above max_tokens 8",
+                     "candidate rep 0 reports 9 tokens above max_tokens 8")
+
+    def test_solo_repetitions_may_stop_early_but_the_arms_must_agree(self):
+        receipts = full_bundle()
+        for arm in ("stable_solo", "candidate_solo"):
+            for row in receipts[arm]:
+                row["temperature"] = 1.0
+                row["evidence"].append({"complete": True, "tokens": 5, "token_sha256": sha((row["prompt"], 1235))})
+        verdict = verify_bundle(META, receipts)
+        self.assertTrue(verdict["passed"], verdict["failures"])
+        receipts["candidate_solo"][0]["evidence"][1]["tokens"] = 4
+        self.refuses(receipts, "rep 1: stable tokens 5 != candidate tokens 4")
+
     def test_a_swapped_solo_repetition_fails(self):
         def evidence(*digests):
             return [{"complete": True, "tokens": 8, "token_sha256": value} for value in digests]

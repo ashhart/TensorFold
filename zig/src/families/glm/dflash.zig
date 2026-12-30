@@ -309,9 +309,14 @@ pub const Drafter = struct {
         try block.pass(dr, e, S, rank0);
         tm = try dr.mark(e, .{ tm, 2 });
         if (rank0) {
-            const candidates = std.mem.sliceAsBytes(dr.cand[0..@import("dflash_candidates.zig").Layout.init(dr.world, M, CW).read]);
+            const words = dr.cand[0..@import("dflash_candidates.zig").Layout.init(dr.world, M, CW).read];
+            const candidates = std.mem.sliceAsBytes(words);
             const hidden = std.mem.sliceAsBytes(dr.gh[0 .. M * RANK]);
             try block.downloadResults(dr, e, candidates, dr.gtk, hidden, dr.g, e.settings.dflash2_one_sync);
+            if (badCandidate(words)) {
+                try block.download(dr, e, candidates, dr.gtk);
+                if (badCandidate(words)) return error.InvalidDraftCandidate;
+            }
             for (active, 0..) |q, i| select.select(dr, i, M, q);
             if (dr.log > dr.calls) for (active) |q| std.log.info("dflash2 round {d}: slot {d} pos {d} kept {d} anchor {d} drafts {any}", .{ dr.calls, q.slot, q.pos, q.n, q.anchor, q.out.?[0 .. BLOCK - 1] });
             if (dr.calls % 256 == 255) std.log.info("dflash2: {d} rounds, {d} contexts restarted", .{ dr.calls + 1, dr.lost });
@@ -325,6 +330,17 @@ pub const Drafter = struct {
         }
     }
 };
+
+// Check the rows select reads, excluding anchors, score bits and df_top16's no-winner sentinel.
+fn badCandidate(words: []const i32) bool {
+    for (0..words.len / CW) |row| {
+        if (row % BLOCK == 0) continue;
+        for (words[row * CW ..][0..TOPK]) |id| {
+            if (id != std.math.maxInt(i32) and (id < 0 or id >= VOCAB)) return true;
+        }
+    }
+    return false;
+}
 
 fn uploadIds(dr: *const Drafter, e: anytype, ids: []const i32) !void {
     try @import("cuda_forward.zig").checkTokenIds(ids, e.c.vocab);

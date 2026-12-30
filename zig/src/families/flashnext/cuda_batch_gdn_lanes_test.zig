@@ -102,11 +102,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var ls: [lanes.gdn_lanes_max + 1]parts.Lane = undefined;
             _ = env.unsetenv("TF_FLASHNEXT_GDN_LANES");
 
-            // controls: 2 lanes up to gdn_lanes_max (32), <=8 rows bucketed to 8, >8 rows exact
-            for ([_]usize{ 2, 3, lanes.gdn_lanes_max }) |n| {
+            // controls: 2 lanes up to gdn_lanes_max (64), <=8 rows bucketed to 8, >8 rows exact
+            try t.expectEqual(@as(usize, 64), lanes.gdn_lanes_max);
+            for ([_]usize{ 2, 3, 33, 48, lanes.gdn_lanes_max }) |n| {
                 var p = pass(&d, sc, round(&d, &conv, &state, ls[0..n], 5, null), &layers, 0x400000);
                 try expectOnce(&p, &lw, true, 3);
                 try t.expectEqual(@as(c_uint, 8), Mock.front_grid_x);
+                const tab: []const lanes.GdnLane = @alignCast(std.mem.bytesAsSlice(lanes.GdnLane, sc.hostGdnLanes()));
+                if (n >= 33) for (32..n) |i| {
+                    try t.expectEqual(conv[i].ptr, tab[i].conv);
+                    try t.expectEqual(state[i].ptr, tab[i].state);
+                    try t.expectEqual(@as(c_int, @intCast(i * 5)), tab[i].row0);
+                    try t.expectEqual(@as(c_int, 5), tab[i].rows);
+                };
             }
             var p9 = pass(&d, sc, round(&d, &conv, &state, ls[0..2], 9, null), &layers, 0x400000);
             try expectOnce(&p9, &lw, true, 3);

@@ -5,13 +5,17 @@ const config = @import("config.zig");
 const store = @import("store.zig");
 const kernels = @import("kernels.zig");
 const cfg = @import("dflash2_config.zig");
-const loader = @import("dflash2_load.zig");
+pub const loader = @import("dflash2_load.zig");
 const exl3_w = @import("exl3_weights.zig");
 const exl3 = @import("exl3.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
 const state_mod = @import("state.zig");
+pub const batch = @import("dflash2_batch.zig");
 
 const Ref = store.Ref;
+pub const DraftItem = batch.DraftItem;
+pub const max_batch_slots = batch.max_batch_slots;
+pub const modelFacts = batch.modelFacts;
 pub const topk_chunks = cfg.topk_chunks;
 pub const topk_k = cfg.topk_k;
 pub const DConfig = cfg.DConfig;
@@ -156,6 +160,9 @@ pub const Drafter = struct {
         try loader.growKvBuffers(dr.a, device, dr.kc, dr.vc, dr.allocated_slots, slot + 1, dr.ring_size, kv_row, streams, resident);
         dr.allocated_slots = slot + 1;
     }
+
+    pub const ensureDraftBatch = batch.growDraftBatch;
+    pub const encodeDraftBatch = batch.encodeDraftBatch;
 
     pub fn buffers(dr: *const Drafter, out: *std.ArrayList(mtl.Buffer), a: std.mem.Allocator) !void {
         if (dr.weight_buf) |b| try out.append(a, b);

@@ -7,6 +7,7 @@ const io_mod = @import("native_dspark_io.zig");
 const kernels = @import("native_kernels.zig");
 const round = @import("native_round.zig");
 const dspark = @import("native_dspark.zig");
+const draw = @import("native_dspark_draw.zig");
 
 const Drafter = dspark.Drafter;
 const Ref = kernels.Ref;
@@ -302,7 +303,25 @@ pub fn encodeBlock(d: *const Drafter, enc: mtl.ComputeEncoder, bi: usize, job: i
     round.linearProjRows(k, g, &d.m.scratch, enc, xin_final_ref, g.lm_head, d.ref("logits"), rows_n, H, c.vocab, H, c.vocab, false);
     enc.barrier();
 
-    // 7. Sequential vanilla Markov chain: seq[s+1] = argmax_v(logits[s, v] + W2[v] . W1[seq[s]]).
+    // 7. A sampled stream's chain takes the target's keyed draw at each position; a greedy one the largest logit.
+    if (draw.sampled(job.sampling)) |s| {
+        const chain: draw.Chain = .{
+            .row_pipe = d.pipe(.markov_row),
+            .sampler = d.sampler.?,
+            .logits = d.ref("logits"),
+            .w1 = .{ .buf = d.markov_w1 },
+            .w2 = .{ .buf = d.markov_w2 },
+            .seq = seq_ref,
+            .row = d.ref("row"),
+            .top_keys = d.ref("top_keys"),
+            .top_ids = d.ref("top_ids"),
+            .vocab = c.vocab,
+            .rank = c.markov_rank,
+        };
+        return chain.encode(enc, s, job.anchor + 1, job.depth);
+    }
+
+    // Sequential vanilla Markov chain: seq[s+1] = argmax_v(logits[s, v] + W2[v] . W1[seq[s]]).
     const n_groups: u32 = (c.vocab + 7) / 8;
     for (0..job.depth) |step_i| {
         const ma_args: io_mod.MarkovArgs = .{ .vocab = c.vocab, .rank = c.markov_rank, .step = @intCast(step_i) };
@@ -378,6 +397,7 @@ pub fn runHoldBatch(d: *Drafter, items: []const dr.Hold) !void {
                 .pending = it.pending,
                 .anchor = anchor,
                 .depth = it.depth,
+                .sampling = it.sampling,
             };
             try prepareJob(d, bi, jobs[bi]);
         }

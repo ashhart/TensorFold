@@ -16,6 +16,43 @@ pub const head_rows = glue.logit_rows;
 /// What a scratch is sized for: the call's rows at most, and the chunk partials' entries (rows x heads x stride).
 pub const Sizes = struct { rows: u32, entries: usize };
 
+/// Chunk partials of a `rows`-row call: a prompt runs windows of `window_rows` at most, a decode call one pass.
+pub fn partialEntries(rows: u32, heads: u32, stride: u32) usize {
+    return @as(usize, @max(attention.decode_rows, @min(rows, attention.window_rows))) * heads * stride;
+}
+
+/// Counts what `Scratch.init` asks of `a`, each buffer at least 256 bytes as the device bump gives it.
+const Count = struct {
+    total: u64 = 0,
+
+    pub fn alloc(c: *Count, n: usize) !Ptr {
+        c.total += @max(n, 256);
+        return null;
+    }
+};
+
+/// Device bytes a scratch of `s` takes.
+pub fn bytes(c: config.Text, s: Sizes) !u64 {
+    var n: Count = .{};
+    _ = try Scratch.init(&n, c, s);
+    return n.total;
+}
+
+/// Prompt chunk widths tried from the widest, halved down to this many rows, which every card has room for.
+pub const min_rows = 64;
+
+/// A chunk of at most `wanted` rows when `streams` streams share the card: a chunk stalls the others' rounds.
+pub fn shareRows(wanted: u32, streams: u32) u32 {
+    return @min(wanted, @max(min_rows, std.math.floorPowerOfTwo(u32, @max(1, wanted / @max(1, streams)))));
+}
+
+/// The widest chunk, `wanted` rows or its halves down to `min_rows`, whose `cost.bytes(rows)` fit in `budget`.
+pub fn fitRows(wanted: u32, budget: u64, cost: anytype) u32 {
+    var rows = wanted;
+    while (rows > min_rows and cost.bytes(rows) > budget) rows = @max(min_rows, rows / 2);
+    return rows;
+}
+
 /// The buffers of one pass; `a` gives device memory (`alloc(bytes) !Ptr`), and a failure frees nothing here.
 pub const Scratch = struct {
     rows: u32,
@@ -33,7 +70,7 @@ pub const Scratch = struct {
     raw: Ptr, // fp32 [3][rows][hidden]: the mixed rows before the gates
     rinv: Ptr,
     hp: Ptr, // fp32 [3][rows][hidden]: the gates' outputs
-    gout: Ptr,
+    gout: Ptr, // bf16 [3][rows][rank]: the down projections of a visit's attention, key and value gates
     msg: Ptr, // fp32 [core layers][4][rows][hidden]
     mrinv: Ptr,
     t: Ptr, // fp32 [rows][hidden]: the attention conv's residual
@@ -85,7 +122,7 @@ pub const Scratch = struct {
         o.raw = try a.alloc(3 * r * h * 4);
         o.rinv = try a.alloc(3 * r * 4);
         o.hp = try a.alloc(3 * r * h * 4);
-        o.gout = try a.alloc(r * loop.rank * 2);
+        o.gout = try a.alloc(3 * r * loop.rank * 2);
         o.msg = try a.alloc(core * loop.per_layer * r * h * 4);
         o.mrinv = try a.alloc(core * loop.per_layer * r * 4);
         o.t = try a.alloc(r * h * 4);

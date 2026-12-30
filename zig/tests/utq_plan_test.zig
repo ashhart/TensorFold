@@ -157,3 +157,7 @@ test "utq plan: exact budgets on aliased signs, MoE expert offsets, and non-stri
         try std.testing.expectEqual(if (me.signs_per_expert) @as(u64, 16) else @as(u64, 0), sign_off_1);
     }
 }
+
+test {
+    _ = @import("utq_expert_test.zig");
+}

@@ -39,7 +39,7 @@ pub fn run(srv: *Server, a: Allocator, out: openai.Out, gone: openai.Gone, is_ch
         p.input.choice = @intCast(i);
         p.input.choices = plan.choices;
         if (i > 0) p.input.prompt_logprobs = null; // the prompt's rows are choice 0's: the merge copies them
-        runs[i] = .{ .srv = srv, .a = slots[i].arena.allocator(), .out = choices[i].out(), .is_chat = is_chat, .plan = p, .id = plan.input.id, .created = created, .call_ids = .{ .key = &srv.tool_ids, .body = raw }, .warm = i == 0 };
+        runs[i] = .{ .srv = srv, .a = slots[i].arena.allocator(), .out = choices[i].out(), .is_chat = is_chat, .plan = p, .id = plan.input.id, .created = created, .call_ids = .{ .key = &srv.tool_ids, .body = raw }, .key_digest = gone.conn.key_digest, .warm = i == 0 };
     }
     // every choice in flight at once: a later one's prompt waits for the first fill's cut and resumes it
     var threads: [most]?std.Thread = @splat(null);

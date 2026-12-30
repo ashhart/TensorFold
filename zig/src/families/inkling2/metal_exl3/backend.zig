@@ -20,14 +20,14 @@ pub const SavedSnap = struct {
 };
 
 pub const Options = struct { capacity: usize, streams: u32 = 4, budget: u64, images: ?img.Encoder = null, profile: Profile = Profile.bare() };
-pub const ring = 4096;
+pub const ring = mtl.lane_backend.default_ring;
 pub const meta_slots = 64;
-pub const Flight = struct { end: u64, cb: mtl.CommandBuffer };
+pub const Flight = mtl.lane_backend.Flight;
 pub const SlotReq = struct { rows: usize, sampling: ?lanes.Sampling, has_masks: bool, has_logprobs: bool, has_penalties: bool = false, has_logit_bias: bool = false };
 pub const BatchPlan = struct { mode: fwd.LogitMode, write_logits: bool };
 
 /// The prompt cache gets the bytes left by live streams and never evicts the state being restored.
-pub const Room = struct { ctx: *anyopaque, fit: *const fn (ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void };
+pub const Room = mtl.lane_backend.Room;
 
 /// The attached drafter as the backend sees it: DSpark's snapshots are per-lane state.
 pub const Drafter = union(enum) {
@@ -87,11 +87,8 @@ pub const Metal = struct {
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
     held: u64 = 0,
     room: ?Room = null,
-    tokens: mtl.Buffer,
+    flight_ring: mtl.lane_backend.FlightRing = .{},
     flight_meta: mtl.Buffer,
-    flights: std.ArrayListUnmanaged(Flight) = .empty,
-    next: u64 = 0,
-    landed: u64 = 0,
     meta_cursor: usize = 0,
     values: []f32,
     prepared: bool = false,
@@ -117,23 +114,18 @@ pub const Metal = struct {
         errdefer scratch.deinit();
         var prompt = try st.Scratch.initFor(model.device, model.prompt_rows, @min(st.max_attention_stride, st.globalStride(options.capacity)), visits, model.loop.canOtf(), model.attention.prompt_nax != null);
         errdefer prompt.deinit();
-        const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
-        errdefer tokens.deinit();
+        var flight_ring = try mtl.lane_backend.FlightRing.init(model.device);
+        errdefer flight_ring.deinit(gpa);
         const flight_meta = try model.device.buffer(meta_slots * @sizeOf(fwd.Meta), mtl.ResourceOptions.shared);
         errdefer flight_meta.deinit();
         const values = try gpa.alloc(f32, model.config.text.unpadded_vocab);
         errdefer gpa.free(values);
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .tokens = tokens, .flight_meta = flight_meta, .values = values, .prefill_warm_drafter = options.profile.prefill_warm_drafter };
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .flight_ring = flight_ring, .flight_meta = flight_meta, .values = values, .prefill_warm_drafter = options.profile.prefill_warm_drafter };
         return out;
     }
 
     pub fn deinit(self: *Metal) void {
-        while (self.flights.items.len > 0) {
-            const f = self.flights.orderedRemove(0);
-            f.cb.wait();
-            f.cb.release();
-        }
-        self.flights.deinit(self.gpa);
+        self.flight_ring.deinit(self.gpa);
         var it = self.caches.valueIterator();
         while (it.next()) |cache| {
             cache.*.deinit();
@@ -142,7 +134,6 @@ pub const Metal = struct {
         self.caches.deinit(self.gpa);
         self.scratch.deinit();
         self.prompt.deinit();
-        self.tokens.deinit();
         self.flight_meta.deinit();
         self.gpa.free(self.values);
         self.gpa.destroy(self);
@@ -274,19 +265,15 @@ pub const Metal = struct {
     }
 
     pub fn take(self: *Metal) u64 {
-        const h = self.next;
-        self.next += 1;
-        return h;
+        return self.flight_ring.take(1);
     }
 
     pub fn put(self: *Metal, token: u32) u64 {
-        const h = self.take();
-        self.tokens.slice(u32, ring)[h % ring] = token;
-        return h;
+        return self.flight_ring.putNext(token);
     }
 
     pub fn slotOf(self: *Metal, h: u64) st.Ref {
-        return .{ .buf = self.tokens, .off = @intCast((h % ring) * 4) };
+        return self.flight_ring.slot(st.Ref, h);
     }
 
     pub fn metaOf(self: *Metal, slot: usize) st.Ref {
@@ -294,14 +281,7 @@ pub const Metal = struct {
     }
 
     pub fn land(self: *Metal) !void {
-        const f = self.flights.orderedRemove(0);
-        defer f.cb.release();
-        f.cb.wait();
-        if (f.cb.failure()) |msg| {
-            std.log.err("inkling2_loop step: {s}", .{msg});
-            return error.GpuFailed;
-        }
-        self.landed = @max(self.landed, f.end);
+        try self.flight_ring.land("inkling2_loop step");
     }
 
     pub fn flushCommit(self: *Metal, cache: *st.Cache) !void {
@@ -327,7 +307,7 @@ pub const Metal = struct {
     }
 
     pub fn drain(self: *Metal) !void {
-        while (self.flights.items.len > 0) try self.land();
+        try self.flight_ring.drain("inkling2_loop step");
     }
 
     const pf_mod = @import("backend_prefill.zig");

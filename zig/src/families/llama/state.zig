@@ -12,12 +12,12 @@ pub const prompt_rows = 2048;
 
 /// Slots of a layer for `capacity` positions: whole 64-key blocks, so a prompt tile's reads stay in the layer.
 pub fn slots(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, 64);
+    return mtl.kv_cache.alignedSlots(capacity, 64);
 }
 
 /// Keys a decode attention block takes for a stream of `capacity`: at most 512 blocks, 32 to 2,048 keys each.
 pub fn chunk(capacity: usize) usize {
-    return std.math.clamp(std.math.ceilPowerOfTwo(usize, std.math.divCeil(usize, capacity, 512) catch unreachable) catch 2048, 32, 2048);
+    return mtl.kv_cache.decodeChunk(capacity, 512, 32, 2048);
 }
 /// Partials a decode row's head holds at most: a layer's blocks at capacity, and more.
 pub const max_blocks = 544;
@@ -50,9 +50,7 @@ pub const Cache = struct {
     follow: ?mtl.ResidencySet.Follow = null,
 
     pub fn setResident(self: *Cache, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| mtl.resident.fields.apply(self, f, false);
-        self.follow = hook;
-        if (hook) |f| mtl.resident.fields.apply(self, f, true);
+        mtl.kv_cache.setResident(self, hook);
     }
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, capacity: usize) !Cache {
@@ -62,9 +60,9 @@ pub const Cache = struct {
             out.layer_at[i] = kv;
             kv += slots(capacity) * kvBytes(c);
         }
-        out.kv = try device.buffer(@max(kv, 16), mtl.ResourceOptions.private);
-        errdefer out.kv.deinit();
-        out.logits = try device.buffer(c.vocab * 2, mtl.ResourceOptions.shared);
+        const pair = try mtl.kv_cache.allocKvLogits(device, kv, c.vocab * 2);
+        out.kv = pair.kv;
+        out.logits = pair.logits;
         return out;
     }
 
@@ -112,9 +110,7 @@ fn projectionBytes(c: *const cfg.Config, rows: usize) usize {
 
 /// Bytes a Scratch for `rows` rows holds.
 pub fn scratchBytes(c: *const cfg.Config, rows: usize) usize {
-    var total: usize = 0;
-    for (sizes(c, rows)) |n| total += n;
-    return total;
+    return mtl.kv_cache.sumBytes(&sizes(c, rows));
 }
 
 pub const Scratch = struct {
@@ -138,20 +134,14 @@ pub const Scratch = struct {
 
     /// Buffers for `rows` rows at once (batch_rows for decode, prompt_rows for prompt chunks).
     pub fn init(device: mtl.Device, c: *const cfg.Config, rows: usize) !Scratch {
-        const sizes_ = sizes(c, rows);
         var s: Scratch = undefined;
-        var made: usize = 0;
-        errdefer inline for (fields, 0..) |f, i| if (i < made) @field(s, f).deinit();
-        inline for (fields, 0..) |f, i| {
-            @field(s, f) = try device.buffer(sizes_[i], mtl.ResourceOptions.shared);
-            made += 1;
-        }
+        try mtl.kv_cache.initFields(&fields, &s, device, sizes(c, rows), mtl.ResourceOptions.shared);
         s.rows = rows;
         return s;
     }
 
     pub fn deinit(s: *Scratch) void {
-        inline for (fields) |f| @field(s, f).deinit();
+        mtl.kv_cache.deinitFields(&fields, s);
     }
 };
 

@@ -265,7 +265,7 @@ pub const Wrapper = struct {
     }
 
     pub fn proposer(w: *Wrapper) Proposer {
-        return .{ .ptr = w, .vtable = &w.table, .minority_match = w.base.minority_match };
+        return .{ .ptr = w, .vtable = &w.table, .minority_match = w.base.minority_match, .preview = w.base.preview };
     }
 
     fn self(ptr: *anyopaque) *Wrapper {

@@ -25,14 +25,21 @@ test "select picks baseline on pre-26.2 or non-tensor devices and metal4 on macO
     try std.testing.expectEqualStrings("base", select(Dual, 14, 0, false));
     try std.testing.expectEqualStrings("base", select(Dual, 15, 0, false));
     try std.testing.expectEqualStrings("base", select(Dual, 15, 0, true));
-    try std.testing.expectEqualStrings("base", select(Dual, 26, 0, true));
-    try std.testing.expectEqualStrings("base", select(Dual, 26, 1, true));
     try std.testing.expectEqualStrings("base", select(Dual, 26, 2, false));
     try std.testing.expectEqualStrings("base", select(Dual, 27, 0, false));
-    try std.testing.expectEqualStrings("m4", select(Dual, 26, 2, true));
-    try std.testing.expectEqualStrings("m4", select(Dual, 26, 7, true));
-    try std.testing.expectEqualStrings("m4", select(Dual, 27, 0, true));
     try std.testing.expectEqualStrings("base", select(DualEmpty, 26, 2, true));
     try std.testing.expectEqualStrings("only", select(Single, 26, 2, true));
     try std.testing.expectEqualStrings("only", select(Single, 15, 0, false));
+}
+
+test "NemoChonk Metal 4 GDP archive requires macOS 26.2 or newer" {
+    const Dual = struct {
+        pub const bytes = "baseline";
+        pub const metal4_bytes = "GDP chunking";
+    };
+    try std.testing.expectEqualStrings(Dual.bytes, select(Dual, 26, 0, true));
+    try std.testing.expectEqualStrings(Dual.bytes, select(Dual, 26, 1, true));
+    try std.testing.expectEqualStrings(Dual.metal4_bytes, select(Dual, 26, 2, true));
+    try std.testing.expectEqualStrings(Dual.metal4_bytes, select(Dual, 26, 7, true));
+    try std.testing.expectEqualStrings(Dual.metal4_bytes, select(Dual, 27, 0, true));
 }

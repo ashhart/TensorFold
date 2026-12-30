@@ -4,6 +4,7 @@ const std = @import("std");
 const utq = @import("core").utq;
 const sources = @import("kernel_sources");
 const dense = @import("dense.zig");
+const layout = @import("layout.zig");
 const proj = @import("proj.zig");
 
 pub const Code = dense.Code;
@@ -34,15 +35,17 @@ pub const CodeArgs = extern struct {
     }
 };
 
+/// Exact C-ABI per-expert descriptor matching `UtqExpertDesc` in `utq_moe.metal`.
+pub const ExpertDesc = layout.ExpertDesc;
+
 comptime {
     if (@sizeOf(Args) != 64) @compileError("UtqMoeArgs ABI mismatch");
+    if (dense.Shape.wide.rows() != layout.wide_rows) @compileError("wide_rows mismatch");
 }
 
-pub const Shape = struct { experts: usize, top_k: usize, hidden: usize, inter: usize };
+pub const Shape = layout.Shape;
 
-fn pad128(v: usize) usize {
-    return (v + 127) & ~@as(usize, 127);
-}
+const pad128 = layout.pad128;
 
 fn cast(v: usize) !u32 {
     return std.math.cast(u32, v) orelse return error.InvalidUtqDispatch;
@@ -70,41 +73,15 @@ pub fn makeArgs(s: Shape, rows: usize, gate: Code, up: Code, down: Code) !Args {
 }
 
 /// Byte offsets of the wide path's shared scratch: rotated rows, rotated activations, and the pair grouping.
-pub const Scratch = struct {
-    x_rot: usize,
-    a_rot: usize,
-    order: usize,
-    chunks: usize,
-    grid: usize,
-    total: usize,
-
-    pub fn init(s: Shape, rows: usize) !Scratch {
-        const pairs = try std.math.mul(usize, rows, s.top_k);
-        var at: usize = 0;
-        const x_rot = at;
-        at = try next(at, try dense.rotBytes(pad128(s.hidden), rows));
-        const a_rot = at;
-        at = try next(at, try dense.rotBytes(pad128(s.inter), pairs));
-        const order = at;
-        at = try next(at, try std.math.mul(usize, pairs, 4));
-        const chunks = at;
-        at = try next(at, try std.math.mul(usize, pairs / dense.Shape.wide.rows() + s.experts, 16));
-        const grid = at;
-        return .{ .x_rot = x_rot, .a_rot = a_rot, .order = order, .chunks = chunks, .grid = grid, .total = try next(at, 24) };
-    }
-
-    fn next(at: usize, bytes: usize) !usize {
-        return (try std.math.add(usize, try std.math.add(usize, at, bytes), 255)) & ~@as(usize, 255);
-    }
-};
+pub const Scratch = layout.Scratch;
 
 /// Parameterized routed-expert pipelines, specialized for one layer's gate/up and down codes.
 pub fn MoeFor(comptime M: type) type {
     return struct {
         const Self = @This();
         pub const Ref = dense.DenseFor(M).Ref;
-        /// One routed projection over all experts.
-        pub const Experts = struct { words: Ref, scales: Ref, signs: Ref, code: Code };
+        /// One routed projection over all experts (`meta` is non-null for per-expert rates/codebooks).
+        pub const Experts = struct { words: Ref, scales: Ref, signs: Ref, code: Code, meta: ?Ref = null };
         pub const Layer = struct { gate: Experts, up: Experts, down: Experts };
         /// One call's tensors: BF16 rows, picks, activations, expert outputs, and wide scratch.
         pub const Call = struct { x: Ref, picks: Ref, acts: Ref, out: Ref, lut: Ref, scratch: ?Ref = null };
@@ -117,6 +94,8 @@ pub fn MoeFor(comptime M: type) type {
         group: M.Pipeline,
         gate_up: std.ArrayList(GateUp) = .empty,
         down: std.ArrayList(Down) = .empty,
+        pe_gu: ?[2]M.Pipeline = null,
+        pe_down: ?[2]M.Pipeline = null,
         /// Widest row count the per-pair kernels take; both kernel sets give identical bits.
         narrow_max: usize = 16,
 
@@ -131,6 +110,8 @@ pub fn MoeFor(comptime M: type) type {
         }
 
         pub fn deinit(s: *Self) void {
+            if (s.pe_gu) |p| for (p) |x| x.deinit();
+            if (s.pe_down) |p| for (p) |x| x.deinit();
             for (s.gate_up.items) |p| {
                 p.rows.deinit();
                 p.wide.deinit();
@@ -162,12 +143,17 @@ pub fn MoeFor(comptime M: type) type {
 
         /// Builds the pipelines `l` needs unless an earlier layer already did.
         pub fn prepare(s: *Self, device: M.Device, l: Layer) !void {
-            if (s.gateUp(l) == null) {
+            if ((l.gate.meta != null) != (l.up.meta != null)) return error.InvalidUtqDispatch;
+            if (l.gate.meta != null) {
+                if (s.pe_gu == null) s.pe_gu = try s.pair(device, null, "utq_moe_gate_up_pe");
+            } else if (s.gateUp(l) == null) {
                 const p = try s.pair(device, if (l.gate.code.eql(l.up.code)) l.gate.code else null, "utq_moe_gate_up");
                 errdefer for (p) |x| x.deinit();
                 try s.gate_up.append(s.a, .{ .gate = l.gate.code, .up = l.up.code, .rows = p[0], .wide = p[1] });
             }
-            if (s.downOf(l) == null) {
+            if (l.down.meta != null) {
+                if (s.pe_down == null) s.pe_down = try s.pair(device, null, "utq_moe_down_pe");
+            } else if (s.downOf(l) == null) {
                 const p = try s.pair(device, l.down.code, "utq_moe_down");
                 errdefer for (p) |x| x.deinit();
                 try s.down.append(s.a, .{ .code = l.down.code, .rows = p[0], .wide = p[1] });
@@ -187,10 +173,18 @@ pub fn MoeFor(comptime M: type) type {
         /// The per-pair gate and up products of `rows` rows with SwiGLU, into `c.acts`.
         pub fn gateUpRows(s: *const Self, enc: M.ComputeEncoder, l: Layer, shape: Shape, c: Call, rows: usize) !void {
             const args = try makeArgs(shape, rows, l.gate.code, l.up.code, l.down.code);
-            enc.setPipeline((s.gateUp(l) orelse return error.InvalidRateCodebook).rows);
+            const is_pe = l.gate.meta != null;
+            if (is_pe != (l.up.meta != null)) return error.InvalidUtqDispatch;
+            enc.setPipeline(if (is_pe) (s.pe_gu orelse return error.InvalidRateCodebook)[0] else (s.gateUp(l) orelse return error.InvalidRateCodebook).rows);
             inline for (.{ l.gate.words, l.gate.scales, l.up.words, l.up.scales, l.gate.signs, c.lut, c.x, c.picks, c.acts }, 0..) |r, i|
                 enc.setBuffer(r.buf, r.off, i);
-            enc.setValue(args, 9);
+            if (is_pe) {
+                enc.setBuffer(l.gate.meta.?.buf, l.gate.meta.?.off, 9);
+                enc.setBuffer(l.up.meta.?.buf, l.up.meta.?.off, 10);
+                enc.setValue(args, 11);
+            } else {
+                enc.setValue(args, 9);
+            }
             enc.setThreadgroupMemory(args.k_pad * 2, 0);
             enc.dispatchGroups(.{ .width = (shape.inter + 31) / 32, .height = rows * shape.top_k, .depth = 1 }, each);
             enc.barrier();
@@ -199,10 +193,15 @@ pub fn MoeFor(comptime M: type) type {
         /// The per-pair down products of `c.acts`, into `c.out`.
         pub fn downRows(s: *const Self, enc: M.ComputeEncoder, l: Layer, shape: Shape, c: Call, rows: usize) !void {
             const args = try makeArgs(shape, rows, l.gate.code, l.up.code, l.down.code);
-            enc.setPipeline((s.downOf(l) orelse return error.InvalidRateCodebook).rows);
+            enc.setPipeline(if (l.down.meta != null) (s.pe_down orelse return error.InvalidRateCodebook)[0] else (s.downOf(l) orelse return error.InvalidRateCodebook).rows);
             inline for (.{ l.down.words, l.down.scales, l.down.signs, c.lut, c.acts, c.picks, c.out }, 0..) |r, i|
                 enc.setBuffer(r.buf, r.off, i);
-            enc.setValue(args, 7);
+            if (l.down.meta) |m| {
+                enc.setBuffer(m.buf, m.off, 7);
+                enc.setValue(args, 8);
+            } else {
+                enc.setValue(args, 7);
+            }
             enc.setThreadgroupMemory(args.inter_pad * 2, 0);
             enc.dispatchGroups(.{ .width = (shape.hidden + 31) / 32, .height = rows * shape.top_k, .depth = 1 }, each);
             enc.barrier();
@@ -212,8 +211,10 @@ pub fn MoeFor(comptime M: type) type {
 
         /// Encodes every routed pair of `rows` rows into `c.acts` and `c.out`.
         pub fn encode(s: *const Self, enc: M.ComputeEncoder, l: Layer, shape: Shape, c: Call, rows: usize) !void {
-            const gu = s.gateUp(l) orelse return error.InvalidRateCodebook;
-            const dn = s.downOf(l) orelse return error.InvalidRateCodebook;
+            const is_pe_gu = l.gate.meta != null;
+            if (is_pe_gu != (l.up.meta != null)) return error.InvalidUtqDispatch;
+            const gu_wide = if (is_pe_gu) (s.pe_gu orelse return error.InvalidRateCodebook)[1] else (s.gateUp(l) orelse return error.InvalidRateCodebook).wide;
+            const dn_wide = if (l.down.meta != null) (s.pe_down orelse return error.InvalidRateCodebook)[1] else (s.downOf(l) orelse return error.InvalidRateCodebook).wide;
             const args = try makeArgs(shape, rows, l.gate.code, l.up.code, l.down.code);
             const threads: M.Size = .{ .width = dense.Shape.wide.threads(), .height = 1, .depth = 1 };
             if (rows <= s.narrow_max) {
@@ -236,19 +237,30 @@ pub fn MoeFor(comptime M: type) type {
             enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = @min(group_threads, s.group.maxThreads()), .height = 1, .depth = 1 });
             enc.barrier();
             try s.rotate(enc, c.x, l.gate.signs, x_rot, shape.hidden, args.k_pad, rows);
-            enc.setPipeline(gu.wide);
+            enc.setPipeline(gu_wide);
             inline for (.{ l.gate.words, l.gate.scales, l.up.words, l.up.scales, x_rot, c.lut, order, chunks, c.acts }, 0..) |r, i|
                 enc.setBuffer(r.buf, r.off, i);
-            enc.setValue(args, 9);
+            if (is_pe_gu) {
+                enc.setBuffer(l.gate.meta.?.buf, l.gate.meta.?.off, 9);
+                enc.setBuffer(l.up.meta.?.buf, l.up.meta.?.off, 10);
+                enc.setValue(args, 11);
+            } else {
+                enc.setValue(args, 9);
+            }
             enc.setThreadgroupMemory(dense.Shape.wide.sumBytes(), 0);
             enc.setThreadgroupMemory(dense.Shape.wide.sumBytes(), 1);
             enc.dispatchIndirect(grid.buf, grid.off, threads);
             enc.barrier();
             try s.rotate(enc, c.acts, l.down.signs, a_rot, shape.inter, args.inter_pad, rows * shape.top_k);
-            enc.setPipeline(dn.wide);
+            enc.setPipeline(dn_wide);
             inline for (.{ l.down.words, l.down.scales, a_rot, c.lut, order, chunks, c.out }, 0..) |r, i|
                 enc.setBuffer(r.buf, r.off, i);
-            enc.setValue(args, 7);
+            if (l.down.meta) |m| {
+                enc.setBuffer(m.buf, m.off, 7);
+                enc.setValue(args, 8);
+            } else {
+                enc.setValue(args, 7);
+            }
             enc.setThreadgroupMemory(dense.Shape.wide.sumBytes(), 0);
             enc.dispatchIndirect(grid.buf, grid.off + 12, threads);
             enc.barrier();

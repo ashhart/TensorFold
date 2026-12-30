@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { syntheticBenchmarkReceipt } from './fixtures'
 import { parseBenchmarkReceipt, benchmarkCells, benchmarkProtocolComplete, parseBenchmarkDetails, checkedBenchmarkDetails } from './receipt'
+import type { ParsedBenchmarkReceipt } from './receipt'
 import { BENCHMARK_SUITES } from '../../../../shared/model-benchmark'
 import { assertBundledBenchmarkVersion, BENCHMARK_ENGINE_VERSION } from './version'
 
@@ -150,7 +151,7 @@ assert.deepEqual(parsed.group, { schema_version: 1, source: 'loaded-group', rank
 const ungrouped = structuredClone(receipt); delete ungrouped.group
 assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(ungrouped), { model: receipt.model.repo_id, serial: false }), ungrouped, 'v2 receipts without a group stay readable')
 // Shape written by tensorfold-native 1.5.0 on a single Apple Silicon node, with synthetic values; root and node hardware match, both naming the Mac family.
-const engineShaped = structuredClone(receipt)
+const engineShaped: ParsedBenchmarkReceipt = structuredClone(receipt)
 engineShaped.hardware = { cpu_model: 'Apple M5 Max', form_factor: 'Mac Studio', gpu_count: 1, gpus: [{ cores: 40, memory_bytes: 68719476736, name: 'Apple M5 Max' }], memory_type: 'unified', source: 'detected', system_memory_bytes: 68719476736 }
 engineShaped.group = { category: 'single-node', nodes: [{ hardware: structuredClone(engineShaped.hardware), id: 0, ranks: [0] }], rank_count: 1, schema_version: 1, source: 'loaded-group' }
 assert.deepEqual(parseBenchmarkReceipt(JSON.stringify(engineShaped), { model: receipt.model.repo_id, serial: false, engineVersion: BENCHMARK_ENGINE_VERSION }), engineShaped, 'the pinned engine\'s managed receipt with a Mac family and a loaded group is accepted')

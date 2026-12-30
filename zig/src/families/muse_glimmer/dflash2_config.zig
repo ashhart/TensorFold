@@ -200,8 +200,62 @@ pub const DfPipelines = struct {
     q8_nax_bf16: ?mtl.Pipeline = null,
     q8_nax_f32: ?mtl.Pipeline = null,
     q8_nax_gu_swiglu: ?mtl.Pipeline = null,
+    q8_nax_m2_bf16: ?mtl.Pipeline = null,
+    q8_nax_m2_f32: ?mtl.Pipeline = null,
+    q8_nax_m2_gu_swiglu: ?mtl.Pipeline = null,
+    q8_nax_m4_bf16: ?mtl.Pipeline = null,
+    q8_nax_m4_f32: ?mtl.Pipeline = null,
     q4_quant: ?mtl.Pipeline = null,
     q4_nax_f32: ?mtl.Pipeline = null,
+
+    pub const DispatchPipe = struct {
+        pipe: mtl.Pipeline,
+        threads: u32,
+        bm: u32 = 16,
+    };
+
+    /// Selects the Q8_g64 SK=8 NAX M-tile height (0 when NAX is unavailable -> BF16 fallback).
+    pub fn selectQ8DenseBm(rows: u32, has_nax: bool) u32 {
+        if (!has_nax or rows == 0 or rows > 128) return 0;
+        if (rows > 32) return 64;
+        if (rows > 16) return 32;
+        return 16;
+    }
+
+    /// Selects the fused Q8_g64 SK=8 NAX Gate+Up+SwiGLU M-tile height (0 when NAX is unavailable).
+    pub fn selectQ8GuSwigluBm(rows: u32, has_nax: bool) u32 {
+        if (!has_nax or rows == 0 or rows > 128) return 0;
+        if (rows > 16) return 32;
+        return 16;
+    }
+
+    pub fn q8DensePipeForRows(p: *const DfPipelines, f32_out: bool, rows: u32) ?DispatchPipe {
+        const want_bm = selectQ8DenseBm(rows, true);
+        if (want_bm == 0) return null;
+        if (want_bm >= 64) {
+            if (if (f32_out) p.q8_nax_m4_f32 else p.q8_nax_m4_bf16) |pipe|
+                return .{ .pipe = pipe, .threads = 256, .bm = 64 };
+        }
+        if (want_bm >= 32) {
+            if (if (f32_out) p.q8_nax_m2_f32 else p.q8_nax_m2_bf16) |pipe|
+                return .{ .pipe = pipe, .threads = 256, .bm = 32 };
+        }
+        if (if (f32_out) p.q8_nax_f32 else p.q8_nax_bf16) |pipe|
+            return .{ .pipe = pipe, .threads = 256, .bm = 16 };
+        return null;
+    }
+
+    pub fn q8GuSwigluPipeForRows(p: *const DfPipelines, rows: u32) ?DispatchPipe {
+        const want_bm = selectQ8GuSwigluBm(rows, true);
+        if (want_bm == 0) return null;
+        if (want_bm >= 32) {
+            if (p.q8_nax_m2_gu_swiglu) |pipe|
+                return .{ .pipe = pipe, .threads = 256, .bm = 32 };
+        }
+        if (p.q8_nax_gu_swiglu) |pipe|
+            return .{ .pipe = pipe, .threads = 256, .bm = 16 };
+        return null;
+    }
 
     fn optPipe(dev: mtl.Device, lib: mtl.Library, name: []const u8) ?mtl.Pipeline {
         return mtl.Pipeline.init(dev, lib, name, false) catch null;
@@ -227,6 +281,11 @@ pub const DfPipelines = struct {
             .q8_nax_bf16 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_bf16") else null,
             .q8_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_f32") else null,
             .q8_nax_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_gu_swiglu") else null,
+            .q8_nax_m2_bf16 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m2_bf16") else null,
+            .q8_nax_m2_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m2_f32") else null,
+            .q8_nax_m2_gu_swiglu = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m2_gu_swiglu") else null,
+            .q8_nax_m4_bf16 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m4_bf16") else null,
+            .q8_nax_m4_f32 = if (use_nax) optPipe(dev, lib, "mg_q8g64_nax_ks8_m4_f32") else null,
             .q4_quant = if (use_nax) optPipe(dev, lib, "mg_q4g64_quant_packed") else null,
             .q4_nax_f32 = if (use_nax) optPipe(dev, lib, "mg_q4g64_nax_ks8_f32") else null,
         };
@@ -246,12 +305,12 @@ pub const DfPipelines = struct {
         p.topk_p2.deinit();
         p.walk.deinit();
         p.tree_edges.deinit();
-        if (p.q8_quant) |q| q.deinit();
-        if (p.q8_nax_bf16) |q| q.deinit();
-        if (p.q8_nax_f32) |q| q.deinit();
-        if (p.q8_nax_gu_swiglu) |q| q.deinit();
-        if (p.q4_quant) |q| q.deinit();
-        if (p.q4_nax_f32) |q| q.deinit();
+        const opt_pipes = [_]?mtl.Pipeline{
+            p.q8_quant,       p.q8_nax_bf16,   p.q8_nax_f32,          p.q8_nax_gu_swiglu,
+            p.q8_nax_m2_bf16, p.q8_nax_m2_f32, p.q8_nax_m2_gu_swiglu, p.q8_nax_m4_bf16,
+            p.q8_nax_m4_f32,  p.q4_quant,      p.q4_nax_f32,
+        };
+        for (opt_pipes) |mp| if (mp) |q| q.deinit();
     }
 };
 

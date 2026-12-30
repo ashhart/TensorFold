@@ -71,9 +71,20 @@ pub fn Walk(comptime Sink: type) type {
             try w.put(try std.fmt.bufPrint(&w.nbuf, "{s}.svh", .{m}), p.svh);
         }
 
-        /// Reader.linear: an EXL3 group as stored, else a bf16 lane weight padded to 128-row blocks.
+        fn isFp8(w: *W, m: []const u8) !bool {
+            const name = try std.fmt.bufPrint(&w.nbuf, "{s}.weight_scale_inv", .{m});
+            return w.ck.has(name);
+        }
+
+        fn fp8Parts(w: *W, m: []const u8, rows: usize, cols: usize) !void {
+            try w.put(m, cuda.fp8.padded(rows) * cols);
+            try w.put(try std.fmt.bufPrint(&w.nbuf, "{s}.weight_scale_inv", .{m}), cuda.fp8.padded(rows) * (cols / cuda.fp8.group) * 4);
+        }
+
+        /// Reader.linear: an EXL3 group, FP8 block-128 codes + scales, else bf16 lane weight padded to 128-row blocks.
         fn linear(w: *W, m: []const u8, n: usize, k: usize) !void {
             if (try w.group(m)) |g| return w.exl3Parts(m, .{ .trellis = g.bytes, .suh = k * 2, .svh = g.np * 2 });
+            if (try w.isFp8(m)) return w.fp8Parts(m, n, k);
             try w.put(m, plain(n, k));
         }
 
@@ -83,6 +94,7 @@ pub fn Walk(comptime Sink: type) type {
             var rows: usize = 0;
             for (out) |s| rows += s.len();
             if (try w.group(m)) |g| return w.exl3Parts(m, if (in) |s| exl3Cut(k, g.np, g.tile, null, s.len()) else exl3Cut(k, g.np, g.tile, rows, null));
+            if (try w.isFp8(m)) return if (in) |s| w.fp8Parts(m, n, s.len()) else w.fp8Parts(m, rows, k);
             if (in) |s| return w.put(m, plain(n, s.len()));
             try w.put(m, plain(rows, k));
         }
@@ -122,11 +134,19 @@ pub fn Walk(comptime Sink: type) type {
         fn kda(w: *W, i: u32) !void {
             const n = names.dims(w.c, .kda_q_conv).conv[0];
             var b: [96]u8 = undefined;
-            if (w.c.quant != .exl3) {
-                for ([_]Role{ .kda_q, .kda_k, .kda_v, .kda_b, .kda_f, .kda_g, .kda_o }) |r| try w.lin(i, r);
-                try w.put(try std.fmt.bufPrint(&b, "model.layers.{d}.attention.conv", .{i}), 3 * n * w.c.conv * 4);
-                try w.small(i, .kda_a_log, 4);
-                try w.small(i, .kda_dt_bias, 4);
+            const qkv_t = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.qkv_proj.trellis", .{i});
+            if (!(w.c.quant == .exl3 and w.ck.has(qkv_t))) {
+                const h = n / w.world;
+                for ([_]Role{ .kda_q, .kda_k, .kda_v, .kda_b, .kda_f, .kda_g }) |r| try w.cutLin(i, r, true);
+                try w.cutLin(i, .kda_o, false);
+                try w.put(try std.fmt.bufPrint(&b, "model.layers.{d}.attention.conv", .{i}), 3 * h * w.c.conv * 4);
+                if (w.world > 1) {
+                    try w.put(try w.module(i, .kda_a_log), w.share(w.c.kda_heads).?.len() * 4);
+                    try w.put(try w.module(i, .kda_dt_bias), w.share(n).?.len() * 4);
+                } else {
+                    try w.small(i, .kda_a_log, 4);
+                    try w.small(i, .kda_dt_bias, 4);
+                }
                 return w.small(i, .kda_o_norm, 2);
             }
             const qkv = try std.fmt.bufPrint(&b, "model.layers.{d}.attention.qkv_proj", .{i});
@@ -155,28 +175,66 @@ pub fn Walk(comptime Sink: type) type {
         fn mla(w: *W, i: u32) !void {
             try w.lin(i, .mla_kv_a);
             try w.small(i, .mla_kv_a_norm, 2);
-            try w.cutLin(i, .mla_kv_b, true);
             try w.cutLin(i, .mla_o, false);
+            var wb: [96]u8 = undefined;
+            if (w.ck.has(try std.fmt.bufPrint(&wb, "model.layers.{d}.attention.w_kc", .{i}))) {
+                const h = w.c.mla_heads / w.world;
+                try w.put(try std.fmt.bufPrint(&wb, "ling.{d}.absorb.wk", .{i}), @as(usize, h) * w.c.nope * w.c.kv_lora * 2);
+                try w.put(try std.fmt.bufPrint(&wb, "ling.{d}.absorb.wv", .{i}), @as(usize, h) * w.c.v_dim * w.c.kv_lora * 2);
+            } else try w.cutLin(i, .mla_kv_b, true);
             if (w.c.q_lora > 0) {
                 try w.lin(i, .mla_q_a);
                 try w.small(i, .mla_q_a_norm, 2);
                 try w.cutLin(i, .mla_q_b, true);
             } else try w.cutLin(i, .mla_q, true);
             if (w.c.head_gate) try w.cutLin(i, .mla_gate, true);
+            if (w.c.hasCsaIndexer()) {
+                try w.lin(i, .idx_wq_b);
+                try w.lin(i, .idx_wk);
+                try w.lin(i, .idx_weights_proj);
+                try w.small(i, .idx_k_norm_w, 4);
+                const knb = if (w.c.index_k_norm_layernorm)
+                    try std.fmt.bufPrint(&wb, "model.layers.{d}.attention.indexer.k_norm.bias", .{i})
+                else
+                    try std.fmt.bufPrint(&wb, "ling.{d}.idx.k_norm_zero", .{i});
+                try w.put(knb, @as(usize, w.c.index_head_dim) * 4);
+                if (w.c.index_weighted_pooling) try w.lin(i, .idx_wk_gate);
+                const ape = if (w.c.index_weighted_pooling)
+                    try std.fmt.bufPrint(&wb, "model.layers.{d}.attention.indexer.wk_gate_ape", .{i})
+                else
+                    try std.fmt.bufPrint(&wb, "ling.{d}.idx.ape_zero", .{i});
+                try w.put(ape, @as(usize, w.c.index_compress_ratio) * w.c.index_head_dim * 4);
+            }
         }
 
-        /// Reader.exl3Experts: per projection, contiguous trellises plus pointer, k2, suh, and svh tables.
+        /// Reader.exl3Experts / fp8Experts / bf16 lanes: per projection buffers.
         fn experts(w: *W, i: u32) !void {
             const c = w.c;
             const ni: usize = c.moe_inter;
             const d: usize = c.hidden;
             const cut = w.share(ni);
+            const rw = if (cut) |s| s.len() else ni;
             var eb: [192]u8 = undefined;
-            if (try w.group(try names.moduleName(&eb, i, .expert_gate, 0)) == null) {
-                if (cut != null) return error.TpFormat;
+            const e0g = try names.moduleName(&eb, i, .expert_gate, 0);
+            if (try w.group(e0g) == null) {
+                if (try w.isFp8(e0g)) {
+                    const nb_w = rw / 128;
+                    const nb_d = d / 128;
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.fp8", .{i}), c.experts * 2 * rw * d);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.up.scale", .{i}), c.experts * 2 * nb_w * nb_d * 4);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.fp8", .{i}), c.experts * d * rw);
+                    try w.put(try std.fmt.bufPrint(&w.nbuf, "model.layers.{d}.mlp.experts.down.scale", .{i}), c.experts * nb_d * nb_w * 4);
+                    return;
+                }
                 for (0..c.experts) |e| {
                     var pb: [96]u8 = undefined;
-                    try w.mlpWhole(try std.fmt.bufPrint(&pb, "model.layers.{d}.mlp.experts.{d}.", .{ i, e }), ni, d);
+                    const pfx = try std.fmt.bufPrint(&pb, "model.layers.{d}.mlp.experts.{d}.", .{ i, e });
+                    if (cut) |s| {
+                        var mb: [192]u8 = undefined;
+                        try w.cutLinear(try std.fmt.bufPrint(&mb, "{s}gate_proj", .{pfx}), ni, d, &.{s}, null);
+                        try w.cutLinear(try std.fmt.bufPrint(&mb, "{s}up_proj", .{pfx}), ni, d, &.{s}, null);
+                        try w.cutLinear(try std.fmt.bufPrint(&mb, "{s}down_proj", .{pfx}), d, ni, &.{}, s);
+                    } else try w.mlpWhole(pfx, ni, d);
                 }
                 return;
             }

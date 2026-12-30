@@ -30,14 +30,14 @@ pub const Suite = struct {
         s: *Suite,
         kind: p.Kind,
         text: []const u8,
-        split: bool = false,
+        select_text: ?[]const u8 = null,
         chains2: bool = false,
 
         fn initProbe(ctx: InitCtx) !Probe {
             return if (ctx.chains2)
                 Probe.initChains2(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.text)
-            else if (ctx.split)
-                Probe.initSplit(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.text)
+            else if (ctx.select_text) |select_text|
+                Probe.initSplit(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.text, select_text)
             else
                 Probe.initSource(ctx.s.a, ctx.s.device, ctx.s.queue, ctx.kind, ctx.text);
         }
@@ -97,9 +97,17 @@ pub const Suite = struct {
     fn addSplit(s: *Suite, control: ?split_controls.Control, only: ?[]const u8) !void {
         const name = if (control) |x| split_controls.name(x) else split_label;
         if (only) |filter| if (std.mem.indexOf(u8, name, filter) == null) return;
-        const owned = if (control) |x| try split_controls.source(s.a, sources.glue, x) else null;
+        const selector = if (control) |x| split_controls.selector(x) else false;
+        const owned = if (control) |x| try split_controls.source(s.a, if (selector) sources.route_select else sources.glue, x) else null;
         defer if (owned) |buf| s.a.free(buf);
-        try controls.addAcquired(Probe, InitCtx, s.a, &s.probes, s.kernels, .{ .s = s, .kind = .router, .text = owned orelse sources.glue, .split = true }, InitCtx.initProbe, null, if (control != null) name else null);
+        const ctx: InitCtx = .{
+            .s = s,
+            .kind = .router,
+            .text = if (selector) sources.glue else owned orelse sources.glue,
+            .select_text = if (selector) owned.? else sources.route_select,
+        };
+        try controls.addAcquired(Probe, InitCtx, s.a, &s.probes, s.kernels, ctx, InitCtx.initProbe, null, if (control != null) name else null);
+        if (selector) s.kernels.items[s.kernels.items.len - 1].control = .nonfinite;
     }
 
     fn addSegments(s: *Suite, control: bool, only: ?[]const u8) !void {
@@ -125,6 +133,9 @@ pub const Suite = struct {
         for (std.enums.values(controls.NanControl)) |control| try s.addNanControl(control, only);
         try s.addSplit(.route_strided, only);
         try s.addSplit(.route_index, only);
+        try s.addSplit(.route_tie, only);
+        try s.addSplit(.route_nan, only);
+        try s.addSplit(.route_den, only);
     }
 
     pub fn deinit(s: *Suite) void {

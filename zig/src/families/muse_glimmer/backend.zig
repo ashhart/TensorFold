@@ -12,7 +12,7 @@ const dflash2 = @import("dflash2.zig");
 const dflash2_tree = @import("dflash2_tree.zig");
 const backend_tree = @import("backend_tree.zig");
 const vision = @import("vision.zig");
-const snapshot = @import("snapshot.zig");
+pub const snapshot = @import("snapshot.zig").WithKvCopy(mtl.kv_copy);
 const exl3 = @import("exl3.zig");
 const exl3_dflash = @import("exl3_dflash.zig");
 
@@ -189,7 +189,7 @@ pub const Metal = struct {
 
     pub fn facts(m: *const Metal) lanes.Model {
         const block: ?u32 = if (m.drafter) |dr| dr.c.block_size else null;
-        return exl3_dflash.modelFacts(block, m.model.has_exl3, @intCast(m.slots.len), window, gpu_rows);
+        return dflash2.modelFacts(block, m.model.has_exl3, @intCast(m.slots.len), window, round.logits_rows_max);
     }
 
     const vtable: be.Backend.VTable = .{

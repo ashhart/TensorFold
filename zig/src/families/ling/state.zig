@@ -13,6 +13,19 @@ pub const window_rows = 16;
 pub const att_rows = 128;
 /// Max attention partials bytes per scratch: long contexts take fewer rows/call (each row's bits stay).
 pub const att_bytes: usize = 2 << 30;
+/// Cap on CSA score scratch (64 MiB of fp32 scores shared in Att); long contexts batch query rows to fit.
+pub const csa_score_cap: usize = 16_777_216;
+
+/// Chunks of 512 keys one attention call needs at `capacity` (CSA sparse caps at index_topk + ratio - 1).
+pub fn chunksOf(c: *const @import("config.zig").Config, capacity: usize) usize {
+    if (c.hasCsaIndexer()) return latent.chunksFor(@as(usize, c.index_topk) + c.index_compress_ratio - 1);
+    return latent.chunksFor(capacity);
+}
+
+/// Rows one CSA score+topk+attend call takes at `max_blocks` blocks: up to `ar` within csa_score_cap.
+pub fn csaRows(ar: usize, max_blocks: usize) usize {
+    return @max(1, @min(ar, csa_score_cap / @max(max_blocks, 1)));
+}
 
 /// Rows one attention call takes at `nch` chunks of `heads` heads: up to att_rows within att_bytes, at least one.
 pub fn attRows(rows: usize, nch: usize, heads: usize) usize {
@@ -31,16 +44,47 @@ pub const Att = struct {
     partials: latent.Partials,
     nch: usize,
     ar: usize, // the most rows one attention call of any sharing Buffers takes
+    csa_scores: u64 = 0,
+    csa_tokens: u64 = 0,
+    csa_counts: u64 = 0,
+    csa_rows: usize = 0,
+    csa_tok_w: usize = 0,
+    csa_max_blocks: usize = 0,
 
     /// Sized once for the widest of `rows` (each sharing Buffers' rows) at `capacity`.
     pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: []const usize, capacity: usize) !Att {
-        const heads: usize = w.config.mla_heads;
-        const nch = latent.chunksFor(capacity);
+        const c = &w.config;
+        const heads: usize = c.mla_heads;
+        const nch = chunksOf(c, capacity);
         var ar: usize = 1;
         for (rows) |r| ar = @max(ar, attRows(r, nch, heads));
-        var p: [3]u64 = undefined;
-        const a = try Arena.init(d, &partialBytes(nch, ar, heads), &p);
-        return .{ .arena = a, .partials = .{ .po = p[0], .pm = p[1], .pl = p[2] }, .nch = nch, .ar = ar };
+        const has_csa = c.hasCsaIndexer();
+        const max_blocks: usize = if (has_csa) @max(1, capacity / c.index_compress_ratio) else 0;
+        const cr: usize = if (has_csa) csaRows(ar, max_blocks) else 0;
+        const tok_w: usize = if (has_csa) @as(usize, c.index_topk) + c.index_compress_ratio else 0;
+        const pb = partialBytes(nch, ar, heads);
+        const sizes = [_]usize{
+            pb[0],
+            pb[1],
+            pb[2],
+            if (has_csa) cr * max_blocks * 4 else 16,
+            if (has_csa) cr * tok_w * 4 else 16,
+            if (has_csa) cr * 4 else 16,
+        };
+        var p: [sizes.len]u64 = undefined;
+        const a = try Arena.init(d, &sizes, &p);
+        return .{
+            .arena = a,
+            .partials = .{ .po = p[0], .pm = p[1], .pl = p[2] },
+            .nch = nch,
+            .ar = ar,
+            .csa_scores = p[3],
+            .csa_tokens = p[4],
+            .csa_counts = p[5],
+            .csa_rows = cr,
+            .csa_tok_w = tok_w,
+            .csa_max_blocks = max_blocks,
+        };
     }
 
     pub fn deinit(a: *Att) void {
@@ -98,7 +142,10 @@ fn partBytes(m: *const graph.Modules, w: *const weights.Weights, rows: usize) us
     for (w.layers) |l| {
         switch (l.mixer) {
             .kda => |a| for ([_]weights.Proj{ a.q, a.k, a.v, a.b, a.f, a.g, a.o }) |p| one.of(m, p, rows, &most),
-            .mla => |a| for ([_]?weights.Proj{ a.q, a.q_a, a.q_b, a.kv_a, a.gate, a.o }) |p| if (p) |x| one.of(m, x, rows, &most),
+            .mla => |a| {
+                for ([_]?weights.Proj{ a.q, a.q_a, a.q_b, a.kv_a, a.kv_b, a.gate, a.o }) |p| if (p) |x| one.of(m, x, rows, &most);
+                if (a.indexer) |idx| for ([_]?weights.Proj{ idx.wq_b, idx.wk, idx.weights_proj, idx.wk_gate }) |p| if (p) |x| one.of(m, x, rows, &most);
+            },
         }
         const mlps: [2]?weights.Mlp = switch (l.ffn) {
             .dense => |x| .{ x, null },
@@ -154,6 +201,16 @@ pub const Buffers = struct {
     logits: u64, // bf16 [logit_rows][vocab]
     xg: u64, // TP: bf16 [world][rows][hidden] gathered partials, or the head's [rows][vocab / world] then [world][..]
     logit_rows: usize, // the most rows lm_head takes at once (a prompt pass reads its last row only)
+    csa_wk: u64 = 0, // bf16 [rows][idx_dim]
+    csa_wkg: u64 = 0, // bf16 [rows][idx_dim]
+    csa_q: u64 = 0, // bf16 [rows][idx_heads][idx_dim]
+    csa_w: u64 = 0, // bf16 [rows][idx_heads]
+    csa_scores: u64 = 0, // fp32 [csa_rows][csa_max_blocks]
+    csa_tokens: u64 = 0, // i32 [csa_rows][csa_tok_w]
+    csa_counts: u64 = 0, // i32 [csa_rows]
+    csa_rows: usize = 0,
+    csa_tok_w: usize = 0,
+    csa_max_blocks: usize = 0,
 
     /// `att`: the engine's shared partials area (null: the scratch's own, as a check's standalone Buffers).
     pub fn init(d: *const cuda.Driver, m: *const graph.Modules, w: *const weights.Weights, rows: usize, prompt: bool, capacity: usize, att: ?*const Att) !Buffers {
@@ -177,26 +234,34 @@ pub const Buffers = struct {
         for (w.layers) |l| if (l.ffn == .moe and l.ffn.moe.routed == .lanes) {
             lanes = true;
         };
-        const nch = latent.chunksFor(capacity);
+        const has_csa = c.hasCsaIndexer();
+        const nch = chunksOf(c, capacity);
         const ar = attRows(rows, nch, HM);
         if (att) |x| if (x.nch != nch or x.ar < ar) return error.AttScratch;
         const pb: [3]usize = if (att != null) .{ 0, 0, 0 } else partialBytes(nch, ar, HM); // shared: none of its own
+        const max_blocks: usize = if (has_csa) @max(1, capacity / c.index_compress_ratio) else 0;
+        const cr: usize = if (has_csa) (if (att) |x| @min(ar, x.csa_rows) else csaRows(ar, max_blocks)) else 0;
+        const tok_w: usize = if (has_csa) @as(usize, c.index_topk) + c.index_compress_ratio else 0;
+        const idx_h: usize = if (has_csa) c.index_n_heads else 0;
+        const idx_d: usize = if (has_csa) c.index_head_dim else 0;
         const W: usize = w.world;
         const lr = logit_rows;
         const hist = if (pairs > cuda.grouped.small) (pairs + cuda.grouped.small - 1) / cuda.grouped.small * (E + 1) else 1;
         const sizes = [_]usize{
-            rows * 4,                                        rows * D * 2,                 rows * D * 2,                                                                            rows * D * 2,
-            rows * D * 2,                                    rows * @max(n, width) * 2,    partBytes(m, w, rows),                                                                   if (prompt) rows * kdaStride(w) * 2 else 16,
-            rows * n * 2,                                    rows * n * 2,                 rows * n * 2,                                                                            rows * n * 4,
-            rows * n * 2,                                    rows * n * 4,                 rows * H * 4,                                                                            rows * n * 4,
-            rows * n * 2,                                    rows * ql * 2,                rows * ql * 2,                                                                           rows * HM * c.qkDim() * 2,
-            rows * kv_rows * 2,                              rows * cache_width * 2,       rows * HM * cache_width * 2,                                                             rows * HM * ol_head_bytes,
-            rows * HM * c.v_dim * 2,                         rows * HM * 2,                pb[0],                                                                                   pb[1],
-            pb[2],                                           4,                            8,                                                                                       rows * 2 * width * 2,
-            rows * width * 2,                                rows * (width / 64 + 1) * 4,  rows * E * 4,                                                                            glue_router_ks * rows * E * 4,
-            pairs * 4,                                       pairs * 4,                    pairs * 4,                                                                               cuda.grouped.maxItems(pairs, E + 1, 16) * 12,
-            8,                                               pairs * 4,                    hist * 4,                                                                                pairs * c.moe_inter * 2,
-            @max(pairs, if (lanes) E * rows else 0) * D * 2, lr * @as(usize, c.vocab) * 2, if (W > 1) @max(rows * 2 * D * W, lr * (@as(usize, c.vocab) / W * (W + 1))) * 2 else 16,
+            rows * 4,                                            rows * D * 2,                                  rows * D * 2,                                                                            rows * D * 2,
+            rows * D * 2,                                        rows * @max(n, width) * 2,                     partBytes(m, w, rows),                                                                   if (prompt) rows * kdaStride(w) * 2 else 16,
+            rows * n * 2,                                        rows * n * 2,                                  rows * n * 2,                                                                            rows * n * 4,
+            rows * n * 2,                                        rows * n * 4,                                  rows * H * 4,                                                                            rows * n * 4,
+            rows * n * 2,                                        rows * ql * 2,                                 rows * ql * 2,                                                                           rows * HM * c.qkDim() * 2,
+            rows * kv_rows * 2,                                  rows * cache_width * 2,                        rows * HM * cache_width * 2,                                                             rows * HM * ol_head_bytes,
+            rows * HM * c.v_dim * 2,                             rows * HM * 2,                                 pb[0],                                                                                   pb[1],
+            pb[2],                                               4,                                             8,                                                                                       rows * 2 * width * 2,
+            rows * width * 2,                                    rows * (width / 64 + 1) * 4,                   rows * E * 4,                                                                            glue_router_ks * rows * E * 4,
+            pairs * 4,                                           pairs * 4,                                     pairs * 4,                                                                               cuda.grouped.maxItems(pairs, E + 1, 16) * 12,
+            8,                                                   pairs * 4,                                     hist * 4,                                                                                pairs * c.moe_inter * 2,
+            @max(pairs, if (lanes) E * rows else 0) * D * 2,     lr * @as(usize, c.vocab) * 2,                  if (W > 1) @max(rows * 2 * D * W, lr * (@as(usize, c.vocab) / W * (W + 1))) * 2 else 16, if (has_csa) rows * idx_d * 2 else 16,
+            if (has_csa) rows * idx_d * 2 else 16,               if (has_csa) rows * idx_h * idx_d * 2 else 16, if (has_csa) rows * idx_h * 2 else 16,                                                   if (has_csa and att == null) cr * max_blocks * 4 else 16,
+            if (has_csa and att == null) cr * tok_w * 4 else 16, if (has_csa and att == null) cr * 4 else 16,
         };
         var p: [sizes.len]u64 = undefined;
         const a = try Arena.init(d, &sizes, &p);
@@ -243,6 +308,16 @@ pub const Buffers = struct {
             .logits = p[45],
             .xg = p[46],
             .logit_rows = lr,
+            .csa_wk = p[47],
+            .csa_wkg = p[48],
+            .csa_q = p[49],
+            .csa_w = p[50],
+            .csa_scores = if (att) |x| x.csa_scores else p[51],
+            .csa_tokens = if (att) |x| x.csa_tokens else p[52],
+            .csa_counts = if (att) |x| x.csa_counts else p[53],
+            .csa_rows = cr,
+            .csa_tok_w = tok_w,
+            .csa_max_blocks = max_blocks,
         };
     }
 
@@ -272,12 +347,18 @@ pub const State = struct {
     save_g: u64, // fp32, as save_k
     save_b: u64, // fp32 [kda layers][window_rows][heads]
     cache: u64, // bf16 [mla layers][capacity][576]
+    idx_k_cache: u64 = 0, // bf16 [mla layers][csa_max_blocks][128]
+    idx_raw_k: u64 = 0, // bf16 [mla layers][32][128] (8-block ring, safe under rollback)
+    idx_raw_g: u64 = 0, // bf16 [mla layers][32][128]
     cur: []u1, // each KDA layer's committed copy of rec
     kda_layers: usize,
     mla_layers: usize,
     heads: usize,
     stride: usize, // kdaStride
     rec_layer: usize, // bytes of one layer's state
+    has_csa: bool = false,
+    csa_ratio: usize = 0,
+    csa_max_blocks: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, g: *const graph.Graph, capacity: usize) !State {
         const c = &g.w.config;
@@ -287,13 +368,46 @@ pub const State = struct {
         const n = H * kda.dk;
         const ps = kdaStride(g.w);
         const W = window_rows;
-        const sizes = [_]usize{ 4, nk * 3 * 3 * n * 2, 2 * nk * n * kda.dv * 4, nk * W * ps * 2, nk * W * n * 4, nk * W * n * 2, nk * W * n * 4, nk * W * H * 4, nm * capacity * cache_width * 2 };
+        const has_csa = c.hasCsaIndexer() and nm > 0;
+        const ratio: usize = if (has_csa) c.index_compress_ratio else 0;
+        const max_blocks: usize = if (has_csa) @max(1, capacity / ratio) else 0;
+        const sizes = [_]usize{
+            4,                                              nk * 3 * 3 * n * 2,                     2 * nk * n * kda.dv * 4,
+            nk * W * ps * 2,                                nk * W * n * 4,                         nk * W * n * 2,
+            nk * W * n * 4,                                 nk * W * H * 4,                         nm * capacity * cache_width * 2,
+            if (has_csa) nm * max_blocks * 128 * 2 else 16, if (has_csa) nm * 32 * 128 * 2 else 16, if (has_csa) nm * 32 * 128 * 2 else 16,
+        };
         var p: [sizes.len]u64 = undefined;
         var a = try Arena.init(d, &sizes, &p);
         errdefer a.buf.free();
         const cur = try gpa.alloc(u1, nk);
         @memset(cur, 0);
-        return .{ .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cache = p[8], .cur = cur, .kda_layers = nk, .mla_layers = nm, .heads = H, .stride = ps, .rec_layer = n * kda.dv * 4 };
+        return .{
+            .arena = a,
+            .gpa = gpa,
+            .capacity = capacity,
+            .pos_dev = p[0],
+            .conv = p[1],
+            .rec = p[2],
+            .proj = p[3],
+            .save_k = p[4],
+            .save_v = p[5],
+            .save_g = p[6],
+            .save_b = p[7],
+            .cache = p[8],
+            .idx_k_cache = p[9],
+            .idx_raw_k = p[10],
+            .idx_raw_g = p[11],
+            .cur = cur,
+            .kda_layers = nk,
+            .mla_layers = nm,
+            .heads = H,
+            .stride = ps,
+            .rec_layer = n * kda.dv * 4,
+            .has_csa = has_csa,
+            .csa_ratio = ratio,
+            .csa_max_blocks = max_blocks,
+        };
     }
 
     pub fn deinit(st: *State) void {
@@ -307,6 +421,11 @@ pub const State = struct {
         const d = st.arena.buf.d;
         try d.check(d.api.cuMemsetD8Async(st.conv, 0, st.kda_layers * 3 * st.convWidth() * 2, s.handle), "cuMemsetD8Async");
         try d.check(d.api.cuMemsetD8Async(st.rec, 0, 2 * st.kda_layers * st.rec_layer, s.handle), "cuMemsetD8Async");
+        if (st.has_csa) {
+            const raw_bytes = st.mla_layers * 32 * 128 * 2;
+            try d.check(d.api.cuMemsetD8Async(st.idx_raw_k, 0, raw_bytes, s.handle), "cuMemsetD8Async");
+            try d.check(d.api.cuMemsetD8Async(st.idx_raw_g, 0, raw_bytes, s.handle), "cuMemsetD8Async");
+        }
         @memset(st.cur, 0);
         st.pending = 0;
         st.prompt = false;
@@ -336,6 +455,18 @@ pub const State = struct {
         return st.cache + mi * st.capacity * cache_width * 2;
     }
 
+    pub fn idxCacheAt(st: *const State, mi: usize) u64 {
+        return st.idx_k_cache + mi * st.csa_max_blocks * 128 * 2;
+    }
+
+    pub fn idxRawKAt(st: *const State, mi: usize) u64 {
+        return st.idx_raw_k + mi * 32 * 128 * 2;
+    }
+
+    pub fn idxRawGAt(st: *const State, mi: usize) u64 {
+        return st.idx_raw_g + mi * 32 * 128 * 2;
+    }
+
     /// A kept state's part before its cache rows: the conv windows, then each KDA layer's committed state.
     pub fn keptHead(st: *const State) usize {
         return st.kda_layers * (3 * st.convWidth() * 2 + st.rec_layer);
@@ -348,3 +479,12 @@ pub const State = struct {
         return .{ .p = st.proj + li * window_rows * st.stride * 2, .k = st.save_k + kv * 4, .v = st.save_v + kv * 2, .g = st.save_g + kv * 4, .b = st.save_b + li * window_rows * st.heads * 4 };
     }
 };
+
+test "CSA chunksOf and csaRows cap 1M context scratch" {
+    const t = std.testing;
+    var c: @import("config.zig").Config = undefined;
+    c.index_compress_ratio = 4;
+    c.index_topk = 2048;
+    try t.expectEqual(@as(usize, 5), chunksOf(&c, 1_048_576));
+    try t.expectEqual(@as(usize, 64), csaRows(128, 1_048_576 / 4));
+}

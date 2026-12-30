@@ -24,6 +24,8 @@ pub const Slot = struct {
     high: u64 = 0,
     live: bool = false,
     prompt_rows_mode: bool = false,
+    /// The next first draw's bits, borrowed only through the synchronous prompt completion.
+    first_bits: []const u32 = &.{},
     /// every launch since the request began completed (a release keeps only a whole state)
     whole: bool = false,
     /// the images `setImages` named for the next prompt (their pixels borrowed until it is prefilled)
@@ -32,6 +34,9 @@ pub const Slot = struct {
     image_rows: ?vrows.Rows = null,
     /// the rows the last prompt took from kept state
     resumed: u32 = 0,
+    /// prefix length kept intact in this slot after a clean release (zero-copy reuse)
+    kept_len: u32 = 0,
+    kept_replay: bool = false,
     /// a prompt begun in pieces (prompt_steps.zig) and not yet finished: its rows from `tail.end` are still to run
     filling: bool = false,
     /// a begun prompt's choice logits when a kept state held the whole prompt (its entry may go before `finish`)
@@ -41,6 +46,12 @@ pub const Slot = struct {
     began: u64 = 0,
     /// the target's launches when the begun prompt's last piece ran (Stats.most_between: other slots' rounds between)
     mark: u64 = 0,
+
+    /// Transfer the owned image descriptors, whose pixels are borrowed from the request.
+    pub fn takeImages(s: *Slot) []vrows.Image {
+        defer s.images = &.{};
+        return s.images;
+    }
 
     pub fn deinit(s: *Slot, a: std.mem.Allocator) void {
         s.kv.deinit();

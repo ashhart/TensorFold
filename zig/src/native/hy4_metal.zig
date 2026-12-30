@@ -24,6 +24,7 @@ const Host = struct {
     fn keepReply(ctx: *anyopaque, s: *lanes.Stream, stands: u32) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         const store = if (h.cache) |*c| c else return;
+        if (s.images.len > 0) return; // these ids do not name the pictures; the parked cache keeps the reply
         const prompt: u32 = @intCast(s.prompt_len);
         const tokens = s.context.items;
         if (stands < prompt or tokens.len <= prompt or stands + 1 < tokens.len or stands > tokens.len) return;
@@ -70,10 +71,6 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "--loops: Hy4-flash has no recurrent loop; serve without --loops";
         return null;
     }
-    if (o.vision != null) {
-        problem.* = "--vision: the native Hy4-flash engine reads text only; serve without --vision";
-        return null;
-    }
     if (@import("metal_spill.zig").refusal(o)) |why| {
         problem.* = why;
         return null;
@@ -91,7 +88,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const capacity = hy4.cache_slots.of(asked);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity }) catch |err| {
+    const metal = hy4.Metal.init(gpa, io, o.dir, .{ .capacity = capacity, .vision = pictureLimits(o.vision) }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Hy4-flash engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };
@@ -110,6 +107,15 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.core = lanes.Engine.init(gpa, &h.config, metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = 1, .context_window = asked, .prefill_step = metal.chunk, .decode_share = o.decode_share, .structures = true, .logprobs = true });
+    if (metal.vision) |v| h.host.info_.vision = .{
+        .ctx = v,
+        .prepare = prepareImage,
+        .image_token = v.c.image_token,
+        .markers = &v.markers,
+        .image_tokens = v.limits.image_tokens,
+        .max_images = v.limits.max_images,
+        .image_share = o.vision.?.image_share,
+    };
     var why: []const u8 = "";
     const plan = cache_fit.budgetBeside(o.prompt_cache_gib, o.prompt_cache_over_cap, metal.device.maxWorkingSet() -| metal.device.allocated() -| cache_fit.MARGIN, 0, a, &why, "") catch |err| {
         if (err == error.CacheOverCap) problem.* = why;
@@ -144,6 +150,18 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
+/// The flags' limits; a request's budget holds one full 2048 x 2048 picture unless a flag says otherwise.
+fn pictureLimits(asked: ?api.VisionOpen) ?hy4.vision_config.Limits {
+    const v = asked orelse return null;
+    return .{ .image_tokens = if (v.image_tokens_set) v.image_tokens else (hy4.vision_config.Limits{}).image_tokens, .max_images = v.max_images };
+}
+
+fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+    const v: *hy4.vision.Vision = @ptrCast(@alignCast(ctx));
+    const p = try v.prepare(a, bytes, max_tokens);
+    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+}
+
 const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
     const Self = @This();
 
@@ -174,6 +192,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.release_hook = null;
         self.metal.releasing = null;
         self.metal.follow = null;
+        self.metal.vision = null;
         self.cache = try self.metal.newCache();
     }
 
@@ -491,7 +510,8 @@ test "hy4 lifecycle: a reply that ends on a full set of drafts is kept, for DFly
     try fullDraftsLifecycle(0, 2);
 }
 
-fn slidingWindowLifecycle() !void {
+/// `rows`: the chunk a nearly full buffer makes room for.
+fn slidingWindowLifecycle(rows: u32) !void {
     const a = std.testing.allocator;
     const w = hy4.serve_window;
     const at: u32 = w.slots - 84;
@@ -514,9 +534,9 @@ fn slidingWindowLifecycle() !void {
     try std.testing.expectEqual(@as(usize, w.slots + 1024) * hy4.key_width * 2, moved.cache.kv[1].length());
     try w.makeRoom(&moved.metal, moved.cache, 84);
     try std.testing.expectEqual(@as(u32, 0), moved.cache.base);
-    try w.makeRoom(&moved.metal, moved.cache, 512);
+    try w.makeRoom(&moved.metal, moved.cache, rows);
     const base = moved.cache.base;
-    try std.testing.expect(base > 0 and base % 512 == 0 and at + 512 - base <= w.slots);
+    try std.testing.expect(base > 0 and base % 512 == 0 and at + rows - base <= w.slots);
     const row = hy4.key_width * 2;
     const old = control.cache.kv[0].contents()[0..control.cache.kv[0].length()];
     const new = moved.cache.kv[0].contents()[0..moved.cache.kv[0].length()];
@@ -551,8 +571,8 @@ fn slidingWindowLifecycle() !void {
 }
 
 test "hy4 lifecycle: a sliding layer's short buffer moves, saves and rewinds like the whole history" {
-    if (comptime @hasDecl(mtl, "Record")) return slidingWindowLifecycle();
-    return error.SkipZigTest;
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    for ([_]u32{ 512, 1024 }) |rows| try slidingWindowLifecycle(rows);
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
@@ -566,4 +586,10 @@ test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk
 
 test {
     _ = @import("hy4_context.zig");
+}
+
+test {
+    if (comptime @hasDecl(mtl, "Record")) {
+        _ = @import("hy4_metal_lifecycle_test.zig");
+    }
 }

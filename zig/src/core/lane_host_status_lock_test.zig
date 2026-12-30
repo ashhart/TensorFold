@@ -39,6 +39,43 @@ const Tally = struct {
     }
 };
 
+/// Threads that read the status without a pause until `join`; one that fails to start leaves none running.
+const Readers = struct {
+    threads: [4]std.Thread = undefined,
+    up: usize = 0,
+    stop: std.atomic.Value(bool) = .init(false),
+    reads: std.atomic.Value(u32) = .init(0),
+    mixed: std.atomic.Value(u32) = .init(0),
+
+    fn start(r: *Readers, engine: api.Engine) !void {
+        while (r.up < r.threads.len) : (r.up += 1) r.threads[r.up] = try std.Thread.spawn(.{}, run, .{ r, engine });
+    }
+    fn run(r: *Readers, engine: api.Engine) void {
+        while (!r.stop.load(.acquire)) {
+            var s: api.Status = .{};
+            var buf: [8]u32 = undefined;
+            engine.status(&s, &buf);
+            var same = s.streams == s.generation_tokens % 5; // what the mixed test's writer keeps
+            for (buf[0..s.streams]) |x| same = same and x == s.generation_tokens;
+            if (!same) _ = r.mixed.fetchAdd(1, .monotonic);
+            _ = r.reads.fetchAdd(1, .monotonic);
+        }
+    }
+    fn more(r: *Readers, n: u32) !void {
+        const to = r.reads.load(.monotonic) + n;
+        for (0..10_000) |_| { // 10 s
+            if (r.reads.load(.monotonic) >= to) return;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        return error.Timeout;
+    }
+    fn join(r: *Readers) void {
+        r.stop.store(true, .release);
+        for (r.threads[0..r.up]) |t| t.join();
+        r.up = 0;
+    }
+};
+
 test "status: a read parked in a slow source read does not block the next read" {
     const gpa = std.testing.allocator;
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
@@ -135,20 +172,9 @@ test "status: a reader hammering the status during rounds never makes the round 
     const baseline = host.st.round_waits.load(.monotonic);
 
     // Four monitoring clients poll the status as fast as they can while the round runs.
-    const Hammer = struct {
-        fn run(engine: api.Engine, stop: *std.atomic.Value(bool)) void {
-            var s: api.Status = .{};
-            var buf: [8]u32 = undefined;
-            while (!stop.load(.acquire)) engine.status(&s, &buf);
-        }
-    };
-    var stop = std.atomic.Value(bool).init(false);
-    var hammers: [4]std.Thread = undefined;
-    for (&hammers) |*t| t.* = try std.Thread.spawn(.{}, Hammer.run, .{ host.engine(), &stop });
-    defer {
-        stop.store(true, .release);
-        for (hammers) |t| t.join();
-    }
+    var readers: Readers = .{};
+    defer readers.join();
+    try readers.start(host.engine());
 
     var deadline: usize = 0;
     while (!tally.done.load(.acquire) and deadline < 10000) : (deadline += 1)
@@ -188,7 +214,7 @@ test "status: idle decode marks expire individually at read time" {
     try std.testing.expectEqual(@as(f64, 0), value.decode_tokens_per_second);
 }
 
-test "status: a registered slot reader holds off its next writer" {
+test "status: a held slot keeps its whole snapshot, and holds off its next writer" {
     const gpa = std.testing.allocator;
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
     defer cfg.deinit(gpa);
@@ -203,8 +229,10 @@ test "status: a registered slot reader holds off its next writer" {
 
     try host.st.live_tokens.append(gpa, 42);
     status.publish(&host);
-    const registered = host.st.snap.slot;
+    const registered = status.front(host.st.seq.load(.acquire));
     _ = host.st.readers[registered].fetchAdd(1, .acq_rel);
+    const held = host.st.snaps[registered];
+    host.st.live_generated = 7; // the next snapshot differs
     var first_done = std.atomic.Value(bool).init(false);
     var finished = std.atomic.Value(bool).init(false);
     const Writer = struct {
@@ -222,12 +250,79 @@ test "status: a registered slot reader holds off its next writer" {
     std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
     const completed_first = first_done.load(.acquire);
     const finished_before_release = finished.load(.acquire);
+    const kept = host.st.snaps[registered];
     _ = host.st.readers[registered].fetchSub(1, .acq_rel);
     writer.join();
     try std.testing.expect(completed_first);
     try std.testing.expect(!finished_before_release);
+    try std.testing.expectEqualDeep(held, kept);
+    try std.testing.expectEqual(@as(u64, 7), host.st.snaps[registered].generation_tokens); // written once let go
     try std.testing.expect(finished.load(.acquire));
     try std.testing.expectEqual(@as(u32, 0), host.st.readers[registered].load(.acquire));
+}
+
+test "status: reads under a busy writer are never mixed from two snapshots" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    var target: lanes.fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+    defer host.stop();
+    var readers: Readers = .{};
+    defer readers.join();
+    try readers.start(host.engine());
+    try readers.more(50);
+    var before: u32 = 0;
+    var during: u32 = 0; // reads between the first publish and the last
+    var i: usize = 0; // each snapshot's count, number of streams and contexts all follow from i
+    while (i < 20_000 or (i < 2_000_000 and during < 1_000)) : (i += 1) {
+        during = readers.reads.load(.monotonic) - before;
+        host.st.live_generated = i;
+        host.st.live_tokens.clearRetainingCapacity();
+        try host.st.live_tokens.appendNTimes(gpa, @intCast(i), i % 5);
+        @import("lane_host_status.zig").publish(&host);
+        if (i == 0) before = readers.reads.load(.monotonic);
+    }
+    readers.join();
+    try std.testing.expect(during >= 1_000);
+    try std.testing.expectEqual(@as(u32, 0), readers.mixed.load(.monotonic));
+}
+
+test "status: readers that never pause may overlap a stop once nothing submits, and then find the host empty" {
+    const gpa = std.testing.allocator;
+    var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(gpa);
+    for (0..20) |_| {
+        var target: lanes.fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(gpa, &cfg, target.stepped(), clock.clock());
+        defer core.deinit();
+        var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+        var stopped = false;
+        defer if (!stopped) host.stop();
+        for (0..2) |_| { // both slots hold lists
+            try host.st.live_tokens.appendNTimes(gpa, 9, 4);
+            @import("lane_host_status.zig").noteDecodedBatch(&host, 5, 0);
+        }
+        var readers: Readers = .{};
+        defer readers.join();
+        try readers.start(host.engine());
+        try readers.more(50);
+        host.stop();
+        stopped = true;
+        try readers.more(50);
+        readers.join();
+        var s: api.Status = .{};
+        var buf: [4]u32 = undefined;
+        host.engine().status(&s, &buf);
+        try std.testing.expectEqual(@as(usize, 0), s.streams);
+        try std.testing.expectEqual(@as(f64, 0), s.decode_tokens_per_second);
+    }
 }
 
 test "status: terminal close publishes no queued or live work" {

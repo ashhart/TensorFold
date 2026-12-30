@@ -1,4 +1,4 @@
-//! Reservation-time protection for queued and admitted prompt resumptions, scoped to the host's serial lookup.
+//! Protect queued and admitted prompt resumptions during the host's cache lookups and saves.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const LaneHost = @import("lane_host.zig").LaneHost;
@@ -29,13 +29,14 @@ const Snapshot = struct {
     fn initLocked(h: *LaneHost, current: *Job, replacement: ?u32, at: u32) !Snapshot {
         var out: Snapshot = .{ .replacement = replacement, .warming = if (warm.isWarm(current)) current else null, .at = at };
         errdefer out.entries.deinit(h.gpa);
-        for (h.queued.items) |job| try out.protect(h, current, job);
+        for (h.queued.items) |job| {
+            if (job.request.scope == 0) try out.protect(h, current, job);
+        }
         for (h.admitted.items) |job| {
+            if (job == current or job.request.scope != 0) continue;
             try out.protect(h, current, job);
-            if (job != current) {
-                out.promised.bytes +|= job.cache_promise.bytes;
-                out.promised.slots +|= job.cache_promise.slots;
-            }
+            out.promised.bytes +|= job.cache_promise.bytes;
+            out.promised.slots +|= job.cache_promise.slots;
         }
         return out;
     }
@@ -99,6 +100,7 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     store.reservation_guard.?.promise = &job.cache_promise;
     defer store.reservation_guard = before;
     errdefer job.cache_promise = .{};
+    errdefer job.fork = .{};
     const r = job.request;
     const previous_salt = store.salt;
     store.salt = r.cacheSalt();
@@ -117,9 +119,29 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const query = try media.query(h.gpa, r.images, r.audios);
     defer media.release(h.gpa, query, r.audios);
     const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), query, job.frame);
+    job.fork = out.fork;
     if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
     return out;
 }
+
+/// A shared reply save has no handoff credit. Install in place: the guard points into this snapshot.
+pub const ReplyGuard = struct {
+    snapshot: Snapshot,
+    before: ?reserve.Guard,
+
+    pub fn install(self: *ReplyGuard, job: *Job, stands: u32) !void {
+        const h = job.host;
+        const store = h.cache.?;
+        self.snapshot = try Snapshot.init(h, job, null, stands);
+        self.before = store.reservation_guard;
+        store.reservation_guard = self.snapshot.guard();
+    }
+
+    pub fn deinit(self: *ReplyGuard, h: *LaneHost) void {
+        h.cache.?.reservation_guard = self.before;
+        self.snapshot.entries.deinit(h.gpa);
+    }
+};
 
 /// Complete a promised keep without spending room another admitted pass has already claimed.
 pub fn keep(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32) void {
@@ -207,6 +229,14 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
         return;
     };
     defer media.release(h.gpa, query, job.request.audios);
+    const previous_fork_at = store.active_fork_at;
+    const previous_fork_key = store.active_fork_key;
+    store.active_fork_at = job.fork.at;
+    store.active_fork_key = job.fork.key;
+    defer {
+        store.active_fork_at = previous_fork_at;
+        store.active_fork_key = previous_fork_key;
+    }
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), query, job.frame);
     if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;

@@ -150,3 +150,101 @@ test "a DSML block that breaks after its header: the whole reply keeps it as tex
     try std.testing.expectEqualStrings("stop", seen[1].finish);
     try std.testing.expectEqualStrings(seen[0].content, seen[1].content);
 }
+
+test "DSML parameter omitting string= parses finite JSON or string, whole and streamed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
+    for (spellings) |*sp| {
+        const first = try t.invoke(a, sp, "lookup", &.{ .{ "__labels__", false, "{\"running\":\"Searching\",\"completed\":\"Done\"}" }, .{ "q", true, "first" } });
+        const second = try std.mem.concat(a, u8, &.{
+            sp.invoke_open,  "lookup\">\n",
+            sp.param_open,   "__labels__\">{\"running\":\"Second\",\"completed\":\"Done\"}",
+            sp.param_close,  "\n",
+            sp.param_open,   "q\">plain text",
+            sp.param_close,  "\n",
+            sp.invoke_close,
+        });
+        const seen = try agree(a, try t.block(a, sp, &.{ first, second }), body);
+        try std.testing.expectEqual(@as(usize, 2), seen.calls);
+        try std.testing.expectEqualStrings("{\"__labels__\":{\"running\":\"Searching\",\"completed\":\"Done\"},\"q\":\"first\"}{\"__labels__\":{\"running\":\"Second\",\"completed\":\"Done\"},\"q\":\"plain text\"}", seen.args);
+        try std.testing.expectEqualStrings("tool_calls", seen.finish);
+    }
+}
+
+test "DSML malformed parameter in sibling invoke rejects whole block without duplicating streamed calls" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
+    const sp = &spellings[1];
+    const good = try t.invoke(a, sp, "lookup", &.{.{ "q", true, "valid" }});
+    const bad_colon = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", sp.param_open, "__labels__\": {\"running\":\"x\"}", sp.param_close, sp.invoke_close });
+    const bad_flag = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", sp.param_open, "q\" string=\"yes\">x", sp.param_close, sp.invoke_close });
+    for ([_][]const u8{ bad_colon, bad_flag }) |bad| {
+        const seen = try both(a, try t.block(a, sp, &.{ good, bad }), body, false);
+        try std.testing.expectEqual(@as(usize, 0), seen[0].calls);
+        try std.testing.expectEqualStrings("stop", seen[0].finish);
+        // Streaming must NOT re-emit the already-streamed valid call after sibling rejection.
+        try std.testing.expectEqual(@as(usize, 2), seen[1].calls);
+        try std.testing.expectEqualStrings("{\"q\":\"valid\"}", seen[1].args);
+        try std.testing.expectEqualStrings("stop", seen[1].finish);
+    }
+}
+
+test "DSML inferred numeric overflow (1e400) is rejected whole and streamed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try chatBody(a, t.tools_text, ",\"max_tokens\":2000");
+    const sp = &spellings[1];
+    for ([_][]const u8{ "1e400", "{\"nested\":[1e400]}" }) |bad_val| {
+        const inv = try std.mem.concat(a, u8, &.{ sp.invoke_open, "lookup\">", sp.param_open, "n\">", bad_val, sp.param_close, sp.invoke_close });
+        const seen = try both(a, try t.block(a, sp, &.{inv}), body, false);
+        try std.testing.expectEqual(@as(usize, 0), seen[0].calls);
+        try std.testing.expectEqualStrings("stop", seen[0].finish);
+        try std.testing.expectEqualStrings("stop", seen[1].finish);
+    }
+}
+
+test "DSML cross-chunk rollback on inferred NaN/1e400 never expands empty output list or forgets flushed calls" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sp = &spellings[1];
+    const tools = (try json.parse(a, t.tools_text)).ok.array;
+    // Case 1: block 1 completes, block 2 begins with inferred NaN in chunk 1, closes in chunk 2.
+    {
+        var streamer = try @import("tool_stream.zig").Streamer.init(a, tools);
+        const first_block = try t.block(a, sp, &.{try t.invoke(a, sp, "lookup", &.{.{ "q", true, "ok" }})});
+        const chunk1 = try std.mem.concat(a, u8, &.{ first_block, sp.open, sp.invoke_open, "lookup\">", sp.param_open, "n\">NaN" });
+        var out1: std.ArrayList(json.Value) = .empty;
+        try streamer.feed(chunk1, &out1);
+        try std.testing.expect(out1.items.len > 0);
+        const chunk2 = try std.mem.concat(a, u8, &.{ chunk1, sp.param_close, sp.invoke_close, sp.close });
+        var out2: std.ArrayList(json.Value) = .empty;
+        try streamer.feed(chunk2, &out2);
+        try std.testing.expectEqual(@as(usize, 0), out2.items.len);
+        try std.testing.expectEqual(@as(usize, 0), out2.capacity);
+        try std.testing.expect(streamer.streamed);
+        try std.testing.expect(streamer.state == .abort);
+    }
+    // A later overflow must not replay an earlier invoke whose deltas were flushed.
+    {
+        var streamer = try @import("tool_stream.zig").Streamer.init(a, tools);
+        const good = try t.invoke(a, sp, "lookup", &.{.{ "q", true, "ok" }});
+        const chunk1 = try std.mem.concat(a, u8, &.{ sp.open, good, sp.invoke_open, "lookup\">", sp.param_open, "n\">1e400" });
+        var out1: std.ArrayList(json.Value) = .empty;
+        try streamer.feed(chunk1, &out1);
+        try std.testing.expect(out1.items.len > 0);
+        try std.testing.expect(streamer.streamed);
+        const chunk2 = try std.mem.concat(a, u8, &.{ chunk1, sp.param_close, sp.invoke_close, sp.close });
+        var out2: std.ArrayList(json.Value) = .empty;
+        try streamer.feed(chunk2, &out2);
+        try std.testing.expectEqual(@as(usize, 0), out2.items.len);
+        try std.testing.expect(streamer.streamed);
+        try std.testing.expectEqual(@as(i64, 1), streamer.index);
+        try std.testing.expect(streamer.state == .abort);
+    }
+}

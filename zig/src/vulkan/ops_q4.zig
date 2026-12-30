@@ -97,9 +97,23 @@ fn qmmPipeline(o: *Ops, force: ?Qmm, act_f32: bool, x: View, w: View) Error!*dis
     return if (want == .vec4) &o.qmm_q4_vec4 else &o.qmm_bf16;
 }
 
-fn qmmThreads(o: *Ops, pipe: *const dispatch.Pipeline, count: u32) Error!u32 {
-    if (pipe == &o.qmm_q4_vec4) return try ops_mod.cast32(@as(u64, count) * vec4_team_lanes);
-    return count;
+// Split on whole input rows so an oversized grid keeps the same reduction for every output.
+fn runQmm(o: *Ops, pipe: *dispatch.Pipeline, cmds: *Commands, m: u64, n: u64, k: u64, timeout_ns: u64) Error!void {
+    const lanes: u64 = if (pipe == &o.qmm_q4_vec4) vec4_team_lanes else 1;
+    const local = pipe.local[0];
+    const max_threads = @as(u64, o.dev.properties.limits.maxComputeWorkGroupCount[0]) * local;
+    const batch = @min(max_threads, std.math.maxInt(u32)) / lanes / n;
+    if (batch == 0) return error.BadGroupCount;
+    var first: u64 = 0;
+    while (first < m) {
+        const rows = @min(batch, m - first);
+        var p = try q4Push(rows, n, k);
+        p.lhs_offset = try ops_mod.cast32(first * k);
+        p.output_offset = try ops_mod.cast32(first * n);
+        const threads = try ops_mod.cast32(p.count * lanes);
+        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, local), timeout_ns);
+        first += rows;
+    }
 }
 
 // Q4 projection out[m,n] = x[m,k] . dequant(w,scales,biases)[n,k]; scratch + copy_general above maxStorageBufferRange.
@@ -169,10 +183,7 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
     if (rows == 0) {
         const pipe = try qmmPipeline(o, force, act_f32, x, w);
         try pipe.bind(&.{ x.bind(), w.bind(), scales.bind(), biases.bind(), out.bind() });
-        const p = try q4Push(g.m, g.n, k);
-        const threads = try qmmThreads(o, pipe, p.count);
-        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, pipe.local[0]), timeout_ns);
-        return;
+        return runQmm(o, pipe, cmds, g.m, g.n, k, timeout_ns);
     }
     const block = try scratch.alloc(out.kind, g.m * rows);
     try checkProjectAliasing(block, x, w, scales, biases);
@@ -205,9 +216,7 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
         const block_chunk = try block.slice(0, g.m * chunk);
         const pipe = try qmmPipeline(o, force, act_f32, x, w_chunk);
         try pipe.bind(&.{ x.bind(), w_chunk.bind(), s_chunk.bind(), b_chunk.bind(), block_chunk.bind() });
-        const p = try q4Push(g.m, chunk, k);
-        const threads = try qmmThreads(o, pipe, p.count);
-        try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, pipe.local[0]), timeout_ns);
+        try runQmm(o, pipe, cmds, g.m, chunk, k, timeout_ns);
         // Scatter the packed block into the full row-major output.
         try scatter.bind(&.{ block_chunk.bind(), o.dummyBinding(), out.bind(), o.dummyBinding() });
         var cp: params.Params = .{
@@ -452,18 +461,21 @@ test "embedding geometry refuses an output that aliases the ids or table views" 
     try testing.expectEqual(@as(u64, 5), g.tokens);
 }
 
-test "a chunked projection runs the whole schedule: two qmm and two scatter dispatches" {
+test "Q4 projection splits weight bindings and oversized workgroup grids" {
     const c = @import("vk");
     const Calls = struct {
         var dispatches: usize = 0;
         var updates: usize = 0;
         var group_x: [8]u32 = undefined;
+        var pushes: [8]params.Params = undefined;
         fn updateSets(_: c.VkDevice, _: c_uint, _: [*c]const c.VkWriteDescriptorSet, _: c_uint, _: [*c]const c.VkCopyDescriptorSet) callconv(.c) void {
             updates += 1;
         }
         fn bindPipe(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipeline) callconv(.c) void {}
         fn bindSets(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipelineLayout, _: c_uint, _: c_uint, _: [*c]const c.VkDescriptorSet, _: c_uint, _: [*c]const c_uint) callconv(.c) void {}
-        fn push(_: c.VkCommandBuffer, _: c.VkPipelineLayout, _: c.VkShaderStageFlags, _: c_uint, _: c_uint, _: ?*const anyopaque) callconv(.c) void {}
+        fn push(_: c.VkCommandBuffer, _: c.VkPipelineLayout, _: c.VkShaderStageFlags, _: c_uint, _: c_uint, data: ?*const anyopaque) callconv(.c) void {
+            pushes[dispatches] = @as(*align(1) const params.Params, @ptrCast(data.?)).*;
+        }
         fn bar(_: c.VkCommandBuffer, _: c.VkPipelineStageFlags, _: c.VkPipelineStageFlags, _: c.VkDependencyFlags, _: c_uint, _: [*c]const c.VkMemoryBarrier, _: c_uint, _: [*c]const c.VkBufferMemoryBarrier, _: c_uint, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {}
         fn disp(_: c.VkCommandBuffer, x: c_uint, _: c_uint, _: c_uint) callconv(.c) void {
             group_x[dispatches] = x;
@@ -514,6 +526,20 @@ test "a chunked projection runs the whole schedule: two qmm and two scatter disp
     try testing.expectEqualSlices(u32, &.{ 4, 1, 1, 1 }, Calls.group_x[0..Calls.dispatches]);
     try testing.expectEqual(@as(usize, 4), Calls.updates);
     try testing.expectEqual(@as(u32, 4), cmds.pending);
+
+    // The weights fit one binding, but 36 outputs need five vec4 groups and only three fit.
+    dev.properties.limits.maxStorageBufferRange = 1024;
+    dev.properties.limits.maxComputeWorkGroupCount[0] = 3;
+    try projectAs(&o, null, &cmds, out, x, w, scales, biases, 64, &arena, 1 << 30);
+    try testing.expectEqualSlices(u32, &.{ 3, 3 }, Calls.group_x[4..Calls.dispatches]);
+    for (Calls.pushes[4..6], 0..) |p, row| {
+        try testing.expectEqual(18, p.count);
+        try testing.expectEqual(row * 64, p.lhs_offset);
+        try testing.expectEqual(row * 18, p.output_offset);
+    }
+    dev.properties.limits.maxComputeWorkGroupCount[0] = 2;
+    try testing.expectError(error.BadGroupCount, projectAs(&o, null, &cmds, out, x, w, scales, biases, 64, &arena, 1 << 30));
+    try testing.expectEqual(6, Calls.dispatches);
 }
 
 test "checkIds refuses any id past the table" {

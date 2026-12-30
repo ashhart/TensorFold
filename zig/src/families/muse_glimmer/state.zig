@@ -43,43 +43,19 @@ pub const State = struct {
         errdefer a.free(streams);
         @memset(streams, .{});
 
-        const full_k = try a.alloc(mtl.Buffer, c.full_count);
-        errdefer a.free(full_k);
-        const full_v = try a.alloc(mtl.Buffer, c.full_count);
-        errdefer a.free(full_v);
-        const slide_k = try a.alloc(mtl.Buffer, c.sliding_count);
-        errdefer a.free(slide_k);
-        const slide_v = try a.alloc(mtl.Buffer, c.sliding_count);
-        errdefer a.free(slide_v);
-
-        var fi: usize = 0;
-        var si: usize = 0;
-        errdefer {
-            for (0..fi) |i| {
-                full_k[i].deinit();
-                full_v[i].deinit();
-            }
-            for (0..si) |i| {
-                slide_k[i].deinit();
-                slide_v[i].deinit();
-            }
-        }
-
         // Allocate Slot 0 eagerly at boot; slots 1..limits.slots-1 grow lazily on first use.
         const init_slots: usize = 1;
         const full_bytes = init_slots * limits.max_ctx * kv_row;
-        while (fi < c.full_count) : (fi += 1) {
-            full_k[fi] = try device.buffer(full_bytes, opts);
-            errdefer full_k[fi].deinit();
-            full_v[fi] = try device.buffer(full_bytes, opts);
-        }
+        const full_k = try mtl.kv_cache.initSlice(a, device, c.full_count, full_bytes, opts);
+        errdefer mtl.kv_cache.deinitSlice(a, full_k);
+        const full_v = try mtl.kv_cache.initSlice(a, device, c.full_count, full_bytes, opts);
+        errdefer mtl.kv_cache.deinitSlice(a, full_v);
 
         const slide_bytes = init_slots * limits.ring_size * kv_row;
-        while (si < c.sliding_count) : (si += 1) {
-            slide_k[si] = try device.buffer(slide_bytes, opts);
-            errdefer slide_k[si].deinit();
-            slide_v[si] = try device.buffer(slide_bytes, opts);
-        }
+        const slide_k = try mtl.kv_cache.initSlice(a, device, c.sliding_count, slide_bytes, opts);
+        errdefer mtl.kv_cache.deinitSlice(a, slide_k);
+        const slide_v = try mtl.kv_cache.initSlice(a, device, c.sliding_count, slide_bytes, opts);
+        errdefer mtl.kv_cache.deinitSlice(a, slide_v);
 
         return .{
             .a = a,
@@ -196,14 +172,10 @@ pub const State = struct {
     }
 
     pub fn deinit(st: *State) void {
-        for (st.full_k) |b| b.deinit();
-        for (st.full_v) |b| b.deinit();
-        for (st.slide_k) |b| b.deinit();
-        for (st.slide_v) |b| b.deinit();
-        st.a.free(st.full_k);
-        st.a.free(st.full_v);
-        st.a.free(st.slide_k);
-        st.a.free(st.slide_v);
+        mtl.kv_cache.deinitSlice(st.a, st.full_k);
+        mtl.kv_cache.deinitSlice(st.a, st.full_v);
+        mtl.kv_cache.deinitSlice(st.a, st.slide_k);
+        mtl.kv_cache.deinitSlice(st.a, st.slide_v);
         st.a.free(st.streams);
     }
 };

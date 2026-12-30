@@ -44,6 +44,7 @@ pub const Options = struct {
     response_format: ?Value = null,
     add_generation_prompt: bool = true,
     image: ?ImageHook = null,
+    video_as_images: bool = false,
 };
 
 /// A refusal's message (HTTP 400), set when ``render`` returns error.Refused.
@@ -151,7 +152,7 @@ fn isImagePart(t: []const u8) bool {
 }
 
 /// OpenAI ``content``: a string, null, or a list of text parts joined by blank lines; image parts through the hook.
-fn text(r: *R, content: ?Value, where: []const u8, index: usize, image: ?ImageHook) Error!Content {
+fn text(r: *R, content: ?Value, where: []const u8, index: usize, o: Options) Error!Content {
     const v = content orelse return .{};
     switch (v) {
         .null => return .{},
@@ -172,8 +173,8 @@ fn text(r: *R, content: ?Value, where: []const u8, index: usize, image: ?ImageHo
                                 const s = try scalarText(r.a, t) orelse return r.refuse("messages[{d}].{s}: a text part's text must be a string", .{ index, where });
                                 try out.appendSlice(r.a, s);
                             }
-                        } else if (isImagePart(name)) {
-                            const hook = image orelse return r.refuse("messages[{d}].{s}: images are not served by this DeepSeek-V4.1 build", .{ index, where });
+                        } else if (isImagePart(name) or (o.video_as_images and std.mem.eql(u8, name, "video_url"))) {
+                            const hook = o.image orelse return r.refuse("messages[{d}].{s}: images are not served by this DeepSeek-V4.1 build", .{ index, where });
                             const start = out.items.len;
                             const marker = hook.text(hook.ctx, part);
                             try out.appendSlice(r.a, marker);
@@ -316,19 +317,19 @@ fn messagesOf(r: *R, messages: Value, o: Options) Error![]Msg {
         var msg: Msg = .{ .role = role };
         switch (role) {
             .assistant => {
-                msg.content = try text(r, m.get("content"), "content", i, o.image);
+                msg.content = try text(r, m.get("content"), "content", i, o);
                 var rc = m.get("reasoning_content") orelse Value.null;
                 if (rc == .null) rc = m.get("reasoning") orelse Value.null;
-                if (rc != .null) msg.reasoning = (try text(r, rc, "reasoning_content", i, null)).bytes;
+                if (rc != .null) msg.reasoning = (try text(r, rc, "reasoning_content", i, .{})).bytes;
                 if (m.get("tool_calls")) |tc| if (tc.truthy()) {
                     if (tc != .array) return r.refuse("messages[{d}].tool_calls must be a list", .{i});
                     msg.calls = tc.array;
                 };
             },
             .tool => {
-                msg.content = try text(r, m.get("content"), "content", i, o.image);
+                msg.content = try text(r, m.get("content"), "content", i, o);
             },
-            else => msg.content = try text(r, m.get("content"), "content", i, o.image),
+            else => msg.content = try text(r, m.get("content"), "content", i, o),
         }
         try list.append(r.a, msg);
     }

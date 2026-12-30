@@ -70,6 +70,7 @@ pub const glm_loop_kernels = [_][]const u8{
     "gl_mla.metal",
     "gl_vision.metal",
     "gl_nax.metal",
+    "gl_dflash2.metal",
 };
 
 /// Muse Glimmer 1.5 kernels: one metallib, sharing mg_common.h.
@@ -88,6 +89,7 @@ pub const muse_glimmer_kernels = [_][]const u8{
     "mg_vision.metal",
     "mg_exl3_fuse.metal",
     "mg_tree.metal",
+    "mg_attn_gqa16.metal",
     "mg_tree_sample.metal",
 };
 

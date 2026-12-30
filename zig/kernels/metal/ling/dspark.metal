@@ -321,3 +321,28 @@ struct LingDsMarkovArgs {
   }
   if (lane == 0u) seq[a.y + 1u] = bi;
 }
+
+// The logits markov_step scores, whole and in BF16, as the target samples its own; 8 rows/TG.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ling_dspark_markov_row(
+    const device bfloat* base_logits [[buffer(0)]],
+    const device bfloat* w1 [[buffer(1)]],
+    const device bfloat* w2 [[buffer(2)]],
+    const device uint* seq [[buffer(3)]],
+    device bfloat* row [[buffer(4)]],
+    constant LingDsMarkovArgs& a [[buffer(5)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  const uint v = group * 8u + sg;
+  if (v >= a.vocab) return;
+  const device bfloat* e = w1 + ulong(seq[a.step]) * a.rank;
+  const device bfloat* wrow = w2 + ulong(v) * a.rank;
+  float sum = 0.0f;
+  for (uint c = lane * 4u; c < a.rank; c += 128u) {
+    sum += dot(float4(*(const device bfloat4*)(wrow + c)), float4(*(const device bfloat4*)(e + c)));
+  }
+  sum = simd_sum(sum);
+  if (lane != 0u) return;
+  const bfloat base = base_logits[ulong(a.step) * a.vocab + v];
+  row[v] = sum == 0.0f ? base : bfloat(float(base) + sum); // -0 + 0 is +0, which the draw orders before -0
+}

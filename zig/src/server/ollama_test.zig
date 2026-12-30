@@ -376,3 +376,37 @@ test "security: ollama clamps non-finite or huge durations without panicking" {
     try t.expectEqualStrings("0", row2.get("prompt_eval_duration").?.int);
     try t.expectEqualStrings("0", row2.get("eval_duration").?.int);
 }
+
+test "ollama tool history converts only assistant calls and links unique tool names" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: errors.Cx = .{ .a = a };
+    const raw = body(a,
+        \\{"messages":[
+        \\{"role":"assistant","tool_calls":[
+        \\{"id":"c1","function":{"name":"paint","index":0,"arguments":{"color": "GREEN","opts": [true,null]}}},
+        \\{"id":"c2","type":"function","function":{"name":"ping","arguments":"{ }"}},
+        \\{"id":"c3","type":null,"function":{"name":"ping","arguments":[1,2]}}]},
+        \\{"role":"tool","tool_name":"paint","content":"painted"},
+        \\{"role":"tool","tool_name":"paint","tool_call_id":"explicit","content":"painted"},
+        \\{"role":"tool","tool_name":"ping","content":"ambiguous"},
+        \\{"role":"user","content":"again"},
+        \\{"role":"tool","tool_name":"paint","content":"stale"}]}
+    );
+    const translated = try ollama.chatBody(a, "local-model", 4096, raw, &cx);
+    const msgs = translated.get("messages").?.array;
+    const calls = msgs[0].get("tool_calls").?.array;
+    try t.expectEqualStrings("function", calls[0].strField("type").?);
+    try t.expectEqualStrings("c1", calls[0].strField("id").?);
+    const func = calls[0].get("function").?;
+    try t.expectEqualStrings("paint", func.strField("name").?);
+    try t.expectEqualStrings("0", func.get("index").?.int);
+    try t.expectEqualStrings("{\"color\":\"GREEN\",\"opts\":[true,null]}", func.strField("arguments").?);
+    try t.expectEqualStrings("{ }", calls[1].get("function").?.strField("arguments").?);
+    try t.expect(calls[2].get("type").? == .null);
+    try t.expect(calls[2].get("function").?.get("arguments").? == .array);
+    try t.expectEqualStrings("c1", msgs[1].strField("tool_call_id").?);
+    try t.expectEqualStrings("explicit", msgs[2].strField("tool_call_id").?);
+    try t.expect(msgs[3].get("tool_call_id") == null and msgs[5].get("tool_call_id") == null);
+}

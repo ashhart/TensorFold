@@ -27,8 +27,8 @@ fn depth(_: c.Shape) usize {
     return dot_depth + head_depth;
 }
 
-/// Closed groups at 1M positions.
-pub const most_groups = 1 << 18;
+/// Closed groups in the widest caches: 1M positions, and a page for the verify window.
+pub const most_groups = (1 << 18) + 128;
 
 /// The rows' positions for a shape: consecutive, the last at 4 n + 3 (its own group the n-th, closed n).
 pub fn lastPosition(shape: c.Shape) usize {

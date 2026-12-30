@@ -87,10 +87,23 @@ const Release = struct {
         }
         r.space = try std.posix.mmap(null, end, .{}, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
         errdefer std.posix.munmap(r.space);
-        var file: st.File = undefined;
-        file.map.memory = r.space;
-        file.data = 0;
-        file.names = r.entries;
+        // never opened: only names, bytes and `lazy` are read; the rest are safe defaults
+        const file: st.File = .{
+            .path = "",
+            .file = .{ .handle = -1, .flags = .{ .nonblocking = false } },
+            .map = .{
+                .file = .{ .handle = -1, .flags = .{ .nonblocking = false } },
+                .offset = 0,
+                .memory = r.space,
+                .section = null,
+            },
+            .data = 0,
+            .names = r.entries,
+            .arena = std.heap.ArenaAllocator.init(t.allocator),
+            .snapshot = null,
+            .snapshot_gpa = null,
+            .lazy = null,
+        };
         r.ck = .{ .gpa = t.allocator, .io = undefined };
         errdefer r.forget();
         try r.ck.files.append(t.allocator, file);

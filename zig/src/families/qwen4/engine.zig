@@ -135,7 +135,7 @@ pub fn Engine(comptime G: type) type {
             const use_fitq = e.reader.checkpoint.fitq != null;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
-                e.o.ane_columns = try @import("ane_policy.zig").columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate);
+                e.o.ane_columns = try @import("ane_policy.zig").modelColumns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate, e.c.experts);
             }
             const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
             const bytes = placement.device;
@@ -356,7 +356,7 @@ pub fn Engine(comptime G: type) type {
         fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, skip_taps: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             if (comptime G.kind == .cuda and @hasDecl(G, "has_decode_graph") and G.has_decode_graph) {
-                if (try @import("cuda_decode_graph.zig").tryForwardM1(e, items, selection, is_prefill, after, p)) return;
+                if (try @import("cuda_decode_graph.zig").tryForwardVerify(e, items, selection, is_prefill, skip_taps, after, p)) return;
             }
             const cuda_prompt = G.kind == .cuda and try cuda_prefill.lastOnly(e, items, selection, is_prefill, p);
             const last_only = cuda_prompt or (selection == .none or selection == .last) and items.len == 1 and @import("prompt_rows.zig").lastOnly(e, is_prefill);
@@ -388,9 +388,10 @@ pub fn Engine(comptime G: type) type {
                 e.gpu.discard();
             }
             try e.scratch.rewind(0);
+            const early = @import("cuda_prompt_rows.zig").begin(e, items, tokens, cuda_prompt, p);
+            defer @import("cuda_prompt_rows.zig").end(early);
             try batch.begin();
-            const Ops = @import("gpu_ops.zig").Ops(G);
-            var patches: [64]Ops.EmbedPatch = undefined;
+            var patches: [64]@import("gpu_ops.zig").Ops(G).EmbedPatch = undefined;
             var patch_count: usize = 0;
             var patch_off: usize = 0;
             for (items) |item| {
@@ -409,7 +410,7 @@ pub fn Engine(comptime G: type) type {
                 }
                 patch_off += item.tokens.len;
             }
-            var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
             cuda_prefill.activate(&e.gpu, last_only, cuda_prompt);
             defer cuda_prefill.activate(&e.gpu, false, false);
             var keeper: Keeper = .{ .e = e, .items = items };

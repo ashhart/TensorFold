@@ -27,7 +27,6 @@ comptime {
     if (!std.mem.eql(u8, builtin.zig_version_string, required))
         @compileError("TensorFold's Zig engine requires Zig " ++ required);
 }
-
 const metal_lists = @import("zig/build/metal_source_lists.zig");
 const kernels = metal_lists.kernels;
 const generated = metal_lists.generated;
@@ -411,7 +410,7 @@ pub fn build(b: *std.Build) void {
         else => {},
     }
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
-    @import("zig/build/hy4_flash.zig").tests(b, test_step);
+    @import("zig/build/hy4_flash.zig").tests(b, test_step, selected_optimize orelse .Debug);
     @import("zig/build/loader_corpus.zig").tests(b, test_step);
     const gemma4_host_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
     gemma4_host_sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("gemma4-host-empty.metallib", "") });
@@ -426,12 +425,12 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/prefill_widths_metal.zig").compileHost(b, gemma4_host_mods.engine, gemma4_host_mods.lanes);
         @import("zig/build/prefill_widths_metal.zig").rest(b, gemma4_host_mods.engine, gemma4_host_mods.lanes);
     }
-    @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module);
+    @import("zig/build/qwen27_host.zig").tests(b, test_step, build_options_module, selected_optimize orelse .debug);
     @import("zig/build/prefill_widths_metal.zig").tests(b, test_step);
     const xgrammar = grammar_build.option(b);
     dist_build.targets(b, draft_ids, build_options, release_version, xgrammar, metal_std_opt);
     @import("zig/build/standalone_dist.zig").targets(b, release_version);
-    @import("zig/build/release_paths_step.zig").tests(b, test_step);
+    @import("zig/build/release_paths_step.zig").tests(b, test_step, selected_optimize orelse .debug);
     @import("zig/build/sessions.zig").add(b, test_step);
     @import("zig/build/device.zig").steps(b, test_step);
     @import("zig/build/sessions_writes.zig").steps(b);
@@ -469,6 +468,7 @@ pub fn build(b: *std.Build) void {
         const lane_admit = b.step("test-lane-admit-host", "Lane host refusals at admission, ahead of the busy-lane hold");
         lane_admit.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{ "never fit", "refuse-equipped" } })).step);
         test_step.dependOn(lane_admit);
+        test_step.dependOn(@import("zig/build/cache_replay.zig").replyPoint(b, api_mod));
         const cuda_admit = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_admit.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api_mod }} });
         const cuda_admit_step = b.step("test-cuda-admit-host", "CUDA admission: a non-paged refusal is wired, a window-only family has none");
         cuda_admit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda_admit })).step);
@@ -492,7 +492,7 @@ pub fn build(b: *std.Build) void {
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
-    hip_build.headerTests(b, test_step);
+    hip_build.alwaysHostTests(b, selected_optimize orelse .debug, test_step);
     @import("zig/build/nemotron_parse.zig").hostTests(b, test_step);
     if (with_hip) hip_build.steps(b, target, optimize, build_options, test_step, hip_options);
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
@@ -539,7 +539,7 @@ pub fn build(b: *std.Build) void {
     b.step("test-learn-warning", "CPU production-log refusal, backoff and recovery test").dependOn(&warning_run.step);
     grammar_build.steps(b, target, xgrammar, lanes_cpu);
     grammar_build.hostTests(b, test_step, lanes_cpu);
-    contract_build.hostTests(b, gemma4_contract_host);
+    contract_build.hostTests(b, gemma4_contract_host, selected_optimize orelse .Debug);
     @import("zig/build/startup_states_timing.zig").step(b);
     // the CPU-only fake server and engine-less CLI (zig build server-cpu), behind zig/tests/server/build.sh
     @import("zig/build/server.zig").cpuArtefacts(b, b.graph.host, optimize, build_options);
@@ -558,6 +558,7 @@ pub fn build(b: *std.Build) void {
     myelin_opt.steps(b, optimize, test_step);
     @import("zig/build/mem_governor_host.zig").wire(b);
     @import("zig/build/ane_cache_host.zig").steps(b, selected_optimize orelse .debug);
+    @import("zig/build/boot_progress.zig").steps(b);
     sys_build.wire(b);
     @import("zig/build/checkpoint_config.zig").tests(b);
     @import("zig/build/checkpoint_config.zig").wire(b);

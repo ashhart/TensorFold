@@ -14,7 +14,9 @@ pub const TimedTarget = struct {
     pending: usize = 0,
 
     pub fn target(t: *TimedTarget) iface.Target {
-        return .{ .ptr = t, .vtable = if (t.inner.vtable.scored_prompt != null) &scored_vtable else &vtable };
+        const masked = @intFromBool(t.inner.masks());
+        const scored = @intFromBool(t.inner.vtable.scored_prompt != null);
+        return .{ .ptr = t, .vtable = &vtables[masked][scored] };
     }
 
     const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .images = images, .resumed = resumed, .first_mask = firstMask };
@@ -25,14 +27,20 @@ pub const TimedTarget = struct {
 
     fn firstMask(p: *anyopaque, slot: u32, bits: []const u32) void {
         const inner = self(p).inner;
-        if (inner.vtable.first_mask) |f| f(inner.ptr, slot, bits);
+        inner.vtable.first_mask.?(inner.ptr, slot, bits);
     }
 
-    const scored_vtable: iface.Target.VTable = blk: {
-        var v = vtable;
-        v.scored_prompt = scoredPrompt;
-        break :blk v;
+    const vtables = [2][2]iface.Target.VTable{
+        .{ table(false, false), table(false, true) },
+        .{ table(true, false), table(true, true) },
     };
+
+    fn table(masked: bool, scored: bool) iface.Target.VTable {
+        var v = vtable;
+        if (!masked) v.first_mask = null;
+        if (scored) v.scored_prompt = scoredPrompt;
+        return v;
+    }
 
     fn scoredPrompt(p: *anyopaque, slot: u32, ids: []const u32, sampling: ?lanes.Sampling, draw: u64, k: u8, row: *lanes.logprob.Row, finish_: bool) anyerror!u32 {
         const t = self(p);

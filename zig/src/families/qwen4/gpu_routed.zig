@@ -55,16 +55,21 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
             const shared_gate = pre_gate orelse try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
             try o.at(.shared_expert);
             const shared = if (l.dense) |dense| blk: {
-                const gu = if (comptime @hasField(G, "utq") and @hasDecl(G, "utqSharedSwiglu") and @hasDecl(G, "UtqWeights") and G.UtqWeights != void) gu_blk: {
-                    if (o.gpu.utq != null and o.gpu.utq.?.in_verify and o.trace == null) {
+                const gu = gu_blk: {
+                    if (comptime @hasField(G, "utq") and @hasDecl(G, "utqSharedSwiglu") and @hasDecl(G, "UtqWeights") and G.UtqWeights != void) {
+                        if (o.gpu.utq != null and o.gpu.utq.?.in_verify and o.trace == null) {
+                            const mark = o.scratch.used;
+                            const act = try o.take(x.rows, @intCast(dense.gate.params.n));
+                            if (try o.gpu.utqSharedSwiglu(dense.gate, dense.up, x, act)) break :gu_blk act;
+                            try o.scratch.rewind(mark);
+                        }
+                    }
+                    if (comptime @hasDecl(G, "sharedGuSwiglu")) if (o.trace == null) {
                         const mark = o.scratch.used;
                         const act = try o.take(x.rows, @intCast(dense.gate.params.n));
-                        if (try o.gpu.utqSharedSwiglu(dense.gate, dense.up, x, act)) break :gu_blk act;
+                        if (try o.gpu.sharedGuSwiglu(dense.gate, dense.up, x, act)) break :gu_blk act;
                         try o.scratch.rewind(mark);
-                    }
-                    const two = try o.projectTwo(dense.gate, dense.up, x);
-                    break :gu_blk try o.swiglu(two[0], two[1]);
-                } else gu_blk: {
+                    };
                     const two = try o.projectTwo(dense.gate, dense.up, x);
                     break :gu_blk try o.swiglu(two[0], two[1]);
                 };

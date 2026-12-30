@@ -2,6 +2,7 @@
 const std = @import("std");
 pub const ResourceOptions = @import("src/metal/types.zig").ResourceOptions;
 pub const Size = @import("src/metal/types.zig").Size;
+pub const kv_cache = @import("src/metal/kv_cache.zig");
 var data: [16][4194304]u8 align(256) = undefined;
 pub var made: usize = 0;
 pub var releases: [16]usize = @splat(0);

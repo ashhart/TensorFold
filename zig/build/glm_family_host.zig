@@ -12,6 +12,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-loop-cuda-plan-host", "GLM-5.4 CUDA loop plan, MLA launch shapes and lane model, planted routing faults").dependOn(&loop_cuda.step);
     step.dependOn(&loop_cuda.step);
     @import("glm_loop_cuda_host.zig").step(b, glm, step);
+    @import("metal_glm_loop.zig").hostStep(b, mods.lanes, step);
     const pack_module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/glm/pack_quantized.zig"),
         .target = b.graph.host,

@@ -5,7 +5,8 @@ const host = @import("dsv41");
 const kv = @import("kv.zig");
 const snapshots = @import("snapshots.zig");
 const pipelines = @import("pipelines.zig");
-const picks = @import("pick.zig");
+const pick_mask = @import("pick_mask.zig");
+const logprob = @import("target_logprob.zig");
 const target_ = @import("target.zig");
 const round_prof = @import("round_prof.zig");
 
@@ -43,15 +44,13 @@ pub const Open = struct {
     rowmap: [R]u32 = undefined,
     /// tree rows whose choice is in (the launch phase)
     done: [R]bool = undefined,
-    draws: []const u64 = &.{},
-    sampling: ?host.lanes.Sampling = null,
-    out: []u32 = &.{},
+    mask_words: usize = 0,
 
     /// Chains of the tree: one from row 0, one from each row that is not its parent's first child.
     fn split(o: *Open, g: iface.Segment) !void {
         const ps = g.parents.?;
         const n = ps.len;
-        if (n == 0 or n > R or g.draws.len != n or ps[0] != -1) return error.TreeRows;
+        if (n == 0 or n > R or g.tokens.len != n or g.draws.len != n or ps[0] != -1) return error.TreeRows;
         var first: [R]u8 = @splat(none);
         for (ps[1..], 1..) |q, r| {
             if (q < 0 or q >= r) return error.TreeParents;
@@ -99,7 +98,7 @@ pub const Tree = struct {
     open: []Open = &.{},
     stats: Stats = .{},
 
-    pub const Stats = struct { trees: u64 = 0, launches: u64 = 0, shadow_rows: u64 = 0, adopted: u64 = 0, binds: u64 = 0, synced_rows: u64 = 0, by_slot: [16]u64 = @splat(0) };
+    pub const Stats = struct { trees: u64 = 0, launches: u64 = 0, shadow_rows: u64 = 0, adopted: u64 = 0, binds: u64 = 0, synced_rows: u64 = 0, by_slot: [iface.max_slots]u64 = @splat(0) };
 
     /// The shadows leave the weights' residency owner, then go.
     pub fn deinit(tr: *Tree, t: *Target) void {
@@ -150,11 +149,11 @@ pub const Tree = struct {
 
     /// The tree windows among `segs` into their `outs`: every chain of every tree in launches of R rows at most.
     pub fn window(tr: *Tree, t: *Target, segs: []const iface.Segment, outs: [][]u32) !void {
-        var trees: [R]u32 = undefined;
+        var trees: [R]usize = undefined; // segment indices; the masks, draws and outputs stay local to this call
         var n: usize = 0;
-        for (segs) |g| if (branched(g)) {
+        for (segs, 0..) |g, i| if (branched(g)) {
             if (n == R) return error.TooManySlots;
-            trees[n] = g.slot;
+            trees[n] = i;
             n += 1;
         };
         if (n == 0) return;
@@ -164,7 +163,7 @@ pub const Tree = struct {
             t.a.free(tr.open);
             tr.open = all;
         }
-        for (segs, outs, 0..) |g, out, i| if (branched(g)) try tr.prepare(t, segs, i, out);
+        for (trees[0..n]) |i| try tr.prepare(t, segs, i, outs[i]);
         // every tree's chains in turn (chain 0 first), as many as R rows take in each launch
         const c = t.env.c;
         const V: usize = c.vocab;
@@ -177,11 +176,16 @@ pub const Tree = struct {
             var m: usize = 0;
             var rows: usize = 0;
             while (ti < n) {
-                const o = &tr.open[trees[ti]];
+                const slot = segs[trees[ti]].slot;
+                const o = &tr.open[slot];
                 const ch = &o.chains[ci];
                 if (m > 0 and rows + ch.n > R) break;
-                const s = &t.slots[trees[ti]];
-                const st = if (ch.shadow) |j| &tr.shadows.items[j].kv else &s.kv;
+                const s = &t.slots[slot];
+                const st = if (ch.shadow) |j| blk: {
+                    const sh = &tr.shadows.items[j];
+                    sh.high = @max(sh.high, o.start + ch.n); // these rows may be written even if a pick fails
+                    break :blk &sh.kv;
+                } else &s.kv;
                 const at: usize = @intCast(o.start);
                 runs[m] = .{ .kv = st, .ids = ch.ids[0..ch.n], .start = @intCast(o.start), .lookback = s.hist.items[at -| look..at] };
                 whose[m] = .{ ti, ci };
@@ -200,22 +204,23 @@ pub const Tree = struct {
             const lg = t.b.logitsOf(c, @intCast(rows));
             var r0: usize = 0;
             for (whose[0..m]) |w| {
-                const o = &tr.open[trees[w[0]]];
+                const g = segs[trees[w[0]]];
+                const out = outs[trees[w[0]]];
+                const o = &tr.open[g.slot];
                 const ch = &o.chains[w[1]];
                 for (ch.rows[0..ch.n], 0..) |row, i| {
-                    const got = try picks.choose(t, lg[(r0 + i) * V ..][0..V], o.draws[row], o.sampling);
+                    const bits = g.masks[@as(usize, row) * o.mask_words ..][0..o.mask_words];
+                    const logits = lg[(r0 + i) * V ..][0..V];
+                    const got = try pick_mask.choose(t, logits, bits, g.draws[row], g.sampling);
                     // a row run again in front of a branch must choose as it did on its own chain
-                    if (o.done[row] and o.out[row] != got) return error.BranchUnstable;
+                    if (o.done[row] and out[row] != got) return error.BranchUnstable;
                     if (o.home[row] == w[1]) {
-                        o.out[row] = got;
+                        out[row] = got;
+                        if (g.logprobs) |k| g.logrows[row] = host.lanes.logprob.f32Row(logits, got, k);
                         o.done[row] = true;
                     }
                 }
-                if (ch.shadow) |j| {
-                    const sh = &tr.shadows.items[j];
-                    sh.high = @max(sh.high, o.start + ch.n);
-                    tr.stats.shadow_rows += ch.n;
-                }
+                if (ch.shadow != null) tr.stats.shadow_rows += ch.n;
                 r0 += ch.n;
             }
             if (rec) |*r| {
@@ -223,7 +228,7 @@ pub const Tree = struct {
                 r.end();
             }
         }
-        for (trees[0..n]) |slot| tr.finish(t, slot);
+        for (trees[0..n]) |i| tr.finish(t, segs[i].slot);
     }
 
     /// One tree's checks, chains and shadows (synced to its slot), and its main chain's ids on the slot.
@@ -236,17 +241,16 @@ pub const Tree = struct {
         if (!s.live) return error.SlotNotLive;
         if (g.start != s.hist.items.len) return error.PositionMismatch;
         if (out.len < g.tokens.len or g.start + g.tokens.len > s.kv.limit) return error.BadRows;
+        try logprob.checkWindow(g);
         for (g.tokens) |id| if (id >= c.vocab) return error.BadToken;
         const o = &tr.open[g.slot];
         o.* = .{};
         errdefer o.* = .{};
+        o.mask_words = try pick_mask.maskWords(c.vocab, g.tokens.len, g.masks);
         try o.split(g);
         o.pending = true; // the shadows it picks are taken for this round
         for (o.chains[1..o.n_chains]) |*ch| ch.shadow = try tr.pick(t, g.slot);
         o.start = g.start;
-        o.draws = g.draws;
-        o.sampling = g.sampling;
-        o.out = out;
         @memset(o.done[0..o.rows], false);
         if (s.open) t.commitTaps(s, s.rows); // a window never kept keeps all its rows
         s.whole = false;

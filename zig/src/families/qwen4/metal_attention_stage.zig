@@ -4,7 +4,7 @@ const edit = @import("../flashnext/geometry_source.zig");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
 
-/// TF_Q4_ROWPAR_QKN=1 loads the staged prep on queues without the cache-write pipeline (default off).
+/// TF_Q4_ROWPAR_QKN=1 loads the staged prep on queues without the cache-write pipeline (default off; on for UTQ).
 pub const env_name = "TF_Q4_ROWPAR_QKN";
 pub const name = "qwen4_attn_prep_stage";
 pub const threads: usize = 256;
@@ -12,6 +12,11 @@ pub const threads: usize = 256;
 /// Whether the switch is set; malformed values are refused rather than read as off.
 pub fn chosen() !bool {
     return @import("sys").environment.read(bool, env_name, false);
+}
+
+/// `chosen` for a UTQ session, which has no cache-write pipeline: on unless set to 0.
+pub fn chosenUtq() !bool {
+    return @import("sys").environment.read(bool, env_name, true);
 }
 
 /// Threadgroups of a row past the prep's heads: one copies each value head, the last the index key.

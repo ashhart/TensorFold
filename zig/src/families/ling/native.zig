@@ -3,13 +3,15 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const lanes = @import("lanes");
+const config = @import("config.zig");
 const engine = @import("engine.zig");
 const ling_lanes = @import("lanes.zig");
 const tp = @import("tp.zig");
 const weights = @import("weights.zig");
 
 pub const model_type = "bailing_hybrid";
-pub const formats: []const []const u8 = &.{ "bf16", "exl3" };
+pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
+pub const formats: []const []const u8 = &.{ "bf16", "fp8-block128", "exl3" };
 pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
@@ -63,12 +65,24 @@ pub fn admit(o: Options) !void {
     if (o.context > engine.native_window) return error.LingContext;
 }
 
+/// Admit `o` against the global ceiling and the checkpoint's max_position_embeddings before load.
+pub fn admitDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options) !void {
+    try admit(o);
+    var why: config.Why = .{};
+    const c = weights.readConfig(gpa, io, dir, &why) catch |err| {
+        std.log.err("{s}: {s}", .{ dir, why.text() });
+        return err;
+    };
+    if (o.context > c.max_position_embeddings) return error.LingContext;
+}
+
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     _ = kernels; // our own kernels: a captured set is not used
     try admit(o);
     const p = try tp.place(tp.env);
+    if (p.world > 1 and std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
+    try admitDir(gpa, io, dir, o);
     if (p.world == 1) return openRank(gpa, io, ctx, dir, o, p);
-    if (std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
     try cuda.tp_watch.start(io, p.rank, p.world); // each rank's TCP line to rank 0 at NCCL_COMM_ID's port + 1
     return openRank(gpa, io, ctx, dir, o, p) catch |err| {
         cuda.tp_watch.fail(@errorName(err)); // the other ranks stop with this one
@@ -88,7 +102,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.* = .{ .gpa = gpa, .e = undefined };
     if (p.world > 1) own.group = try tp.group(io, p);
     errdefer if (own.group) |*g| g.close();
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .group = if (own.group) |*g| g else null });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .context = o.context, .group = if (own.group) |*g| g else null });
     errdefer own.e.deinit();
     var peer: ?Peer = null;
     if (own.group) |*g| {
@@ -216,20 +230,19 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
 /// The server's words for this family's refusals.
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
-        error.Quant => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): the log names what config.json has",
-        error.LingFormat => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): FP8 and NVFP4 checkpoints are not loaded yet",
-        error.LingContext => "Ling-3.1 on CUDA serves up to its native 262,144 positions: lower --context (YaRN past it is not built here)",
-        error.NoDraftHead => "Ling-3.1 on CUDA drafts from the prompt's own text only: its MTP layer is not loaded yet",
+        error.Quant => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: the log names what config.json has",
+        error.LingFormat => "Ling on CUDA reads bf16, FP8 block-128 and EXL3 packs: NVFP4 checkpoints are not loaded yet",
+        error.LingContext => "Ling on CUDA serves up to the checkpoint's max_position_embeddings (up to 1,048,576): lower --context",
+        error.NoDraftHead => "Ling on CUDA drafts from the prompt's own text only: its MTP/DSpark head is not loaded yet",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
-        error.QuantizedRouter => "Ling-3.1's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
+        error.QuantizedRouter => "Ling's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
         error.PromptTooLong => "the prompt and its reply exceed the window: raise --context",
         error.NoRank => "Ling at TP over hosts: set TF_LING_RANK and TF_LING_WORLD (1 or 2) on every host, or neither for one GPU",
         error.TpWorld => "Ling on CUDA runs on one GPU or two ranks: set TF_LING_WORLD to 1 or 2",
         error.NoCommId => "Ling's ranks meet over NCCL: with TF_LING_WORLD 2, set NCCL_COMM_ID to rank 0's address:port on every host",
-        error.TpFormat => "TP=2 reads EXL3 packs (their 128-wide blocks are the cuts): serve another format on one GPU",
+        error.TpFormat => "TP=2 reads bf16, FP8 block-128 or EXL3 packs (their 128-wide blocks are the cuts): serve NVFP4 on one GPU",
         error.TpShape => "this checkpoint's heads or widths do not split into two shares of whole 128-wide blocks (the log names which)",
         error.RopeScaling => "config.json sets rope_scaling: Ling on CUDA runs the plain rope within the native window",
-        error.LingCsaUnsupported => "Ling-3.3 CSA sparse indexer and per-layer layer_group_size schedules are not supported on CUDA yet",
         else => null,
     };
 }
@@ -239,10 +252,57 @@ test "capacity keeps a verify window past the context and a multiple of 64" {
     try std.testing.expect(capacity(1000) % 64 == 0 and capacity(1000) >= 1016);
 }
 
-test "admission: contexts up to the native 262,144 positions; one past it is refused by name" {
+test "admission: contexts up to the native 1,048,576 positions; one past it is refused by name" {
     try admit(.{ .context = engine.native_window, .drafts = true });
     try std.testing.expectError(error.LingContext, admit(.{ .context = engine.native_window + 1, .drafts = false }));
     try std.testing.expect(explain(null, error.LingContext) != null and explain(null, error.LingFormat) != null);
+}
+
+test "admission: requested context past checkpoint max_position_embeddings fails before CUDA load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const base_json = try @import("synth.zig").configJson(a, .bf16, 2);
+    const edited = try std.mem.replaceOwned(u8, a, base_json, "\"max_position_embeddings\": 262144", "\"max_position_embeddings\": 32");
+    try std.testing.expect(!std.mem.eql(u8, edited, base_json));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = edited });
+    var why: config.Why = .{};
+    try std.testing.expectEqual(@as(u32, 32), (try weights.readConfig(a, io, dir, &why)).max_position_embeddings);
+    const fake = @import("fake_driver.zig");
+    const d = fake.driver();
+    const ctx = fake.context(&d);
+    // Fail on the first CUDA driver call so any module/weight/buffer load would mask error.LingContext.
+    fake.reset(1, 2);
+    // Even with no safetensors shards on disk, requested context > max_position_embeddings fails immediately.
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 64, .drafts = false }));
+    try std.testing.expectError(error.LingContext, engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(64), .context = 64 }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    // Boundary context=32 passes Engine.init's context gate (even though capacity(32) == 64 > 32) into shard open.
+    try std.testing.expectEqual(@as(usize, 64), capacity(32));
+    try admitDir(a, io, dir, .{ .context = 32, .drafts = false });
+    if (engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(32), .context = 32 })) |e| {
+        e.deinit();
+        return error.TestExpectedError;
+    } else |err| {
+        try std.testing.expect(err != error.LingContext);
+    }
+    const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, head.len, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = try std.mem.concat(a, u8, &.{ &len, head, "\x00\x00\x00\x00" }) });
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 64, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectEqual(@as(usize, 0), fake.live());
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, dir, null, .{ .context = 33, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectError(error.LingContext, engine.Engine.init(a, io, &d, &ctx, dir, .{ .capacity = capacity(64), .context = 64 }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
+    try std.testing.expectError(error.LingContext, open(a, io, &ctx, "/nonexistent-ling-dir", null, .{ .context = engine.native_window + 1, .drafts = false }));
+    try std.testing.expectEqual(@as(u64, 0), fake.count());
 }
 
 test "rank 0 admits streams by the smallest room among the other ranks, and names that rank" {

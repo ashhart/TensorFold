@@ -145,6 +145,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated |
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
+| `POST /v1/cache/touch` | Touch a reply's durable prompt-cache point by its `cache_handle` without loading or generating tokens |
 | `POST /v1/imprint/forget` | Forget one token prefix in RAM and on disk, preserving other conversations |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
 | `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
@@ -1158,6 +1159,9 @@ backend mask hook. A missing library or grammar compilation error is also refuse
 The native GLM CUDA backend also supports token grammars, gathering vocabulary rows before rank 0 masks and draws.
 DeepSeek-V4.1 on CUDA (`dsv41-cuda`, a source build) supports them too: rank 0 sends each pick's grammar rows to the
 other ranks, and every rank masks its own vocabulary columns before the pick.
+On Metal (`dsv41-metal`), the full local DeepSeek-V4.1 target supports structured output, including JSON schema, and required or named tool calls through `libtfgrammar`.
+Metal applies the grammar to the first draw, including on a prompt-cache hit, and to each verified row, including draft-tree branches.
+The disaggregated Metal tail does not advertise token grammar support and refuses these requests.
 
 A native grammar request waits at most 2,000 ms for its compile. This holds for every format, including JSON objects
 and schemas, regexes, choices, EBNF and the structural tags of tool calls. Past that the request gets HTTP 400 naming
@@ -1619,7 +1623,9 @@ pass included. A round shared with other streams counts whole in each of their r
 are not included. Without `TF_Q27_PROFILE` the field is absent and replies are unchanged.
 
 Beside the block, native replies carry top-level `exact_mode` and `stop_sequence`, the matched stop string, when a
-stop string ended the reply. `exact_mode` is `"exact"`, or `"remote_prefix"` when a server started with
+stop string ended the reply. When a reply queues its durable cache point for publication, it also carries top-level
+`cache_handle`, an opaque handle for that exact point ([touch](#touch-a-durable-prompt-cache-point)). `exact_mode`
+is `"exact"`, or `"remote_prefix"` when a server started with
 `--prefill-from` built any of the reply's prompt prefix on another host using the same backend. Serving refuses CUDA-to-Metal and Metal-to-CUDA prefixes,
 and manifests without a producer backend, before importing state. Same-backend handoffs remain available. Combining `--handover` with `--prefill-from` is refused at startup; scoped handovers and remote prefill are not supported together yet. Its block then adds `remote_prefix`, the restored prefix's length, `pulled_prefix` when it came over the link
 for this reply, and `kept_remote_cache_tokens` when it was a kept copy. A server started with `--cortheon` adds a
@@ -2369,6 +2375,26 @@ also refuses a request that carries `Forwarded`, `X-Forwarded-For`, `X-Forwarded
 `CF-Connecting-IP` or `True-Client-IP`. A proxy that adds none of them cannot be told apart from a local caller: give
 a proxied server keys.
 
+## Touch a durable prompt-cache point
+
+When a reply keeps its state in the disk tier (`--prompt-cache-disk DIR`, `--learn-conversations` or `--spill-gib`),
+its whole reply and final streamed event carry a top-level `cache_handle` naming the exact durable point queued for
+publication. The handle is opaque and bound to the issuing server process and API key principal.
+
+`POST /v1/cache/touch` with `{"cache_handle": "tfc1_..."}` touches that durable point without loading rows into the
+engine or generating tokens. It waits for a queued save of the named point to publish, then answers 200 with
+`{"object": "cache.touch", "touched": true}`. A point that is absent or evicted, and a malformed handle or one bound
+to another process or principal, answers 200 with `touched: false`. A body that is not an object with a nonempty
+string `cache_handle` answers 400. An engine without the shared prompt cache answers 501 `not_supported`, and a touch
+the engine leaves unanswered for 50 milliseconds answers 503 `timeout`. While a model switch is under way, or when
+`--idle-unload` has parked the model, a touch answers 503 `engine_switching` or `model_unloaded` without asking the
+engine. A touch marks the point most recently used, so later disk eviction picks it later.
+
+With API keys, a full or inference-scoped key may touch from any address; a scoped read-only key gets 403
+`insufficient_scope` and a missing key 401. Without keys, only a caller whose socket is on the loopback address
+(127.0.0.0/8 or ::1) may touch, and only when the request carries none of the proxy headers listed under
+[Flush the prompt cache](#flush-the-prompt-cache); otherwise it gets 403 `loopback_only`.
+
 ## Flush the prompt cache
 
 `POST /v1/prompt_cache/flush` drops every prompt state the server keeps for resuming conversations: those in RAM, and
@@ -2719,6 +2745,11 @@ The reply uses newline-delimited JSON (`application/x-ndjson`). Each line carrie
 `created_at`. On `/api/chat`, the assistant's text goes in `message.content`, reasoning goes in `message.thinking`,
 and tool calls go in `message.tool_calls`. Each call carries its function name, index and a JSON object of arguments.
 On `/api/generate`, text and reasoning go in the top-level `response` and `thinking` fields.
+
+To continue after a tool call, replay the assistant message unchanged and append a `role: "tool"` message with
+the result in `content`. Use the emitted call's `id` as `tool_call_id`, or use `tool_name` when the name uniquely
+identifies a call in the preceding assistant message. `/api/chat` also accepts OpenAI-shaped calls with
+`type: "function"` and JSON-encoded string arguments.
 
 With `stream: false`, the single `done: true` line contains the whole answer. With `stream: true`, text and thinking
 arrive in `done: false` lines. Tool arguments arriving in fragments are assembled by call index and emitted together

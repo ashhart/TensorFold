@@ -41,7 +41,7 @@ pub const Streamer = struct {
     streamed: bool = false,
     opening_scanned: usize = 0, // relative bytes of an incomplete XML name already examined
     xml_value: xml.Value = .{ .at = 0 }, // the open XML value's end, read once from where the last feed stopped
-    searched: usize = 0, // the answer is only ever extended, so prose already searched holds no opener
+    searched: usize = 0, // prose scanned up to the next possible opener or rewrite
     tools: []const Value,
     dsml_start: ?usize = null,
     dsml_close: []const u8 = "", // the closer of the open DSML block's spelling
@@ -137,6 +137,10 @@ pub const Streamer = struct {
                     s.code.jumpTo(s.pos);
                     if (text.len < s.searched) s.searched = s.pos;
                     const from = @min(text.len, @max(@max(s.pos, s.code.skip_end), s.searched -| (tool_dsml.open_max - 1)));
+                    const marker = @import("tool_mistral.zig").open;
+                    // Both a marked opener and a bare header can be rewritten before the next feed.
+                    const marked = reply_text.findTag(text, from, marker) orelse text.len - reply_text.partialTag(text[from..], marker);
+                    const stable = @min(marked, s.pos + @import("tool_mistral_bare.zig").pendingStart(text[@min(s.pos, text.len)..], s.tools));
                     var at = from;
                     while (std.mem.indexOfScalarPos(u8, text, at, '<')) |start| {
                         switch (s.code.check(text, start, s.finished)) {
@@ -145,7 +149,7 @@ pub const Streamer = struct {
                                 continue;
                             },
                             .pending => {
-                                s.searched = start;
+                                s.searched = @min(start, stable);
                                 return;
                             },
                             .outside => {},
@@ -165,7 +169,7 @@ pub const Streamer = struct {
                             break;
                         }
                         if (start > 0 and text[start - 1] == ']' and text[start..].len < mm.len and std.mem.startsWith(u8, mm, text[start..])) {
-                            s.searched = start;
+                            s.searched = @min(start, stable);
                             return;
                         }
                         if (std.mem.startsWith(u8, text[start..], "<tool_call>")) {
@@ -184,7 +188,7 @@ pub const Streamer = struct {
                             break;
                         }
                         const end = std.mem.indexOfAnyPos(u8, text, start + 1, "<>") orelse {
-                            s.searched = start;
+                            s.searched = @min(start, stable);
                             return;
                         };
                         if (text[end] == '<') {
@@ -201,7 +205,7 @@ pub const Streamer = struct {
                         }
                         at = end + 1;
                     } else {
-                        s.searched = text.len;
+                        s.searched = stable;
                         return;
                     }
                 },
@@ -474,9 +478,11 @@ pub const Streamer = struct {
             .wait => return false,
             .outside => return true,
             .invalid => {
-                out.items.len = s.dsml.output_start;
-                s.index = s.dsml.index_start;
-                s.streamed = s.dsml.streamed_start;
+                out.items.len = @min(out.items.len, s.dsml.output_start);
+                if (!s.dsml.flushed) {
+                    s.index = s.dsml.index_start;
+                    s.streamed = s.dsml.streamed_start;
+                }
                 s.state = .abort;
                 return false;
             },

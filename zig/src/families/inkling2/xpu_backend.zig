@@ -5,10 +5,12 @@ const fwd = @import("xpu_forward.zig");
 const glue = @import("xpu_glue.zig");
 const attention = @import("xpu_attention.zig");
 const state = @import("xpu_state.zig");
+const kept = @import("xpu_kept_states.zig");
 const dsr = @import("xpu_dspark_run.zig");
 const dsp = @import("xpu_dspark.zig");
 const logrow = @import("xpu_logrow.zig");
 const maskm = @import("xpu_mask.zig");
+const staging = @import("xpu_staging.zig");
 
 const be = lanes.backend;
 /// Tokens a handle can still name.
@@ -28,7 +30,7 @@ pub const Encoder = struct {
 };
 
 /// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
-pub const Saved = struct { snap: state.Snap };
+pub const Saved = kept.Saved;
 
 /// Dev as the forward takes it (with its `Pool`); `Loaded` the weights `xpu_weights` made.
 pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
@@ -81,7 +83,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         }
 
         pub fn deinit(b: *Self) void {
-            if (b.top_stage) |t| b.retire(t);
+            if (b.top_stage) |t| staging.retire(b.gpa, b.p.stream, t);
             b.top_stage = null;
             for (&b.lane) |*l| if (l.*) |*x| {
                 b.dropPictures(x);
@@ -157,25 +159,25 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         /// The rows a stream's last forward ran, from its tap window into its drafter (a stream that drafts).
         fn absorbRows(b: *Self, s: *const lanes.Stream, slot: u32, p0: u32, n: u32) !void {
             const d = b.p.drafter orelse return;
-            if (!s.drafts or n == 0 or n > dsp.win_rows) return;
-            try d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
+            if (!s.drafts or n == 0) return;
+            if (n <= dsp.win_rows) return d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
+            if (d.prompt_rows < n) return error.Inkling2Taps;
+            try d.absorbWide(slot, p0, n);
         }
 
-        /// Frees host memory a queued copy writes once the stream drains; a stream that will not drain keeps it.
-        fn retire(b: *Self, buf: anytype) void {
-            if (b.p.stream.drained()) return b.gpa.free(buf);
-            std.log.warn("xpu: inkling2 stream did not drain: {d} bytes of host staging are kept", .{std.mem.sliceAsBytes(buf).len});
+        /// A prompt chunk wider than a window, of a stream that drafts: the drafter keeps its taps.
+        fn runWide(b: *Self, d: *Dsr, slot: u32, p0: u32, tokens: []const u32, head: fwd.Head) !void {
+            var tapped = head;
+            tapped.taps = d.wideTaps();
+            try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, &.{.{ .slot = slot, .p0 = p0, .tokens = tokens }}, tapped);
+            try d.keepWindow(slot, p0, @intCast(tokens.len));
         }
 
-        /// The device's best ids of the first `n` logits rows of the last call, in staging the backend keeps.
         pub fn tops(b: *Self, n: usize) ![]const u32 {
-            const stage = b.top_stage orelse blk: {
-                b.top_stage = try b.gpa.alloc(u32, round_rows);
-                break :blk b.top_stage.?;
-            };
+            if (b.top_stage == null) b.top_stage = try b.gpa.alloc(u32, round_rows);
+            const stage = b.top_stage.?;
             try b.p.stream.synchronize();
-            try Dev.copy(b.p.stream, stage.ptr, b.p.x.top_id, 4 * n);
-            try b.p.stream.synchronize();
+            try Dev.readback(b.p.stream, stage.ptr, b.p.x.top_id, 4 * n);
             return stage[0..n];
         }
 
@@ -186,15 +188,14 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 if (sampling.temperature <= 0) return best;
             }
             const logits = try b.gpa.alloc(f32, b.p.unpadded);
-            defer b.retire(logits);
+            defer staging.retire(b.gpa, b.p.stream, logits);
             try b.cappedRow(row, logits);
             return maskm.pick(b.gpa, logits, s.sampling, position, mask);
         }
 
         /// Row `row` of the last call's capped logits (ink2_softcap's f32 rows, the greedy pick's), drawable ids.
         fn cappedRow(b: *Self, row: u32, out: []f32) !void {
-            try Dev.copy(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
-            try b.p.stream.synchronize();
+            try Dev.readback(b.p.stream, out.ptr, glue.at(b.p.x.capped, @as(usize, row) * b.p.unpadded * 4), 4 * out.len);
         }
 
         fn handle(b: *Self, token: u32) u64 {
@@ -202,28 +203,6 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             b.drawn[h % token_ring] = token;
             b.next += 1;
             return h;
-        }
-
-        fn resumeSaved(b: *Self, s: *lanes.Stream, slot: u32) !u32 {
-            const saved = s.reuse.saved orelse return 0;
-            const k: *const Saved = @ptrCast(@alignCast(saved));
-            if (k.snap.at != s.reuse.at or k.snap.at == 0 or k.snap.at >= s.prompt().len) {
-                s.reuse_failed = true;
-                return 0;
-            }
-            b.p.pool.restore(k.snap, slot) catch {
-                try b.p.pool.reset(slot);
-                s.reuse_failed = true;
-                return 0;
-            };
-            if (b.p.drafter) |d| d.copy(k.snap.slot, slot, k.snap.at) catch {
-                try b.p.pool.reset(slot);
-                d.reset(slot);
-                s.reuse_failed = true;
-                return 0;
-            };
-            s.cached = k.snap.at;
-            return k.snap.at;
         }
 
         fn opening(b: *Self, s: *lanes.Stream) !*Lane {
@@ -289,7 +268,8 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try b.pictures(s, l, at, end, &pics);
             var head: fwd.Head = if (done) .{ .head0 = n - 1, .heads = 1 } else .{};
             head.images = pics.items;
-            try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
+            const wide = if (b.p.drafter) |d| s.drafts and n > dsp.win_rows and d.prompt_rows >= n else false;
+            if (wide) try b.runWide(b.p.drafter.?, slot, at, prompt[at..end], head) else try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
             try b.absorbRows(s, slot, at, n); // before a kept state is cut at the chunk's end
             if (done) {
                 const best = try b.tops(1);
@@ -299,7 +279,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 l.first_raw = null;
                 if (s.logprobs != null or s.grammar != null) {
                     const raw = try b.gpa.alloc(f32, b.p.unpadded);
-                    errdefer b.retire(raw);
+                    errdefer staging.retire(b.gpa, b.p.stream, raw);
                     try b.cappedRow(0, raw);
                     if (s.logprobs) |k| l.first_row = logrow.row(raw, l.first, k);
                     if (s.grammar != null) l.first_raw = raw else b.gpa.free(raw);
@@ -414,7 +394,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                     const k = w.stream.logprobs orelse return error.LogprobRowsMismatch;
                     if (o.rows.len != n) return error.LogprobRowsMismatch;
                     const raw = try b.gpa.alloc(f32, b.p.unpadded);
-                    defer b.retire(raw);
+                    defer staging.retire(b.gpa, b.p.stream, raw);
                     for (o.rows, 0..) |*r, i| {
                         try b.cappedRow(at + @as(u32, @intCast(i)), raw);
                         r.* = logrow.row(raw, o.sampled[i], k);
@@ -489,7 +469,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 at = end;
             }
             const raw = try b.gpa.alloc(f32, b.p.unpadded);
-            defer b.retire(raw);
+            defer staging.retire(b.gpa, b.p.stream, raw);
             try b.cappedRow(0, raw);
             return logrow.labels(raw, wanted, logits, mass);
         }
@@ -548,53 +528,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             .reports_fill = true,
         };
 
-        /// The stream's slot at `at` tokens, kept in a free slot for a later prompt.
-        pub fn saveState(b: *Self, owner: ?*anyopaque, at: u32) !*Saved {
-            const s: *const lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-            const l = try b.laneOf(s);
-            if ((l.fill orelse l.len) != at) return error.NotAtMark;
-            if (b.p.streams != 0 and b.keptStates() + b.p.streams + 1 >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
-            const saved = try b.gpa.create(Saved);
-            errdefer b.gpa.destroy(saved);
-            const slot = b.slotOf(s).?;
-            saved.* = .{ .snap = try b.p.pool.save(slot, at) };
-            errdefer b.p.pool.drop(saved.snap);
-            if (b.p.drafter) |d| try d.copy(slot, saved.snap.slot, at);
-            return saved;
-        }
-
-        /// A kept state onto the owner's slot at its position (the prompt cache's restore before a prompt runs).
-        pub fn restoreState(b: *Self, owner: ?*anyopaque, saved: *const Saved) !void {
-            const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-            const l = try b.laneOf(s);
-            const slot = b.slotOf(s).?;
-            try b.p.pool.restore(saved.snap, slot);
-            if (b.p.drafter) |d| try d.copy(saved.snap.slot, slot, saved.snap.at);
-            l.len = saved.snap.at;
-            if (l.fill != null) {
-                l.fill = saved.snap.at;
-                s.fill_at.store(saved.snap.at, .monotonic);
-            }
-        }
-
-        /// What a kept state takes on the card: a whole pool slot, whatever its position.
-        pub fn snapBytes(b: *const Self, _: u32) u64 {
-            return b.p.pool.shape.slotBytes() + if (b.p.drafter) |d| d.g.slotBytes(d.st.cap) else 0;
-        }
-
-        /// Kept states the pool holds now: the slots no stream owns and no one has free.
-        pub fn keptStates(b: *const Self) u32 {
-            var n: u32 = 0;
-            for (b.p.pool.used[0..b.p.pool.nslots], 0..) |u, i| if (u and b.streams[i] == null) {
-                n += 1;
-            };
-            return n;
-        }
-
-        pub fn dropState(b: *Self, saved: *Saved) void {
-            if (b.p.drafter) |d| d.reset(saved.snap.slot);
-            b.p.pool.drop(saved.snap);
-            b.gpa.destroy(saved);
-        }
+        const K = kept.Kept(Self);
+        const resumeSaved = K.resumeSaved;
+        pub const saveState = K.saveState;
+        pub const restoreState = K.restoreState;
+        pub const snapBytes = K.snapBytes;
+        pub const keptStates = K.keptStates;
+        pub const dropState = K.dropState;
     };
 }

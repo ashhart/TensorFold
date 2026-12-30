@@ -16,17 +16,54 @@ pub fn loaderTests(b: *std.Build, test_step: *std.Build.Step) void {
     b.step("test-qwen35", "Qwen3.5 / 3.6 checkpoint loader tests; TF_QWEN_DIR indexes a real checkpoint").dependOn(&loader.step);
 }
 
-/// The kernel dependency scan: part of `test` on every build, HIP or not, so a dropped include is caught.
-pub fn headerTests(b: *std.Build, test_step: *std.Build.Step) void {
+/// HIP tests that run without an SDK or GPU, including when -Dhip is off.
+pub fn alwaysHostTests(b: *std.Build, optimize: std.builtin.OptimizeMode, test_step: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/hip_headers.zig"), .target = b.graph.host, .link_libc = true }) }));
     test_step.dependOn(&run.step);
     b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
+    const sdk = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/build/hip_sdk.zig"),
+        .target = b.graph.host,
+    }) }));
+    test_step.dependOn(&sdk.step);
+    b.step("test-hip-sdk", "HIP compiler and device library discovery without an SDK").dependOn(&sdk.step);
     const e4m3_mod = b.createModule(.{ .root_source_file = b.path("zig/src/hip/e4m3_decode_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = hip.coreModule(b, b.graph.host) }} });
     e4m3_mod.addCSourceFile(.{ .file = b.path("zig/src/hip/e4m3_decode_test.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" } });
     e4m3_mod.link_libcpp = true;
     const e4m3_run = b.addRunArtifact(b.addTest(.{ .root_module = e4m3_mod }));
     test_step.dependOn(&e4m3_run.step);
     b.step("test-hip-e4m3-decode-host", "Branchless FTZ-immune E4M3 decode bit-exact verification across all 256 codes").dependOn(&e4m3_run.step);
+    test_step.dependOn(runtimeLoaderTests(b, optimize));
+}
+
+fn runtimeLoaderTests(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    const fixtures = b.addOptions();
+    const abi = b.createModule(.{ .root_source_file = b.path("zig/src/hip/abi.zig") });
+    for ([_][]const u8{ "v7", "v6", "legacy", "incomplete", "failed" }) |kind| {
+        const variant = b.addOptions();
+        variant.addOption([]const u8, "kind", kind);
+        const module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/hip/loader_mock.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "hip_abi", .module = abi }},
+        });
+        module.addOptions("variant", variant);
+        const lib = b.addLibrary(.{ .name = b.fmt("hip-loader-mock-{s}", .{kind}), .linkage = .dynamic, .root_module = module });
+        fixtures.addOptionPath(kind, lib.getEmittedBin());
+    }
+    fixtures.addOptionPath("corrupt", b.addWriteFiles().add("corrupt-runtime.dll", "not a shared library\n"));
+    const module = b.createModule(.{
+        .root_source_file = b.path("zig/src/hip/runtime_loader_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    module.addOptions("hip_fixtures", fixtures);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+    const step = b.step("test-hip-runtime-host", "HIP runtime selection with CPU-only shared libraries");
+    step.dependOn(&run.step);
+    return step;
 }
 
 /// `tf-qwen35-test`: the model checks on a real checkpoint and GPU.

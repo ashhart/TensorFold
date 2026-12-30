@@ -71,7 +71,7 @@ pub fn add(s: *Set, device: @import("metal").Device) !void {
     try s.raw("ling", "dspark", ling.dspark);
     try s.rawFrom("ling", "ling_kda", &.{ling.ling_kda}, try ling_rt.withKimiCommon(s.a, ling.ling_kda));
     try s.rawFrom("ling", "tfq6_dense", &.{ling.tfq6_dense}, ling_rt.tfq6_dense);
-    try s.rawFrom("ling", "tfq6_moe", &.{ ling.tfq6_sums32, ling.tfq6_rate5, ling.tfq6_moe }, ling_rt.tfq6_moe);
+    try s.rawFrom("ling", "tfq6_moe", &.{ ling.tfq6_sums32, ling.tfq6_rate5, ling.tfq6_moe, ling.tfq6_window, ling.tfq6_window_dense }, ling_rt.tfq6_moe);
     if (s.units) {
         try s.raw("ling", "bf16_nax", ling.bf16_nax);
         try s.raw("ling", "mla_nax_proj", ling.mla_nax_proj);

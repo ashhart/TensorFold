@@ -47,6 +47,11 @@ test "a silent engine's stream gets keepalives before its first token (chat: SSE
     var slow: d.Slow = .{ .gpa = gpa, .io = io };
     var x: d.Served = .{};
     const t = try d.start(gpa, io, &env, &slow, &tt, &x);
+    var joined = false;
+    defer if (!joined) {
+        posix.raise(.TERM) catch {};
+        t.join();
+    };
     const port = d.listen_port.load(.acquire);
 
     const chat = try d.request(a, io, port, "POST", "/v1/chat/completions", try d.chatBody(a, "@wait", true));
@@ -75,6 +80,7 @@ test "a silent engine's stream gets keepalives before its first token (chat: SSE
 
     try posix.raise(.TERM);
     t.join();
+    joined = true;
     try testing.expectEqual(@as(u8, 0), x.code);
 }
 
@@ -97,6 +103,11 @@ test "TF_SSE_KEEPALIVE_DELTA=1: a chat stream's keepalives are empty content del
     var slow: d.Slow = .{ .gpa = gpa, .io = io };
     var x: d.Served = .{};
     const t = try d.start(gpa, io, &env, &slow, &tt, &x);
+    var joined = false;
+    defer if (!joined) {
+        posix.raise(.TERM) catch {};
+        t.join();
+    };
     const port = d.listen_port.load(.acquire);
 
     const chat = try d.request(a, io, port, "POST", "/v1/chat/completions", try d.chatBody(a, "@wait", true));
@@ -114,5 +125,6 @@ test "TF_SSE_KEEPALIVE_DELTA=1: a chat stream's keepalives are empty content del
 
     try posix.raise(.TERM);
     t.join();
+    joined = true;
     try testing.expectEqual(@as(u8, 0), x.code);
 }

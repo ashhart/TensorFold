@@ -212,7 +212,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("nemochonk_vision_contract.zig").wire(b, runner_exe, contract_images, opts, version, compiler_check);
     @import("cuda_contract_deepseek.zig").images(b, runner_exe, contract_images, kernels, &images, prebuilt, nvcc, version, sms, opts.cuobjdump);
     @import("fp8_mma_exact.zig").hostCompile(b, runner_exe);
-    @import("thor_union.zig").hostCompile(b, runner_exe);
+    @import("qwen_contract.zig").thorHostCompile(b, runner_exe);
     @import("dsv41_serve.zig").install(b, target, optimize, cuda, nvcc != null or prebuilt != null);
     @import("hy4_cuda.zig").install(b, target, optimize, cuda, mods.core);
     const server_exe = nativeServer(b, target, optimize, cuda, mods.core, mods.lanes, mods.nemotron, mods.heat, mods.qwen35, mods.qwen_vision, mods.tokenizer, mods.living, build_options, true, strip);
@@ -296,7 +296,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     if (b.top_level_steps.get("test-qwen-prompt-stages2-refusal-host")) |refusal| step.dependOn(&refusal.step);
     if (b.top_level_steps.get("test-nemochonk-cuda-host")) |nc_host| step.dependOn(&nc_host.step);
     @import("release_version.zig").tests(b, step);
-    @import("environment.zig").tests(b, step);
+    @import("environment.zig").tests(b, step, test_optimize);
     @import("machine.zig").tests(b, step);
     const flags = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/cuda_release_flags.zig"), .target = b.graph.host }) }));
     b.step("test-cuda-release-flags-host", "All CUDA image flags omit private source line data").dependOn(&flags.step);

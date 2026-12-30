@@ -1,5 +1,6 @@
 //! The native engine: model loading, families and the lane core, over our Metal runtime.
 const std = @import("std");
+pub const boot_progress = @import("core/boot_progress/root.zig");
 pub const graph_tp = @import("core/graph_tp/root.zig");
 pub const gumbel_verify = @import("core/gumbel_verify/root.zig");
 
@@ -78,6 +79,7 @@ pub const audio = @import("core/audio.zig");
 pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const json_typed = @import("core/json_typed.zig");
+pub const oom_score = @import("core/oom_score.zig");
 pub const resource_limits = @import("resource_limits");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");
@@ -111,6 +113,9 @@ pub const exl3_projection_wave = @import("core/exl3_projection_wave.zig");
 pub const exl3_fast = @import("core/exl3_fast.zig");
 /// The Metal `utq.v1` launchers and shard store Qwen4's UTQ checkpoints serve from.
 pub const utq_metal = @import("metal/utq/utq.zig");
+pub const utq_metal_layout = @import("metal/utq/layout.zig");
+pub const fitq2_metal = @import("metal/fitq2_metal.zig");
+pub const fitq2_moe_metal = @import("metal/fitq2_moe_metal.zig");
 pub const exl3_fast_decode = @import("core/exl3_fast_decode.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_nax_int8 = @import("core/exl3_nax_int8.zig");

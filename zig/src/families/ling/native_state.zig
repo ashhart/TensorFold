@@ -4,7 +4,17 @@ const mtl = @import("metal");
 const Config = @import("config.zig").Config;
 const kernels = @import("native_kernels.zig");
 
-pub const Limits = struct { slots: u32, log_rows: u32 = 16, max_ctx: u32 = 4096, has_mtp: bool = false };
+pub const Limits = struct {
+    slots: u32,
+    log_rows: u32 = 16,
+    max_ctx: u32 = 4096,
+    has_mtp: bool = false,
+
+    /// Keys of an MLA cache: slots `max_ctx` apart, and room to read the last one's trailing block of four whole.
+    pub fn mlaKeys(l: Limits) usize {
+        return @as(usize, l.slots) * l.max_ctx + (0 -% l.max_ctx) % 4;
+    }
+};
 pub const Stream = struct { pos: u32 = 0, kept: u32 = 0, mtp_pos: u32 = 0, mrope_delta: i32 = 0 };
 
 const KdaArena = struct {
@@ -70,7 +80,7 @@ pub const State = struct {
                 .log_x = try device.buffer(n * limits.log_rows * W3 * 2, opts),
             },
             .mla => {
-                s.mla[i] = try device.buffer(n * limits.max_ctx * (cfg.kv_lora + cfg.rope_dim) * 2, opts);
+                s.mla[i] = try device.buffer(limits.mlaKeys() * (cfg.kv_lora + cfg.rope_dim) * 2, opts);
                 if (cfg.hasCsaIndexer()) {
                     const ring_rows: usize = csa_ring_blocks * cfg.index_compress_ratio;
                     const idx_d: usize = cfg.index_head_dim;
@@ -84,7 +94,7 @@ pub const State = struct {
             },
         };
         if (limits.has_mtp) {
-            s.mtp_mla = try device.buffer(n * limits.max_ctx * (cfg.kv_lora + cfg.rope_dim) * 2, opts);
+            s.mtp_mla = try device.buffer(limits.mlaKeys() * (cfg.kv_lora + cfg.rope_dim) * 2, opts);
         }
         for (0..limits.slots) |slot| s.reset(@intCast(slot));
         return s;
@@ -178,3 +188,11 @@ pub const State = struct {
         s.gpa.free(s.streams);
     }
 };
+
+test "Ling MLA cache: the last slot's trailing block of four keys lies inside it for every context" {
+    for (1..18) |ctx| for (1..4) |slots| {
+        const l = Limits{ .slots = @intCast(slots), .max_ctx = @intCast(ctx) };
+        const last = (slots - 1) * ctx + (ctx - 1) / 4 * 4 + 4;
+        try std.testing.expectEqual(@max(last, slots * ctx), l.mlaKeys());
+    };
+}

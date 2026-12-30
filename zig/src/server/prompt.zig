@@ -182,6 +182,7 @@ pub fn renderOptions(srv: *const Server, cx: *const Cx, tools: []const Value, th
         .response_format = cx.template_fields.get("response_format"),
         .hidden_tools = hiddenTools(cx.template_fields),
         .images = srv.info.vision != null,
+        .video_as_images = srv.text.native_deepseek and @import("input_types.zig").videoAsImages(srv.info.vision),
     };
 }
 

@@ -122,7 +122,7 @@ pub const usage =
     \\  ernie5_5-index            ERNIE 5.5's DSA indexer keys and key lists: contract gates 1-4, controls red
     \\  ernie5_5-mhc              ERNIE 5.5's mHC: pre side (mixes, Sinkhorn, collapse, norm), post side, hc_head, broadcast: contract gates 1-4, controls red
     \\  ernie5_5-hca              ERNIE 5.5's HCA compressor (a block's softmax pool, RMSNorm, GPT-J RoPE): contract gates 1-4, controls red
-    \\  ernie5_5-hca-attn         ERNIE 5.5's HCA attention (window and compressed rows, fp32 sinks): contract gates 1-4, controls red
+    \\  ernie5_5-hca-attn         ERNIE 5.5's HCA attention (window and compressed rows, fp32 sinks), in one launch and in two: contract gates 1-4, controls red
     \\  ernie5_5-vha              ERNIE 5.5's VHA, including gathered rank sums and inverse RoPE: contract gates 1-4, controls red
     \\  ernie5_5-hca-rows        HCA prompt on one GPU: virtual head and row splits, exact stages and timings
     \\  ernie5_5-moe-rows        MoE and dense prompt rows on one GPU: all rows a rank against its own rows, stages, controls, timings
@@ -206,6 +206,7 @@ pub const usage =
     \\  prompt-swiglu-contract    the lean gate/up SwiGLU pair against two products and the act kernel, controls red
     \\  thor-nvfp4-unpack-contract  Thor's packed NVFP4 prompt weight expansion and its planted scale control
     \\  thor-union-contract         Thor's exact 262K sparse block-union pre-pass and its planted key control
+    \\  thor-vl1-mask-contract      Thor's bit-exact speculative dead-row MoE pick mask and planted control
     \\  thor-w4a16-contract        Thor's full gate/up and activation replacement, row bound, controls and cleanup
     \\  prompt-swiglu-bench       same-process A-B-A: the lean SwiGLU pair against two products and the act kernel
     \\  int4-contract             the GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red

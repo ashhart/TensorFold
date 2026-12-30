@@ -25,8 +25,6 @@ const flash_index = @import("metal_flashnext_index.zig");
 const tfq3_dedup = @import("metal_flashnext_tfq3_dedup.zig");
 const gemma = @import("metal_gemma4.zig");
 const gemma_embed = @import("metal_gemma4_embed.zig");
-const gemma_mixed = @import("metal_gemma4_mixed.zig");
-const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
 pub const tf_metal4 = true;
 const opts = @import("metal_opts.zig");
@@ -47,11 +45,7 @@ const common = [_]Reg{
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32 }, .name = "metal lane projection q6 g32 sk1" },
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32, .sk = 4, .f32_out = true }, .name = "metal lane projection q6 g32 sk4 fp32 out" },
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
-/// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
-fn wanted(o: opts.Opts, name: []const u8) bool {
-    const only = o.only orelse return true;
-    return std.mem.indexOf(u8, name, only) != null;
-}
+const wanted = opts.wanted;
 pub fn main(init: std.process.Init) !u8 {
     const a = std.heap.page_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -89,6 +83,8 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (o.gates) try @import("metal_fitq.zig").run(a, device, queue, o.only);
+    const fitq2_moe_custom = if (o.only) |s| std.mem.indexOf(u8, s, "Metal FITQ2 tf_fitq2_moe_") != null else false;
+    if (o.gates) try @import("metal_fitq2_moe.zig").run(a, device, queue, o.only);
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
     if (o.gates) try @import("metal_qwen4_dflash2.zig").run(a, device, queue, o.only);
     try gemma.requireComplete(gemma.entries);
@@ -131,7 +127,7 @@ pub fn main(init: std.process.Init) !u8 {
         embed_made += 1;
     }
     for (embeddings[0..embed_made]) |*p| try kernels.append(a, p.kernel());
-    var mixed = gemma_mixed.Probe.init(a, device, queue);
+    var mixed = @import("metal_gemma4_mixed.zig").Probe.init(a, device, queue);
     defer mixed.deinit();
     if (wanted(o, mixed.kernel().spec.name) and @import("metal_support.zig").tensor(tensor, mixed.kernel().spec.name)) try kernels.append(a, mixed.kernel());
     try @import("metal_q27.zig").collectStack(a, device, queue, o.only, &kernels);
@@ -316,7 +312,7 @@ pub fn main(init: std.process.Init) !u8 {
         ane35_list.deinit(a);
     }
     try @import("metal_qwen35_ane.zig").collect(a, device, queue, o.only, &kernels, &ane35_list);
-    var llama_set = llama_k.Set{};
+    var llama_set = @import("metal_llama_all.zig").Set{};
     defer llama_set.deinit(a);
     try llama_set.collect(a, device, queue, tensor, &kernels, o.only);
     var masked_values = @import("metal_masked_values.zig").Suite{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -482,18 +478,14 @@ pub fn main(init: std.process.Init) !u8 {
         prompt_index_made += 1;
         try kernels.append(a, prompt_index_probes[prompt_index_made - 1].kernel());
     }
-    const weight_only = @import("metal_weight_only.zig");
-    const weight_source = try weight_only.text(a);
-    defer a.free(weight_source);
-    var weight_kernels = try weight_only.Kernels.loadWithOptions(device, weight_source, true, .{ .fast = true, .fused_argmax = true });
-    defer weight_kernels.deinit();
-    var weight_cases: [weight_only.count]weight_only.Case = undefined;
-    const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
-    defer for (weight_cases[0..weight_made]) |*case| case.deinit();
-    const fused_argmax = try @import("metal_weight_only_fast.zig").Suite.create(a, device, queue, &weight_kernels, &kernels, o.only);
+    const weight_only = try @import("metal_weight_only.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer weight_only.destroy();
+    const fused_argmax = try @import("metal_weight_only_fast.zig").Suite.create(a, device, queue, &weight_only.kernels, &kernels, o.only);
     defer fused_argmax.destroy();
     const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
     defer weight_wide.destroy();
+    const mlx4_suite = try @import("metal_weight_only_mlx4.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mlx4_suite.destroy();
     const hc_suites = try @import("metal_hc_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer hc_suites.destroy();
     var qwen4_suites = try @import("metal_qwen4_main.zig").Suites.create(a, device, queue, &kernels, o.only);
@@ -561,7 +553,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer sioq_hi6.destroy();
     const fitq2_suite = try @import("metal_fitq2.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer fitq2_suite.destroy();
-    try @import("metal_selection.zig").validate(o.only, kernels.items);
+    if (!(fitq2_moe_custom and kernels.items.len == 0)) try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
     if (o.gates) {
@@ -574,6 +566,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
         try @import("metal_weight_only_wide_paired.zig").gates(a, device, queue, &weight_wide.kernels, o.only, o.seed, &t);
+        if (wanted(o, "weight-only mlx4")) try mlx4_suite.rowCountInvariant(device, queue);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);

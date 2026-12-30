@@ -6,6 +6,7 @@ const tc = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const fast = @import("contract_utq_fast_cuda.zig");
 const moe = @import("contract_utq_moe_cuda.zig");
+const pe = @import("contract_utq_per_expert_cuda.zig");
 const aux = @import("contract_utq_aux_cuda.zig");
 const hcn = @import("contract_utq_hcn_cuda.zig");
 
@@ -466,6 +467,8 @@ pub const Suite = struct {
     fast_rot: [2]fast.FastRotRowInvCase = undefined,
     fast_moe_ref: [2]moe.FastMoeCpuRefCase = undefined,
     fast_moe: [2]moe.FastMoeRowInvCase = undefined,
+    pe_decode: [2]pe.PerExpertCpuRefCase = undefined,
+    pe_prefill: [2]pe.PerExpertCpuRefCase = undefined,
     bf16_pair: [2]aux.Bf16PairCpuRefCase = undefined,
     route_parity: [2]aux.RouteRankedParityCase = undefined,
     mix_parity: [2]aux.MixParityCase = undefined,
@@ -532,6 +535,14 @@ pub const Suite = struct {
             .{ .rig = rig, .name = "utq utq_moe_gu+down_cb0_r4_b1 row-invariant", .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
             .{ .rig = rig, .name = "control: utq_moe_gu+down_cb0_r4_b1 wrong row", .control = true, .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
         };
+        self.pe_decode = .{
+            .{ .rig = rig, .name = "utq utq_dec_sk per-expert K=2..5 mixed-cb cpu-ref", .mode = .decode, .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
+            .{ .rig = rig, .name = "control: utq_dec_sk per-expert wrong scale", .mode = .decode, .control = true, .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
+        };
+        self.pe_prefill = .{
+            .{ .rig = rig, .name = "utq utq_pre_bf16 per-expert K=2..5 mixed-cb cpu-ref", .mode = .prefill, .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
+            .{ .rig = rig, .name = "control: utq_pre_bf16 per-expert wrong scale", .mode = .prefill, .control = true, .kernels = &self.kernels, .lut_ptr = self.lut_buf.ptr },
+        };
         self.bf16_pair = .{
             .{ .rig = rig, .name = "utq utq_bf16_pair_m1 cpu-ref", .kernels = &self.kernels },
             .{ .rig = rig, .name = "control: utq_bf16_pair_m1 wrong weight", .control = true, .kernels = &self.kernels },
@@ -552,7 +563,7 @@ pub const Suite = struct {
             .{ .rig = rig, .name = "utq tf_qwen4_hcn_upmix_gs64_m1 cpu-ref", .fn_up = hcn_up_fn },
             .{ .rig = rig, .name = "control: utq tf_qwen4_hcn_upmix_gs64_m1 wrong scale", .control = true, .fn_up = hcn_up_fn },
         };
-        inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
+        inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| try out.append(a, case.kernel());
         }
         return self;
@@ -560,7 +571,7 @@ pub const Suite = struct {
 
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
-        inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
+        inline for (.{ "gs64", "trellis_ref", "dense", "prefill_tc", "prefill_deq", "prefill_inv", "fast_rot_ref", "fast_rot", "fast_moe_ref", "fast_moe", "pe_decode", "pe_prefill", "bf16_pair", "route_parity", "mix_parity", "hcn_down", "hcn_up" }) |f| {
             for (&@field(self, f)) |*case| case.deinit();
         }
         self.lut_buf.free();

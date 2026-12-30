@@ -9,6 +9,11 @@ const Ref = @import("native_kernels.zig").Ref;
 
 const t = std.testing;
 
+/// The experts run alone here.
+const Nothing = struct {
+    pub fn step(_: *const Nothing, _: mtl.ComputeEncoder, _: u3) void {}
+};
+
 test "Ling TFQ6 dense on a device: rows sharing a launch and the split decoder give the one-row kernel's bits" {
     const a = t.allocator;
     const pool = mtl.objc.Pool.push();
@@ -165,7 +170,7 @@ test "Ling TFQ6 experts on a device: rows together give the bits of rows alone, 
                     const r = if (last) 0 else i;
                     if (last) call.rows = rows;
                     const out = Ref{ .buf = if (last) together else alone, .off = r * hidden * 2 };
-                    kernels.experts(&pipes, e, &w, .{ .buf = x, .off = r * hidden * 2 }, .{ .buf = picks, .off = r * topk * 4 }, .{ .buf = weights, .off = r * topk * 4 }, .{ .buf = x }, null, out, .of(work, call.rows, topk, hidden, inter), call);
+                    kernels.experts(&pipes, e, &w, .{ .buf = x, .off = r * hidden * 2 }, .{ .buf = picks, .off = r * topk * 4 }, .{ .buf = weights, .off = r * topk * 4 }, .{ .buf = x }, @as(?Nothing, null), out, .of(work, call.rows, topk, hidden, inter), call);
                     e.barrier();
                 }
                 e.end();

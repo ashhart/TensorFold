@@ -19,10 +19,7 @@ pub const Options = struct {
     r1_cascade: bool = false,
 };
 
-pub const Room = struct {
-    ctx: *anyopaque,
-    fit: *const fn (*anyopaque, u64, ?*anyopaque, []const u32) void,
-};
+pub const Room = mtl.lane_backend.Room;
 
 pub const DrafterSnap = struct {
     ctx: *anyopaque,
@@ -41,13 +38,8 @@ pub const SavedSnap = struct {
     dflash: ?*anyopaque = null,
 };
 
-pub const ring: usize = 4096;
+pub const ring: usize = mtl.lane_backend.default_ring;
 const shared_widths = [_]usize{ 24, 32, 48, 64, 96, 128 };
-
-const Flight = struct {
-    end: u64,
-    cb: mtl.CommandBuffer,
-};
 
 pub const Fill = struct {
     at: usize = 0,
@@ -66,10 +58,7 @@ pub const Metal = struct {
     fills: std.AutoHashMapUnmanaged(*lanes.Stream, Fill) = .empty,
     follow: ?mtl.ResidencySet.Follow = null,
     held_bytes: u64 = 0,
-    tokens: mtl.Buffer, // shared u32 [ring]
-    next: u64 = 0,
-    landed: u64 = 0,
-    flights: std.ArrayList(Flight) = .empty,
+    ring: mtl.lane_backend.FlightRing = .{},
     values: []f32,
     sink: ?be.FeatureSink = null,
     drafter_snap: ?DrafterSnap = null,
@@ -102,8 +91,8 @@ pub const Metal = struct {
             },
         );
         errdefer scratch.deinit();
-        const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
-        errdefer tokens.deinit();
+        var flight_ring = try mtl.lane_backend.FlightRing.init(model.device);
+        errdefer flight_ring.deinit(gpa);
         const values = try gpa.alloc(f32, model.config.vocab);
         errdefer gpa.free(values);
         out.* = .{
@@ -112,7 +101,7 @@ pub const Metal = struct {
             .options = options,
             .scratch = scratch,
             .prompt = null,
-            .tokens = tokens,
+            .ring = flight_ring,
             .values = values,
             .reuse_r1_prefix = true,
             .stats_enabled = false,
@@ -149,8 +138,7 @@ pub const Metal = struct {
 
     pub fn deinit(self: *Metal) void {
         self.drain() catch {};
-        self.flights.deinit(self.gpa);
-        self.tokens.deinit();
+        self.ring.deinit(self.gpa);
         self.gpa.free(self.values);
         self.setResident(null);
         var it = self.caches.valueIterator();
@@ -426,29 +414,19 @@ pub const Metal = struct {
     }
 
     pub fn take(self: *Metal, n: usize) u64 {
-        if (self.next % ring + n > ring) self.next += ring - self.next % ring;
-        const h = self.next;
-        self.next += n;
-        return h;
+        return self.ring.take(n);
     }
 
     pub fn slotOf(self: *Metal, h: u64) fwd.B {
-        return .{ .buf = self.tokens, .off = @intCast(h % ring * 4) };
+        return self.ring.slot(fwd.B, h);
     }
 
     pub fn land(self: *Metal) !void {
-        const f = self.flights.orderedRemove(0);
-        defer f.cb.release();
-        f.cb.wait();
-        if (f.cb.failure()) |msg| {
-            std.log.err("dory step failed: {s}", .{msg});
-            return error.GpuFailed;
-        }
-        self.landed = @max(self.landed, f.end);
+        try self.ring.land("dory step failed");
     }
 
     pub fn drain(self: *Metal) !void {
-        while (self.flights.items.len > 0) try self.land();
+        try self.ring.drain("dory step failed");
     }
 
     pub fn ensureSampleMasks(self: *Metal, words: usize) !mtl.Buffer {

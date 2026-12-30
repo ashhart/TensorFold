@@ -179,6 +179,7 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
         .id = r.next_job,
         .generation = w.generation.load(.acquire),
         .name = prepared.name,
+        .entry_serial = e.serial,
         .at = e.at,
         .shared = e.shared,
         .sliced = true,

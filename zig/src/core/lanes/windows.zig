@@ -25,6 +25,7 @@ pub const Plan = struct {
     stream: *Stream,
     position: u64, // the stream's cache length when the round started
     kind: Kind,
+    next_held: ?@import("bonus_sample.zig").Extra = null,
     held: u32 = 0, // head drafts the backend holds
     tokens: []const u32 = &.{}, // drafts known on the host (forced, copied, tree)
     forced: []const u32 = &.{},
@@ -239,6 +240,8 @@ pub fn copyAhead(ptr: *anyopaque, w: *const depth.Who) bool {
     const e: *Engine = @ptrCast(@alignCast(ptr));
     const s: *Stream = @ptrCast(@alignCast(w.stream.?));
     if (e.cfg.root_copies) return false;
+    // Do not cache a priced copy before the neural predictions it compares have arrived.
+    if (s.proposer) |p| if (p.preview != null) return false;
     const copied = copyProposal(e, s) catch return false;
     // a copy its price leaves off takes no round: the head drafts its own depth
     if (lone_copy.enabled(e, s)) return (lone_copy.rows(e, s, copied, false) catch copied.tokens.len) > 0;
@@ -324,22 +327,29 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
     } else try @import("shared_verify.zig").choose(e, a, plans, fixed, probs, explicit);
     if (live) {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
-        keepProbe(&plans[0], counts);
+        if (!sampledProbes(e, plans[0].stream)) keepProbe(&plans[0], counts);
         var expected: f64 = 1;
         for (probs[0][0..@min(counts[0], probs[0].len)]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));
         try trail.event(e, &.{ f("ev", trail.str("lone-price")), f("stream", trail.str(plans[0].stream.id)), f("rows", trail.int(counts[0] + 1)), f("expected", ev.bits(expected)), f("ms", if (ms) |value| ev.bits(value) else .null), f("probe", .{ .bool = trial != null }) });
     } else @import("shared_reprobe.zig").keep(e, plans, counts, probs);
-    for (plans, counts, probs) |*p, c, pr| {
+    var spare: ?usize = null;
+    for (plans, counts, probs) |*p, price, pr| {
+        const c = if (p.probe_rows != null and sampledProbes(e, p.stream))
+            @import("kept_probes.zig").keep(p, price, pr.len, plans, counts, trial orelse @import("shared_verify.zig").rowCap(e, plans, explicit), &spare)
+        else
+            price;
+        if (c > price and e.cfg.priced_windows and plans.len == 1) @import("window_price.zig").selected(e, p.stream, c, if (live) &own else e.cfg.verifyCosts(1));
         if (p.kind == .head) {
-            p.stream.granted = c;
+            if (sampledProbes(e, p.stream)) p.next_held = try @import("bonus_sample.zig").extra(e, p, c);
+            p.stream.granted = price;
             if (plans.len > 1 and e.cfg.allocate_shared_drafts and c < p.count()) {
                 @import("shared_drafts.zig").markTrimmed(who(p.stream), c, p.count());
             }
             if (e.cfg.granted_depth) {
-                p.stream.grant_short = c < p.count();
+                p.stream.grant_short = price < p.count();
                 var gain: f64 = 0;
-                for (pr[0..@min(c, pr.len)]) |chance| gain += chance;
+                for (pr[0..@min(price, pr.len)]) |chance| gain += chance;
                 p.stream.grant_gain = gain;
             }
         }
@@ -365,6 +375,10 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         r.* = .{ .list = pair };
     }
     try trail.event(e, &.{ f("ev", trail.str("alloc")), f("plans", .{ .list = rows }) });
+}
+
+pub fn sampledProbes(e: *const Engine, s: *const Stream) bool {
+    return e.cfg.granted_depth and e.rule.k.keep_probes and e.rule.plain_guard and s.sampling != null;
 }
 
 /// A depth probe asks one draft past the priced width: this round verifies it, so its estimate can move.

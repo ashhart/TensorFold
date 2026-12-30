@@ -193,6 +193,23 @@ pub const Widths = struct {
         return w.layers[layer][@backingInt(m)];
     }
 
+    /// Columns of the widest lane member of a mixed stack, whose decoded rows quant_runs stages; 0 without one.
+    pub fn staged(w: *const Widths, c: cfg.Config, tensor_units: bool) usize {
+        var most: usize = 0;
+        if (!tensor_units) return most; // every member is a raw matrix
+        var buf: [3][2]usize = undefined;
+        for (0..w.layers.len) |i| for (stacks(if (c.looped) c.physKind(i) else c.kind(i))) |stack| {
+            var ws: [3]Width = undefined;
+            for (stack, 0..) |m, j| ws[j] = w.of(i, m);
+            if (runs(ws[0..stack.len], &buf).len == 1) continue;
+            for (stack, ws[0..stack.len]) |m, x| {
+                const n = shape(c, m)[0];
+                if (x.kind == .affine and n % 32 == 0) most = @max(most, n);
+            }
+        };
+        return most;
+    }
+
     /// 0 when every module is 4-bit g64, else a nonzero hash of every module's width.
     pub fn tag(w: *const Widths) u64 {
         var h = std.hash.Wyhash.init(0x27);

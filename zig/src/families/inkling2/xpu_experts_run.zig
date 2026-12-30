@@ -13,7 +13,7 @@ fn matrix(p: modelopt.Projection, nvfp4: bool) X.Matrix {
     return .{ .w = ptr(p.codes), .s = ptr(p.scales), .f = ptr(if (nvfp4) p.amax else p.scales) };
 }
 
-/// Dev as X.Experts takes it, plus `copy` and `put`; `a.alloc(bytes) !Ptr` gives the scratch.
+/// Dev as X.Experts takes it, plus `readback` and `put`; `a.alloc(bytes) !Ptr` gives the scratch.
 pub fn Run(comptime Dev: type) type {
     const E = X.Experts(Dev);
     const PX = X.prompt.Prompt(Dev);
@@ -60,6 +60,13 @@ pub fn Run(comptime Dev: type) type {
             return .{ .k = k, .s = s, .layers = layers, .sc = sc, .gpa = gpa };
         }
 
+        /// Device bytes of the prompt path's buffers for windows of up to `rows` rows (its kernels aside).
+        pub fn promptBytes(t: config.Text, rows: u32) u64 {
+            const n = @as(u64, rows) * t.topk;
+            const segs = 3 * 4 * (n + t.experts);
+            return 2 * @max(4 * n, 256) + 2 * @max(segs, 256) + @max(n * t.hidden * 2, 256) + @max(n * t.expert_inter * 2, 256) + @max(n * t.hidden * 2, 256);
+        }
+
         /// Opens the prompt path for windows of up to `rows` rows; those above the decode limit then use it.
         pub fn openPrompt(self: *Self, ctx: *const Dev.Context, images: [PX.image_count][]const u8, rows: u32, a: anytype) !void {
             const g = self.k.geometry;
@@ -96,7 +103,7 @@ pub fn Run(comptime Dev: type) type {
         }
 
         pub fn experts(self: *Self) fwd.Experts {
-            return .{ .ctx = self, .run = run };
+            return .{ .ctx = self, .run = run, .decode_rows = self.k.geometry.maxRows() };
         }
 
         fn run(ctx: *anyopaque, layer: u32, x: fwd.Ptr, pick: fwd.Ptr, rows: u32, eo: fwd.Ptr) anyerror!void {
@@ -121,8 +128,7 @@ pub fn Run(comptime Dev: type) type {
             const n: u32 = rows * g.topk;
             if (n > w.picks.len) return error.Inkling2Window;
             const l = self.layers[layer];
-            try Dev.copy(self.s, w.picks.ptr, pick, 4 * n);
-            try self.s.synchronize();
+            try Dev.readback(self.s, w.picks.ptr, pick, 4 * n);
             try X.prompt.plan(self.gpa, &w.plan, w.picks[0..n], g.experts, g.topk, l.nvfp4);
             try Dev.put(self.s, w.idx, std.mem.sliceAsBytes(w.plan.idx[0..n]));
             try Dev.put(self.s, w.inv, std.mem.sliceAsBytes(w.plan.inv[0..n]));

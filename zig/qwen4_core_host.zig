@@ -49,3 +49,4 @@ pub const bf16_round = @import("bf16_round");
 pub const kv_pool = @import("src/core/kv_pool.zig"); // the opt-in paged KV runs claim from the real pool
 pub const draft_metadata = @import("src/core/draft_metadata.zig");
 pub const utq = @import("src/core/utq/utq.zig");
+pub const utq_metal_layout = @import("src/metal/utq/layout.zig");

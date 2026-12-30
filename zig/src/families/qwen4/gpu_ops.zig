@@ -64,10 +64,10 @@ pub fn Ops(comptime G: type) type {
                     !a.isFitq() and !b.isFitq() and a.exl3_halves == 0 and b.exl3_halves == 0;
                 const exl3_pair = a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= 16;
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-                if ((utq_pair or (exl3_pair and x.rows <= most)) and o.trace == null and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                const dense_pair = (comptime G.kind == .metal) and a.exl3_halves == 0 and b.exl3_halves == 0 and x.rows <= most;
+                if ((dense_pair or utq_pair or (exl3_pair and x.rows <= most)) and o.trace == null and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
                     const mark = o.scratch.used;
-                    const ya = try o.take(x.rows, @intCast(a.params.n));
-                    const yb = try o.take(x.rows, @intCast(b.params.n));
+                    const ya, const yb = .{ try o.take(x.rows, @intCast(a.params.n)), try o.take(x.rows, @intCast(b.params.n)) };
                     if (try o.gpu.projectPair(a, b, x, ya, yb)) return .{ ya, yb };
                     try o.scratch.rewind(mark);
                 }
@@ -253,19 +253,15 @@ pub fn Ops(comptime G: type) type {
                 return .{ .mixed = mixed, .injection = inj };
             };
             const mark = o.scratch.used;
-            const low = try o.take(h.rows, o.model.c.lowrank);
-            const mixed = try o.take(h.rows, o.model.c.hidden);
-            const inj: ?Tensor = if (inject) try o.take(h.rows, o.model.c.streams) else null;
+            const low, const mixed = .{ try o.take(h.rows, o.model.c.lowrank), try o.take(h.rows, o.model.c.hidden) };
+            const inj: ?Tensor, const hc_w = .{ if (inject) try o.take(h.rows, o.model.c.streams) else null, o.hc(layer, b) };
             if (o.pre_normed) {
                 o.pre_normed = false;
-                if (comptime @hasDecl(G, "hcFusedPreNormed")) {
-                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b).*, h.rows, low, mixed, inj)) {
-                        return .{ .mixed = try o.finishMix(mixed), .injection = inj };
-                    }
-                }
+                if (comptime @hasDecl(G, "hcFusedPreNormed")) if (try o.gpu.hcFusedPreNormed(hc_w.*, h.rows, low, mixed, inj))
+                    return .{ .mixed = try o.finishMix(mixed), .injection = inj };
             }
             const normed = try o.take(h.rows, h.width);
-            if (!try o.gpu.hcFused(o.hc(layer, b).*, h, normed, low, mixed, inj, o.model.c.eps)) {
+            if (!try o.gpu.hcFused(hc_w.*, h, normed, low, mixed, inj, o.model.c.eps)) {
                 try o.scratch.rewind(mark);
                 return null;
             }
@@ -364,6 +360,10 @@ pub fn Ops(comptime G: type) type {
             const mark = o.scratch.used;
             var col: usize = 0;
             for (matrices) |m| {
+                if (comptime @hasDecl(G, "projectColumns")) if (try o.gpu.projectColumns(m, x, out, col)) {
+                    col += @intCast(m.params.n);
+                    continue;
+                };
                 const y = try o.project(m, x);
                 const placed = if (comptime @hasDecl(G, "packColumns")) try o.gpu.packColumns(y, out, col) else false;
                 if (!placed) if (@hasDecl(G, "copyPacked") and pitched and o.trace == null) try o.gpu.copyPacked(out, col, y) else if (comptime @hasDecl(G, "copyCols")) try o.gpu.copyCols(out, col, y) else for (0..x.rows) |r| try o.scratch.backend.copy(out.buffer, out.offset + (r * width + col) * 2, y.buffer, y.offset + r * y.width * 2, y.width * 2);
@@ -374,6 +374,15 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn delta(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
             return o.deltaAt(layer, layer, state, x);
+        }
+        /// Final-state prompts borrow free scratch for the wide recurrence; queued work ends before its reuse.
+        fn deltaOne(o: *Self, w: anytype, state: anytype, slot: usize, x: Tensor, out: Tensor, sums: Tensor) !void {
+            if (comptime !@hasDecl(G, "deltaStrip")) return o.gpu.delta(w, state, slot, x, out, sums);
+            const mark = o.scratch.used;
+            defer o.scratch.rewind(mark) catch {};
+            const c = o.model.c;
+            const strip = try @import("cuda_gdn_wide.zig").takeStrip(o.scratch, o.gpu.last_state_only, c.key_heads, c.value_heads, x.rows);
+            return o.gpu.deltaStrip(w, state, slot, x, out, sums, strip);
         }
         pub fn deltaAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
             const w = switch (o.model.layers[phys_layer].mixer) {
@@ -392,11 +401,11 @@ pub fn Ops(comptime G: type) type {
                     var off: usize = 0;
                     for (segs) |seg| {
                         const n = seg.tokens.len;
-                        try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                        try o.deltaOne(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                         off += n;
                     }
                 }
-            } else try o.gpu.delta(w, state, state_slot, input, out, sums);
+            } else try o.deltaOne(w, state, state_slot, input, out, sums);
             try state.captured(state_slot);
             try o.note(phys_layer, "linear_attn", "gated", out);
             const y = try o.project(w.out, out);

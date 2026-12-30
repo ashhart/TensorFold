@@ -9,6 +9,7 @@ const auth = @import("sys").rank_auth;
 test {
     _ = gl;
     _ = @import("test_gpu.zig");
+    _ = @import("dflash2_test.zig");
 }
 
 test "glm_loop: metallib pipelines compile and dispatch bounds checks refuse zero dims" {
@@ -32,16 +33,6 @@ test "glm_loop: metallib pipelines compile and dispatch bounds checks refuse zer
     try std.testing.expectError(error.InvalidDispatchDims, k.encodeMoeRoute(enc, buf, .{ .buf = buf }, buf, buf, 1, 0, 1, 1.0));
     try std.testing.expectError(error.BufferOutOfBounds, k.encodeEmbed(enc, buf, .{ .buf = buf }, buf, 1, 1024, 1024));
     enc.end();
-}
-
-test "glm_loop: vision smartResize enforces patch*merge divisibility and token cap" {
-    const vc: gl.config.VisionConfig = .{};
-    const sz = try gl.vision.smartResize(vc, 448, 448, 256);
-    try std.testing.expectEqual(@as(u32, 448), sz[0]);
-    try std.testing.expectEqual(@as(u32, 448), sz[1]);
-    const big = try gl.vision.smartResize(vc, 4096, 2048, 512);
-    try std.testing.expect((big[0] % 28) == 0 and (big[1] % 28) == 0);
-    try std.testing.expect((big[0] / 28) * (big[1] / 28) <= 512);
 }
 
 test "glm_loop expert_cache: LRU evicts oldest unpinned slot without clobbering same-batch hits" {

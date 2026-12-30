@@ -9,6 +9,7 @@ const glue = @import("xpu_glue.zig");
 const loop = @import("xpu_loop.zig");
 const attention = @import("xpu_attention.zig");
 const proj = @import("xpu_proj.zig");
+const sc = @import("xpu_forward_scratch.zig");
 const st_ = @import("xpu_state.zig");
 const fstate = @import("xpu_forward_state.zig");
 const t = std.testing;
@@ -60,6 +61,44 @@ const Dev = struct {
     pub fn put(_: Stream, _: ?*anyopaque, bytes: []const u8) !void {
         try puts.append(t.allocator, bytes.len);
     }
+
+    /// The recorded step as the card's graphs give it (xpu_replay.zig): `play` and `record` answer as a test says.
+    pub const replay = struct {
+        pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32, slots: [8]u8, lens: [8]u8 };
+        pub const Key = struct {
+            taps: ?Taps,
+            rows: u32,
+            streams: u32,
+            tiles: u32,
+            max_rows: u32,
+            heads: u32,
+            head0: u32,
+            record: bool,
+            global_stride: u32,
+            sliding_stride: u32,
+        };
+        var want_play = false;
+        var want_record = false;
+        var plays: usize = 0;
+        var finished: usize = 0;
+        var key: ?Key = null;
+
+        pub fn play(_: Stream, k: Key) !bool {
+            key = k;
+            if (want_play) plays += 1;
+            return want_play;
+        }
+        pub fn record(_: Stream, k: Key) bool {
+            key = k;
+            return want_record;
+        }
+        pub fn finish(_: Stream) !bool {
+            finished += 1;
+            return true;
+        }
+        pub fn drop(_: Stream) void {}
+        pub fn healthy() !void {}
+    };
 };
 const F = fwd.Forward(Dev);
 
@@ -128,7 +167,10 @@ fn fakeLoaded(a: std.mem.Allocator, bump: *Bump, json: []const u8) !Loaded {
         l.router = bump.addr(1 << 12);
         l.router_bias = bump.addr(256);
         l.experts = undefined;
-        for (&l.controllers) |*g| g.* = .{ .down = bump.addr(1 << 20), .forget = bump.addr(1 << 20), .gain = bump.addr(1 << 20) };
+        const lg = try loop.Geometry.fromText(c.text);
+        const down = bump.addr(4 * (lg.downBytes() / loop.per_layer));
+        const up = [2]u64{ bump.addr(lg.upBytes()), bump.addr(lg.upBytes()) };
+        for (&l.controllers, 0..) |*g, r| g.* = .{ .down = down + r * (lg.downBytes() / loop.per_layer), .forget = up[0] + r * (lg.upBytes() / loop.per_layer), .gain = up[1] + r * (lg.upBytes() / loop.per_layer) };
         var buf: [8]proj.Seg = undefined;
         const segs = proj.attention(c.text.local.q, c.text.local.kv, config.isGlobal(@intCast(i)), &buf);
         joined[i] = .{ .w = bump.addr(1 << 12), .tiles = bump.addr(1 << 12), .n_tiles = @intCast(proj.rows(segs) / 16) };
@@ -198,7 +240,7 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const c = f.loaded.text.c.text;
     const lp = c.loop.?;
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
@@ -216,8 +258,9 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqual(@as(usize, 2 * visits + 1), count("ink2_proj")); // joined weight, output projection, head
     try t.expectEqual(@as(usize, 0), count("ink2_proj_p"));
     const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
-    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_down"));
-    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_out"));
+    // attention, key and value in one, then mlp
+    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_down"));
+    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_out"));
     try t.expectEqual(@as(usize, 1), count("ink2_softcap"));
     try t.expectEqual(@as(usize, 1), count("ink2_top1"));
     // a plain visit is mix, projection, conv, attention, output projection, conv, mix, router, top-k, experts, conv
@@ -231,10 +274,8 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqualStrings(L[L.len - 1].name, "ink2_top1");
     // the first message visit: messages, mix, three gates, the norm of their outputs, then a plain visit's work
     const want = [_][]const u8{
-        "ink2_message",  "ink2_mix",      "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_gate_down", "ink2_gate_out",  "ink2_gate_down",
-        "ink2_gate_out", "ink2_mix_norm", "ink2_proj",     "ink2_conv",      "ink2_conv",     "ink2_prep",      "ink2_rel_table", "ink2_attn",
-        "ink2_merge",    "ink2_proj",     "ink2_conv",     "ink2_mix",       "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out",  "ink2_mix_norm",
-        "ink2_dense",    "ink2_topk",     "experts",       "ink2_conv",
+        "ink2_message", "ink2_mix",  "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_mix_norm",  "ink2_proj",     "ink2_conv",     "ink2_conv",  "ink2_prep", "ink2_rel_table", "ink2_attn",
+        "ink2_merge",   "ink2_proj", "ink2_conv",     "ink2_mix",       "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_mix_norm", "ink2_dense", "ink2_topk", "experts",        "ink2_conv",
     };
     const at = for (L, 0..) |l, i| {
         if (std.mem.eql(u8, l.name, "ink2_message")) break i;
@@ -247,7 +288,7 @@ test "inkling2 xpu forward: a prompt of 60 rows takes the prompt projection and 
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     var tokens: [60]u32 = undefined;
     for (&tokens, 0..) |*tk, i| tk.* = @intCast(i);
     const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 0, .tokens = &tokens }};
@@ -264,7 +305,7 @@ test "inkling2 xpu forward: refusals" {
     defer f.deinit();
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const two = [_]fwd.Chain{ .{ .slot = 0, .p0 = 0, .tokens = &.{1} }, .{ .slot = 0, .p0 = 0, .tokens = &.{2} } };
     try t.expectError(error.Inkling2Streams, F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &two, .{}));
     const bad = [_]fwd.Chain{.{ .slot = 0, .p0 = 0, .tokens = &.{c_vocab} }};
@@ -315,7 +356,7 @@ test "inkling2 xpu forward: the taps are each wanted chain's rows before visits 
     f.st.slots = 3;
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     const h: usize = 2304;
     const taps: fwd.Taps = .{ .base = window_base, .plane = plane, .rows = 64, .visits = .{ 5, 23, 41 } };
     const chains = [_]fwd.Chain{ .{ .slot = 2, .p0 = 7, .tokens = &.{ 5, 6, 7 } }, .{ .slot = 0, .p0 = 3, .tokens = &.{9} } };
@@ -343,7 +384,7 @@ test "inkling2 xpu forward: unwanted chains leave no tap, no taps leave no copy,
     f.st.slots = 2;
     defer Dev.launches.clearAndFree(t.allocator);
     defer Dev.puts.clearAndFree(t.allocator);
-    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
     var tokens: [60]u32 = undefined;
     for (&tokens, 0..) |*tk, i| tk.* = @intCast(i);
     const chains = [_]fwd.Chain{.{ .slot = 1, .p0 = 0, .tokens = &tokens }};
@@ -422,4 +463,112 @@ test "inkling2 xpu forward: a picture's rows fit the chunk, an overflowing row a
     // 0xFFFF_FFF0 + 0x20 wraps to 0x10 in u32: the sum would pass, the difference refuses
     try std.testing.expect(!fwd.imageFits(0xFFFF_FFF0, 0x20, 64));
     try std.testing.expect(!fwd.imageFits(8, std.math.maxInt(u32), 64));
+}
+
+test "inkling2 xpu forward: the prompt chunk is fitted to the card, partials stay one window wide" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = try config.parse(arena.allocator(), fixtures.mini, &why);
+    const q = c.text.local.q;
+    try t.expectEqual(attention.window_rows * q * 7, sc.partialEntries(2048, q, 7));
+    try t.expectEqual(@as(usize, 64) * q * 7, sc.partialEntries(64, q, 7));
+    try t.expectEqual(attention.decode_rows * q * 7, sc.partialEntries(8, q, 7));
+    const Cost = struct {
+        t: config.Text,
+        pub fn bytes(self: @This(), rows: u32) u64 {
+            return sc.bytes(self.t, .{ .rows = rows, .entries = sc.partialEntries(rows, self.t.local.q, 274) }) catch unreachable;
+        }
+    };
+    const cost: Cost = .{ .t = c.text };
+    try t.expect(cost.bytes(2048) > 8 * cost.bytes(64) / 2); // scratch grows with the rows
+    try t.expectEqual(@as(u32, 2048), sc.fitRows(2048, cost.bytes(2048), cost));
+    try t.expectEqual(@as(u32, 1024), sc.fitRows(2048, cost.bytes(2048) - 1, cost));
+    try t.expectEqual(@as(u32, 64), sc.fitRows(2048, 0, cost));
+    try t.expectEqual(@as(u32, 16), sc.fitRows(16, 0, cost));
+    try t.expectEqual(@as(u32, 2048), sc.shareRows(2048, 1));
+    try t.expectEqual(@as(u32, 512), sc.shareRows(2048, 4));
+    try t.expectEqual(@as(u32, 128), sc.shareRows(2048, 16));
+    try t.expectEqual(@as(u32, 64), sc.shareRows(64, 4));
+    try t.expectEqual(@as(u32, 16), sc.shareRows(16, 4));
+}
+
+test "inkling2 xpu forward: a decode step is recorded once, then replayed while its shape holds" {
+    const f = try Fixture.init(16, 4096);
+    defer f.deinit();
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    defer Dev.replay.want_play = false;
+    defer Dev.replay.want_record = false;
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
+    const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
+    const head: fwd.Head = .{ .head0 = 0, .heads = 1 };
+    Dev.reset();
+    Dev.replay.finished = 0;
+    Dev.replay.want_record = true;
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, head);
+    const launched = Dev.launches.items.len;
+    try t.expect(launched > 48);
+    try t.expectEqual(@as(usize, 1), Dev.replay.finished);
+    const key = Dev.replay.key.?;
+    try t.expectEqual(@as(u32, 1), key.rows);
+    try t.expect(key.taps == null);
+    Dev.reset();
+    Dev.replay.want_record = false;
+    Dev.replay.want_play = true;
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, head);
+    try t.expectEqual(@as(usize, 0), Dev.launches.items.len); // the graph stands for the launches
+    try t.expectEqual(@as(usize, 1), Dev.replay.plays);
+    try t.expectEqualDeep(key, Dev.replay.key.?);
+    // a position past the first chunk of keys widens the global layers' stride: another graph
+    const later = [_]fwd.Chain{.{ .slot = 0, .p0 = 300, .tokens = &.{5} }};
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &later, head);
+    try t.expect(Dev.replay.key.?.global_stride > key.global_stride);
+    // the taps' copies are baked: a call that taps keys on its slots and rows
+    const tp: fwd.Taps = .{ .base = 1 << 36, .plane = 64, .rows = 64, .visits = .{ 5, 23, 41 } };
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1, .taps = tp });
+    try t.expectEqual(@as(u8, 1), Dev.replay.key.?.taps.?.lens[0]);
+    // a window wider than the grouped experts take is queued launch by launch
+    var wide: [9]u32 = @splat(5);
+    Dev.replay.key = null;
+    const long = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &wide }};
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &long, head);
+    try t.expect(Dev.replay.key == null);
+}
+
+test "inkling2 xpu forward: at topk 16 a call of 5 to 8 rows reads picks back, so it gets no replay key" {
+    const f = try Fixture.init(16, 4096);
+    defer f.deinit();
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    defer Dev.replay.want_record = false;
+    var text = f.loaded.text.c.text;
+    text.topk = 16;
+    const g = try @import("xpu_experts_config.zig").geometry(text);
+    try t.expectEqual(@as(u32, 4), g.maxRows());
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = g.maxRows() };
+    var tokens: [8]u32 = @splat(5);
+    Dev.replay.want_record = true;
+    for (1..9) |n| {
+        Dev.reset();
+        Dev.replay.key = null;
+        const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = tokens[0..n] }};
+        try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1 });
+        if (n <= 4) try t.expectEqual(@as(u32, @intCast(n)), Dev.replay.key.?.rows) else try t.expect(Dev.replay.key == null);
+    }
+}
+
+test "inkling2 xpu forward: gates whose weights are apart take a launch pair each" {
+    const f = try Fixture.init(4, 4096);
+    defer f.deinit();
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    for (f.loaded.text.layers) |*l| l.controllers[1].down += 256;
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts, .decode_rows = 8 };
+    const lp = f.loaded.text.c.text.loop.?;
+    const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1 });
+    const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
+    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_down"));
+    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_out"));
 }

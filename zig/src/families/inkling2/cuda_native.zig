@@ -14,6 +14,7 @@ const cuda_pack = @import("cuda_pack.zig");
 const vision = @import("vision.zig");
 const vc = @import("cuda_vision_contract.zig");
 const cuda_vision = @import("cuda_vision.zig");
+const drafter_meta = @import("drafter_metadata.zig");
 
 pub const model_type = "inkling2_loop";
 pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
@@ -259,9 +260,21 @@ fn wrapDrafter(o: *Owned, opened: OpenedDrafter) !OpenedDrafter {
     return .{ .drafter = opened.drafter, .ctx = h, .close = closeDrafterHandle, .reserve = reserveDrafterHandle, .first_rows = opened.first_rows };
 }
 
+pub const semi_ar_test_header = @import("semiar_config_test.zig").public_header;
+
+/// An unsupported drafter must not be hidden by a target read or a missing CUDA driver.
+pub fn refuseDrafter(gpa: std.mem.Allocator, io: std.Io, o: anytype, problem: *[]const u8) bool {
+    if (!o.drafts or !std.mem.eql(u8, o.model_type, model_type)) return false;
+    const dir = o.drafter orelse return false;
+    if (drafter_meta.classify(gpa, io, dir) != .semiar) return false;
+    problem.* = explain(null, error.SemiARArchitectureUnsupported).?;
+    return true;
+}
+
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
+    if (drafter_meta.classify(gpa, io, dir) == .semiar) return error.SemiARArchitectureUnsupported;
     if (o.boot_pack) |bp| bp.begin();
     defer if (o.boot_pack) |bp| bp.end();
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
@@ -317,6 +330,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.UnsupportedInkling2Taps => "the DSpark checkpoint needs Mini's four visit taps in checkpoint order",
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
+        error.SemiARArchitectureUnsupported => "Inkling 2 Mini on CUDA does not serve SemiARBlockCausalDFlash2 drafters",
         error.ChainsOnly => "Inkling 2 Mini serves only non-branching text drafts",
         else => cuda_vision.Vision.explain(err),
     };
@@ -326,7 +340,7 @@ test "Mini native registration and refusal wording are explicit" {
     try std.testing.expectEqualStrings("inkling2_loop", model_type);
     try std.testing.expect(max_segments == 1 and prompt_rows == 8192 and window_rows == 16);
     try std.testing.expectEqual(16, engine.max_slots); // the stream cap explain() names
-    for ([_]anyerror{ error.Inkling2LoopOneRankOnly, error.Inkling2LoopTextOnly, error.Inkling2CapturedKernels, error.Inkling2TooManyStreams, error.TfqExpertSidecarsUnsupported }) |err| {
+    for ([_]anyerror{ error.Inkling2LoopOneRankOnly, error.Inkling2LoopTextOnly, error.Inkling2CapturedKernels, error.Inkling2TooManyStreams, error.TfqExpertSidecarsUnsupported, error.SemiARArchitectureUnsupported }) |err| {
         try std.testing.expect(explain(null, err) != null);
     }
 }

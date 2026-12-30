@@ -18,6 +18,23 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) *std.Build.Step {
         run.setCwd(b.path("."));
         step.dependOn(&run.step);
     }
+    const moe_step = b.step("test-metal-fitq2-moe-host", "FITQ 2.0 grouped MoE host ABI, MockEnc, and symbol tests");
+    for ([_]std.builtin.OptimizeMode{ .debug, .safe }) |mode| {
+        const fitq = b.createModule(.{ .root_source_file = b.path("zig/src/core/fitq.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
+        const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
+        const moe_records = b.createModule(.{ .root_source_file = b.path("zig/src/core/contract/fitq2_moe_records.zig"), .target = b.graph.host });
+        const moe_root = b.createModule(.{
+            .root_source_file = b.path("zig/src/metal/fitq2_moe_metal_test.zig"),
+            .target = b.graph.host,
+            .optimize = mode,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "fitq", .module = fitq }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "moe_records", .module = moe_records } },
+        });
+        const moe_run = b.addRunArtifact(b.addTest(.{ .root_module = moe_root, .filters = &.{"FITQ2 MOE"} }));
+        moe_run.setCwd(b.path("."));
+        moe_step.dependOn(&moe_run.step);
+        step.dependOn(&moe_run.step);
+    }
     return step;
 }
 
@@ -32,6 +49,10 @@ pub fn fitqShim(
     const src = wf.add("fitq_shim.zig",
         \\const f = @import("core").fitq;
         \\pub const codes = f.codes;
+        \\pub const codes2 = f.codes2;
+        \\pub const v2 = f.v2;
+        \\pub const metal_v2 = @import("core").fitq2_metal;
+        \\pub const metal_v2_moe = @import("core").fitq2_moe_metal;
         \\pub const decode = f.decode;
         \\pub const folder = f.folder;
         \\pub const fixture = f.fixture;

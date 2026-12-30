@@ -535,6 +535,7 @@ pub const MuseGlimmer = struct {
             x.invalidateSlot(l.slot);
             l.held_is_tree = false;
             const pos0: u64 = req.position - 1;
+            if (x.lanes_map.count() == 1 and requests.len == 1 and try x.draftNvfp4Tree(l, req.stream, anchor_tok, pos0, d)) continue;
             if (x.lanes_map.count() == 1 and requests.len == 1 and x.engine.tree_ops != null and (x.engine.w.q4 != null or x.engine.w.exl3 != null)) {
                 const pr = tree_mod.makeParams(pos0, req.stream.sampling, d);
                 try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, pr, x.engine.use_graphs);
@@ -547,6 +548,18 @@ pub const MuseGlimmer = struct {
                 l.held_count = d;
             }
         }
+    }
+
+    /// Hold a lone NVFP4 lane's walk; false when no tree fits or the walk is empty, and the linear chain drafts.
+    fn draftNvfp4Tree(x: *MuseGlimmer, l: *Lane, s: *const Stream, anchor_tok: u32, pos0: u64, d: usize) !bool {
+        const dr = x.engine.drafter.?;
+        const nodes = x.engine.treeNodes(pos0, d, dr.c.block_size - 1);
+        if (nodes == 0) return false;
+        try dr.runDraftTree(x.engine.s, x.engine.w, @intCast(l.slot), anchor_tok, pos0, tree_mod.makeParams(pos0, s.sampling, nodes), x.engine.use_graphs);
+        l.held_count = try dr.readDraftTree(x.engine.s, l.held[0..nodes], l.held_parents[0..nodes]);
+        // The walk's count is its own, not `d`, so treeFn publishes its chains too.
+        l.held_is_tree = l.held_count > 0;
+        return l.held_is_tree;
     }
 
     fn treeFn(ptr: *anyopaque, s: *Stream, gpa: std.mem.Allocator) anyerror!?lanes.stream.Held {

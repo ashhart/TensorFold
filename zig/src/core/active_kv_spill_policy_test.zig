@@ -63,6 +63,32 @@ test "active KV spill: blocked availability cannot stall pressure reclamation be
     try t.expect(snapshot.staged > 0 and snapshot.staged <= x.r.eviction.?.limit);
 }
 
+test "active KV spill: serving refuses at once while the worker holds the lock" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("refuse", 1 << 20);
+    defer x.close();
+    const p = [_][1100]u32{ support.fx.prompt(95), support.fx.prompt(96) };
+    try x.keep(&p[0], 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+    try x.keep(&p[1], 300);
+    try t.expect(!(tier_mod.Options{}).wait_lock);
+    tier.o.wait_lock = false;
+    {
+        while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
+        defer tier.mutex.unlock();
+        const skipped = tier.skipped.load(.acquire);
+        x.s.remove(0);
+        try t.expectEqual(skipped + 1, tier.skipped.load(.acquire));
+        try t.expect(tier.plan({}, all, 0) == null);
+        try t.expect(tier.recall({}, all, 0) == null);
+        try t.expect(tier.flight == null);
+    }
+    tier.o.wait_lock = true;
+    try t.expect(tier.plan({}, all, 0) != null); // the image was there to be found
+}
+
 test "active KV spill: six-hour expiry follows successful disk reuse and expires at the exact idle boundary" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const x = try Fixture.open("lru-expiry", 1 << 20);
@@ -283,6 +309,9 @@ test "active KV spill: a corrupted payload is refused before allocating a family
     x.s.remove(0);
     const tier = x.r.eviction.?;
     try support.wait(tier, written1);
+    const held = tier.held.load(.acquire);
+    try t.expect(held > 0);
+    x.probe.fail_unlink.store(true, .release);
     while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
     const name = tier.records[0].?.meta.name;
     tier.mutex.unlock();
@@ -298,9 +327,26 @@ test "active KV spill: a corrupted payload is refused before allocating a family
     try t.expect(@import("prompt_cache_lifetime.zig").borrow(&x.s, &p, p.len, &.{}, &.{}) == null);
     try support.wait(tier, struct {
         fn ready(s: *Store) bool {
+            return s.failed.load(.acquire) > 0 and !s.hasPending();
+        }
+    }.ready);
+    try t.expectEqual(@as(u64, 0), tier.staged.load(.acquire));
+    try t.expectEqual(held, tier.held.load(.acquire));
+    try t.expectEqual(@as(usize, 1), support.fx.files(tier.dir, ".ev"));
+    try t.expect(tier.plan({}, all, 0) == null);
+
+    x.probe.fail_unlink.store(false, .release);
+    _ = tier.forget();
+    try support.wait(tier, struct {
+        fn ready(s: *Store) bool {
             return s.failed.load(.acquire) > 0 and s.held.load(.acquire) == 0 and s.staged.load(.acquire) == 0;
         }
     }.ready);
+    while (!tier.mutex.tryLock()) std.Thread.yield() catch {};
+    const cleared = tier.records[0] == null;
+    tier.mutex.unlock();
+    try t.expect(cleared);
+    try t.expectEqual(@as(usize, 0), support.fx.files(tier.dir, ".ev"));
     try t.expectEqual(@as(usize, 0), x.f.blanks);
     try t.expectEqual(@as(usize, 0), x.s.entries.items.len);
 }
@@ -314,7 +360,7 @@ test "active KV spill: daily allowance survives restart and refuses a second ima
     x.s.remove(0);
     try support.wait(x.r.eviction.?, written1);
     x.r.eviction.?.close();
-    x.r.eviction = try Store.open(x.r.dir, 1 << 20, 0, 10000, 1 << 22, .{ .clock = Clock.now });
+    x.r.eviction = try Store.open(x.r.dir, 1 << 20, 0, 10000, 1 << 22, .{ .clock = Clock.now, .wait_lock = true });
     const worker = x.r.eviction.?;
     try support.wait(worker, initialized);
     const q = support.fx.prompt(902);

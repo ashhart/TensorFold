@@ -1,0 +1,49 @@
+//! A sampled drafter supplies no chances. Keep its due probes in verification so their outcomes can update its rates.
+const depth = @import("depth.zig");
+const Plan = @import("windows.zig").Plan;
+
+/// One miss says little, so the wait stops doubling early: earlier with more streams, whose rounds take longer.
+pub fn limitWait(r: *const depth.Rule, who: depth.Who) void {
+    if (!r.k.keep_probes or !who.sampled) return;
+    const st = &who.state.*.?;
+    if (st.wait) |w| st.wait = @min(w, @max(r.k.depth_probe_every, r.k.keep_wait_most / who.streams));
+}
+
+pub fn ask(r: *const depth.Rule, who: depth.Who, most: i64, slack: i64) i64 {
+    const st = &who.state.*.?;
+    const granted: i64 = who.granted.?;
+    st.probes = if (granted > 0) 0 else if (st.landed) st.probes + 1 else 1;
+    st.landed = false;
+    if (granted > 0) {
+        st.plain = 0;
+        st.wait = r.k.depth_probe_every;
+        return @min(most, granted + slack);
+    }
+    const asks = @min(most, r.k.draft_slack);
+    if (r.k.keep_probes and r.plain_guard and who.sampled and st.probes <= r.k.depth_probe_every) st.probe = asks;
+    return asks;
+}
+
+fn spare(plans: []const Plan, counts: []const u32, rows: u64) usize {
+    var left: usize = @intCast(rows);
+    for (plans, counts) |p, c| left -|= 1 + (if (p.kind == .forced) p.count() else @as(usize, c));
+    return left;
+}
+
+/// Spend only the rows the price had to spare, on the drafts it could choose from. The grant stays what the price gave.
+pub fn keep(p: *Plan, priced: u32, eligible: usize, plans: []const Plan, counts: []const u32, rows: u64, room: *?usize) u32 {
+    const asked = @min(p.probe_rows orelse return priced, eligible);
+    p.probe_rows = null;
+    if (p.kind != .head or p.context_copy or asked <= priced or asked > p.count()) return priced;
+    if (p.stream.granted != 0) return priced;
+    if (room.* == null) room.* = spare(plans, counts, rows);
+    if (room.*.? < asked - priced) return priced;
+    room.*.? -= asked - priced;
+    p.probe_rows = asked;
+    return asked;
+}
+
+/// A kept probe that landed brings the next one forward, for as many rounds as the first wait; then the price decides.
+pub fn landed(p: *const Plan, kept: usize) void {
+    if (p.probe_rows != null and kept > 0) p.stream.depth.?.landed = true;
+}

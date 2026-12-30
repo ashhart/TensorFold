@@ -30,6 +30,13 @@ pub fn mapped(tok: anytype, a: std.mem.Allocator, raw: []u8) std.mem.Allocator.E
     return if (active(tok)) decode(a, raw) else raw;
 }
 
+/// Whether `text` contains any Hy4-flash marker token that `decode` would rewrite or strip.
+pub fn hasMarker(text: []const u8) bool {
+    if (std.mem.indexOf(u8, text, ":opensource>") == null) return false;
+    for (spellings) |pair| if (std.mem.indexOf(u8, text, pair[0]) != null) return true;
+    return false;
+}
+
 /// Decoded text with each Hy4-flash marker token in its GLM spelling.
 pub fn decode(a: std.mem.Allocator, raw: []u8) std.mem.Allocator.Error![]u8 {
     if (std.mem.indexOf(u8, raw, ":opensource>") == null) return raw;
@@ -56,4 +63,7 @@ test "Hy4-flash markers decode as the GLM spellings and map back" {
     try std.testing.expectEqualStrings("<think>x</think><tool_call>f<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>", text);
     try std.testing.expectEqualStrings("</think:opensource>", spelling("</think>").?);
     try std.testing.expect(spelling("plain") == null);
+    for (spellings) |pair| try std.testing.expect(hasMarker(pair[0]));
+    try std.testing.expect(!hasMarker("plain"));
+    try std.testing.expect(!hasMarker("<other:opensource>"));
 }

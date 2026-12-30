@@ -1,0 +1,8 @@
+model = "0xBakeer/TandemLLM-Muse-Glimmer-1.5-30B-EXL3-4.00-H6"
+drafter = "meta-models/Muse-Glimmer-1.5-30B-assistant"
+name = "glimmer_1_5"
+host = "127.0.0.1"
+port = 8080
+parallel = 6
+context = 32768
+prompt-cache-gib = 4

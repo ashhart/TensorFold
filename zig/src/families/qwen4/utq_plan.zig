@@ -140,7 +140,7 @@ fn resolveEmbedSource(cp: *const utq.plan.CheckpointPlan, shape: ModelShape) Err
     var count: usize = 0;
 
     if (cp.getTrellis("embed_tokens")) |te| {
-        if (te.kind != .embedding or te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) {
+        if (te.kind != .embedding or te.rate != .uniform or te.is_moe or te.orig_n != shape.vocab or te.orig_k != shape.hidden) {
             return error.InvalidEmbedShape;
         }
         found = .utq_trellis;

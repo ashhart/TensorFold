@@ -9,6 +9,8 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     const fitq_options = mtl.CompileOptions{ .language = mtl.types.languageVersion(3, 2), .math_functions = .precise };
     try s.addFrom("core", "fitq", &.{ ks.core_fitq_dequant, ks.core_fitq_rot_gemv }, ks.core_fitq_rot_gemv, fitq_options);
     try s.addFrom("core", "fitq2", &.{ks.core_fitq2_kernels}, ks.core_fitq2_kernels, fitq_options);
+    try s.addFrom("core", "fitq2-gemv", &.{ ks.core_fitq2_decode, ks.core_fitq2_gemv }, ks.core_fitq2_gemv, fitq_options);
+    try s.addFrom("core", "fitq2-moe-gemv", &.{ ks.core_fitq2_decode, ks.core_fitq2_moe_gemv }, ks.core_fitq2_moe_gemv, fitq_options);
     inline for (.{ "core_row_projection", "core_gguf_row_projection", "core_exl3_projection", "core_exl3_fast", "core_exl3_fast_decode", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_tfq5_moe_grouped", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_nvfp4_round", "core_entropy_weight_decode", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask", "core_wsp_readout", "lbf11_pack", "lbf11_gemv" }) |name|
         try s.raw("core", name, @field(ks, name));
     // Kolibri 1.1's selection compiles after the NVFP4 round's functions, as its loader builds it
@@ -18,6 +20,9 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.fragments("core", "tfq5", ks.core_tfq5);
     const weight_only = @import("../src/core/weight_only_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
     try s.rawFrom("core", "weight-only", &.{ ks.core_weight_only_body, ks.core_weight_only }, try weight_only.source(s.a, ks.core_weight_only_body, ks.core_weight_only, false));
+    // TF_WO_SPLIT=1 appends its kernels to the same library.
+    const split_text = ks.core_weight_only ++ ks.core_weight_only_split;
+    try s.rawFrom("core", "weight-only-split", &.{ ks.core_weight_only_body, ks.core_weight_only, ks.core_weight_only_split }, try weight_only.source(s.a, ks.core_weight_only_body, split_text, false));
     const weight_only_wide = @import("../src/core/weight_only_wide_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
     try s.rawFrom("core", "weight-only-wide", &.{ ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide }, try weight_only_wide.source(s.a, ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide, false));
     const hc_activation = @import("../src/core/hc_activation_metal_impl.zig").Adapter(@import("../src/core/hc_activation.zig"), mtl);

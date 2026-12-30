@@ -13,14 +13,8 @@ const be = lanes.backend;
 /// The longest context a stream may take, the streams at once, and the bytes every stream's caches may hold.
 pub const Options = struct { capacity: usize, streams: u32 = 4, budget: u64 };
 
-/// Token slots a stream's handles point at: drawn tokens and host-fed ones (no command in flight reads a fresh one).
-const ring = 4096;
-
-/// A committed step: the token slots below `end` are written when `cb` completes.
-const Flight = struct { end: u64, cb: mtl.CommandBuffer };
-
 /// The prompt cache's room beside the streams: its kept states fit in `bytes`, never evicting `restoring`.
-pub const Room = struct { ctx: *anyopaque, fit: *const fn (ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void };
+pub const Room = mtl.lane_backend.Room;
 
 pub const Metal = struct {
     gpa: std.mem.Allocator,
@@ -32,10 +26,7 @@ pub const Metal = struct {
     follow: ?mtl.ResidencySet.Follow = null,
     held: u64 = 0, // bytes the streams' caches hold
     room: ?Room = null, // the prompt cache, which takes what the streams leave of the budget
-    tokens: mtl.Buffer, // u32 [ring]
-    next: u64 = 0, // the next free token slot
-    landed: u64 = 0, // slots below it are written
-    flights: std.ArrayList(Flight) = .empty,
+    ring: mtl.lane_backend.FlightRing = .{},
     values: []f32, // a logits row as f32, for the host twin of the GPU draw
 
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
@@ -45,16 +36,15 @@ pub const Metal = struct {
         errdefer scratch.deinit();
         var prompt = try st.Scratch.init(model.device, st.prompt_rows);
         errdefer prompt.deinit();
-        const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
-        errdefer tokens.deinit();
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .tokens = tokens, .values = try gpa.alloc(f32, cfg.vocab) };
+        var ring = try mtl.lane_backend.FlightRing.init(model.device);
+        errdefer ring.deinit(gpa);
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring, .values = try gpa.alloc(f32, cfg.vocab) };
         return out;
     }
 
     pub fn deinit(self: *Metal) void {
         self.drain() catch {};
-        self.flights.deinit(self.gpa);
-        self.tokens.deinit();
+        self.ring.deinit(self.gpa);
         self.gpa.free(self.values);
         self.setResident(null);
         var it = self.caches.valueIterator();
@@ -69,17 +59,7 @@ pub const Metal = struct {
     }
 
     pub fn setResident(self: *Metal, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, false);
-            mtl.resident.fields.apply(&self.prompt, f, false);
-        }
-        self.follow = hook;
-        if (hook) |f| {
-            mtl.resident.fields.apply(&self.scratch, f, true);
-            mtl.resident.fields.apply(&self.prompt, f, true);
-        }
-        var it = self.caches.valueIterator();
-        while (it.next()) |cache| cache.*.setResident(hook);
+        mtl.lane_backend.setResident(&self.follow, &self.scratch, &self.prompt, &self.caches, hook);
     }
 
     pub fn createCache(self: *Metal, capacity: usize) !*st.Cache {
@@ -135,31 +115,16 @@ pub const Metal = struct {
 
     /// `n` consecutive token slots, never wrapping the ring.
     fn take(self: *Metal, n: usize) u64 {
-        if (self.next % ring + n > ring) self.next += ring - self.next % ring;
-        const h = self.next;
-        self.next += n;
-        return h;
+        return self.ring.take(n);
     }
 
     fn slotOf(self: *Metal, h: u64) fwd.B {
-        return .{ .buf = self.tokens, .off = @intCast(h % ring * 4) };
-    }
-
-    /// Wait for the oldest step in flight.
-    fn land(self: *Metal) !void {
-        const f = self.flights.orderedRemove(0);
-        defer f.cb.release();
-        f.cb.wait();
-        if (f.cb.failure()) |msg| {
-            std.log.err("spark2_5 step: {s}", .{msg});
-            return error.GpuFailed;
-        }
-        self.landed = @max(self.landed, f.end);
+        return self.ring.slot(fwd.B, h);
     }
 
     /// Every step in flight landed: before the host reads caches or logits, or the GPU runs anything else.
     fn drain(self: *Metal) !void {
-        while (self.flights.items.len > 0) try self.land();
+        try self.ring.drain("spark2_5 step");
     }
 
     /// Run `ids` at the cache's end in prompt chunks; a stream's pass stops at its chunk starts and reuse marks.
@@ -195,7 +160,7 @@ pub const Metal = struct {
         const capacity = ids.len + stream.max_new + 1;
         const need = st.cacheBytes(capacity);
         if (self.held + need > self.options.budget) {
-            std.log.warn("spark2_5: a {d}-token stream needs {d:.1} GiB of caches; {d:.1} of {d:.1} GiB are held", .{ capacity, gib(need), gib(self.held), gib(self.options.budget) });
+            std.log.warn("spark2_5: a {d}-token stream needs {d:.1} GiB of caches; {d:.1} of {d:.1} GiB are held", .{ capacity, mtl.lane_backend.gib(need), mtl.lane_backend.gib(self.held), mtl.lane_backend.gib(self.options.budget) });
             return error.SparkCachesFull;
         }
         self.held += need;
@@ -247,9 +212,7 @@ pub const Metal = struct {
         try self.drain();
         const cache = try self.cacheOf(stream);
         if (position != cache.len) return error.InvalidSparkPosition;
-        const h = self.take(1);
-        self.tokens.slice(u32, ring)[h % ring] = try self.draw(self.logits(cache), stream.sampling, position, mask);
-        return h;
+        return self.ring.putNext(try self.draw(self.logits(cache), stream.sampling, position, mask));
     }
 
     /// A step behind those in flight: its token from the ring or the host, the next drawn into a slot; read() lands it.
@@ -261,20 +224,14 @@ pub const Metal = struct {
             .handle => |h| h,
             .value => |v| blk: {
                 if (v >= cfg.vocab) return error.InvalidSparkToken;
-                const h = self.take(1);
-                self.tokens.slice(u32, ring)[h % ring] = v;
-                break :blk h;
+                break :blk self.ring.putNext(v);
             },
         };
         const out = self.take(1);
         const how: @FieldType(fwd.Draw, "how") = if (sampled(stream.sampling)) |t| .{ .sampled = .{ .sampling = t, .position = position } } else .greedy;
         var cb: mtl.CommandBuffer = undefined;
         try fwd.run(self.model, &self.scratch, cache, &.{0}, .{ .ids = self.slotOf(in), .draw = .{ .how = how, .out = self.slotOf(out) }, .flight = &cb });
-        self.flights.append(self.gpa, .{ .end = out + 1, .cb = cb }) catch |err| {
-            cb.wait();
-            cb.release();
-            return err;
-        };
+        try self.ring.push(self.gpa, out + 1, cb);
         cache.len += 1;
         return out;
     }
@@ -283,14 +240,13 @@ pub const Metal = struct {
         const self = cast(ptr);
         try self.drain();
         const l = self.logits(try self.cacheOf(stream));
-        return row(l, @intCast(argmax(l)), stream.logprobs orelse 0);
+        return row(l, @intCast(mtl.lane_backend.argmaxBf16(l)), stream.logprobs orelse 0);
     }
 
     /// A slot's token, once the step that writes it has landed (host-fed slots are written at once).
     fn readFn(ptr: *anyopaque, handle: u64) !u32 {
         const self = cast(ptr);
-        while (handle >= self.landed and self.flights.items.len > 0) try self.land();
-        const token = self.tokens.slice(u32, ring)[handle % ring];
+        const token = try self.ring.read("spark2_5 step", handle);
         if (token >= cfg.vocab) return error.InvalidSparkToken;
         return token;
     }
@@ -393,16 +349,4 @@ pub const Metal = struct {
     }
 };
 
-fn gib(bytes: u64) f64 {
-    return @as(f64, @floatFromInt(bytes)) / (1 << 30);
-}
-
 const logit = @import("bf16_round").value;
-
-fn argmax(l: []const u16) usize {
-    var best: usize = 0;
-    for (l, 0..) |w, i| if (logit(w) > logit(l[best])) {
-        best = i;
-    };
-    return best;
-}

@@ -226,6 +226,33 @@ test "plan: TF_QWEN4_TFP6_PREFILL_ROWS widens only TFP6 prompt passes, on Metal 
     }
 }
 
+test "plan: TF_QWEN4_WIDE_PROMPT reads TFP6 prompts 128 rows a pass without Metal 4 and changes nothing else" {
+    const a = t.allocator;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    moeShape(&c);
+    const available: u64 = @as(u64, 128) << 30;
+    const tfp6: plan.Inventory = .{ .weights = 20 << 30, .tfp6 = true };
+    var o: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+    const off = try plan.fit(&c, tfp6, o, available, &p);
+    try t.expectEqual(@as(usize, 16), off.plan.rows);
+    o.wide_prompt = true;
+    const on = try plan.fit(&c, tfp6, o, available, &p);
+    try t.expectEqual(@as(usize, 128), on.plan.rows);
+    // One byte short of the wide plan, the open falls back to 16 rows.
+    const need = on.plan.device + on.draw;
+    try t.expectEqual(@as(usize, 128), (try plan.fit(&c, tfp6, o, need, &p)).plan.rows);
+    try t.expectEqual(@as(usize, 16), (try plan.fit(&c, tfp6, o, need - 1, &p)).plan.rows);
+    for ([_]plan.Inventory{ .{ .weights = 20 << 30, .exl3 = true }, .{ .weights = 20 << 30 } }) |other|
+        try t.expectEqual(@as(usize, 16), (try plan.fit(&c, other, o, available, &p)).plan.rows);
+    // Metal 4's kernel set keeps its own windows and TF_QWEN4_TFP6_PREFILL_ROWS.
+    o.metal4 = true;
+    try t.expectEqual(@as(usize, 8192), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
+    o.tfp6_prefill_rows = 32;
+    try t.expectEqual(@as(usize, 32), (try plan.fit(&c, tfp6, o, available, &p)).plan.rows);
+}
+
 test "plan: TFQ prefill rows: every accepted value is a pass Experts.load takes; 0 and past 256 are not" {
     var p: cfg.Problem = .{};
     var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
@@ -324,9 +351,10 @@ test "plan: UTQ inventory selects wide prefill on Metal 3 and Metal 4 and charge
     var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
     defer c.deinit();
     moeShape(&c);
-    const utq: plan.Inventory = .{ .weights = 16 << 30, .utq = true };
-    const s16 = try @import("utq_serve.zig").scratchBytes(&c, 16);
-    const s8192 = try @import("utq_serve.zig").scratchBytes(&c, 8192);
+    const utq_sizing = @import("metal_utq_weights.zig").Sizing(@import("core").utq_metal_layout, @import("core").utq);
+    const utq: plan.Inventory = .{ .weights = 16 << 30, .utq = true, .utq_k_max = c.hidden };
+    const s16 = try utq_sizing.scratchBytesForK(&c, utq.utq_k_max, 16);
+    const s8192 = try utq_sizing.scratchBytesForK(&c, utq.utq_k_max, 8192);
     try t.expectEqual(utq.weights + s16, try utq.at(&c, 16));
     try t.expectEqual(utq.weights + s8192, try utq.at(&c, 8192));
     try t.expect(s8192 > s16);

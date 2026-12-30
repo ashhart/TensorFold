@@ -236,7 +236,7 @@ pub fn steps(b: *std.Build, o: Options) void {
     // main's TFQ6 scalar A8 kernels, strict as quant/tfq6_moe.hip builds: gate 3 holds the group's to their bytes
     const old = hip.compileStrict(b, o.hipcc, o.arch, b.path("zig/kernels/hip/contract_tfq6_old.hip"), "tfq6_old.hsaco");
     const exe = runner(b, o.target, o.optimize, o.gpu, o.lighton_gpu, controls(b, o.arch, own, old));
-    const compiler = b.addSystemCommand(&.{ o.hipcc.name, "--version" });
+    const compiler = hip.hipccRun(b, o.hipcc.name, &.{"--version"});
     const version_file = compiler.captureStdOut(.{});
     const binding = b.addSystemCommand(&.{ "python3", "tools/zig/check_gfx942_compiler.py" });
     binding.addFileArg(version_file);

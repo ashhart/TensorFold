@@ -21,11 +21,19 @@ pub const records = [_]M{
     .{ .name = "muse_glimmer exl3 tree mg_tree_df_qk_norm_rope_kv", .threads = 64, .tg_memory = 16, .reserved = 64, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_tree_compact_kv", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = true },
     .{ .name = "muse_glimmer exl3 tree mg_df_tree_edges", .threads = 256, .tg_memory = 1088, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 gqa16 mg_tree_attn_split_gqa16", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
+    .{ .name = "muse_glimmer exl3 gqa16 mg_attn_decode_split_gqa16", .threads = 128, .tg_memory = 4096, .reserved = 128, .offline = true },
+    .{ .name = "muse_glimmer exl3 gqa16 mg_attn_decode_split_gqa16_r2", .threads = 256, .tg_memory = 4096, .reserved = 256, .offline = true },
     .{ .name = "muse_glimmer exl3 sample mg_tree_grammar_mask_f32", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = true },
     .{ .name = "muse_glimmer exl3 sample mg_tree_argmax_f32", .threads = 1024, .tg_memory = 256, .reserved = 1024, .offline = true },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_bf16", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m4_f32", .threads = 256, .tg_memory = 8192, .reserved = 256, .offline = false },
+    .{ .name = "muse_glimmer exl3 dfq8_nax mg_q8g64_nax_ks8_m2_gu_swiglu", .threads = 256, .tg_memory = 16384, .reserved = 256, .offline = false },
 };
 
 test "Muse Glimmer EXL3 fused and unaligned embedding launches fit every Apple family" {
-    try std.testing.expectEqual(@as(usize, 20), records.len);
+    try std.testing.expectEqual(@as(usize, 28), records.len);
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));
 }

@@ -6,7 +6,10 @@ const lanes = @import("lanes");
 const format = @import("serve_snapshot_layout.zig");
 const index = @import("metal_index.zig");
 const serve = @import("serve_metal.zig");
+const media = @import("serve_media.zig");
+const pictures = @import("vision_prompt.zig");
 const slide_window = @import("serve_window.zig");
+const chunkEnd = @import("lookup_rows.zig").chunkEnd;
 
 /// One immutable state. Its shared buffer owns every serialized byte; no live cache buffer is borrowed.
 pub const State = struct {
@@ -26,6 +29,7 @@ pub fn spec(self: *const serve.Metal) format.Spec {
         .vocab = self.vocab,
         .draft_width = self.draft.width,
         .drafts = self.draft.drafts(),
+        .rows = self.chunk,
     };
 }
 
@@ -126,7 +130,7 @@ pub fn decodeHeaderBytes(self: *const serve.Metal, header_bytes: []const u8, st:
 
 /// Save exactly the committed prefix. KV beyond `at` and a rollback's partial group never enter the image.
 pub fn save(self: *serve.Metal, c: *serve.Cache, at: u32) !*State {
-    if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= serve.prompt_rows or c.nheld > self.draft.drafts()) return error.SnapshotOutOfStep;
+    if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= self.chunk or c.nheld > self.draft.drafts()) return error.SnapshotOutOfStep;
     const st = try blank(self, at);
     errdefer drop(self, st);
     _ = try metadata(self, c, st);
@@ -219,7 +223,7 @@ pub fn prepareCache(self: *serve.Metal, s: *lanes.Stream, c: *serve.Cache, ids: 
     }
     // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
     var same: usize = 0;
-    const most = @min(c.hist.items.len, ids.len - 1);
+    const most = @min(c.hist.items.len, ids.len - 1, pictures.shared(if (c.pictures) |*p| &p.placed else null, s.images));
     while (same < most and c.hist.items[same] == ids[same]) same += 1;
     if (same < 64 or !slide_window.reaches(c, @intCast(same))) same = 0;
     if (same == 0) c.base = 0;
@@ -246,6 +250,8 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
     try self.caches.put(self.gpa, s, c);
     errdefer _ = self.caches.remove(s);
     s.cached = reused;
+    try media.begin(self, c, s, reused);
+    defer media.finish(self, c);
     var at: usize = reused;
     while (at < ids.len) {
         if (s.isCancelled()) {
@@ -259,15 +265,6 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
         s.fill_at.store(@intCast(at), .monotonic);
         if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(at)) != null) if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(at));
     }
-}
-
-/// Where the prompt chunk from `at` ends: a full chunk, the first mark inside it, or the prompt's end.
-fn chunkEnd(chunk: u32, len: usize, marks: []const u32, at: usize) usize {
-    var end = @min(len, at + chunk);
-    for (marks) |mark| if (mark > at and mark < end) {
-        end = mark;
-    };
-    return end;
 }
 
 const keyRow: u32 = serve.key_width * @sizeOf(u16);

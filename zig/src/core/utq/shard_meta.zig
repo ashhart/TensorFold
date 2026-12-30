@@ -36,6 +36,21 @@ pub fn metaStr(meta: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
+/// All `utq.v1` schema/ABI/map keys (`utq_role` is checked separately in `shard.zig`).
+pub const utq_meta_keys = [_][]const u8{
+    "schema_version",   "format_version",    "mul_const",          "bit_order",
+    "rot_out",          "tail_bite",         "signs_dtype",        "tile_shape",
+    "hadamard_block",   "scale_factor",      "codebook_id",        "codebook_map_json",
+    "bpw_x2",           "bpw_x2_map_json",   "signs_alias_json",   "kind_map_json",
+    "orig_shapes_json", "tied_weights_json", "min_reader_version", "required_features_json",
+};
+
+/// True when any `utq.v1` schema, ABI flag, or tensor-map key is present in shard `__metadata__`.
+pub fn hasUtqMetadata(meta: std.json.ObjectMap) bool {
+    for (utq_meta_keys) |key| if (meta.get(key) != null) return true;
+    return false;
+}
+
 /// Validates frozen `utq.v1` ABI flags whenever present in shard `__metadata__`.
 pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
     if (meta.get("rot_out")) |v| {
@@ -70,15 +85,18 @@ pub fn checkAbiFlags(meta: std.json.ObjectMap) !void {
 const AuxKind = @import("auxiliary.zig").Kind;
 
 /// Checks shard feature identifiers against the supported core features and allowed auxiliary set.
-pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !void {
+pub fn parseRequiredFeatures(arena: std.mem.Allocator, raw: []const u8, allowed: std.EnumSet(AuxKind)) !bool {
+    var per_expert = false;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return error.UnsupportedRequiredFeature;
     if (parsed != .array) return error.UnsupportedRequiredFeature;
     for (parsed.array.items) |item| {
         if (item != .string) return error.UnsupportedRequiredFeature;
+        if (std.mem.eql(u8, item.string, "per_expert_bpw")) per_expert = true;
         if (fmt.isKnownFeature(item.string)) continue;
         const kind = std.meta.stringToEnum(AuxKind, item.string) orelse return error.UnsupportedRequiredFeature;
         if (!allowed.contains(kind)) return error.UnsupportedRequiredFeature;
     }
+    return per_expert;
 }
 
 /// Parses shard JSON metadata maps with strict integer typing inside `codebook_map_json` and `bpw_x2_map_json`.

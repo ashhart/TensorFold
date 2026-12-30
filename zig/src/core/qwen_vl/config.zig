@@ -29,6 +29,8 @@ pub const Config = struct {
     /// Qwen3-VL's DeepStack taps: the blocks, rising, after which a merger of its own reads the residual.
     deepstack: [max_deepstack]u32 = @splat(0),
     deepstack_len: u32 = 0,
+    norm_eps: f32 = 1e-6,
+    exact_gelu: bool = false, // the blocks' MLP takes the exact GELU, not its tanh form
     external_proj: bool = false, // Ling-3.2-flash: disable_merger_proj=true with root linear_proj.{0,2}
 
     pub const max_deepstack = 4;

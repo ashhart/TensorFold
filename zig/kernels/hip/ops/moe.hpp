@@ -134,8 +134,8 @@ __device__ void router_rows(const void* x, const float* rows, float* logits, int
 template <int KIND>
 __device__ void router_tile(const void* x, const float* rows, float* logits, int r, int d, int e) {
     constexpr int kTile = 64, kStep = 32, kLd = kTile + 4;
-    __shared__ alignas(16) float xs[kStep][kLd];
-    __shared__ alignas(16) float ws[kStep][kLd];
+    alignas(16) __shared__ float xs[kStep][kLd];
+    alignas(16) __shared__ float ws[kStep][kLd];
     const int row0 = blockIdx.y * kTile, expert0 = blockIdx.x * kTile;
     const int ty = threadIdx.x / 16, tx = threadIdx.x % 16;
     // the staging: activation row ar at steps ak .. ak + 7, router rows wr and wr + 32 at steps wk .. wk + 3

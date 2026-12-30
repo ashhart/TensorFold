@@ -33,6 +33,11 @@ pub fn steps(b: *std.Build) void {
     b.step("test-paged-prompt-cache-host", "Paged prompt lookup, ownership, eviction and miss reasons without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = paged, .filters = &.{ "paged miss why:", "head message starts:" } })).step);
     const store_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{ "prompt_cache", "prompt_radix" } });
     b.step("test-cache-store-host", "Snapshot store lookup, lifetime, reservation and eviction tests without devices").dependOn(&b.addRunArtifact(store_tests).step);
+    const point = b.step("test-cache-touch-core-host", "Durable point tickets: publish association, refusal and metadata-only touch in Debug and ReleaseSafe");
+    for ([_]*std.Build.Module{ cache_debug, cache }) |module| {
+        const point_tests = b.addTest(.{ .root_module = module, .filters = &.{"durable point:"} });
+        point.dependOn(&b.addRunArtifact(point_tests).step);
+    }
     const agent = b.addExecutable(.{ .name = "tf-cache-agent-replay", .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_agent_replay.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }) });
     const agent_run = b.addRunArtifact(agent);
     agent_run.has_side_effects = true;
@@ -56,4 +61,10 @@ pub fn steps(b: *std.Build) void {
     b.step("cache-confirm-native", "Native store opt-in on the fixed confirmation seeds").dependOn(&confirm_native.step);
     const confirm_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_confirm_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }), .filters = &.{"cache confirm:"} });
     b.step("test-cache-confirm-host", "Native replay equivalence on fresh confirmation seeds").dependOn(&b.addRunArtifact(confirm_tests).step);
+}
+
+pub fn replyPoint(b: *std.Build, api_mod: *std.Build.Module) *std.Build.Step {
+    const step = b.step("test-lane-reply-point-host", "Finished replies carry a durable point ticket only after publish, and touch without inference");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api_mod, .filters = &.{"prompt_cache durable point:"} })).step);
+    return step;
 }

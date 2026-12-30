@@ -25,6 +25,25 @@ class ReceiptTest(unittest.TestCase):
         self.receipt.write_text("".join(json.dumps(r) + "\n" for r in self.records))
         return check.read(self.receipt)
 
+    def check_reply_servers(self):
+        check.verify(self.read(), self.read())
+        for row in self.records:
+            if row["event"] != "reply":
+                continue
+            phase, server = row["phase"], row["server"]
+            row["server"] = "b" if server == "a" else "a"
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, f"server.*{phase}"):
+                check.verify(self.read(), self.read())
+            row["server"] = server
+
+    def test_pool_reply_servers(self):
+        self.check_reply_servers()
+
+    def test_missing_reply_server(self):
+        del self.records[1]["server"]
+        with self.assertRaisesRegex(ValueError, "server.*0-a-first"):
+            check.verify(self.read(), self.read())
+
     def test_reject_duplicate_and_missing(self):
         self.records.append(self.records[1])
         with self.assertRaisesRegex(ValueError, "Duplicate"):
@@ -63,7 +82,7 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid usage"):
             self.read()
 
-    def test_fanout_requires_four_correct_responses_per_batch(self):
+    def set_fanout(self):
         setup, sample = self.records[:2]
         setup.update(workload="fanout", serial=False)
         self.records = [setup]
@@ -73,6 +92,13 @@ class ReceiptTest(unittest.TestCase):
                 self.records.append(dict(sample, server=server, phase=f"{group}-{item}",
                                          first=0.3, correct=True))
             self.records.append(dict(event="group", phase=group, seconds=1.4, correct=4))
+
+    def test_fanout_reply_servers(self):
+        self.set_fanout()
+        self.check_reply_servers()
+
+    def test_fanout_requires_four_correct_responses_per_batch(self):
+        self.set_fanout()
         self.assertEqual(check.totals(self.read())["sum_batch_s"], 2.8)
         self.records[1]["correct"] = False
         with self.assertRaisesRegex(ValueError, "Incorrect"):
@@ -135,15 +161,24 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.read(self.receipt)
 
+    def set_contention(self):
+        setup, sample = self.records[:2]
+        del setup["rounds"]
+        active = dict(sample, phase="active", worst_gap=0.1)
+        self.records = [setup, dict(sample, phase="first"), active, dict(sample, phase="contender", server="b"),
+                        dict(sample, phase="protected"), dict(sample, phase="restored"), dict(sample, phase="changed"),
+                        dict(sample, phase="after-recovery", server="b")]
+        return active
+
+    def test_contention_reply_servers(self):
+        self.set_contention()
+        self.check_reply_servers()
+
     def test_rejects_invalid_active_worst_gap(self):
-        setup = dict(event="setup", binary="0" * 64, variants=["a", "b"], total_mib=192, shared=False)
-        sample = copy.deepcopy(self.records[1])
-        phases = ("first", "active", "contender", "protected", "restored", "changed", "after-recovery")
+        active = self.set_contention()
         for bad_gap in (True, -0.1, float("inf"), None):
             with self.subTest(worst_gap=bad_gap):
-                self.records = [setup] + [
-                    dict(sample, phase=p, **({"worst_gap": bad_gap} if p == "active" else {})) for p in phases
-                ]
+                active["worst_gap"] = bad_gap
                 with self.assertRaises(ValueError):
                     self.read()
 

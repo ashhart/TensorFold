@@ -38,6 +38,8 @@ pub fn spec(w: Which) c.Spec {
         .split_out => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .tiles = .{ .{}, block, .{} }, .served = &.{ .{ .rows = 8, .n = 576, .k = 128 }, .{ .rows = 1, .n = 1536, .k = 128 } } },
         .plan => .{ .name = "", .accum = .none, .depth = depth, .out = .raw, .nan = .{ .stated = plan_rule }, .tiles = .{ .{ .size = 32 }, .{}, .{ .size = 256, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 8, .k = 512 }, .{ .rows = 1, .n = 8, .k = 512 }, .{ .rows = 3, .n = 8, .k = 512 }, .{ .rows = 64, .n = 8, .k = 512 } } },
         .swiglu => .{ .name = "", .accum = .f32, .depth = depth, .out = .f16, .nan = .{ .stated = swiglu_rule }, .sums = .{ .exact = false }, .tiles = .{ .{}, .{ .size = 128, .step = 128, .min = 128 }, .{} }, .served = &.{ .{ .rows = 8, .n = 1280, .k = 128 }, .{ .rows = 64, .n = 1280, .k = 128 } } },
+        // one shape a row count, as each has code of its own; from 4096 inputs on the split takes several passes
+        .window_dense, .window_split => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .replaces = one_row, .sums = .{ .exact = false }, .tiles = .{ .{}, block, .{ .size = 1024, .step = 128, .min = 128 } }, .served = &.{ .{ .rows = 8, .n = 576, .k = 512 }, .{ .rows = 1, .n = 256, .k = 4096 }, .{ .rows = 2, .n = 256, .k = 512 }, .{ .rows = 3, .n = 256, .k = 512 }, .{ .rows = 4, .n = 256, .k = 512 }, .{ .rows = 5, .n = 256, .k = 4096 }, .{ .rows = 6, .n = 128, .k = 8192 }, .{ .rows = 7, .n = 256, .k = 4608 }, .{ .rows = 8, .n = 256, .k = 4096 } } },
         .sum => .{ .name = "", .accum = .f32, .depth = depth, .out = .bf16, .tiles = .{ .{}, .{ .size = 256 }, .{} }, .served = &.{ .{ .rows = 8, .n = 4096, .k = 8 }, .{ .rows = 1, .n = 4096, .k = 8 } } },
     };
     s.name = switch (w) {
@@ -46,12 +48,17 @@ pub fn spec(w: Which) c.Spec {
     return s;
 }
 
+/// The rates a dense decoder takes, as places in the list of them: all, or 6 bits alone.
+fn span(w: Which) [2]usize {
+    return if (w == .window_dense or w == .window_split) .{ 12 - ref.first_rate, 1 } else .{ 0, ref.rates };
+}
+
 /// A matrix's buffers at one rate; `sums` is the split decoder's scratch and `base` the one-row kernel's output.
 const Bound = struct { words: Ref, scales: Ref, sv: Ref, x: Ref, out: Ref, sums: Ref, base: Ref };
 
 const Inputs = union(enum) {
     empty,
-    dense: [ref.rates]ref.Matrix,
+    dense: []ref.Matrix,
     rotated: ref.Rotated,
     plan: ref.Plan,
     swiglu: ref.Swiglu,
@@ -87,6 +94,13 @@ pub const Probe = struct {
         const forms: []const u8 = switch (which) {
             .rows => &.{ 6, 7, 8, 12 },
             .split => &.{12},
+            .window_dense, .window_split => {
+                const others = try mtl.Library.fromSource(device, try controls.source(controls.function(.rows)), mtl.CompileOptions.mlx());
+                defer others.deinit();
+                p.one = try mtl.Pipeline.init(device, others, one_row, false);
+                p.last = try mtl.Pipeline.init(device, others, controls.function(.split_out), false);
+                return p;
+            },
             else => return p,
         };
         var buf: [48]u8 = undefined;
@@ -136,9 +150,10 @@ pub const Probe = struct {
         const rng = prng.random();
         const out = s.rows * s.n * 2;
         switch (p.which) {
-            .rows, .split => {
-                var all: [ref.rates]ref.Matrix = undefined;
-                for (&all, &p.bound, ref.first_rate..) |*m, *b, rate| {
+            .rows, .split, .window_dense, .window_split => {
+                const from, const n = span(p.which);
+                const all = try a.alloc(ref.Matrix, n);
+                for (all, p.bound[0..n], ref.first_rate + from..) |*m, *b, rate| {
                     m.* = try .init(a, s, @intCast(rate), fill, rng);
                     b.* = .{ .words = try p.give(m.words), .scales = try p.give(m.scales), .sv = try p.give(m.sv), .x = try p.give(m.x), .out = try p.rig.output(out), .sums = try p.rig.scratch(s.rows * ref.padded(s.n) * 4), .base = try p.rig.scratch(out) };
                 }
@@ -213,6 +228,22 @@ pub const Probe = struct {
                 e.setValue(p.args(s.rows, rate), 3);
                 e.dispatchGroups(mtl.Size.of(blocks, s.rows, 1), simd);
             },
+            .window_dense => {
+                const b = p.bound[0];
+                bind(e, p.pipe, &.{ b.words, b.scales, b.x, b.out, b.sv });
+                e.setValue(p.args(s.rows, 12), 7);
+                e.dispatchGroups(mtl.Size.of(blocks, 1, 1), mtl.Size.of(128, 1, 1));
+            },
+            .window_split => {
+                const b = p.bound[0];
+                bind(e, p.pipe, &.{ b.words, b.scales, b.x, b.sums });
+                e.setValue(p.args(s.rows, 12), 7);
+                e.dispatchGroups(mtl.Size.of(blocks * 4, 1, 1), mtl.Size.of(256, 1, 1));
+                e.barrier();
+                bind(e, p.last.?, &.{ b.sums, b.out, b.sv });
+                e.setValue(p.args(s.rows, 12), 3);
+                e.dispatchGroups(mtl.Size.of(blocks, s.rows, 1), simd);
+            },
             .split_out => {
                 bind(e, p.pipe, p.refs[0..3]);
                 e.setValue(p.args(s.rows, 0), 3);
@@ -242,11 +273,12 @@ pub const Probe = struct {
         try p.rig.finish(pass);
     }
 
-    /// The shared one-row kernel's bytes, a row a launch, at every rate, held to the float64 products too.
+    /// The shared one-row kernel's bytes, a row a launch, at each rate, held to the float64 products too.
     pub fn replaced(p: *Probe) ![]const u8 {
         const s = p.shape;
         const pass = p.rig.begin();
-        for (&p.bound, ref.first_rate..) |b, rate| for (0..s.rows) |r| {
+        const from, const matrices = span(p.which);
+        for (p.bound[0..matrices], ref.first_rate + from..) |b, rate| for (0..s.rows) |r| {
             // the last two are the mixed-rate tables, which a uniform rate never reads
             bind(pass.e, p.one.?, &.{ b.words, b.scales, at(b.x, r * s.k * 4), at(b.base, r * s.n * 2), b.sv, b.sv, b.sv });
             pass.e.setValue(p.args(1, rate), 7);
@@ -254,7 +286,7 @@ pub const Probe = struct {
         };
         try p.rig.finish(pass);
         p.baseline.clearRetainingCapacity();
-        for (&p.bound) |b| try p.baseline.appendSlice(p.a, p.rig.bytes(b.base, s.rows * s.n * 2));
+        for (p.bound[0..matrices]) |b| try p.baseline.appendSlice(p.a, p.rig.bytes(b.base, s.rows * s.n * 2));
         // equal bits alone would pass a fault that both kernels share
         const n = p.count();
         const buf = try p.a.alloc(f64, 2 * n);
@@ -270,7 +302,7 @@ pub const Probe = struct {
         const n = p.shape.rows * p.shape.n;
         return switch (p.in) {
             .empty => 0,
-            .dense => ref.rates * n,
+            .dense => |all| all.len * n,
             .rotated => n,
             .plan => |x| x.want.len * 4,
             .swiglu => ref.limits.len * n,

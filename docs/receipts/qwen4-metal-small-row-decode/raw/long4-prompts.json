@@ -1,0 +1,34 @@
+{
+ "commit": "688317ced8f5ffc4e5f6e766a1e9c8e53aedbcdc",
+ "prefix": "Summarize this document in three sentences.\n\n",
+ "prompts": [
+  {
+   "name": "long-0",
+   "kind": "chat",
+   "path": "CONTRIBUTING.md",
+   "characters": 9000,
+   "prompt_sha256": "d0b9ad9a7ba721f92abab768f1dcafc2eb9b0cdebd3dee95e68e5c669aac0e22"
+  },
+  {
+   "name": "long-1",
+   "kind": "chat",
+   "path": "docs/kernel-contract.md",
+   "characters": 9000,
+   "prompt_sha256": "e9055268afd6113bc639a478d1b8c7524e733ebe68abf9d98893d9b2c099151f"
+  },
+  {
+   "name": "long-2",
+   "kind": "chat",
+   "path": "docs/optimization-ledger.md",
+   "characters": 9000,
+   "prompt_sha256": "2fd295f1ab8da7a0825c9c1f241273bff5c7e47e733e4c75bca02a4b7712ee2b"
+  },
+  {
+   "name": "long-3",
+   "kind": "chat",
+   "path": "README.md",
+   "characters": 9000,
+   "prompt_sha256": "c587b285bef9c4f820a82ba80a06b0d408e67b0552b7cf0e53ab511ec7e63c1d"
+  }
+ ]
+}

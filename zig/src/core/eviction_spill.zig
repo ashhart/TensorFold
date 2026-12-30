@@ -18,6 +18,8 @@ pub const Options = struct {
     load: *const fn (?*anyopaque, []const u8, data.Name, u64) anyerror!*data.Blob = loadDefault,
     staging_limit: ?u64 = null,
     ttl_s: u32 = @intCast(lifetime_s),
+    /// For tests that ask once: offer, plan and recall wait for the worker's lock. Serving leaves it off.
+    wait_lock: bool = false,
     fn loadDefault(_: ?*anyopaque, dir: []const u8, name: data.Name, cap: u64) !*data.Blob {
         return data.load(dir, name, cap);
     }
@@ -32,6 +34,7 @@ const Record = struct {
     used_s: i64,
     generation: u64,
     order: u64,
+    unreadable: bool = false,
     fn deinit(r: *Record) void {
         r.arena.deinit();
     }
@@ -51,6 +54,7 @@ pub const Store = struct {
     wanted: ?data.Name = null,
     flight: ?data.Name = null,
     ready: ?*data.Blob = null,
+    reading: bool = false, // worker owns a read and its error cleanup, independent of the waiter
     staged: std.atomic.Value(u64) = .init(0),
     held: std.atomic.Value(u64) = .init(0),
     written: std.atomic.Value(u64) = .init(0),
@@ -83,6 +87,11 @@ pub const Store = struct {
     fn lock(s: *Store) void {
         while (!s.mutex.tryLock()) std.Thread.yield() catch {};
     }
+    fn enter(s: *Store) bool {
+        if (!s.o.wait_lock) return s.mutex.tryLock();
+        s.lock();
+        return true;
+    }
     pub fn now(s: *const Store) ?i64 {
         return s.o.clock();
     }
@@ -104,7 +113,7 @@ pub const Store = struct {
         b.destroy();
     }
     pub fn offer(s: *Store, b: *data.Blob) bool {
-        if (!s.mutex.tryLock()) return false;
+        if (!s.enter()) return false;
         defer s.mutex.unlock();
         if (s.disabled.load(.acquire)) return false;
         for (&s.queue) |*slot| if (slot.* == null) {
@@ -121,7 +130,7 @@ pub const Store = struct {
         var best: ?data.Name = null;
         var at = longer;
         for (s.records) |record| if (record) |r| {
-            if (r.generation != generation or s.dead(r.used_s, now_s) or r.meta.at <= at or !matches(ctx, r.meta)) continue;
+            if (r.unreadable or r.generation != generation or s.dead(r.used_s, now_s) or r.meta.at <= at or !matches(ctx, r.meta)) continue;
             best = r.meta.name;
             at = r.meta.at;
         };
@@ -135,7 +144,7 @@ pub const Store = struct {
     }
     /// One bounded read may be joined; another request can run cold rather than displace its waiter.
     pub fn plan(s: *Store, ctx: anytype, comptime matches: fn (@TypeOf(ctx), data.Meta) bool, longer: u32) ?data.Name {
-        if (s.disabled.load(.acquire) or !s.mutex.tryLock()) return null;
+        if (s.disabled.load(.acquire) or !s.enter()) return null;
         defer s.mutex.unlock();
         const name = s.choose(ctx, matches, longer) orelse return null;
         return if (s.request(name)) name else null;
@@ -146,6 +155,17 @@ pub const Store = struct {
         defer s.mutex.unlock();
         const flight = s.flight orelse return false;
         return std.mem.eql(u8, &flight, &name) and s.ready == null;
+    }
+    /// Whether any staged blob, queued write, or in-flight spill I/O is still pending.
+    pub fn hasPending(s: *Store) bool {
+        if (s.staged.load(.acquire) > 0) return true;
+        if (!s.mutex.tryLock()) return true;
+        defer s.mutex.unlock();
+        if (s.reading) return true;
+        if (s.disabled.load(.acquire)) return false;
+        if (s.flight != null or s.wanted != null or s.ready != null) return true;
+        for (s.queue) |slot| if (slot != null) return true;
+        return false;
     }
     /// Cancelled or admitted waiters release their ready buffer without any filesystem operation.
     pub fn sweep(s: *Store, ctx: anytype, comptime named: fn (@TypeOf(ctx), data.Name) bool) void {
@@ -167,7 +187,7 @@ pub const Store = struct {
     }
     /// No disk wait or worker lock wait: queued admission may wait for plan(), direct callers may run cold.
     pub fn recall(s: *Store, ctx: anytype, comptime matches: fn (@TypeOf(ctx), data.Meta) bool, longer: u32) ?*data.Blob {
-        if (s.disabled.load(.acquire) or !s.mutex.tryLock()) return null;
+        if (s.disabled.load(.acquire) or !s.enter()) return null;
         defer s.mutex.unlock();
         const name = s.choose(ctx, matches, longer) orelse return null;
         if (s.ready) |b| if (b.generation == s.generation.load(.acquire) and std.mem.eql(u8, &b.meta.name, &name) and matches(ctx, b.meta)) {
@@ -320,6 +340,7 @@ pub const Store = struct {
     fn readOne(s: *Store, name: data.Name) !void {
         const i = s.index(name) orelse return;
         const record = s.records[i].?;
+        if (record.unreadable) return;
         const now_s = s.now() orelse return error.SpillClock;
         if (s.dead(record.used_s, now_s)) return;
         s.lock();
@@ -426,7 +447,10 @@ pub const Store = struct {
                 break;
             };
             const wanted = if (job == null) s.wanted else null;
-            if (wanted != null) s.wanted = null;
+            if (wanted != null) {
+                s.wanted = null;
+                s.reading = true;
+            }
             s.mutex.unlock();
             if (job) |b| {
                 s.save(b) catch {
@@ -438,10 +462,14 @@ pub const Store = struct {
                 s.readOne(name) catch {
                     _ = s.failed.fetchAdd(1, .release);
                     if (s.index(name)) |i| {
+                        s.lock();
+                        s.records[i].?.unreadable = true;
+                        s.mutex.unlock();
                         _ = s.remove(i);
                     }
                 };
                 s.lock();
+                s.reading = false;
                 if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
                 s.mutex.unlock();
                 continue;

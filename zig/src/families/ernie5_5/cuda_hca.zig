@@ -7,17 +7,18 @@ pub const threads = 256;
 /// common/mla.cuh's wide_smem<16>(): 16 heads' q, two 32-key tiles and p, 512 wide, and the reductions' floats.
 pub const attn_smem: u32 = (16 * hca.head_dim + 2 * 32 * hca.head_dim + 16 * 32) * 2 + (16 * 4 + 2 * 16) * 4;
 
-/// The attention: hca_attn.cu's chunk tiles, then the mla image's sink merge (core's tf_mla_merge_sink).
+/// The attention: one launch for lists of one chunk, else chunk tiles and then the mla image's sink merge.
 pub const Attn = struct {
     mod: cuda.Module,
     chunks_fn: cuda.Function,
+    rows_fn: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Attn {
         var mod = try cuda.Module.load(d, cuda.kernels.ernie5_5_hca_attn);
         errdefer mod.unload();
-        const f = try mod.function("tf_ernie55_hca_chunks");
-        try f.allowDynamicShared(attn_smem);
-        return .{ .mod = mod, .chunks_fn = f };
+        const x: Attn = .{ .mod = mod, .chunks_fn = try mod.function("tf_ernie55_hca_chunks"), .rows_fn = try mod.function("tf_ernie55_hca_rows") };
+        for ([_]cuda.Function{ x.chunks_fn, x.rows_fn }) |f| try f.allowDynamicShared(attn_smem);
+        return x;
     }
 
     pub fn unload(x: *Attn) void {
@@ -26,9 +27,22 @@ pub const Attn = struct {
 
     /// q [rows][heads][512] and 512-wide key rows (bf16), row r's keys tok[r w ..][0..cnt[r]], fp32 sinks [heads].
     pub fn attend(x: *const Attn, m: *const cuda.mla.Mla, s: cuda.Stream, q: u64, keys: u64, tok: u64, cnt: u64, sinks: u64, p: cuda.mla.Partials, out: u64, sh: hca.Attn, scale: f32) !void {
+        if (sh.nch == 1) return rowsWith(x.rows_fn, s, q, keys, tok, cnt, sinks, out, sh, scale);
         try attendWith(x.chunks_fn, m, s, q, keys, tok, cnt, sinks, p, out, sh, scale);
     }
 };
+
+/// `f`, tf_ernie55_hca_rows or an entry with its arguments: lists of at most one chunk, their sinks merged in it.
+pub fn rowsWith(f: cuda.Function, s: cuda.Stream, q: u64, keys: u64, tok: u64, cnt: u64, sinks: u64, out: u64, sh: hca.Attn, scale: f32) !void {
+    try hca.attnCheck(sh);
+    if (sh.nch != 1) return error.HcaShape;
+    if (sh.rows == 0) return;
+    var a: cuda.Args = .{};
+    inline for (.{ q, keys, tok, cnt, sinks, out }) |v| a.add(v);
+    inline for (.{ sh.rows, sh.heads, sh.w }) |v| a.add(@as(i64, @intCast(v)));
+    a.add(scale);
+    try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(sh.rows), .y = @intCast((sh.heads + 15) / 16) }, .block = .{ .x = threads }, .shared = attn_smem }, s, &a);
+}
 
 /// `f`, tf_ernie55_hca_chunks or an entry with its arguments, over nch chunks of listed keys, then the sink merge.
 pub fn attendWith(f: cuda.Function, m: *const cuda.mla.Mla, s: cuda.Stream, q: u64, keys: u64, tok: u64, cnt: u64, sinks: u64, p: cuda.mla.Partials, out: u64, sh: hca.Attn, scale: f32) !void {
@@ -98,11 +112,22 @@ pub fn launch(f: cuda.Function, s: cuda.Stream, st: u64, ape: u64, w: u64, freq:
 
 /// `f`, tf_ernie55_vha or an entry of the image with its arguments, a column (a token's dim) a thread, 256 a block.
 pub fn vhaWith(f: cuda.Function, s: cuda.Stream, o: u64, u: u64, v: u64, out: u64, rows: usize, d: usize) !void {
+    try wholeLaunch(f, s, .{ o, u, v, out }, rows, d);
+}
+
+/// `f`, tf_ernie55_vha_halves(_back): rows with both halves of their heads (o: [rows][32][d] each), in place.
+pub fn halvesWith(f: cuda.Function, s: cuda.Stream, o: [2]u64, u: u64, v: u64, rows: usize, d: usize, back: ?Turn) !void {
+    const t = back orelse return wholeLaunch(f, s, .{ o[0], o[1], u, v }, rows, d);
+    if (d != hca.head_dim) return error.HcaShape;
+    try wholeLaunch(f, s, .{ o[0], o[1], u, v, t.freq, t.pos }, rows, d);
+}
+
+fn wholeLaunch(f: cuda.Function, s: cuda.Stream, ptrs: anytype, rows: usize, d: usize) !void {
     try hca.vhaCheck(rows, d);
     const cols = rows * d;
     if (cols == 0) return;
     var a: cuda.Args = .{};
-    inline for (.{ o, u, v, out }) |p| a.add(p);
+    inline for (ptrs) |p| a.add(p);
     a.add(@as(i64, @intCast(cols)));
     a.add(@as(c_int, @intCast(d)));
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast((cols + threads - 1) / threads) }, .block = .{ .x = threads } }, s, &a);
@@ -118,13 +143,18 @@ pub fn vhaOutPartWith(f: cuda.Function, s: cuda.Stream, o: u64, v: u64, z: u64, 
     try partLaunch(f, s, .{ o, v, z, out }, rows, d, n);
 }
 
-/// A rank's VHA and inverse RoPE entries for single z inputs and gathered pairs.
+/// What a rank's back half starts from: the summed z, both ranks' z slots, or rows already mixed (halvesWith).
+pub const Mixed = union(enum) { sum: u64, slots, done };
+
+/// A rank's VHA and inverse RoPE entries: single z inputs, gathered pairs, both halves at once.
 pub const SplitKernels = struct {
     z: cuda.Function,
     out: cuda.Function,
     inv: cuda.Function,
     gathered: cuda.Function,
     back: cuda.Function,
+    halves: cuda.Function,
+    halves_back: cuda.Function,
 
     pub fn load(h: *const Hca) !SplitKernels {
         return .{
@@ -133,6 +163,8 @@ pub const SplitKernels = struct {
             .inv = try h.mod.function("tf_ernie55_inv_rope_heads"),
             .gathered = try h.mod.function("tf_ernie55_vha_gathered"),
             .back = try h.mod.function("tf_ernie55_vha_gathered_back"),
+            .halves = try h.mod.function("tf_ernie55_vha_halves"),
+            .halves_back = try h.mod.function("tf_ernie55_vha_halves_back"),
         };
     }
 };

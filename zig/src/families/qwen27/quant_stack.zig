@@ -1,4 +1,4 @@
-//! Mixed-stack prompt-row staging and placement at the fused output stride.
+//! Mixed-stack row staging and placement at the fused output stride.
 const mtl = @import("metal");
 const quant = @import("quant_gpu.zig");
 const Kernels = quant.Kernels;
@@ -12,7 +12,7 @@ pub fn staging(k: *Kernels, bytes: usize) !Ref {
     return .{ .buffer = try ensure(k, &k.stage, &k.stage_bytes, bytes), .offset = 0 };
 }
 
-/// Grow an owned prompt scratch buffer without losing its current residency declaration.
+/// Grow an owned scratch buffer without losing its current residency declaration.
 pub fn ensure(k: *Kernels, slot: *?mtl.Buffer, capacity: *usize, bytes: usize) !mtl.Buffer {
     if (bytes > capacity.*) {
         const b = try k.device.buffer(bytes, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
@@ -27,7 +27,7 @@ pub fn ensure(k: *Kernels, slot: *?mtl.Buffer, capacity: *usize, bytes: usize) !
     return slot.*.?;
 }
 
-/// Apply attachment, replacement and teardown to both lazily allocated prompt buffers.
+/// Apply attachment, replacement and teardown to both lazily allocated scratch buffers.
 pub fn follow(k: *const Kernels, hook: ?mtl.ResidencySet.Follow) void {
     for ([_]?mtl.Buffer{ k.stage, k.sums_stage }) |slot| if (slot) |b| {
         if (k.residency) |f| f.leave(f.ctx, b);

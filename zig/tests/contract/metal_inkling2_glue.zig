@@ -24,7 +24,7 @@ fn fromBf(v: u16) f32 {
 }
 
 pub const segments_label = "metal inkling2 glue conv_dynamic_segs tf_inkling2_conv_dynamic_segs";
-pub const split_label = "metal inkling2 glue router split tf_inkling2_route_scores and tf_inkling2_route_select";
+pub const split_label = "metal inkling2 glue router split tf_inkling2_route_scores and tf_inkling2_route_select_simd";
 pub const chains_label = "metal inkling2 glue router chains2 tf_inkling2_router_chains2";
 
 /// Each dot opens with +B x0 - B x0 = 0 (B = 2^18, exact): any other summation order loses the low terms' bits.
@@ -64,7 +64,7 @@ pub const Probe = struct {
     base_out: [2]rig_.Ref = undefined,
     base_bytes: std.ArrayList(u8) = .empty,
     nonfinite: bool = false,
-    /// The split router against main's tf_inkling2_router: 1, 33 and 64 rows, two select blocks at 64.
+    /// Compare the split router with main's tf_inkling2_router across verify widths and prompt tails.
     split: bool = false,
     /// Two exact independent expert chains a thread, compared with main at rows 1, 5 and 7.
     chains2: bool = false,
@@ -76,7 +76,10 @@ pub const Probe = struct {
         return initSource(a, device, queue, kind, sources.glue);
     }
     pub fn initSource(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kind: p.Kind, text: []const u8) !Probe {
-        var pipes = try host.Pipelines.loadSource(device, text);
+        return initSources(a, device, queue, kind, text, sources.route_select);
+    }
+    fn initSources(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kind: p.Kind, text: []const u8, select_text: []const u8) !Probe {
+        var pipes = try host.Pipelines.loadSources(device, text, select_text);
         errdefer pipes.deinit();
         var self: Probe = .{
             .a = a,
@@ -102,10 +105,16 @@ pub const Probe = struct {
         };
         return self;
     }
-    pub fn initSplit(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text: []const u8) !Probe {
-        var self = try initSource(a, device, queue, .router, text);
+    const split_shapes = blk: {
+        const widths = [_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 31, 32, 33, 64 };
+        var list: [widths.len]c.Shape = undefined;
+        for (widths, &list) |r, *shape| shape.* = .{ .rows = r, .n = 8, .k = p.hidden };
+        break :blk list;
+    };
+    pub fn initSplit(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text: []const u8, select_text: []const u8) !Probe {
+        var self = try initSources(a, device, queue, .router, text, select_text);
         self.split = true;
-        self.served = &.{ .{ .rows = 1, .n = 8, .k = p.hidden }, .{ .rows = 33, .n = 8, .k = p.hidden }, .{ .rows = 64, .n = 8, .k = p.hidden } };
+        self.served = &split_shapes;
         return self;
     }
     pub fn initChains2(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text: []const u8) !Probe {
@@ -425,6 +434,10 @@ pub const Probe = struct {
         try self.reference(want, mag);
         if (gate == .nonfinite) {
             for (want, 0..) |w, i| if (std.math.isNan(c.read(.f32, bytes, i)) != std.math.isNan(w)) return "NaN normalization rule differs";
+            if (self.split) {
+                if (try self.selectEdges()) |why| return why;
+                return self.nanKeys();
+            }
             return null;
         }
         const got_ids = std.mem.bytesAsSlice(u32, self.rig.bytes(self.route_ids, self.shape.rows * 8 * 4));
@@ -439,6 +452,54 @@ pub const Probe = struct {
         if (!self.split and !self.nan_keys_run) {
             self.nan_keys_run = true;
             return self.nanKeys();
+        }
+        return null;
+    }
+    /// Exercise stored scores directly, including values that a sigmoid cannot produce.
+    fn selectEdges(self: *Probe) !?[]const u8 {
+        const n = p.expert_count;
+        const rows = n + 5;
+        var scores: [rows][n]f32 = @splat(@splat(1));
+        for (0..n) |i| scores[i][i] = std.math.nan(f32);
+        for (0..n) |i| scores[n + 1][i] = if (i % 2 == 0) -0.0 else 0.0;
+        scores[n + 2] = @splat(-std.math.inf(f32));
+        scores[n + 3] = scores[n + 2];
+        for (0..4) |k| scores[n + 3][32 * k] = std.math.inf(f32);
+        scores[n + 4] = @splat(0x1p-24);
+        scores[n + 4][0] = 1;
+        const bias: [n]f32 = @splat(-0.0);
+        const src = try self.rig.input(std.mem.asBytes(&scores));
+        const bs = try self.input(&bias, false);
+        const ids = try self.rig.scratch(rows * 8 * 4);
+        const weights = try self.rig.scratch(rows * 8 * 4);
+        const pass = self.rig.begin();
+        host.routeSelect(&self.pipes, pass.e, at(src), at(bs), at(ids), at(weights), rows);
+        try self.rig.finish(pass);
+        if (!try self.rig.intact()) return "split selector guard changed";
+        const got_ids = std.mem.bytesAsSlice(u32, self.rig.bytes(ids, rows * 8 * 4));
+        const got = std.mem.bytesAsSlice(f32, self.rig.bytes(weights, rows * 8 * 4));
+        for (&scores, 0..) |*s, row| {
+            var used: [n]bool = @splat(false);
+            var expected: [8]usize = undefined;
+            for (&expected) |*id| {
+                var best: usize = n;
+                for (s, 0..) |v, e| {
+                    if (!used[e] and (best == n or v > s[best])) best = e;
+                }
+                id.* = best;
+                used[best] = true;
+            }
+            std.mem.sort(usize, &expected, {}, std.sort.asc(usize));
+            var den: f32 = 1e-20;
+            for (expected) |id| den += s[id];
+            for (expected, 0..) |id, j| {
+                const i = row * 8 + j;
+                if (got_ids[i] != id) return "split selector ID differs from first-live scan";
+                const w = s[id] / den * 8;
+                if (std.math.isNan(w)) {
+                    if (!std.math.isNan(got[i])) return "split selector weight must be NaN";
+                } else if (@as(u32, @bitCast(w)) != @as(u32, @bitCast(got[i]))) return "split selector weight bits differ";
+            }
         }
         return null;
     }
@@ -468,10 +529,13 @@ pub const Probe = struct {
         const bs = try self.input(bias, false);
         const ids = try self.rig.scratch(r * 8 * 4);
         const weights = try self.rig.scratch(r * 8 * 4);
+        const scores = if (self.split) try self.rig.scratch(r * p.expert_count * 4) else undefined;
         var first: [r * 8 * 4]u8 = undefined;
         for (0..50) |launch| {
             const pass = self.rig.begin();
-            if (self.chains2)
+            if (self.split)
+                host.routerSplit(&self.pipes, pass.e, at(xs), at(ws), at(bs), at(scores), at(ids), at(weights), r)
+            else if (self.chains2)
                 host.encodeRouter(mtl.ComputeEncoder, &self.pipes, pass.e, at(xs), at(ws), at(bs), at(ids), at(weights), r, false)
             else
                 host.router(&self.pipes, pass.e, at(xs), at(ws), at(bs), at(ids), at(weights), r);

@@ -148,9 +148,10 @@ Metal also checks the clean-room `utq.v1` trellis suite (`utq_proj.metal`, `utq_
 `utq_fused.metal`; host `metal_utq_proj.zig`, `metal_utq_kernels_gpu.zig`, `utq_metal_records.zig`): `utq_rot_bf16` and
 `utq_proj_bf16` across all three codebooks (`cb0` at 1.5/3.0 bpw, `cb1` at 4.0/6.0 bpw, `cb2` at 4.0/5.0 bpw) against the
 float64/strided FP32 oracle with three planted controls (dropped NaN in rotation, dropped partial tile, and fp16
-accumulation), plus 0-ULP row-invariance checks across dense (`rows`/`wide`), int8-gs64, BF16, routed MoE (`rows`/`wide`),
-packed multi-output, and fused hyper-connection kernels over 23 tensors and 32 expert slices, with all 19 UTQ pipelines
-checked under Gate 5 for M1-M5 threadgroup and thread limits.
+accumulation), plus 0-ULP row-invariance checks across dense (`rows`/`wide`), int8-gs64, BF16, uniform and per-expert
+routed MoE (`rows`/`wide`, mixed-codebook K=2..5 across cb0/cb1/cb2), packed multi-output, and fused hyper-connection
+kernels over 23 tensors and 32 expert slices, with all 23 UTQ pipelines checked under Gate 5 for M1-M5 threadgroup and
+thread limits.
 CUDA: the RMS norm rows (16-byte form and the fp32-out tree), the bf16 residual's norm tails (MLX's rounded rows and
 the once-rounded ones, each checked on its residual and its output, with four controls each dropping a rounding point), Nemotron's router logits (and their 128-row tiles,
 bit-equal to them) and top-k, the latent top-k's decode form (bit-equal to `tf_super_topk`), the latent combine and
@@ -529,13 +530,14 @@ slot and by expert), row copy and expanded prompt MLA rows (`tf_ling_pattn`), an
 both blocks with its 64-sums. The shared kernels the family calls (the mla image, the EXL3 finish-after, the
 group-limited top-k) are checked with their own images.
 
-CUDA also checks Qwen4's uniform-rate `utq.v1` kernels (`utq.cu` and `qwen4_hcn_rows.cuh`, `contract_utq_*_cuda.zig`;
-`tf-cuda-test kernel-contract utq`): `utq_int8_gs64_bf16`
+CUDA also checks Qwen4's uniform and per-expert `utq.v1` kernels (`utq.cu` and `qwen4_hcn_rows.cuh`,
+`contract_utq_*_cuda.zig`; `tf-cuda-test kernel-contract utq`): `utq_int8_gs64_bf16`
 (decode, block-32, split-K and Tensor Core tile forms) against float64; trellis `utq_dense_dec_cb0_r4_b1`,
 `utq_dense_rot1_cb0_r4_b1`, `utq_dense_rot2_cb0_r4_b1`, `utq_pre_bf16_cb0_r4`, `utq_deq_bf16_cb0_r4` +
 `utq_bf16_gemm_scaled(_64)`, `utq_moe_gu_cb0_r4_b1` + `utq_splitk_reduce_swiglu_bf16` + `utq_moe_down_cb0_r4_b1`,
-`utq_bf16_pair_m1`, and `tf_qwen4_hcn_downinj_gs64_m1` / `tf_qwen4_hcn_upmix_gs64_m1` against float64 references (with
-FWHT-128 signs where rotated); `utq_route_ranked` bit-equal to `q4_route_ranked` and `utq_qwen4_mix` bit-equal to
-`q4_mix_exl3`; and multi-row decode/verify row-invariance across M = 1..16 (and slabbed verify widths up to M = 64)
-matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at `shapes`.
-Their five-SM launch records live in `utq_cuda_records.zig`.
+per-expert mixed-rate and mixed-codebook `K=2..5` `utq_dec_sk` (with `split_k=1..4` + `utq_splitk_reduce_f32`) and
+`utq_pre_bf16`, `utq_bf16_pair_m1`, and `tf_qwen4_hcn_downinj_gs64_m1` / `tf_qwen4_hcn_upmix_gs64_m1` against float64
+references (with FWHT-128 signs where rotated); `utq_route_ranked` bit-equal to `q4_route_ranked` and `utq_qwen4_mix`
+bit-equal to `q4_mix_exl3`; and multi-row decode/verify row-invariance across M = 1..16 (and slabbed verify widths up to
+M = 64) matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at
+`shapes`. Their five-SM launch records live in `utq_cuda_records.zig`.

@@ -1,5 +1,7 @@
 //! The pinned Parse architecture; this is not the Nemotron-H or Super VL family.
 const std = @import("std");
+const fields = @import("config_fields");
+const cf = fields.Family(error.BadParseConfig);
 const Object = std.json.ObjectMap;
 const Value = std.json.Value;
 
@@ -94,39 +96,27 @@ pub fn validateProcessor(a: std.mem.Allocator, bytes: []const u8) !void {
     if (scale != .float or @abs(scale.float - 1.0 / 255.0) > 1e-15) return error.UnsupportedParseConfig;
 }
 
-fn object(v: Value) Error!Object {
-    return if (v == .object) v.object else error.BadParseConfig;
-}
+const object = cf.object;
 fn field(o: Object, key: []const u8) Error!Value {
     return o.get(key) orelse error.BadParseConfig;
 }
 fn number(o: Object, key: []const u8, want: i64) Error!void {
-    const v = try field(o, key);
-    if (v != .integer) return error.BadParseConfig;
-    if (v.integer != want) return error.UnsupportedParseConfig;
+    if (try cf.int(i64, o, key, fields.any_int) != want) return error.UnsupportedParseConfig;
 }
 fn alias(o: Object, key: []const u8, want: i64) Error!void {
     if (o.contains(key)) try number(o, key, want);
 }
 fn string(o: Object, key: []const u8, want: []const u8) Error!void {
-    const v = try field(o, key);
-    if (v != .string) return error.BadParseConfig;
-    if (!std.mem.eql(u8, v.string, want)) return error.UnsupportedParseConfig;
+    if (!std.mem.eql(u8, try cf.string(o, key), want)) return error.UnsupportedParseConfig;
 }
 fn boolean(o: Object, key: []const u8, want: bool) Error!void {
-    const v = try field(o, key);
-    if (v != .bool) return error.BadParseConfig;
-    if (v.bool != want) return error.UnsupportedParseConfig;
+    if (try cf.flag(o, key) != want) return error.UnsupportedParseConfig;
 }
 fn floats(o: Object, key: []const u8, want: []const f32) Error!void {
     const v = try field(o, key);
     if (v != .array or v.array.items.len != want.len) return error.BadParseConfig;
     for (v.array.items, want) |x, w| {
-        const got: f32 = switch (x) {
-            .float => @floatCast(x.float),
-            .integer => @floatFromInt(x.integer),
-            else => return error.BadParseConfig,
-        };
+        const got: f32 = @floatCast(try cf.float(x));
         if (got != w) return error.UnsupportedParseConfig;
     }
 }

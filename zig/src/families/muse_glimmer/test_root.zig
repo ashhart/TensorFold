@@ -19,10 +19,12 @@ test {
     _ = @import("snapshot_test.zig");
     _ = @import("dflash2_tree_test.zig");
     _ = @import("dflash2_q8_metal_test.zig");
+    _ = @import("dflash2_batch_test.zig");
     _ = @import("gpu_plan_test.zig");
     _ = @import("exl3_rows_metal_test.zig");
     _ = mg.exl3_rows;
     _ = mg.exl3_nax_launch;
     _ = @import("tree_sample_test.zig");
     _ = @import("tree_sample_e2e_test.zig");
+    _ = @import("attn_gqa16_test.zig");
 }

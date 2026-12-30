@@ -6,6 +6,7 @@ const st = @import("safetensors.zig");
 const index_format = @import("checkpoint_index.zig");
 const Plan = @import("checkpoint_plan.zig").Plan;
 const prefetching = @import("checkpoint_prefetch.zig");
+const pread = @import("checkpoint_pread.zig");
 const fitq = @import("fitq.zig");
 const boot = @import("profile").boot_profile;
 
@@ -116,22 +117,28 @@ pub const Checkpoint = struct {
 
     /// `openModel` with no shard mapped whole: `get` maps one tensor at a time (safetensors.File.openLazy).
     pub fn openModelLazy(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Checkpoint {
-        const mapping = boot.span(.weights_map);
-        defer mapping.end();
-        try @import("save_guard").check(io, dir);
-        var plan = try Plan.read(gpa, io, dir);
-        defer plan.deinit();
-        var ck: Checkpoint = .{ .gpa = gpa, .io = io };
-        errdefer ck.close();
-        try ck.files.ensureTotalCapacityPrecise(gpa, plan.paths.len);
-        for (plan.paths) |p| {
-            ck.files.appendAssumeCapacity(try st.File.openLazy(gpa, io, p));
-            // one count of mappings for the whole checkpoint, kept by its first file
-            ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
-        }
-        try plan.bind(ck.files.items, &.{});
-        try entropy.attach(&ck, 0);
-        return ck;
+        return openModelLazyPrefixes(gpa, io, dir, &.{});
+    }
+
+    /// As `openModelLazy`, with only names under `prefixes` indexed (an empty list: every name).
+    pub fn openModelLazyPrefixes(gpa: std.mem.Allocator, io: Io, dir: []const u8, prefixes: []const []const u8) !Checkpoint {
+        return pread.openLazy(Checkpoint, gpa, io, dir, prefixes);
+    }
+
+    pub const Span = pread.Span;
+    /// One read target: disjoint writable `dest` valid until return; zero-length entries are validated but not read.
+    pub const ReadJob = pread.ReadJob;
+    /// Header metadata for `short` without mapping its bytes or marking it used.
+    pub fn meta(self: *const Checkpoint, short: []const u8) ?Span {
+        return pread.meta(self, short);
+    }
+    /// Stored-header span lookup: virtual names fail by kind, absent MissingTensor; validates and marks used, no map.
+    pub fn expectSpan(self: *Checkpoint, short: []const u8, dtype: DType, shape: []const usize) !Span {
+        return pread.expectSpan(self, short, dtype, shape);
+    }
+    /// Positional reads (never maps): preflight errors touch nothing; I/O may partly write; Linux errors are ShortRead.
+    pub fn readParallel(self: *const Checkpoint, jobs: []const ReadJob, max_threads: usize) !void {
+        return pread.readParallel(self, jobs, max_threads);
     }
 
     /// Whether `openModelLazy` opened this checkpoint.
@@ -154,7 +161,8 @@ pub const Checkpoint = struct {
         var buf: [320]u8 = undefined;
         const name = try self.scoped(&buf, short);
         for (self.files.items) |*f| if (try f.readAt(self.io, name, from, dest)) return;
-        if (self.entropy) |e| if (e.holds(name)) return entropy.refuseRange(name);
+        if (self.entropy) |e| if (e.holds(name)) return e.refuseRange(name);
+        if (self.coded) |c| if (c.holds(name)) return c.refuseRange(name);
         std.log.err("checkpoint has no tensor {s}", .{name});
         return error.MissingTensor;
     }
@@ -167,7 +175,8 @@ pub const Checkpoint = struct {
             try self.used.put(self.gpa, f.names.getKey(name).?, {});
             return loc;
         };
-        if (self.entropy) |e| if (e.holds(name)) return entropy.refuseRange(name);
+        if (self.entropy) |e| if (e.holds(name)) return e.refuseRange(name);
+        if (self.coded) |c| if (c.holds(name)) return c.refuseRange(name);
         std.log.err("checkpoint has no tensor {s}", .{name});
         return error.MissingTensor;
     }

@@ -1489,6 +1489,10 @@ and the sink), from rows of one to four keys, the window filling and the first c
 is 1, with 2^15, 3/16 and -2^15 at three positions all rows see and 1/16 elsewhere, so each output is 1/16 and its sums
 exact (`ernie5_5-hca-attn`; three controls: the sinks left out, the sinks times the scale, and the compressed rows not
 counted).
+Lists of at most 512 keys take one launch: `tf_ernie55_hca_rows` runs the same tiles up to the one of a row's last key
+and merges the sink itself. It must give the two launches' bytes, non-finite outputs included, at the shapes above that
+fit one chunk, a single row of 512 keys and a rank's 1,024 rows of a prompt chunk (`ernie5_5-hca-attn` too; two
+controls: the sinks left out, and every list one key short).
 
 CUDA also checks ERNIE 5.5's VHA (`ernie5_5/hca.cu`, `tf_ernie55_vha`): each dim of a token's 64 attention heads mixed as
 o + V (U^T o) at rank 16, z = U^T o over heads 0 to 31 and 32 to 63, each from 0, the two added once (as two ranks'
@@ -1515,6 +1519,12 @@ in the two parts and negative infinity in the residual. Gate 4 adds 2^20 and -2^
 a residual of 1/4 and zero rotation. The exact result is 24.25, where bf16 loses the 24 and fp16 overflows.
 The two controls in `ernie5_5-vha` must fail the byte comparison on ordinary inputs, one reading rank 0 alone
 and the other turning the unrounded VHA output.
+A rank that holds both halves of the heads over its own prompt rows mixes them in one launch, in place:
+`tf_ernie55_vha_halves` must give `tf_ernie55_vha`'s bytes, and `tf_ernie55_vha_halves_back`, for HCA's rows, those of
+`tf_ernie55_vha` followed by `tf_ernie55_inv_rope`. `ernie5_5-vha` runs both at 9 and 1,024 rows of 512 dimensions and
+the first at 256 as well, with the same planted non-finite values as the parts and gate 4's column, whose 24 is 96 for
+the second, which rounds to bf16 twice (two controls: the halves swapped, and the rows turned back at the next row's
+position).
 
 CUDA also checks ERNIE 5.5's inverse rope on the attention output (`ernie5_5/hca.cu`, `tf_ernie55_inv_rope`): each of a
 token's 64 heads with its rope dims 448..511 turned back as GPT-J's pairs at the row's position (the HCA rope's YaRN
@@ -1702,6 +1712,36 @@ requested rows and the repeat check compares the entire result.
 
 [Gate 5 measurements and reproduction](receipts/cuda-gate5-sm121/README.md#bf16-prompt-projections)
 cover nvcc 13.0.88 only. All three specializations have zero stack and spill bytes.
+
+## Qwen4 CUDA final-only prompt GDN
+
+The generated `qwen4_prompt_state` image holds `qwen4_gdn_prompt` and three strip kernels that replace it on
+sm_121 for 16 key heads, 32 value heads and row counts divisible by eight: `qwen4_gdn_prepare` (convolution,
+normalized Q/K, gates), `qwen4_gdn_recur` (the FP32 recurrence over strips of up to 1,024 rows, carrying the final
+state between strips) and `qwen4_gdn_finish` (gated norm and group sums). The contract runner loads them only on
+sm_121. Gate 3 runs the three in order and compares every byte of the BF16 output, the FP32 group sums and the FP32
+final state with `qwen4_gdn_prompt` on the same buffers. The cases cover the four production weight masks (3, 7, 11,
+15) under both gates, 8 to 8,192 rows, and the strip edges 1,016, 1,024 and 1,032. Gate 1 plants NaN and both
+infinities in the projection and the prior state and requires the same bytes. One control per kernel must go red at
+Gate 3: copying key head 1 over key head 0 after preparation, restarting each strip's recurrence from the prior
+state, and gating every strip's norm with the first strip's rows.
+
+[Gate 5 measurements](receipts/cuda-gate5-sm121/README.md#prompt-gdn) cover nvcc 13.0.88 on sm_121 only.
+
+| Symbol | Threads | Registers per thread | Static shared bytes |
+| --- | ---: | ---: | ---: |
+| `qwen4_gdn_prompt` | 1,024 | 61 | 2,060 |
+| `qwen4_gdn_prepare` | 128 | 53 | 0 |
+| `qwen4_gdn_recur` | 64 | 80 | 0 |
+| `qwen4_gdn_finish` | 128 | 19 | 516 |
+
+All four have zero stack, spill and dynamic shared memory. Other SMs and later compilers remain pending.
+
+Gate 3 also runs the production `qwen4_gdn` strip loop (`Kernels.encode`) for both recurrence variants against
+`qwen4_gdn_prompt` at 8, 16, 128, 2,048, 8,191 and 8,192 rows and at 1,023, 1,024 and 1,025. It compares the same
+three buffers, exercises all four weight masks and both gates across the variants, and checks the same nonfinite
+inputs and planted faults, including a restart control for each recurrence. These production-image strip records
+remain pending in `qwen4_m1_opt_records.zig`, distinct from the measured `qwen4_prompt_state` variants above.
 
 ## Qwen4 draft tap gather
 

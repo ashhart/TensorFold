@@ -19,8 +19,8 @@ pub fn fitting(s: *pc.Store, a: Allocator, marks_: []const u32) ![]const u32 {
     return out.toOwnedSlice(a);
 }
 
-/// Fitted marks that the budget holds together: the history's first, then the rewind, then the rest in order.
-pub fn fittingRewind(s: *pc.Store, a: Allocator, marks_: []const u32, endpoint: u32, rewind: u32, endpoint_bytes: u64) ![]const u32 {
+/// Fitted marks held together: endpoint, rewind, fork, then the rest in order.
+pub fn fittingRewind(s: *pc.Store, a: Allocator, marks_: []const u32, endpoint: u32, rewind: u32, fork: u32, endpoint_bytes: u64) ![]const u32 {
     defer a.free(marks_);
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(a);
@@ -31,8 +31,15 @@ pub fn fittingRewind(s: *pc.Store, a: Allocator, marks_: []const u32, endpoint: 
     }
     if (s.active_rewind_at == rewind and std.mem.indexOfScalar(u32, marks_, rewind) != null) try out.append(a, rewind);
     if (s.active_rewind_at == rewind) used += s.family.vtable.bytes(s.family.ptr, rewind);
+    if (fork > 0 and fork != endpoint and fork != rewind and std.mem.indexOfScalar(u32, marks_, fork) != null) {
+        const fork_bytes = s.family.vtable.bytes(s.family.ptr, fork);
+        if (fork_bytes <= s.budget -| used) {
+            try out.append(a, fork);
+            used += fork_bytes;
+        }
+    }
     for (marks_) |at| {
-        if (at == endpoint or at == rewind) continue;
+        if (at == endpoint or at == rewind or (fork > 0 and at == fork)) continue;
         const bytes = s.family.vtable.bytes(s.family.ptr, at);
         if (bytes <= s.budget -| used) {
             try out.append(a, at);

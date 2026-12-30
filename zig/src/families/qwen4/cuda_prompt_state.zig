@@ -8,7 +8,8 @@ pub fn cuda(a: std.mem.Allocator) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const base = try @import("../flashnext/hybrid_sources.zig").Gdn.cuda(arena.allocator(), @embedFile("../../../kernels/cuda/flashnext_gdn.cu"));
-    return specialize(a, base);
+    const prompt = try specialize(arena.allocator(), base);
+    return std.mem.concat(a, u8, &.{ prompt, "\n", @embedFile("../../../kernels/cuda/qwen4_prompt_wide.cuh") });
 }
 
 pub fn specialize(a: std.mem.Allocator, base: []const u8) ![]u8 {

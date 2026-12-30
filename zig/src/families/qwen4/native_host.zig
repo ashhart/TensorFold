@@ -189,6 +189,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                         .runs = has_draft,
                         .priced = prices != null,
                     }, p);
+                    if (h.bound) |*b| {
+                        const plan = @import("dflash2_ops.zig").prunedPlanFromEnv(b.graph.config.vocab) catch return p.reject("TF_QWEN4_DFLASH_VOCAB");
+                        if (plan != null and !b.head_bf16) return p.reject("TF_QWEN4_DFLASH_VOCAB requires a dense BF16 target lm_head");
+                    }
                 }
             } else if (c.quant.mode != .utq and c.experts > 0 and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) {
                 try @import("mtp_config.zig").check(&c, p);
@@ -250,7 +254,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const pw_memory: usize = if (tile != 0) metal_pw.len - 1 else @max(cap_floor, room_floor);
                 const pw_start = if (wide_prefill) @max(pw_memory, try @import("prefill_invariant.zig").windowStart(a, io, &metal_pw)) else pw_memory;
                 const wide_slice: ?[]const usize = if (wide_prefill) metal_pw[pw_start..] else if (cuda_window > 0) &.{cuda_window} else if (cuda_wide) (if (c.quant.mode == .utq) &@import("prompt_rows.zig").utq_cuda_wide_windows else &@import("prompt_rows.zig").cuda_wide_windows) else null;
-                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else 0);
+                // Without Metal 4's kernels only TF_QWEN4_WIDE_PROMPT widens a TFP6 prompt pass.
+                const wide_prompt = (comptime E.Gpu.kind == .metal) and uses_tfp6 and try @import("native_admission.zig").widePrompt();
+                const prefill_candidates = @import("tfp6_prefill_rows.zig").candidates(wide_slice, if (is_metal4) tfp6_rows else if (wide_prompt) 128 else 0);
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const draw = base_draw + drafterBytes(h, streams, o.drafts, @min(pw, cap));
@@ -272,6 +278,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (e.mapped_selection) |selection| cache = selection.cache;
             h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
+            if (comptime @hasDecl(D, "attachFastArgmax") and @hasField(@TypeOf(e.gpu), "hc_opt")) {
+                h.d.attachFastArgmax(e.gpu.hc_opt.argmax_part, e.gpu.hc_opt.argmax_final);
+            }
             h.adapter = try A.init(a, e, &h.d);
             h.hooks = .{ .adapter = &h.adapter };
             h.adapter_ready = true;
@@ -405,7 +414,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (!has_draft or !drafts) return 0;
             const b = if (h.bound) |*b| b else return 0;
             const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
-            return Dflash.deviceBytesFor(&b.graph, streams, prefill_window) + extra;
+            return Dflash.deviceBytesForHead(&b.graph, streams, prefill_window, b.head_bf16) + extra;
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));

@@ -117,6 +117,8 @@ pub const Facts = struct {
     info: api.Info = .{},
     sampling: ?json.Value = null,
     eos: usize = 0,
+    /// --no-drafts: the serving line names no draft source, as `draft_line.shown` does.
+    no_drafts: bool = false,
 };
 
 /// The summary line without its ``[tensorfold]`` prefix.
@@ -140,7 +142,7 @@ pub fn writeSummary(w: *std.Io.Writer, f: Facts) std.Io.Writer.Error!void {
     try w.print(", {d} lane{s} | sampling ", .{ f.info.lanes, if (f.info.lanes == 1) "" else "s" });
     try writeSampling(w, f.sampling);
     try w.print(", eos {d} id{s} | lossless: ", .{ f.eos, if (f.eos == 1) "" else "s" });
-    try writeLossless(w, f.info);
+    try writeLossless(w, f.info, f.no_drafts);
 }
 
 /// The request defaults a request starts from; ``greedy`` when none samples.
@@ -155,9 +157,9 @@ fn writeSampling(w: *std.Io.Writer, set: ?json.Value) std.Io.Writer.Error!void {
 }
 
 /// The exact accelerators this engine runs: verified drafts and the prompt cache's restored states.
-fn writeLossless(w: *std.Io.Writer, info: api.Info) std.Io.Writer.Error!void {
+fn writeLossless(w: *std.Io.Writer, info: api.Info, no_drafts: bool) std.Io.Writer.Error!void {
     var any = false;
-    if (!info.plain_only) {
+    if (!no_drafts and !info.plain_only) {
         if (info.draft_sources.drafter) |d| {
             try w.print("drafter {s}", .{if (d.name.len > 0) d.name else d.kind});
             any = true;

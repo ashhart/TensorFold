@@ -147,6 +147,26 @@ pub const Fixture = struct {
     }
 };
 
+/// Full-mantissa activations (2^-10..2^4) and weights whose fp32 sums round, so a changed summation order shows.
+fn rounding(f: Fixture, seed: u64) void {
+    var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b97f4a7c15);
+    const random = prng.random();
+    const word = struct {
+        fn of(r: std.Random, lo: u8, hi: u8) u16 {
+            return (@as(u16, r.int(u1)) << 15) | (@as(u16, r.intRangeAtMost(u8, lo, hi)) << 7) | r.int(u7);
+        }
+    };
+    for (f.x) |*v| v.* = word.of(random, 117, 131);
+    switch (f.p.format) {
+        .bf16 => for (0..f.weight.len / 2) |i| std.mem.writeInt(u16, f.weight[2 * i ..][0..2], word.of(random, 117, 131), .little),
+        .mlx4, .mlx8 => for (0..f.scales.len / @as(usize, if (f.p.scale_kind == .f32) 4 else 2)) |i| {
+            meta(f.scales, i, (1 + random.float(f32)) / 64, f.p.scale_kind);
+            meta(f.biases, i, (random.float(f32) - 0.5) / 4, f.p.scale_kind);
+        },
+        else => {},
+    }
+}
+
 const served = [_]struct { rows: usize, n: usize, k: usize }{
     .{ .rows = 3, .n = 7, .k = 128 }, .{ .rows = 1, .n = 4, .k = 20480 }, .{ .rows = 8, .n = 5120, .k = 128 },
 };
@@ -178,7 +198,9 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             if (self.arena) |*arena| arena.deinit();
         }
         pub fn kernel(self: *Self) g.Kernel {
-            const name = if (comptime @hasField(B, "fast")) (if (self.backend.fast) B.name ++ " fast" else B.name) else B.name;
+            const fast = comptime @hasField(B, "fast");
+            const split = comptime @hasField(B, "split");
+            const name = if (comptime @hasDecl(B, "label")) self.backend.label() else if (split and self.backend.split) B.name ++ " split" else if (fast and self.backend.fast) B.name ++ " fast" else B.name;
             const label = std.fmt.bufPrint(&self.label, "{s} weight-only {t} g{d} {t} {t}", .{ name, self.format, self.group, self.scale_kind, self.control }) catch unreachable;
             const step: usize = switch (self.format) {
                 .mlx4, .mlx8 => @intCast(self.group),
@@ -219,6 +241,12 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             self.repetition = 0;
             self.stress = fill == .stress;
             self.fixture = try Fixture.init(self.arena.?.allocator(), .{ .rows = @intCast(shape.rows), .n = @intCast(shape.n), .k = @intCast(shape.k), .format = self.format, .group = self.group, .scale_kind = self.scale_kind }, fill, seed);
+            // A replacement compared bit for bit gets inputs whose fp32 sums round, so a changed order shows.
+            if (comptime @hasDecl(B, "orderSensitive")) {
+                const sensitive = fill == .random and self.backend.orderSensitive();
+                if (sensitive) rounding(self.fixture, seed);
+                if (comptime @hasField(B, "columns")) self.backend.columns = sensitive;
+            }
             try self.backend.bind(&self.rig, self.fixture);
             return true;
         }

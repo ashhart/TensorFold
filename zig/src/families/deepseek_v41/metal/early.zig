@@ -141,6 +141,8 @@ pub const Early = struct {
     pub fn queue(e: *Early, group: []const iface.Segment, logits: mtl.Buffer, logits_off: usize, taps: []const mtl.Buffer) void {
         const n_armed = e.n_armed;
         defer e.n_armed = 0;
+        // Early GPU picks do not apply grammar masks; the normal pass can use the target's host picks instead.
+        for (group) |g| if (g.masks.len > 0) return;
         const x = e.x;
         const c = x.c;
         const G = group.len;

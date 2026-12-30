@@ -1,0 +1,18 @@
+//! Metal launch-map registration tests for Muse Glimmer 1.5 EXL3 attention kernels.
+const std = @import("std");
+const registry = @import("contract").registry;
+const launches = @import("metal_limits.zig");
+
+test "Metal launch map: Muse Glimmer 0-ULP GQA=16 Split-K attention launches fit M1-M5 and resolve" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "muse_glimmer exl3 gqa16 ")) continue;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 4096), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d, false));
+        try std.testing.expect(launches.supported(.{ .units = true }, d, false));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}

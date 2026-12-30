@@ -9,7 +9,29 @@ const preM5 = @import("metal_launch_helpers.zig").preM5;
 const attentionLaunch = @import("metal_launch_helpers.zig").attentionLaunch;
 const pagedLaunch = @import("metal_launch_helpers.zig").pagedLaunch;
 
-/// These families' launch sources, or null when the name belongs to another resolver.
+/// Only these optional FP8 symbols are omitted by the Metal 4.1 shader guard.
+pub fn needsFp8Nax41(name: []const u8) bool {
+    return std.mem.indexOf(u8, name, "_nax41") != null and
+        (std.mem.startsWith(u8, name, "metal dory fp8_head_nax ") or
+            std.mem.startsWith(u8, name, "metal inkling2_exl3 fp8_nax ") or
+            std.mem.startsWith(u8, name, "metal ling moe_fp8_nax "));
+}
+
+pub fn fp8Nax41Available(device: mtl.Device) bool {
+    if (!device.tensorUnits()) return false;
+    const options = mtl.CompileOptions.mlx();
+    if (options.language < mtl.types.languageVersion(4, 1)) return false;
+    const lib = mtl.Library.fromSourceNoLog(device,
+        \\#if __METAL_VERSION__ < 410 || !defined(__HAVE_METAL_FP8_E4M3_FORMAT_TYPE__)
+        \\#error Metal 4.1 FP8 unavailable
+        \\#endif
+        \\kernel void tf_fp8_nax41_probe() {}
+    , options) catch return false;
+    lib.deinit();
+    return true;
+}
+
+/// These families' launch sources, or null for another resolver.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8, comptime assemble: bool) !?Launch {
     if (std.mem.startsWith(u8, d.name, "nemochonk wide ")) {
         if (!assemble) return @as(Launch, undefined);
@@ -89,6 +111,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").loop_mma
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma "))
             @import("inkling2_metal").experts_mma
+        else if (std.mem.eql(u8, fun, "tf_inkling2_route_select_simd"))
+            @import("inkling2_metal").route_select
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 glue "))
             @import("inkling2_metal").glue
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 sample tf_ink2_"))
@@ -131,6 +155,22 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         if (!assemble) return @as(Launch, undefined);
         const body = @import("ling_metal").mla;
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal ling csa ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("ling_metal").csa_indexer;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal ling dspark ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const drawn = std.mem.startsWith(u8, d.name, "metal ling dspark draw ");
+        const body = if (drawn) sources.nemotron_sample else @import("ling_metal").dspark;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal ling moe_fp8_nax ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const body = @import("ling_metal").moe_fp8_nax;
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
     }
     if (std.mem.startsWith(u8, d.name, "metal ling tfq6 ")) {
         if (!assemble) return @as(Launch, undefined);

@@ -7,6 +7,8 @@ Every environment variable the engine's Zig source reads, where it is read, and 
 
 `TF_ERNIE55_BATCH_FFN` defaults to `1` for supported two-rank DSpark verification. Set `0` on both ranks to disable it. See [Environment validation](environment.md) for the hardware and weight requirements.
 
+[Linux OOM victim preference](linux-oom-score-adj.md) documents `TF_OOM_SCORE_ADJ` and its default-off startup policy.
+
 ## How the list stays complete
 
 `python3 tools/zig/env_names.py` rebuilds the list from the source and fails when this page disagrees with it. It finds
@@ -74,9 +76,6 @@ equal the default path's, so replies and tokens can change. [Environment validat
 - `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
   Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
   The load line reports `exact_output_qualified=false`.
-- `TF_QWEN4_EXPERT_BLOCKS` (`1`): Qwen4 TFP6 packs on Metal before M5 run the routed and shared experts by column
-  block, with each 128-column block of activations quantized to int8 first; the default kernels there keep fp32
-  activations. `TF_QWEN4_EXPERT_BLOCKS_CHECK=1` logs how many 16-bit words differ and refuses nothing.
 - `TF_FLASHNEXT_PLE_NF4` (`1`): Flash Next on CUDA caches the FP8 n-gram table shards as packed NF4 rows beside
   the model and serves gathers from them; the NF4 rows are lossy against the FP8 table, so tokens can change.
 
@@ -573,6 +572,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_KV_COMPRESS_LOSSLESS` | release, tool, test | other |
 | `TF_NEMOCHONK_MOE_COMPACT` | release, tool | other |
+| `TF_OOM_SCORE_ADJ` | release, tool, test | writes |
 | `TF_SESSION_AUTO_PARK_MS` | release, tool, test | other |
 
 `TF_DSV41_PREPARED_ONLY=1` boots CUDA from verified prepared images and stored checkpoint metadata.

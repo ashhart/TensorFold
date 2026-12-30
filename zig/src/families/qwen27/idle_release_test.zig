@@ -1,62 +1,17 @@
 const std = @import("std");
 const release = @import("idle_release.zig");
 
-const Marks = struct {
-    volatile_calls: usize = 0,
-    nonvolatile_calls: usize = 0,
-    discard: bool = true, // whether the OS discards the contents while volatile (the fake zeroes them)
-    discarded: bool = false,
-};
+const fixture = @import("idle_release_fixture.zig");
+const Marks = fixture.Marks;
+const Fake = fixture.Fake;
+const Host = fixture.Host;
+const idle = fixture.idle;
+const fill = fixture.fill;
+const requestWork = fixture.requestWork;
+const tempRoot = fixture.tempRoot;
 
-const Fake = struct {
-    pub const Buffer = struct {
-        bytes: []u8,
-        marks: *Marks,
-        reported_length: ?usize = null,
-
-        pub fn contents(self: Buffer) [*]u8 {
-            return self.bytes.ptr;
-        }
-        pub fn length(self: Buffer) usize {
-            return self.reported_length orelse self.bytes.len;
-        }
-        pub fn makeVolatile(self: Buffer) void {
-            if (self.marks.discard) @memset(self.bytes, 0);
-            self.marks.discarded = self.marks.discard;
-            self.marks.volatile_calls += 1;
-        }
-        // as Metal's setPurgeableState: NonVolatile, whose previous state is Empty after a discard
-        pub fn makeNonVolatile(self: Buffer) bool {
-            self.marks.nonvolatile_calls += 1;
-            defer self.marks.discarded = false;
-            return self.marks.discarded;
-        }
-    };
-};
-
-const Host = release.Owner(Fake);
-
-fn fill(bytes: []u8, seed: u64) void {
-    var x = seed;
-    for (bytes) |*byte| {
-        x = x *% 6_364_136_223_846_793_005 +% 1;
-        byte.* = @truncate(x >> 24);
-    }
-}
-
-fn requestWork(bytes: []const u8) [256]u32 {
-    var state: u64 = 0x9e3779b97f4a7c15;
-    for (bytes) |byte| state = (state ^ byte) *% 1_099_511_628_211;
-    var tokens: [256]u32 = undefined;
-    for (&tokens) |*token| {
-        state = state *% 6_364_136_223_846_793_005 +% 1_442_695_040_888_963_407;
-        token.* = @truncate((state >> 16) % 4096);
-    }
-    return tokens;
-}
-
-fn tempRoot(tmp: *std.testing.TmpDir, a: std.mem.Allocator) ![:0]u8 {
-    return tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+test {
+    _ = @import("idle_snapshot_test.zig");
 }
 
 test "idle release honors quiet time and skips empty and oversized extents" {
@@ -78,11 +33,11 @@ test "idle release honors quiet time and skips empty and oversized extents" {
     };
     const owner = (try Host.init(a, std.testing.io, root, &buffers, 100)).?;
     defer owner.deinit();
-    owner.idle(0);
-    owner.idle(99);
+    idle(owner, 0);
+    idle(owner, 99);
     try std.testing.expect(!owner.isReleased());
     try std.testing.expectEqualSlices(u8, &original, &source);
-    owner.idle(100);
+    idle(owner, 100);
     try std.testing.expect(owner.isReleased());
     try std.testing.expectEqual(@as(usize, source.len), owner.releasedBytes());
     try std.testing.expectEqual(@as(usize, 1), one.volatile_calls);
@@ -119,8 +74,8 @@ test "twenty release cycles restore every byte and deterministic request tokens"
 
     for (0..20) |cycle| {
         const now: i64 = @intCast(10 + cycle * 30);
-        owner.idle(now);
-        owner.idle(now + 10);
+        idle(owner, now);
+        idle(owner, now + 10);
         try std.testing.expect(owner.isReleased());
         for (sources, controls) |source, control| {
             var zeros: [256]u8 = @splat(0);
@@ -162,8 +117,8 @@ test "corrupt and short snapshots refuse admission and permit a later retry" {
     const buffers = [_]Fake.Buffer{.{ .bytes = &source, .marks = &marks }};
     const owner = (try Host.init(a, std.testing.io, root, &buffers, 10)).?;
     defer owner.deinit();
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
     const saved = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, owner.weights_path, a, .limited(4096));
     defer a.free(saved);
 
@@ -178,8 +133,8 @@ test "corrupt and short snapshots refuse admission and permit a later retry" {
     try std.testing.expectEqualSlices(u8, &original, &source);
     try std.testing.expectEqual(@as(usize, 2), marks.nonvolatile_calls);
 
-    owner.idle(31);
-    owner.idle(41);
+    idle(owner, 31);
+    idle(owner, 41);
     try std.testing.expect(owner.isReleased());
     try file.setLength(std.testing.io, saved.len - 1);
     try std.testing.expectError(error.ShortSnapshot, owner.restore(42));
@@ -210,16 +165,16 @@ test "serialization failure keeps originals intact and waits a fresh quiet inter
     const owner = (try Host.init(a, std.testing.io, root, &buffers, 10)).?;
     defer owner.deinit();
 
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
     try std.testing.expect(!owner.isReleased());
     try std.testing.expectEqualSlices(u8, &original, &source);
     try std.testing.expectEqual(@as(usize, 0), marks.volatile_calls);
-    owner.idle(19);
+    idle(owner, 19);
     try std.testing.expect(!owner.isReleased());
     try std.Io.Dir.cwd().deleteFile(std.testing.io, root);
     try std.Io.Dir.cwd().createDirPath(std.testing.io, root);
-    owner.idle(20);
+    idle(owner, 20);
     try std.testing.expect(owner.isReleased());
     try std.testing.expectEqual(@as(usize, 1), marks.volatile_calls);
     try owner.restore(21);
@@ -262,14 +217,14 @@ test "events bracket release transitions and a refused event backs off" {
     defer owner.deinit();
     var gate: EventGate = .{ .marks = &marks, .original = &source };
     owner.setEvents(.{ .ctx = &gate, .beforeRelease = EventGate.before, .afterRestore = EventGate.after });
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
     try std.testing.expect(!owner.isReleased());
     try std.testing.expectEqualSlices(u8, &original, &source);
-    owner.idle(19);
+    idle(owner, 19);
     try std.testing.expectEqual(@as(usize, 1), gate.before_calls);
     gate.refuse = false;
-    owner.idle(20);
+    idle(owner, 20);
     try std.testing.expect(owner.isReleased());
     try std.testing.expectEqual(@as(usize, 2), gate.before_calls);
     try owner.restore(30);
@@ -327,8 +282,8 @@ test "a concurrent request waits for complete restoration before producing token
     defer owner.deinit();
     var race: RestoreRace = .{ .owner = owner, .original = &original };
     owner.setEvents(.{ .ctx = &race, .afterRestore = RestoreRace.after });
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
 
     var second_started = false;
     var first_joined = false;
@@ -424,8 +379,8 @@ test "failed residency rejoin admits no work and retries every restored byte" {
     defer owner.deinit();
     var gate: RejoinGate = .{};
     owner.setEvents(.{ .ctx = &gate, .afterRestore = RejoinGate.after });
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
     owner.restore(20) catch |err| try std.testing.expectEqual(error.ResidencyRejoinFailed, err);
     var backend_calls: usize = 0;
     if (!owner.isReleased()) backend_calls += 1;
@@ -461,8 +416,8 @@ test "restore makes every buffer non-volatile and reloads only the contents the 
     const buffers = [_]Fake.Buffer{ .{ .bytes = &kept_bytes, .marks = &kept }, .{ .bytes = &lost_bytes, .marks = &lost } };
     const owner = (try Host.init(a, std.testing.io, root, &buffers, 10)).?;
     defer owner.deinit();
-    owner.idle(0);
-    owner.idle(10);
+    idle(owner, 0);
+    idle(owner, 10);
     try std.testing.expect(owner.isReleased());
     try std.testing.expectEqualSlices(u8, &kept_original, &kept_bytes);
     // the kept buffer's snapshot region is damaged: rereading it would refuse, and it must not be read

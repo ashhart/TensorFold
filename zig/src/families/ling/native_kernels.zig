@@ -80,6 +80,8 @@ pub const Kernels = struct {
     fp8_moe_reduce_f32: mtl.Pipeline,
     fp8_moe_gu_nax: ?mtl.Pipeline = null,
     fp8_moe_down_nax: ?mtl.Pipeline = null,
+    fp8_moe_gu_nax41: ?mtl.Pipeline = null,
+    fp8_moe_down_nax41: ?mtl.Pipeline = null,
     add_rms_norm: mtl.Pipeline,
     bf16_gemv: [5]mtl.Pipeline,
     bf16_ksplit: [5]mtl.Pipeline,
@@ -101,7 +103,8 @@ pub const Kernels = struct {
 
     /// True when FP8 MoE dispatches on the Metal 4 NAX path instead of Metal 3 SIMD.
     pub fn usesFp8Nax(k: *const Kernels) bool {
-        return k.fp8_moe_gu_nax != null and k.fp8_moe_down_nax != null;
+        return (k.fp8_moe_gu_nax41 != null or k.fp8_moe_gu_nax != null) and
+            (k.fp8_moe_down_nax41 != null or k.fp8_moe_down_nax != null);
     }
 
     pub fn rows(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, f32_out: bool, args: RowsArgs) void {
@@ -393,7 +396,7 @@ pub const Kernels = struct {
         e.setPipeline(k.mla_sparse_attend);
         bind(e, .{ q, qlat, mrows, top_blocks, top_counts, olat });
         e.setValue(a, 6);
-        e.dispatchGroups(mtl.Size.of((a.heads + 3) / 4, a.rows, 1), mtl.Size.of(128, 1, 1));
+        e.dispatchGroups(mtl.Size.of((a.heads + 7) / 8, a.rows, 1), mtl.Size.of(256, 1, 1));
     }
 
     pub fn fp8EpMerge(k: *const Kernels, e: mtl.ComputeEncoder, local_f32: Ref, remote_f32: Ref, shared: Ref, out: Ref, count: u32, has_shared: bool) void {
@@ -418,12 +421,12 @@ pub const Kernels = struct {
             e.setValue(a, 4);
             e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(256, 1, 1));
             e.barrier();
-            e.setPipeline(k.fp8_moe_gu_nax.?);
+            e.setPipeline(k.fp8_moe_gu_nax41 orelse k.fp8_moe_gu_nax.?);
             bind(e, .{ x, desc, fs.tiles, fs.members, fs.tile_count, act });
             e.setValue(a, 6);
             e.dispatchGroups(mtl.Size.of(a.inter / 64, max_tiles, 1), mtl.Size.of(128, 1, 1));
             e.barrier();
-            e.setPipeline(k.fp8_moe_down_nax.?);
+            e.setPipeline(k.fp8_moe_down_nax41 orelse k.fp8_moe_down_nax.?);
             bind(e, .{ act, desc, fs.tiles, fs.members, fs.tile_count, fs.slot_out });
             e.setValue(a, 6);
             e.dispatchGroups(mtl.Size.of(a.hidden / 64, max_tiles, 1), mtl.Size.of(128, 1, 1));

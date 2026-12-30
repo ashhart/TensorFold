@@ -51,6 +51,7 @@ pub const vision_tower = @import("vision_tower.zig");
 pub const vision_prep = @import("vision_prep.zig");
 pub const vision_rows = @import("vision_rows.zig");
 pub const vision_prepare = @import("vision_prepare.zig");
+pub const video_prepare = @import("video_prepare.zig");
 pub const boot = @import("boot.zig");
 pub const pocket = @import("pocket.zig");
 pub const calib = @import("calib.zig");

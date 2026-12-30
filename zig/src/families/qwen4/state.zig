@@ -123,7 +123,7 @@ pub fn State(comptime B: type) type {
         }
         pub fn row(s: *const Self, index: usize, range: layout_.Range) !View {
             if ((s.phase != .working and s.phase != .verified) or index >= s.rows) return error.Qwen4StateRow;
-            if (s.base_flags.in_place) {
+            if (s.base_flags.in_place and s.rows == 1) {
                 if (index != 0) return error.Qwen4StateRow;
                 return s.frame(if (s.base_flags.parity == 1) 0 else 2, range);
             }
@@ -160,6 +160,24 @@ pub fn State(comptime B: type) type {
             try s.canBeginMode(1, false);
             s.base_pos = s.pos;
             s.rows = 1;
+            s.base_flags.valid = true;
+            s.base_flags.in_place = true;
+            s.last_only_run = false;
+            s.recorded = @splat(false);
+            s.phase = .working;
+        }
+        /// Multi-row CUDA verify: leaves bank 0 untouched while writing rows to banks 2..rows+1 (skips backup copy).
+        pub fn beginVerify(s: *Self, rows: usize) !void {
+            if (rows == 1) return s.beginInPlace();
+            try s.canBeginMode(rows, false);
+            s.base_flags.valid = false;
+            s.poison();
+            if (s.base_flags.parity == 1) {
+                try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + 2 * s.layout.state_bytes, s.layout.state_bytes);
+                s.base_flags.parity = 0;
+            }
+            s.base_pos = s.pos;
+            s.rows = rows;
             s.base_flags.valid = true;
             s.base_flags.in_place = true;
             s.last_only_run = false;
@@ -205,7 +223,14 @@ pub fn State(comptime B: type) type {
         pub fn keep(s: *Self, count: usize) !void {
             if (s.phase != .verified or count > s.rows) return error.Qwen4StatePhase;
             if (s.base_flags.in_place) {
-                if (count == 1) s.base_flags.parity ^= 1 else if (count != 0) return error.Qwen4StatePhase;
+                if (s.rows == 1) {
+                    if (count == 1) s.base_flags.parity ^= 1 else if (count != 0) return error.Qwen4StatePhase;
+                } else if (count == 1) {
+                    s.base_flags.parity = 1;
+                } else if (count > 1) {
+                    s.poison();
+                    try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + (count + 1) * s.layout.state_bytes, s.layout.state_bytes);
+                }
                 s.pos = s.base_pos + count;
                 s.rows = 0;
                 s.base_flags.valid = false;

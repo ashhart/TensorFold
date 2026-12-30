@@ -254,3 +254,20 @@ test "fit forget: a caller's fields win and temperature 0 stays exact greedy ove
         try t.expectEqual(c[3], fields.repetitionAsked(supplied, options, c[2]));
     }
 }
+
+test "fit forget: --no-drafts names no draft source on the ready line and keeps the prompt cache" {
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    const tail = " | context engine-owned (engine default: unpriced), 2 lanes | sampling greedy, eos 1 id | lossless: ";
+    const drafted: api.Info = .{ .lanes = 2, .prompt_cache = true, .draft_sources = .{ .mtp = true, .copies = true } };
+    const cases = [_]struct { no_drafts: bool, info: api.Info, lossless: []const u8 }{
+        .{ .no_drafts = true, .info = drafted, .lossless = "prompt cache" },
+        .{ .no_drafts = false, .info = drafted, .lossless = "mtp drafts, copy drafts, prompt cache" },
+        .{ .no_drafts = true, .info = .{ .lanes = 2, .draft_sources = .{ .mtp = true, .copies = true } }, .lossless = "none" },
+    };
+    for (cases) |c| {
+        out.clearRetainingCapacity();
+        try ff.writeSummary(&out.writer, .{ .served = "m", .model_type = "qwen4", .backend = "cuda", .sizing = .{ .engine = "unpriced" }, .info = c.info, .eos = 1, .no_drafts = c.no_drafts });
+        try t.expectEqualStrings(c.lossless, out.written()[std.mem.indexOf(u8, out.written(), tail).? + tail.len ..]);
+    }
+}

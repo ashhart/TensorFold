@@ -15,15 +15,28 @@ const Text = struct {
         base.decode = decode;
         break :blk base;
     };
-    fn model() model_text.Text {
-        return .{ .ctx = undefined, .vtable = &table };
+    fn model(deepseek: bool) model_text.Text {
+        return .{ .native_deepseek = deepseek, .ctx = @constCast(if (deepseek) &true else &false), .vtable = &table };
     }
-    fn render(_: *anyopaque, a: Allocator, messages: json.Value, _: model_text.RenderOptions, _: *[]const u8) model_text.Error!model_text.Rendered {
+    fn render(ctx: *anyopaque, a: Allocator, messages: json.Value, opts: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
+        if (@as(*const bool, @ptrCast(ctx)).*) return renderDeepSeek(a, messages, opts, problem);
         var prompt: []const u8 = "prompt";
         if (messages == .array) for (messages.array) |m| if (m.strField("content")) |content| {
             prompt = content;
         };
         return .{ .text = try a.dupe(u8, prompt) };
+    }
+    fn renderDeepSeek(a: Allocator, messages: json.Value, opts: model_text.RenderOptions, problem: *[]const u8) model_text.Error!model_text.Rendered {
+        const template = @import("dsv41_chat");
+        var issue: template.Problem = .{};
+        const rendered = template.render(a, messages, .{ .thinking = opts.enable_thinking }, &issue) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Refused => {
+                problem.* = issue.message;
+                return error.Template;
+            },
+        };
+        return .{ .text = rendered };
     }
     fn decode(_: *anyopaque, a: Allocator, ids: []const u32) ![]u8 {
         const out = try a.alloc(u8, ids.len);
@@ -41,6 +54,7 @@ pub const Engine = struct {
     fail_after_tokens: bool = false,
     reply_text: ?[]const u8 = null,
     chunk_size: usize = 0,
+    saw_replay: std.atomic.Value(bool) = .init(false),
     fn engine(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
@@ -66,6 +80,7 @@ pub const Engine = struct {
             sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .length } });
             return;
         }
+        e.saw_replay.store(std.mem.indexOf(u32, request.prompt, &replay_tokens) != null, .release);
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
         if (e.reply_text) |txt| {
             var buf: [512]u32 = undefined;
@@ -109,9 +124,10 @@ pub const Harness = struct {
     stop: std.atomic.Value(bool) = .init(false),
     log_path: ?[]const u8 = null,
     replies: bool = false,
+    deepseek: bool = false,
 
     pub fn start(h: *Harness, engine: *Engine, keys: ?*auth.Store) !void {
-        h.srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(), .{
+        h.srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(h.deepseek), .{
             .served_name = "fake-model",
             .model_ids = &.{"fake-model"},
             .request_log = h.log_path,
@@ -547,5 +563,38 @@ test "ollama HTTP: legacy /api/embeddings answers in Ollama shape and uses Ollam
         try t.expect(statusIs(bad_json, 400));
         const parsed_bad = json.parse(a, bodyOf(bad_json)) catch return error.BadJson;
         try t.expect(parsed_bad.ok.get("error").? == .string);
+    }
+}
+
+const replay_call = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"paint\">\n<｜DSML｜ parameter name=\"color\" string=\"true\">GREEN</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>";
+const replay_prompt = replay_call ++ "<｜end▁of▁sentence｜><｜User｜><tool_result>painted</tool_result>";
+const replay_tokens: [replay_prompt.len]u32 = @as(@Vector(replay_prompt.len, u32), @intCast(@as(@Vector(replay_prompt.len, u8), replay_prompt.*)));
+
+test "ollama HTTP: native DeepSeek replays its own tool call and renders the result" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{ .reply_text = replay_call };
+    var h: Harness = .{ .deepseek = true };
+    try h.start(&engine, null);
+    defer h.deinit();
+    const user = "{\"role\":\"user\",\"content\":\"Paint it\"}";
+    const first = try h.ask(a, "/api/chat", null, "{\"messages\":[" ++ user ++ "],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"paint\",\"parameters\":{\"type\":\"object\"}}}]}");
+    try t.expect(statusIs(first, 200));
+    const message = (try lines(a, bodyOf(first)))[0].get("message").?;
+    const call = message.get("tool_calls").?.array[0];
+    const func = call.get("function").?.object;
+    try t.expect(call.get("type") == null and func.get("arguments").? == .object);
+    const cases = .{ .{ "", "", 200 }, .{ "function", "", 200 }, .{ "function", "\"{\\\"color\\\":\\\"GREEN\\\"}\"", 200 }, .{ "custom", "{}", 400 }, .{ "function", "123", 400 }, .{ "function", "[1,2]", 400 }, .{ "function", "true", 400 }, .{ "function", "null", 400 } };
+    inline for (cases) |case| {
+        const kind, const args, const code = case;
+        if (kind.len > 0) try call.object.put(a, "type", .{ .string = kind });
+        if (args.len > 0) try func.put(a, "arguments", (try json.parse(a, args)).ok);
+        const link = if (kind.len == 0) "\"tool_name\":\"paint\"" else try std.fmt.allocPrint(a, "\"tool_call_id\":\"{s}\"", .{call.strField("id").?});
+        const body = try std.fmt.allocPrint(a, "{{\"messages\":[{s},{s},{{\"role\":\"tool\",{s},\"content\":\"painted\"}}]}}", .{ user, try json.stringify(a, message, .{ .compact = true }), link });
+        engine.saw_replay.store(false, .release);
+        const reply = try h.ask(a, "/api/chat", null, body);
+        try t.expect(statusIs(reply, code));
+        if (code == 200) try t.expect(engine.saw_replay.load(.acquire)) else try t.expect(std.mem.indexOf(u8, bodyOf(reply), if (std.mem.eql(u8, kind, "custom")) "a tool call type must be function" else "a tool call function must contain name and arguments strings") != null);
     }
 }

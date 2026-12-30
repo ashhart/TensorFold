@@ -41,9 +41,12 @@ pub const metal4 = @import("metal4.zig");
 pub const lbf11 = @import("lbf11.zig");
 pub const turbo_arena = @import("turbo_arena.zig");
 pub const lfm = @import("lfm.zig");
+pub const kv_cache = @import("kv_cache.zig");
+pub const kv_copy = @import("kv_copy.zig");
 pub const kv_snapshot = @import("kv_snapshot.zig");
 pub const vision_ops = @import("vision_ops.zig");
 pub const fitq2_plan = @import("fitq2_plan.zig");
+pub const lane_backend = @import("lane_backend.zig");
 
 test {
     std.testing.refAllDecls(@This());

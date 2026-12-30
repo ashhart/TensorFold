@@ -52,7 +52,6 @@ pub fn Gpu(comptime M: type) type {
             if (!has_clef or g.bf16_moe == null or g.q8 != null or g.loop4hc != null or g.hc_cascade != null)
                 return error.Clef2MetalRequiresBf16;
             try @import("metal_clef.zig").check(g.c);
-            // Match GB10 router and HC reductions independently of the queue.
             if (comptime Bf16 != void) {
                 if (g.bf16 == null and g.backend.device.tensorUnits()) try g.loadBf16();
             }
@@ -63,15 +62,14 @@ pub fn Gpu(comptime M: type) type {
         }
         pub const Metal = M;
         pub const Storage = B;
-        pub const ProjectionKernels = Projection;
+        pub const ProjectionKernels = core.weight_only_metal_adapter(core.weight_only, M);
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
+        pub const HcKernels = Hc;
         pub const kind: @import("native_admission.zig").Backend = .metal;
-        /// Void when the core lacks the UTQ launchers; UTQ packs then refuse at open.
         pub const UtqWeights = Utq;
         pub const has_exl3 = Exl3 != void; // false if core lacks exl3_projection; EXL3 packs then refuse at open
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows
-        /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
         pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
         const SharePtr = if (has_ane) ?*M.ane_share.Share else ?*const struct {};
         const AnePipes = if (has_ane) ?struct { lib: M.Library, pack: M.Pipeline, merge: M.Pipeline } else ?struct {};
@@ -89,7 +87,6 @@ pub fn Gpu(comptime M: type) type {
         share: SharePtr = null,
         ane_pipes: AnePipes = null,
         projection: ?Projection.Kernels = null,
-        /// TF_QWEN4_METAL_PROJECTION=scalar forces main's body; wide loads require small aligned batches.
         projection_body: core.weight_only_wide.Body = .wide,
         packed_wide: bool = false,
         packed_wide_logged: bool = false,
@@ -107,7 +104,6 @@ pub fn Gpu(comptime M: type) type {
         lexical: ?Ple = null,
         loop4hc: ?Loop4Hc = null,
         hc_cascade: ?HcCascade = null,
-        /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
@@ -129,9 +125,7 @@ pub fn Gpu(comptime M: type) type {
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
             const wo_policy = try Projection.readPolicy();
-            const projection_main = (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal"));
-            const projection_wo = @embedFile("../../../kernels/metal/core/weight_only_gemv.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_gemv4.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_sg4.metal");
-            const projection_text = try Projection.scalarSource(a, body, if (wo_policy.any()) projection_main ++ projection_wo else projection_main, false);
+            const projection_text = try Projection.scalarSource(a, body, @import("metal_projection_text.zig").wrapperMetal(wo_policy, metal4), false);
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
@@ -314,7 +308,6 @@ pub fn Gpu(comptime M: type) type {
         pub fn profileNow(_: *Self) f64 {
             return if (comptime @import("builtin").os.tag.isDarwin()) M.clock.seconds() else 0;
         }
-        /// TF_QWEN4_PROFILE only: the open command buffer's GPU seconds, after committing it and waiting.
         pub fn profileCut(g: *Self) !f64 {
             return (g.backend.commands orelse return error.Qwen4CommandSessionMissing).cut();
         }
@@ -341,6 +334,7 @@ pub fn Gpu(comptime M: type) type {
             if (comptime Q8 != void) if (g.q8) |*q8| if (p.format == .bf16) {
                 if (q8.tryEncodeAct(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, 0, 1, true)) return;
             };
+            if (try fast_ops.tryFastMlx4(g, w, x, y)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += core.weight_only.max_rows) {
                 const n = @min(core.weight_only.max_rows, x.rows - from);
@@ -349,6 +343,7 @@ pub fn Gpu(comptime M: type) type {
                 try g.projection.?.encode(try g.encoder(), core.weight_only_wide.forRows(g.projection_body, x.rows), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
         }
+        pub const projectColumns = @import("metal_gpu_columns.zig").Columns(*Self, Bf16, Q8, Exl3, Projection.View).project;
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) (!w0.isUtq() and !w1.isUtq() and (Utq == void or g.utq == null) and try fast_ops.projectPair(g, w0, w1, x, y0, y1)) else false;
         }
@@ -373,6 +368,9 @@ pub fn Gpu(comptime M: type) type {
                 std.log.info("qwen4 metal: packed wide projections (one row, {d} products)", .{matrices.len});
             }
             return true;
+        }
+        pub fn sharedGuSwiglu(g: *Self, gate_m: Model.Matrix, up_m: Model.Matrix, x: Tensor, act: Tensor) !bool {
+            return if (comptime Bf16 != void) fast_ops.sharedGuSwiglu(g, gate_m, up_m, x, act) else false;
         }
         pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
             if (Utq != void) if (g.utq != null) return utq_fused.hcFused(g, hc, h, normed, low, mixed, inject_out, eps);
@@ -554,14 +552,12 @@ pub fn Gpu(comptime M: type) type {
                 try g.note(layer, "self_attn", "parts_output", v[15], x.rows, g.c.heads * @import("metal_attention_source.zig").parts * 256, .f32, 0);
                 try g.note(layer, "self_attn", "parts_stats", v[16], x.rows, g.c.heads * @import("metal_attention_source.zig").parts * 2, .f32, 0);
                 try g.note(layer, "self_attn", "attention", v[17], x.rows, y.width, .bf16, 0);
-                // No selection writes or IDS reads occur in this two-row dense range.
                 var sparse: usize = 0;
                 for (plan.sparse[0..p.rows]) |flag| sparse += @intFromBool(flag != 0);
                 std.debug.print("QWEN4_SELECTION start={d} dense_rows={d} sparse_rows={d}\n", .{ p.start, p.rows - sparse, sparse });
             }
             if (!fuse_gate) try g.outputGate(w.qn.buffer, .{ .buffer = v[17].buffer, .offset = v[17].offset, .rows = x.rows, .width = y.width, .kind = .bf16 }, x, y);
         }
-        /// Attention output gate in hc_pointwise's 128-row launches, as in cuda_gpu.zig; elements read their row.
         pub fn outputGate(g: *Self, qn: M.Buffer, attn: Tensor, x: Tensor, y: Tensor) !void {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {

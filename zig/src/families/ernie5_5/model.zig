@@ -207,11 +207,11 @@ pub const Model = struct {
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
     }
 
-    /// Keep the separate sum for decode and verify. A null z tells both rank backs to read the gathered slots.
-    fn prepareZ(m: *const Model, k: forward.Kernels, n: usize, count: usize) !?u64 {
-        if (n > m.heads()) return null;
+    /// Keep the separate sum for decode and verify; the rank backs of a longer call read the gathered slots.
+    fn prepareZ(m: *const Model, k: forward.Kernels, n: usize, count: usize) !hca_cuda.Mixed {
+        if (n > m.heads()) return .slots;
         try forward.sumZ(k, m.s, m.sb, count);
-        return m.sb.zsum;
+        return .{ .sum = m.sb.zsum };
     }
 
     /// The other rank's i32 words into its slot of `words` (i32 [2][count]): an in-place all-gather; none alone.
@@ -494,7 +494,6 @@ pub const Model = struct {
         const input = m.h + start;
         const output = m.x + start;
         const width = m.store.width();
-        const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         if (li == 0) {
             try forward.mhcBroadcast(k, s, c, wl.hyper[0], m.mixAt(offset), m.e + start, m.res[0] + start * c.hc.streams, input, n);
         } else {
@@ -509,7 +508,7 @@ pub const Model = struct {
                 b.st = h.st;
                 b.pos = m.posv + p0 * 4;
                 b.block_pos = m.posv + state.blocks(p0, n).first * hca_cuda.hca.ratio * 4;
-                const l: forward.Lists = .{ .w = width, .nch = nch };
+                const l: forward.Lists = .{ .w = width, .nch = hca_cuda.hca.chunks(@min(width, hca_cuda.hca.keys(p0 + n - 1))) };
                 if (!m.split) {
                     try forward.hcaAttention(k, s, c, &wl.attention.hca, m.store, b, input, output, p0, n, l);
                 } else split_hca: {

@@ -343,3 +343,13 @@ test "Ling TFQ6 scratch: a 512-row step's rotations and the routed experts' slic
     try t.expectEqual(@as(usize, 4096 * 1280 * 8), sizes[6]);
     try t.expectEqual(@as(usize, 4096 * hidden * 4), sizes[8]);
 }
+
+test "Ling TFQ6 experts: the window kernels take a layer of 2.5-bit experts of their sizes only" {
+    var d: [2]native.ExpertDesc = @splat(std.mem.zeroes(native.ExpertDesc));
+    for (&d) |*x| x.rate_x2 = @splat(5);
+    try t.expect(native.windowed(&d, 4096, 1280));
+    try t.expect(!native.windowed(&d, 2048, 1280));
+    try t.expect(!native.windowed(&d, 4096, 1024));
+    d[1].rate_x2[2] = 6;
+    try t.expect(!native.windowed(&d, 4096, 1280));
+}

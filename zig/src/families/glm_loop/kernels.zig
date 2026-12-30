@@ -100,6 +100,7 @@ pub const Kernels = struct {
     vis_qkv: mtl.Pipeline,
     vis_attn: mtl.Pipeline,
     vis_reorder: mtl.Pipeline,
+    df2_tap: mtl.Pipeline,
     use_nax: bool = false,
     nax_lin_mx: ?mtl.Pipeline = null,
     nax_lin_bf: ?mtl.Pipeline = null,
@@ -144,6 +145,7 @@ pub const Kernels = struct {
         .{ "vis_qkv", "glv_qkv_norm_rope" },
         .{ "vis_attn", "glv_attn_bf16" },
         .{ "vis_reorder", "glv_merge_reorder_bf16" },
+        .{ "df2_tap", "gl_df2_tap" },
     };
 
     pub fn init(device: mtl.Device, lib: mtl.Library) !Kernels {

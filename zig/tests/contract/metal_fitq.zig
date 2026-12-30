@@ -159,4 +159,5 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
         }
         std.debug.print("PASS exact {s}: five repeats, input bytes, guards and host reference\n", .{entry.symbol});
     }
+    try @import("metal_fitq_v2.zig").run(a, device, queue, only);
 }

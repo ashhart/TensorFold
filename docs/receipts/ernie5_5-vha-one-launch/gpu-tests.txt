@@ -1,0 +1,167 @@
+== ernie5_5-decode
+PASS ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048): 12 greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, a pass saved at its mark (1,000) and requests resumed there (cached 1,000, sampled and greedy in prefill steps) draw as fresh ones, and one whose position misses refills from 0, unsplit, on two virtual ranks and on pages; with the lane core's copied drafts in windows of up to 8 rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal "draft": false's, 27 greedy copies accepted; copies of the plain runs' tokens planted wrong in places land in part and roll back (21 and 21 rows landed, greedy and sampled), alone and two streams together, as the plain runs
+== ernie5_5-drafted
+PASS ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's 24 tokens equal its plain run's, four together equal each alone; 23 of 103 drafts accepted, and with copies beside it 60 of 188 (windows landing several rows) equal plain too; on two virtual ranks the same
+== ernie5_5-dspark
+PASS ernie5_5-mixcap: split=false draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=false draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=false nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-mixcap: split=true draft=true nine mixed prompts match full chunks byte for byte
+PASS ernie5_5-dspark: the fixture: a 300-token context through the target's taps { 2, 0, 1 } into the draft's window, a 7-row block through 3 draft layers: drafts { 1362, 1023, 1023, 1023, 1023, 1023, 1023 }, the host's replay of the picks the same; drafts, head rows and the confidence head's chances byte-identical in calls across 128, row by row, under two virtual ranks (whole, and on the vocabulary's halves joined), by turns with another stream and from the window's first row, the chances the float64 sum's byte for byte; a 50-row context and another bonus move the head rows, another bonus row 0's chance
+== ernie5_5-hca-attn
+PASS nonfinite cuda ernie5_5 hca_attn tf_ernie55_hca_chunks and mla tf_mla_merge_sink (one 512-wide key a row, window and compressed rows, fp32 sinks): 68238 non-finite and 95602 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 hca_attn tf_ernie55_hca_chunks and mla tf_mla_merge_sink (one 512-wide key a row, window and compressed rows, fp32 sinks): five runs byte-identical (196608 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca_attn tf_ernie55_hca_chunks and mla tf_mla_merge_sink (one 512-wide key a row, window and compressed rows, fp32 sinks): 6 shapes within the float64 bound (worst 0.774 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca_attn tf_ernie55_hca_chunks and mla tf_mla_merge_sink (one 512-wide key a row, window and compressed rows, fp32 sinks): exact sums at k 64, where fp16 sums would miss by 256x and bf16 by 256x
+FAIL shapes control: ernie5_5 hca attention with every head's sink left out: at 4x0x64 output 0 is 8.750000e-1 where float64 gives 1.807291e-1: 477.58 of its bound
+FAIL shapes control: ernie5_5 hca attention with each sink times the softmax scale: at 4x0x64 output 0 is -4.785156e-1 where float64 gives -5.499472e-2: 958.57 of its bound
+FAIL shapes control: ernie5_5 hca attention over the window's keys alone: at 2x49278x32 output 0 is 6.787109e-2 where float64 gives 7.986689e-1: 101.59 of its bound
+SUMMARY ernie5_5 hca_attn: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 3 controls: 3 red as planted, 0 missed
+== ernie5_5-hca-rows
+SUMMARY ernie5_5-hca-rows bytes=6/6 controls=12/12 timing=6/6 ok=true
+PASS ernie5_5-hca-rows
+== ernie5_5-hca
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_hca_compress (a block's softmax pool, RMSNorm, GPT-J RoPE at its start): 1026 non-finite and 1534 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 hca tf_ernie55_hca_compress (a block's softmax pool, RMSNorm, GPT-J RoPE at its start): five runs byte-identical (4096 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_hca_compress (a block's softmax pool, RMSNorm, GPT-J RoPE at its start): 4 shapes within the float64 bound (worst 0.985 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_hca_compress (a block's softmax pool, RMSNorm, GPT-J RoPE at its start): exact sums at k 128, where fp16 sums would miss by infx and bf16 by 347x
+FAIL shapes control: ernie5_5 hca compress pooling without ape: at 4x3x128 output 0 is -1.046875e0 where float64 gives -1.617746e0: 88.78 of its bound
+FAIL shapes control: ernie5_5 hca compress turned at the block's last position: at 4x3x128 output 448 is 1.157227e-1 where float64 gives 8.346208e-2: 90.38 of its bound
+SUMMARY ernie5_5 hca: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+== ernie5_5-head
+PASS nonfinite cuda ernie5_5 head tf_ernie55_multimax (fp32 logits, in place): 5 non-finite and 1006075 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 head tf_ernie55_multimax (fp32 logits, in place): five runs byte-identical (804864 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 head tf_ernie55_multimax (fp32 logits, in place): 7 shapes within the float64 bound (worst 0.160 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 head tf_ernie55_multimax (fp32 logits, in place): within its bound at k 1; fp16 sums would miss 0x, bf16 621378.4x (five terms a logit: no sum long enough to tell fp32 from half)
+FAIL shapes control: ernie5_5 MultiMax with each term's multiply and add fused: output leaves its signed pointwise interval
+FAIL shapes control: ernie5_5 MultiMax dropping the last term's square: output leaves its signed pointwise interval
+SUMMARY ernie5_5 head: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+== ernie5_5-layer-dsa
+PASS ernie5_5-layer-dsa: 2304 tokens, two passes byte-identical, all finite; the indexer's rows in two halves the same lists; split on two virtual ranks byte-identical in out and seven stages, its control (no all-reduce of z) off in 9419757 outputs; the indexer's control (q unturned) moves 128 of 128 choosing rows' lists; against float64 at the vendor's roundings at 24 rows, 38165 of 98304 bf16 outputs equal, |error| / row RMS mean 2.980e-3 max 2.387e-2, 24 of 24 rows' key lists equal
+== ernie5_5-layer-hca
+PASS ernie5_5-layer-hca: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (no all-reduce of z) off in 1062809 outputs; against float64 at the vendor's roundings 370644 of 1064960 bf16 outputs equal, |error| / row RMS mean 3.321e-3 max 3.241e-2
+== ernie5_5-layer-moe
+PASS ernie5_5-layer-moe: 260 tokens, two passes byte-identical, all finite; split on two virtual ranks (experts by owner, 1313 and 1287 picks; shared expert by columns) byte-identical in out and 17 stages, its controls (no all-reduce, norm before the sum, no router bias) off in 4226491, 4225309, 4247983 outputs; against float64 at the vendor's roundings at 16 rows, 239243 of 262144 bf16 outputs equal, |error| / row RMS mean 3.495e-4 max 2.785e-2, 16 of 16 rows' picks equal
+== ernie5_5-mhc-rows
+PASS ernie5_5-mhc-rows: 6 row counts byte-identical over 2, 3 and 4 ranks, 1 control red at each
+== ernie5_5-mhc
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre (normed rows): 12288 non-finite and 12288 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre (normed rows): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre (normed rows): 3 shapes within the float64 bound (worst 0.912 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre (normed rows): within its bound at k 16384; fp16 sums would miss 128x, bf16 0.5x (pre is 1/2 and the collapse exact under stress, but fp16 squares overflow and bf16's move the output ulps)
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre (post): 12 non-finite and 12 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre (post): five runs byte-identical (96 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre (post): 3 shapes within the float64 bound (worst 0.001 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre (post): within its bound at k 16384; fp16 sums would miss 645682x, bf16 6151.9x (terms are integers at 2^-8: fp16 may hold a partial, so bf16's miss is the one shown)
+FAIL shapes control: ernie5_5 mhc pre with the plain mix RMS, 1 / sqrt(mean + eps): at 6x4x16384 output 8 is 8.578284e-1 where float64 gives 1.334888e0: 2194.21 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre (comb, Sinkhorn): 48 non-finite and 48 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre (comb, Sinkhorn): five runs byte-identical (384 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre (comb, Sinkhorn): 3 shapes within the float64 bound (worst 0.001 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre (comb, Sinkhorn): within its bound at k 16384; fp16 sums would miss 5413525x, bf16 1645.7x (terms are integers at 2^-8: fp16 may hold a partial, so bf16's miss is the one shown)
+FAIL shapes control: ernie5_5 mhc pre with comb's softmax over a column: at 6x16x16384 output 0 is 2.685004e-2 where float64 gives 1.550686e-2: 222.30 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (normed rows): 12288 non-finite and 12288 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (normed rows): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (normed rows): 3 shapes within the float64 bound (worst 0.913 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (normed rows): within its bound at k 16384; fp16 sums would miss 128x, bf16 0.4x (pre is 1/2 and the collapse exact under stress, but fp16 squares overflow and bf16's move the output ulps)
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (post): 12 non-finite and 12 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (post): five runs byte-identical (96 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (post): 3 shapes within the float64 bound (worst 0.001 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (post): within its bound at k 16384; fp16 sums would miss 2373200x, bf16 4178.1x (terms are integers at 2^-8: fp16 may hold a partial, so bf16's miss is the one shown)
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (comb, Sinkhorn): 48 non-finite and 48 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (comb, Sinkhorn): five runs byte-identical (384 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (comb, Sinkhorn): 3 shapes within the float64 bound (worst 0.001 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_mix then tf_ernie55_mhc_pre_mixed (comb, Sinkhorn): within its bound at k 16384; fp16 sums would miss 3578797x, bf16 1349.0x (terms are integers at 2^-8: fp16 may hold a partial, so bf16's miss is the one shown)
+FAIL shapes control: ernie5_5 mhc mix taking row 0's streams for every row: at 6x4096x16384 output 4099 is 1.101563e0 where float64 gives 1.080605e0: 2.36 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_post (the layer output into its 4 streams): 12 non-finite and 81908 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_post (the layer output into its 4 streams): five runs byte-identical (131072 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_post (the layer output into its 4 streams): 3 shapes within the float64 bound (worst 0.996 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_post (the layer output into its 4 streams): exact sums at k 5, where fp16 sums would miss by 16384x and bf16 by 65536x
+FAIL shapes control: ernie5_5 mhc post with comb read transposed: at 4x16384x5 output 0 is -2.500000e0 where float64 gives -3.900770e-1: 1384.32 of its bound
+FAIL shapes control: ernie5_5 mhc post without post on the layer output: at 4x16384x5 output 0 is -1.960938e0 where float64 gives -2.436938e0: 50.00 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_hc_head (the last layer's 4 streams into one row): 12288 non-finite and 12288 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_hc_head (the last layer's 4 streams into one row): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_hc_head (the last layer's 4 streams into one row): 3 shapes within the float64 bound (worst 0.991 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_hc_head (the last layer's 4 streams into one row): within its bound at k 16384; fp16 sums would miss 0x, bf16 0.0x (pre is 1/2 under stress, so the mixes' sums cannot move the output; its 4 collapse terms are exact)
+FAIL shapes control: ernie5_5 hc_head with ERNIE's pre-side mix RMS, 1 / (sqrt(mean) + eps): at 6x4096x16384 output 8192 is 1.296401e-6 where float64 gives 1.084499e-6: 49.95 of its bound
+FAIL shapes control: ernie5_5 hc_head without its scale on the mixes: at 6x4096x16384 output 0 is -4.023438e-1 where float64 gives -3.190823e-1: 54.59 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (normed rows): 12288 non-finite and 12288 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (normed rows): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (normed rows): 3 shapes within the float64 bound (worst 0.948 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (normed rows): within its bound at k 4096; fp16 sums would miss 128x, bf16 0.5x (pre is 1/2 and the collapse exact under stress, but fp16 squares overflow and bf16's move the output ulps)
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (post): 12 non-finite and 12 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (post): five runs byte-identical (96 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (post): 3 shapes within the float64 bound (worst 0.003 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (post): within its bound at k 4096; fp16 sums would miss 654451x, bf16 3255.6x (terms are multiples of 2^-9: fp16 may hold a partial, so bf16's miss is the one shown)
+FAIL shapes control: ernie5_5 mhc broadcast with the mix RMS's mean over 4 x 4096 values: at 6x4x4096 output 0 is 9.482855e-2 where float64 gives 4.510752e-1: 3554.93 of its bound
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (comb, Sinkhorn): 48 non-finite and 48 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (comb, Sinkhorn): five runs byte-identical (384 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (comb, Sinkhorn): 3 shapes within the float64 bound (worst 0.005 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (comb, Sinkhorn): within its bound at k 4096; fp16 sums would miss 392279x, bf16 701.5x (terms are multiples of 2^-9: fp16 may hold a partial, so bf16's miss is the one shown)
+PASS nonfinite cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (e into the 4 streams): 12 non-finite and 98292 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (e into the 4 streams): five runs byte-identical (196608 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 mhc tf_ernie55_mhc_pre_broadcast (e into the 4 streams): 3 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+FAIL shapes control: ernie5_5 mhc broadcast writing stream 0 alone: at 6x16384x4096 output 4096 is -nan where float64 gives 8.476563e-1: nan of its bound
+SUMMARY ernie5_5 mhc: 12 kernels, 12 pass gates 1-4, 0 fail, 0 known findings; 9 controls: 9 red as planted, 0 missed
+== ernie5_5-model
+PASS ernie5_5-model: a folder on 64 experts refused (RouteShape: the router reads the release's 512)
+PASS ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on 10 experts, 480 and 480 slots by owner), vocab 2048, decisive: a 2400-token prompt and 16 greedy draws (16 distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first 6 taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages, and for 300 positions on rings that wide; at 1,024 rows a call whole, in chunks and resumed from a state kept at 256, and a kept state's bytes the same at both sizes at 1,281 and 2400 positions; least top-1 margin 1.787e-1
+== ernie5_5-moe-own
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): the stated rule holds: the host's slots: an expert in [first, first + count) as its id minus first and its weight's bits, else -1 and 0
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): five runs byte-identical (512 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_own (a range's experts as ids from 0, else -1; their weights, else 0): 9 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+FAIL shapes control: ernie5_5 range slots taking the range's end in: at 80x512x0: pair 3 (expert 256) is 256, the host's -1
+FAIL shapes control: ernie5_5 range slots keeping the experts' own ids: at 80x512x256: pair 1 (expert 256) is 256, the host's 0
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): the stated rule holds: moe_glue tf_moe_combine's bytes over y zeroed at the others' slots: NaN and infinities in y and weights
+PASS repeat cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): five runs byte-identical (8192 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): 11 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 moe tf_ernie55_moe_combine (a rank's fp32 partial, y read at its slots only): exact sums at k 10, where fp16 sums would miss by infx and bf16 by 83886080x
+FAIL shapes control: ernie5_5 rank partial reading y at every slot: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 0
+FAIL shapes control: ernie5_5 rank partial leaving the others' slots' fma out: at 1x2048x10 its bytes differ from tf_moe_combine's from byte 3
+SUMMARY ernie5_5 moe_own: 2 kernels, 2 pass gates 1-4, 0 fail, 0 known findings; 4 controls: 4 red as planted, 0 missed
+== ernie5_5-moe-rows
+PASS ernie5_5-moe-rows: MoE and dense, 8 row counts byte-identical, 3 controls red at each
+== ernie5_5-moe
+PASS nonfinite cuda ernie5_5 moe tf_ernie55_route (two sigmoid scores, top 10 of 512 by score + bias, scaled weights): the stated rule holds: picks by fp32 sigmoid(l0) + sigmoid(l1) + bias, ties to the lower id, a NaN never picked, ids ascending; weights the score's
+PASS repeat cuda ernie5_5 moe tf_ernie55_route (two sigmoid scores, top 10 of 512 by score + bias, scaled weights): five runs byte-identical (1280 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 moe tf_ernie55_route (two sigmoid scores, top 10 of 512 by score + bias, scaled weights): 3 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+FAIL shapes control: ernie5_5 route scoring one sigmoid of the two logits summed: at 16x512x10: row 0: expert 170 ranks 1.55702725, unpicked expert 31 1.95733346
+FAIL shapes control: ernie5_5 route weighing by score + bias: at 16x512x10: row 0 slot 0: weight 0.13486953 where float64 gives 0.13309110
+SUMMARY ernie5_5 moe: 1 kernels, 1 pass gates 1-4, 0 fail, 0 known findings; 2 controls: 2 red as planted, 0 missed
+== ernie5_5-taps
+PASS ernie5_5-taps: layers [2, 0, 1] tapped over a 600-token prompt: the last row's logits byte-identical to the untapped model's; layer 2's taps equal its streams averaged on the host (2320491 of 2457600 values differ from stream 0 alone); every row byte-identical whole, in calls across 128 and a block's end, row by row, on two virtual ranks and on shuffled pool pages; a window's rows fed again after a rollback to 3 tap as before; other taps refused
+== ernie5_5-vha
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha (a token's 64 heads mixed at rank 16, o + V (U^T o) in fp32, one rounding): 192 non-finite and 163648 finite outputs match the float64 classes
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha (a token's 64 heads mixed at rank 16, o + V (U^T o) in fp32, one rounding): five runs byte-identical (65536 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha (a token's 64 heads mixed at rank 16, o + V (U^T o) in fp32, one rounding): 8 shapes within the float64 bound (worst 0.990 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha (a token's 64 heads mixed at rank 16, o + V (U^T o) in fp32, one rounding): exact sums at k 64, where fp16 sums would miss by infx and bf16 by 157x
+FAIL shapes control: ernie5_5 vha without o, the identity of I + V U^T: at 1x512x64 output 0 is -4.609375e-1 where float64 gives -8.837724e-2: 940.80 of its bound
+FAIL shapes control: ernie5_5 vha reading U and V rank-major: at 1x512x64 output 0 is 1.093750e0 where float64 gives 9.664896e-1: 33.46 of its bound
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between): the stated rule holds: tf_ernie55_vha's bytes, non-finite outputs included
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between): five runs byte-identical (65536 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between): 8 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha_z_part and tf_ernie55_vha_out_part (two ranks of 32 heads, z summed between): exact sums at k 64, where fp16 sums would miss by infx and bf16 by 157x
+FAIL shapes control: ernie5_5 vha at two ranks without the all-reduce, each rank's outputs from its own z: at 1x512x64 its bytes differ from tf_ernie55_vha's from byte 0
+FAIL shapes control: ernie5_5 vha at two ranks split at head 16, not 32: at 1x512x64 its bytes differ from tf_ernie55_vha's from byte 12538
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha_halves (both halves of the heads over the same rows, in place): the stated rule holds: tf_ernie55_vha's bytes, non-finite outputs included
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha_halves (both halves of the heads over the same rows, in place): five runs byte-identical (589824 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha_halves (both halves of the heads over the same rows, in place): 7 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha_halves (both halves of the heads over the same rows, in place): exact sums at k 64, where fp16 sums would miss by infx and bf16 by 157x
+FAIL shapes control: ernie5_5 tf_ernie55_vha_halves with the halves swapped: at 9x512x64 its bytes differ from tf_ernie55_vha's from byte 0
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha_halves_back (the same, then the rope's dims turned back): the stated rule holds: tf_ernie55_vha's bytes, non-finite outputs included
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha_halves_back (the same, then the rope's dims turned back): five runs byte-identical (589824 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha_halves_back (the same, then the rope's dims turned back): 2 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 4 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha_halves_back (the same, then the rope's dims turned back): exact sums at k 64, where fp16 sums would miss by infx and bf16 by 110x
+FAIL shapes control: ernie5_5 tf_ernie55_vha_halves_back turning at the next row's position: at 9x512x64 its bytes differ from tf_ernie55_vha + tf_ernie55_inv_rope's from byte 896
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha_gathered: the stated rule holds: the original launches' bytes, including non-finite outputs
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha_gathered: five runs byte-identical (294912 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha_gathered: 6 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha_gathered: exact sums at k 32, where fp16 sums would miss by infx and bf16 by 253x
+FAIL shapes control: ernie5_5 tf_ernie55_vha_gathered using rank zero alone: at 9x512x32 its bytes differ from sumZ + vha_out_part's from byte 2
+PASS nonfinite cuda ernie5_5 hca tf_ernie55_vha_gathered_back: the stated rule holds: the original launches' bytes, including non-finite outputs
+PASS repeat cuda ernie5_5 hca tf_ernie55_vha_gathered_back: five runs byte-identical (294912 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda ernie5_5 hca tf_ernie55_vha_gathered_back: 3 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums cuda ernie5_5 hca tf_ernie55_vha_gathered_back: exact sums at k 32, where fp16 sums would miss by infx and bf16 by 126x
+FAIL shapes control: ernie5_5 tf_ernie55_vha_gathered_back turning before rounding: at 9x512x32 its bytes differ from sumZ + vha_out_part + inv_rope_heads's from byte 912
+SUMMARY ernie5_5 vha: 6 kernels, 6 pass gates 1-4, 0 fail, 0 known findings; 8 controls: 8 red as planted, 0 missed
+== ernie5_5-window
+PASS ernie5_5-window: layers [128, 128, -2], MoE in layers 1 and 2, vocab 2048, decisive: windows of 1 to 8 rows in one call give each row's logits as fed a row at a time, and a full window rolled back to 3 rows then another window gives the logits of the stream fed without its rejected rows, byte for byte; the rejected rows straddle a block's end and the window's edge, the HCA rings' wrap, a pool page's end and DSA's first choosing row, the second window ends at the stream's last position; a stream saved at 127, 128, 383, 384, 511, 512, 2,175 or 2,176 positions and restored into a new one opened for its positions (its rings as wide as those below 383) takes the same window; unsplit, on two virtual ranks and on shuffled pool pages; control: the rejected rows left in place differ

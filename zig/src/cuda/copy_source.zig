@@ -349,6 +349,7 @@ pub fn admit(d: *const Driver) @import("driver.zig").Error!void {
 
 /// Reusable pinned storage. take waits before mutation; close waits before release; deinit quarantines on failure.
 pub const Stage = struct {
+    pub const minimum_capacity = 4096;
     // Compatibility hint only: custody storage always uses the durable core allocator.
     gpa: std.mem.Allocator = std.heap.page_allocator,
     buf: ?memory.HostBuffer = null,
@@ -400,7 +401,7 @@ pub const Stage = struct {
                 s.holder.?.charge -= len;
             }
             s.buf = null;
-            const len = @max(bytes, 4096);
+            const len = @max(bytes, minimum_capacity);
             try budget.acquire(len, 0);
             errdefer budget.release(len, 0);
             s.buf = try memory.HostBuffer.alloc(d, len);

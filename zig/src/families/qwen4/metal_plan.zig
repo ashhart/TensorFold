@@ -16,17 +16,19 @@ const Storage = struct {
         return n;
     }
 };
+const UtqMetal = @import("metal_utq_weights.zig").Sizing(@import("core").utq_metal_layout, @import("core").utq);
 pub const Inventory = struct {
     weights: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
     tfp6: bool = false,
     exl3: bool = false,
     utq: bool = false,
+    utq_k_max: usize = 0,
     pub fn at(i: Inventory, c: *const cfg.Config, rows: usize) !u64 {
         const extra: u64 = if (i.tfp6)
             tfp6.scratchBytes(rows)
         else if (i.utq)
-            try @import("utq_serve.zig").scratchBytes(c, rows)
+            try UtqMetal.scratchBytesForK(c, i.utq_k_max, rows)
         else if (i.exl3)
             try @import("metal_exl3_nax.zig").scratchBytes(c, rows)
         else
@@ -42,6 +44,8 @@ pub const Options = struct {
     metal4: bool = false,
     /// TF_QWEN4_TFP6_PREFILL_ROWS: 0, or any value without Metal 4, keeps TFP6 prompt passes at 16 rows.
     tfp6_prefill_rows: usize = 0,
+    /// TF_QWEN4_WIDE_PROMPT: where Metal 4's kernels are off, TFP6 packs read prompts 128 tokens a pass.
+    wide_prompt: bool = false,
 };
 pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, cache: u64, draw: u64 };
 
@@ -54,11 +58,18 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     var reader = try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
     const uses_bf16_moe = !uses_tfp6 and !uses_exl3 and !uses_utq and @import("metal_bf16_moe.zig").matches(&reader, c);
+    var utq_k_max: usize = 0;
     const experts = if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
-    else if (uses_utq)
-        try @import("utq_serve.zig").gpuBytes(a, io, dir, c, 0, p)
-    else if (uses_exl3)
+    else if (uses_utq) blk: {
+        if (comptime !Storage.supports_utq) return p.reject("UTQ backend unavailable");
+        const serve = @import("utq_serve.zig");
+        try serve.verifyOpen(a, io, dir, c, p);
+        var cp = serve.openPlan(a, io, dir, c) catch return p.reject("UTQ checkpoint plan failed");
+        defer cp.deinit();
+        utq_k_max = try UtqMetal.maxDenseK(&cp);
+        break :blk try UtqMetal.planBytes(a, io, dir, &cp, c, 0);
+    } else if (uses_exl3)
         try @import("metal_exl3_nax.zig").bytes(&reader, c, 0, p) - try @import("metal_exl3_nax.zig").scratchBytes(c, 0)
     else if (uses_bf16_moe)
         try @import("metal_bf16_moe.zig").bytes(&reader, c, p)
@@ -66,7 +77,7 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
         try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
     const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
-    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .utq = uses_utq, .embedding = embedding };
+    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .utq = uses_utq, .utq_k_max = utq_k_max, .embedding = embedding };
 }
 
 pub fn room(working_set: u64, allocated: u64, reserve: u64) !u64 {
@@ -101,9 +112,8 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
         const cap_floor: usize = if (capacity > 262144) 2 else 0;
         const room_floor: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
         const pw_start: usize = if (!wide_prefill) 6 else @max(cap_floor, room_floor);
-        const tfp6_pw = [_]usize{ o.tfp6_prefill_rows, 16 };
-        // pre-M5 Metal keeps every prompt pass at the 16-row state window (975-M1)
-        const tfp6_wide = tfp6_override;
+        const tfp6_pw = [_]usize{ if (tfp6_override) o.tfp6_prefill_rows else 128, 16 };
+        const tfp6_wide = tfp6_override or (o.wide_prompt and i.tfp6 and !o.metal4);
         for (if (tfp6_wide) tfp6_pw[0..] else all_pw[pw_start..]) |pw| {
             const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
             const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {
@@ -156,6 +166,6 @@ pub fn fitHint(a: std.mem.Allocator, io: std.Io, o: anytype, c: *const cfg.Confi
     var ignored: cfg.Problem = .{};
     const i = inventory(a, io, o.dir, c, &ignored) catch return;
     const tfp6_rows: usize = if (i.tfp6) @import("tfp6_prefill_rows.zig").read() catch 0 else 0;
-    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .metal4 = admission.requiresMetal4Exl3(c), .tfp6_prefill_rows = tfp6_rows }, available) catch return;
+    const text = hint(&problem.fit_hint, c, i, .{ .context = o.context, .lanes = o.lanes, .lanes_fixed = o.lanes_fixed, .prompt_cache_gib = o.prompt_cache_gib, .metal4 = admission.requiresMetal4Exl3(c), .tfp6_prefill_rows = tfp6_rows, .wide_prompt = admission.widePrompt() catch false }, available) catch return;
     problem.fit_hint_len = text.len;
 }

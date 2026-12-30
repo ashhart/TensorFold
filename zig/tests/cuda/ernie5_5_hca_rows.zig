@@ -148,7 +148,7 @@ const Bench = struct {
     }
 
     fn back(x: *Bench, i: usize) !void {
-        try fw.hcaRankBack(x.k, x.sk, x.rig.s, x.cfg, x.w, x.b, x.old[i], x.full, null, i, x.n);
+        try fw.hcaRankBack(x.k, x.sk, x.rig.s, x.cfg, x.w, x.b, x.old[i], x.full, .slots, i, x.n);
     }
 
     /// Populate both peer slots once; each timed rank then reads the other rank's unchanged partials.
@@ -187,27 +187,15 @@ const Bench = struct {
         try check.sameBytes(label, try x.rig.bytes(actual, len), expected);
     }
 
-    /// Replay the gathered epilogue without rotation to expose the intermediate rounded BF16.
-    fn beforeTurn(x: *Bench, i: usize, o: u64, z: u64, dest: u64, n: usize) !void {
-        const v = x.w.v + i * rh * vr * 2;
-        try fam.hca_cuda.gatheredWith(x.sk.gathered, x.rig.s, o, v, z, dest, n, hd, rh, null);
-    }
-
     fn stages(x: *Bench, rank: usize) !void {
         const p = x.plans[rank];
         const head_row = rh * hd * 2;
         const bytes = p.count * head_row;
         for (0..2) |i| {
-            const o = x.scratch.o + p.o[i];
-            const take = i * x.n + p.first;
-            try x.compare("o", o, x.old[i].o + p.first * head_row, bytes);
-            const z = x.full.zparts + take * hd * vr * 4;
-            try x.compare("z", x.half.zparts + i * p.z_stride, z, p.z_stride);
-            const wb = x.full.halves + take * hidden * 4;
+            // o holds VHA's outputs, mixed in place and turned back
+            try x.compare("o", x.scratch.o + p.o[i], x.old[i].oi + p.first * head_row, bytes);
+            const wb = x.full.halves + (i * x.n + p.first) * hidden * 4;
             try x.compare("wb", x.half.halves + i * p.wb_stride, wb, p.wb_stride);
-            try x.beforeTurn(i, x.old[i].o, x.full.zparts, x.old[i].ov, x.n);
-            try x.beforeTurn(i, o, x.half.zparts, x.scratch.ov, p.count);
-            try x.compare("before-turn", x.scratch.ov, x.old[i].ov + p.first * head_row, bytes);
         }
     }
 

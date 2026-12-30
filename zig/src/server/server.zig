@@ -10,7 +10,6 @@ const request_guard = @import("request_guard.zig");
 const metrics = @import("metrics.zig");
 const model_text = @import("model_text.zig");
 const reply_text = @import("reply_text.zig");
-const recipient_reply = @import("recipient_reply.zig");
 const http_conn = @import("http_conn.zig");
 const admission = @import("http_admission.zig");
 const listener_mod = @import("listener.zig");
@@ -34,7 +33,6 @@ pub const CompactAt = @import("server_config.zig").CompactAt;
 pub const Identity = @import("identity.zig").Identity;
 /// The most a kept-alive connection's arena keeps between requests; a longer request's memory goes back.
 pub const connection_arena_limit: usize = 1 << 20;
-
 pub const Config = @import("server_config.zig").Config;
 /// --name-priority: background by default when the id the request names is configured (openai.replyModel parity).
 pub fn namedBackground(config: Config, f: Value) bool {
@@ -111,6 +109,7 @@ pub const Server = struct {
     media_jobs: @import("media_job_service.zig").Service = .{},
     workspace: ?*@import("workspace.zig").Service = null,
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
+    cache_handle_key: @import("ids.zig").Key,
     next_id: std.atomic.Value(u64) = .init(1),
     /// #2349: handover scopes this server made or imported, by id and token digest.
     handovers: @import("handover.zig").Registry = .{},
@@ -134,6 +133,7 @@ pub const Server = struct {
     preparing: std.atomic.Value(i64) = .init(0),
     prompt_memo: @import("prompt_memo.zig").Memo = .{ .gpa = undefined, .enabled = false }, // init turns it on
     speech_inflight: std.atomic.Value(u32) = .init(0),
+    touch_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,
     /// Structured output's compiler, opened by the first structured request (Python's grammar.compiler).
     grammars: ?*api.grammar.Compiler = null,
@@ -181,13 +181,24 @@ pub const Server = struct {
         return if (srv.info.pictures) srv.config.vision_limits.bodyLimit(base) else base; // System One only
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
+        return initWithCacheKey(gpa, io, engine, text, config, keys, null);
+    }
+
+    /// Keeps startup off the scripted request entropy source in fixed-key tests.
+    pub fn initForTest(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store, cache_key: @import("ids.zig").Key) !*Server {
+        if (!@import("builtin").is_test) @compileError("initForTest is test-only");
+        return initWithCacheKey(gpa, io, engine, text, config, keys, cache_key);
+    }
+
+    fn initWithCacheKey(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store, cache_key: ?@import("ids.zig").Key) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         try @import("video_jobs.zig").validateLimits(config); // before a key is taken or a server is allocated
         const tool_ids = if (config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
+        const cache_handle_key = cache_key orelse try @import("ids.zig").Key.random(io);
         var slide = try slide_graph.Graph.open(gpa, io, config.slide_graph);
         errdefer slide.deinit();
         const srv = try gpa.create(Server);
-        srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
+        srv.* = .{ .tool_ids = tool_ids, .cache_handle_key = cache_handle_key, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = slide, .teacher = .init(gpa), .prompt_memo = .{ .gpa = gpa } };
         slide = .{ .gpa = gpa, .io = io, .path = null, .arena = .init(gpa), .model_arena = .init(gpa) }; // moved to srv
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
@@ -215,42 +226,7 @@ pub const Server = struct {
                 break :blk null;
             };
         };
-        const a = srv.arena.allocator();
-        srv.eos = try a.dupe(u32, text.eosIds());
-        if (text.tokenId(reply_text.channel_markers.close) != null) srv.markers = reply_text.channel_markers;
-        const minimax = text.tokenId(reply_text.mm_markers.close) != null;
-        const mistral_think = text.tokenId(reply_text.mistral_markers.close) != null;
-        if (minimax) srv.markers = reply_text.mm_markers else if (mistral_think) srv.markers = reply_text.mistral_markers else if (srv.info.reasoning_optional and std.mem.eql(u8, srv.markers.close, reply_text.think_markers.close)) srv.markers.optional = true;
-        srv.close_id = text.tokenId(srv.markers.close);
-        srv.think_open_id = text.tokenId(reply_text.openMarker(srv.markers));
-        srv.recipients = recipient_reply.detect(text);
-        const source = text.templateSource();
-        srv.effort_levels = try fields.effortLevels(a, source);
-        if (srv.recipients and srv.effort_levels.len > 0) srv.off_effort = fields.coerceEffort("minimal", srv.effort_levels);
-        // Inkling 2's template has no enable_thinking: its off is reasoning_effort "none" (effort level 0)
-        if (@import("chat_inkling2.zig").enabled(srv)) srv.off_effort = "none";
-        // MiniMax-M3's template decides on its own; thinking off closes the block in the prompt (prompt.zig)
-        srv.thinking_switch = minimax or std.mem.indexOf(u8, source, "enable_thinking") != null or
-            std.mem.indexOf(u8, source, "thinking_mode") != null;
-        srv.late_system = try lateSystem(a, text);
-        srv.needs_user_after_tool = needsUserAfterTool(source);
-        if (srv.info.vision != null) {
-            const template_images = templateImages(srv);
-            if (!template_images) log.line("warning: --vision: the chat template writes no image placeholder for an image part, so image requests will fail; serve with --chat-template naming a template that has an image path", .{});
-        }
-        try @import("tool_think.zig").setClose(srv, a, @import("chat_inkling2.zig").enabled(srv));
-        // the header a memory prompt strips, encoded only where the engine serves learning
-        if (srv.info.folded_memory) srv.empty_system_prefix = text.encode(a, "<|im_start|>system\n<|im_end|>\n", false) catch &.{};
-        srv.info.thinking_applicable = srv.close_id != null;
-        srv.info.thinking_switch = try @import("prompt.zig").thinkingSwitch(srv);
-        if (srv.info.prefill_step > 0) {
-            srv.chunks = try chunk_plan.markers(srv, a, srv.info.prefill_step);
-            srv.chunks.min_chunk = srv.info.prefill_min_chunk;
-            srv.chunks.anchor = srv.info.prefill_anchor;
-            var step: [32]u8 = undefined;
-            log.line("prompt chunks of up to {s} tokens, cut at replies {d}+ tokens apart", .{ live.commas(&step, srv.info.prefill_step), srv.chunks.min_chunk });
-        }
-        if (srv.info.folded_memory) srv.inflight.start(gpa, io, srv);
+        try @import("server_template.zig").finish(srv, gpa, io, text);
         return srv;
     }
     pub fn stopKeepalive(srv: *Server) void {
@@ -559,26 +535,6 @@ fn number(v: ?Value) ?f64 {
 fn seedBits(v: Value) u64 {
     if (v != .int) return 0;
     if (std.fmt.parseInt(i128, v.int, 10)) |n| return @truncate(@as(u128, @bitCast(n))) else |_| return 0;
-}
-
-const lateSystem = @import("late_system.zig").lateSystem;
-
-/// With image input: whether a user turn holding an image part renders an image placeholder (else a startup warning).
-fn templateImages(srv: *Server) bool {
-    const v = srv.info.vision orelse return true;
-    var arena: std.heap.ArenaAllocator = .init(srv.gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var cx: errors.Cx = .{ .a = a };
-    const probe = (json.parse(a, "[{\"role\": \"user\", \"content\": [{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AA==\"}}, {\"type\": \"text\", \"text\": \"x\"}]}]") catch return true).ok;
-    const ids = @import("prompt.zig").renderIds(srv, &cx, probe, &.{}, false, null, true) catch return true; // a render failure is the request's to report
-    for (ids) |t| if (t == v.image_token) return true;
-    return false;
-}
-
-/// Templates requiring a user query gain a user turn after trailing tool results replace their last user turn.
-fn needsUserAfterTool(source: []const u8) bool {
-    return std.mem.indexOf(u8, source, "No user query found") != null;
 }
 
 test {

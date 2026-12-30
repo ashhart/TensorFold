@@ -115,7 +115,7 @@ const Pieces = struct {
 };
 
 /// A prompt's way to its first token; joined: its first round draws it, tail: the target runs the tail row anyway.
-const Path = enum { whole, pieces, cached, joined, tail };
+const Path = enum { whole, pieces, cached, stepped, timed, joined, tail };
 
 /// What the prompt pass left: the slot's KV rows and taps, the drafter's rings, and the lanes' state for the stream.
 const Seen = struct {
@@ -158,14 +158,23 @@ fn probe(cs: Case, path: Path, masked: bool) !Seen {
     var p: Pieces = .{ .t = t, .pass = d.pass(), .cached = if (path == .cached) 4 else 0, .ran_tail = path == .tail };
     var c = try servedCosts(gpa);
     defer c.deinit(gpa);
-    const x = try ln.Lanes.init(gpa, if (path == .whole) t.target() else p.target(), d.pass(), c, .{ .shape = d.shape, .slots = 1 });
+    const inner = if (path == .whole) t.target() else p.target();
+    var phases: @import("../phases.zig").Phases = .{ .mode = .wall, .t0 = 0 };
+    var timed: @import("../phases_timed.zig").TimedTarget = .{ .inner = inner, .p = &phases, .gpa = gpa, .io = std.testing.io };
+    const steps = path == .stepped or path == .timed;
+    const x = try ln.Lanes.init(gpa, if (path == .timed) timed.target() else inner, d.pass(), c, .{ .shape = d.shape, .slots = 1, .steps = steps });
     defer x.deinit();
     var g: Steps = .{ .length = cs.length, .r = cs.r };
     var k: grammar.Constraint = .init(g.rules(), Steps.words, null);
     var s = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = cs.prompt, .max_new = cs.length + 8, .sampling = cs.sampling, .grammar = if (masked) &k else null });
     defer s.deinit(gpa);
     const b = x.backend();
-    if (path == .whole) try b.prefill(&s) else {
+    if (path == .whole) {
+        try b.prefill(&s);
+    } else if (steps) {
+        const step = b.vtable.prefill_step.?;
+        for (1..s.prompt_len + 1) |at| try std.testing.expectEqual(at == s.prompt_len, try step(b.ptr, &s, 1));
+    } else {
         const begun = try b.vtable.begin.?(b.ptr, &s);
         try std.testing.expectEqual(p.cached, begun.cached);
         const n: u64 = s.prompt_len - 1;
@@ -249,12 +258,12 @@ test "first_masked: a pick the pass drew without its bits is refused (error.Firs
     b.release(&s);
 }
 
-test "first_masked: the pass's pick under the first bits, whole, in pieces, cached or tail-run; KV and drafter unchanged" {
+test "first_masked: the pass's pick under the first bits, whole, in pieces, cached, stepped (with and without timers) or tail-run; KV and drafter unchanged" {
     for ([_][]const u32{ &p1, &p2, &p3 }) |prompt| for ([_]?lanes.Sampling{ null, warm }) |smp| {
         const cs = try refusing(prompt, smp);
         const want = try gt.serial(cs);
         defer gpa.free(want);
-        for ([_]Path{ .whole, .pieces, .cached, .tail }) |path| {
+        for ([_]Path{ .whole, .pieces, .cached, .stepped, .timed, .tail }) |path| {
             const masked = try probe(cs, path, true);
             defer masked.deinit();
             const plain = try probe(cs, path, false);

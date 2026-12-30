@@ -1,6 +1,8 @@
-//! The Metal device gate's core: the shader-free host surface plus EXL3 projections, as served Metal has.
+//! The Metal device gates' core: the shader-free host surface plus served Metal's EXL3 and TFQ loaders.
 const h = @import("qwen4_core_host.zig");
 pub const exl3_projection = @import("src/core/exl3_projection.zig");
+pub const tfq5_metal = @import("src/core/tfq5_metal.zig");
+pub const tfq5_store = @import("src/core/tfq5_metal_store.zig");
 pub const safetensors = h.safetensors;
 pub const checkpoint = h.checkpoint;
 pub const Checkpoint = h.Checkpoint;
@@ -46,6 +48,7 @@ pub const draft_metadata = h.draft_metadata;
 pub const joint_schema = h.joint_schema;
 pub const utq = h.utq;
 pub const utq_metal = @import("src/metal/utq/utq.zig");
+pub const utq_metal_layout = h.utq_metal_layout;
 comptime { // every host core decl must be re-exported here, or the device gate builds a different family
     for (@typeInfo(h).@"struct".decl_names) |name| if (!@hasDecl(@This(), name)) @compileError("qwen4_core_device.zig lacks host core decl " ++ name);
 }

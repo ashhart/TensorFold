@@ -32,7 +32,11 @@ pub fn bounded(e: anytype, p: anytype, extra: usize) !Prepared {
     rows[0] = p.stream.pending.?;
     @memcpy(rows[1..], if (history.len != 0) history else p.tokens);
     const grows = p.stream.drafts and p.kind != .forced and e.alone;
-    const room = if (grows) @max(rows.len, e.cfg.family_width) else 1 + p.tokens.len + extra;
+    const room = if (grows) blk: {
+        // The walk uses this limit only to append grammar drafts, not to cut planned rows.
+        const limit: usize = @intCast(@max(1, p.stream.draftRoom()));
+        break :blk @min(@max(rows.len, e.cfg.family_width), limit);
+    } else 1 + p.tokens.len + extra;
     const row_parents = try accept.rowParents(a, rows.len, p.parents);
     return .{ .constraint = p.stream.grammar.?, .rows = rows, .parents = row_parents, .room = room, .history = history.len > 0, .forced = p.kind == .forced };
 }

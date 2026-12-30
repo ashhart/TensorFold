@@ -78,6 +78,8 @@ pub fn main(init: std.process.Init) !void {
     var vis_gh: u32 = 0;
     var vis_gw: u32 = 0;
     var vis_ref: ?[]const u8 = null;
+    var df2_oracle: ?[]const u8 = null;
+    var df2_bench: ?[]const u8 = null;
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--ids") and i + 1 < args.len) {
@@ -125,7 +127,20 @@ pub fn main(init: std.process.Init) !void {
             vis_gw = try std.fmt.parseInt(u32, args[i + 3], 10);
             vis_ref = args[i + 4];
             i += 4;
+        } else if (std.mem.eql(u8, args[i], "--dflash2-oracle")) {
+            df2_oracle = dir;
+        } else if (std.mem.eql(u8, args[i], "--dflash2-bench")) {
+            df2_bench = dir;
         }
+    }
+
+    if (df2_oracle) |odir| {
+        try runDflash2Oracle(gpa, io, odir);
+        return;
+    }
+    if (df2_bench) |bdir| {
+        try runDflash2Bench(gpa, io, bdir);
+        return;
     }
 
     const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
@@ -368,5 +383,194 @@ pub fn main(init: std.process.Init) !void {
     }
     if (model.experts.lru) |l| {
         std.debug.print("lru hits={d} misses={d} streamed_bytes={d}\n", .{ l.hits, l.misses, model.experts.bytes_streamed });
+    }
+}
+
+fn runDflash2Oracle(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
+    const readFile = struct {
+        fn f(a: std.mem.Allocator, io_ctx: std.Io, d: []const u8, name: []const u8) ![]u8 {
+            const p = try std.fs.path.join(a, &.{ d, name });
+            defer a.free(p);
+            return std.Io.Dir.cwd().readFileAlloc(io_ctx, p, a, .limited(256 << 20));
+        }
+    }.f;
+    const meta_raw = try readFile(gpa, io, dir, "oracle_meta.json");
+    defer gpa.free(meta_raw);
+    var doc = try std.json.parseFromSlice(std.json.Value, gpa, meta_raw, .{});
+    defer doc.deinit();
+    const mo = doc.value.object;
+    const hidden: u32 = @intCast(mo.get("hidden").?.integer);
+    const vocab: u32 = @intCast(mo.get("vocab").?.integer);
+    const ctx_len: u32 = @intCast(mo.get("ctx_len").?.integer);
+    const anchor_tok: u32 = @intCast(mo.get("anchor_tok").?.integer);
+    const exp_drafts_v = mo.get("expected_drafts").?.array.items;
+
+    const target_cfg = gl.config.Config{ .hidden = hidden, .vocab = vocab };
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = device.queue4() catch try device.queue();
+    defer queue.deinit();
+    const lib = try mtl.Library.fromBytes(device, metallib_mod.bytes);
+    defer lib.deinit();
+    var k = try gl.kernels.Kernels.init(device, lib);
+    defer k.deinit();
+    var pipes = try gl.dflash2_kernels.Pipelines.load(device, lib);
+    defer pipes.deinit();
+
+    var loaded = try gl.dflash2_weights.load(gpa, io, device, &target_cfg, dir);
+    defer loaded.deinit();
+    const c = &loaded.config;
+    const max_ctx: u32 = ctx_len + c.block + 64;
+    var sc = try gl.dflash2_forward.Scratch.init(device, c, max_ctx);
+    defer sc.deinit();
+
+    const loadBuf = struct {
+        fn f(dev: mtl.Device, raw: []const u8) !mtl.Buffer {
+            const b = try dev.buffer(@max(raw.len, 256), mtl.ResourceOptions.shared);
+            @memcpy(b.contents()[0..raw.len], raw);
+            return b;
+        }
+    }.f;
+    const emb_raw = try readFile(gpa, io, dir, "embed.bin");
+    defer gpa.free(emb_raw);
+    const lmh_raw = try readFile(gpa, io, dir, "lm_head.bin");
+    defer gpa.free(lmh_raw);
+    const taps_raw = try readFile(gpa, io, dir, "taps.bin");
+    defer gpa.free(taps_raw);
+    const ref_logits_raw = try readFile(gpa, io, dir, "ref_logits.bin");
+    defer gpa.free(ref_logits_raw);
+    const ref_logits: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, ref_logits_raw));
+
+    const emb_buf = try loadBuf(device, emb_raw);
+    defer emb_buf.deinit();
+    const lmh_buf = try loadBuf(device, lmh_raw);
+    defer lmh_buf.deinit();
+    const taps_buf = try loadBuf(device, taps_raw);
+    defer taps_buf.deinit();
+
+    for ([_]bool{ false, true }) |allow_nax| {
+        if (allow_nax and pipes.nax_lin_bf16 == null) continue;
+        var lane: gl.dflash2_forward.Lane = .{};
+        defer lane.deinit();
+        try lane.makeRings(device, c, max_ctx);
+        const ctx = gl.dflash2_forward.RunCtx{
+            .k = &k,
+            .embed = .{ .buf = emb_buf },
+            .lm_head = .{ .buf = lmh_buf },
+            .config = c,
+            .weights = &loaded.weights,
+            .inv_freq = loaded.inv_freq_buf,
+            .pipes = &pipes,
+            .scratch = &sc,
+            .max_ctx = max_ctx,
+            .allow_nax = allow_nax,
+        };
+        const cb = queue.commandBufferUnretained();
+        const enc = cb.compute(.serial);
+        try gl.dflash2_forward.encodeRound(ctx, enc, &lane, .{ .taps = .{ .buf = taps_buf }, .start = 0, .rows = ctx_len }, anchor_tok, ctx_len, 1.0);
+        enc.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure() != null) return error.GlmLoopGpuFailed;
+
+        const slots: usize = c.depth();
+        const got_logits = sc.logits.slice(f32, slots * c.vocab);
+        std.debug.print("DFLASH2 ORACLE ({s}, schema={s}): ", .{ if (allow_nax) "Metal4-NAX" else "Metal3.2", @tagName(c.schema) });
+        compareF32(got_logits, ref_logits, slots, c.vocab, true);
+        const got_seq = sc.seq.slice(u32, c.block);
+        var dmatch: usize = 0;
+        for (0..slots) |s| {
+            const want: u32 = @intCast(exp_drafts_v[s].integer);
+            if (got_seq[1 + s] == want) dmatch += 1;
+        }
+        std.debug.print("  draft_tokens={any} exact_match={d}/{d}\n", .{ got_seq[1..c.block], dmatch, slots });
+        if (dmatch != slots) return error.DFlash2OracleDraftMismatch;
+    }
+}
+
+fn runDflash2Bench(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
+    const target_cfg = gl.config.Config{};
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = device.queue4() catch try device.queue();
+    defer queue.deinit();
+    const lib = try mtl.Library.fromBytes(device, metallib_mod.bytes);
+    defer lib.deinit();
+    var k = try gl.kernels.Kernels.init(device, lib);
+    defer k.deinit();
+    var pipes = try gl.dflash2_kernels.Pipelines.load(device, lib);
+    defer pipes.deinit();
+
+    var loaded = try gl.dflash2_weights.load(gpa, io, device, &target_cfg, dir);
+    defer loaded.deinit();
+    const c = &loaded.config;
+    const max_ctx: u32 = 4096;
+    var sc = try gl.dflash2_forward.Scratch.init(device, c, max_ctx);
+    defer sc.deinit();
+    var lane: gl.dflash2_forward.Lane = .{};
+    defer lane.deinit();
+    try lane.makeRings(device, c, max_ctx);
+
+    const opt = mtl.ResourceOptions.private | mtl.ResourceOptions.untracked;
+    const emb_buf = try device.buffer(@as(usize, c.vocab) * c.hidden * 2, opt);
+    defer emb_buf.deinit();
+    const lmh_buf = try device.buffer(@as(usize, c.vocab) * c.hidden * 2, opt);
+    defer lmh_buf.deinit();
+    const taps_buf = try device.buffer(@as(usize, 8) * c.tapWidth() * 2, opt);
+    defer taps_buf.deinit();
+
+    std.debug.print("DFLASH2 BENCH schema={s} layers={d} H={d} I={d} Q={d} KV={d} D={d} V={d} block={d} taps={any}\n", .{
+        @tagName(c.schema), c.layers, c.hidden, c.intermediate, c.heads, c.kv_heads, c.head_dim, c.vocab, c.block, c.boundarySlice(),
+    });
+    for ([_]bool{ false, true }) |allow_nax| {
+        if (allow_nax and pipes.nax_lin_bf16 == null) continue;
+        const ctx = gl.dflash2_forward.RunCtx{
+            .k = &k,
+            .embed = .{ .buf = emb_buf },
+            .lm_head = .{ .buf = lmh_buf },
+            .config = c,
+            .weights = &loaded.weights,
+            .inv_freq = loaded.inv_freq_buf,
+            .pipes = &pipes,
+            .scratch = &sc,
+            .max_ctx = max_ctx,
+            .allow_nax = allow_nax,
+        };
+        const iters: usize = 10;
+        var blk_ns: i128 = 0;
+        var rnd_ns: i128 = 0;
+        for (0..3 + iters) |it| {
+            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            const cb = queue.commandBufferUnretained();
+            const enc = cb.compute(.concurrent);
+            try gl.dflash2_forward.encodeBlock(ctx, enc, &lane, 42, 512, 1.0);
+            enc.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.GlmLoopGpuFailed;
+            const dt = std.Io.Clock.awake.now(io).toNanoseconds() - t0;
+            if (it >= 3) blk_ns += dt;
+        }
+        for (0..3 + iters) |it| {
+            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            const cb = queue.commandBufferUnretained();
+            const enc = cb.compute(.concurrent);
+            try gl.dflash2_forward.encodeRound(ctx, enc, &lane, .{ .taps = .{ .buf = taps_buf }, .start = 508, .rows = 4 }, 42, 512, 1.0);
+            enc.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.GlmLoopGpuFailed;
+            const dt = std.Io.Clock.awake.now(io).toNanoseconds() - t0;
+            if (it >= 3) rnd_ns += dt;
+        }
+        std.debug.print("  {s}: block_only={d:.2}ms  fused_round(abs=4+blk=8)={d:.2}ms\n", .{
+            if (allow_nax) "Metal4-NAX" else "Metal3.2  ",
+            @as(f64, @floatFromInt(blk_ns)) / @as(f64, @floatFromInt(iters)) / 1e6,
+            @as(f64, @floatFromInt(rnd_ns)) / @as(f64, @floatFromInt(iters)) / 1e6,
+        });
     }
 }

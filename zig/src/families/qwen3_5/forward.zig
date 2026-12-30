@@ -317,18 +317,22 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
     var e = enc.e;
     // The ANE owns raw gate/up columns [0,columns); the GPU does silu(gate)*up in fp32 and keeps the down projection.
     var columns: usize = 0;
+    var used: u32 = 0;
     var pair: [2]u64 = .{ 0, 0 };
     if (enc.m.ane) |sh| {
         // Passes a merged decode round could reach stay on the GPU: tokens must not depend on co-batched rows.
-        if (total > st.batch_rows and total <= ane_share.width) {
-            pair = sh.next(index, 1);
-            enc.pipe("qwen35_ane_pack");
-            e.setBuffer(s.x, 0, 0);
-            e.setBuffer(sh.inputs[0].buffer, 0, 1);
-            e.setValue(@as(i32, 0), 2);
-            e.setValue(@as(i32, @intCast(total)), 3);
-            e.setValue(@as(u32, c.hidden), 4);
-            enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
+        if (total > st.batch_rows and total <= sh.capacity()) {
+            used = @intCast((total + ane_share.width - 1) / ane_share.width);
+            pair = sh.next(index, used);
+            for (0..used) |si| {
+                enc.pipe("qwen35_ane_pack");
+                e.setBuffer(s.x, 0, 0);
+                e.setBuffer(sh.inputs[si].buffer, 0, 1);
+                e.setValue(@as(i32, @intCast(si * ane_share.width)), 2);
+                e.setValue(@as(i32, @intCast(total)), 3);
+                e.setValue(@as(u32, c.hidden), 4);
+                enc.run(.{ ane_share.width, c.hidden, 1 }, .{ ane_share.width, 1, 1 });
+            }
             // Metal 4 defers events and overlaps encoders: the handoff commits; the next encoder waits on the fence.
             var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
             try sh.signal(&lane, pair[0], if (enc.fast) .concurrent else .serial);
@@ -371,14 +375,19 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
         cb.* = lane.cb;
         enc.e = lane.enc;
         e = enc.e;
-        enc.pipe("qwen35_ane_merge");
-        e.setBuffer(sh.outputs[0].buffer, 0, 0);
-        e.setBuffer(s.gate, 0, 1);
-        e.setBuffer(s.up, 0, 2);
-        e.setBuffer(s.act, 0, 3);
-        e.setValue(@as(i32, @intCast(columns)), 4);
-        e.setValue(@as(i32, @intCast(c.intermediate)), 5);
-        enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
+        const tail_cols = c.intermediate - columns;
+        for (0..used) |si| {
+            const base = si * ane_share.width;
+            const slice_rows = @min(@as(usize, ane_share.width), total - base);
+            enc.pipe("qwen35_ane_merge");
+            e.setBuffer(sh.outputs[si].buffer, 0, 0);
+            e.setBuffer(s.gate, base * tail_cols * 2, 1);
+            e.setBuffer(s.up, base * tail_cols * 2, 2);
+            e.setBuffer(s.act, base * c.intermediate * 2, 3);
+            e.setValue(@as(i32, @intCast(columns)), 4);
+            e.setValue(@as(i32, @intCast(c.intermediate)), 5);
+            enc.run(.{ c.intermediate, slice_rows, 1 }, .{ 256, 1, 1 });
+        }
         enc.sync();
     }
     enc.projection(block.down, s.act, 0, s.r, 0, total);

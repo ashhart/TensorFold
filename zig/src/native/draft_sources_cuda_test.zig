@@ -11,6 +11,7 @@ test "draft sources: CUDA Nemotron and Bolt copy switch and loaded MTP head" {
     e.c = undefined;
     e.c.latent = 0;
     e.c.bolt = false;
+    e.c.wide_rounds = false;
     var b: n.Lanes = undefined;
     b.e = &e;
     b.head = null;
@@ -87,7 +88,8 @@ test "draft sources: CUDA Gemma, Spark, Kolibri and Dory have copy windows and n
 test "draft sources: CUDA loaders identify their actual external draft implementations" {
     const q = @import("qwen35");
     var qd: q.draft.Draft = undefined;
-    qd.gather_vec = null;
+    qd.c.kind = .dflash2;
+    qd.c.block = 8;
     var qm: q.mtp.Mtp = undefined;
     const g = @import("gemma4_cuda");
     var gd: g.dflash.Drafter = undefined;
@@ -107,6 +109,7 @@ test "draft sources: CUDA Flash Next follows the loaded checkpoint head" {
     var b: @import("flashnext").native.Cuda = undefined;
     b.head = null;
     b.dflash = null;
+    b.prices = null;
     b.depth = 8;
     b.depth_greedy = 8;
     try check(b.facts(), null, true, false);

@@ -1,0 +1,11 @@
+# tf-kernel-contract on the M5 Max, head fa702319e8
+## --only "weight-only" (exit 1: "fast argmax" aligned, x+2 and w+1 fail their non-finite gate, on clean main da6ebd0064 too)
+SUMMARY 123 kernels: 120 pass gates 1-4, 4 fail, 0 known findings; 388 controls: 388 red as planted, 0 missed; 0 limit problems; gates 470378 ms, limits 132 ms
+## --only "metal split"
+SUMMARY 7 kernels: 7 pass gates 1-4, 0 fail, 0 known findings; 28 controls: 28 red as planted, 0 missed; 0 limit problems; gates 14198 ms, limits 32 ms
+## --only "frozen"
+SUMMARY 22 kernels: 22 pass gates 1-4, 0 fail, 0 known findings; 0 controls: 0 red as planted, 0 missed; 0 limit problems; gates 372 ms, limits 21 ms
+## --only "qwen4 blocks"
+SUMMARY 5 kernels: 5 pass gates 1-4, 0 fail, 0 known findings; 8 controls: 8 red as planted, 0 missed; 0 limit problems; gates 96 ms, limits 32 ms
+info: qwen4 blocks M5 NAX gate_up: 0 of 307584 words differ
+info: qwen4 blocks M5 NAX down: 0 of 410112 words differ

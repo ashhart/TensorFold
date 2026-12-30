@@ -57,18 +57,17 @@ pub fn blocksFor(capacity: usize) usize {
 
 /// Sliding ring length: holds window + one prompt chunk, rounded up to 128 (DH=256 NAX BKT=128) so no key block wraps.
 pub fn slidingRing(window: usize, chunk_rows: usize) usize {
-    return std.mem.alignForward(usize, window + chunk_rows, 128);
+    return mtl.kv_cache.alignedSlots(window + chunk_rows, 128);
 }
 
 /// Full-cache slot count rounded up to 128 (DH=256 NAX BKT=128).
 pub fn fullSlots(capacity: usize) usize {
-    return std.mem.alignForward(usize, capacity, 128);
+    return mtl.kv_cache.alignedSlots(capacity, 128);
 }
 
 /// Key block width for full-attention decode: at most 128 blocks up to 256K, 256 to 2048 keys each.
 pub fn fullChunk(capacity: usize) usize {
-    const cap: usize = @max(capacity, @as(usize, 1));
-    return std.math.clamp(std.math.ceilPowerOfTwo(usize, std.math.divCeil(usize, cap, 128) catch unreachable) catch 2048, 256, 2048);
+    return mtl.kv_cache.decodeChunk(capacity, 128, 256, 2048);
 }
 
 /// Maximum decode attention key blocks needed for any request up to `capacity` full keys and `c.window` sliding keys.
@@ -143,12 +142,7 @@ pub fn cacheBytesWithR1(c: Config, sched: Schedule, capacity: usize, ring: usize
 }
 
 /// Last tapped rows captured for a stream (device buffer slice [rows, taps, hidden] bf16).
-pub const Tap = struct {
-    buf: ?mtl.Buffer = null,
-    off: usize = 0,
-    start: u64 = 0,
-    rows: usize = 0,
-};
+pub const Tap = mtl.kv_cache.Tap;
 
 pub const Cache = struct {
     kv: mtl.Buffer, // per_loop caches packed: for cache i, K [slots, kvDim] bf16 then V [slots, kvDim] bf16
@@ -215,10 +209,13 @@ pub const Cache = struct {
                 off += slots * per_tok;
             }
         }
-        out.kv = try device.buffer(@max(off, 16), mtl.ResourceOptions.private);
-        errdefer out.kv.deinit();
-        out.logits = try device.buffer(@max(c.vocab * 4, 16), mtl.ResourceOptions.shared);
-        errdefer out.logits.deinit();
+        const pair = try mtl.kv_cache.allocKvLogits(device, off, c.vocab * 4);
+        out.kv = pair.kv;
+        out.logits = pair.logits;
+        errdefer {
+            out.logits.deinit();
+            out.kv.deinit();
+        }
         if (use_r1) {
             const row_bytes = @max(window_rows * c.hidden * 2, 16);
             out.r1_prefix_input = try device.buffer(row_bytes, mtl.ResourceOptions.private);
@@ -240,21 +237,7 @@ pub const Cache = struct {
     }
 
     pub fn setResident(self: *Cache, hook: ?mtl.ResidencySet.Follow) void {
-        if (self.follow) |f| {
-            f.leave(f.ctx, self.kv);
-            f.leave(f.ctx, self.logits);
-            if (self.r1_prefix_input) |b| f.leave(f.ctx, b);
-            if (self.r1_prefix_state) |b| f.leave(f.ctx, b);
-            if (self.r1_prefix_taps) |b| f.leave(f.ctx, b);
-        }
-        self.follow = hook;
-        if (hook) |f| {
-            f.join(f.ctx, self.kv);
-            f.join(f.ctx, self.logits);
-            if (self.r1_prefix_input) |b| f.join(f.ctx, b);
-            if (self.r1_prefix_state) |b| f.join(f.ctx, b);
-            if (self.r1_prefix_taps) |b| f.join(f.ctx, b);
-        }
+        mtl.kv_cache.setResident(self, hook);
     }
 
     pub fn keys(self: *const Cache, idx: usize) usize {
@@ -553,13 +536,6 @@ pub const Scratch = struct {
     }
 
     pub fn setResident(s: *Scratch, hook: mtl.ResidencySet.Follow, on: bool) void {
-        inline for (.{ s.ids, s.h, s.h2, s.state, s.input, s.out, s.q, s.k, s.v, s.g, s.qn, s.att, s.gated, s.mg, s.mu, s.m, s.raw_logits, s.logits, s.argmax_id, s.pm, s.pl, s.po, s.rope_cs }) |buf| {
-            if (on) hook.join(hook.ctx, buf) else hook.leave(hook.ctx, buf);
-        }
-        if (s.exl3) |b| if (on) hook.join(hook.ctx, b) else hook.leave(hook.ctx, b);
-        if (s.sample_scratch) |b| if (on) hook.join(hook.ctx, b) else hook.leave(hook.ctx, b);
-        if (s.sample_ck) |b| if (on) hook.join(hook.ctx, b) else hook.leave(hook.ctx, b);
-        if (s.sample_ci) |b| if (on) hook.join(hook.ctx, b) else hook.leave(hook.ctx, b);
-        if (s.taps) |b| if (on) hook.join(hook.ctx, b) else hook.leave(hook.ctx, b);
+        mtl.resident.fields.apply(s, hook, on);
     }
 };

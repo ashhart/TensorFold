@@ -40,13 +40,20 @@ pub fn Weights(comptime C: type) type {
             self.in_verify = on;
         }
 
+        /// Checked CUDA GPU-resident trellis + scratch bytes matching `Store.loadPlan` and `load`.
+        pub fn planBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, cp: *const utq.plan.CheckpointPlan, c: anytype, max_rows: usize) !usize {
+            return std.math.add(usize, try Store.deviceBytes(cp), try ckpt.scratchBytes(c, max_rows));
+        }
+
         pub fn load(a: std.mem.Allocator, io: std.Io, dir: []const u8, d: *const C.Driver, c: anytype, max_rows: usize, p: anytype) !Self {
             try ckpt.verifyOpen(a, io, dir, c, p);
             try moe.geometry(c);
             const layout = try ckpt.servingLayout(max_rows, c.top_k, c.hidden, c.intermediate, c.vocab);
             var kernels = try uc.Kernels.load(d);
             errdefer kernels.unload();
-            var store = try Store.load(a, io, dir, d);
+            var cp = try ckpt.openPlan(a, io, dir, c);
+            defer cp.deinit();
+            var store = try Store.loadPlan(a, io, dir, d, &cp);
             errdefer store.deinit();
             var x_rot = try C.DeviceBuffer.alloc(d, layout.x_rot_bytes);
             errdefer x_rot.free();

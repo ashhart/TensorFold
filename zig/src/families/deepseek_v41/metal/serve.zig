@@ -10,6 +10,7 @@ const pass_ = @import("pass.zig");
 const early_ = @import("early.zig");
 const pipelines = @import("pipelines.zig");
 const vision_prepare = @import("vision_prepare.zig");
+const video_prepare = @import("video_prepare.zig");
 const pool = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const calib = @import("calib.zig");
@@ -37,7 +38,7 @@ pub const Parts = struct {
 };
 
 /// Image input as served: the decoder's io and a request's limits.
-pub const Images = struct { io: std.Io, tokens: u32 = 4096, count: u32 = 4 };
+pub const Images = struct { io: std.Io, tokens: u32 = 4096, count: u32 = 4, video: ?api.VisionOpen = null };
 
 pub const Owner = struct { ctx: *anyopaque, close: *const fn (ctx: *anyopaque) void };
 
@@ -45,7 +46,7 @@ pub const Owner = struct { ctx: *anyopaque, close: *const fn (ctx: *anyopaque) v
 pub fn resolveSlots(stage_link_set: bool, lanes_fixed: bool, lanes: u32, env_slots: ?u32) u32 {
     if (stage_link_set) return 1;
     const asked = if (!lanes_fixed) env_slots orelse lanes else lanes;
-    return @max(1, @min(asked, 16));
+    return @max(1, @min(asked, iface.max_slots));
 }
 
 /// Peak after one reading: a reset restarts at the live value, else the high-water mark climbs.
@@ -206,7 +207,24 @@ pub const Metal = struct {
         const v = m.parts.env.vision orelse return null;
         const lim = m.parts.images orelse return null;
         m.prep = .{ .io = lim.io, .cfg = v.w.cfg };
-        return .{ .ctx = &m.prep, .prepare = prepare, .image_token = v.w.cfg.image_token_id, .image_tokens = lim.tokens, .max_images = lim.count, .explain = explain };
+        return .{
+            .ctx = &m.prep,
+            .prepare = prepare,
+            .image_token = v.w.cfg.image_token_id,
+            .image_tokens = lim.tokens,
+            .max_images = lim.count,
+            .explain = explain,
+            .video = if (lim.video) |vo| .{
+                .prepare = prepareVideo,
+                .as_images = true,
+                .video_token = v.w.cfg.image_token_id,
+                .group_open = 0,
+                .group_close = 0,
+                .video_tokens = @min(vo.video_tokens, video_prepare.max_request_tokens),
+                .max_videos = @min(vo.max_videos, 2),
+                .max_frames = @min(vo.max_frames, video_prepare.max_samples),
+            } else null,
+        };
     }
 
     /// The server's words for this family's prepare errors it cannot word.
@@ -219,8 +237,12 @@ pub const Metal = struct {
 
     fn prepare(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
         const p: *const Prep = @ptrCast(@alignCast(ctx));
-        const got = try vision_prepare.prepare(p.io, a, bytes, max_tokens, p.cfg);
-        return .{ .pixels = got.pixels, .gh = got.gh, .gw = got.gw, .tokens = got.tokens, .hash = got.hash };
+        return vision_prepare.prepare(p.io, a, bytes, max_tokens, p.cfg);
+    }
+
+    fn prepareVideo(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
+        const p: *const Prep = @ptrCast(@alignCast(ctx));
+        return video_prepare.prepare(a, src, max_tokens, max_frames, p.cfg);
     }
 
     fn dsparkShape(m: *const Metal) host.dspark.Shape {
@@ -333,7 +355,9 @@ test "serve slots: a fixed --parallel beats TF_DSV41_SLOTS and a stage link is o
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 64, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(false, false, 4, 1));
     try std.testing.expectEqual(@as(u32, 8), resolveSlots(false, false, 8, null));
-    try std.testing.expectEqual(@as(u32, 16), resolveSlots(false, false, 64, null));
+    try std.testing.expectEqual(@as(u32, 64), resolveSlots(false, false, 64, null));
+    try std.testing.expectEqual(@as(u32, 64), resolveSlots(false, false, 65, null));
+    try std.testing.expectEqual(@as(u32, 48), resolveSlots(false, true, 48, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, true, 4, 1));
     try std.testing.expectEqual(@as(u32, 1), resolveSlots(true, false, 8, null));
 }

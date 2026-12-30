@@ -179,7 +179,7 @@ __device__ __forceinline__ void lo_attention(const uint16_t* q, const uint16_t* 
     for (int d = 0; d < D; ++d) out[o + d] = float_to_bf16(acc[d] / sum);
 }
 
-__device__ __forceinline__ float lo_gelu_erf(float x) { return x * (1.0f + erff(x * static_cast<float>(M_SQRT1_2))) * 0.5f; }
+__device__ __forceinline__ float lo_gelu_erf(float x) { return x * (1.0f + erff(x * 0x1.6a09e6p-1f)) * 0.5f; }
 
 __device__ __forceinline__ float lo_gelu_tanh(float x) {
     const float u = 0.7978845608028654f * (x + 0.044715f * x * x * x);

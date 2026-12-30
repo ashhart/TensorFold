@@ -175,6 +175,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const report = platform.optional_libraries.atBoundary();
     defer report.deinit();
     if (try refusals.startup(a, o, problem)) return null;
+    if (@import("inkling2").native.refuseDrafter(gpa, io, o, problem)) return null;
     if (try @import("gguf_gpu_refusal.zig").refuseWith(@import("core").gguf, a, io, "CUDA", o.dir, problem)) return null;
     if (try @import("core").cuda_vmm_sleep.refusal(a, platform.environment.Process{})) |why| {
         problem.* = why;
@@ -502,7 +503,6 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
 }
 const toGib = family_memory.toGib;
 const familyInfo = @import("cuda_family_info.zig").familyInfo;
-
 test {
     _ = @import("cuda_qwen_host_test.zig");
     _ = @import("cuda_plan.zig"); // the switch's non-loading plan and its own shape/vision tests
@@ -558,7 +558,6 @@ test {
     _ = @import("uocr_cuda.zig"); // test-uocr-cuda's "Unlimited-OCR-2 on CUDA" open tests
     _ = @import("cuda_ceiling_test.zig");
     _ = @import("cuda_open_refusal_test.zig");
-    _ = @import("cuda_open.zig");
     _ = @import("cuda_vision_offer.zig");
     _ = @import("clef_precision.zig");
     _ = prompt_sharing;

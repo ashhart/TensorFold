@@ -18,11 +18,12 @@ pub const window_rows = fw.window_rows;
 /// A shared verify's most rows and streams.
 pub const shared_rows = 64;
 pub const max_shared = 8;
-/// The native window (max_position_embeddings): open refuses a longer context (YaRN past it is not built here).
-pub const native_window = 262144;
+/// Native window ceiling (Ling-3.3-flash: 1M; checkpoint max_position_embeddings also bounds open).
+pub const native_window = 1_048_576;
 
 pub const Options = struct {
     capacity: usize, // tokens a sequence holds
+    context: ?usize = null, // requested context checked against max_position_embeddings before load when set
     prompt_rows: usize = prompt_rows, // rows a prompt chunk takes at most
     layers: ?[]const u32 = null, // a thin model's backbone layers, ascending (checks on a real checkpoint); null: all
     group: ?*const cuda.tp_group.Group = null, // TP=2: the ranks' group (this rank's share loads, blocks reduce)
@@ -83,10 +84,12 @@ pub const Engine = struct {
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, ctx: *const cuda.Context, dir: []const u8, o: Options) !*Engine {
         if (o.prompt_rows == 0 or o.capacity < window_rows + 2) return error.BadOptions;
         var why: config.Why = .{};
-        var opened = weights.open(gpa, io, dir, &why) catch |err| {
+        const parsed = weights.readConfig(gpa, io, dir, &why) catch |err| {
             std.log.err("{s}: {s}", .{ dir, why.text() });
             return err;
         };
+        if (o.context) |req| if (req > parsed.max_position_embeddings) return error.LingContext;
+        var opened = try weights.openModel(gpa, io, dir, parsed);
         defer opened.ck.close();
         const c = opened.c;
         if (c.mtp > 0) std.log.info("{s}: the MTP layer is not loaded: drafts come from the prompt's own text only", .{dir});

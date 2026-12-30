@@ -19,7 +19,16 @@ test "environment: every strict reader refuses bad text before opening a model, 
     for (e.rules) |r| {
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));
         if (r.word_fallback != null) continue;
-        const bad: []const []const u8 = if (r.kind == .path) &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" } else if (r.kind == .names) &.{ "a,b,c", ",", "1\nwrong" } else if (e.isReal(r.kind)) &.{ "typo", "nan", "-inf", "1\nwrong" } else &.{ "typo", "-1", "18446744073709551616", "1\nwrong" };
+        const bad: []const []const u8 = if (r.kind == .path)
+            &.{ "key\nfile", "key\x1b[2Kfile", "\x7f" }
+        else if (r.kind == .names)
+            &.{ "a,b,c", ",", "1\nwrong" }
+        else if (r.kind == .oom_score)
+            &.{ "typo", "-1001", "1001", "+500", "500 " }
+        else if (e.isReal(r.kind))
+            &.{ "typo", "nan", "-inf", "1\nwrong" }
+        else
+            &.{ "typo", "-1", "18446744073709551616", "1\nwrong" };
         for (bad) |raw| {
             try t.expectError(error.InvalidEnvironment, e.parse(r.name, raw));
             const why = (try e.refusal(a, Env{ .name = r.name, .raw = raw }, all)).?;
@@ -574,5 +583,18 @@ test "environment: the Qwen CUDA anchor and inline switches are exactly 0 or 1 a
             defer a.free(why);
             try t.expect(std.mem.startsWith(u8, why, name));
         }
+    }
+}
+test "environment: small-row Metal opt-ins refuse blanks by name and preserve unset/0/1" {
+    const name = "TF_WO_SPLIT";
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(!try e.value(bool, name, "0", false));
+    try t.expect(try e.value(bool, name, "1", false));
+    for ([_][]const u8{ "", " ", "\t \n", "true", "2", "01", " 1" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .metal = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+        try t.expect(std.mem.indexOf(u8, why, "0 or 1") != null);
     }
 }

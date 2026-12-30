@@ -18,7 +18,28 @@ pub const Fp8HeadPipes = union(enum) {
         gemm: [5]mtl.Pipeline, // r8, r16, r32, r64, pf64
         head: [4]mtl.Pipeline, // fused logit_eff + argmax: r8, r16, r32, r64
         reduce_argmax: mtl.Pipeline,
+        gemm_nax41: ?[5]mtl.Pipeline = null,
+        head_nax41: ?[4]mtl.Pipeline = null,
     };
+
+    fn loadOptionalArray(comptime N: usize, device: mtl.Device, lib: mtl.Library, names: [N][:0]const u8, thr: [N]usize) ?[N]mtl.Pipeline {
+        var out: [N]mtl.Pipeline = undefined;
+        var made: usize = 0;
+        for (names, thr, &out) |nm, need, *dst| {
+            const p = mtl.Pipeline.initOptional(device, lib, nm, false) catch {
+                for (out[0..made]) |prev| prev.deinit();
+                return null;
+            };
+            if (p.maxThreads() < need) {
+                p.deinit();
+                for (out[0..made]) |prev| prev.deinit();
+                return null;
+            }
+            dst.* = p;
+            made += 1;
+        }
+        return out;
+    }
 
     pub fn naxSource() []const u8 {
         return ks.nax ++ "\n" ++ ks.dory_fp8_head_nax;
@@ -60,7 +81,15 @@ pub const Fp8HeadPipes = union(enum) {
                 hm += 1;
             }
             const red = try mtl.Pipeline.init(device, head_lib, "tf_dory_fp8_head_reduce_argmax", false);
-            return .{ .nax = .{ .gemm = gemm, .head = head, .reduce_argmax = red } };
+            const gemm41 = loadOptionalArray(5, device, lib, .{
+                "tf_ink2_fp8_gemm_nax41_r8",
+                "tf_ink2_fp8_gemm_nax41_r16",
+                "tf_ink2_fp8_gemm_nax41_r32",
+                "tf_ink2_fp8_gemm_nax41_r64",
+                "tf_ink2_fp8_gemm_nax41_pf64",
+            }, .{ 32, 32, 32, 64, 128 });
+            const head41 = loadOptionalArray(4, device, head_lib, ks.dory_fp8_head_nax41.names, ks.dory_fp8_head_nax41.threads);
+            return .{ .nax = .{ .gemm = gemm, .head = head, .reduce_argmax = red, .gemm_nax41 = gemm41, .head_nax41 = head41 } };
         }
         const names = [_][:0]const u8{
             "tf_dory_fp8_m3_r8",
@@ -85,6 +114,8 @@ pub const Fp8HeadPipes = union(enum) {
     pub fn deinit(p: *Fp8HeadPipes) void {
         switch (p.*) {
             .nax => |n| {
+                if (n.head_nax41) |arr| for (arr) |x| x.deinit();
+                if (n.gemm_nax41) |arr| for (arr) |x| x.deinit();
                 for (n.gemm) |x| x.deinit();
                 for (n.head) |x| x.deinit();
                 n.reduce_argmax.deinit();

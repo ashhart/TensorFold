@@ -265,9 +265,11 @@ pub const Row = struct {
                     const q: f64 = k.f32of(r.y[row * 2 * n + head * 2 * c_head_dim + d % c_head_dim]);
                     o.* = ops.bf16of64(@as(f64, k.f32of(r.x[row * n + d])) * ops.sigmoid(q));
                 },
-                .rotate => ops.rotate(r.x[row * n ..][0..n], position0 + row, out),
-                .rotate_finite => ops.rotate(r.sanitized(r.x[row * n ..][0..n]), position0 + row, out),
-                .rotate_position => ops.rotate(r.x[row * n ..][0..n], position0 + row + 1, out),
+                .rotate, .rotate_finite, .rotate_position => {
+                    const phase = ops.rotaryRow(position0 + row + @intFromBool(r.which == .rotate_position));
+                    const x = r.x[row * n ..][0..n];
+                    ops.rotate(if (r.which == .rotate_finite) r.sanitized(x) else x, &phase, out);
+                },
             }
         }
     }

@@ -59,6 +59,8 @@ pub const VideoSource = struct {
     frames: u64, // the stream's frame count
     rate_num: u64, // its average frame rate, num / den
     rate_den: u64,
+    /// When available, borrowed presentation times in seconds from the first frame, indexed by frame number.
+    times: []const f64 = &.{},
     width: u32,
     height: u32,
     ctx: *anyopaque,
@@ -79,11 +81,13 @@ pub const PreparedVideo = struct { groups: []PreparedImage, times: []f64, labels
 pub const VideoOffer = struct {
     /// ``src`` at most ``max_tokens`` tokens and ``max_frames`` sampled frames; allocated in ``a``.
     prepare: *const fn (ctx: *anyopaque, a: Allocator, src: VideoSource, max_tokens: u32, max_frames: u32) anyerror!PreparedVideo,
-    /// The token the chat template writes once per video, expanded to its groups.
+    /// Inline video represented by one image placeholder, expanded to labelled ordinary images in part order.
+    as_images: bool = false,
+    /// The token the chat template writes once per video, expanded to its groups (the image token for as_images).
     video_token: u32,
     /// The text the template writes for a video, swapped for ``video_token``'s text before encoding (Omni's `<video>`).
     video_text: []const u8 = "",
-    /// The tokens around each group's image tokens; the group's time follows as text.
+    /// The tokens around each group's image tokens; unused for as_images.
     group_open: u32,
     group_close: u32,
     /// When set, `group_open`/`group_close` wrap the video with `group_separator` between groups.
@@ -97,6 +101,12 @@ pub const VideoOffer = struct {
     video_tokens: u32,
     max_videos: u32,
     max_frames: u32,
+
+    /// A separate video placeholder, when the template does not reuse the image token.
+    pub fn separateToken(offer: ?VideoOffer) ?u32 {
+        const o = offer orelse return null;
+        return if (o.as_images) null else o.video_token;
+    }
 };
 
 /// An audio clip prepared for the engine's encoder (``AudioOffer.prepare``): samples, rows and a content hash.

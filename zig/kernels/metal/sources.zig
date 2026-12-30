@@ -460,7 +460,8 @@ pub const drama3 = struct {
 };
 
 pub const core_weight_only_body = @embedFile("core/weight_only.h");
-pub const core_weight_only = (@embedFile("core/weight_only.metal") ++ @embedFile("core/weight_only_fast_math.metal") ++ @embedFile("core/weight_only_fast.metal") ++ @embedFile("core/weight_only_argmax.metal"));
+pub const core_weight_only = (@embedFile("core/weight_only.metal") ++ @embedFile("core/weight_only_fast_math.metal") ++ @embedFile("core/weight_only_fast.metal") ++ @embedFile("core/weight_only_argmax.metal") ++ @embedFile("core/weight_only_mlx4.metal"));
+pub const core_weight_only_split = @embedFile("core/weight_only_split.metal");
 pub const core_weight_only_wide_body = @embedFile("core/weight_only_wide.h");
 pub const core_weight_only_wide = @embedFile("core/weight_only_wide.metal");
 pub const core_hc_activation_body = @embedFile("core/hc_activation.h");
@@ -518,6 +519,8 @@ pub const dory_prompt_attention_pre_m5 = dory_src.prompt_attention_pre_m5;
 pub const dory_exl3_nax = dory_src.exl3_nax;
 /// Dory 1.0 fused Block-FP8 NAX LM head with logit_eff scaling and argmax (nax.h prepended at load).
 pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
+/// Pipeline lookup metadata, not shader source.
+pub const dory_fp8_head_nax41 = @import("dory/fp8_head_nax41_metadata.zig").pipelines;
 /// Dory 1.0 dense EXL3 (K=3/4/5 + generic) Metal 3 simdgroup_matrix projections for pre-M5 Apple GPUs.
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
@@ -530,6 +533,9 @@ pub const core_wsp_readout = @embedFile("core/wsp_readout.metal");
 pub const core_fitq_dequant = @embedFile("core/fitq_dequant.metal");
 pub const core_fitq_rot_gemv = core_fitq_dequant ++ @embedFile("core/fitq_rot_gemv.metal");
 pub const core_fitq2_kernels = @embedFile("core/fitq2_kernels.metal");
+pub const core_fitq2_decode = @embedFile("core/fitq2_decode.h");
+pub const core_fitq2_gemv = core_fitq2_decode ++ @embedFile("core/fitq2_gemv.metal");
+pub const core_fitq2_moe_gemv = core_fitq2_decode ++ @embedFile("core/fitq2_moe_gemv.metal");
 pub const core_utq_tile = @embedFile("utq/utq_tile.h");
 pub const core_utq_proj = core_utq_tile ++ @embedFile("utq/utq_proj.metal");
 pub const core_utq_moe = core_utq_tile ++ @embedFile("utq/utq_moe.metal");
@@ -544,7 +550,9 @@ const mg_common_hdr = blk: {
 pub const muse_glimmer_exl3_fuse = inlined(@embedFile("muse_glimmer/mg_exl3_fuse.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_ops = inlined(@embedFile("muse_glimmer/mg_ops.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_dflash2 = inlined(@embedFile("muse_glimmer/mg_dflash2.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_dflash2_q8 = inlined(@embedFile("muse_glimmer/mg_dflash2_q8.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree = inlined(@embedFile("muse_glimmer/mg_tree.metal"), "mg_common.h", mg_common_hdr);
+pub const muse_glimmer_attn_gqa16 = inlined(@embedFile("muse_glimmer/mg_attn_gqa16.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_tree_sample = inlined(@embedFile("muse_glimmer/mg_tree_sample.metal"), "mg_common.h", mg_common_hdr);
 pub const muse_glimmer_attn = inlined(@embedFile("muse_glimmer/mg_attn.metal"), "mg_common.h", mg_common_hdr);
 pub const core_sioq_hi6_lut64 = @embedFile("core/sioq_hi6_lut64.metal");

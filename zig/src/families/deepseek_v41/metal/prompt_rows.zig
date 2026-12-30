@@ -4,15 +4,17 @@ const host = @import("dsv41");
 const lanes = host.lanes;
 const prompt = @import("prompt.zig");
 const pooled = @import("target_pool.zig");
+const steps = @import("prompt_steps.zig");
+const Target = @import("target.zig").Target;
 
 /// Score every prompt token after the first (ids[1..]), then the first reply token (`first`: its row, `first_k`).
-pub fn run(t: anytype, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(lanes.logprob.Row), first: ?*lanes.logprob.Row, first_k: u8) !u32 {
+pub fn run(t: *Target, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64, k: u8, out: *std.ArrayList(lanes.logprob.Row), first: ?*lanes.logprob.Row, first_k: u8) !u32 {
+    const bits = steps.takeFirst(t, slot);
     if (t.front != null) return error.LogprobsUnsupported;
     if (slot >= t.slots.len) return error.NoSlot;
     const sl = &t.slots[slot];
     if (sl.images.len > 0) {
-        t.a.free(sl.images);
-        sl.images = &.{};
+        t.a.free(sl.takeImages());
         return error.LogprobsUnsupported;
     }
     const pr = if (t.pr) |*p| p else return error.LogprobsUnsupported;
@@ -59,5 +61,5 @@ pub fn run(t: anytype, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: 
     t.prompt_row = first; // a request that also scores its reply: its first row from the same logits and choice
     t.prompt_k = first_k;
     defer t.prompt_row = null;
-    return t.endPrompt(s, null, smp, draw);
+    return steps.complete(t, s, null, bits, smp, draw);
 }

@@ -10,16 +10,18 @@ pub const Policy = struct {
     affine_tiled: bool = true,
     affine_sg: bool = false,
     affine_sg64: bool = false,
+    /// TF_WO_SPLIT appends weight_only_split.metal on its own.
+    split: bool = false,
     /// Only a set FAST parent compiles the four TF_WO_* sources and creates their pipelines.
     pub fn any(p: Policy) bool {
         return p.bf16_fast or p.affine_fast;
     }
 };
 
-/// All seven from `environment.get`; a blank or malformed value is refused. MLX8-named settings also select MLX4.
+/// All eight from `environment.get`; a blank or malformed value is refused. MLX8-named settings also select MLX4.
 pub fn read(environment: anytype) !Policy {
     const env = @import("sys").environment;
-    return .{
+    const p: Policy = .{
         .bf16_fast = try env.value(bool, "TF_WO_BF16_FAST", environment.get("TF_WO_BF16_FAST"), false),
         .bf16_tiled = try env.value(bool, "TF_WO_BF16_TILED", environment.get("TF_WO_BF16_TILED"), true),
         .bf16_sg = try env.value(bool, "TF_WO_BF16_SG", environment.get("TF_WO_BF16_SG"), false),
@@ -27,10 +29,17 @@ pub fn read(environment: anytype) !Policy {
         .affine_tiled = try env.value(bool, "TF_WO_MLX8_TILED", environment.get("TF_WO_MLX8_TILED"), true),
         .affine_sg = try env.value(bool, "TF_WO_MLX8_SG", environment.get("TF_WO_MLX8_SG"), false),
         .affine_sg64 = try env.value(bool, "TF_WO_MLX8_SG64", environment.get("TF_WO_MLX8_SG64"), false),
+        .split = try env.value(bool, "TF_WO_SPLIT", environment.get("TF_WO_SPLIT"), false),
     };
+    // The split kernels keep the default's bits; an active SG setting's kernels do not.
+    if (p.split and ((p.bf16_fast and p.bf16_sg) or (p.affine_fast and p.affine_sg))) {
+        if (!@import("builtin").is_test) std.log.err("TF_WO_SPLIT=1: refused with TF_WO_BF16_SG=1 or TF_WO_MLX8_SG=1, whose kernels can change tokens", .{});
+        return error.InvalidEnvironment;
+    }
+    return p;
 }
 
-/// Each opt-in kernel; its Metal symbol is "tf_wo_" followed by the tag.
+/// Each opt-in kernel; its Metal symbol is "tf_wo_" followed by the tag, "tf_weight_only_" for the split kernels.
 pub const Kind = enum {
     bf16_gemv_wide,
     bf16_gemv_deepk,
@@ -50,11 +59,17 @@ pub const Kind = enum {
     mlx4_gemm_sg,
     mlx4_gemm_sg32,
     mlx4_gemm_sg64,
+    /// TF_WO_SPLIT's kernels, launched by encodeSplit from weight_only_split.zig's plans, ahead of `pick`.
+    split,
+    tile,
+    tile_parts,
+    parts_sum,
 };
 pub const count = @typeInfo(Kind).@"enum".field_names.len;
 
 pub fn symbol(kind: Kind) [:0]const u8 {
     return switch (kind) {
+        inline .split, .tile, .tile_parts, .parts_sum => |k| "tf_weight_only_" ++ @tagName(k),
         inline else => |k| "tf_wo_" ++ @tagName(k),
     };
 }
@@ -62,7 +77,7 @@ pub fn symbol(kind: Kind) [:0]const u8 {
 /// The threadgroup size the kernel is dispatched with, which its pipeline must allow.
 pub fn threads(kind: Kind) usize {
     return switch (kind) {
-        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx4_gemv_deepk, .mlx8_gemm_sg64, .mlx4_gemm_sg64 => 256,
+        .bf16_gemv_deepk, .bf16_gemm_deepk_4r, .mlx8_gemv_deepk, .mlx4_gemv_deepk, .mlx8_gemm_sg64, .mlx4_gemm_sg64, .split, .tile, .tile_parts, .parts_sum => 256,
         else => 128,
     };
 }
@@ -79,6 +94,7 @@ pub fn wanted(policy: Policy, kind: Kind) bool {
         .mlx8_gemm_wide_4r, .mlx4_gemm_wide_4r => affine and policy.affine_tiled,
         .mlx8_gemm_sg, .mlx8_gemm_sg32, .mlx4_gemm_sg, .mlx4_gemm_sg32 => affine and policy.affine_sg,
         .mlx8_gemm_sg64, .mlx4_gemm_sg64 => affine and policy.affine_sg and policy.affine_sg64,
+        .split, .tile, .tile_parts, .parts_sum => policy.split,
     };
 }
 

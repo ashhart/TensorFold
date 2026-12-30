@@ -1,6 +1,7 @@
 //! DFloat11 groups: checks their tables and decodes their Huffman-coded BF16 exponents block by block.
 
 const std = @import("std");
+const fast = @import("dfloat11_fast.zig");
 
 pub const Error = error{
     LutsShape,
@@ -35,7 +36,6 @@ pub const Group = struct {
 
 const pointer = 240; // entries from here to 255 name table 256 - entry
 const max_tables = 4; // tables on a path: a code has at most 32 bits
-const thread_bits: u64 = 64; // the bits of a thread's chunk, n = 8 bytes
 
 /// Checks the group's shapes and tables (everything that can be checked without walking the stream).
 pub fn check(g: Group) Error!void {
@@ -82,68 +82,25 @@ fn checkTree(luts: []const u8) Error!void {
 pub fn decode(g: Group, out: []u8) Error!void {
     if (out.len != 2 * g.sign_mantissa.len) return error.OutputSize;
     try check(g);
-    for (0..g.output_positions.len / 4 - 1) |b| try decodeBlock(g, b, out);
-}
-
-/// Decodes the codes that begin in block b's bytes, from its first gap to where the next block's first gap points.
-fn decodeBlock(g: Group, b: usize, out: []u8) Error!void {
-    const k = g.luts.len / 256 - 1;
-    const lengths = g.luts[256 * k ..][0..256];
-    const s = g.encoded_exponent;
-    const s_bits = 8 * @as(u64, s.len);
-    const n = g.sign_mantissa.len;
-    const last = b + 2 == g.output_positions.len / 4;
-    const first = b * @as(u64, g.threads_per_block);
-    const end = (first + g.threads_per_block) * thread_bits;
-    const stop: usize = position(g.output_positions, b + 1);
-    var i: usize = position(g.output_positions, b);
-    if (b == 0 and gap(g.gaps, 0) != 0) return error.GapMismatch;
-    var pos = first * thread_bits + gap(g.gaps, first);
-    var thread = first; // the thread whose gap the walk has met
-    while (pos < end) {
-        if (i == stop) {
-            if (last) break;
-            return error.BlockCount;
-        }
-        const at = pos / thread_bits;
-        if (at != thread) {
-            if (pos - at * thread_bits != gap(g.gaps, at)) return error.GapMismatch;
-            thread = at;
-        }
-        var e = g.luts[byteAt(s, pos)];
-        var d: u64 = 1;
-        while (e >= pointer) : (d += 1) e = g.luts[256 * (256 - @as(usize, e)) + byteAt(s, pos + 8 * d)];
-        const len: u64 = lengths[e];
-        if (len == 0) return error.CodeLength;
-        if ((len + 7) / 8 != d) return error.CodeDepth;
-        const sm = g.sign_mantissa[i];
-        const v = @as(u16, sm & 0x80) << 8 | @as(u16, e) << 7 | (sm & 0x7f);
-        std.mem.writeInt(u16, out[2 * i ..][0..2], v, .little);
-        pos += len;
-        i += 1;
-        if (i == n and (pos > s_bits or pos + 8 <= s_bits)) return error.StreamEnd;
-    }
-    if (i != stop) return error.BlockCount;
-    if (!last and pos != end + gap(g.gaps, first + g.threads_per_block)) return error.GapMismatch;
+    try fast.decodeChecked(.{
+        .luts = g.luts,
+        .encoded_exponent = g.encoded_exponent,
+        .sign_mantissa = g.sign_mantissa,
+        .output_positions = g.output_positions,
+        .gaps = g.gaps,
+        .threads_per_block = g.threads_per_block,
+    }, out);
 }
 
 fn position(p: []const u8, b: usize) u32 {
     return std.mem.readInt(u32, p[4 * b ..][0..4], .little);
 }
 
-/// Thread j's 5-bit gap, packed most significant bit first; bits past the packing are zero, as `byteAt` reads them.
+/// Thread j's 5-bit gap, packed most significant bit first; bits past the packing are zero.
 fn gap(gaps: []const u8, j: u64) u64 {
     const q: usize = @intCast(5 * j / 8);
     const pair = @as(u16, if (q < gaps.len) gaps[q] else 0) << 8 | @as(u16, if (q + 1 < gaps.len) gaps[q + 1] else 0);
     return (pair >> @intCast(11 - 5 * j % 8)) & 31;
-}
-
-/// The 8 stream bits from bit `bit`, most significant first; bits past the stream are zero.
-fn byteAt(s: []const u8, bit: u64) u8 {
-    const q = bit / 8;
-    const hi: u16 = if (q < s.len) s[@intCast(q)] else 0;
-    const lo: u16 = if (q + 1 < s.len) s[@intCast(q + 1)] else 0;
-    return @truncate((hi << 8 | lo) >> @intCast(8 - bit % 8));
 }
 
 /// Member j's element range [begin, end) from split_positions' bytes (little-endian i64, members - 1 of them).
@@ -472,4 +429,8 @@ test "a gap past the packing reads as zero bits, as a stream byte past the strea
     try std.testing.expectEqual(@as(u64, 31), gap(&gaps, 0));
     try std.testing.expectEqual(@as(u64, 28), gap(&gaps, 1));
     try std.testing.expectEqual(@as(u64, 0), gap(&gaps, 2));
+}
+
+test {
+    _ = @import("dfloat11_fast_test.zig");
 }

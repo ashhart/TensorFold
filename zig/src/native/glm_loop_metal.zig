@@ -44,6 +44,8 @@ const Host = struct {
     shards: ?family.shards.Shards = null,
     model: ?family.weights.Model = null,
     metal: ?*M = null,
+    dflash2: ?*family.dflash2.Drafter = null,
+    drafted: ?lanes.drafted.Drafted = null,
     config: ?lanes.Config = null,
     clock: lanes.backend.WallClock = undefined,
     core: ?lanes.Engine = null,
@@ -59,6 +61,8 @@ const Host = struct {
         if (h.resident) |*r| r.deinit();
         if (h.core) |*core| core.deinit();
         if (h.config) |*config| config.deinit(h.a);
+        if (h.drafted) |*d| d.deinit();
+        if (h.dflash2) |df| df.deinit();
         if (h.metal) |m| m.deinit();
         if (h.model) |*model| model.deinit();
         if (h.shards) |*shards| shards.deinit();
@@ -76,54 +80,8 @@ const Host = struct {
         const limits = pic.effectiveLimits();
         try limits.fits(rgb.width, rgb.height);
 
-        const size = try family.vision.smartResize(vc, @intCast(rgb.height), @intCast(rgb.width), max_tokens);
-        const th = size[0];
-        const tw = size[1];
-        const gh = th / vc.patch_size;
-        const gw = tw / vc.patch_size;
-        const merge = vc.spatial_merge_size;
-        const tokens = (gh / merge) * (gw / merge);
-
-        const resized = try pic.resample.resize(a, .torch, .of(rgb.pixels, rgb.width, rgb.height), tw, th);
-        defer a.free(resized);
-        const lut = pic.normalize.table(.fused, 1.0 / 255.0, vc.mean, vc.std_dev);
-
-        const pw = vc.patchWidth();
-        const ps = vc.patch_size;
-        const temp = vc.temporal_patch_size;
-        const pixels = try a.alloc(f32, @as(usize, gh) * gw * pw);
-        var p_idx: usize = 0;
-        for (0..gh / merge) |bh| {
-            for (0..gw / merge) |bw| {
-                for (0..merge) |mh| {
-                    for (0..merge) |mw| {
-                        const py = bh * merge + mh;
-                        const px = bw * merge + mw;
-                        var dst_i: usize = p_idx * pw;
-                        for (0..3) |ch| {
-                            for (0..temp) |_| {
-                                for (0..ps) |y| {
-                                    for (0..ps) |x| {
-                                        const v = resized[((py * ps + y) * tw + px * ps + x) * 3 + ch];
-                                        pixels[dst_i] = lut[ch][v];
-                                        dst_i += 1;
-                                    }
-                                }
-                            }
-                        }
-                        p_idx += 1;
-                    }
-                }
-            }
-        }
-        const bhash = pic.identity.ofBytes(0x474C3534, bytes);
-        return .{
-            .pixels = pixels,
-            .gh = gh,
-            .gw = gw,
-            .tokens = tokens,
-            .hash = pic.identity.withGrid(bhash, .{ gh, gw }),
-        };
+        const p = try pic.glm5_next.prepare(a, rgb, pic.identity.ofBytes(0x474C3534, bytes), .{ .resize = .torch, .values = .fused, .mean = vc.mean, .std = vc.std_dev, .min_tokens = vc.min_image_tokens, .max_tokens = @min(max_tokens, vc.max_image_tokens) });
+        return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
     }
 
     fn healthy(ptr: *anyopaque) bool {
@@ -152,8 +110,7 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.keep) |n| if (n < 0) return "GLM-5.4: --checkpoint-slots must be nonnegative";
     if (o.kv8) return "GLM-5.4: --kv8 is unsupported; Metal serving uses exact BF16 KV only";
     if (o.precision != null) return "GLM-5.4: --precision is unsupported; Metal serving uses checkpoint precision";
-    // --speed-up <json> enables 2-Mac Thunderbolt 5 RDMA layer-sharded MoE (Rank 0).
-    if (o.drafter != null) return "GLM-5.4: external --drafter is unsupported on this native Metal adapter";
+    // Supports --speed-up (2-Mac TB5 RDMA MoE) and --drafter (native Metal DFlash2, disables built-in MTP).
     return null;
 }
 
@@ -184,6 +141,11 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     }
     const streams = requestedLanes(o);
     const load_vision = try api.visionGate(o.vision != null, c.vision != null);
+    if (load_vision) {
+        const vc = c.vision.?;
+        const next = tf.picture.glm5_next; // the one patch layout prepareImage cuts
+        if (vc.patch_size != next.patch or vc.spatial_merge_size != next.merge or vc.temporal_patch_size != next.temporal or vc.in_channels != 3) return error.UnsupportedGlmLoopShape;
+    }
 
     const h = try gpa.create(Host);
     h.* = .{ .a = gpa, .io = io };
@@ -224,10 +186,31 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     rdma_client = null;
     h.metal = try M.init(gpa, &h.model.?, gpu.device, gpu.queue, &gpu.k, streams, @intCast(capacity));
 
-    const has_mtp = h.model.?.mtp != null;
-    h.config = try lanes.Config.init(gpa, h.metal.?.facts(), family.backend.window, if (has_mtp) family.backend.max_mtp_drafts else 0);
+    const drafter_dir: ?[]const u8 = if (o.drafts) o.drafter else null;
+    const use_dflash2 = drafter_dir != null;
+    if (drafter_dir) |ddir| {
+        h.metal.?.external_drafter = true;
+        h.dflash2 = try family.dflash2.Drafter.init(
+            gpa,
+            io,
+            gpu.device,
+            gpu.queue,
+            gpu.lib,
+            &gpu.k,
+            &h.model.?,
+            ddir,
+            @intCast(capacity),
+        );
+        h.drafted = try lanes.drafted.Drafted.init(gpa, h.metal.?.backend(), h.dflash2.?.drafter());
+    }
+
+    const active_backend = if (h.drafted) |*d| d.backend() else h.metal.?.backend();
+    const model_facts = if (h.drafted) |*d| d.facts(h.metal.?.facts()) else h.metal.?.facts();
+    const has_mtp = !use_dflash2 and o.drafts and h.model.?.mtp != null;
+    const max_drafts: u32 = if (use_dflash2) h.dflash2.?.loaded.config.depth() else if (has_mtp) family.backend.max_mtp_drafts else 0;
+    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.config.?, h.metal.?.backend(), h.clock.clock());
+    h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
 
     var vision_offer: ?api.Vision = null;
     if (load_vision) if (c.vision) |vc| {
@@ -246,8 +229,12 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         };
     };
 
-    const policy = if (h.model.?.remote_moe != null)
+    const policy = if (h.model.?.remote_moe != null and use_dflash2)
+        "GLM-5.4 native Metal 2x M5 Ultra TB5 RDMA (official MXFP8 1x32 UE8M0, LoopLM 106-slot, DFlash2)"
+    else if (h.model.?.remote_moe != null)
         "GLM-5.4 native Metal 2x M5 Ultra TB5 RDMA (official MXFP8 1x32 UE8M0, LoopLM 106-slot, 100% RAM-resident)"
+    else if (use_dflash2)
+        "GLM-5.4 native Metal (official MXFP8/BF16, LoopLM 106-slot dual-bank SWA MLA, DFlash2)"
     else if (h.model.?.experts.lru != null)
         "GLM-5.4 native Metal (official MXFP8 1x32 UE8M0, LoopLM 106-slot dual-bank SWA MLA, pinned loop + LRU SSD expert cache)"
     else
@@ -263,9 +250,10 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         .reasoning = true,
         .prompt_cache = false,
         .warm_turns = false,
-        .plain_only = !has_mtp,
+        .plain_only = !(has_mtp or use_dflash2),
         .vision = vision_offer,
         .policy = policy,
+        .draft_sources = .{ .drafter = if (use_dflash2) .{ .kind = "DFlash2", .name = o.drafter_name orelse drafter_dir.? } else null },
     });
     h.host.?.explain = .{ .text = words };
     h.host.?.health = .{ .ctx = h, .read = Host.healthy };
@@ -273,6 +261,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
     var res_list: std.ArrayList(mtl.Buffer) = .empty;
     defer res_list.deinit(gpa);
     try h.model.?.collectResidentBuffers(gpa, &res_list);
+    if (h.dflash2) |df| try df.collectBuffers(gpa, &res_list);
     const res_cap: ?u64 = if (h.model.?.remote_moe != null) 420 * GiB else null;
     h.resident = try mtl.resident.Resident.holdUnder(gpa, io, gpu.device, gpu.queue, res_list.items, "glm_loop", res_cap);
     if (h.resident) |*r| {
@@ -292,11 +281,13 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ContextFull => "GLM-5.4: sequence length exceeds configured --context",
         error.UnsupportedGlmLoopQuantization => "GLM-5.4: Metal supports official MXFP8 (1x32 UE8M0) and BF16 checkpoints only",
         error.InsufficientExpertCacheBudget => "GLM-5.4: insufficient Metal memory headroom for the minimum 1-layer expert cache",
+        error.NotGlmLoopDFlash2 => "GLM-5.4: --drafter directory is not a valid DFlash2DraftModel checkpoint",
+        error.UnsupportedGlmLoopDFlash2 => "GLM-5.4: --drafter geometry or tap boundaries do not match this GLM-5.4 target",
         else => null,
     };
 }
 
-test "glm_loop_metal refusal rejects slide, learn, kv8, tp>1, and external drafter" {
+test "glm_loop_metal refusal accepts --drafter while rejecting slide, learn, kv8, and tp>1" {
     const t = std.testing;
     const base = api.Open{ .dir = "d", .model_type = "glm_loop" };
     try t.expect(refusal(base) == null);
@@ -309,7 +300,7 @@ test "glm_loop_metal refusal rejects slide, learn, kv8, tp>1, and external draft
     bad = base;
     bad.tp = 2;
     try t.expect(refusal(bad) != null);
-    bad = base;
-    bad.drafter = "draft";
-    try t.expect(refusal(bad) != null);
+    var good = base;
+    good.drafter = "draft";
+    try t.expect(refusal(good) == null);
 }

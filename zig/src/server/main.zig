@@ -27,7 +27,7 @@ const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
 const fit_forget = @import("fit_forget.zig");
 
-const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
+const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--early-health] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--require-api-key] [--metrics-open] [--dashboard] [--log-json] [--trace-boot]" ++
     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N] [--auto-fit]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
@@ -197,11 +197,23 @@ pub fn main(init: std.process.Init) !u8 {
     if (!engines.servesFamily("deepseek_v41")) {
         var handoff_problem: []const u8 = "";
         if (try hub.resolve(a, io, init.environ_map, args.model, &handoff_problem)) |probe_dir| {
-            if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], probe_dir, args)) |rc| return rc;
+            if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], probe_dir, args, null, null)) |rc| return rc;
         }
     }
+    if (@import("early_health.zig").enabled(args))
+        return @import("startup_stop.zig").run(io, serveModel, .{ init, gpa, argv, args, started, discovery, probing });
+    return serveModel(init, gpa, argv, args, started, discovery, probing);
+}
+
+fn serveModel(init: std.process.Init, gpa: std.mem.Allocator, argv: []const [:0]const u8, initial_args: cli.Args, started: i96, discovery: @import("core").startup_receipt.Span, probing: @import("profile").boot_profile.Span) !u8 {
+    const io = init.io;
+    const a = init.arena.allocator();
+    var args = initial_args;
     // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it
     const inherited = if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) orelse return 2 else null;
+    const early = try @import("early_health.zig").begin(gpa, io, args, init.environ_map, inherited);
+    defer @import("early_health.zig").finish(gpa, early);
+    if (early != null) try @import("startup_stop.zig").check();
     api.prompt_cache.status.named.store(args.dashboard, .monotonic); // before any store keeps a state
     if (witness.refusal(args, witness.keysNamed(a, args, init.environ_map.get("TENSORFOLD_API_KEY") orelse ""))) |why| {
         std.debug.print("tensorfold: {s}\n", .{why});
@@ -212,22 +224,25 @@ pub fn main(init: std.process.Init) !u8 {
     };
     if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
-    const resolved = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse blk: {
-        if (!canAutoPull(args)) return fail(problem);
-        log.line("{s} not in local cache — pulling from Hugging Face...", .{args.model});
-        var pull_out_buf: [16 << 10]u8 = undefined;
-        var pull_err_buf: [4 << 10]u8 = undefined;
-        var pull_out = std.Io.File.stdout().writerStreaming(io, &pull_out_buf);
-        var pull_err = std.Io.File.stderr().writerStreaming(io, &pull_err_buf);
-        defer pull_out.interface.flush() catch {};
-        defer pull_err.interface.flush() catch {};
-        const rc = try checkpoint_cli.pull.run(a, io, &pull_out.interface, &pull_err.interface, init.environ_map, null, args.model);
-        try pull_out.interface.flush();
-        try pull_err.interface.flush();
-        if (rc != 0) return rc;
-        problem = "";
-        break :blk try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
-    };
+    const resolved = if (args.early_health)
+        try @import("boot_tracking.zig").resolve(a, io, init.environ_map, args.model, &problem, canAutoPull(args)) orelse return fail(problem)
+    else
+        try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse blk: {
+            if (!canAutoPull(args)) return fail(problem);
+            log.line("{s} not in local cache — pulling from Hugging Face...", .{args.model});
+            var pull_out_buf: [16 << 10]u8 = undefined;
+            var pull_err_buf: [4 << 10]u8 = undefined;
+            var pull_out = std.Io.File.stdout().writerStreaming(io, &pull_out_buf);
+            var pull_err = std.Io.File.stderr().writerStreaming(io, &pull_err_buf);
+            defer pull_out.interface.flush() catch {};
+            defer pull_err.interface.flush() catch {};
+            const rc = try checkpoint_cli.pull.run(a, io, &pull_out.interface, &pull_err.interface, init.environ_map, null, args.model);
+            try pull_out.interface.flush();
+            try pull_err.interface.flush();
+            if (rc != 0) return rc;
+            problem = "";
+            break :blk try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
+        };
     const tfimage_loader = @import("tfimage_loader.zig");
     var tfimage_mount: ?tfimage_loader.Mount = null;
     defer if (tfimage_mount) |*m| m.deinit(io);
@@ -241,10 +256,12 @@ pub fn main(init: std.process.Init) !u8 {
         log.line("tfimage verified: {s} (id {s})", .{ tfimage_mount.?.model_name, id_hex[0..16] });
         dir = tfimage_mount.?.serve_path;
     }
+    if (early != null) try @import("startup_stop.zig").check();
     if (!engines.servesFamily("deepseek_v41")) {
-        if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args)) |rc| return rc;
+        if (try maybeHandoffDsv41(a, io, init.environ_map, argv[1..], dir, args, early, inherited)) |rc| return rc;
     }
-    if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line); // before its text: it has none
+    // before its text: it has none
+    if (try drafter.servedAsModel(a, io, args.model, dir)) |line| return fail(line);
     if (!try drafter.validateFitqModel(a, io, dir, &problem)) return fail(problem);
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
     const model_type = modelType(a, io, dir, &problem) catch |e| {
@@ -279,7 +296,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (!readonly_single and held == null) log.line("{s}", .{unheld});
     // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
     const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
-    if (args.rank > 0 or stage_follower) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
+    // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
+    if (args.rank > 0 or stage_follower) {
         if (!try engines.follow(a, gpa, io, dir, model_type, args, &problem)) return fail(problem);
         return 0;
     }
@@ -300,6 +318,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (witness_text) |w| w.deinit();
     // --allow-switch: backend's own ledger before the model loads: the per-domain baseline a close must return to
     const owned_baseline: ?api.Owned = if (args.switching()) if (engines.owned) |read| read() else null else null;
+    if (early != null) try @import("startup_stop.zig").check();
+    @import("boot_tracking.zig").loading(a, io, dir);
     const up = startup.both(io, loadText, .{ gpa, io, dir, args.chat_template, text_arena.allocator(), &text_problem }, openEngine, .{ a, gpa, io, dir, model_type, &args, draft.automatic, &problem }) catch |e| {
         if (text_problem.len > 0) return fail(text_problem);
         if (problem.len > 0) return fail(problem); // an engine that failed after saying why
@@ -308,17 +328,20 @@ pub fn main(init: std.process.Init) !u8 {
         return e;
     } orelse return fail(problem);
     defer up.text.deinit();
-    _ = receipt.span(.server_setup);
+
+    var record: ?*@import("engine_api").recall_store.Store = null;
+    defer if (record) |r| r.close(); // after the engine below has stopped reading it
+    var closer: Closer = .{ .opened = up.engine };
+    defer closer.deinit();
+    if (early != null) try @import("startup_stop.zig").check();
+    if (early) |e| _ = e.state.transition(.warming_up);
+    _ = @import("core").startup_receipt.span(.server_setup);
     log.line("chat template: {s}", .{up.text.renderer()});
     const workspace_model: ?[32]u8 = if (args.workspace != null) blk: {
         const checkpoint = try @import("core").checkpoint_identity.fullIdentity(gpa, io, dir);
         const tokenizer = try up.text.identity(a);
         break :blk try @import("workspace.zig").modelIdentity(a, io, dir, checkpoint, tokenizer);
     } else null;
-    var record: ?*@import("engine_api").recall_store.Store = null;
-    defer if (record) |r| r.close(); // after the engine below has stopped reading it
-    var closer: Closer = .{ .opened = up.engine };
-    defer closer.deinit();
     const served = if (args.name.len > 0) args.name else if (tfimage_mount) |m| m.model_name else hub.servedName(args.name, args.model, dir);
     problem = "";
     record = recall_open.open(gpa, io, a, args, up.text, served, &problem) catch |e| {
@@ -336,7 +359,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (args.listen_fd == null and args.check_request == null and up.engine.engine.myelinApi() != null)
             myelin_contributions.firstRun(init, args.confidential);
     }
-    fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len });
+    fit_forget.announce(a, .{ .served = served, .model_type = model_type, .backend = backend, .sizing = sizing, .context = args.context, .info = info, .sampling = default_sampling, .eos = up.text.eos.len, .no_drafts = args.no_drafts });
     return serve.run(gpa, io, args, .{
         .engine = up.engine.engine,
         .stop = .{ .ctx = &closer, .close = Closer.close, .halt = Closer.halt },
@@ -357,7 +380,8 @@ pub fn main(init: std.process.Init) !u8 {
         .tool_id_key = if (tool_ids) |*key| key else null,
         .witness_binary = witness_binary,
         .witness_text = witness_text,
-        .listener = inherited,
+        .listener = if (early) |e| e.listener else inherited,
+        .early = early,
         .family_ok = engines.servesFamily,
         .owned_baseline = owned_baseline,
         .plan_make = engines.plan,
@@ -380,7 +404,16 @@ fn videoDefault(a: std.mem.Allocator, io: std.Io, args: *cli.Args) void {
 
 /// engines.open; a drafter serve paired by itself that does not open leaves the target serving alone.
 fn openEngine(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: *cli.Args, automatic: bool, problem: *[]const u8) !?api.Opened {
-    return drafter.openOrPlain(engines.open, .{ a, gpa, io, dir, model_type }, args, automatic, problem);
+    const tracking = @import("core").boot_progress;
+    const opened = drafter.openOrPlain(engines.open, .{ a, gpa, io, dir, model_type }, args, automatic, problem) catch |err| {
+        if (tracking.active.load(.acquire) != null) try @import("startup_stop.zig").check();
+        return err;
+    };
+    if (tracking.active.load(.acquire) != null and serve.stopping()) {
+        if (opened) |engine| engine.close(engine.ctx);
+        return error.Canceled;
+    }
+    return opened;
 }
 
 /// The reopen path the idle unload takes: the same open calls `main` made at startup.
@@ -439,6 +472,8 @@ fn maybeHandoffDsv41(
     user_args: []const []const u8,
     probe_dir: []const u8,
     args: cli.Args,
+    early: ?*@import("early_health.zig").Early,
+    inherited: ?@import("listener.zig").Listener,
 ) !?u8 {
     const flagged = args.experimental != null; // the child reads --experimental itself
     const self_exe = std.process.executablePathAlloc(io, a) catch null;
@@ -451,6 +486,8 @@ fn maybeHandoffDsv41(
             } else {
                 log.line("deepseek_v41: handing off to {s}", .{exe_path});
             }
+            if (early) |e| e.release();
+            if (inherited) |l| l.keepAcrossExec();
             return checkpoint_cli.dsv41_handoff.exec(a, io, exe_path, user_args, environ, flagged) catch |err|
                 fail(try std.fmt.allocPrint(a, "could not hand off deepseek_v41 serve to {s} ({s})", .{ exe_path, @errorName(err) }));
         },

@@ -234,9 +234,23 @@ test "HTTP limits: defaults and the maximum declared body have finite total budg
     try testing.expectEqual(@as(i32, 30_000), try budget.wait(0, 120_000));
     budget.body(0, policy);
     budget.declared(body.limit, policy);
-    try testing.expectEqual(@as(i64, 542_000), budget.end);
-    try testing.expectError(error.Timeout, budget.wait(542_000, 120_000));
+    try testing.expectEqual(@as(i64, 600_000), budget.end);
+    try testing.expectError(error.Timeout, budget.wait(600_000, 120_000));
     try testing.expectEqual(@as(u32, 128), admission.default_limit);
+}
+
+test "HTTP limits: default body deadline admits a slow upload that trickles at 4 KiB/s" {
+    const bytes: [135_015]u8 = @splat('x');
+    var slow: Slow = .{ .fragments = &.{ &bytes, &bytes, &bytes }, .delays = &.{ 32_963, 32_963, 32_963 } };
+    var c = try fixed(&slow, "405045");
+    defer c.deinit();
+    defer testing.allocator.free(c.headers);
+    c.timeouts = .{ .idle_ms = 120_000, .read_ms = 120_000, .request = .{} };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const result = try body.read(&c, arena.allocator(), body.limit);
+    try testing.expectEqual(@as(usize, 405_045), result.ok.len);
+    try testing.expectEqual(@as(i64, 98_889), slow.ms);
 }
 
 test "security: one remote address holds at most its share of the connection slots" {

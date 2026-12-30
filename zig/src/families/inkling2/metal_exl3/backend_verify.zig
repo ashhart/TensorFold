@@ -48,7 +48,7 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, what: be.Feed, position: 
     if (sampled(stream.sampling) == null and stream.logprobs == null) {
         const in_h: u64 = switch (what) {
             .handle => |h| blk: {
-                if (h >= self.next) return error.InvalidInklingTokenHandle;
+                if (h >= self.flight_ring.next) return error.InvalidInklingTokenHandle;
                 break :blk h;
             },
             .value => |v| blk: {
@@ -56,17 +56,13 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, what: be.Feed, position: 
                 break :blk self.put(v);
             },
         };
-        if (self.flights.items.len >= meta_slots) try self.land();
+        if (self.flight_ring.inFlight() >= meta_slots) try self.land();
         const out = self.take();
         const meta_slot = self.meta_cursor % meta_slots;
         self.meta_cursor +%= 1;
         var cb: mtl.CommandBuffer = undefined;
         try fwd.run(self.model, &self.scratch, cache, &.{0}, .{ .ids = self.slotOf(in_h), .meta = self.metaOf(meta_slot), .taps = taps, .logits_mode = .argmax, .argmax_out = self.slotOf(out), .flight = &cb });
-        self.flights.append(self.gpa, .{ .end = out + 1, .cb = cb }) catch |err| {
-            cb.wait();
-            cb.release();
-            return err;
-        };
+        try self.flight_ring.push(self.gpa, out + 1, cb);
         cache.first_token = null;
         if (self.prepared) cache.tap = .{ .buf = self.scratch.taps, .start = @intCast(cache.len), .rows = 1, .gen = generation };
         cache.len += 1;
@@ -86,9 +82,8 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, what: be.Feed, position: 
 }
 
 pub fn read(self: *Metal, handle: u64) !u32 {
-    if (handle >= self.next) return error.InvalidInklingTokenHandle;
-    while (handle >= self.landed and self.flights.items.len > 0) try self.land();
-    const token = self.tokens.slice(u32, ring)[handle % ring];
+    if (handle >= self.flight_ring.next) return error.InvalidInklingTokenHandle;
+    const token = try self.flight_ring.read("inkling2_loop step", handle);
     if (token >= self.vocab()) return error.InvalidInklingToken;
     return token;
 }
