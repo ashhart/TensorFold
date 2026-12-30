@@ -293,5 +293,27 @@ pub fn run(gpu: Gpu, k: *const dsv41.Kernels) !void {
             };
         }
     };
+    if (k.dense.head_kit) {
+        var m = try init(gpu, o, &rng, 5120, 256, 12);
+        defer m.deinit(gpa);
+        const st = dense.strides(m.K, 12);
+        // Exercise signed zeros, infinities and distinct half NaNs alongside the ordinary scales.
+        const edge = [_]u16{ 0, 0x8000, 0x7c00, 0xfc00, 0x7e01, 0xfe01, 0x7c01, 0xfc01 };
+        try m.d_svh.upload(0, std.mem.sliceAsBytes(&edge));
+        for ([_]usize{ 1, 8, 9, 16 }) |M| {
+            try o.linear(m.d_xh.ptr, m.d_t.ptr, st[0], st[1], m.d_svh.ptr, 0, m.d_y.ptr, .f32, 0, m.d_counters.ptr, M, m.K, m.N, 12, 1, 8, 0);
+            try k.others(stream).kitLogits(m.d_y.ptr, M * m.N);
+            try stream.synchronize();
+            const expected = try download(gpa, m.d_y, M * m.N * 4);
+            defer gpa.free(expected);
+            try m.d_y.fill8(0xff, stream.handle);
+            try o.linearOutput(m.d_xh.ptr, m.d_t.ptr, st[0], st[1], m.d_svh.ptr, 0, m.d_y.ptr, .f32, 0, m.d_counters.ptr, M, m.K, m.N, 12, 1, 8, 0, true);
+            try stream.synchronize();
+            const got = try download(gpa, m.d_y, expected.len);
+            defer gpa.free(got);
+            try check.sameBytes("linear-ref: fused head and kit_logits", expected, got);
+        }
+        check.pass("linear-ref: six-bit R1 head matches kit_logits at 1, 8, 9 and 16 rows", .{});
+    }
     check.pass("linear-ref: linear.cu {d}, x3seg {d}, dense3 {d} launches within float64's bounds", .{ n_lin, n_seg, n_lanes });
 }

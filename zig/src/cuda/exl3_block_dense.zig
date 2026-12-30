@@ -261,12 +261,14 @@ pub const Functions = struct {
     lanes_unpack: [dense3_k2s.len]cuda.Function,
     to_lanes: cuda.Function,
     to_strips: cuda.Function,
+    head_kit: bool = false,
     /// TF_DSV41_LIN2: the two-tile variants, set by Kernels.load when the knob asks for them
     lin2: ?Lin2 = null,
 
     pub fn resolveBase(linear: cuda.Module) !Functions {
         var f: Functions = undefined;
         f.lin2 = null;
+        f.head_kit = false;
         f.rot_in = try linear.function("_ZN14tf_exl3_linear13rot_in_kernelEPKviPK6__halfPS2_i");
         inline for (linear_k2s, 0..) |k2, i| {
             inline for (.{ 2, 4, 8 }, 0..) |wk, j| f.linear[i][j] = try linear.function(linearSymbol(k2, wk));
@@ -308,6 +310,26 @@ fn redSmem(wk: usize, m: usize) usize {
     return wk * @min(m, 8) * 128 * 4;
 }
 
+/// Only the ordinary one-tile, unsplit K2=12 projection accepts the private output tag in linear.cu.
+pub fn kitShape(k2: u32, m: usize, sk: usize, wk: usize) bool {
+    return k2 == 12 and m >= 1 and m <= 16 and sk == 1 and wk == 8;
+}
+
+fn outputTag(dtype: DType, kit: bool, image: bool, k2: u32, rows: usize, sk: usize, wk: usize) !c_int {
+    if (!kit) return @backingInt(dtype);
+    if (!image or dtype != .f32 or !kitShape(k2, rows, sk, wk)) return error.Unsupported;
+    return 3; // F32_KIT in linear.cu
+}
+
+test "head kit requires a compatible image and a single float output tile" {
+    const t = std.testing;
+    try t.expectEqual(@as(c_int, 2), try outputTag(.f32, false, false, 12, 1, 1, 8));
+    try t.expectEqual(@as(c_int, 3), try outputTag(.f32, true, true, 12, 16, 1, 8));
+    try t.expectError(error.Unsupported, outputTag(.f32, true, false, 12, 16, 1, 8));
+    try t.expectError(error.Unsupported, outputTag(.f16, true, true, 12, 16, 1, 8));
+    try t.expect(!kitShape(12, 17, 1, 8) and !kitShape(12, 16, 2, 8) and !kitShape(12, 16, 1, 4));
+}
+
 pub const Ops = struct {
     f: *const Functions,
     s: cuda.Stream,
@@ -325,6 +347,10 @@ pub const Ops = struct {
 
     /// exl3_linear_cuda (mul1): y [M, N] from xh [M, K]; `z` fp32 [SK, M, N] when SK > 1; `skip` a device flag or 0.
     pub fn linear(o: Ops, xh: u64, T: u64, stride_k: i64, stride_nb: i64, svh: u64, bias: u64, y: u64, y_dtype: DType, z: u64, counters: u64, M: usize, K: usize, N: usize, k2: u32, SK: usize, WK: usize, skip: u64) !void {
+        return o.linearOutput(xh, T, stride_k, stride_nb, svh, bias, y, y_dtype, z, counters, M, K, N, k2, SK, WK, skip, false);
+    }
+
+    pub fn linearOutput(o: Ops, xh: u64, T: u64, stride_k: i64, stride_nb: i64, svh: u64, bias: u64, y: u64, y_dtype: DType, z: u64, counters: u64, M: usize, K: usize, N: usize, k2: u32, SK: usize, WK: usize, skip: u64, kit: bool) !void {
         const ki = std.mem.indexOfScalar(u32, &linear_k2s, k2) orelse return error.Unsupported;
         const wi: usize = switch (WK) {
             2 => 0,
@@ -340,7 +366,7 @@ pub const Ops = struct {
         a.add(stride_k);
         a.add(stride_nb);
         for ([_]u64{ svh, bias, y }) |v| a.add(v);
-        a.add(@backingInt(y_dtype));
+        a.add(try outputTag(y_dtype, kit, o.f.head_kit, k2, M, SK, WK));
         for ([_]u64{ z, counters }) |v| a.add(v);
         for ([_]usize{ M, K, N, SK }) |v| a.add(int(v));
         a.add(skip);

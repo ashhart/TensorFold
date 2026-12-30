@@ -163,6 +163,11 @@ pub fn routerGroupRot(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_ROUTER_GROUP_ROT", get("TF_DSV41_ROUTER_GROUP_ROT"), false);
 }
 
+/// TF_DSV41_HEAD_KIT: R1 target logits rounded in the six-bit EXL3 linear store.
+pub fn headKit(get: Get) !bool {
+    return @import("sys").environment.value(bool, "TF_DSV41_HEAD_KIT", get("TF_DSV41_HEAD_KIT"), false);
+}
+
 /// TF_DSV41_X3LD_EPI (unset / 0 off, 1 on, else refused): the decode MoE's expert epilogues in x3ld's tail.
 pub fn x3ldEpi(get: Get) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_X3LD_EPI", get("TF_DSV41_X3LD_EPI"), false);

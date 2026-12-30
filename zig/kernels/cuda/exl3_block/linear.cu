@@ -13,9 +13,25 @@
 
 using namespace tf_exl3;
 
+// Older images treat unknown output tags as half. Only request the kit store on images bearing this marker.
+extern "C" {
+__device__ __constant__ int dsv41_head_kit_v1 = 1;
+}
+
 namespace tf_exl3_linear {
 
 using namespace tf_exl3_steps;  // DType, store4, finish, the k-step words
+
+constexpr int F32_KIT = 3;
+
+// Same bit conversion as kit_logits_kernel, including NaNs and signed zeros.
+__device__ __forceinline__ void round_logits(float (&v)[4]) {
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const uint16_t b = __bfloat16_as_ushort(__float2bfloat16(v[j]));
+        v[j] = __uint_as_float(static_cast<uint32_t>(b) << 16);
+    }
+}
 
 __device__ __forceinline__ void load4(const void* p, int dtype, size_t i, float (&v)[4]) {
     if (dtype == F32) {
@@ -151,7 +167,15 @@ __global__ void __launch_bounds__(WK * 32) linear_kernel(
                         v[0] += q.x; v[1] += q.y; v[2] += q.z; v[3] += q.w;
                     }
                     finish(v, lane, svh, bias, col0 + 4 * lane);
-                    store4(y, y_dtype, (size_t)(m0 + rlo + r) * N + col0 + 4 * lane, v);
+                    const size_t at = (size_t)(m0 + rlo + r) * N + col0 + 4 * lane;
+                    if constexpr (K2 == 12 && WK == 8) {
+                        if (y_dtype == F32_KIT) {
+                            round_logits(v);
+                            store4(y, F32, at, v);
+                            continue;
+                        }
+                    }
+                    store4(y, y_dtype, at, v);
                 }
             } else {
                 for (int idx = threadIdx.x; idx < rn * 32; idx += WK * 32) {

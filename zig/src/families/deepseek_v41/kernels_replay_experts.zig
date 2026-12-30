@@ -23,13 +23,13 @@ pub fn linearExt(o: dense.Ops, func: []const u8, args: []const Arg, kwargs: []co
         try o.rotIn(x.ptr, try ioType(x.dtype), try c.ptr(1), try c.ptr(2), try dim(x, 0), try dim(x, 1));
         return true;
     }
-    if (is(func, "linear") or is(func, "linear_skip")) {
+    if (is(func, "linear") or is(func, "linear_skip") or is(func, "linear_kit")) {
         const c: Call = .{ .args = args, .kwargs = kwargs, .names = &.{ "xh", "T", "stride_k", "stride_nb", "svh", "bias", "y", "Z", "counters", "K2", "cb", "SK", "WK", "skip" } };
         if (try c.int(10) != 2) return false; // mul1 only is built (every DeepSeek-V4.1 matrix)
         const xh = try c.tensor(0);
         const y = try c.tensor(6);
         const skip: u64 = if (is(func, "linear_skip")) try c.ptrOrNull(13) else 0;
-        try o.linear(xh.ptr, try c.ptr(1), try c.int(2), try c.int(3), try c.ptr(4), try c.ptrOrNull(5), y.ptr, try ioType(y.dtype), try c.ptrOrNull(7), try c.ptr(8), try dim(xh, 0), try dim(xh, 1), try dim(y, 1), try c.u(9), try c.usz(11), try c.usz(12), skip);
+        try o.linearOutput(xh.ptr, try c.ptr(1), try c.int(2), try c.int(3), try c.ptr(4), try c.ptrOrNull(5), y.ptr, try ioType(y.dtype), try c.ptrOrNull(7), try c.ptr(8), try dim(xh, 0), try dim(xh, 1), try dim(y, 1), try c.u(9), try c.usz(11), try c.usz(12), skip, is(func, "linear_kit"));
         return true;
     }
     if (is(func, "unpack")) {

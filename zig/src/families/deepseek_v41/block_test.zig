@@ -525,3 +525,35 @@ test "MTP mixed expert widths (routed k2=8, shared k2=16) fall back cleanly to b
     try w.experts.put(a, 40, .{ .{ 8, 17 }, .{ 8, 16 } });
     try t.expectError(error.NoInstance, block.emit(a, &c, &w, .{}, &.{40}, 1, 0, false));
 }
+
+test "the target head skips kit_logits only for the opted-in R1 linear specialization" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try widths(a);
+    const cfg: Config = .{};
+    const Case = struct { rows: i64, enabled: bool = true, r1: bool = true, width: u32 = 12, fused: bool = false };
+    for ([_]Case{
+        .{ .rows = 1, .enabled = false },
+        .{ .rows = 1, .r1 = false },
+        .{ .rows = 16, .width = 8 },
+        .{ .rows = 17 },
+        .{ .rows = 1, .fused = true },
+        .{ .rows = 16, .fused = true },
+    }) |case| {
+        try w.dense.put(a, "head", case.width);
+        const cs = try block.emit(a, &cfg, &w, .{ .world = 2, .r1 = case.r1, .head_kit = case.enabled }, &.{2}, case.rows, 0, true);
+        var glue: usize = 0;
+        var fused: usize = 0;
+        for (cs) |c| {
+            if (std.mem.eql(u8, c.name, "glue.kit_logits")) glue += 1;
+            if (std.mem.eql(u8, c.name, "tensorfold_exl3_linear_v4.linear_kit")) {
+                fused += 1;
+                try t.expectEqualStrings("w.logits", c.args[6].arg.t.role.buf);
+                try t.expectEqual(calls.Dt.f32, c.args[6].arg.t.dt);
+            }
+        }
+        try t.expectEqual(@as(usize, @intFromBool(case.fused)), fused);
+        try t.expectEqual(@as(usize, @intFromBool(!case.fused)), glue);
+    }
+}

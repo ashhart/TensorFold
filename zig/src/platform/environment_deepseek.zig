@@ -76,6 +76,7 @@ fn Rules(comptime Rule: type) type {
             .{ .name = "TF_DSV41_PF_TBO", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
             .{ .name = "TF_DSV41_INDEX_BOUND", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
             .{ .name = "TF_DSV41_X3LD_EPI", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
+            .{ .name = "TF_DSV41_HEAD_KIT", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (default 0, fuse R1 target-head BF16 rounding for 1 to 16 rows on supported six-bit EXL3 images)" },
             .{ .name = "TF_DSV41_PF_DENSE", .scope = .dsv41, .kind = .word, .words = &.{ "off", "0", "no", "false", "fused" }, .word_values = &.{ 0, 0, 0, 0, 1 }, .fold = true, .trim = " ", .forms = "off or 0 or no or false or fused" },
             .{ .name = "TF_DSV41_GM_V2", .scope = .dsv41, .kind = .word, .words = &.{ "0", "1", "split" }, .fold = false, .trim = " \t", .forms = "0 or 1 or split" },
             .{ .name = "TF_DSV41_PF_DENSE_CFG", .scope = .dsv41, .kind = .pair, .max = 7, .trim = " ", .pair_default = 8, .forms = "configuration id 0-7, optionally followed by group 1-1024 (default 8)" },

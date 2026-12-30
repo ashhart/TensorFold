@@ -105,6 +105,7 @@ pub const Options = struct {
     index_tp_shard: bool = false,
     /// decode knob set (same bits): ATTN_SPLIT, ATTN_ROPE, MHC_TAIL, MHC_DEFER, RG_PRUNE, PRUNE_KIT, MOE_BF16, RMS_FOLD
     r1: bool = false,
+    head_kit: bool = false,
     /// TF_DSV41_ROUTER_GROUP_ROT: wide grouping and expert input rotation in one launch (default off).
     router_group_rot: bool = false,
     /// TF_DSV41_X3LD_EPI: decode x3ld + epilogues as two fused launches (ticket words "s.ex.epi" / "s.dx.epi")
@@ -402,21 +403,7 @@ pub const Emitter = struct {
 
     /// Upstream's rot_in + linear: one projection, its trellis as strips unless one 128-column block.
     pub fn upstream(e: *Emitter, w: []const u8, x: Arg, k: i64, n: i64, y: Arg) !void {
-        if (e.o.format == .release_fp8) return @import("release_dense.zig").upstream(e, w, x, k, n, y);
-        const k2: i64 = try e.w.k2(w);
-        const xh = try e.buf("L.{s}.xh", .{w}, .f16, &.{ e.n, k });
-        try e.ext("tensorfold_exl3_linear_v4.rot_in", &.{ x, try e.weight("{s}.suh", .{w}, .f16, &.{k}), xh });
-        const pl = dense.plan(@intCast(k), @intCast(n));
-        const st = dense.strides(@intCast(k), @intCast(k2));
-        const T = if (n == 128)
-            try e.view(.{ .weight = try e.fmt("{s}.trellis", .{w}) }, .i32, &.{ 1, @divExact(k, 16), 8, 4 * k2 }, &.{ 32 * k2, 32 * k2, 4 * k2, 1 }, 0)
-        else
-            try e.strips(w, k, n);
-        if (pl[0] != 1) return error.Unsupported; // no upstream linear on the decode path splits K
-        try e.ext("tensorfold_exl3_linear_v4.linear", &.{
-            xh,                                                            T,            .{ .i = st[0] }, .{ .i = st[1] },           try e.weight("{s}.svh", .{w}, .f16, &.{n}), .none, y, .none,
-            try e.buf("L.{s}.cnt", .{w}, .i32, &.{8 * @divExact(n, 128)}), .{ .i = k2 }, .{ .i = 2 },     .{ .i = @intCast(pl[0]) }, .{ .i = @intCast(pl[1]) },
-        });
+        _ = try moe.projection(e, w, x, k, n, y, false);
     }
 
     // L2 prefetch (TF_DSV41_L2PF): table rows filled by l2pf.zig at boot, issued on the runner's side stream ------

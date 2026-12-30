@@ -96,6 +96,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_PF_TBO", "1" },
         .{ "TF_DSV41_INDEX_BOUND", "1" },
         .{ "TF_DSV41_X3LD_EPI", "1" },
+        .{ "TF_DSV41_HEAD_KIT", "1" },
         .{ "TF_DSV41_PF_DENSE", "off" },
         .{ "TF_DSV41_GM_V2", "0" },
         .{ "TF_DSV41_PF_DENSE_CFG", "7,1024" },

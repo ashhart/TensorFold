@@ -39,8 +39,9 @@ test "served TP settings: each overlap and launch choice separates mismatched ra
         .{ "TF_DSV41_BRANCHES", "1" },         .{ "TF_DSV41_MHC_SITE_ROWS", "256" },
         .{ "TF_DSV41_STREAM_RB", "1" },        .{ "TF_DSV41_KV_NORM_STORE", "1" },
         .{ "TF_DSV41_ROUTER_GROUP_ROT", "1" }, .{ "TF_DSV41_R1", "1" },
-        .{ "TF_DSV41_X3LD_EPI", "1" },         .{ "TF_DSV41_CUDA_FUSE_DEC", "1" },
-        .{ "TF_DSV41_INDEX_BOUND", "1" },      .{ "TF_DSV41_MHC_PFDEC", "16" },
+        .{ "TF_DSV41_HEAD_KIT", "1" },         .{ "TF_DSV41_X3LD_EPI", "1" },
+        .{ "TF_DSV41_CUDA_FUSE_DEC", "1" },    .{ "TF_DSV41_INDEX_BOUND", "1" },
+        .{ "TF_DSV41_MHC_PFDEC", "16" },
     };
     for (choices) |choice| {
         Fake.pairs = &.{choice};
