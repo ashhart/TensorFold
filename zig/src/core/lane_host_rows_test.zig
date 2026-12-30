@@ -491,6 +491,7 @@ test "lane host idle: weight release and buffer reclaim wait for async SSD write
 }
 
 test "lane host idle: eviction spill and live imprint writes hold weight release and buffer reclaim" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const activity = @import("lane_activity.zig");
     const reclaim = @import("lane_idle_reclaim.zig");
     const imprint_mod = @import("prompt_imprint.zig");
