@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling Metal: add 2.5 bpw EXL3 NAX and FITQ 2.0 routed MoE runtime (#12052). Thanks to @cantkow.
+
 - docs: add a six-stream Muse Glimmer Metal serve config (#12674). Thanks to @RahSwe.
 
 - Qwen CUDA vision: support FITQ plain8 weights and pos_embed (#12589). Thanks to @discochuck.
