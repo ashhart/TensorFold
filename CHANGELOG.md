@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal (macOS): evict non-retained safetensors UBC pages after each flash upload stage so large checkpoints do not double-reside in unified memory (#12535).
+
 - Add Metal 4.0 macOS 26.2 deployment floor, runtime archive selector, and 32-row GDP chunking regression tests for NemoChonk.
 
 - Prompt cache & Muse Glimmer Metal: retain learned forks ahead of optional shared marks under cache pressure (#12515).
