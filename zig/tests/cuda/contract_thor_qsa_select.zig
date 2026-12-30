@@ -196,7 +196,7 @@ const ScoresCase = struct {
         const nb = self.shape.n;
         const mq = try qsa.encodeBf16RowsMap(self.enc, self.iq_dev, rows * qsa.index_heads, qsa.scores_rows_cta * 4);
         const mk = try qsa.encodeBf16RowsMap(self.enc, self.pooled_dev, nb, qsa.scores_block_step);
-        const launch = try qsa.scoreLaunch(rows, nb, 20);
+        const launch = try qsa.scoreLaunch(self.pos0, rows, nb, 20);
         var args: cuda.Args = .{};
         args.add(self.pos_dev);
         args.add(self.out_dev);
@@ -361,6 +361,7 @@ const SelectCase = struct {
         };
         // Gate 1 uses pos0=2050: row 0 is dense (512 blocks), rows 1..4 are sparse (513) with trailing blocks.
         self.pos0 = if (fill == .nonfinite) 2050 else @intCast(nb * qsa.block_ratio - rows);
+        _ = try qsa.selectLaunch(self.pos0, rows, nb);
 
         const scores = try a.alloc(f32, rows * nb);
         defer a.free(scores);
@@ -455,6 +456,7 @@ const SelectCase = struct {
     }
 
     pub fn run(self: *SelectCase) !void {
+        const launch = try qsa.selectLaunch(self.pos0, self.shape.rows, self.shape.n);
         var args: cuda.Args = .{};
         args.add(self.sc_dev);
         args.add(self.pos_dev);
@@ -468,7 +470,7 @@ const SelectCase = struct {
         const threads: u32 = if (self.tier_idx == 3) qsa.select_stream_threads else qsa.select_reg_threads;
         try cuda.launch.launch(
             self.fns[self.tier_idx],
-            .{ .grid = .{ .x = @intCast(self.shape.rows), .y = 1, .z = 1 }, .block = .{ .x = threads } },
+            .{ .grid = .{ .x = launch.grid_x, .y = 1, .z = 1 }, .block = .{ .x = threads } },
             self.rig.s,
             &args,
         );

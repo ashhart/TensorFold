@@ -105,7 +105,7 @@ __device__ __forceinline__ void score_tile(const int* __restrict__ pos0_ptr, flo
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
           const int rl = 8 * c + i, r = r0 + 32 * half + rl;
-          const int span = pos0 + r + 1;
+          const int span = (r < rows) ? (pos0 + r + 1) : 0;
           const int complete = span > 0 ? (span >> 2) : 0;
           float total = 0.0f;
 #pragma unroll

@@ -37,6 +37,13 @@ pub const ScoreLaunch = struct {
     chunk_blocks: i32,
 };
 
+pub const SelectLaunch = struct {
+    grid_x: u32,
+    tier: Tier,
+    threads: u32,
+    max_complete: usize,
+};
+
 pub const SelectResult = struct {
     nkr: i32,
     spr: i32,
@@ -47,17 +54,16 @@ fn divCeil(n: usize, d: usize) usize {
     return 1 + (n - 1) / d;
 }
 
-/// True only when TF_THOR_QSA_SELECT=1 is opted in and the device and shape fit sm_110a bounds.
-pub fn requested(cap: u32, rows: usize, total_blocks: usize) !bool {
-    return try sys.environment.read(bool, flag, false) and admits(cap, rows, total_blocks);
+/// True only when TF_THOR_QSA_SELECT=1 is opted in and the device, position span, and shape fit sm_110a bounds.
+pub fn requested(cap: u32, pos0: i32, rows: usize, total_blocks: usize) !bool {
+    return try sys.environment.read(bool, flag, false) and admits(cap, pos0, rows, total_blocks);
 }
 
-/// Admits only Jetson AGX Thor (sm_110a) with bounded CUDA argument and grid dimensions.
-pub fn admits(cap: u32, rows: usize, total_blocks: usize) bool {
-    if (cap != capability or rows == 0 or rows > max_rows) return false;
-    if (total_blocks == 0 or total_blocks > max_blocks) return false;
-    _ = std.math.mul(usize, rows, total_blocks) catch return false;
-    _ = scoreLaunch(rows, total_blocks, 1) catch return false;
+/// Admits only Jetson AGX Thor (sm_110a) with bounded CUDA position span, argument, and grid dimensions.
+pub fn admits(cap: u32, pos0: i32, rows: usize, total_blocks: usize) bool {
+    if (cap != capability) return false;
+    _ = scoreLaunch(pos0, rows, total_blocks, 1) catch return false;
+    _ = selectLaunch(pos0, rows, total_blocks) catch return false;
     return true;
 }
 
@@ -94,9 +100,24 @@ pub fn scoreChunkBlocks(rows: usize, blocks: usize, sms: usize) !i32 {
     return @intCast(aligned);
 }
 
-/// Validates score launch bounds and returns CUDA grid dimensions and per-CTA block chunk size.
-pub fn scoreLaunch(rows: usize, blocks: usize, sms: usize) !ScoreLaunch {
-    if (rows == 0 or rows > max_rows or blocks == 0 or blocks > max_blocks) return error.InvalidShape;
+/// Validates that `pos0 >= 0`, `1 <= rows <= max_rows`, and `pos0 + rows` fits in signed 32-bit `int`.
+pub fn maxEndPos(pos0: i32, rows: usize) !i32 {
+    if (pos0 < 0 or rows == 0 or rows > max_rows) return error.InvalidShape;
+    const end_span = std.math.add(i64, @as(i64, pos0), @as(i64, @intCast(rows))) catch return error.InvalidShape;
+    if (end_span > std.math.maxInt(i32)) return error.InvalidShape;
+    return @intCast(end_span);
+}
+
+/// Maximum completed 4-token blocks reached across `rows` starting at token position `pos0`.
+pub fn maxCompletedBlocks(pos0: i32, rows: usize) !usize {
+    const end_span = try maxEndPos(pos0, rows);
+    return @intCast(@as(u32, @intCast(end_span)) / block_ratio);
+}
+
+/// Validates score position span and launch bounds, returning CUDA grid dimensions and block chunk size.
+pub fn scoreLaunch(pos0: i32, rows: usize, blocks: usize, sms: usize) !ScoreLaunch {
+    const max_complete = try maxCompletedBlocks(pos0, rows);
+    if (blocks == 0 or blocks > max_blocks or max_complete > blocks) return error.InvalidShape;
     _ = std.math.mul(usize, rows, blocks) catch return error.InvalidShape;
     const chunk = try scoreChunkBlocks(rows, blocks, sms);
     const gx = divCeil(rows, scores_rows_cta);
@@ -105,13 +126,19 @@ pub fn scoreLaunch(rows: usize, blocks: usize, sms: usize) !ScoreLaunch {
     return .{ .grid_x = @intCast(gx), .grid_y = @intCast(gy), .chunk_blocks = chunk };
 }
 
-/// Maximum completed 4-token blocks reached across `rows` starting at token position `pos0`.
-pub fn maxCompletedBlocks(pos0: i32, rows: usize) !usize {
-    if (rows == 0) return error.InvalidShape;
-    const last_row = std.math.cast(i64, rows - 1) orelse return error.InvalidShape;
-    const span = std.math.add(i64, @as(i64, pos0), last_row) catch return error.InvalidShape;
-    const end_span = std.math.add(i64, span, 1) catch return error.InvalidShape;
-    return if (end_span > 0) @intCast(end_span >> 2) else 0;
+/// Validates select position span and launch bounds, returning CUDA grid width, tier, and thread count.
+pub fn selectLaunch(pos0: i32, rows: usize, blocks: usize) !SelectLaunch {
+    const max_complete = try maxCompletedBlocks(pos0, rows);
+    if (blocks == 0 or blocks > max_blocks or max_complete > blocks) return error.InvalidShape;
+    _ = std.math.mul(usize, rows, blocks) catch return error.InvalidShape;
+    if (rows > max_grid_x) return error.InvalidShape;
+    const tier = pickTier(max_complete);
+    return .{
+        .grid_x = @intCast(rows),
+        .tier = tier,
+        .threads = tierThreads(tier),
+        .max_complete = max_complete,
+    };
 }
 
 /// Class-matches NaN/+Inf/-Inf before applying finite tolerance to `got` against FP64 `want`.
@@ -159,7 +186,8 @@ pub fn referenceScoresF64(
     out: []f64,
     mag: ?[]f64,
 ) !void {
-    if (rows == 0 or nb == 0) return error.InvalidShape;
+    _ = try maxEndPos(pos0, rows);
+    if (nb == 0) return error.InvalidShape;
     const iq_need = std.math.mul(usize, rows, index_heads * index_dim) catch return error.InvalidShape;
     const out_need = std.math.mul(usize, rows, nb) catch return error.InvalidShape;
     if (iq.len < iq_need or out.len < out_need) return error.BufferTooSmall;
@@ -206,7 +234,7 @@ pub fn referenceSelectRow(
     compact: bool,
     ids_out: []i32,
 ) !SelectResult {
-    if (top == 0 or ratio == 0) return error.InvalidShape;
+    if (top == 0 or ratio == 0 or end_pos > std.math.maxInt(i32)) return error.InvalidShape;
     const complete = end_pos / ratio;
     if (complete <= top) return .{ .nkr = @intCast(end_pos), .spr = 0, .written = 0 };
     if (scores.len < complete) return error.BufferTooSmall;
@@ -243,22 +271,33 @@ pub fn referenceSelectRow(
 
 test "Thor QSA select: TF_THOR_QSA_SELECT defaults OFF and admits only sm_110 within bounds" {
     const t = std.testing;
+    const max_i32 = std.math.maxInt(i32);
+    const max_complete = @as(usize, max_i32 / block_ratio);
     _ = sys.env.unsetenv(flag);
-    try t.expect(!try requested(capability, 64, 1024));
-    try t.expect(admits(capability, 64, 1024));
-    for ([_]u32{ 70, 80, 86, 89, 120, 121 }) |sm| try t.expect(!admits(sm, 64, 1024));
-    try t.expect(!admits(capability, 0, 1024));
-    try t.expect(!admits(capability, 64, 0));
-    try t.expect(!admits(capability, std.math.maxInt(usize), 128));
-    try t.expect(!admits(capability, 64, std.math.maxInt(usize)));
-    try t.expect(!admits(capability, max_rows + 1, 128));
-    try t.expect(!admits(capability, 64, max_blocks + 1));
-    try t.expect(admits(capability, max_rows, 128));
-    try t.expect(admits(capability, 64, max_blocks));
+    try t.expect(!try requested(capability, 2560, 64, 1024));
+    try t.expect(admits(capability, 2560, 64, 1024));
+    for ([_]u32{ 70, 80, 86, 89, 120, 121 }) |sm| try t.expect(!admits(sm, 2560, 64, 1024));
+    try t.expect(!admits(capability, 0, 0, 1024));
+    try t.expect(!admits(capability, 0, 64, 0));
+    try t.expect(!admits(capability, -1, 1, 1024));
+    try t.expect(!admits(capability, std.math.minInt(i32), 1, 1024));
+    try t.expect(!admits(capability, 0, std.math.maxInt(usize), 128));
+    try t.expect(!admits(capability, 0, 64, std.math.maxInt(usize)));
+    try t.expect(!admits(capability, 0, max_rows + 1, max_blocks));
+    try t.expect(!admits(capability, 0, 64, max_blocks + 1));
+    try t.expect(!admits(capability, 2560, 64, 655));
+    try t.expect(admits(capability, 2560, 64, 656));
+    try t.expect(admits(capability, 0, max_rows, max_rows / block_ratio));
+    try t.expect(admits(capability, 0, 64, max_blocks));
+    try t.expect(admits(capability, max_i32 - 1, 1, max_complete));
+    try t.expect(admits(capability, max_i32 - 1, 1, max_complete + 1));
+    try t.expect(!admits(capability, max_i32 - 1, 1, max_complete - 1));
+    try t.expect(!admits(capability, max_i32, 1, max_complete + 1));
     _ = sys.env.setenv(flag, "1", 1);
     defer _ = sys.env.unsetenv(flag);
-    try t.expect(try requested(capability, 64, 1024));
-    try t.expect(!try requested(120, 64, 1024));
+    try t.expect(try requested(capability, 2560, 64, 1024));
+    try t.expect(!try requested(120, 2560, 64, 1024));
+    try t.expect(!try requested(capability, max_i32, 1, max_complete + 1));
 }
 
 test "Thor QSA select: tier picker, overflow-free scoreChunkBlocks, and CUDA launch bounds" {
@@ -281,15 +320,66 @@ test "Thor QSA select: tier picker, overflow-free scoreChunkBlocks, and CUDA lau
     try t.expectError(error.InvalidShape, scoreChunkBlocks(64, std.math.maxInt(usize), 20));
     try t.expectError(error.InvalidShape, scoreChunkBlocks(max_rows + 1, 128, 20));
     try t.expectError(error.InvalidShape, scoreChunkBlocks(64, max_blocks + 1, 20));
-    const wide = try scoreLaunch(64, max_blocks, std.math.maxInt(usize));
+    const wide = try scoreLaunch(0, 64, max_blocks, std.math.maxInt(usize));
     try t.expect(wide.grid_y <= max_grid_y);
     try t.expect(@mod(wide.chunk_blocks, @as(i32, scores_block_step)) == 0);
-    const tall = try scoreLaunch(max_rows, 128, 20);
+    const tall = try scoreLaunch(0, max_rows, max_rows / block_ratio, 20);
     try t.expectEqual(@as(u32, @intCast(divCeil(max_rows, scores_rows_cta))), tall.grid_x);
     try t.expectEqual(@as(usize, 656), try maxCompletedBlocks(2560, 64));
     try t.expectEqual(@as(usize, 642), try maxCompletedBlocks(2560, 8));
     try t.expectEqual(@as(usize, 527), try maxCompletedBlocks(2044, 65));
     try t.expectEqual(@as(usize, 1040), try maxCompletedBlocks(4096, 64));
+}
+
+test "Thor QSA scores and select: checked int32 position-span boundaries reject overflow" {
+    const t = std.testing;
+    const max_i32 = std.math.maxInt(i32);
+    const max_complete = @as(usize, max_i32 / block_ratio);
+    const cases = [_]usize{ 1, 64, 65, max_rows };
+    for (cases) |rows| {
+        const max_pos0: i32 = max_i32 - @as(i32, @intCast(rows));
+        try t.expectEqual(max_i32, try maxEndPos(max_pos0, rows));
+        try t.expectEqual(max_complete, try maxCompletedBlocks(max_pos0, rows));
+        try t.expect(admits(capability, max_pos0, rows, max_complete));
+        try t.expect(admits(capability, max_pos0, rows, max_complete + 1));
+        try t.expect(!admits(capability, max_pos0, rows, max_complete - 1));
+        const sc = try scoreLaunch(max_pos0, rows, max_complete, 20);
+        try t.expectEqual(@as(u32, @intCast(divCeil(rows, scores_rows_cta))), sc.grid_x);
+        try t.expect(sc.grid_y >= 1 and sc.grid_y <= max_grid_y);
+        const sel = try selectLaunch(max_pos0, rows, max_complete);
+        try t.expectEqual(@as(u32, @intCast(rows)), sel.grid_x);
+        try t.expectEqual(Tier.stream, sel.tier);
+        try t.expectEqual(select_stream_threads, sel.threads);
+        try t.expectEqual(max_complete, sel.max_complete);
+        try t.expectError(error.InvalidShape, scoreLaunch(max_pos0, rows, max_complete - 1, 20));
+        try t.expectError(error.InvalidShape, selectLaunch(max_pos0, rows, max_complete - 1));
+
+        const over_pos0: i32 = max_pos0 + 1;
+        try t.expectError(error.InvalidShape, maxEndPos(over_pos0, rows));
+        try t.expectError(error.InvalidShape, maxCompletedBlocks(over_pos0, rows));
+        try t.expect(!admits(capability, over_pos0, rows, max_complete + 1));
+        try t.expectError(error.InvalidShape, scoreLaunch(over_pos0, rows, max_complete + 1, 20));
+        try t.expectError(error.InvalidShape, selectLaunch(over_pos0, rows, max_complete + 1));
+    }
+    try t.expectError(error.InvalidShape, maxEndPos(-1, 1));
+    try t.expectError(error.InvalidShape, maxEndPos(std.math.minInt(i32), 1));
+    try t.expectError(error.InvalidShape, scoreLaunch(-1, 1, 1024, 20));
+    try t.expectError(error.InvalidShape, selectLaunch(-1, 1, 1024));
+    const sel_k4 = try selectLaunch(2560, 64, 768);
+    try t.expectEqual(Tier.k4, sel_k4.tier);
+    try t.expectEqual(select_reg_threads, sel_k4.threads);
+    const sel_k16 = try selectLaunch(4096, 64, 1152);
+    try t.expectEqual(Tier.k16, sel_k16.tier);
+    const sel_k32 = try selectLaunch(20_000, 4, 6144);
+    try t.expectEqual(Tier.k32, sel_k32.tier);
+    var dummy_q: [index_heads * index_dim]u16 = @splat(0);
+    var dummy_k: [index_dim]u16 = @splat(0);
+    var dummy_out = [_]f64{0};
+    try t.expectError(error.InvalidShape, referenceScoresF64(&dummy_q, &dummy_k, max_i32, 1, 1, &dummy_out, null));
+    try t.expectError(error.InvalidShape, referenceScoresF64(&dummy_q, &dummy_k, -1, 1, 1, &dummy_out, null));
+    var dummy_scores = [_]f32{0};
+    var dummy_ids = [_]i32{0};
+    try t.expectError(error.InvalidShape, referenceSelectRow(t.allocator, &dummy_scores, @as(usize, max_i32) + 1, top_blocks, block_ratio, true, &dummy_ids));
 }
 
 test "Thor QSA scores: exceptional class-matching rejects finite against Inf and accepts matching Inf/NaN" {
