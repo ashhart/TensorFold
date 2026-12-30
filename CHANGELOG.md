@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal shared `kv_cache` layout, buffer-set, and residency helpers**: unify KV layout, buffer-set rollback, and residency registration across 9 Metal model families (#12420).
+
 - docs: add a six-stream Muse Glimmer Metal serve config (#12674). Thanks to @RahSwe.
 
 - Qwen CUDA vision: support FITQ plain8 weights and pos_embed (#12589). Thanks to @discochuck.
