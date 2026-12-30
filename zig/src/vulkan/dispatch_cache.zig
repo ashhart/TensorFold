@@ -35,6 +35,31 @@ pub const Key = struct {
 /// A cached set and the bind that produced it.
 pub const Entry = struct { key: Key, set: c.VkDescriptorSet };
 
+pub const Lease = struct { stream: u64 = 0, epoch: u64 = 0 };
+
+/// Heap-allocated descriptor ring and cache for one pipeline so `Pipeline` stays small on limited stacks.
+pub const Tables = struct {
+    sets: [dispatch.batch_max]c.VkDescriptorSet,
+    leases: [dispatch.batch_max]Lease,
+    cache: [max]?Entry,
+
+    var test_live: std.atomic.Value(usize) = .init(0);
+
+    pub fn alloc() runtime.Error!*Tables {
+        const t = std.heap.page_allocator.create(Tables) catch return error.OutOfMemory;
+        @memset(&t.sets, null);
+        @memset(&t.leases, .{});
+        @memset(&t.cache, null);
+        if (@import("builtin").is_test) _ = test_live.fetchAdd(1, .monotonic);
+        return t;
+    }
+
+    pub fn free(t: *Tables) void {
+        if (@import("builtin").is_test) _ = test_live.fetchSub(1, .monotonic);
+        std.heap.page_allocator.destroy(t);
+    }
+};
+
 /// The cache's own descriptor pool: one storage buffer per binding per cached set.
 pub fn createPool(dev: *const Device, bindings: u32) runtime.Error!c.VkDescriptorPool {
     const api = &dev.api;
@@ -68,27 +93,28 @@ pub fn writeSet(p: *Pipeline, set: c.VkDescriptorSet) void {
 
 /// The cached set for an earlier identical bind, or null; a hit needs no descriptor write or lease.
 pub fn find(p: *const Pipeline, key: *const Key) ?c.VkDescriptorSet {
+    const tables = p.tables orelse return null;
     var i = key.hash() % max;
     var probes: usize = 0;
     while (probes < max) : ({
         i = (i + 1) % max;
         probes += 1;
     }) {
-        const e = p.cache[i] orelse return null;
+        const e = tables.cache[i] orelse return null;
         if (key.same(&e.key)) return e.set;
     }
     return null;
 }
 
 /// The slot an entry for this key holds or should take, or null when the table is full.
-fn slot(p: *const Pipeline, key: *const Key) ?usize {
+fn slot(tables: *const Tables, key: *const Key) ?usize {
     var i = key.hash() % max;
     var probes: usize = 0;
     while (probes < max) : ({
         i = (i + 1) % max;
         probes += 1;
     }) {
-        const e = &(p.cache[i] orelse return i);
+        const e = &(tables.cache[i] orelse return i);
         if (key.same(&e.key)) return i;
     }
     return null;
@@ -97,7 +123,8 @@ fn slot(p: *const Pipeline, key: *const Key) ?usize {
 /// A fresh never-rewritten set for the staged bindings from the cache pool, or null to lease from the ring.
 pub fn write(p: *Pipeline) ?c.VkDescriptorSet {
     if (p.cache_pool == null) return null; // a pipeline built outside init has no cache
-    const i = slot(p, &p.key) orelse return null;
+    const tables = p.tables orelse return null;
+    const i = slot(tables, &p.key) orelse return null;
     var set: c.VkDescriptorSet = null;
     const layouts = [_]c.VkDescriptorSetLayout{p.set_layout};
     const alloc_info: c.VkDescriptorSetAllocateInfo = .{
@@ -108,7 +135,7 @@ pub fn write(p: *Pipeline) ?c.VkDescriptorSet {
     };
     if (p.dev.api.vkAllocateDescriptorSets(p.dev.handle, &alloc_info, &set) != c.VK_SUCCESS) return null;
     writeSet(p, set);
-    p.cache[i] = .{ .key = p.key, .set = set };
+    tables.cache[i] = .{ .key = p.key, .set = set };
     return set;
 }
 
@@ -167,7 +194,10 @@ test "a repeated bind checks out a cached set without a second descriptor write"
     dev.api.vkCmdDispatch = Mock.noopDispatch;
     dev.api.vkCmdPipelineBarrier = Mock.noopBarrier;
     var p: Pipeline = .{ .dev = &dev, .layout = .{ .bindings = 2, .push_bytes = 0, .writes = 0b10 }, .local = .{ 64, 1, 1 } };
-    for (&p.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
+    const tables = try Tables.alloc();
+    defer tables.free();
+    p.tables = tables;
+    for (&tables.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
     p.cache_pool = @ptrFromInt(0x5000);
     const in_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .serial = 11, .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
     const out_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .serial = 12, .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
@@ -199,4 +229,156 @@ test "a repeated bind checks out a cached set without a second descriptor write"
     }
     try std.testing.expectEqual(3 + max + 2, Mock.updates);
     try ca.submit(1000);
+}
+
+test "Pipeline keeps descriptor ring and cache on the heap so structs stay small on limited stacks" {
+    try std.testing.expect(@sizeOf(Pipeline) <= 2048);
+    const tables = try Tables.alloc();
+    defer tables.free();
+    for (tables.sets) |s| try std.testing.expectEqual(@as(c.VkDescriptorSet, null), s);
+    for (tables.leases) |l| {
+        try std.testing.expectEqual(@as(u64, 0), l.stream);
+        try std.testing.expectEqual(@as(u64, 0), l.epoch);
+    }
+    for (tables.cache) |e| try std.testing.expectEqual(@as(?Entry, null), e);
+}
+
+test "Pipeline.init populates tables and cleans up handles and tables on every failure and on deinit" {
+    const Mock = struct {
+        var step: usize = 0;
+        var fail_at: usize = 99;
+        var live_modules: isize = 0;
+        var live_set_layouts: isize = 0;
+        var live_pipe_layouts: isize = 0;
+        var live_pipelines: isize = 0;
+        var live_pools: isize = 0;
+
+        fn reset(target: usize) void {
+            step = 0;
+            fail_at = target;
+            live_modules = 0;
+            live_set_layouts = 0;
+            live_pipe_layouts = 0;
+            live_pipelines = 0;
+            live_pools = 0;
+        }
+        fn next() bool {
+            const cur = step;
+            step += 1;
+            return cur == fail_at;
+        }
+        fn createModule(_: c.VkDevice, _: [*c]const c.VkShaderModuleCreateInfo, _: [*c]const c.VkAllocationCallbacks, out: [*c]c.VkShaderModule) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            live_modules += 1;
+            out.* = @ptrFromInt(0x100);
+            return c.VK_SUCCESS;
+        }
+        fn destroyModule(_: c.VkDevice, h: c.VkShaderModule, _: [*c]const c.VkAllocationCallbacks) callconv(.c) void {
+            if (h != null) live_modules -= 1;
+        }
+        fn createSetLayout(_: c.VkDevice, _: [*c]const c.VkDescriptorSetLayoutCreateInfo, _: [*c]const c.VkAllocationCallbacks, out: [*c]c.VkDescriptorSetLayout) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            live_set_layouts += 1;
+            out.* = @ptrFromInt(0x200);
+            return c.VK_SUCCESS;
+        }
+        fn destroySetLayout(_: c.VkDevice, h: c.VkDescriptorSetLayout, _: [*c]const c.VkAllocationCallbacks) callconv(.c) void {
+            if (h != null) live_set_layouts -= 1;
+        }
+        fn createPipeLayout(_: c.VkDevice, _: [*c]const c.VkPipelineLayoutCreateInfo, _: [*c]const c.VkAllocationCallbacks, out: [*c]c.VkPipelineLayout) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            live_pipe_layouts += 1;
+            out.* = @ptrFromInt(0x300);
+            return c.VK_SUCCESS;
+        }
+        fn destroyPipeLayout(_: c.VkDevice, h: c.VkPipelineLayout, _: [*c]const c.VkAllocationCallbacks) callconv(.c) void {
+            if (h != null) live_pipe_layouts -= 1;
+        }
+        fn createPipe(_: c.VkDevice, _: c.VkPipelineCache, _: u32, _: [*c]const c.VkComputePipelineCreateInfo, _: [*c]const c.VkAllocationCallbacks, out: [*c]c.VkPipeline) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            live_pipelines += 1;
+            out.* = @ptrFromInt(0x400);
+            return c.VK_SUCCESS;
+        }
+        fn destroyPipe(_: c.VkDevice, h: c.VkPipeline, _: [*c]const c.VkAllocationCallbacks) callconv(.c) void {
+            if (h != null) live_pipelines -= 1;
+        }
+        fn createPool(_: c.VkDevice, _: [*c]const c.VkDescriptorPoolCreateInfo, _: [*c]const c.VkAllocationCallbacks, out: [*c]c.VkDescriptorPool) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            live_pools += 1;
+            out.* = @ptrFromInt(0x500 + @as(usize, @intCast(live_pools)) * 0x10);
+            return c.VK_SUCCESS;
+        }
+        fn destroyPool(_: c.VkDevice, h: c.VkDescriptorPool, _: [*c]const c.VkAllocationCallbacks) callconv(.c) void {
+            if (h != null) live_pools -= 1;
+        }
+        fn allocSets(_: c.VkDevice, info: [*c]const c.VkDescriptorSetAllocateInfo, out: [*c]c.VkDescriptorSet) callconv(.c) c.VkResult {
+            if (next()) return c.VK_ERROR_OUT_OF_HOST_MEMORY;
+            for (0..info.*.descriptorSetCount) |i| out[i] = @ptrFromInt(0x20000 + i * 8);
+            return c.VK_SUCCESS;
+        }
+    };
+    const spirv align(4) = [_]u32{
+        0x07230203,     0x00010500,     0, 5,          0,
+        (6 << 16) | 15, 5,              4, 0x6e69616d, 0,
+        0,              (6 << 16) | 16, 4, 17,         64,
+        1,              1,
+    };
+    var dev: Device = undefined;
+    dev.handle = @ptrFromInt(0x1000);
+    dev.features = .{};
+    dev.v13 = std.mem.zeroes(c.VkPhysicalDeviceVulkan13Properties);
+    dev.properties = std.mem.zeroes(c.VkPhysicalDeviceProperties);
+    dev.properties.limits.maxPerStageDescriptorStorageBuffers = 16;
+    dev.properties.limits.maxDescriptorSetStorageBuffers = 16;
+    dev.properties.limits.maxPerStageResources = 16;
+    dev.properties.limits.maxPushConstantsSize = 128;
+    dev.properties.limits.maxComputeWorkGroupSize = .{ 256, 1, 1 };
+    dev.properties.limits.maxComputeWorkGroupInvocations = 256;
+    dev.api.vkCreateShaderModule = Mock.createModule;
+    dev.api.vkDestroyShaderModule = Mock.destroyModule;
+    dev.api.vkCreateDescriptorSetLayout = Mock.createSetLayout;
+    dev.api.vkDestroyDescriptorSetLayout = Mock.destroySetLayout;
+    dev.api.vkCreatePipelineLayout = Mock.createPipeLayout;
+    dev.api.vkDestroyPipelineLayout = Mock.destroyPipeLayout;
+    dev.api.vkCreateComputePipelines = Mock.createPipe;
+    dev.api.vkDestroyPipeline = Mock.destroyPipe;
+    dev.api.vkCreateDescriptorPool = Mock.createPool;
+    dev.api.vkDestroyDescriptorPool = Mock.destroyPool;
+    dev.api.vkAllocateDescriptorSets = Mock.allocSets;
+    const layout: dispatch.Layout = .{ .bindings = 2, .push_bytes = 16, .writes = 0b10 };
+    const before_tables = Tables.test_live.load(.monotonic);
+
+    // Every one of the 7 Vulkan creation calls failing leaves zero handles and zero live Tables.
+    for (0..7) |fail_step| {
+        Mock.reset(fail_step);
+        try std.testing.expectError(error.OutOfMemory, Pipeline.init(&dev, std.mem.sliceAsBytes(&spirv), layout));
+        try std.testing.expectEqual(@as(isize, 0), Mock.live_modules);
+        try std.testing.expectEqual(@as(isize, 0), Mock.live_set_layouts);
+        try std.testing.expectEqual(@as(isize, 0), Mock.live_pipe_layouts);
+        try std.testing.expectEqual(@as(isize, 0), Mock.live_pipelines);
+        try std.testing.expectEqual(@as(isize, 0), Mock.live_pools);
+        try std.testing.expectEqual(before_tables, Tables.test_live.load(.monotonic));
+    }
+
+    // Success populates p.tables and sets; deinit destroys every handle, frees Tables, and nulls p.tables.
+    Mock.reset(99);
+    var pipe = try Pipeline.init(&dev, std.mem.sliceAsBytes(&spirv), layout);
+    try std.testing.expectEqual(@as(usize, 7), Mock.step);
+    try std.testing.expectEqual(@as(isize, 0), Mock.live_modules);
+    try std.testing.expectEqual(@as(isize, 1), Mock.live_set_layouts);
+    try std.testing.expectEqual(@as(isize, 1), Mock.live_pipe_layouts);
+    try std.testing.expectEqual(@as(isize, 1), Mock.live_pipelines);
+    try std.testing.expectEqual(@as(isize, 2), Mock.live_pools);
+    try std.testing.expectEqual(before_tables + 1, Tables.test_live.load(.monotonic));
+    try std.testing.expect(pipe.tables != null);
+    try std.testing.expectEqual(@as(c.VkDescriptorSet, @ptrFromInt(0x20000)), pipe.tables.?.sets[0]);
+    try std.testing.expectEqual(@as(c.VkDescriptorSet, @ptrFromInt(0x20000 + (dispatch.batch_max - 1) * 8)), pipe.tables.?.sets[dispatch.batch_max - 1]);
+    pipe.deinit();
+    try std.testing.expect(pipe.tables == null);
+    try std.testing.expectEqual(@as(isize, 0), Mock.live_set_layouts);
+    try std.testing.expectEqual(@as(isize, 0), Mock.live_pipe_layouts);
+    try std.testing.expectEqual(@as(isize, 0), Mock.live_pipelines);
+    try std.testing.expectEqual(@as(isize, 0), Mock.live_pools);
+    try std.testing.expectEqual(before_tables, Tables.test_live.load(.monotonic));
 }
