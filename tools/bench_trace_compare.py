@@ -176,6 +176,11 @@ def verify(value):
             v = row.get(metric)
             if v is not None and not _finite_nonneg(v):
                 raise ValueError("invalid latency observation")
+        # TTFT adds time since send to clamped lag; E2E starts at the scheduled arrival even on early dispatch.
+        lag = row.get("dispatch_lag_ms")
+        for metric in ("ttft_ms", "e2e_ms"):
+            if lag is not None and row.get(metric) is not None and row[metric] < lag:
+                raise ValueError(f"{metric} precedes dispatch")
     summary = value["summary"]
     if type(summary.get("interrupted")) is not bool:
         raise ValueError("invalid interruption state")
