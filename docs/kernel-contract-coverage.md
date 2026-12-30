@@ -577,3 +577,10 @@ references (with FWHT-128 signs where rotated); `utq_route_ranked` bit-equal to 
 bit-equal to `q4_mix_exl3`; and multi-row decode/verify row-invariance across M = 1..16 (and slabbed verify widths up to
 M = 64) matching per-row M = 1 byte for byte. Every registration has a planted control with in-bounds inputs, red at
 `shapes`. Their five-SM launch records live in `utq_cuda_records.zig`.
+
+On SM120 the suite requires four additional decode symbols. It compares every split plane of
+`utq_mixed_lookup_64` with the per-pair launches for all ten three-rate masks over 8 to 128 routed slots.
+The control uses the first expert's stride for every routed expert. For CB2/R12, `utq_batch_b2_w4`,
+`utq_batch_b4_w4` and `utq_batch_b8_w8` must match single-row decode byte for byte at the eligible
+8- and 16-row shapes, including fused projections and shared gate/up SwiGLU. Each batch control
+copies input row 1 over row 0. Their five-SM nvcc 13.2 resource entries live in `utq_cuda_132.zig`.

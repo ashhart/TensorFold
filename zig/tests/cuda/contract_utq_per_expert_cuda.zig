@@ -317,3 +317,176 @@ pub const PerExpertCpuRefCase = struct {
         }
     }
 };
+
+const lookup_shapes = blk: {
+    var shapes: [10]c.Shape = undefined;
+    for ([_]usize{ 8, 16, 32, 64, 128 }, 0..) |slots, i| {
+        shapes[2 * i] = .{ .rows = slots, .n = 512, .k = 2048 };
+        shapes[2 * i + 1] = .{ .rows = slots, .n = 2048, .k = 512 };
+    }
+    break :blk shapes;
+};
+
+const lookup_rates = [_][3]u8{
+    .{ 5, 6, 7 }, .{ 5, 6, 8 }, .{ 5, 6, 9 }, .{ 5, 7, 8 }, .{ 5, 7, 9 },
+    .{ 5, 8, 9 }, .{ 6, 7, 8 }, .{ 6, 7, 9 }, .{ 6, 8, 9 }, .{ 7, 8, 9 },
+};
+
+/// Each mask owns a separate output region, including every plane of the split-K result.
+pub const MixedLookupCase = struct {
+    rig: rig_.Rig,
+    kernels: *const uc.Kernels,
+    lut_ptr: u64,
+    control: bool,
+    weights: [lookup_rates.len]uc.MoeWeight = undefined,
+    bad_offsets: [lookup_rates.len]u64 = undefined,
+    slots: u32 = 0,
+    split: u32 = 0,
+    x: u64 = 0,
+    ids: u64 = 0,
+    out: u64 = 0,
+    base: u64 = 0,
+    stride: usize = 0,
+
+    const vt = g.hooks(MixedLookupCase);
+
+    pub fn kernel(self: *MixedLookupCase) g.Kernel {
+        return .{
+            .spec = .{
+                .name = if (self.control) "control: utq_mixed_lookup_64 uniform stride" else "utq utq_mixed_lookup_64",
+                .accum = .none,
+                .depth = depthOf,
+                .out = .raw,
+                .nan = .{ .stated = "every split plane matches per-pair decode byte for byte" },
+                .replaces = "per-pair utq_dec_sk_* launches",
+                .served = &lookup_shapes,
+            },
+            .ctx = self,
+            .vt = &vt,
+            .control = if (self.control) .shapes else null,
+        };
+    }
+
+    pub fn prepare(self: *MixedLookupCase, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
+        self.rig.reset();
+        const a = self.rig.gpu.gpa;
+        var prng = std.Random.DefaultPrng.init(seed);
+        const r = prng.random();
+        self.slots = @intCast(shape.rows);
+        self.split = if (shape.n == 512) 8 else 1;
+        const routed = 8;
+        const tiles = (shape.n / 32) * (shape.k / 8);
+        const words = try a.alloc(u32, routed * tiles * utq.format.tileWords(9));
+        defer a.free(words);
+        r.bytes(std.mem.sliceAsBytes(words));
+        const words_ptr = try self.rig.input(std.mem.sliceAsBytes(words));
+        const scales = try a.alloc(f32, 256 * shape.n);
+        defer a.free(scales);
+        for (scales) |*v| v.* = 0.02 + r.float(f32) * 0.04;
+        const scales_ptr = try self.rig.input(std.mem.sliceAsBytes(scales));
+        const x = try a.alloc(u16, shape.rows * shape.k);
+        defer a.free(x);
+        for (x) |*v| v.* = c.toBf16(r.float(f32) - 0.5);
+        if (fill == .nonfinite) {
+            x[0] = 0x7fc1;
+            x[shape.k] = 0x7f80;
+            x[2 * shape.k] = 0xff80;
+        }
+        self.x = try self.rig.input(std.mem.sliceAsBytes(x));
+        var ids: [128]u32 = undefined;
+        for (ids[0..shape.rows], 0..) |*id, i| id.* = @intCast((5 * i + 3) % routed);
+        self.ids = try self.rig.input(std.mem.sliceAsBytes(ids[0..shape.rows]));
+
+        for (lookup_rates, &self.weights, &self.bad_offsets) |rates, *w, *bad_ptr| {
+            var codes: [256]u8 = @splat(rates[0]);
+            var offsets: [256]u64 = @splat(0);
+            var wrong: [256]u64 = @splat(0);
+            var mask: u32 = 0;
+            var cursor: usize = 0;
+            for (0..routed) |e| {
+                const rate = rates[e % rates.len];
+                const cb: utq.CodebookId = if (rate < 8) .gauss128_i8 else .gauss1024_i8;
+                mask |= @as(u32, 1) << utq.plan.pairBit(cb, rate).?;
+                codes[e] = (@as(u8, @backingInt(cb)) << 4) | rate;
+                offsets[e] = cursor;
+                // Expert zero has the smallest rate, so the planted stride stays in bounds.
+                wrong[e] = e * tiles * utq.format.tileWords(rates[0]);
+                cursor += tiles * utq.format.tileWords(rate);
+            }
+            bad_ptr.* = try self.rig.input(std.mem.sliceAsBytes(&wrong));
+            w.* = .{
+                .words = words_ptr,
+                .scales = scales_ptr,
+                .signs = 0,
+                .lut_i8 = self.lut_ptr + utq.CodebookId.gauss128_i8.offset(),
+                .n = @intCast(shape.n),
+                .k = @intCast(shape.k),
+                .eff_n = @intCast(shape.n),
+                .eff_k = @intCast(shape.k),
+                .bpw_x2 = rates[0],
+                .codebook = .gauss128_i8,
+                .num_experts = 256,
+                .signs_shared = true,
+                .e_rate_cb = try self.rig.input(&codes),
+                .e_word_off = try self.rig.input(std.mem.sliceAsBytes(&offsets)),
+                .pair_mask = mask,
+            };
+        }
+        self.stride = shape.rows * shape.n * self.split * @sizeOf(f32);
+        self.out = try self.rig.output(self.count());
+        self.base = try self.rig.scratch(self.count());
+        return true;
+    }
+
+    pub fn run(self: *MixedLookupCase) !void {
+        for (self.weights, self.bad_offsets, 0..) |weight, wrong, i| {
+            var w = weight;
+            if (self.control) w.e_word_off = wrong;
+            const dst = self.out + i * self.stride;
+            if (!try self.kernels.tryMixedLookup(self.rig.s, w, self.x, self.ids, dst, self.slots, self.split))
+                return error.AcceleratorNotUsed;
+        }
+        try self.rig.s.synchronize();
+    }
+
+    pub fn replaced(self: *MixedLookupCase) ![]const u8 {
+        for (self.weights, 0..) |w, i| {
+            var mask = w.pair_mask;
+            while (mask != 0) : (mask &= mask - 1) {
+                const pair = uc.valid_pairs[@ctz(mask)];
+                try self.kernels.launchDecodeSk(
+                    self.rig.s,
+                    pair.cb,
+                    pair.bpw_x2,
+                    w.words,
+                    w.scales,
+                    self.x,
+                    self.ids,
+                    self.base + i * self.stride,
+                    self.lut_ptr + pair.cb.offset(),
+                    w.n,
+                    w.k,
+                    self.slots,
+                    1,
+                    self.split,
+                    w.e_rate_cb,
+                    w.e_word_off,
+                );
+            }
+        }
+        return self.rig.bytes(self.base, self.count());
+    }
+
+    pub fn check(self: *MixedLookupCase, _: g.Gate) !?[]const u8 {
+        if (!std.mem.eql(u8, try self.rig.outputBytes(), try self.replaced())) return "mixed decode changed a split plane";
+        return null;
+    }
+
+    pub fn count(self: *const MixedLookupCase) usize {
+        return self.stride * lookup_rates.len;
+    }
+
+    pub fn reference(_: *MixedLookupCase, _: []f64, _: []f64) !void {
+        return error.NoFloat64Reference;
+    }
+};
