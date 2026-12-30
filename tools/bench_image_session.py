@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import sys
 import time
 import urllib.parse
@@ -147,6 +148,8 @@ def main() -> int:
     messages = [{"role": "user", "content": [{"type": "text", "text": QUESTIONS[0]},
                                              {"type": "image_url", "image_url": {"url": url}}]}]
     try:
+        if os.path.exists(args.out) and os.path.samefile(args.image, args.out):
+            p.error("--out must not refer to --image")
         out = open(args.out, "w")
     except OSError as exc:
         p.error(f"--out: {exc}")
