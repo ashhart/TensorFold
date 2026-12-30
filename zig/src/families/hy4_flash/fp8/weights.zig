@@ -49,7 +49,7 @@ fn widened(gpa: std.mem.Allocator, t: core.checkpoint.Tensor) ![]f32 {
     return out;
 }
 
-/// `parts` stacked by rows, inputs `cols` (whole 64-value groups); MLX affine g64 packs directly into per-64 `fp8g`.
+/// `parts` stacked by rows, inputs `cols` (64-value groups); MLX affine g64 widens to BF16 without requantizing.
 pub fn pack(gpa: std.mem.Allocator, parts: []const Part, cols: Share) !Packed {
     if (parts.len == 0) return error.UnexpectedTensor;
     const tag = std.meta.activeTag(parts[0].p);
@@ -65,36 +65,22 @@ pub fn pack(gpa: std.mem.Allocator, parts: []const Part, cols: Share) !Packed {
     const k = cols.len;
     const npad = fp8.padded(n);
     if (tag == .affine) {
-        const kg = k / fp8.group;
-        const g0 = cols.lo / fp8.group;
-        const raw_codes = try gpa.alloc(u8, n * k);
-        defer gpa.free(raw_codes);
-        const scales = try gpa.alloc(f32, npad * kg);
-        errdefer gpa.free(scales);
-        @memset(scales, 1.0);
-        var vals: [64]f32 = undefined;
+        const rows_bf16 = try gpa.alloc(u16, n * k);
+        defer gpa.free(rows_bf16);
         var at: usize = 0;
         for (parts) |q| {
             const aff = q.p.affine;
             if (aff.group != 64) return error.UnsupportedQuantization;
-            const ng_all = aff.scales.dim(1);
-            const row_w_bytes = aff.words.dim(1) * 4;
             for (q.rows.lo..q.rows.lo + q.rows.len) |r| {
-                const w_row = aff.words.bytes[r * row_w_bytes ..][0..row_w_bytes];
-                for (0..kg) |gi| {
-                    const sg = r * ng_all + g0 + gi;
-                    const s16 = std.mem.readInt(u16, aff.scales.bytes[sg * 2 ..][0..2], .little);
-                    const b16 = std.mem.readInt(u16, aff.biases.bytes[sg * 2 ..][0..2], .little);
-                    names.unpackAffineGroup(w_row, aff.bits, (g0 + gi) * 64, 64, s16, b16, &vals);
-                    names.affineGroupToFp8(&vals, raw_codes[at * k + gi * 64 ..][0..64], &scales[(at / 64 * kg + gi) * 64 + (at % 64)]);
-                }
+                names.dequantAffineRow(aff, r, cols.lo, k, rows_bf16[at * k ..][0..k]);
                 at += 1;
             }
         }
-        const codes = try gpa.alloc(u8, npad * k);
-        errdefer gpa.free(codes);
-        fp8.packCodes(codes, raw_codes, n, k);
-        return .{ .mode = .fp8g, .codes = codes, .scales = scales, .n = n, .k = k };
+        const out_u16 = try gpa.alloc(u16, npad * k);
+        defer gpa.free(out_u16);
+        qmmf.packBf16(out_u16, rows_bf16, n, k);
+        const codes = try gpa.dupe(u8, std.mem.sliceAsBytes(out_u16));
+        return .{ .mode = .bf16, .codes = codes, .n = n, .k = k };
     }
     const mode: qmmf.Mode = if (tag == .bf16) .bf16 else .fp8g;
     const elem: usize = if (mode == .bf16) 2 else 1;

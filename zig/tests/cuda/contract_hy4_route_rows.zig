@@ -76,7 +76,7 @@ pub const Set = struct {
         errdefer route.unload();
         var dfly = try hr.dfly2.Kernels.load(gpu.d);
         errdefer dfly.unload();
-        var fitq2_mod = try cuda.Module.load(gpu.d, cuda.kernels.hy4_fitq2);
+        var fitq2_mod = try cuda.Module.load(gpu.d, try @import("contract_limits.zig").image("hy4_fitq2"));
         errdefer fitq2_mod.unload();
         var dense = try cuda.dense_rows.DenseRows.load(gpu.d);
         errdefer dense.unload();
