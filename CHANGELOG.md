@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Withhold a bare DeepSeek tool-call opener at the reply length limit (#12565). Thanks to @volfco.
+
 - Inkling 2: Recognize Semi-AR DFlash2 checkpoints before loading the target (#12350). Thanks to @plotarmordev.
 
 - Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
