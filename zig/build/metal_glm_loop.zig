@@ -116,10 +116,31 @@ pub fn addTargets(
         },
     });
     const gl_run = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));
+    const gl_unit_run = b.addRunArtifact(b.addTest(.{ .root_module = gl_mod }));
     const gl_test_step = b.step("test-glm-loop", "GLM-5.4 (glm_loop) host and Metal unit tests");
     gl_test_step.dependOn(&gl_run.step);
+    gl_test_step.dependOn(&gl_unit_run.step);
     if (no_compiler) |fail| gl_test_step.dependOn(fail);
     test_step.dependOn(&gl_run.step);
+    test_step.dependOn(&gl_unit_run.step);
+}
+
+/// Cross-platform host unit tests for glm_loop config and DFlash2 taps/config/ABI (no Metal device).
+pub fn hostStep(b: *std.Build, lanes: *std.Build.Module, step: *std.Build.Step) void {
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
+    const unit = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/glm_loop/glm_loop.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "lanes", .module = lanes },
+        },
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = unit }));
+    b.step("test-glm-loop-dflash2-host", "GLM-5.4 DFlash2 config, kernel ABI, and TapStore host unit tests without devices").dependOn(&run.step);
+    step.dependOn(&run.step);
 }
 
 pub fn addDist(

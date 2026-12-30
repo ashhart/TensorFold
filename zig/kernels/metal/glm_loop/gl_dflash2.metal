@@ -1,4 +1,4 @@
-// GLM-5.4 (glm_loop) native Metal DFlash2 drafter kernels (Metal 3.2 + Metal 4 NAX 16x64x32).
+// GLM-5.4 (glm_loop) native Metal DFlash2 drafter kernels (Metal 3.2 + Metal 4 NAX 8x32).
 #include "gl_common.h"
 
 struct Df2TapArgs { uint rows, hidden, ntaps, tap_idx; };
