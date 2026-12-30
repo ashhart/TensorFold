@@ -6,6 +6,8 @@ const Buffer = @import("device.zig").Buffer;
 const types = @import("types.zig");
 const platform = @import("sys");
 pub const cache = @import("ane_cache.zig");
+/// The private runtime and the std.Io.Threaded paths that support it are macOS-only.
+pub const supported = @import("builtin").os.tag == .macos;
 
 const Id = objc.Id;
 
@@ -39,7 +41,7 @@ pub fn setBuildReplicas(count: u32) u32 {
 
 /// True when the private runtime loads and reports a Neural Engine (checked once).
 pub fn available() bool {
-    if (comptime @import("builtin").os.tag != .macos) return false;
+    if (comptime !supported) return false;
     const Once = struct {
         var checked = false;
         var ok = false;
@@ -362,6 +364,7 @@ pub const Program = struct {
 
     /// Loads `mil` under `cfg` with up to `requested_replicas` handles sharing one descriptor and compile dir.
     pub fn initWithCacheConfigAndReplicas(mil: []const u8, weights: []const u8, cfg: cache.Config, requested_replicas: u32) !Program {
+        if (comptime !supported) return error.NoNeuralEngine;
         if (!available()) return error.NoNeuralEngine;
         const pool = objc.Pool.push();
         defer pool.pop();
