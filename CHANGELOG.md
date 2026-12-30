@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
+
 - qwen4(cuda): unify decode-graph admission checks, expand PLE/frame-rotation gate tests, and add warm w=8 ABBA rerun notes (#12676). Thanks to @discochuck.
 
 - dsv41(metal): opt-in TF_DSV41_EXL3_ROUND=1 computes dense 6/8-bpw mcg EXL3 sums as exact single-rounded IEEE-754 RNE on M5 tensor units with 64-bit limb fallback and row-count invariance across 1..256 rows (#11763). Thanks to @spavlenko.
