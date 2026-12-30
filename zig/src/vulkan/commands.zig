@@ -262,7 +262,7 @@ pub fn fillInBatch(cmds: *Commands, dst: Buffer, offset: u64, len: u64, value: u
         cmds.hazards.clear();
     }
     cmds.dev.api.vkCmdFillBuffer(cmd, dst.handle, offset, len, value);
-    barrier(cmds.dev, cmd, transfer, transfer_write, gpu_stages, gpu_access);
+    barrier(cmds.dev, cmd, gpu_stages, gpu_writes, gpu_stages, gpu_access);
 }
 
 /// Vulkan guarantees vkCmdUpdateBuffer inline copies up to 64 KiB, 4-byte aligned.
@@ -280,7 +280,7 @@ pub fn updateInBatch(cmds: *Commands, dst: Buffer, offset: u64, bytes: []const u
         cmds.hazards.clear();
     }
     cmds.dev.api.vkCmdUpdateBuffer(cmd, dst.handle, offset, bytes.len, bytes.ptr);
-    barrier(cmds.dev, cmd, transfer, transfer_write, gpu_stages, gpu_access);
+    barrier(cmds.dev, cmd, gpu_stages, gpu_writes, gpu_stages, gpu_access);
 }
 
 fn deviceCopySpan(dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, len: u64) Error!void {
@@ -300,12 +300,12 @@ pub fn copyInBatch(cmds: *Commands, dst: Buffer, dst_offset: u64, src: Buffer, s
     const reads = [_]@import("hazard.zig").Range{.{ .buffer = @intFromPtr(src.handle), .start = src_offset, .end = src_offset + len }};
     const writes = [_]@import("hazard.zig").Range{.{ .buffer = @intFromPtr(dst.handle), .start = dst_offset, .end = dst_offset + len }};
     if (cmds.hazards.conflicts(&reads, &writes)) {
-        barrier(cmds.dev, cmd, gpu_stages, gpu_writes, transfer, transfer_read | transfer_write);
+        barrier(cmds.dev, cmd, gpu_stages, gpu_writes, gpu_stages, gpu_access);
         cmds.hazards.clear();
     }
     const region: c.VkBufferCopy = .{ .srcOffset = src_offset, .dstOffset = dst_offset, .size = len };
     cmds.dev.api.vkCmdCopyBuffer(cmd, src.handle, dst.handle, 1, &region);
-    barrier(cmds.dev, cmd, transfer, transfer_write, gpu_stages, gpu_access);
+    barrier(cmds.dev, cmd, gpu_stages, gpu_writes, gpu_stages, gpu_access);
 }
 
 test "native Vulkan state copying accepts disjoint byte spans and refuses overlap and overrun" {

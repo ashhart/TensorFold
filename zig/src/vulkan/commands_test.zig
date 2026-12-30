@@ -333,3 +333,69 @@ test "copyInBatch barriers only when its spans conflict with in-flight work" {
     try std.testing.expectEqual(@as(usize, 6), Calls.barriers);
     try std.testing.expect(cmds.hazards.empty());
 }
+
+test "in-batch transfer barriers include compute stages and shader writes on both sides" {
+    const Entry = struct { src_stage: u32, dst_stage: u32, src_access: u32, dst_access: u32 };
+    const Calls = struct {
+        var count: usize = 0;
+        var seen: [8]Entry = undefined;
+        fn okReset(_: c.VkCommandBuffer, _: c.VkCommandBufferResetFlags) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okBegin(_: c.VkCommandBuffer, _: [*c]const c.VkCommandBufferBeginInfo) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn pb(_: c.VkCommandBuffer, src_stage: c.VkPipelineStageFlags, dst_stage: c.VkPipelineStageFlags, _: c.VkDependencyFlags, n: u32, mem: [*c]const c.VkMemoryBarrier, _: u32, _: [*c]const c.VkBufferMemoryBarrier, _: u32, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {
+            if (count < seen.len and n == 1) {
+                seen[count] = .{
+                    .src_stage = src_stage,
+                    .dst_stage = dst_stage,
+                    .src_access = mem[0].srcAccessMask,
+                    .dst_access = mem[0].dstAccessMask,
+                };
+            }
+            count += 1;
+        }
+        fn fillBuf(_: c.VkCommandBuffer, _: c.VkBuffer, _: c.VkDeviceSize, _: c.VkDeviceSize, _: u32) callconv(.c) void {}
+        fn updateBuf(_: c.VkCommandBuffer, _: c.VkBuffer, _: c.VkDeviceSize, _: c.VkDeviceSize, _: ?*const anyopaque) callconv(.c) void {}
+        fn copyBuf(_: c.VkCommandBuffer, _: c.VkBuffer, _: c.VkBuffer, _: u32, _: [*c]const c.VkBufferCopy) callconv(.c) void {}
+    };
+    var api: @import("device.zig").DeviceApi = undefined;
+    api.vkResetCommandBuffer = Calls.okReset;
+    api.vkBeginCommandBuffer = Calls.okBegin;
+    api.vkCmdPipelineBarrier = Calls.pb;
+    api.vkCmdFillBuffer = Calls.fillBuf;
+    api.vkCmdUpdateBuffer = Calls.updateBuf;
+    api.vkCmdCopyBuffer = Calls.copyBuf;
+    var dev: Device = undefined;
+    dev.api = api;
+    dev.handle = @ptrFromInt(0x2000);
+    dev.queue = @ptrFromInt(0x3000);
+    var cmds: Commands = .{ .dev = &dev, .pool = undefined, .cmd = @ptrFromInt(0x1000), .fence = @ptrFromInt(0x4000) };
+    const a: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    const b: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .memory = null, .len = 128, .kind = .device, .mapped = null, .coherent = false };
+    const want_stages: u32 = c.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | c.VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const want_writes: u32 = c.VK_ACCESS_SHADER_WRITE_BIT | c.VK_ACCESS_TRANSFER_WRITE_BIT;
+    const want_access: u32 = want_writes | c.VK_ACCESS_SHADER_READ_BIT | c.VK_ACCESS_TRANSFER_READ_BIT;
+
+    _ = try cmds.begin();
+    try commands.fillInBatch(&cmds, a, 0, 16, 0);
+    const payload = [_]u8{ 1, 2, 3, 4 };
+    try commands.updateInBatch(&cmds, a, 0, &payload);
+    // Track both a conflicting write (`a`) and an unrelated compute write (`0x30`) that `hazards.clear()` drops.
+    cmds.hazards.add(&.{}, &.{
+        .{ .buffer = 0x10, .start = 0, .end = 64 },
+        .{ .buffer = 0x30, .start = 0, .end = 64 },
+    });
+    try commands.copyInBatch(&cmds, b, 0, a, 0, 64);
+    try std.testing.expect(cmds.hazards.empty());
+
+    // 1 post-fill + 1 post-update + 1 pre-copy (hazard) + 1 post-copy = 4 barriers.
+    try std.testing.expectEqual(@as(usize, 4), Calls.count);
+    for (Calls.seen[0..4]) |entry| {
+        try std.testing.expectEqual(want_stages, entry.src_stage);
+        try std.testing.expectEqual(want_stages, entry.dst_stage);
+        try std.testing.expectEqual(want_writes, entry.src_access);
+        try std.testing.expectEqual(want_access, entry.dst_access);
+    }
+}
