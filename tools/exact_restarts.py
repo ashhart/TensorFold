@@ -365,6 +365,13 @@ def main(argv=None):
         ap.error(str(e))
     if bool(args.prompts) == bool(args.recording):
         ap.error("exactly one of --prompts and --recording is required")
+    source = Path(args.prompts or args.recording)
+    output = Path(args.output)
+    try:
+        if output.resolve() == source.resolve() or (output.exists() and output.samefile(source)):
+            ap.error("--output must not replace --prompts or --recording")
+    except (OSError, RuntimeError) as exc:
+        ap.error(f"cannot check --output against the input: {exc}")
     if min(args.tokens, args.eos_tokens, args.timeout, args.near_tie_cases, args.near_tie_tokens,
            *args.streams) <= 0 or args.lookback < 0:
         ap.error("case/token budgets, timeout and stream counts must be positive; lookback nonnegative")
@@ -526,7 +533,7 @@ def main(argv=None):
     report["flips"] = sum(not r["equal"] for r in report["comparisons"])
     report["total"] = len(report["comparisons"])
     report["status"] = "pass" if report["total"] and not report["flips"] and not report["failures"] else "fail"
-    _write_json_atomic(Path(args.output), report)
+    _write_json_atomic(output, report)
     for row in report["comparisons"]:
         mark = "identical" if row["equal"] else f"FLIP at {row['first_diff']}" if row["first_diff"] is not None \
             else "FIELDS differ: " + ",".join(row["field_diffs"])

@@ -145,6 +145,36 @@ class ExactRestartTests(unittest.TestCase):
                 code = er.main()
             return code, json.loads(output.read_text())
 
+    def test_output_cannot_replace_the_selected_input(self):
+        rows = [{"ids": [i, 99], "logits": [16.0, 15.9375], "position": i + 2} for i in range(8)]
+        trace = {"name": "raw", "prompt": [1, 2], "tokens": list(range(8)), "top2": rows}
+        recording = {"schema": 1, "identity": {"checkpoint": "public-checkpoint"}, "traces": [trace]}
+        for flag, data in (("--prompts", [RECEIPT_PROMPT]), ("--recording", recording)):
+            for alias in ("same", "hardlink"):
+                with self.subTest(flag=flag, alias=alias), tempfile.TemporaryDirectory() as tmp:
+                    source = Path(tmp) / "input.json"
+                    original = json.dumps(data).encode()
+                    source.write_bytes(original)
+                    output = source
+                    if alias == "hardlink":
+                        output = Path(tmp) / "report.json"
+                        output.hardlink_to(source)
+                    argv = ["--base", "http://127.0.0.1:8080", "--build-id", "test", flag, str(source),
+                            "--output", str(output), "--checkpoint-id", "public-checkpoint",
+                            "--checkpoint-sha256", "b" * 64, "--family", "demo", "--quant", "demo",
+                            "--near-tie-cases", "1", "--lookback", "0", "--near-tie-tokens", "8"]
+                    errors = io.StringIO()
+                    with patch.object(er, "_run_matrix_guarded") as run, contextlib.redirect_stdout(io.StringIO()), \
+                            contextlib.redirect_stderr(errors):
+                        run.side_effect = lambda _, base, p, a, f: er.empty_matrix(a)
+                        with self.assertRaises(SystemExit) as caught:
+                            er.main(argv)
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn("--output", errors.getvalue().splitlines()[-1])
+                    run.assert_not_called()
+                    self.assertEqual(source.read_bytes(), original)
+                    self.assertTrue(source.samefile(output))
+
     def test_missing_reference_binary_writes_failure_receipt(self):
         code, report = self.launch_failure_receipt()
         self.assertEqual(code, 1)
