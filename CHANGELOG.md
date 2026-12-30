@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: let a sampled stream's stalled drafts start again (#12472). Thanks to @Bizuayeu.
+
 - Core: preserve waiting prefixes and reservations when saving a clean reply (#12344). Thanks to @plotarmordev.
 
 - CLI and server: opt-in Linux `oom_score_adj` setting via `--oom-score-adj` and `TF_OOM_SCORE_ADJ` (`-1000..1000`), with strict validation and safe non-Linux no-op (#11028).
