@@ -85,6 +85,7 @@ pub const Generation = struct {
     deadline_ns: ?i96 = null, // "deadline_s": when the server ends the reply itself
     deadline_hit: bool = false, // it did: the engine was cancelled there; what it gave before its end still lands
     message_starts: []const u32 = &.{}, // exact rendered offsets, independent of stepped prefill
+    budget: ?@import("think_recut.zig").Budget = null, // the request's thinking budget, which forces a close
 
     fn eos(g: *const Generation, t: u32) bool {
         return g.grammar.ends(g.ignore_eos, g.ends, t);
@@ -367,10 +368,7 @@ pub const Generation = struct {
         const native: ?@import("native_reply.zig").Result = if (g.srv.text.vtable.format == .kimi) try @import("chat_kimi.zig").read(g, content_tokens, true) else if (inkling) try @import("chat_inkling2.zig").read(g, content_tokens, true) else null;
         const raw_visible = g.stops.visible(raw, false);
         const visible = if (native) |n| n.content else try @import("tool_minimax.zig").dsml(a, raw_visible, g.tools);
-        const close_at: ?reply_text.Close = if (native == null and g.thinking)
-            try @import("tool_minimax.zig").closeAfterRewrite(a, raw_visible, g.tools, try reply_text.closeWhere(a, reply_text.decodeText, g.srv.text, content_tokens, g.srv.close_id, 0))
-        else
-            null;
+        const recut, const close_at = try @import("think_recut.zig").closeAt(g, a, native == null, content_tokens, raw_visible);
         const call_tail = answerTail(visible, g.srv.markers, close_at);
         // closed before the think split, so a call ending an unclosed think block is the answer
         const close = if (native != null) "" else try g.closeCall(call_tail);
@@ -385,7 +383,8 @@ pub const Generation = struct {
         } else if (read) {
             const split = if (g.recipient) |*r| try r.split(a, text, if (std.mem.eql(u8, reason, "length")) .cut else if (g.stops.matched(raw) != null) .stopped else .ended) else try reply_text.splitThinkingAt(a, text, true, g.srv.markers, close_at.?, null);
             unclosed_tools = split.unclosed_tools;
-            const r = if (unclosed_tools) split.reasoning else reply_text.pyStrip(split.reasoning);
+            const thought = if (recut) |c| try c.reasoning(a, text, split.reasoning, g.srv.markers.close) else split.reasoning;
+            const r = if (unclosed_tools) thought else reply_text.pyStrip(thought);
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
         } else if (g.srv.info.capability(.reasoning)) {
@@ -536,7 +535,7 @@ pub const Generation = struct {
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
             .cache_ticket = m.cache_ticket,
             .completion_tokens = g.collected.items.len,
-            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else reply_text.reasoningCount(g.collected.items, think_end),
+            .reasoning_tokens = if (native) |n| n.reasoning_tokens else if (reply_text.directMistralCall(g.srv.markers, visible)) 0 else if (recut) |r| r.own + 1 else reply_text.reasoningCount(g.collected.items, think_end),
             .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },
