@@ -1,0 +1,18 @@
+#version 460
+
+// Minimal host-write -> compute-read/write -> host-read roundtrip kernel for `.shared` buffers.
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Src { uint v[]; } src_data;
+layout(set = 0, binding = 1, std430) writeonly buffer Dst { uint v[]; } dst_data;
+
+layout(push_constant, std430) uniform Params {
+    uint count;
+    uint salt;
+} p;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= p.count) return;
+    dst_data.v[idx] = (src_data.v[idx] ^ p.salt) + idx * 17u + 1u;
+}

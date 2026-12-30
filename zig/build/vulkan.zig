@@ -103,6 +103,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("vulkan-moe-probe-build", "Build the Qwen4 Ultra Vulkan MoE launch probe for issue 3622").dependOn(&b.addInstallArtifact(moe_probe, .{}).step);
+    @import("vulkan_shared_probe.zig").steps(b, target, optimize, ctx.vulkan, o);
 
     vulkan_stages.probeSteps(&ctx);
     vulkan_stages.stage1(&ctx);
