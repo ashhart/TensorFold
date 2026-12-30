@@ -364,6 +364,7 @@ const macos_adapters = [_][]const u8{
     "compile-metal-residency-host",
     "compile-moss-teacher-metal",
     "compile-persistence-host",
+    "compile-qwen4-ios",
     "compile-qwen4-metal-device",
     "compile-runtime-sha256-linux",
     "compile-step5-host",
