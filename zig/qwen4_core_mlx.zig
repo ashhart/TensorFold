@@ -2,6 +2,7 @@
 const host = @import("qwen4_core_host.zig");
 pub const safetensors = host.safetensors;
 pub const fsr = host.fsr;
+pub const digest_cache = host.digest_cache;
 pub const checkpoint = host.checkpoint;
 pub const Checkpoint = host.Checkpoint;
 pub const quant = host.quant;

@@ -1,13 +1,12 @@
 //! The bounded NVFP4 expert pool on small synthetic checkpoints: its limit, its order of evictions and its failures.
 const std = @import("std");
-const builtin = @import("builtin");
 const core = @import("core");
 const catalog = @import("expert_catalog.zig");
 const pool = @import("expert_pool.zig");
 const Source = @import("expert_source.zig").Source;
 const fixture = @import("expert_source_test.zig");
 const t = std.testing;
-const darwin = builtin.os.tag.isDarwin();
+const direct = core.fsr.file.supported;
 
 const small: pool.Shape = .{ .layers = 2, .experts = 3, .hidden = 64, .intermediate = 32, .top = 2, .rows = 1 };
 const one = 3 * 64 * 32 / 2 + 3 * 64 * 32 / 16;
@@ -53,6 +52,7 @@ fn Rig(comptime Reader: type) type {
         fn init(a: std.mem.Allocator, shape: fixture.Shape, limit: u64) !Self {
             var opened = try fixture.Opened.init(a, shape);
             errdefer opened.deinit();
+            if (Reader == Source) try opened.needDirect();
             const plan = try pool.Plan.of(small, limit);
             return .{ .plan = plan, .pool = try openPool(Reader, a, &opened.ck, plan), .opened = opened };
         }
@@ -117,7 +117,7 @@ fn openPool(comptime Reader: type, a: std.mem.Allocator, ck: *core.Checkpoint, p
 /// `case(Reader, mem)` on the portable reader, and on the pool's own where it runs.
 fn onReaders(comptime case: anytype) !void {
     if (comptime !core.safetensors.File.Lazy.supported) return error.SkipZigTest;
-    inline for (.{ Plain, Source }) |Reader| if (comptime Reader == Plain or darwin) {
+    inline for (.{ Plain, Source }) |Reader| if (comptime Reader == Plain or direct) {
         var arena = std.heap.ArenaAllocator.init(t.allocator);
         defer arena.deinit();
         try case(Reader, arena.allocator());
@@ -213,7 +213,7 @@ test "Qwen4 NVFP4 expert pool: a failed read publishes nothing, and the next goo
 }
 
 test "Qwen4 NVFP4 expert pool: a shard resized while the pool is open publishes nothing" {
-    if (comptime !darwin) return error.SkipZigTest;
+    if (comptime !direct) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     var r = try Rig(Source).init(arena.allocator(), .{}, 2 * one);
@@ -231,7 +231,7 @@ test "Qwen4 NVFP4 expert pool: a shard resized while the pool is open publishes 
 }
 
 test "Qwen4 NVFP4 expert pool: a shard resized between the checkpoint's open and the pool's is refused" {
-    if (comptime !darwin) return error.SkipZigTest;
+    if (comptime !direct) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -239,6 +239,7 @@ test "Qwen4 NVFP4 expert pool: a shard resized between the checkpoint's open and
     for ([_]bool{ true, false }) |lazy| for (0..2) |which| for ([_]i64{ 0, 1, 4096, -1, -5000 }) |by| {
         var opened = try fixture.Opened.init(mem, .{});
         defer opened.deinit();
+        try opened.needDirect();
         const path = opened.ck.files.items[which].path;
         // The engine maps its checkpoint whole unless it is told to map tensors one at a time.
         var whole = try core.Checkpoint.openModel(t.allocator, t.io, std.fs.path.dirname(path).?);
@@ -255,7 +256,7 @@ test "Qwen4 NVFP4 expert pool: a shard resized between the checkpoint's open and
 }
 
 test "Qwen4 NVFP4 expert pool: a shard replaced under its path after the checkpoint opened is refused" {
-    if (comptime !darwin) return error.SkipZigTest;
+    if (comptime !direct) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -263,6 +264,7 @@ test "Qwen4 NVFP4 expert pool: a shard replaced under its path after the checkpo
     for (0..2) |which| {
         var opened = try fixture.Opened.init(mem, .{});
         defer opened.deinit();
+        try opened.needDirect();
         const name = std.fs.path.basename(opened.ck.files.items[which].path);
         // The same size and header with another last weight byte, as a requantized shard has.
         const image = try opened.tmp.dir.readFileAlloc(t.io, name, mem, .unlimited);
