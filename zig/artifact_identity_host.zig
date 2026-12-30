@@ -238,6 +238,24 @@ test "artifact identity: restart refuses state from changed TFQ3 tables" {
     try restart(.tables);
 }
 
+test "artifact identity: a TFQ v6 shard beside the checkpoint moves its namespace, added, changed or removed" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var c = try Case.init(arena.allocator());
+    defer c.tmp.cleanup();
+    const plain = try c.namespace();
+    try c.write("mixers.tffp6", "TFP6 one");
+    const one = try c.namespace();
+    try t.expect(one != plain);
+    try t.expectEqual(one, try c.namespace());
+    try c.write("mixers.tffp6", "TFP6 two"); // as long, and written at another time
+    try c.tmp.dir.setTimestamps(t.io, "mixers.tffp6", .{ .modify_timestamp = .{ .new = .fromNanoseconds(1) } });
+    try t.expect(one != try c.namespace());
+    try c.tmp.dir.deleteFile(t.io, "mixers.tffp6");
+    try t.expectEqual(plain, try c.namespace());
+    try c.tmp.dir.createDirPath(t.io, "mixers.tffp6");
+    try t.expectError(error.IdentityShardNotAFile, c.namespace());
+}
 test "artifact identity: orphan tables do not affect a checkpoint with no TFQ3 records" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
