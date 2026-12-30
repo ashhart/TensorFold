@@ -5,8 +5,10 @@ const quant_bytes = @import("quant_bytes.zig");
 const quant_stack = @import("quant_stack.zig");
 const projection = @import("projection.zig");
 const Ref = projection.Ref;
-/// Decoded rows a lane member stages at once; an earlier reply's tokens are decoded rows too, up to a frame a pass.
-pub const decoded_rows = @import("prompt_memory.zig").decoded_rows;
+/// Rows a lane member stages at once, prompt or decoded; an earlier reply's tokens are decoded, up to a frame a pass.
+pub const staged_rows = @import("prompt_memory.zig").staged_rows;
+/// Whether prompt rows share a lane member's products while TF_Q27_STACK_ROWS is unset.
+pub const share_prompt_rows = true;
 /// A mixed stack: each member its own product into its columns; row kernels write the fused rows at a stride.
 pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?quant.Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
     if (skip > 0 or cut[1] > 0 or rows == 0) return error.BadCoreProjectionRows;
@@ -35,16 +37,14 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
             try k.exlr8.?.encode(input_encoder, w, .{ .buf = x.buffer, .off = x.offset }, .{ .buf = yr.buffer, .off = yr.offset }, rows, p.n);
             continue;
         };
-        const shared = if (k.prompt) k.stack_rows and rows > 1 else rows > 2; // two decoded rows are faster in two launches
+        const shared = rows > 2 and (k.stack_rows or !k.prompt); // two rows are faster in two launches
         if (shared) { // rows share a lane product, then placed at the stack's stride
             const width = run.linear.n;
-            // The start-up fit reserves both stages; decoded rows take theirs whole at the model's widest member.
-            const most = if (k.prompt) rows else decoded_rows;
-            const columns = if (k.prompt) width else @max(width, k.staged);
-            const stage = try quant_stack.staging(k, @as(usize, most) * columns * 2);
+            // The start-up fit reserves this stage: taken whole, at the model's widest member.
+            const stage = try quant_stack.staging(k, @as(usize, staged_rows) * @max(width, k.staged) * 2);
             var done: u32 = 0;
-            while (done < rows) : (done += most) {
-                const take = @min(rows - done, most);
+            while (done < rows) : (done += staged_rows) {
+                const take = @min(rows - done, staged_rows);
                 const xr = Ref{ .buffer = x.buffer, .offset = x.offset + @as(usize, done) * p.k * 2 };
                 try k.quantOne(input_encoder, run.linear, xr, sumsAt(xs, done), dims, stage, take, 0, .{ 0, 0 });
                 const yr = Ref{ .buffer = y.buffer, .offset = y.offset + (@as(usize, done) * p.n + run.first) * 2 };
@@ -52,7 +52,7 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
             }
             continue;
         }
-        for (0..rows) |r| { // one or two decoded rows, and prompt rows without TF_Q27_STACK_ROWS: one launch a row
+        for (0..rows) |r| { // one or two rows, and prompt rows under TF_Q27_STACK_ROWS=0: one launch a row
             const xr = Ref{ .buffer = x.buffer, .offset = x.offset + r * p.k * 2 };
             const yr = Ref{ .buffer = y.buffer, .offset = y.offset + (r * p.n + run.first) * 2 };
             try k.quantOne(input_encoder, run.linear, xr, sumsAt(xs, r), dims, yr, 1, 0, .{ 0, 0 });

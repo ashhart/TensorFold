@@ -15,7 +15,7 @@ test {
     _ = @import("qwen27_qk_quant_test.zig");
 }
 
-test "qwen27 quant: mixed-stack prompt rows keep per-row dispatch by default and batching requires explicit opt-in" {
+test "qwen27 quant: mixed-stack prompt rows share products by default and TF_Q27_STACK_ROWS=0 gives each its own" {
     for ([_]?bool{ null, false, true }) |setting| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .prompt = true };
@@ -30,7 +30,7 @@ test "qwen27 quant: mixed-stack prompt rows keep per-row dispatch by default and
         stack.runs = &runs;
         const ref: quant.Ref = .{ .buffer = r.virtual() };
         try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = 3 }, ref, ref, 3);
-        if (setting orelse false) {
+        if (setting orelse true) {
             try t.expectEqual(@as(usize, 4), r.count);
             try t.expectEqualStrings("q27_stack", r.launches[1].name);
             try t.expectEqualStrings("q27_stack", r.launches[3].name);
