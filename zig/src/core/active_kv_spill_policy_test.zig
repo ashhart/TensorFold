@@ -505,18 +505,22 @@ test "active KV spill: read completes immediately while background spill write i
     try t.expectEqual(@as(usize, 0), x.probe.on_engine.load(.acquire));
 }
 
+const LoadGate = struct {
+    entered: std.Io.Event = .unset,
+    proceed: std.Io.Event = .unset,
+    fn load(ctx: ?*anyopaque, dir: []const u8, name: tier_mod.data.Name, cap: u64) !*tier_mod.data.Blob {
+        const g: *@This() = @ptrCast(@alignCast(ctx.?));
+        g.entered.set(t.io);
+        g.proceed.waitUncancelable(t.io);
+        return tier_mod.data.load(dir, name, cap);
+    }
+    fn freeOk(_: ?*anyopaque, _: [:0]const u8) ?u64 {
+        return std.math.maxInt(u64);
+    }
+};
+
 test "active KV spill: active read pins its record against concurrent prune until load completes" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const Gate = struct {
-        entered: std.Io.Event = .unset,
-        proceed: std.Io.Event = .unset,
-        fn load(ctx: ?*anyopaque, dir: []const u8, name: tier_mod.data.Name, cap: u64) !*tier_mod.data.Blob {
-            const g: *@This() = @ptrCast(@alignCast(ctx.?));
-            g.entered.set(t.io);
-            g.proceed.waitUncancelable(t.io);
-            return tier_mod.data.load(dir, name, cap);
-        }
-    };
     const x = try Fixture.open("pin-read", 1 << 20);
     defer x.close();
     const p1 = support.fx.prompt(1201);
@@ -525,26 +529,15 @@ test "active KV spill: active read pins its record against concurrent prune unti
     const tier = x.r.eviction.?;
     try support.wait(tier, written1);
 
-    var gate: Gate = .{};
+    var gate: LoadGate = .{};
     defer gate.proceed.set(t.io);
-    const old_ctx = tier.o.ctx;
-    const old_load = tier.o.load;
-    const old_free = tier.o.free;
-    defer {
-        tier.o.ctx = old_ctx;
-        tier.o.load = old_load;
-        tier.o.free = old_free;
-    }
+    const old = tier.o;
+    defer tier.o = old;
     tier.o.ctx = &gate;
-    tier.o.load = Gate.load;
-    tier.o.free = struct {
-        fn ok(_: ?*anyopaque, _: [:0]const u8) ?u64 {
-            return std.math.maxInt(u64);
-        }
-    }.ok;
+    tier.o.load = LoadGate.load;
+    tier.o.free = LoadGate.freeOk;
     try t.expect(tier.plan({}, all, 0) != null);
-    const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } };
-    try gate.entered.waitTimeout(t.io, timeout);
+    try gate.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } });
 
     // Bump generation so the writer's prune() runs while load() is still holding the record.
     _ = tier.forget();
@@ -559,4 +552,43 @@ test "active KV spill: active read pins its record against concurrent prune unti
         }
     }.done);
     try t.expectEqual(@as(usize, 0), support.fx.files(tier.dir, ".ev"));
+}
+
+test "active KV spill: close keeps .owner flock held until an in-flight read finishes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const c = @import("sys").c;
+    const flock_fn = struct {
+        extern "c" fn flock(fd: c_int, operation: c_int) c_int;
+    }.flock;
+    const x = try Fixture.open("owner-lock-read", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1301);
+    try x.keep(&p1, 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+    var lock_buf: [1200]u8 = undefined;
+    const lock_path = try std.fmt.bufPrintSentinel(&lock_buf, "{s}/.owner", .{tier.dir}, 0);
+    var gate: LoadGate = .{};
+    tier.o.ctx = &gate;
+    tier.o.load = LoadGate.load;
+    tier.o.free = LoadGate.freeOk;
+    try t.expect(tier.plan({}, all, 0) != null);
+    try gate.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } });
+    x.r.eviction = null;
+    const closer = try std.Thread.spawn(.{}, Store.close, .{tier});
+    var joined = false;
+    errdefer {
+        gate.proceed.set(t.io);
+        if (!joined) closer.join();
+    }
+    try std.Io.sleep(t.io, .fromMilliseconds(20), .awake);
+    const probe_fd = c.open(lock_path, .{ .ACCMODE = .RDWR, .NOFOLLOW = true, .CLOEXEC = true }, @as(c.mode_t, 0o600));
+    try t.expect(probe_fd >= 0);
+    defer _ = c.close(probe_fd);
+    try t.expect(flock_fn(probe_fd, 2 | 4) != 0);
+    gate.proceed.set(t.io);
+    closer.join();
+    joined = true;
+    try t.expectEqual(@as(c_int, 0), flock_fn(probe_fd, 2 | 4));
 }
