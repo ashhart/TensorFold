@@ -1807,9 +1807,10 @@ softmax weight to BF16 for the tensor cores' product with the values. The second
 which multiplies the FP32 weight: the tensor cores take it as three BF16 parts, whose sum is its 24 bits for any weight
 from 2^-110 up, and add each part over a tile's keys in FP32. The row rounds to BF16 once, at the end. Scores 0 and
 -11/16 with values 0 and 1 give `0x3eab`; a BF16 weight would give `0x3eac`. The transformers model rounds its weights
-to BF16 after dividing them by their sum. `tf-cuda-test glm-loop-check` holds the engine's hidden rows and next tokens
-to that model's FP32 run, at 1.25 times the distance and the misses of its own BF16 run. The rest of this section is
-about `glm_loop_mla`, which the engine does not launch.
+to BF16 after dividing them by their sum. `tf-cuda-test glm-loop-check` holds the engine to that model's FP32
+run: each prompt's hidden rows together no further from it than the model's own BF16 run, a single row at most 1.5 times
+as far, and at most 1.25 times that run's next-token misses. The rest of this section is about `glm_loop_mla`, which the
+engine does not launch.
 
 `glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
 row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole

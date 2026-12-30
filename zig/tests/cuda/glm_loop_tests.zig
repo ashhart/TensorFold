@@ -84,13 +84,14 @@ const Tokens = struct {
         t.theirs += @intFromBool(picked[1] != picked[0]);
     }
 
+    /// At most 1.25 times the bf16 run's misses: near ties fall either way.
     fn within(t: Tokens, name: []const u8) !void {
         try check.expect(t.ours * 4 <= t.theirs * 5, "{s}: {d} of {d} tokens are not fp32's, the bf16 reference {d}", .{ name, t.ours, t.rows, t.theirs });
         check.pass("{s}: {d} of {d} tokens are fp32's, the bf16 reference {d}", .{ name, t.rows - t.ours, t.rows, t.rows - t.theirs });
     }
 };
 
-/// The last `n` of `rows` rows at `hidden` against the reference's `name`: at most twice its bf16 run's distance.
+/// The last `n` of `rows` rows at `hidden` against the reference's `name`: at most 1.5 times its bf16 run's distance.
 fn compare(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, hidden: u64, rows: usize, n: usize, name: []const u8, pooled: *Sums) !void {
     const D = e.c.hidden;
     const half = try a.alloc(u16, n * D);
@@ -104,7 +105,7 @@ fn compare(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, hi
     var one: Sums = .{};
     one.add(got, near[near.len - got.len ..], want);
     pooled.add(got, near[near.len - got.len ..], want);
-    try one.within(2, name);
+    try one.within(1.5, name);
 }
 
 /// The second key set of one looped layer, row by row as each was first listed: later lists must reach the same bytes.
@@ -158,7 +159,7 @@ fn steps(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, refs: Refs, p: P
         if (drafts == 0) for (shadows) |*x| try x.verify(gpu, a, &f, e, 1);
         try f.commit(1);
     }
-    try pooled.within(1.25, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
+    try pooled.within(1, try std.fmt.allocPrint(a, "{s}: the steps together", .{p.name})); // one row's near-tied picks average out
 }
 
 /// The gate on rows from tiny to large against float64: a row near torch's epsilon shows which one the norm adds.
