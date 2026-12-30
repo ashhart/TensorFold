@@ -1224,10 +1224,11 @@ the first cycle's picks and after every key, exact against the host's, and the g
 float64 through its sigmoid. A row launched alone gives the bytes it gives in its batch. Two controls: the second key
 set read one row late, and bf16's epsilon in the gate's norm.
 The second cycle's attention (`contract_glm_loop_attend.zig`) is launched as the engine launches it
-(`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16`, then `tf_glm_merge`. Each row's bytes equal
-the dense attention's over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,
-give the bits the host computes with each weight rounded to bf16. Three controls: the second key
-set read one row late, laid before the first set and after it, and the host's weights kept in fp32.
+(`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16_wp`, then `tf_glm_merge`. Each row's bytes
+equal the same tiles' over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,
+give the bits the host computes with fp32 weights, also where the two cancel but for a weight's rounding. Four controls:
+the second key set read one row late, laid before the first set and after it, and the host's weights kept as one and
+as two bf16 parts.
 CUDA also checks `TF_GLM_KV_HOST`'s gather (`tf_glm_kvh_*` in `glm_ops.cu`, launched by `cuda_kv_host.zig`): the
 marks (a slot for each distinct pick; past its slots, the call flagged and no row left marked), the picked rows into
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through
@@ -1596,10 +1597,11 @@ GLM's chunk bodies): the head-wise gate, the rope (plain, and with YaRN's attent
 256-wide expand_v (`tf_mla_expand_v_256`), and the chunk tiles (`tf_mla_chunks_r16`, 576-wide q and keys over a linear
 cache, through `tf_glm_merge`; the split form with `tf_mla_merge_part`; and through the sink merge,
 `tf_mla_merge_sink`, which counts each head's fp32 sink once as a zero-value key, at four chunks of 32 heads, one of 64
-and two of 32), each against float64 (eleven controls, real launches each given one planted fault: the gate reading the
+and two of 32; and `tf_mla_chunks_r16_wp`, whose softmax weights stay fp32, held to a bound that `tf_mla_chunks_r16`
+fails), each against float64 (thirteen controls, real launches each given one planted fault: the gate reading the
 next head's column, the plain rope one position late, the YaRN rope without its factor, both absorb_q forms and both
-expand_v forms reading the next head's weights, the chunks the next head's queries, the split chunks reading a rank's
-page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). The sink merge's
+expand_v forms reading the next head's weights, both r16 chunks the next head's queries, the split chunks reading a
+rank's page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). Its
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
 
@@ -1800,12 +1802,14 @@ its stored layer and to that layer's full key bank. Each later pass also gets a 
 later pass reads the top-k picks of its first pass and runs no indexer. Every other run reads the newest indexer
 at or before it. `check` refuses a plan that breaks any of these rules, and six planted routing faults must fail it.
 
-The CUDA engine runs both cycles on full GLM-5.3's tiles, `tf_mla_chunks_r16` and `tf_glm_merge`. Each softmax weight
-is computed in FP32 and rounded to BF16 for the tensor cores' product with the values. The sum of the weights stays
-FP32, and the row rounds to BF16 at the end. Scores 0 and -11/16 with values 0 and 1 give `0x3eac`; FP32 weights would
-give `0x3eab`. The transformers model rounds its weights to BF16 too, but after dividing them by their sum, so its bits
-differ from both. `tf-cuda-test glm-loop-check` holds the engine's hidden rows and next tokens to that model's FP32 run,
-at 1.25 times the distance and the misses of its own BF16 run. The rest of this section is about `glm_loop_mla`, which the engine does not launch.
+The CUDA engine runs the first cycle on full GLM-5.3's tiles, `tf_mla_chunks_r16` and `tf_glm_merge`, which round each
+softmax weight to BF16 for the tensor cores' product with the values. The second cycle runs `tf_mla_chunks_r16_wp`,
+which multiplies the FP32 weight: the tensor cores take it as three BF16 parts, whose sum is its 24 bits for any weight
+from 2^-110 up, and add each part over a tile's keys in FP32. The row rounds to BF16 once, at the end. Scores 0 and
+-11/16 with values 0 and 1 give `0x3eab`; a BF16 weight would give `0x3eac`. The transformers model rounds its weights
+to BF16 after dividing them by their sum. `tf-cuda-test glm-loop-check` holds the engine's hidden rows and next tokens
+to that model's FP32 run, at 1.25 times the distance and the misses of its own BF16 run. The rest of this section is
+about `glm_loop_mla`, which the engine does not launch.
 
 `glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
 row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole

@@ -107,36 +107,50 @@ pub fn entry(picks: ?[]const i32, q: usize, window: usize, shift: i64, i: usize)
 
 pub const pair_heads = 64;
 const pair_values = [_]f32{ 0, 1, 0.5, 2 };
+const cancelled = [_]usize{ 5, 7, 16, 18, 19, 36, 63 }; // heads whose two keys leave only their weight's rounding
 
-/// The two keys' values at latent column `d` of the two-key case: every pair of pair_values in turn.
+fn pairWeight(h: usize) f64 {
+    return @exp(-@as(f64, @floatFromInt(h)) / 16);
+}
+
+/// The two keys' values at latent column `d`: pairs of pair_values, then minus a `cancelled` head's bf16 weight and 1.
 pub fn pairValues(d: usize) struct { u16, u16 } {
-    return .{ c.toBf16(pair_values[d % 4]), c.toBf16(pair_values[d / 4 % 4]) };
+    const i = d % 32;
+    if (i < 16) return .{ c.toBf16(pair_values[i % 4]), c.toBf16(pair_values[i / 4]) };
+    return .{ c.toBf16(-c.fromBf16(c.toBf16(@floatCast(pairWeight(cancelled[i % cancelled.len]))))), c.toBf16(1) };
 }
 
-/// The two-key case's output at head `h`, scored 0 and -h / 16, before its one rounding; `narrow`: a bf16 weight.
-fn pairExact(h: usize, d: usize, narrow: bool) f64 {
-    const e = @exp(-@as(f64, @floatFromInt(h)) / 16);
-    const w: f64 = if (narrow) c.fromBf16(c.toBf16(@floatCast(e))) else e;
+/// The two-key output at head `h`, scored 0 and -h / 16: its weight `off` by a ratio, in `parts` bf16 values (0: fp32).
+fn pairOff(h: usize, d: usize, parts: usize, off: f64) u16 {
+    const e = pairWeight(h) * (1 + off);
+    var w = if (parts == 0) e else 0;
+    var left: f32 = @floatCast(e);
+    for (0..parts) |_| {
+        const part = c.fromBf16(c.toBf16(left));
+        w += part;
+        left -= @floatCast(part);
+    }
     const first, const own = pairValues(d);
-    return (@as(f64, c.fromBf16(first)) + w * c.fromBf16(own)) / (1 + e);
+    return c.toBf16(@floatCast((@as(f64, c.fromBf16(first)) + w * c.fromBf16(own)) / (1 + e)));
 }
 
-pub fn pair(h: usize, d: usize, narrow: bool) u16 {
-    return c.toBf16(@floatCast(pairExact(h, d, narrow)));
+pub fn pair(h: usize, d: usize, parts: usize) u16 {
+    return pairOff(h, d, parts, 0);
 }
 
-test "GLM-5.4 contract: two keys' bits tell bf16 weights from fp32 ones, and no value is near a rounding midpoint" {
-    try std.testing.expectEqual(@as(u16, 0x3eac), pair(11, 4, true)); // scores 0 and -11 / 16, values 0 and 1
-    try std.testing.expectEqual(@as(u16, 0x3eab), pair(11, 4, false));
-    var differ: usize = 0;
-    for (0..pair_heads) |h| for (0..16) |d| {
-        differ += @intFromBool(pair(h, d, true) != pair(h, d, false));
-        for ([_]f64{ pairExact(h, d, true), @exp(-@as(f64, @floatFromInt(h)) / 16) }) |v| if (v != 0) {
-            const u = std.math.frexp(v).significand * 256; // eight bits, then the part that rounds
-            try std.testing.expect(@abs(u - @floor(u) - 0.5) > u * 0x1p-17);
-        };
+test "GLM-5.4 contract: two keys' bits tell an fp32 weight from one and two bf16 parts, and hold for a weight 2^-20 off" {
+    try std.testing.expectEqual(@as(u16, 0x3eab), pair(11, 4, 0)); // scores 0 and -11 / 16, values 0 and 1
+    try std.testing.expectEqual(@as(u16, 0x3eac), pair(11, 4, 1));
+    var plain: usize = 0;
+    var differ: [4]usize = @splat(0);
+    for (0..pair_heads) |h| for (0..32) |d| {
+        const want = pair(h, d, 0);
+        for (&differ, 0..) |*n, parts| n.* += @intFromBool(pair(h, d, parts) != want);
+        if (d < 16) plain += @intFromBool(pair(h, d, 1) != want);
+        for ([_]f64{ -0x1p-20, 0x1p-20 }) |off| try std.testing.expectEqual(want, pairOff(h, d, 0, off));
     };
-    try std.testing.expectEqual(@as(usize, 66), differ);
+    try std.testing.expectEqual(@as(usize, 66), plain);
+    try std.testing.expect(differ[1] > plain and differ[2] >= cancelled.len and differ[3] == 0);
 }
 
 test "GLM-5.4 contract: fp32 replays the gate's stress rows exactly, and fp16 and bf16 sums miss by over 100 times" {
