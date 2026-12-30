@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- sessions: separate concurrent restore read workers from background park writes with read-reserved staging, read-first lanes, PageStore mutex serialization, and extent pinning (#12716). Thanks to @discochuck.
+
 - ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
 
 - windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
