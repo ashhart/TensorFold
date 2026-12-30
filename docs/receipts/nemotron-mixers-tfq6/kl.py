@@ -1,0 +1,51 @@
+"""KL of a checkpoint's answers from a reference checkpoint's, over the prompt rows tools/quality_receipt scores."""
+import json
+import math
+import runpy
+import statistics
+import sys
+
+USAGE = """python3 kl.py run TOOLS/quality_receipt run --paths prompt --tokens 192 --out OUT --bin BIN --ref-model A --opt-model B ...
+python3 kl.py table OUT...
+
+run: quality_receipt, less its second pass, which asks again for tokens only one side lists and stops at a near tie.
+table: a row is one position of A's own greedy answer, scored by both. Tokens both list keep their probability and the
+rest is one bin on each side, so the KL is a lower bound. Means and standard errors are over prompts."""
+
+
+def rows(path):
+    with open(path, encoding="utf-8") as f:
+        return {name: item["prompt_rows"] for name, item in json.load(f)["items"].items() if item.get("prompt_rows")}
+
+
+def divergence(a, b):
+    p, q = ({int(t): math.exp(x) for t, x in row["top"]} for row in (a, b))
+    both = p.keys() & q.keys()
+    left = [max(1 - sum(d[t] for t in both), 1e-9) for d in (p, q)]
+    return max(sum(p[t] * math.log(p[t] / q[t]) for t in both if p[t] > 0) + left[0] * math.log(left[0] / left[1]), 0.0)
+
+
+def table(folders):
+    print("| run | prompts | KL | standard error | best token the same |\n| --- | --- | --- | --- | --- |")
+    for folder in folders:
+        a, b = (rows(f"{folder}/{side}.json") for side in ("reference", "optin"))
+        if a.keys() != b.keys() or any([r["id"] for r in a[n]] != [r["id"] for r in b[n]] for n in a):
+            sys.exit(f"{folder}: the two sides scored different positions")
+        kl = [statistics.mean(map(divergence, a[n], b[n])) for n in a]
+        same = [statistics.mean(x["best"] == y["best"] for x, y in zip(a[n], b[n])) for n in a]
+        error = statistics.stdev(kl) / math.sqrt(len(kl))
+        print(f"| {folder} | {len(kl)} | {statistics.mean(kl):.5f} | {error:.5f} | {100 * statistics.mean(same):.2f} % |")
+
+
+def run(tool, *args):
+    sys.path.insert(0, tool)
+    import qr_collect
+    qr_collect.fill = lambda server, pack, doc, other, log=None: doc
+    sys.argv = [tool, *args]
+    runpy.run_path(tool + "/__main__.py", run_name="__main__")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3 or sys.argv[1] not in ("run", "table"):
+        sys.exit(USAGE)
+    run(*sys.argv[2:]) if sys.argv[1] == "run" else table(sys.argv[2:])
