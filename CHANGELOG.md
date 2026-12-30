@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4(cuda): unify decode-graph admission checks, expand PLE/frame-rotation gate tests, and add warm w=8 ABBA rerun notes (#12676). Thanks to @discochuck.
+
 - hy4_flash(metal): read recent per-token keys during decode and verify (#12277). Thanks to @ajensenwaud.
 
 - dsv41: execution witness at one rank on CUDA, with --confidential (Refs #10687) (#10935). Thanks to @kotevcode.
