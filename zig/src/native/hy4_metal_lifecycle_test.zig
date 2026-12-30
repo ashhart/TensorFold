@@ -230,7 +230,7 @@ const Fixture = struct {
         if (f.closed) return;
         f.freeAll();
         errdefer f.cleanup();
-        try equal(@as(usize, 0), f.record.bad);
+        try expect(f.record.bad == 0);
         try f.record.check();
         try equal(@as(usize, 0), f.record.live());
         try f.record.allFreed();
@@ -243,8 +243,8 @@ const Fixture = struct {
     fn paintCache(f: *Fixture, c: *hy4.Cache, salt: u32) void {
         _ = f;
         for (c.kv, 0..) |b, l| paintBuffer(b, salt +% @as(u32, @intCast(l * 31)));
-        for (c.token_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 0x100 +% @as(u32, @intCast(l * 31)));
-        for (c.group_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 0x200 +% @as(u32, @intCast(l * 31)));
+        for (c.token_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 1 +% @as(u32, @intCast(l * 31)));
+        for (c.group_keys, 0..) |b, l| if (b) |x| paintBuffer(x, salt +% 2 +% @as(u32, @intCast(l * 31)));
     }
 };
 fn promptTokens() [3]u32 {
@@ -267,12 +267,17 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
     var f: Fixture = undefined;
     try f.init(a, true, 1);
     defer f.cleanup();
+    try checkMediaFailure(&f);
+    try f.closeChecked();
+}
+fn checkMediaFailure(f: *Fixture) !void {
+    const a = f.a;
     const tokens = promptTokens();
     const images = [_]Image{.{ .pixels = &.{}, .gh = 4, .gw = 4, .at = 2, .tokens = 1 }};
     const base_alive = f.alive();
     // Parked-cache reuse is consumed and freed; the stream is not left owned.
     f.m.kept = try f.m.newCache();
-    try standCache(&f, f.m.kept.?, tokens[0..1]);
+    try standCache(f, f.m.kept.?, tokens[0..1]);
     var s = try lanes.Stream.init(a, .{ .id = "hy4-no-vision-parked", .prompt = &tokens, .max_new = 1, .images = &images });
     defer s.deinit(a);
     try testing.expectError(error.NoHy4Vision, hy4.snapshot.prefill(&f.m, &s));
@@ -290,7 +295,7 @@ test "hy4 lifecycle: media NoHy4Vision failure cleans parked and snapshot reuse 
         src_cache.deinit(a);
         a.destroy(src_cache);
     }
-    try standCache(&f, src_cache, tokens[0..2]);
+    try standCache(f, src_cache, tokens[0..2]);
     const saved = try hy4.snapshot.save(&f.m, src_cache, 2);
     defer hy4.snapshot.drop(&f.m, saved);
     const snapshot_alive = f.alive();
@@ -327,12 +332,6 @@ const CancelState = struct {
 const Prefix = struct {
     len: u32 = 0,
     hist_len: usize = 0,
-    hist: [128]u32 = undefined,
-    logits: [256]u16 = undefined,
-    anchor: u32 = 0,
-    selected: bool = false,
-    nheld: u32 = 0,
-    held: [6]u32 = @splat(0),
     saved: ?*hy4.snapshot.State = null,
     save_error: ?anyerror = null,
 };
@@ -348,12 +347,6 @@ const Hook = struct {
         const c = self.metal.cacheOf(s) catch return;
         self.prefix.len = c.len;
         self.prefix.hist_len = c.hist.items.len;
-        @memcpy(self.prefix.hist[0..c.hist.items.len], c.hist.items);
-        @memcpy(&self.prefix.logits, c.logits);
-        self.prefix.anchor = c.anchor;
-        self.prefix.selected = c.selected;
-        self.prefix.nheld = c.nheld;
-        @memcpy(&self.prefix.held, &c.held);
         self.prefix.saved = hy4.snapshot.save(self.metal, c, at) catch |err| blk: {
             self.prefix.save_error = err;
             break :blk null;
@@ -397,12 +390,15 @@ test "hy4 lifecycle: cancelled prefill saves prefix, cleans ownership, and retri
     while (cycle < 2) : (cycle += 1) {
         var f: Fixture = undefined;
         try f.init(a, true, chunk);
-        var f_closed = false;
-        defer if (!f_closed) f.cleanup();
+        defer f.cleanup();
         const base_alive = f.alive();
         const seeded = try f.m.newCache();
         f.paintCache(seeded, 0x20);
         f.m.kept = seeded;
+        const kv_tag = seeded.kv[1].slice(u32, 1)[0];
+        const token_tag = seeded.token_keys[1].?.slice(u32, 1)[0];
+        const group_tag = seeded.group_keys[1].?.slice(u32, 1)[0];
+        try expect(kv_tag != token_tag and kv_tag != group_tag and token_tag != group_tag);
         var cancel: CancelState = .{};
         var hook: Hook = .{ .metal = &f.m };
         var s = try lanes.Stream.init(a, .{ .id = "hy4-cancel", .prompt = &tokens, .max_new = 1, .cancel_check = .{ .ptr = &cancel, .check = CancelState.check }, .reuse = .{ .marks = &.{}, .hook = .{ .ptr = &hook, .at = Hook.interrupted, .interrupted = Hook.interrupted } } });
@@ -432,8 +428,7 @@ test "hy4 lifecycle: cancelled prefill saves prefix, cleans ownership, and retri
         try expectPrefix(&f, rc, saved, l);
         var f2: Fixture = undefined;
         try f2.init(a, true, chunk);
-        var f2_closed = false;
-        defer if (!f2_closed) f2.cleanup();
+        defer f2.cleanup();
         const fresh_cache = try f2.m.newCache();
         f2.paintCache(fresh_cache, 0x20);
         f2.m.kept = fresh_cache;
@@ -454,9 +449,7 @@ test "hy4 lifecycle: cancelled prefill saves prefix, cleans ownership, and retri
         hy4.snapshot.drop(&f.m, saved);
         hook.prefix.saved = null;
         try f.closeChecked();
-        f_closed = true;
         try f2.closeChecked();
-        f2_closed = true;
     }
 }
 test "hy4 lifecycle: fixture init allocation failures release every acquired resource" {
@@ -481,7 +474,7 @@ test "hy4 lifecycle: closeChecked is single-use after a failed assertion and rej
     try f.init(a, true, 1);
     defer f.cleanup();
     f.record.bad = 1;
-    try testing.expectError(error.TestExpectedEqual, f.closeChecked());
+    try testing.expectError(error.TestUnexpectedResult, f.closeChecked());
     try expect(f.closed);
     f.cleanup();
     var g: Fixture = undefined;
@@ -497,13 +490,18 @@ test "hy4 lifecycle: early KeptWordsDiffer leaves prior cache intact while DiskL
     var f: Fixture = undefined;
     try f.init(a, true, 1);
     defer f.cleanup();
+    try checkRestoreFailures(&f);
+    try f.closeChecked();
+}
+fn checkRestoreFailures(f: *Fixture) !void {
+    const a = f.a;
     const tokens = [4]u32{ 10, 11, 12, 13 };
     const src_cache = try f.m.newCache();
     defer {
         src_cache.deinit(a);
         a.destroy(src_cache);
     }
-    try standCache(&f, src_cache, &tokens);
+    try standCache(f, src_cache, &tokens);
     const saved = try hy4.snapshot.save(&f.m, src_cache, 4);
     defer hy4.snapshot.drop(&f.m, saved);
     const c = try f.m.newCache();
