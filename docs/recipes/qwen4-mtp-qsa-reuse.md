@@ -19,6 +19,8 @@ The CUDA kernel fixtures span 513 short blocks, then 16K, 64K, 128K, 256K and 1M
 
 The MTP lane owns its own QSA indexer weights, pooled-key cache, query anchor and selected-ID anchor. No target selection or target cache is shared. Reuse is possible only at the immediately following position within the same proposal and with no newly completed pooled block. Exact mode compares every BF16 query word; adaptive mode checks relative L2 drift. A failed guard runs the existing score arithmetic and selector. Approximate hits reuse ordered pooled IDs, then rebuild the causal tail, selected-key count and sparse flag for the current row.
 
+The reuse hook sits behind the existing fresh QSA selector entry point. Any alternate selector branch that bypasses that entry point remains authoritative and is not overridden by MTP reuse.
+
 Build with `-Dflashnext-qwen4-moe=true` and use a checkpoint routed to the embedded Flash Next CUDA drafter. The standalone Qwen4 loader and the 48-value-head Flash Next image have no dependency on these kernels. Each enabled draft reserves 9,216 additional bytes after its output row for a 512-word BF16 query and 2,048 ordered 32-bit IDs. Owned, carved and paged drafts charge the same amount.
 
 Only a single-request proposal of depth two or greater can use a policy. The first eligible sparse row primes the anchor. The ordinary KV, indexer and pooled-key writes run first, and a newly completed block forces fresh selection. The completed pool cannot be modified between eligible appends. The page table belongs to the same draft for the duration of that invocation.

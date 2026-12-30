@@ -39,7 +39,7 @@ pub const Functions = struct {
 pub fn NS(comptime S: geom.Shape) type {
     return struct {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
-        const selection = @import("cuda_qsa_select.zig").NS(S);
+        const selection_policy = @import("cuda_qsa_select_policy.zig");
         const words = S.index_heads * S.index_dim;
         const query_bytes = words * 2;
         const anchor_bytes = query_bytes + S.index_top * S.index_ratio * 4;
@@ -81,7 +81,7 @@ pub fn NS(comptime S: geom.Shape) type {
                 self.previous = null;
                 if (!supported or rows != 1 or d.media != null or d.out.len < S.wide * 2 + anchor_bytes or k.reuse == null) return null;
                 const end = d.len + 1;
-                if (end <= S.dense_keys or (k.select_cl != null and selection.clustered(1, end))) return null;
+                if (end <= S.dense_keys or (k.select_cl != null and selection_policy.clustered(1, end, S.index_ratio))) return null;
                 const strategy = k.reuse.?.strategy;
                 const same_pool = prev != null and prev.? == d.len and d.len / S.index_ratio == end / S.index_ratio;
                 var allow = false;
@@ -119,7 +119,7 @@ pub fn NS(comptime S: geom.Shape) type {
         };
 
         /// A single sparse row. qspr is dead until selection, so it holds the stream-local guard result.
-        pub fn run(p: anytype, call: Call, iq: u64, pooled: u64, pos: u64, nb: usize, end: usize) !void {
+        pub fn run(p: anytype, call: Call, iq: u64, pooled: u64, pos: u64, nb: usize, end: usize, fresh_select: anytype) !void {
             const f = p.k.reuse.?;
             const s = p.s;
             const hit = s.qspr;
@@ -140,6 +140,10 @@ pub fn NS(comptime S: geom.Shape) type {
                 guard.add(@backingInt(call.guard_mode));
                 try cuda.launch.launch(f.guard, cfg, p.stream, &guard);
             }
+            if (end / S.index_ratio <= S.index_top) {
+                try p.tri.qsaScores(iq, pooled, pos, p.seq.scores, nb, 1, @min(nb, (end + S.index_ratio - 1) / S.index_ratio), p.seq.pg);
+            }
+
             var scores: cuda.Args = .{};
             for ([_]u64{ iq, pooled, pos, p.seq.scores, hit }) |ptr| scores.add(ptr);
             scores.add(wt.cint(nb));
@@ -162,7 +166,7 @@ pub fn NS(comptime S: geom.Shape) type {
                 const fresh_nkr = fresh_ids + S.index_idw * @sizeOf(i32);
                 const fresh_spr = fresh_nkr + @sizeOf(i32);
                 try p.tri.qsaScores(iq, pooled, pos, p.seq.scores, nb, 1, @min(nb, (end + S.index_ratio - 1) / S.index_ratio), p.seq.pg);
-                try selection.run(p, 1, end, pos, fresh_ids, fresh_nkr, fresh_spr, nb);
+                try fresh_select(p, 1, end, pos, fresh_ids, fresh_nkr, fresh_spr, nb);
                 try p.stream.synchronize();
 
                 var reused: [S.index_top * S.index_ratio]i32 = undefined;
