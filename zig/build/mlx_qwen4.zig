@@ -64,6 +64,13 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
     text.addImport("tokenizer", source(b, "zig/src/core/tokenizer/tokenizer.zig", host, .Debug));
     frontend.addImport("qwen4_text", text);
     for ([_]*std.Build.Module{ match, cache, frontend }) |m| tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    // the prompt passes run the real engine over its CPU numeric fixture
+    const prompt = @import("qwen4.zig").module(b, host, .ReleaseSafe, hostCore(b, host, .ReleaseSafe, "zig/qwen4_core_host.zig"));
+    prompt.root_source_file = b.path("zig/qwen4_standalone_prompt.zig");
+    @import("qwen4_projection_order.zig").wire(b, prompt);
+    @import("qwen4_node_attention_host.zig").wire(b, prompt);
+    @import("qwen4_cuda_attention_host.zig").wire(b, prompt);
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = prompt, .filters = &.{"qwen4 standalone prompt:"} })).step);
     parent.dependOn(tests);
 
     const compile = b.step("compile-mlx-qwen4-macos", "Compile mlx_tf and libmlxtf with Qwen4 on the native Metal engine for Apple silicon, without linking");

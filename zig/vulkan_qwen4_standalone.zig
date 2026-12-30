@@ -7,6 +7,7 @@ const cfg = @import("src/families/qwen4/config.zig");
 const image = @import("qwen4_spirv");
 const CacheMod = @import("qwen4_standalone_cache.zig");
 const PrefixCache = CacheMod.Cache(Gpu.Engine);
+const admission = @import("src/families/qwen4/native_admission.zig");
 pub const Text = @import("vulkan_qwen4_text.zig").Text;
 
 const images: native.Images = .{
@@ -48,6 +49,15 @@ pub const Options = struct {
     device: ?u32,
     budget: ?u64,
     enable_prefix_cache: bool = true,
+    /// Rows a prompt pass reads, 1 to 16: fewer need less state and scratch, more passes.
+    window: usize = 8,
+    /// Routed-expert cache limit; Vulkan has no such cache yet, so all but 0 is refused.
+    expert_cache_bytes: u64 = 0,
+
+    pub fn engine(o: Options, budget: u64, p: *Problem) !admission.Options {
+        if (o.expert_cache_bytes != 0) return p.reject("expert_cache_bytes");
+        return .{ .capacity = o.context, .window = @min(o.window, o.context), .budget = budget };
+    }
 };
 
 pub const Stats = struct {
@@ -96,7 +106,7 @@ pub const Session = struct {
         s.staging = try vk.Buffer.init(&s.device, .staging, staging_bytes);
         errdefer s.staging.deinit();
         s.storage = .{ .dev = &s.device, .commands = &s.commands, .staging = s.staging, .timeout_ns = 120 * std.time.ns_per_s };
-        s.engine = try Gpu.Engine.open(a, io, dir, &s.storage, .{ .capacity = opts.context, .window = @min(8, opts.context), .budget = budget }, p, Gpu.Loader{ .images = images });
+        s.engine = try Gpu.Engine.open(a, io, dir, &s.storage, try opts.engine(budget, p), p, Gpu.Loader{ .images = images });
         const remaining = budget -| s.engine.plan.device;
         s.prefix_cache = PrefixCache.init(a, CacheMod.budgetFor(remaining, opts.enable_prefix_cache));
         return s;
@@ -132,6 +142,7 @@ pub const Session = struct {
         return @as(f64, @floatFromInt(from.durationTo(std.Io.Clock.awake.now(s.io)).toNanoseconds())) / 1e6;
     }
 
+    /// `downstream.token` takes each pick; an optional `downstream.keepReading` is asked between prompt passes.
     pub fn generate(s: *Session, tokens: []const u32, max_tokens: usize, p: *Problem, downstream: anytype) !Stats {
         if (tokens.len == 0 or tokens.len >= s.capacity) return error.Qwen4VulkanPromptLength;
         if (max_tokens == 0) return .{};
@@ -140,18 +151,12 @@ pub const Session = struct {
         const slot = try engine.lease();
         defer engine.release(slot) catch engine.fail();
         const restored = try s.prefix_cache.restore(engine, slot, tokens);
-        const window = @min(8, s.capacity);
-        var used: usize = restored.matched;
-        while (used < tokens.len) {
-            const n = @min(window, tokens.len - used);
-            try engine.forward(&.{.{ .state = &slot.state, .tokens = tokens[used..][0..n] }}, Gpu.Engine.NoDraw{}, p);
-            try engine.keep(slot, n);
-            used += n;
-        }
+        if (!try @import("qwen4_standalone_prompt.zig").read(engine, slot, tokens, restored.matched, p, downstream))
+            return .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         if (restored.matched < tokens.len) s.prefix_cache.save(engine, slot, true);
         var result: Stats = .{ .cached_tokens = @intCast(restored.matched), .prefill_ms = s.elapsed(start) };
         const decode = std.Io.Clock.awake.now(s.io);
-        const limit = @min(max_tokens, s.capacity - used);
+        const limit = @min(max_tokens, s.capacity - tokens.len);
         for (0..limit) |i| {
             const id = try engine.gpu.selectLast(slot, engine.c.vocab);
             if (std.mem.indexOfScalar(u32, engine.c.eos[0..engine.c.eos_count], id) != null or !try downstream.token(id)) break;
