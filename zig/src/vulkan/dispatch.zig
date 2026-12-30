@@ -19,8 +19,6 @@ pub const max_bindings = 10;
 pub const batch_max: u32 = 1024;
 const batch_flush: u32 = batch_max / 2;
 
-const Lease = struct { stream: u64 = 0, epoch: u64 = 0 };
-
 /// The shader's set 0: storage buffers 0..bindings-1, its push bytes, and a mask of the bindings it writes.
 pub const Layout = struct { bindings: u32, push_bytes: u32, writes: u32 };
 
@@ -39,16 +37,14 @@ pub const Pipeline = struct {
     pipeline_layout: c.VkPipelineLayout = null,
     pipeline: c.VkPipeline = null,
     pool: c.VkDescriptorPool = null,
-    /// Pool of descriptor sets leased per dispatch and released only when the owning stream fences or discards.
-    sets: [batch_max]c.VkDescriptorSet = @splat(null),
-    leases: [batch_max]Lease = @splat(.{}),
+    /// Heap-allocated leased descriptor ring and cache so Pipeline stays small on limited stacks.
+    tables: ?*dcache.Tables = null,
     next_slot: usize = 0,
     bound: bool = false,
     staged: [max_bindings]c.VkDescriptorBufferInfo = undefined,
     /// The staged bindings' key and a pool of never-rewritten cached sets; a repeat bind needs no descriptor write.
     key: dcache.Key = .{ .n = 0, .parts = @splat(.{ .serial = 0, .handle = 0, .offset = 0, .len = 0 }) },
     cache_pool: c.VkDescriptorPool = null,
-    cache: [cache_max]?dcache.Entry = @splat(null),
     /// The byte range of each binding of the current bind, for the hazard check of the next run.
     ranges: [max_bindings]hazard.Range = undefined,
 
@@ -137,6 +133,9 @@ pub const Pipeline = struct {
         };
         try check(api.vkCreateDescriptorPool(h, &pool_info, null, &p.pool));
         errdefer api.vkDestroyDescriptorPool(h, p.pool, null);
+        const tables = try dcache.Tables.alloc();
+        errdefer tables.free();
+        p.tables = tables;
         const set_layouts: [batch_max]c.VkDescriptorSetLayout = @splat(p.set_layout);
         const alloc_info: c.VkDescriptorSetAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -144,7 +143,7 @@ pub const Pipeline = struct {
             .descriptorSetCount = batch_max,
             .pSetLayouts = &set_layouts,
         };
-        try check(api.vkAllocateDescriptorSets(h, &alloc_info, &p.sets));
+        try check(api.vkAllocateDescriptorSets(h, &alloc_info, &tables.sets));
         p.cache_pool = try dcache.createPool(dev, layout.bindings);
         errdefer api.vkDestroyDescriptorPool(h, p.cache_pool, null);
         return p;
@@ -159,6 +158,10 @@ pub const Pipeline = struct {
         api.vkDestroyPipeline(h, p.pipeline, null);
         api.vkDestroyPipelineLayout(h, p.pipeline_layout, null);
         api.vkDestroyDescriptorSetLayout(h, p.set_layout, null);
+        if (p.tables) |tables| {
+            tables.free();
+            p.tables = null;
+        }
     }
 
     /// Validates and stages device-local bindings; actual descriptor sets are written only at fence-checked checkout.
@@ -180,38 +183,39 @@ pub const Pipeline = struct {
         p.bound = true;
     }
 
-    fn findFreeSlot(p: *const Pipeline) ?usize {
+    fn findFreeSlot(p: *const Pipeline, tables: *const dcache.Tables) ?usize {
         for (0..batch_max) |off| {
             const idx = (p.next_slot + off) % batch_max;
-            const l = p.leases[idx];
+            const l = tables.leases[idx];
             if (commands.isLeaseFree(l.stream, l.epoch)) return idx;
         }
         return null;
     }
 
     fn checkoutSet(p: *Pipeline, cmds: *commands.Commands, timeout_ns: ?u64) Error!struct { set: c.VkDescriptorSet, slot: ?usize } {
+        const tables = p.tables orelse return error.BadBindings;
         if (dcache.find(p, &p.key)) |set| return .{ .set = set, .slot = null };
         if (dcache.write(p)) |set| return .{ .set = set, .slot = null };
         const sid = try cmds.streamId();
-        var slot = p.findFreeSlot();
+        var slot = p.findFreeSlot(tables);
         if (slot == null) {
             if (timeout_ns) |t| if (cmds.recording) {
                 var owns_any = false;
-                for (p.leases) |l| if (l.stream == sid) {
+                for (tables.leases) |l| if (l.stream == sid) {
                     owns_any = true;
                     break;
                 };
                 if (owns_any) {
                     try cmds.submit(t);
-                    slot = p.findFreeSlot();
+                    slot = p.findFreeSlot(tables);
                 }
             };
         }
         const idx = slot orelse return error.DescriptorSetsBusy;
-        dcache.writeSet(p, p.sets[idx]);
-        p.leases[idx] = .{ .stream = sid, .epoch = cmds.epoch };
+        dcache.writeSet(p, tables.sets[idx]);
+        tables.leases[idx] = .{ .stream = sid, .epoch = cmds.epoch };
         p.next_slot = (idx + 1) % batch_max;
-        return .{ .set = p.sets[idx], .slot = idx };
+        return .{ .set = tables.sets[idx], .slot = idx };
     }
 
     fn validateDispatch(p: *const Pipeline, push: []const u8, groups: [3]u32) Error!void {
@@ -267,7 +271,9 @@ pub const Pipeline = struct {
         const split = try p.hazardSplit(&reads, &writes);
         const leased = try p.checkoutSet(cmds, timeout_ns);
         const cmd = cmds.begin() catch |e| {
-            if (leased.slot) |l| p.leases[l] = .{};
+            if (leased.slot) |l| if (p.tables) |t| {
+                t.leases[l] = .{};
+            };
             return e;
         };
         if (cmds.hazards.conflicts(split.reads, split.writes)) {
@@ -534,7 +540,10 @@ test "fence-tied descriptor checkout handles >1024 dispatches, interleaved strea
     dev.api.vkCmdDispatch = Mock.noopDispatch;
     dev.api.vkCmdPipelineBarrier = Mock.noopBarrier;
     var p: Pipeline = .{ .dev = &dev, .layout = .{ .bindings = 2, .push_bytes = 0, .writes = 0b10 }, .local = .{ 64, 1, 1 } };
-    for (&p.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
+    const tables = try dcache.Tables.alloc();
+    defer tables.free();
+    p.tables = tables;
+    for (&tables.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
     const in_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
     const out_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
     // Multiple binds before dispatch never mutate live descriptor sets.
