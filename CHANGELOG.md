@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache & Muse Glimmer Metal: retain learned forks ahead of optional shared marks under cache pressure (#12515).
+
 - DeepSeek-V4.1 Metal: accept bounded inline videos through the image tower (#12621). Thanks to @basnijholt.
 
 - hy4_flash: test snapshot reuse, cancellation cleanup and recording-Metal ownership (#12491). Thanks to @jishnuvenugopal.
