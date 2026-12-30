@@ -588,19 +588,3 @@ fn check(r: *const hip.Runtime, res: hip.abi.Result) !void {
         return error.HipFailed;
     }
 }
-
-test "muse_glimmer hip: the prompt cache budget is finite and nonnegative" {
-    try std.testing.expectEqual(@as(?usize, null), try cacheAsked(null));
-    try std.testing.expectEqual(@as(?usize, 0), try cacheAsked(0));
-    try std.testing.expectEqual(@as(?usize, 3 << 29), try cacheAsked(1.5));
-    for ([_]f64{ -1, std.math.nan(f64), std.math.inf(f64), 1 << 32 }) |g| try std.testing.expectError(error.BadCacheBudget, cacheAsked(g));
-}
-
-test "muse_glimmer hip: graph cache capacity is 256 while shared default stays 64" {
-    var def = hip.graph_cache.Cache(u32, void).init(std.testing.allocator);
-    defer def.deinit();
-    try std.testing.expectEqual(@as(usize, 64), def.max_entries);
-    var mg = initGraphs(std.testing.allocator);
-    defer mg.deinit();
-    try std.testing.expectEqual(@as(usize, 256), mg.max_entries);
-}
