@@ -88,36 +88,18 @@ pub fn pack(d: *const cuda.Driver, gpa: std.mem.Allocator, p: names.Proj, n_all:
             return .{ .w = fp8.weight(codes.ptr, scales.ptr, n, k), .codes = codes, .scales = scales };
         },
         .affine => |aff| {
-            if (aff.group != 64 or cols.lo % fp8.group != 0) return error.ProjectionShape;
-            const npad = fp8.padded(n);
-            const kg = k / fp8.group;
-            const g0 = cols.lo / fp8.group;
-            const ng_all = aff.scales.dim(1);
-            const row_w_bytes = aff.words.dim(1) * 4;
-            const raw_codes = try gpa.alloc(u8, n * k);
-            defer gpa.free(raw_codes);
-            const tiles = try gpa.alloc(f32, npad * kg);
-            defer gpa.free(tiles);
-            @memset(tiles, 1.0);
-            var vals: [64]f32 = undefined;
+            if (aff.group != 64 or cols.lo % qmmf.group != 0) return error.ProjectionShape;
+            const words = try gpa.alloc(u16, n * k);
+            defer gpa.free(words);
             for (0..n) |dst_r| {
-                const r = rows.lo + dst_r;
-                const w_row = aff.words.bytes[r * row_w_bytes ..][0..row_w_bytes];
-                for (0..kg) |gi| {
-                    const sg = r * ng_all + g0 + gi;
-                    const s16 = std.mem.readInt(u16, aff.scales.bytes[sg * 2 ..][0..2], .little);
-                    const b16 = std.mem.readInt(u16, aff.biases.bytes[sg * 2 ..][0..2], .little);
-                    names.unpackAffineGroup(w_row, aff.bits, (g0 + gi) * 64, 64, s16, b16, &vals);
-                    names.affineGroupToFp8(&vals, raw_codes[dst_r * k + gi * 64 ..][0..64], &tiles[(dst_r / 64 * kg + gi) * 64 + (dst_r % 64)]);
-                }
+                names.dequantAffineRow(aff, rows.lo + dst_r, cols.lo, k, words[dst_r * k ..][0..k]);
             }
-            const out = try gpa.alloc(u8, npad * k);
+            const npad = (n + 127) / 128 * 128;
+            const out = try gpa.alloc(u16, npad * k);
             defer gpa.free(out);
-            fp8.packCodes(out, raw_codes, n, k);
-            var codes = try DeviceBuffer.fromHost(d, out);
-            errdefer codes.free();
-            const scales = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(tiles));
-            return .{ .w = fp8.weight(codes.ptr, scales.ptr, n, k), .codes = codes, .scales = scales };
+            qmmf.packBf16(out, words, n, k);
+            const codes = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(out));
+            return .{ .w = .{ .mode = .bf16, .codes = codes.ptr, .scales = 0, .n = @intCast(n), .k = @intCast(k), .npad = @intCast(npad) }, .codes = codes };
         },
     }
 }
@@ -143,37 +125,21 @@ fn packPairSlice(d: *const cuda.Driver, gpa: std.mem.Allocator, a: names.Proj, n
     }
     if (a == .affine and b == .affine) {
         if (a.affine.group != 64 or b.affine.group != 64) return error.ProjectionShape;
-        const npad = fp8.padded(row_len);
-        const kg = k / fp8.group;
-        const raw_codes = try gpa.alloc(u8, row_len * k);
-        defer gpa.free(raw_codes);
-        const tiles = try gpa.alloc(f32, npad * kg);
-        defer gpa.free(tiles);
-        @memset(tiles, 1.0);
-        var vals: [64]f32 = undefined;
+        const words = try gpa.alloc(u16, row_len * k);
+        defer gpa.free(words);
         var dst_r: usize = 0;
         for (row_lo..row_lo + row_len) |r| {
             const aff = if (r < n0) a.affine else b.affine;
             const src_r = if (r < n0) r else r - n0;
-            const ng_all = aff.scales.dim(1);
-            const row_w_bytes = aff.words.dim(1) * 4;
-            const w_row = aff.words.bytes[src_r * row_w_bytes ..][0..row_w_bytes];
-            for (0..kg) |gi| {
-                const sg = src_r * ng_all + gi;
-                const s16 = std.mem.readInt(u16, aff.scales.bytes[sg * 2 ..][0..2], .little);
-                const b16 = std.mem.readInt(u16, aff.biases.bytes[sg * 2 ..][0..2], .little);
-                names.unpackAffineGroup(w_row, aff.bits, gi * 64, 64, s16, b16, &vals);
-                names.affineGroupToFp8(&vals, raw_codes[dst_r * k + gi * 64 ..][0..64], &tiles[(dst_r / 64 * kg + gi) * 64 + (dst_r % 64)]);
-            }
+            names.dequantAffineRow(aff, src_r, 0, k, words[dst_r * k ..][0..k]);
             dst_r += 1;
         }
-        const out = try gpa.alloc(u8, npad * k);
+        const npad = (row_len + 127) / 128 * 128;
+        const out = try gpa.alloc(u16, npad * k);
         defer gpa.free(out);
-        fp8.packCodes(out, raw_codes, row_len, k);
-        var codes = try DeviceBuffer.fromHost(d, out);
-        errdefer codes.free();
-        const scales = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(tiles));
-        return .{ .w = fp8.weight(codes.ptr, scales.ptr, row_len, k), .codes = codes, .scales = scales };
+        qmmf.packBf16(out, words, row_len, k);
+        const codes = try DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(out));
+        return .{ .w = .{ .mode = .bf16, .codes = codes.ptr, .scales = 0, .n = @intCast(row_len), .k = @intCast(k), .npad = @intCast(npad) }, .codes = codes };
     }
     return error.ProjectionShape;
 }

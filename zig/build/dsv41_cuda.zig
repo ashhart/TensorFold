@@ -125,6 +125,7 @@ pub fn steps(b: *std.Build) void {
     controls.addOption(bool, "controls", true);
     consumers.addOptions("contract_options", controls);
     consumers.addAnonymousImport("fatbin_glm_kv_ranks", .{ .root_source_file = b.addWriteFiles().add("compile-glm_kv_ranks", "SYNTHETIC-COMPILE-ONLY") });
+    consumers.addAnonymousImport("fatbin_hy4_fitq2", .{ .root_source_file = b.addWriteFiles().add("compile-hy4_fitq2", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_h3", .{ .root_source_file = b.addWriteFiles().add("compile-h3", "SYNTHETIC-COMPILE-ONLY") });
     consumers.addAnonymousImport("fatbin_clef_cuda", .{ .root_source_file = b.addWriteFiles().add("compile-clef", "SYNTHETIC-COMPILE-ONLY") });
     for ([_][]const u8{ "h3_image_decoder", "h3_image_prompt", "thor_union", "thor_vl1_mask", "ling_glue", "ling_act", "nc_exl3_dense", "nc_exl3_moe_dec", "nc_exl3_moe_prefill", "nc_tp", "nc_dsa_topk_par", "nc_head_screen", "nc_vision", "muse_glimmer_vision", "muse_glimmer_dflash2" }) |n| consumers.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = b.addWriteFiles().add(b.fmt("compile-{s}", .{n}), "SYNTHETIC-COMPILE-ONLY") });

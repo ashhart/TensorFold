@@ -144,11 +144,11 @@ pub const Weights = struct {
     /// Validates that `parts` is non-empty and homogeneous; returns true when every part is BF16.
     pub fn layerPartsAreBf16(parts: []const cuda_weights.Part) !bool {
         if (parts.len == 0) return error.UnexpectedTensor;
-        const all_bf16 = parts[0].p == .bf16;
+        const tag = std.meta.activeTag(parts[0].p);
         for (parts[1..]) |q| {
-            if ((q.p == .bf16) != all_bf16) return error.UnexpectedTensor;
+            if (std.meta.activeTag(q.p) != tag) return error.UnexpectedTensor;
         }
-        return all_bf16;
+        return tag == .bf16;
     }
 
     /// Packs stacked BF16 `parts` sliced to `cols` into host 1x64 FP8G buffers; rejects mixed or OOB parts.
@@ -159,7 +159,7 @@ pub const Weights = struct {
         for (parts) |q| {
             const src_t = switch (q.p) {
                 .bf16 => |t| t,
-                .fp8 => return error.UnexpectedTensor,
+                else => return error.UnexpectedTensor,
             };
             if (src_t.dim(1) != width) return error.UnexpectedTensor;
             if (q.rows.len == 0 or q.rows.lo + q.rows.len > src_t.dim(0)) return error.SplitOutOfRange;
