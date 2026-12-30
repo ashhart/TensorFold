@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
+
 - muse_glimmer(metal): add opt-in TF_MUSE_GLIMMER_NAX_TREE_ATTN=1 Metal 4 NAX GQA=16 multi-row tree/linear Split-K attention for EXL3 checkpoints with pre-M5 and non-EXL3 startup refusal (#12514). Thanks to @mrv777.
 
 - vulkan(android): add compile-qwen4-android build step linking standalone vulkan_tf and Vulkan test binary for aarch64 Android API 28 with NDK headers, statx syscall, libdl linkage, and stub-NDK regression tests (#12697). Thanks to @ThinkOffApp.
