@@ -13,6 +13,7 @@ pub const session = dflash.session;
 pub const selector = dflash.selector;
 pub const runtime_head = dflash.runtime_head;
 pub const drafter = dflash.drafter;
+pub const rope = dflash.rope;
 test {
     _ = @import("runtime_target.zig");
     _ = @import("runtime_context.zig");
