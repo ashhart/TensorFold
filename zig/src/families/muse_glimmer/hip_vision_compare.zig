@@ -1,4 +1,4 @@
-//! Live device output parity comparator for HIP (`rocBLAS`) vs CUDA (`cuBLASLt`) vision rows and storage modes.
+//! Device vision output comparator: 0-bit-diff HIP packed-vs-bf16 equality and bounded rocBLAS-vs-cuBLASLt parity.
 const std = @import("std");
 const vplan = @import("vision_plan.zig");
 
@@ -18,13 +18,24 @@ pub const Metrics = struct {
     nonfinite_b: usize,
 };
 
-/// Cross-vendor (`rocBLAS` vs `cuBLASLt`) 50-layer BF16 ViT bounds (tight full-tensor + per-row outlier floor).
+/// Finite cross-vendor (rocBLAS vs cuBLASLt) 50-layer ViT bounds; pair with served multimodal token-level parity.
 pub const Limits = struct {
-    min_overall_cos: f64 = 0.97,
-    max_mean_rel_l2: f64 = 0.20,
-    max_rel_l2: f64 = 1.0,
-    max_abs_diff: f32 = std.math.inf(f32),
-    min_row_cos: f64 = 0.50,
+    min_overall_cos: f64 = 0.974,
+    max_mean_rel_l2: f64 = 0.15,
+    max_rel_l2: f64 = 0.90,
+    max_abs_diff: f32 = 16.0,
+    max_bf16_ulp: u32 = 33280,
+    min_row_cos: f64 = 0.60,
+
+    /// Strict 0-diff / 0-ULP bounds for HIP-internal .@"packed" vs .bf16 storage equivalence.
+    pub const exact: Limits = .{
+        .min_overall_cos = 1.0,
+        .max_mean_rel_l2 = 0.0,
+        .max_rel_l2 = 0.0,
+        .max_abs_diff = 0.0,
+        .max_bf16_ulp = 0,
+        .min_row_cos = 1.0,
+    };
 };
 
 pub const Error = error{ ShapeMismatch, NonFinite, StorageMismatch, ParityExceeded };
@@ -119,7 +130,7 @@ pub fn compareF32Rows(a: []const f32, b: []const f32, tokens: usize, width: usiz
     };
 }
 
-/// Enforces 0-bit-diff exact equality between `.@"packed"` and `.bf16` HIP storage outputs.
+/// Enforces 0-bit-diff exact equality between HIP-internal .@"packed" and .bf16 storage outputs.
 pub fn checkExactBf16(a: []const f32, b: []const f32) Error!void {
     if (a.len == 0 or a.len != b.len) return error.ShapeMismatch;
     for (a, b) |va, vb| {
@@ -128,13 +139,18 @@ pub fn checkExactBf16(a: []const f32, b: []const f32) Error!void {
     }
 }
 
-/// Enforces cross-vendor (`rocBLAS` vs `cuBLASLt`) device output bounds.
+/// Enforces finite bounds (0-ULP via Limits.exact, or cross-vendor rocBLAS vs cuBLASLt bounds).
 pub fn checkBounds(m: Metrics, lim: Limits) Error!void {
     if (m.nonfinite_a != 0 or m.nonfinite_b != 0) return error.NonFinite;
     if (!std.math.isFinite(m.overall_cos) or !std.math.isFinite(m.mean_rel_l2) or
-        !std.math.isFinite(m.max_rel_l2) or !std.math.isFinite(m.min_row_cos)) return error.NonFinite;
+        !std.math.isFinite(m.max_rel_l2) or !std.math.isFinite(m.max_abs_diff) or
+        !std.math.isFinite(m.min_row_cos)) return error.NonFinite;
+    if (!std.math.isFinite(lim.min_overall_cos) or !std.math.isFinite(lim.max_mean_rel_l2) or
+        !std.math.isFinite(lim.max_rel_l2) or !std.math.isFinite(lim.max_abs_diff) or
+        !std.math.isFinite(lim.min_row_cos)) return error.NonFinite;
     if (m.overall_cos < lim.min_overall_cos or m.mean_rel_l2 > lim.max_mean_rel_l2 or
-        m.max_rel_l2 > lim.max_rel_l2 or m.max_abs_diff > lim.max_abs_diff or m.min_row_cos < lim.min_row_cos)
+        m.max_rel_l2 > lim.max_rel_l2 or m.max_abs_diff > lim.max_abs_diff or
+        m.max_bf16_ulp > lim.max_bf16_ulp or m.min_row_cos < lim.min_row_cos)
     {
         return error.ParityExceeded;
     }
@@ -154,7 +170,7 @@ pub fn printReport(label: []const u8, m: Metrics) void {
     );
 }
 
-test "hip_vision_compare: exact, 1-ULP drift, large drift, NaN/Inf and shape negative controls" {
+test "hip_vision_compare: exact, 1-ULP, abs/ULP/drift bounds, NaN/Inf limits and shape negative controls" {
     const ref = [_]f32{ 1.0, -2.0, 0.5, 4.0, -0.25, 3.0, 1.5, -1.0 };
     const same = ref;
     const m0 = try compareF32Rows(&same, &ref, 2, 4);
@@ -164,16 +180,39 @@ test "hip_vision_compare: exact, 1-ULP drift, large drift, NaN/Inf and shape neg
     try std.testing.expectEqual(@as(f64, 0), m0.max_rel_l2);
     try std.testing.expect(m0.min_row_cos > 0.999999);
     try checkExactBf16(&same, &ref);
+    try checkBounds(m0, Limits.exact);
     try checkBounds(m0, .{});
 
-    // 1 BF16 ULP perturbation on element 0 (1.0 -> 1.0078125): passes cross-vendor bounds, fails exact storage check.
+    // 1 BF16 ULP perturbation on element 0 (1.0 -> 1.0078125): passes cross-vendor bounds, fails exact bounds.
     var one_ulp = ref;
     one_ulp[0] = @bitCast(@as(u32, vplan.bf16Bits(1.0) + 1) << 16);
     const m1 = try compareF32Rows(&one_ulp, &ref, 2, 4);
     try std.testing.expectEqual(@as(usize, 1), m1.exact_bf16_diffs);
     try std.testing.expectEqual(@as(u32, 1), m1.max_bf16_ulp);
     try checkBounds(m1, .{});
+    try std.testing.expectError(error.ParityExceeded, checkBounds(m1, Limits.exact));
+    try std.testing.expectError(error.ParityExceeded, checkBounds(m1, .{ .max_bf16_ulp = 0 }));
     try std.testing.expectError(error.StorageMismatch, checkExactBf16(&one_ulp, &ref));
+
+    // Negative control: finite default max_abs_diff (16.0) rejects element spikes even when cosine/L2 are tiny.
+    const big_ref = [_]f32{ 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0 };
+    var big_spike = big_ref;
+    big_spike[0] = 1024.0;
+    const mabs = try compareF32Rows(&big_spike, &big_ref, 2, 4);
+    try std.testing.expect(mabs.overall_cos > 0.999 and mabs.max_rel_l2 < 0.02 and mabs.max_bf16_ulp < 16);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mabs, .{}));
+
+    // Negative control: max_bf16_ulp gate (33280 = +-8.0 sign span) rejects wider sign-crossing independently.
+    const ulp_ref = [_]f32{ 8.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0 };
+    var ulp_bad = ulp_ref;
+    ulp_bad[0] = -8.0625;
+    const mulp = try compareF32Rows(&ulp_bad, &ulp_ref, 2, 4);
+    try std.testing.expectEqual(@as(u32, 33281), mulp.max_bf16_ulp);
+    try std.testing.expectError(error.ParityExceeded, checkBounds(mulp, .{ .max_abs_diff = 20.0 }));
+
+    // Negative control: non-finite Limits (+inf or NaN) fail closed instead of disabling bounds.
+    try std.testing.expectError(error.NonFinite, checkBounds(m0, .{ .max_abs_diff = std.math.inf(f32) }));
+    try std.testing.expectError(error.NonFinite, checkBounds(m0, .{ .min_overall_cos = std.math.nan(f64) }));
 
     // Negative control: drifted row / flipped sign fails cross-vendor bounds.
     var drifted = ref;

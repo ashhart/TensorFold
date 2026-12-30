@@ -1,14 +1,14 @@
-//! tf-muse-glimmer-vision-hip: live HIP tower (`rocblas_gemm_ex`) runner, packed-vs-bf16 exactness, and CUDA parity.
+//! tf-muse-glimmer-vision-hip: live HIP tower runner, 0-bit-diff packed-vs-bf16 check, and bounded CUDA parity.
 const std = @import("std");
 const hip = @import("hip");
 const mg = @import("muse_glimmer_hip_vision");
 
 const usage =
-    \\usage: tf-muse-glimmer-vision-hip MODEL_DIR PIXELS.f32 GH GW OUT.f32 [REPEATS] [packed|bf16|both] [--compare-cuda REF.f32] [--min-overall-cos F] [--max-mean-rel-l2 F] [--max-rel-l2 F] [--max-abs F] [--min-cos F]
+    \\usage: tf-muse-glimmer-vision-hip MODEL_DIR PIXELS.f32 GH GW OUT.f32 [REPEATS] [packed|bf16|both] [--compare-cuda REF.f32] [--min-overall-cos F] [--max-mean-rel-l2 F] [--max-rel-l2 F] [--max-abs F] [--max-bf16-ulp N] [--min-cos F]
     \\  PIXELS.f32: [GH GW, 1176] f32 patches in raster order (the processor's pixel_values)
     \\  OUT.f32: the image rows [GH GW / 4, text hidden] as f32
-    \\  packed (default): MXFP8/NVFP4 codes decoded per layer; bf16: decoded at load; both: run both and enforce 0-bit-diff equality
-    \\  --compare-cuda REF.f32: compare live HIP device rows against live CUDA cuBLASLt rows from tf-muse-glimmer-vision-cuda
+    \\  packed (default): MXFP8/NVFP4 codes decoded per layer; bf16: decoded at load; both: enforce 0-bit-diff / 0-ULP HIP storage equality
+    \\  --compare-cuda REF.f32: compare 50-layer rocBLAS vs cuBLASLt rows under finite ULP/abs/L2/cos bounds (pair with served token parity)
     \\
 ;
 
@@ -60,6 +60,9 @@ fn parseArgs(args: []const []const u8) !?Opts {
         } else if (std.mem.eql(u8, args[i], "--max-abs") and i + 1 < args.len) {
             i += 1;
             o.limits.max_abs_diff = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, args[i], "--max-bf16-ulp") and i + 1 < args.len) {
+            i += 1;
+            o.limits.max_bf16_ulp = try std.fmt.parseInt(u32, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--min-cos") and i + 1 < args.len) {
             i += 1;
             o.limits.min_row_cos = try std.fmt.parseFloat(f64, args[i]);
@@ -165,6 +168,10 @@ pub fn main(init: std.process.Init) !u8 {
             mg.compare.printReport("hip packed vs hip bf16", sm);
             mg.compare.checkExactBf16(primary.rows, bf.rows) catch |err| {
                 std.debug.print("FAIL: hip packed vs bf16 storage mismatch ({s})\n", .{@errorName(err)});
+                ok = false;
+            };
+            mg.compare.checkBounds(sm, mg.compare.Limits.exact) catch |err| {
+                std.debug.print("FAIL: hip packed vs bf16 exact metrics mismatch ({s})\n", .{@errorName(err)});
                 ok = false;
             };
         },

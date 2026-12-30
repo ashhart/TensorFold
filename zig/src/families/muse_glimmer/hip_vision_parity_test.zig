@@ -1,4 +1,4 @@
-//! CPU model of CUDA vs HIP vision kernels/plan; live rocBLAS vs cuBLASLt runs in tf-muse-glimmer-vision-{hip,cuda}.
+//! CPU kernel/plan parity (shared serial GEMM): verifies custom HIP vs CUDA vision ops; live BLAS runs on device.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const VisionConfig = @import("vision_config.zig").VisionConfig;
@@ -559,7 +559,7 @@ test "Round-4 witness 4: finite BF16 Q/K -inf overflow on key 0 matches CUDA NaN
     try std.testing.expectEqualSlices(u16, &cuda_out, &hip_out);
 }
 
-test "Full vision tower: HIP matches CUDA bit-for-bit across square, rectangular, window and full layers" {
+test "Full vision tower (shared CPU GEMM): HIP custom ops match CUDA bit-for-bit across square/rect/window/full" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
