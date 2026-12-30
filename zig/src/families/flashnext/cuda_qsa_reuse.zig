@@ -172,10 +172,11 @@ pub fn NS(comptime S: geom.Shape) type {
                 try cuda.memory.download(p.stream.d, s.qids, std.mem.sliceAsBytes(&reused));
                 try cuda.memory.download(p.stream.d, fresh_ids, std.mem.sliceAsBytes(&fresh));
                 var overlap_blocks: usize = 0;
+                const ratio: i32 = @intCast(S.index_ratio);
                 for (0..S.index_top) |i| {
-                    const id = @divTrunc(reused[i * S.index_ratio], S.index_ratio);
+                    const id = @divTrunc(reused[i * S.index_ratio], ratio);
                     for (0..S.index_top) |j| {
-                        const other = @divTrunc(fresh[j * S.index_ratio], S.index_ratio);
+                        const other = @divTrunc(fresh[j * S.index_ratio], ratio);
                         if (id == other) {
                             overlap_blocks += 1;
                             break;
