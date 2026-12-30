@@ -2,8 +2,8 @@
 const std = @import("std");
 const tp = @import("tp");
 
-/// 4: an admission names each spilled entry by id, position and key (forward_follow.zig op_sess_admit).
-pub const identity = [2]i64{ 0x4453563431534553, 4 };
+/// 5: an admission names each spilled entry, then the one restored after them (restore.zig Admission).
+pub const identity = [2]i64{ 0x4453563431534553, 5 };
 const timeout_ns = 5 * std.time.ns_per_s;
 
 pub fn preflight(plan: *tp.planlink.PlanLink) !void {
