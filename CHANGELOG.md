@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- muse_glimmer(cuda): group NVFP4 decode projections by K slices and fuse split-K up to 32 rows (#12503). Thanks to @kelchm.
+
 - **Liquid CUDA shared launch wrappers:** Share common CUDA launch wrappers across `lfm2_moe` and `lfm3` preserving exact kernel ABI and grids (#12464).
 
 - ernie5_5(tests): cover 8,320-wide 1M-position HCA list stride in one-launch contract (#12476).
