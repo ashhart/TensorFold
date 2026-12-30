@@ -461,3 +461,102 @@ test "active KV spill: keep-others refuses an unrelated restore without evicting
     try t.expectEqual(@as(usize, 1), x.s.entries.items.len);
     try t.expectEqual(other[0], x.s.entries.items[0].tokens[0]);
 }
+
+test "active KV spill: read completes immediately while background spill write is blocked" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const x = try Fixture.open("read-bypasses-write", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1101);
+    const p2 = support.fx.prompt(1102);
+    const p3 = support.fx.prompt(1103);
+    try x.keep(&p1, 300);
+    const K = @import("rows_fake.zig").Kept;
+    const saved: *K = @ptrCast(@alignCast(x.s.entries.items[0].saved));
+    const expected = try t.allocator.dupe(u8, saved.img);
+    defer t.allocator.free(expected);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+
+    // Block the write lane inside free() and queue two more spills behind it.
+    x.probe.entered.store(false, .release);
+    x.probe.block.store(true, .release);
+    try x.keep(&p2, 300);
+    x.s.remove(0);
+    try support.wait(&x.probe, struct {
+        fn ready(p: *support.Probe) bool {
+            return p.entered.load(.acquire);
+        }
+    }.ready);
+    try x.keep(&p3, 300);
+    x.s.remove(0);
+
+    // While the write thread is blocked, reading back p1 must complete on the dedicated read lane.
+    try t.expect(tier.plan({}, all, 0) != null);
+    try support.wait(tier, read1);
+    const b = try take(tier);
+    defer tier.drop(b);
+    try t.expectEqualSlices(u8, expected, b.payload[0..b.length]);
+    try t.expectEqual(@as(u64, 1), tier.written.load(.acquire));
+
+    // Unblock writes and verify remaining queued spills drain cleanly.
+    x.probe.allow.store(true, .release);
+    try support.wait(tier, written3);
+    try t.expectEqual(@as(usize, 0), x.probe.on_engine.load(.acquire));
+}
+
+test "active KV spill: active read pins its record against concurrent prune until load completes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const Gate = struct {
+        entered: std.Io.Event = .unset,
+        proceed: std.Io.Event = .unset,
+        fn load(ctx: ?*anyopaque, dir: []const u8, name: tier_mod.data.Name, cap: u64) !*tier_mod.data.Blob {
+            const g: *@This() = @ptrCast(@alignCast(ctx.?));
+            g.entered.set(t.io);
+            g.proceed.waitUncancelable(t.io);
+            return tier_mod.data.load(dir, name, cap);
+        }
+    };
+    const x = try Fixture.open("pin-read", 1 << 20);
+    defer x.close();
+    const p1 = support.fx.prompt(1201);
+    try x.keep(&p1, 300);
+    x.s.remove(0);
+    const tier = x.r.eviction.?;
+    try support.wait(tier, written1);
+
+    var gate: Gate = .{};
+    defer gate.proceed.set(t.io);
+    const old_ctx = tier.o.ctx;
+    const old_load = tier.o.load;
+    const old_free = tier.o.free;
+    defer {
+        tier.o.ctx = old_ctx;
+        tier.o.load = old_load;
+        tier.o.free = old_free;
+    }
+    tier.o.ctx = &gate;
+    tier.o.load = Gate.load;
+    tier.o.free = struct {
+        fn ok(_: ?*anyopaque, _: [:0]const u8) ?u64 {
+            return std.math.maxInt(u64);
+        }
+    }.ok;
+    try t.expect(tier.plan({}, all, 0) != null);
+    const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } };
+    try gate.entered.waitTimeout(t.io, timeout);
+
+    // Bump generation so the writer's prune() runs while load() is still holding the record.
+    _ = tier.forget();
+    try std.Io.sleep(t.io, .fromMilliseconds(15), .awake);
+    try t.expectEqual(@as(usize, 1), support.fx.files(tier.dir, ".ev"));
+
+    // Release load(): reader drops the stale generation cleanly, then writer prunes the .ev file.
+    gate.proceed.set(t.io);
+    try support.wait(tier, struct {
+        fn done(s: *Store) bool {
+            return s.held.load(.acquire) == 0 and !s.hasPending();
+        }
+    }.done);
+    try t.expectEqual(@as(usize, 0), support.fx.files(tier.dir, ".ev"));
+}
