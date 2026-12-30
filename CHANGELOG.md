@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hy4_flash(cuda): add lossless BF16 SM12.1 backend and clamped SwiGLU grouped experts (#12521). Thanks to @cantkow.
+
 - Inkling 2 Metal: reuse ordered depth attention for straight 2–16-row verification through 64K (#12341). Thanks to @plotarmordev.
 
 - Inkling 2 Metal: spread one-row gate ranks over two SIMD groups (#12340). Thanks to @plotarmordev.
