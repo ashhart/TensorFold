@@ -99,6 +99,7 @@ fn fill(p: *Pending, io: std.Io, dir: []const u8, c: Config, with_mtp: bool) !vo
     }
     const pre = c_load.prefix();
     const readers = try core.checkpoint_read_ahead.optInReaders();
+    try @import("cuda_tfq6.zig").open(L, io, dir);
     w.blocks = try gpa.alloc(Block, c_load.layers);
     for (c_load.kinds[0..c_load.layers], 0..) |kind, i| {
         var reading = try @import("cuda_load_prefetch.zig").begin(&ck, pre, i, readers);
@@ -149,6 +150,7 @@ fn fill(p: *Pending, io: std.Io, dir: []const u8, c: Config, with_mtp: bool) !vo
     // the picture tower and its projector load with the image path (an omni checkpoint's other parts)
     if (c.omni) for ([_][]const u8{ "vision_model.", "mlp1.", "vision_projector." }) |part| try ck.skip(part);
     if (ck.unused() != 0) return error.UnusedCheckpointTensors;
+    try @import("cuda_tfq6.zig").finish(L);
     if (L.learned > 0) std.log.info("{d} output projections carry what lessons taught this model", .{L.learned});
     if (with_mtp and c.format == .mlx) try weights.loadMtp(gpa, io, L, &ck, dir, c);
     try src.flush();

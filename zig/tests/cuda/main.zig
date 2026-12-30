@@ -74,7 +74,6 @@ const block_tests = @import("block_tests.zig");
 const act_rows_tests = @import("act_rows_tests.zig");
 const gdn_prep_tests = @import("gdn_prep_tests.zig");
 const qk_rows_tests = @import("qk_rows_tests.zig");
-const window_tests = @import("window_tests.zig");
 const window_rows_tests = @import("window_rows_tests.zig");
 const window_pages512_tests = @import("window_pages512_tests.zig");
 const window_bench = @import("window_bench.zig");
@@ -346,6 +345,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "ernie-tfq6-a8-tile")) return @import("ernie_tfq6_tile.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "tfq6-rows-contract")) return @import("contract_tfq6_rows.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "tfq6-project")) return @import("tfq6_project_tests.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "nemotron-tfq6")) return @import("nemotron_tfq6_tests.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "tfq6-expert-rows")) return @import("contract_tfq6_expert_rows.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-hca-lists")) return @import("contract_ernie5_5_hca_lists.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-draw")) return @import("contract_ernie5_5_draw.zig").run(gpu);
@@ -524,7 +524,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "uocr-decode")) return @import("uocr_decode.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "tree")) return tree_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "block")) return block_tests.run(gpu);
-    if (std.mem.eql(u8, cmd, "window")) return window_tests.run(gpu);
+    if (std.mem.eql(u8, cmd, "window")) return @import("window_tests.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "window-rows")) return window_rows_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "window-pages-512")) return window_pages512_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "window-bench")) return window_bench.run(gpu, try arg(rest, 0));

@@ -206,6 +206,7 @@ pub const Engine = struct {
             return error.ContextUnsupported;
         }) else chunks;
         // ops() reads e.b, made below; the loader uploads and packs and runs no lane matmul
+        try @import("cuda_tfq6.zig").prepare(&e.k, io, model_dir, &e.c, e.segments);
         const load_ops = e.loadOps();
         e.w = weights.load(gpa, io, load_ops, model_dir, e.c, mtp, &e.load_pending) catch |err| {
             if (e.load_pending != null) {
@@ -217,6 +218,7 @@ pub const Engine = struct {
         };
         e.load_has_weights = true;
         errdefer if (!keep_owner) e.w.deinit();
+        if (e.k.tfq6) |*k| try @import("cuda_tfq6.zig").reserve(k, &e.w);
         if (opts.vision) |limits| {
             var problem: []const u8 = "";
             e.vision = (@import("cuda_vision.zig").Vision.init(gpa, io, ctx.d, model_dir, limits, &problem) catch |err| {
