@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2: test scratch liveness across alignments and recorded intervals (#12650). Thanks to @jishnuvenugopal.
+
 - DeepSeek-V4.1 Metal: accept bounded inline videos through the image tower (#12621). Thanks to @basnijholt.
 
 - hy4_flash: test snapshot reuse, cancellation cleanup and recording-Metal ownership (#12491). Thanks to @jishnuvenugopal.
