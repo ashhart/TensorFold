@@ -144,7 +144,7 @@ pub const Metal = struct {
         errdefer out.draft.deinit();
         if (out.model.host.bits == 16) try out.model.releaseCheckpoint();
         if (out.draft.drafts() >= max_window) return error.Hy4DraftTooWide;
-        out.chunk = if (out.model.host.experts == .exl3) prompt_rows else prompt_rows / 2;
+        out.chunk = if (out.model.host.experts == .exl3 or out.model.host.experts == .fitq2) prompt_rows else prompt_rows / 2;
         out.frame = try target.Frame.init(gpa, device, &out.model, out.chunk, index.keys_a_row);
         errdefer out.frame.deinit();
         out.dframe = try dfly.Frame.init(gpa, device, &out.model, &out.draft, 1, draft_stride);

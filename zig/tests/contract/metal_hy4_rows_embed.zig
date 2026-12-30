@@ -1,4 +1,4 @@
-//! Core embed_norm.metal's tf_embed_b4_g64 and _b8_g64 at Hy4's width as Head.embed launches them, bit-exact.
+//! Core embed_norm.metal's tf_embed_b4_g64, _b6_g64, and _b8_g64 at Hy4's width as Head.embed launches them.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -38,10 +38,18 @@ pub const Embed = struct {
     out: rig_.Ref = undefined,
 
     pub fn function(bits: u8) []const u8 {
-        return if (bits == 4) "tf_embed_b4_g64" else "tf_embed_b8_g64";
+        return switch (bits) {
+            4 => "tf_embed_b4_g64",
+            6 => "tf_embed_b6_g64",
+            else => "tf_embed_b8_g64",
+        };
     }
     pub fn base(bits: u8) []const u8 {
-        return if (bits == 4) "metal hy4 embed_norm tf_embed_b4_g64" else "metal hy4 embed_norm tf_embed_b8_g64";
+        return switch (bits) {
+            4 => "metal hy4 embed_norm tf_embed_b4_g64",
+            6 => "metal hy4 embed_norm tf_embed_b6_g64",
+            else => "metal hy4 embed_norm tf_embed_b8_g64",
+        };
     }
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, bits: u8, fault: ?text.Fault, vocab: usize) !Embed {
         const src = try text.embedNorm(a, fault);
@@ -62,8 +70,12 @@ pub const Embed = struct {
 
     pub fn kernel(t: *Embed) g.Kernel {
         t.name = h.fl.named(base(t.bits), if (t.fault) |f| f.drops else null, &t.label);
-        // n: a thread every 2 values (4 bits) or 1 (8 bits), 128 threads a group; widths in whole groups of 64
-        const tile: usize = if (t.bits == 4) 256 else 128;
+        // n: a thread every 2 values (4 bits), 4 (6 bits), or 1 (8 bits), 128 threads a group; widths in groups of 64
+        const tile: usize = switch (t.bits) {
+            4 => 256,
+            6 => 512,
+            else => 128,
+        };
         const s: c.Spec = .{ .name = t.name, .accum = .none, .depth = h.fl.noSums, .out = .bf16, .tiles = .{ .{}, .{ .size = tile, .step = group, .min = group }, .{} }, .served = &shapes };
         return .{ .spec = s, .ctx = t, .vt = &vt, .control = if (t.fault != null) .shapes else null };
     }
@@ -134,7 +146,12 @@ pub const Embed = struct {
         for (t.in, 0..) |r, i| p.e.setBuffer(r.buf, r.off, i);
         p.e.setValue(@as(i32, @intCast(n)), 4);
         p.e.setBuffer(t.out.buf, t.out.off, 5);
-        p.e.dispatchThreads(mtl.Size.of(n / @as(usize, if (t.bits == 4) 2 else 1), t.shape.rows, 1), mtl.Size.of(128, 1, 1));
+        const per: usize = switch (t.bits) {
+            4 => 2,
+            6 => 4,
+            else => 1,
+        };
+        p.e.dispatchThreads(mtl.Size.of(n / per, t.shape.rows, 1), mtl.Size.of(128, 1, 1));
         try t.rig.finish(p);
     }
 
@@ -150,7 +167,20 @@ pub const Embed = struct {
             const id: usize = t.ids[i / n];
             const j = i % n;
             const at = id * n + j;
-            const q: u8 = if (t.bits == 8) t.table[at] else (t.table[at / 2] >> @intCast(4 * (j % 2))) & 15;
+            const q: u8 = switch (t.bits) {
+                8 => t.table[at],
+                4 => (t.table[at / 2] >> @intCast(4 * (j % 2))) & 15,
+                6 => blk: {
+                    const base_b = id * (n * 6 / 8) + (j / 4) * 3;
+                    break :blk switch (j % 4) {
+                        0 => t.table[base_b] & 0x3f,
+                        1 => ((t.table[base_b] >> 6) & 0x03) | ((t.table[base_b + 1] & 0x0f) << 2),
+                        2 => ((t.table[base_b + 1] >> 4) & 0x0f) | ((t.table[base_b + 2] & 0x03) << 4),
+                        else => (t.table[base_b + 2] >> 2) & 0x3f,
+                    };
+                },
+                else => unreachable,
+            };
             const gi = id * (n / group) + j / group;
             w.* = bf(@as(f64, @floatFromInt(q)) * c.fromBf16(t.scales[gi]) + c.fromBf16(t.biases[gi]));
         }

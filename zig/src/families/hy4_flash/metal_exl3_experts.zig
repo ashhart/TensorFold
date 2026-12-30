@@ -18,7 +18,7 @@ pub const Weights = struct {
     /// What the tables point at: one trellis buffer and one scale buffer a layer.
     held: [2]mtl.Buffer,
     count: u32,
-    /// Every matrix is 3 or 4 bits, so the tensor units take each pass, a reply's rows in a prompt's tiles.
+    /// Every matrix is 2.5, 3 or 4 bits, so the tensor units take each pass, a reply's rows in a prompt's tiles.
     tiled: bool = false,
     /// Each expert's gate and up share a width, so they share a prompt's plan.
     paired: bool = false,
@@ -55,7 +55,7 @@ pub const Weights = struct {
     }
 
     fn narrow(d: x3.ExpertDescriptor) bool {
-        return (d.halves == 6 or d.halves == 8) and d.codebook == mul1 and
+        return (d.halves == 5 or d.halves == 6 or d.halves == 8) and d.codebook == mul1 and
             d.trellis % 4 == 0 and d.tile_k_stride % 4 == 0 and d.tile_n_stride % 4 == 0;
     }
 
@@ -124,8 +124,8 @@ pub const Scratch = struct {
     }
 };
 
-/// expert_tiles.metal's lists: gate, up and down, each at 3 and at 4 bits.
-pub const lists = 6;
+/// expert_tiles.metal's lists: gate, up and down, each at 2.5, 3 and 4 bits.
+pub const lists = 9;
 pub const most_slots = 384;
 pub const Tile = units.Tile;
 const tiles_at = most_slots * 4;
@@ -134,17 +134,20 @@ const launches_at = tiles_at + lists * list_bytes;
 
 pub const Call = struct { rows: u32, picks: u32, width: u32, inner: u32, limit: f32 };
 
-/// The tensor units' tiles, and the down projection's at 3 and 4 bits: an expert's output stays fp32 until the sum.
+/// The tensor units' tiles, and the down projection's at 2.5, 3 and 4 bits: output stays fp32 until the sum.
 pub const Tensors = struct {
+    pub const core_buckets = [3]usize{ 5, 1, 2 }; // h5, h6, h8 in exl3_tensorops_moe.halves_list
     core: units.Pipelines,
-    down: [2]mtl.Pipeline,
+    down: [3]mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Tensors {
         var core = try units.Pipelines.load(device);
         errdefer core.deinit();
-        var narrow = try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h6_bm16_f32", false);
-        errdefer narrow.deinit();
-        return .{ .core = core, .down = .{ narrow, try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h8_bm16_f32", false) } };
+        var h5 = try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h5_bm16_f32", false);
+        errdefer h5.deinit();
+        var h6 = try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h6_bm16_f32", false);
+        errdefer h6.deinit();
+        return .{ .core = core, .down = .{ h5, h6, try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h8_bm16_f32", false) } };
     }
 
     pub fn deinit(self: *Tensors) void {
@@ -154,7 +157,7 @@ pub const Tensors = struct {
 
     /// One list of tiles through its kernel, into the side's output.
     pub fn product(u: *const Tensors, e: mtl.ComputeEncoder, side: Side, wide: usize, l: Listed) void {
-        e.setPipeline(if (side.down) u.down[wide] else u.core.gemm[1 + wide][0]);
+        e.setPipeline(if (side.down) u.down[wide] else u.core.gemm[core_buckets[wide]][0]);
         for ([_]View{ side.experts, l.tiles, l.order, .{ .buffer = u.core.x_rot }, side.y }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
         e.setValue(units.GemmArgs{ .k = side.k, .n = side.n, .y_stride = side.n, .x_rot_rows = units.max_tiles * 32 }, 5);
         e.dispatchIndirect(l.launches.buffer, l.launches.offset, mtl.Size.of(128, 1, 1));
@@ -221,8 +224,8 @@ pub const Kernels = struct {
         const gates: View = .{ .buffer = s.pairs };
         return .{
             .{ .list = 0, .experts = w.gates(), .x = v.x, .y = gates, .k = c.width, .n = c.inner },
-            .{ .list = 2, .experts = w.ups(), .x = v.x, .y = past(gates, slots * c.inner * 2), .k = c.width, .n = c.inner },
-            .{ .list = 4, .experts = .{ .buffer = w.down }, .x = v.act, .y = v.out, .k = c.inner, .n = c.width, .down = true },
+            .{ .list = 3, .experts = w.ups(), .x = v.x, .y = past(gates, slots * c.inner * 2), .k = c.width, .n = c.inner },
+            .{ .list = 6, .experts = .{ .buffer = w.down }, .x = v.act, .y = v.out, .k = c.inner, .n = c.width, .down = true },
         };
     }
 
@@ -235,7 +238,7 @@ pub const Kernels = struct {
             if (i != 1 or !w.paired) units.encodePlan(&u.core, e, side.experts, v.picks, slots, w.count, side.k, side.n, tile);
             units.encodeRot(&u.core, e, side.x, side.experts, c.picks, side.k, side.k, @intFromBool(side.down), tile);
             e.barrier();
-            for (0..2) |wide| u.product(e, side, wide, .{ .tiles = units.bucketView(&u.core, 0, 1 + wide), .order = units.orderView(&u.core), .launches = .{ .buffer = u.core.plan_buf, .offset = units.bucketIndOffset(0, 1 + wide) } });
+            for (Tensors.core_buckets, 0..) |bucket, wide| u.product(e, side, wide, .{ .tiles = units.bucketView(&u.core, 0, bucket), .order = units.orderView(&u.core), .launches = .{ .buffer = u.core.plan_buf, .offset = units.bucketIndOffset(0, bucket) } });
             e.barrier();
         }
     }
@@ -257,7 +260,7 @@ pub const Kernels = struct {
 
     fn tiled(u: *const Tensors, e: mtl.ComputeEncoder, plan: View, sides: []const Side, picks: u32) void {
         for ([_]bool{ true, false }) |rotate| {
-            for (sides) |side| for (0..2) |wide| {
+            for (sides) |side| for (0..3) |wide| {
                 const l = side.list + wide;
                 const at = past(plan, launches_at + l * 24);
                 const listed: Listed = .{ .tiles = past(plan, tiles_at + l * list_bytes), .order = plan, .launches = past(at, 12) };

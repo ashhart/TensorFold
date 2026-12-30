@@ -23,7 +23,11 @@ pub const Vision = struct {
     pub fn open(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, limits: vcfg.Limits) !*Vision {
         const c = (try vcfg.Config.read(gpa, io, dir)) orelse return error.NoHy4Vision;
         if (limits.image_tokens < 2 or limits.max_images == 0 or limits.max_images > 64) return error.BadImageLimits;
-        var ck = try core.checkpoint_host.Checkpoint.openModelPrefix(gpa, io, dir, "vit.");
+        const is_fitq2 = try core.fitq.v2.isDir(io, dir);
+        var ck = if (is_fitq2)
+            try core.fitq.v2.openCheckpoint(core.checkpoint_host.Checkpoint, gpa, io, dir, .{ .verify_payload = false })
+        else
+            try core.checkpoint_host.Checkpoint.openModelPrefix(gpa, io, dir, "vit.");
         defer core.checkpoint_host.cache.close(&ck);
         const v = try gpa.create(Vision);
         errdefer gpa.destroy(v);
@@ -41,7 +45,7 @@ pub const Vision = struct {
         errdefer w.deinit(gpa);
         var into: Loader = .{ .ck = &ck, .buf = w.buf };
         try into.all(gpa, c, &w);
-        if (ck.unused() != 0) return error.UnusedVisionTensors;
+        if (!is_fitq2 and ck.unused() != 0) return error.UnusedVisionTensors;
         const largest: u32 = @min(limits.image_tokens, vcfg.max_patches / (vcfg.merge * vcfg.merge));
         v.* = .{
             .gpa = gpa,

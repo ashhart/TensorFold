@@ -32,7 +32,7 @@ fn dispatch(comptime name: []const u8, threads: u32, tg: u32) M {
 
 /// metal_exl3_experts' planner: one group, a thread a slot.
 fn tiles(comptime label: []const u8) M {
-    return .{ .name = "hy4 expert_tiles " ++ label ++ "tf_hy4_expert_tiles", .threads = 384, .tg_memory = 1872, .m1 = 1024, .m2 = 1024 };
+    return .{ .name = "hy4 expert_tiles " ++ label ++ "tf_hy4_expert_tiles", .threads = 384, .reserved = 384, .tg_memory = 2016, .m1 = 384, .m2 = 384 };
 }
 
 /// The down projection's fp32 tiles (core/exl3_tensorops_moe.metal), tensor units only.
@@ -41,6 +41,7 @@ fn down(comptime label: []const u8, comptime halves: []const u8) M {
 }
 
 pub const records = [_]M{
+    down("", "5"),
     down("", "6"),
     down("", "8"),
     down("rounded ", "6"),

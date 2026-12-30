@@ -80,4 +80,8 @@ pub fn metalTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     b.step("test-hy4-exl3-metal", "Hy4-flash's EXL3 routed experts on the GPU against their float64 decode").dependOn(&run.step);
     const bf16_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Hy4 BF16 metal:"} }));
     b.step("test-hy4-bf16-metal", "Hy4-flash lossless BF16 linear, embed, Engram, and routed experts GPU parity").dependOn(&bf16_run.step);
+    const fitq2_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Hy4 FITQ2 metal:"} }));
+    b.step("test-hy4-fitq2-metal", "Hy4-flash FITQ 2.0 routed experts GPU parity, solo-vs-batched, and refusals").dependOn(&fitq2_run.step);
+    const affine6_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Hy4 affine6 metal:"} }));
+    b.step("test-hy4-affine6-metal", "Hy4-flash 6-bit MLX affine tensor-unit and portable dense projection GPU parity").dependOn(&affine6_run.step);
 }

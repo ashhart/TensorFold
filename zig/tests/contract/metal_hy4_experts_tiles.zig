@@ -39,7 +39,12 @@ fn plan(picks: []const u32, gate_up: []const Descriptor, down: []const Descripto
         while (first < order) : (first += 16) {
             for (0..3) |side| {
                 const halves = if (side == 2) down[id].halves else gate_up[side * experts + id].halves;
-                const l = side * 2 + @as(usize, if (halves == 8) 1 else 0);
+                const wide: usize = switch (halves) {
+                    5 => 0,
+                    6 => 1,
+                    else => 2,
+                };
+                const l = side * 3 + wide;
                 out.tiles[l][used[l]] = .{ .expert_id = @intCast(id), .slot_start = first, .tile_rows = @min(16, order - first), .x_rot_tile_idx = tiles + @as(u32, if (side == 1) ours.most_slots else 0) };
                 used[l] += 1;
             }
@@ -47,7 +52,7 @@ fn plan(picks: []const u32, gate_up: []const Descriptor, down: []const Descripto
         }
     }
     for (&out.launches, used, 0..) |*l, n, i| {
-        const k: u32 = if (i < 4) hidden else inner;
+        const k: u32 = if (i < 6) hidden else inner;
         l.* = .{ .{ k / 128, n * 4, 1 }, .{ (hidden + inner - k) / 128, n, 1 } };
     }
     return out;
@@ -112,7 +117,8 @@ pub const Tiles = struct {
         const all = try t.a.alloc(Descriptor, 3 * s.n);
         defer t.a.free(all);
         @memset(std.mem.sliceAsBytes(all), 0);
-        for (all) |*d| d.halves = if (rng.boolean()) 6 else 8;
+        const widths = [3]u32{ 5, 6, 8 };
+        for (all) |*d| d.halves = widths[rng.uintLessThan(usize, 3)];
         const picks = try t.a.alloc(u32, s.rows);
         defer t.a.free(picks);
         for (picks, 0..) |*p, i| p.* = if (i % 41 == 40) @intCast(s.n + i) else @intCast(s.n - 1 - rng.uintLessThan(usize, s.k));
@@ -150,9 +156,9 @@ pub const Tiles = struct {
         // a tile's rotated rows only need a place of their own
         var seen: [2 * ours.most_slots]bool = @splat(false);
         for (&got.tiles, &t.want.tiles, t.want.launches, 0..) |*l, *w, n, side| for (l[0..n[1][1]], w[0..n[1][1]]) |*x, y| {
-            const half = @as(usize, if (side / 2 == 1) ours.most_slots else 0);
+            const half = @as(usize, if (side / 3 == 1) ours.most_slots else 0);
             if (x.x_rot_tile_idx < half or x.x_rot_tile_idx >= half + t.shape.rows) return "a tile's rotated rows fall outside its projection's place";
-            if (side < 4) {
+            if (side < 6) {
                 if (seen[x.x_rot_tile_idx]) return "two tiles of one pass share their rotated rows";
                 seen[x.x_rot_tile_idx] = true;
             }
