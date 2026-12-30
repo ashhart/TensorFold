@@ -57,10 +57,12 @@ pub fn cut(L: anytype, comptime name: []const u8, args: anytype, k: usize, n: us
     return single(L, name, args, k, n);
 }
 
-/// `pair` by one rank's outputs `ns` of each (gate and up).
+/// `pair` by one rank's outputs `ns` of each (gate and up); FITQ's take the scratch of one launch for both.
 pub fn pairCut(L: anytype, comptime first: []const u8, comptime second: []const u8, args: anytype, k: usize, n: usize, ns: Span) !projection.Proj {
     const all: Span = .{ .lo = 0, .hi = k };
-    return .{ .exl3_pair = .{ try cut(L, first, args, k, n, all, ns), try cut(L, second, args, k, n, all, ns) } };
+    const ws = [2]cuda.exl3.Weight{ try cut(L, first, args, k, n, all, ns), try cut(L, second, args, k, n, all, ns) };
+    if (ws[0].halves > cuda.exl3.fitq) if (@hasField(@TypeOf(L.*), "tools")) if (L.tools.mul1) |r| try r.reservePair(L.stream, ws);
+    return .{ .exl3_pair = ws };
 }
 
 /// Layer `i`'s dense MLP by this rank's rows.

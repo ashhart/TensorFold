@@ -180,3 +180,14 @@ test "GLM-5.4 config: text that is not JSON, or not an object, is refused, and n
         }
     }.run, .{});
 }
+
+test "GLM-5.4 config: FITQ's block sets the EXL3 kernels' packed layout and whole blocks of the head" {
+    const quant = "\"quantization_config\": {\"quant_method\": \"fitq\", \"manifest\": \"fitq_manifest.json\"}, ";
+    const text = try std.mem.replaceOwned(u8, t.allocator, released, "\"model_type\": \"glm_loop\"", quant ++ "\"model_type\": \"glm_loop\"");
+    defer t.allocator.free(text);
+    try t.expect(text.len > released.len);
+    var problem: fields.Problem = .{};
+    const c = try loop.parse(t.allocator, text, &problem);
+    try t.expect(c.fitq and c.exl3 and c.exl3_mul1 and c.head_unit == 128);
+    try t.expect(!(try loop.parse(t.allocator, released, &problem)).fitq);
+}

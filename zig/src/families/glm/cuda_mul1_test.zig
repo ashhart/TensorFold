@@ -81,6 +81,10 @@ fn runtime(d: *cuda.Driver) Runtime {
     r.dense.lin.midm = false;
     r.dense.lin.rot_in = Record.function(d, 1);
     for (&r.dense.lin.fns) |*f| f.* = Record.function(d, 2);
+    r.dense.lin.rot_group = Record.function(d, 3);
+    for (&r.dense.lin.group) |*g| for (g) |*f| {
+        f.* = Record.function(d, 4);
+    };
     return r;
 }
 
@@ -120,6 +124,48 @@ test "GLM EXL3: mul1 composed prompt and decode calls preserve all rows without 
     };
     try t.expectError(error.RowStride, r.run(s, pair[0], 0, 4095, 0, 1536, 1, false, false));
     try t.expectError(error.ShapeMismatch, projection.matmul(set, s, .{ .exl3_pair = pair }, 0, 4096, 0, 0, 1, 2047, 4096, false));
+}
+
+test "GLM FITQ: gate and up run as one launch to 16 rows with their scratch; an EXL3 pair always runs apart" {
+    var d = driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(0x51) };
+    Record.stream = s.handle;
+    const fitq = cuda.exl3.fitq;
+    const Case = struct { halves: u32 = fitq + 8, rows: usize, reserved: bool = true, launches: usize, copies: usize };
+    for ([_]Case{
+        .{ .rows = 1, .reserved = false, .launches = 4, .copies = 2 },
+        .{ .rows = 1, .launches = 2, .copies = 0 },
+        .{ .rows = 16, .launches = 2, .copies = 2 },
+        .{ .rows = 17, .launches = 4, .copies = 2 },
+        .{ .rows = 1, .halves = 8, .launches = 4, .copies = 2 },
+    }) |c| {
+        var r = runtime(&d);
+        defer r.deinit();
+        var one = weight(6144, 2048, c.halves);
+        if (c.halves > fitq) {
+            const code = @import("core").fitq.v2.codes.Code.fq4;
+            var r4: @import("cuda_fitq_load.zig").Record = .{ .name = "w", .kind = .@"packed", .layer = 0, .role = "mlp", .rank = 2, .shape = @splat(1), .code2 = code, .unit = code.spec().unit32(), .rot_in = 128, .rot_out = 128 };
+            r4.shape[0], r4.shape[1] = .{ 2048, 6144 };
+            one = try cuda.exl3.fitq2_tiles.weight(&r4, .{ .trellis = .{ .ptr = 4096, .bytes = 6144 * 2048 / 2 }, .suh = .{ .ptr = 1 << 30, .bytes = 6144 * 2 }, .svh = .{ .ptr = 1 << 31, .bytes = 2048 * 4 }, .k = 6144, .n = 2048 });
+        }
+        const pair = [_]cuda.exl3.Weight{ one, one };
+        for (pair) |w| try r.reserve(s, w);
+        if (c.reserved) try r.reservePair(s, pair);
+        const set: glue.Set = .{ .glue = undefined, .mul1 = &r };
+        const before = Record.allocs;
+        Record.copies = 0;
+        Record.launches = 0;
+        try projection.matmul(set, s, .{ .exl3_pair = pair }, 0x1000, 6144, 0x2000, 0, c.rows, 4096, 6144, false);
+        try t.expectEqual(c.launches, Record.launches);
+        try t.expectEqual(c.copies, Record.copies);
+        try t.expectEqual(before, Record.allocs);
+        if (c.copies > 0) {
+            const last = Record.copied[Record.copies - 1];
+            try t.expectEqual(@as(u64, 0x2000 + 2048 * 2), last.dst);
+            try t.expectEqual(@as(usize, 2048 * 2), last.width);
+            try t.expectEqual(c.rows, last.height);
+        }
+    }
 }
 
 test "GLM EXL3: mul1 shared side scratch and counters are private and fully released" {
