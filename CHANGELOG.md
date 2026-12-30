@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
+
 - windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
 
 - muse_glimmer(metal): yield between warm prefill chunks via interrupted-prefill snapshots and sample unmasked logits in place without scratch copies (#12705). Thanks to @RahSwe.
