@@ -444,6 +444,35 @@ test "Qwen4 CUDA: pleStagingFits and canRunGraph decline widths above TF_QWEN4_P
     try t.expectError(error.Qwen4EngineFailed, dg.canRunGraph(&eng, &slot, 4, true));
     eng.ok = true;
 
+    // Legacy optional vision blocks the graph gate.
+    slot.state.vision = 1;
+    try t.expect(!try dg.canRunGraph(&eng, &slot, 4, true));
+    slot.state.vision = null;
+
+    // Split frame-rotation states exposing `hasFrameRotation()` and `visionValue()` also refuse cleanly.
+    const RotatedSlot = struct {
+        state: struct {
+            vision: enum { none, payload, rotated } = .none,
+            has_vision: ?u32 = null,
+            pub fn hasFrameRotation(s: *const @This()) bool {
+                return s.vision == .rotated;
+            }
+            pub fn visionValue(s: *const @This()) ?u32 {
+                return s.has_vision;
+            }
+        } = .{},
+    };
+    var rot: RotatedSlot = .{};
+    try t.expect(try dg.canRunGraph(&eng, &rot, 4, true));
+    rot.state.vision = .rotated;
+    try t.expect(!try dg.canRunGraph(&eng, &rot, 4, true));
+    rot.state.vision = .payload;
+    rot.state.has_vision = 7;
+    try t.expect(!try dg.canRunGraph(&eng, &rot, 4, true));
+    rot.state.vision = .none;
+    rot.state.has_vision = null;
+    try t.expect(try dg.canRunGraph(&eng, &rot, 4, true));
+
     // Non-PLE models (ple_count == 0) bypass the PLE staging budget gate cleanly.
     eng.c.ple_count = 0;
     eng.gpu.ple_staging.limit = 0;
