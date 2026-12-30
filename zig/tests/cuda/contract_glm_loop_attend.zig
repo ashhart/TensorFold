@@ -15,7 +15,7 @@ const kw = latent.roped_row;
 const picks = 2048; // the release's index_topk
 const window = 128; // and its loop window
 const scale: f32 = 1.0 / 16.0; // Layer.scale at its 192 + 64 query columns
-const no_sums = "tf_mla_chunks_r16's registration holds the sums; here a row's bytes are its keys' in order";
+const no_sums = "tf_mla_chunks_r16_wp's registration holds the sums; here a row's bytes are its keys' in order";
 
 /// The images' kernels, one copy for every registration.
 pub const Kernels = struct {
@@ -63,7 +63,7 @@ fn noSums(_: c.Shape) usize {
 /// A decode step and a verify window on every head, and prompt rows on a rank of three's.
 const attend_shapes = [_]c.Shape{ .{ .rows = 1, .n = 64 * lw, .k = picks }, .{ .rows = 8, .n = 64 * lw, .k = picks }, .{ .rows = 64, .n = 22 * lw, .k = picks } };
 
-/// The call's rows against the first cycle's dense attention over the same keys, copied in order, a row a launch.
+/// The call's rows against the same tiles' dense form over the same keys, copied in order, a row a launch.
 pub const Attend = struct {
     rig: rig_.Rig,
     k: *const Kernels,
@@ -84,8 +84,8 @@ pub const Attend = struct {
     const vt = g.hooks(Attend);
 
     pub fn kernel(self: *Attend) g.Kernel {
-        const name = if (self.late) (if (self.before.?) "control: GLM-5.4 second attention reads its own keys, laid first, a row late" else "control: GLM-5.4 second attention reads its own keys, laid last, a row late") else if (self.picked) "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after the first cycle's picks" else "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after every key";
-        return .{ .spec = .{ .name = name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = "the first cycle's attention over the same keys in order", .nan = .{ .stated = no_sums }, .served = &attend_shapes }, .ctx = self, .vt = &vt, .control = if (self.late) .shapes else null };
+        const name = if (self.late) (if (self.before.?) "control: GLM-5.4 second attention reads its own keys, laid first, a row late" else "control: GLM-5.4 second attention reads its own keys, laid last, a row late") else if (self.picked) "cuda glm the second cycle's tf_mla_chunks_r16_wp and tf_glm_merge after the first cycle's picks" else "cuda glm the second cycle's tf_mla_chunks_r16_wp and tf_glm_merge after every key";
+        return .{ .spec = .{ .name = name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = "the same tiles over the same keys in order", .nan = .{ .stated = no_sums }, .served = &attend_shapes }, .ctx = self, .vt = &vt, .control = if (self.late) .shapes else null };
     }
 
     fn free(self: *Attend) void {
@@ -156,7 +156,7 @@ pub const Attend = struct {
         @memset(mag, 0);
     }
 
-    /// Each row's keys, read off the host's list and laid in order, through latent.attention's dense tiles.
+    /// Each row's keys, read off the host's list and laid in order, through the tiles' dense form.
     pub fn replaced(self: *Attend) ![]const u8 {
         const a = self.rig.gpu.gpa;
         const line = try a.alloc(u16, (picks + window) * kw);
@@ -173,7 +173,9 @@ pub const Attend = struct {
             const last: i32 = @intCast(n - 1);
             const cache = try self.rig.input(std.mem.sliceAsBytes(line[0 .. n * kw]));
             const pos = try self.rig.input(std.mem.asBytes(&last));
-            try latent.attention(self.k.set(), self.rig.s, self.call.q + r * self.heads * kw * 2, cache, .{}, pos, p, out + r * self.heads * lw * 2, pos, 1, self.heads, kw, latent.chunksFor(n), scale, latent.heads_tile);
+            const nch = latent.chunksFor(n);
+            try self.k.mla.chunksOn(self.rig.s, self.call.q + r * self.heads * kw * 2, cache, pos, .{ .fp32_weights = true }, .{ .po = p.po, .pm = p.pm, .pl = p.pl }, 1, self.heads, nch, scale);
+            try latent.merge(self.k.set(), self.rig.s, p, out + r * self.heads * lw * 2, pos, 1, self.heads, kw, nch, false);
         }
         return self.rig.bytes(out, self.count() * 2);
     }
@@ -192,11 +194,11 @@ pub const Attend = struct {
 
 const pair_shapes = [_]c.Shape{ .{ .rows = 1, .n = ref.pair_heads * lw, .k = 2 }, .{ .rows = 8, .n = ref.pair_heads * lw, .k = 2 } };
 
-/// A prompt's first rows against ref.pair's bits: one key in each set has weight, which the call rounds to bf16.
+/// A prompt's first rows against ref.pair's bits: one key in each set has weight, which the call keeps in fp32.
 pub const Pair = struct {
     rig: rig_.Rig,
     k: *const Kernels,
-    wide: bool = false, // the control: the host keeps the weights in fp32
+    parts: usize = 0, // the controls: the host keeps this many bf16 parts of a weight (0: fp32)
     nan: bool = false,
     call: Call = undefined,
     rows: usize = 0,
@@ -205,8 +207,8 @@ pub const Pair = struct {
     const vt = g.hooks(Pair);
 
     pub fn kernel(self: *Pair) g.Kernel {
-        const name = if (self.wide) "control: GLM-5.4 second attention with fp32 weights" else "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge, two weighted keys";
-        return .{ .spec = .{ .name = name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = "the host's bf16 weights", .served = &pair_shapes }, .ctx = self, .vt = &vt, .control = if (self.wide) .shapes else null };
+        const name = if (self.parts == 1) "control: GLM-5.4 second attention with bf16 weights" else if (self.parts == 2) "control: GLM-5.4 second attention with two bf16 parts a weight" else "cuda glm the second cycle's tf_mla_chunks_r16_wp and tf_glm_merge, two weighted keys";
+        return .{ .spec = .{ .name = name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = if (self.parts == 0) "the host's fp32 weights" else "the host's bf16 parts of the weights", .served = &pair_shapes }, .ctx = self, .vt = &vt, .control = if (self.parts > 0) .shapes else null };
     }
 
     pub fn deinit(self: *Pair) void {
@@ -244,22 +246,22 @@ pub const Pair = struct {
     }
 
     pub fn reference(self: *Pair, want: []f64, mag: []f64) !void {
-        for (want, 0..) |*w, i| w.* = if (self.nan and i / lw == 3) std.math.nan(f64) else c.fromBf16(ref.pair(i / lw % ref.pair_heads, i % lw, !self.wide));
+        for (want, 0..) |*w, i| w.* = if (self.nan and i / lw == 3) std.math.nan(f64) else c.fromBf16(ref.pair(i / lw % ref.pair_heads, i % lw, self.parts));
         @memset(mag, 0);
     }
 
     pub fn replaced(self: *Pair) ![]const u8 {
         const want = self.want[0..self.count()];
-        for (want, 0..) |*w, i| w.* = ref.pair(i / lw % ref.pair_heads, i % lw, !self.wide);
+        for (want, 0..) |*w, i| w.* = ref.pair(i / lw % ref.pair_heads, i % lw, self.parts);
         return std.mem.sliceAsBytes(want);
     }
 };
 
-/// The registrations and their three controls, with the mla image loaded once.
+/// The registrations and their four controls, with the mla image loaded once.
 pub const Set = struct {
     k: Kernels,
     attends: [4]Attend,
-    pairs: [2]Pair,
+    pairs: [3]Pair,
 
     pub fn create(a: std.mem.Allocator, rig: rig_.Rig, fns: glm.glue.Kernels, ops: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !*Set {
         const x = try a.create(Set);
@@ -267,7 +269,7 @@ pub const Set = struct {
         x.k = .{ .glue = fns, .mla = try cuda.mla.Mla.load(rig.gpu.d), .ops = ops };
         errdefer x.k.mla.unload();
         x.attends = .{ .{ .rig = rig, .k = &x.k, .picked = true }, .{ .rig = rig, .k = &x.k, .picked = false }, .{ .rig = rig, .k = &x.k, .picked = true, .late = true, .before = false }, .{ .rig = rig, .k = &x.k, .picked = true, .late = true, .before = true } };
-        x.pairs = .{ .{ .rig = rig, .k = &x.k }, .{ .rig = rig, .k = &x.k, .wide = true } };
+        x.pairs = .{ .{ .rig = rig, .k = &x.k }, .{ .rig = rig, .k = &x.k, .parts = 1 }, .{ .rig = rig, .k = &x.k, .parts = 2 } };
         for (&x.attends) |*y| try kernels.append(a, y.kernel());
         for (&x.pairs) |*y| try kernels.append(a, y.kernel());
         return x;
