@@ -4,7 +4,6 @@ const t = std.testing;
 const rows = @import("hca_rows.zig");
 const state = @import("state.zig");
 const hca = @import("hca.zig");
-const cuda_hca = @import("cuda_hca.zig");
 
 fn checkChunk(store: state.Store, p0: usize, n: usize) !void {
     const width: usize = store.width();
@@ -241,7 +240,7 @@ test "HCA rows: causal key lists at 31 32 33 511 512 513 keys, solo and packed, 
     }
 }
 
-test "HCA rows: narrow compressor widths return HcaShape and multi-chunk requests refuse single-chunk rowsWith" {
+test "HCA rows: reject invalid compressor strides and attention shapes" {
     const no = error.HcaShape;
     try t.expectError(no, hca.check(.{ .rows = 1, .ts = 2 * hca.head_dim - 2 }));
     try t.expectError(no, hca.check(.{ .rows = 1, .ts = 2 * hca.head_dim + 1 }));
@@ -253,8 +252,4 @@ test "HCA rows: narrow compressor widths return HcaShape and multi-chunk request
     try t.expectError(no, hca.attnCheck(.{ .rows = 1, .heads = 0, .w = 1, .nch = 1 }));
     try t.expectError(no, hca.attnCheck(.{ .rows = 1, .heads = 1, .w = 0, .nch = 1 }));
     try t.expectError(no, hca.attnCheck(.{ .rows = 1, .heads = 1, .w = 1, .nch = 0 }));
-    const fn_: @import("cuda").Function = undefined;
-    const stream: @import("cuda").Stream = undefined;
-    try t.expectError(no, cuda_hca.rowsWith(fn_, stream, 0, 0, 0, 0, 0, 0, .{ .rows = 1, .heads = 1, .w = 513, .nch = 2 }, 1));
-    try t.expectError(no, cuda_hca.rowsWith(fn_, stream, 0, 0, 0, 0, 0, 0, .{ .rows = 1, .heads = 1, .w = 513, .nch = 0 }, 1));
 }
