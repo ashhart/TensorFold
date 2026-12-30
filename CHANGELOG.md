@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Muse Glimmer CUDA: batch two NVFP4 streams' DFlash-2 drafting into one 32-row pass and add NVFP4 window costs (#12523).
+
 - ERNIE 5.5 CUDA: at TP=2, a sampled verify window's head now runs on each rank's half of the vocabulary and gathers the FP32 logits in vocabulary order, with byte-identical logits and tokens; `TF_ERNIE55_HEAD_HALVES=0` on either rank now keeps the whole head on both (#12321). Thanks to @Bizuayeu.
 
 - muse_glimmer(cuda): group NVFP4 decode projections by K slices and fuse split-K up to 32 rows (#12503). Thanks to @kelchm.
