@@ -133,6 +133,7 @@ pub const usage =
     \\  ernie5_5-tfq6             TFQ v6 routed experts at ERNIE 5.5's widths through launchMoe with SiTU: one call, steps of 4 and of 1, and each half of the experts alone, byte for byte, at A16 and A8
     \\  tfq6-a8-staged            batched A8 MoE kernels' staged loop, X in it or ahead, byte for byte the former loop: rates 1-12, su or none, fp32/bf16, 1-40 rows
     \\  tfq6-project              dense TFQ6 at 6 bits under A8: 1 to 8 rows in one launch bit-equal to one-row launches; full GLM's o_proj cut by heads, the ranks summed
+    \\  nemotron-tfq6 [SHARDS PLAIN]  Mamba and attention matrices in BF16, FP8 and TFQ v6: rows bit-equal to one-row launches, times; with folders, every matrix cut_mixers.py cut into PLAIN against its shard
     \\  tfq6-expert-rows          TFQ6 routed experts for a window: grouped, planned, one-launch and split gate/up rows bit-equal to one-row launches, controls red
     \\  ernie-tfq6-a8-tile        TFQ6 BF16-act prompt tiles: exact stages, three controls and single-rank times
     \\  tfq6-rows-contract        TFQ6 dense decode, A16 and 6-bit A8: each row bit-equal to its single-row launch, gates 1-4, a control of each and a bf16 sum red

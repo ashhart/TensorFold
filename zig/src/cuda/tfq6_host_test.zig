@@ -471,8 +471,31 @@ test "CUDA TFQ v6: MoE metadata refuses padded projections, which the MoE kernel
 }
 
 test "CUDA TFQ v6: the dense shard store is compiled with the host checks" {
-    // nothing else references it yet, and Zig compiles only what is referenced
+    // Zig compiles only what is referenced
     std.testing.refAllDecls(@import("tfq6_store.zig").Tfp6Store);
+}
+
+test "CUDA TFQ v6: a folder's dense shards are read through links, experts' ones passed over, anything but a file refused" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const Store = @import("tfq6_store.zig").Tfp6Store;
+    const d: @import("driver.zig").Driver = .{ .lib = undefined, .api = undefined }; // no shard here reaches the device
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = "not a shard" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "blob", .data = "not a shard" });
+    var none = try Store.loadDir(t.allocator, t.io, &d, dir);
+    defer none.deinit();
+    try t.expectEqual(0, none.tensors.count());
+    try tmp.dir.createDirPath(t.io, "a.tffp6");
+    try t.expectError(error.InvalidTfq6Shard, Store.loadDir(t.allocator, t.io, &d, dir));
+    try tmp.dir.deleteDir(t.io, "a.tffp6");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "a.tffp6", .data = "" });
+    try t.expectError(error.InvalidTfq6Shard, Store.loadDir(t.allocator, t.io, &d, dir));
+    try tmp.dir.deleteFile(t.io, "a.tffp6");
+    tmp.dir.symLink(t.io, "blob", "b.tffp6", .{}) catch return error.SkipZigTest;
+    try t.expectError(error.InvalidTfq6Shard, Store.loadDir(t.allocator, t.io, &d, dir)); // read, and no shard
 }
 
 test "CUDA TFQ v6: a Col-TP slice keeps a padded last block's checkpoint rows, and no rows take no Split-K" {
