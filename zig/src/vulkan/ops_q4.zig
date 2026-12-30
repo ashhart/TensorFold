@@ -505,10 +505,15 @@ test "Q4 projection splits weight bindings and oversized workgroup grids" {
     dev.properties.limits.maxStorageBufferRange = 512;
     dev.properties.limits.maxComputeWorkGroupCount = .{ 65535, 65535, 65535 };
     // The five-binding qmm pipes and the four-binding u16 scatter; nothing else is touched.
+    const dcache = @import("dispatch_cache.zig");
+    const qmm_tables = try dcache.Tables.alloc();
+    defer qmm_tables.free();
+    const copy_tables = try dcache.Tables.alloc();
+    defer copy_tables.free();
     var o: Ops = undefined;
     o.dev = &dev;
-    o.qmm_q4_vec4 = .{ .dev = &dev, .layout = .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 }, .local = .{ 256, 1, 1 } };
-    o.copy_u16 = .{ .dev = &dev, .layout = .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 }, .local = .{ 256, 1, 1 } };
+    o.qmm_q4_vec4 = .{ .dev = &dev, .layout = .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 }, .local = .{ 256, 1, 1 }, .tables = qmm_tables };
+    o.copy_u16 = .{ .dev = &dev, .layout = .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 }, .local = .{ 256, 1, 1 }, .tables = copy_tables };
     o.dummy = .{ .dev = &dev, .handle = @ptrFromInt(0x60), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
     const buf: @import("memory.zig").Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x40), .memory = null, .len = 1 << 20, .kind = .device, .mapped = null, .coherent = false };
     const buf2: @import("memory.zig").Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x50), .memory = null, .len = 4096, .kind = .device, .mapped = null, .coherent = false };
