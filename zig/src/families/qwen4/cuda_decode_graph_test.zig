@@ -350,13 +350,104 @@ test "Qwen4 CUDA: graph PLE staging cap matches Staging.plan and TF_QWEN4_PLE_ST
 
 test "Qwen4 CUDA: per-width decode graph stats track captures, updates, and replays across w=1..8" {
     const t = std.testing;
+    var empty: dg.WidthStats = .{};
+    var buf: [256]u8 = undefined;
+    try t.expectEqualStrings("", empty.format(&buf));
+
+    // Distinct per-width captures, updates, and replays catch any width-index or field swap.
     var stats: dg.WidthStats = .{};
-    for (1..dg.max_rows + 1) |w| stats.add(w, 1, 0, w * 10);
+    for (1..dg.max_rows + 1) |w| stats.add(w, w * 2, w * 3, w * 10);
+    stats.add(3, 1, 1, 5);
     stats.add(0, 9, 9, 9);
     stats.add(dg.max_rows + 1, 9, 9, 9);
-    var buf: [256]u8 = undefined;
     try t.expectEqualStrings(
-        " w1=1/0/10 w2=1/0/20 w3=1/0/30 w4=1/0/40 w5=1/0/50 w6=1/0/60 w7=1/0/70 w8=1/0/80",
+        " w1=2/3/10 w2=4/6/20 w3=7/10/35 w4=8/12/40 w5=10/15/50 w6=12/18/60 w7=14/21/70 w8=16/24/80",
         stats.format(&buf),
     );
+
+    var sparse: dg.WidthStats = .{};
+    sparse.add(2, 3, 1, 14);
+    sparse.add(8, 2, 0, 29);
+    try t.expectEqualStrings(" w2=3/1/14 w8=2/0/29", sparse.format(&buf));
+}
+
+test "Qwen4 CUDA: pleStagingFits and canRunGraph decline widths above TF_QWEN4_PLE_STAGING_BYTES" {
+    const t = std.testing;
+    const Cfg = struct { hidden: usize = 2048, streams: usize = 4, ple_count: usize = 1, ple_dim: usize = 2048 };
+    const NoFieldGpu = struct { c: *const Cfg };
+    const VoidStageGpu = struct { c: *const Cfg, ple_staging: void = {} };
+    const FakeGpu = struct {
+        pub const kind: @import("native_admission.zig").Backend = .cuda;
+        pub const has_decode_graph = true;
+        c: *const Cfg,
+        hc_opt: struct { embed_bcast: ?u32 = 1 } = .{},
+        profile: ?u32 = null,
+        prompt_active: bool = false,
+        ple_staging: struct { limit: usize },
+    };
+    const FakeSlot = struct { state: struct { vision: ?u32 = null } = .{} };
+    const FakeEngine = struct {
+        gpu: FakeGpu,
+        c: Cfg,
+        plan: struct { rows: usize = 8 } = .{},
+        trace: ?u32 = null,
+        loop4hc: ?u32 = null,
+        hc_cascade: ?u32 = null,
+        features: bool = false,
+        ok: bool = true,
+        pub fn healthy(self: *const @This()) bool {
+            return self.ok;
+        }
+    };
+
+    const base_cfg: Cfg = .{};
+    const no_field: NoFieldGpu = .{ .c = &base_cfg };
+    const void_stage: VoidStageGpu = .{ .c = &base_cfg };
+    for (1..dg.max_rows + 1) |rows| {
+        try t.expect(!dg.pleStagingFits(&no_field, rows));
+        try t.expect(!dg.pleStagingFits(&void_stage, rows));
+    }
+
+    // Limit 4096 (1 slot x 1 row) fits w=1 only; limit 32768 (2 slots x 4 rows) fits w=1..4 only.
+    const cap_cases = [_]struct { limit: usize, max_fit: usize }{
+        .{ .limit = 2048, .max_fit = 0 },
+        .{ .limit = 4096, .max_fit = 1 },
+        .{ .limit = 8192, .max_fit = 1 },
+        .{ .limit = 16384, .max_fit = 2 },
+        .{ .limit = 32768, .max_fit = 4 },
+        .{ .limit = 65536, .max_fit = 8 },
+    };
+    var slot: FakeSlot = .{};
+    var eng: FakeEngine = .{ .c = base_cfg, .gpu = .{ .c = &base_cfg, .ple_staging = .{ .limit = 4096 } } };
+    eng.gpu.c = &eng.c;
+    for (cap_cases) |cc| {
+        eng.gpu.ple_staging.limit = cc.limit;
+        for (1..dg.max_rows + 1) |rows| {
+            const want = rows <= cc.max_fit;
+            try t.expectEqual(want, dg.pleStagingFits(&eng.gpu, rows));
+            try t.expectEqual(want, try dg.canRunGraph(&eng, &slot, rows, true));
+        }
+        try t.expectEqual(1 <= cc.max_fit, try dg.canRunGraph(&eng, &slot, 1, false));
+    }
+
+    // Out-of-range widths, prompt_active, features on M=1, and unhealthy engine fail or decline cleanly.
+    eng.gpu.ple_staging.limit = 65536;
+    try t.expect(!try dg.canRunGraph(&eng, &slot, 0, true));
+    try t.expect(!try dg.canRunGraph(&eng, &slot, dg.max_rows + 1, true));
+    eng.gpu.prompt_active = true;
+    try t.expect(!try dg.canRunGraph(&eng, &slot, 4, true));
+    eng.gpu.prompt_active = false;
+    eng.features = true;
+    try t.expect(!try dg.canRunGraph(&eng, &slot, 1, false));
+    try t.expect(try dg.canRunGraph(&eng, &slot, 4, true));
+    eng.ok = false;
+    try t.expectError(error.Qwen4EngineFailed, dg.canRunGraph(&eng, &slot, 4, true));
+    eng.ok = true;
+
+    // Non-PLE models (ple_count == 0) bypass the PLE staging budget gate cleanly.
+    eng.c.ple_count = 0;
+    eng.gpu.ple_staging.limit = 0;
+    try t.expect(try dg.canRunGraph(&eng, &slot, 8, true));
+    eng.features = false;
+    try t.expect(try dg.canRunGraph(&eng, &slot, 1, false));
 }
