@@ -11,6 +11,11 @@
 
 namespace utq {
 
+template <uint32_t CB_ID, uint32_t BPW_X2>
+__device__ __forceinline__ constexpr uint8_t utq_rate_code() {
+    return static_cast<uint8_t>((CB_ID << 4) | BPW_X2);
+}
+
 static constexpr uint32_t MUL_CONST = 0x6B859E4Du;
 static constexpr float HAD128_INV = 0.08838834764831845f;
 static constexpr float LUT_UNIT_SCALE = 1.0f / 128.0f;
