@@ -1,6 +1,7 @@
 //! The #6333 standalone Qwen4 module assembled for the release entry wrapper.
 const std = @import("std");
-pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, vulkan: *std.Build.Module, path: []const u8) *std.Build.Module {
+/// `path` null embeds empty images, which the runtime refuses: compile checks only.
+pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, vulkan: *std.Build.Module, path: ?[]const u8) *std.Build.Module {
     const assets = b.addWriteFiles();
     const names = .{
         "dense",            "hc_sum",     "hc_norm",     "hc_mix",         "hc_activation",     "hc_writeback",     "hc_swiglu",
@@ -12,7 +13,7 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     var declarations: []const u8 = "";
     inline for (names) |name| {
         const file = name ++ ".spv";
-        _ = assets.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ path, file }) }, file);
+        _ = if (path) |dir| assets.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ dir, file }) }, file) else assets.add(file, "");
         declarations = b.fmt("{s}pub const {s} align(4) = @embedFile(\"{s}\").*;\n", .{ declarations, name, file });
     }
     const images = b.createModule(.{ .root_source_file = assets.add("qwen4_spirv.zig", declarations) });

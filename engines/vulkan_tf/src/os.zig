@@ -481,8 +481,13 @@ pub fn makeDirs(a: std.mem.Allocator, path: []const u8) (std.mem.Allocator.Error
 
 pub fn fdModeAndUid(fd: std.c.fd_t) ?struct { mode: u32, uid: u32 } {
     if (comptime builtin.os.tag == .linux) {
-        var sx: std.os.linux.Statx = undefined;
-        if (std.c.statx(fd, "", 0x1000, .{ .TYPE = true, .MODE = true, .UID = true }, &sx) != 0) return null;
+        const linux = std.os.linux;
+        var sx: linux.Statx = undefined;
+        const want: linux.STATX = .{ .TYPE = true, .MODE = true, .UID = true };
+        // Bionic has statx only from API 30, so Android asks the kernel itself.
+        if (comptime builtin.abi.isAndroid()) {
+            if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, want, &sx)) != .SUCCESS) return null;
+        } else if (std.c.statx(fd, "", linux.AT.EMPTY_PATH, want, &sx) != 0) return null;
         return .{ .mode = sx.mode, .uid = sx.uid };
     }
     var st: std.c.Stat = undefined;
