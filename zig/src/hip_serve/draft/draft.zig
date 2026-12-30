@@ -504,7 +504,7 @@ pub const Draft = struct {
             rows[n] = .{ .ctx = &o.ctx, .taps = it.features.buffer, .tap_rows = d.t.taps.rows, .start = start, .n = if (it.rows) |rs| rs.len else it.features.rows, .rows = it.rows };
             n += 1;
             const was_widened = o.ctx.widen.widened;
-            if (shortlist.specFor(d.c.vocab)) |spec| o.ctx.widen.observeSliceFor(spec, it.follow);
+            if (d.shortlist_on) if (shortlist.specFor(d.c.vocab)) |spec| o.ctx.widen.observeSliceFor(spec, it.follow);
             if (!was_widened and o.ctx.widen.widened) d.times.widened_streams += 1;
         }
         try absorbs.run(d, rows[0..n]);
