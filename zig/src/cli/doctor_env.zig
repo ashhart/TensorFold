@@ -107,6 +107,7 @@ const env_rules = [_]EnvRule{
     .{ .name = "TF_METAL4", .scope = .metal, .kind = .flag },
     .{ .name = "TF_EXPLAIN", .scope = .common, .kind = .flag },
     .{ .name = "TF_CACHE_WHY", .scope = .common, .kind = .flag },
+    .{ .name = "TF_PASS_UNOFFERED_TOOLS", .scope = .common, .kind = .flag },
     .{ .name = "TF_CANONICAL_ROPE", .scope = .common, .kind = .flag },
     .{ .name = "TF_STARTUP_RECEIPT", .scope = .common, .kind = .flag },
     .{ .name = "TF_NO_TREES", .scope = .cuda_or_hip, .kind = .flag },

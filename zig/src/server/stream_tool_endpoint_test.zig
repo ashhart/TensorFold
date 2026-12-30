@@ -69,6 +69,11 @@ fn run(a: A, messages: bool, raw: []const u8, stride: usize, fail_after: usize) 
 
 /// POSTs `body` to Chat Completions or Messages while a scripted engine replies `raw`, one byte per token.
 pub fn send(a: A, messages: bool, body: []const u8, raw: []const u8, stride: usize, fail_after: usize) !Capture {
+    return sendWith(a, messages, body, raw, stride, fail_after, false);
+}
+
+/// `send` on a server started with TF_PASS_UNOFFERED_TOOLS set to `pass_unoffered`.
+pub fn sendWith(a: A, messages: bool, body: []const u8, raw: []const u8, stride: usize, fail_after: usize, pass_unoffered: bool) !Capture {
     const ids = try a.alloc(u32, raw.len);
     for (raw, ids) |b, *id| id.* = b;
     var script: Script = .{ .ids = ids, .stride = stride };
@@ -85,6 +90,7 @@ pub fn send(a: A, messages: bool, body: []const u8, raw: []const u8, stride: usi
         .enable_thinking = false,
         .use_drafts = false,
         .tool_id_key = &key,
+        .pass_unoffered_tools = pass_unoffered,
     }, null);
     defer srv.deinit();
     var headers = [_]http.Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{body.len}) }};
@@ -364,4 +370,48 @@ test "stream tool serving: incremental tool writes update wrote_ns" {
     try g.loop(Gone{});
     try std.testing.expect(sctx.events > 0);
     try std.testing.expect(g.wrote_ns != null);
+}
+
+/// The first tool call's name in a whole (non-streamed) reply from either endpoint.
+fn wholeName(a: A, messages: bool, bytes: []const u8) ![]const u8 {
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "HTTP/1.1 200"));
+    const v = (try json.parse(a, bytes[std.mem.indexOf(u8, bytes, "\r\n\r\n").? + 4 ..])).ok;
+    if (!messages) return v.get("choices").?.array[0].get("message").?.get("tool_calls").?.array[0].get("function").?.strField("name").?;
+    for (v.get("content").?.array) |block| if (std.mem.eql(u8, block.strField("type") orelse "", "tool_use")) return block.strField("name").?;
+    return error.TestUnexpectedResult;
+}
+
+test "stream tool serving: with TF_PASS_UNOFFERED_TOOLS=1 a case variant of an offered tool streams as the offered name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "<tool_call>{\"name\":\"Lookup\",\"arguments\":{}}</tool_call>";
+    for ([_]bool{ false, true }) |messages| {
+        const body = if (messages) messages_request else request;
+        const whole = try std.mem.replaceOwned(u8, a, body, "\"stream\":true", "\"stream\":false");
+        const cap = try sendWith(a, messages, whole, raw, raw.len, std.math.maxInt(usize), true);
+        try std.testing.expectEqualStrings("lookup", try wholeName(a, messages, cap.bytes.items));
+        for ([_]usize{ 1, 7, raw.len }) |stride| {
+            // inspect requires every streamed call to name the offered `lookup`, never the written `Lookup`
+            const seen = try inspect(a, messages, (try sendWith(a, messages, body, raw, stride, std.math.maxInt(usize), true)).bytes.items);
+            try std.testing.expectEqual(@as(usize, 1), seen.calls);
+            try std.testing.expectEqualStrings(if (messages) "tool_use" else "tool_calls", seen.finish);
+            try std.testing.expect(seen.done and !seen.failed);
+        }
+    }
+}
+
+test "stream tool serving: a false-suffix MCP name is no call to the offered hashed tool it ends like" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "<tool_call>{\"name\":\"mcp__shell_dry_run\",\"arguments\":{}}</tool_call>";
+    const body = try std.mem.replaceOwned(u8, a, request, "\"name\":\"lookup\"", "\"name\":\"mcp__shell_abcdef12__run\"");
+    for ([_]usize{ 1, raw.len }) |stride| {
+        const cap = try send(a, false, body, raw, stride, std.math.maxInt(usize));
+        try std.testing.expect(std.mem.indexOf(u8, cap.bytes.items, "mcp__shell_abcdef12__run") == null);
+        const seen = try inspect(a, false, cap.bytes.items);
+        try std.testing.expectEqual(@as(usize, 0), seen.calls);
+        try std.testing.expect(seen.failed);
+    }
 }

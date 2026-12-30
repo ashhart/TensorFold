@@ -28,15 +28,28 @@ pub fn attach(r: anytype, reply: *chat.Reply) Allocator.Error!?[]Value {
         const returned = if (@import("chat_inkling2.zig").enabled(r.srv)) try numbered(r, kept) else kept;
         return @import("tool_loop_guard.zig").filter(r, reply, returned, reply.native_cut_call);
     }
-    const parsed = try tool_parse.parse(r.a, reply.content, tools, r.plan.policy.maxCalls());
+    const pass_unoffered = r.srv.config.pass_unoffered_tools;
+    const parsed = try tool_parse.parseWithOptions(r.a, reply.content, tools, r.plan.policy.maxCalls(), .{ .pass_unoffered = pass_unoffered });
+    for (parsed.resolved_aliases) |alias| {
+        log.line("info: resolved tool call name '{s}' -> '{s}'", .{ alias.written, alias.offered });
+    }
+    if (parsed.passed_unoffered > 0) {
+        const names = try std.mem.join(r.a, ", ", parsed.passed_unoffered_names);
+        log.line("warning: passed through {d} unoffered tool call(s) to client ([{s}])", .{ parsed.passed_unoffered, names });
+    }
     if (parsed.rejected_envelopes > 0) {
-        log.line("warning: kept {d} malformed or unoffered tool envelopes as content", .{parsed.rejected_envelopes});
+        if (parsed.unoffered_names.len > 0) {
+            const names = try std.mem.join(r.a, ", ", parsed.unoffered_names);
+            log.line("warning: kept {d} tool envelopes as content (unoffered={d} [{s}], malformed={d})", .{ parsed.rejected_envelopes, parsed.kept_unoffered, names, parsed.kept_malformed });
+        } else {
+            log.line("warning: kept {d} tool envelopes as content (unoffered={d}, malformed={d})", .{ parsed.rejected_envelopes, parsed.kept_unoffered, parsed.kept_malformed });
+        }
         r.srv.metrics.keptToolCalls(r.srv.io, parsed.kept_unoffered, parsed.kept_malformed);
         if (reply.runtime == .object) try reply.runtime.object.put(r.a, "kept_tool_calls", try keptBlock(r.a, parsed));
     }
     // max_tokens cut a call the stream had begun: the whole reply returns it cut too (#1238), but see ``withoutCut``
-    const cut = if (!r.plan.policy.single and std.mem.eql(u8, reply.finish_reason, "length")) try tool_stream.cutCalls(r.a, reply.content, tools) else null;
-    if (cut != null) reply.content = try tool_stream.cutProse(r.a, reply.content, tools);
+    const cut = if (!r.plan.policy.single and std.mem.eql(u8, reply.finish_reason, "length")) try tool_stream.cutCallsWithOptions(r.a, reply.content, tools, pass_unoffered) else null;
+    if (cut != null) reply.content = try tool_stream.cutProseWithOptions(r.a, reply.content, tools, pass_unoffered);
     const found = cut orelse parsed.calls;
     const cut_call: ?*json.Object = if (cut) |list| if (list.len > 0) list[list.len - 1].object else null else null;
     const calls = (if (r.turn != null) cortheon.clientCalls(found) else found) orelse {
