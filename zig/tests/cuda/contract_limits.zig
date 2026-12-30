@@ -48,6 +48,14 @@ const thor_vl1_mask_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_thor_vl1_mask").*;
 };
 
+const thor_scores_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_thor_scores").*;
+};
+
+const thor_select_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_thor_select").*;
+};
+
 const ling_glue_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_ling_glue").*;
 };
@@ -125,6 +133,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "h3_image_prompt")) return &h3_image_prompt.bytes;
     if (std.mem.eql(u8, name, "thor_union")) return &thor_union_image.bytes;
     if (std.mem.eql(u8, name, "thor_vl1_mask")) return &thor_vl1_mask_image.bytes;
+    if (std.mem.eql(u8, name, "thor_scores")) return &thor_scores_image.bytes;
+    if (std.mem.eql(u8, name, "thor_select")) return &thor_select_image.bytes;
     inline for (.{ "exlr8", "exlr8_dense", "affine8" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "q4wide_dense", "qwen4_prompt_state" }) |n| if (std.mem.eql(u8, name, n)) return @field(@import("q4wide_kernels"), n);
