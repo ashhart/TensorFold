@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Metal: reuse ordered depth attention for straight 2–16-row verification through 64K (#12341). Thanks to @plotarmordev.
+
 - Inkling 2 Metal: spread one-row gate ranks over two SIMD groups (#12340). Thanks to @plotarmordev.
 
 - Serving pins: approve verified Inkling 2 Metal file hashes for #12340 and #12341 (#12699).
