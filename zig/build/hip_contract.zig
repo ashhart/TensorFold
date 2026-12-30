@@ -85,11 +85,47 @@ fn nvfp4WmmaHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Opti
     if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&run.step);
 }
 
+fn mgAttnBoundaryHost(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    const headers = b.addWriteFiles();
+    const hip_stub =
+        \\#pragma once
+        \\#include <cmath>
+        \\#include <cstdint>
+        \\#define __host__
+        \\#define __device__
+        \\#define __global__
+        \\#define __shared__
+        \\#define __forceinline__ inline
+        \\#define __launch_bounds__(...)
+        \\#define __bf16 uint16_t
+        \\struct dim3 { unsigned x, y, z; };
+        \\struct int2 { int x, y; };
+        \\struct uint2 { unsigned x, y; };
+        \\struct uint4 { unsigned x, y, z, w; };
+        \\struct float4 { float x, y, z, w; };
+        \\inline dim3 threadIdx{0, 0, 0}, blockIdx{0, 0, 0}, blockDim{1, 1, 1}, gridDim{1, 1, 1};
+        \\inline uint64_t __ballot(bool p) { return p ? 1ull : 0ull; }
+        \\inline int __builtin_amdgcn_readfirstlane(int v) { return v; }
+        \\inline void __syncthreads() {}
+        \\
+    ;
+    _ = headers.add("hip/hip_runtime.h", hip_stub);
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/mg_attn_boundary_host.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(headers.getDirectory());
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/mg_attn_boundary_host.cpp"), .flags = &.{ "-std=c++20", "-fno-fast-math", "-ffp-contract=off", "-DTF_WAVE=32", "-DTF_MATRIX=1", "-DTF_DEVICE_WMMA_GFX12=0" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-mg-attn-boundary-host", "Muse Glimmer attention 32-key online softmax, chunk boundaries and CUDA math parity without a GPU").dependOn(&run.step);
+    all.dependOn(&run.step);
+    if (b.top_level_steps.get("hip-host-test")) |host_test| host_test.step.dependOn(&run.step);
+}
+
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
     prefillHost(b, o.test_step, o.prefill_negative);
     moeSelectHost(b, o.test_step, o.optimize);
     nvfp4WmmaHost(b, o.test_step, o.optimize);
+    mgAttnBoundaryHost(b, o.test_step, o.optimize);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,

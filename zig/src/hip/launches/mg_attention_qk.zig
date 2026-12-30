@@ -29,14 +29,20 @@ comptime {
 /// Fused QK+attention entry points for verbatim BF16 cache (loaded as part of mg_attention.Kernels).
 pub const QkKernels = struct {
     decode: Function,
+    decode_max: Function,
     verify: Function,
     verify_8w: Function,
+    verify_max: Function,
+    verify_max_8w: Function,
 
     pub fn load(m: Module) Error!QkKernels {
         return .{
             .decode = try m.function("tf_mg_attn_decode_bf16_qk"),
+            .decode_max = try m.function("tf_mg_attn_decode_max_bf16_qk"),
             .verify = try m.function("tf_mg_attn_verify_bf16_qk"),
             .verify_8w = try m.function("tf_mg_attn_verify_bf16_8w_qk"),
+            .verify_max = try m.function("tf_mg_attn_verify_max_bf16_qk"),
+            .verify_max_8w = try m.function("tf_mg_attn_verify_max_bf16_8w_qk"),
         };
     }
 };
@@ -72,10 +78,20 @@ pub fn decodeQk(l: *const Launcher, pool: mg.Pool, r: mg.Rows, qk: QkParams, sca
 /// `decodeQk` on another kernel of the same ABI (the contract's planted controls).
 pub fn decodeQkWith(l: *const Launcher, f: Function, pool: mg.Pool, r: mg.Rows, qk: QkParams, scale: f32, s: S) Error!void {
     if (!decodeQkOk(pool, r, qk)) return invalid("mg_attention decode_qk");
+    const dargs = mg.decodeArgs(pool, r, 0, scale);
+    const grid = dim(util.cdiv(r.max_chunks, 4), mg.kv_heads, r.rows);
+    const block = dim(128, 1, 1);
+    if (r.max_chunks > 1) {
+        var amax: Args = .{};
+        try amax.add(dargs);
+        try amax.add(qk);
+        try l.go(l.mg_attention.qk.decode_max, grid, block, 0, s, &amax);
+        try mg.launchPrefixMax(l, dargs, r.rows, s);
+    }
     var a: Args = .{};
-    try a.add(mg.decodeArgs(pool, r, 0, scale));
+    try a.add(dargs);
     try a.add(qk);
-    try l.go(f, dim(util.cdiv(r.max_chunks, 4), mg.kv_heads, r.rows), dim(128, 1, 1), 0, s, &a);
+    try l.go(f, grid, block, 0, s, &a);
 }
 
 /// Fused QK+KV+multi-chunk BF16 verify partials (8/16 waves, distinct sequences per group); followed by `mergeFast`.
@@ -90,10 +106,22 @@ pub fn verifyForQk(l: *const Launcher, pool: mg.Pool, r: mg.Rows, qk: QkParams, 
 pub fn verifyQkWith(l: *const Launcher, f: Function, blk: u32, pool: mg.Pool, r: mg.Rows, qk: QkParams, groups: u64, group_count: u32, supers: u32, scale: f32, s: S) Error!void {
     if (!verifyQkOk(pool, r, qk, groups, group_count, supers))
         return invalid("mg_attention verify_qk");
+    const dargs = mg.decodeArgs(pool, r, groups, scale);
+    const grid = dim(supers, mg.kv_heads, group_count);
+    const block = dim(blk, 1, 1);
+    if (r.max_chunks > 1) {
+        const k = l.mg_attention.qk;
+        const max_fn = if (blk == 256) k.verify_max_8w else k.verify_max;
+        var amax: Args = .{};
+        try amax.add(dargs);
+        try amax.add(qk);
+        try l.go(max_fn, grid, block, 0, s, &amax);
+        try mg.launchPrefixMax(l, dargs, r.rows, s);
+    }
     var a: Args = .{};
-    try a.add(mg.decodeArgs(pool, r, groups, scale));
+    try a.add(dargs);
     try a.add(qk);
-    try l.go(f, dim(supers, mg.kv_heads, group_count), dim(blk, 1, 1), 0, s, &a);
+    try l.go(f, grid, block, 0, s, &a);
 }
 
 test "mg attention QkParams ABI and launcher validation" {

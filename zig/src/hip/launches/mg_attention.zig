@@ -61,7 +61,7 @@ pub const PrefillArgs = extern struct {
     rows: c_int,
     p0: c_int,
     window: c_int,
-    scale_log2: f32,
+    sm_scale: f32,
     pad: c_int = 0,
     p0_dev: u64 = 0,
 };
@@ -88,7 +88,7 @@ pub const DecodeArgs = extern struct {
     count: c_uint,
     window: c_int,
     max_chunks: c_int,
-    scale_log2: f32,
+    sm_scale: f32,
     pad: c_int = 0,
 };
 
@@ -127,8 +127,8 @@ comptime {
     std.debug.assert(@sizeOf(MergeArgs) == 56);
     std.debug.assert(@sizeOf(KvWriteArgs) == 72);
     std.debug.assert(@sizeOf(RowMeta) == 8 and @sizeOf(Group) == 8);
-    std.debug.assert(@offsetOf(PrefillArgs, "q_ld") == 48 and @offsetOf(PrefillArgs, "scale_log2") == 80 and @offsetOf(PrefillArgs, "p0_dev") == 88);
-    std.debug.assert(@offsetOf(DecodeArgs, "q_ld") == 64 and @offsetOf(DecodeArgs, "scale_log2") == 88);
+    std.debug.assert(@offsetOf(PrefillArgs, "q_ld") == 48 and @offsetOf(PrefillArgs, "sm_scale") == 80 and @offsetOf(PrefillArgs, "p0_dev") == 88);
+    std.debug.assert(@offsetOf(DecodeArgs, "q_ld") == 64 and @offsetOf(DecodeArgs, "sm_scale") == 88);
     std.debug.assert(@offsetOf(KvWriteArgs, "ld") == 48 and @offsetOf(KvWriteArgs, "rows") == 64);
 }
 
@@ -136,8 +136,12 @@ comptime {
 pub const Kernels = struct {
     prefill: Function,
     decode: Function,
+    decode_max: Function,
     verify: Function,
     verify_8w: Function,
+    verify_max: Function,
+    verify_max_8w: Function,
+    prefix_max: Function,
     merge: Function,
     merge128: Function,
     kv_write: Function,
@@ -148,8 +152,12 @@ pub const Kernels = struct {
         return .{
             .prefill = try m.function("tf_mg_attn_prefill_bf16"),
             .decode = try m.function("tf_mg_attn_decode_bf16"),
+            .decode_max = try m.function("tf_mg_attn_decode_max_bf16"),
             .verify = try m.function("tf_mg_attn_verify_bf16"),
             .verify_8w = try m.function("tf_mg_attn_verify_bf16_8w"),
+            .verify_max = try m.function("tf_mg_attn_verify_max_bf16"),
+            .verify_max_8w = try m.function("tf_mg_attn_verify_max_bf16_8w"),
+            .prefix_max = try m.function("tf_mg_attn_prefix_max"),
             .merge = try m.function("tf_mg_attn_merge"),
             .merge128 = try m.function("tf_mg_attn_merge128"),
             .kv_write = try m.function("tf_mg_kv_write_bf16"),
@@ -210,7 +218,7 @@ pub fn partOBytes(rows: usize, max_chunks: usize) usize {
     return rows * heads * max_chunks * d * 4;
 }
 
-/// part_ml's bytes: [rows][32][max_chunks][2] f32 (the max times scale_log2, then the sum).
+/// part_ml's bytes: [rows][32][max_chunks][2] f32 (the scaled max, then the sum).
 pub fn partMlBytes(rows: usize, max_chunks: usize) usize {
     return rows * heads * max_chunks * 2 * 4;
 }
@@ -264,11 +272,6 @@ pub fn buildGroups(meta: []const RowMeta, out: []Group) error{NoSpaceLeft}!usize
 /// Ring pages a launch needs when its rows span `rows` consecutive positions: every visible key on its own page.
 pub fn ringPages(window: u32, rows: u32) u32 {
     return (window + rows - 2) / page + 2;
-}
-
-/// Softmax scale times log2(e) in fp32, as the kernels take it.
-pub fn scaleLog2(scale: f32) f32 {
-    return scale * @as(f32, std.math.log2e);
 }
 
 fn aligned(p: u64, by: u64) bool {
@@ -343,7 +346,7 @@ pub fn prefillWith(l: *const Launcher, f: Function, pool: Pool, c: Chunk, scale:
         .rows = @intCast(c.rows),
         .p0 = @intCast(c.p0),
         .window = @intCast(c.window),
-        .scale_log2 = scaleLog2(scale),
+        .sm_scale = scale,
         .p0_dev = c.p0_dev,
     });
     try l.go(f, dim(util.cdiv(c.rows, 16), kv_heads, 1), dim(512, 1, 1), 0, s, &a);
@@ -386,8 +389,15 @@ pub fn decodeArgs(pool: Pool, r: Rows, groups: u64, scale: f32) DecodeArgs {
         .count = pool.count,
         .window = @intCast(r.window),
         .max_chunks = @intCast(r.max_chunks),
-        .scale_log2 = scaleLog2(scale),
+        .sm_scale = scale,
     };
+}
+
+/// Exclusive prefix max over per-chunk maxima in part_ml: grid (rows, 1, 1), 32 threads.
+pub fn launchPrefixMax(l: *const Launcher, dargs: DecodeArgs, rows: u32, s: S) Error!void {
+    var a: Args = .{};
+    try a.add(dargs);
+    try l.go(l.mg_attention.prefix_max, dim(rows, 1, 1), dim(32, 1, 1), 0, s, &a);
 }
 
 /// Each row's chunks straight from the pages: grid (ceil(max_chunks / 4), 2, rows), 128 threads; then `merge`.
@@ -399,9 +409,18 @@ pub fn decode(l: *const Launcher, pool: Pool, r: Rows, scale: f32, s: S) Error!v
 /// `decode` on another kernel of the same ABI.
 pub fn decodeWith(l: *const Launcher, f: Function, pool: Pool, r: Rows, scale: f32, s: S) Error!void {
     if (!decodeOk(pool, r, 1)) return invalid("mg_attention decode");
+    const dargs = decodeArgs(pool, r, 0, scale);
+    const grid = dim(util.cdiv(r.max_chunks, 4), kv_heads, r.rows);
+    const block = dim(128, 1, 1);
+    if (r.max_chunks > 1) {
+        var amax: Args = .{};
+        try amax.add(dargs);
+        try l.go(l.mg_attention.decode_max, grid, block, 0, s, &amax);
+        try launchPrefixMax(l, dargs, r.rows, s);
+    }
     var a: Args = .{};
-    try a.add(decodeArgs(pool, r, 0, scale));
-    try l.go(f, dim(util.cdiv(r.max_chunks, 4), kv_heads, r.rows), dim(128, 1, 1), 0, s, &a);
+    try a.add(dargs);
+    try l.go(f, grid, block, 0, s, &a);
 }
 
 /// Groups of draft rows (buildGroups) on one read of their keys: grid (supers, 2, groups), 512 threads; then `merge`.
@@ -426,9 +445,20 @@ fn verifyWithBlock(l: *const Launcher, f: Function, blk: u32, pool: Pool, r: Row
     if (!decodeOk(pool, r, group_rows) or !aligned(groups, 8) or group_count == 0 or group_count > r.rows or group_count > 65535)
         return invalid("mg_attention verify");
     if (supers == 0 or supers > std.math.maxInt(c_int)) return invalid("mg_attention verify");
+    const dargs = decodeArgs(pool, r, groups, scale);
+    const grid = dim(supers, kv_heads, group_count);
+    const block = dim(blk, 1, 1);
+    if (r.max_chunks > 1) {
+        const k = l.mg_attention;
+        const max_fn = if (blk == 256) k.verify_max_8w else k.verify_max;
+        var amax: Args = .{};
+        try amax.add(dargs);
+        try l.go(max_fn, grid, block, 0, s, &amax);
+        try launchPrefixMax(l, dargs, r.rows, s);
+    }
     var a: Args = .{};
-    try a.add(decodeArgs(pool, r, groups, scale));
-    try l.go(f, dim(supers, kv_heads, group_count), dim(blk, 1, 1), 0, s, &a);
+    try a.add(dargs);
+    try l.go(f, grid, block, 0, s, &a);
 }
 
 /// The rows' partials merged in chunk order: out [rows][o_ld] bf16 (x sigmoid(gate)).

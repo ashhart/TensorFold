@@ -7,6 +7,7 @@ const rig_ = @import("contract_rig.zig");
 const Profile = @import("contract_entry.zig").Profile;
 const ref = @import("contract_mg_attn_ref.zig");
 const qk_ext = @import("contract_mg_attn_qk.zig");
+const witness_ext = @import("contract_mg_attn_witness.zig");
 
 const c = core.contract.spec;
 const g = core.contract.gates;
@@ -345,12 +346,14 @@ const kv_plants = [_]?[:0]const u8{ null, "tf_ctl_mg_kv_write_plain_v" };
 /// Every case, fused-QK case, merge128 edge case and kv_write registration, bound to the controls they plant.
 pub const Suite = struct {
     attn: [cases.len]Attn,
+    witness: witness_ext.AttnWitness,
     qk: [qk_ext.qk_cases.len]qk_ext.AttnQk,
     merge_edge: [qk_ext.merge_cases.len]qk_ext.MergeEdge,
     kv: [kv_plants.len]KvWrite,
 
     pub fn init(self: *Suite, a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher) void {
         for (&self.attn, cases) |*x, case| x.* = .init(a, rt, s, l, case);
+        self.witness = .init(a, rt, s, l);
         for (&self.qk, qk_ext.qk_cases) |*x, case| x.* = .init(a, rt, s, l, case);
         for (&self.merge_edge, qk_ext.merge_cases) |*x, case| x.* = .init(a, rt, s, l, case);
         for (&self.kv) |*x| x.* = .init(a, rt, s, l);
@@ -358,6 +361,7 @@ pub const Suite = struct {
 
     pub fn deinit(self: *Suite) void {
         for (&self.attn) |*x| x.deinit();
+        self.witness.deinit();
         for (&self.qk) |*x| x.deinit();
         for (&self.merge_edge) |*x| x.deinit();
         for (&self.kv) |*x| x.deinit();
@@ -370,6 +374,7 @@ pub const Suite = struct {
                 if (x.case.plant) |p| x.planted = try ctl.function(p.symbol);
                 try list.append(a, x.kernel());
             }
+            try list.append(a, self.witness.kernel());
             for (&self.qk) |*x| {
                 if (x.case.plant) |p| x.planted = try ctl.function(p.symbol);
                 try list.append(a, x.kernel());
