@@ -11,7 +11,8 @@ const gpu_draw = q.gpu_draw;
 const async_step = q.async_step;
 const lb = @import("qwen27_lanes.zig");
 
-pub const ring_len: usize = 64;
+/// Drawn tokens a handle names: streams opened together take up to three each before a round reads them.
+pub const ring_len: usize = 1024;
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
 /// Planned GPU draws encoded in the verify/advance command buffer tail.
@@ -284,3 +285,7 @@ pub const State = struct {
         return to_handle;
     }
 };
+
+test {
+    _ = @import("qwen27_gpu_ring_test.zig");
+}
