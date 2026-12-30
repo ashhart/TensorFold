@@ -160,7 +160,7 @@ pub const Scratch = struct {
 };
 
 /// Looped layer `j`'s place among the looped layers that pick for themselves: its indexed layer's.
-fn group(c: *const cfg.Config, j: u32) usize {
+pub fn group(c: *const cfg.Config, j: u32) usize {
     var n: usize = 0;
     for (c.loop.prelude + 1..j + 1) |i| n += @intFromBool(!c.shared.isSet(i));
     return n;
@@ -186,7 +186,7 @@ pub fn whole(f: *const fw.Forward, R: usize) !void {
         for (f.ranks) |r| {
             const l = r.w.layers[j];
             try f.pre(r, l.attn_hc, l.in_norm, R);
-            const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r) };
+            const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r), .ranks = try @import("cuda_kv_ranks.zig").of(f, r, j) };
             const s = if (looped) r.b.loop.?.lists(c, r.b.dsa, j) else r.b.dsa;
             const a = l.mixer.mla;
             if (cycle == 0) {
@@ -253,7 +253,11 @@ pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, r
     // without a chosen list the first cycle attended every key
     const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, st.pos, rows);
     const shift = @divExact(try Keys.apart(set, first), @as(i64, @intCast(keys.row))) - @as(i64, @intCast(keys.base));
-    const lists: Lists = .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = w, .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
+    var lists: Lists = .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = w, .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
+    if (k.ranks) |*u| if (chosen) { // the first cycle's picks, in their order, where its rows were gathered
+        try u.gather(stream, first, lists.picks, lists.picked, rows, w, false);
+        lists.picks = u.room.mapped;
+    };
     try lists.write(k.ops, stream, rows);
 }
 

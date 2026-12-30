@@ -43,6 +43,7 @@ pub const Modules = struct {
     lane: cuda.qmmf.Lane, // the NVFP4 linears' decode rows (qlinear)
     prompt: cuda.nvfp4.Prompt, // and their prompt rows
     experts: experts.Kernels,
+    kv_ranks: ?@import("cuda_kv_ranks.zig").Kernels = null, // TF_GLM_KV_RANKS (the engine loads it)
     mul1: ?@import("cuda_mul1.zig").Runtime = null,
     exl3: exl3.Kernels, // an EXL3 checkpoint's routed experts
     mm: mm_mod.Kernels, // glm_mm: the bf16 linears on tiled weights
@@ -101,6 +102,7 @@ pub const Modules = struct {
         m.mla = if (roped) try cuda.mla.Mla.load(d) else null;
         errdefer if (m.mla) |*x| x.unload();
         m.mul1 = null;
+        m.kv_ranks = null;
         m.tfq3 = null;
         m.tfq3_prompt = null;
         m.tfq5 = null;
@@ -158,12 +160,7 @@ pub const Modules = struct {
         return m.mods[1];
     }
     pub fn deinit(m: *Modules) void {
-        if (m.index) |*x| x.unload();
-        if (m.dscore) |*x| x.unload();
-        if (m.mla) |*x| x.unload();
-        if (m.tfq6) |*x| x.unload();
-        if (m.tfq5) |*x| x.unload();
-        if (m.tfq3) |*x| x.unload();
+        inline for (.{ &m.index, &m.dscore, &m.mla, &m.kv_ranks, &m.tfq6, &m.tfq5, &m.tfq3 }) |k| if (k.*) |*x| x.unload();
         if (m.mul1) |*r| r.deinit();
         m.exl3.unload();
         for (&m.mods) |*x| x.unload();
@@ -273,7 +270,7 @@ pub const Forward = struct {
                 if (b.prefill) st.cur[li] = 1 - cur; // a prompt chunk keeps every row: the layer commits now
             },
             .mla => |a| {
-                try dsa_block.body(.{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r) }, f.stream, a, st.caches[di], b.dsa, b.normed, c.hidden, rows, st.pos_dev, st.pos, nch, b.part_rows);
+                try dsa_block.body(.{ .set = f.set(), .ops = f.m.ops(), .prof = f.prof, .split = f.indexSplit(r), .columns = f.dsaColumns(r), .ranks = try @import("cuda_kv_ranks.zig").of(f, r, di) }, f.stream, a, st.caches[di], b.dsa, b.normed, c.hidden, rows, st.pos_dev, st.pos, nch, b.part_rows);
                 if (out) |o| try dsa_block.fill(f.set(), f.stream, a, b.dsa, 0, rows, o);
             },
         }

@@ -29,6 +29,7 @@ pub const solo_rows = index_ring;
 
 const b16Shapes = @import("cuda_state_shapes.zig").b16Shapes;
 const loop_mod = @import("cuda_loop.zig");
+const kv_ranks = @import("cuda_kv_ranks.zig");
 const Arena = @import("cuda_state_arena.zig").Arena;
 const arena = @import("cuda_state_arena.zig").arena;
 /// Rows a KV page holds: one dense latent chunk (latent.chunk), and the keys of its 128 pools.
@@ -104,10 +105,11 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
     try sizes.appendSlice(gpa, &.{ nk * window_rows * n * 4, nk * window_rows * n * 2, nk * window_rows * n * 4, nk * window_rows * s.kda.len() * 4 });
     const lc_bytes = try latent.cacheBytes(capacity, c.latentRow(), kv8);
     const shape = shapeOf(w);
+    const part = if (c.kv_ranks) kv_ranks.localRows(capacity, s.world) * kv_ranks.rowBytes(c) else lc_bytes; // the MTP layer's stay whole
     for (0..nd + 1) |j| { // a shared layer's cache: its latent rows alone
         const keep: usize = @intFromBool(j < nd or head);
         const k: usize = @intFromBool(shape.pooled(j)) * keep;
-        try sizes.appendSlice(gpa, &.{ rows * keep * lc_bytes, k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
+        try sizes.appendSlice(gpa, &.{ rows * keep * (if (j < nd) part else lc_bytes), k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
     }
     try sizes.append(gpa, loop_mod.Keys.bytes(c, w.layers.len)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
@@ -183,6 +185,7 @@ pub const Buffers = struct {
     mx: u64, // bf16 [rows][dims]: its stream
     part: u64, // fp32 [rows][dims]: this rank's partial rows a split exchange sends from
     loop: ?loop_mod.Scratch = null, // GLM-5.4: the first cycle's picks and each cycle's input
+    kv_ranks: ?kv_ranks.Room = null, // TF_GLM_KV_RANKS: the window's stored rows and the bank they are gathered into
 
     pub fn init(d: *const cuda.Driver, w: *const weights.Weights, rows: usize, prefill: bool, capacity: usize, mla_ovn: glue.Mla) !Buffers {
         return make(d, w, rows, prefill, capacity, rows, prefill, null, false, mla_ovn);
@@ -363,9 +366,12 @@ pub const Buffers = struct {
         }
         errdefer out.arena.buf.free();
         out.loop = try loop_mod.Scratch.init(d, c, rows);
+        errdefer if (out.loop) |*x| x.buf.free();
+        out.kv_ranks = try kv_ranks.Room.init(d, c, rows, prefill, capacity, w.share.world);
         return out;
     }
     pub fn deinit(b: *Buffers) void {
+        if (b.kv_ranks) |*x| x.free();
         if (b.loop) |*x| x.buf.free();
         b.arena.buf.free();
         b.* = undefined;

@@ -8,6 +8,7 @@ pub const default_context = native.default_context;
 pub const ceiling_switch = native.ceiling_switch;
 pub const raisedCeiling = native.raisedCeiling;
 pub const max_segments = native.max_segments;
+pub const requestedLanes = native.requestedLanes;
 pub const prompt_rows = native.prompt_rows;
 pub const snap_grid = native.snap_grid;
 pub const explains_open = native.explains_open;

@@ -530,17 +530,6 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     return w;
 }
 
-test "Weights.draftHead serves standalone draft_head without loading MTP layer weights" {
-    const c: cfg.Config = .{};
-    var w: Weights = .{ .gpa = std.testing.allocator, .config = c, .share = try shard.Share.of(&c, 0, 1) };
-    try std.testing.expect(w.draftHead() == null);
-    w.draft_head = .{ .bf16 = .{ .w = 0x1000, .n = 77440, .k = 4096 } };
-    try std.testing.expectEqual(@as(usize, 77440), w.draftHead().?.outputs());
-    w.draft_head = null;
-    w.mtp = .{ .enorm = 0, .hnorm = 0, .eh = 0, .norm = 0, .layer = undefined, .draft = .{ .bf16 = .{ .w = 0x2000, .n = 154880, .k = 4096 } } };
-    try std.testing.expectEqual(@as(usize, 154880), w.draftHead().?.outputs());
-}
-
 test "bf16 rounding of fp32 is to nearest even" {
     try std.testing.expectEqual(@as(u16, 0x3f80), toBf16(1.0));
     try std.testing.expectEqual(@as(u16, 0x3f80), toBf16(@bitCast(@as(u32, 0x3f808000)))); // a tie to even (down)

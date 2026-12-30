@@ -123,6 +123,7 @@ pub const Kernels = struct {
     prof: ?*prof.Prof = null,
     split: ?sparse.Split = null,
     columns: ?Columns = null,
+    ranks: ?@import("cuda_kv_ranks.zig").Use = null, // TF_GLM_KV_RANKS: this rank's part in this layer's latent rows
 };
 
 /// forward.dsa_block (latent path) of `rows` rows at pos to an fp32 partial; `nch`: 512-key chunks, `part_rows`: block.
@@ -307,6 +308,10 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
             const slots = try g.gather(k.ops, stream, ix.gate, c.lc, c.pt, t.page_rows, pos, v.tokens, v.counts, rows, ix.geom.width());
             return latent.sparseAttentionFormat(set, stream, v.qa, slots, 0, .{}, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
         };
+        if (k.ranks) |*u| {
+            try u.gather(stream, c.lc, v.tokens, v.counts, rows, ix.geom.width(), ix.own);
+            return latent.sparseAttentionFormat(set, stream, v.qa, c.lc, 0, .{}, u.room.mapped, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
+        }
         try latent.sparseAttentionFormat(set, stream, v.qa, c.lc, c.ls, t, v.tokens, v.counts, ix.geom.width(), v.partials, v.ol, rows, l.heads, l.row(), scale);
     }
 }
@@ -401,7 +406,7 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
     const kw_rows = ix.d + ix.heads;
     const t, const tk = try tables(l, c);
     var stamp = prof.span(k.prof, stream, .cache_write);
-    try writeLatent(set, stream, l, c, s, t, pos, rows);
+    if (k.ranks) |*u| try u.write(set, stream, l, c, s, pos, rows) else try writeLatent(set, stream, l, c, s, t, pos, rows);
     stamp.end();
     if (!ix.own) return; // a shared layer keeps no index keys
     stamp = prof.span(k.prof, stream, .index_update);

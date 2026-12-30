@@ -61,7 +61,7 @@ pub fn fromEnv(shared: bool, tiled: bool, local_shares: usize) !?*const lanes.ba
 fn multiFn(ptr: *anyopaque, ss: []const *lanes.Stream) anyerror!bool {
     const self: *Lanes = @ptrCast(@alignCast(ptr));
     if (!onePass(ss)) return false;
-    if (self.x.e.m.tiled and ss.len <= max and share_mod.of(self.x.e) == null and try multiFill(self, ss)) return true;
+    if (self.x.e.m.tiled and !self.x.e.c.kv_ranks and ss.len <= max and share_mod.of(self.x.e) == null and try multiFill(self, ss)) return true;
     return Lanes.prefillManyFn(ptr, ss);
 }
 

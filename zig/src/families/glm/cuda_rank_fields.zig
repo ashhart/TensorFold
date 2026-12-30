@@ -12,6 +12,7 @@ pub const Field = enum {
     prompt_fixed_k,
     tiled,
     dsa_columns,
+    kv_ranks,
     split,
     kda_wide,
     kda_pad,

@@ -17,6 +17,7 @@ pub fn link(ptr: anytype, store: ?*@import("engine_api").prompt_cache.Store) voi
 
 pub fn prepare(e: anytype, budget: u64) !void {
     if (e.local.len > 0 and budget > 0) return error.SharesKeepNoStates; // a state copy holds one share's caches
+    if (e.c.kv_ranks and budget > 0) return error.KvRanksKeepNoStates; // and counts a row a position
     if (e.snap_pages != null or e.snaps.count() != 0) return error.SnapshotCacheMade;
     const count = std.math.cast(u32, budget / pages.page) orelse return error.SnapshotBudget;
     try e.snaps.ensureTotalCapacity(e.gpa, count);

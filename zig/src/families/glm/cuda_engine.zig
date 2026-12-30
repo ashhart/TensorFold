@@ -148,6 +148,7 @@ pub const Engine = struct {
             return err;
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
+        try @import("cuda_kv_ranks.zig").admit(&c, o.settings);
         const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
         c.oproj = try @import("cuda_oproj.zig").wanted(io, checkpoint, &c, is_tfq6);
         if (c.oproj) std.log.info("glm: every layer's o_proj from its TFQ v6 shard, 6 bits", .{});
@@ -188,6 +189,7 @@ pub const Engine = struct {
         var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3, if (is_tfq6) .{ .width = share.moeMost(&c), .dims = c.hidden, .topk = c.topk } else null);
         errdefer m.deinit();
         if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
+        if (c.kv_ranks) m.kv_ranks = try @import("cuda_kv_ranks.zig").Kernels.load(d, o.settings.kv_ranks_poison);
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
         const joint_experts = pair and o.settings.pair_experts;
@@ -225,11 +227,9 @@ pub const Engine = struct {
             e.settings.pages = false;
             e.settings.kv_split = false;
         }
+        errdefer e.seqs.deinit(gpa); // the slot list grows before its first sequence is made
         if (e.settings.pages) try pages_mod.ownSequence(e) else try e.bind(0); // pages place the unwindowed pool
-        errdefer {
-            e.free(0);
-            e.seqs.deinit(gpa);
-        }
+        errdefer e.free(0);
         e.bp = if (joint_experts) try fw.Buffers.initPairExperts(d, &e.w, prompt_solo.bufferRows(o.settings.solo), o.capacity, e.m.mla_ovn) else try fw.Buffers.init(d, &e.w, prompt_solo.bufferRows(o.settings.solo), true, o.capacity, e.m.mla_ovn);
         errdefer e.bp.deinit();
         if (o.settings.solo and rank == 0) std.log.info("glm: prompt passes of {d} rows, {d} while another stream decodes", .{ fw.solo_rows, fw.prefill_rows });
@@ -238,6 +238,7 @@ pub const Engine = struct {
         errdefer if (e.pair) |*p| p.deinit();
         e.bd = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity, e.m.mla_ovn);
         errdefer e.bd.deinit();
+        if (e.bd.kv_ranks) |*x| e.bp.kv_ranks.?.lend(x);
         if (e.mtpHead()) e.bm = try fw.Buffers.init(d, &e.w, fw.window_rows, false, o.capacity, e.m.mla_ovn);
         errdefer if (e.bm) |*b| b.deinit();
         if (e.mtp) e.bs = try fw.Buffers.initShared(d, &e.w, shared_rows, o.capacity, e.m.mla_ovn);

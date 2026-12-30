@@ -28,6 +28,7 @@ pub fn glmCudaShared(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     // GLM-5.4's looped MLA image (cuda_loop_kernels.zig), outside the pinned cuda/kernels.zig
     m.addImport("kernel_options", cuda.import_table.get("kernel_options").?);
     if (cuda.import_table.get("fatbin_glm_loop_mla")) |img| m.addImport("fatbin_glm_loop_mla", img) else m.addAnonymousImport("fatbin_glm_loop_mla", .{ .root_source_file = b.addWriteFiles().add("glm_loop_mla.fatbin", "") });
+    if (cuda.import_table.get("fatbin_glm_kv_ranks")) |img| m.addImport("fatbin_glm_kv_ranks", img) else m.addAnonymousImport("fatbin_glm_kv_ranks", .{ .root_source_file = b.addWriteFiles().add("glm_kv_ranks.fatbin", "") });
     return m;
 }
 

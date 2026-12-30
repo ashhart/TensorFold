@@ -496,6 +496,7 @@ test "shared head costs: cohort validation precedes every keep and device operat
         seq.st.capacity = 100;
     }
     var e: engine.Engine = undefined;
+    e.c = .{};
     e.mtp = true;
     e.has_drafter = false;
     e.seqs = .empty;
