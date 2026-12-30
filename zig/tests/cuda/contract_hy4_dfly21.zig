@@ -180,7 +180,7 @@ const lc_prep_shapes = [_]c.Shape{
     .{ .rows = 7, .n = 64, .k = H },
 };
 
-// Exact byte-verified DFly2.1 logit-correction prep (`h_col` pack + `lc_f32` -> `lc_bf16` RNE); control skips lc_bf16.
+// Exact byte-verified DFly2.1 logit-correction prep (`h_col` pack + `lc_f32` RNE); control skips `lc_bf16`.
 pub const LcPrepCase = struct {
     rig: rig_.Rig,
     fn_main: cuda.Function,
