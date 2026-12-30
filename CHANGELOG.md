@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **HIP `gfx12` NVFP4 WMMA & BF16 prefill:** Add lossless `gfx12` ModelOpt NVFP4 W4A16 WMMA and BF16 prefill kernels (#12447).
+
 - **GLM CUDA TFQ v6 `o_proj`:** Load GLM `o_proj` from TFQ v6 shards beside the checkpoint (#12376).
 
 - Muse Glimmer CUDA: batch two NVFP4 streams' DFlash-2 drafting into one 32-row pass and add NVFP4 window costs (#12523).
