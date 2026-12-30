@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server (`fit_forget`): omit speculative draft sources from the startup ready summary when `--no-drafts` is active (`#12627`).
+
 - lanes: let a sampled stream's stalled drafts start again (#12472). Thanks to @Bizuayeu.
 
 - Core: preserve waiting prefixes and reservations when saving a clean reply (#12344). Thanks to @plotarmordev.
