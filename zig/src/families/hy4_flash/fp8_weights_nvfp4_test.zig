@@ -22,7 +22,7 @@ test "an NVFP4 build maps its MLPs, Engram rows and head, and leaves no tensor u
     var why: core.modelopt.Why = .{};
     var m = try fp8_weights.mapAs(testing.allocator, &ck, t, .nvfp4, &why);
     defer m.deinit();
-    try testing.expectEqual(core.checkpoint.DType.f32, m.top.head.dtype);
+    try testing.expectEqual(core.checkpoint.DType.f32, m.top.head.tensor.dtype);
     try testing.expect(m.layers[0].mlp == .dense4 and m.layers[1].mlp == .moe4);
     try testing.expect(m.layers[0].attn.q_b == .bf16 and m.layers[3].attn.o == .bf16);
     const moe = m.layers[2].mlp.moe4;

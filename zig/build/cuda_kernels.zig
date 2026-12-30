@@ -246,6 +246,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "hy4_mla_paged", .src = "hy4_flash/mla_paged", .flags = glue },
     .{ .name = "hy4_mla_attn_paged", .src = "hy4_flash/mla_attn_paged", .flags = glue, .min_sm = 80 },
     .{ .name = "hy4_mla_c2", .src = "hy4_flash/mla_c2", .flags = glue, .min_sm = 80 },
+    .{ .name = "hy4_fitq2", .src = "hy4_flash/fitq2", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "ernie5_5_hca", .src = "ernie5_5/hca", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA compressor
     .{ .name = "ernie5_5_hca_attn", .src = "ernie5_5/hca_attn", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: ERNIE 5.5's HCA attention
     .{ .name = "ernie5_5_moe", .src = "ernie5_5/moe", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's router

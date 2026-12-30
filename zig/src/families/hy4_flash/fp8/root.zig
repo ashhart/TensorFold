@@ -14,6 +14,8 @@ pub const cuda_ihc = @import("../ihc_fused_cuda.zig");
 pub const cuda_dfly = @import("dfly.zig");
 pub const cuda_prof = @import("prof.zig");
 pub const cuda_weights = @import("weights.zig");
+pub const cuda_exl3 = @import("exl3.zig");
+pub const cuda_fitq2 = @import("fitq2.zig");
 pub const cuda_mlp = @import("mlp.zig");
 pub const cuda_route = @import("../route_cuda.zig");
 pub const cuda_mla = @import("mla.zig");
@@ -42,6 +44,8 @@ test {
     _ = engram_reader;
     _ = memory;
     _ = cuda_weights;
+    _ = cuda_exl3;
+    _ = cuda_fitq2;
     _ = @import("weights_test.zig");
     _ = cuda_dfly;
     _ = cuda_mlp;

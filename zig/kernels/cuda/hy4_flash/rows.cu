@@ -418,3 +418,31 @@ extern "C" __global__ void __launch_bounds__(256)
     const int oh = tok / out_w, ow = tok % out_w;
     out[idx] = (ow < mw) ? merged[static_cast<long long>(oh * mw + ow) * out_u4 + c] : newline[c];
 }
+
+// Map global routed expert picks to rank-local IDs `[0, local_experts)`, setting non-local picks to -1.
+extern "C" __global__ void __launch_bounds__(256)
+    hy4_rows_local_picks(const int* __restrict__ pick, int* __restrict__ out, int total, int e_lo, int local_experts) {
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= total) return;
+    const int e = pick[i] - e_lo;
+    out[i] = (e >= 0 && e < local_experts) ? e : -1;
+}
+
+// Weighted FP32 combine over rank-local experts `[e_lo, e_hi)` -> BF16 `[rows, d]` (matches tf_moe_combine FMA).
+extern "C" __global__ void __launch_bounds__(256)
+    hy4_rows_combine_local_f32(const float* __restrict__ y, const int* __restrict__ pick,
+                               const float* __restrict__ wts, __nv_bfloat16* __restrict__ out, int rows, int d,
+                               int topk, int e_lo, int e_hi) {
+    const int r = static_cast<int>(blockIdx.x);
+    const int c = static_cast<int>(blockIdx.y * blockDim.x + threadIdx.x);
+    if (r >= rows || c >= d) return;
+    float acc = 0.0f;
+    for (int k = 0; k < topk; ++k) {
+        const int p = r * topk + k;
+        const int ep = pick[p];
+        if (ep >= e_lo && ep < e_hi) {
+            acc = __fmaf_rn(wts[p], y[static_cast<size_t>(p) * d + c], acc);
+        }
+    }
+    out[static_cast<size_t>(r) * d + c] = __float2bfloat16_rn(acc);
+}
