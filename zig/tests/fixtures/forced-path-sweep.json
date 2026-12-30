@@ -2199,12 +2199,12 @@
       "backends": [
         "metal"
       ],
-      "default": "0",
+      "default": "1",
       "host": "device-only: batches mixed-stack prompt rows on Metal",
       "selector": "zig/src/families/qwen27/model.zig:207",
       "alternatives": [
         {
-          "value": "1",
+          "value": "0",
           "expect": "equal"
         }
       ],

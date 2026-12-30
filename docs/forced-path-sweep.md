@@ -107,7 +107,7 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_PATH_ROWS` | `0` | metal | device-only: compact and constant-group tf_qk pipelines compile and run on Metal; host checks only their source and cache | `1` (equal); `2` (equal); `3` (equal) | `zig/src/native/path_b_setup.zig:7` |
 | qwen35 | `TF_Q27_PATH_SHARE` | `0` | metal | host shared_copy admit keeps a minority copy only at the startup match; path_b_history widths and pauses | `8` (equal); `64` (equal) | `zig/src/native/path_b_setup.zig:39` |
 | qwen35 | `TF_Q27_QK` | unset | metal | device-only: runtime Metal shader compilation chooses qk versus tf_lane_reg; no portable compiler/recording entrypoint | `0` (equal); `1` (equal) | `zig/src/families/qwen27/gpu_weights.zig:450` |
-| qwen35 | `TF_Q27_STACK_ROWS` | `0` | metal | device-only: batches mixed-stack prompt rows on Metal | `1` (equal) | `zig/src/families/qwen27/model.zig:207` |
+| qwen35 | `TF_Q27_STACK_ROWS` | `1` | metal | device-only: batches mixed-stack prompt rows on Metal | `0` (equal) | `zig/src/families/qwen27/model.zig:207` |
 | qwen35 | `TF_Q35_ACTIVE_TABLES` | `0` | cuda | device-only: uploads only active recorded-verify table spans on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:13` |
 | qwen35 | `TF_Q35_CAPTURE` | `0` | cuda | device-only: captures safe uniform land and prefix keep kernels on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_lever7.zig:14` |
 | qwen35 | `TF_Q35_DFLASH_ABSORB_BATCH` | `1` | cuda | host on plus absorb.batches eligibility on real production Absorb rows | `0` (equal) | `zig/src/families/qwen3_5/cuda_draft_absorb.zig:13` |

@@ -41,7 +41,8 @@ pub const Kernels = struct {
     pair_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// Set around prompt chunks: prompt rows take projection.promptSplit, decoded rows the decode split.
     prompt: bool = false,
-    stack_rows: bool = false, // TF_Q27_STACK_ROWS: mixed-stack prompt batching is an explicit opt-in
+    /// Mixed-stack prompt rows share products; TF_Q27_STACK_ROWS=0 gives each its own.
+    stack_rows: bool = @import("quant_runs.zig").share_prompt_rows,
     /// Set on `longPrompt` chips: chunks past a short entry's capacity take one dispatch on a separate long key.
     long_prompt: bool = false,
     inline_sums: bool = false,
