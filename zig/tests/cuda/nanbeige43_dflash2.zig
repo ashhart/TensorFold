@@ -61,7 +61,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const q = try family.Drafter.init(a, gpu.io, d, args[1], 4);
     defer q.deinit();
     for ([_]@TypeOf(x){ x, q }, [_]cuda.qmmf.Mode{ .bf16, .fp4 }) |dr, mode| try holds(dr, mode);
-    try rounded(a, q);
+    try rounded(a, q, x);
     var four: Sum = .{};
     defer four.each.deinit(a);
     var sums: [maps.len]Sum = @splat(.{});
@@ -120,8 +120,8 @@ fn holds(x: anytype, mode: cuda.qmmf.Mode) !void {
     for (x.ops.fused.items) |w| if (w.mode != mode) return error.DraftForm;
 }
 
-/// Every rounded matrix of the draft, and one of edge values: on the device the host rule's bytes.
-fn rounded(a: std.mem.Allocator, x: anytype) !void {
+/// Every rounded matrix of the draft, one of edge values and a copy of a loaded one: on the device the host rule's bytes.
+fn rounded(a: std.mem.Allocator, x: anytype, published: @TypeOf(x)) !void {
     const g = &x.graph;
     const Tensor = @TypeOf(g.fusion);
     var made: std.ArrayList([2]?Tensor) = .empty; // a weight's tensors in its row order
@@ -165,7 +165,9 @@ fn rounded(a: std.mem.Allocator, x: anytype) !void {
     try stage.upload(0, std.mem.sliceAsBytes(&bits));
     const w = try rounder.lane(l, 2, 64);
     try same(arena.allocator(), x.b.d, w, std.mem.sliceAsBytes(&bits), 64);
-    std.debug.print("--drafter-bits 4: {d} matrices hold the host rule's bytes\n", .{made.items.len + 1});
+    const loaded = published.ops.bound.get(@intFromPtr(published.graph.fusion.bytes.ptr)) orelse return error.RoundedWeights;
+    try same(arena.allocator(), x.b.d, try rounder.copy(l, loaded.lane), g.fusion.bytes, g.fusion.shape[1]);
+    std.debug.print("--drafter-bits 4: {d} matrices hold the host rule's bytes\n", .{made.items.len + 2});
 }
 
 /// `w` on the device against the host rule over the BF16 rows it was made of.

@@ -43,7 +43,21 @@ const Bound = union(enum) { lane: Weight, gate: usize, up: usize, vector: u64, b
 /// The target's loaded launches the adapter runs: the lane matmul, norms, embedding rows and lfm2.cu's gate|up SwiGLU.
 pub const Kernels = struct { lane: *const cuda.qmmf.Lane, norms: *const cuda.norms.Norms, embed: *const cuda.embed_rows.EmbedRows, silu_mul: cuda.Function };
 /// What the adapter reads of the target: its stream, kernels, embedding table, head and geometry.
-pub const Target = struct { d: *const cuda.Driver, s: cuda.Stream, k: Kernels, embed: u64, head: Weight, hidden: usize, vocab: usize };
+pub const Target = struct {
+    d: *const cuda.Driver,
+    s: cuda.Stream,
+    k: Kernels,
+    embed: u64,
+    head: Weight,
+    hidden: usize,
+    vocab: usize,
+    round_head: bool = false, // a drafter in NVFP4 drafts on such a copy of a bf16 head; the target verifies with its own
+
+    /// The head such a drafter copies: a bf16 one, where the family asks for it.
+    pub fn copied(t: Target) ?Weight {
+        return if (t.round_head and t.head.mode == .bf16) t.head else null;
+    }
+};
 
 pub const Ops = struct {
     const Self = @This();
@@ -56,6 +70,7 @@ pub const Ops = struct {
     buffers: bf16.Buffers = .{},
     bound: std.AutoHashMapUnmanaged(usize, Bound) = .empty,
     fused: std.ArrayList(Weight) = .empty, // gate|up stacked: one projection, two views
+    head_copy: ?Weight = null, // the target's bf16 head in NVFP4, for the drafts alone (Target.round_head)
     last_fused: ?struct { index: usize, input: u64, out: u64, rows: usize } = null,
     mod: ?cuda.Module = null,
     topk_mod: ?cuda.Module = null,
@@ -151,6 +166,9 @@ pub const Ops = struct {
             try o.bound.put(o.a, key(ly.mlp.gate), .{ .gate = o.fused.items.len - 1 });
             try o.bound.put(o.a, key(ly.mlp.up), .{ .up = o.fused.items.len - 1 });
         }
+        if (rounder) |*r| if (o.t.copied()) |w| {
+            o.head_copy = try r.copy(l, w);
+        };
         var most: usize = 0; // the lane's split-K partials at any row count a frame projects
         var it = o.bound.valueIterator();
         while (it.next()) |b| if (b.* == .lane) for (1..absorb_rows + 1) |m| {
@@ -159,7 +177,7 @@ pub const Ops = struct {
         for (o.fused.items) |w| for (1..absorb_rows + 1) |m| {
             most = @max(most, o.t.k.lane.partBytes(m, w));
         };
-        for (1..o.c.block + 1) |m| most = @max(most, o.t.k.lane.partBytes(m, o.t.head));
+        for (1..o.c.block + 1) |m| most = @max(most, o.t.k.lane.partBytes(m, o.draftHead()));
         o.part = try o.own(@max(most, 256));
     }
 
@@ -436,12 +454,16 @@ pub const Ops = struct {
         return o.view(.{ .ptr = r.ptr + @as(usize, first) * r.stride * 2, .rows = count, .width = r.width, .stride = r.stride });
     }
 
-    /// The target's own head over the draft's rows.
+    /// The head the drafts read: the target's own, or its NVFP4 copy.
+    pub fn draftHead(o: *const Self) Weight {
+        return o.head_copy orelse o.t.head;
+    }
+
     fn head(p: *anyopaque, _: u64, x: op.View) !op.Head {
         const o = of(p);
         const in = try o.get(x);
         const y = try o.take(in.rows, o.t.vocab);
-        try o.matmul(o.t.head, in, y.ptr);
+        try o.matmul(o.draftHead(), in, y.ptr);
         return .{ .logits = try o.view(y) };
     }
 
