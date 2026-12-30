@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hy4_flash(metal): read recent per-token keys during decode and verify (#12277). Thanks to @ajensenwaud.
+
 - dsv41: execution witness at one rank on CUDA, with --confidential (Refs #10687) (#10935). Thanks to @kotevcode.
 
 - XPU Qwen3.8-27B: the drafter keeps its prompt window, and two bit-equal kernels pay for it (#7599). Thanks to @Mirrdhyn.
