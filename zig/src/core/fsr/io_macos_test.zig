@@ -184,8 +184,8 @@ test "FSR rolling IO drains active reads after later submission and completion f
     try std.testing.expectEqual(@as(usize, 0), Mock.active);
 }
 
-test "FSR rolling IO reads exact fixture bytes through uncached macOS descriptors" {
-    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+test "FSR rolling IO reads exact fixture bytes through uncached descriptors" {
+    if (comptime !@import("file.zig").supported) return error.SkipZigTest;
     const File = @import("file.zig").File;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -194,6 +194,7 @@ test "FSR rolling IO reads exact fixture bytes through uncached macOS descriptor
     defer std.testing.allocator.free(path);
     const z = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}", .{path}, 0);
     defer std.testing.allocator.free(z);
+    try @import("direct_test_support.zig").needDirect(z);
     const file = try File.open(z);
     defer file.close();
     var memory: [18][4]u8 = undefined;
@@ -270,8 +271,8 @@ test "FSR wide IO drains every submitted read before its fallback or failure ret
     try std.testing.expectEqual(@as(usize, 0), Mock.active);
 }
 
-test "FSR wide IO reads exact fixture bytes through uncached macOS descriptors" {
-    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+test "FSR wide IO reads exact fixture bytes through uncached descriptors" {
+    if (comptime !@import("file.zig").supported) return error.SkipZigTest;
     const File = @import("file.zig").File;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -280,6 +281,7 @@ test "FSR wide IO reads exact fixture bytes through uncached macOS descriptors" 
     defer std.testing.allocator.free(path);
     const z = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}", .{path}, 0);
     defer std.testing.allocator.free(z);
+    try @import("direct_test_support.zig").needDirect(z);
     const file = try File.open(z);
     defer file.close();
     var memory: [64][4]u8 = undefined;
