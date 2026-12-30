@@ -3,6 +3,8 @@ const mtl = @import("metal");
 const q = @import("tensorfold").qwen27;
 const glue = q.glue;
 const Ref = q.projection.Ref;
+/// q27_head_norm_t622's arguments, frozen with its text: glue.Head lays out the live kernel's.
+const Head = extern struct { width: u32, rows: u32, stride: u32, activation: glue.Float, gain: glue.Float, eps: f32, heads: u32 = 1, row_stride: u32 = 0 };
 fn bind(e: mtl.ComputeEncoder, refs: anytype) void {
     inline for (refs, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
 }
@@ -10,12 +12,12 @@ pub fn encode(e: mtl.ComputeEncoder, norm: mtl.Pipeline, rope: mtl.Pipeline, p: 
     const g = p.geometry;
     e.setPipeline(norm);
     bind(e, .{ p.qg, p.q_gain });
-    e.setValue(glue.Head{ .width = g.dim, .rows = p.rows * g.heads, .stride = 2 * g.dim, .activation = .bf16, .gain = .bf16, .eps = p.eps }, 2);
+    e.setValue(Head{ .width = g.dim, .rows = p.rows * g.heads, .stride = 2 * g.dim, .activation = .bf16, .gain = .bf16, .eps = p.eps }, 2);
     e.setBuffer(p.norm_q.buffer, p.norm_q.offset, 3);
     e.dispatchGroups(mtl.Size.of(p.rows * g.heads, 1, 1), mtl.Size.of(64, 1, 1));
     e.setPipeline(norm);
     bind(e, .{ p.mixed, p.k_gain });
-    e.setValue(glue.Head{ .width = g.dim, .rows = p.rows * g.kv_heads, .stride = g.dim, .heads = g.kv_heads, .row_stride = (if (p.key_row_stride == 0) 2 * g.kv_heads * g.dim else p.key_row_stride), .activation = .bf16, .gain = .bf16, .eps = p.eps }, 2);
+    e.setValue(Head{ .width = g.dim, .rows = p.rows * g.kv_heads, .stride = g.dim, .heads = g.kv_heads, .row_stride = (if (p.key_row_stride == 0) 2 * g.kv_heads * g.dim else p.key_row_stride), .activation = .bf16, .gain = .bf16, .eps = p.eps }, 2);
     e.setBuffer(p.norm_k.buffer, p.norm_k.offset, 3);
     e.dispatchGroups(mtl.Size.of(p.rows * g.kv_heads, 1, 1), mtl.Size.of(64, 1, 1));
     e.barrier();
