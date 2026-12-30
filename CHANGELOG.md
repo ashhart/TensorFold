@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core(eviction_spill): run spill reads on a dedicated worker ahead of queued writes (#12717). Thanks to @discochuck.
+
 - qwen27 Metal: the token ring holds every stream opened before a round (#12694). Thanks to @Li-Lee.
 
 - hy4_flash(metal): add lossless BF16 backend with opt-in Metal 4 NAX prefill, staged page-cache release via Model.releaseCheckpoint, and verified Apple Silicon parity (#12520). Thanks to @cantkow.
