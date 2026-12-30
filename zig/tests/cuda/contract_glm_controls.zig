@@ -14,7 +14,7 @@ pub const Controls = struct {
     ops: ?cuda.Module, // glm_ops: TF_GLM_KV_HOST's gather kernels and their controls (null: the page cases alone)
     kvh: ?*kv_host.Set = null,
     loop: ?*loop.Set = null, // GLM-5.4's key lists and gate, with their two controls
-    attend: ?*attend.Set = null, // its second cycle's attention, with two more
+    attend: ?*attend.Set = null, // its second cycle's attention, with three more
     a: ?std.mem.Allocator = null,
     regions: ?*Set = null, // TF_GLM_KV_SPLIT's eight cases on two regions, unplanted, made by append first
     f: glm.glue.Kernels,

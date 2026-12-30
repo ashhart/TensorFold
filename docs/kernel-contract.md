@@ -1235,8 +1235,8 @@ set read one row late, and bf16's epsilon in the gate's norm.
 The second cycle's attention (`contract_glm_loop_attend.zig`) is launched as the engine launches it
 (`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16`, then `tf_glm_merge`. Each row's bytes equal
 the dense attention's over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,
-give the bits the host computes with each weight rounded to bf16. Two controls: the second key set read one row late,
-and the host's weights kept in fp32.
+give the bits the host computes with each weight rounded to bf16. Three controls: the second key
+set read one row late, laid before the first set and after it, and the host's weights kept in fp32.
 CUDA also checks `TF_GLM_KV_HOST`'s gather (`tf_glm_kvh_*` in `glm_ops.cu`, launched by `cuda_kv_host.zig`): the
 marks (a slot for each distinct pick; past its slots, the call flagged and no row left marked), the picked rows into
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through
@@ -1857,7 +1857,9 @@ at or before it. `check` refuses a plan that breaks any of these rules, and six 
 The CUDA engine runs both cycles on full GLM-5.3's tiles, `tf_mla_chunks_r16` and `tf_glm_merge`. Each softmax weight
 is computed in FP32 and rounded to BF16 for the tensor cores' product with the values. The sum of the weights stays
 FP32, and the row rounds to BF16 at the end. Scores 0 and -11/16 with values 0 and 1 give `0x3eac`; FP32 weights would
-give `0x3eab`. The rest of this section is about `glm_loop_mla`, which the engine does not launch.
+give `0x3eab`. The transformers model rounds its weights to BF16 too, but after dividing them by their sum, so its bits
+differ from both. `tf-cuda-test glm-loop-check` holds the engine's hidden rows and next tokens to that model's FP32 run,
+at 1.25 times the distance and the misses of its own BF16 run. The rest of this section is about `glm_loop_mla`, which the engine does not launch.
 
 `glm_loop_mla` runs one warp per (row, head, split) with 128-thread blocks of four heads. No block reads another
 row, so a row's bytes are the same alone or in any batch. Bank A takes the row's own top-k count in whole
