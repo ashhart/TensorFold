@@ -6,6 +6,7 @@ const max_streams = @import("qwen27_lanes.zig").max_streams;
 const t = std.testing;
 
 test "qwen27 ring: every stream's queued step is readable after the most streams open before a round" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const device = mtl.Device.init() catch return error.SkipZigTest;
     defer device.deinit();
     var ring = try gpu_ring.State.init(device, 1);
