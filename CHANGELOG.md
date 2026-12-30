@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI and server: opt-in Linux `oom_score_adj` setting via `--oom-score-adj` and `TF_OOM_SCORE_ADJ` (`-1000..1000`), with strict validation and safe non-Linux no-op (#11028).
+
 - Handle missing DSML string attributes in complete and streaming tool replies (#12571). Thanks to @volfco.
 
 - Join the keepalive test server on early failure (#12576). Thanks to @volfco.
