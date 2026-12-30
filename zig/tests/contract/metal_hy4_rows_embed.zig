@@ -70,7 +70,7 @@ pub const Embed = struct {
 
     pub fn kernel(t: *Embed) g.Kernel {
         t.name = h.fl.named(base(t.bits), if (t.fault) |f| f.drops else null, &t.label);
-        // n: a thread every 2 values (4 bits), 4 (6 bits), or 1 (8 bits), 128 threads a group; widths in groups of 64
+        // n: a thread per 2 values (4-bit), 4 (6-bit), or 1 (8-bit); 128 threads/group, widths in groups of 64
         const tile: usize = switch (t.bits) {
             4 => 256,
             6 => 512,

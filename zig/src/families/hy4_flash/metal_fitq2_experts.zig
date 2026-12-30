@@ -172,7 +172,7 @@ pub const Kernels = struct {
         }
     }
 
-    /// Runs routed experts from `x` bf16 [rows, width] and `picks` u32 [rows, picks] into `out` fp32 [pairs, width].
+    /// Runs routed experts from `x` bf16 [rows, width] and `picks` u32 [rows, picks] into fp32 `out`.
     pub fn run(self: *const Kernels, e: mtl.ComputeEncoder, w: Weights, s: Scratch, x: Ref, picks: Ref, out: Ref, c: Call) !void {
         try validateCall(w, s, x, picks, out, c);
         const total: u32 = c.rows * c.picks;
@@ -240,7 +240,7 @@ pub const Kernels = struct {
         }
         e.barrier();
 
-        // 3B. Gate and Up epilogue: scale + FWHT-128 + Hy4 pre-SiLU clamped SwiGLU + down rot_in -> fp16 s.act_rot.
+        // 3B. Gate/Up epilogue: scale + FWHT-128 + Hy4 pre-SiLU clamped SwiGLU + down rot_in -> fp16 act_rot.
         e.setPipeline(self.gu_epi);
         e.setBuffer(s.part_gu, 0, 0);
         e.setBuffer(s.jobs, 0, 1);
