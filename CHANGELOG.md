@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen CUDA vision: support FITQ plain8 weights and pos_embed (#12589). Thanks to @discochuck.
+
 - DeepSeek-V4.1 Metal: accept bounded inline videos through the image tower (#12621). Thanks to @basnijholt.
 
 - hy4_flash: test snapshot reuse, cancellation cleanup and recording-Metal ownership (#12491). Thanks to @jishnuvenugopal.
