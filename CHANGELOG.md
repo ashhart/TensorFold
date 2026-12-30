@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hy4_flash(metal): add lossless BF16 backend with opt-in Metal 4 NAX prefill, staged page-cache release via Model.releaseCheckpoint, and verified Apple Silicon parity (#12520). Thanks to @cantkow.
+
 - sessions: separate concurrent restore read workers from background park writes with read-reserved staging, read-first lanes, PageStore mutex serialization, and extent pinning (#12716). Thanks to @discochuck.
 
 - ernie5_5: price verify windows via steadyWindows consecutive-agreement start-up passes with finite positive timing validation (#12693). Thanks to @Bizuayeu.
