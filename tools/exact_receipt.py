@@ -294,6 +294,8 @@ def check_result(out, value):
     if value["finish_reason"] != expected:
         out["failures"].append({"request": request,
                                 "reason": f"finish {value['finish_reason']}; expected {expected} for {value['stop']}"})
+    if value["stop"] == "eos" and value["token_count"] > value["_budget"]:
+        out["failures"].append({"request": request, "reason": "EOS reply exceeded the requested token budget"})
     if value["stop"] == "budget" and value["token_count"] != value["_budget"]:
         out["failures"].append({"request": request, "reason": "token-budget stop returned the wrong token count"})
     if value["phase"] in ("cold", "fresh") and value["cached_tokens"] != 0:

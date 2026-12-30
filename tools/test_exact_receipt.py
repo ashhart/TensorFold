@@ -103,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             ids = []
         if server.fault == "cached" and out["cached"] > 0:
             out["cached"] = 0
+        if server.fault in ("eos_limit", "eos_overrun") and not body.get("ignore_eos"):
+            ids = list(range(body["max_tokens"] + int(server.fault == "eos_overrun")))
         if server.fault == "eos_finish" and not body.get("ignore_eos"):
             out["finish"] = "length"
         if server.fault == "budget_finish" and body.get("ignore_eos"):
@@ -237,6 +239,17 @@ class ReceiptTests(unittest.TestCase):
         self.assertTrue({"cold_vs_warm", "fresh_vs_resumed", "drafted_vs_plain", "solo_vs_concurrent",
                          "stream_vs_whole"} <= kinds)
         self.assertTrue(all(r["field_diffs"] == [] and r["candidate_fields"] for r in report["comparisons"]))
+
+    def test_matching_eos_replies_cannot_exceed_the_requested_budget(self):
+        for fault, expected in (("eos_limit", 0), ("eos_overrun", 1)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp, \
+                    Running(fault) as base, Running(fault, disabled=True) as fresh:
+                code, report = invoke(base, fresh, fault, tmp, stops=("eos",))
+                self.assertEqual(report["flips"], 0)
+                self.assertEqual(code, expected)
+                if expected:
+                    failures = {r["request"] for r in report["failures"] if "budget" in r["reason"]}
+                    self.assertEqual(failures, set(report["runs"]["attached"]["requests"]))
 
     def test_text_completion_followup_includes_the_first_reply(self):
         base_runner, fresh_runner = Running(), Running(disabled=True)
