@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tools (`compare_cache_pool`): verify each cache-pool reply phase matches its expected server label (`#12659`).
+
 - Tools (`bench_image_session`): refuse `--out` paths aliasing `--image` across same path, symlinks, and hardlinks (`#12658`).
 
 - Hold idle buffer reclaim and weight release until pending SSD/NVMe restore-point and eviction-spill writes drain (#11860)
