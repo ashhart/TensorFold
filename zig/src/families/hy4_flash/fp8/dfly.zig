@@ -232,6 +232,7 @@ pub const Weights = struct {
                 const h = try fp8.read(ck, prefix, n, k, .bf16, null);
                 break :blk .{ .fp8 = .{ .weight = h.weight, .scale_inv = h.scale_inv } };
             },
+            .u32 => .{ .affine = try names.readAffine(ck, prefix, n, k, 64) },
             else => error.UnsupportedQuantization,
         };
     }
@@ -349,17 +350,27 @@ pub const Weights = struct {
 
         var lm_head_fp8: ?qmmf.Weight = null;
         if (fp8_head) {
-            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly.
+            // bf16 as released; NVFP4 stores fp32; dense MLX affine checkpoints store U32 g64.
             const stored = try ck.get("lm_head.weight");
-            const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
             const n = vsh.len * hidden;
-            if (head_t.dtype == .f32) {
+            if (stored.dtype == .u32) {
+                const aff = try names.readAffine(ck, "lm_head", c.vocab, hidden, 64);
                 const narrow = try gpa.alloc(u16, n);
                 defer gpa.free(narrow);
-                try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                for (0..vsh.len) |ri| {
+                    names.dequantAffineRow(aff, vsh.lo + ri, 0, hidden, narrow[ri * hidden ..][0..hidden]);
+                }
                 lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
             } else {
-                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+                const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
+                if (head_t.dtype == .f32) {
+                    const narrow = try gpa.alloc(u16, n);
+                    defer gpa.free(narrow);
+                    try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                    lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
+                } else {
+                    lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+                }
             }
         }
 

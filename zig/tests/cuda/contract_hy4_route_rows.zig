@@ -14,6 +14,7 @@ const ops_k = @import("contract_hy4_rows_ops.zig");
 const exact_k = @import("contract_hy4_rows_exact.zig");
 const dfly_k = @import("contract_hy4_dfly2.zig");
 const dfly21_k = @import("contract_hy4_dfly21.zig");
+const fitq2_k = @import("contract_hy4_fitq2.zig");
 
 const g = core.contract.gates;
 
@@ -26,6 +27,7 @@ pub const Set = struct {
     rows: hr.Rows,
     route: hr.route.Route,
     dfly: hr.dfly2.Kernels,
+    fitq2_mod: cuda.Module,
     dense: cuda.dense_rows.DenseRows,
     moe: cuda.moe_glue.MoeGlue,
     mla: exact_k.MlaRef,
@@ -54,6 +56,16 @@ pub const Set = struct {
     dfly21_lc_n: usize = 0,
     dfly21_add_cases: [2]dfly21_k.AddScaledCase = undefined,
     dfly21_add_n: usize = 0,
+    local_picks_cases: [2]fitq2_k.LocalPicksCase = undefined,
+    local_picks_n: usize = 0,
+    combine_local_cases: [2]fitq2_k.CombineLocalCase = undefined,
+    combine_local_n: usize = 0,
+    fitq2_rot_cases: [2]fitq2_k.RotInCase = undefined,
+    fitq2_rot_n: usize = 0,
+    fitq2_pack_cases: [2]fitq2_k.PackCase = undefined,
+    fitq2_pack_n: usize = 0,
+    fitq2_moe_cases: [10]fitq2_k.MoeCase = undefined,
+    fitq2_moe_n: usize = 0,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const set = try gpu.gpa.create(Set);
@@ -64,6 +76,8 @@ pub const Set = struct {
         errdefer route.unload();
         var dfly = try hr.dfly2.Kernels.load(gpu.d);
         errdefer dfly.unload();
+        var fitq2_mod = try cuda.Module.load(gpu.d, cuda.kernels.hy4_fitq2);
+        errdefer fitq2_mod.unload();
         var dense = try cuda.dense_rows.DenseRows.load(gpu.d);
         errdefer dense.unload();
         var moe = try cuda.moe_glue.MoeGlue.load(gpu.d);
@@ -71,7 +85,7 @@ pub const Set = struct {
         var mla = try exact_k.MlaRef.load(gpu.d);
         errdefer mla.unload();
         const ctl_mod = if (options.controls) try cuda.Module.load(gpu.d, &ctl_img.bytes) else null;
-        set.* = .{ .gpa = gpu.gpa, .rows = rows, .route = route, .dfly = dfly, .dense = dense, .moe = moe, .mla = mla, .ctl_mod = ctl_mod };
+        set.* = .{ .gpa = gpu.gpa, .rows = rows, .route = route, .dfly = dfly, .fitq2_mod = fitq2_mod, .dense = dense, .moe = moe, .mla = mla, .ctl_mod = ctl_mod };
         errdefer if (set.ctl_mod) |*m| m.unload();
 
         set.rows_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_handle = set.rows.wide_fn, .dense = &set.dense, .tile = .wide, .ctl = null, .name = "cuda hy4_rows hy4_rows_wide" };
@@ -118,6 +132,37 @@ pub const Set = struct {
         set.dfly21_add_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_add };
         set.dfly21_add_n = 1;
 
+        const fn_lp = try set.rows.mod.function("hy4_rows_local_picks");
+        const fn_cl = try set.rows.mod.function("hy4_rows_combine_local_f32");
+        const fn_rot = try set.fitq2_mod.function("tf_hy4_fitq2_rot_in");
+        const fn_pk = try set.fitq2_mod.function("tf_hy4_fitq2_moe_pack");
+        const fn_gu8 = try set.fitq2_mod.function("tf_hy4_fitq2_moe_gu_c8");
+        const fn_gu7 = try set.fitq2_mod.function("tf_hy4_fitq2_moe_gu_c7");
+        const fn_gua = try set.fitq2_mod.function("tf_hy4_fitq2_moe_gu_any");
+        const fn_gue = try set.fitq2_mod.function("tf_hy4_fitq2_moe_gu_epilogue");
+        const fn_dn8 = try set.fitq2_mod.function("tf_hy4_fitq2_moe_dn_c8");
+        const fn_dn7 = try set.fitq2_mod.function("tf_hy4_fitq2_moe_dn_c7");
+        const fn_dna = try set.fitq2_mod.function("tf_hy4_fitq2_moe_dn_any");
+        const fn_dne = try set.fitq2_mod.function("tf_hy4_fitq2_moe_dn_epilogue_f32");
+        set.local_picks_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lp };
+        set.local_picks_n = 1;
+        set.combine_local_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_cl };
+        set.combine_local_n = 1;
+        set.fitq2_rot_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_rot };
+        set.fitq2_rot_n = 1;
+        set.fitq2_pack_cases[0] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_pk };
+        set.fitq2_pack_n = 1;
+        const moe_specs = [_]struct { fitq2_k.MoeStage, cuda.Function, cuda.Function, cuda.Function }{
+            .{ .gu_c8, fn_gu8, fn_gu7, fn_gue },
+            .{ .gu_c7, fn_gu7, fn_gu8, fn_gue },
+            .{ .gu_any, fn_gua, fn_gu8, fn_gue },
+            .{ .dn_c8, fn_dn8, fn_dn7, fn_dne },
+            .{ .dn_c7, fn_dn7, fn_dn8, fn_dne },
+            .{ .dn_any, fn_dna, fn_dn8, fn_dne },
+        };
+        for (moe_specs, 0..) |ms, i| set.fitq2_moe_cases[i] = .{ .rig = .{ .gpu = gpu, .s = s }, .stage = ms[0], .fn_stage = ms[1], .fn_alt = ms[2], .fn_epi = ms[3] };
+        set.fitq2_moe_n = moe_specs.len;
+
         if (set.ctl_mod) |m| {
             const row_ctls = [_]struct { tile: hr.Tile, sym: [:0]const u8, gate: g.Gate, name: []const u8 }{
                 .{ .tile = .wide, .sym = "hy4_rows_wide_bad_nan", .gate = .nonfinite, .name = "control: hy4_rows hy4_rows_wide drops NaN" },
@@ -154,6 +199,19 @@ pub const Set = struct {
             set.dfly21_lc_n = 3;
             set.dfly21_add_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_add, .fn_ctl = try m.function("tf_ctl_hy4_dfly_add_scaled_no_scale") };
             set.dfly21_add_n = 2;
+            set.local_picks_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_lp, .fn_ctl = try m.function("tf_ctl_hy4_rows_local_picks_no_neg1") };
+            set.local_picks_n = 2;
+            set.combine_local_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_cl, .fn_ctl = try m.function("tf_ctl_hy4_rows_combine_local_all") };
+            set.combine_local_n = 2;
+            set.fitq2_rot_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_rot, .fn_ctl = try m.function("tf_ctl_hy4_fitq2_rot_in_no_sign") };
+            set.fitq2_rot_n = 2;
+            set.fitq2_pack_cases[1] = .{ .rig = .{ .gpu = gpu, .s = s }, .fn_main = fn_pk, .wrong_elo = true };
+            set.fitq2_pack_n = 2;
+            set.fitq2_moe_cases[6] = .{ .rig = .{ .gpu = gpu, .s = s }, .stage = .gu_c8, .fault = .no_limit, .fn_stage = fn_gu8, .fn_alt = fn_gu7, .fn_epi = fn_gue };
+            set.fitq2_moe_cases[7] = .{ .rig = .{ .gpu = gpu, .s = s }, .stage = .gu_c7, .fault = .wrong_code, .fn_stage = fn_gu7, .fn_alt = fn_gu8, .fn_epi = fn_gue };
+            set.fitq2_moe_cases[8] = .{ .rig = .{ .gpu = gpu, .s = s }, .stage = .dn_c8, .fault = .zero_os, .fn_stage = fn_dn8, .fn_alt = fn_dn7, .fn_epi = fn_dne };
+            set.fitq2_moe_cases[9] = .{ .rig = .{ .gpu = gpu, .s = s }, .stage = .dn_c7, .fault = .wrong_code, .fn_stage = fn_dn7, .fn_alt = fn_dn8, .fn_epi = fn_dne };
+            set.fitq2_moe_n = 10;
         }
         for (set.rows_cases[0..set.rows_n]) |*x| try list.append(a, x.kernel());
         for (set.route_cases[0..set.route_n]) |*x| try list.append(a, x.kernel());
@@ -167,10 +225,20 @@ pub const Set = struct {
         for (set.dfly21_fusion_cases[0..set.dfly21_fusion_n]) |*x| try list.append(a, x.kernel());
         for (set.dfly21_lc_cases[0..set.dfly21_lc_n]) |*x| try list.append(a, x.kernel());
         for (set.dfly21_add_cases[0..set.dfly21_add_n]) |*x| try list.append(a, x.kernel());
+        for (set.local_picks_cases[0..set.local_picks_n]) |*x| try list.append(a, x.kernel());
+        for (set.combine_local_cases[0..set.combine_local_n]) |*x| try list.append(a, x.kernel());
+        for (set.fitq2_rot_cases[0..set.fitq2_rot_n]) |*x| try list.append(a, x.kernel());
+        for (set.fitq2_pack_cases[0..set.fitq2_pack_n]) |*x| try list.append(a, x.kernel());
+        for (set.fitq2_moe_cases[0..set.fitq2_moe_n]) |*x| try list.append(a, x.kernel());
         return set;
     }
 
     pub fn deinit(set: *Set) void {
+        for (set.fitq2_moe_cases[0..set.fitq2_moe_n]) |*x| x.deinit();
+        for (set.fitq2_pack_cases[0..set.fitq2_pack_n]) |*x| x.deinit();
+        for (set.fitq2_rot_cases[0..set.fitq2_rot_n]) |*x| x.deinit();
+        for (set.combine_local_cases[0..set.combine_local_n]) |*x| x.deinit();
+        for (set.local_picks_cases[0..set.local_picks_n]) |*x| x.deinit();
         for (set.dfly21_add_cases[0..set.dfly21_add_n]) |*x| x.deinit();
         for (set.dfly21_lc_cases[0..set.dfly21_lc_n]) |*x| x.deinit();
         for (set.dfly21_fusion_cases[0..set.dfly21_fusion_n]) |*x| x.deinit();
@@ -188,6 +256,7 @@ pub const Set = struct {
         set.moe.unload();
         set.dense.unload();
         set.dfly.unload();
+        set.fitq2_mod.unload();
         set.route.unload();
         set.rows.unload();
         set.gpa.destroy(set);

@@ -1,8 +1,17 @@
-//! Self-contained NVMe/file reader with per-layer LRU row cache for packed 100-byte Hy4-flash FP8 Engram tables.
+//! Self-contained NVMe/file reader with per-layer LRU row cache for Hy4-flash FP8, BF16, or MLX-affine Engram tables.
 const std = @import("std");
+const core = @import("core");
 const ep = @import("../engram_fp8.zig");
+const names = @import("../fp8_weights.zig");
 
 const Io = std.Io;
+
+/// Optional MLX affine g32 source layout decoded into 192-byte BF16 rows on cache miss.
+pub const AffineSpec = struct {
+    scales_offset: u64,
+    biases_offset: u64,
+    bits: u8,
+};
 
 pub const OpenSpec = struct {
     path: []const u8,
@@ -10,6 +19,7 @@ pub const OpenSpec = struct {
     lo: u64,
     len: u64,
     row_bytes: u32,
+    affine: ?AffineSpec = null,
 };
 
 const Entry = struct { slot: usize, prev: ?usize, next: ?usize, row_id: u64 };
@@ -20,6 +30,7 @@ const Table = struct {
     lo: u64,
     len: u64,
     rb: usize,
+    affine: ?AffineSpec = null,
     cap: usize,
     buf: []u8,
     entries: []Entry,
@@ -31,6 +42,9 @@ const Table = struct {
     fn open(gpa: std.mem.Allocator, io: Io, spec: OpenSpec, cache_rows: u32) !Table {
         const rb: usize = @intCast(spec.row_bytes);
         if (rb == 0 or spec.len == 0) return error.BadEngramRows;
+        if (spec.affine) |aff| {
+            if (rb != ep.dim * 2 or (aff.bits != 4 and aff.bits != 6 and aff.bits != 8)) return error.BadEngramRows;
+        }
         const file = try Io.Dir.cwd().openFile(io, spec.path, .{});
         errdefer file.close(io);
         const cap: usize = @intCast(@max(cache_rows, 1));
@@ -38,7 +52,7 @@ const Table = struct {
         errdefer gpa.free(buf);
         const entries = try gpa.alloc(Entry, cap);
         errdefer gpa.free(entries);
-        return .{ .file = file, .base_offset = spec.base_offset, .lo = spec.lo, .len = spec.len, .rb = rb, .cap = cap, .buf = buf, .entries = entries };
+        return .{ .file = file, .base_offset = spec.base_offset, .lo = spec.lo, .len = spec.len, .rb = rb, .affine = spec.affine, .cap = cap, .buf = buf, .entries = entries };
     }
 
     fn deinit(t: *Table, gpa: std.mem.Allocator, io: Io) void {
@@ -81,13 +95,37 @@ const Table = struct {
             t.touch(victim);
             break :blk victim;
         };
-        const off = t.base_offset + row_id * @as(u64, t.rb);
         const rec = t.buf[slot * t.rb ..][0..t.rb];
-        if (try t.file.readPositionalAll(io, rec, off) != t.rb) return error.ShortRead;
+        if (t.affine) |aff| {
+            const w_bytes: usize = ep.dim * @as(usize, aff.bits) / 8;
+            var w_raw: [96]u8 = undefined;
+            var s_raw: [6]u8 = undefined;
+            var b_raw: [6]u8 = undefined;
+            if (try t.file.readPositionalAll(io, w_raw[0..w_bytes], t.base_offset + row_id * w_bytes) != w_bytes) return error.ShortRead;
+            if (try t.file.readPositionalAll(io, &s_raw, aff.scales_offset + row_id * 6) != 6) return error.ShortRead;
+            if (try t.file.readPositionalAll(io, &b_raw, aff.biases_offset + row_id * 6) != 6) return error.ShortRead;
+            decodeAffineRow(w_raw[0..w_bytes], &s_raw, &b_raw, aff.bits, rec);
+        } else {
+            const off = t.base_offset + row_id * @as(u64, t.rb);
+            if (try t.file.readPositionalAll(io, rec, off) != t.rb) return error.ShortRead;
+        }
         try t.map.put(gpa, row_id, slot);
         @memcpy(dst, rec);
     }
 };
+
+/// Decodes one 96-wide MLX affine g32 Engram row (4/6/8-bit) into 192 bytes of little-endian BF16.
+pub fn decodeAffineRow(w_row: []const u8, s_row: *const [6]u8, b_row: *const [6]u8, bits: u8, out_bf16_bytes: []u8) void {
+    var vals: [32]f32 = undefined;
+    for (0..3) |g| {
+        const s16 = std.mem.readInt(u16, s_row[g * 2 ..][0..2], .little);
+        const b16 = std.mem.readInt(u16, b_row[g * 2 ..][0..2], .little);
+        names.unpackAffineGroup(w_row, bits, g * 32, 32, s16, b16, &vals);
+        for (0..32) |j| {
+            std.mem.writeInt(u16, out_bf16_bytes[(g * 32 + j) * 2 ..][0..2], core.bf16_round.bits(vals[j]), .little);
+        }
+    }
+}
 
 pub const Rows = struct {
     gpa: std.mem.Allocator,
