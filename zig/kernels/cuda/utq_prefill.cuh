@@ -32,7 +32,7 @@ __device__ __forceinline__ void utq_prefill_bf16_tc_impl(
     const UtqExpertTile et = tiles ? tiles[blockIdx.y]
         : UtqExpertTile{ 0u, start, rows - start < 64u ? rows - start : 64u, 0u };
     if (et.m_cnt == 0u) return;
-    constexpr uint8_t expected = static_cast<uint8_t>((CB_ID << 4) | BPW_X2);
+    constexpr uint8_t expected = utq_rate_code<CB_ID, BPW_X2>();
     if (e_rate_cb && e_rate_cb[et.expert] != expected) return;
 
     const uint32_t tid = static_cast<uint32_t>(threadIdx.x);
