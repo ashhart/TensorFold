@@ -147,6 +147,47 @@ test "allocated shared rows, granted or not, reserve at most the shared cap a st
     }
 }
 
+test "with lone_verify_costs, one live stream's drafts are priced by its own windows, and a group's by the shared table" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const fake = @import("fake.zig");
+    const S = @import("stream.zig").Stream;
+    const win = @import("windows.zig");
+    var own: [8]Cfg.Cost = undefined;
+    var shared: [16]Cfg.Cost = undefined;
+    for (&own, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = if (w <= 5) 10 else 1000 };
+    for (&shared, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = if (w <= 3) 10 else 1000 };
+    for ([_]bool{ false, true }) |separate| {
+        var cfg = try Cfg.Config.init(a, .{
+            .exact_width = 8,
+            .drafts = 7,
+            .allocate_shared_drafts = true,
+            .batch_rows = 16,
+            .window_costs = &own,
+            .window_costs_lone = true,
+            .shared_costs = &shared,
+            .lone_verify_costs = separate,
+        }, 8, 7);
+        defer cfg.deinit(a);
+        var back: fake.Fake = .{ .gpa = a };
+        defer back.deinit();
+        var clock: fake.FixedClock = .{};
+        var e = @import("engine.zig").Engine.init(a, &cfg, back.backend(), clock.clock());
+        defer e.deinit();
+        var one = try S.init(a, .{ .id = "one", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+        defer one.deinit(a);
+        var plain = try S.init(a, .{ .id = "plain", .prompt = &.{ 7, 13, 29 }, .max_new = 64, .drafts = false });
+        defer plain.deinit(a);
+        const plans = [_]win.Plan{ .{ .stream = &one, .position = 0, .kind = .none }, .{ .stream = &plain, .position = 0, .kind = .none } };
+        for ([_]bool{ true, false }) |paused| { // two plans and one head in both rounds: only the live streams differ
+            plain.paused = paused;
+            var out: [1]i64 = undefined;
+            try @import("shared_drafts.zig").budgets(&e, &plans, &.{0}, &out);
+            try std.testing.expectEqual(@as(i64, if (!paused) 1 else if (separate) 4 else 2), out[0]);
+        }
+    }
+}
+
 test "a stream that opens beside a live one takes at most the shared cap as its first drafts" {
     const a = std.testing.allocator;
     const Cfg = @import("config.zig");
