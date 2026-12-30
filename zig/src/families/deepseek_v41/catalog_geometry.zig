@@ -50,6 +50,11 @@ pub fn operators(f: dk.ops.Functions) void {
     if (f.pick_merge) |fun| note(fun, 1024, 0, 1);
     if (f.ds_accept_rows) |fun| note(fun, 32, 0, 1);
     if (f.engram_fuse_dec) |fun| note(fun, 128, 0, 1);
+    if (f.ds_fm) |fm| {
+        note(fm.init, 32, 0, 1);
+        note(fm.score, 256, 0, 1);
+        note(fm.step, 256, 0, 1);
+    }
 }
 fn gm(f: dk.exl3.Gm) void {
     note(f.f, f.threads, f.smem, 1);

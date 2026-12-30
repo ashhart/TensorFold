@@ -64,6 +64,7 @@ pub const Functions = struct {
     /// glue.cu's device keyed choice (vsample.choose; the sampled rounds' device start); optional
     vs_choose: ?cuda.Function = null,
     engram_fuse_dec: ?cuda.Function = null,
+    ds_fm: ?@import("kernels_ds_fm.zig").Set = null,
     pfglue: [pfglue.syms.len]cuda.Function, // pfglue.syms order
 
     /// `pf`: the four pfdense modules (K2 8, 10, 12, 16).
@@ -130,6 +131,7 @@ pub const Functions = struct {
         f.ds_stage_rows = m_glue.function(glue.ds_stage_rows_sym) catch null;
         f.vs_choose = m_glue.function(glue.vs_choose_sym) catch null;
         f.engram_fuse_dec = m_glue.function("dsv41_engram_fuse_dec") catch null;
+        f.ds_fm = @import("kernels_ds_fm.zig").load(m_glue);
         inline for (pfglue.syms, 0..) |name, i| f.pfglue[i] = try m_pfglue.function(name);
         return f;
     }
@@ -315,12 +317,10 @@ pub const Ops = struct {
     pub fn topK(o: Ops, a: topk.Args, jobs: usize, R: usize, CL: usize, ept: usize) !void {
         return o.topKOf(o.f.topk, a, jobs, R, CL, ept);
     }
-
     /// topk_b.cu (TF_DSV41_INDEX_BOUND): topK's launch of the row-bounded twin (the same args and bytes).
     pub fn topKB(o: Ops, a: topk.Args, jobs: usize, R: usize, CL: usize, ept: usize) !void {
         return o.topKOf(o.f.topk_b, a, jobs, R, CL, ept);
     }
-
     fn topKOf(o: Ops, f: cuda.Function, a: topk.Args, jobs: usize, R: usize, CL: usize, ept: usize) !void {
         if (R < 1 or jobs < 1 or jobs > 2 or CL < 1 or CL > topk.MAXCL or ept < 1 or ept > topk.MAXEPT) return error.Shape;
         var args: cuda.Args = .{};

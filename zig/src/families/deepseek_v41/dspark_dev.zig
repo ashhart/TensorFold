@@ -10,6 +10,10 @@ const rows_mod = @import("dspark_rows.zig");
 const dspark = @import("draft/dspark.zig");
 const ph = @import("phases.zig");
 const emit = @import("dspark_emit.zig");
+const fm_mod = @import("dspark_fm.zig");
+
+pub const FullMarkov = fm_mod.FullMarkov;
+pub const fullMarkovFromEnv = fm_mod.enabledFromEnv;
 
 pub const Mode = enum { host, device, graphs };
 
@@ -64,6 +68,8 @@ pub const Dev = struct {
     stats: struct { passes: u64 = 0, graphed: u64 = 0 } = .{},
     /// TF_DSV41_DRAFT_CHAIN=1: the chain on the device (Chain); null: the host's
     chain: ?*Chain = null,
+    /// TF_DSV41_DRAFT_FULL_MARKOV=1: per-step full-vocab Markov candidate selection on GPU; null: off
+    fm: ?FullMarkov = null,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, comm: tp.collective.Collective, stream: cuda.Stream, want: Mode, k: usize, hidden: usize, rows_max: usize, conf: bool, region_bytes: usize, regions: usize, vocab_lo: u32) !*Dev {
         const x = try gpa.create(Dev);
@@ -124,6 +130,7 @@ pub const Dev = struct {
         x.cache.deinit();
         x.send.free();
         x.gathered.free();
+        if (x.fm) |*fm| fm.deinit();
         x.host.free();
         x.done.deinit();
         x.agreement.deinit();
@@ -148,6 +155,12 @@ pub const Dev = struct {
         return .{ @alignCast(std.mem.bytesAsSlice(i64, b[0 .. 8 * n64])), @alignCast(std.mem.bytesAsSlice(i32, b[8 * n64 ..][0 .. 4 * n32])) };
     }
 
+    /// Opt-in TF_DSV41_DRAFT_FULL_MARKOV=1 setup; all ranks agree before enabling.
+    pub fn initFullMarkov(x: *Dev, r: *run.Runner, max_slots: usize, V: usize, vocab_total: usize, block: usize, rank: usize) !bool {
+        x.fm = try FullMarkov.init(x.d, x.comm, &x.agreement, r, x.k, x.vocab_lo, max_slots, V, vocab_total, block, rank);
+        return x.fm != null;
+    }
+
     /// ds_out on the device for `rows` rows at offset `at` (no sync or alloc; graphable): candidates, gather, copies.
     pub fn launch(x: *Dev, r: *run.Runner, logits_t: calls.Tensor, hid_t: calls.Tensor, rows: usize, at: usize) !void {
         if (at + rows > x.rows_max) return error.Rows;
@@ -157,8 +170,12 @@ pub const Dev = struct {
         const ops = r.kernels.others(r.stream);
         const send = x.send.ptr + at * 2 * k * 4;
         const dst = x.gathered.ptr + at * 2 * k * 4 * x.world;
-        try ops.dsCandidates(try r.tensorAddr(logits_t), V, rows, V, k, x.vocab_lo, send);
-        try x.comm.allGather(send, dst, rows * 2 * k, .f32, r.stream.handle);
+        if (x.fm) |*fm| {
+            try fm.launch(r, x.comm, ops, logits_t, rows, k, x.world, x.vocab_lo, dst);
+        } else {
+            try ops.dsCandidates(try r.tensorAddr(logits_t), V, rows, V, k, x.vocab_lo, send);
+            try x.comm.allGather(send, dst, rows * 2 * k, .f32, r.stream.handle);
+        }
         if (x.chain) |ch| try ch.layout(r, x.gathered.ptr, x.world, rows, k, at, try r.tensorAddr(hid_t));
         try r.d.check(r.d.api.cuMemcpyDtoHAsync_v2(x.host.bytes.ptr + at * 2 * k * 4 * x.world, dst, pk * x.world, r.stream.handle), "cuMemcpyDtoHAsync");
         if (x.conf) {
@@ -192,11 +209,17 @@ pub const Dev = struct {
         };
     }
 
-    /// A check pass: this rank's logits rows on the host's rule against its part of region `at`; differences counted.
+    /// A check pass: compares device candidates with the host's (or validates bounds/finiteness under full_markov).
     pub fn check(x: *Dev, logits: u64, V: usize, rows: usize, at: usize) !void {
         if (x.checked >= check_passes) return;
         x.checked += 1;
         const k = x.k;
+        const rank = x.comm.rank();
+        const all: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, x.host.bytes[at * 2 * k * 4 * x.world ..][0 .. rows * 2 * k * 4 * x.world]));
+        if (x.fm != null) {
+            fm_mod.checkRankCandidates(all, rank, rows, k, x.vocab_lo, V, &x.mismatches);
+            return;
+        }
         const host = try x.gpa.alloc(f32, rows * V);
         defer x.gpa.free(host);
         try cuda.DeviceBuffer.download(.{ .d = x.d, .ptr = logits, .len = 4 * host.len }, 0, std.mem.sliceAsBytes(host));
@@ -204,8 +227,6 @@ pub const Dev = struct {
         defer x.gpa.free(ids);
         const vals = try x.gpa.alloc(f32, k);
         defer x.gpa.free(vals);
-        const rank = x.comm.rank();
-        const all: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, x.host.bytes[at * 2 * k * 4 * x.world ..][0 .. rows * 2 * k * 4 * x.world]));
         for (0..rows) |i| {
             try dspark.candidates(x.gpa, host[i * V ..][0..V], x.vocab_lo, ids, vals);
             const got = all[(rank * rows + i) * 2 * k ..][0 .. 2 * k];
@@ -261,6 +282,7 @@ pub const Dev = struct {
             out[m] = b.ptr;
             m += 1;
         };
+        if (x.fm) |*fm| m += fm.words(out[m..]);
         return m;
     }
 };
@@ -444,7 +466,7 @@ pub const Chain = struct {
 
 /// The fingerprint of a pass: the runner's owned buffers, its scratch, the pass's own and `extra`.
 pub fn fingerprint(r: *const run.Runner, x: *const Dev, extra: []const u64) u64 {
-    var words: [80]u64 = undefined;
+    var words: [96]u64 = undefined;
     var m: usize = 0;
     for (r.owned.items) |b| {
         if (m + 2 > 60) break;

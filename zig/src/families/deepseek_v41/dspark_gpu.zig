@@ -154,7 +154,9 @@ pub const GpuPass = struct {
             } else {
                 // every buffer a graphed pass bakes in, at its largest: the embedding's and exchanges' send
                 _ = try x.device(&x.send, 2 * @as(usize, @intCast(n)) * cfg.hidden);
-                x.dev = try dsd.Dev.init(gpa, r.d, f.comm, r.stream, mode, k, cfg.hidden, @intCast(n), conf != null, dsd.Dev.regionBytes(@intCast(st.len64()), @intCast(st.len32())), 1, (try @import("partition.zig").share(cfg.vocab, f.opts.rank, world)).lo);
+                const vp = try @import("partition.zig").share(cfg.vocab, f.opts.rank, world);
+                x.dev = try dsd.Dev.init(gpa, r.d, f.comm, r.stream, mode, k, cfg.hidden, @intCast(n), conf != null, dsd.Dev.regionBytes(@intCast(st.len64()), @intCast(st.len32())), 1, vp.lo);
+                _ = try x.dev.?.initFullMarkov(r, 1, vp.len, cfg.vocab, @intCast(n), rank);
                 // the speculative pass from the device pick (needs TF_DSV41_GREEDY_GPU's pick and ds_stage)
                 if (r.kernels.others(r.stream).f.ds_stage != null) {
                     publish_pick = true;
@@ -166,6 +168,8 @@ pub const GpuPass = struct {
                     x.prev_ext = f.ext;
                 }
             }
+        } else if (try dsd.fullMarkovFromEnv()) {
+            if (!quiet) std.log.scoped(.dsv41).warn("draft full markov: TF_DSV41_DRAFT_FULL_MARKOV=1 needs TF_DSV41_DRAFT_GRAPHS' device path: off", .{});
         }
         f.drafter = .{ .ptr = x, .ingest = followIngest, .propose = followPropose, .reset = followReset };
         if (publish_pick) {

@@ -211,6 +211,7 @@ pub const SlotPass = struct {
             } else {
                 _ = try x.device(&x.send, 2 * R * f.cfg.hidden); // the embedding's and exchanges' send, at its largest
                 x.dev = try dsd.Dev.init(gpa, r.d, f.comm, r.stream, mode, one.k, f.cfg.hidden, n * nslots, one.conf != null, dsd.Dev.regionBytes(@intCast(lay.len64), @intCast(lay.len32)), nslots, (try @import("partition.zig").share(f.cfg.vocab, f.opts.rank, f.comm.world())).lo);
+                _ = try x.dev.?.initFullMarkov(r, group, V, f.cfg.vocab, n, f.cfg.dspark_markov_rank);
                 // the speculative round from the row window's device pick: this pass takes the forward's hook over
                 const ko = r.kernels.others(r.stream).f;
                 if (ko.ds_accept_rows != null and ko.ds_stage_rows != null and nslots <= 16) {
@@ -257,8 +258,8 @@ pub const SlotPass = struct {
                     } else x.bproj = bp;
                 }
             }
-        } else if (try overlapFromEnv() or try dsd.chainFromEnv() or try batchProjFromEnv() != .off) {
-            if (!quiet) std.log.scoped(.dsv41).warn("draft overlap / chain / batched main_proj: they need TF_DSV41_DRAFT_GRAPHS' device path: off", .{});
+        } else if (try overlapFromEnv() or try dsd.chainFromEnv() or try dsd.fullMarkovFromEnv() or try batchProjFromEnv() != .off) {
+            if (!quiet) std.log.scoped(.dsv41).warn("draft overlap / chain / full markov / batched main_proj: they need TF_DSV41_DRAFT_GRAPHS' device path: off", .{});
         }
         std.log.scoped(.dsv41).info("slot drafts: {d} slots, DSpark passes of up to {d} slots ({d} rows); chain on the {s}, ingests {s}, main_proj {t}", .{ nslots, group, R, if (x.dev != null and x.dev.?.chain != null) "device" else "host", if (x.side != null) "overlapped" else "serial", x.bproj });
         f.ext = .{ .ptr = x, .run = followFn };

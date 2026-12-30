@@ -20,6 +20,7 @@ test {
     _ = @import("batch_tree.zig");
     _ = @import("slot_drafts_test.zig");
     _ = @import("slot_drafts_chain_test.zig");
+    _ = @import("dspark_fm.zig");
     _ = @import("multi_test.zig");
     _ = @import("branches_test.zig");
     _ = @import("aot_needs_test.zig");
