@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Liquid CUDA shared launch wrappers:** Share common CUDA launch wrappers across `lfm2_moe` and `lfm3` preserving exact kernel ABI and grids (#12464).
+
 - ernie5_5(tests): cover 8,320-wide 1M-position HCA list stride in one-launch contract (#12476).
 
 - NemoChonk CUDA: screen the LM head with a certified 4-bit shadow proxy and rescore exactly only the blocks that can still win for greedy decode and `min_p` sampling (`top_p` and grammar masks use the full head); tokens are bit-identical and `TF_NEMOCHONK_HEAD_SCREEN=0` disables it (#12116). Thanks to @tjm8874.
