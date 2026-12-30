@@ -1,9 +1,10 @@
-//! Windows platform decisions exercised on the host, with no GPU images or platform loader execution.
+//! Windows platform checks on the host, including DLL fixtures on Windows.
 const std = @import("std");
-pub fn steps(b: *std.Build, cuda: *std.Build.Module, api: *std.Build.Module) *std.Build.Step {
-    const step = b.step("test-windows-port-host", "Windows pool decisions, and DLL and dylib names, without a Windows host or GPU");
-    const dll = b.createModule(.{ .root_source_file = b.path("zig/src/platform/windows_library_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
-    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dll })).step);
+pub fn steps(b: *std.Build, cuda: *std.Build.Module, api: *std.Build.Module, all: *std.Build.Step, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    const step = b.step("test-windows-port-host", "Windows pool decisions and shared library loading without a GPU");
+    const dll = dllTests(b, optimize);
+    step.dependOn(dll);
+    all.dependOn(dll);
     const dylib = b.createModule(.{ .root_source_file = b.path("zig/src/platform/mac_library.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dylib })).step);
     const shim = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys_env_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
@@ -30,5 +31,52 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, api: *std.Build.Module) *st
     });
     _ = @import("product.zig").windowsCompile(b);
     b.step("check-chat-windows-host", "Compile tensorfold chat's --url path for Windows without linking or running").dependOn(&b.addObject(.{ .name = "chat-windows", .root_module = chat }).step);
+    return step;
+}
+
+fn dllTests(b: *std.Build, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+    const step = b.step("test-windows-library-host", "Portable Windows DLL resolver tests and CPU-only DLL fixtures on Windows");
+    const mock = b.createModule(.{
+        .root_source_file = b.path("zig/src/platform/windows_library_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mock })).step);
+    if (b.graph.host.result.os.tag != .windows) return step;
+
+    const child = b.addLibrary(.{
+        .name = "tf_windows_library_child",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/platform/windows_library_child.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const parent = b.addLibrary(.{
+        .name = "tf_windows_library_parent",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/platform/windows_library_parent.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    parent.root_module.linkLibrary(child);
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(parent.getEmittedBin(), "sibling/tf_windows_library_parent.dll");
+    _ = files.addCopyFile(child.getEmittedBin(), "sibling/tf_windows_library_child.dll");
+    _ = files.addCopyFile(parent.getEmittedBin(), "missing/tf_windows_library_parent.dll");
+    _ = files.addCopyFile(child.getEmittedBin(), "tf_windows_library_child.dll");
+    const integration = b.createModule(.{
+        .root_source_file = b.path("zig/src/platform/windows_library_integration_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = integration, .filters = &.{"Windows DLL fixture:"} }));
+    run.setCwd(files.getDirectory());
+    run.setEnvironmentVariable("PATH", "");
+    step.dependOn(&run.step);
     return step;
 }
