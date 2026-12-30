@@ -136,6 +136,10 @@ const WinDynLib = struct {
         pub fn load(path: [:0]const u16) ?Handle {
             return LoadLibraryW(path.ptr);
         }
+        pub fn loadAbsolute(path: [:0]const u16) ?Handle {
+            const LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008;
+            return LoadLibraryExW(path.ptr, null, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
         /// An empty DLL directory takes the working directory out of this process's search, for a name and its imports.
         pub fn withoutWorkingDirectory() void {
             _ = SetDllDirectoryW(&[_:0]u16{});
@@ -145,10 +149,13 @@ const WinDynLib = struct {
         pub const Handle = *anyopaque;
         pub const fullPath = Kernel.fullPath;
         pub const withoutWorkingDirectory = Kernel.withoutWorkingDirectory;
+        const search_flags = 0x00000200 | 0x00000800; // APPLICATION_DIR | SYSTEM32
         pub fn load(path: [:0]const u16) ?Handle {
-            // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | APPLICATION_DIR | SYSTEM32: excludes the working directory.
-            const flags: u32 = if (std.mem.indexOfScalar(u16, path, '\\') != null) 0x00000100 | 0x00000200 | 0x00000800 else 0x00000200 | 0x00000800;
-            return LoadLibraryExW(path.ptr, null, flags);
+            return LoadLibraryExW(path.ptr, null, search_flags);
+        }
+        pub fn loadAbsolute(path: [:0]const u16) ?Handle {
+            const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
+            return LoadLibraryExW(path.ptr, null, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | search_flags);
         }
     };
 
