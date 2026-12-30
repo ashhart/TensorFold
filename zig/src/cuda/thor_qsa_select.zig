@@ -19,6 +19,8 @@ pub const scores_block_step: usize = 128;
 pub const scores_threads: u32 = 320;
 pub const scores_smem: u32 = 2 * 256 * 128 + 4 * 2 * 128 * 128 + 13 * 8 + 8;
 pub const inv_sqrt_dim: f32 = 0x1.6a09e6p-4;
+/// Finite negative poison sentinel (`-6.2598534e+18f`) distinct from valid non-negative scores, +Inf, and any NaN.
+pub const score_poison_bits: u32 = 0xdead_beef;
 pub const select_reg_threads: u32 = 256;
 pub const select_stream_threads: u32 = 1024;
 pub const max_rows: usize = std.math.maxInt(i32) / index_heads;
@@ -141,12 +143,24 @@ pub fn selectLaunch(pos0: i32, rows: usize, blocks: usize) !SelectLaunch {
     };
 }
 
-/// Class-matches NaN/+Inf/-Inf before applying finite tolerance to `got` against FP64 `want`.
+/// Exact FP32 bit match for 0-ULP score qualification; class-matches NaN/±Inf and rejects unwritten poison.
+pub fn scoreMatchesExact(got: f32, want: f64) bool {
+    if (@as(u32, @bitCast(got)) == score_poison_bits) return false;
+    if (std.math.isNan(want)) return std.math.isNan(got);
+    if (std.math.isInf(want)) return std.math.isInf(got) and ((want > 0.0) == (got > 0.0));
+    if (!std.math.isFinite(got)) return false;
+    const want_f32: f32 = @floatCast(want);
+    if (!std.math.isFinite(want_f32)) return false;
+    return @as(u32, @bitCast(got)) == @as(u32, @bitCast(want_f32));
+}
+
+/// Class-matches NaN/+Inf/-Inf, requires a finite non-negative tolerance for finite `want`, and rejects poison.
 pub fn scoreMatches(got: f32, want: f64, tol: f64) bool {
+    if (@as(u32, @bitCast(got)) == score_poison_bits) return false;
     const gf: f64 = got;
     if (std.math.isNan(want)) return std.math.isNan(gf);
     if (std.math.isInf(want)) return std.math.isInf(gf) and ((want > 0.0) == (gf > 0.0));
-    if (!std.math.isFinite(gf)) return false;
+    if (!std.math.isFinite(gf) or !std.math.isFinite(tol) or tol < 0.0) return false;
     return @abs(gf - want) <= tol;
 }
 
@@ -216,7 +230,8 @@ pub fn referenceScoresF64(
                 }
                 const relu = if (dot <= 0.0) 0.0 else dot;
                 total += relu;
-                total_mag += h_mag;
+                // A -Inf BF16 dot clamps to exact 0.0 under ReLU in every accumulation order without adding Inf error.
+                if (!(std.math.isInf(dot) and dot < 0.0)) total_mag += h_mag;
             }
             out[r * nb + b] = total * @as(f64, inv_sqrt_dim);
             if (mag) |m| m[r * nb + b] = total_mag * @as(f64, inv_sqrt_dim);
@@ -329,6 +344,15 @@ test "Thor QSA select: tier picker, overflow-free scoreChunkBlocks, and CUDA lau
     try t.expectEqual(@as(usize, 642), try maxCompletedBlocks(2560, 8));
     try t.expectEqual(@as(usize, 527), try maxCompletedBlocks(2044, 65));
     try t.expectEqual(@as(usize, 1040), try maxCompletedBlocks(4096, 64));
+    const cyc = try scoreLaunch(2560, 64, 768, 1);
+    try t.expectEqual(@as(u32, 1), cyc.grid_x);
+    try t.expectEqual(@as(u32, 1), cyc.grid_y);
+    try t.expectEqual(@as(i32, 768), cyc.chunk_blocks);
+    try t.expectEqual(@as(usize, 6), divCeil(656, scores_block_step));
+    const split = try scoreLaunch(4096, 64, 1152, 2);
+    try t.expectEqual(@as(u32, 1), split.grid_x);
+    try t.expectEqual(@as(u32, 2), split.grid_y);
+    try t.expectEqual(@as(i32, 640), split.chunk_blocks);
 }
 
 test "Thor QSA scores and select: checked int32 position-span boundaries reject overflow" {
@@ -382,24 +406,64 @@ test "Thor QSA scores and select: checked int32 position-span boundaries reject 
     try t.expectError(error.InvalidShape, referenceSelectRow(t.allocator, &dummy_scores, @as(usize, max_i32) + 1, top_blocks, block_ratio, true, &dummy_ids));
 }
 
-test "Thor QSA scores: exceptional class-matching rejects finite against Inf and accepts matching Inf/NaN" {
+test "Thor QSA scores: poison sentinel, 0-ULP exact bits, finite bounds, and -Inf pre-ReLU mag" {
     const t = std.testing;
+    const a = t.allocator;
+    const poison: f32 = @bitCast(score_poison_bits);
     const pinf_f32: f32 = std.math.inf(f32);
     const ninf_f32: f32 = -std.math.inf(f32);
     const nan_f32: f32 = std.math.nan(f32);
     const pinf_f64: f64 = std.math.inf(f64);
     const ninf_f64: f64 = -std.math.inf(f64);
     const nan_f64: f64 = std.math.nan(f64);
+    try t.expect(std.math.isFinite(poison) and poison < 0.0);
+    try t.expect(!scoreMatchesExact(poison, nan_f64));
+    try t.expect(!scoreMatches(poison, nan_f64, 0.0));
+    try t.expect(!scoreMatches(poison, pinf_f64, 0.0));
+    try t.expect(!scoreMatches(poison, 0.0, 1e30));
     try t.expect(scoreMatches(pinf_f32, pinf_f64, 1e-4));
     try t.expect(scoreMatches(ninf_f32, ninf_f64, 1e-4));
     try t.expect(scoreMatches(nan_f32, nan_f64, 1e-4));
-    try t.expect(!scoreMatches(0.0, pinf_f64, std.math.inf(f64)));
-    try t.expect(!scoreMatches(0.0, ninf_f64, std.math.inf(f64)));
-    try t.expect(!scoreMatches(pinf_f32, ninf_f64, std.math.inf(f64)));
+    try t.expect(scoreMatchesExact(nan_f32, nan_f64));
+    try t.expect(!scoreMatches(0.0, pinf_f64, pinf_f64));
+    try t.expect(!scoreMatches(0.0, ninf_f64, pinf_f64));
+    try t.expect(!scoreMatches(pinf_f32, ninf_f64, pinf_f64));
     try t.expect(!scoreMatches(pinf_f32, 0.0, 1e-4));
     try t.expect(!scoreMatches(nan_f32, 0.0, 1e-4));
     try t.expect(!scoreMatches(0.0, nan_f64, 1e-4));
     try t.expect(scoreMatches(1.5, 1.5, 0.0));
+    // Exact FP32 bit match rejects 1-ULP bump (0x423504f4 vs 0x423504f3) and signed-zero mismatch.
+    const want512 = 512.0 * @as(f64, inv_sqrt_dim);
+    try t.expect(scoreMatchesExact(@bitCast(@as(u32, 0x4235_04f3)), want512));
+    try t.expect(!scoreMatchesExact(@bitCast(@as(u32, 0x4235_04f4)), want512));
+    try t.expect(!scoreMatchesExact(@bitCast(@as(u32, 0x4235_04f2)), want512));
+    try t.expect(scoreMatchesExact(0.0, 0.0));
+    try t.expect(!scoreMatchesExact(-0.0, 0.0));
+    // Nonfinite or negative tolerance fails closed on finite reference scores.
+    try t.expect(!scoreMatches(-1234.0, 33.941125, pinf_f64));
+    try t.expect(!scoreMatches(33.941125, 33.941125, pinf_f64));
+    try t.expect(!scoreMatches(33.941125, 33.941125, nan_f64));
+    try t.expect(!scoreMatches(33.941125, 33.941125, -1e-6));
+    // Pre-ReLU -Inf in head 0 with finite heads 1..3 yields finite want (33.941125) and finite mag.
+    const nb: usize = 513;
+    const iq = try a.alloc(u16, index_heads * index_dim);
+    defer a.free(iq);
+    const pooled = try a.alloc(u16, nb * index_dim);
+    defer a.free(pooled);
+    @memset(iq, 0x3f80);
+    @memset(pooled, 0x3f80);
+    iq[0] = 0xff80;
+    const out = try a.alloc(f64, nb);
+    defer a.free(out);
+    const mag = try a.alloc(f64, nb);
+    defer a.free(mag);
+    try referenceScoresF64(iq, pooled, 2051, 1, nb, out, mag);
+    try t.expectEqual(384.0 * @as(f64, inv_sqrt_dim), out[0]);
+    try t.expect(std.math.isFinite(mag[0]));
+    try t.expectEqual(384.0 * @as(f64, inv_sqrt_dim), mag[0]);
+    try t.expect(scoreMatchesExact(@bitCast(@as(u32, 0x4207_c3b6)), out[0]));
+    try t.expect(!scoreMatchesExact(@bitCast(@as(u32, 0x4207_c3b7)), out[0]));
+    try t.expect(!scoreMatches(-1234.0, out[0], 1e-3));
 }
 
 test "Thor QSA select: bit-exact lowest-ID tie-break, signed zero, subnormals, compact/full, and tail" {

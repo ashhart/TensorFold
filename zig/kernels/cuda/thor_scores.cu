@@ -97,7 +97,6 @@ __device__ __forceinline__ void score_tile(const int* __restrict__ pos0_ptr, flo
       mbar_wait(a_full + 8 * buf, (s >> 1) & 1);
       tc_fence_after();
       const uint32_t tl = tm + buf * N_COLS + (static_cast<uint32_t>(32 * quarter) << 16) + 128 * half;
-      float* const out_base = scores_out + static_cast<long long>(r0 + 32 * half) * nb + blk;
 #pragma unroll 1
       for (int c = 0; c < 4; ++c) {
         uint32_t vals[32];
@@ -114,7 +113,7 @@ __device__ __forceinline__ void score_tile(const int* __restrict__ pos0_ptr, flo
             total = __fadd_rn(total, (dot <= 0.0f) ? 0.0f : dot);
           }
           if (r < rows && complete > TOP && blk < complete && blk < nb) {
-            out_base[static_cast<long long>(rl) * nb] = __fmul_rn(total, INV_SQRT_DI);
+            scores_out[static_cast<long long>(r) * nb + blk] = __fmul_rn(total, INV_SQRT_DI);
           }
         }
       }

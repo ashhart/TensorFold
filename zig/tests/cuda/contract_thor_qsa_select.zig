@@ -9,7 +9,7 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 const sumIn = core.contract.rows.sumIn;
 
-const score_rule = "match FP64 4-head ReLU scores by class and fp32 depth-132 bound; keep dense/tail poison intact";
+const score_rule = "match FP64 4-head ReLU scores (0-ULP exact bits on exact rows, finite depth-132 bound otherwise); keep poison intact";
 const select_rule = "match Top-512 block set, ascending output order, lowest-ID tie-break, nonfinite order, and dense skip";
 
 const scores_fatbin = struct {
@@ -54,6 +54,13 @@ fn scorePos0(shape: c.Shape, fill: g.Fill) i32 {
     return 4096;
 }
 
+fn scoreSms(shape: c.Shape) usize {
+    // sms=1 on 64x768 reaches 6 steps/CTA (TMEM double-buffer + 4-stage K reuse); sms=2 on 64x1152 cycles 2 CTAs.
+    if (shape.n == 768) return 1;
+    if (shape.n == 1152) return 2;
+    return 20;
+}
+
 fn randBf16(rng: std.Random, exact: bool) u16 {
     if (exact) {
         const vals = [_]u16{ 0x0000, 0x3f80, 0xbf80, 0x4000, 0xc000, 0x3f00, 0xbf00 };
@@ -90,7 +97,7 @@ const ScoresCase = struct {
             .name = name,
             .accum = .f32,
             .depth = scoreDepth,
-            .ops = 6,
+            .ops = 1,
             .out = .f32,
             .nan = .{ .stated = score_rule },
             .served = if (self.mode == .real) &score_shapes else &score_control_shapes,
@@ -188,6 +195,12 @@ const ScoresCase = struct {
         self.pooled_dev = try self.rig.input(std.mem.sliceAsBytes(pooled));
         self.pos_dev = try self.rig.input(std.mem.sliceAsBytes(&pos_buf));
         self.out_dev = try self.rig.output(rows * nb * @sizeOf(f32));
+        try (cuda.DeviceBuffer{
+            .d = self.rig.gpu.d,
+            .ptr = self.out_dev,
+            .len = rows * nb * @sizeOf(f32),
+        }).fill32(qsa.score_poison_bits, self.rig.s.handle);
+        try self.rig.s.synchronize();
         return true;
     }
 
@@ -196,7 +209,7 @@ const ScoresCase = struct {
         const nb = self.shape.n;
         const mq = try qsa.encodeBf16RowsMap(self.enc, self.iq_dev, rows * qsa.index_heads, qsa.scores_rows_cta * 4);
         const mk = try qsa.encodeBf16RowsMap(self.enc, self.pooled_dev, nb, qsa.scores_block_step);
-        const launch = try qsa.scoreLaunch(self.pos0, rows, nb, 20);
+        const launch = try qsa.scoreLaunch(self.pos0, rows, nb, scoreSms(self.shape));
         var args: cuda.Args = .{};
         args.add(self.pos_dev);
         args.add(self.out_dev);
@@ -233,12 +246,15 @@ const ScoresCase = struct {
         for (0..rows) |r| {
             const span: i64 = @as(i64, self.pos0) + @as(i64, @intCast(r)) + 1;
             const complete: usize = if (span > 0) @intCast(span >> 2) else 0;
+            const exact_row = self.exact_inputs or (at == .nonfinite and r < 5);
             for (0..nb) |b| {
                 const idx = r * nb + b;
+                const got_bits: u32 = @bitCast(got[idx]);
                 if (complete <= qsa.top_blocks or b >= complete) {
-                    if (@as(u32, @bitCast(got[idx])) != 0xffff_ffff) return score_rule;
+                    if (got_bits != qsa.score_poison_bits) return score_rule;
                     continue;
                 }
+                if (got_bits == qsa.score_poison_bits) return score_rule;
                 const want = self.want.items[idx];
                 const wc = c.classOf(want);
                 switch (wc) {
@@ -247,13 +263,17 @@ const ScoresCase = struct {
                     .neg_inf => {},
                     .finite => seen_finite += 1,
                 }
-                const tol = if (wc != .finite)
-                    0.0
-                else if (self.exact_inputs)
-                    c.boundExact(sp, want)
-                else
-                    c.bound(sp, self.shape, want, self.mag.items[idx]);
-                if (!qsa.scoreMatches(got[idx], want, tol)) return score_rule;
+                const ok = if (exact_row)
+                    qsa.scoreMatchesExact(got[idx], want)
+                else if (wc != .finite)
+                    qsa.scoreMatches(got[idx], want, 0.0)
+                else blk: {
+                    const mag_val = self.mag.items[idx];
+                    if (!std.math.isFinite(mag_val) or mag_val < 0.0) break :blk false;
+                    const tol = c.bound(sp, self.shape, want, mag_val);
+                    break :blk qsa.scoreMatches(got[idx], want, tol);
+                };
+                if (!ok) return score_rule;
             }
         }
         if (at == .nonfinite and (seen_nan == 0 or seen_pos_inf == 0 or seen_finite == 0)) return score_rule;
