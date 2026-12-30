@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server (`boot_progress`): add Unix-socket regression tests for early listener handoff, replacement path cleanup, and pending startup stops (`#12652`).
+
 - Hold idle buffer reclaim and weight release until pending SSD/NVMe restore-point and eviction-spill writes drain (#11860)
 
 - boot progress: cover delayed shards, linearizations and terminal counters (#12651). Thanks to @jishnuvenugopal.
