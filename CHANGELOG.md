@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan: move Pipeline descriptor ring and cache onto the heap (#12719). Thanks to @ThinkOffApp.
+
 - core(eviction_spill): run spill reads on a dedicated worker ahead of queued writes (#12717). Thanks to @discochuck.
 
 - qwen27 Metal: the token ring holds every stream opened before a round (#12694). Thanks to @Li-Lee.
