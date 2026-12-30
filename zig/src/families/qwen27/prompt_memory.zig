@@ -34,19 +34,13 @@ test "qwen27 memory: an eight-tap fusing drafter's prompt taps cost what its pla
     try std.testing.expectEqual(@as(usize, 18 * 4096 * 2), tapRowBytes(4096, 8, true));
 }
 
-/// Decoded rows a mixed stack's lane member stages at once.
-pub const decoded_rows: u32 = 128;
+/// Rows a mixed stack's lane member stages at once.
+pub const staged_rows: u32 = 128;
 
-/// A prompt chunk's lazy staging buffers owned by quant_gpu.Kernels: mixed-stack placement and 5-bit byte group sums.
-pub fn quantStageBytes(c: Config, rows: u32) usize {
-    return quantStageBytesFor(c, rows, true, true, 0);
-}
-
-/// Enabled prompt representations reserve their scratch; decoded rows of `staged` columns share the stack's stage.
-pub fn quantStageBytesFor(c: Config, rows: u32, stack_rows: bool, five_bytes: bool, staged: usize) usize {
-    const stack_n = @max(c.intermediate, @max(c.qDim(), @max(c.gdnQkvDim(), c.zbaDim())));
+/// quant_gpu.Kernels' lazy staging buffers: a mixed stack's rows at `staged` columns, a prompt chunk's byte-code sums.
+pub fn quantStageBytes(c: Config, rows: u32, five_bytes: bool, staged: usize) usize {
     const sums_k = @max(c.hidden, @max(c.intermediate, c.qDim()));
-    const stage = @max(if (stack_rows) @as(usize, rows) * stack_n * 2 else 0, decoded_rows * staged * 2);
+    const stage = staged_rows * staged * 2;
     return (if (stage > 0) buffers([_]usize{stage}) else 0) +
         (if (five_bytes) buffers([_]usize{@as(usize, rows) * (sums_k / 64) * 4}) else 0);
 }
@@ -80,7 +74,6 @@ pub const Fit = struct {
     /// The runner's tap planes: the 27B's five, or the drafter's own count.
     planes: usize = 5,
     tap_row: usize = 0, // tapRowBytes for the drafter's taps; 0: five raw planes
-    stack_rows: bool = false,
     five_bytes: bool = false,
     staged: usize = 0, // widths.Widths.staged of the checkpoint on this chip
     current_rows: u32,
@@ -92,7 +85,7 @@ pub const Fit = struct {
 
     /// The quantized products' staging buffers at `rows` prompt rows.
     pub fn stageBytes(f: Fit, rows: u32) usize {
-        return quantStageBytesFor(f.config, rows, f.stack_rows, f.five_bytes, f.staged);
+        return quantStageBytes(f.config, rows, f.five_bytes, f.staged);
     }
 
     pub fn choose(f: Fit, requested: u32, explicit: bool) !u32 {
