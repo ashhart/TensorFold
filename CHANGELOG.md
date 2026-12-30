@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fitq2(metal): cover dispatch extents, aliases and inactive bindings (#12488). Thanks to @jishnuvenugopal.
+
 - lanes: let a sampled stream's stalled drafts start again (#12472). Thanks to @Bizuayeu.
 
 - Core: preserve waiting prefixes and reservations when saving a clean reply (#12344). Thanks to @plotarmordev.
