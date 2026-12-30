@@ -285,3 +285,65 @@ extern "C" __global__ void __launch_bounds__(384) hy4_dfly_gather_hidden(
     const uint4* src = reinterpret_cast<const uint4*>(src_ptrs[b]);
     reinterpret_cast<uint4*>(dst + static_cast<size_t>(b) * H)[t] = src[t];
 }
+
+// (7) DFly2.1 `fuse012` gated add across slots 0, 1, 2 + layer-0 `input_layernorm`: grid `(1, N)`, 384 threads.
+extern "C" __global__ void __launch_bounds__(V8, 4)
+    hy4_dfly_fusion_gated_add_012_s1(Hy4DflyRows e, const float* __restrict__ eh, long long eh_ld, long long eh_ws,
+                                     int eh_world, const bf16* __restrict__ gate0, const bf16* __restrict__ gate1,
+                                     const bf16* __restrict__ gate2, const bf16* __restrict__ wn, float eps,
+                                     int qw, bf16* __restrict__ res_out, long long ld_res, bf16* __restrict__ norm_out,
+                                     long long ld_norm) {
+    __shared__ float part[NW];
+    const int r = blockIdx.y;
+    const int v = static_cast<int>(threadIdx.x);
+    float h[8];
+    unpack8(load_row(e, r, v), h);
+    const int slot = r % qw;
+    const bf16* gptr = (slot == 0) ? gate0 : (slot == 1 ? gate1 : (slot == 2 ? gate2 : nullptr));
+    if (gptr != nullptr) {
+        const float4* p = reinterpret_cast<const float4*>(eh + static_cast<long long>(r / qw) * eh_ld) + 2 * v;
+        float f[8];
+        f4x2(__ldg(p), __ldg(p + 1), f);
+        const uint4 gv = ldw(gptr, v);
+        for (int w = 1; w < eh_world; ++w) {
+            p += eh_ws / 4;
+            const float4 q0 = __ldg(p), q1 = __ldg(p + 1);
+            f[0] = __fadd_rn(f[0], q0.x); f[1] = __fadd_rn(f[1], q0.y); f[2] = __fadd_rn(f[2], q0.z);
+            f[3] = __fadd_rn(f[3], q0.w); f[4] = __fadd_rn(f[4], q1.x); f[5] = __fadd_rn(f[5], q1.y);
+            f[6] = __fadd_rn(f[6], q1.z); f[7] = __fadd_rn(f[7], q1.w);
+        }
+        float g[8];
+        unpack8(gv, g);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) h[i] = rbf(__fadd_rn(h[i], rbf(__fmul_rn(g[i], rbf(f[i])))));
+    }
+    reinterpret_cast<uint4*>(res_out + static_cast<long long>(r) * ld_res)[v] = pack8(h);
+    const uint4 wv = ldw(wn, v);
+    const float ss = row_sum(ss8(h), part);
+    const float ri = rinv_of(ss, eps);
+    reinterpret_cast<uint4*>(norm_out + static_cast<long long>(r) * ld_norm)[v] = norm8(h, wv, ri);
+}
+
+// (8) DFly2.1 logit-correction prep: pack `h_col[b * ld_h]` -> `normed[b * H]` and round `lc_f32[b, rank]` -> bf16.
+extern "C" __global__ void __launch_bounds__(V8, 4)
+    hy4_dfly_lc_prep_s1(const float* __restrict__ lc_f32, bf16* __restrict__ lc_bf16,
+                        const bf16* __restrict__ h_col, long long ld_h,
+                        bf16* __restrict__ normed, int rank) {
+    const int b = blockIdx.y;
+    const int v = static_cast<int>(threadIdx.x);
+    reinterpret_cast<uint4*>(normed + static_cast<long long>(b) * H)[v] =
+        __ldg(reinterpret_cast<const uint4*>(h_col + static_cast<long long>(b) * ld_h) + v);
+    if (v * 8 < rank) {
+        const float4* p = reinterpret_cast<const float4*>(lc_f32 + static_cast<long long>(b) * rank) + 2 * v;
+        float f[8];
+        f4x2(__ldg(p), __ldg(p + 1), f);
+        reinterpret_cast<uint4*>(lc_bf16 + static_cast<long long>(b) * rank)[v] = pack8(f);
+    }
+}
+
+// (9) DFly2.1 scaled logit delta add: `logits[i] += scale * bf16(delta[i])` over `[B * vocab_local]`.
+extern "C" __global__ void __launch_bounds__(256) hy4_dfly_add_scaled_logits_f32(
+    float* __restrict__ logits, const float* __restrict__ delta, float scale, long long count) {
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) logits[i] = __fmaf_rn(scale, rbf(delta[i]), logits[i]);
+}
