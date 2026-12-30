@@ -14,7 +14,7 @@ const Bound = struct { used: bool = false, id: usize = 0, off: usize = 0 };
 const Rec = struct {
     pipeline: ?u32 = null,
     buffers: [8]Bound = @splat(.{}),
-    values: [8][64]u8 = undefined,
+    values: [8][64]u8 = @splat(@splat(0)),
     value_lens: [8]usize = @splat(0),
     dispatches: usize = 0,
     grid: [3]u32 = @splat(0),
@@ -100,6 +100,10 @@ fn expectOverlapRefusal(a: Ref, a_len: u64, b: Ref, b_len: u64) !void {
     }
 }
 
+fn dispatchArgs(n: u32, rows: u32, code: u32, split: u32) v2.GemvArgs {
+    return .{ .n = n, .k = 128, .rows = rows, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = split, .code = code };
+}
+
 fn splitOracle(n: u32, k: u32) u32 {
     const kt = @max(1, k / 16);
     const raw: u32 = if (k <= 1536) 8 else if (n <= 1536) 24 else if (k >= 22528) 16 else if (n >= 22528) 12 else 16;
@@ -116,41 +120,35 @@ test "Metal FITQ: v2 chooseSplitK tile boundaries, row invariance and kernel gri
     for (shapes) |n_k| {
         const n = n_k[0];
         const k = n_k[1];
-        try equal(splitOracle(n, k), v2.chooseSplitK(n, k));
-        const sk = v2.chooseSplitK(n, k);
+        try equal(splitOracle(n, k), v2.chooseSplitK(n, k, 10));
+        const sk = v2.chooseSplitK(n, k, 10);
         try expect(sk >= 1 and sk <= @max(1, k / 16));
     }
-    try equal(@as(u32, 8), v2.chooseSplitK(256, 1536));
-    try equal(@as(u32, 24), v2.chooseSplitK(256, 1552));
-    try equal(@as(u32, 8), v2.chooseSplitK(1552, 1536));
-    try equal(@as(u32, 16), v2.chooseSplitK(1552, 1552));
-    try equal(@as(u32, 16), v2.chooseSplitK(22512, 4096));
-    try equal(@as(u32, 12), v2.chooseSplitK(22528, 4096));
-    try equal(@as(u32, 12), v2.chooseSplitK(22528, 22512));
-    try equal(@as(u32, 16), v2.chooseSplitK(22528, 22528));
+    try equal(@as(u32, 8), v2.chooseSplitK(256, 1536, 10));
+    try equal(@as(u32, 24), v2.chooseSplitK(256, 1552, 10));
+    try equal(@as(u32, 8), v2.chooseSplitK(1552, 1536, 10));
+    try equal(@as(u32, 16), v2.chooseSplitK(1552, 1552, 10));
+    try equal(@as(u32, 16), v2.chooseSplitK(22512, 4096, 10));
+    try equal(@as(u32, 12), v2.chooseSplitK(22528, 4096, 10));
+    try equal(@as(u32, 12), v2.chooseSplitK(22528, 22512, 10));
+    try equal(@as(u32, 16), v2.chooseSplitK(22528, 22528, 10));
 
-    const symbols = v2.entries;
-    for ([_][2]u32{ .{ 6, 1 }, .{ 8, 1 }, .{ 9, 1 }, .{ 10, 1 }, .{ 12, 1 }, .{ 12, 2 }, .{ 12, 4 }, .{ 14, 1 }, .{ 14, 2 }, .{ 14, 4 }, .{ 15, 1 }, .{ 15, 2 }, .{ 15, 4 }, .{ 10, 2 }, .{ 10, 4 } }) |ck|
-        for ([_]u32{ 1, 2 }) |sk| {
-            const name = try v2.gemvKernel(ck[0], ck[1], sk);
-            var found = false;
-            for (symbols) |entry| if (std.mem.eql(u8, entry.symbol, name)) {
-                found = true;
-                break;
-            };
-            try expect(found);
-        };
-    try testing.expectError(error.InvalidSplitK, v2.gemvKernel(10, 1, 0));
-    try testing.expectError(error.BadRows, v2.gemvKernel(10, 0, 1));
-    try testing.expectError(error.BadRows, v2.gemvKernel(10, 5, 1));
-    try testing.expectError(error.BadCode, v2.gemvKernel(16, 1, 1));
+    try testing.expectError(error.InvalidSplitK, v2.gemvKernel(dispatchArgs(128, 1, 10, 0)));
+    try testing.expectError(error.BadRows, v2.gemvKernel(dispatchArgs(128, 0, 10, 1)));
+    try testing.expectError(error.BadRows, v2.gemvKernel(dispatchArgs(128, 5, 10, 1)));
+    try testing.expectError(error.BadCode, v2.gemvKernel(dispatchArgs(128, 1, 16, 1)));
     for ([_]u32{ 16, 128, 256, 1024 }) |n| for ([_]u32{ 1, 2, 4 }) |rows| for ([_]u32{ 6, 8, 9, 10, 12, 14, 15 }) |code| {
-        const nt = n / 16;
-        const want: u32 = if (code == v2.plain8_code_id) (n + 3) / 4 else blk: {
-            const tg: u32 = if (rows == 1 or code == 9 or code == 12 or code == 14 or (code != 6 and code != 8 and code != 10)) 8 else 32;
-            break :blk (nt + tg - 1) / tg;
-        };
-        try equal(want, v2.gemvGridX(n, rows, code));
+        for ([_]u32{ 1, 2 }) |sk| {
+            const args = dispatchArgs(n, rows, code, sk);
+            const symbol = try v2.gemvKernel(args);
+            const tiles: u32 = switch (code) {
+                6, 8 => if (rows > 1) 32 else if (code == 6 and n < 1024) 4 else 8,
+                10 => if (rows == 1) 2 else if (rows == 2) 8 else 32,
+                else => if (rows == 1 and n < 1024) 4 else 8,
+            };
+            const want = if (code == v2.plain8_code_id) n / 4 else (n / 16 + tiles - 1) / tiles;
+            try equal(want, try v2.gemvGridX(args, symbol));
+        }
     };
 }
 
@@ -178,7 +176,7 @@ test "Metal FITQ: v2 encoders preserve valid arguments, grids, offsets and inact
         const signs = Ref{ .buf = .{ .id = buf_id + 5 }, .off = 24 };
         buf_id += 8;
         rec = .{};
-        try v2.encodeGemvG1(&rec, 0x11, w, s, x, y, p, args, 7, 128);
+        try v2.encodeGemvG1(&rec, 0x11, try v2.gemvKernel(args), w, s, x, y, p, args);
         try equal(@as(usize, 1), rec.dispatches);
         try equal(@as(?u32, 0x11), rec.pipeline);
         try rec.bound(0, w);
@@ -188,12 +186,12 @@ test "Metal FITQ: v2 encoders preserve valid arguments, grids, offsets and inact
         try rec.bound(4, p);
         const got = rec.value(v2.GemvArgs, 5);
         try equal(args, got);
-        try equal([3]u32{ 7, split, 1 }, rec.grid);
-        try equal(@as(u32, 128), rec.block[0]);
+        try equal([3]u32{ if (rows == 1) n / 32 else if (rows == 2) n / 128 else 1, split, 1 }, rec.grid);
+        try equal(@as(u32, if (rows == 1) 32 else 128), rec.block[0]);
 
         const need_post = split > 1 or args.rot_out == 128;
         if (need_post) {
-            try v2.encodeReduce(&rec, 0x21, 0x22, p, signs, y, args, 128);
+            try v2.encodeReduce(&rec, 0x21, 0x22, p, signs, y, args);
             try equal(@as(usize, 2), rec.dispatches);
             try equal(@as(?u32, if (args.rot_out == 128) 0x22 else 0x21), rec.pipeline);
             try rec.bound(0, p);
@@ -201,7 +199,7 @@ test "Metal FITQ: v2 encoders preserve valid arguments, grids, offsets and inact
                 try rec.bound(1, signs);
                 try rec.bound(2, y);
                 try equal(args, rec.value(v2.GemvArgs, 3));
-                try equal([3]u32{ (rows * (n / 128) + 3) / 4, 1, 1 }, rec.grid);
+                try equal([3]u32{ rows * (n / 128), 1, 1 }, rec.grid);
             } else {
                 try rec.bound(1, y);
                 try equal(args, rec.value(v2.GemvArgs, 2));
@@ -215,7 +213,7 @@ test "Metal FITQ: v2 encoders preserve valid arguments, grids, offsets and inact
         const x = Ref{ .buf = .{ .id = 501 }, .off = 8 };
         const si = Ref{ .buf = .{ .id = 502 }, .off = 16 };
         const out = Ref{ .buf = .{ .id = 503 }, .off = 24 };
-        try v2.encodeRot128In(&rec, 0x31, x, si, out, rows, k, has_sign_in, 128);
+        try v2.encodeRot128In(&rec, 0x31, x, si, out, rows, k, has_sign_in);
         try equal(@as(usize, 1), rec.dispatches);
         try equal(@as(?u32, 0x31), rec.pipeline);
         try rec.bound(0, x);
@@ -229,9 +227,10 @@ test "Metal FITQ: v2 encoders preserve valid arguments, grids, offsets and inact
 test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bindings before dispatch" {
     var rec: Rec = .{};
     const pool: Buf = .{ .id = 303 };
-    const args1 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
-    const args2 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 2, .code = 10 };
+    const args1 = dispatchArgs(128, 1, 10, 1);
+    const args2 = dispatchArgs(128, 1, 10, 2);
     const ex1 = try extent(args1);
+    const symbol = try v2.gemvKernel(args1);
     const w = Ref{ .buf = pool, .off = 0 };
     const s = Ref{ .buf = pool, .off = ex1.w };
     const x = Ref{ .buf = pool, .off = s.off + ex1.s };
@@ -239,43 +238,46 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
     const p = Ref{ .buf = pool, .off = y.off + ex1.y };
 
     // Valid adjacent ranges dispatch once; equal offsets on another buffer identity do not alias.
-    try v2.encodeGemvG1(&rec, 1, w, s, x, y, p, args1, 1, 128);
+    try v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y, p, args1);
     try equal(@as(usize, 1), rec.dispatches);
     const w2 = Ref{ .buf = .{ .id = 901 }, .off = 0 };
     const s2 = Ref{ .buf = .{ .id = 902 }, .off = 0 };
     const x2 = Ref{ .buf = .{ .id = 903 }, .off = 0 };
     const y2 = Ref{ .buf = .{ .id = 904 }, .off = 0 };
     const p2 = Ref{ .buf = .{ .id = 905 }, .off = 0 };
-    try v2.encodeGemvG1(&rec, 1, w2, s2, x2, y2, p2, args1, 1, 128);
+    try v2.encodeGemvG1(&rec, 1, symbol, w2, s2, x2, y2, p2, args1);
     try equal(@as(usize, 2), rec.dispatches);
 
     // One-byte overlap and identical starts refuse before any dispatch.
     const y_bad = Ref{ .buf = pool, .off = x.off };
-    const before = recState(&rec);
-    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x, y_bad, p, args1, 1, 128));
-    try expectRecState(&rec, before);
+    const before = rec;
+    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y_bad, p, args1));
+    try testing.expectEqualDeep(before, rec);
     const x_overlap = Ref{ .buf = pool, .off = y.off + ex1.y - 1 };
-    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x_overlap, y, p, args1, 1, 128));
+    try testing.expectError(error.MisalignedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, x_overlap, y, p, args1));
     try expectOverlapRefusal(y, ex1.y, x_overlap, ex1.x);
+    const aligned = Ref{ .buf = pool, .off = y.off + ex1.y - 4 };
+    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, aligned, y, p, args1));
+    try testing.expectEqualDeep(before, rec);
     const adjacent = Ref{ .buf = pool, .off = y.off + ex1.y };
-    try v2.encodeGemvG1(&rec, 1, w, s, x, adjacent, p, args1, 1, 128);
+    try v2.encodeGemvG1(&rec, 1, symbol, w, s, x, adjacent, p, args1);
     try equal(@as(usize, 3), rec.dispatches);
     const same_w = Ref{ .buf = pool, .off = x.off };
-    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x, same_w, p, args1, 1, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, x, same_w, p, args1));
     try equal(@as(usize, 3), rec.dispatches);
 
     // Split 1: p is inactive, so its overlap does not refuse; split 2: p is active, y is inactive.
-    try v2.encodeGemvG1(&rec, 1, w, s, x, y, y, args1, 1, 128);
+    try v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y, y, args1);
     try equal(@as(usize, 4), rec.dispatches);
-    try v2.encodeGemvG1(&rec, 1, w, s, x, w, p, args2, 1, 128);
+    try v2.encodeGemvG1(&rec, 1, symbol, w, s, x, w, p, args2);
     try equal(@as(usize, 5), rec.dispatches);
-    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x, y, x, args2, 1, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y, x, args2));
     try equal(@as(usize, 5), rec.dispatches);
 
     // Overflowing offset + length is refused for the same backing buffer.
     const overflow_ref = Ref{ .buf = pool, .off = std.math.maxInt(usize) - 3 };
     try testing.expectError(error.AliasedBuffer, v2.validateNoAlias(pool, overflow_ref.off, 8, pool, 0, 16));
-    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, w, s, x, overflow_ref, p, args1, 1, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeGemvG1(&rec, 1, symbol, w, s, x, overflow_ref, p, args1));
     try equal(@as(usize, 5), rec.dispatches);
 
     // Reduction extents and active/inactive signs: signs refuse y overlap only when enabled.
@@ -289,11 +291,11 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
         a.has_out_signs = 0;
         break :blk a;
     };
-    try testing.expectError(error.AliasedBuffer, v2.encodeReduce(&rec, 1, 2, rp, signs, ry, args_rot, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeReduce(&rec, 1, 2, rp, signs, ry, args_rot));
     try equal(@as(usize, 5), rec.dispatches);
-    try v2.encodeReduce(&rec, 1, 2, rp, signs, ry, no_signs, 128);
+    try v2.encodeReduce(&rec, 1, 2, rp, signs, ry, no_signs);
     try equal(@as(usize, 6), rec.dispatches);
-    try v2.encodeReduce(&rec, 1, 2, rp, rp, ry, args_rot, 128);
+    try v2.encodeReduce(&rec, 1, 2, rp, rp, ry, args_rot);
     try equal(@as(usize, 7), rec.dispatches);
     try equal(@as(?u32, 2), rec.pipeline);
 
@@ -301,7 +303,7 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
     const xf = Ref{ .buf = pool, .off = 2000 };
     const out = Ref{ .buf = pool, .off = 2000 + 128 * 4 + 8 };
     const si = Ref{ .buf = pool, .off = 2000 };
-    try v2.encodeRot128In(&rec, 3, xf, si, out, 1, 128, 0, 128);
+    try v2.encodeRot128In(&rec, 3, xf, si, out, 1, 128, 0);
     try equal(@as(usize, 8), rec.dispatches);
     try equal([3]u32{ 1, 1, 1 }, rec.grid);
     try rec.bound(0, xf);
@@ -309,10 +311,10 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
     try rec.bound(2, out);
     try equal([4]u32{ 1, 128, 0, 0 }, rec.value([4]u32, 3));
     const out_ov = Ref{ .buf = pool, .off = 2000 };
-    try testing.expectError(error.AliasedBuffer, v2.encodeRot128In(&rec, 3, xf, si, out_ov, 1, 128, 0, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeRot128In(&rec, 3, xf, si, out_ov, 1, 128, 0));
     try equal(@as(usize, 8), rec.dispatches);
-    try testing.expectError(error.AliasedBuffer, v2.encodeRot128In(&rec, 3, xf, si, out_ov, 1, 128, 1, 128));
-    try v2.encodeRot128In(&rec, 3, xf, si, out, 1, 128, 1, 128);
+    try testing.expectError(error.AliasedBuffer, v2.encodeRot128In(&rec, 3, xf, si, out_ov, 1, 128, 1));
+    try v2.encodeRot128In(&rec, 3, xf, si, out, 1, 128, 1);
     try equal(@as(usize, 9), rec.dispatches);
 
     // Alignment refusal (descriptor offsets) is distinct from an aligned alias refusal.
@@ -340,34 +342,9 @@ test "Metal FITQ: v2 encoders guard aliases, extents, alignment and inactive bin
     aligned_overlap.s_row_off = 0;
     // validateDesc only checks extents; the encoder's alias guard is the aligned overlap control.
     _ = try plan2.validateDesc(aligned_overlap, pbytes + sbytes);
-    try testing.expectError(error.AliasedBuffer, v2.encodeReduce(&rec, 1, 2, ry, rp, ry, args_rot, 128));
+    try testing.expectError(error.AliasedBuffer, v2.encodeReduce(&rec, 1, 2, ry, rp, ry, args_rot));
 }
 
-const RecState = struct {
-    pipeline: ?u32,
-    buffers: [8]Bound,
-    values: [8][64]u8,
-    value_lens: [8]usize,
-    dispatches: usize,
-    grid: [3]u32,
-    block: [3]u32,
-};
-fn recState(r: *const Rec) RecState {
-    return .{ .pipeline = r.pipeline, .buffers = r.buffers, .values = r.values, .value_lens = r.value_lens, .dispatches = r.dispatches, .grid = r.grid, .block = r.block };
-}
-fn expectRecState(r: *const Rec, before: RecState) !void {
-    try equal(before.pipeline, r.pipeline);
-    try equal(before.dispatches, r.dispatches);
-    try equal(before.grid, r.grid);
-    try equal(before.block, r.block);
-    try testing.expectEqualSlices(usize, &before.value_lens, &r.value_lens);
-    try testing.expectEqualSlices(u8, std.mem.asBytes(&before.values), std.mem.asBytes(&r.values));
-    for (before.buffers, r.buffers) |a, b| {
-        try equal(a.used, b.used);
-        try equal(a.id, b.id);
-        try equal(a.off, b.off);
-    }
-}
 test "Metal FITQ: v2 invalid split and malformed extents fail before encoder activity" {
     var rec: Rec = .{};
     const pool: Buf = .{ .id = 404 };
@@ -376,22 +353,21 @@ test "Metal FITQ: v2 invalid split and malformed extents fail before encoder act
     const x = Ref{ .buf = pool, .off = 8192 };
     const y = Ref{ .buf = pool, .off = 12288 };
     const p = Ref{ .buf = pool, .off = 16384 };
-    const args0 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 0, .code = 10 };
-    var before = recState(&rec);
-    try testing.expectError(error.InvalidSplitK, v2.encodeGemvG1(&rec, 1, w, s, x, y, p, args0, 1, 128));
-    try expectRecState(&rec, before);
-    before = recState(&rec);
-    try testing.expectError(error.InvalidSplitK, v2.encodeReduce(&rec, 1, 1, p, s, y, args0, 128));
-    try expectRecState(&rec, before);
+    const args0 = dispatchArgs(128, 1, 10, 0);
+    const symbol = try v2.gemvKernel(dispatchArgs(128, 1, 10, 1));
+    const before = rec;
+    try testing.expectError(error.InvalidSplitK, v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y, p, args0));
+    try testing.expectEqualDeep(before, rec);
+    try testing.expectError(error.InvalidSplitK, v2.encodeReduce(&rec, 1, 1, p, s, y, args0));
+    try testing.expectEqualDeep(before, rec);
     try equal(@as(usize, 0), rec.dispatches);
     try testing.expectError(error.BadShape, v2.payloadBytes(0, 128, 10));
     try testing.expectError(error.BadShape, v2.payloadBytes(128, 130, 10));
     try testing.expectError(error.BadCode, v2.payloadBytes(128, 128, 15 + 1));
     try equal(@as(u64, @intCast((@as(u128, 0xFFFFFFF0 / 16) * (@as(u128, 0xFFFFFFF0 / 16))) * @as(u128, v2.specs[0].W) * 4)), try v2.payloadBytes(0xFFFFFFF0, 0xFFFFFFF0, 0));
     // Valid launch control must alter the recorded state; rejected launches above must not.
-    const args1 = v2.GemvArgs{ .n = 128, .k = 128, .rows = 1, .rot_out = 1, .has_out_signs = 0, .out_f32 = 1, .split_k = 1, .code = 10 };
-    before = recState(&rec);
-    try v2.encodeGemvG1(&rec, 1, w, s, x, y, p, args1, 1, 128);
+    const args1 = dispatchArgs(128, 1, 10, 1);
+    try v2.encodeGemvG1(&rec, 1, symbol, w, s, x, y, p, args1);
     try expect(!std.meta.eql(before.pipeline, rec.pipeline));
     try equal(@as(usize, 1), rec.dispatches);
 }
