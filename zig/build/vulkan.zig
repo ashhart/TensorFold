@@ -18,7 +18,7 @@ pub fn options(b: *std.Build) Options {
 
 /// Declared with or without -Dvulkan=true: the source-only host tests need no SDK, shader compiler or device.
 pub fn sourceTests(b: *std.Build, all: *std.Build.Step, optimize: std.builtin.Optimize, o: Options) void {
-    @import("qwen4_android.zig").steps(b, optimize, o.qwen4_ultra_shaders);
+    @import("qwen4_android.zig").steps(b, optimize, o);
     const loader = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/loader.zig"), .target = b.graph.host }) });
     const loader_step = b.step("test-vulkan-loader-host", "The Vulkan loader's file name on every target, without an SDK");
     loader_step.dependOn(&b.addRunArtifact(loader).step);
@@ -78,7 +78,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     };
     vulkan_stages.hostAdmission(&ctx);
     test_step.dependOn(ctx.host);
-    if (o.qwen4_ultra_shaders) |path| qwen4Standalone(b, target, optimize, ctx.vulkan, path);
+    if (o.qwen4_ultra_shaders != null or o.glslang != null) qwen4Standalone(b, target, optimize, ctx.vulkan, o);
     const tfq6_host = b.addTest(.{ .root_module = module(b, b.graph.host, .debug, o) });
     b.step("vulkan-tfq6-host-test", "Compile and test native Vulkan operator ABIs without shader or GPU dependencies").dependOn(&b.addRunArtifact(tfq6_host).step);
     const tfq6_probe = b.addExecutable(.{ .name = "tf-vulkan-tfq6-probe", .root_module = b.createModule(.{
@@ -436,50 +436,10 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return m;
 }
 
-fn qwen4Standalone(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, vulkan: *std.Build.Module, path: []const u8) void {
-    const assets = b.addWriteFiles();
-    const names = .{
-        "dense",            "hc_sum",     "hc_norm",     "hc_mix",         "hc_activation",     "hc_writeback",     "hc_swiglu",
-        "ple_gate",         "ple_conv",   "gdn_prepare", "gdn_recurrence", "gdn_output",        "qsa_prepare",      "qsa_pool",
-        "qsa_score",        "qsa_select", "qsa_parts",   "qsa_merge",      "tfq6_prepare_bf16", "tfq6_prepare_f32", "tfq6_project_bf16",
-        "tfq6_project_f32", "route",      "mix",         "expert_act",     "finite_logits",     "argreduce_chunk",  "argreduce_combine",
-        "ple_gate_shuffle",
-    };
-    var declarations: []const u8 = "";
-    inline for (names) |name| {
-        const file = name ++ ".spv";
-        _ = assets.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ path, file }) }, file);
-        declarations = b.fmt("{s}pub const {s} align(4) = @embedFile(\"{s}\").*;\n", .{ declarations, name, file });
-    }
-    const images = b.createModule(.{ .root_source_file = assets.add("qwen4_spirv.zig", declarations) });
-    const core = coreModule(b, target, optimize);
-    const qwen4 = b.createModule(.{
-        .root_source_file = b.path("zig/vulkan_qwen4_standalone.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "vulkan", .module = vulkan },
-            .{ .name = "qwen4_spirv", .module = images },
-            .{ .name = "core", .module = core },
-            .{ .name = "tokenizer", .module = core.import_table.get("tokenizer").? },
-            .{ .name = "hybrid_ngram", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target }) },
-            .{ .name = "hybrid_graph", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target }) },
-        },
-    });
-    const main = b.createModule(.{
-        .root_source_file = b.path("engines/vulkan_tf/src/qwen4_main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{.{ .name = "qwen4_ultra", .module = qwen4 }},
-    });
-    if (target.result.os.tag == .windows) {
-        main.linkSystemLibrary("kernel32", .{});
-        main.linkSystemLibrary("ws2_32", .{});
-    } else if (target.result.os.tag == .linux) {
-        main.linkSystemLibrary("dl", .{});
-    }
-    const executable = b.addExecutable(.{ .name = "vulkan_tf", .root_module = main });
+fn qwen4Standalone(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, vulkan: *std.Build.Module, o: Options) void {
+    const shaders = @import("qwen4_shaders.zig");
+    const images = shaders.module(b, o.qwen4_ultra_shaders, o.glslang);
+    shaders.tests(b, module(b, b.graph.host, .debug, o), images);
+    const executable = b.addExecutable(.{ .name = "vulkan_tf", .root_module = @import("standalone_vulkan.zig").module(b, target, optimize, vulkan, images) });
     b.step("vulkan-qwen4-standalone-build", "Build the standalone Vulkan executable with Qwen4 Ultra text generation").dependOn(&b.addInstallArtifact(executable, .{}).step);
 }
