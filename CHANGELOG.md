@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.4 CUDA (`glm_loop`): add looped middle-layer CUDA kernels, resume paths, and verification contracts (`#12422`).
+
 - Ling (CUDA): add DSpark MLA drafter, 2.5 bpw EXL3/FITQ2 MoE, vision M-RoPE, and structured grammar support.
 
 - windows: resolve explicit dynamic library paths via GetFullPathNameW and load sibling DLLs with LOAD_WITH_ALTERED_SEARCH_PATH while rejecting failed or oversized paths (#12679). Thanks to @kirakkk.
