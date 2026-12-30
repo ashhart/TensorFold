@@ -80,7 +80,7 @@ pub const Ernie = struct {
         return .{ .exact_width = @intCast(x.m.heads()), .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams, .window_costs = x.costs[0..x.timed] };
     }
 
-    /// Each window's ms by its rows after a prompt chunk on a throwaway stream (and the other rank's): the second run.
+    /// Each window's ms by its rows after a prompt chunk on a throwaway stream (and the other rank's).
     pub fn measure(x: *Ernie, io: std.Io) !void {
         const n = x.m.heads();
         const p = x.m.rows;
@@ -91,15 +91,28 @@ pub const Ernie = struct {
         defer x.close(&o.st, o.id);
         try x.tell(.{ .feed = .{ .id = o.id, .ids = ids[0..p] } });
         try x.m.feed(&o.st, ids[0..p]);
-        for (1..n + 1) |w| for (0..2) |run| {
-            const ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..w], false);
-            if (run == 1) x.costs[w - 1] = .{ .width = @intCast(w), .ms = ms };
-        };
+        var ms: [3][model.window_rows]f64 = undefined;
+        const windows: Windows = .{ .x = x, .io = io, .id = o.id, .st = &o.st, .p = p, .ids = ids[p..] };
+        try lanes.cost_rule.steadyWindows(windows, ms[0][0..n], ms[1][0..n], ms[2][0..n]);
+        for (x.costs[0..n], ms[0][0..n], 1..) |*c, m, w| c.* = .{ .width = @intCast(w), .ms = m };
         x.timed = n;
         if (x.halves) for (0..2) |_| {
             x.greedy_ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..1], true);
         };
     }
+
+    /// Entry `i` is a window of i + 1 rows (cost_rule's timer shape).
+    const Windows = struct {
+        x: *Ernie,
+        io: std.Io,
+        id: u64,
+        st: *model.Stream,
+        p: usize,
+        ids: []const u32,
+        pub fn time(w: Windows, i: usize) !f64 {
+            return w.x.timeWindow(w.io, w.id, w.st, w.p, w.ids[0 .. i + 1], false);
+        }
+    };
 
     /// A window's ms on a stream `p` positions long, then the stream back to them.
     fn timeWindow(x: *Ernie, io: std.Io, id: u64, st: *model.Stream, p: usize, ids: []const u32, greedy: bool) !f64 {
