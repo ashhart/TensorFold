@@ -1,4 +1,4 @@
-//! Full-tower CUDA vs HIP vision parity and Round-3/Round-4 arithmetic boundary witnesses.
+//! CPU model of CUDA vs HIP vision kernels/plan; live rocBLAS vs cuBLASLt runs in tf-muse-glimmer-vision-{hip,cuda}.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const VisionConfig = @import("vision_config.zig").VisionConfig;

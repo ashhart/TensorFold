@@ -60,12 +60,22 @@ fn refuse(a: std.mem.Allocator, problem: *[]const u8, comptime fmt: []const u8, 
     return error.Refused;
 }
 
+/// Tears down the vision tower only after proving the owning device context can be bound; otherwise retains it.
+pub fn releaseTower(ctx: *const hip.Context, tower: ?*vision.Tower) void {
+    const t = tower orelse return;
+    ctx.makeCurrent() catch |err| {
+        if (!@import("builtin").is_test) std.log.warn("muse_glimmer HIP release: context bind failed ({s}); retaining vision tower", .{@errorName(err)});
+        return;
+    };
+    t.deinit();
+}
+
 fn release(ptr: *anyopaque) void {
     const own: *Owned = @ptrCast(@alignCast(ptr));
     own.e.ctx.makeCurrent() catch {};
     if (own.draft) |d| d.deinit();
     own.h.deinit();
-    if (own.tower) |t| t.deinit();
+    releaseTower(&own.e.ctx, own.tower);
     if (own.taps) |t| t.deinit();
     own.e.deinit();
     own.gpa.free(own.startup);
