@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core config parsers: adopt shared config_fields helpers across gemma4, kolibri1, muse_spark, and qwen3_5 (#12684). Thanks to @lxman.
+
 - Serving pins: approve verified Inkling 2 Metal file hashes for #12340 and #12341 (#12699).
 
 - NemoChonk Metal: exclude named cache keys from anonymous idle prefix reuse and clear written cold-reclaim tails after eviction or cancellation (fixes #10742).
