@@ -1,4 +1,4 @@
-//! TF_GLM_KV_SPLIT and TF_GLM_KV_RANKS: read from the environment, in the fingerprint, and agreed by every rank.
+//! TF_GLM_KV_SPLIT, TF_GLM_KV_RANKS and TF_GLM_KV4: read from the environment, and agreed by every rank.
 const std = @import("std");
 const ranks = @import("cuda_ranks.zig");
 const Settings = ranks.Settings;
@@ -38,13 +38,16 @@ test "TF_GLM_KV_SPLIT: off by default, 0, off, 1 or on, refused otherwise by nam
     try std.testing.expectEqual(@as(usize, 1), m.rank);
 }
 
-test "TF_GLM_KV_RANKS: a rank alone with it is refused by its name" {
+test "TF_GLM_KV_RANKS and TF_GLM_KV4: a rank alone with it is refused by its name" {
     const env = struct {
         fn off(_: [:0]const u8) ?[]const u8 {
             return null;
         }
         fn kv_ranks(name: [:0]const u8) ?[]const u8 {
             return if (std.mem.eql(u8, name, "TF_GLM_KV_RANKS")) "1" else null;
+        }
+        fn kvt(name: [:0]const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_GLM_KV4")) "tfq4.5" else null;
         }
     };
     const odd = struct {
@@ -59,5 +62,6 @@ test "TF_GLM_KV_RANKS: a rank alone with it is refused by its name" {
         }
     }.field;
     try std.testing.expectEqualStrings("kv_ranks", try odd(&env.kv_ranks));
+    try std.testing.expectEqualStrings("kvt", try odd(&env.kvt));
     try std.testing.expectEqual(@as(usize, 360), @sizeOf(Fingerprint)); // as before: an older build sends as much, and its layout is refused
 }

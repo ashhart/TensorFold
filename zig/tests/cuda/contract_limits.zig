@@ -60,6 +60,14 @@ const glm_kv_ranks_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_glm_kv_ranks").*;
 };
 
+const glm_kvt_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_glm_kvt").*;
+};
+
+const glm_kvt_read_image = struct {
+    pub const bytes align(16) = @embedFile("fatbin_glm_kvt_read").*;
+};
+
 const nc_exl3_dense_image = struct {
     pub const bytes align(16) = @embedFile("fatbin_nc_exl3_dense").*;
 };
@@ -113,6 +121,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "ling_glue")) return &ling_glue_image.bytes;
     if (std.mem.eql(u8, name, "ling_act")) return &ling_act_image.bytes;
     if (std.mem.eql(u8, name, "glm_kv_ranks")) return &glm_kv_ranks_image.bytes;
+    if (std.mem.eql(u8, name, "glm_kvt")) return &glm_kvt_image.bytes;
+    if (std.mem.eql(u8, name, "glm_kvt_read")) return &glm_kvt_read_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_dense")) return &nc_exl3_dense_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_dec")) return &nc_exl3_moe_dec_image.bytes;
     if (std.mem.eql(u8, name, "nc_exl3_moe_prefill")) return &nc_exl3_moe_prefill_image.bytes;

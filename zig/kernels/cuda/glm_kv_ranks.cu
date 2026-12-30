@@ -1,4 +1,5 @@
-// TF_GLM_KV_RANKS: latent rows p >= head on rank (p - head) % world, and the rows a window's lists name.
+// TF_GLM_KV_RANKS: latent rows p >= head on rank (p - head) % world, index keys on p % world, and the picks among them.
+#include <math.h>
 #include <stdint.h>
 #include "glm_pdl.cuh"
 
@@ -7,6 +8,7 @@ namespace {
 constexpr int RANKS = 4;       // the most ranks a call serves
 constexpr int SPAN = 512;      // tf_glm_kvr_count's threads
 constexpr int PACKED = 16;     // words of bits a block of tf_glm_kvr_pack takes
+constexpr int JOINED = 8;      // blocks a row of tf_glm_kvr_join
 
 // The bits of a word whose first is position `first` (from the head) that are rank k's.
 __device__ __forceinline__ uint32_t own_bits(int64_t first, int k, int world) {
@@ -14,6 +16,9 @@ __device__ __forceinline__ uint32_t own_bits(int64_t first, int k, int world) {
   for (int b = (int)((k - first % world + world) % world); b < 32; b += world) m |= 1u << b;
   return m;
 }
+
+// Of positions [0, n), how many are rank k's where the ranks take turns from the first on.
+__device__ __forceinline__ int64_t owned(int64_t n, int k, int world) { return (n + world - 1 - k) / world; }
 
 }  // namespace
 
@@ -115,4 +120,53 @@ extern "C" __global__ void tf_glm_kvr_map(const int* __restrict__ tokens, const 
     }
     out[row + i] = at;
   }
+}
+
+// -inf over the keys a row does not see yet, some never written: a rank's score tiles count one more a row than row 0.
+extern "C" __global__ void tf_glm_kvr_hide(float* scores, const int* pos, int r0, int64_t np, int rank, int world) {
+  glm_pdl::enter();
+  const int64_t r = blockIdx.x, n = (int64_t)*pos + r0 + 1, counted = owned(n, rank, world) + r, end = counted < np ? counted : np;
+  for (int64_t i = owned(n + r, rank, world) + threadIdx.x; i < end; i += blockDim.x) scores[r * np + i] = -INFINITY;
+}
+
+// A rank's picks [rows][K] among its own keys, ascending, as (position, score bits).
+extern "C" __global__ void tf_glm_kvr_send(const float* __restrict__ scores, const int64_t* __restrict__ picks, int2* __restrict__ out,
+                                           int64_t np, int K, int rank, int world) {
+  glm_pdl::enter();
+  const int64_t r = blockIdx.x;
+  for (int i = threadIdx.x; i < K; i += blockDim.x) {
+    const int64_t at = picks[r * K + i];
+    out[r * K + i] = make_int2((int)(at * world + rank), __float_as_int(scores[r * np + at]));
+  }
+}
+
+// The ranks' picks [world][rows][K], each ascending, as one ascending list a row: scores, and `names`, their positions.
+extern "C" __global__ void tf_glm_kvr_join(const int2* __restrict__ in, float* __restrict__ scores, int* __restrict__ names, int rows,
+                                           int K, int world) {
+  glm_pdl::enter();
+  const int64_t r = blockIdx.x / JOINED;
+  for (int i = blockIdx.x % JOINED * blockDim.x + threadIdx.x; i < world * K; i += JOINED * blockDim.x) {
+    const int k = i / K;
+    const int2 x = in[((int64_t)k * rows + r) * K + i % K];
+    int64_t at = r * world * K + i % K;
+    for (int o = 0; o < world; ++o) {  // and the other ranks' before it: a position is one rank's
+      const int2* row = in + ((int64_t)o * rows + r) * K;
+      int lo = 0, hi = o == k ? 0 : K;
+      while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (row[mid].x < x.x) lo = mid + 1;
+        else hi = mid;
+      }
+      at += lo;
+    }
+    scores[at] = __int_as_float(x.y);
+    names[at] = x.x;
+  }
+}
+
+// Picks [rows][K] of places in joined lists of n as the positions there.
+extern "C" __global__ void tf_glm_kvr_name(int64_t* __restrict__ picks, const int* __restrict__ names, int K, int n) {
+  glm_pdl::enter();
+  const int64_t r = blockIdx.x;
+  for (int i = threadIdx.x; i < K; i += blockDim.x) picks[r * K + i] = names[r * n + picks[r * K + i]];
 }

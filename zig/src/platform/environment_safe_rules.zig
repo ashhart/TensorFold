@@ -158,6 +158,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards DSA output columns: Flash's BF16 or MXFP8 q_a|kv_a and BF16 indexer.qb over exactly two tiled ranks, full GLM's q_a|kv_a over exactly three; unset or blank keeps replicated weights)" },
     .{ .name = "TF_GLM_KV_RANKS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 puts one sequence's latent rows over full GLM's ranks; unset or blank keeps them on every rank)" },
+    .{ .name = "TF_GLM_KV4", .scope = .glm, .kind = .word, .words = &.{ "0", "tfq4.5" }, .forms = "0 or tfq4.5 (tfq4.5 stores full GLM's latent cache rows over the ranks in 4.5 bits a value; unset or blank keeps bf16)" },
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },

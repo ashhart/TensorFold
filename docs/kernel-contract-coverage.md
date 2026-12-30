@@ -342,6 +342,15 @@ CUDA also checks `TF_GLM_KV_RANKS`' kernels (`tf_glm_kvr_*` in `glm_kv_ranks.cu`
 three ranks: a window's rows into a rank's cache, a bit for each position the lists name, each rank's marked rows ahead
 of each word, a rank's marked rows in order, and the lists as gathered rows, for a window and for a prompt chunk. Every
 byte equals the host's replay (six controls, one a case: another rank's rows, a missed mark, or one row early or late).
+CUDA also checks `TF_GLM_KV4`'s kernels, each with a planted control. In `glm_kvt.cu` and `glm_kvt_read.cu`
+(`tf_glm_kvt_*`, launched by `cuda_kvt.zig` and `cuda_kvt_ranks.zig`), against float64: the Hadamard turns of latent rows,
+weights and roped index queries, a row's rms and tiles, and the scale fitted to its codes. Attention over stored rows (16 and
+24 heads a block, and lists of 64 BF16 rows at most, each with BF16 and FP32 softmax weights) and the index scores over int8
+keys give the BF16 kernels' bits over the values the rows read back as, and their sums are held to float64's. TFQ's turbo
+search, the int8 codes of roped and index keys, the woven rows, the keys split at the reach and the second cycle's window
+are the host's replay byte for byte; the search and the index keys are also replayed with FP16 and BF16 sums, which give
+other bytes. A row or key with a NaN or an infinity reads back as NaN. In `glm_kv_ranks.cu`, for index keys over three
+ranks: the keys a row does not see yet, each rank's picks, the picks joined and named, and rows of either size stored.
 
 Ornith-1.5-122B's routed block on Metal registers the experts' decode rows with the shared expert as an extra matrix
 (`q27_rows_extra`, 4 and 8 bits), the router's softmax and top-k with renormalized bf16 weights (`q27_route`: picks

@@ -149,6 +149,7 @@ pub const Engine = struct {
         };
         var c = try @import("config_dsa.zig").of(gpa, text);
         try @import("cuda_kv_ranks.zig").admit(&c, o.settings);
+        try @import("cuda_kvt.zig").admit(&c, o.settings);
         const is_tfq6 = !is_tfq3 and @import("cuda_tfq6.zig").has(gpa, io, checkpoint, &c);
         c.oproj = try @import("cuda_oproj.zig").wanted(io, checkpoint, &c, is_tfq6);
         if (c.oproj) std.log.info("glm: every layer's o_proj from its TFQ v6 shard, 6 bits", .{});
@@ -190,6 +191,7 @@ pub const Engine = struct {
         errdefer m.deinit();
         if (c.oproj) try @import("cuda_oproj.zig").reserve(&m.tfq6.?, share.mla.len() * c.v_dim, c.hidden);
         if (c.kv_ranks) m.kv_ranks = try @import("cuda_kv_ranks.zig").Kernels.load(d, o.settings.kv_ranks_poison);
+        if (c.kvt) m.kvt = try @import("cuda_kvt.zig").Kernels.load(d);
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
         const joint_experts = pair and o.settings.pair_experts;
@@ -218,6 +220,7 @@ pub const Engine = struct {
             gpa.free(e.packs.ptrs);
             gpa.free(e.packs.bits);
         }
+        if (e.m.kvt) |*x| try x.turnWeights(stream, &e.w);
         e.m.mm.prompt_fixed_k = o.settings.prompt_fixed_k;
         e.m.tiled = o.settings.tiled;
         if (o.settings.tiled) e.m.packs = &e.packs;

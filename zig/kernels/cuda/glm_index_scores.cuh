@@ -37,15 +37,21 @@ __device__ __forceinline__ int64_t key_at(const int* pt, int64_t page_elems, int
 // Logical 16-byte chunk u of key row `row` (0..63) in the tile: the 16-row groups' layout of tf_glm_scores.
 __device__ __forceinline__ int tile_at(int row, int u) { return row * D + ((u ^ (row & 7)) << 3); }
 
+// The key cache the tiles read: bf16 rows, copied as they are. glm_kvt_read.cu's keys bring stage, widen and scale.
+struct Bf16Keys {
+  static constexpr bool packed = false;
+  static constexpr int extra = 0;  // bf16 values a tile holds past its keys
+};
+
 }  // namespace glm_index
 
 // tf_glm_scores bit for bit, 8 rows (a warp each) sharing each 64-pool key tile; grid (cdiv(rows, 8), cdiv(nb, loop)).
-template <bool keep_nan>
+template <bool keep_nan, class Keys = glm_index::Bf16Keys>
 __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
                         int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
   using namespace glm_index;
-  __shared__ __align__(16) __nv_bfloat16 tile[2][BP * D];  // two key tiles
+  __shared__ __align__(16) __nv_bfloat16 tile[2][BP * D + Keys::extra];  // two key tiles
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, g = lane >> 2, q = lane & 3;
   const int64_t r = (int64_t)blockIdx.x * RB + warp, P = pos[0];
   const bool live = r < rows;
@@ -74,7 +80,8 @@ __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi
   }
   // The CTA's 256 threads copy tile pb's keys (pools past the CTA's visible ones read as 0).
   auto stage = [&](int buf, int64_t pb) {
-    for (int idx = threadIdx.x; idx < BP * (D / 8); idx += RB * 32) {
+    if constexpr (Keys::packed) Keys::stage(tile[0], pk, buf, pb, nmax);
+    for (int idx = threadIdx.x; !Keys::packed && idx < BP * (D / 8); idx += RB * 32) {
       const int row = idx / (D / 8), u = idx % (D / 8);
       const int64_t p = pb * BP + row;
       const bool ok = p < nmax;
@@ -92,6 +99,10 @@ __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi
     __syncthreads();  // tile j is in, and every warp is done with tile j - 1
     if (any(j + 1)) stage((j + 1) & 1, pb + 1);
     cp_commit();
+    if constexpr (Keys::packed) {  // the stored rows of tile j as bf16
+      Keys::widen(tile[0], j & 1);
+      __syncthreads();
+    }
     if (!live) continue;
     if (p0 >= npool) {  // the row sees none of these pools: -inf
       for (int e = lane; e < BP; e += 32)
@@ -100,7 +111,7 @@ __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi
     }
     for (int gi = 0; gi < BP / 16; ++gi) {
       float acc[2][2][4] = {};
-      const __nv_bfloat16* keys = tile[j & 1] + gi * 16 * D;
+      const __nv_bfloat16* keys = tile[Keys::packed ? 0 : j & 1] + gi * 16 * D;
 #pragma unroll
       for (int kq = 0; kq < KQ; ++kq) {
         uint32_t b[4];
@@ -110,6 +121,10 @@ __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi
       }
       for (int nt = 0; nt < 2; ++nt)
         for (int e = 0; e < 2; ++e) {
+          if constexpr (Keys::packed) {  // a key's scale is a power of two: the sums are those of its scaled values
+            const float s = Keys::scale(tile[0], j & 1, gi * 16 + nt * 8 + q * 2 + e);
+            for (int i = 0; i < 4; ++i) acc[i >> 1][nt][e + 2 * (i & 1)] = __fmul_rn(acc[i >> 1][nt][e + 2 * (i & 1)], s);
+          }
           float v0 = __fmul_rn(acc[0][nt][e], scale), v1 = __fmul_rn(acc[0][nt][e + 2], scale);
           float v2 = __fmul_rn(acc[1][nt][e], scale), v3 = __fmul_rn(acc[1][nt][e + 2], scale);
           v0 = (keep_nan && isnan(v0)) ? v0 : fmaxf(v0, 0.0f);
@@ -128,6 +143,7 @@ __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi
   }
 }
 
+#ifndef GLM_INDEX_BODY  // glm_kvt_read.cu takes the body alone
 extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
     tf_glm_index_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
@@ -143,3 +159,4 @@ extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
   glm_pdl::enter();
   tf_glm_index_scores_body<true>(qi, wts, w_stride, pk, out, pos, rows, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }
+#endif

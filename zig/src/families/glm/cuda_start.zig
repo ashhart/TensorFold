@@ -14,7 +14,7 @@ fn resolved(p: anytype, text: ?[]const u8, initial: anytype, args: anytype, comp
     var settings = initial;
     settings.pages = try paging(text, p.world, settings.kv8);
     settings.kv_split = try splitting(settings.kv_split, p.world, settings.pages, settings.kv_host != 0);
-    report(args, Report{ .text = text, .rank = p.rank, .world = p.world, .kv8 = settings.kv8, .pages = settings.pages });
+    report(args, Report{ .text = text, .rank = p.rank, .world = p.world, .kv8 = settings.kv8, .kvt = settings.kvt, .pages = settings.pages });
     return after(args, settings);
 }
 
@@ -28,6 +28,7 @@ pub const Report = struct {
     rank: usize,
     world: usize,
     kv8: bool,
+    kvt: bool = false,
     pages: bool,
 
     pub fn format(r: Report, writer: *std.Io.Writer) !void {
@@ -39,7 +40,7 @@ pub const Report = struct {
             if (r.text == null) "default" else "env",
             r.rank,
             r.world,
-            if (r.kv8) "fp8" else "bf16",
+            if (r.kv8) "fp8" else if (r.kvt) "tfq4.5" else "bf16",
         });
     }
 };
@@ -84,6 +85,8 @@ pub fn explain(err: anyerror) ?[]const u8 {
         error.KvRanksAlone => "TF_GLM_KV_RANKS needs TF_KV_PAGES=0, TF_GLM_PROMPT_PAIR=0 and --prompt-cache-gib 0, and no --kv-cache fp8, TF_GLM_KV_SPLIT, TF_GLM_KV_HOST or TF_GLM_GRAPHS",
         error.KvRanksOneStream => "TF_GLM_KV_RANKS serves one stream for now: leave --parallel out, or give --parallel 1",
         error.KvRanksLists, error.KvRanksTooFar => "TF_GLM_KV_RANKS lost track of a window's rows: unset it, and report this",
+        error.KvtNeedsFullGlm => "TF_GLM_KV4 stores full GLM's latent rows (512 values and 64 roped ones, an index key a row): unset it for other models",
+        error.KvtNeedsRanks => "TF_GLM_KV4=tfq4.5 stores rows over the ranks: set TF_GLM_KV_RANKS=1 too",
         error.KvRanksKeepNoStates => "TF_GLM_KV_RANKS keeps no prompt states yet: serve with --prompt-cache-gib 0",
         error.ResidueMismatch => "a rank was sent a KV page of another owner's class (a bug: the ranks' books disagree)",
         error.BadClasses => "the KV pages do not split into the owner classes (a multiple of the ranks, at most 16)",

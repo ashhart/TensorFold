@@ -27,8 +27,11 @@ pub fn glmCudaShared(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     m.addImport("glm_dsa_config", dsa_config);
     // GLM-5.4's looped MLA image (cuda_loop_kernels.zig), outside the pinned cuda/kernels.zig
     m.addImport("kernel_options", cuda.import_table.get("kernel_options").?);
-    if (cuda.import_table.get("fatbin_glm_loop_mla")) |img| m.addImport("fatbin_glm_loop_mla", img) else m.addAnonymousImport("fatbin_glm_loop_mla", .{ .root_source_file = b.addWriteFiles().add("glm_loop_mla.fatbin", "") });
-    if (cuda.import_table.get("fatbin_glm_kv_ranks")) |img| m.addImport("fatbin_glm_kv_ranks", img) else m.addAnonymousImport("fatbin_glm_kv_ranks", .{ .root_source_file = b.addWriteFiles().add("glm_kv_ranks.fatbin", "") });
+    // and full GLM's cache rows over its ranks (cuda_kv_ranks.zig), in fewer bits (cuda_kvt.zig)
+    for ([_][]const u8{ "glm_loop_mla", "glm_kv_ranks", "glm_kvt", "glm_kvt_read" }) |n| {
+        const name = b.fmt("fatbin_{s}", .{n});
+        if (cuda.import_table.get(name)) |img| m.addImport(name, img) else m.addAnonymousImport(name, .{ .root_source_file = b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    }
     return m;
 }
 

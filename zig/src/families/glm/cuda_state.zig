@@ -30,6 +30,7 @@ pub const solo_rows = index_ring;
 const b16Shapes = @import("cuda_state_shapes.zig").b16Shapes;
 const loop_mod = @import("cuda_loop.zig");
 const kv_ranks = @import("cuda_kv_ranks.zig");
+const key_ranks = @import("cuda_key_ranks.zig");
 const Arena = @import("cuda_state_arena.zig").Arena;
 const arena = @import("cuda_state_arena.zig").arena;
 /// Rows a KV page holds: one dense latent chunk (latent.chunk), and the keys of its 128 pools.
@@ -106,10 +107,11 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
     const lc_bytes = try latent.cacheBytes(capacity, c.latentRow(), kv8);
     const shape = shapeOf(w);
     const part = if (c.kv_ranks) kv_ranks.localRows(capacity, s.world) * kv_ranks.rowBytes(c) else lc_bytes; // the MTP layer's stay whole
+    const held = key_ranks.held(c, capacity, s.world);
     for (0..nd + 1) |j| { // a shared layer's cache: its latent rows alone
         const keep: usize = @intFromBool(j < nd or head);
         const k: usize = @intFromBool(shape.pooled(j)) * keep;
-        try sizes.appendSlice(gpa, &.{ rows * keep * (if (j < nd) part else lc_bytes), k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * pk_rows * c.i_dim * 2 });
+        try sizes.appendSlice(gpa, &.{ rows * keep * (if (j < nd) part else lc_bytes), k * ring_rows * c.i_dim * 2, k * ring_rows * c.i_dim * 2, k * rows * (if (j < nd) held[1] else pk_rows * c.i_dim * 2) });
     }
     try sizes.append(gpa, loop_mod.Keys.bytes(c, w.layers.len)); // GLM-5.4's second keys, apart from the words after them that a kept state copies whole
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
@@ -240,6 +242,7 @@ pub const Buffers = struct {
         const partial_rows = partialRows(row, width, rows, prefill, seg, capacity, mla_ovn.fuse_rows);
         const np_max = capacity / c.kpool;
         const sel = selectLs(rows, prefill, seg, np_max);
+        const own_picks = prefill and c.kvt; // its scores are a rank's keys', and a row's over the MTP layer's
         var mm: usize = 4;
         // windows under rows_from rows keep their K slices apart (a prompt's tail chunk on the prefill buffers too)
         for (b16Shapes(w)) |sh_| mm = @max(mm, b16.partBytes(@min(rows, b16.rows_from - 1), sh_[0], sh_[1]));
@@ -263,7 +266,7 @@ pub const Buffers = struct {
             rows * c.i_heads * c.i_dim * 2,   partial_rows * HL * lw * 4, partial_rows * HL * 4,
             partial_rows * HL * 4,
             4, // dummy
-            @min(seg, sparse.select_rows) * np_max * 4,
+            if (own_picks) key_ranks.scoreBytes(seg, capacity, s.world) else @min(seg, sparse.select_rows) * np_max * 4,
             sel.bytes, // ls: the list rows, and on a decode's buffers its select's bit words
             rows * sparse.select_list * 4,
             (if (prefill) rows + s.world else rows) * (c.i_topk / c.kpool) * 8, // pools; a split's equal blocks end at most world - 1 rows past them
@@ -328,7 +331,7 @@ pub const Buffers = struct {
                 .qi = p[30],
                 .partials = .{ .po = p[31], .pm = p[32], .pl = p[33] },
                 .dummy = p[34],
-                .select = .{ .scores = p[35], .ls = p[36], .li = p[37], .pools = p[38], .at = p[39], .bits_rows = sel.bits_rows },
+                .select = .{ .scores = p[35], .ls = p[36], .li = p[37], .pools = p[38], .at = p[39], .bits_rows = sel.bits_rows, .most = @intFromBool(own_picks) },
                 .tokens = p[40],
                 .counts = p[41],
                 .mm_part = p[42],
@@ -466,7 +469,7 @@ pub const State = struct {
         const caches = try gpa.alloc(dsa_block.Caches, nd);
         errdefer gpa.free(caches);
         const shape = shapeOf(w);
-        for (caches, 0..) |*x, j| x.* = .{ .lc = p[8 + 4 * j], .ls = if (kv8) p[8 + 4 * j] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * j], .ig = p[10 + 4 * j], .pk = p[11 + 4 * j], .pk_rows = if (shape.pooled(j)) pk_rows else 0 };
+        for (caches, 0..) |*x, j| x.* = .{ .lc = p[8 + 4 * j], .ls = if (kv8) p[8 + 4 * j] + capacity * c.latentRow() else 0, .ik = p[9 + 4 * j], .ig = p[10 + 4 * j], .pk = p[11 + 4 * j], .pk_rows = if (shape.pooled(j)) key_ranks.held(c, capacity, s.world)[0] else 0 };
         const rings = try gpa.alloc(u64, 2 * (nd + 1));
         for (0..nd + 1) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
         const ring_rows = @min(capacity, shapeOf(w).keys);

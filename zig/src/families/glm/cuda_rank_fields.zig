@@ -13,6 +13,7 @@ pub const Field = enum {
     tiled,
     dsa_columns,
     kv_ranks,
+    kvt,
     split,
     kda_wide,
     kda_pad,

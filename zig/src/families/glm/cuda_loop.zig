@@ -226,8 +226,10 @@ fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: 
     const own: dsa_block.Caches = .{ .lc = set -% keys.base * keys.row, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
     try dsa_block.writeLatent(k.set, stream, l, own, s, .{}, st.pos_dev, rows);
     try dsa_block.ropeQueries(k.set, stream, l, s, rows, st.pos_dev);
-    try keyLists(k, stream, r, j, rows);
-    try attend(k.set, stream, s, first, c.keyWidth() + c.loop.window, rows, l.heads, l.row(), l.scale());
+    if (c.kvt) try @import("cuda_kvt_ranks.zig").second(k, stream, l, first, own.lc, try listsOf(r, j, rows), s, rows) else {
+        try keyLists(k, stream, r, j, rows);
+        try attend(k.set, stream, s, first, c.keyWidth() + c.loop.window, rows, l.heads, l.row(), l.scale());
+    }
     try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
 }
 
@@ -242,6 +244,16 @@ pub fn attend(set: glue.Set, stream: cuda.Stream, s: dsa_block.Scratch, first: u
 
 /// Looped layer `j`'s second cycle's key lists for the pass's rows into the scratch's token lists (tf_glm_loop_tokens).
 pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, rows: usize) !void {
+    var lists = try listsOf(r, j, rows);
+    if (k.ranks) |*u| if (lists.picks != 0) { // the first cycle's picks, in their order, where its rows were gathered
+        try u.gather(stream, r.st.caches[j].lc, lists.picks, lists.picked, rows, lists.w, false);
+        lists.picks = u.room.mapped;
+    };
+    try lists.write(k.ops, stream, rows);
+}
+
+/// That launch: the first cycle's picks as it left them, and the second key set in rows from the first's.
+fn listsOf(r: fw.Rank, j: u32, rows: usize) !Lists {
     const c = &r.w.config;
     const st = r.st;
     const s = r.b.dsa;
@@ -249,16 +261,10 @@ pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, r
     const first = st.caches[j].lc;
     const keys = &st.loop.?;
     const set = try keys.at(j - c.loop.prelude, first);
-    const w = c.keyWidth();
     // without a chosen list the first cycle attended every key
     const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, st.pos, rows);
     const shift = @divExact(try Keys.apart(set, first), @as(i64, @intCast(keys.row))) - @as(i64, @intCast(keys.base));
-    var lists: Lists = .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = w, .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
-    if (k.ranks) |*u| if (chosen) { // the first cycle's picks, in their order, where its rows were gathered
-        try u.gather(stream, first, lists.picks, lists.picked, rows, w, false);
-        lists.picks = u.room.mapped;
-    };
-    try lists.write(k.ops, stream, rows);
+    return .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = c.keyWidth(), .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
 }
 
 /// One launch of the second cycle's key lists: `picks` and `picked` are zero where the first cycle attended every key.

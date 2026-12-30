@@ -9,7 +9,7 @@ fn recordReport(args: Args, selection: startup.Report) void {
     w.reports += 1;
 }
 
-const Settings = struct { kv8: bool, pages: bool = false, marker: u32 = 37, kv_split: bool = false, kv_host: u8 = 0 };
+const Settings = struct { kv8: bool, kvt: bool = false, pages: bool = false, marker: u32 = 37, kv_split: bool = false, kv_host: u8 = 0 };
 const Place = struct { rank: usize, world: usize = 2 };
 const World = struct {
     connected: [2]bool = @splat(false),
@@ -173,6 +173,8 @@ test "GLM startup: reports use the passed selection and never echo arbitrary env
     const report: startup.Report = .{ .text = &raw, .rank = 15, .world = 16, .kv8 = false, .pages = false };
     const line = try std.fmt.bufPrint(&buffer, "{f}", .{report});
     try std.testing.expectEqualStrings("window per stream; TF_KV_PAGES=on (env); rank 15 of 16; cache bf16", line);
+    const stored = try std.fmt.bufPrint(&buffer, "{f}", .{startup.Report{ .text = "0", .rank = 2, .world = 3, .kv8 = false, .kvt = true, .pages = false }});
+    try std.testing.expectEqualStrings("window per stream; TF_KV_PAGES=off (env); rank 2 of 3; cache tfq4.5", stored);
 }
 
 fn runSplit(w: *World, rank: usize, world: usize, text: ?[]const u8, kv8: bool, host: u8) !void {

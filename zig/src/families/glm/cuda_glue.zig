@@ -56,6 +56,8 @@ pub const Set = struct {
     tfq5: ?*const cuda.tfq5.Kernels = null,
     tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
     tfq6: ?*const cuda.tfq6.Kernels = null, // cuda_oproj.zig's
+    /// TF_GLM_KV4's kernels, which a turned layer's latent rows go through.
+    kvt: ?*const @import("cuda_kvt.zig").Kernels = null,
 };
 
 /// A hidden-size norm's weight: bf16, or float32 (FP4-Local's) read as float32 by the _f32w kernels.

@@ -5,6 +5,7 @@ const tp = @import("tp");
 const dsa_block = @import("cuda_dsa_block.zig");
 const fw = @import("cuda_forward.zig");
 const glue = @import("cuda_glue.zig");
+const kvt_ranks = @import("cuda_kvt_ranks.zig");
 const config = @import("config.zig");
 const Config = config.Config;
 
@@ -58,9 +59,9 @@ pub fn localRows(capacity: usize, world: usize) usize {
     return if (capacity <= head) capacity else head + perRank(capacity, world);
 }
 
-/// Bytes of one latent row: bf16 values.
+/// Bytes of one latent row as stored: bf16 values, or TF_GLM_KV4's.
 pub fn rowBytes(c: *const Config) usize {
-    return @as(usize, c.latentRow()) * 2;
+    return if (c.kvt) config.kvt_row_bytes else @as(usize, c.latentRow()) * 2;
 }
 
 /// The most rows of positions [head, n) one rank owns: what each sends, a later rank perhaps one short of it.
@@ -75,14 +76,20 @@ pub const Kernels = struct {
     count: cuda.Function,
     pack: cuda.Function,
     map: cuda.Function,
+    hide: cuda.Function, // the index keys' (cuda_key_ranks.zig)
+    send: cuda.Function,
+    join: cuda.Function,
+    name: cuda.Function,
     poison: bool, // the checks': NaN bytes under every gather
 
     pub fn load(d: *const cuda.Driver, poison: bool) !Kernels {
         if (image.len == 0) return error.BuiltWithoutKernels;
         var mod = try cuda.Module.load(d, image);
         errdefer mod.unload();
-        var k: Kernels = .{ .mod = mod, .store = undefined, .mark = undefined, .count = undefined, .pack = undefined, .map = undefined, .poison = poison };
-        inline for (.{ "store", "mark", "count", "pack", "map" }) |name| @field(k, name) = try mod.function("tf_glm_kvr_" ++ name);
+        var k: Kernels = undefined;
+        k.mod = mod;
+        k.poison = poison;
+        inline for (.{ "store", "mark", "count", "pack", "map", "hide", "send", "join", "name" }) |name| @field(k, name) = try mod.function("tf_glm_kvr_" ++ name);
         return k;
     }
 
@@ -152,6 +159,7 @@ pub const Room = struct {
     mapped: u64, // i32 [rows][head]
     win: u64, // [1 + looped layers][rows][row]: a looped layer's rows stay for its second cycle
     rows: usize,
+    kvt: ?kvt_ranks.Room = null, // TF_GLM_KV4's
     picks: ?Picks = null, // a decode's: it gathers the rows its lists name; a prompt chunk every row before it
 
     pub fn init(d: *const cuda.Driver, c: *const Config, rows: usize, prefill: bool, capacity: usize, world: usize) !?Room {
@@ -163,16 +171,18 @@ pub const Room = struct {
         errdefer if (picks) |*p| p.free();
         var bank: cuda.DeviceBuffer = if (prefill) try .alloc(d, (world * (perRank(capacity, world) + 1) + rows + 1) * row) else .{ .d = d, .ptr = 0, .len = 0, .borrowed = true };
         errdefer bank.free();
-        return .{ .buf = buf, .bank = bank, .mapped = buf.ptr, .win = buf.ptr + rows * head * 4, .rows = rows, .picks = picks };
+        return .{ .kvt = try kvt_ranks.Room.init(d, c, rows, prefill, capacity, world), .buf = buf, .bank = bank, .mapped = buf.ptr, .win = buf.ptr + rows * head * 4, .rows = rows, .picks = picks };
     }
 
     /// The prompt buffers' bank for a decode's windows: one stream runs both, a pass at a time.
     pub fn lend(from: *const Room, to: *Room) void {
         to.bank = .{ .d = from.bank.d, .ptr = from.bank.ptr, .len = from.bank.len, .borrowed = true };
+        if (from.kvt) |*x| x.lend(&to.kvt.?);
     }
 
     pub fn free(r: *Room) void {
         if (r.picks) |*p| p.free();
+        if (r.kvt) |*x| x.free();
         r.buf.free();
         r.bank.free();
     }
@@ -206,11 +216,13 @@ pub const Use = struct {
     run: usize, // layers from this one on that attend its list in this cycle
     looped: bool,
     caches: [most_ranks][]const dsa_block.Caches = @splat(&.{}), // a rank's, by layer: this process's own, or in one process every rank's
+    pk: [most_ranks]u64 = @splat(0), // TF_GLM_KV4: its layer's index keys, of the same ranks
     from: union(enum) { nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?tp.Collective }, local },
 
     /// The window's latent rows as stored: kept whole here, and the head's and this rank's own into its cache.
     pub fn write(u: *const Use, set: glue.Set, stream: cuda.Stream, l: dsa_block.Layer, c: dsa_block.Caches, s: dsa_block.Scratch, pos: u64, rows: usize) !void {
         if (rows > u.room.rows or l.dense_limit > head) return error.BadWindow;
+        if (u.room.kvt != null) return kvt_ranks.write(u, set, stream, l, c, s, pos, rows);
         const kept: dsa_block.Caches = .{ .lc = u.win -% u.at *% u.row, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
         try dsa_block.writeLatent(set, stream, l, kept, s, .{}, pos, rows);
         try launch(u.k.store, stream, rows, 64, .{ u.win, c.lc, pos, cint(u.row / 4), cint(u.rank), cint(u.world), cint(head) });
@@ -319,7 +331,7 @@ pub fn launch(f: cuda.Function, stream: cuda.Stream, blocks: usize, threads: usi
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(blocks) }, .block = .{ .x = @intCast(threads) } }, stream, &a);
 }
 
-fn copy(stream: cuda.Stream, to: u64, from: u64, bytes: usize) !void {
+pub fn copy(stream: cuda.Stream, to: u64, from: u64, bytes: usize) !void {
     if (bytes == 0) return;
     try stream.d.check(stream.d.api.cuMemcpyDtoDAsync_v2(to, from, bytes, stream.handle), "cuMemcpyDtoDAsync");
 }
@@ -340,11 +352,15 @@ pub fn of(f: *const fw.Forward, r: fw.Rank, j: usize) !?Use {
         .nccl => |x| {
             u.from = .{ .nccl = .{ .lib = x.lib, .comm = x.comm, .collective = x.collective } };
             u.caches[share.rank] = r.st.caches;
+            if (c.kvt) u.pk[share.rank] = r.st.caches[j].pk;
         },
         .local => {
             u.from = .local;
             if (f.ranks.len != share.world) return error.KvRanksOneStream;
-            for (f.ranks) |o| u.caches[o.w.share.rank] = o.st.caches;
+            for (f.ranks) |o| {
+                u.caches[o.w.share.rank] = o.st.caches;
+                if (c.kvt) u.pk[o.w.share.rank] = o.st.caches[j].pk;
+            }
         },
     }
     return u;
@@ -394,7 +410,7 @@ test "GLM KV thirds: every position lies on one rank past the head, packed, and 
 }
 
 test "GLM KV thirds: the bank starts whole rows from any cache, either side, within a row of its own first" {
-    for ([_]usize{1152}) |row| for ([_]u64{ 0x100, 0x500100, 0x6ffff00, 0x8000000, 0x9000100 }) |lc| {
+    for ([_]usize{ 1152, config.kvt_row_bytes }) |row| for ([_]u64{ 0x100, 0x500100, 0x6ffff00, 0x8000000, 0x9000100 }) |lc| {
         const to, const shift = beside(0x7000000, lc, row);
         try t.expect(to >= 0x7000000 and to < 0x7000000 + row);
         try t.expectEqual(@as(i64, @intCast(to)), @as(i64, @intCast(lc)) + shift * @as(i64, @intCast(row)));

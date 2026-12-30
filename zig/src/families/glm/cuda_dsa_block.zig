@@ -8,6 +8,8 @@ const glue = @import("cuda_glue.zig");
 const projection = @import("cuda_proj.zig");
 const latent = @import("cuda_latent.zig");
 const sparse = @import("cuda_sparse.zig");
+const key_ranks = @import("cuda_key_ranks.zig");
+const kvt_ranks = @import("cuda_kvt_ranks.zig");
 const prof = @import("cuda_prof.zig");
 const kv_host = @import("cuda_kv_host.zig");
 const shard = @import("cuda_shard.zig");
@@ -52,6 +54,7 @@ pub const Layer = struct {
     dense_limit: usize, // the largest context whose top-k selection keeps every visible key (Config.keyWidth)
     rope: usize = 0, // qk_rope: roped dims past qk in a q head and past lw in a latent row (none on GLM-5.3-Flash)
     rope_inv: u64 = 0, // their fp32 frequencies [rope / 2] on the device
+    turned: bool = false, // wk and wv read latent rows turned (cuda_kvt.zig), so prepare turns the window's
 
     /// A latent cache row and an absorbed q row: the latent, then the roped key columns (512 or 576).
     pub fn row(l: Layer) usize {
@@ -246,6 +249,7 @@ fn prepareMode(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
     const kv_offset: u64 = if (compact) 0 else l.q_lora * 2;
     const kv_stride = if (compact) l.row() else width;
     try glue.rmsnorm(set, stream, s.dp + kv_offset, kv_stride, l.kv_norm, s.lat, l.row(), s.xs_lat, l.eps, rows, l.lw);
+    if (l.turned) try set.kvt.?.turn(stream, s.lat, l.row(), rows);
     stamp.end();
     stamp = prof.span(profile, stream, .projections);
     defer stamp.end();
@@ -287,6 +291,7 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     }
     try writeKeys(k, stream, l, c, v, rows, pos);
     try ropeQueries(set, stream, l, v, rows, pos);
+    if (k.ranks) |*u| if (u.room.kvt != null) return kvt_ranks.attend(u, k, stream, l, c, v, rows, pos, host_pos);
     const t, const tk = try tables(l, c);
     const scale = l.scale();
     if (host_pos < l.dense_limit) {
@@ -410,16 +415,21 @@ fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r
     stamp.end();
     if (!ix.own) return; // a shared layer keeps no index keys
     stamp = prof.span(k.prof, stream, .index_update);
+    defer stamp.end();
+    if (k.ranks) |*u| if (u.room.kvt != null) return key_ranks.write(u, k, stream, l, c, s, pos, rows);
     try sparse.indexUpdate(set, stream, s.ikr, kw_rows, s.igr, ix.ln_w, ix.ln_b, ix.ape, c.ik, c.ig, c.pk, tk, pos, rows, ix.geom);
-    stamp.end();
 }
 
-/// The latent rows into the cache at pos; a roped row's key columns roped first (k_pe from dp, at pos + r).
+/// A roped row's key columns into s.lat past the latent: k_pe from dp, roped at pos + r.
+pub fn ropeKeys(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, pos: u64, rows: usize) !void {
+    if (l.rope == 0) return;
+    const kpe: latent.RopeRows = .{ .x = s.dp + (l.q_lora + l.lw) * 2, .x_row = l.q_lora + l.row(), .x_head = 0, .out = s.lat + l.lw * 2, .o_row = l.row(), .o_head = 0 };
+    try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);
+}
+
+/// The latent rows into the cache at pos, a roped row's key columns with them.
 pub fn writeLatent(set: glue.Set, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, t: latent.Table, pos: u64, rows: usize) !void {
-    if (l.rope != 0) {
-        const kpe: latent.RopeRows = .{ .x = s.dp + (l.q_lora + l.lw) * 2, .x_row = l.q_lora + l.row(), .x_head = 0, .out = s.lat + l.lw * 2, .o_row = l.row(), .o_head = 0 };
-        try latent.rope(set, stream, kpe, rows, 1, pos, l.rope_inv);
-    }
+    try ropeKeys(set, stream, l, s, pos, rows);
     try latent.latentWriteFormat(set, stream, s.lat, l.row(), c.lc, c.ls, t, pos, rows, l.row());
 }
 

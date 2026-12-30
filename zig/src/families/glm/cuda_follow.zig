@@ -284,7 +284,7 @@ pub const Leader = struct {
         const n = if (capped) prompt_cuts.cappedEnd(ids.len, starts, start, max_rows) - start else prompt_cuts.leaderRows(ids.len, starts, start, wide);
         const cap: u32 = if (capped) @intCast(n) else 0;
         const part = ids[start..@min(ids.len, start + n + 1)];
-        const split = sparse.splitAt(start, x.e.settings.index_split, x.e.share.world); // a paired step's chunks share it
+        const split = !x.e.c.kvt and sparse.splitAt(start, x.e.settings.index_split, x.e.share.world); // a paired step's chunks share it; TF_GLM_KV4 shares out the keys, not the rows
         try x.send(.{ .kind = @backingInt(Kind.chunk), .flags = x.rows() | @as(u32, @intFromBool(split)) << 1 | cap << 2, .a = if (from) |r| r.id else 0, .seed = if (from) |r| r.at else 0, .depth = @intCast(start), .top_k = @intCast(ids.len) }, part);
         x.e.index_split = split;
         x.e.cap_rows = cap;

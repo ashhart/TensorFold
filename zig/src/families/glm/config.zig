@@ -23,6 +23,10 @@ pub const Activation = enum(u8) {
 /// List entries a decode attention block takes: the same at every window width, so every row's sums keep one order.
 pub const attn_span = 128;
 
+/// A latent cache row and an index key as TF_GLM_KV4 stores them (kernels/cuda/kv_tfq6.cuh's ROW and KEY_ROW).
+pub const kvt_row_bytes = 360;
+pub const kvt_key_bytes = 132;
+
 pub const Config = struct {
     hidden: u32 = 4096,
     layers: u32 = 45,
@@ -33,6 +37,7 @@ pub const Config = struct {
     fitq: bool = false, // FITQ 2.0 on the EXL3 kernels: exl3 and exl3_mul1 are set too
     exl3: bool = false, // EXL3 routed experts; mul1 additionally stores non-expert projections packed
     oproj: bool = false, // o_proj from cuda_oproj.zig's shards beside the checkpoint
+    kvt: bool = false, // TF_GLM_KV4=tfq4.5: that part is cuda_kvt_ranks.zig's rows, not bf16 ones
     kv_ranks: bool = false, // TF_GLM_KV_RANKS: a rank's cache holds cuda_kv_ranks.zig's part of a sequence's latent rows
     tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
     eps: f32 = 1e-5,
