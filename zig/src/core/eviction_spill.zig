@@ -56,6 +56,7 @@ pub const Store = struct {
     ready: ?*data.Blob = null,
     reading: bool = false, // read worker owns a read and its error cleanup, independent of the waiter
     reading_name: ?data.Name = null, // pinned against writer prune/evict while read worker accesses its file
+    has_wanted: std.atomic.Value(bool) = .init(false),
     staged: std.atomic.Value(u64) = .init(0),
     held: std.atomic.Value(u64) = .init(0),
     written: std.atomic.Value(u64) = .init(0),
@@ -88,6 +89,10 @@ pub const Store = struct {
             s.disable();
             s.closing.store(true, .release);
             s.thread.join();
+            if (s.lock_fd >= 0) {
+                _ = platform.c.close(s.lock_fd);
+                s.lock_fd = -1;
+            }
             return err;
         };
         return s;
@@ -148,6 +153,7 @@ pub const Store = struct {
         if (s.flight) |flight| return std.mem.eql(u8, &flight, &name);
         s.flight = name;
         s.wanted = name;
+        s.has_wanted.store(true, .release);
         return true;
     }
     /// One bounded read may be joined; another request can run cold rather than displace its waiter.
@@ -228,8 +234,9 @@ pub const Store = struct {
     pub fn close(s: *Store) void {
         s.disable();
         s.closing.store(true, .release);
-        s.thread.join();
         s.read_thread.join();
+        s.thread.join();
+        if (s.lock_fd >= 0) _ = platform.c.close(s.lock_fd);
         for (&s.records) |*r| if (r.*) |*record| record.deinit();
         if (s.ready) |b| s.drop(b);
         for (s.queue) |slot| if (slot) |b| s.drop(b);
@@ -276,29 +283,41 @@ pub const Store = struct {
         removed.deinit();
         return true;
     }
+    fn dropStaleReadyLocked(s: *Store) ?*data.Blob {
+        const stale = if (s.ready) |b| b.generation != s.generation.load(.acquire) or s.indexLocked(b.meta.name) == null else false;
+        if (!stale) return null;
+        const old = s.ready;
+        s.ready = null;
+        if (!s.reading) {
+            s.flight = null;
+            s.wanted = null;
+        }
+        return old;
+    }
     fn prune(s: *Store, now_s: i64) void {
         const gen = s.generation.load(.acquire);
-        for (0..max_records) |i| {
-            s.lock();
-            const drop_it = if (s.records[i]) |r|
-                !s.isReadingLocked(r.meta.name) and (r.generation != gen or s.dead(r.used_s, now_s))
-            else
-                false;
-            s.mutex.unlock();
-            if (drop_it) _ = s.remove(i, false);
-        }
+        var stale_idx: [max_records]u8 = undefined;
+        var stale_n: usize = 0;
+        var old_ready: ?*data.Blob = null;
+        const has_records = s.held.load(.acquire) > 0;
         s.lock();
-        const stale = if (s.ready) |b| b.generation != s.generation.load(.acquire) or s.indexLocked(b.meta.name) == null else false;
-        const old = if (stale) s.ready else null;
-        if (stale) {
-            s.ready = null;
-            if (!s.reading) {
-                s.flight = null;
-                s.wanted = null;
-            }
+        if (has_records) {
+            for (s.records, 0..) |record, i| if (record) |r| {
+                if (!s.isReadingLocked(r.meta.name) and (r.generation != gen or s.dead(r.used_s, now_s))) {
+                    stale_idx[stale_n] = @intCast(i);
+                    stale_n += 1;
+                }
+            };
         }
+        if (stale_n == 0) old_ready = s.dropStaleReadyLocked();
         s.mutex.unlock();
-        if (old) |b| s.drop(b);
+        if (stale_n > 0) {
+            for (stale_idx[0..stale_n]) |i| _ = s.remove(i, false);
+            s.lock();
+            old_ready = s.dropStaleReadyLocked();
+            s.mutex.unlock();
+        }
+        if (old_ready) |b| s.drop(b);
     }
     fn census(s: *Store) !u64 {
         const dir = platform.c.opendir(s.dir) orelse return error.SpillDirectory;
@@ -485,10 +504,11 @@ pub const Store = struct {
         }
     }
     fn run(s: *Store) void {
-        defer if (s.lock_fd >= 0) {
-            _ = platform.c.close(s.lock_fd);
-        };
         s.scan() catch {
+            if (s.lock_fd >= 0) {
+                _ = platform.c.close(s.lock_fd);
+                s.lock_fd = -1;
+            }
             s.disable();
             _ = s.failed.fetchAdd(1, .monotonic);
             s.lock();
@@ -527,29 +547,32 @@ pub const Store = struct {
             @import("rows_io.zig").nap();
         }
         while (true) {
-            s.lock();
-            const wanted = s.wanted;
-            if (wanted) |name| {
-                s.wanted = null;
-                s.reading = true;
-                s.reading_name = name;
-            }
-            s.mutex.unlock();
-            if (wanted) |name| {
-                s.readOne(name) catch {
-                    _ = s.failed.fetchAdd(1, .release);
-                    s.lock();
-                    const idx = s.indexLocked(name);
-                    if (idx) |i| s.records[i].?.unreadable = true;
-                    s.mutex.unlock();
-                    if (idx) |i| _ = s.remove(i, true);
-                };
+            if (s.has_wanted.load(.acquire)) {
                 s.lock();
-                s.reading = false;
-                s.reading_name = null;
-                if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
+                const wanted = s.wanted;
+                if (wanted) |name| {
+                    s.wanted = null;
+                    s.reading = true;
+                    s.reading_name = name;
+                }
+                s.has_wanted.store(false, .release);
                 s.mutex.unlock();
-                continue;
+                if (wanted) |name| {
+                    s.readOne(name) catch {
+                        _ = s.failed.fetchAdd(1, .release);
+                        s.lock();
+                        const idx = s.indexLocked(name);
+                        if (idx) |i| s.records[i].?.unreadable = true;
+                        s.mutex.unlock();
+                        if (idx) |i| _ = s.remove(i, true);
+                    };
+                    s.lock();
+                    s.reading = false;
+                    s.reading_name = null;
+                    if (s.ready == null and s.flight != null and std.mem.eql(u8, &s.flight.?, &name)) s.flight = null;
+                    s.mutex.unlock();
+                    continue;
+                }
             }
             if (s.closing.load(.acquire)) return;
             @import("rows_io.zig").nap();
