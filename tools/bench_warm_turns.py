@@ -139,7 +139,9 @@ def run(args):
     continuation_ids = tokenize(base, history)
     a_ids = tokenize(base, [user, {"role": "assistant", "content": answer}, {"role": "user", "content": "A"}])
     b_ids = tokenize(base, [user, {"role": "assistant", "content": answer}, {"role": "user", "content": "B"}])
-    common = next((i for i, pair in enumerate(zip(a_ids, b_ids)) if pair[0] != pair[1]), min(len(a_ids), len(b_ids)))
+    shared = zip(a_ids, b_ids, continuation_ids)
+    common = next((i for i, (a, b, c) in enumerate(shared) if a != b or a != c),
+                  min(len(a_ids), len(b_ids), len(continuation_ids)))
     after_first = load(base)
     ready = False
     waited = 0.0
@@ -177,7 +179,7 @@ def run(args):
     if args.phase == "cold":
         cache_ok = first_cold
     else:
-        cache_ok = type(candidate_cached) is int and candidate_cached >= min(4096, common)
+        cache_ok = type(candidate_cached) is int and min(4096, common) <= candidate_cached <= len(continuation_ids)
     yield_ok = args.phase != "yield" or (warm_running_at_continuation and warm_yields_after > warm_yields_before)
     crossed_grid = len(initial_ids) < 4096 <= common
     compare = None
