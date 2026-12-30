@@ -583,12 +583,9 @@ test "hy4 lifecycle: a sliding layer's short buffer moves, saves and rewinds lik
 }
 
 test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
-    if (comptime @hasDecl(mtl, "Record")) {
-        try snapshotSafetyLifecycle();
-        try releaseAndDiskScatterLifecycle();
-        return;
-    }
-    return error.SkipZigTest;
+    if (comptime !@hasDecl(mtl, "Record")) return error.SkipZigTest;
+    try snapshotSafetyLifecycle();
+    try releaseAndDiskScatterLifecycle();
 }
 
 test {
