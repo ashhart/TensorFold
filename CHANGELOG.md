@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ling Metal: add 2.5 bpw EXL3 NAX and FITQ 2.0 routed MoE runtime (#12052). Thanks to @cantkow.
+
 - Muse Glimmer Metal: add bit-exact GQA=16 multi-row KV-sharing split-K attention kernels for long-context tree verification and linear decode (#12456). Thanks to @mrv777.
 
 - Muse Glimmer Metal: compress DFlash-2 drafter KV in prompt-cache snapshots with lossless ExpPack (#12529). Thanks to @RahSwe.
