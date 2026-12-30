@@ -6,6 +6,8 @@ const lanes = @import("lanes");
 const serve = @import("hip_serve");
 const eng = @import("engine.zig");
 const Hip = @import("lanes.zig").Hip;
+const max_images = @import("lanes.zig").max_images;
+const vision = @import("muse_glimmer_hip_vision");
 const mdraft = @import("draft.zig");
 
 pub const model_type = "muse_glimmer";
@@ -36,6 +38,8 @@ const Owned = struct {
     draft: ?*serve.draft.Draft = null,
     costs: serve.costs.Costs = .{},
     startup: []const u8,
+    tower: ?*vision.Tower = null,
+    offer: vision.Offer = undefined,
 };
 
 pub const Loaded = struct {
@@ -61,6 +65,7 @@ fn release(ptr: *anyopaque) void {
     own.e.ctx.makeCurrent() catch {};
     if (own.draft) |d| d.deinit();
     own.h.deinit();
+    if (own.tower) |t| t.deinit();
     if (own.taps) |t| t.deinit();
     own.e.deinit();
     own.gpa.free(own.startup);
@@ -81,7 +86,19 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
     const stream_spare: usize = if (dc) |x| mdraft.streamBytes(x.n_taps, eng.round_rows) + x.ringBytes() else 0;
     const e = eng.Engine.open(gpa, io, dev, dir) catch |err| return refuse(a, problem, "cannot load Muse Glimmer on HIP: {s}", .{@import("sys").optional_libraries.explain(err) orelse @errorName(err)});
     errdefer e.deinit();
-    e.size(.{ .window = o.window, .streams = o.streams, .chunk = want_chunk, .fixed = o.fixed, .narrow = !dev.policy.prefill_step_set, .cache_gib = o.cache_gib, .cache_slots = dev.policy.slots, .spare = spare, .stream_spare = stream_spare }) catch |err| return refuse(a, problem, "cannot fit Muse Glimmer's caches on HIP: {s}", .{@errorName(err)});
+    // the image tower loads before the pages: they take what the device has left
+    const tower: ?*vision.Tower = if (o.vision) |vo| blk: {
+        if (vo.max_images == 0 or vo.max_images > max_images or vo.image_tokens == 0)
+            return refuse(a, problem, "--vision: Muse Glimmer on HIP takes 1 to {d} images a request and a positive token budget", .{max_images});
+        break :blk vision.Tower.open(gpa, io, &e.driver, e.stream, dir, .@"packed") catch |err| return refuse(a, problem, "--vision: cannot load Muse Glimmer's image tower on HIP: {s}", .{explainVision(err) orelse @errorName(err)});
+    } else null;
+    errdefer if (tower) |t| t.deinit();
+    comptime std.debug.assert((vision.VisionConfig{}).text_hidden_size == @import("muse_glimmer_config").hidden);
+    if (tower) |t| if (t.c.text_hidden_size != @import("muse_glimmer_config").hidden)
+        return refuse(a, problem, "--vision: image tower projects to {d}, text hidden is {d}", .{ t.c.text_hidden_size, @import("muse_glimmer_config").hidden });
+    // two prompts' image rows, tower scratch at max_tokens*4 patches, and rocBLAS workspace stay out of the pages
+    const vision_spare: usize = if (tower) |t| visionSpare(&t.c, o.vision.?.image_tokens) else 0;
+    e.size(.{ .window = o.window, .streams = o.streams, .chunk = want_chunk, .fixed = o.fixed, .narrow = !dev.policy.prefill_step_set, .cache_gib = o.cache_gib, .cache_slots = dev.policy.slots, .spare = spare + vision_spare, .stream_spare = stream_spare }) catch |err| return refuse(a, problem, "cannot fit Muse Glimmer's caches on HIP: {s}", .{@errorName(err)});
     const taps: ?*mdraft.Taps = if (dc) |x| mdraft.Taps.init(gpa, io, e, dir, x.tapLayers()) catch |err| return refuse(a, problem, "cannot make the drafter's tap rings: {s}", .{@errorName(err)}) else null;
     errdefer if (taps) |t| t.deinit();
     if (taps) |t| e.taps = t.sink();
@@ -92,12 +109,17 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
     errdefer if (d) |x| x.deinit();
     if (d) |x| try x.reserve(e.streams());
     if (d) |x| try x.timeHolds();
-    _ = e.grow(0) catch |err| std.log.warn("muse_glimmer hip: the global pages stay as sized ({s})", .{@errorName(err)});
+    _ = e.grow(vision_spare) catch |err| std.log.warn("muse_glimmer hip: the global pages stay as sized ({s})", .{@errorName(err)});
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
     own.* = .{ .gpa = gpa, .e = e, .h = h, .taps = taps, .draft = d, .startup = "" };
+    if (tower) |t| {
+        own.tower = t;
+        own.offer = vision.Offer.init(t, io, .{ .image_tokens = o.vision.?.image_tokens, .max_images = o.vision.?.max_images });
+        h.tower = t;
+    }
     const plan = e.kv.plan;
-    const startup = try std.fmt.allocPrint(gpa, "Muse Glimmer 1.5 NVFP4 (W4A16) on HIP {s}, device {d}; weights {d:.2} GiB; {d} streams at context {d}; KV pool {d} pages of 64 positions ({d} positions, {d:.2} GiB, bf16) shared by every stream, of {d:.2} GiB left after a {d:.2} GiB reserve, sliding rings {d:.2} GiB each; prompt chunks of {d} rows; prompt cache {d:.2} GiB of pinned host memory{s}", .{
+    const startup = try std.fmt.allocPrint(gpa, "Muse Glimmer 1.5 NVFP4 (W4A16) on HIP {s}, device {d}; weights {d:.2} GiB; {d} streams at context {d}; KV pool {d} pages of 64 positions ({d} positions, {d:.2} GiB, bf16) shared by every stream, of {d:.2} GiB left after a {d:.2} GiB reserve, sliding rings {d:.2} GiB each; prompt chunks of {d} rows; prompt cache {d:.2} GiB of pinned host memory{s}{s}", .{
         hip.kernels.arch,
         dev.index,
         @as(f64, @floatFromInt(e.w.bytes)) / (1 << 30),
@@ -111,6 +133,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
         @as(f64, @floatFromInt(plan.streamBytes())) / (1 << 30),
         e.chunk,
         @as(f64, @floatFromInt(e.cache_bytes)) / (1 << 30),
+        if (own.tower != null) "; image tower (packed MXFP8/NVFP4)" else "",
         if (d != null) "; DFlash-2 drafter" else "",
     });
     errdefer gpa.free(startup);
@@ -123,13 +146,58 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dev: hip.D
         for (own.costs.window[0..own.costs.windows]) |w| std.log.info("muse_glimmer HIP verify window {d} rows {d:.2} ms", .{ w.width, w.ms });
         for (own.costs.shared[0..own.costs.shareds]) |w| std.log.info("muse_glimmer HIP shared round {d} rows {d:.2} ms", .{ w.width, w.ms });
     }
+    const offered: ?api.Vision = if (own.tower != null) visionOf(&own.offer, o.vision.?) else null;
     const drafter = if (d) |x| x.drafter() else null;
     return .{ .backend = h.backend(), .facts = facts, .ctx = own, .deinit = release, .streams = e.streams(), .startup = startup, .offer = .{
+        .vision = offered,
         .cache = if (e.cache_bytes > 0) &h.store else null,
         .kept = if (e.cache_bytes > 0) h.kept() else null,
         .cache_capacity = .{ .budget_bytes = e.cache_bytes, .minimum_state_bytes = @import("snap.zig").bytes(1, h.tapRow()) },
         .admit = h.admit(),
     }, .drafter = drafter };
+}
+
+/// Device bytes held back from the KV pool for vision: two prompts' rows, lazy tower scratch, and rocBLAS workspace.
+fn visionSpare(c: *const vision.Config, image_tokens: u32) usize {
+    const max_tokens: u64 = @min(image_tokens, c.max_image_tokens);
+    const image_rows: u64 = 2 * max_tokens * @import("muse_glimmer_config").hidden * 2;
+    return @intCast(image_rows + vision.Scratch.of(c, max_tokens * 4).bytes + hip.blas.workspace_bytes);
+}
+
+/// The server's view of the tower: the image token run wrapped in <|image_start|> and <|image_end|>, as on CUDA.
+fn visionOf(offer: *vision.Offer, vo: api.VisionOpen) api.Vision {
+    const prepare = struct {
+        fn f(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+            const x: *vision.Offer = @ptrCast(@alignCast(ctx));
+            const p = try x.prepare(a, bytes, max_tokens);
+            return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+        }
+    }.f;
+    return .{
+        .ctx = offer,
+        .prepare = prepare,
+        .image_token = offer.marks.image,
+        .markers = &offer.mark_ids,
+        .wrap = .{ offer.marks.open, offer.marks.close },
+        .part_type = vision.Offer.part_type,
+        .image_tokens = offer.limits.image_tokens,
+        .max_images = offer.limits.max_images,
+        .image_share = vo.image_share,
+        .explain = explainVision,
+    };
+}
+
+pub fn explainVision(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.MuseGlimmerTextOnly => "this request contains images: serve Muse Glimmer 1.5 with --vision to load its image tower",
+        error.TooManyImages => "Muse Glimmer 1.5 on HIP takes at most 8 images a request",
+        error.VisionNotInCheckpoint => "this muse_glimmer checkpoint has no vision_config",
+        error.MuseGlimmerHipNeedsGfx12 => "Muse Glimmer 1.5's HIP image tower requires a gfx12 (RDNA 4) GPU",
+        error.VisionStagingOverflow => "Muse Glimmer 1.5's HIP image tower staging buffer cannot hold this checkpoint's projection",
+        error.UnsupportedVisionWeight, error.UnsupportedVisionConfig => "this checkpoint's vision tower layout is not Muse Glimmer 1.5's (bf16, MXFP8 or W4A16 NVFP4 projections, head dim 96)",
+        error.InvalidVisionGrid, error.InvalidVisionPixels => "an image's patch grid does not fit Muse Glimmer 1.5's 2x2 merge",
+        else => vision.Offer.explain(err),
+    };
 }
 
 pub fn follow(a: std.mem.Allocator, _: std.mem.Allocator, _: std.Io, _: hip.Device, _: []const u8, _: serve.Options, problem: *[]const u8) !void {
@@ -142,4 +210,13 @@ test "muse_glimmer hip native: refusals come before any load" {
     try std.testing.expect(refusal(.{ .dir = "d", .model_type = model_type, .precision = .full }) != null);
     try std.testing.expect(refusal(.{ .dir = "d", .model_type = model_type, .prompt_int8 = true }) != null);
     try std.testing.expect(refusal(.{ .dir = "d", .model_type = model_type }) == null);
+    try std.testing.expect(explainVision(error.MuseGlimmerTextOnly) != null);
+    try std.testing.expect(explainVision(error.TooManyImages) != null);
+    try std.testing.expect(explainVision(error.VisionNotInCheckpoint) != null);
+    try std.testing.expect(explainVision(error.ImageTooSmall) != null);
+    try std.testing.expect(explainVision(error.OutOfMemory) == null);
+    const vc: vision.Config = .{};
+    const full_spare = visionSpare(&vc, vc.max_image_tokens);
+    try std.testing.expectEqual(full_spare, visionSpare(&vc, vc.max_image_tokens * 4));
+    try std.testing.expect(full_spare > vision.Scratch.of(&vc, @as(u64, vc.max_image_tokens) * 4).bytes + hip.blas.workspace_bytes);
 }

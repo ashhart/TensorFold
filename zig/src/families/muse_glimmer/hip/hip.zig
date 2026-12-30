@@ -24,5 +24,6 @@ test {
     _ = @import("draft_calibrate.zig");
     _ = @import("resume_test.zig");
     _ = @import("error_paths_test.zig");
+    _ = @import("vision_clear_test.zig");
     @import("std").testing.refAllDecls(lanes.Hip);
 }

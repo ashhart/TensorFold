@@ -190,6 +190,31 @@ pub const Ops = struct {
     }
 };
 
+/// Vision splice hook: `spans` copy rows of `rows` over a segment's placeholder rows.
+pub const Splice = struct {
+    rows: u64,
+    spans: []const Span,
+    pub const Span = struct { at: usize, from: usize, n: usize };
+};
+
+pub fn hasSplice(segments: anytype) bool {
+    for (segments) |seg| if (seg.splice != null) return true;
+    return false;
+}
+
+/// Copies any vision splice spans over `dst_h` (bf16 [rows, hidden]) in segment order.
+pub fn spliceRows(r: *const hip.Runtime, s: Stream, dst_h: u64, hidden: usize, segments: anytype) !void {
+    var at: usize = 0;
+    for (segments) |seg| {
+        if (seg.splice) |sp| for (sp.spans) |span| {
+            if (span.at + span.n > seg.tokens.len) return error.Invalid;
+            const rc = r.api.hipMemcpyDtoDAsync(@ptrFromInt(dst_h + (at + span.at) * hidden * 2), @ptrFromInt(sp.rows + span.from * hidden * 2), span.n * hidden * 2, s.handle);
+            if (rc != 0) return error.HipFailed;
+        };
+        at += seg.tokens.len;
+    }
+}
+
 test "muse_glimmer hip ops: SnapCopyBatch fits in hip.launch.Args" {
     var a: hip.launch.Args = .{};
     try a.add(@as(u64, 0));
