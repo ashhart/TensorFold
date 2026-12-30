@@ -3,9 +3,10 @@ const std = @import("std");
 const cuda = @import("cuda");
 const cfg = @import("config.zig");
 const shard = @import("cuda_shard.zig");
+const prefill_rows = @import("cuda_state.zig").prefill_rows;
 
-/// A rank's widest expert, and the model's width.
-pub const Shape = struct { width: usize, dims: usize };
+/// A rank's widest expert, the model's width, and the experts a row takes.
+pub const Shape = struct { width: usize, dims: usize, topk: usize };
 
 /// Where a load finds the shards.
 pub const Source = struct { io: std.Io, dir: []const u8 };
@@ -15,17 +16,23 @@ pub fn has(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Co
     return !c.exl3 and c.dense_layers < c.layers and cuda.tfq6.hasMoeLayer(gpa, io, dir, c.dense_layers);
 }
 
-/// The kernels, with scratch for prompt launches of default_batch_slots, `at` most.
+/// The kernels, with room for a regular prompt chunk in one launch: cut into several, more of its tiles are part empty.
 pub fn kernels(d: *const cuda.Driver, at: Shape) !cuda.tfq6.Kernels {
     var k = try cuda.tfq6.Kernels.load(d);
     errdefer k.unload();
+    try k.reserveMoeBatch(batchSlots(at));
     try k.reserveMoe(moeFloats(at));
     return k;
 }
 
+/// The slots of a regular prompt chunk, and no fewer than the shared default.
+fn batchSlots(at: Shape) usize {
+    return @max(cuda.tfq6.moe_rt.default_batch_slots, prefill_rows * at.topk);
+}
+
 /// The floats of scratch such a launch takes with each input quantized once.
 fn moeFloats(at: Shape) usize {
-    const slots = cuda.tfq6.moe_rt.default_batch_slots;
+    const slots = batchSlots(at);
     return @max(slots * at.width, cuda.tfq6.moe_plan.aheadBytes(slots, at.width, at.dims) / 4);
 }
 
@@ -66,9 +73,11 @@ pub fn load(L: anytype, i: u32, cut: shard.Span) !?cuda.tfq6.MoeLayer {
 test "GLM TFQ6: a prompt launch quantizes its inputs once at every rank's width" {
     const plan = cuda.tfq6.moe_plan;
     for ([_]usize{ 4096, 6144 }) |dims| for ([_]usize{ 2048, 1024, 768, 512, 256 }) |width| { // 768: the widest of three ranks
-        const at: Shape = .{ .width = width, .dims = dims };
-        const l: cuda.tfq6.MoeLayer = .{ .words = 1, .scales = 1, .su_sv = 1, .metas = 1, .dims = @intCast(dims), .inter = @intCast(at.width), .experts = 256, .has_gate = true, .prefers_a8 = true };
-        for ([_]usize{ 17, 64, 512 }) |take| try std.testing.expectEqual(plan.MoeDispatchKind.a8_32_pre, plan.planMoeDispatch(l, take, 8, moeFloats(at) * 4, true, true).kind);
+        const l: cuda.tfq6.MoeLayer = .{ .words = 1, .scales = 1, .su_sv = 1, .metas = 1, .dims = @intCast(dims), .inter = @intCast(width), .experts = 256, .has_gate = true, .prefers_a8 = true };
+        for ([_]u32{ 1, 2, 8 }) |topk| { // one pick a row: the shared default's room takes 4,096 rows
+            const at: Shape = .{ .width = width, .dims = dims, .topk = topk };
+            for ([_]usize{ 17, 64, 512, prefill_rows, cuda.tfq6.moe_rt.default_batch_slots / topk }) |take| try std.testing.expectEqual(plan.MoeDispatchKind.a8_32_pre, plan.planMoeDispatch(l, take, topk, moeFloats(at) * 4, true, true).kind);
+        }
     };
 }
 
