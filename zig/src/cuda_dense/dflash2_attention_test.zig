@@ -128,3 +128,20 @@ test "a drafter whose query heads no launches of eight share evenly is refused b
     on.head = cuda.modelopt.bf16Weight(4096, wide.vocab, wide.hidden);
     try t.expectError(error.DraftOperatorShape, dense.Ops.init(t.allocator, on, &g, 1, .bf16_reference));
 }
+
+test "a drafter copies a bf16 head where its family asks for it, and drafts on the copy it made" {
+    var on: dense.Target = undefined;
+    on.head = cuda.modelopt.bf16Weight(4096, wide.vocab, wide.hidden);
+    on.round_head = false;
+    try t.expectEqual(null, on.copied());
+    on.round_head = true;
+    try t.expectEqual(on.head, on.copied().?);
+    var caches: [0]@typeInfo(@FieldType(dense.Ops, "caches")).pointer.child = .{};
+    var o: dense.Ops = .{ .a = t.allocator, .t = on, .c = wide, .caches = &caches, .cap = 0 };
+    try t.expectEqual(on.head, o.draftHead());
+    const made = cuda.nvfp4.weight(0x9000, 0xa000, 1, wide.vocab, wide.hidden);
+    o.head_copy = made;
+    try t.expectEqual(made, o.draftHead());
+    on.head = made;
+    try t.expectEqual(null, on.copied());
+}
