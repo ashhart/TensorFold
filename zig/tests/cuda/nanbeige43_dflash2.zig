@@ -111,7 +111,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
 /// The drafter declares its form and holds it: the selector's projection in BF16, every other matrix as `mode`.
 fn holds(x: anytype, mode: cuda.qmmf.Mode) !void {
     const want: df.operators.Mode = if (mode == .bf16) .bf16_reference else .prepared_q4_reference;
-    if (x.inner.preparation.mode != want or x.ops.mode != want) return error.DraftForm;
+    if (x.inner.preparation.mode != want or x.ops.mode != want or x.ops.head_copy != null) return error.DraftForm;
     var it = x.ops.bound.iterator();
     while (it.next()) |e| switch (e.value_ptr.*) {
         .lane => |w| if (w.mode != if (e.key_ptr.* == @intFromPtr(x.graph.hidden_projection.bytes.ptr)) .bf16 else mode) return error.DraftForm,

@@ -87,6 +87,9 @@ fn untile(tiles: []const u16, rows: []u16, k: usize) void {
     }
 }
 
+/// The stage that a weight of n x k and any smaller one rounds in.
+pub const stageBytes = Stage.bytes;
+
 /// Where a weight's scale, codes and group scales sit in the stage, behind its BF16 rows.
 const Stage = struct {
     scale: usize,
