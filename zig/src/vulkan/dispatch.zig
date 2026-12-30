@@ -169,7 +169,7 @@ pub const Pipeline = struct {
         if (bindings.len != p.layout.bindings) return error.BadBindings;
         var infos: [max_bindings]c.VkDescriptorBufferInfo = undefined;
         for (bindings, 0..) |b, i| {
-            if (b.buffer.kind != .device or b.buffer.dev != p.dev) return error.BadBindings;
+            if (!b.buffer.kind.isDevice() or b.buffer.dev != p.dev) return error.BadBindings;
             if (b.len % 4 != 0) return error.Misaligned; // 32-bit element arrays: a ragged range drops its last element
             infos[i] = try b.buffer.descriptor(b.offset, b.len);
         }
@@ -546,6 +546,11 @@ test "fence-tied descriptor checkout handles >1024 dispatches, interleaved strea
     for (&tables.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
     const in_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
     const out_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    const shared_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x28), .memory = null, .len = 256, .kind = .shared, .mapped = null, .coherent = true };
+    const staging_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x2c), .memory = null, .len = 256, .kind = .staging, .mapped = null, .coherent = true };
+    // Shared buffers bind like device buffers; staging buffers stay refused.
+    try p.bind(&.{ .{ .buffer = &shared_buf, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } });
+    try std.testing.expectError(error.BadBindings, p.bind(&.{ .{ .buffer = &staging_buf, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } }));
     // Multiple binds before dispatch never mutate live descriptor sets.
     const upd0 = Mock.updates;
     try p.bind(&.{ .{ .buffer = &in_buf, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } });

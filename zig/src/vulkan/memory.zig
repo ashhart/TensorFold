@@ -6,8 +6,22 @@ const Device = @import("device.zig").Device;
 const Error = runtime.Error;
 const check = runtime.check;
 
-/// device: DEVICE_LOCAL, for kernels; staging: HOST_VISIBLE and mapped for its life, for uploads and readbacks.
-pub const Kind = enum { device, staging };
+/// device: DEVICE_LOCAL for kernels; staging: HOST_VISIBLE for copies; shared: DEVICE_LOCAL | HOST_VISIBLE.
+pub const Kind = enum {
+    device,
+    staging,
+    shared,
+
+    /// True for device-local buffers that compute pipelines may bind as storage buffers.
+    pub fn isDevice(k: Kind) bool {
+        return k == .device or k == .shared;
+    }
+
+    /// True for host-mapped buffers exposing `bytes()`, `flush()`, and `invalidate()`.
+    pub fn isMapped(k: Kind) bool {
+        return k == .staging or k == .shared;
+    }
+};
 
 const usage: c.VkBufferUsageFlags = c.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | c.VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
     c.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -30,7 +44,7 @@ pub const Buffer = struct {
     /// The VkBuffer's size in bytes.
     len: u64,
     kind: Kind,
-    /// The whole allocation's host view, for staging buffers only.
+    /// The whole allocation's host view, for staging and shared buffers.
     mapped: ?[*]u8,
     coherent: bool,
 
@@ -49,11 +63,9 @@ pub const Buffer = struct {
         var reqs: c.VkMemoryRequirements = undefined;
         dev.api.vkGetBufferMemoryRequirements(dev.handle, handle, &reqs);
         if (reqs.size > dev.v11.maxMemoryAllocationSize) return error.TooLarge;
-        const required = if (kind == .device) device_local else host_visible;
-        const preferred = if (kind == .device) 0 else host_coherent | host_cached;
-        const avoid = if (kind == .device) host_visible else 0;
-        // the spec guarantees every buffer a DEVICE_LOCAL and a HOST_VISIBLE | HOST_COHERENT type
-        const index = memoryType(&dev.memory, reqs.memoryTypeBits, required, preferred, avoid) orelse return error.VulkanFailed;
+        // device and staging are spec-guaranteed; optional shared (DEVICE_LOCAL | HOST_VISIBLE) returns MissingFeature.
+        const index = memoryTypeFor(&dev.memory, reqs.memoryTypeBits, kind) orelse
+            return if (kind == .shared) error.MissingFeature else error.VulkanFailed;
         const alloc: c.VkMemoryAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = reqs.size,
@@ -64,7 +76,7 @@ pub const Buffer = struct {
         errdefer dev.api.vkFreeMemory(dev.handle, memory, null);
         try check(dev.api.vkBindBufferMemory(dev.handle, handle, memory, 0));
         var mapped: ?[*]u8 = null;
-        if (kind == .staging) {
+        if (kind.isMapped()) {
             var p: ?*anyopaque = null;
             try check(dev.api.vkMapMemory(dev.handle, memory, 0, whole_size, 0, &p));
             mapped = @as([*]u8, @ptrCast(p orelse return error.VulkanFailed));
@@ -82,13 +94,13 @@ pub const Buffer = struct {
         self.* = undefined;
     }
 
-    /// Staging bytes only; refuses device-local buffers and lengths beyond the host's address space.
+    /// Host-mapped bytes for staging and shared buffers; refuses unmapped device buffers and unrepresentable sizes.
     pub fn bytes(self: Buffer) Error![]u8 {
         const m = self.mapped orelse return error.NotMapped;
         return m[0 .. std.math.cast(usize, self.len) orelse return error.TooLarge];
     }
 
-    /// Makes host writes visible to the device; a coherent staging buffer needs nothing.
+    /// Makes host writes visible to the device; a coherent mapped buffer needs nothing.
     pub fn flush(self: Buffer) Error!void {
         if (self.mapped == null) return error.NotMapped;
         if (self.coherent) return;
@@ -96,7 +108,7 @@ pub const Buffer = struct {
         try check(self.dev.api.vkFlushMappedMemoryRanges(self.dev.handle, 1, &range));
     }
 
-    /// Makes device writes visible to the host after their fence; a coherent staging buffer needs nothing.
+    /// Makes device writes visible to the host after their fence; a coherent mapped buffer needs nothing.
     pub fn invalidate(self: Buffer) Error!void {
         if (self.mapped == null) return error.NotMapped;
         if (self.coherent) return;
@@ -134,6 +146,17 @@ pub fn binding(total: u64, offset: u64, n: u64, alignment: u64, max_range: u32) 
 pub fn fits(len: u64, max_buffer: u64, max_allocation: u64) Error!void {
     if (len == 0) return error.OutOfRange;
     if (len > max_buffer or len > max_allocation) return error.TooLarge;
+}
+
+/// Selects the memory type for `kind`, preferring coherent+cached then coherent for `.shared`.
+pub fn memoryTypeFor(props: *const c.VkPhysicalDeviceMemoryProperties, bits: u32, kind: Kind) ?u32 {
+    return switch (kind) {
+        .device => memoryType(props, bits, device_local, 0, host_visible),
+        .staging => memoryType(props, bits, host_visible, host_coherent | host_cached, 0),
+        .shared => memoryType(props, bits, device_local | host_visible | host_coherent | host_cached, 0, 0) orelse
+            memoryType(props, bits, device_local | host_visible | host_coherent, 0, 0) orelse
+            memoryType(props, bits, device_local | host_visible, 0, 0),
+    };
 }
 
 /// The first type in `bits` with every `required` flag, preferring one with every `preferred` and no `avoid` flag.
@@ -207,4 +230,33 @@ test "device buffers prefer local-only memory over a smaller host-visible BAR he
     try std.testing.expectEqual(@as(?u32, 1), memoryType(&props, 0b111, device_local, 0, host_visible));
     props.memoryTypeCount = 1;
     try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b111, device_local, 0, host_visible));
+}
+
+test "shared buffers require device_local + host_visible, prefer coherent+cached, and refuse when absent" {
+    const t = std.testing;
+    try t.expect(Kind.device.isDevice() and !Kind.device.isMapped());
+    try t.expect(!Kind.staging.isDevice() and Kind.staging.isMapped());
+    try t.expect(Kind.shared.isDevice() and Kind.shared.isMapped());
+
+    // Classic discrete GPU without ReBAR: no type has both DEVICE_LOCAL and HOST_VISIBLE -> refused.
+    var discrete = std.mem.zeroes(c.VkPhysicalDeviceMemoryProperties);
+    discrete.memoryTypeCount = 2;
+    discrete.memoryTypes[0].propertyFlags = device_local;
+    discrete.memoryTypes[1].propertyFlags = host_visible | host_coherent | host_cached;
+    try t.expectEqual(@as(?u32, null), memoryTypeFor(&discrete, 0b11, .shared));
+    try t.expectEqual(@as(?u32, 0), memoryTypeFor(&discrete, 0b11, .device));
+    try t.expectEqual(@as(?u32, 1), memoryTypeFor(&discrete, 0b11, .staging));
+
+    // Unified-memory / ReBAR GPU: prefer coherent+cached > coherent > non-coherent, respecting memoryTypeBits.
+    var uma = std.mem.zeroes(c.VkPhysicalDeviceMemoryProperties);
+    uma.memoryTypeCount = 4;
+    uma.memoryTypes[0].propertyFlags = device_local | host_visible;
+    uma.memoryTypes[1].propertyFlags = device_local | host_visible | host_coherent;
+    uma.memoryTypes[2].propertyFlags = device_local | host_visible | host_coherent | host_cached;
+    uma.memoryTypes[3].propertyFlags = device_local;
+    try t.expectEqual(@as(?u32, 2), memoryTypeFor(&uma, 0b1111, .shared));
+    try t.expectEqual(@as(?u32, 1), memoryTypeFor(&uma, 0b1011, .shared));
+    try t.expectEqual(@as(?u32, 0), memoryTypeFor(&uma, 0b1001, .shared));
+    try t.expectEqual(@as(?u32, null), memoryTypeFor(&uma, 0b1000, .shared));
+    try t.expectEqual(@as(?u32, 3), memoryTypeFor(&uma, 0b1111, .device));
 }
