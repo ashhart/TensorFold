@@ -167,6 +167,7 @@ const Case = struct {
     reply: []const u8, // what the model writes; a budget's cut drops one of its tokens
     sent: ?[]const u8 = null, // null: the lane sends `reply` as it is
     reasoning: []const u8 = "",
+    reasoning_tokens: ?i64 = null, // defaults to one token per byte in this fixture
     content: []const u8 = "",
     call: bool = false,
     reason: api.Reason = .stop,
@@ -183,6 +184,7 @@ fn check(a: Allocator, c: Case) !Got {
         defer last.shown.deinit();
         try expectEqualStrings(c.sent orelse c.reply, last.sent);
         try expectEqualStrings(c.reasoning, last.shown.reasoning.items);
+        try expectEqual(c.reasoning_tokens orelse @as(i64, @intCast(c.reasoning.len)), last.shown.reasoning_tokens);
         try expectEqualStrings(c.content, last.shown.content.items);
         try expectEqual(@as(usize, @intFromBool(c.call)), last.shown.calls);
         if (c.call) {
@@ -230,6 +232,32 @@ test "recipient replies: a thinking budget ends the thought, and the model answe
         c.body = try @import("anthropic_translate.zig").translate(&cx, raw, false);
         try expectEqual(@as(u32, 5), (try check(a, c)).asked.think_budget);
     }
+}
+
+test "recipient replies: count only generated self bodies before trimming and joining them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const named = harness.muse_markers ++ [_][]const u8{"plan"};
+    _ = try check(arena.allocator(), .{
+        .text = .{ .named = &named },
+        .extra = ",\"stream_options\":{\"include_usage\":true}",
+        .reply = self ++ "plan " ++ close ++ self ++ "abc" ++ close ++ sky,
+        .reasoning = "plan\n\nabc",
+        .reasoning_tokens = 5,
+        .content = "Blue sky.",
+    });
+}
+
+test "recipient replies: ordinary thinking still counts through the close token" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try check(arena.allocator(), .{
+        .text = .{ .named = &.{ "<think>", "</think>", "<unused>", "<|eot|>" } },
+        .reply = "ab</think>ok<|eot|>",
+        .reasoning = "ab",
+        .reasoning_tokens = 3,
+        .content = "ok",
+    });
 }
 
 test "recipient replies: a thought that ends within its budget leaves a long answer alone" {

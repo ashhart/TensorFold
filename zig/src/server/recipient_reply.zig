@@ -353,6 +353,7 @@ pub const Reading = struct {
         first: bool = true, // the next header is the reply's first, which the prompt's lead begins
         reasoning: std.ArrayList(u8) = .empty,
         answer: std.ArrayList(u8) = .empty,
+        thoughts: std.ArrayList([2]usize) = .empty, // untrimmed self bodies in the generated text
         parts: std.ArrayList(Part) = .empty, // the messages both show, in the reply's order
         len: usize = 0, // the reply's length at the last call, and its last bytes (the same reply grew since)
         tail: [32]u8 = undefined,
@@ -422,7 +423,10 @@ pub const Reading = struct {
     /// An open message's text into the split: reasoning and answer as they grow, a call once closed or at the end.
     fn body(r: *Reading, a: Allocator, o: *Open, text: []const u8, done: bool, as: End) Allocator.Error!void {
         switch (o.kind) {
-            .reasoning => if (r.reasoning) try grow(a, &r.st, o, text, false),
+            .reasoning => if (r.reasoning) {
+                if (done and text.len > 0) try r.st.thoughts.append(a, .{ o.b0, o.b0 + text.len });
+                try grow(a, &r.st, o, text, false);
+            },
             .answer => try r.answerBody(a, o, text, done, as),
             .call => if (done and !o.begun) {
                 const made = try calls(a, text, o.recipient, r.tools, as);
@@ -437,6 +441,22 @@ pub const Reading = struct {
         r.st.parts.clearRetainingCapacity();
         if (text.len > 0) try r.st.parts.append(a, .{ .start = at, .end = at + text.len });
         return .{ .reasoning = "", .answer = text };
+    }
+
+    /// Count original tokens in self bodies before the split trims whitespace and joins messages.
+    pub fn reasoningCount(r: *const Reading, a: Allocator, text: anytype, ids: []const u32) Allocator.Error!usize {
+        var bodies = r.st.thoughts.items;
+        var at: usize = 0;
+        var count: usize = 0;
+        for (ids) |id| {
+            while (bodies.len > 0 and at >= bodies[0][1]) bodies = bodies[1..];
+            if (bodies.len == 0) break;
+            const bytes = try text.tokenBytes(a, id) orelse try text.decode(a, &.{id});
+            defer a.free(bytes);
+            at += bytes.len;
+            if (bytes.len > 0 and at > bodies[0][0]) count += 1;
+        }
+        return count;
     }
 
     /// The messages `reply` shows, read from its start as the last split read its own text.
