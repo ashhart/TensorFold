@@ -234,6 +234,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .journal = journal,
         .phase_metrics = if (env(s, "TENSORFOLD_PHASE_METRICS")) |v| std.mem.eql(u8, v, "1") else false,
         .cache_why = @import("sys").environment.value(bool, "TF_CACHE_WHY", env(s, "TF_CACHE_WHY"), false) catch return 1,
+        .pass_unoffered_tools = @import("sys").environment.value(bool, "TF_PASS_UNOFFERED_TOOLS", env(s, "TF_PASS_UNOFFERED_TOOLS"), false) catch return 1,
         .session_auto_park_ms = @import("sys").environment.value(u32, "TF_SESSION_AUTO_PARK_MS", env(s, "TF_SESSION_AUTO_PARK_MS"), 0) catch return 1,
         .spark_stats = spark_stats,
         .dashboard = args.dashboard,

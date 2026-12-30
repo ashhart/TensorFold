@@ -310,6 +310,65 @@ test "tool visibility HTTP: metrics count kept unoffered and malformed calls" {
     try std.testing.expectEqual(@as(?u64, 1), metricValue(out.written(), "kept_tool_calls_malformed_total"));
 }
 
+test "tool visibility HTTP: pass_unoffered_tools emits unoffered envelopes as tool_calls whole and streamed" {
+    var text: DropLate = .{};
+    var backend: Capture = .{ .reply = "Checking the vault.\n<tool_call>\n<function=vault_list>\n<parameter=path>\nimported/\n</parameter>\n</function>\n</tool_call>" };
+    defer std.testing.allocator.free(backend.prompt);
+    const srv = try server.Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+        .pass_unoffered_tools = true,
+    }, null);
+    defer srv.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const whole = try exchange(srv, "/v1/chat/completions", prose_chat ++ "}");
+    defer std.testing.allocator.free(whole.body);
+    const body = (try json.parse(a, whole.body)).ok;
+    const choice = body.get("choices").?.array[0];
+    try std.testing.expectEqualStrings("tool_calls", choice.strField("finish_reason").?);
+    const msg = choice.get("message").?;
+    try std.testing.expectEqualStrings("Checking the vault.", msg.strField("content").?);
+    const call_fn = msg.get("tool_calls").?.array[0].get("function").?;
+    try std.testing.expectEqualStrings("vault_list", call_fn.strField("name").?);
+    try std.testing.expectEqualStrings("{\"path\":\"imported/\"}", call_fn.strField("arguments").?);
+    try std.testing.expect(body.get("tensorfold").?.get("kept_tool_calls") == null);
+
+    const streamed = try exchange(srv, "/v1/chat/completions", prose_chat ++ ",\"stream\":true}");
+    defer std.testing.allocator.free(streamed.body);
+    var stream_name: []const u8 = "";
+    var stream_args: std.ArrayList(u8) = .empty;
+    var stream_prose: std.ArrayList(u8) = .empty;
+    var stream_finish: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, streamed.body, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "data: ")) continue;
+        const data = std.mem.trimEnd(u8, line["data: ".len..], "\r");
+        if (std.mem.eql(u8, data, "[DONE]")) continue;
+        const chunk = (try json.parse(a, data)).ok;
+        if (chunk.get("tensorfold")) |tf| try std.testing.expect(tf.get("kept_tool_calls") == null);
+        const choices = chunk.get("choices").?.array;
+        if (choices.len == 0) continue;
+        if (choices[0].strField("finish_reason")) |fr| stream_finish = fr;
+        if (choices[0].get("delta")) |delta| {
+            if (delta.strField("content")) |c| try stream_prose.appendSlice(a, c);
+            if (delta.get("tool_calls")) |tc| {
+                const f = tc.array[0].get("function").?;
+                if (f.strField("name")) |n| stream_name = n;
+                if (f.strField("arguments")) |frag| try stream_args.appendSlice(a, frag);
+            }
+        }
+    }
+    try std.testing.expectEqualStrings("tool_calls", stream_finish);
+    try std.testing.expectEqualStrings("Checking the vault.", stream_prose.items);
+    try std.testing.expectEqualStrings("vault_list", stream_name);
+    try std.testing.expectEqualStrings("{\"path\":\"imported/\"}", stream_args.items);
+}
+
 fn metricValue(body: []const u8, comptime name: []const u8) ?u64 {
     const full = "tensorfold:" ++ name;
     var lines = std.mem.splitScalar(u8, body, '\n');

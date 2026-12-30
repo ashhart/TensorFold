@@ -12,6 +12,7 @@ const tool_streaming = @import("tool_streaming.zig");
 const tool_json_close = @import("tool_json_close.zig");
 const bounds = @import("tool_parse_bounds.zig");
 const tool_custom = @import("tool_custom.zig");
+const tool_names = @import("tool_names.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 pub const putBack = @import("tool_string_marks.zig").putBack;
@@ -24,6 +25,21 @@ pub const wrapCalls = tool_streaming.wrapCalls;
 const Error = tool_dsml.Error;
 const Call = tool_dsml.Call;
 pub const Envelope = struct { start: usize, end: usize, payload: []const u8, complete: bool = true };
+pub const ResolvedAlias = tool_names.ResolvedAlias;
+pub const resolveOfferedSlice = tool_names.resolveOfferedSlice;
+pub const plausibleToolName = tool_names.plausibleToolName;
+pub const mcpAlias = tool_names.mcpAlias;
+// the open call a reply's end token cut, and what closes it, are beside this file in tool_open_call.zig
+pub const closeCall = tool_open_call.closeCall;
+pub const closeCallWithOptions = tool_open_call.closeCallWithOptions;
+pub const openCall = tool_open_call.openCall;
+const tool_open_call = @import("tool_open_call.zig");
+
+pub const Options = struct {
+    allow_bare: bool = true,
+    /// TF_PASS_UNOFFERED_TOOLS=1: a well-formed envelope naming a plausible unoffered tool is a call, not content.
+    pass_unoffered: bool = false,
+};
 
 pub const Parsed = struct {
     content: []const u8,
@@ -31,11 +47,16 @@ pub const Parsed = struct {
     rejected_envelopes: usize = 0,
     kept_unoffered: usize = 0,
     kept_malformed: usize = 0,
+    passed_unoffered: usize = 0,
     /// The names the model wrote for kept calls that named an unoffered tool: eight at most, 64 bytes each.
     unoffered_names: []const []const u8 = &.{},
+    /// Names passed through via TF_PASS_UNOFFERED_TOOLS=1: eight at most, 64 bytes each.
+    passed_unoffered_names: []const []const u8 = &.{},
+    /// Hashed MCP names unambiguously resolved to an offered tool: eight at most.
+    resolved_aliases: []const ResolvedAlias = &.{},
 };
 
-fn findCI(hay: []const u8, needle: []const u8, from: usize) ?usize {
+pub fn findCI(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
     return @import("tool_scan_work.zig").find(hay, from, needle, true);
 }
@@ -120,13 +141,13 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
 
 /// ``parse_tool_calls_from_content``: the reply's content and its calls (null when it makes none).
 pub fn parse(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
-    return parseMode(a, text, tools, max_calls, true);
+    return parseWithOptions(a, text, tools, max_calls, .{});
 }
 /// Envelope-only parse for prefixes preceding a cut envelope: bare JSON prose stays content.
 pub fn parseEnvelopes(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
-    return parseMode(a, text, tools, max_calls, false);
+    return parseWithOptions(a, text, tools, max_calls, .{ .allow_bare = false });
 }
-fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize, allow_bare: bool) Allocator.Error!Parsed {
+pub fn parseWithOptions(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize, opts: Options) Allocator.Error!Parsed {
     if (tools.len == 0) return .{ .content = text, .calls = null };
     var known: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
     for (tools) |tool| {
@@ -135,17 +156,21 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
     }
     const custom = try tool_custom.names(a, tools);
     const functions = try tool_custom.functions(a, tools);
+    const offered_names = known.values();
     const schemas = try tool_params.schemas(a, tools);
-    if (allow_bare) if (try bareCalls(a, text, &known, max_calls, custom, functions, &schemas)) |calls| return .{ .content = "", .calls = calls };
+    if (opts.allow_bare) if (try bareCalls(a, text, &known, max_calls, custom, functions, &schemas)) |calls| return .{ .content = "", .calls = calls };
     const envs = try envelopes(a, text);
     if (envs.len == 0) return .{ .content = text, .calls = null };
     var calls: std.ArrayList(Value) = .empty;
     var residue: std.ArrayList(u8) = .empty;
     var kept_names: std.ArrayList([]const u8) = .empty;
+    var passed_names: std.ArrayList([]const u8) = .empty;
+    var resolved_aliases: std.ArrayList(ResolvedAlias) = .empty;
     var cursor: usize = 0;
     var rejected: usize = 0;
     var kept_unoffered: usize = 0;
     var kept_malformed: usize = 0;
+    var passed_unoffered: usize = 0;
     next_envelope: for (envs) |env| {
         try residue.appendSlice(a, text[cursor..env.start]);
         cursor = env.end;
@@ -161,7 +186,7 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
                     error.Invalid => null,
                 };
             }
-            const one = payload(a, env.payload, &schemas, max_calls != null, custom, functions) catch |e| switch (e) {
+            const one = payload(a, env.payload, &schemas, offered_names, max_calls != null, custom, functions) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Invalid => break :blk null,
             };
@@ -178,10 +203,11 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
             var unoffered = false;
             var malformed_custom = false;
             for (list) |c| {
-                const offered = try callName(a, c, &known);
+                const offered = try callName(a, c.name, &known);
                 if (offered == null) {
+                    if (opts.pass_unoffered and plausibleToolName(c.name)) continue;
                     unoffered = true;
-                    try keepName(a, &kept_names, strip(c.name));
+                    try tool_names.keepName(a, &kept_names, strip(c.name));
                 } else if (tool_custom.isCustom(custom, offered.?) and c.arguments != .string and !tool_custom.isCustom(functions, offered.?)) malformed_custom = true;
             }
             break :blk if (malformed_custom) .malformed else if (unoffered) .unoffered else .none;
@@ -200,7 +226,15 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
                 kept_malformed += 1;
                 continue :next_envelope;
             }
-            const name = (try callName(a, c, &known)).?;
+            const written = strip(c.name);
+            const name = if (try callName(a, written, &known)) |offered| blk: {
+                if (!std.ascii.eqlIgnoreCase(written, offered)) try tool_names.keepAlias(a, &resolved_aliases, written, offered);
+                break :blk offered;
+            } else blk: {
+                passed_unoffered += 1;
+                try tool_names.keepName(a, &passed_names, written);
+                break :blk written;
+            };
             try calls.append(a, try tool_custom.openaiCall(a, name, try tool_params.normalizeArguments(a, &schemas, name, c.arguments), custom));
         }
     }
@@ -211,80 +245,17 @@ fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?u
         .rejected_envelopes = rejected,
         .kept_unoffered = kept_unoffered,
         .kept_malformed = kept_malformed,
+        .passed_unoffered = passed_unoffered,
         .unoffered_names = kept_names.items,
+        .passed_unoffered_names = passed_names.items,
+        .resolved_aliases = resolved_aliases.items,
     };
 }
 
-/// Keeps one unoffered name as the model wrote it: once, eight names at most, 64 UTF-8 bytes each.
-fn keepName(a: Allocator, names: *std.ArrayList([]const u8), raw: []const u8) Allocator.Error!void {
-    var end = @min(raw.len, 64);
-    while (end > 0 and end < raw.len and (raw[end] & 0xc0) == 0x80) end -= 1;
-    const name = raw[0..end];
-    if (name.len == 0 or names.items.len >= 8) return;
-    for (names.items) |kept| if (std.mem.eql(u8, kept, name)) return;
-    try names.append(a, name);
-}
-
-/// What closes the call ``text`` ends inside (the model's end token came before its ``
-pub fn closeCall(a: Allocator, text: []const u8, tools: []const Value) Allocator.Error![]const u8 {
-    const start = openCall(text) orelse return "";
-    const block = text[start + 11 ..];
-    const tail = try argumentsClose(a, strip(block));
-    const closed = try std.mem.concat(a, u8, &.{ "<tool_call>", block, tail, "</tool_call>" });
-    // the strict reading: one whole call to an offered tool, nothing but its markup
-    if ((try parse(a, closed, tools, 1)).calls == null) return "";
-    return std.mem.concat(a, u8, &.{ tail, "</tool_call>" });
-}
-
-/// Where the reply's open call starts: the opener ``envelopes`` leaves without a closer, so one appended pairs with it.
-pub fn openCall(text: []const u8) ?usize {
-    var pos: usize = 0;
-    var code: reply_code.Scanner = .{};
-    var dsml = tool_dsml.findOpen(text, 0); // as in ``envelopes``
-    return while (findCI(text, "<tool_call>", pos)) |s| {
-        if (dsml != null and dsml.?.at < pos) dsml = tool_dsml.findOpen(text, pos);
-        if (dsml) |outer| if (outer.at < s) {
-            if (code.check(text, outer.at, true) == .skip) {
-                pos = code.skip_end;
-                continue;
-            }
-            pos = if (tool_dsml.named(text, outer, outer.at, true) == true) outer.at + outer.spelling.open.len else tool_dsml.blockEnd(text, outer) orelse return null;
-            code.jumpTo(pos);
-            continue;
-        };
-        if (code.check(text, s, true) == .skip) {
-            pos = code.skip_end;
-            continue;
-        }
-        const e = tool_json_close.find(text, s + 11);
-        // a nearer opener claims the closer (or the tail when none): this opener is its text (#6031)
-        if (bounds.openedBefore(text, s + 11, e orelse text.len, "<tool_call>", true, .json, &code)) |n| {
-            pos = n;
-            code.jumpTo(pos);
-            continue;
-        }
-        pos = (e orelse break s) + 12;
-        code.jumpTo(pos);
-    } else null;
-}
-
-/// What a call's arguments lack to close: XML's ``
-fn argumentsClose(a: Allocator, body: []const u8) Allocator.Error![]const u8 {
-    if (std.ascii.startsWithIgnoreCase(body, "<function=")) return if (std.ascii.endsWithIgnoreCase(body, "</function>")) "" else "</function>";
-    // GLM's value the end token left open closes as #285 closed it; the strict parse then decides
-    if (std.mem.lastIndexOf(u8, body, "<arg_value>")) |v| {
-        const closed = std.mem.lastIndexOf(u8, body, "</arg_value>");
-        if (closed == null or closed.? < v) return "</arg_value>";
-    }
-    if (body.len == 0 or (body[0] != '{' and body[0] != '[')) return "";
-    const closed = try tool_params.closedJson(a, body) orelse return "";
-    return closed[body.len..];
-}
-
-/// The offered tool's spelling, or null when the request did not declare that name.
-fn callName(a: Allocator, c: Call, known: *const std.StringArrayHashMapUnmanaged([]const u8)) Allocator.Error!?[]const u8 {
-    const name = strip(c.name);
-    return if (known.get(try std.ascii.allocLowerString(a, name))) |offered| offered else null;
+/// The offered tool's spelling (exact, else its one hashed MCP alias), or null when the request declared neither.
+fn callName(a: Allocator, written: []const u8, known: *const std.StringArrayHashMapUnmanaged([]const u8)) Allocator.Error!?[]const u8 {
+    const name = strip(written);
+    return known.get(try std.ascii.allocLowerString(a, name)) orelse tool_names.mcpAlias(known.values(), name);
 }
 
 fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMapUnmanaged([]const u8), max_calls: ?usize, custom: []const []const u8, functions: []const []const u8, schemas: *const tool_params.Schemas) Allocator.Error!?[]Value {
@@ -301,7 +272,7 @@ fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMa
         if (max_calls) |m| if (calls.items.len >= m) break;
         if (item != .object) return null;
         const doc = try json.stringify(a, item, .{ .ascii = false });
-        const parsed = payload(a, doc, null, max_calls != null, custom, functions) catch |e| switch (e) {
+        const parsed = payload(a, doc, null, known.values(), max_calls != null, custom, functions) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => {
                 if (max_calls == null) return null; // JSON that is not a call (a structured answer) is the reply's content
@@ -310,7 +281,7 @@ fn bareCalls(a: Allocator, text: []const u8, known: *const std.StringArrayHashMa
         };
         const c = parsed orelse return null;
         // bare JSON naming a tool the request did not offer is a structured answer, the reply's content
-        const name = known.get(try std.ascii.allocLowerString(a, c.name)) orelse return null;
+        const name = known.get(try std.ascii.allocLowerString(a, c.name)) orelse tool_names.mcpAlias(known.values(), c.name) orelse return null;
         if (!tool_params.finiteDecoded(c.arguments)) {
             if (max_calls == null) return null;
             continue;
@@ -335,7 +306,7 @@ fn stripFence(text: []const u8) []const u8 {
 }
 
 /// ``_parse_tool_call_payload``: one call from a block; null when it is not one, Invalid where Python raises.
-fn payload(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas, complete: bool, custom: []const []const u8, functions: []const []const u8) Error!?Call {
+fn payload(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas, offered_names: []const []const u8, complete: bool, custom: []const []const u8, functions: []const []const u8) Error!?Call {
     if (std.mem.startsWith(u8, block, "call:") or std.mem.startsWith(u8, block, ":")) {
         if (try gemmaCall(a, block)) |c| return c;
     }
@@ -348,7 +319,7 @@ fn payload(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas
     if (decoded) |v| {
         if (v == .array) {
             for (v.array) |item| {
-                if (try payload(a, try json.stringify(a, item, .{ .ascii = false }), null, complete, custom, functions)) |c| return c;
+                if (try payload(a, try json.stringify(a, item, .{ .ascii = false }), null, offered_names, complete, custom, functions)) |c| return c;
             }
             return null;
         }
@@ -378,16 +349,16 @@ fn payload(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas
             return .{ .name = name, .arguments = object };
         }
     }
-    if (try functionBlock(a, block, schemas, complete)) |c| return c;
+    if (try functionBlock(a, block, schemas, offered_names, complete)) |c| return c;
     if (decoded == null) {
         const lead = std.mem.trimStart(u8, block, " \t\r\n\x0b\x0c");
-        if (lead.len == 0 or (lead[0] != '{' and lead[0] != '[' and lead[0] != '<')) return glmCall(a, block, schemas, complete);
+        if (lead.len == 0 or (lead[0] != '{' and lead[0] != '[' and lead[0] != '<')) return glmCall(a, block, schemas, offered_names, complete);
     }
     return null;
 }
 
 /// ``<function=NAME> <parameter=K>V</parameter> </function>`` (Qwen3-Coder's XML).
-fn functionBlock(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas, complete: bool) Error!?Call {
+fn functionBlock(a: Allocator, block: []const u8, schemas: ?*const tool_params.Schemas, offered_names: []const []const u8, complete: bool) Error!?Call {
     var i: usize = 0;
     while (i < block.len and space(block[i])) i += 1;
     if (!std.ascii.startsWithIgnoreCase(block[i..], "<function=")) return null;
@@ -405,9 +376,10 @@ fn functionBlock(a: Allocator, block: []const u8, schemas: ?*const tool_params.S
     const params = try parameterBlocks(a, body);
     if (complete and !allSpace(params.residue)) return null;
     const arguments = try json.newObject(a);
+    const schema_name = tool_names.mcpAlias(offered_names, name) orelse name;
     for (params.items) |p| {
         const key = strip(p.key);
-        const schema: tool_params.Schema = if (schemas) |s| try tool_params.schemaOf(s, name, key, a) else try tool_params.emptySchema(a);
+        const schema: tool_params.Schema = if (schemas) |s| try tool_params.schemaOf(s, schema_name, key, a) else try tool_params.emptySchema(a);
         try arguments.put(a, key, try tool_params.decode(a, p.value, schema, true));
     }
     return .{ .name = name, .arguments = .{ .object = arguments } };
@@ -483,7 +455,7 @@ pub fn repairGlmKeys(a: Allocator, block: []const u8) Allocator.Error![]const u8
 }
 
 /// GLM's ``NAME<arg_key>K</arg_key><arg_value>V</arg_value>...``, values decoded as Qwen's (without Python spellings).
-fn glmCall(a: Allocator, written: []const u8, schemas: ?*const tool_params.Schemas, complete: bool) Error!?Call {
+fn glmCall(a: Allocator, written: []const u8, schemas: ?*const tool_params.Schemas, offered_names: []const []const u8, complete: bool) Error!?Call {
     const block = try repairGlmKeys(a, written);
     const cut = std.mem.indexOf(u8, block, "<arg_key>") orelse block.len;
     const name = strip(block[0..cut]);
@@ -512,9 +484,10 @@ fn glmCall(a: Allocator, written: []const u8, schemas: ?*const tool_params.Schem
     try residue.appendSlice(a, rest[kept..]);
     if (complete and !allSpace(residue.items)) return null;
     const arguments = try json.newObject(a);
+    const schema_name = tool_names.mcpAlias(offered_names, name) orelse name;
     for (pairs.items) |p| {
         const key = strip(p.key);
-        const schema: tool_params.Schema = if (schemas) |s| try tool_params.schemaOf(s, name, key, a) else try tool_params.emptySchema(a);
+        const schema: tool_params.Schema = if (schemas) |s| try tool_params.schemaOf(s, schema_name, key, a) else try tool_params.emptySchema(a);
         try arguments.put(a, key, try tool_params.decode(a, p.value, schema, false));
     }
     return .{ .name = name, .arguments = .{ .object = arguments } };
