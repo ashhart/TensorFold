@@ -135,16 +135,16 @@ fn mlaPartBytes(lane: *const cuda.qmmf.Lane, c: Config, heads: usize, max_rows: 
         .{ c.hidden, heads * cuda_mla.weights.v_width },
     };
     var most: usize = 0;
-    for (shapes, 0..) |nk, idx| {
+    for (shapes) |nk| {
         const bf = cuda.modelopt.bf16Weight(0, nk[0], nk[1]);
         const f8 = cuda.fp8.weight(0, 0, nk[0], nk[1]);
         var m: usize = 1;
         while (m <= max_rows) : (m = if (m < 64) m + 1 else m * 2) {
             most = @max(most, lane.partBytes(m, bf));
-            if (idx >= 2) most = @max(most, lane.partBytes(m, f8));
+            most = @max(most, lane.partBytes(m, f8));
         }
         most = @max(most, lane.partBytes(max_rows, bf));
-        if (idx >= 2) most = @max(most, lane.partBytes(max_rows, f8));
+        most = @max(most, lane.partBytes(max_rows, f8));
     }
     return most;
 }
@@ -193,6 +193,10 @@ pub const Scratch = struct {
     idx: DeviceBuffer, // i32 [max_rows, recall]
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lane: *const cuda.qmmf.Lane, c: Config, world: usize, max_rows: usize) !Scratch {
+        return initStored(gpa, d, lane, c, world, max_rows, .fp8);
+    }
+
+    pub fn initStored(gpa: std.mem.Allocator, d: *const cuda.Driver, lane: *const cuda.qmmf.Lane, c: Config, world: usize, max_rows: usize, stored: names.Stored) !Scratch {
         if (world != 1 and world != 2 and world != 4) return error.UnsupportedWorld;
         const rows = @max(max_rows, 1);
         const hd = c.hidden;
@@ -200,7 +204,7 @@ pub const Scratch = struct {
         errdefer mla_idx.deinit();
         var mla_sld = try initMlaScratch(d, lane, c, c.sliding.count / world, rows);
         errdefer mla_sld.deinit();
-        var mlp = try cuda_mlp.Scratch.init(gpa, d, lane, c, rows);
+        var mlp = try cuda_mlp.Scratch.initStored(gpa, d, lane, c, rows, stored);
         errdefer mlp.deinit();
         var engram_buf = try DeviceBuffer.alloc(d, rows * cuda_hc.streams * hd * 2);
         errdefer engram_buf.free();

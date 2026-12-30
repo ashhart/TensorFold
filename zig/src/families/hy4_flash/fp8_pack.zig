@@ -30,10 +30,7 @@ pub const Packed = struct {
 pub const Part = struct { proj: weights.Proj, rows: Share };
 
 fn inputs(p: weights.Proj) usize {
-    return switch (p) {
-        .bf16 => |t| t.dim(1),
-        .fp8 => |f| f.weight.dim(1),
-    };
+    return p.cols();
 }
 
 fn checkProj(p: weights.Proj) !void {
@@ -57,6 +54,7 @@ fn checkProj(p: weights.Proj) !void {
                 return error.UnexpectedTensor;
             }
         },
+        .affine => return error.UnsupportedQuantization,
     }
 }
 
@@ -97,6 +95,7 @@ pub fn pack(gpa: std.mem.Allocator, parts: []const Part, cols: Share) !Packed {
         const bytes = switch (q.proj) {
             .bf16 => |t| t.bytes,
             .fp8 => |f| f.weight.bytes,
+            .affine => return error.UnsupportedQuantization,
         };
         for (q.rows.lo..q.rows.lo + q.rows.len) |r| {
             @memcpy(rows[at * k * elem ..][0 .. k * elem], bytes[(r * width + cols.lo) * elem ..][0 .. k * elem]);

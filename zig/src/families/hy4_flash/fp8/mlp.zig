@@ -8,6 +8,8 @@ const names = @import("../fp8_weights.zig");
 pub const cuda_rows = @import("../rows_cuda.zig");
 const cuda_route = @import("../route_cuda.zig");
 const cuda_prof = @import("prof.zig");
+const exl3_mod = @import("exl3.zig");
+const fitq2_mod = @import("fitq2.zig");
 
 const Config = config.Config;
 const grouped = cuda.grouped;
@@ -22,6 +24,8 @@ pub const Kernels = struct {
     fp8x: experts.Fp8Experts,
     fp4x: ?experts.Nvfp4Experts = null, // an NVFP4 build's routed experts; loaded for that build only
     bf16x: ?experts.Bf16Experts = null, // a lossless BF16 build's routed experts; loaded for that build only
+    exl3x: ?cuda.exl3_experts.Experts = null, // an EXL3 build's routed experts; loaded for that build only
+    fq2: ?fitq2_mod.Kernels = null, // a FITQ 2.0 build's routed experts; loaded for that build only
     plan_mod: cuda.Module, // experts.cu: the plan kernels
     router: grouped.Router,
     norms: cuda.norms.Norms,
@@ -38,6 +42,8 @@ pub const Kernels = struct {
         var k: Kernels = undefined;
         k.fp4x = null;
         k.bf16x = null;
+        k.exl3x = null;
+        k.fq2 = null;
         k.lane = try qmmf.Lane.load(d, (try ctx.capability()) / 10);
         errdefer k.lane.unload();
         try k.lane.loadPrompt(d);
@@ -64,10 +70,21 @@ pub const Kernels = struct {
         if (stored == .nvfp4 or stored == .radix41) k.fp4x = try experts.Nvfp4Experts.load(d, sms);
         errdefer if (k.fp4x) |*x| x.unload();
         if (stored == .bf16) k.bf16x = try experts.Bf16Experts.load(d, sms);
+        errdefer if (k.bf16x) |*x| x.unload();
+        if (stored == .exl3) {
+            var ex = try cuda.exl3_experts.Experts.load(d);
+            errdefer ex.unload();
+            try ex.loadItemKernels();
+            k.exl3x = ex;
+        }
+        errdefer if (k.exl3x) |*x| x.unload();
+        if (stored == .fitq2) k.fq2 = try fitq2_mod.Kernels.load(d);
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.fq2) |*x| x.unload();
+        if (k.exl3x) |*x| x.unload();
         if (k.bf16x) |*x| x.unload();
         if (k.fp4x) |*x| x.unload();
         k.sum.unload();
@@ -100,6 +117,8 @@ pub const Scratch = struct {
     comb: u64 = 0, // bf16 [rows, latent]: the picks' weighted sum
     two: u64 = 0, // fp32 [2, rows, hidden]: the routed and shared partials
     part: u64 = 0, // the lane's slice partials
+    exl3_sc: ?exl3_mod.Scratch = null,
+    fq2_sc: ?fitq2_mod.Scratch = null,
 
     fn alloc(x: *Scratch, d: *const cuda.Driver, len: usize) !u64 {
         var b = try DeviceBuffer.alloc(d, @max(len, 16));
@@ -109,12 +128,16 @@ pub const Scratch = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lane: *const qmmf.Lane, c: Config, rows: usize) !Scratch {
+        return initStored(gpa, d, lane, c, rows, .fp8);
+    }
+
+    pub fn initStored(gpa: std.mem.Allocator, d: *const cuda.Driver, lane: *const qmmf.Lane, c: Config, rows: usize, stored: names.Stored) !Scratch {
         var x: Scratch = .{ .gpa = gpa, .rows = rows };
         errdefer x.deinit();
         const pairs = rows * c.top_k;
         const widest = @max(c.dense_width, c.shared_width);
         const wide = pairs > grouped.small;
-        const items = @max(grouped.maxItems(pairs, c.experts, 16), grouped.maxItems(pairs, c.experts, experts.promptTile(.fp8g)));
+        const items = @max(grouped.maxItems(pairs, c.experts + 1, 16), grouped.maxItems(pairs, c.experts, experts.promptTile(.fp8g)));
         x.gu = try x.alloc(d, rows * 2 * widest * 2);
         x.act = try x.alloc(d, @max(rows * widest, pairs * c.expert_width) * 2);
         x.logits = try x.alloc(d, rows * c.experts * 4);
@@ -125,17 +148,21 @@ pub const Scratch = struct {
             .items = try x.alloc(d, items * 12),
             .counts = try x.alloc(d, 8),
             .rank = try x.alloc(d, (if (wide) pairs else 1) * 4),
-            .hist = try x.alloc(d, (if (wide) (pairs + grouped.small - 1) / grouped.small * c.experts else 1) * 4),
+            .hist = try x.alloc(d, (if (wide) (pairs + grouped.small - 1) / grouped.small * (c.experts + 1) else 1) * 4),
         };
         x.latent = try x.alloc(d, rows * c.latent * 2);
         x.y = try x.alloc(d, pairs * c.latent * 4);
         x.comb = try x.alloc(d, rows * c.latent * 2);
         x.two = try x.alloc(d, 2 * rows * c.hidden * 4);
         x.part = try x.alloc(d, try partBytes(lane, c, rows));
+        if (stored == .exl3) x.exl3_sc = try exl3_mod.Scratch.init(d, rows, c.top_k, c.experts, c.latent, c.expert_width);
+        if (stored == .fitq2) x.fq2_sc = try fitq2_mod.Scratch.init(d, rows, c.top_k, c.experts, c.latent, c.expert_width);
         return x;
     }
 
     pub fn deinit(x: *Scratch) void {
+        if (x.fq2_sc) |*s| s.deinit();
+        if (x.exl3_sc) |*s| s.deinit();
         for (x.bufs.items) |*b| b.free();
         x.bufs.deinit(x.gpa);
         x.* = undefined;
@@ -151,9 +178,14 @@ fn partBytes(lane: *const qmmf.Lane, c: Config, rows: usize) !usize {
         const shapes = [_][2]usize{ .{ 2 * dw, c.hidden }, .{ c.hidden, dw }, .{ 2 * sw, c.hidden }, .{ c.hidden, sw }, .{ c.latent, c.hidden }, .{ c.latent + 2 * sw, c.hidden }, .{ c.latent / 2 + 2 * sw, c.hidden }, .{ c.hidden, c.latent }, .{ c.experts, c.hidden } };
         for (shapes) |nk| {
             const w = cuda.modelopt.bf16Weight(0, nk[0], nk[1]);
+            const f8 = cuda.fp8.weight(0, 0, nk[0], nk[1]);
             var m: usize = 1;
-            while (m <= rows) : (m = if (m < 64) m + 1 else m * 2) most = @max(most, lane.partBytes(m, w));
+            while (m <= rows) : (m = if (m < 64) m + 1 else m * 2) {
+                most = @max(most, lane.partBytes(m, w));
+                most = @max(most, lane.partBytes(m, f8));
+            }
             most = @max(most, lane.partBytes(rows, w));
+            most = @max(most, lane.partBytes(rows, f8));
         }
     }
     return most;
@@ -204,13 +236,14 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
     const pairs = rows * c.top_k;
     // Tensor-core router GEMM across all widths (SK = 4 invariant for R = 1..4096: zero R=64 resumed==fresh seam).
     try k.lane.matmulF32(s, x, c.hidden, rows, e.router_q, x_.logits, x_.part);
+    const is_ep_quant = (e.exl3 != null or e.fitq2 != null);
     const tile: usize = if (prompt) experts.promptTile(e.experts.format) else 16;
-    if (rows == 1 and tile == 16 and cuda_route.serves(c.experts, c.top_k, c.norm_topk)) {
+    if (!is_ep_quant and rows == 1 and tile == 16 and cuda_route.serves(c.experts, c.top_k, c.norm_topk)) {
         try k.route.topkPlan1(s, x_.logits, e.bias, c.routed_scale, x_.picks, x_.wts, x_.plan.members, x_.plan.items, x_.plan.counts);
     } else {
         const route: cuda.moe_glue.Route = .{ .experts = c.experts, .topk = c.top_k, .shared = false, .normalize = c.norm_topk, .scale = c.routed_scale, .score = true };
         if (cuda_route.serves(c.experts, c.top_k, c.norm_topk)) try k.route.topk(s, x_.logits, e.bias, c.routed_scale, x_.picks, x_.wts, rows) else try k.moe.topk(s, x_.logits, e.bias, route, x_.picks, x_.wts, rows);
-        try k.router.route(s, x_.picks, pairs, c.experts, tile, x_.plan);
+        if (!is_ep_quant) try k.router.route(s, x_.picks, pairs, c.experts, tile, x_.plan);
     }
     if (prof) |p| {
         p.mark(s, .moe_route);
@@ -251,30 +284,56 @@ fn moe(k: *const Kernels, s: Stream, c: Config, e: weights.Moe, x_: *const Scrat
         try k.lane.matmul(s, x, c.hidden, rows, e.down_shared, x_.gu, x_.part);
     }
     if (prof) |p| p.mark(s, .moe_ds);
-    const items = grouped.maxItems(pairs, c.experts, tile);
-    const gx: experts.Grouped = .{ .fp8g = &k.fp8x, .nvfp4 = if (k.fp4x) |*f| f else null, .bf16 = if (k.bf16x) |*b| b else null };
-    const up_in: experts.Rows = .{ .x = up_x, .stride = up_stride, .slots = c.top_k };
-    const down_in: experts.Rows = .{ .x = x_.act, .stride = e.experts.width };
-    if (prompt and e.experts.format == .nvfp4) {
-        // NVFP4 prompt tiles with decode's sums (runFact): a verify window keeps plain decode's bits, down stays fp32
-        const x4 = if (k.fp4x) |*f| f else return error.FormatNotLoaded;
-        try x4.runFact(s, .up, up_in, e.experts, x_.plan, x_.act, items, -1);
-        if (prof) |p| p.mark(s, .moe_exp_up);
-        try x4.runFact(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, -1);
-        if (prof) |p| p.mark(s, .moe_exp_dn);
-    } else if (prompt) {
-        try gx.prompt(s, .up, up_in, e.experts, x_.plan, x_.act, items, pairs, tile, -1);
-        if (prof) |p| p.mark(s, .moe_exp_up);
-        try gx.prompt(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, pairs, tile, -1);
-        if (prof) |p| p.mark(s, .moe_exp_dn);
+    if (e.exl3) |ex| {
+        const ex_k = if (k.exl3x) |*x3| x3 else return error.FormatNotLoaded;
+        const ex_sc = x_.exl3_sc orelse return error.FormatNotLoaded;
+        var r0: usize = 0;
+        while (r0 < rows) : (r0 += exl3_mod.chunk_rows) {
+            const rn = @min(exl3_mod.chunk_rows, rows - r0);
+            const pk = x_.picks + r0 * c.top_k * 4;
+            const wt = x_.wts + r0 * c.top_k * 4;
+            try exl3_mod.forwardChunk(ex_k, &k.router, &k.rows, s, ex, ex_sc, x_.plan, up_x + r0 * up_stride * 2, up_stride, pk, x_.y, rn, c.top_k);
+            try k.rows.combineLocalF32(s, x_.y, pk, wt, x_.comb + r0 * c.latent * 2, rn, c.latent, c.top_k, ex.e_lo, ex.e_lo + ex.exl3.experts);
+        }
+        if (prof) |p| p.mark(s, .moe_comb);
+    } else if (e.fitq2) |fq| {
+        const fq_k = if (k.fq2) |*f2| f2 else return error.FormatNotLoaded;
+        const fq_sc = x_.fq2_sc orelse return error.FormatNotLoaded;
+        var r0: usize = 0;
+        while (r0 < rows) : (r0 += fitq2_mod.chunk_rows) {
+            const rn = @min(fitq2_mod.chunk_rows, rows - r0);
+            const pk = x_.picks + r0 * c.top_k * 4;
+            const wt = x_.wts + r0 * c.top_k * 4;
+            try fitq2_mod.forwardChunk(fq_k, s, fq, fq_sc, up_x + r0 * up_stride * 2, up_stride, pk, x_.y, rn, c.top_k);
+            try k.rows.combineLocalF32(s, x_.y, pk, wt, x_.comb + r0 * c.latent * 2, rn, c.latent, c.top_k, fq.e_lo, fq.e_lo + fq.local_experts);
+        }
+        if (prof) |p| p.mark(s, .moe_comb);
     } else {
-        try gx.decode(s, .up, up_in, e.experts, x_.plan, x_.act, items, pairs, tile, -1);
-        if (prof) |p| p.mark(s, .moe_exp_up);
-        try gx.decode(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, pairs, tile, -1);
-        if (prof) |p| p.mark(s, .moe_exp_dn);
+        const items = grouped.maxItems(pairs, c.experts, tile);
+        const gx: experts.Grouped = .{ .fp8g = &k.fp8x, .nvfp4 = if (k.fp4x) |*f| f else null, .bf16 = if (k.bf16x) |*b| b else null };
+        const up_in: experts.Rows = .{ .x = up_x, .stride = up_stride, .slots = c.top_k };
+        const down_in: experts.Rows = .{ .x = x_.act, .stride = e.experts.width };
+        if (prompt and e.experts.format == .nvfp4) {
+            // NVFP4 prompt tiles use decode's sums (runFact) so verify keeps plain decode's bits; down stays fp32.
+            const x4 = if (k.fp4x) |*f| f else return error.FormatNotLoaded;
+            try x4.runFact(s, .up, up_in, e.experts, x_.plan, x_.act, items, -1);
+            if (prof) |p| p.mark(s, .moe_exp_up);
+            try x4.runFact(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, -1);
+            if (prof) |p| p.mark(s, .moe_exp_dn);
+        } else if (prompt) {
+            try gx.prompt(s, .up, up_in, e.experts, x_.plan, x_.act, items, pairs, tile, -1);
+            if (prof) |p| p.mark(s, .moe_exp_up);
+            try gx.prompt(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, pairs, tile, -1);
+            if (prof) |p| p.mark(s, .moe_exp_dn);
+        } else {
+            try gx.decode(s, .up, up_in, e.experts, x_.plan, x_.act, items, pairs, tile, -1);
+            if (prof) |p| p.mark(s, .moe_exp_up);
+            try gx.decode(s, .down_f32, down_in, e.experts, x_.plan, x_.y, items, pairs, tile, -1);
+            if (prof) |p| p.mark(s, .moe_exp_dn);
+        }
+        try k.moe.combine(s, x_.y, .f32, x_.wts, x_.comb, .bf16, rows, c.top_k, c.latent);
+        if (prof) |p| p.mark(s, .moe_comb);
     }
-    try k.moe.combine(s, x_.y, .f32, x_.wts, x_.comb, .bf16, rows, c.top_k, c.latent);
-    if (prof) |p| p.mark(s, .moe_comb);
     // the routed rows back to hidden and the shared expert's share, each fp32; routed + shared is the partial
     const n = rows * c.hidden;
     try k.lane.matmulF32(s, x_.comb, c.latent, rows, e.latent_up, x_.two, x_.part);
