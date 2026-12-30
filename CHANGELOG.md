@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core: publish the host's status before every finished event (#12482). Thanks to @Bizuayeu.
+
 - Inkling 2: Recognize Semi-AR DFlash2 checkpoints before loading the target (#12350). Thanks to @plotarmordev.
 
 - Allow slow HTTP request bodies within a capped total deadline (#12562). Thanks to @volfco.
