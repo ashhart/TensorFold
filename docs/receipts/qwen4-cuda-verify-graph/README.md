@@ -24,7 +24,7 @@ Every width `w=1..8` was captured and replayed `24–345×` on GB10 (reported vi
 | **Steady DFlash2** | Priced DFlash2 (160 tok) | `eager` → `verify_graph` | Total sweep: `8 / 0 / 424` (`w1..w8`) | `38.55 → 41.02 tok/s` (`+6.43%`) | **Exact / Exact / Exact** |
 | **Native MTP** | Stock default serve (160 tok) | `eager` → `eager` (`tap_readout=true`) | `0 / 0 / 0` (declines graph) | `36.71 → 37.99 tok/s` (`+3.49%`) | **Exact / Exact / Exact** |
 
-*\*Note on `w=8` short-request median (`max_tokens=9`): `w=8` ran as the first slot on a freshly started head server (cold OS page cache for prompt PLE rows), while the 160-token steady-state DFlash2 run immediately after measured `+6.43%` (`38.55 → 41.02 tok/s`) and canonical ABBA measured `+3.91%`.*
+*\*Note on `w=8` short-request median (`max_tokens=9`): `w=8` ran as the first slot on a freshly started head server (cold OS page cache for prompt PLE rows), while the 160-token steady-state DFlash2 run immediately after measured `+6.43%` (`38.55 → 41.02 tok/s`), canonical ABBA measured `+3.91%`, and the warm ABBA `w=8` rerun below (§5) measured `+12.20%` (`156.68 → 137.57 ms`, `0.61%` noise).*
 
 ## 2. Live `TF_QWEN4_PLE_STAGING_BYTES` Budget Compliance (`ple-staging-budget.json`)
 
@@ -65,3 +65,17 @@ Greedy (`temperature=0`) cross-checks under stock DFlash2 defaults (`qwen4 decod
 | `cross_2051_mid_decode` | 1,981 → 2,201 | Crosses 2,051 mid-decode | 43.09 | 44.65 (+3.62%) | **Exact** |
 | `sparse_qsa_2496` | 2,485 → 2,565 | Sparse QSA (`stride=768`) | 43.31 | 45.80 (+5.76%) | **Exact** |
 | `sparse_qsa_3366` | 3,345 → 3,425 | Sparse QSA (`stride=1024`) | 44.54 | 46.49 (+4.39%) | **Exact** |
+
+## 5. Warm ABBA `w=8` Follow-Up Rerun (`w8-warm-rerun.json`)
+
+Follow-up noise-controlled ABBA rerun (`base, head, head, base`) isolating `w=8` (`max_tokens=9`, `TF_QWEN4_DFLASH_PRICES_MS="30,30.05,30.10,30.15,30.20,30.25,30.30,30.35,4"`) after 10 warmup requests per arm (warming OS page cache and CUDA graph capture) followed by 24 timed greedy + 4 seeded runs on the same shared ~42 GiB DGX Spark GB10 host (`peak RSS = 34.86 GiB` / `35,695.7 MiB`), comparing pre-`#12588` `base` (`56813f5b042b`) against `head` (`2142e1e17bcf`):
+
+- **Warm ABBA latency reduction:** **+12.20%** (`156.68 → 137.57 ms` mean of round medians, base-vs-base noise `0.61%`)
+- **Exactness:** 4/4 rounds bit-exact on both greedy (`token_sha256` identical to `#12588` plain `w=1`) and seeded (`seed=424242`) outputs
+
+| Round | Arm | Path | `w=8` `cap / upd / rep` | Median Decode | Mean Decode | p90 Decode | Peak RSS |
+|---:|---|---|---:|---:|---:|---:|---:|
+| 0 | `base` (`56813f5b`) | `eager` | — | 156.20 ms | 147.40 ms | 158.20 ms | 35,695.5 MiB |
+| 1 | `head` (`2142e1e1`) | `verify_graph` | `1 / 0 / 36` | 149.85 ms | 150.01 ms | 151.50 ms | 35,695.7 MiB |
+| 2 | `head` (`2142e1e1`) | `verify_graph` | `1 / 0 / 36` | 125.30 ms | 125.07 ms | 126.10 ms | 35,695.5 MiB |
+| 3 | `base` (`56813f5b`) | `eager` | — | 157.15 ms | 148.19 ms | 158.80 ms | 35,695.2 MiB |
