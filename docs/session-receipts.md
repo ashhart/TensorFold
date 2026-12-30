@@ -127,6 +127,11 @@ Conventions the emitter pins:
 - `--key FILE` signs every emitted turn with Ed25519 over the binary signing prefix above and self-verifies with that public key before writing; without `--key` every turn is unsigned (`signature: null`) and the stdout JSON carries `"chain_signed": false`.
 - Writes are atomic: a temporary file in the chain's directory plus rename, after verification. A refused emit or append leaves the chain file byte-identical. One appender per chain file is assumed; no multi-writer locking is provided. When `--chain` is given, freeze and thaw stdout JSON gains additive `chain_path`, `chain_head`, `chain_turn` and `chain_signed` keys.
 - The chain file is written atomically with mode 0600 (owner-only), including when rewriting an existing file previously created with looser permissions; no temp files are left behind.
+- Destination paths (`--out`, `--receipt`, `--chain`) must be distinct: freeze and thaw refuse before any model load, chain read or file write when two destinations name the same file.
+- Freeze never overwrites an existing chain: the new chain is published with an atomic no-replace create (0600), so an existing chain path is refused.
+- A symlinked `--chain` path is refused on thaw: the CLI refuses before writing `--out` or `--receipt` and leaves the link and its target untouched.
+- One 16 MiB serialized chain size cap (`chain_max_bytes`) applies to freeze output, the thaw append, and the thaw chain read; oversized chains are refused with `ChainTooLarge`.
+- New key files are created 0600 (owner-only); existing key files are read as they are.
 - A thaw whose `--control-hash` does not match (`exact_match` false) still writes `--out` and `--receipt` but does not append to the chain: the chain file is left untouched and the JSON result carries `"chain_skipped": true` (with `chain_head`/`chain_turn`/`chain_signed` omitted).
 - `--branch-id` is optional; omitting it leaves the branch at its default.
 - Mixed signing is refused with `MixedSigning`: appending a signed turn to an unsigned chain or an unsigned turn to a signed chain returns `error.MixedSigning` and leaves the chain bytes untouched; the CLI surfaces `MixedSigning` on stderr.

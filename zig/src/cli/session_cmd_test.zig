@@ -348,7 +348,8 @@ test "session_cmd: chain file is created and rewritten 0600 with no stray temp f
     defer arena.deinit();
     const a = arena.allocator();
     const io = t.io;
-    var tmp = t.tmpDir(.{});
+    // review item 1 (Linux BADF): the fixture dir must be opened with .iterate = true before iterate().
+    var tmp = t.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
 
     const raw = try buildTinyGguf(a);
@@ -457,4 +458,137 @@ test "session_cmd: mixed signed and unsigned chain appends refuse with MixedSign
     try t.expect(std.mem.indexOf(u8, signed_append.err, "MixedSigning") != null);
     const unsigned_after = try std.Io.Dir.cwd().readFileAlloc(io, chain_u, a, .limited(1 << 20));
     try t.expectEqualStrings(unsigned_bytes, unsigned_after);
+}
+
+// ---- leg30 seeded review-fix tests (TF PR #11852 second review round, 2026-12-28) ----
+
+fn l30Setup(a: std.mem.Allocator, io: std.Io, tmp: *t.TmpDir) !struct { model: []const u8, base: []const u8 } {
+    const raw = try buildTinyGguf(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tiny.gguf", .data = raw });
+    return .{
+        .model = try tmp.dir.realPathFileAlloc(io, "tiny.gguf", a),
+        .base = try tmp.dir.realPathFileAlloc(io, ".", a),
+    };
+}
+
+test "session_cmd: freeze refuses aliased destination paths and publishes nothing" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try l30Setup(a, io, &tmp);
+    const both = try std.fmt.allocPrint(a, "{s}/both.json", .{s.base});
+    const snap = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{s.base});
+    const chain = try std.fmt.allocPrint(a, "{s}/chain.json", .{s.base});
+
+    // --out == --chain: refuse up front; nothing may be published at the aliased path.
+    const out_eq_chain = try call(a, io, &.{
+        "freeze", "--model", s.model,   "--tokens", REVIEW_TOKS,    "--steps",        "3",
+        "--out",  both,      "--chain", both,       "--session-id", "sess-cli-alias",
+    });
+    try t.expect(out_eq_chain.rc != 0);
+    try t.expect(std.mem.indexOf(u8, out_eq_chain.err, "distinct") != null);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, both, .{}));
+
+    // --receipt == --out: same rule, and no chain file may be created either.
+    const rec_eq_out = try call(a, io, &.{
+        "freeze",    "--model", s.model,   "--tokens", REVIEW_TOKS,    "--steps",        "3", "--out", snap,
+        "--receipt", snap,      "--chain", chain,      "--session-id", "sess-cli-alias",
+    });
+    try t.expect(rec_eq_out.rc != 0);
+    try t.expect(std.mem.indexOf(u8, rec_eq_out.err, "distinct") != null);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, snap, .{}));
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, chain, .{}));
+}
+
+test "session_cmd: a refused chain append leaves no new snapshot or receipt behind" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try l30Setup(a, io, &tmp);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{s.base});
+    const snap2 = try std.fmt.allocPrint(a, "{s}/snap2.tfsnap", .{s.base});
+    const receipt2 = try std.fmt.allocPrint(a, "{s}/receipt2.json", .{s.base});
+    const chain_s = try std.fmt.allocPrint(a, "{s}/chain-signed.json", .{s.base});
+    const key_path = try std.fmt.allocPrint(a, "{s}/key.hex", .{s.base});
+
+    const signed_freeze = try call(a, io, &.{
+        "freeze",  "--model", s.model,        "--tokens",       REVIEW_TOKS, "--steps", "3", "--out", snap1,
+        "--chain", chain_s,   "--session-id", "sess-cli-stage", "--key",     key_path,
+    });
+    try t.expectEqual(@as(u8, 0), signed_freeze.rc);
+    const chain_before = try std.Io.Dir.cwd().readFileAlloc(io, chain_s, a, .limited(1 << 20));
+
+    // Unsigned thaw against the signed chain: the append refuses (MixedSigning) and the
+    // new snapshot / receipt must NOT be written.
+    const refused = try call(a, io, &.{
+        "thaw",    "--model", s.model,     "--in",   snap1, "--steps", "3", "--out", snap2,
+        "--chain", chain_s,   "--receipt", receipt2,
+    });
+    try t.expectEqual(@as(u8, 1), refused.rc);
+    try t.expect(std.mem.indexOf(u8, refused.err, "MixedSigning") != null);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, snap2, .{}));
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, receipt2, .{}));
+    const chain_after = try std.Io.Dir.cwd().readFileAlloc(io, chain_s, a, .limited(1 << 20));
+    try t.expectEqualStrings(chain_before, chain_after);
+}
+
+test "session_cmd: a symlinked chain path is refused and left untouched" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try l30Setup(a, io, &tmp);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{s.base});
+    const snap2 = try std.fmt.allocPrint(a, "{s}/snap2.tfsnap", .{s.base});
+    const chain = try std.fmt.allocPrint(a, "{s}/chain.json", .{s.base});
+    const link = try std.fmt.allocPrint(a, "{s}/chain-link.json", .{s.base});
+
+    const freeze = try call(a, io, &.{
+        "freeze", "--model", s.model,   "--tokens", REVIEW_TOKS,    "--steps",       "3",
+        "--out",  snap1,     "--chain", chain,      "--session-id", "sess-cli-link",
+    });
+    try t.expectEqual(@as(u8, 0), freeze.rc);
+    try tmp.dir.symLink(io, "chain.json", "chain-link.json", .{});
+    const before = try std.Io.Dir.cwd().readFileAlloc(io, chain, a, .limited(1 << 20));
+
+    const thaw = try call(a, io, &.{
+        "thaw", "--model", s.model, "--in", snap1, "--steps", "3", "--out", snap2, "--chain", link,
+    });
+    try t.expect(thaw.rc != 0);
+    try t.expect(std.mem.indexOf(u8, thaw.err, "symlink") != null);
+    const after = try std.Io.Dir.cwd().readFileAlloc(io, chain, a, .limited(1 << 20));
+    try t.expectEqualStrings(before, after);
+    try t.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, snap2, .{}));
+    var lbuf: [256]u8 = undefined;
+    const n = try std.Io.Dir.cwd().readLink(io, link, &lbuf);
+    try t.expectEqualStrings("chain.json", lbuf[0..n]);
+}
+
+test "session_cmd: a new chain signing key file is created owner-only (0600)" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try l30Setup(a, io, &tmp);
+    const snap1 = try std.fmt.allocPrint(a, "{s}/snap1.tfsnap", .{s.base});
+    const chain_s = try std.fmt.allocPrint(a, "{s}/chain-signed.json", .{s.base});
+    const key_path = try std.fmt.allocPrint(a, "{s}/key.hex", .{s.base});
+
+    const signed_freeze = try call(a, io, &.{
+        "freeze",  "--model", s.model,        "--tokens",     REVIEW_TOKS, "--steps", "3", "--out", snap1,
+        "--chain", chain_s,   "--session-id", "sess-cli-key", "--key",     key_path,
+    });
+    try t.expectEqual(@as(u8, 0), signed_freeze.rc);
+    const st = try std.Io.Dir.cwd().statFile(io, key_path, .{});
+    try t.expectEqual(@as(std.posix.mode_t, 0o600), @as(std.posix.mode_t, st.permissions.toMode()) & 0o777);
 }
