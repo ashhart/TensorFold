@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27 Metal: the token ring holds every stream opened before a round (#12694). Thanks to @Li-Lee.
+
 - Core config parsers: adopt shared config_fields helpers across gemma4, kolibri1, muse_spark, and qwen3_5 (#12684). Thanks to @lxman.
 
 - Serving pins: approve verified Inkling 2 Metal file hashes for #12340 and #12341 (#12699).
