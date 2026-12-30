@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 CUDA EXL3 uniform kernels:** Specialize uniform 2-bit `(4,4)` and 3-bit `(6,6)` `x3ld`/`x3pf`/`x3ld_epi` kernels (#12494).
+
 - **DeepSeek-V4.1 CUDA TP plain-linear N-sharding:** N-shard wide decode `plain_linear` across TP ranks with bit-exact `allGather` and 128-row eager prefill boot reservation.
 
 - Muse Glimmer Metal: add bit-exact GQA=16 multi-row KV-sharing split-K attention kernels for long-context tree verification and linear decode (#12456). Thanks to @mrv777.
