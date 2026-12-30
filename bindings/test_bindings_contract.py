@@ -403,6 +403,16 @@ let package = Package(
         flags = ["-Xlinker", f"-L{self.folder}", "-Xlinker", "-rpath", "-Xlinker", self.folder]
         self.assertIn(REPLY + b"\n", self.run_ok(*SWIFT, "run", "--package-path", app, *flags, "App").stdout)
 
+    def test_qwen4_folders_open_on_the_native_engine(self):
+        """Both opens fail before Metal, so this needs the built library but no model or GPU."""
+        library = tf.library_path()
+        if not library.is_file() or b"Qwen4TokenizerMissing" not in library.read_bytes():
+            self.skipTest("needs libmlxtf from zig build mlx-qwen4-build")
+        (self.folder / "config.json").write_text('{"model_type": "qwen4_moe"}', encoding="utf-8")
+        for draft, reason in ((None, "Qwen4TokenizerMissing"), ("/draft", "DrafterNotSupported")):
+            with self.subTest(reason), self.assertRaisesRegex(tf.TensorfoldError, reason):
+                tf.Engine(self.folder, draft, library=library)
+
     @unittest.skipUnless(NODE, "needs Node.js")
     def test_javascript_streaming(self):
         major = int(self.run_ok(*NODE, "--version").stdout.decode().lstrip("v").split(".")[0])
