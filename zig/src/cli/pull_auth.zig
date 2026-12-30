@@ -189,7 +189,11 @@ pub const Auth = struct {
             req.* = try client.request(method, at, o);
             errdefer req.deinit();
             try req.sendBodiless();
-            const response = try req.receiveHead(&.{});
+            const response = req.receiveHead(&.{}) catch |err| {
+                // The HTTP reader folds a stopped socket read into ReadFailed.
+                if (err == error.ReadFailed) try @import("pull_cancel.zig").check(client.io);
+                return err;
+            };
             const status = response.head.status;
             if ((status == .unauthorized or status == .forbidden) and auth.owns(at)) return error.HubDenied;
             if (status.class() != .redirect or left == .unhandled) return response;
