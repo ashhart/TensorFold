@@ -59,3 +59,14 @@ test {
     _ = @import("l2pf_plan_test.zig");
     _ = @import("draft_halves.zig");
 }
+
+test "HCA rows: single-chunk launch rejects multi-chunk and zero-chunk requests" {
+    const expectError = @import("std").testing.expectError;
+    const hca = @import("hca.zig");
+    // Zero rows keep even a missing chunk guard from reaching the driver.
+    var shape: hca.Attn = .{ .rows = 0, .heads = 1, .w = 513, .nch = 2 };
+    try hca.attnCheck(shape);
+    try expectError(error.HcaShape, hca_cuda.rowsWith(undefined, undefined, 0, 0, 0, 0, 0, 0, shape, 1));
+    shape.nch = 0;
+    try expectError(error.HcaShape, hca_cuda.rowsWith(undefined, undefined, 0, 0, 0, 0, 0, 0, shape, 1));
+}
