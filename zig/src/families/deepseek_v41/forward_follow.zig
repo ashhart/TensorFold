@@ -176,14 +176,13 @@ pub fn sendSess(f: *Forward, op: enum { save, prompt }, id: u32) !void {
     }, id });
 }
 
-/// Rank 0: a request's admission to the followers (before running it): its pages and the entries to evict first.
-pub fn sendSessAdmit(f: *Forward, need: u32, spills: []const @import("kv").sessions.restore.Spill) !void {
+/// Rank 0: a request's admission to the followers (before running it).
+pub fn sendSessAdmit(f: *Forward, a: @import("kv").sessions.restore.Admission) !void {
     if (!f.leads()) return;
-    const words = @import("kv").sessions.restore.Spill.words;
     var msg: std.ArrayList(i64) = .empty;
     defer msg.deinit(f.gpa);
-    try msg.appendSlice(f.gpa, &.{ op_sess_admit, need, @intCast(spills.len) });
-    for (spills) |x| x.encode(try msg.addManyAsSlice(f.gpa, words));
+    try msg.append(f.gpa, op_sess_admit);
+    try a.encode(f.gpa, &msg);
     try f.link.?.send(msg.items);
 }
 

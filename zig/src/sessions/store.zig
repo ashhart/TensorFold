@@ -557,6 +557,7 @@ pub const Store = struct {
 
     pub const planSpill = @import("store_spill.zig").planSpill;
     pub const evictNamed = @import("store_spill.zig").evictNamed;
+    pub const makeRoom = @import("store_spill.zig").makeRoom;
 
     /// Rebuilds NVMe entries on restart (single rank); split tiers use reconcileSplit with rank agreement.
     pub fn reconcile(s: *Store) !u32 {

@@ -75,3 +75,55 @@ test "spill wire: an id and an identity round-trip; a short record and an id out
         try t.expectError(error.BadPlan, Spill.decode(&out));
     }
 }
+
+/// A request's admission, wired as [pages to reserve, spill count, spills..., the entry restored from NVMe after them].
+pub const Admission = struct {
+    need: u32,
+    spills: []const Spill,
+    next: ?Want = null,
+
+    pub fn encode(a: Admission, gpa: std.mem.Allocator, out: *std.ArrayList(i64)) !void {
+        try out.appendSlice(gpa, &.{ a.need, @intCast(a.spills.len) });
+        for (a.spills) |x| x.encode(try out.addManyAsSlice(gpa, Spill.words));
+        if (a.next) |w| w.encode(try out.addManyAsSlice(gpa, 3));
+    }
+
+    /// The caller frees `spills`.
+    pub fn decode(gpa: std.mem.Allocator, in: []const i64) !Admission {
+        if (in.len < 2 or in[0] < 0 or in[0] > std.math.maxInt(u32) or in[1] < 0) return error.BadPlan;
+        const records = in[2..];
+        if (in[1] > records.len / Spill.words) return error.BadPlan;
+        const n: usize = @intCast(in[1]);
+        const rest = records[n * Spill.words ..];
+        const next: ?Want = if (rest.len == 0) null else try Want.decode(rest);
+        const spills = try gpa.alloc(Spill, n);
+        errdefer gpa.free(spills);
+        for (spills, 0..) |*x, i| x.* = try Spill.decode(records[i * Spill.words ..][0..Spill.words]);
+        return .{ .need = @intCast(in[0]), .spills = spills, .next = next };
+    }
+};
+
+test "admission wire: spills and the entry restored next round-trip; short, long and negative messages are refused" {
+    const t = std.testing;
+    const next: Want = .{ .pos = 80160, .key = @splat(255) };
+    const spills = [_]Spill{ .{ .id = 7, .want = .{ .pos = 512, .key = @splat(1) } }, .{ .id = 9, .want = next } };
+    for ([_][]const Spill{ &.{}, &spills }) |sent| for ([_]?Want{ null, next }) |w| {
+        var out: std.ArrayList(i64) = .empty;
+        defer out.deinit(t.allocator);
+        try (Admission{ .need = 40, .spills = sent, .next = w }).encode(t.allocator, &out);
+        const got = try Admission.decode(t.allocator, out.items);
+        defer t.allocator.free(got.spills);
+        try t.expectEqual(@as(u32, 40), got.need);
+        try t.expectEqualSlices(Spill, sent, got.spills);
+        try t.expectEqual(w, got.next);
+        try t.expectError(error.BadPlan, Admission.decode(t.allocator, out.items[0 .. out.items.len - 1]));
+        try out.append(t.allocator, 0);
+        try t.expectError(error.BadPlan, Admission.decode(t.allocator, out.items));
+        for ([_]usize{ 0, 1 }) |at| {
+            const kept = out.items[at];
+            out.items[at] = -1;
+            try t.expectError(error.BadPlan, Admission.decode(t.allocator, out.items[0 .. out.items.len - 1]));
+            out.items[at] = kept;
+        }
+    };
+}
