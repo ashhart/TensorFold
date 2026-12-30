@@ -311,8 +311,8 @@ set read one row late, and bf16's epsilon in the gate's norm.
 The second cycle's attention (`contract_glm_loop_attend.zig`) is launched as the engine launches it
 (`cuda_loop.attend`): the key lists, the chunk tiles `tf_mla_chunks_r16`, then `tf_glm_merge`. Each row's bytes equal
 the dense attention's over the same keys laid in order, a row a launch. Rows with two weighted keys, at 64 score gaps,
-give the bits the host computes with each weight rounded to bf16. Two controls: the second key set read one row late,
-and the host's weights kept in fp32.
+give the bits the host computes with each weight rounded to bf16. Three controls: the second key
+set read one row late, laid before the first set and after it, and the host's weights kept in fp32.
 CUDA also checks `TF_GLM_KV_HOST`'s gather (`tf_glm_kvh_*` in `glm_ops.cu`, launched by `cuda_kv_host.zig`): the
 marks (a slot for each distinct pick; past its slots, the call flagged and no row left marked), the picked rows into
 their slots from host pages or the layer's row cache, the token lists' slots, the marks cleared, the dense rows through

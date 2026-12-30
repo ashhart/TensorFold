@@ -69,6 +69,7 @@ pub const Attend = struct {
     k: *const Kernels,
     picked: bool, // the first cycle chose its keys; else it attended every key
     late: bool = false, // the control: the lists point one row late into the second key set
+    before: ?bool = null, // the second key set lies ahead of the first; null: either, by the seed
     rows: usize = 0,
     heads: usize = 0,
     at: usize = 0,
@@ -83,7 +84,7 @@ pub const Attend = struct {
     const vt = g.hooks(Attend);
 
     pub fn kernel(self: *Attend) g.Kernel {
-        const name = if (self.late) "control: GLM-5.4 second attention reads its own keys a row late" else if (self.picked) "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after the first cycle's picks" else "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after every key";
+        const name = if (self.late) (if (self.before.?) "control: GLM-5.4 second attention reads its own keys, laid first, a row late" else "control: GLM-5.4 second attention reads its own keys, laid last, a row late") else if (self.picked) "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after the first cycle's picks" else "cuda glm the second cycle's tf_mla_chunks_r16 and tf_glm_merge after every key";
         return .{ .spec = .{ .name = name, .accum = .none, .depth = noSums, .out = .bf16, .replaces = "the first cycle's attention over the same keys in order", .nan = .{ .stated = no_sums }, .served = &attend_shapes }, .ctx = self, .vt = &vt, .control = if (self.late) .shapes else null };
     }
 
@@ -114,11 +115,11 @@ pub const Attend = struct {
         const span = self.at + self.rows;
         const low = self.at - @min(self.at, window - 1);
         const own = span - low;
-        const before = rng.boolean();
+        const before = self.before orelse rng.boolean();
         self.first = if (before) own + 5 else 0;
         self.shift = (if (before) -@as(i64, @intCast(self.first)) else @as(i64, @intCast(span + 5))) - @as(i64, @intCast(low));
         self.q = try a.alloc(u16, self.rows * self.heads * kw);
-        self.cache = try a.alloc(u16, (span + 5 + own) * kw);
+        self.cache = try a.alloc(u16, (span + 5 + own + 1) * kw); // and a row past both sets, which only the control reads
         for (self.q) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         for (self.cache) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
         if (fill == .nonfinite) {
@@ -254,10 +255,10 @@ pub const Pair = struct {
     }
 };
 
-/// The registrations and their two controls, with the mla image loaded once.
+/// The registrations and their three controls, with the mla image loaded once.
 pub const Set = struct {
     k: Kernels,
-    attends: [3]Attend,
+    attends: [4]Attend,
     pairs: [2]Pair,
 
     pub fn create(a: std.mem.Allocator, rig: rig_.Rig, fns: glm.glue.Kernels, ops: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !*Set {
@@ -265,7 +266,7 @@ pub const Set = struct {
         errdefer a.destroy(x);
         x.k = .{ .glue = fns, .mla = try cuda.mla.Mla.load(rig.gpu.d), .ops = ops };
         errdefer x.k.mla.unload();
-        x.attends = .{ .{ .rig = rig, .k = &x.k, .picked = true }, .{ .rig = rig, .k = &x.k, .picked = false }, .{ .rig = rig, .k = &x.k, .picked = true, .late = true } };
+        x.attends = .{ .{ .rig = rig, .k = &x.k, .picked = true }, .{ .rig = rig, .k = &x.k, .picked = false }, .{ .rig = rig, .k = &x.k, .picked = true, .late = true, .before = false }, .{ .rig = rig, .k = &x.k, .picked = true, .late = true, .before = true } };
         x.pairs = .{ .{ .rig = rig, .k = &x.k }, .{ .rig = rig, .k = &x.k, .wide = true } };
         for (&x.attends) |*y| try kernels.append(a, y.kernel());
         for (&x.pairs) |*y| try kernels.append(a, y.kernel());
