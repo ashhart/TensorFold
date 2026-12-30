@@ -1,0 +1,147 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+// Qwen4 exact indexed NVFP4 routed experts (reference form):
+// 32 lanes per output, explicit NoContraction unfused FP32 mul-then-add per 64-input slice,
+// xor butterfly 16..1, then slices accumulated in order.
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint16_t values[]; } x_data;
+layout(set = 0, binding = 1, std430) readonly buffer Weights { uint values[]; } w_data;
+layout(set = 0, binding = 2, std430) readonly buffer Scales { uint16_t values[]; } s_data;
+layout(set = 0, binding = 3, std430) readonly buffer GlobalScales { float values[]; } gs_data;
+layout(set = 0, binding = 4, std430) readonly buffer ExpertIds { uint values[]; } ids_data;
+layout(set = 0, binding = 5, std430) readonly buffer SlotMap { uint values[]; } map_data;
+layout(set = 0, binding = 6, std430) writeonly buffer Output { uint16_t values[]; } out_data;
+
+layout(push_constant, std430) uniform Params {
+    uint slots;
+    uint n;
+    uint k;
+    uint group;
+    uint repeat;
+    uint flags;
+    uint w_stride_words;
+    uint s_stride_halfs;
+    float global_scale;
+    uint x_offset;
+    uint w_offset;
+    uint s_offset;
+    uint gs_offset;
+    uint ids_offset;
+    uint map_offset;
+    uint out_offset;
+} p;
+
+const uint FP4_MAG_BITS[8] = uint[8](
+    0x00000000u, // 0.0
+    0x3f000000u, // 0.5
+    0x3f800000u, // 1.0
+    0x3fc00000u, // 1.5
+    0x40000000u, // 2.0
+    0x40400000u, // 3.0
+    0x40800000u, // 4.0
+    0x40c00000u  // 6.0
+);
+
+float widen(uint16_t value) {
+    return uintBitsToFloat(uint(value) << 16u);
+}
+
+uint16_t narrow(float value) {
+    uint bits = floatBitsToUint(value);
+    if ((bits & 0x7fffffffu) > 0x7f800000u) return uint16_t((bits >> 16u) | 0x0040u);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+
+float decode_fp4(uint code) {
+    return uintBitsToFloat(FP4_MAG_BITS[code & 7u] | ((code & 8u) << 28u));
+}
+
+float decode_fp8_e4m3(uint code) {
+    uint e = (code >> 3u) & 15u;
+    uint m = code & 7u;
+    if (e == 15u && m == 7u) return uintBitsToFloat(0x7fc00000u);
+    uint sign = (code & 128u) << 24u;
+    if (e == 0u) return uintBitsToFloat(floatBitsToUint(float(m) * (1.0 / 512.0)) | sign);
+    return uintBitsToFloat(sign | ((e + 120u) << 23u) | (m << 20u));
+}
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint lane = lid & 31u;
+    uint slot = gl_WorkGroupID.y;
+    uint col = gl_WorkGroupID.x * 4u + (lid >> 5u);
+    // Workgroup-uniform guard before any subgroup operation.
+    if (slot >= p.slots || p.k == 0u) return;
+
+    const bool valid_column = col < p.n;
+    const uint eid = ids_data.values[p.ids_offset + slot];
+    const uint pslot = ((p.flags & 1u) != 0u) ? map_data.values[p.map_offset + eid] : eid;
+    if (pslot == 0xffffffffu) {
+#ifndef QWEN4_CONTROL_SKIP_UNMAPPED
+        if (valid_column && lane == 0u) {
+            out_data.values[p.out_offset + slot * p.n + col] = uint16_t(0u);
+        }
+#endif
+        return;
+    }
+
+    const float gs = ((p.flags & 2u) != 0u) ? gs_data.values[p.gs_offset + pslot] : p.global_scale;
+    const uint x_row = slot / p.repeat;
+    const uint x_row_base = p.x_offset + x_row * p.k;
+    const uint w_col_base = p.w_offset + pslot * p.w_stride_words + col * (p.k >> 3u);
+    const uint s_col_base = p.s_offset + pslot * p.s_stride_halfs + col * (p.k >> 5u);
+
+    precise float total = 0.0;
+#ifdef QWEN4_CONTROL_SKIP_TAIL
+    const uint k_limit = (p.k > p.group) ? (p.k - p.group) : 0u;
+#else
+    const uint k_limit = p.k;
+#endif
+    for (uint first = 0u; first < k_limit; first += p.group) {
+        precise float part = 0.0;
+        const uint end = min(p.k, first + p.group);
+        if (valid_column) {
+            for (uint kk = first + lane; kk < end; kk += 32u) {
+                float a = widen(x_data.values[x_row_base + kk]);
+                uint word = w_data.values[w_col_base + (kk >> 3u)];
+                uint code = (word >> ((kk & 7u) * 4u)) & 15u;
+                uint sb = kk >> 4u;
+                uint sh = uint(s_data.values[s_col_base + (sb >> 1u)]);
+                uint scode = (sh >> ((sb & 1u) * 8u)) & 0xffu;
+                precise float w_local = decode_fp4(code) * decode_fp8_e4m3(scode);
+#ifdef QWEN4_CONTROL_SKIP_GS
+                precise float w = w_local;
+#else
+                precise float w = w_local * gs;
+#endif
+                precise float prod = a * w;
+                precise float next_part = part + prod;
+                part = next_part;
+            }
+        }
+        // Keep all 128 workgroup lanes active across subgroupShuffleXor for wave64 safety on ragged n.
+        precise float partial = part;
+#ifdef QWEN4_CONTROL_REV_TREE
+        for (uint stride = 1u; stride < 32u; stride <<= 1u) {
+            precise float pair = partial + subgroupShuffleXor(partial, stride);
+            partial = pair;
+        }
+#else
+        for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+            precise float pair = partial + subgroupShuffleXor(partial, stride);
+            partial = pair;
+        }
+#endif
+        if (lane == 0u) {
+            precise float next_total = total + partial;
+            total = next_total;
+        }
+    }
+    if (valid_column && lane == 0u) {
+        out_data.values[p.out_offset + slot * p.n + col] = narrow(total);
+    }
+}
